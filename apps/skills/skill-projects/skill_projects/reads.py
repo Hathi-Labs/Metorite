@@ -78,6 +78,13 @@ MIN_QUERY = 3
 #: 160 (``search.SNIPPET_CHARS``). This is the tool's own guard, so a route
 #: that grew the snippet cannot grow the model's context with it.
 SNIPPET_MAX = 160
+#: CTX-2 (task 5890, owner 2026-12-10): one task read reaches the model whole.
+#: The description keeps 20000 characters and one comment 4000. The whole read
+#: stays under 56000, so it sits below the spill size (60000).
+DESCRIPTION_CHARS = 20_000
+COMMENT_CHARS = 4_000
+RESULT_MAX = 56_000
+
 #: How many timeline rows a detail read carries.
 TIMELINE_ROWS = 12
 #: The most people ``/projects/assignees`` returns for one query
@@ -717,7 +724,7 @@ async def _timeline_block(task_id: str) -> list[str]:
             label = "comment id" if ev.get("type") == "comment" else "activity id"
             line += f" ({label} {ev['id']})"
         if body:
-            line += f": {data(str(body)[:300])}"
+            line += f": {data(str(body)[:COMMENT_CHARS])}"
         elif meta.get("field"):
             field, was, now = change_view(meta.get("field"), meta.get("before"), meta.get("after"))
             line += f": {field} {data(was)} → {data(now)}"
@@ -763,6 +770,26 @@ def _epic_contract_block(contract: Any) -> list[str]:
     return out
 
 
+def _whole(out: list[str]) -> str:
+    """The lines of *out* as one text of at most :data:`RESULT_MAX` characters.
+
+    A longer read drops whole items from the end, so the timeline goes first
+    and no frame of ``data()`` is cut open. A last line says so."""
+    mark = f"[cut: the read is longer than {RESULT_MAX} characters. Later lines are not shown.]"
+    size = sum(len(line) + 1 for line in out)
+    if size <= RESULT_MAX:
+        return "\n".join(out)
+    kept = list(out)
+    while len(kept) > 1 and size > RESULT_MAX - len(mark) - 1:
+        size -= len(kept.pop()) + 1
+    # The timeline header counts the rows really shown.
+    at = next((i for i, line in enumerate(kept) if line.startswith("Timeline (latest ")), None)
+    if at is not None:
+        shown = sum(1 for line in kept[at + 1:] if line.startswith("- "))
+        kept[at] = re.sub(r"^Timeline \(latest \d+", f"Timeline (latest {shown}", kept[at], count=1)
+    return "\n".join([*kept, mark])
+
+
 @_annotate(read_only=True, idempotent=True, open_world=False)
 async def task_detail(task_id: str) -> str:
     """Everything about one task: fields, assignees, subtasks, links and
@@ -805,7 +832,7 @@ async def task_detail(task_id: str) -> str:
     if fields:
         out.append("  fields: " + ", ".join(f"{k}={data(v)}" for k, v in fields.items()))
     if task.get("description"):
-        out.append(f"  description: {data(str(task['description'])[:1200])}")
+        out.append(f"  description: {data(str(task['description'])[:DESCRIPTION_CHARS])}")
     # WS-46 P1 (G2): the rule is not on the task row, so it is one more GET.
     # A task that repeats says so here, and the model needs no second read.
     # A failed read says so. It never reads as "does not repeat".
@@ -823,7 +850,7 @@ async def task_detail(task_id: str) -> str:
     out.extend(await _refs_block(tid))
     out.extend(await _attachments_block(tid))
     out.extend(await _timeline_block(tid))
-    return "\n".join(out)
+    return _whole(out)
 
 
 # ── The member's own work ────────────────────────────────────────────────────

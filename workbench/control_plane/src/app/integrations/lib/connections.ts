@@ -56,6 +56,12 @@ export interface Connection {
    * in the store. Only the connect guide reads it.
    */
   link_first_poll_at?: string | null;
+  /**
+   * LCJ-5 (task 5879): a `link` row that needs an admin, by the one rule of the gateway
+   * (`mcp.link_down_states`), which the bell reads too. Null on each other row, and for an
+   * org off `CONNECT_GUIDE_ORGS`. The row then offers "Connect again".
+   */
+  link_attention?: "needs_pairing" | "not_polling" | null;
   last_error: string | null;
   setup_href: string | null;
   can_disconnect: boolean;

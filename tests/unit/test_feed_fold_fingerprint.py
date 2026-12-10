@@ -64,6 +64,8 @@ NO_BUILDER = {
     "connection_broken": "studio_connections:broken:mcp:tally",
     # CRM-FORMS S8: the form bell gives no feed signal. Its entity is the record.
     "form_record": "crm_forms:lead:l-1",
+    # LCJ-5: the link bell gives no feed signal. Its entity is the connection.
+    "connection_attention": "integrations:link:tally-office:needs_pairing",
 }
 
 

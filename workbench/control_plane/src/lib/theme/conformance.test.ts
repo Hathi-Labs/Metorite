@@ -220,6 +220,9 @@ const COLOR_EXCEPTIONS: Record<string, string> = {
     "WEATHER_INK — depictions, not chrome (see the constant's own note)",
   "app/settings/appearance/page.tsx":
     "the theme picker: accent presets and swatches, i.e. colour as this page's DATA",
+  "app/crm/components/forms/LookCard.tsx":
+    "the colour picker of a customer's public form: the value that the browser's " +
+    "picker needs when the member picked none. It paints nothing of ours",
   "app/whatsapp/connect/page.tsx": "Meta brand blue on a 'Connect with Facebook' button",
   "components/MetoriteMark.tsx":
     "the Metorite comet's own fill, black or white, copied once from " +

@@ -362,9 +362,18 @@ async def finish_consent(
                 locked = await store.lock_by_id(db, org, before.id)
                 if locked is not None:
                     await connections.disconnect_connection(db, org, locked)
-        saved = await store.save_credential(
-            db, org, prov.provider, OWNING_APP, cred, connected_by=me,
-            scope_kind=store.SCOPE_MEMBER, member_email=me, scopes=cred.scopes)
+        # CE-10i-1: a row that exists takes the consent BY ID, for the same or
+        # another account. The upsert's arbiter is the 6-part key (681), so a
+        # new account would insert a second row and hit the old 5-part index.
+        # The connect lock above keeps a second insert out.
+        saved = None
+        if before is not None:
+            saved = await store.save_credential_by_id(
+                db, org, before.id, cred, connected_by=me, scopes=cred.scopes)
+        if saved is None:
+            saved = await store.save_credential(
+                db, org, prov.provider, OWNING_APP, cred, connected_by=me,
+                scope_kind=store.SCOPE_MEMBER, member_email=me, scopes=cred.scopes)
         if switch is not connections.ABSENT:
             # ``save_credential`` REPLACES provider_meta. A member who switched the
             # write-out off must not get it back on by reconnecting. The value

@@ -1229,3 +1229,396 @@ async def test_a_lost_claim_writes_no_build_row(repair: Any) -> None:
     assert len(w.claims) == 1 and w.sessions == [] and w.repairs == []
     assert _rows(w, "build") == [] and _rows(w, "smoke") == []
 
+
+
+# ── SBX-12b1 (task 4888): the repair of a tool that writes ─────────────────
+#
+# Spec: ``agent_sandbox.md`` §12.12, "SBX-12b1", done-when D1 to D6. The
+# owner chose q1a and q4a on 2026-12-10. The failed run of version 1 holds
+# the write scope ``crm:write``. A fake watcher fills the watch report as the
+# real watcher does: the label from the card, the status from the result.
+
+WRITE_SCOPES = ["crm:write"]
+LABEL_PATCH = "PATCH /crm/leads/{record_id}"
+LABEL_NOTE = "POST /crm/leads/{record_id}/activities"
+CARD_ID = "c" * 32
+
+
+def _row_result(row_id: str, status: int, label: str, code: str | None = None,
+                card: str = CARD_ID) -> Any:
+    from acb_skills import sandbox_held
+
+    return sandbox_held.RowResult(card_id=card, row_id=row_id, status=status, code=code,
+                                  label=label)
+
+
+def _write_card(report: Any, rows: list[Any], *, card: str = CARD_ID, decision: str = "approved",
+                done: bool = True, drop_rows: tuple[str, ...] = ()) -> None:
+    """One shown card in *report*, as ``watch_held`` leaves it: the card id,
+    the labels of its rows, the decision and, when *done*, the rows of its
+    result. *drop_rows* names rows of the card that the result did not name."""
+    report.shown += 1
+    report.cards.append(card)
+    report.labels[card] = {r.row_id: r.label for r in rows}
+    if decision == "approved":
+        report.approved += 1
+    elif decision == "refused":
+        report.refused += 1
+    elif decision == "act_failed":
+        report.act_failed += 1
+        report.cards_stopped = True
+    if done:
+        report.done.add(card)
+        report.rows.extend(r for r in rows if r.row_id not in drop_rows)
+
+
+def _write_world(w: Any, monkeypatch: pytest.MonkeyPatch, fill: Any = None, *,
+                 setting: bool = True) -> Any:
+    """``repair`` for a tool that writes: ``user_tool_repair_writes`` is
+    *setting*, version 1 holds ``crm:write``, and the watcher of the run
+    calls *fill(report)* before it ends. It gives the list of the reports."""
+    from acb_skills import sandbox_held
+
+    monkeypatch.setattr(w.engine.settings, "user_tool_repair_writes", setting, raising=False)
+    _store_fake(monkeypatch, w, files=v1_files(tool_json=_tool(write_scopes=WRITE_SCOPES)))
+    reports: list[Any] = []
+
+    async def watch_held(run_id: str, thread_id: str, *, stop: asyncio.Event,
+                         poll_s: float | None = None, report: Any = None) -> Any:
+        report = sandbox_held.WatchReport() if report is None else report
+        reports.append(report)
+        if fill is not None:
+            fill(report)
+        await stop.wait()
+        return report
+
+    monkeypatch.setattr(sandbox_held, "watch_held", watch_held)
+    return reports
+
+
+def _landed_two(report: Any) -> None:
+    _write_card(report, [_row_result("row-0", 200, LABEL_PATCH),
+                         _row_result("row-1", 201, LABEL_NOTE)])
+
+
+def _v1_tool_json() -> str:
+    return v1_files(tool_json=_tool(write_scopes=WRITE_SCOPES))["tool.json"]
+
+
+async def test_a_write_repair_keeps_the_write_scopes(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12b1 D1. A tool that writes gets one repair when the setting is on.
+    The build holds ``approved_writes`` = the stored write scopes of version
+    1, and the first message of the session lists them with their routes.
+    Version 2 stores the ``tool.json`` of version 1 byte for byte, and the
+    live version moves to 2.
+
+    Mutation: pass no ``approved_writes`` to ``start_build``, or list no
+    scope in ``_repair_task`` -> red."""
+    w = repair
+    _write_world(w, monkeypatch, _landed_two)
+    seen: list[Any] = []
+
+    async def script(build: Any) -> None:
+        seen.append(build.approved_writes)
+        (build.tool_data / "pkg" / "main.py").write_text(FIXED, encoding="utf-8")
+        smoke = await build.run_smoke()
+        assert smoke.passed, smoke
+
+    w.script = script
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told.startswith("The tool was repaired.") and "Version 2 of the package" in told
+    assert seen == [frozenset(WRITE_SCOPES)]
+    (stored,) = w.repairs
+    assert stored["files"]["tool.json"] == _v1_tool_json()
+    assert w.stored.version == 2 and w.stored.files["tool.json"] == _v1_tool_json()
+    (task,) = w.tasks
+    assert "The approved write scopes: crm:write" in task
+    assert f"- {LABEL_PATCH.split()[0]} /crm/leads/{{record_id}} (crm:write)" in task
+
+
+@pytest.mark.parametrize("change", ["widen", "narrow"])
+async def test_a_write_repair_cannot_widen_or_narrow(
+        repair: Any, monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+    """SBX-12b1 D1. A ``tool.json`` that adds a write scope fails the smoke
+    round with ``package_write_scope``. A ``tool.json`` that drops the write
+    scope passes its rounds and then fails the repair on the contract. In
+    both cases version 1 stays live and nothing persists.
+
+    Mutation: approve each write scope of the door in the repair build, or
+    drop ``tool.json`` from ``REPAIR_KEPT_FILES`` -> red."""
+    w = repair
+    _write_world(w, monkeypatch, _landed_two)
+    scopes = [*WRITE_SCOPES, "projects:write"] if change == "widen" else []
+    changed = json.dumps(json.loads(_v1_tool_json()) | {"write_scopes": scopes})
+
+    async def script(build: Any) -> None:
+        (build.tool_data / "pkg" / "main.py").write_text(FIXED, encoding="utf-8")
+        (build.tool_data / "pkg" / "tool.json").write_text(changed, encoding="utf-8")
+        await build.run_smoke()
+
+    w.script = script
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told == w.ute.RUN_FAILED_INLINE, told
+    assert w.repairs == [] and w.stored.version == 1
+    (smoke,) = _rows(w, "smoke")
+    if change == "widen":
+        assert smoke["outcome"] != "succeeded"
+        assert smoke["error_class"] == w.ute.WRITE_SCOPE == "package_write_scope"
+    else:
+        assert smoke["outcome"] == "succeeded", "the narrower contract passed its round"
+        assert [r["outcome"] for r in _rows(w, "run")] == ["failed", "succeeded"]
+
+
+async def test_a_write_repair_makes_no_write(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12b1 D2. The smoke round and the first run of version 2 mint no
+    write scope, no app id and no version. So no held record exists, no card
+    shows, and a dry write counts. The only card of the whole call is the
+    repair card, and no watcher starts for the repair build.
+
+    Mutation: give the repair build a version or a write scope in a mint,
+    or let it start a watcher -> red."""
+    w = repair
+    reports = _write_world(w, monkeypatch, _landed_two)
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told.startswith("The tool was repaired."), told
+    mints = w.engine.stores.mints
+    assert [m["phase"] for m in mints] == ["run", "smoke", "run"]
+    assert tuple(mints[0]["write_scopes"]) == tuple(WRITE_SCOPES), "version 1 asked for its writes"
+    for mint in mints[1:]:
+        assert tuple(mint["write_scopes"]) == ()
+        assert mint.get("app_id") is None and mint.get("version") is None
+    assert len(reports) == 1, "one watcher: the run of version 1, and none for the repair"
+    assert len(w.cards) == 1 and w.cards[0]["title"] == w.ute.REPAIR_CARD_TITLE
+
+
+@pytest.mark.parametrize("case", [
+    "refused_card", "expired_card", "act_failed", "cards_stopped", "row_not_ticked",
+    "row_timed_out", "row_not_2xx", "no_result", "row_not_named", "no_report",
+    "row_repeated", "row_not_offered", "card_no_rows", "rows_but_card_not_done"])
+async def test_no_write_repair_after_a_refused_or_unknown_write(
+        repair: Any, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """SBX-12b1 D5. The check FAILS CLOSED, before the card and the claim.
+    A refused or expired card, an act that the gateway did not take, stopped
+    cards, a row that the member did not tick, a row that timed out, a row
+    with a status that is not 2xx, a shown card with no result, a row that
+    the result did not name, and no report at all give no repair.
+
+    The result rows of a card must also be exactly the rows that the card
+    offered. A repeated row, a row that the card did not offer and a card with
+    no row give no repair, so the landed list never counts a write twice and
+    never holds an invented write. A card that is not done gives no repair,
+    even when its rows are all 2xx.
+
+    Mutation: drop ``_writes_settled`` from ``_repair_signal``, read an
+    unknown as settled, compare no row set, or drop the ``done`` clause -> red."""
+    from acb_skills import sandbox_held
+
+    w = repair
+    refused = _row_result("row-0", 403, LABEL_PATCH, "sandbox_write_refused")
+    timed = _row_result("row-0", 403, LABEL_PATCH, "sandbox_approval_timeout")
+    landed = _row_result("row-1", 201, LABEL_NOTE)
+
+    def fill(report: Any) -> None:
+        {
+            "refused_card": lambda: _write_card(report, [refused], decision="refused"),
+            "expired_card": lambda: _write_card(report, [timed], decision="refused"),
+            "act_failed": lambda: _write_card(report, [landed], decision="act_failed"),
+            "cards_stopped": lambda: (_write_card(report, [landed]),
+                                      setattr(report, "cards_stopped", True)),
+            "row_not_ticked": lambda: _write_card(report, [landed, refused]),
+            "row_timed_out": lambda: _write_card(report, [landed, timed]),
+            "row_not_2xx": lambda: _write_card(report, [
+                _row_result("row-0", 500, LABEL_PATCH, "door_failed")]),
+            "no_result": lambda: _write_card(report, [landed], done=False),
+            "row_not_named": lambda: _write_card(report, [landed, _row_result(
+                "row-2", 201, LABEL_PATCH)], drop_rows=("row-2",)),
+            "no_report": lambda: None,
+            "row_repeated": lambda: (_write_card(report, [landed]),
+                                     report.rows.append(landed)),
+            "row_not_offered": lambda: (_write_card(report, [landed]), report.rows.append(
+                _row_result("row-9", 201, LABEL_PATCH))),
+            "card_no_rows": lambda: _write_card(report, []),
+            "rows_but_card_not_done": lambda: (
+                _write_card(report, [landed]), report.done.discard(CARD_ID)),
+        }[case]()
+
+    _write_world(w, monkeypatch, fill)
+    if case == "no_report":
+        async def no_report(watcher: Any, stop: Any, report: Any) -> Any:
+            stop.set()
+            watcher.cancel()
+            return None
+
+        monkeypatch.setattr(w.ute.ToolBuild, "_end_watch", staticmethod(no_report))
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    stopped = case in ("act_failed", "cards_stopped")
+    # Stopped cards add the fixed line of §12.6 decision 9 after the answer.
+    assert told == w.ute.RUN_FAILED_INLINE + (
+        " " + sandbox_held.ACT_FAILED_LINE if stopped else ""), told
+    _nothing_started(w)
+
+
+@pytest.mark.parametrize("case", ["no_card", "landed_rows", "landed_two_cards"])
+async def test_a_settled_write_run_gets_its_repair(
+        repair: Any, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """SBX-12b1 D5, the control. A failed run that showed no card, or whose
+    rows are all 2xx, gets its repair.
+
+    Mutation: refuse a run with no card, or with more than one card -> red."""
+    w = repair
+
+    def fill(report: Any) -> None:
+        if case == "landed_rows":
+            _landed_two(report)
+        if case == "landed_two_cards":
+            _write_card(report, [_row_result("row-0", 200, LABEL_PATCH, card="a" * 32)],
+                        card="a" * 32)
+            _write_card(report, [_row_result("row-0", 201, LABEL_NOTE, card="b" * 32)],
+                        card="b" * 32)
+
+    _write_world(w, monkeypatch, fill)
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told.startswith("The tool was repaired."), told
+    assert len(w.claims) == 1 and len(w.repairs) == 1
+
+
+async def test_the_write_repair_card_names_the_landed_writes(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12b1 D3. The card of a tool that writes shows the read scopes and
+    the write scopes, fenced, and names each write of the failed run that
+    landed, with its label, fenced. Its text says that the write scopes do
+    not change and that version 2 makes no write during the repair. The card
+    of a tool that only reads keeps its text and shows no write line.
+
+    Mutation: leave the landed list out of ``_repair_card``, or use the read
+    text for a tool that writes -> red."""
+    from acb_common.tool_refusals import data
+
+    w = repair
+    ute = w.ute
+    _write_world(w, monkeypatch, _landed_two)
+    await ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    (card,) = w.cards
+    context = card["context"]
+    assert "Write scopes, which do not change:" in context
+    assert f"- {data('crm:write')}" in context and f"- {data('crm:read')}" in context
+    assert "Writes of the failed run that landed:" in context
+    assert f"- {data(LABEL_PATCH)}" in context and f"- {data(LABEL_NOTE)}" in context
+    assert ute.REPAIR_CARD_SANDBOX_WRITES in context and ute.REPAIR_CARD_SANDBOX not in context
+    assert "makes no write" in ute.REPAIR_CARD_SANDBOX_WRITES
+    assert "write scopes of the tool do not change" in ute.REPAIR_CARD_SANDBOX_WRITES
+    assert data("crm:write") in card["detail"]
+    assert card["fenced"] is True and card["responder"] == ENGINE_MEMBER
+
+
+async def test_the_write_repair_card_with_no_landed_write_and_many(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12b1 D3. A failed run with no card gives a card that says no write
+    landed. A run with more landed writes than ``REPAIR_LANDED_MAX`` gives a
+    card with that many labels and a count of the rest.
+
+    Mutation: drop the cap, or the line for no landed write -> red."""
+    from acb_common.tool_refusals import data
+
+    w = repair
+    ute = w.ute
+    _write_world(w, monkeypatch, None)
+    await ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert "No write of the failed run landed." in w.cards[0]["context"]
+    assert "Writes of the failed run that landed:" not in w.cards[0]["context"]
+    many = ute.REPAIR_LANDED_MAX + 3
+    labels = tuple(f"POST /crm/leads/{{record_id}}/n{i}" for i in range(many))
+    copy = SimpleNamespace(
+        package=SimpleNamespace(read_scopes=("crm:read",), write_scopes=("crm:write",),
+                                lock_lines=0),
+        files={})
+    _title, _detail, context = ute._repair_card(copy, STORED_PKG, 1, "run_exit_code", labels)
+    lines = [ln for ln in context.splitlines() if ln.startswith("- ")]
+    assert f"- {data(labels[ute.REPAIR_LANDED_MAX - 1])}" in lines
+    assert f"- {data(labels[ute.REPAIR_LANDED_MAX])}" not in lines
+    assert "- and 3 more" in lines
+
+
+async def test_a_write_repair_answer_says_no_write_was_made(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12b1 D4. After a repair of a tool that writes, the answer is the
+    fixed text ``REPAIRED_WRITES``. It names version 2, says that no write was
+    made, tells the model to call ``run_tool`` with the ``pkg:`` id, and names
+    the writes that landed with their labels, fenced. The text stays out of
+    ``INLINE_TEXTS`` (SBX-F28): the tuple keeps 7 texts. A tool that only
+    reads keeps ``RAN_INLINE``.
+
+    Mutation: answer ``RAN_INLINE`` for a tool that writes, or add the text to
+    ``INLINE_TEXTS`` -> red."""
+    from acb_common.tool_refusals import data
+
+    w = repair
+    ute = w.ute
+    _write_world(w, monkeypatch, _landed_two)
+    told = await ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    landed = ute.REPAIR_LANDED.format(
+        labels=f"{data(LABEL_PATCH)}, {data(LABEL_NOTE)}")
+    assert told == ute.REPAIRED_WRITES.format(
+        version=2, package=STORED_PKG, result=ute._result_text({"pages": INPUT_MARK}),
+        landed=landed)
+    assert "Version 2 of the package" in told and "no write was made" in told
+    assert f"call run_tool with the package id pkg:{STORED_PKG}" in told
+    assert data(LABEL_PATCH) in told and data(LABEL_NOTE) in told
+    assert told.index("Tell the member") < told.index("call run_tool"), "tell first"
+    assert "A new run of the tool writes again" in told
+    assert told.endswith(ute._result_text({"pages": INPUT_MARK})), "the result ends the text"
+    assert ute.REPAIRED_WRITES not in ute.INLINE_TEXTS and told != ute.RAN_INLINE
+    assert len(ute.INLINE_TEXTS) == 7
+
+
+async def test_a_write_repair_answer_with_no_landed_write(
+        repair: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12b1 D4. A failed run that showed no card made no write, and the
+    answer says so.
+
+    Mutation: name a write that did not land -> red."""
+    w = repair
+    _write_world(w, monkeypatch, None)
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert w.ute.REPAIR_LANDED_NONE in told and "no write was made" in told, told
+
+
+@pytest.mark.parametrize("value, want", [
+    (True, True), (False, False), (1, False), ("true", False), ("yes", False), (None, False)])
+def test_the_write_repair_setting_reads_as_off_unless_true(
+        engine: Any, monkeypatch: pytest.MonkeyPatch, value: Any, want: bool) -> None:  # noqa: F811
+    """SBX-12b1 D6. ``user_tool_repair_writes`` is a platform setting and its
+    default is False. Only the value True reads as on. Any other value reads
+    as off.
+
+    Mutation: read a truthy value as on, or default the field to True -> red."""
+    from acb_common.settings import Settings
+
+    assert Settings.model_fields["user_tool_repair_writes"].default is False
+    monkeypatch.setattr(engine.settings, "user_tool_repair_writes", value, raising=False)
+    assert engine.ute._repair_writes_on() is want
+
+
+@pytest.mark.parametrize("when", ["before_the_run", "while_the_card_waits"])
+async def test_a_write_repair_follows_the_setting(
+        repair: Any, monkeypatch: pytest.MonkeyPatch, when: str) -> None:
+    """SBX-12b1 D6. With ``user_tool_repair_writes`` off, a tool that writes
+    gets no repair, even when its report is clean. A change of the setting
+    while the repair card waits stops the repair before the claim. (A change
+    needs a restart in production, so this holds inside one process.)
+
+    Mutation: drop the check from ``_repair_gates`` -> red. The early return
+    of ``_repair`` is a second layer. Removing it alone stays green, because
+    ``_repair_gates`` refuses next, before the card."""
+    w = repair
+    _write_world(w, monkeypatch, _landed_two, setting=when == "while_the_card_waits")
+    if when == "while_the_card_waits":
+        w.on_card = lambda: monkeypatch.setattr(
+            w.engine.settings, "user_tool_repair_writes", False, raising=False)
+    told = await w.ute.run_tool(f"pkg:{STORED_PKG}", INPUTS_R)
+    assert told == w.ute.RUN_FAILED_INLINE, told
+    assert w.claims == [] and w.repairs == [] and w.sessions == []
+    assert len(w.cards) == (1 if when == "while_the_card_waits" else 0)
+    assert _acquired(w) == 1

@@ -18,6 +18,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import UnsavedMark from "@/components/UnsavedMark";
 import { StatusChip } from "@/components/StatusChip";
 import Tabs from "@/components/Tabs";
+import { useOrgBranding } from "@/components/OrgBrandLockup";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -70,6 +71,7 @@ import LeadPipelinePicker, { PLACE_LOCKED } from "./LeadPipelinePicker";
 import ResultsTab from "./ResultsTab";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
+import LookCard from "./LookCard";
 import { ThankYouMailSection } from "./ThankYouMailCard";
 
 export const LIVE_WORDS = "Anyone with the link can send you a submission.";
@@ -77,6 +79,8 @@ export const CLOSE_WORDS = "Closing is final. The form takes no more answers, an
 export const CLOSED_NOTE = "A closed form cannot open again.";
 export const SAVE_FIRST = "Save or discard your changes first.";
 export const PRIVACY_HINT = "Publish needs this address. The privacy notice tells visitors to write to it.";
+export const NAME_HIDDEN = "Your page shows the headline, not this name.";
+export const NAME_SHOWS = "Visitors read this name until you write a headline.";
 export type StatusAction = "publish" | "pause" | "close";
 const LIVE_ACK_KEY = "crm:forms:live-ack";
 
@@ -132,6 +136,7 @@ export default function FormEditor({
   contactRefused?: boolean;
 }) {
   const uid = useId();
+  const branding = useOrgBranding();
   const initial = useMemo(() => (form ? modelOf(form) : blankModel(lists)), [form, lists]);
   const [baseline, setBaseline] = useState<FormModel>(initial);
   const [model, setModel] = useState<FormModel>(initial);
@@ -277,7 +282,15 @@ export default function FormEditor({
 
   const settings = (
     <div className="space-y-4">
-      <Card title="Name" note="Only you see this name.">
+      <LookCard noLogo={branding !== null && !branding.logo}
+        design={model.design ?? {}}
+        formName={model.name}
+        onChange={(patch) => setModel((m) => patchModel(m, { design: { ...m.design, ...patch } }))}
+      >
+        <IssueLines issues={bySection("look")} />
+      </LookCard>
+
+      <Card title="Name" note={model.design?.headline?.trim() ? NAME_HIDDEN : NAME_SHOWS}>
         <div className="space-y-1 p-4">
           <label htmlFor={`${uid}-name`} className="block text-xs font-medium text-foreground">Form name</label>
           <Input
@@ -688,7 +701,7 @@ export default function FormEditor({
             />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-4">
-            <div className="mx-auto grid max-w-6xl items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
+            <div className="mx-auto grid max-w-6xl items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,28rem)]">
               <div className={mobilePreview ? "hidden lg:block" : ""}>{settings}</div>
               <div className={`${mobilePreview ? "" : "hidden lg:block"} lg:sticky lg:top-0`}>
                 <FormPreview form={model} wording={previewWording} />

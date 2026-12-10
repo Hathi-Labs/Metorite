@@ -17,6 +17,7 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import { statusAccent } from "@/lib/statusAccent";
 
 import { ASK_ADMIN_LINE, RECONNECT_LABEL, reconnectOffer } from "../lib/apiConnect";
+import { linkReconnectOffer } from "../lib/connectGuide";
 import { isLinkRow, linkStateLine } from "../lib/connectorLink";
 import { programName } from "../lib/connectorPairing";
 import {
@@ -89,6 +90,8 @@ export default function ConnectionList({
   canManage = false,
   onApiReconnect,
   reconnecting = null,
+  guideOn = false,
+  onLinkReconnect,
 }: {
   rows: Connection[];
   /** Rows before the filters. Zero means there are none at all. */
@@ -103,6 +106,10 @@ export default function ConnectionList({
   onApiReconnect?: (row: Connection) => void;
   /** The provider whose sign-in starts now. */
   reconnecting?: string | null;
+  /** LCJ-5: the connect guide is on for the org (`connect_guide`, and `link_connectors`). */
+  guideOn?: boolean;
+  /** LCJ-5: open the guide dialog of a link row that needs an admin, on the code step. */
+  onLinkReconnect?: (row: Connection) => void;
   onClearFilters?: () => void;
   rowExtra?: (row: Connection) => ReactNode;
   footer?: ReactNode;
@@ -151,7 +158,9 @@ export default function ConnectionList({
           // as text, so a name with markup in it stays text.
           const actsAs = actsAsLine(row);
           // INT-RECON: outside the row button, because a button holds no button.
-          const offer = reconnectOffer(row, canManage);
+          // LCJ-5: a link row that needs an admin offers the same act, through the guide dialog.
+          const link = isLinkRow(row);
+          const offer = link ? linkReconnectOffer(row, canManage, guideOn) : reconnectOffer(row, canManage);
           return (
             <li key={row.id}>
               <button
@@ -189,7 +198,11 @@ export default function ConnectionList({
                 </span>
               </button>
               {offer ? (
-                <div className="px-4 pb-2.5 pl-11 pt-1" data-api-reconnect={offer}>
+                <div
+                  className="px-4 pb-2.5 pl-11 pt-1"
+                  data-api-reconnect={link ? undefined : offer}
+                  data-link-reconnect={link ? offer : undefined}
+                >
                   {offer === "button" ? (
                     <Button
                       variant="primary"
@@ -197,7 +210,7 @@ export default function ConnectionList({
                       icon="LogIn"
                       loading={reconnecting === row.provider}
                       disabled={reconnecting !== null}
-                      onClick={() => onApiReconnect?.(row)}
+                      onClick={() => (link ? onLinkReconnect?.(row) : onApiReconnect?.(row))}
                     >
                       {RECONNECT_LABEL}
                     </Button>
