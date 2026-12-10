@@ -150,6 +150,7 @@ export function blankModel(lists: Pick<FormsLists, "owners">): FormModel {
     campaign_id: null,
     closes_at: null,
     design: {},
+    landing: null,
     routing: null,
     confirmation_mail: null,
   };
@@ -174,6 +175,8 @@ export function modelOf(form: Form | FormModel): FormModel {
     campaign_id: form.campaign_id ?? null,
     closes_at: form.closes_at ?? null,
     design: form.design ?? {},
+    // No key while landing pages are off: then a save sends none, and the server keeps its page.
+    landing: form.landing,
     routing: form.routing ?? null,
     confirmation_mail: form.confirmation_mail ?? null,
   };
