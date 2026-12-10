@@ -523,6 +523,6 @@ class TestOnARealDatabase:
             [(_to, msg)] = _Smtp.got
             assert _parts(msg) == [("quote.pdf", PDF)]
             assert "<p>The body.</p>" in _words(msg)
-            assert box.server.whole_reads() == 2  # the import, and one read
+            assert box.server.whole_reads() == 1
         finally:
             _purge(promoted.admin_engine, [acc])
