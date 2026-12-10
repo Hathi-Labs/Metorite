@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-10 (`origin/main` at `3ebf0e8883`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-10 (`origin/main` at `3ebf0e8883`).** This is the spec of epic 5929. **FORGE-W3 (task 5992) is built on branch `forgew3-mt-590c596c` (draft pull request, 2026-12-10): `agent_places.py`, `place` on the connections list, the dialog, the session label and the two watcher prompts. Not merged.** FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **The owner approved the shape on 2026-12-10.** The source is the product page `docs/forge/index.html` in claude-hub pull request 14. The words are the owner's, so they sit in a block that the linter does not read.
 

@@ -104,6 +104,13 @@ case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fai
 # mailbox syncs again after a restart.
 gmail_members="$(gmail_connect_members)" || exit 1
 if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; fi
+# The AI Router hop (task 5952): ON only when the metadata says `on`. A
+# missing key is OFF. On a box that is not ACB_ENV=dev the gateway refuses
+# the direct model arm, so the Router is the only way to a model. The hop
+# needs CUSTOMER_CONSOLE_ORG_KEY too: with no key, the gateway is not wired,
+# and each AI call fails as it does with the hop off.
+router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1
+case "${router_serving:-off}" in on) router_serving=true ;; off) router_serving=false ;; *) fail "aroh-router-serving must be on or off" ;; esac
 label="$(deployment_label)"
 env_name="$(acb_env)"
 declare -A var=(
@@ -127,6 +134,7 @@ declare -A var=(
   [EMAIL_GMAIL_CONNECT]="$gmail_connect"
   [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
   [EMAIL_SYNC_ENABLED]="$gmail_connect"
+  [ROUTER_SERVING_ENABLED]="$router_serving"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.

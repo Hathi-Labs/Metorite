@@ -5,6 +5,7 @@
   "description": "Start, read, message, wait for and stop coding agents of any kind on one PC.",
   "type": "module",
   "bin": { "foreman": "./foreman.mjs" },
+  "files": ["foreman.mjs", "src", "README.md"],
   "engines": { "node": ">=20" },
   "scripts": { "test": "node --test test/*.test.mjs" }
 }

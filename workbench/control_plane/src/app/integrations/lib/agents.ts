@@ -160,6 +160,18 @@ export interface AgentConnection {
   last_seen_addr?: string | null;
   /** When that address changed. The new-address mark reads it. Box only. */
   addr_changed_at?: string | null;
+  /** FORGE-W3 (spec §11.4): where this sign-in starts a run. Absent on an old gateway. */
+  place?: AgentPlace | null;
+}
+
+/** The place of one connection, as the server names it. A screen prints it and makes no name of its own. */
+export interface AgentPlace {
+  name: string;
+  detail: string | null;
+  starts: "now" | "when_open" | "offline" | string;
+  starts_text: string;
+  offer: boolean;
+  order: number;
 }
 
 /**

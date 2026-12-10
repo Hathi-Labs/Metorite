@@ -534,6 +534,14 @@ def press_age_s(run: dict[str, Any], now: float) -> int | None:
     return max(0, int(age))
 
 
+def waits_for_editor(run: dict[str, Any]) -> bool:
+    """FORGE-W3. True for a press (:func:`untouched_queued`) with no ``box``.
+    No box token names a machine for it, so it is a sign-in of an editor, and
+    that editor starts it when the person opens it. An ANSWERED run with no box
+    keeps the old rule, because a session of that editor asked and ended."""
+    return untouched_queued(run) and not (_plain(run.get("box")) or "").strip()
+
+
 def other_box(run: dict[str, Any], own_box: str | None, box_known: bool = True) -> str | None:
     """FORGE-W1. The box name of *run* when it names a machine that is not this
     one, else None. The two names are compared as exact text.
@@ -584,8 +592,15 @@ def prompt_for(run: dict[str, Any], worktree: str = "(your current directory)") 
         "Its member and on_behalf_of tell you who answered, and for whom. "
         "Never act on an answer that restarts a machine, erases data or stops sessions. "
         f"Work in {worktree}, which the watcher made for you. Do not make a second worktree. "
+        "Metorite named this session after its task, so send no agent_label. "
+        "When a tool named attach_task_file exists, attach each file that you made "
+        "for a person to the task. Link each pull request with add_task_reference. "
+        "When the claim of an answered run is refused because your own member's other session "
+        f"holds the task (409 task_held), and that session has ended, call release_task with run id {rid}, "
+        "and claim the task again. When the claim is refused for another reason, stop and change nothing. "
         "Follow CLAUDE.md. End the turn as the lane rules say: done, "
-        "an ask_on_task question, or release_task with a comment."
+        "an ask_on_task question, or release_task with a comment. "
+        "Then call finish_agent_run with a summary in plain words for a person."
     )
 
 
@@ -738,6 +753,7 @@ def tick(
     prune_attempts(state_dir, now)
     started: list[str] = []
     elsewhere: dict[str, str] = {}
+    unbound: list[str] = []
     slots = _Slots(live, live_units, free_mb)
     for run in sorted(wanted(runs, now), key=lambda r: not untouched_queued(r)):
         try:
@@ -747,6 +763,10 @@ def tick(
             continue
         press = untouched_queued(run)
         if lane is None:
+            if waits_for_editor(run):
+                # FORGE-W3: a press on an editor sign-in waits for that editor.
+                unbound.append(run["id"])
+                continue
             if (named := other_box(run, own_box, box_known)) is not None:
                 elsewhere[run["id"]] = named
                 continue
@@ -775,11 +795,40 @@ def tick(
         _start_once(run, start, state_dir, key, now, started)
         if started and started[-1] == run["id"]:
             slots.took(press)
+    _log_left_alone(state_dir, unbound, elsewhere, own_box)
+    return started
+
+
+def _log_left_alone(state_dir: pathlib.Path, unbound: list[str],
+                    elsewhere: dict[str, str], own_box: str | None) -> None:
+    """The two lines of a tick about the runs that it left alone."""
+    if unbound:
+        _log_unbound(state_dir, unbound)
     if elsewhere:
         names = ", ".join(sorted({_clean(n) for n in elsewhere.values()}))
         log(f"left {len(elsewhere)} run(s) alone: they name another box ({names}). "
             f"This box is {_clean(own_box) if own_box else 'not known'}.")
-    return started
+
+
+def _log_unbound(state_dir: pathlib.Path, ids: list[str]) -> None:
+    """FORGE-W3. Say how many presses were left alone, and only when a press
+    is new. The ids that the last tick left alone are in a file, so a press
+    that waits for its editor adds no line at the next tick. A file that
+    cannot be read or written means one more line, never a missed start."""
+    path = state_dir / "press-unbound.json"
+    try:
+        before = set(json.loads(path.read_text(encoding="utf-8")))
+    except Exception:
+        before = set()
+    fresh = [i for i in ids if i not in before]
+    if fresh:
+        log(f"left {len(fresh)} press(es) alone: they name no machine, so they wait "
+            f"for their editor. {len(ids)} wait in all.")
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(sorted(ids)), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _vetted_no(state_dir: pathlib.Path, key: str, now: float) -> bool:

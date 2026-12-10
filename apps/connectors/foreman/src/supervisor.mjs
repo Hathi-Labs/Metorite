@@ -13,7 +13,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { readJson, writeJson, testOn } from './store.mjs';
 import { getAdapter } from './adapters.mjs';
-import { scrubEnv, validSessionId } from './safety.mjs';
+import { MODE_ERROR, scrubEnv, validSessionId } from './safety.mjs';
 
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
@@ -84,8 +84,12 @@ function emitWrite(text) {
 
 const res = { sessionId: validSessionId(spec.session) ? spec.session : null, text: '', error: null, limit: null, question: null, done: false };
 let midChunk = false;
+let wrongMode = false;
 /** @param {import('./adapters.mjs').Event} ev */
 function onEvent(ev) {
+  // The agent says in which mode it started. A narrower one can do nothing, and a wider one must not run: end it.
+  if (ev.mode && (ev.mode === 'bypassPermissions' || (spec.mode && ev.mode !== spec.mode))) { res.error = MODE_ERROR; wrongMode = true; emit(`\n[error] ${MODE_ERROR}\n`); killChildTree(); return; }
+  if (wrongMode) return;
   if (validSessionId(ev.sessionId)) res.sessionId = ev.sessionId;
   if (ev.limit) res.limit = ev.limit;
   if (ev.question) { res.question = ev.question; emit(`\n[question] ${ev.question}\n`); }
