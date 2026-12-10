@@ -302,10 +302,10 @@ export interface RunState {
 export const RUNNING_WORD = "Running";
 export const UPDATING_WORD = "Updating…";
 export const STOPPED_WORD = "Stopped";
-export const STOPPED_COMPILE = "The app stopped because its code has a fault. Ask Mira to fix it, then press Restart.";
-export const STOPPED_DEAD = "The app stopped answering. Press Restart to start it again.";
-export const STOPPED_BLANK = "The app drew nothing on the screen. Press Restart, or ask Mira to look.";
-export const STOPPED_FILES = "The app could not start, because its files did not load. Press Restart to try again.";
+export const STOPPED_COMPILE = "The app stopped because its code has a fault, so ask Mira to fix it.";
+export const STOPPED_DEAD = "The app stopped answering, so press Restart to start it again.";
+export const STOPPED_BLANK = "The app drew nothing on the screen, so press Restart or ask Mira to look.";
+export const STOPPED_FILES = "The app could not start because its files did not load.";
 
 /**
  * The state of the app for the bar (task 6001). The page already knows the stage, the compile and the frame, so

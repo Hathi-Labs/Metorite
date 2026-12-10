@@ -54,7 +54,7 @@ describe("the state of the app", () => {
   it("says Stopped with one plain sentence when the compile fails", () => {
     const s = runState({ ...ok, compile: "failed" });
     expect(s).toEqual({ kind: "stopped", label: STOPPED_WORD, reason: STOPPED_COMPILE });
-    expect(STOPPED_COMPILE.split(".").filter(Boolean)).toHaveLength(2);
+    for (const w of [STOPPED_COMPILE, STOPPED_DEAD, STOPPED_BLANK, STOPPED_FILES]) expect(w.split(".").filter(Boolean)).toHaveLength(1);
   });
 
   it("never says Running when the frame is dead or blank, or the files failed", () => {

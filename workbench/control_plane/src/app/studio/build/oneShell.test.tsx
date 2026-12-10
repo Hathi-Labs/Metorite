@@ -126,7 +126,7 @@ describe("the state of the app in the bar (task 6001)", () => {
     const html = draw("failed");
     expect(html).toContain('data-run-state="stopped"');
     expect(html).toContain("data-run-stopped");
-    expect(html).toContain("The app could not start, because its files did not load.");
+    expect(html).toContain("The app could not start because its files did not load.");
     expect(html).toMatch(/>Restart</);
   });
 

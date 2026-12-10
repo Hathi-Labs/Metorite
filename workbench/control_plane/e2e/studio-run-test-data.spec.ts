@@ -45,7 +45,7 @@ export default function Cats({ door }: { door: StudioDataDoor }) {
           </li>
         ))}
       </ul>
-      <Button size="sm" variant="secondary" onClick={async () => { const a = await door.run("workflow:remind", {}); setNote(String(a.message ?? "")); }}>
+      <Button size="sm" variant="secondary" onClick={async () => { const a = await door.run("remind", {}); setNote(String(a.message ?? "")); }}>
         Send reminder
       </Button>
       <p role="status" data-note className="text-sm">{note}</p>
@@ -60,7 +60,7 @@ const OBJECT = {
 };
 const ACTIONS = [
   { id: "list_feeds", uses: "object:feed.list" }, { id: "peek", uses: "object:feed.get" }, { id: "add", uses: "object:feed.create" },
-  { id: "edit", uses: "object:feed.update" }, { id: "drop", uses: "object:feed.delete" },
+  { id: "edit", uses: "object:feed.update" }, { id: "drop", uses: "object:feed.delete" }, { id: "remind", uses: "workflow:remind" },
 ];
 
 /** Screen only: the one real page is the screen. */
@@ -72,13 +72,19 @@ const FRAMED = {
   pages: [{ id: "home", title: "Home", cells: [{ view: "cats" }] }],
 };
 
-async function open(page: Page, manifest: object, liveVersion: number | null = null) {
+/**
+ * `codeFirst` answers the shell read of an org on STUDIO_CODE_FIRST_ORGS. Then the dispatcher vets each action,
+ * the door reshapes a write body, and the frame reports its first paint. Production holds that fact, so both run.
+ */
+async function open(page: Page, manifest: object, liveVersion: number | null = null, codeFirst = false) {
   const seen: { method: string; path: string }[] = [];
   page.on("request", (r: Request) => {
     const p = new URL(r.url()).pathname;
     if (p.startsWith("/api/")) seen.push({ method: r.method(), path: p.replace(/^\/api\//, "") });
   });
   await page.addInitScript(() => localStorage.setItem("cc-sidebar-fold-hints", "99"));
+  await page.route("**/api/auth/me/shell", (r) =>
+    r.fulfill({ json: { preset: null, answered: "skipped", pins: null, known: null, cardOrder: null, newOrder: null, studio_code_first: codeFirst } }));
   await stubApi(page, { "auth/me": ADMIN, health: { gateway: "up" } }, { arrayPaths: /^(notes|chat|agent|apps|agents)\b/ });
   const detail = { package: { name: "Reminds me how", access: "owner", live_version: liveVersion, manifest_hash: "m1", manifest }, objects: [] };
   await page.route(`**/api/studio/packages/${PKG}`, (r) => r.fulfill({ json: detail }));
@@ -94,14 +100,19 @@ async function open(page: Page, manifest: object, liveVersion: number | null = n
 /** The one frame of the screen, with its own text. */
 const screen = (page: Page) => page.frameLocator("[data-stage] iframe").first();
 
-for (const [label, manifest] of [["a screen on its own", SCREEN_ONLY], ["a screen in a page of the app frame", FRAMED]] as const) {
+const CASES = [
+  ["a screen on its own", SCREEN_ONLY, false], ["a screen in a page of the app frame", FRAMED, false],
+  ["a screen on its own, code first", SCREEN_ONLY, true], ["a screen in a page of the app frame, code first", FRAMED, true],
+] as const;
+
+for (const [label, manifest, codeFirst] of CASES) {
   test.describe(`the test data of ${label}`, () => {
     test.skip(!ON, "Set the Studio flags of production (see the header of this file).");
     test.describe.configure({ timeout: 180_000 });
     test.use({ viewport: { width: 1440, height: 900 } });
 
     test("Fed changes the row, nothing goes over the network, and Reset brings it back", async ({ page }) => {
-      const seen = await open(page, manifest);
+      const seen = await open(page, manifest, null, codeFirst);
       const cats = screen(page);
       const row = cats.locator('[data-feed="s2"]');
       await expect(row.locator("[data-state]")).toHaveText("Hungry", { timeout: 90_000 });

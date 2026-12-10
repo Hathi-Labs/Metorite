@@ -53,10 +53,23 @@ const MANIFEST = {
   views: [], pages: [],
 };
 
-async function stub(page: Page, o: { files: Record<string, string>; liveVersion?: number | null; delayFilesMs?: number }) {
+/** The screen sits in a page of the app frame, as a code view (the picture of the owner). */
+const FRAMED = {
+  ...MANIFEST,
+  views: [{ id: "cats", block: "code", screen: "Cats", title: "Cats" }],
+  pages: [{ id: "home", title: "Home", cells: [{ view: "cats" }] }],
+};
+/** Two pages, so the frame keeps its rail and its own bar. */
+const RAILED = {
+  ...MANIFEST,
+  views: [{ id: "cats", block: "code", screen: "Cats", title: "Cats" }, { id: "all", block: "table", object: "feed", title: "All feeds" }],
+  pages: [{ id: "home", title: "Home", cells: [{ view: "cats" }] }, { id: "list", title: "All feeds", cells: [{ view: "all" }] }],
+};
+
+async function stub(page: Page, o: { files: Record<string, string>; liveVersion?: number | null; delayFilesMs?: number; manifest?: object }) {
   await page.addInitScript(() => localStorage.setItem("cc-sidebar-fold-hints", "99"));
   await stubApi(page, { "auth/me": ADMIN, health: { gateway: "up" } }, { arrayPaths: /^(notes|chat|agent|apps|agents)\b/ });
-  const detail = { package: { name: "Reminds me how", access: "owner", live_version: o.liveVersion ?? null, manifest_hash: "m1", manifest: MANIFEST }, objects: [] };
+  const detail = { package: { name: "Reminds me how", access: "owner", live_version: o.liveVersion ?? null, manifest_hash: "m1", manifest: o.manifest ?? MANIFEST }, objects: [] };
   await page.route(`**/api/studio/packages/${PKG}`, (r) => r.fulfill({ json: detail }));
   await page.route(`**/api/studio/packages/${PKG}/connections*`, (r) => r.fulfill({ json: { connections: [] } }));
   await page.route(`**/api/studio/packages/${PKG}/revisions*`, (r) => r.fulfill({ json: { revisions: [], next_before: null } }));
@@ -165,5 +178,46 @@ test.describe("the state of the app in the Studio IDE", () => {
     await page.getByText("The app stopped because").waitFor({ timeout: 90_000 });
     await page.waitForTimeout(800);
     await shot(page, "stopped-dark-390");
+  });
+});
+
+test.describe("before and after: the same surfaces (compare)", () => {
+  test.setTimeout(300_000);
+  const waitRows = async (page: Page) => {
+    await page.frameLocator("[data-stage] iframe").first().getByText("Hungry").first().waitFor({ timeout: 90_000 });
+    await page.waitForTimeout(1_000);
+  };
+
+  test("compare: a screen on its own, dark", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await stub(page, { files: { "screens/Cats.tsx": CATS } });
+    await open(page);
+    await waitRows(page);
+    await shot(page, "compare-screen-dark-1440");
+  });
+
+  test("compare: the screen in the app frame, dark and light", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await stub(page, { files: { "screens/Cats.tsx": CATS }, manifest: FRAMED });
+    await open(page);
+    await waitRows(page);
+    await shot(page, "compare-framed-dark-1440");
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.evaluate(() => { localStorage.setItem("theme", "light"); });
+    await page.reload();
+    await page.locator("[data-one-ide]").waitFor({ timeout: 120_000 });
+    await waitRows(page);
+    await shot(page, "compare-framed-light-1440");
+  });
+
+  test("compare: an app with a rail, dark", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await stub(page, { files: { "screens/Cats.tsx": CATS }, manifest: RAILED });
+    await open(page);
+    await waitRows(page);
+    await shot(page, "compare-rail-dark-1440");
   });
 });
