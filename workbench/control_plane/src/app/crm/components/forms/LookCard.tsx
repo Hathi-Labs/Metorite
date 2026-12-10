@@ -31,8 +31,8 @@ import { SUBMIT_WORD } from "../../lib/forms/previewModel";
 import type { FormDesign, FormLook } from "../../lib/forms/types";
 import { Card } from "../SettingsCards";
 
-/** The colour picker of a browser always has a value. Black stands for "none". */
-const NO_COLOR = `#${"0".repeat(6)}`;
+/** The colour picker of a browser must have a value. Black stands for "none". */
+const NO_COLOR = "#000000";
 
 export const LOOK_NOTE = "What your visitors see. The preview shows each change.";
 export const NO_HEADLINE = "With no headline, visitors read the form name.";

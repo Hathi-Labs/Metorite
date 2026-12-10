@@ -8,7 +8,7 @@ import { BOX_NEEDS_EMAIL, BOX_OFF, NO_NOTICE_YET } from "./ConsentWordingView";
 import { FORM_ERROR_WORDS } from "../../lib/forms/formsErrors";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
 import EmbedTab, { copyText, EmbedCodes, STATUS_LINES } from "./EmbedTab";
-import FormEditor, { CLOSED_NOTE, NAME_SHOWS, PRIVACY_HINT } from "./FormEditor";
+import FormEditor, { CLOSED_NOTE, NAME_HIDDEN, NAME_SHOWS, PRIVACY_HINT } from "./FormEditor";
 import FormPreview, { LOCAL_PREVIEW_NOTE, LocalFormPreview, PageFrame, PREVIEW_LOADING } from "./FormPreview";
 import FormsList, { FORMS_EMPTY } from "./FormsList";
 import LookCard, { NO_HEADLINE } from "./LookCard";
@@ -111,7 +111,7 @@ describe("FormEditor", () => {
     expect(plain.indexOf('aria-label="Look"')).toBeLessThan(plain.indexOf('aria-label="Name"'));
     expect(plain).toContain(NAME_SHOWS);
     const named = html(createElement(FormEditor, { ...editor, form: { ...of("live"), design: { headline: "Get a quote" } } }));
-    expect(named).toContain("Only you see this name.");
+    expect(named).toContain(NAME_HIDDEN);
     expect(named).not.toContain(NAME_SHOWS);
   });
   it("draws a Deal form with the pipeline, the stage and the sentence", () => {

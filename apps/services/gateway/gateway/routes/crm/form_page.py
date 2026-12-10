@@ -5,8 +5,8 @@ Spec: ``project-docs/specs/crm_conversational.md`` "CRM-M10. Forms", its
 FX-19, FX-23, FX-25, FX-30, FX-35, FX-63 and FX-69.
 
 Two callers draw with it. ``routes/crm/public_form.py`` draws the hosted page
-of ``GET /f/{token}``, and ``routes/crm/forms.py`` draws the member preview
-of ``GET /crm/forms/{id}/preview`` with submit off. So the preview is the
+of ``GET /f/{token}``, and ``routes/crm/form_preview.py`` draws the member
+previews with submit off. So the preview is the
 page (Settled point 4).
 
 **The rules of a page.**
@@ -248,8 +248,8 @@ def _head(title: str, nonce: str, design: Mapping[str, Any], *, preview: bool = 
     which has no response header, so the preview says its CSP in a tag too."""
     meta = ""
     if preview:
-        policy = f"default-src 'none'; style-src 'nonce-{nonce}'" + (
-            "; img-src data:" if image else "")
+        policy = (f"default-src 'none'; style-src 'nonce-{nonce}'; base-uri 'none'; "
+                  "form-action 'none'" + ("; img-src data:" if image else ""))
         meta = f'<meta http-equiv="Content-Security-Policy" content="{esc(policy)}">'
     css = form_design.page_css(design, opaque=preview)
     # The button of a preview is off. It keeps its colour, because the member

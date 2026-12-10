@@ -75,6 +75,7 @@ export const CLOSE_WORDS = "Closing is final. The form takes no more answers, an
 export const CLOSED_NOTE = "A closed form cannot open again.";
 export const SAVE_FIRST = "Save or discard your changes first.";
 export const PRIVACY_HINT = "Publish needs this address. The privacy notice tells visitors to write to it.";
+export const NAME_HIDDEN = "Your page shows the headline, not this name.";
 export const NAME_SHOWS = "Visitors read this name until you write a headline.";
 export type StatusAction = "publish" | "pause" | "close";
 const LIVE_ACK_KEY = "crm:forms:live-ack";
@@ -272,7 +273,7 @@ export default function FormEditor({
         <IssueLines issues={bySection("look")} />
       </LookCard>
 
-      <Card title="Name" note={model.design?.headline?.trim() ? "Only you see this name." : NAME_SHOWS}>
+      <Card title="Name" note={model.design?.headline?.trim() ? NAME_HIDDEN : NAME_SHOWS}>
         <div className="space-y-1 p-4">
           <label htmlFor={`${uid}-name`} className="block text-xs font-medium text-foreground">Form name</label>
           <Input
