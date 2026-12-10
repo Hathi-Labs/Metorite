@@ -25,8 +25,9 @@ router:
    the 422. ``GET /crm/mode`` leaves out ``forms``.
 7. A delete is soft: the form leaves each read, the submissions stay, and the
    door row closes. A live form gives 409 ``form_live``.
-8. A stale ``version`` is 409 ``version_conflict``. A change of target after
-   a submission or on a live form is 409 ``form_live`` (FX-15).
+8. A stale ``version`` is 409 ``version_conflict``. A rep cannot move a draft
+   that has an answer (409 ``form_live``), and a CRM admin can (WF-2a). The
+   moves of a live form are in ``test_crm_form_routing_r8.py``.
 9. The save codes: an owner who is no member, a pipeline of company B, a
    stage of another pipeline, a duplicate mapping, an unknown field key, a
    bad field spec, a bad origin, a bad redirect and an unknown target.
@@ -540,7 +541,7 @@ class TestThePatch:
         missing = await _call(ns, rep, "PATCH", f"/forms/{form['id']}", {"name": "X"})
         assert missing.status_code == 422
 
-    async def test_a_target_change_after_a_submission_or_on_a_live_form_is_409(self, ns) -> None:
+    async def test_a_rep_cannot_move_a_draft_that_has_an_answer_and_an_admin_can(self, ns) -> None:
         rep = _rep(ns.org_a)
         pipe = _exec(ns, "INSERT INTO crm_pipelines (organization_id, name, kind) VALUES "
                          "(CAST(:o AS uuid), 'Trade show', 'lead') RETURNING id",
@@ -557,10 +558,14 @@ class TestThePatch:
         assert (res.status_code, _code(res)) == (409, "form_live")
         named = await _call(ns, rep, "PATCH", f"/forms/{draft['id']}", {"version": 2, "name": "Ok"})
         assert named.status_code == 200
+        res = await _call(ns, _admin(ns.org_a), "PATCH", f"/forms/{draft['id']}",
+                          {"version": 3, "lead_pipeline_id": None})
+        assert res.status_code == 200 and res.json()["lead_pipeline_id"] is None
         live = await _live(ns, ns.org_a)
         res = await _call(ns, _admin(ns.org_a), "PATCH", f"/forms/{live['id']}",
-                          {"version": live["version"], "target": "deal", "fields": []})
-        assert (res.status_code, _code(res)) == (409, "form_live")
+                          {"version": live["version"], "target": "deal"})
+        assert (res.status_code, _code(res)) == (422, "unknown_field_key"), \
+            "the questions still save to a lead, and the live form says so"
 
     async def test_new_origins_on_a_live_form_reach_the_door(self, ns) -> None:
         live = await _live(ns, ns.org_a)
