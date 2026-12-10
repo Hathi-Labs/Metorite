@@ -1543,8 +1543,9 @@ export default function AgentChat({
       }
       // The same for an approval card that a replay wrote past. Only the
       // server's list closes it. It leaves with no answer sent, and typed
-      // words never approve it.
-      if (name === APPROVAL_MOVED && value && typeof value === "object" && threadId) {
+      // words never approve it. Not in a room: the list names the cards of
+      // this member only, and the card may ask another one.
+      if (name === APPROVAL_MOVED && value && typeof value === "object" && threadId && !isRoom) {
         const ids = (value as { request_ids?: unknown }).request_ids;
         settleCards(threadId, Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : []);
       }
