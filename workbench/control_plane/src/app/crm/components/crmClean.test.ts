@@ -162,9 +162,9 @@ describe("1c · red means late and nothing else", () => {
 
   it("draws an overdue task red and nothing else red", () => {
     const now = new Date("2026-12-10T10:00:00Z");
-    const late = nextActivityChip({ type: "task", at: "2026-12-01T00:00:00Z", subject: "x", all_day: true }, "open", now);
+    const late = nextActivityChip({ id: "a1", type: "task", at: "2026-12-01T00:00:00Z", subject: "x", all_day: true }, "open", now);
     expect(late?.tone).toBe("danger");
-    const soon = nextActivityChip({ type: "task", at: "2026-12-20T00:00:00Z", subject: "x", all_day: true }, "open", now);
+    const soon = nextActivityChip({ id: "a2", type: "task", at: "2026-12-20T00:00:00Z", subject: "x", all_day: true }, "open", now);
     expect(soon?.tone).not.toBe("danger");
   });
 });

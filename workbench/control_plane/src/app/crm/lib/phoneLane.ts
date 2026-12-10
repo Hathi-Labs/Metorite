@@ -32,7 +32,7 @@ export function laneChoices<T extends PickLane>(
   closed: readonly T[],
   closedName: string
 ): LaneChoice[] {
-  const choices = open.map((lane) => ({
+  const choices: LaneChoice[] = open.map((lane) => ({
     id: lane.status.id,
     label: lane.status.name,
     count: lane.count,
