@@ -10,8 +10,9 @@
  * No other file imports it, so onboarding keeps one frame.
  *
  * Every colour is in the Aroh onboarding block of the brand layer in
- * `globals.css`. This file holds the layout and the two paths of the
- * photograph. The stylesheet picks the path for the colour mode, so the
+ * `globals.css`, under the class `aroh-onboarding`. The `ao-` classes are the
+ * layout, below the layer, with no colour. This file holds the two paths of
+ * the photograph. The stylesheet picks the path for the colour mode, so the
  * browser loads one photograph and the server needs no mode.
  *
  * The photographs are decoration. They carry no text alternative.
@@ -59,7 +60,7 @@ export function ArohOnboardingFrame({
     "--ao-photo-dark": `url("${photos.dark}")`,
   } as CSSProperties;
   return (
-    <div data-aroh-onboarding={scene} className={`ao-frame ${full ? "min-h-dvh" : "min-h-full"}`} style={paths}>
+    <div data-aroh-onboarding={scene} className={`ao-frame aroh-onboarding ${full ? "min-h-dvh" : "min-h-full"}`} style={paths}>
       <div className="ao-photo" aria-hidden="true" />
       <div className="ao-veil" aria-hidden="true" />
       <div className="ao-grid">

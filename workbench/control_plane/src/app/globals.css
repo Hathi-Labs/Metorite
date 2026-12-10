@@ -890,11 +890,14 @@ html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
   --foreground: #f1f5f2;
   --muted-foreground: #a3b3aa;
 }
-/* AROH-ONBOARDING-START ── The Aroh onboarding frame (AROH-10f, task 6050) ──
+/* AROH-ONBOARDING-START ── The colours of the Aroh onboarding frame (AROH-10f, task 6050) ──
    `aroh_look.md` §8.3, decision 11: sign-in, the first-run welcome and the
    organisation set-up take the look of aroh.si. `ArohOnboardingFrame.tsx`
-   renders the `ao-` classes, only in a build with BRAND=aroh. Each rule here
-   starts with `html[data-brand="aroh"]`, so a Metorite page matches nothing.
+   puts `aroh-onboarding` on its root, only in a build with BRAND=aroh.
+
+   This block holds the colours and nothing else. The layout, the pill shape
+   and the motion read these values. They are below the layer (`.ao-frame`),
+   and they hold no colour.
 
    The values are copies. Nothing links aroh.si at run time.
    • Photographs: `public/onboarding/aroh/`, from aroh-web `brand/backgrounds/`.
@@ -908,11 +911,14 @@ html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
      the ghost pill. One main act in a view.
    • Text on a photograph: the veil keeps it at 4.5 : 1 or more.
 
-   The block sets no accent token, so a member's accent still colours the
+   The block sets no shared token, so a member's accent still colours the
    focus ring. Fences: `components/onboarding/arohOnboarding.test.tsx` (the
    contrast on the real pixels, the scope and the tokens) and
    `lib/brandLayer.test.ts`. */
-html[data-brand="aroh"] .ao-frame {
+html[data-brand="aroh"] .aroh-onboarding {
+  --ao-photo: var(--ao-photo-dark);
+  --ao-photo-at: center;
+  --ao-photo-flip: scaleX(-1);
   --ao-ground: #151f11;
   --ao-on-photo: #f1f5f2;
   --ao-veil: linear-gradient(90deg, rgba(5, 12, 5, 0.45), rgba(5, 12, 5, 0.25) 70%);
@@ -939,7 +945,10 @@ html[data-brand="aroh"] .ao-frame {
   --ao-off-line: #263b30;
   --ao-off-seed: #263b30;
 }
-html[data-brand="aroh"].light .ao-frame {
+html[data-brand="aroh"].light .aroh-onboarding {
+  --ao-photo: var(--ao-photo-light);
+  --ao-photo-at: center bottom;
+  --ao-photo-flip: none;
   --ao-ground: #7ccce4;
   --ao-on-photo: #050c05;
   --ao-veil: linear-gradient(90deg, rgba(245, 242, 232, 0.66), rgba(245, 242, 232, 0) 62%);
@@ -967,209 +976,6 @@ html[data-brand="aroh"].light .ao-frame {
   --ao-off-ink: #47683d;
   --ao-off-line: #ccc9c0;
   --ao-off-seed: #ccc9c0;
-}
-/* The ground: one photograph, a veil for the text, and the grid on top. */
-html[data-brand="aroh"] .ao-frame {
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  overflow: hidden;
-  container-type: inline-size;
-  color: var(--ao-on-photo);
-  background: var(--ao-ground);
-}
-html[data-brand="aroh"] .ao-photo {
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  background: var(--ao-photo-dark) center / cover no-repeat;
-  transform: scaleX(-1);
-}
-html[data-brand="aroh"].light .ao-photo {
-  background-image: var(--ao-photo-light);
-  background-position: center bottom;
-  transform: none;
-}
-html[data-brand="aroh"] .ao-veil {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: var(--ao-veil-phone);
-}
-html[data-brand="aroh"] .ao-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  gap: 1.5rem;
-  padding: 1.25rem 1.25rem 2.5rem;
-}
-html[data-brand="aroh"] .ao-brand {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  font-size: 1.25rem;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-}
-html[data-brand="aroh"] .ao-copy {
-  max-width: 34rem;
-  padding-top: 1rem;
-}
-html[data-brand="aroh"] .ao-display {
-  font-size: clamp(1.875rem, 6cqi, 3.25rem);
-  font-weight: 700;
-  letter-spacing: -0.035em;
-  line-height: 1.06;
-  text-wrap: balance;
-}
-html[data-brand="aroh"] .ao-lead {
-  max-width: 44ch;
-  margin-top: 0.75rem;
-  font-size: 1.0625rem;
-  line-height: 1.5;
-}
-/* The glass card. Inside it, the shared tokens take the card's inks, so a
-   field, a label and a note of the form follow with no class of their own. */
-html[data-brand="aroh"] .ao-card {
-  --foreground: var(--ao-ink);
-  --card-foreground: var(--ao-ink);
-  --muted-foreground: var(--ao-ink-2);
-  --border: var(--ao-line);
-  --background: var(--ao-field);
-  justify-self: center;
-  width: 100%;
-  max-width: 30rem;
-  padding: clamp(1.375rem, 3cqi, 2rem);
-  border-radius: 1.75rem;
-  color: var(--ao-ink);
-  background: var(--ao-glass);
-  -webkit-backdrop-filter: blur(22px) saturate(170%);
-  backdrop-filter: blur(22px) saturate(170%);
-  box-shadow: var(--ao-glass-edge), var(--ao-glass-shadow);
-}
-html[data-brand="aroh"] .ao-card a:not(.cc-button) {
-  color: var(--ao-ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-html[data-brand="aroh"] .ao-card input.cc-control,
-html[data-brand="aroh"] .ao-card select.cc-control {
-  height: 3.125rem;
-  border-color: var(--ao-line);
-  border-radius: 0.875rem;
-  font-size: 1rem;
-  color: var(--ao-ink);
-  background: var(--ao-field);
-}
-html[data-brand="aroh"] .ao-card input.cc-control::placeholder {
-  color: var(--ao-ink-2);
-}
-/* The acts. `OnboardingAct` puts `ao-act` on its button, and that button is
-   a pill, 52 px tall. The main act (`data-variant="primary"`) is the forest
-   pill with the seed. Each other act is the ghost pill. Each other button of
-   the card keeps the app's shape. */
-html[data-brand="aroh"] .ao-card .cc-button.ao-act {
-  --button-radius: 999px;
-  gap: 0.75rem;
-  height: 3.25rem;
-  padding: 0 1.5rem;
-  border: 0;
-  font-size: 1rem;
-  font-weight: 500;
-  white-space: nowrap;
-  color: var(--ao-ghost-ink);
-  background: var(--ao-ghost);
-  box-shadow: inset 0 0 0 1px var(--ao-ghost-line);
-  transition:
-    transform 0.5s cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 0.5s cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 0.3s,
-    color 0.3s;
-}
-html[data-brand="aroh"] .ao-card .cc-button.ao-act:hover:not(:disabled) {
-  opacity: 1;
-  color: var(--ao-ghost-ink);
-  background: var(--ao-ghost-hover);
-}
-html[data-brand="aroh"] .ao-card .cc-button.ao-act:active:not(:disabled) {
-  transform: translateY(1px) scale(0.985);
-}
-html[data-brand="aroh"] .ao-card .cc-button.ao-act[data-variant="primary"] {
-  justify-content: space-between;
-  padding: 0 0.5rem 0 1.5rem;
-  color: var(--ao-pill-ink);
-  background: var(--ao-pill);
-  box-shadow: var(--ao-pill-shadow);
-}
-html[data-brand="aroh"] .ao-card .cc-button.ao-act[data-variant="primary"]:hover:not(:disabled) {
-  color: var(--ao-pill-ink);
-  background: var(--ao-pill-hover);
-}
-html[data-brand="aroh"] .ao-card .cc-button.ao-act:disabled {
-  opacity: 1;
-  color: var(--ao-off-ink);
-  background: var(--ao-off);
-  box-shadow: inset 0 0 0 1px var(--ao-off-line);
-}
-html[data-brand="aroh"] .ao-act-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-html[data-brand="aroh"] .ao-seed {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  margin-left: auto;
-  border-radius: 50%;
-  color: var(--ao-seed-ink);
-  background: var(--ao-seed);
-}
-html[data-brand="aroh"] .ao-seed svg {
-  transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
-}
-html[data-brand="aroh"] .ao-card .cc-button.ao-act:hover:not(:disabled) .ao-seed svg {
-  transform: translateX(3px);
-}
-html[data-brand="aroh"] .ao-card .cc-button.ao-act:disabled .ao-seed {
-  color: var(--ao-off-ink);
-  background: var(--ao-off-seed);
-}
-/* Wide: the text sits on the photograph at the left, and the card at the
-   right, as the access section of aroh.si. The frame is the container, so
-   the page inside the app shell follows its own width. */
-@container (min-width: 60rem) {
-  html[data-brand="aroh"] .ao-veil {
-    background: var(--ao-veil);
-  }
-  html[data-brand="aroh"] .ao-grid {
-    grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
-    grid-template-rows: auto 1fr;
-    align-content: stretch;
-    align-items: center;
-    column-gap: clamp(2rem, 6cqi, 6rem);
-    padding: 1.75rem clamp(2rem, 5cqi, 4.5rem) 3.5rem;
-  }
-  html[data-brand="aroh"] .ao-brand {
-    grid-column: 1 / -1;
-  }
-  html[data-brand="aroh"] .ao-copy {
-    padding-top: 0;
-  }
-  html[data-brand="aroh"] .ao-card {
-    justify-self: end;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  html[data-brand="aroh"] .ao-card .cc-button.ao-act,
-  html[data-brand="aroh"] .ao-seed svg {
-    transition: none;
-  }
-  html[data-brand="aroh"] .ao-card .cc-button.ao-act:active:not(:disabled),
-  html[data-brand="aroh"] .ao-card .cc-button.ao-act:hover:not(:disabled) .ao-seed svg {
-    transform: none;
-  }
 }
 /* AROH-ONBOARDING-END */
 /* BRAND-LAYER-END */
@@ -4178,6 +3984,206 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   line-height: 1.55;
   color: var(--rf-ink-2);
 }
+
+/* AROH-ONBOARDING-LAYOUT-START ── The Aroh onboarding frame: layout, shape
+   and motion (AROH-10f, task 6050, `aroh_look.md` §8.3) ──
+   Only `ArohOnboardingFrame.tsx` and `OnboardingAct.tsx` render an `ao-`
+   class, and only in a build with BRAND=aroh. With the default brand no
+   element carries one, so these rules match nothing.
+
+   No rule here holds a colour. Each colour is an `--ao-*` value of the Aroh
+   onboarding block in the brand layer above.
+   Fence: `components/onboarding/arohOnboarding.test.tsx`. */
+/* The ground: one photograph, a veil for the text, and the grid on top. */
+.ao-frame {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  overflow: hidden;
+  container-type: inline-size;
+  color: var(--ao-on-photo);
+  background: var(--ao-ground);
+}
+.ao-photo {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: var(--ao-photo) var(--ao-photo-at) / cover no-repeat;
+  transform: var(--ao-photo-flip);
+}
+.ao-veil {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--ao-veil-phone);
+}
+.ao-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1.5rem;
+  padding: 1.25rem 1.25rem 2.5rem;
+}
+.ao-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  font-size: 1.25rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.ao-copy {
+  max-width: 34rem;
+  padding-top: 1rem;
+}
+.ao-display {
+  font-size: clamp(1.875rem, 6cqi, 3.25rem);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.06;
+  text-wrap: balance;
+}
+.ao-lead {
+  max-width: 44ch;
+  margin-top: 0.75rem;
+  font-size: 1.0625rem;
+  line-height: 1.5;
+}
+/* The glass card. Inside it, the shared tokens take the card's inks, so a
+   field, a label and a note of the form follow with no class of their own. */
+.ao-card {
+  --foreground: var(--ao-ink);
+  --card-foreground: var(--ao-ink);
+  --muted-foreground: var(--ao-ink-2);
+  --border: var(--ao-line);
+  --background: var(--ao-field);
+  justify-self: center;
+  width: 100%;
+  max-width: 30rem;
+  padding: clamp(1.375rem, 3cqi, 2rem);
+  border-radius: 1.75rem;
+  color: var(--ao-ink);
+  background: var(--ao-glass);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+  box-shadow: var(--ao-glass-edge), var(--ao-glass-shadow);
+}
+.ao-card a:not(.cc-button) {
+  color: var(--ao-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ao-card input.cc-control,
+.ao-card select.cc-control {
+  height: 3.125rem;
+  border-color: var(--ao-line);
+  border-radius: 0.875rem;
+  font-size: 1rem;
+  color: var(--ao-ink);
+  background: var(--ao-field);
+}
+.ao-card input.cc-control::placeholder {
+  color: var(--ao-ink-2);
+}
+/* The acts. `OnboardingAct` puts `ao-act` on its button, and that button is
+   a pill, 52 px tall. The main act (`data-variant="primary"`) is the forest
+   pill with the seed. Each other act is the ghost pill. Each other button of
+   the card keeps the app's shape. */
+.ao-card .cc-button.ao-act {
+  --button-radius: 999px;
+  gap: 0.75rem;
+  height: 3.25rem;
+  padding: 0 1.5rem;
+  border: 0;
+  font-size: 1rem;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ao-ghost-ink);
+  background: var(--ao-ghost);
+  box-shadow: inset 0 0 0 1px var(--ao-ghost-line);
+}
+.ao-card .cc-button.ao-act:hover:not(:disabled) {
+  opacity: 1;
+  color: var(--ao-ghost-ink);
+  background: var(--ao-ghost-hover);
+}
+.ao-card .cc-button.ao-act[data-variant="primary"] {
+  justify-content: space-between;
+  padding: 0 0.5rem 0 1.5rem;
+  color: var(--ao-pill-ink);
+  background: var(--ao-pill);
+  box-shadow: var(--ao-pill-shadow);
+}
+.ao-card .cc-button.ao-act[data-variant="primary"]:hover:not(:disabled) {
+  color: var(--ao-pill-ink);
+  background: var(--ao-pill-hover);
+}
+.ao-card .cc-button.ao-act:disabled {
+  opacity: 1;
+  color: var(--ao-off-ink);
+  background: var(--ao-off);
+  box-shadow: inset 0 0 0 1px var(--ao-off-line);
+}
+.ao-act-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ao-seed {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  margin-left: auto;
+  border-radius: 50%;
+  color: var(--ao-seed-ink);
+  background: var(--ao-seed);
+}
+.ao-card .cc-button.ao-act:disabled .ao-seed {
+  color: var(--ao-off-ink);
+  background: var(--ao-off-seed);
+}
+/* Wide: the text sits on the photograph at the left, and the card at the
+   right, as the access section of aroh.si. The frame is the container, so
+   the page inside the app shell follows its own width. */
+@container (min-width: 60rem) {
+  .ao-veil {
+    background: var(--ao-veil);
+  }
+  .ao-grid {
+    grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+    grid-template-rows: auto 1fr;
+    align-content: stretch;
+    align-items: center;
+    column-gap: clamp(2rem, 6cqi, 6rem);
+    padding: 1.75rem clamp(2rem, 5cqi, 4.5rem) 3.5rem;
+  }
+  .ao-brand {
+    grid-column: 1 / -1;
+  }
+  .ao-copy {
+    padding-top: 0;
+  }
+  .ao-card {
+    justify-self: end;
+  }
+}
+/* The motion of aroh.si: the pill presses in, and the arrow moves 3 px on
+   hover. Transform only (`aroh_look.md` §7.2). It is all inside this block,
+   so a member who asked for less motion gets none of it. */
+@media (prefers-reduced-motion: no-preference) {
+  .ao-card .cc-button.ao-act,
+  .ao-seed svg {
+    transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .ao-card .cc-button.ao-act:active:not(:disabled) {
+    transform: translateY(1px) scale(0.985);
+  }
+  .ao-card .cc-button.ao-act:hover:not(:disabled) .ao-seed svg {
+    transform: translateX(3px);
+  }
+}
+/* AROH-ONBOARDING-LAYOUT-END */
 
 /* ── DESIGN REFRESH, stage 8b: the shell and My Day (AROH-8, task 4947) ──
    `layout.tsx` sets `data-refresh` on <html>, `MyDayPage.tsx` sets

@@ -2,8 +2,9 @@
  * AROH-10f (task 6050, `aroh_look.md` §8.3): the Aroh look of onboarding.
  * This is the R7 fence of the slice.
  *
- * 1. The Aroh onboarding block sits in the brand layer of `globals.css`, each
- *    of its rules starts with the brand attribute, and it sets no accent token.
+ * 1. The colours of the frame sit in the brand layer of `globals.css`, under
+ *    the brand attribute. The layout sits below the layer, and it holds no
+ *    colour. Only the two Aroh components render its classes.
  * 2. The glass card and the pill keep the shape of aroh.si.
  * 3. Text on a photograph, and text on the glass card over it, pass 4.5 : 1
  *    on the real pixels, in each scene, each mode and two window sizes.
@@ -19,7 +20,8 @@
  * photograph changed after that.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -40,32 +42,58 @@ const PUBLIC = fileURLToPath(new URL("../../../public", import.meta.url));
 const LAYER = CSS.slice(CSS.indexOf("BRAND-LAYER-START"), CSS.indexOf("BRAND-LAYER-END"));
 const START = "AROH-ONBOARDING-START";
 const END = "AROH-ONBOARDING-END";
-/** The block, with its comments taken out. */
-const BLOCK = CSS.slice(CSS.indexOf(START), CSS.indexOf(END)).replace(/^[\s\S]*?\*\//, "").replace(/\/\*[\s\S]*?\*\//g, "");
+const LAYOUT_START = "AROH-ONBOARDING-LAYOUT-START";
+const LAYOUT_END = "AROH-ONBOARDING-LAYOUT-END";
+/** A block of the stylesheet, with its comments taken out. */
+const blockOf = (start: string, end: string) =>
+  CSS.slice(CSS.indexOf(start), CSS.indexOf(end)).replace(/^[\s\S]*?\*\//, "").replace(/\/\*[\s\S]*?\*\//g, "");
+/** The colours: the block of the brand layer. */
+const COLOURS = blockOf(START, END);
+/** The layout, the shape and the motion: the block below the layer. */
+const LAYOUT = blockOf(LAYOUT_START, LAYOUT_END);
 
 // Built from the attribute name: the brand layer fence lets no other file
 // spell the brand selector.
 const BRAND = `html[${BRAND_ATTRIBUTE}="aroh"]`;
-const HEADS = { light: `${BRAND}.light .ao-frame`, dark: `${BRAND} .ao-frame` } as const;
+const HEADS = { light: `${BRAND}.light .aroh-onboarding`, dark: `${BRAND} .aroh-onboarding` } as const;
 type Mode = keyof typeof HEADS;
 
-/** The custom properties of the first rule whose head is exactly `head`. */
+/** The custom properties of the colour rule whose head is exactly `head`. */
 function tokens(head: string): Record<string, string> {
-  const start = BLOCK.indexOf(`\n${head} {`);
+  const start = COLOURS.indexOf(`\n${head} {`);
   if (start === -1) throw new Error(`no \`${head}\` rule`);
-  const body = BLOCK.slice(BLOCK.indexOf("{", start) + 1, BLOCK.indexOf("}", start));
+  const body = COLOURS.slice(COLOURS.indexOf("{", start) + 1, COLOURS.indexOf("}", start));
   const out: Record<string, string> = {};
   for (const m of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) out[m[1]] = m[2].trim();
   return out;
 }
 
-/** Each rule of the block: its selectors and its body. At-rule lines are dropped. */
-function rules(): { selectors: string[]; body: string }[] {
-  const flat = BLOCK.replace(/@(container|media)[^{]*\{/g, "");
+/** Each rule of a block: its selectors and its body. At-rule lines are dropped. */
+function rules(css: string): { selectors: string[]; body: string }[] {
+  const flat = css.replace(/@(container|media)[^{]*\{/g, "");
   return [...flat.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
     selectors: m[1].split(",").map((s) => s.trim()).filter(Boolean),
     body: m[2],
   }));
+}
+/** The body of the layout rule whose one selector is `selector`. */
+const layoutRule = (selector: string) =>
+  rules(LAYOUT).find((r) => r.selectors.length === 1 && r.selectors[0] === selector)?.body ?? "";
+
+const MOTION = "@media (prefers-reduced-motion: no-preference) {";
+/** The layout block without its motion block, and the motion block alone. It is the last rule. */
+const STILL = LAYOUT.slice(0, LAYOUT.indexOf(MOTION));
+const MOVING = LAYOUT.slice(LAYOUT.indexOf(MOTION));
+
+const AO_CLASS = /\.ao-(frame|photo|veil|grid|brand|copy|display|lead|card|act|act-label|seed)\b/;
+
+/** Each source file of the app that is not a test. */
+function sources(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const path = join(dir, e.name);
+    if (e.isDirectory()) return sources(path);
+    return /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name) ? [path] : [];
+  });
 }
 
 // ── Colour maths, in sRGB as a browser composites ───────────────────────────
@@ -165,33 +193,59 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("1. the Aroh onboarding block stays in the brand layer", () => {
-  it("sits between the brand layer markers, once", () => {
+describe("1. the colours stay in the brand layer, and the layout holds no colour", () => {
+  it("keeps the colour block in the brand layer and the layout block below it, each once", () => {
     expect(LAYER).toContain(START);
     expect(LAYER).toContain(END);
+    expect(LAYER).not.toContain(LAYOUT_START);
     expect(CSS.split(START).length).toBe(2);
+    expect(CSS.split(LAYOUT_START).length).toBe(2);
+    expect(CSS.indexOf(LAYOUT_START)).toBeGreaterThan(CSS.indexOf("BRAND-LAYER-END"));
   });
 
-  it("starts each selector with the brand attribute, so a Metorite page matches nothing", () => {
-    const all = rules();
-    expect(all.length).toBeGreaterThan(20);
-    for (const rule of all) for (const s of rule.selectors) expect(s.startsWith(BRAND), s).toBe(true);
-  });
-
-  it("names only its own classes, the shared button and the shared field", () => {
-    for (const rule of rules()) {
-      for (const s of rule.selectors) expect(s, s).toMatch(/\.ao-(frame|photo|veil|grid|brand|copy|display|lead|card|act|act-label|seed)\b/);
+  it("the colour block is two rules, dark and light, and each sets only its own values", () => {
+    const all = rules(COLOURS);
+    expect(all.map((r) => r.selectors)).toEqual([[HEADS.dark], [HEADS.light]]);
+    for (const rule of all) {
+      const props = [...rule.body.matchAll(/(?<![\w-])([\w-]+)\s*:/g)].map((m) => m[1]);
+      expect(props.length).toBeGreaterThan(20);
+      for (const p of props) expect(p.startsWith("--ao-"), p).toBe(true);
     }
+  });
+
+  it("has the same values in the light and the dark rule", () => {
+    expect(Object.keys(tokens(HEADS.light)).sort()).toEqual(Object.keys(tokens(HEADS.dark)).sort());
+  });
+
+  it("the layout block holds no colour: each one is a value of the colour block", () => {
+    expect(LAYOUT).not.toMatch(/#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|oklch|oklab|color-mix)\(/i);
+    for (const m of LAYOUT.matchAll(/var\((--ao-[\w-]+)\)/g)) {
+      expect(Object.keys(tokens(HEADS.dark)), m[1]).toContain(m[1]);
+    }
+  });
+
+  it("starts each layout selector with an ao- class, so it matches only inside the Aroh frame", () => {
+    const all = rules(LAYOUT);
+    expect(all.length).toBeGreaterThan(20);
+    for (const rule of all) for (const s of rule.selectors) expect(s, s).toMatch(new RegExp(`^${AO_CLASS.source}`));
+  });
+
+  it("only the two Aroh components render an ao- class, so a Metorite page has none", () => {
+    const SRC = fileURLToPath(new URL("../..", import.meta.url));
+    const hits = sources(SRC)
+      .filter((path) => /(?<![\w-])ao-(frame|photo|veil|grid|brand|copy|display|lead|card|act|seed)\b|aroh-onboarding/.test(readFileSync(path, "utf8")))
+      .map((path) => path.slice(SRC.length).replaceAll("\\", "/"))
+      .sort();
+    expect(hits).toEqual(["components/onboarding/ArohOnboardingFrame.tsx", "components/onboarding/OnboardingAct.tsx"]);
+    // Each of the two renders them only behind the brand.
+    expect(read("./OnboardingFrame.tsx")).toMatch(/if \(arohOnboarding\(\)\) \{\s+return \(\s+<ArohOnboardingFrame/);
+    expect(read("./OnboardingAct.tsx")).toMatch(/if \(!arohOnboarding\(\)\) \{\s+return \(\s+<Button \{\.\.\.rest\}/);
   });
 
   it("sets no accent token, so a member's accent still wins", () => {
     for (const t of ["--primary", "--primary-fill", "--primary-foreground", "--primary-text", "--ring", "--sidebar-primary"]) {
-      expect(BLOCK, t).not.toMatch(new RegExp(`${t}\\s*:`));
+      expect(COLOURS + LAYOUT, t).not.toMatch(new RegExp(`${t}\\s*:`));
     }
-  });
-
-  it("has the same tokens in the light and the dark rule", () => {
-    expect(Object.keys(tokens(HEADS.light)).sort()).toEqual(Object.keys(tokens(HEADS.dark)).sort());
   });
 });
 
@@ -203,19 +257,19 @@ describe("2. the glass card and the pill keep the shape of aroh.si", () => {
   });
 
   it("the card blurs 22 px and saturates 170%, in both modes", () => {
-    const card = rules().find((r) => r.selectors.length === 1 && r.selectors[0] === `${BRAND} .ao-card`);
-    expect(card?.body).toMatch(/[^-]backdrop-filter: blur\(22px\) saturate\(170%\);/);
-    expect(card?.body).toMatch(/-webkit-backdrop-filter: blur\(22px\) saturate\(170%\);/);
-    expect(card?.body).toContain("background: var(--ao-glass);");
+    const card = layoutRule(".ao-card");
+    expect(card).toMatch(/[^-]backdrop-filter: blur\(22px\) saturate\(170%\);/);
+    expect(card).toMatch(/-webkit-backdrop-filter: blur\(22px\) saturate\(170%\);/);
+    expect(card).toContain("background: var(--ao-glass);");
   });
 
   it("an act is a pill, 52 px tall, and the main act holds the seed at its right", () => {
-    const act = rules().find((r) => r.selectors[0] === `${BRAND} .ao-card .cc-button.ao-act`);
-    expect(act?.body).toContain("--button-radius: 999px;");
-    expect(act?.body).toContain("height: 3.25rem;");
-    const seed = rules().find((r) => r.selectors[0] === `${BRAND} .ao-seed`);
-    expect(seed?.body).toContain("border-radius: 50%;");
-    expect(seed?.body).toContain("width: 2.25rem;");
+    const act = layoutRule(".ao-card .cc-button.ao-act");
+    expect(act).toContain("--button-radius: 999px;");
+    expect(act).toContain("height: 3.25rem;");
+    const seed = layoutRule(".ao-seed");
+    expect(seed).toContain("border-radius: 50%;");
+    expect(seed).toContain("width: 2.25rem;");
   });
 });
 
@@ -246,13 +300,12 @@ describe("3. text passes 4.5 : 1 on the photographs and on the glass over them",
   });
 
   it("measures each photograph as the stylesheet draws it", () => {
-    const dark = rules().find((r) => r.selectors[0] === `${BRAND} .ao-photo`)?.body ?? "";
-    const light = rules().find((r) => r.selectors[0] === `${BRAND}.light .ao-photo`)?.body ?? "";
+    const photo = layoutRule(".ao-photo");
+    expect(photo).toContain("background: var(--ao-photo) var(--ao-photo-at) / cover no-repeat;");
+    expect(photo).toContain("transform: var(--ao-photo-flip);");
     // Dark: the night field, centred and mirrored. Light: the bottom edge, not mirrored.
-    expect(dark).toContain("center / cover");
-    expect(dark).toContain("transform: scaleX(-1);");
-    expect(light).toContain("background-position: center bottom;");
-    expect(light).toContain("transform: none;");
+    expect(tokens(HEADS.dark)).toMatchObject({ "--ao-photo": "var(--ao-photo-dark)", "--ao-photo-at": "center", "--ao-photo-flip": "scaleX(-1)" });
+    expect(tokens(HEADS.light)).toMatchObject({ "--ao-photo": "var(--ao-photo-light)", "--ao-photo-at": "center bottom", "--ao-photo-flip": "none" });
     expect(pixels.photos.night).toMatchObject({ mirror: true, position: "centre" });
     for (const name of ["sky", "meadow", "aura"] as const) {
       expect(pixels.photos[name]).toMatchObject({ mirror: false, position: "bottom" });
@@ -286,19 +339,24 @@ describe("3. text passes 4.5 : 1 on the photographs and on the glass over them",
 });
 
 describe("4. the motion stops for a member who asked for less", () => {
-  it("turns each transition and each transform of the block off under reduce", () => {
-    const reduce = BLOCK.slice(BLOCK.indexOf("@media (prefers-reduced-motion: reduce)"));
-    expect(reduce).toContain("transition: none;");
-    expect(reduce).toContain("transform: none;");
-    // Each selector that moves is named in the reduce block.
-    const moving = rules().filter((r) => /transition:|transform: translate/.test(r.body) && !/none/.test(r.body));
-    expect(moving.length).toBeGreaterThan(0);
-    for (const rule of moving) for (const s of rule.selectors) expect(reduce, s).toContain(s);
+  it("keeps each transition, and each transform of a hover or a press, in the no-preference block", () => {
+    expect(LAYOUT.split(MOTION).length).toBe(2);
+    expect(COLOURS + STILL).not.toMatch(/(?<![\w-])(animation|transition)(-[\w-]+)?\s*:/);
+    for (const rule of rules(STILL)) {
+      if (rule.selectors.some((s) => /:hover|:active/.test(s))) expect(rule.body, rule.selectors[0]).not.toMatch(/(?<![\w-])transform\s*:/);
+    }
+    expect(MOVING).toMatch(/transform: translateX\(3px\);/);
+    expect(MOVING).toMatch(/transform: translateY\(1px\) scale\(0\.985\);/);
+  });
+
+  it("moves transform only, and never layout", () => {
+    const moved = [...MOVING.matchAll(/transition:\s*([^;]+);/g)].map((m) => m[1].trim().split(/\s+/)[0]);
+    expect(moved.length).toBeGreaterThan(0);
+    for (const p of moved) expect(p).toBe("transform");
   });
 
   it("has no keyframes: nothing in onboarding loops", () => {
-    expect(BLOCK).not.toContain("@keyframes");
-    expect(BLOCK).not.toMatch(/animation\s*:/);
+    expect(COLOURS + LAYOUT).not.toContain("@keyframes");
   });
 });
 
@@ -398,5 +456,6 @@ describe("5. one frame, one control, one main act", () => {
     expect(html).toContain("/onboarding/aroh/night.webp");
     expect(html).toContain("<span>Aroh</span>");
     expect(html).toContain('class="ao-card"');
+    expect(html).toMatch(/class="ao-frame aroh-onboarding min-h-dvh"/);
   });
 });

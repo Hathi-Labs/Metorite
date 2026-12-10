@@ -32,7 +32,8 @@ const WINDOWS = {
   phone: { width: 390, height: 844, columns: 8, rows: 17 },
 };
 
-/** How the stylesheet draws each photograph. Keep it equal to `.ao-photo`. */
+/** How the stylesheet draws each photograph. Keep it equal to the colour block. */
+// `--ao-photo-at` and `--ao-photo-flip` of the colour block say the same.
 const DRAWN = {
   sky: { position: "bottom", mirror: false },
   meadow: { position: "bottom", mirror: false },
