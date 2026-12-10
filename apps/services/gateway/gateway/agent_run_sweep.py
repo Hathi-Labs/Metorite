@@ -375,7 +375,7 @@ _DIGEST_PRUNE_SQL = (
     " SELECT d.id,"
     "        coalesce(jsonb_agg(e ORDER BY e ->> 'seen_activity_at', e ->> 'run_id')"
     "                 FILTER (WHERE EXISTS (SELECT 1 FROM pm_agent_runs r"
-    "                  WHERE r.organization_id = d.organization_id"
+    "                  WHERE r.organization_id = d.organization_id AND r.task_id IS NOT NULL"
     f"                    AND {digest_entry_fits_sql('e', 'r')})),"
     "                 '[]'::jsonb) AS runs,"
     "        count(*) AS was"

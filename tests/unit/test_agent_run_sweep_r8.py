@@ -104,9 +104,10 @@ SW-62, the digest of a backlog (task 5789). ``M`` is the migration
   ``test_d3_five_new_strands_keep_the_nudge_of_each_run``.
 * D2. ``S`` ``run_org``: no digest step (each run gets its first miss).
   ``test_d1_36_candidates_give_one_digest_and_no_nudge``.
-* D3. ``S`` ``_stranded_sql``: no ``NOT in_open_digest_sql`` (the second
-  pass writes a strand for each run).
-  ``test_d2_a_second_pass_writes_nothing_and_one_lease_later_rolls_up``.
+* D3. ``S`` ``_stranded_sql``: no ``NOT in_open_digest_sql``. Five runs
+  left in a digest then read as five new strands, and each gets a bell.
+  ``test_d4_runs_that_move_leave_and_the_digest_closes``. With six or more,
+  the write of the digest reads the rule again, so that write holds alone.
 * D4. ``S`` ``_digest_write_sql``: no ``stranded_clause`` (a working run is
   counted). ``test_d1_36_candidates_give_one_digest_and_no_nudge`` reads the
   write directly with a working run in the ids.
