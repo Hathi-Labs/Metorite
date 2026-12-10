@@ -371,6 +371,18 @@ The carry gets the stranger frame when it matches a stored mail of the member.
 route and the tool layer ask it at each call, so a reload applies at once. The
 flip is WT-5, and it stays OWNER-GATE (`enforcement-flip`, owner-only).
 
+`CHAT_MOVE_ORGS` turns on the move of a typed message to a new chat
+(`chat_organization.md` §7.4, CO-19a). For each listed org,
+`POST /chat/sessions/{id}/continue` takes the body `{"mode": "move"}`, and the
+chat offers Ctrl+Shift+Enter and "Move to a new chat". The move carries nothing
+from the old chat.
+
+`*` lists every org, and the default is empty. Empty means a move answers 404
+and the chat shows no move. Its one reader is
+`acb_common.chat_continue_flag.move_allowed`, and it fails closed. The route and
+`GET /auth/me/shell` ask it at each call, so a reload applies at once. A flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `CHAT_DRAFT_CHOICE_ORGS` turns on the draft choice of the chat (`email_app_master_plan.md`
 §18.13, tasks 3977 and 3978). For each listed org, a trash of a draft in the chat reads
 Drafts first. Each matching draft is a row on the card, and the member picks. The answer

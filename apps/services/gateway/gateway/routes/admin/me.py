@@ -23,6 +23,7 @@ from acb_auth import UserContext, get_current_user
 from acb_auth.permissions import CAPABILITIES
 from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
+from acb_common.chat_continue_flag import move_allowed
 from acb_common.guide_flags import guide_allowed
 from acb_common.studio_flags import code_first_on
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -637,7 +638,7 @@ _SET_BY_MODE = {
 #: tab on an older bundle spreads the whole answer back into its save, so the
 #: PUT drops these before it validates, and never stores them.
 READ_ONLY_ANSWER_KEYS: tuple[str, ...] = (
-    "guide", "module_runs", "skill_offer", "chat_pin", "chat_topics",
+    "guide", "module_runs", "skill_offer", "chat_pin", "chat_topics", "chat_move",
     "agent_lenses", "integrations_catalog", "app_home", "studio_code_first", "studio_logo")
 
 
@@ -698,7 +699,7 @@ def stored_shell(raw: Any, installs: bool = False) -> dict[str, Any]:
 
 
 def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
-    """The layout, and ten facts of the server about the session's org.
+    """The layout, and eleven facts of the server about the session's org.
 
     ``guide`` is true when ``GUIDE_ORGS`` holds it (WS-OB GD-5a).
     ``module_runs`` is true when ``MODULE_RUN_ORGS`` holds it (WS-STU
@@ -722,8 +723,10 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     main's. ``studio_logo`` is true when ``STUDIO_LOGO_ORGS`` and
     ``STUDIO_ORGS`` both hold it (STU-LOGO, task 5588), and the bar of the
     Studio IDE shows the logo menu only then. Off, the bar is main's, with no
-    Generate and no Upload. None of the ten is a fact of the layout, so
-    ``ShellPrefs`` refuses each in a body."""
+    Generate and no Upload. ``chat_move`` is true when ``CHAT_MOVE_ORGS``
+    holds it (WS-CO CO-19a), and the chat offers the move to a new chat only
+    then. None of the eleven is a fact of the layout, so ``ShellPrefs``
+    refuses each in a body."""
     org = getattr(user, "organization_id", None)
     bound = str(org) if org else None
     return {
@@ -733,6 +736,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
         "skill_offer": studio_allowed(bound) and skill_offer_allowed(bound),
         "chat_pin": pin_allowed(bound),
         "chat_topics": topics_allowed(bound),
+        "chat_move": move_allowed(bound),
         "agent_lenses": agent_lenses_allowed(bound),
         "integrations_catalog": integrations_catalog_allowed(bound),
         "app_home": app_home_allowed(bound),
@@ -843,7 +847,8 @@ async def get_my_shell(user: UserContext = Depends(get_current_user)) -> dict[st
     first sign-in question", and a database fault must not ask it again.
     The answer also carries ``guide`` (WS-OB GD-5a), ``module_runs``
     (WS-STU STU-Q15a), ``skill_offer`` (WS-TOF TOF-1d), ``chat_pin``
-    (WS-CO CO-11), ``chat_topics`` (WS-CO CO-2b), ``agent_lenses`` (WS-MCP
+    (WS-CO CO-11), ``chat_topics`` (WS-CO CO-2b), ``chat_move`` (WS-CO
+    CO-19a), ``agent_lenses`` (WS-MCP
     AMR-1), ``integrations_catalog`` (task 4701) and ``app_home`` (AH-1),
     through ``_answer``.
     """

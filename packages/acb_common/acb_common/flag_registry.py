@@ -658,6 +658,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_continue_carry.py.
     chat_continue_orgs: str = ""
 
+    # ── Move a typed message to a new chat (chat_organization.md §7.4, CO-19a) ─
+    #
+    # `chat_move_orgs` lists the organization ids where
+    # `POST /chat/sessions/{id}/continue` takes the body `{"mode": "move"}`,
+    # or `*` for each one. Empty means off, and a move answers 404. The move
+    # carries nothing from the old chat: the browser sends the member's words
+    # and files to the new chat. The one reader is
+    # `acb_common.chat_continue_flag.move_allowed`, and it fails closed. The
+    # name ends in `_orgs`, so a SIGHUP applies a change with no restart
+    # (`docs/flag_reload.md`). A flip on a box is gate `enforcement-flip`.
+    # Fence: tests/unit/test_continue_move.py.
+    chat_move_orgs: str = ""
+
     # ── The chat asks which draft (tasks 3977 and 3978) ──
     #
     # CHAT_DRAFT_CHOICE_ORGS: a comma list of organization ids, or `*`. Empty

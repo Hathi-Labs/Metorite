@@ -237,6 +237,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # a held chat in a fresh chat. It opens a way around a hold, so only the
     # owner writes it (work_plan.md §6 D4).
     "CHAT_CONTINUE_ORGS",
+    # chat_organization.md §7.4 CO-19a: the orgs where a member may move a
+    # typed message to a new chat. It changes the chat of each member, so
+    # only the operator writes it. The `CHAT_` prefix covers it too.
+    "CHAT_MOVE_ORGS",
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",

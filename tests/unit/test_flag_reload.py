@@ -284,6 +284,7 @@ _READERS = {
     "CHAT_CONTINUE_ORGS": ("acb_common.chat_continue_flag", "continue_allowed"),
     "CHAT_GLOSSARY_ORGS": ("gateway.routes.notes.glossary", "chat_glossary_allowed"),
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
+    "CHAT_MOVE_ORGS": ("acb_common.chat_continue_flag", "move_allowed"),
     "CONNECT_GUIDE_ORGS": (
         "gateway.routes.integrations_connections", "connect_guide_allowed",
     ),

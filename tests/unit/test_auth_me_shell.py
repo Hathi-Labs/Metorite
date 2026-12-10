@@ -787,6 +787,60 @@ class TestTheChatPinFlag:
         assert "chat_pin" not in json.loads(params["shell_prefs"])
 
 
+# ── The chat move flag (WS-CO CO-19a, `chat_organization.md` §7.4) ──────────
+
+
+def _chat_move_orgs(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "chat_move_orgs", raw, raising=False)
+
+
+class TestTheChatMoveFlag:
+    """The chat offers the move to a new chat only when the read says
+    `chat_move: true`. `acb_common.chat_continue_flag.move_allowed` is the one
+    reader, and the org is the session's. Mutation: send
+    `continue_allowed(bound)` or `pin_allowed(bound)` as `chat_move` -> red."""
+
+    @pytest.mark.parametrize(("raw", "org", "on"), [
+        ("*", "org-a", True),
+        ("org-b, ORG-A", "org-a", True),
+        ("org-b", "org-a", False),
+        ("", "org-a", False),
+        ("*", None, False),
+    ])
+    def test_the_read_says_chat_move_for_the_session_s_org(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+        raw: str, org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        _chat_move_orgs(monkeypatch, raw)
+        _chat_pin_orgs(monkeypatch, "")
+        monkeypatch.setattr(get_settings(), "chat_continue_orgs", "", raising=False)
+        assert _client(_in_org(org)).get("/auth/me/shell").json()["chat_move"] is on
+
+    def test_the_org_comes_from_the_session_never_the_request(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _chat_move_orgs(monkeypatch, "org-b")
+        res = _client(_in_org("org-a")).get(
+            "/auth/me/shell?organization_id=org-b", headers={"X-Organization-Id": "org-b"},
+        )
+        assert res.json()["chat_move"] is False
+
+    def test_a_save_answers_with_the_flag_and_never_stores_it(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _chat_move_orgs(monkeypatch, "*")
+        body = {"pins": ["/tasks"], "chat_move": False}
+        res = _client(_in_org("org-a")).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        assert res.json()["chat_move"] is True
+        [(_, params)] = _writes(fake)
+        assert "chat_move" not in json.loads(params["shell_prefs"])
+
+
 # ── The chat topics flag (WS-CO CO-2b, `chat_organization.md` §6) ───────────
 
 
@@ -1160,7 +1214,7 @@ class TestTheWrite:
         assert res.status_code == 200
         assert res.json() == {**me.EMPTY_SHELL, "guide": False, "module_runs": False,
                               "skill_offer": False, "chat_pin": False,
-                              "chat_topics": False,
+                              "chat_topics": False, "chat_move": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
@@ -1209,7 +1263,7 @@ class TestTheRead:
         assert res.status_code == 200
         assert res.json() == {**me.EMPTY_SHELL, "guide": False, "module_runs": False,
                               "skill_offer": False, "chat_pin": False,
-                              "chat_topics": False,
+                              "chat_topics": False, "chat_move": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
@@ -1230,7 +1284,7 @@ class TestTheRead:
                         "buddy_hello_at": None, "openOn": None, "guide": False,
                         "module_runs": False,
                         "skill_offer": False, "chat_pin": False,
-                        "chat_topics": False,
+                        "chat_topics": False, "chat_move": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
