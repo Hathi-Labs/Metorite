@@ -3870,6 +3870,8 @@ _PUBLISH_STOPPED = ("The card closed with no approval (Not yet, or no answer in 
 _PUBLISH_HELD_WONT_FIT = ("This chat read outside mail, and the list of changes does not fit on one card, so "
                           "no card was shown and nothing was published. Ask the member to publish it in "
                           "AI Studio, or to ask again in a new chat.")
+_PUBLISH_WONT_FIT = ("The list of changes does not fit on one card, so no card was shown and nothing was "
+                     "published. Ask the member to publish it in AI Studio.")
 _FILES_NO_PLAN_FIRST = ("This new app has no approved plan card, so nothing was saved. Show the plan "
                         "card once with studio_plan, with the manifest and the package_id. Save files "
                         "after the member approves it.")
@@ -5250,7 +5252,7 @@ async def _publish_card(
     fit = studio_publish_card.fit_card(data, CARD_CLIP, manifest_hash=now.hash,
                                        files_hash=now.files_hash, whole=held)
     if fit is None:
-        return _refusal(_PUBLISH_HELD_WONT_FIT if held else _PKG_WONT_FIT, package_id=pid)
+        return _refusal(_PUBLISH_HELD_WONT_FIT if held else _PUBLISH_WONT_FIT, package_id=pid)
     shown, context = fit
     title = studio_publish_card.publish_title(now.manifest.get("name"), version, first=not now.live)
     decision = await _decide(title, shown["effect"], context, plan=shown)

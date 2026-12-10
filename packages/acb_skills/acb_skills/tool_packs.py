@@ -1586,11 +1586,11 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   "(Recommended)" in a label). 2 Draft the manifest with the objects and the code
   view, then save it: the draft gets its package id. 3 For a NEW app, show the
   plan card once, with the package id and one piece {need, source "custom", kind
-  "screen", gap}. An app that is live needs none. 4 Save
+  "screen", gap}. 4 Save
   the screen. 5 Check it, fix each error with a patch, and check again. Say done
   only when the answer is ok. Never say built, live or published before ok:
   ok means the screen drew with data and threw no error. 6 Publish last, once all
-  the edits are done. The publish shows the member its own card.
+  the edits are done.
 - ASK, NEVER GUESS. When a build step needs a product choice that the plan did
   not settle (a field, a rule, who sees what, a calculation), ask it on a
   question card with a recommended option. Group open choices on one card. Never
@@ -1686,9 +1686,9 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - studio_file_save takes the package id, based_on and a list of changes. A
   change is write (path and whole text), patch (path, unique find, replace) or
   delete (path). Send the based_on of your last read or save. If the files
-  changed, read again and redo the change. A save shows no card, and it writes a
-  draft revision that the member can undo. In a chat that read outside mail, the
-  first save of a live app shows one card.
+  changed, read again and redo the change. A save shows no card, but after outside
+  mail the first save of a live app does. It writes a draft revision that the
+  member can undo.
 - When writable is false, or code is off or paused, tell the member what the
   answer says. Do not try again.
 - studio_check_screen gives the result of the browser of the member, which
@@ -1696,7 +1696,6 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   answer is ok. For unchecked, ask the member to open the app in Studio. For
   errors, fix and check again. With 0 rounds left, tell the member the errors.
 - ASK ONCE TO PUBLISH. Show no plan card before a publish, and none for an update.
-  Make no edit after its card.
 - Never name a tool to the member. Say what it does in product words.
 """
 

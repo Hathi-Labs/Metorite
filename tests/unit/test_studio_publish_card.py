@@ -865,7 +865,7 @@ async def test_a_card_that_does_not_fit_publishes_nothing(gw, card, monkeypatch)
     pid = _app(gw)
     monkeypatch.setattr(pc, "fit_card", lambda *a, **k: None)
     out = await st.studio_publish(pid)
-    assert out["ok"] is False and _msg(out) == st._PKG_WONT_FIT and card.shown == [] and gw.posts() == []
+    assert out["ok"] is False and _msg(out) == st._PUBLISH_WONT_FIT and card.shown == [] and gw.posts() == []
 
 
 def test_each_changed_file_counts_in_one_row() -> None:
