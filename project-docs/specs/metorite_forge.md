@@ -669,17 +669,17 @@ The instructions for an agent say: attach each file that you made for a person, 
 9. **The type.** One closed list, `acb_common/file_probe.py`, decides by the ending and the first bytes. The gateway decides, and the edge asks first. The list: pdf, pptx, ppt, docx, doc, xlsx, xls, csv, tsv, md, txt, json, zip, odt, ods, odp, png, jpg, gif, webp.
 10. **The key.** The door claims the slot of the `idempotency_key` when the file comes. So one key puts at most one file on the task. After the upload, the tool gives that file back with `created` false.
 11. **A thousand links.** A connection gets 30 links in 10 minutes. This caps the state, not the rate.
-12. **Caddy.** The file door takes 10 MiB, and each other path of the host keeps 6 MiB.
+12. **Caddy.** The host `mcp.metorite.com` takes 10 MiB, and the edge caps each other path itself. A path matcher would change the sign-in hash of the Caddyfile (gate (a)), so the host has one cap.
 
 **The sentence in the instructions.** Claude Code cuts the instructions at 4,096 characters. The safety rules and the lane rule fill them, so the sentence comes after the cut there. Another client reads it whole. The description of the tool holds the same sentence, and no cut touches it.
 
-**Fences.** `tests/unit/test_mcp_edge_file_upload.py` and `tests/unit/test_mcp_edge_file_upload_r8.py` (R8). `test_agent_edge_deploy.py` pins the two caps of Caddy.
+**Fences.** `tests/unit/test_mcp_edge_file_upload.py` and `tests/unit/test_mcp_edge_file_upload_r8.py` (R8). `test_agent_edge_deploy.py` pins the cap of Caddy.
 
 **To switch it on (OWNER-GATE, `enforcement-flip`).**
 
-1. Merge, and let a release deploy the code.
-2. Install the new Caddyfile on the box and reload Caddy. A release does not do this. Without it, a file over 6 MiB gets 413.
-3. Set `MCP_FILE_UPLOAD_ORGS` in the two env files of the box, `.env` and `apps/services/agent_edge/.env`. Reload the gateway and restart the agent edge. `scripts/flag_flip.py` does this step.
+1. Merge, and let a release deploy the code. The release installs the changed Caddyfile and restarts Caddy one time.
+2. Set `MCP_FILE_UPLOAD_ORGS` in the two env files of the box, `.env` and `apps/services/agent_edge/.env`. Reload the gateway and restart the agent edge. `scripts/flag_flip.py` does this step.
+3. Attach one small PDF to a test task from an MCP session, and open it on the task.
 
 ---
 

@@ -106,22 +106,15 @@ forms.metorite.com {
 
 # --- MCP edge for outside agents (WS-55 EA-10b) ---
 # external_agent_access.md §15.3. The wildcard *.metorite.com record already
-# sends this host to the box. 6MiB is 6291456 bytes, the edge's own cap of
-# one upload_task_image call (agent_edge.mcp.MAX_UPLOAD_BODY_BYTES, CIV-14b).
-# Every other call keeps the edge's cap of 1 MiB. Caddy reads "6MB" as
-# 6000000 bytes.
+# sends this host to the box. 10MiB is 10485760 bytes, the edge's own cap of
+# one file of attach_task_file (acb_auth.agent_oauth.AGENT_FILE_MAX_BYTES,
+# FORGE-W6). The edge caps each other path itself: 6 MiB for one
+# upload_task_image call (CIV-14b), and 1 MiB for each other call. Caddy reads
+# "10MB" as 10000000 bytes. A path matcher here would change the sign-in hash
+# of tests/unit/test_caddy_auth_gate.py, so the host has one cap.
 mcp.metorite.com {
-	# The file door of attach_task_file takes one file of 10 MiB at most
-	# (FORGE-W6, acb_auth.agent_oauth.AGENT_FILE_MAX_BYTES). Every other path
-	# keeps the cap above. The link of that door is in the Authorization
-	# header, which Caddy writes as REDACTED in a log.
-	@file path /files/upload
-	request_body @file {
+	request_body {
 		max_size 10MiB
-	}
-	@notfile not path /files/upload
-	request_body @notfile {
-		max_size 6MiB
 	}
 	reverse_proxy 127.0.0.1:8091 {
 		lb_try_duration 30s

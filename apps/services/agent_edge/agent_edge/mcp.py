@@ -228,8 +228,8 @@ MAX_BODY_BYTES = 1024 * 1024
 #: :data:`UPLOAD_TOOL`: the base64 of a 3.75 MiB image is 5 MiB, and the rest
 #: holds its line breaks and the envelope. A body over :data:`MAX_BODY_BYTES`
 #: must declare its ``Content-Length``, and it must be such a call, or it
-#: gets 413. The ``max_size`` of ``mcp.metorite.com`` in the Caddyfile equals
-#: this cap.
+#: gets 413. The ``max_size`` of ``mcp.metorite.com`` in the Caddyfile is
+#: larger, for the upload door of FORGE-W6 (``agent_edge.file_upload``).
 MAX_UPLOAD_BODY_BYTES = 6 * 1024 * 1024
 
 #: CIV-14b. The most bodies over :data:`MAX_BODY_BYTES` that the edge holds at
