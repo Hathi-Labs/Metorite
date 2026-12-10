@@ -36,8 +36,10 @@ from gateway.team_channels.store import _BOUND_ORG
 
 #: The order of each read of ``team_channel_messages``. Two messages of one
 #: minute can hold one ``sent_at``, because an Android export has no seconds.
-#: The index ``idx_team_channel_messages_newest`` gives this order.
-NEWEST_FIRST = "sent_at DESC, seq DESC"
+#: The index ``idx_team_channel_messages_newest`` gives this order. ``sent_at`` is
+#: NOT NULL here. NULLS FIRST is what DESC means, so the index still fits, and it
+#: says the choice to ``test_order_nulls_last.py``. NULLS LAST would cost a sort.
+NEWEST_FIRST = "sent_at DESC NULLS FIRST, seq DESC"
 
 
 @dataclass(frozen=True)
