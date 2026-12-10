@@ -1222,6 +1222,90 @@ async def test_an_update_saves_a_file_with_no_plan_card(gw: Gateway, card: Card,
     assert card.shown == []
 
 
+def _chat(session: str = "chat-1") -> None:
+    """The run of this frame is of the chat *session*."""
+    bind_artifact_context(no_egress=False, session_id=session)
+
+
+async def test_a_held_chat_asks_once_before_it_changes_a_live_app(gw: Gateway, card: Card, mark: Mark) -> None:
+    """The owner's rule of 2026-12-07: after a chat read outside mail, writes keep their card. The owner's own
+    page of a LIVE app runs the draft files on real records, so the first save shows ONE card for that app in
+    that chat. The approval names no hash, so a later save shows none, though each save moves the files.
+    Mutations: drop the ``_must_ask`` test of ``_save_card`` -> red. Do not write the approval -> red."""
+    gw.live_version, mark.held = 2, True
+    _chat()
+    one = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
+    assert one["ok"] is True and one["decision"] == "approved", one
+    [shown] = card.shown
+    assert shown["title"] == "Change the code of «Site visits» in this chat?"
+    assert "read outside mail" in shown["context"] and "real records" in shown["context"]
+    assert "Write «screens/App.tsx»: new file" in shown["context"]
+    based = one["based_on"]
+    for n in range(3):
+        out = await st.studio_file_save(PID, based, [_write(text=f"{APP}// {n}\n")])
+        assert out["ok"] is True and "decision" not in out, out
+        based = out["based_on"]
+    assert len(card.shown) == 1 and len(gw.puts()) == 4, "one card for four saves"
+    # Another chat has no approval of its own.
+    _chat("chat-2")
+    assert (await st.studio_file_save(PID, based, [_write(text="x\n")]))["ok"] is True
+    assert len(card.shown) == 2
+
+
+@pytest.mark.parametrize("answer,open_,decision", [
+    (False, True, "stopped"), (ask_tools.REVISED, True, "revised"), (False, False, "no_card")])
+async def test_a_held_chat_changes_no_live_app_without_approval(
+    gw: Gateway, card: Card, mark: Mark, answer: Any, open_: bool, decision: str,
+) -> None:
+    """Only ``approved`` saves, and no other answer is kept for the next save."""
+    gw.live_version, mark.held = 2, True
+    _chat()
+    card.answer, card.open = answer, open_
+    for n in (1, 2):
+        out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
+        assert out["ok"] is False and out["decision"] == decision, out
+        assert gw.puts() == [] and len(card.shown) == n
+
+
+@pytest.mark.parametrize("case", ["clear", "not_live"])
+async def test_a_save_that_runs_on_no_real_record_shows_no_card(gw: Gateway, card: Card, mark: Mark, case: str) -> None:
+    """A clear chat saves with no card, and so does a held chat for an app that is not live: the page of that
+    app reads its own sample rows."""
+    _chat()
+    gw.live_version, mark.held = (2, False) if case == "clear" else (None, True)
+    out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
+    assert out["ok"] is True and "decision" not in out and card.shown == [], out
+
+
+@pytest.mark.parametrize("case", ["no_chat", "read_fault", "write_fault", "another_member", "another_app"])
+async def test_an_approval_to_change_a_live_app_reaches_no_further(
+    gw: Gateway, card: Card, mark: Mark, monkeypatch, case: str,
+) -> None:
+    """The key holds the org, the member, the package and the chat. With no chat, and after a fault, each save
+    asks (fail closed). Mutation: drop the member or the package from the key -> red."""
+    gw.live_version, mark.held = 2, True
+    _chat("" if case == "no_chat" else "chat-1")
+
+    async def down(*_a: Any) -> Any:
+        raise ConnectionError("redis is down")
+
+    if case == "read_fault":
+        monkeypatch.setattr(gw.redis, "mget", down)  # type: ignore[attr-defined]
+    if case == "write_fault":
+        monkeypatch.setattr(gw.redis, "setex", down)  # type: ignore[attr-defined]
+    out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write()])
+    assert out["ok"] is True and len(card.shown) == 1, out
+    if case == "another_member":
+        monkeypatch.setattr(st, "_current_user_email", lambda: "ben@acme.test")
+    if case == "another_app":
+        assert await st._chat_code(PID) is True
+        assert await st._chat_code(str(uuid.uuid4())) is False
+        return
+    assert await st._chat_code(PID) is False
+    assert (await st.studio_file_save(PID, out["based_on"], [_write(text="x\n")]))["ok"] is True
+    assert len(card.shown) == 2
+
+
 async def test_a_publish_ends_the_plan_of_a_file_save(gw: Gateway, card_mode: None) -> None:
     """G16b decision D, for an org off the flag: one approval buys one publish, and the drop after the
     publish ends the file saves of that plan too."""

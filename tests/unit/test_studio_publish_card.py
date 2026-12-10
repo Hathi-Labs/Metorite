@@ -597,6 +597,18 @@ async def test_off_the_flag_the_plan_card_is_still_the_approval(gw, card, monkey
     assert (await st.studio_publish(saved["package_id"]))["ok"] and len(card.shown) == 1
 
 
+def test_the_instructions_of_the_agent_order_no_plan_before_a_publish_or_a_save() -> None:
+    """P3 (b). The persona file ordered a plan card before each publish and each file save. Mutation: put one
+    of those lines back -> red."""
+    root = Path(__file__).resolve().parents[2]
+    lines = (root / "apps/agents/agent-studio-builder/instructions.md").read_text(encoding="utf-8").splitlines()
+    orders = [ln for ln in lines if ("plan card" in ln or "`studio_plan`" in ln)
+              and re.search(r"(?i)publish|\bsave", ln) and not re.search(r"(?i)\bno (new )?plan card|never show it", ln)]
+    # The two lines that stay say that a plan may add record actions, and that the logo moves no hash.
+    assert all(ln.startswith(("- When `studio_plan` adds actions", "- The logo does not change", "- The tools add record"))
+               for ln in orders), orders
+
+
 # ── 5. The words ───────────────────────────────────────────────────────────
 
 #: One app that holds each part of a manifest. It need not be a valid one: the builder reads any shape.

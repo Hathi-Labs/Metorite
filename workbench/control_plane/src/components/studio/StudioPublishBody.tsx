@@ -10,7 +10,7 @@
  * Fence: `StudioPublishBody.test.tsx`.
  */
 
-import { More, Section } from "@/components/studio/StudioPlanBody";
+import { Section } from "@/components/studio/StudioPlanBody";
 import { type PublishCard, type PublishRow, rowNote, rowSize } from "@/lib/studio/publishCard";
 
 /** A row of code: the name and what it is, then the lines that changed at the right end. It wraps in a narrow chat. */
@@ -36,7 +36,6 @@ export function StudioPublishBody({ publish }: { publish: PublishCard }) {
           <p className="mb-0.5 font-medium">You approved an earlier version. Since then:</p>
           <ul className="list-disc space-y-0.5 pl-4 marker:text-muted-foreground">
             {publish.since.map((s, i) => <li key={i} className="break-words">{s}</li>)}
-            <More n={publish.sinceMore} />
           </ul>
         </div>
       )}
@@ -46,12 +45,10 @@ export function StudioPublishBody({ publish }: { publish: PublishCard }) {
           {g.rows.some((r) => r.kind !== null) ? (
             <ul className="space-y-0.5">
               {g.rows.map((r, i) => <CodeRow key={i} row={r} />)}
-              <More n={g.more} />
             </ul>
           ) : (
             <ul className="list-disc space-y-0.5 pl-4 marker:text-muted-foreground">
               {g.rows.map((r, i) => <li key={i} className="break-words">{r.text}</li>)}
-              <More n={g.more} />
             </ul>
           )}
         </Section>

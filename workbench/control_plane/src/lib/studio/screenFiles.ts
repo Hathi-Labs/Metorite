@@ -62,9 +62,11 @@ export function screenCacheKey(pkg: string, access: PackageAccess, name: string,
 }
 
 /**
- * The `version` of a screen on the page of a live app: the number of the published version. A version never
- * changes, so one number names one set of files. A save of the draft does not move it, so a member who types
- * in the live app keeps the screen while Mira edits the draft. Null while nothing is live.
+ * The `version` of a screen on the page of a live app: the number of the published version. It says WHEN the
+ * page reads the screen again, and not which files it gets. A viewer reads the files of that version. The
+ * OWNER reads the draft files ({@link screenUrl}), so for the owner one number can stand for many sets of
+ * files: a save of the draft runs on the owner's page at the next read. A save does not move the number, so
+ * a member who types in the live app keeps the screen while Mira edits. Null while nothing is live.
  */
 export function liveScreenVersion(liveVersion: number | undefined): string | null {
   return liveVersion === undefined ? null : `live:${liveVersion}`;

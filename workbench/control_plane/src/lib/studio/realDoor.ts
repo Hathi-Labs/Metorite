@@ -759,7 +759,7 @@ export interface PackageDetail {
   draft?: boolean;
   /**
    * The published version that the answer names: `live_version` for the owner, and `version` (the installed
-   * one) for a viewer. A version never changes, so its number names its files. Absent while nothing is live.
+   * one) for a viewer. Absent while nothing is live. The owner's page draws the DRAFT files, not that version.
    */
   liveVersion?: number;
 }

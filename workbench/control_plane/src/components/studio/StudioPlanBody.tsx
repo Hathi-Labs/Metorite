@@ -26,7 +26,7 @@ export function Section({ title, children, id }: { title: string; children: Reac
   );
 }
 
-export const More = ({ n }: { n: number }) => (n > 0 ? <li className="text-[11px] text-muted-foreground">and {n} more</li> : null);
+const More = ({ n }: { n: number }) => (n > 0 ? <li className="text-[11px] text-muted-foreground">and {n} more</li> : null);
 
 export function StudioPlanBody({ plan }: { plan: PlanCard }) {
   return (

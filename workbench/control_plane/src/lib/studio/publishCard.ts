@@ -4,8 +4,9 @@
  * `studio_publish` shows one card before each publish. Its event carries `plan` with `kind: "publish"`:
  * what changed since the live version, in words (`acb_skills/studio_publish_card.py`, the Python twin that
  * BUILDS it). This module READS it, with no trust: a value of the wrong shape is dropped, a text loses its
- * « » marks, and a list is capped. A payload with no name of the app and no version gives no card here, so
- * the card shows its text (`context`), as a client of before does.
+ * « » marks, and NO row is cut or dropped: a payload with a row or a list past the caps of the server gives
+ * no card here, and so does one with no name of the app. Then the card shows its text (`context`), as a
+ * client of before does. The server sends each row whole, and a long one goes on in the next row.
  *
  * Pure of React. Fence: `publishCard.test.ts` and `StudioPublishBody.test.tsx`.
  */
@@ -19,7 +20,7 @@ export interface PublishRow {
   removed: number;
 }
 
-export interface PublishGroup { id: string; title: string; rows: PublishRow[]; more: number }
+export interface PublishGroup { id: string; title: string; rows: PublishRow[] }
 
 export interface PublishCard {
   app: string;
@@ -29,7 +30,6 @@ export interface PublishCard {
   groups: PublishGroup[];
   /** What changed since the version that the member approved and that did not go live. */
   since: string[];
-  sinceMore: number;
   notes: string;
   /** What the publish does, in one or two sentences. */
   effect: string;
@@ -47,24 +47,28 @@ function text(v: unknown, max = 240): string {
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.min(Math.floor(v), 999_999) : 0);
 const pick = <T extends string>(v: unknown, of: readonly T[]): T | null => of.find((x) => x === v) ?? null;
 
+/** The most characters of a row. The server sends at most 220 (`MAX_ROW_CHARS`), so a longer row is not its own. */
+const MAX_ROW = 400;
+
 function rowOf(raw: unknown): PublishRow | null {
-  if (!isObject(raw) || !text(raw.text)) return null;
+  if (!isObject(raw) || !text(raw.text) || text(raw.text, 100_000).length > MAX_ROW) return null;
   return {
-    text: text(raw.text),
+    text: text(raw.text, MAX_ROW),
     kind: pick(raw.kind, ["screen", "server", "shared"] as const),
     state: pick(raw.state, ["new", "changed", "removed"] as const),
     added: count(raw.added), removed: count(raw.removed),
   };
 }
 
-/** The rows of the server past this count show as "and N more". The server sends at most 30, or each line of "New access". */
-const MAX_ROWS = 200;
+/** The most rows of a list. The whole payload of the server holds at most 40,000 characters, so no list of its own is longer. */
+const MAX_ROWS = 4_000;
 
+/** A group with a row that cannot be read is null, and then the whole card is its text. So no row is lost in silence. */
 function groupOf(raw: unknown): PublishGroup | null {
-  if (!isObject(raw) || !Array.isArray(raw.rows) || !text(raw.title, 80)) return null;
-  const all = raw.rows.map(rowOf).filter((r): r is PublishRow => r !== null);
-  const rows = all.slice(0, MAX_ROWS);
-  return { id: text(raw.id, 40), title: text(raw.title, 80), rows, more: count(raw.more) + (all.length - rows.length) };
+  if (!isObject(raw) || !Array.isArray(raw.rows) || raw.rows.length > MAX_ROWS || !text(raw.title, 80)) return null;
+  const rows = raw.rows.map(rowOf);
+  if (rows.some((r) => r === null)) return null;
+  return { id: text(raw.id, 40), title: text(raw.title, 80), rows: rows as PublishRow[] };
 }
 
 /** The publish card of a `confirmation_requested` event, or undefined when it holds none that a card can draw. */
@@ -75,13 +79,13 @@ export function publishFromEvent(raw: unknown): PublishCard | undefined {
   // A group that cannot be read would hide a change. Then the card shows its text, which holds every change.
   const groups = Array.isArray(raw.groups) ? raw.groups.map(groupOf) : null;
   if (!app || version < 1 || groups === null || groups.some((g) => g === null)) return undefined;
-  const since = Array.isArray(raw.since) ? raw.since.map((s) => text(s)).filter(Boolean) : [];
+  const since = raw.since === undefined ? [] : Array.isArray(raw.since) && raw.since.length <= MAX_ROWS ? raw.since.map((s) => text(s, 100_000)) : null;
+  if (since === null || since.some((s) => !s || s.length > MAX_ROW)) return undefined;
   return {
     app, version,
     replaces: count(raw.replaces) || null,
     groups: (groups as PublishGroup[]).filter((g) => g.rows.length > 0),
-    since: since.slice(0, MAX_ROWS),
-    sinceMore: count(raw.since_more) + Math.max(0, since.length - MAX_ROWS),
+    since,
     notes: text(raw.notes, 2_000),
     effect: text(raw.effect, 400),
   };
@@ -98,10 +102,11 @@ export function rowNote(r: PublishRow): string {
   return r.kind === "screen" ? "" : noun;
 }
 
-/** The size of the change of a row of code: "40 lines added, 12 removed". Empty when it has none. */
+/** The size of the change of a row of code: "40 lines added, 12 removed". A file whose lines only moved says "changed". */
 export function rowSize(r: PublishRow): string {
   if (r.kind === null || r.state === "removed") return "";
   if (r.added && r.removed) return `${lines(r.added)} added, ${r.removed} removed`;
   if (r.added) return `${lines(r.added)} added`;
-  return r.removed ? `${lines(r.removed)} removed` : "";
+  if (r.removed) return `${lines(r.removed)} removed`;
+  return r.state === "changed" ? "changed" : "";
 }

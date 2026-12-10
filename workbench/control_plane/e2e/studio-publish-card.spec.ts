@@ -41,19 +41,19 @@ export default function Screen() {
 const PLAN = {
   kind: "publish", app: "STL cost calculator", version: 3, replaces: 2,
   groups: [
-    { id: "code", title: "Screens and code", more: 0, rows: [
+    { id: "code", title: "Screens and code", rows: [
       { text: "Calculator", kind: "screen", state: "changed", added: 42, removed: 12 },
       { text: "Price history", kind: "screen", state: "new", added: 118, removed: 0 },
       { text: "Cost", kind: "server", state: "changed", added: 9, removed: 3 },
       { text: "lib/price.ts", kind: "shared", state: "changed", added: 2, removed: 2 }] },
-    { id: "pages", title: "Pages and views", more: 0, rows: [{ text: "New page: Price history" }] },
-    { id: "data", title: "Data it keeps", more: 0, rows: [{ text: "Estimates: new field Discount" }] },
-    { id: "actions", title: "What it can do", more: 0, rows: [{ text: "New: Send the quote" }] },
-    { id: "access", title: "New access", more: 0, rows: [
+    { id: "pages", title: "Pages and views", rows: [{ text: "New page: Price history" }] },
+    { id: "data", title: "Data it keeps", rows: [{ text: "Estimates: new field Discount" }] },
+    { id: "actions", title: "What it can do", rows: [{ text: "New: Send the quote" }] },
+    { id: "access", title: "New access", rows: [
       { text: "Sends through Gmail (send)" }, { text: "Connects to Gmail with one shared account. It asks for: send" }] },
-    { id: "libraries", title: "New libraries", more: 0, rows: [{ text: "three" }] },
+    { id: "libraries", title: "New libraries", rows: [{ text: "three" }] },
   ],
-  since: ["Price history: the screen changed"], since_more: 0, notes: "",
+  since: ["Price history: the screen changed"], notes: "",
   effect: "This replaces version 2. A table or a field that is live cannot be removed later.",
 };
 

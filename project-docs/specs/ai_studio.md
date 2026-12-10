@@ -627,7 +627,7 @@ The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of fil
 | When | What the member sees |
 |---|---|
 | A new app starts | ONE plan card. Approve starts the build and publishes nothing |
-| Mira saves a draft | No card. A chat that read outside mail keeps the card of `studio_save` (D169) |
+| Mira saves a draft | No card. A chat that read outside mail keeps the card of `studio_save` (D169). There, the first file save of a live app shows one card too |
 | An app that is live changes | No plan card |
 | Mira publishes, with the edits and the check done | ONE publish card, from `studio_publish` itself |
 
@@ -635,7 +635,7 @@ The publish card asks "Publish version 3 of STL cost calculator?", with Publish 
 
 The approval binds the exact draft: the hash of the manifest and the hash of the files. A draft that changes after the card is not published. The next card then starts with "You approved an earlier version. Since then". The design and the fences are in `ai_studio_rows/G16.md`, "The publish card".
 
-**The open app page follows a publish.** The screen of a live app is keyed by the published version. A publish from the chat or the IDE reads it again, with no reload. A save of the draft does not, so a member who types in the app keeps the screen. Fences: `AppFrame.test.ts`, `screenFiles.test.ts` and `assistantWrites.test.ts`.
+**The open app page follows a publish.** The screen of a live app is keyed by the published version. A publish from the chat or the IDE reads it again, with no reload. A save of the draft does not, so a member who types in the app keeps the screen. But the page of the OWNER draws the draft files, on the real records, so the next read of that page runs the saved code. A viewer reads the published version. Fences: `AppFrame.test.ts`, `screenFiles.test.ts` and `assistantWrites.test.ts`.
 
 **Code in the IDE (D202.1).** The owner's goal of 2026-11-08 makes the IDE a full web IDE. Blocks stay first, and code files become a first-class part. The D193 route, layout and dock stay as they are.
 

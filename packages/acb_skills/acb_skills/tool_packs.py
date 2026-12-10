@@ -1685,7 +1685,8 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   change is write (path and whole text), patch (path, unique find, replace) or
   delete (path). Send the based_on of your last read or save. If the files
   changed, read again and redo the change. A save shows no card, and it writes a
-  draft revision that the member can undo.
+  draft revision that the member can undo. In a chat that read outside mail, the
+  first save of a live app shows one card.
 - When writable is false, or code is off or paused, tell the member what the
   answer says. Do not try again.
 - studio_check_screen gives the result of the browser of the member, which
@@ -1693,7 +1694,7 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   answer is ok. For unchecked, ask the member to open the app in Studio. For
   errors, fix and check again. With 0 rounds left, tell the member the errors.
 - ASK ONCE TO PUBLISH. Show no plan card before a publish, and none for an update.
-  The publish card says what changed, and it waits. Make no edit after it.
+  Make no edit after its card.
 - Never name a tool to the member. Say what it does in product words.
 """
 

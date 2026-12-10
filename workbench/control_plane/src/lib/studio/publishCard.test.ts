@@ -59,10 +59,17 @@ describe("publishFromEvent", () => {
     expect(card.context).toContain("Screens and code");
   });
 
-  it("counts the rows past the cap", () => {
-    const rows = Array.from({ length: 250 }, (_, i) => ({ text: `row ${i}` }));
-    const [g] = publishFromEvent({ ...SHARED.card, groups: [{ id: "a", title: "T", rows, more: 4 }] })!.groups;
-    expect([g.rows.length, g.more]).toEqual([200, 54]);
+  // Review of PR 4257: a row of "New access" must never hide. Mutation: cut or drop a row in `rowOf` -> red.
+  it("shows every row whole, or it draws the text card", () => {
+    const groups = (rows: unknown[]) => [{ id: "access", title: "New access", rows }];
+    const rows = Array.from({ length: 900 }, (_, i) => ({ text: `${"s".repeat(210)} ${i}` }));
+    const [g] = publishFromEvent({ ...SHARED.card, groups: groups(rows) })!.groups;
+    expect(g.rows.map((r) => r.text)).toEqual(rows.map((r) => r.text));
+    for (const bad of [{ text: "s".repeat(401) }, { text: "" }, { nope: 1 }, "x"]) {
+      expect(publishFromEvent({ ...SHARED.card, groups: groups([{ text: "a" }, bad]) })).toBeUndefined();
+    }
+    expect(publishFromEvent({ ...SHARED.card, since: ["s".repeat(401)] })).toBeUndefined();
+    expect(publishFromEvent({ ...SHARED.card, since: "x" })).toBeUndefined();
   });
 });
 
@@ -81,6 +88,7 @@ describe("a row of code", () => {
     expect(rowSize(row("screen", "new", 1))).toBe("1 line added");
     expect(rowSize(row("screen", "changed", 0, 3))).toBe("3 lines removed");
     expect(rowSize(row("screen", "removed", 0, 3))).toBe("");
+    expect(rowSize(row("screen", "changed"))).toBe("changed");
     expect(rowSize(row(null, null, 5))).toBe("");
   });
 });
