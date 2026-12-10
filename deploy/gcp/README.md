@@ -38,7 +38,7 @@ meeting bot, Reach and the workflow scheduler are OFF.
 | `deploy.sh` | The VM, as root | Redis, `uv sync`, the databases, the builds, the services, the seed |
 | `db_init.sh` | The VM, as `acb` | The steps of `build_database` in `dev_up.sh`, over libpq |
 | `units/` | The VM | The metadata guard, and four drop-ins for the Hostinger units |
-| `caddy/Caddyfile.template` | The VM | Four hosts: `app.`, `api.`, `operator.` and `mcp.` |
+| `caddy/Caddyfile.template` | The VM | Five hosts: `app.`, `api.`, `operator.`, `mcp.` and `forms.` (`/f/*` only) |
 | `env/*.template` | The VM | The env files, with placeholders and no value of a secret |
 
 The VM installs the Hostinger unit files as they are. A GCP drop-in
@@ -294,7 +294,7 @@ Task 4257 holds the describe output of each resource.
 
 | Setting | Production |
 |---|---|
-| Hosts | `app.aroh.si`, `api.aroh.si`, `operator.aroh.si`, `mcp.aroh.si`, on the static IP `aroh-prod-ip` |
+| Hosts | `app.aroh.si`, `api.aroh.si`, `operator.aroh.si`, `mcp.aroh.si`, `forms.aroh.si`, on the static IP `aroh-prod-ip`. The forms host serves only after its DNS record exists |
 | Network | `aroh-prod-vpc`, subnet `aroh-prod` (`10.44.0.0/20`), Cloud NAT `aroh-prod-nat` |
 | Database | `aroh-sql-prod`, through the PSC endpoint `aroh-sql-prod-psc` (`10.44.0.10`) |
 | Secrets | `aroh-prod-*` in `aroh-prod`. `sa-aroh-prod` reads them through its project role |
@@ -321,7 +321,8 @@ Task 4257 holds the describe output of each resource.
    deploys the same commit again, and never a newer one.
 6. Check that the four host names resolve to the static IP:
    `getent hosts app.aroh.si api.aroh.si operator.aroh.si mcp.aroh.si`. Caddy needs this
-   for its certificates.
+   for its certificates. `forms.aroh.si` can come later. Until its record
+   exists, Caddy retries its certificate, and the other hosts still serve.
 7. Start the VM on purpose:
    `gcloud compute instances start aroh-prod-1 --zone=asia-south1-a --project=aroh-prod`.
    The first boot deploys. A later deploy is

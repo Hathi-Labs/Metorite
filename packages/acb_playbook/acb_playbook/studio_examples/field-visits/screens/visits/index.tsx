@@ -98,6 +98,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           <CardContent>
             <DataTable
               pageSize={10}
+              filterable
               searchPlaceholder="Search visits"
               onRowClick={(row) => edit(row as unknown as Visit)}
               columns={[
