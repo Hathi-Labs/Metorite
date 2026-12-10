@@ -114,7 +114,13 @@ export default function StageTidyCard({
             resolved={!open.some((t) => t.id === tidy.id)}
             counts={counts}
             busy={saving}
-            onApplied={() => setApplied((a) => ({ ...a, [tidy.id]: tidy }))}
+            onKeep={() => setApplied((a) => ({ ...a, [tidy.id]: tidy }))}
+            onDrop={() =>
+              setApplied((a) => {
+                const { [tidy.id]: _gone, ...rest } = a;
+                return rest;
+              })
+            }
             onLater={() => {
               writeLater(scope, tidy.id);
               setLater(readLater(scope));
@@ -131,7 +137,8 @@ function TidyRow({
   resolved,
   counts,
   busy,
-  onApplied,
+  onKeep,
+  onDrop,
   onLater,
 }: {
   tidy: Tidy;
@@ -139,7 +146,13 @@ function TidyRow({
   resolved: boolean;
   counts: Record<string, number | undefined>;
   busy: boolean;
-  onApplied: () => void;
+  /**
+   * A write starts: keep the row. The re-read after the write drops the
+   * proposal from the list, and a row that goes would take its Undo with it.
+   */
+  onKeep: () => void;
+  /** The write failed, so the proposal stands and the row is not "done". */
+  onDrop: () => void;
   onLater: () => void;
 }) {
   const save = useAction();
@@ -148,8 +161,9 @@ function TidyRow({
   const running = busy || save.phase === "running";
   async function apply() {
     if (tidy.kind === "alike") return setRenaming(true);
+    onKeep();
     const done = await save.run(tidySpec({ tidy, write: settingsWrite }));
-    if (done.status === "done") onApplied();
+    if (done.status === "failed") onDrop();
   }
   return (
     <li className="space-y-2 px-4 py-3" data-tidy={tidy.kind} data-resolved={resolved ? "" : undefined}>
@@ -173,7 +187,8 @@ function TidyRow({
           tidy={renaming ? tidy : null}
           save={save}
           onClose={() => setRenaming(false)}
-          onApplied={onApplied}
+          onKeep={onKeep}
+          onDrop={onDrop}
         />
       ) : null}
     </li>
@@ -184,12 +199,14 @@ function RenameDialog({
   tidy,
   save,
   onClose,
-  onApplied,
+  onKeep,
+  onDrop,
 }: {
   tidy: Extract<Tidy, { kind: "alike" }> | null;
   save: ReturnType<typeof useAction>;
   onClose: () => void;
-  onApplied: () => void;
+  onKeep: () => void;
+  onDrop: () => void;
 }) {
   const [name, setName] = useState("");
   useEffect(() => setName(tidy?.status.name ?? ""), [tidy]);
@@ -213,6 +230,7 @@ function RenameDialog({
               size="sm"
               disabled={!ok || save.phase === "running"}
               onClick={async () => {
+                onKeep();
                 const done = await save.run(
                   renameStageSpec({
                     kind: tidy.entity,
@@ -222,10 +240,8 @@ function RenameDialog({
                     write: settingsWrite,
                   })
                 );
-                if (done.status === "done") {
-                  onApplied();
-                  onClose();
-                }
+                if (done.status === "done") onClose();
+                else if (done.status === "failed") onDrop();
               }}
             >
               Save name
