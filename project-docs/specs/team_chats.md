@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is in PR 4306. Nothing else is built.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is in PR 4306. TC-2a (task 6036) is built dark: migration 689, fence `tests/unit/test_team_chats_r8.py`. Nothing else is built.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
 **What it is.** A company keeps the messages of its work groups in Metorite. A named person asks the AI chat about a group, and gets the few things that need a person. WhatsApp groups come first. Slack and Teams use the same store later.
 
@@ -100,13 +100,13 @@ Three new tables. Each has FORCE ROW LEVEL SECURITY, on the pattern of migration
 
 The index is `(organization_id, channel_id, sent_at DESC, id)`.
 
-**`team_channel_readers`**, one row for each named person: the org, the channel, `user_id` (references `app_user` `ON DELETE CASCADE`), `added_by` and `added_at`. The key is `(organization_id, channel_id, user_id)`. A member purge removes the row. `_CREDENTIAL_CASCADES` of `members.py` lists it.
+**`team_channel_readers`**, one row for each named person: the org, the channel, `user_id` (references `app_user` `ON DELETE CASCADE`), `added_by` and `added_at`. The key is `(organization_id, channel_id, user_id)`. A member purge removes the row. `_PURGE_DELETES` of `members.py` lists it.
 
 **`team_channel_imports`**, one row for each file: `id`, the org, the channel, `imported_by`, `tz`, the counts `read`, `added`, `skipped` and `too_old`, the first and last `sent_at`, and `created_at`. The page shows what the history covers from it.
 
 **`team_channels.keep_days`**, a nullable `int`. NULL means "until I remove the group". A new row of this spec sets 365.
 
-**The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days` and `archive_channel`.
+**The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days`, `set_readers` and `archive_channel`. `ingest.record_import` writes the row of an import.
 
 - **No policy row.** This spec writes no `team_channel_policies` row. A policy rebinds a group for posts, and it must never open the history.
 - **Remove a group.** One transaction deletes its messages, its imports and its readers, and archives the channel.
@@ -197,7 +197,7 @@ The tag, the answer in the group and the confirm stay on CH-TEAM and FO-76 (rung
 
 ### 7.1 TC-2a, done when
 
-Fence: `tests/unit/test_team_chats_r8.py` (planned), R8, with two members and a second org.
+Fence: `tests/unit/test_team_chats_r8.py`, R8, with two members and a second org.
 
 1. `create_channel` makes a WhatsApp group record with an `import:` id, a period and the readers. An unknown reader, a reader who is not active, and no reader at all each give a typed error.
 2. `ingest_messages` adds each message once. The same batch again adds nothing.

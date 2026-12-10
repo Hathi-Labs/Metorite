@@ -768,6 +768,11 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
                 "user_id = CAST(:uid AS uuid)"),
     _PersonRows("group_memberships", "org_group_member",
                 "user_id = CAST(:uid AS uuid)"),
+    # TC-2a (team_chats.md §3): the team chats that an admin named the member
+    # for. The table cascades from `app_user` too. The messages stay, because
+    # the history of a group belongs to the org.
+    _PersonRows("team_chat_readers", "team_channel_readers",
+                "user_id = CAST(:uid AS uuid)"),
     # Access grants keyed by address. `chat_session_participant.subject` and
     # `app_grants.subject` share one vocabulary (email | group:<slug> | org),
     # so an address matches exactly the person's own rows.
@@ -1475,6 +1480,11 @@ async def purge_member_rows(
     # writer of the dataset store. It reads no flag.
     from gateway.datasets import store as datasets_store
     await datasets_store.purge_member(db, org_id, addr)
+    # TC-2a (team_chats.md §3): each import of a team chat that the member made
+    # stays, with its messages, and it names the member no more. The readers
+    # went above (`team_chat_readers`).
+    from gateway.team_channels import ingest as team_chats
+    await team_chats.forget_importer(db, addr)
     if knowledge_revokes is not None:
         knowledge_revokes.extend(revokes)
     # WS-63 PZ-9: the settings row went above, so the executor must read the

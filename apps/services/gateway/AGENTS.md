@@ -1120,6 +1120,9 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - FO-43b (migration 649): `policy.py` is the ONE writer of `team_channel_policies`. The routes of `routes/admin/team_channel_policy.py` hold no SQL, and they answer 404 while `TEAM_CHANNELS_ORGS` does not hold the org. `flags.team_channels_allowed` is the one reader of the flag.
    - ⚠️ `group_read.bound_group_read` is the ONE read of a bound group. It reads no member, so `data:org:read` never widens it. CH-TEAM-1b reuses it, and keeps no copy.
    - A save locks the `org_group` row `FOR NO KEY UPDATE`. The channel case of `assert_group_rule_gate` locks the same row after the org row, then reads the policies. Fence: `test_team_channel_policy_r8.py` (R8 and hermetic).
+   - **Team chats, the history of a group** (TC-2a, `team_chats.md`, migration 689), dark behind `TEAM_CHATS_ORGS` (`flags.team_chats_allowed`). `store.py` is the ONE writer of `team_channels` and of `team_channel_readers`. `ingest.py` is the ONE writer of `team_channel_messages` and of `team_channel_imports`. No route calls them yet.
+   - ⚠️ `chat_read.readable_channels` is the ONE read rule of the history: an active member, an active channel and a reader row that names the person. No role, no `data:org:read`, no group and no policy widens it (D-TCH-3). Ask it on each call, and keep no copy.
+   - ⚠️ `ingest_messages` commits nothing, because the caller owns the one transaction. It logs counts and ids only. A database error holds the text of the messages, so it raises `IngestError` with no link to that error. Fence: `test_team_chats_r8.py` (R8 and hermetic).
 
 ## Work Guidance
 

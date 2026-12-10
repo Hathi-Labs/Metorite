@@ -711,6 +711,7 @@
       "tests/unit/test_team_channel_audience.py",
       "tests/unit/test_team_channel_policy_r8.py",
       "tests/unit/test_team_channel_readback_r8.py",
+      "tests/unit/test_team_chats_r8.py",
       "tests/unit/test_team_scope_isolation_r8.py",
       "tests/unit/test_teams_read_model_r8.py",
       "tests/unit/test_tenant_ladder_ledger_r8.py",

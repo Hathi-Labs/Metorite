@@ -1836,6 +1836,15 @@ Its one reader is `gateway.team_channels.flags.team_channels_allowed`. Each
 request asks it, so a reload applies at once. The flip waits for the owner,
 and it stays OWNER-GATE (`enforcement-flip`).
 
+`TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
+D271). On, the org keeps the messages of a work group, and a named person
+reads them. `*` lists every org, and the default is empty. TC-2a builds the
+store only, so the flag opens nothing yet.
+
+Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
+applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
+D4), because the store holds the words of real people.
+
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
 stays OWNER-GATE (`enforcement-flip`).

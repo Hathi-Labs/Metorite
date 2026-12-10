@@ -1615,8 +1615,8 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
             "keys, its copy of the mail and messages, and each send that waits",
     "grants": "each grant to an app, to an app tool and to a mailbox, and each private app "
               "install",
-    "chats": "the private chats, the places in shared rooms, the chat topics, the cards and "
-             "the questions that wait",
+    "chats": "the private chats, the places in shared rooms, the read of each team chat, the "
+             "chat topics, the cards and the questions that wait",
     "crm": "the private CRM rules, changes and views",
     "studio": "the private Studio skills, skill runs and views, and the tool runs of "
               "the member",

@@ -518,6 +518,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # team channel for an org. A policy decides what the bot posts in a group,
     # so only the owner writes it (D-CHT-6).
     "TEAM_CHANNELS_ORGS",
+    # D271 TC-2a (task 6036): TEAM_CHATS_ORGS opens the history of a work
+    # group for an org. A tenant must not open it, so only the owner writes it.
+    "TEAM_CHATS_ORGS",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.
