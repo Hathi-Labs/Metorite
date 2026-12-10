@@ -522,7 +522,7 @@ export default function Sidebar() {
             <div data-head-brand="" className="min-w-0 flex-1">
               {/* The customer's mark when they have uploaded one, ours when
                   they have not. One line, as the bar drew it. */}
-              <OrgBrandLockup fallbackCaption="Control Plane" height={aroh ? 28 : 24} maxWidth={176} compact />
+              <OrgBrandLockup fallbackCaption="Control Plane" height={aroh && !collapsed ? 28 : 24} maxWidth={176} compact />
             </div>
             {/* WS-51 S3: with the shell bar off, this head is the top of the
                 page, so the activity control sits here, beside the fold. The

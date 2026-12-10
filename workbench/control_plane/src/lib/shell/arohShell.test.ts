@@ -463,9 +463,26 @@ describe("Settings in the foot (§8.1, §8.4)", () => {
     }
   });
 
+  it("makes the lockup larger only in the open Aroh sidebar", () => {
+    // The folded rail clips the head to 24px (`[data-head-brand]` in
+    // globals.css), so a larger mark there loses its right edge. A Metorite
+    // build keeps 24px in both states.
+    expect(SIDEBAR).toContain("height={aroh && !collapsed ? 28 : 24}");
+    expect(SIDEBAR).not.toMatch(/height=\{aroh \? /);
+  });
+
+  it("draws the Aroh bell as a plain ring, and leaves the Metorite bell its chrome", () => {
+    const bell = read("lib/shell/ShellBell.tsx");
+    expect(bell).toContain(
+      "className={dot ? `relative ${className}` : `relative glass:glass-chrome glass:glass-press glass:rounded-full ${className}`}",
+    );
+  });
+
   it("sits above the hill of the brand layer, and draws no account", () => {
     const foot = SIDEBAR.slice(SIDEBAR.indexOf("export function ArohSettingsFoot"), SIDEBAR.indexOf("function AddAppsRow"));
     expect(foot).toContain("aroh-sidebar-hill");
+    // Only the open sidebar draws the hill. In the 56px rail it is a spike.
+    expect(foot).toContain('collapsed ? "flex flex-col p-2" : "aroh-sidebar-hill px-3 pt-3 pb-14"');
     expect(foot).not.toMatch(/AccountFoot|SidebarAccountFooter|signOut/);
     // The class is the brand layer's (AROH-10b), and `brandLayer.test.ts`
     // holds its rule. This slice defines no colour of its own.
