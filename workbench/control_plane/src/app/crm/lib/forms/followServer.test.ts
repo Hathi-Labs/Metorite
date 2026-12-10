@@ -116,6 +116,10 @@ describe("the assistant knows the open form", () => {
   it("says nothing of a form on the list", () => {
     expect(formsAssistantFacts(null).facts.join(" ")).not.toContain("form id");
   });
+  it("names the surface that loads the form tools, on the list and on a form", () => {
+    expect(formsAssistantFacts(null).surface).toBe("crm-forms");
+    expect(formsAssistantFacts({ id: ID, name: "x", status: "live" }).surface).toBe("crm-forms");
+  });
 });
 
 describe("the wiring", () => {
