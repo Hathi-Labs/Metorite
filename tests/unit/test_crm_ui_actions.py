@@ -95,7 +95,10 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: the targets, one form, the submissions and the codes (27 to 22).
 #: CRM-M10 S10b (task 5352) paid the seven writes of the web forms, and made
 #: the preview page and the QR image class X (22 to 13).
-PLANNED_CEILING = 13
+#: CRM-M10-UX-7b (task 5017) raised it by one, for the delete of one
+#: submission, planned for the chat tools of S10 (owner answer D5) (13 to 14).
+#: The "UX-7 build notes" record why.
+PLANNED_CEILING = 14
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"

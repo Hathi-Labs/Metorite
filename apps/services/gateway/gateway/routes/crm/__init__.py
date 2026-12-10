@@ -185,8 +185,13 @@ the test submit of a CRM admin. It runs the one write of a post in a
 savepoint, answers what it did, and rolls the savepoint back.
 
 ``form_consent.py`` is CRM-FORMS S4 (task 1439): the one home of the consent
-wording, each version word for word. ``public_form.py`` is the one writer of
-``crm_consents``, and it only inserts.
+wording, each version word for word. ``public_form.py`` is the one module
+that inserts in ``crm_consents``. No code updates a row.
+
+``form_erase.py`` is CRM-M10-UX-7b (task 5017): ``DELETE
+/crm/forms/{id}/submissions/{id}``. A CRM admin deletes one submission, with
+its consent rows and its mail row, and one Change history row records it.
+It is the one module that deletes a consent row.
 
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
@@ -210,6 +215,7 @@ from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
+from gateway.routes.crm import form_erase as _form_erase  # noqa: F401
 from gateway.routes.crm import form_test as _form_test  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401

@@ -442,6 +442,11 @@ CRM = App(
         Route("DELETE", "/crm/forms/{form_id}", "crm_delete_form", "C", off_door=_DOOR_WRITE),
         Route("GET", "/crm/forms/{form_id}/submissions", "crm_form_submissions", "A",
               off_door=_DOOR_READ),
+        # CRM-M10-UX-7b (task 5017): a CRM admin deletes one submission. The
+        # owner answer D5 gives the chat a tool with a card, in a later slice of
+        # the chat tools. The UX-7 build notes record the raise of the ceiling.
+        Route("DELETE", "/crm/forms/{form_id}/submissions/{submission_id}", "", "C",
+              planned="CRM-M10 S10", off_door=_DOOR_WRITE),
         # CRM-FORMS S3 (task 4937): the preview page of a form, from the renderer
         # of the hosted page. S10b (task 5352) makes it class X: crm_get_form
         # gives its link.

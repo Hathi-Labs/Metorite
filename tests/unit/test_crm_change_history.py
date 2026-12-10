@@ -109,6 +109,9 @@ LOGGED: dict[str, str] = {
     "POST /crm/forms/{form_id}/close": "a close (always_ask)",
     "POST /crm/forms/{form_id}/rotate-token": "a new link (always_ask); the row holds no token",
     "POST /crm/forms/{form_id}/confirmation-mail/approve": "the approval of the thank-you mail (always_ask)",
+    # CRM-M10-UX-7b (task 5017): the delete of one submission (always_ask). The
+    # row holds no visitor value. test_crm_forms_erasure_r8.py proves it.
+    "DELETE /crm/forms/{form_id}/submissions/{submission_id}": "a submission delete (always_ask)",
 }
 
 #: The Undo route. Each Undo function logs through the helper of its area,

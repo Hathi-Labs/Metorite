@@ -465,6 +465,26 @@ async def sweep(db: Any, org: str) -> list[str]:
     return [str(r.id) for r in stuck]
 
 
+# ── The delete of one submission (CRM-M10-UX-7b, task 5017) ─────────────────
+
+#: The mail row of one submission, in any status (owner answer D1).
+_DELETE_FOR_SUBMISSION_SQL = (
+    "DELETE FROM crm_form_mails WHERE organization_id = CAST(:o AS uuid) "
+    "AND submission_id = CAST(:s AS uuid)"
+)
+
+
+async def delete_for_submission(db: Any, org: str, submission_id: str) -> int:
+    """Delete the mail row of one submission in the caller's transaction, and
+    return the count (0 or 1). ``form_erase.py`` calls it before it deletes
+    the submission row, because the key of the mail row is ON DELETE NO ACTION.
+
+    A row in ``sending`` goes too. Then :func:`finish` finds no row, so the
+    send job writes no status and no audit row for it."""
+    res = await db.execute(text(_DELETE_FOR_SUBMISSION_SQL), {"o": org, "s": submission_id})
+    return int(res.rowcount or 0)
+
+
 # ── The mail that waits for a reconnect (UX-8, FX-47) ───────────────────────
 
 #: The error code of a send that did not start (``transport/send.py``). It
@@ -576,6 +596,7 @@ __all__ = [
     "approved",
     "backoff_minutes",
     "claim_due",
+    "delete_for_submission",
     "enqueue",
     "finish",
     "hold",
