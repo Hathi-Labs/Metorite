@@ -5568,6 +5568,39 @@ async def test_the_watcher_wait_has_a_hard_cap(
     assert seen.ended == [("cancelled", 0)], seen.ended
 
 
+# ── SBX-2d (task 3993, review finding F1): the build never offers the POST read ──
+#
+# The box client sends GET only (agent_sandbox.md §12.2, SBX-2d decision 6).
+# So `connections:read` and the `/connections/api` read stay out of the build
+# path until the client slice removes the filter.
+
+
+def test_sbx2d_clean_scopes_refuses_the_post_read_scope():
+    from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES
+    from acb_skills import user_tool_build as b
+
+    offered = SANDBOX_BUILD_READ_SCOPES
+    assert offered == {"crm:read", "projects:read"}
+    assert b._clean_scopes(["connections:read"]) is None
+    assert b._clean_scopes(["crm:read", "connections:read"]) is None
+    assert b._clean_scopes(["crm:read", "projects:read"]) == ("crm:read", "projects:read")
+    assert b._clean_scopes(["projects:read"]) == ("projects:read",)
+
+
+def test_sbx2d_scopes_why_and_session_task_name_no_post_read():
+    from acb_skills import user_tool_build as b
+
+    why = b._scopes_why(["connections:read"])
+    assert "connections:read" not in why
+    assert "crm:read" in why and "projects:read" in why
+    task = b._session_task("a need", "a brief",
+                           ("crm:read", "projects:read", "connections:read"))
+    assert "connections:read" not in task
+    assert "/connections/api" not in task
+    assert "GET /crm/leads (crm:read)" in task
+    assert "GET /projects/tasks (projects:read)" in task
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # SBX-5c2b: the build of a tool that writes (task 4567, §12.6 decision 9,
 # done-when 26, 27 and 40 to 49). Owner answer 67ded74d (2026-12-09), option

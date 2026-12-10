@@ -265,6 +265,18 @@ describe("the approval step of the Business Central kind (BC-OP-4a)", () => {
   });
 });
 
+describe("the stamp of the old pairing (LCJ-1c)", () => {
+  const src = readFileSync(join(__dirname, "ConnectorPairModal.tsx"), "utf-8");
+  it("notes the stamp of the row of the name before the approval, and keeps no client clock", () => {
+    const note = src.indexOf("acceptedStampOf(rows, form.name)");
+    const post = src.indexOf("await approvePairing(");
+    expect(note).toBeGreaterThan(-1);
+    expect(note).toBeLessThan(post);
+    expect(src).not.toMatch(/approvedAtMs/);
+    expect(src).toMatch(/approved\.name === form\.name \? prior : null/);
+  });
+});
+
 // LCJ-2 (task 5679): plain words. No member-visible text of the dialog says one
 // of these words. The Tally step of the guide may say "port" (ConnectGuideModal).
 const BANNED = /local connector|\bpair(?:s|ed|ing)?\b|registry name|\bMCP\b|\bports?\b|\blinks?\b/i;
