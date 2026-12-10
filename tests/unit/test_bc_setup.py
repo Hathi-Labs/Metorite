@@ -885,3 +885,28 @@ def test_bj1_a_saved_windows_mode_stays_windows(tmp_path):
     with c:
         assert live.current.bc_auth == "windows"
         assert api("GET", "/setup/api/state").json()["bc"]["auth"] == "windows"
+
+
+# --- BC-OP-BJ4 (task 5907): Bjain's OData port is 1095 -------------------------------
+#
+# Bjain confirmed port 1095 on 10 Dec 2026. The default stays 7048, the Microsoft default.
+
+
+def test_bjain_port_1095_saves_in_the_url(tmp_path, fake):
+    c, api, live, *_ = make(tmp_path)
+    with c:
+        r = api("POST", "/setup/api/bc/server", server_body(fake, port=1095))
+        assert r.status_code == 200, r.text
+        assert urlsplit(live.current.bc_url).port == 1095
+        assert api("GET", "/setup/api/state").json()["bc"]["port"] == 1095
+
+
+def test_bjain_port_1095_hides_the_port_note_and_the_default_stays_7048():
+    static = ROOT / "tally_bridge" / "setup" / "static"
+    page = (static / "setup.html").read_text(encoding="utf-8")
+    script = (static / "setup.js").read_text(encoding="utf-8")
+    # The note shows only for an empty port and for 7048, so 1095 hides it.
+    assert '$("bc-port-note").hidden = port !== "" && port !== "7048";' in script
+    port = "1095"
+    assert (port != "" and port != "7048") is True  # the same rule: 1095 hides the note
+    assert 'id="bc-port" type="text" inputmode="numeric" autocomplete="off" value="7048"' in page

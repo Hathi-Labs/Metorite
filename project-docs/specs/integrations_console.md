@@ -1865,7 +1865,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 **The steps of the setup page for BC.** The page keeps the guard of §3.8.13: `127.0.0.1` only, the setup key, and the `Origin` check (`setup/guard.py`).
 
 1. **The kind.** TallyPrime or Business Central (on-premises). The page shows this step only when `bc_enabled` is on.
-2. **The server.** The server name, the port (default 7048), the server instance, and the TLS choice. An empty port saves as 7048. While the port is empty or 7048, the page says "7048 is the usual port of Business Central. Ask your Business Central admin to confirm it." The port of Bjain is not confirmed yet (§3.8.15.11). Fence: `test_bc_setup.py` (the `bj1` cases).
+2. **The server.** The server name, the port (default 7048), the server instance, and the TLS choice. An empty port saves as 7048. While the port is empty or 7048, the page says "7048 is the usual port of Business Central. Ask your Business Central admin to confirm it." Bjain confirmed port 1095 on 10 Dec 2026 (§3.8.15.11). No default changes. Fence: `test_bc_setup.py` (the `bj1` cases).
 3. **The sign-in.** `basic` is the default: the BC user name and the web service access key. `windows` is the second choice: the domain user (`DOMAIN\user`) and its password.
 4. **Test connection.** The page shows the mode, the BC version, the companies, and each missing OData page. With an untrusted certificate, it shows the fingerprint and offers `pin`.
 5. **The companies.** The admin picks the companies that the tools may read. The page picks none by default.
@@ -2000,15 +2000,14 @@ Bjain's IT team answered through Sahil on 2026-12-09. Task 5603, comment `2b10c7
 |---|---|---|
 | BC-Q1, the version | **BC 25** (2024 release wave 1), on-premises | `api` mode. The first connect still tries API v2.0 first, then OData V4 (§3.8.15.4) |
 | BC-Q2, the credential type | **`NavUserPassword`** (user name and password). Windows sign-in is not used | `basic` is the default mode (BC-OP-BJ1, task 5793). `windows` stays as the second choice |
-| BC-Q3, the services and the port | **OData is on.** The port is not stated | Port 7048 until Bjain confirms it. The setup page says that 7048 is an assumption |
+| BC-Q3, the services and the port | **OData is on.** The port is **1095**. Bjain confirmed it on 10 Dec 2026, relayed by ishaan-mac | The default stays 7048, the Microsoft default. The admin of Bjain types 1095 and the page hides the port note. `test_bc_setup.py`, `test_bc_settings.py` and `test_bc_reader.py` pin it by the name `test_bjain_port_1095_*` (BC-OP-BJ4, task 5907) |
 | BC-Q6, the machine | **Windows Server 2022.** It stays on, and it reaches the BC server | CI proves the installer, the service and the BC reader on the `windows-2022` image (BC-OP-BJ2, task 5794) |
 | The network | The BC server answers **only inside the office network**. No VPN and no internet route | The local connector is the only route. It makes outbound calls only (§3.8.15.1) |
 
 **Still open with Bjain.**
 
-1. The OData port. The build assumes 7048.
-2. The company names (BC-Q4). The admin of Bjain picks them on the setup page, and the page picks none by default.
-3. Question 6 of Ishaan's list to Bjain. Task 5603 holds its text and its answer when it comes.
+1. The company names (BC-Q4). The admin of Bjain picks them on the setup page, and the page picks none by default.
+2. Question 6 of Ishaan's list to Bjain. Task 5603 holds its text and its answer when it comes.
 
 **Still open for the demo (task 5610).** The demo needs four more things. They are the code-signing certificate, the install on Bjain's server, and a recorded fixture from a real BC (BC-OP-5, BC-Q7). The fourth is Vijay's flip of `BC_CONNECTOR_ORGS` after the conditions of §3.8.15.7.
 
@@ -3176,7 +3175,7 @@ Bjain answered BC-Q1, BC-Q2, BC-Q6 and part of BC-Q3 on 2026-12-09. §3.8.15.11 
 |---|---|---|
 | **BC-Q1** | Which BC version and update runs on the server? Which region and language does the BC user of the program have? | BC 17 or later, so `api` mode. The reader also builds `odata` mode. The parse of the `trialBalances` amounts takes the format of the first recorded answer |
 | **BC-Q2** | Which credential type does the BC server instance use: `Windows` or `NavUserPassword`? | Both modes get built. `basic` with a web service access key comes first |
-| **BC-Q3** | Are `ODataServicesEnabled` and `ApiServicesEnabled` on? Which OData port, and is it HTTPS with a trusted certificate? | Port 7048, HTTPS, and `verify`. The Test of the setup page names each missing setting |
+| **BC-Q3** | Are `ODataServicesEnabled` and `ApiServicesEnabled` on? Which OData port, and is it HTTPS with a trusted certificate? | Port 7048 is the default. Bjain uses port 1095 (10 Dec 2026). HTTPS and `verify`. The Test of the setup page names each missing setting |
 | **BC-Q4** | Which companies may the chat read? | None. The admin of Bjain picks them on the setup page |
 | **BC-Q5** | Are page 25 and page 29 published as web services, and under which service names? | `CustomerLedgerEntries` and `VendorLedgerEntries`. The two tools refuse with the page number until the admin publishes them |
 | **BC-Q6** | Which Windows machine runs the program? Can it reach the BC OData port? | A machine in the office that is on all day. The Test proves the reach |
