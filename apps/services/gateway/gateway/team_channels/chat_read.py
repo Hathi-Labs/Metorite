@@ -34,6 +34,11 @@ from sqlalchemy import text
 
 from gateway.team_channels.store import _BOUND_ORG
 
+#: The order of each read of ``team_channel_messages``. Two messages of one
+#: minute can hold one ``sent_at``, because an Android export has no seconds.
+#: The index ``idx_team_channel_messages_newest`` gives this order.
+NEWEST_FIRST = "sent_at DESC, seq DESC"
+
 
 @dataclass(frozen=True)
 class ReadableChannel:

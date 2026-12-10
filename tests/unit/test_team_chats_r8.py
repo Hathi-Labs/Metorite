@@ -20,7 +20,8 @@ run of ``test_tenant_coverage.py``, ``test_org_purge_tenant.py`` and
 ``test_admin_member_purge.py``.
 
 Mutation table (R7). Each row names a mutation and the test that it breaks.
-The build ran each one on 2026-12-11, and each one went red.
+The build ran each one on 2026-12-11, and each one went red. The tests that list
+the Python files of the platform are in ``test_team_chats_structure.py``.
 
 | # | Mutation | Test that fails |
 |---|---|---|
@@ -40,11 +41,15 @@ The build ran each one on 2026-12-11, and each one went red.
 | M14 | The purge drops ``forget_importer`` | ``test_dw9_a_purge_keeps_the_messages_and_forgets_the_member`` |
 | M15 | The migration drops the newest index | ``test_dw10_the_newest_20000_rows_use_the_index`` |
 | M16 | The policy of the messages reads every org | ``test_dw7_a_second_org_reads_and_changes_no_row`` |
-| M17 | ``update_member`` drops no naming | ``test_dw6_a_member_who_comes_back_must_be_named_again`` and the hermetic fence |
-| M18 | ``remove_member_rows`` drops no naming | ``test_dw6_a_member_who_is_removed_must_be_named_again`` and the hermetic fence |
+| M17 | ``update_member`` drops no naming | ``test_dw6_a_member_who_comes_back_must_be_named_again``, and ``test_team_chats_structure.py`` |
+| M18 | ``remove_member_rows`` drops no naming | ``test_dw6_a_member_who_is_removed_must_be_named_again``, and ``test_team_chats_structure.py`` |
 | M19 | ``_PEOPLE_SQL`` takes no lock | ``test_dw6_a_naming_waits_for_a_suspension_that_runs`` |
 | M20 | ``ingest_messages`` ignores ``repeat_edge`` | ``test_dw2_a_second_cut_inside_the_same_minute_adds_nothing`` |
 | M21 | ``_without_held_edges`` asks again for each batch | ``test_dw2_the_equal_messages_of_one_first_import_all_come_in`` |
+| M22 | ``_INSERT_SQL`` inserts in the opposite order | ``test_dw2_the_messages_of_one_minute_keep_the_order_of_the_file`` |
+| M23 | ``NEWEST_FIRST`` orders by ``id`` after the time | ``test_dw2_the_messages_of_one_minute_keep_the_order_of_the_file``, ``test_dw10_the_newest_20000_rows_use_the_index`` |
+| M24 | ``_digits`` reads a LID as a phone | ``test_dw2_a_lid_is_never_a_phone`` |
+| M25 | ``archive_channel`` keeps the provider id | ``test_dw8_a_removed_group_gives_its_provider_id_back`` |
 
 Run (real Postgres)::
 
@@ -78,7 +83,7 @@ pytest.importorskip("gateway.team_channels", reason="gateway not installed")
 
 import structlog
 from gateway.team_channels import ingest
-from gateway.team_channels.chat_read import readable_channels
+from gateway.team_channels.chat_read import NEWEST_FIRST, readable_channels
 from gateway.team_channels.ingest import (
     IngestCounts,
     IngestError,
@@ -119,6 +124,7 @@ TAG = uuid.uuid4().hex[:8]
 SECRET_TEXT = "the price of the Pune order is 4711"
 SECRET_NAME = "Arun Example"
 SECRET_PHONE = "919812345678"
+SECRET_ID = "98765432109876@lid"
 
 
 # ── The messages of the tests ───────────────────────────────────────────────
@@ -141,11 +147,11 @@ def _batch(n: int, prefix: str = "k", now: datetime | None = None) -> Iterator[S
 
 def _secret_message(key: str, **over: Any) -> SourceMessage:
     return _message(key, **{"sender_label": SECRET_NAME, "sender_address": f"+{SECRET_PHONE}",
-                            "body": SECRET_TEXT, **over})
+                            "sender_id": SECRET_ID, "body": SECRET_TEXT, **over})
 
 
 def _leaks(shown: str) -> list[str]:
-    return [s for s in (SECRET_TEXT, SECRET_NAME, SECRET_PHONE) if s in shown]
+    return [s for s in (SECRET_TEXT, SECRET_NAME, SECRET_PHONE, SECRET_ID) if s in shown]
 
 
 # ── Hermetic: the migration and the structure ──────────────────────────────
@@ -235,58 +241,6 @@ def test_the_package_import_stays_light() -> None:
     src = (_PACKAGE / "__init__.py").read_text(encoding="utf-8")
     for name in ("ingest", "chat_read", "whatsapp_export", "flags"):
         assert f"team_channels.{name} import" not in src, name
-
-
-@pytest.mark.parametrize(("table", "writer"), [
-    ("team_channels", "store.py"), ("team_channel_readers", "store.py"),
-    ("team_channel_messages", "ingest.py"), ("team_channel_imports", "ingest.py")])
-def test_each_table_has_one_writer(table: str, writer: str) -> None:
-    """One module adds a row. A second one is a second seam."""
-    pattern = re.compile(rf"INSERT\s+INTO\s+{table}\b", re.I)
-    found = {
-        p for base in ("apps", "packages") for p in (_ROOT / base).rglob("*.py")
-        if pattern.search(p.read_text(encoding="utf-8", errors="replace"))
-    }
-    assert found == {_PACKAGE / writer}
-
-
-#: A status write that can leave a member not active. ``'active'`` is the one
-#: value that cannot.
-_STATUS_WRITE = re.compile(r"UPDATE\s+app_user\s+SET\s+status\s*=(?!\s*'active')", re.I)
-
-
-def test_each_change_of_a_member_status_ends_the_naming() -> None:
-    """D271. Each function that can take a member out of ``active`` calls
-    ``members.drop_team_chat_reads`` after the write, in its transaction.
-    A third door fails here. The two upserts (``_PROVISION_MEMBER_SQL`` and
-    the owner bootstrap) never take a member out of ``active``."""
-    doors: dict[str, ast.AST] = {}
-    loose: list[str] = []
-    for base in ("apps", "packages"):
-        for path in (_ROOT / base).rglob("*.py"):
-            src = path.read_text(encoding="utf-8-sig", errors="replace")
-            if "app_user" not in src:
-                continue
-            tree = ast.parse(src)
-            held: set[int] = set()
-            for fn in ast.walk(tree):
-                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                for node in ast.walk(fn):
-                    if isinstance(node, ast.Constant) and _STATUS_WRITE.search(str(node.value)):
-                        doors[f"{path.name}::{fn.name}"] = fn
-                        held.add(id(node))
-            loose += [f"{path.name}:{n.lineno}" for n in ast.walk(tree)
-                      if isinstance(n, ast.Constant) and id(n) not in held
-                      and _STATUS_WRITE.search(str(n.value))]
-    assert not loose, f"a status write outside a function hides its caller: {loose}"
-    assert set(doors) == {"members.py::update_member", "members.py::remove_member_rows"}
-    for name, fn in doors.items():
-        write = next(n.lineno for n in ast.walk(fn)
-                     if isinstance(n, ast.Constant) and _STATUS_WRITE.search(str(n.value)))
-        drops = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
-                 and getattr(n.func, "id", "") == "drop_team_chat_reads"]
-        assert drops and drops[0] > write, f"{name} drops no naming after its status write"
 
 
 def test_the_export_parser_feeds_the_store_through_one_adapter() -> None:
@@ -700,18 +654,83 @@ async def test_dw2_only_an_equal_message_of_the_group_and_the_minute_counts(ns) 
     assert _tuple(await _add(ns, made.id, [_message("i", at=late, body="ok")])) == (1, 1, 0, 0)
 
 
+def _minute(words: str) -> list[SourceMessage]:
+    """An Android export that holds one message for each word, all in one
+    minute."""
+    from gateway.team_channels.whatsapp_export import parse_chat_text
+
+    lines = [f"13/10/26, 16:12 - {'Arun' if n % 2 else 'Ben'}: {w}"
+             for n, w in enumerate(words.split())]
+    parsed = parse_chat_text("\n".join(lines) + "\n", tz="Asia/Kolkata")
+    return [from_export(m) for m in parsed.messages]
+
+
+async def _words(w: Any, channel: str) -> str:
+    """The texts of the channel, oldest first, through the one order of a read."""
+    async with _as(w) as db:
+        rows = (await db.execute(text(
+            "SELECT body FROM team_channel_messages WHERE channel_id = CAST(:c AS uuid) "
+            f"ORDER BY {NEWEST_FIRST}"), {"c": channel})).scalars().all()
+    return " ".join(reversed(rows))
+
+
+@_DB_GATE
+@pytest.mark.parametrize("batch", [1000, 2])
+async def test_dw2_the_messages_of_one_minute_keep_the_order_of_the_file(
+        ns, monkeypatch, batch: int) -> None:
+    """An Android header has no seconds, so five messages hold one time. The
+    order must also cross a batch border, and a later export of the group."""
+    monkeypatch.setattr(ingest, "BATCH", batch)
+    made = await _make(ns, "asha")
+    five, seven = "send it now? No Yes", "send it now? No Yes ok done"
+    messages = _minute(five)
+    assert len({m.sent_at for m in messages}) == 1, "the premise: one time for all"
+    assert (await _add(ns, made.id, messages)).added == 5
+    assert await _words(ns, made.id) == five
+    assert _tuple(await _add(ns, made.id, _minute(seven))) == (7, 2, 5, 0)
+    assert await _words(ns, made.id) == seven
+    # The app role needs no grant on the sequence of `seq`.
+    sequence = _admin(ns.p, ns.a, "SELECT pg_get_serial_sequence("
+                                  "'team_channel_messages', 'seq')")[0]
+    role = ns.p.app_url.username
+    _admin(ns.p, ns.a, f"REVOKE ALL ON SEQUENCE {sequence} FROM {role}")
+    try:
+        assert (await _add(ns, made.id, _minute(seven + " bye"))).added == 1
+    finally:
+        _admin(ns.p, ns.a, f"GRANT USAGE, SELECT ON SEQUENCE {sequence} TO {role}")
+    assert await _words(ns, made.id) == seven + " bye"
+
+
+@_DB_GATE
+async def test_dw2_a_lid_is_never_a_phone(ns) -> None:
+    made = await _make(ns, "asha")
+    await _add(ns, made.id, [
+        _message("a", sender_id="98765432109876@lid"),
+        _message("b", sender_address="98765432109876@lid", sender_id="U02ABC\x00" + "x" * 300),
+        _message("c", sender_address="+91 98123 45678")], source="trial")
+    rows = _rows(ns.p, ns.a, "SELECT sender_id, sender_address FROM team_channel_messages "
+                             "WHERE channel_id = CAST(:c AS uuid) ORDER BY source_key", c=made.id)
+    assert rows == [("98765432109876@lid", None), ("U02ABC" + "x" * 249, None),
+                    (None, "919812345678")]
+    note = _rows(ns.p, ns.a, "SELECT col_description('team_channel_messages'::regclass, attnum) "
+                             "FROM pg_attribute WHERE attname = 'sender_id' "
+                             "AND attrelid = 'team_channel_messages'::regclass")[0][0]
+    assert "never a phone" in note
+
+
 @_DB_GATE
 async def test_dw2_a_row_holds_what_the_source_gave(ns) -> None:
     made = await _make(ns, "asha")
     at, iid = _now() - timedelta(days=1), str(uuid.uuid4())
     await _add(ns, made.id, [SourceMessage(
-        "k1", at, "media", sender_label="Arun", sender_address="+91 98123-45678", body="cap",
+        "k1", at, "media", sender_label="Arun", sender_address="+91 98123-45678",
+        sender_id="U02ABC", body="cap",
         media_name="a.jpg", edited=True, from_bot=True, reply_to_key="k0")], import_id=iid)
     row = _admin(ns.p, ns.a,
-                 "SELECT source, source_key, sent_at, kind, sender_label, sender_address, body, "
-                 "media_name, edited, from_bot, reply_to_key, import_id::text "
+                 "SELECT source, source_key, sent_at, kind, sender_label, sender_address, "
+                 "sender_id, body, media_name, edited, from_bot, reply_to_key, import_id::text "
                  "FROM team_channel_messages WHERE channel_id = CAST(:c AS uuid)", c=made.id)
-    assert tuple(row) == ("export", "k1", at, "media", "Arun", "919812345678", "cap", "a.jpg",
+    assert tuple(row) == ("export", "k1", at, "media", "Arun", "919812345678", "U02ABC", "cap", "a.jpg",
                           True, True, "k0", iid)
 
 
@@ -1206,6 +1225,33 @@ async def test_dw8_a_remove_deletes_the_rows_and_archives_the_channel(two) -> No
 
 
 @_DB_GATE
+async def test_dw8_a_removed_group_gives_its_provider_id_back(ns) -> None:
+    """An admin removes a group and adds it again. The unique index of 647
+    reads no state, so the removed row must not hold the id."""
+    live = f"12036{uuid.uuid4().int % 10**12}@g.us"
+    take = "UPDATE team_channels SET provider_id = :pid WHERE id = CAST(:c AS uuid)"
+    old, new = (await _make(ns, "asha")).id, (await _make(ns, "asha", title="Again")).id
+    _admin(ns.p, ns.a, take, pid=live, c=old)
+    with pytest.raises(IntegrityError):
+        _admin(ns.p, ns.a, take, pid=live, c=new)
+    async with _as(ns) as db:
+        await archive_channel(db, old)
+    _admin(ns.p, ns.a, take, pid=live, c=new)
+    assert _rows(ns.p, ns.a, "SELECT id::text, provider_id FROM team_channels ORDER BY state",
+                 ) == [(new, live), (old, f"removed:{old}")]
+
+
+@_DB_GATE
+async def test_dw8_an_email_channel_has_no_provider_id_to_give_back(ns) -> None:
+    """An email channel holds none (647), and its remove must pass the check."""
+    cid = _admin(ns.p, ns.a, "INSERT INTO team_channels (organization_id, kind, title, "
+                             "created_by) VALUES (CAST(:o AS uuid), 'email', 'List', :by) "
+                             "RETURNING id::text", by=_email("owner"))[0]
+    async with _as(ns) as db:
+        assert (await archive_channel(db, cid)).channel_id == cid
+
+
+@_DB_GATE
 async def test_dw8_an_archived_channel_opens_nothing_with_its_reader_row(ns) -> None:
     """The read rule checks the state itself, and not only the missing row."""
     made = await _make(ns, "asha")
@@ -1302,20 +1348,22 @@ async def test_dw9_a_purge_keeps_the_messages_and_forgets_the_member(ns, purge) 
 
 # ── R8: item 10, the index ──────────────────────────────────────────────────
 
+#: ``NEWEST_FIRST`` names the two columns with no alias, and the read has one table.
 _NEWEST = """
 SELECT m.id, m.sent_at, m.kind, m.sender_label, m.body
   FROM team_channel_messages m
  WHERE m.organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)
    AND m.channel_id = {channel}
- ORDER BY m.sent_at DESC, m.id
+ ORDER BY {order}
  LIMIT 20000
 """
 #: The plain read, and the search of D-TCH-7 and §7.2 item 7, which reads the
 #: groups one at a time. The number is the rows that each one gives.
 _FORMS = {
-    "one group": (_NEWEST.format(channel="CAST(:one AS uuid)"), 20_000),
+    "one group": (_NEWEST.format(channel="CAST(:one AS uuid)", order=NEWEST_FIRST), 20_000),
     "lateral": (f"SELECT n.* FROM unnest(CAST(:ids AS uuid[])) AS g (id) "
-                f"CROSS JOIN LATERAL ({_NEWEST.format(channel='g.id')}) n", 40_000),
+                f"CROSS JOIN LATERAL ({_NEWEST.format(channel='g.id', order=NEWEST_FIRST)}) n",
+                40_000),
 }
 
 
@@ -1410,7 +1458,7 @@ async def test_dw11_a_failed_import_shows_no_text_name_or_phone(ns, logs, monkey
     assert not _leaks(trace), trace
     assert isinstance(exc.value, IngestError) and exc.value.code == "ingest_failed"
     assert exc.value.__context__ is None and exc.value.__cause__ is None
-    assert raw and len(_leaks(raw[0])) == 3, "the database error does hold all three"
+    assert raw and len(_leaks(raw[0])) == 4, "the database error does hold all four"
     shown = logs()
     assert "team_chats.ingest_failed" in shown and "IntegrityError:23514" in shown
     assert not _leaks(shown), shown
