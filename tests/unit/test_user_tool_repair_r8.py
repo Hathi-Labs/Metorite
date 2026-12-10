@@ -1269,6 +1269,408 @@ def test_one_claim_for_a_member_repair(shared: Any) -> None:
     assert [row[2] for row in snap["audits"]].count("publish") == 2, "version 1 and the repair"
 
 
+# ── SBX-12d: a member removes the repair pin (D1 to D5) ────────────────────
+
+
+async def _remove(org: str, member: str, pid: str) -> Any:
+    """``remove_member_pin`` in its own tenant session. A refusal of the store
+    comes back as ``refused:<code>``."""
+    try:
+        async with tenant_session(org) as db:
+            return await store.remove_member_pin(db, member, pid)
+    except store.ToolPersistRefused as exc:
+        return f"refused:{exc}"
+
+
+def _pins(snap: dict[str, Any]) -> list[tuple[Any, ...]]:
+    """The private installs of a snapshot: the member, the version, the state."""
+    return [(r[1], r[2], r[3]) for r in snap["installs"] if r[0] == "private"]
+
+
+def _grant_rows(w: Any, pid: str) -> list[Any]:
+    return _admin(w, "SELECT subject, granted_by FROM app_grants "
+                     "WHERE app_id = CAST(:p AS uuid) ORDER BY subject", p=pid)
+
+
+@_DB_GATE
+def test_a_member_removes_the_pin_and_runs_the_install_version(shared: Any) -> None:
+    """SBX-12d D1 (``agent_sandbox.md`` §12.12), as the NOBYPASSRLS role. BEN
+    repairs version 1 and runs his pin, version 2. BEN removes the pin. The
+    pin row is gone, the answer is the pin version (2), and BEN runs version 1
+    by ``VIA_INSTALL`` with ``pin_version`` None. Version 2 stays in
+    ``app_versions`` with the same ``review_status``, and the org install and
+    ``live_version`` stay.
+
+    Mutations: skip ``remove_install``, or delete the version row -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, pid), "version", None) == 2
+        out: dict[str, Any] = {"pid": pid, "pinned": await _read(a, BEN, pid),
+                               "before": _snap(w, pid)}
+        out["removed"] = await _remove(a, BEN, pid)
+        out.update(after=_snap(w, pid), ben=await _read(a, BEN, pid))
+        out["again"] = await _remove(a, BEN, pid)
+        return out
+
+    out = _go(w, go)
+    assert out["pinned"].version == 2 and out["pinned"].via == store.VIA_PIN
+    assert out["pinned"].pin_version == 2
+    assert out["removed"] == 2
+    before, after = out["before"], out["after"]
+    assert _pins(before) == [(BEN, 2, "active")] and _pins(after) == []
+    assert [r for r in after["installs"] if r[0] == "org"] == [
+        r for r in before["installs"] if r[0] == "org"]
+    assert after["versions"] == before["versions"], "version 2 stays, with its review status"
+    assert after["versions"][1][:3] == (2, BEN, "auto")
+    assert after["live"] == before["live"] == 1
+    assert _ran(out["ben"]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_INSTALL)
+    assert out["ben"].pin_version is None
+    assert out["again"] == "refused:not_found"
+
+
+@_DB_GATE
+def test_a_member_cannot_remove_the_pin_of_another_member(shared: Any) -> None:
+    """SBX-12d D2, as the NOBYPASSRLS role. BEN and CAL each hold a pin. The
+    org install, a group install and the private install of the owner ANA
+    with a share row stay. BEN removes his pin, and only that row goes. ANA
+    calls the removal and gets ``owner_path``: her private install has the
+    shape of a pin, and the removal would delete its share rows. Nothing
+    changes for her call: no install, no share row and no audit row.
+
+    Mutations: drop the owner check (the share row goes), or take the pin of
+    another member (a filter on the scope subject) -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _org_tool(a)
+        async with tenant_session(a) as db:
+            await host.install(db, app_id=pid, version=1, scope_subject=f"group:ops-{TAG}",
+                               scope_kind="group", installed_by=ANA, ends_at=None,
+                               contributions=[])
+        async with tenant_session(a) as db:
+            await host.install(db, app_id=pid, version=1, scope_subject=ANA,
+                               scope_kind="private", installed_by=ANA, ends_at=None,
+                               contributions=[])
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO app_grants (app_id, subject, role, granted_by, organization_id) "
+                "VALUES (CAST(:p AS uuid), :s, 'use', :b, CAST(:o AS uuid))"),
+                {"p": pid, "s": CAL, "b": ANA, "o": a})
+        assert getattr(await _mpersist(a, BEN, pid), "version", None) == 2
+        assert getattr(await _mpersist(a, CAL, pid), "version", None) == 3
+        out: dict[str, Any] = {"pid": pid, "before": _snap(w, pid),
+                               "grants_before": _grant_rows(w, pid)}
+        out["owner"] = await _remove(a, ANA, pid)
+        out["owner_same"] = (_snap(w, pid), _grant_rows(w, pid)) == (
+            out["before"], out["grants_before"])
+        out["removed"] = await _remove(a, BEN, pid)
+        out.update(after=_snap(w, pid), grants_after=_grant_rows(w, pid),
+                   cal=await _read(a, CAL, pid))
+        return out
+
+    out = _go(w, go)
+    assert out["owner"] == "refused:owner_path" and out["owner_same"]
+    assert out["removed"] == 2
+    before, after = out["before"], out["after"]
+    assert sorted(_pins(before)) == sorted([(ANA, 1, "active"), (BEN, 2, "active"),
+                                            (CAL, 3, "active")])
+    assert sorted(_pins(after)) == sorted([(ANA, 1, "active"), (CAL, 3, "active")])
+    gone = [r for r in before["installs"] if r not in after["installs"]]
+    assert [(r[0], r[1]) for r in gone] == [("private", BEN)], gone
+    assert [r for r in after["installs"] if r in before["installs"]] == after["installs"]
+    assert [r[0] for r in after["installs"]].count("group") == 1
+    assert out["grants_before"] == out["grants_after"] and len(out["grants_after"]) == 1
+    new_audits = after["audits"][len(before["audits"]):]
+    assert [(row[0], row[1], row[2]) for row in new_audits] == [(BEN, 2, "action")]
+    assert out["cal"].via == store.VIA_PIN and out["cal"].version == 3
+
+
+@_DB_GATE
+def test_the_pin_removal_refusals(shared: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-12d D3, as the NOBYPASSRLS role. A session of org B gets
+    ``not_found`` for a package of org A, and the pin of BEN stays. A member
+    with no pin gets ``not_found`` and no audit row. An unknown package gets
+    ``not_found``. A private install that its subject did not make (the second
+    layer under the CHECK of migration 324) is refused and stays.
+
+    Mutations: drop ``organization_id`` from ``_MEMBER_PIN_LOCK_SQL`` (the
+    org B call then reaches the install store), drop the ``installed_by``
+    check, or write the audit row before the refusals -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, pid), "version", None) == 2
+        before = _snap(w, pid)
+        out: dict[str, Any] = {"before": before}
+        out["org_b"] = await _remove(w.b, BEN, pid)
+        out["none"] = await _remove(a, CAL, pid)
+        out["unknown"] = await _remove(a, BEN, str(uuid.uuid4()))
+        out["same"] = _snap(w, pid) == before
+
+        real = host.install_at_scope
+
+        async def forged(db: Any, **kw: Any) -> Any:
+            got = await real(db, **kw)
+            assert got is not None
+            return host.Install(
+                id=got.id, app_id=got.app_id, version=got.version, scope_kind=got.scope_kind,
+                scope_subject=got.scope_subject, installed_by=CAL, ends_at=None,
+                contributions=())
+
+        monkeypatch.setattr(host, "install_at_scope", forged)
+        out["second_layer"] = await _remove(a, BEN, pid)
+        monkeypatch.setattr(host, "install_at_scope", real)
+        out["after"] = _snap(w, pid)
+        return out
+
+    out = _go(w, go)
+    assert out["org_b"] == "refused:not_found"
+    assert out["none"] == "refused:not_found"
+    assert out["unknown"] == "refused:not_found"
+    assert out["same"], "a refusal writes nothing, and no audit row"
+    assert out["second_layer"] == "refused:not_found"
+    assert out["after"] == out["before"] and _pins(out["after"]) == [(BEN, 2, "active")]
+
+
+@_DB_GATE
+def test_a_member_repairs_again_after_the_pin_is_removed(shared: Any) -> None:
+    """SBX-12d D4, as the NOBYPASSRLS role. Case 1: a newer approved install
+    retired the pin of BEN. He removes it (version 2), runs version 3 by the
+    install, and a repair of version 3 makes a new pin at version 4. Case 2: a
+    pin that is paused (the state of ``pause_install``) goes too, and a
+    repair of version 1 makes a new pin at version 3. ``persist_member_repair``
+    is the same code as before.
+
+    Mutation: filter the removal on ``state = 'active'`` -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        pid = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, pid), "version", None) == 2
+        async with tenant_session(a) as db:
+            await store.publish_version(db, ANA, pid, "", catalog=CATALOG,
+                                        files=FILES_OWNER_TWO)
+        await approve_live(a, ANA, pid, ABE)
+        async with tenant_session(a) as db:
+            assert await host.set_version(db, app_id=pid, version=3, scope_subject="org",
+                                          scope_kind="org", contributions=[]) is not None
+        out["retired"] = await _read(a, BEN, pid)
+        out["removed_1"] = await _remove(a, BEN, pid)
+        out["after_1"] = await _read(a, BEN, pid)
+        out["repair_1"] = await _mpersist(a, BEN, pid, base_version=3,
+                                          base_files=FILES_OWNER_TWO,
+                                          files=FILES_REPAIRED_AGAIN)
+        out["snap_1"] = _snap(w, pid)
+
+        other = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, other), "version", None) == 2
+        pin_id = next(r[5] for r in _snap(w, other)["installs"] if r[0] == "private")
+        async with tenant_session(a) as db:
+            assert await host.pause_install(db, install_id=pin_id)
+        out["paused_pins"] = _pins(_snap(w, other))
+        out["removed_2"] = await _remove(a, BEN, other)
+        out["gone_2"] = _pins(_snap(w, other))
+        out["repair_2"] = await _mpersist(a, BEN, other, files=FILES_OWNER_TWO)
+        out["snap_2"] = _snap(w, other)
+        return out
+
+    out = _go(w, go)
+    assert out["retired"].via == store.VIA_INSTALL and out["retired"].pin_version == 2
+    assert out["removed_1"] == 2 and out["after_1"].pin_version is None
+    assert out["after_1"].version == 3 and out["after_1"].via == store.VIA_INSTALL
+    assert getattr(out["repair_1"], "version", None) == 4, out["repair_1"]
+    assert _pins(out["snap_1"]) == [(BEN, 4, "active")]
+    assert out["paused_pins"] == [(BEN, 2, "paused")]
+    assert out["removed_2"] == 2 and out["gone_2"] == []
+    assert getattr(out["repair_2"], "version", None) == 3, out["repair_2"]
+    assert _pins(out["snap_2"]) == [(BEN, 3, "active")]
+
+
+@_DB_GATE
+def test_a_removal_before_the_persist_gives_version_moved(shared: Any) -> None:
+    """SBX-12d D5 case A, as the NOBYPASSRLS role. The run of BEN used the
+    active pin, version 2 (``VIA_PIN``). Order 1: the removal commits first.
+    The persist then reads version 1 and gives ``version_moved``, and it
+    writes nothing. Order 2: a persist that commits first moves the pin to
+    version 3, and the removal that waited for it removes the pin at 3. The
+    removal waits for the ``apps`` row of the persist.
+
+    Mutation: remove without the lock of the ``apps`` row, so the answer
+    is 2 in order 2 -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        pid = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, pid), "version", None) == 2
+        assert await _remove(a, BEN, pid) == 2
+        before = _snap(w, pid)
+        out["late"] = await _mpersist(a, BEN, pid, base_version=2, base_files=FILES_REPAIRED,
+                                      via=store.VIA_PIN, files=FILES_REPAIRED_AGAIN)
+        out["late_same"] = _snap(w, pid) == before
+
+        race = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, race), "version", None) == 2
+        locked = asyncio.Event()
+
+        async def slow_gates() -> bool:
+            locked.set()
+            await asyncio.sleep(0.6)
+            return True
+
+        async def remove_later() -> Any:
+            await asyncio.wait_for(locked.wait(), 10)
+            started = time.monotonic()
+            got = await _remove(a, BEN, race)
+            return got, time.monotonic() - started
+
+        persisted, (removed, waited) = await asyncio.wait_for(asyncio.gather(
+            _mpersist(a, BEN, race, base_version=2, base_files=FILES_REPAIRED,
+                      via=store.VIA_PIN, files=FILES_REPAIRED_AGAIN, gates=slow_gates),
+            remove_later()), 30)
+        out.update(persisted=persisted, removed=removed, waited=waited,
+                   race_snap=_snap(w, race))
+        return out
+
+    out = _go(w, go)
+    assert out["late"] == "refused:version_moved" and out["late_same"]
+    assert getattr(out["persisted"], "version", None) == 3, out["persisted"]
+    assert out["removed"] == 3, "the removal ran after the commit and removed the pin at 3"
+    assert out["waited"] >= 0.3, "the removal waited for the persist"
+    assert _pins(out["race_snap"]) == []
+    assert [v[0] for v in out["race_snap"]["versions"]] == [1, 2, 3]
+
+
+@_DB_GATE
+def test_a_removal_of_a_retired_pin_does_not_stop_the_persist(shared: Any) -> None:
+    """SBX-12d D5 case B, as the NOBYPASSRLS role. A newer approved install
+    retired the pin of BEN. His run used the install (version 3,
+    ``VIA_INSTALL``). The removal commits before the persist. The version and
+    the way do not change, so the persist succeeds and makes a new pin at
+    version 4.
+
+    Mutation: add a test of the pin to the refusals of ``persist_member_repair``
+    that fails with no pin row -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, pid), "version", None) == 2
+        async with tenant_session(a) as db:
+            await store.publish_version(db, ANA, pid, "", catalog=CATALOG,
+                                        files=FILES_OWNER_TWO)
+        await approve_live(a, ANA, pid, ABE)
+        async with tenant_session(a) as db:
+            assert await host.set_version(db, app_id=pid, version=3, scope_subject="org",
+                                          scope_kind="org", contributions=[]) is not None
+        run = await _read(a, BEN, pid)
+        removed = await _remove(a, BEN, pid)
+        persisted = await _mpersist(a, BEN, pid, base_version=3, base_files=FILES_OWNER_TWO,
+                                    via=store.VIA_INSTALL, files=FILES_REPAIRED_AGAIN)
+        return {"run": run, "removed": removed, "persisted": persisted, "snap": _snap(w, pid),
+                "ben": await _read(a, BEN, pid)}
+
+    out = _go(w, go)
+    assert (out["run"].version, out["run"].via) == (3, store.VIA_INSTALL)
+    assert out["removed"] == 2
+    assert getattr(out["persisted"], "version", None) == 4, out["persisted"]
+    assert _pins(out["snap"]) == [(BEN, 4, "active")]
+    assert out["ben"].version == 4 and out["ben"].via == store.VIA_PIN
+
+
+@_DB_GATE
+def test_the_pin_removal_and_a_package_delete_do_not_deadlock(shared: Any) -> None:
+    """SBX-12d D5 case C, as the NOBYPASSRLS role. A removal and a delete of
+    the package run at the same time, in both orders. Each pair ends under a
+    deadline of 10 seconds with no deadlock. A delete that holds the ``apps``
+    row makes the removal wait, and the removal then gives ``not_found``,
+    because the package is gone. A removal that holds ``FOR KEY SHARE`` makes
+    the delete wait, and both commit. The lock order of both is the ``apps``
+    row, then the org lock.
+
+    Mutation: take the org lock before the ``apps`` row in ``remove_member_pin``
+    (call ``install_at_scope`` first) -> the pair hangs or deadlocks, red."""
+    w = shared
+    a = w.a
+
+    async def delete_holding(pid: str, started: asyncio.Event, hold: float) -> Any:
+        async with tenant_session(a) as db:
+            preview = await store.delete_preview(db, ANA, pid)
+        assert preview is not None
+        async with tenant_session(a) as db:
+            step = await store.delete_package(db, ANA, pid, confirm=preview.confirm,
+                                              chunk=1_000)
+            started.set()
+            await asyncio.sleep(hold)
+        return step
+
+    async def remove_holding(pid: str, started: asyncio.Event, hold: float) -> Any:
+        async with tenant_session(a) as db:
+            got = await store.remove_member_pin(db, BEN, pid)
+            started.set()
+            await asyncio.sleep(hold)
+        return got
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        one = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, one), "version", None) == 2
+        started = asyncio.Event()
+
+        async def remove_after() -> Any:
+            await asyncio.wait_for(started.wait(), 10)
+            return await _remove(a, BEN, one)
+
+        step, removed = await asyncio.wait_for(asyncio.gather(
+            delete_holding(one, started, 0.5), remove_after()), 10)
+        out["one"] = (getattr(step, "deleted", None), removed)
+
+        two = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, two), "version", None) == 2
+        started2 = asyncio.Event()
+        # The token counts the installs, so a removal that commits first makes
+        # the old token stale. The delete then ends with ``CountsChanged``.
+        async with tenant_session(a) as db:
+            preview = await store.delete_preview(db, ANA, two)
+        assert preview is not None
+
+        async def delete_after() -> Any:
+            await asyncio.wait_for(started2.wait(), 10)
+            try:
+                async with tenant_session(a) as db:
+                    return await store.delete_package(db, ANA, two, confirm=preview.confirm,
+                                                      chunk=1_000)
+            except store.CountsChanged:
+                return "counts_changed"
+
+        removed2, step2 = await asyncio.wait_for(asyncio.gather(
+            remove_holding(two, started2, 0.3), delete_after()), 10)
+        out["two"] = (removed2, step2)
+        async with tenant_session(a) as db:
+            fresh = await store.delete_preview(db, ANA, two)
+        assert fresh is not None
+        async with tenant_session(a) as db:
+            last = await store.delete_package(db, ANA, two, confirm=fresh.confirm, chunk=1_000)
+        out["three"] = getattr(last, "deleted", None)
+        return out
+
+    out = _go(w, go)
+    assert out["one"] == (True, "refused:not_found"), out
+    assert out["two"] == (2, "counts_changed"), out
+    assert out["three"] is True
+    assert _admin(w, "SELECT count(*) FROM apps WHERE owner_email LIKE :e", e=_LIKE)[0][0] == 0
+
+
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     """An R8 suite that CI does not list still skips in silence when the
     database gate is disarmed. Match the argument line, not a mention."""

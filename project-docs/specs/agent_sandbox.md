@@ -8,7 +8,9 @@
   setting `user_tool_repair_writes` keeps it off. SBX-12c (task 4889) is
   merged dark (PR 4280, `de5c88c9b1`). The owner answered q1a, q2a, q3a, q4a
   and q5a (2026-12-10, answer `f65387c5`, §12.12). The setting
-  `user_tool_repair_others` keeps it off.
+  `user_tool_repair_others` keeps it off. SBX-12d (task 6010) is built dark
+  in its pull request, with no migration. The route
+  `DELETE /studio/packages/{id}/pin` lets a member remove their own pin.
   SBX-5c2b is merged dark (task 4567, PR 4175, `851161116d`, 2026-12-10,
   §12.6 decision 9). The owner decided B3 part (b)
   as option b1 (answer 67ded74d, 2026-12-09). The first run of a new write
@@ -8422,6 +8424,12 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-10: SBX-12d (task 6010) built dark, with no migration. The store
+  function `packages_store.remove_member_pin` and the route
+  `DELETE /studio/packages/{id}/pin` let a member remove their own repair
+  pin. The route does not read `user_tool_repair_others` (answer q2b).
+  §12.12 SBX-12d holds the rows D1 to D10.
 
 - 2026-12-10: SBX-12d (task 6010) specified, with no code. The Opus audit gave
   NO-GO until the owner answered Q1 and Q2 (answer `58b1795d`: q1a and q2b). A member

@@ -2708,6 +2708,67 @@ async def persist_member_repair(db: Any, member: str, package_id: str, *, base_v
     return version
 
 
+#: The op of the audit row of a pin removal (SBX-12d).
+REPAIR_PIN_REMOVE_OP = "package.repair_pin_remove"
+
+#: The package row of a pin removal (SBX-12d), ``FOR KEY SHARE``, with the
+#: owner. It has no status filter, so a pin of a paused or archived package
+#: can go. ``FOR KEY SHARE`` conflicts with the ``FOR UPDATE`` of a publish, a
+#: pause and a delete, so the lock order stays the row, then the org lock.
+_MEMBER_PIN_LOCK_SQL = (
+    "SELECT lower(owner_email) FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND id = CAST(:id AS uuid) "
+    "FOR KEY SHARE"
+)
+
+
+async def remove_member_pin(db: Any, member: str, package_id: str) -> int | None:
+    """Remove the repair pin of *member* on one package, and answer the
+    version of the pin that went (SBX-12d, ``agent_sandbox.md`` §12.12).
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``.
+    *member* is the member of the session, never a request value (R5). The
+    steps run in one transaction. First :data:`_MEMBER_PIN_LOCK_SQL` locks the
+    ``apps`` row. Then ``install_at_scope`` takes the org lock and reads the
+    private install of *member*. The lock order is the order of
+    :func:`persist_member_repair`.
+
+    Each of these raises :class:`ToolPersistRefused` and writes nothing. No
+    package row gives ``not_found``. An owner caller gives ``owner_path``,
+    because the private install of the owner is not a pin and the removal
+    also deletes its share rows. No private install gives ``not_found``. An
+    install that *member* did not make gives ``not_found`` too.
+
+    One ``app_audit`` row (kind ``action``, op :data:`REPAIR_PIN_REMOVE_OP`,
+    ``user_email`` = *member*) names the version. Version N+1 stays, and no
+    other install moves.
+    """
+    from gateway.package_host import store as install_store
+
+    m = _member(member)
+    pid = _package_id(package_id)
+    row = (await db.execute(text(_MEMBER_PIN_LOCK_SQL), {"id": pid})).first()
+    if row is None:
+        raise ToolPersistRefused("not_found")
+    if str(row[0] or "") == m:
+        raise ToolPersistRefused("owner_path")
+    try:
+        pin = await install_store.install_at_scope(
+            db, app_id=pid, scope_kind="private", scope_subject=m)
+    except install_store.ScopeRefused:
+        raise ToolPersistRefused("not_found") from None
+    if pin is None:
+        raise ToolPersistRefused("not_found")
+    # A second layer under the CHECK of migration 324.
+    if str(pin.installed_by).lower() != m:
+        raise ToolPersistRefused("not_found")
+    await install_store.remove_install(db, install_id=pin.id)
+    await _audit(db, m, pid, pin.version, "action", {
+        "op": REPAIR_PIN_REMOVE_OP, "version": pin.version})
+    return pin.version
+
+
 async def list_versions(db: Any, member: str, package_id: str, *,
                         limit: int = MAX_VERSIONS_PAGE,
                         before: int | None = None) -> list[PackageVersion]:

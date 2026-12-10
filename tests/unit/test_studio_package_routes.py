@@ -1042,7 +1042,7 @@ def test_there_are_thirty_three_handlers():
                      "list_approvals", "list_draft_revisions", "list_packages",
                      "list_run_as_consent", "list_versions",
                      "package_lifetime", "publish", "read_approval", "reject_approval",
-                     "request_approval",
+                     "remove_my_pin", "request_approval",
                      "restore_package", "revert_draft_revision",
                      "save_draft", "save_draft_files", "save_draft_tree",
                      "save_layout_report",
@@ -1066,6 +1066,67 @@ def test_each_handler_checks_the_switch_first():
         assert test == "not flags.studio_allowed(user.organization_id)", handler.name
         assert isinstance(first.body[0], ast.Raise), handler.name
         assert "404" in ast.unparse(first.body[0]), handler.name
+
+
+def _pin_world(world, monkeypatch, outcome=7):
+    """The pin route over the fake world: the store call is a fake that
+    records the member and the id, and answers *outcome* or raises it."""
+    calls: list[tuple[Any, str, str]] = []
+
+    async def remove_member_pin(db, member, package_id):
+        calls.append((db.org, member, package_id))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(store, "remove_member_pin", remove_member_pin)
+    monkeypatch.setattr(packages, "package_host_allowed", lambda org: True)
+    return calls
+
+
+def test_the_pin_removal_route_takes_the_member_from_the_session(world, monkeypatch):
+    """SBX-12d D8 (``agent_sandbox.md`` §12.12). The route reads no body and no
+    query. A key such as ``organization_id`` or ``email`` changes nothing. The
+    route never reads ``user_tool_repair_others`` (answer q2b), so the answer
+    is 200 while that setting is off.
+
+    Mutation: read ``user_tool_repair_others`` in the route, or take the
+    member from the body -> red."""
+    calls = _pin_world(world, monkeypatch)
+    pid = str(uuid.uuid4())
+    assert not get_settings().user_tool_repair_others
+    c = _client(world, email=BEN)
+    r = c.request("DELETE", f"/studio/packages/{pid}/pin?organization_id={OTHER}&email={ANA}",
+                  json={"organization_id": OTHER, "email": ANA})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"package_id": pid, "removed": True, "version": 7}
+    assert calls == [(ORG, BEN, pid)]
+    handler = next(h for h in _handlers(_tree()) if h.name == "remove_my_pin")
+    code = "\n".join(ast.unparse(stmt) for stmt in handler.body[1:])  # no docstring
+    assert "user_tool_repair_others" not in code
+    assert [arg.arg for arg in handler.args.args] == ["package_id", "user"]
+
+
+def test_the_pin_removal_route_refusals(world, monkeypatch):
+    """A package that the caller cannot see, and a caller with no pin, give
+    404 ``Not found``. The owner gives 409 ``owner_path``. A bad id is 404 with
+    no session. A switch that is off is 404 with no session."""
+    pid = str(uuid.uuid4())
+    _pin_world(world, monkeypatch, store.ToolPersistRefused("not_found"))
+    r = _client(world).delete(f"/studio/packages/{pid}/pin")
+    assert (r.status_code, r.json()) == (404, NOT_FOUND)
+    _pin_world(world, monkeypatch, store.ToolPersistRefused("owner_path"))
+    r = _client(world).delete(f"/studio/packages/{pid}/pin")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "owner_path"
+    calls = _pin_world(world, monkeypatch)
+    opened = world.sessions
+    assert _client(world).delete("/studio/packages/not-an-id/pin").status_code == 404
+    monkeypatch.setattr(packages, "package_host_allowed", lambda org: False)
+    assert _client(world).delete(f"/studio/packages/{pid}/pin").status_code == 404
+    monkeypatch.setattr(packages, "package_host_allowed", lambda org: True)
+    monkeypatch.setattr(get_settings(), "studio_orgs", "")
+    assert _client(world).delete(f"/studio/packages/{pid}/pin").status_code == 404
+    assert world.sessions == opened and calls == []
 
 
 def test_packages_module_runs_no_sql():

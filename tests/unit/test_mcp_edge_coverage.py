@@ -435,6 +435,9 @@ NEVER_ON_THE_EDGE = (
     ("POST", "/studio/packages/{package_id}/keep"),
     ("POST", "/studio/packages/{package_id}/restore"),
     ("PUT", "/studio/packages/{package_id}/files"),
+    # SBX-12d (agent_sandbox.md §12.12): a member drops their own repair pin.
+    # An agent never writes it, as it never writes an install.
+    ("DELETE", "/studio/packages/{package_id}/pin"),
 )
 
 
