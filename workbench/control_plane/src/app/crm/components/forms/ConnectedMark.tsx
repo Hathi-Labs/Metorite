@@ -20,7 +20,6 @@ import {
   connectionWords,
   HELP_QUESTION,
   helpItems,
-  pageOf,
   seenAgo,
   watchSeen,
 } from "../../lib/forms/embedDiagnose";
@@ -33,28 +32,32 @@ export function ConnectedView({
   seen,
   nowMs,
   watching,
+  failed = false,
   onCheck,
 }: {
   seen: readonly SeenOn[];
   nowMs: number;
   /** The tab still reads by itself. */
   watching: boolean;
+  /** The last read failed. */
+  failed?: boolean;
   onCheck: () => void;
 }) {
-  const connection = connectionOf(seen, nowMs);
+  const connection = connectionOf(seen, nowMs, failed);
   const { state } = connection;
   const chip = connectionChip(state);
-  const { title, line } = connectionWords(connection, nowMs, watching);
+  const { title, line } = connectionWords(connection, nowMs, watching, failed);
   return (
     <div className="rounded-lg border border-border bg-card/40 p-3" data-forms-connection={state}>
-      <div className="space-y-1" role="status">
-        <p className="flex flex-wrap items-center gap-2 text-sm">
+      <div className="space-y-1">
+        {/* Only the state is announced. "5 min ago" below it changes each minute. */}
+        <p className="flex flex-wrap items-center gap-2 text-sm" role="status">
           <StatusChip accent={chip.accent} label={chip.label} />
           <span className="min-w-0 break-all font-medium text-foreground">{title}</span>
         </p>
         <p className="break-words text-xs text-muted-foreground">{line}</p>
       </div>
-      {state !== "connected" && !watching ? (
+      {!watching ? (
         <div className="mt-2">
           <Button variant="secondary" size="sm" icon="RefreshCw" onClick={onCheck}>
             Check again
@@ -62,11 +65,11 @@ export function ConnectedView({
         </div>
       ) : null}
       {seen.length > 1 ? (
-        <CollapsibleSection label={`Seen on ${seen.length} pages`} defaultOpen={false} className="mt-1">
+        <CollapsibleSection label={`Seen on ${seen.length} websites`} defaultOpen={false} className="mt-1">
           <ul className="space-y-1 text-xs text-muted-foreground">
             {seen.map((s) => (
-              <li key={`${s.host} ${s.path}`} className="flex flex-wrap justify-between gap-x-3">
-                <span className="min-w-0 break-all text-foreground">{pageOf(s)}</span>
+              <li key={s.host} className="flex flex-wrap justify-between gap-x-3">
+                <span className="min-w-0 break-all text-foreground">{s.host}</span>
                 <span className="shrink-0">{seenAgo(s, nowMs)}</span>
               </li>
             ))}
@@ -106,11 +109,12 @@ export default function ConnectedMark({
 }: {
   form: Form;
   embed: FormEmbed;
-  /** A read found these pages. */
+  /** A read found these websites. */
   onSeen?: (seen: SeenOn[]) => void;
 }) {
   // What the last read of this tab said, and when. Null before the first one.
   const [read, setRead] = useState<{ seen: SeenOn[]; at: number } | null>(null);
+  const [failed, setFailed] = useState(false);
   const [openedAt] = useState(() => Date.now());
   const [round, setRound] = useState(0);
   const [endedRound, setEndedRound] = useState(-1);
@@ -122,12 +126,14 @@ export default function ConnectedMark({
     let live = true;
     const stop = watchSeen(
       async () => {
-        const seen = (await getFormsApi().get(form.id)).seen_on ?? [];
+        const out = await getFormsApi().get(form.id).catch(() => null);
+        if (!live) return false;
+        setFailed(!out);
+        if (!out) return false;
+        const seen = out.seen_on ?? [];
         const at = Date.now();
-        if (live) {
-          setRead({ seen, at });
-          if (seen.length > 0) tell.current?.(seen);
-        }
+        setRead({ seen, at });
+        tell.current?.(seen);
         return connectionOf(seen, at).state === "connected";
       },
       () => setEndedRound(round),
@@ -144,6 +150,7 @@ export default function ConnectedMark({
         seen={read?.seen ?? form.seen_on ?? []}
         nowMs={read?.at ?? openedAt}
         watching={endedRound !== round}
+        failed={failed}
         onCheck={() => setRound((n) => n + 1)}
       />
       <EmbedHelp embed={embed} allowed={form.allowed_origins ?? []} />

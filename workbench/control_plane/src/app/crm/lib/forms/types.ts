@@ -128,14 +128,14 @@ export type ConsentWording = {
 };
 
 /**
- * One page of a website that loaded the form (CRM-M10-UX-5, `form_seen.py`). Outside
- * data: anybody can claim a website. Draw it as text only. An empty `path` means
- * that the browser did not say which page.
+ * One website that loaded the form (CRM-M10-UX-5, `form_seen.py`). Outside data:
+ * anybody can claim a website. Draw it as text only. It never holds a page, because
+ * the address of a page can name a visitor.
  */
-export type SeenOn = { host: string; path: string; via: "script" | "iframe"; first_at: string; last_at: string };
+export type SeenOn = { host: string; via: "script" | "iframe"; first_at: string; last_at: string };
 
 export type Form = FormIn & {
-  /** The newest page first. Empty: no website loaded it yet. */
+  /** The newest website first. Empty: no website loaded it yet. */
   seen_on?: SeenOn[];
   consent_wording?: ConsentWording | null;
   /** Null while the form has no mail block. */

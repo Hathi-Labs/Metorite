@@ -778,7 +778,7 @@ Answers of the submit route:
 
 **Edge cases the backend owns** (CRM-FORMS-UX, task 4963).
 
-- A page load keeps the website that loaded the form, as an install check. It sets no cookie. It stores the host and the path only, in a list of 10. CRM-M10-UX-5 (task 5015) built it, with no beacon. See "UX-5 build notes".
+- A page load keeps the parent origin as an install check. It sets no cookie and stores the origin only, in a bounded list. This moved from S6 to CRM-M10-UX-5 (task 5015), with the load beacon.
 - A target write that fails keeps the submission with the outcome `failed`. S3 replaced the task: a `failed` row gets none (S3 build notes). UX-1 (task 5011) owns its notice.
 - A mapping whose field no longer exists never loses the submission. The answer stays on the row, and the form owner gets a CRM task to check it (S3).
 - A disconnected mailbox leaves the mail in the queue (S13).
@@ -1501,7 +1501,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-32 | The site's CSP blocks the script | Embed tab: "Your site blocks scripts. Add `{form host}` to `script-src`, or use the iframe." | Same check. The tab shows the line for `script-src` | same file | BUILT (UX-5) |
 | FX-33 | An ad blocker blocks the script | Visitor sees nothing from the script | The iframe code still works. The Embed tab says: "Use the iframe if visitors use ad blockers." | `forms/embedDiagnose.test.ts` | BUILT (UX-5) |
 | FX-34 | The page builder shows a preview mode | The Embed tab says: "The preview may stay blank. Publish the page." | The form host does not count a load from a builder preview host as "Connected" | `test_crm_form_seen.py` | BUILT (UX-5) |
-| FX-40 | The form shows on two sites | Embed tab lists "Seen on: a.example, b.example" | Stores `page_url` (the origin and the path) on each submission (S6). The form row keeps a list of 10 pages (`seen_on`) | `test_crm_form_seen.py` | BUILT (UX-5) |
+| FX-40 | The form shows on two sites | Embed tab lists "Seen on: a.example, b.example" | Stores `page_url` (the origin and the path) on each submission (S6). The form row keeps a list of 10 websites (`seen_on`) | `test_crm_form_seen.py` | BUILT (UX-5) |
 | FX-41 | A cookie-consent banner hides the form or blocks it until accepted | Embed tab: "Your cookie banner may hide the form." | The forms host sets no cookie and needs no consent. The tab says so | `forms/embedDiagnose.test.ts` | BUILT (UX-5) |
 | FX-42 | The embed token rotates | Embed tab: "Old snippets stopped. Paste the new code." | The old token gives FX-20 at once | `test_crm_forms.py` | BUILT (S2) |
 | FX-43 | The same snippet is pasted twice on one page | One form shows | The script skips a second frame for the same token | `forms/embedScript.test.ts` | BUILT (`public/embed/form.js`) |
@@ -2086,29 +2086,31 @@ Only a CRM admin does either act. A lawyer still reads D2, D4, the identity chec
 
 **No beacon and no route.** The load of the page already says which website shows the form. The forms host passes three requests only, so a beacon would need an owner approval. `FormSurface.view` calls `form_seen.record` as its last act, for a live form only.
 
-**The two signals.** The script code sends `origin` and `page_url`. The iframe code sends neither, so the `Referer` names the website. A browser often sends only the website to another site. Then the path is empty.
+**The two signals.** The script code sends `origin` and `page_url`. The iframe code sends neither, so the `Referer` names the website.
 
-**What counts.** The load is in a frame. The website is `https`, with a public host name and no port. Our own hosts and the editors of site builders do not count (FX-34). A form with allowed sites counts only those. A link that a person opens never counts.
+**What counts.** The load is in a frame. The website is `https`, with a public host name and no port. Our own hosts and the hosts of site editors do not count (FX-34). A form with allowed sites counts only those. A link that a person opens never counts.
 
 **FX-64 is settled.** Anybody can send any `origin`, so a website on the list is a claim. The claim adds a line for a member, and nothing trusts it. No screen makes a link of it. `frame-ancestors` stays the one control.
 
-**The column.** `crm_forms.seen_on` is a JSONB list of 10 pages at most, newest first. One entry is `{host, path, via, first_at, last_at}`. It holds no query, no fragment, no address and nothing about a visitor. A path with an email address is not kept.
+**The column.** `crm_forms.seen_on` is a JSONB list of 10 websites at most, newest first. One entry is `{host, via, first_at, last_at}`.
 
-**The rule of 10 minutes.** A host that the form saw in the last 10 minutes is not written again. A full list gives up only a page that is older than that. So a flood of false sites makes at most 10 writes in 10 minutes. It takes no place of a site that the last minutes saw. A site with many pages gives up its own oldest page first, so each site stays.
+**The host only.** The list never holds a path, a query or a fragment. A form can sit in the footer of each page, and a path can hold the secret of a visitor. Members and the chat read the list.
+
+**The rule of 10 minutes.** The form writes a host at most once in 10 minutes. A full list gives up only a host that is older than that. So a flood of false sites makes at most 10 writes in 10 minutes. It takes no place of a site that the last minutes saw.
 
 **It never hurts the page.** A fresh host costs no statement. A write takes the form row with `SKIP LOCKED`, so no visitor waits for a save. It changes no `version` and no `updated_at`, so an editor gets no conflict. A failure rolls back its own savepoint and leaves a log line.
 
-**The answers.** Each `Form` answer carries `seen_on`. It is no key of `FormIn`, and it is not in the history. A list row carries `seen_host`. A new link clears the list, because the old code stops at once.
+**The answers.** Each `Form` answer carries `seen_on`. It is no key of `FormIn`, and it is not in the history. A list row carries `seen_host`. Both leave out a website that is not an allowed site now. A new link clears the list, because the old code stops at once.
 
-**The Share tab.** "Waiting for your website" reads again every 15 seconds while the tab is in view, 40 times at most. "Connected" shows the page and the time. After 14 days with no load, it says "Not seen for a while". The reads never touch unsaved edits.
+**The Share tab.** "Waiting for your website" reads again every 15 seconds while the tab is in view. "Connected" shows the website and the time, and it reads once a minute. After 10 minutes in view the reads end, and "Check again" shows. After 14 days with no load, it says "Not seen for a while". A read that fails says "We could not check". The reads never touch unsaved edits.
 
-**The help.** "It does not show up?" gives the likely reasons. It holds the exact policy line for a web person, with the real forms host. It names the allowed sites, and never the refused site, because the server keeps no record of it.
+**The help.** "It does not show up?" gives the likely reasons. It holds the exact policy line for a web person, with the real forms host. It names the allowed sites, and never the refused site, because the server keeps no record of it. It also says that a preview can count, and that the form loads at the scroll.
 
 **The list of forms.** A live form shows its website. A live form with no website and no answer shows "Not connected yet".
 
 **The chat.** `crm_get_form` says where the form was seen, in one line. The website is fenced as outside data.
 
-**Known limits.** A website with `http://` never counts. An iframe on a site that hides its address never counts. Wix and Google Sites show a code in a frame of their own, in the editor too. So an editor of these two can turn the mark green before the person publishes.
+**Known limits.** A website with `http://` never counts. A site that hides its address never counts. A builder that puts the code in a `srcdoc` frame does not count. A preview on the host of the website itself looks like the website. So it can turn the mark green before the person publishes. The help says so.
 
 **Fence.** `tests/unit/test_crm_form_seen.py`, `tests/unit/test_crm_form_seen_r8.py` (R8, two orgs), `lib/forms/embedDiagnose.test.ts` and `components/forms/connected.test.tsx`.
 

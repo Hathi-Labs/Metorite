@@ -1,28 +1,29 @@
 // ── Is the form on a website? (CRM-M10-UX-5, task 5015) ────────────────────
 //
-// The server keeps the pages that loaded a live form (`seen_on`,
-// `routes/crm/form_seen.py`). This file turns them into the three states of the
+// The server keeps the websites that loaded a live form (`seen_on`,
+// `routes/crm/form_seen.py`). This file turns them into the states of the
 // Share tab, says in plain words why a form does not show up (FX-30 to FX-34,
 // FX-41), and holds the watch that reads again while the tab is open.
 //
-// ⚠️ A page of `seen_on` is a claim of a browser, and anybody can send one. It
+// ⚠️ A website of `seen_on` is a claim of a browser, and anybody can send one. It
 // is drawn as text only. No file makes a link of it.
 
 import { accentForHue, type StatusAccent } from "@/lib/statusAccent";
 import { agoLabel } from "../syncHealth";
 import type { FormEmbed, SeenOn } from "./types";
 
-/** A form that no page loaded for this long is "Not seen for a while". */
+/** A form that no website loaded for this long is "Not seen for a while". */
 export const STALE_DAYS = 14;
 
-export type ConnectionState = "waiting" | "connected" | "stale";
+/** `unknown`: the read failed, and no read before it found a website. */
+export type ConnectionState = "waiting" | "connected" | "stale" | "unknown";
 
 export type Connection = { state: ConnectionState; newest: SeenOn | null };
 
-/** The state of a live form. The server gives the newest page first. */
-export function connectionOf(seen: readonly SeenOn[] | undefined, nowMs: number): Connection {
+/** The state of a live form. The server gives the newest website first. */
+export function connectionOf(seen: readonly SeenOn[] | undefined, nowMs: number, failed = false): Connection {
   const newest = seen?.[0] ?? null;
-  if (!newest) return { state: "waiting", newest: null };
+  if (!newest) return { state: failed ? "unknown" : "waiting", newest: null };
   const days = (nowMs - new Date(newest.last_at).getTime()) / 86_400_000;
   return { state: days > STALE_DAYS ? "stale" : "connected", newest };
 }
@@ -31,33 +32,32 @@ const CHIPS: Record<ConnectionState, { label: string; hue: "gray" | "green" | "a
   waiting: { label: "Waiting", hue: "gray" },
   connected: { label: "Connected", hue: "green" },
   stale: { label: "Not seen", hue: "amber" },
+  unknown: { label: "Not checked", hue: "amber" },
 };
 
 export function connectionChip(state: ConnectionState): { label: string; accent: StatusAccent } {
   return { label: CHIPS[state].label, accent: accentForHue(CHIPS[state].hue) };
 }
 
-/** A website and its page. With no path, the browser did not say which page. */
-export const pageOf = (seen: Pick<SeenOn, "host" | "path">): string => `${seen.host}${seen.path === "/" ? "" : seen.path}`;
-
 export const seenAgo = (seen: Pick<SeenOn, "last_at">, nowMs: number): string => agoLabel(seen.last_at, nowMs);
 
-/** The title and the line of a state. */
-export function connectionWords(c: Connection, nowMs: number, watching: boolean): { title: string; line: string } {
-  if (c.state === "waiting" || !c.newest) {
+/** The title and the line of a state. `watching`: the tab still reads by itself. `failed`: the last read failed. */
+export function connectionWords(c: Connection, nowMs: number, watching: boolean, failed = false): { title: string; line: string } {
+  const next = watching ? "We try again by itself." : "Check again.";
+  if (c.state === "unknown") return { title: "We could not check", line: `The connection dropped, or our server did not answer. ${next}` };
+  if (!c.newest) {
     return {
       title: "Waiting for your website",
-      line: watching
-        ? "Paste the code on your website, then open the page. This turns green by itself."
-        : "Paste the code on your website and open the page. Then check again.",
+      line: `Paste the code on your website, open the page and scroll to the form. ${watching ? "This turns green by itself." : "Then check again."}`,
     };
   }
-  const page = pageOf(c.newest);
+  const { host } = c.newest;
   const ago = seenAgo(c.newest, nowMs);
-  if (c.state === "connected") return { title: page, line: `Your form loaded on this ${c.newest.path ? "page" : "website"} ${ago}.` };
+  const late = failed ? ` We could not check just now. ${next}` : "";
+  if (c.state === "connected") return { title: host, line: `Your form loaded on this website ${ago}.${late}` };
   return {
     title: "Not seen for a while",
-    line: `It was last on ${page}, ${ago}. Open the page to check that the form still shows.`,
+    line: `It was last on ${host}, ${ago}. Open the page to check that the form still shows.${late}`,
   };
 }
 
@@ -109,24 +109,31 @@ export function helpItems(embed: Pick<FormEmbed, "hosted_url">, allowed: readonl
     },
     {
       title: "The form shows, but this still says Waiting.",
-      text: "Your website must start with https://, and some websites hide their name from us. Your form still takes answers.",
+      text: "Scroll down to the form, because it loads when you reach it. Your website must start with https://. Some websites and page builders hide their name from us. Your form still takes answers.",
+    },
+    {
+      title: "This is green, but the page is not live yet.",
+      text: "The preview of your website editor can count too. Open the published page to be sure.",
     },
   ];
 }
 
 // ── The watch ───────────────────────────────────────────────────────────────
 
-/** The time between two reads. */
+/** The time between two reads while no website is there. */
 export const WATCH_EVERY_MS = 15_000;
-/** The most reads: 10 minutes of a tab in view. A hidden tab reads nothing and counts nothing. */
-export const WATCH_READS = 40;
+/** The time between two reads once it is green: a second website, and how long ago. */
+export const WATCH_SLOW_MS = 60_000;
+/** How long one watch reads, of a tab in view. A hidden tab reads nothing and counts nothing. */
+export const WATCH_FOR_MS = 10 * 60_000;
 
 type Doc = Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
 
 /**
- * Read now, and then every 15 seconds while the tab is in view, until `read`
- * answers true. After `WATCH_READS` reads it stops and calls `onEnd`. A tab that
- * comes back reads at once, because a person pastes the code in another tab.
+ * Read now, and then every 15 seconds while the tab is in view. `read` answers
+ * true when the form is green, and then it reads once a minute. After 10 minutes
+ * in view it stops and calls `onEnd`. A tab that comes back reads at once, because
+ * a person pastes the code in another tab.
  * Returns the cleanup. `lib/liveRefresh.ts` has the same shape.
  */
 export function watchSeen(
@@ -136,7 +143,8 @@ export function watchSeen(
 ): () => void {
   const doc = opts.doc ?? document;
   const clock = opts.clock ?? Date.now;
-  let left = WATCH_READS;
+  let left = WATCH_FOR_MS;
+  let pace = WATCH_EVERY_MS;
   let last = -Infinity;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let reading = false;
@@ -155,21 +163,20 @@ export function watchSeen(
   async function tick() {
     if (stopped || reading || !visible()) return;
     reading = true;
-    left -= 1;
     last = clock();
     // A read that fails is no news. The next one tries again.
-    const done = await read().catch(() => false);
+    pace = (await read().catch(() => false)) ? WATCH_SLOW_MS : WATCH_EVERY_MS;
     reading = false;
     if (stopped) return;
-    if (done) return stop();
+    left -= pace;
     if (left <= 0) {
       stop();
       return onEnd();
     }
-    wait(WATCH_EVERY_MS);
+    wait(pace);
   }
   function onVisible() {
-    if (!stopped && !reading && visible()) wait(Math.max(0, last + WATCH_EVERY_MS - clock()));
+    if (!stopped && !reading && visible()) wait(Math.max(0, last + pace - clock()));
   }
 
   doc.addEventListener("visibilitychange", onVisible);

@@ -16,13 +16,14 @@ const html = (el: React.ReactElement) => renderToStaticMarkup(el);
 const noop = () => {};
 const NOW = Date.parse("2026-12-10T12:00:00Z");
 const DAY = 86_400_000;
-const seen = (host = "www.acme.com", days = 0, path = "/contact"): SeenOn => {
+const seen = (host = "www.acme.com", days = 0): SeenOn => {
   const at = new Date(NOW - days * DAY - 5 * 60_000).toISOString();
-  return { host, path, via: "script", first_at: at, last_at: at };
+  return { host, via: "script", first_at: at, last_at: at };
 };
 const form = seedForms().find((f) => f.id === "form-live")!;
 const embed: FormEmbed = JSON.parse(createFormsStub().handle("GET", "/api/crm/forms/form-live/embed").body);
-const view = (list: SeenOn[], watching = true) => html(createElement(ConnectedView, { seen: list, nowMs: NOW, watching, onCheck: noop }));
+const view = (list: SeenOn[], watching = true, failed = false) =>
+  html(createElement(ConnectedView, { seen: list, nowMs: NOW, watching, failed, onCheck: noop }));
 
 describe("ConnectedView", () => {
   it("waits, and announces the change by itself", () => {
@@ -35,22 +36,29 @@ describe("ConnectedView", () => {
   it("offers Check again only when the reads ended", () => {
     expect(view([], false)).toContain("Check again");
     expect(view([seen("a.com", 20)], false)).toContain("Check again");
-    expect(view([seen()], false)).not.toContain("Check again");
+    expect(view([seen()], false)).toContain("Check again");
+    expect(view([seen()])).not.toContain("Check again");
   });
-  it("is connected with the page and the time, and no list for one page", () => {
+  it("says that it could not check, and not that it waits", () => {
+    const out = view([], true, true);
+    for (const w of ['data-forms-connection="unknown"', "Not checked", "We could not check"]) expect(out).toContain(w);
+    expect(out).not.toContain("Waiting");
+    expect(view([seen()], true, true)).toContain('data-forms-connection="connected"');
+  });
+  it("is connected with the website and the time, and no list for one website", () => {
     const out = view([seen()]);
-    for (const w of ['data-forms-connection="connected"', "Connected", "www.acme.com/contact", "5 min ago"]) expect(out).toContain(w);
+    for (const w of ['data-forms-connection="connected"', "Connected", "www.acme.com", "5 min ago"]) expect(out).toContain(w);
     expect(out).not.toContain("Seen on");
   });
-  it("counts the pages when there are more", () => {
-    expect(view([seen(), seen("shop.acme.com"), seen("acme.org", 3)])).toContain("Seen on 3 pages");
+  it("counts the websites when there are more", () => {
+    expect(view([seen(), seen("shop.acme.com"), seen("acme.org", 3)])).toContain("Seen on 3 websites");
   });
-  it("says when no page loaded it for 14 days", () => {
+  it("says when no website loaded it for 14 days", () => {
     const out = view([seen("old.com", 20)]);
-    for (const w of ['data-forms-connection="stale"', "Not seen for a while", "old.com/contact, 20 days ago"]) expect(out).toContain(w);
+    for (const w of ['data-forms-connection="stale"', "Not seen for a while", "old.com, 20 days ago"]) expect(out).toContain(w);
   });
   it("draws a website as text, and never as a link or as HTML", () => {
-    const out = view([{ ...seen(), host: '<img src=x onerror="a()">', path: "javascript:alert(1)" }]);
+    const out = view([{ ...seen(), host: '<img src=x onerror="a()">' }]);
     expect(out).not.toContain("<img");
     expect(out).not.toContain("<a ");
   });
