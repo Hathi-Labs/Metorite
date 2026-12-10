@@ -54,24 +54,28 @@ _SENDING = ("(calendar_entries.push_connection_id IS NOT NULL "
             "AND calendar_entries.provider_sync_state IN ('pending', 'failed'))")
 #: MEET-3 fix round P1-C. Google's sync read cuts the guest list
 #: (``maxAttendees``), so a guest change there is not seen. A sent meeting
-#: then keeps its OLD etag: its next update gets 412 and reads the whole
-#: event, and the provider wins a guest change. With no change of its other
-#: fields, the row is not written at all.
+#: takes the other provider fields, but keeps its OLD etag: its next update
+#: gets 412 and reads the whole event, and the provider wins a guest change.
+#: With no change of its fields, the row is not written at all, so each sync
+#: does not write it again.
 _GUESTS_CUT = "NOT CAST(:guests_known AS boolean)"
 _LINK_FILL = "(calendar_entries.conference_url IS NULL AND EXCLUDED.conference_url IS NOT NULL)"
 _NEW_CANCEL = "(EXCLUDED.status = 'cancelled' AND calendar_entries.status <> 'cancelled')"
 #: MEET-3 fix round P2-1. A read that began before the last write of a sent
-#: meeting may hold older fields: the row is skipped, as the prune skips it.
+#: meeting may hold older fields: the row is skipped. The compare has NO
+#: slack (fix round 2): a read that began after the write holds a real
+#: change, and the next incremental read does not list it again.
 _WRITTEN_SINCE_READ = ("calendar_entries.updated_at >= "
                        "COALESCE(CAST(:read_at AS timestamptz), 'infinity'::timestamptz)")
-#: Each of the two keeps the fields and the etag of a sent meeting. A row
-#: with no other change (a new link, a cancel) is not written at all.
+#: Each of the two keeps the etag of a sent meeting.
 _STALE_READ = f"({_GUESTS_CUT} OR {_WRITTEN_SINCE_READ})"
 _ETAG = (f"CASE WHEN {SENT_MEETING} AND {_STALE_READ} THEN calendar_entries.etag "
          "ELSE EXCLUDED.etag END")
+_MEETING_MOVED = " OR ".join(
+    f"calendar_entries.{c} IS DISTINCT FROM EXCLUDED.{c}" for c in _MEETING_COLS)
 _KEEP = ", ".join(
     f"{c} = CASE WHEN calendar_entries.kind = 'external' "
-    + (f"OR ({SENT_MEETING} AND NOT {_STALE_READ}) " if c in _MEETING_COLS else "")
+    + (f"OR ({SENT_MEETING} AND NOT {_WRITTEN_SINCE_READ}) " if c in _MEETING_COLS else "")
     + f"THEN EXCLUDED.{c} ELSE calendar_entries.{c} END" for c in _COLS
     if c not in ("conference_url", "status"))
 #: MEET-1 review P1. A meeting that Metorite sent and that the member then
@@ -131,7 +135,9 @@ _UPSERT_SQL = (
     f"OR (calendar_entries.kind = 'external' AND ({_NEW_IDENTITY})) "
     "OR (calendar_entries.kind = 'external' AND calendar_entries.external_calendar_id IS NULL "
     f"AND EXCLUDED.external_calendar_id IS NOT NULL)) AND NOT {_SENDING} "
-    f"AND NOT ({SENT_MEETING} AND {_STALE_READ} AND NOT ({_LINK_FILL} OR {_NEW_CANCEL})) "
+    f"AND NOT ({SENT_MEETING} AND {_WRITTEN_SINCE_READ} AND NOT ({_LINK_FILL} OR {_NEW_CANCEL})) "
+    f"AND NOT ({SENT_MEETING} AND {_GUESTS_CUT} "
+    f"AND NOT ({_MEETING_MOVED} OR {_LINK_FILL} OR {_NEW_CANCEL})) "
     "RETURNING id, kind, (xmax = 0) AS inserted, "
     "(push_connection_id IS NOT NULL) AS meeting, etag")
 
@@ -307,7 +313,7 @@ async def apply_changes(
             "ical_uid": ev.ical_uid, "recurrence_id": ev.recurrence_id,
             "organizer_email": ev.organizer_email, "cal": calendar_id, "primary": primary,
             "guests_known": ev.guests is not None,
-            "read_at": read_at - _READ_SLACK if read_at is not None else None,
+            "read_at": read_at,
         })).first()
         if row is None:
             continue  # same etag: nothing to do

@@ -1084,6 +1084,9 @@ async def test_r8_a_guest_change_behind_a_cut_list_is_never_overwritten(on) -> N
 async def test_r8_a_read_older_than_the_last_write_changes_nothing(on) -> None:
     """P2-1. The sync read began before the last write of the row."""
     cid, entry, event_id, fake = await _sent(on)
+    with on.p.admin_engine.begin() as c:  # the last write came after the read began
+        c.execute(text("UPDATE calendar_entries SET updated_at = now() + interval '1 minute' "
+                       "WHERE id = CAST(:e AS uuid)"), {"e": entry})
     before = row_of(on, entry)
     stale = fake.events[event_id] | {"summary": "Older read", "etag": '"1"'}
     _feed(on, [stale], "S40")
@@ -1147,3 +1150,59 @@ async def test_r8_an_outlook_cancel_with_no_provider_id_keeps_the_row_and_says_s
     assert no_find.cancels == []
     assert (await _request(on, "DELETE", f"/tasks/calendar/entries/{entry}")).status_code == 204
     assert rows(on) == []
+
+
+
+# ── MEET-3 fix round 2 ─────────────────────────────────────────────────────
+
+
+def _cut(event: dict[str, Any]) -> dict[str, Any]:
+    """The event as the Google sync reads it: ``maxAttendees=1`` cuts the guests."""
+    return {k: v for k, v in event.items() if k != "attendees"} | {
+        "attendeesOmitted": True,
+        "attendees": [{"email": ANA, "self": True, "organizer": True,
+                       "responseStatus": "accepted"}]}
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_move_in_google_behind_a_cut_list_shows_and_keeps_the_old_etag(on) -> None:
+    """Round 2 P1. The row takes the new time from a read with a cut guest
+    list, but keeps its old etag. The next drag gets 412 and reads all."""
+    cid, entry, event_id, fake = await _sent(on)
+    _age(on, entry)
+    old_etag = row_of(on, entry).etag
+    moved = START + timedelta(hours=1)
+    fake.edit(event_id, start={"dateTime": moved.isoformat()},
+              end={"dateTime": (moved + timedelta(minutes=30)).isoformat()},
+              attendees=[{"email": "guest.one@example.com", "responseStatus": "needsAction"},
+                         {"email": "guest.new@example.com", "responseStatus": "needsAction"}])
+    _feed(on, [_cut(fake.events[event_id])], "S50")
+    assert (await _sync(on, cid)).status == "ok"
+    row = row_of(on, entry)
+    assert (row.starts_at, row.etag, row.state) == (moved, old_etag, "sent")
+    _feed(on, [_cut(fake.events[event_id])], "S51")
+    assert (await _sync(on, cid)).status == "ok"
+    assert row_of(on, entry).updated_at == row.updated_at  # no second write
+    later = START + timedelta(hours=4)
+    done = await _patch(on, entry, {"starts_at": later.isoformat(),
+                                    "ends_at": (later + timedelta(minutes=30)).isoformat()})
+    assert done.json()["invite_error"] == "changed_at_provider", done.text
+    ((_, _, headers),) = fake.requests("PATCH")
+    assert headers["If-Match"] == old_etag
+    assert {a["email"] for a in fake.events[event_id]["attendees"]} == {
+        "guest.one@example.com", "guest.new@example.com"}
+    assert row_of(on, entry).starts_at == moved
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_read_soon_after_a_send_still_takes_a_real_change(on) -> None:
+    """Round 2 P2. A read that began after the send, within one minute of
+    it, takes the change at Google and its etag."""
+    cid, entry, event_id, fake = await _sent(on)
+    fake.edit(event_id, summary="Renamed in Google")
+    _feed(on, [fake.events[event_id]], "S60")
+    assert (await _sync(on, cid)).status == "ok"
+    row = row_of(on, entry)
+    assert (row.title, row.etag) == ("Renamed in Google", fake.events[event_id]["etag"])
