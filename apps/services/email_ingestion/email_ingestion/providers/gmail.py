@@ -1057,6 +1057,9 @@ def _attachment_type(att: dict[str, Any]) -> tuple[str, str]:
     return "application", "octet-stream"
 
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
+
+
 def _attachment_part(att: dict[str, Any]) -> Message:
     """One attachment of a send or a draft (EM-G3a items 2 and 3).
 
@@ -1078,9 +1081,10 @@ def _attachment_part(att: dict[str, Any]) -> Message:
             part.set_param("method", str(att["calendar_method"]))
             part.set_param("charset", "utf-8")
     # ``add_header`` writes the name with RFC 2231 when it needs it, so a
-    # quote or a letter outside ASCII survives (item 3).
-    part.add_header("Content-Disposition", "attachment",
-                    filename=str(att.get("filename") or "attachment"))
+    # quote or a letter outside ASCII survives (item 3). A line break in a name
+    # that a sender chose failed the whole send (task 6029).
+    name = _CONTROL_CHARS.sub(" ", str(att.get("filename") or "")).strip()
+    part.add_header("Content-Disposition", "attachment", filename=name or "attachment")
     return part
 
 

@@ -637,6 +637,30 @@ async def _post(path: str, body: dict[str, Any]) -> Any:
     return (await _request("POST", path, timeout=60.0, json=body)).json()
 
 
+#: What the model reads when a send has no clear end (task 6029).
+_SEND_UNCONFIRMED = (
+    "I could not confirm that it was sent. It can have gone out. Look in Sent "
+    "before you send it again, and do not send it again on your own.")
+
+
+async def _post_mail(path: str, body: dict[str, Any]) -> Any:
+    """A POST that sends a mail. It ends in 60 s, and the gateway can still
+    send after that. So with no answer, or with a 5xx that says nothing, the
+    words never say that nothing was sent. A member then sends no mail twice."""
+    try:
+        return await _post(path, body)
+    except httpx.TransportError as exc:  # a timeout is one
+        raise GatewayError(
+            f"Email POST {path} gave no answer.", 504, detail=_SEND_UNCONFIRMED,
+            route=route_template(path)) from exc
+    except GatewayError as exc:
+        if exc.status < 500 or exc.detail:
+            raise
+        raise GatewayError(
+            str(exc), exc.status, detail=_SEND_UNCONFIRMED, fields=exc.fields,
+            route=exc.route) from exc
+
+
 async def _patch(path: str, body: dict[str, Any]) -> Any:
     return (await _request("PATCH", path, json=body)).json()
 
@@ -9701,7 +9725,7 @@ async def forward_email(
         payload["bcc"] = bcc
     if note:
         payload["note"] = note
-    res = await _post("/email/forward", payload)
+    res = await _post_mail("/email/forward", payload)
     # Task 3594: the forward went, so the chat keeps the record of the send.
     await _note_sent((res or {}).get("id"),
                      _not_refused([*to, *(cc or []), *(bcc or [])], res))
@@ -9937,7 +9961,7 @@ async def _held_card(
     if answer.responder and member and answer.responder.strip().lower() != member:
         return card_outcome_text(CARD_OTHER_MEMBER, act)
     try:
-        res = await _post("/email/held-card/act", {
+        res = await _post_mail("/email/held-card/act", {
             "card_id": answer.request_id,
             "card_thread_id": answer.thread_id,
             "answer": answer.answer,
@@ -9990,7 +10014,7 @@ async def _held_form_answered(answer: Any, lead: str) -> dict[str, Any] | str:
     if isinstance(answer, str):
         return answer
     try:
-        res = await _post("/email/held-card/act", {
+        res = await _post_mail("/email/held-card/act", {
             "card_id": answer.request_id,
             "card_thread_id": answer.thread_id,
             "answer": answer.answer,

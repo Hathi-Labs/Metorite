@@ -15,7 +15,7 @@ original, in this order:
    the mailbox of the mail is 404 too, as for a reply (EM-T8a, D-EM-19).
 2. The files. ``include_attachments`` (default true) takes every file of the
    mail. ``attachment_ids`` takes the named files only, and each must be a
-   file of THIS mail. An IMAP mailbox forwards no file (422).
+   file of THIS mail.
 3. The note and the signature of the mailbox.
 4. The send, by one of two paths:
 
@@ -28,7 +28,9 @@ original, in this order:
       on Outlook answers 422 (:data:`OUTLOOK_SUBSET`). That is a choice:
       a forward with some files, rebuilt here, would meet the same inline
       limit again.
-   b. **Every other forward** rebuilds the mail. The stored sizes are checked
+   b. **Every other forward** rebuilds the mail. (A forward from an IMAP
+      mailbox first reads the one mail with its body and its files, through
+      ``imap_files``, with no session open.) The stored sizes are checked
       against :data:`MAX_FORWARD_BYTES` before any fetch (413). Each file
       comes through ``_fetch_owned_attachment``, the ONE owned fetch of a
       file. A file that the provider gives no bytes for (an attached mail, a
@@ -61,17 +63,20 @@ Fence: ``tests/unit/test_email_forward.py`` (hermetic) and
 
 from __future__ import annotations
 
+import asyncio
 import html as _html
 import json
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import member_actions
+from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import Depends, HTTPException
 from gateway.routes.email.core import (
     _log,
@@ -105,10 +110,14 @@ OUTLOOK_SUBSET = (
     "with none."
 )
 
-_IMAP_FILES = (
-    "I cannot forward the files of an IMAP mailbox yet, so nothing was sent. "
-    "Forward it without the files, or forward it from the mail app."
-)
+#: The start of the answer when the files of an IMAP mail cannot be read. The
+#: pane then offers a forward without files (`lib/forward.ts`).
+FILES_UNREAD = "I could not read the files of this email, so nothing was sent."
+
+#: The seconds that a forward waits for the mail of an IMAP mailbox. The chat
+#: waits 60 s for the whole forward, and the send needs its part of that. The
+#: read goes on after it and fills the cache, so the next try is fast.
+IMAP_READ_S = 25.0
 
 
 class ForwardEmailRequest(BaseModel):
@@ -139,7 +148,8 @@ def forward_subject(subject: str | None) -> str:
     """``Fwd: <subject>``, with every reply, forward and "Subject:" mark that
     led the original removed. A mail with no subject gives
     ``Fwd: (no subject)``."""
-    core = _SUBJECT_MARKS.sub("", subject or "").strip()
+    # A line break of the sender would break the header of the send.
+    core = " ".join(_SUBJECT_MARKS.sub("", subject or "").split())
     return f"Fwd: {core}" if core else "Fwd: (no subject)"
 
 
@@ -216,6 +226,28 @@ def forward_bodies(
 # ── The route ───────────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True)
+class _Mail:
+    """The mail to forward, after its owner read."""
+
+    row: Any
+    files: list[Any]
+    chosen: list[Any]
+    note_text: str
+    note_html: str | None
+    subject: str
+
+
+@dataclass(frozen=True)
+class _Original:
+    """What an IMAP mailbox gave of the mail, before the send."""
+
+    attachments: list[dict[str, Any]]
+    total: int
+    text: str
+    html: str | None
+
+
 def _mb(n: int) -> str:
     return f"{n / (1024 * 1024):.1f} MB"
 
@@ -283,8 +315,6 @@ async def forward_email(
             chosen = [by_id[a] for a in dict.fromkeys(wanted)]
         else:
             chosen = list(files) if req.include_attachments else []
-        if chosen and str(row.provider or "").lower() == "imap":
-            raise HTTPException(status_code=422, detail=_IMAP_FILES)
 
         # 3. The note and the signature of the mailbox, as on a send. The
         # resolver gives the signature of a forward (WS-17 SG-2, D-EM-66).
@@ -299,63 +329,87 @@ async def forward_email(
             signature, req.note or "", None, above_quote=forms.rendered)
         if note_text.strip() and not (note_html or "").strip():
             note_html = _html.escape(note_text).replace("\n", "<br>")
-        subject = forward_subject(row.subject)
+        mail = _Mail(row, list(files), chosen, note_text, note_html,
+                     forward_subject(row.subject))
+        if str(row.provider or "").lower() != "imap":
+            return await _send_forward(db, mail, req, user, None)
+        # A file of an IMAP mailbox needs the whole mail, so the read of it
+        # waits for the end of this session (task 6029).
+        files_due, body_due = await _imap_due(db, mail, user)
 
-        # ``drafting`` imports ``send``, so the 413 mapper comes in here too.
-        from gateway.routes.email.automation.drafting import _mail_too_large
+    original = await _read_imap_mail(row, files_due, body_due)
+    async with _tenant_session() as db:
+        return await _send_forward(db, mail, req, user, original)
 
-        async with provider_session(db, owner, account_id=account_id) as sess:
-            native = bool(getattr(sess.provider, "forwards_natively", False))
-            every_file = bool(chosen) and len(chosen) == len(files)
 
-            # 4a. Outlook, with every file: Graph forwards at the server, so
-            #     no file passes through here and no size cap of ours applies.
-            if native and every_file:
-                with _mail_too_large(), _provider_refusal():
-                    sent_id = await sess.provider.forward_message(
-                        row.provider_message_id, req.to, cc=req.cc, bcc=req.bcc,
-                        comment=note_text, subject=subject,
-                    )
-                sent_names = [str(f.filename or "attachment") for f in chosen]
-                total = sum(int(f.size_bytes or 0) for f in chosen)
-                _log.info("email.forwarded", account_id=account_id, message_id=mid,
-                          attachments=len(sent_names), bytes=total, native=True)
-                await _record_forward(db, user, row, req)
-                return {"id": sent_id, "ok": True, "subject": subject,
-                        "attachments": sent_names, "bytes": total}
-            # Graph's forward carries every file or none of them, so a subset
-            # on Outlook would leave files out of the member's sight.
-            if native and chosen:
-                raise HTTPException(status_code=422, detail=OUTLOOK_SUBSET)
+async def _send_forward(
+    db: Any, mail: _Mail, req: ForwardEmailRequest, user: UserContext,
+    original: _Original | None,
+) -> dict[str, Any]:
+    """The send of a forward whose owner the route proved. *original* is what
+    an IMAP mailbox gave, and None for each other provider."""
+    # ``drafting`` imports ``send``, so the 413 mapper comes in here too.
+    from gateway.routes.email.automation.drafting import _mail_too_large
+    from gateway.routes.email.transport.send import _mail_server_refused
 
-            # 4b. Every other forward rebuilds the mail: the bytes of each file
-            #     through the one owned fetch, then one send.
+    row, chosen, subject = mail.row, mail.chosen, mail.subject
+    account_id, mid = str(row.account_id), str(row.id)
+    owner = user.email or "anonymous"
+    async with provider_session(db, owner, account_id=account_id) as sess:
+        native = bool(getattr(sess.provider, "forwards_natively", False))
+        every_file = bool(chosen) and len(chosen) == len(mail.files)
+
+        # 4a. Outlook, with every file: Graph forwards at the server, so
+        #     no file passes through here and no size cap of ours applies.
+        if native and every_file:
+            with _mail_too_large(), _provider_refusal():
+                sent_id = await sess.provider.forward_message(
+                    row.provider_message_id, req.to, cc=req.cc, bcc=req.bcc,
+                    comment=mail.note_text, subject=subject,
+                )
+            sent_names = [str(f.filename or "attachment") for f in chosen]
+            total = sum(int(f.size_bytes or 0) for f in chosen)
+            _log.info("email.forwarded", account_id=account_id, message_id=mid,
+                      attachments=len(sent_names), bytes=total, native=True)
+            await _record_forward(db, user, row, req)
+            return {"id": sent_id, "ok": True, "subject": subject,
+                    "attachments": sent_names, "bytes": total}
+        # Graph's forward carries every file or none of them, so a subset
+        # on Outlook would leave files out of the member's sight.
+        if native and chosen:
+            raise HTTPException(status_code=422, detail=OUTLOOK_SUBSET)
+
+        # 4b. Every other forward rebuilds the mail: the bytes of each file
+        #     through the one owned fetch, then one send.
+        if original is None:
             attachments, total = await _fetch_files(db, chosen, user)
-
             original_text = row.body_text or ""
             original_html = row.body_html or None
             if not original_html or not original_text.strip():
                 original_text, original_html = await _original_body(
                     sess, row, user, original_text, original_html)
-            body_text, body_html = forward_bodies(
-                note_text, note_html, forward_header(row),
-                original_text or row.snippet or "", original_html)
-            with _mail_too_large(), _provider_refusal():
-                sent_id = await sess.provider.send_message(
-                    to=req.to,
-                    subject=subject,
-                    body_text=body_text,
-                    body_html=body_html,
-                    cc=req.cc,
-                    bcc=req.bcc,
-                    reply_to_message_id=None,
-                    attachments=attachments or None,
-                    thread_id=None,
-                )
-            # Only this SMTP path can name a refused recipient (§21.15).
-            await _record_forward(
-                db, user, row, req,
-                refused=getattr(sess.provider, "last_refused", None) or ())
+        else:
+            attachments, total = original.attachments, original.total
+            original_text, original_html = original.text, original.html
+        body_text, body_html = forward_bodies(
+            mail.note_text, mail.note_html, forward_header(row),
+            original_text or row.snippet or "", original_html)
+        with _mail_too_large(), _provider_refusal(), _mail_server_refused(sess.provider):
+            sent_id = await sess.provider.send_message(
+                to=req.to,
+                subject=subject,
+                body_text=body_text,
+                body_html=body_html,
+                cc=req.cc,
+                bcc=req.bcc,
+                reply_to_message_id=None,
+                attachments=attachments or None,
+                thread_id=None,
+            )
+        # Only this SMTP path can name a refused recipient (§21.15).
+        await _record_forward(
+            db, user, row, req,
+            refused=getattr(sess.provider, "last_refused", None) or ())
 
     _log.info(
         "email.forwarded", account_id=account_id, message_id=mid,
@@ -411,33 +465,141 @@ async def _fetch_files(
     fetch, and the fetched bytes after each one (413). A file with no bytes
     stops the forward with 422.
     """
-    stored = sum(int(f.size_bytes or 0) for f in chosen)
-    if stored > MAX_FORWARD_BYTES:
-        raise _too_big(stored)
+    _check_stored_sizes(chosen)
     attachments: list[dict[str, Any]] = []
     total = 0
     for f in chosen:
         with _provider_refusal():
             got = await _fetch_owned_attachment(db, str(f.id), user)
-        if not got.content:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"The mail provider gave no bytes for the file "
-                    f"'{str(got.row.filename or 'file')[:200]}'. It can be an "
-                    "attached mail or a link to a cloud file, so nothing was "
-                    "sent. Forward it without that file."
-                ),
-            )
-        total += len(got.content)
-        if total > MAX_FORWARD_BYTES:
-            raise _too_big(total)
-        attachments.append({
-            "filename": got.row.filename or "attachment",
-            "mime_type": got.row.mime_type or "application/octet-stream",
-            "content": got.content,
-        })
+        total = _add_file(attachments, total, got)
     return attachments, total
+
+
+def _check_stored_sizes(chosen: list[Any]) -> None:
+    stored = sum(int(f.size_bytes or 0) for f in chosen)
+    if stored > MAX_FORWARD_BYTES:
+        raise _too_big(stored)
+
+
+def _add_file(attachments: list[dict[str, Any]], total: int, got: Any) -> int:
+    """Add one fetched file to *attachments*, and give the new total."""
+    if not got.content:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"The mail provider gave no bytes for the file "
+                f"'{str(got.row.filename or 'file')[:200]}'. It can be an "
+                "attached mail or a link to a cloud file, so nothing was "
+                "sent. Forward it without that file."
+            ),
+        )
+    total += len(got.content)
+    if total > MAX_FORWARD_BYTES:
+        raise _too_big(total)
+    attachments.append({
+        "filename": got.row.filename or "attachment",
+        "mime_type": got.row.mime_type or "application/octet-stream",
+        "content": got.content,
+    })
+    return total
+
+
+# ── The original of an IMAP mailbox (task 6029) ─────────────────────────────
+
+
+async def _imap_due(db: Any, mail: _Mail, user: UserContext) -> tuple[list[Any], Any]:
+    """What the read of an IMAP mail needs, inside the session: each chosen
+    file through the one owned fetch, and the mail when its body is not
+    stored."""
+    from gateway.routes.email.transport.imap_files import prepare_mail
+
+    _check_stored_sizes(mail.chosen)
+    row = mail.row
+    try:
+        files = [await _fetch_owned_attachment(db, str(f.id), user) for f in mail.chosen]
+    except HTTPException as exc:  # a refusal that is still kept
+        raise _files_unread(exc) from None
+    if row.body_html and (row.body_text or "").strip():
+        return files, None
+    return files, await prepare_mail(
+        db, row, message_id=str(row.id), org_id=user.organization_id,
+        user_email=user.email or "anonymous")
+
+
+async def _read_imap_mail(row: Any, files_due: list[Any], body_due: Any) -> _Original:
+    """The files and the body of an IMAP mail, with NO session open.
+
+    The files and the body share one read of the mail (``imap_files``). A file
+    that cannot be read stops the forward. A body that cannot be read leaves
+    the stored text, as for each other provider.
+    """
+    from gateway.routes.email.transport.imap_files import read_pending
+
+    deadline = asyncio.get_running_loop().time() + IMAP_READ_S
+    # Started first, so that the files join its read.
+    body = asyncio.ensure_future(_imap_body(row, body_due))
+    attachments: list[dict[str, Any]] = []
+    total = 0
+    try:
+        async with asyncio.timeout_at(deadline):
+            files = await asyncio.gather(*(read_pending(f) for f in files_due))
+        for got in files:
+            total = _add_file(attachments, total, got)
+    except (TimeoutError, ProviderSignInUnchecked):
+        body.cancel()
+        raise _files_unread(None) from None
+    except HTTPException as exc:
+        body.cancel()
+        raise _files_unread(exc) from None
+    try:
+        async with asyncio.timeout_at(deadline):
+            text_body, html_body = await body
+    except TimeoutError:
+        _log.warning("email.forward_body_unread", message_id=str(row.id), error="slow")
+        text_body, html_body = row.body_text or "", row.body_html or None
+    return _Original(attachments, total, text_body, html_body)
+
+
+async def _imap_body(row: Any, due: Any) -> tuple[str, str | None]:
+    """The text and the HTML of an IMAP mail: the stored ones, and the server's
+    for one that is not stored.
+
+    🔴 A UID can name another mail after the server built the folder again, and
+    a forward goes to an outside person. So the read proves the mail by its
+    Message-ID (``imap_files``), and this takes no other body: neither
+    ``get_message_body`` nor the HTML cache of the pane, which both read by the
+    UID alone.
+    """
+    from gateway.routes.email.transport.imap_files import read_mail
+
+    text_body, html_body = row.body_text or "", row.body_html or None
+    if due is None:
+        return text_body, html_body
+    try:
+        read = await read_mail(due)
+    except Exception as exc:  # the stored text still goes out
+        _log.warning("email.forward_body_unread", message_id=str(row.id),
+                     error=type(exc).__name__)
+        return text_body, html_body
+    if read.refused is not None:
+        _log.warning("email.forward_body_unread", message_id=str(row.id),
+                     error=read.refused.code)
+        return text_body, html_body
+    return (text_body if text_body.strip() else read.body_text,
+            html_body or read.body_html)
+
+
+def _files_unread(exc: HTTPException | None) -> HTTPException:
+    """The refusal of a forward whose files cannot be read, in words that say
+    that nothing was sent. 422 for a file that no later try reads, and 503 for
+    a fault that passes. The chat shows the words of both."""
+    if exc is None:
+        why, status = "Your mail server is slow. Try again in a minute.", 503
+    elif exc.status_code in (401, 413) or "nothing was sent" in str(exc.detail):
+        return exc  # it has its own words
+    else:
+        why, status = str(exc.detail), 503 if exc.status_code >= 500 else 422
+    return HTTPException(status_code=status, detail=f"{FILES_UNREAD} {why}")
 
 
 @contextmanager

@@ -14,7 +14,8 @@ R7 fences named here, each a test class:
   original, and the original HTML is kept. A mail of another member is 404
   before any fetch. A named file of another mail is 404. A named mailbox that
   does not hold the mail is 404. The size cap holds before the fetch and after
-  it. A file with no bytes stops the forward. An IMAP mailbox forwards no file.
+  it. A file with no bytes stops the forward. The forward from an IMAP mailbox
+  is in ``test_email_forward_imap.py``.
 * ``email-forward-subject`` (:class:`TestTheSubject`). ``Fwd:``, once.
 * ``email-forward-tool`` (:class:`TestTheForwardTool`). ``forward_email`` is
   registered and in ``own_tool_scope``, shows a card that names each file and
@@ -389,15 +390,6 @@ class TestTheForwardRoute:
         assert "quote.pdf" in exc.value.detail
         assert h.sent == []
 
-    async def test_an_imap_mailbox_forwards_no_file(self, monkeypatch) -> None:
-        h = _Harness(monkeypatch, provider="imap")
-        with pytest.raises(HTTPException) as exc:
-            await _forward()
-        assert exc.value.status_code == 422
-        assert h.fetched == [] and h.sent == []
-        await _forward(include_attachments=False)
-        assert len(h.sent) == 1
-
     async def test_a_cold_mail_takes_its_html_from_the_provider(self, monkeypatch) -> None:
         h = _Harness(monkeypatch, body_html=None)
         await _forward()
@@ -589,6 +581,39 @@ def _load_agents() -> Any:
 
 
 agents = _load_agents()
+
+
+class TestTheAnswerOfASend:
+    """Task 6029. The gateway can still send after the 60 s of ``_post``, so
+    the words of a send with no answer never say that nothing was sent."""
+
+    @pytest.mark.parametrize("fault", [
+        httpx.ReadTimeout("60 s"), httpx.ConnectError("down"),
+        agents.GatewayError("Email POST /email/forward failed (502)", 502),
+    ], ids=["timeout", "no-gateway", "a-502-with-no-words"])
+    @pytest.mark.parametrize("path", ["/email/forward", "/email/held-card/act"])
+    async def test_no_answer_says_look_in_sent(self, monkeypatch, fault, path) -> None:
+        async def _post(_path: str, _body: Any) -> Any:
+            raise fault
+
+        monkeypatch.setattr(agents, "_post", _post)
+        with pytest.raises(agents.GatewayError) as exc:
+            await agents._post_mail(path, {})
+        assert "Look in Sent before you send it again" in exc.value.detail
+
+    async def test_a_refusal_keeps_its_own_words(self, monkeypatch) -> None:
+        async def _post(_path: str, _body: Any) -> Any:
+            raise agents.GatewayError("x", 422, detail="Nothing was sent.")
+
+        monkeypatch.setattr(agents, "_post", _post)
+        with pytest.raises(agents.GatewayError) as exc:
+            await agents._post_mail("/email/forward", {})
+        assert (exc.value.status, exc.value.detail) == (422, "Nothing was sent.")
+
+    def test_each_send_of_the_forward_uses_it(self) -> None:
+        src = (_AGENT_DIR / "agents.py").read_text(encoding="utf-8")
+        for path in ("/email/forward", "/email/held-card/act"):
+            assert f'_post("{path}"' not in src, path
 
 _ACCOUNTS = [
     {"id": BOX, "email_address": "dana@fracktal.in", "label": "Fracktal"},
