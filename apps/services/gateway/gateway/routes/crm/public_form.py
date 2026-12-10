@@ -162,7 +162,10 @@ This module is the ONE writer of ``crm_consents``, and it only inserts.
 
 **The targets.** ``lead`` (``form_lead.py``, S3) and ``deal``
 (``form_deal.py``, S7, task 4940). The :class:`SubmitContext` carries the
-lead pipeline, and the deal pipeline and stage, of the form row.
+lead pipeline, and the deal pipeline and stage, of the form row. A module of
+the company (``form_module.py``, WF-2c) comes from
+``form_targets.post_target``, which reads in its own savepoint. The id is the
+one of the form row under the lock, never a value of the body.
 
 **The owner** (:class:`_Owner`). A member rule takes that member when the
 member is active. A round robin skips members who are not active, and moves
@@ -1169,7 +1172,7 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
                 await outer.rollback()
                 _log.info("crm.public_form.refused", reason="form_changed", form_id=fid)
                 return _error(422, "reload")
-        target = form_targets.target_for(str(locked.target))
+        target = await form_targets.post_target(db, str(locked.target))
         wrote = await write_post(
             db, org, locked, locked, target, fields, answers, tag,
             consent=body.get("consent"), wording=wording, idem=idem, utm=utm,
@@ -1259,7 +1262,7 @@ async def retry_one(db: Any, org: str, submission_id: str, *, last: bool) -> Ret
         return await _stop(db, org, submission_id, "too_old")
     fields = list(_json(form.fields) or [])
     answers = dict(_json(row.answers) or {})
-    target = form_targets.target_for(str(form.target))
+    target = await form_targets.post_target(db, str(form.target))
     inner = None
     try:
         inner = await db.begin_nested()

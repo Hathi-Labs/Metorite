@@ -168,6 +168,13 @@ class ModuleListResponse(ListResponse):
     #: the path answers with the name of the store.
     module: str | None = None
 
+    #: CRX-1a. For a module that the company made, and absent otherwise: the
+    #: mark, the label, and ``total_at_least`` when more records match than
+    #: ``total`` says, because the Studio store stops its count at 10,001.
+    own: bool = Field(default=False, exclude_if=lambda value: not value)
+    label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    total_at_least: bool = Field(default=False, exclude_if=lambda value: not value)
+
     #: CRM-Q34-7: no record holds each word of ``q``, so the rows hold one of
     #: these stored names, near spellings of a word. Each such row carries
     #: ``near: true`` and its stored name in ``matched``. Absent otherwise.

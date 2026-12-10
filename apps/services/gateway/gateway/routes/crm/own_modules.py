@@ -3,8 +3,10 @@
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "Modules, the
 build rows" and "CRX-1a build notes". ``building_blocks.md`` D205.5.
 
-    POST /crm/modules                     make a module (a CRM admin)
-    POST /crm/modules/{module}/records    add a record to it
+    POST   /crm/modules                          make a module (a CRM admin)
+    PATCH  /crm/modules/{module}                 add or order its stages (a CRM admin)
+    POST   /crm/modules/{module}/records         add a record to it
+    DELETE /crm/modules/{module}/records/{id}    delete a record
 
 The other paths are the ones of ``modules.py``: ``GET /crm/modules``, the list,
 one record, its timeline and the PATCH. Each of them calls :func:`find` first.
@@ -26,6 +28,9 @@ types of ``acb_common.studio_fields`` that need only a label. A dropdown is not
 one of them: a stored option list cannot change, so it would refuse each later
 choice. A member uses text for it. The server makes each field key.
 
+**The stages.** An admin adds a stage and changes the order. No stage goes,
+because a record may hold it. The first stage is the one of a new record.
+
 **The limits.** 20 modules for each org, and no rename and no delete of a
 module or of a field yet. Two modules of one org cannot have the same name.
 Nothing deletes a module, so a second one with the same name would stay for
@@ -41,8 +46,9 @@ gets 409 ``mirror_mode_module`` on each write, through ``core.assert_writable``.
 ``user.email``. No body key and no query names either. A record of another
 org, or of another module, is 404. A contact id is checked in the bound org.
 
-**The history.** A new module writes one Change history row (area ``module``)
-in the session of the write. A record writes the history of the Studio store.
+**The history.** A new module and a change of its stages each write one Change
+history row (area ``module``) in the session of the write. Each write of a
+record, a delete too, writes the record history of the Studio store.
 
 Fences: ``tests/unit/test_crm_own_modules.py`` and
 ``tests/unit/test_crm_own_modules_r8.py`` (R8).
@@ -102,6 +108,7 @@ from gateway.routes.crm.modules import (
 from gateway.studio import objects_store, packages_store
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
+from starlette.responses import Response
 
 _log = get_logger("gateway.crm.modules")
 
@@ -173,6 +180,14 @@ class ModuleIn(BaseModel):
     stages: list[str] | None = None
 
 
+class ModulePatch(BaseModel):
+    """The body of ``PATCH /crm/modules/{module}``: each stage, in order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stages: list[str]
+
+
 class ModuleRecordIn(BaseModel):
     """The body of ``POST /crm/modules/{module}/records``. The server writes
     the time, and the first stage when the body names none."""
@@ -232,6 +247,9 @@ def _store_refusal(exc: Exception, obj: objects_store.StudioObject | None = None
                        "name") from None
     if isinstance(exc, packages_store.OrgObjectsFull):
         raise _refused(409, "module_no_room", NO_ROOM_TEXT.format(cap=exc)) from None
+    if isinstance(exc, objects_store.OptionGone):
+        raise _refused(409, "stages_changed",
+                       "Someone changed the stages. Load the module again.", "stages") from None
     if isinstance(exc, objects_store.ObjectsOutOfSync):
         full = next((p for p in exc.problems if p.budget), None)
         if full is not None:
@@ -438,6 +456,45 @@ async def create_module(
                         field_defs=own.field_defs())
 
 
+@router.patch("/modules/{module}", response_model=OwnModuleOut,
+              dependencies=[Depends(flags.require_crm_modules),
+                            require_permission(ADMIN_PERMISSION)])
+async def patch_module(
+    module: str, request: Request, user: UserContext = Depends(get_current_user),
+) -> OwnModuleOut:
+    """Add a stage to a module of the company, or change their order. A CRM
+    admin only. The body holds each stage, and a stage never goes."""
+    _viewer(user)
+    stages = _stages_of((await _read_body(request, ModulePatch)).stages)
+    via = await change_log.via_of(request)
+    try:
+        async with _tenant_session() as db:
+            await assert_writable(db, current_tenant(), OWN_MODULE)
+            own = await find(db, module, user)
+            if own is None:
+                raise _refused(404, "unknown_module", NOT_FOUND)
+            before = own.stages
+            gone = [s for s in before if s not in stages]
+            if gone:
+                raise _refused(422, "stage_in_use", (
+                    f'A module keeps each stage that it has, so "{gone[0]}" cannot go. '
+                    "Add a stage, or change the order."), "stages")
+            if stages != before:
+                await packages_store.set_org_object_options(
+                    db, crm_objects.PACKAGE, own.name, "stage", stages)
+                own = await read_module(db, own.name) or own
+                await change_log.log_change(db, user, change_log.Change(
+                    area="module", action=change_log.CHANGE, ladder=change_log.COMPANY,
+                    summary=f"Changed the stages of the module {change_log.quoted(own.obj.label)}",
+                    entity_id=own.name, reversible=False,
+                    before={"stages": before}, after={"stages": stages},
+                ), via=via)
+    except _REFUSALS as exc:
+        _store_refusal(exc)
+    return OwnModuleOut(**own.summary().model_dump(), stages=own.stages,
+                        field_defs=own.field_defs())
+
+
 # ── One module ──────────────────────────────────────────────────────────────
 
 
@@ -517,6 +574,16 @@ async def read_module(db: Any, module: str) -> OwnModule | None:
     return None if obj is None else OwnModule(anchor.id, obj)
 
 
+async def read_modules(db: Any) -> list[OwnModule]:
+    """Each module that the bound company made, the oldest first, with no check
+    of the flag. It writes nothing and takes no lock."""
+    anchor = await packages_store.read_system_package(db, crm_objects.PACKAGE)
+    if anchor is None:
+        return []
+    return [OwnModule(anchor.id, o) for o in await objects_store.list_objects(db, anchor.id)
+            if packages_store.is_org_object(o.name)]
+
+
 async def summaries(db: Any, user: Any) -> list[ModuleSummary]:
     """The modules that the bound company made, in the order of their making,
     with a record count. An org off the flag gets none, with no statement. A
@@ -524,20 +591,16 @@ async def summaries(db: Any, user: Any) -> list[ModuleSummary]:
     fails with it."""
     if not flags.modules_allowed(user.organization_id):
         return []
-    anchor = await packages_store.read_system_package(db, crm_objects.PACKAGE)
-    if anchor is None:
-        return []
-    made = [o for o in await objects_store.list_objects(db, anchor.id)
-            if packages_store.is_org_object(o.name)]
+    made = await read_modules(db)
     if not made:
         return []
     try:
         counts = {c.name: c.records
-                  for c in await objects_store.package_counts(db, anchor.id)}
+                  for c in await objects_store.package_counts(db, made[0].package_id)}
     except objects_store.StoreBusy:
         _log.warning("crm.modules.count_too_slow")
         counts = {}
-    return [OwnModule(anchor.id, o).summary(counts.get(o.name, 0)) for o in made]
+    return [own.summary(counts.get(own.name, 0)) for own in made]
 
 
 # ── The records ─────────────────────────────────────────────────────────────
@@ -690,7 +753,8 @@ async def list_records(
     total = found.total if found.total is not None else found.total_at_least
     return ModuleListResponse(
         rows=[record_out(own, r, names).model_dump() for r in found.records],
-        total=int(total or 0), field_defs=own.field_defs(), module=own.name)
+        total=int(total or 0), field_defs=own.field_defs(), module=own.name,
+        own=True, label=own.obj.label, total_at_least=found.total is None)
 
 
 async def _record_of(db: Any, own: OwnModule, record_id: str,
@@ -718,29 +782,38 @@ async def get_timeline(db: Any, own: OwnModule, record_id: str, user: UserContex
     return TimelineResponse(entries=[], has_more=False if strict else None)
 
 
-async def add_record(db: Any, own: OwnModule, viewer: Viewer, *, name: str,
-                     fields: Mapping[str, Any], owner_email: str | None = None,
-                     ) -> objects_store.Record:
-    """Add one record, in the open session *db*. The one write path of a new
-    record of a company module. The caller ran ``core.assert_writable``.
+async def write_record(db: Any, own: OwnModule, data: Mapping[str, Any], *, actor: str,
+                       viewer: Viewer) -> objects_store.Record:
+    """The one INSERT of a record of a company module, for a member
+    (:func:`add_record`) and for a web form (``form_module.py``). The caller
+    checked each value and ran ``core.assert_writable``.
 
-    The server writes ``added_at``, and the first stage when *fields* names
-    none. It checks the owner and the contact in the bound org, because the
-    Studio store checks only the shape of each."""
-    data = _given_fields(own, fields)
-    if is_blank(data.get("stage")) and own.stages:
-        data["stage"] = own.stages[0]
-    if "contact" in data:
-        data["contact"] = await _checked_contact(db, data["contact"])
-    data["name"] = _name_value(name)
-    data["owner"] = await _check_owner(db, owner_email, None)
-    data["added_at"] = datetime.now(UTC).isoformat()
+    The server writes ``added_at``, and the first stage when *data* names
+    none."""
+    values = dict(data)
+    if is_blank(values.get("stage")) and own.stages:
+        values["stage"] = own.stages[0]
+    values["added_at"] = datetime.now(UTC).isoformat()
     record = await objects_store.create_record(
-        db, viewer.email, own.obj.id, data, package_id=own.package_id, viewer=viewer)
+        db, actor, own.obj.id, values, package_id=own.package_id, viewer=viewer)
     if record is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     _log.info("crm.modules.record_created", module=own.name, record_id=record.id)
     return record
+
+
+async def add_record(db: Any, own: OwnModule, viewer: Viewer, *, name: str,
+                     fields: Mapping[str, Any], owner_email: str | None = None,
+                     ) -> objects_store.Record:
+    """Add one record for a member, in the open session *db*. It checks the
+    owner and the contact in the bound org, because the Studio store checks only
+    the shape of each. The caller ran ``core.assert_writable``."""
+    data = _given_fields(own, fields)
+    if "contact" in data:
+        data["contact"] = await _checked_contact(db, data["contact"])
+    data["name"] = _name_value(name)
+    data["owner"] = await _check_owner(db, owner_email, None)
+    return await write_record(db, own, data, actor=viewer.email, viewer=viewer)
 
 
 @router.post("/modules/{module}/records", status_code=201, response_model=ModuleRecordPage,
@@ -792,3 +865,29 @@ async def edit_record(db: Any, own: OwnModule, record_id: str, payload: ModuleRe
     if record is None:
         raise HTTPException(status_code=404, detail="Record not found")
     return await _page_of(db, own, record)
+
+
+@router.delete("/modules/{module}/records/{record_id}", status_code=204,
+               dependencies=[Depends(flags.require_crm_modules)])
+async def delete_module_record(
+    module: str, record_id: str, user: UserContext = Depends(get_current_user),
+) -> Response:
+    """Delete one record of a module that the company made, as each CRM member
+    may write one. The Studio store keeps the old values in its record history.
+    An imported module keeps its records, so it is 404 here."""
+    viewer = _viewer(user)
+    own: OwnModule | None = None
+    try:
+        async with _tenant_session() as db:
+            await assert_writable(db, current_tenant(), OWN_MODULE)
+            own = await find(db, module, user)
+            if own is None:
+                raise _refused(404, "unknown_module", NOT_FOUND)
+            if not await objects_store.delete_record(
+                    db, viewer.email, own.obj.id, checked_uuid(record_id, "id"),
+                    package_id=own.package_id, viewer=viewer):
+                raise HTTPException(status_code=404, detail="Record not found")
+    except _REFUSALS as exc:
+        _store_refusal(exc, own.obj if own else None)
+    _log.info("crm.modules.record_deleted", module=module, record_id=record_id)
+    return Response(status_code=204)

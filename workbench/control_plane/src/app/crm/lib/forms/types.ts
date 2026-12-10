@@ -88,7 +88,7 @@ export type Routing = { field_key: string; rules: RoutingRule[] };
 /** The keys a member sends. */
 export type FormIn = {
   name: string;
-  /** A registered `target_id`: `lead` or `deal`. */
+  /** A `target_id`: `lead`, `deal`, or the id of a module that the company made (WF-2c). */
   target: string;
   lead_pipeline_id: string | null;
   deal_pipeline_id: string | null;
@@ -174,7 +174,7 @@ export type TargetField = {
   required: boolean;
 };
 
-/** One registered target, from `GET /crm/forms/targets`. */
+/** One place that a form can send its answers to, from `GET /crm/forms/targets`. */
 export type FormTargetDef = { target_id: string; label: string; fields: TargetField[] };
 
 /** The answer of `GET /crm/forms/{id}/embed` (S6). The server builds each code. */
@@ -194,7 +194,7 @@ export type Submission = {
   outcome: string;
   tag: string | null;
   utm: Record<string, unknown> | null;
-  /** The lead, deal or contact that the answer made or matched. */
+  /** The lead, deal, contact or module record that the answer made or matched. A module record has the module id as its kind. */
   record: { kind: string; id: string } | null;
   /** Outside data. Draw it as text only. */
   page_url?: string | null;

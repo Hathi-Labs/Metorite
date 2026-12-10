@@ -5108,8 +5108,9 @@ async def _catalogue_body() -> Any | None:
 @_read_tool
 async def crm_list_modules(page: int = 1) -> str:
     """The other Zoho modules this CRM mirrors (Products, Quotes, custom
-    modules), with a record count. A Native CRM has none. crm_aggregate and
-    crm_list_fields take a module as entity 'module:<api_name>'. When the
+    modules) and the modules that the company made, with a record count.
+    crm_aggregate and crm_list_fields take a Zoho module as entity
+    'module:<api_name>', and no module that the company made. When the
     catalogue is on, it also says what each entity and module is for, its
     key fields, and where the money is."""
     body = await _catalogue_body()
@@ -5128,19 +5129,24 @@ async def _modules_answer(page: int | None) -> str:
     shown = _page_of(list(modules), page, "modules")
     if not shown.items:
         return shown.line
+    # CRX-1a: the totals read no module that the company made, so the hint of
+    # crm_aggregate names the Zoho modules only, when the list has both.
+    made = any(m.get("own") for m in shown.items)
+    hint = "" if all(m.get("own") for m in shown.items) else (
+        f"\nTo total a {'Zoho ' if made else ''}module, call crm_aggregate with entity "
+        "'module:<api_name>'.")
     return "Modules:\n" + "\n".join(
-        f"- {m.get('label')} (api_name {m.get('api_name')}): {m.get('count', 0)} records"
+        f"- {m.get('label')} (api_name {m.get('api_name')}"
+        f"{', made by the company' if m.get('own') else ''}): {m.get('count', 0)} records"
         for m in shown.items
-    ) + (f"\n{shown.line}" if shown.line else "") + (
-        "\nTo total a module, call crm_aggregate with entity 'module:<api_name>'."
-    ) + await _short_note(None)
+    ) + (f"\n{shown.line}" if shown.line else "") + hint + await _short_note(None)
 
 
 @_read_tool
 async def crm_list_module_records(
     module: str, q: str | None = None, page: int = 1, page_size: int = 25,
 ) -> str:
-    """The records of one mirrored module (an api_name from crm_list_modules),
+    """The records of one module (an api_name from crm_list_modules),
     with ids. q matches the record name. When the module search is
     on, q also finds words in a lookup name or text value, and marks a near
     spelling. It searches the first 40 text fields."""
@@ -5169,7 +5175,12 @@ async def _module_records_body(mod: str, data: dict[str, Any], number: int, size
     if not rows:
         return (f"No {mod} records match." + (f"\n{found}" if found else "")
                 + await _short_note(frozenset({MODULE_PREFIX + mod})))
-    lines = [f"{mod}: {total} records, page {number}.", *([found] if found else [])]
+    # CRX-1a: a module that the company made says its own name, a count that
+    # the store stopped reads as "at least", and no total reads such a module.
+    own = data.get("own") is True
+    title = f"{data.get('label') or mod} (module {mod})" if own else mod
+    count = f"at least {total}" if data.get("total_at_least") else str(total)
+    lines = [f"{title}: {count} records, page {number}.", *([found] if found else [])]
     lines.extend(
         f"- {r.get('name') or '(unnamed)'}"
         + (f" · owner {r['owner_email']}" if r.get("owner_email") else "")
@@ -5178,9 +5189,14 @@ async def _module_records_body(mod: str, data: dict[str, Any], number: int, size
         + f" (id={r.get('id')})"
         for r in rows
     )
-    lines.append(_aggregate_fields(mod, data.get("field_defs") or []))
-    return "\n".join(lines) + _more(total, number, size) + await _short_note(
-        frozenset({MODULE_PREFIX + mod}))
+    if not own:
+        lines.append(_aggregate_fields(mod, data.get("field_defs") or []))
+    more = _more(total, number, size)
+    if data.get("total_at_least"):
+        line = page_line(None, (number - 1) * size, len(rows), more=len(rows) == size,
+                         page_size=size, noun="records")
+        more = f"\n{line}" if line else ""
+    return "\n".join(lines) + more + await _short_note(frozenset({MODULE_PREFIX + mod}))
 
 
 def _aggregate_fields(mod: str, defs: list[Any]) -> str:

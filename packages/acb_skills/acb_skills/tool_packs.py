@@ -429,7 +429,9 @@ _CRM_RECORDS_LOAD_LINE = (
 _CRM_FORMS_RULES = """WEB FORM TOOLS. You hold the tools of the web forms of the CRM. Use them yourself.
 No CRM agent exists to hand a task to.
 - A web form takes answers from visitors of a website. Each answer becomes a
-  lead or a deal. When the member asks for a form, call crm_create_form now.
+  lead, a deal or a record of a module that the company made. The target id of
+  each one is in crm_form_targets.
+  When the member asks for a form, call crm_create_form now.
   Choose its name and the questions that fit, map each one to a CRM field of
   crm_form_targets, and pick the pipeline yourself. Ask one question at most.
 - crm_create_form and crm_update_form save a draft at once. Say what you made,

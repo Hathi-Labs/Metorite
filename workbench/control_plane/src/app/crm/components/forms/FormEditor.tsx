@@ -38,6 +38,7 @@ import {
   DEFAULT_THANKS,
   canSave,
   isDirty,
+  isModuleTarget,
   saveNote,
   MESSAGE_MAX,
   modelOf,
@@ -70,7 +71,8 @@ import { Card } from "../SettingsCards";
 import ConsentWordingView from "./ConsentWordingView";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
 import EmbedTab from "./EmbedTab";
-import LeadPipelinePicker, { PLACE_LOCKED } from "./LeadPipelinePicker";
+import LeadPipelinePicker from "./LeadPipelinePicker";
+import PlacePicker from "./PlacePicker";
 import ResultsTab from "./ResultsTab";
 import RoutingRules from "./RoutingRules";
 import FieldRow from "./FieldRow";
@@ -300,7 +302,6 @@ export default function FormEditor({
   const asked = asking !== null && typeof asking === "object" ? asking.publish : null;
   const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
-  const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
   const stages = openStages(pipelines.find((p) => p.id === model.deal_pipeline_id));
   // A closed form takes no answers, so the route refuses a move of it (WF-2a).
@@ -340,22 +341,14 @@ export default function FormEditor({
 
       <Card title="Where do submissions go?">
         <div className="space-y-3 p-4">
-          <Tabs
-            tabs={[
-              { id: "lead", label: "Lead", disabled: placeLocked },
-              { id: "deal", label: "Deal", disabled: !dealTargetDef || placeLocked },
-            ]}
-            activeTab={model.target}
-            onTabChange={(id) => {
-              if (placeLocked || (id === "deal" && !dealTargetDef)) return;
-              setModel((m) => retarget(setTarget(m, id, lists), lists));
-            }}
-            variant="segmented"
-            chrome="inline"
+          <PlacePicker
+            id={`${uid}-place`}
+            target={model.target}
+            targets={lists.targets}
+            locked={placeLocked}
+            onPick={(id) => setModel((m) => retarget(setTarget(m, id, lists), lists))}
           />
-          {!dealTargetDef ? <p className="text-xs text-muted-foreground">Deals are not available for forms yet.</p> : null}
-          {placeLocked ? <p className="text-xs text-muted-foreground">{PLACE_LOCKED}</p> : null}
-          <RoutingRules
+          {isModuleTarget(model.target) ? null : (<RoutingRules
             key={generation}
             model={model}
             lists={lists}
@@ -402,7 +395,7 @@ export default function FormEditor({
                 </div>
               </div>
             ) : null}
-          </RoutingRules>
+          </RoutingRules>)}
           <p className="break-words text-sm text-muted-foreground">{model.routing ? rulesSentence(model, lists) : targetSentence(model, lists)}</p>
           <IssueLines issues={bySection("target")} />
         </div>
