@@ -102,6 +102,9 @@ cases below the SW-18b banner hold one case for each row of G2.
   member's email. ``test_the_member_of_the_agent_gets_the_bell_as_the_reviewer``.
 * C5. ``G/agent_review.py``: ``attach_review_wait`` ignores ``review_on()``.
   ``test_the_task_read_shows_the_wait_only_under_the_flag``.
+
+**SW-18d, a decision closes the bell** (task 5833). The mutations D1 to D5
+are in the docstring of ``TestADecisionClosesTheBell``.
 """
 from __future__ import annotations
 
@@ -1846,6 +1849,32 @@ class TestTheBellRecords:
         assert "lock_timeout" in body and "NOT VALID" in body
         assert "VALIDATE CONSTRAINT pm_notifications_kind_check" in body
 
+    def test_the_bell_asks_and_a_later_comment_never_hides_it(self):
+        """SW-18d. ``agent_review`` is an asking kind, so the task's one card
+        in My Day reads "needs you" with the review as its reason, also when
+        a ``comment`` row on the task is newer. Mutation: drop
+        ``"agent_review"`` from ``needs.ASKING_NOTIFICATIONS`` -> the comment
+        leads and the card is "fyi" -> red."""
+        from datetime import UTC, date, datetime
+
+        from gateway.routes.shell import feed_rank, needs
+
+        assert "agent_review" in needs.ASKING_NOTIFICATIONS
+        task = str(uuid.uuid4())
+        now = datetime(2026, 12, 10, 10, 0, tzinfo=UTC)
+        [signal] = needs._note_signals([
+            {"id": "n-review", "task_id": task, "kind": "agent_review",
+             "actor": "mcp:agent", "task_title": "T", "excerpt": "waits",
+             "created_at": datetime(2026, 12, 10, 8, 0, tzinfo=UTC)},
+            {"id": "n-comment", "task_id": task, "kind": "comment",
+             "actor": "sam@x.test", "task_title": "T", "excerpt": "ok",
+             "created_at": datetime(2026, 12, 10, 9, 0, tzinfo=UTC)},
+        ])
+        assert signal.facts["notification"] == "agent_review"
+        assert signal.facts["note_ids"] == ["n-comment", "n-review"]
+        assert feed_rank.group("notification", signal.facts, now, date(2026, 12, 10)) \
+            == "needs_you"
+
 
 @pytest.mark.usefixtures("review_on", "seeded")
 class TestTheBellOnARealDatabase:
@@ -1957,3 +1986,138 @@ class TestTheBellOnARealDatabase:
         monkeypatch.setattr(get_settings(), "agent_review_enabled", False)
         off = await _person(live, REVIEWER, "GET", f"/projects/tasks/{task}")
         assert off.status_code == 200 and "agent_review" not in off.json()
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-18d (task 5833): a decision closes the bell of the wait
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _fresh_title(name: str) -> str:
+    """A title with a uuid suffix, so a rerun in one database reads fresh rows."""
+    return f"{name} {uuid.uuid4().hex[:8]}"
+
+
+def _bell_states(live, task: str, kind: str = "agent_review") -> list[tuple[str, bool]]:
+    """``(recipient, unread)`` of each bell row of *kind* on *task*, oldest first."""
+    with live.admin.begin() as c:
+        return [(str(r.recipient), r.read_at is None) for r in c.execute(text(
+            "SELECT recipient, read_at FROM pm_notifications"
+            " WHERE task_id = CAST(:t AS uuid) AND kind = :k ORDER BY created_at, id"),
+            {"t": task, "k": kind}).fetchall()]
+
+
+def _plant_bell(live, task: str, recipient: str, kind: str = "agent_review") -> None:
+    """One unread bell row, written by the admin. The trigger of the table
+    takes the org from the task, so a row of tenant B is a row of tenant B."""
+    with live.admin.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_notifications (recipient, kind, task_id, actor, excerpt)"
+            " VALUES (:r, :k, CAST(:t AS uuid), 'agent:planted', 'planted')"),
+            {"r": recipient, "k": kind, "t": task})
+
+
+@pytest.fixture
+def bumped(monkeypatch) -> list[str]:
+    """Each member whose My Day the route moves after its commit
+    (``personal.bump_my_day``, through ``agent_runs.bump_cleared``)."""
+    from gateway.routes.projects import personal
+
+    seen: list[str] = []
+
+    async def record(_org: Any, email: str) -> None:
+        seen.append(email)
+
+    monkeypatch.setattr(personal, "bump_my_day", record)
+    return seen
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestADecisionClosesTheBell:
+    """SW-18d. The mutations:
+
+    * D1. ``G/agent_review.py``: ``_approve_in`` skips ``close_review_bells``.
+      ``test_the_approve_closes_the_bell``.
+    * D2. ``G/agent_review.py``: ``_request_changes_in`` skips
+      ``close_review_bells``. ``test_a_request_for_changes_then_a_new_wait_leaves_one_unread``.
+    * D3. ``G/agent_review.py``: ``close_review_bells`` reads only the rows of
+      the decider (``n.recipient = :me``).
+      ``test_a_lead_decides_and_every_recipient_row_closes``.
+    * D4. ``G/agent_review.py``: ``_REVIEW_BELLS_SQL`` drops the task arm or
+      the kind arm. ``test_a_row_of_another_task_or_kind_stays_unread``.
+    * D5. ``G/agent_review.py``: the approve drops the closed recipients from
+      ``cleared``. ``test_the_approve_closes_the_bell`` (the My Day bump).
+    """
+
+    pytestmark = _DB_GATE
+
+    async def test_the_approve_closes_the_bell(self, live, bumped):
+        """(a) After the approve, the bell row of the wait is read, in the
+        same transaction, and the reviewer's My Day moves. Mutation D1 or D5
+        -> red."""
+        task = live.task(live.team, live.s.doing, _fresh_title("sw18d approve"))
+        await _agent_done(live, task, live.s.done)
+        assert _bell_states(live, task) == [(REVIEWER, True)]
+        bumped.clear()  # the bell itself may move My Day; count the decision only
+        approved = await _approve(live, REVIEWER, task)
+        assert approved.status_code == 200, approved.text
+        assert _bell_states(live, task) == [(REVIEWER, False)]
+        assert REVIEWER in bumped
+
+    async def test_a_request_for_changes_then_a_new_wait_leaves_one_unread(self, live):
+        """(b) A request for changes closes the bell of the old wait. The next
+        done of the agent starts a new wait with a new bell, so exactly the
+        new row is unread. Mutation D2 -> two unread rows -> red."""
+        task = live.task(live.team, live.s.doing, _fresh_title("sw18d changes"))
+        await _agent_done(live, task, live.s.done)
+        sent = await _changes(live, REVIEWER, task)
+        assert sent.status_code == 200, sent.text
+        assert _bell_states(live, task) == [(REVIEWER, False)]
+        await _agent_done(live, task, live.s.done)
+        assert _row(live, task).agent_review_requested_at is not None
+        assert _bell_states(live, task) == [(REVIEWER, False), (REVIEWER, True)]
+
+    async def test_a_lead_decides_and_every_recipient_row_closes(self, live, bumped):
+        """(c) The bell went to the reviewer, and a lead decides. The
+        reviewer's row closes, and so does a row of a second recipient, and
+        the My Day of each moves. Mutation D3 -> the reviewer's row stays
+        unread -> red."""
+        task = live.task(live.team, live.s.doing, _fresh_title("sw18d lead decides"))
+        await _agent_done(live, task, live.s.done)
+        _plant_bell(live, task, OTHER)
+        bumped.clear()  # count the decision only
+        approved = await _approve(live, LEAD, task)
+        assert approved.status_code == 200, approved.text
+        assert sorted(_bell_states(live, task)) == [(OTHER, False), (REVIEWER, False)]
+        assert {REVIEWER, OTHER} <= set(bumped)
+        assert LEAD not in bumped
+
+    async def test_a_row_of_another_task_or_kind_stays_unread(self, live):
+        """(d) A decision closes only the ``agent_review`` rows of its task. A
+        ``comment`` row on the same task and an ``agent_review`` row of
+        another task stay unread. Mutation D4 -> red."""
+        task = live.task(live.team, live.s.doing, _fresh_title("sw18d this task"))
+        other = live.task(live.team, live.s.doing, _fresh_title("sw18d other task"))
+        await _agent_done(live, task, live.s.done)
+        await _agent_done(live, other, live.s.done)
+        _plant_bell(live, task, REVIEWER, kind="comment")
+        approved = await _approve(live, REVIEWER, task)
+        assert approved.status_code == 200, approved.text
+        assert _bell_states(live, task) == [(REVIEWER, False)]
+        assert _bell_states(live, task, "comment") == [(REVIEWER, True)]
+        assert _bell_states(live, other) == [(REVIEWER, True)]
+
+    async def test_a_row_of_another_tenant_stays_unread(self, live):
+        """(e) R5: a decision in tenant A never marks a row of tenant B. The
+        app role is NOBYPASSRLS, so FORCE RLS binds the read and the write.
+        The org arm of ``_REVIEW_BELLS_SQL`` is defence in depth beside it.
+        Mutation: drop both the task arm and the org arm of the read -> the
+        row of B still stays unread, because RLS hides it (this case proves
+        the RLS half)."""
+        _plant_bell(live, live.b_task, REVIEWER)
+        task = live.task(live.team, live.s.doing, _fresh_title("sw18d tenant"))
+        await _agent_done(live, task, live.s.done)
+        approved = await _approve(live, REVIEWER, task)
+        assert approved.status_code == 200, approved.text
+        assert (REVIEWER, True) in _bell_states(live, live.b_task)
+        assert _bells_as_tenant(live, live.b_task, live.org) == 0

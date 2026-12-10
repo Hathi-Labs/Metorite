@@ -50,7 +50,8 @@ person present get 403 before any read. The approve clears the wait in ONE
 conditional UPDATE, so a second approve finds nothing to approve (409). Then
 it moves the task to the first ``done`` lane of its set and closes the open
 agent run of the task (``agent_runs.close_reviewed_run``), in the same
-transaction. The 403 guards this route only: a person who can write the task
+transaction. Each decision also marks read the ``agent_review`` bell rows of
+the task, for every recipient (:func:`close_review_bells`, SW-18d). The 403 guards this route only: a person who can write the task
 can also end the wait by a status move (the next paragraph).
 
 **The request for changes (SW-18b).** The same route with the decision
@@ -121,7 +122,11 @@ from gateway.routes.projects.core import (
     transient_as_409,
     wire,
 )
-from gateway.routes.projects.filters import agent_runs_enabled, task_closed_sql
+from gateway.routes.projects.filters import (
+    BOUND_ORG_SQL,
+    agent_runs_enabled,
+    task_closed_sql,
+)
 from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import text
 
@@ -579,6 +584,51 @@ async def _bell_reviewer(db: Any, user: UserContext, task_id: str, redirect: Red
     )
 
 
+#: SW-18d (task 5833). The unread ``agent_review`` bell rows of one task, for
+#: each recipient. The org arm is defence in depth beside FORCE RLS: the
+#: tenant comes from the session, never from input (R5).
+_REVIEW_BELLS_SQL = (
+    "SELECT n.id, n.recipient FROM pm_notifications n"
+    f" WHERE n.kind = '{BELL_KIND}' AND n.read_at IS NULL"
+    "   AND n.task_id = CAST(:tid AS uuid)"
+    f"  AND n.organization_id = {BOUND_ORG_SQL}"
+)
+
+
+async def close_review_bells(db: Any, task_id: str) -> list[str]:
+    """Mark read the unread ``agent_review`` bell rows of *task_id*, in the
+    caller's transaction (SW-18d, task 5833). The sorted recipients it marked.
+
+    A decision ends the wait, so no bell of the task asks any more. The bell
+    goes to the named reviewer or the nearest lead, but the person who decides
+    may be another member who may approve (a lead, or the reviewer when the
+    bell went to a lead). So the rows of EVERY recipient close, not only the
+    decider's: the first decision closes the wait for all, as the close of an
+    agent question does (``agent_runs._close_question_bells``). A row of
+    another task or of another kind stays as it is. The write goes through the
+    ONE writer of ``read_at``, ``notifications.mark_rows_read``. The caller
+    adds the recipients to its ``cleared`` list, so ``bump_cleared`` moves
+    their My Day after the commit. Fence (R8): ``tests/unit/test_pm_agent_review_r8.py``.
+    """
+    # Imported here for the reason of `_bell_reviewer`.
+    from gateway.routes.projects.notifications import mark_rows_read
+
+    rows = (await db.execute(text(_REVIEW_BELLS_SQL), {"tid": task_id})).fetchall()
+    by_recipient: dict[str, list[str]] = {}
+    for row in rows:
+        by_recipient.setdefault(str(row.recipient), []).append(str(row.id))
+    cleared: list[str] = []
+    for recipient in sorted(by_recipient):
+        if await mark_rows_read(db, recipient, by_recipient[recipient]):
+            cleared.append(recipient)
+    return cleared
+
+
+def _merge_cleared(*lists: list[str]) -> list[str]:
+    """One sorted list of the members whose My Day moves, each once."""
+    return sorted({email for each in lists for email in each})
+
+
 async def settle_after_move(db: Any, user: UserContext, task_id: str, before: Any,
                             redirect: Redirect | None, moved: Any) -> bool:
     """The wait after a status move of the PATCH or of a Check report.
@@ -796,7 +846,8 @@ async def decide_agent_review(
             answer, moved, cleared = await _approve_in(db, user, task_id, seen)
 
     # After the commit: the My Day of each member whose question the move of
-    # an awaiting run marked read, as the other close paths do.
+    # an awaiting run marked read, as the other close paths do, and of each
+    # recipient whose review bell the decision closed (SW-18d).
     await bump_cleared(user, cleared)
     await emit("pm.task.updated", {"task_id": task_id})
     if moved is not None:
@@ -813,7 +864,8 @@ async def _approve_in(db: Any, user: UserContext, task_id: str, seen: Any
     """The approve (SW-18a), in the route's transaction: clear the wait,
     move the task to done and close the open agent run. A second approve
     finds no wait: 409, and nothing changes. Returns the answer, the move
-    and the members whose question rows the close marked read."""
+    and the members whose question rows or review bell rows (SW-18d) the
+    decision marked read."""
     from gateway.routes.projects.agent_runs import close_reviewed_run, lock_open_task_run
 
     moved = None
@@ -833,6 +885,9 @@ async def _approve_in(db: Any, user: UserContext, task_id: str, seen: Any
         )
     run_id, cleared = (await close_reviewed_run(db, run) if run is not None
                        else (None, []))
+    # SW-18d: the decision ends the wait, so its bell closes in this
+    # transaction for every recipient (:func:`close_review_bells`).
+    cleared = _merge_cleared(cleared, await close_review_bells(db, task_id))
     await record_activity(
         db, activity_type="system", created_by=actor(user), task_id=task_id,
         body=APPROVED_BODY,
@@ -871,8 +926,9 @@ async def _request_changes_in(db: Any, user: UserContext, before: Any, seen: Any
     second request gets 409 :data:`NOT_WAITING`), move the task to the work
     lane, wake the run with one member prompt, and write the system line.
     With no run to wake, the comment is a task comment. No bell goes out, and
-    no ``pm.task.comment_added``: the comment is a note to the agent. Returns
-    the answer, the move and the members whose question rows the wake marked
+    no ``pm.task.comment_added``: the comment is a note to the agent. The
+    review bell of the wait closes (SW-18d). Returns the answer, the move and
+    the members whose question rows or review bell rows the decision marked
     read.
     """
     from gateway.routes.projects.agent_runs import (
@@ -923,6 +979,10 @@ async def _request_changes_in(db: Any, user: UserContext, before: Any, seen: Any
             db, activity_type="comment", created_by=actor(user), task_id=task_id,
             body=comment,
         )
+    # SW-18d: the decision ends the wait, so its bell closes in this
+    # transaction for every recipient. The next done of the agent starts a
+    # new wait and writes a new bell, so only that row is unread then.
+    cleared = _merge_cleared(cleared, await close_review_bells(db, task_id))
     run_id = str(run.id) if run is not None else None
     await record_activity(
         db, activity_type="system", created_by=actor(user), task_id=task_id,
