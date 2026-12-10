@@ -79,7 +79,7 @@ import { packSwitchesOf } from "@/lib/packSwitch";
 import ContinueOffer from "@/components/ContinueOffer";
 import { newestOfferId, type ContinueOpened } from "@/lib/chatContinue";
 import {
-  ANSWER_CAPTION, ANSWERED_IN_CHAT, type CardPicks, cardPicksOf, QUESTION_RESOLVED, questionResolvedFold,
+  ANSWER_CAPTION, ANSWERED_IN_CHAT, type CardPicks, cardPicksOf, isBareStop, QUESTION_RESOLVED, questionResolvedFold,
   typedAnswers, typedAnswerTarget,
 } from "@/lib/typedAnswer";
 import { RollupRegistry, TURN_ATTR, turnThenArrival } from "@/lib/cardRollup";
@@ -1459,6 +1459,11 @@ export default function AgentChat({
                 : { ...prev, answered: fold === "chat" ? ANSWERED_IN_CHAT : "Answered" };
           setElicitation(shut);
           setUserInput(shut);
+          // A blocking generative-UI card folds through the answered set.
+          setAnsweredAsks((prev) => (prev.has(rid) ? prev : new Set(prev).add(rid)));
+          setAskAnswers((prev) => (prev.has(rid) ? prev
+            : new Map(prev).set(rid, fold === "declined" ? DECLINED_ANSWER
+              : fold === "chat" ? ANSWERED_IN_CHAT : "Answered")));
         }
       }
       if (name === "elicitation_requested" && value && typeof value === "object") {
@@ -2771,6 +2776,8 @@ export default function AgentChat({
       ? cardPicksOf(elicitation.requestId, elicitation.questions, cardPicksRef.current?.answers)
       : null;
   const answerTyped = (text: string): boolean => {
+    // ASK-1: a bare "stop" ends the run. It never answers the card.
+    if (isBareStop(text)) return false;
     // D-PZ-37: the words go back with the mark that the box had.
     const was = boxMarkRef.current;
     const giveBack = () => {

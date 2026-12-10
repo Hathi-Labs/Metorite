@@ -443,7 +443,8 @@ def answer_text(result: Any, questions: Any = None) -> str:
 #
 # **The event.** :data:`QUESTION_RESOLVED` closes a question card in each open
 # tab and on a replay, as ``confirmation_resolved`` closes an approval card.
-# Fence: ``tests/unit/test_question_closes_on_steer.py``.
+# Fences: ``tests/unit/test_question_closes_on_steer.py``,
+# ``tests/unit/test_pending_ask_store.py`` (R8).
 
 #: The event that closes a question card in each tab. ``answer`` is one of
 #: :data:`QUESTION_OUTCOMES`.
@@ -462,6 +463,10 @@ QUESTION_OUTCOMES: frozenset[str] = frozenset({
 #: What the model reads when the member's chat message closed a question.
 QUESTION_CLOSED_TEXT = (
     "The member answered in the chat. Their words are the next message.")
+
+#: What an ``ask_user`` card adds: the Copilot SDK run reads no steer inside
+#: the run, so the words arrive only in the next turn.
+END_TURN_TEXT = "Do not guess the answer. End your turn now."
 
 #: The key of a Future result that a steer closed.
 QUESTION_CLOSED_KEY = "closed_by_message"
@@ -531,23 +536,56 @@ def _steer_picks(thread_id: str) -> dict[int, dict[str, str]]:
     return guidance_picks(thread_id)
 
 
+def _steer_authors(thread_id: str) -> dict[int, str]:
+    """The author of each waiting steer note, by its mark."""
+    try:
+        from orchestrator.steer import guidance_authors  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 - no orchestrator: no authors
+        return {}
+    return guidance_authors(thread_id)
+
+
+async def _asked_member(thread_id: str) -> str:
+    """The member that the run asks: the run's own actor, from the server's
+    run record (``stream_relay.get_run_actor``). "" when it is unknown."""
+    try:
+        from orchestrator.executor import _RUN_ORG  # noqa: PLC0415
+        from orchestrator.stream_relay import get_run_actor  # noqa: PLC0415
+
+        actor = await get_run_actor(thread_id, organization_id=_RUN_ORG.get(thread_id))
+    except Exception:  # noqa: BLE001 - unknown: each steer closes the card
+        return ""
+    return str(actor or "").strip().lower()
+
+
 async def _close_question_on_steer(fut: Any, thread_id: str, before: frozenset[int],
                                    request_id: str) -> None:
     """Close the question *fut* when a NEW steer for *thread_id* arrives.
 
-    A question closes on each new steer, unlike an approval card, which
-    closes only on a steer that is about it (:func:`_close_on_new_steer`): a
-    question that the member wrote past is answered in those words, and no
-    words may wait behind it. The check and the set run with no await between
-    them, on the run's loop, so an answer that arrives at the same time wins
-    or loses whole: the card is never answered twice."""
+    A question closes on each new steer of the member it asks, unlike an
+    approval card, which closes only on a steer that is about it
+    (:func:`_close_on_new_steer`): a question that the member wrote past is
+    answered in those words, and no words may wait behind it. In a room, a
+    steer of another member never answers the card: it goes into *before*,
+    and the model reads it at its next call. With no known actor, each steer
+    closes the card. The check and the set run with no await between them, on
+    the run's loop, so an answer that arrives at the same time wins or loses
+    whole: the card is never answered twice."""
     import asyncio as _asyncio
 
+    asked = await _asked_member(thread_id)
     while not fut.done():
         await _asyncio.sleep(_STEER_POLL_S)
         new = (_steer_marks(thread_id) or frozenset()) - before
         if not new or fut.done():
             continue
+        if asked:
+            authors = _steer_authors(thread_id)
+            others = frozenset(m for m in new if authors.get(m, "") != asked)
+            before = before | others
+            new = new - others
+            if not new:
+                continue
         picks = ""
         for mark, sent in sorted(_steer_picks(thread_id).items()):
             if mark in new and sent.get("request_id") == request_id:

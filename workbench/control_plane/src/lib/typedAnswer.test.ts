@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { blockingAnswer, userInputAnswer } from "./elicitationAnswer";
-import { cardPicksOf, questionResolvedFold, typedAnswers, typedAnswerTarget } from "./typedAnswer";
+import { cardPicksOf, isBareStop, questionResolvedFold, typedAnswers, typedAnswerTarget } from "./typedAnswer";
 
 const ask = { requestId: "r1", allowFreeform: true };
 const q = (over: Record<string, unknown> = {}) => ({ header: "Email", question: "What is Venna's email?", ...over });
@@ -80,5 +80,18 @@ describe("questionResolvedFold (ASK-1)", () => {
     expect(questionResolvedFold("CLOSED_BY_MESSAGE")).toBe("chat");
     expect(questionResolvedFold("TIMEOUT")).toBeNull();
     expect(questionResolvedFold("CANCELLED")).toBeNull();
+  });
+});
+
+describe("isBareStop (ASK-1)", () => {
+  it("reads a bare stop word, with its marks", () => {
+    expect(isBareStop("stop")).toBe(true);
+    expect(isBareStop("  Stop! ")).toBe(true);
+    expect(isBareStop("never mind.")).toBe(true);
+  });
+  it("does not read a sentence that has the word in it", () => {
+    expect(isBareStop("stop the deploy")).toBe(false);
+    expect(isBareStop("Office")).toBe(false);
+    expect(isBareStop("")).toBe(false);
   });
 });

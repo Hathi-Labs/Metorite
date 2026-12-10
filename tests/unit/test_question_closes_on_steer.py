@@ -165,7 +165,9 @@ def test_a_new_steer_closes_the_ask_user_card(monkeypatch):
         return await asyncio.wait_for(task, timeout=4)
 
     result = asyncio.run(run())
-    assert result == {"answer": at.QUESTION_CLOSED_TEXT, "wasFreeform": True}
+    # The Copilot SDK run reads no steer inside the run: the model ends its turn.
+    assert result == {"answer": at.QUESTION_CLOSED_TEXT + " " + at.END_TURN_TEXT,
+                      "wasFreeform": True}
     assert '"question_resolved"' in pushed[-1] and at.QUESTION_CLOSED_BY_MESSAGE in pushed[-1]
     _clean()
 
@@ -389,3 +391,67 @@ def test_an_approval_card_never_takes_picks():
     result = asyncio.run(run())
     assert result is at.REVISED and not result
     _clean()
+
+
+# ── review of ASK-1: the asked member, the stream push, the stop words ───────
+
+def test_a_steer_from_another_member_does_not_close_the_card(monkeypatch):
+    """In a room, the card asks one member. Another member's words never
+    answer it; the asked member's words do."""
+    _clean()
+
+    async def _asked(_tid):
+        return "jane@x.test"
+
+    monkeypatch.setattr(at, "_asked_member", _asked)
+
+    async def run():
+        q, task, card = await _ask_a(_questions(_ADDRESS))
+        steer.buffer_guidance(THREAD, "Bob@x.test", "I think home")
+        await asyncio.sleep(at._STEER_POLL_S * 3)
+        assert not task.done()
+        steer.buffer_guidance(THREAD, "Jane@x.test", "the office")
+        return await asyncio.wait_for(task, timeout=3)
+
+    assert asyncio.run(run()) == at.QUESTION_CLOSED_TEXT
+    _clean()
+
+
+def test_the_parked_close_goes_onto_the_stream(monkeypatch):
+    """The detached drain does not tee the lines that the run generator
+    yields, so the close must go to the stream itself, after the run start."""
+    from gateway.routes import agent as route
+    from orchestrator import stream_relay
+
+    pushed: list[tuple] = []
+
+    async def _push(tid, event, *, organization_id):
+        pushed.append((tid, event, organization_id))
+        return "1-0"
+
+    monkeypatch.setattr(stream_relay, "push_event", _push)
+
+    async def gen():
+        yield "data: RUN_STARTED"
+        assert len(pushed) == 1  # pushed after the run start, before the next
+        yield "data: TEXT"
+
+    async def run():
+        return [e async for e in route._after_first_event(gen(), ["a" * 32], THREAD, "org-1")]
+
+    assert asyncio.run(run()) == ["data: RUN_STARTED", "data: TEXT"]
+    assert pushed == [(THREAD, at.question_resolved_event("a" * 32, at.QUESTION_CLOSED_BY_MESSAGE),
+                       "org-1")]
+
+
+def test_the_client_stop_words_equal_the_server_stop_words():
+    """`typedAnswer.ts` BARE_STOPS holds a copy of `steer._BARE_STOPS`, so a
+    bare stop typed at a card ends the run and never answers the card."""
+    import pathlib
+    import re
+
+    src = (pathlib.Path(__file__).resolve().parents[2] / "workbench" / "control_plane"
+           / "src" / "lib" / "typedAnswer.ts").read_text(encoding="utf-8")
+    body = re.search(r"BARE_STOPS: ReadonlySet<string> = new Set\(\[(.*?)\]\)", src, re.S)
+    assert body
+    assert set(re.findall(r'"([^"]+)"', body.group(1))) == set(steer._BARE_STOPS)

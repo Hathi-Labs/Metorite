@@ -405,7 +405,7 @@ def close_parked_questions(
     closes it, and only a question card closes. Returns the closed request
     ids, so the new run can close each card in each tab. Runs in the caller's
     tenant. Sync: callers run it in a thread. R8 fence:
-    ``tests/unit/test_question_closes_on_steer_db.py``.
+    ``tests/unit/test_pending_ask_store.py``.
     """
     from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
     from sqlalchemy import text

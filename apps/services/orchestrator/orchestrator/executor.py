@@ -3999,9 +3999,12 @@ def _make_user_input_handler(thread_id: str) -> Any:
                             organization_id=_org_at_build,
                         )
 
-        # ASK-1: the member wrote in the chat. Their words are the next turn.
+        # ASK-1: the member wrote in the chat. The Copilot SDK run reads no
+        # steer inside the run (no SteerTurns), so the model ends its turn,
+        # and the steer follow-up brings the words as the next turn.
         if _ask is not None and _ask.question_closed_by_message(result):
-            return {"answer": _ask.closed_question_text(result), "wasFreeform": True}
+            return {"answer": _ask.closed_question_text(result) + " " + _ask.END_TURN_TEXT,
+                    "wasFreeform": True}
 
         # The member's "Not now" (owner request, 2026-10-18): the SDK hands
         # the answer to the model as the member's words, so the answer IS

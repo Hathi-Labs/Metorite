@@ -86,6 +86,22 @@ export function cardPicksOf(
 }
 
 /** The event that closes a question card in each tab (`ask_tools`). */
+/** ASK-1: the words that mean "stop" and nothing else. A copy of the
+ *  server's `orchestrator.steer._BARE_STOPS`, held equal by
+ *  `tests/unit/test_question_closes_on_steer.py`. Typed while a card waits,
+ *  they never answer it: they go as a message, and the server ends the run. */
+export const BARE_STOPS: ReadonlySet<string> = new Set([
+  "stop", "halt", "cancel", "abort", "quit", "wait",
+  "stop it", "stop please", "please stop", "stop now",
+  "never mind", "nevermind", "cancel that", "abort it",
+]);
+const STOP_TRIM = /^[\s.!?,;:'"\u201c\u201d\u2018\u2019]+|[\s.!?,;:'"\u201c\u201d\u2018\u2019]+$/g;
+
+/** True when *text* means "stop" and nothing else (`steer.is_bare_stop`). */
+export function isBareStop(text: string): boolean {
+  return BARE_STOPS.has((text || "").replace(STOP_TRIM, "").trim().toLowerCase());
+}
+
 export const QUESTION_RESOLVED = "question_resolved";
 
 /** The line of a card that the member's chat message closed. */

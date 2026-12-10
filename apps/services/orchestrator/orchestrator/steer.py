@@ -630,6 +630,15 @@ def guidance_picks(thread_id: str) -> dict[int, dict[str, str]]:
             if isinstance(e.get("card_picks"), dict)}
 
 
+def guidance_authors(thread_id: str) -> dict[int, str]:
+    """The author of each note waiting for *thread_id*, by its mark (ASK-1).
+
+    A question card closes only on a note of the member it asks. Nothing is
+    taken."""
+    return {int(e.get("seq", -1)): str(e.get("author") or "").strip().lower()
+            for e in _PENDING_GUIDANCE.get(thread_id or "", [])}
+
+
 def clear_guidance(thread_id: str) -> None:
     """Run-boundary cleanup so a note never leaks into an unrelated later run.
 

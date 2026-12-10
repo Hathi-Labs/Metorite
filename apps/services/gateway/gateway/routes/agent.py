@@ -584,14 +584,19 @@ async def _close_parked_questions(
         return []
 
 
-async def _after_first_event(agen: Any, closed: list[str]) -> Any:
-    """Yield the run's events, with one ``question_resolved`` for each card in
-    *closed* after the first one (``RUN_STARTED``). The events go on the run's
-    stream, so each tab and a replay close the card (ASK-1)."""
+async def _after_first_event(agen: Any, closed: list[str], thread_id: str,
+                             organization_id: str | None) -> Any:
+    """Pass the run's events through, and after the first one (the run start,
+    which resets the thread's stream) push one ``question_resolved`` for each
+    card in *closed* onto the run's stream with ``stream_relay.push_event``.
+    Each tab and a replay then close the card (ASK-1). The events go to the
+    stream itself, because the detached drain does not tee the lines that
+    this generator yields. A failed push never stops the run."""
     from acb_skills.ask_tools import (  # noqa: PLC0415
         QUESTION_CLOSED_BY_MESSAGE,
         question_resolved_event,
     )
+    from orchestrator.stream_relay import push_event  # noqa: PLC0415
 
     first = True
     try:
@@ -600,7 +605,15 @@ async def _after_first_event(agen: Any, closed: list[str]) -> Any:
             if first:
                 first = False
                 for rid in closed:
-                    yield question_resolved_event(rid, QUESTION_CLOSED_BY_MESSAGE)
+                    try:
+                        await push_event(
+                            thread_id,
+                            question_resolved_event(rid, QUESTION_CLOSED_BY_MESSAGE),
+                            organization_id=organization_id,
+                        )
+                    except Exception:  # noqa: BLE001
+                        _log.warning("agent.question_resolved_push_failed",
+                                     thread_id=thread_id[:12])
     finally:
         aclose = getattr(agen, "aclose", None)
         if aclose is not None:
@@ -4220,7 +4233,9 @@ async def run_agent_stream_endpoint(
         _closed_asks = await _close_parked_questions(
             _organization_id, thread_id, _actor)
         if _closed_asks:
-            agent_gen = _after_first_event(agent_gen, _closed_asks)
+            agent_gen = _after_first_event(
+                agent_gen, _closed_asks, thread_id,
+                str(_organization_id) if _organization_id else None)
 
     # The roster this run's authority intersection is folded over, recorded so a
     # mid-run steer can be checked against the floor the turn is actually
