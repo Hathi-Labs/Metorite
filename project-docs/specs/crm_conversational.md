@@ -35,6 +35,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Task 5350 (CRM-FORMS slice S13c) is built (2026-12-06, in review, no migration, dark behind `CRM_FORMS_MAIL_ORGS`).** The job `routes/crm/form_mail_job.py` sends each queued thank-you mail from the private mailbox of the approver, through `routes/email/transport/send.py::send_plain_as_owner`. It sends nothing while the owner's flag is empty. See "S13c build notes".
 
+**Task 5351 (CRM-FORMS slice S13d) is built (2026-12-10, in review, no migration, no route).** The form editor has the card "Thank-you mail": the switch, the mailbox, the text, the preview and the approval. The "No mail" note on a result row stays open. See "S13d build notes".
+
 **Task 5014 (CRM-FORMS slice CRM-M10-UX-4) is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A CRM admin tests a saved form with `POST /crm/forms/{id}/test`, and the chat tool `crm_test_form` reaches it. The route runs the one write of a post in a savepoint, answers what it did, and rolls it back, so nothing stays. The door has no test mode. The editor button waits for CRM-M10-UX-3. See "UX-4 build notes" under CRM-M10.
 
 **Task 5018 (CRM-FORMS slice CRM-M10-UX-8) is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS`).** The owner of a private mailbox gets one bell row when thank-you mails wait for a reconnect (FX-47). A static fence keeps the form path free of credit, plan and lifecycle reads (FX-22, decision 5). The suspended-org rule of FX-21 and the plan banner of FX-22 wait for WS-CM and WS-PLN. See "UX-8 build notes" under CRM-M10.
@@ -2312,7 +2314,19 @@ A row older than 7 days drops (FX-47). A deleted mailbox fails the row. A result
 **The org list and the session.** The org list comes from the one unbound read, `email_ingestion.scheduler._list_organizations()`. Then `bind_tenant(org)` and `tenant_session(org)` serve each step, as `send_later.run_tick` does. The slice adds no `get_db()` site.
 
 **The guard that keeps a mail from a real person.** No code refuses a send to a real person while outbound is off. The flag check in the tick is that guard. A test proves that the flag off gives zero provider calls. `CRM_FORMS_MAIL_ORGS` stays empty and owner-only. The first real send and the lawyer read of the footer stay with the owner (`work_plan.md` §6.1).
-- **S13d (5351).** The builder UI: the mail block, its preview and approval, and "No mail" notes on a row.
+- **S13d (5351).** The builder UI: the mail block, its preview and approval, and "No mail" notes on a row. **The card is built (2026-12-10, in review, no migration, no route). The "No mail" note on a row is a later slice.** See "S13d build notes".
+
+**S13d build notes (task 5351).** The card "Thank-you mail" sits in the Edit tab of the form editor, after "After the visitor sends it". The chat never writes this mail, by design (B1, B2). The member does it in the card, and the approval stays a click of the mailbox owner.
+
+- **Files.** `components/forms/ThankYouMailCard.tsx` draws the card. `lib/forms/mailModel.ts` holds each rule. `serverParity.test.ts` reads `form_mail.py` for the limits, the merge fields and the footer.
+- **The switch.** The card shows a switch, a mailbox picker, the subject, the message, a preview and the approval line. The preview ends with the footer that `render_mail` adds. The opt-out link shows as a note, because the job mints one link for each mail.
+- **The mailboxes.** The picker lists the mailboxes of the member. It uses `listEmailAccounts` of the Email app, the same read that Calendar uses. That read cannot tell a shared mailbox from a private one. A shared mailbox gets 403 `not_mailbox_owner` on save, with a plain line.
+- **The save keeps the approval.** The editor sends `confirmation_mail` only when a block exists. A null would clear the stored block (`new_block`). A save that does not touch the mail keeps the approval.
+- **The approval states.** The server sends `approved`, `approved_by` and `approved_at`. It sends no "changed" state, because a change clears the approval. The card shows "Changed since it was approved" only while the edit is unsaved. After the save it reads "Not approved yet".
+- **Who sees the button.** The button shows when the chosen mailbox is one of my mailboxes. It is off, with "Save first", while the form has unsaved edits. The confirm says: "Each person who fills in this form gets this mail, from <mailbox>, once a day at most."
+- **The refusals.** `mail_off`, `mailbox_required` and `not_mailbox_owner` have plain words in `formsErrors.ts`. A 403 `not_crm_admin` on the approval says "Only a CRM admin can approve this mail."
+- **No gateway key.** `GET /crm/mode` has no key for the mail switch of the org (`CRM_FORMS_MAIL_ORGS`). So the card shows for each form. A save or an approval can answer 409 `mail_off`. The card then shows one plain line. The mail goes back to the saved text, so the rest of the form still saves. A `forms_mail` key on the mode body would show the line before the first save. That change is a later slice.
+- **Not built.** The "No mail" note on a result row. The org name in the preview (the card shows "Your company"). A key on the mode body for the mail switch.
 
 **Not S13.** Bounces (FX-45), the bell notice for a mail that waits, `List-Unsubscribe` headers, the Zoho opt-out map (CRM-M11 item 5) and erasure (UX-7).
 
