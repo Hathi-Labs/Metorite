@@ -946,6 +946,8 @@ def _email_line(thread: dict[str, Any]) -> str:
 #: ``gateway/routes/crm/activities.py``. A copy, because an agent does not
 #: import gateway code. ``test_read_tool_paging.py`` holds the two equal.
 _TIMELINE_OFFSET_MAX = 5000
+#: The most characters of one timeline read (CTX-2, task 5890).
+_TIMELINE_RESULT_MAX = 56_000
 
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
@@ -978,9 +980,11 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
     entries = (data or {}).get("entries") or []
     line = page_line(None, start, len(entries), more=bool((data or {}).get("has_more")),
                      noun="entries")
+    deep_note = ""
     if deep:
-        line = (f"The timeline reads back at most {_TIMELINE_OFFSET_MAX} entries, "
-                f"so this page starts at offset={_TIMELINE_OFFSET_MAX}. {line}").strip()
+        deep_note = (f"The timeline reads back at most {_TIMELINE_OFFSET_MAX} entries, "
+                     f"so this page starts at offset={_TIMELINE_OFFSET_MAX}. ")
+        line = f"{deep_note}{line}".strip()
     if not entries:
         return line or f"No activity recorded on this {ENTITY_LABELS[slug].lower()} yet."
     out = [f"{ENTITY_LABELS[slug]} timeline ({len(entries)} entries, newest first):"]
@@ -1027,10 +1031,20 @@ async def get_timeline(entity: str, record_id: str, limit: int = 20,
             f"{subject}"
             # HRD-2: the id that crm_update_task takes.
             + (f" (activity id {act['id']})" if act.get("id") else "")
-            # One text value cut to 160 characters, fenced for a form note.
-            + (f" — {_fenced(f'{body:.160}') if fence else f'{body:.160}'}" if body else "")
+            # One text value cut to 4000 characters (CTX-2, task 5890), fenced
+            # for a form note.
+            + (f" — {_fenced(f'{body:.4000}') if fence else f'{body:.4000}'}" if body else "")
             + (f" (by {act['created_by']})" if act.get("created_by") else "")
         )
+    # CTX-2 (task 5890): the whole read stays under the spill size. Whole
+    # entries leave from the end, and the page line names where to go on.
+    size = sum(len(item) + 1 for item in out)
+    if size > _TIMELINE_RESULT_MAX - 400:
+        while len(out) > 2 and size > _TIMELINE_RESULT_MAX - 400:
+            size -= len(out.pop()) + 1
+        cut = page_line(None, start, len(out) - 1, more=True, noun="entries")
+        out[0] = out[0].replace(f"({len(entries)} entries", f"({len(out) - 1} entries", 1)
+        line = f"{deep_note}{cut}".strip()
     if line:
         out.append(line)
     return "\n".join(out)

@@ -39,8 +39,8 @@ from agent_framework import Agent, FunctionTool
 from tests.unit.test_crm_answer_check import ScriptedClient
 
 ROOT = Path(__file__).resolve().parents[2]
-SPILL = 24000
-PREVIEW = 4000
+SPILL = 60000
+PREVIEW = 16000
 BIG = 100_000
 
 
@@ -54,6 +54,16 @@ def _big(n: int = BIG) -> str:
 async def fetch_rows(page: int = 1) -> str:
     """A fake tool that returns a 100K result."""
     return _big()
+
+
+async def fetch_50k(page: int = 1) -> str:
+    """A fake tool that returns a result under the whole-result bound."""
+    return _big(50_000)
+
+
+async def fetch_61k(page: int = 1) -> str:
+    """A fake tool that returns a result just over the spill size."""
+    return _big(61_000)
 
 
 async def fetch_small(page: int = 1) -> str:
@@ -179,8 +189,8 @@ def test_the_defaults_ship_dark() -> None:
 
     fields = Settings.model_fields
     assert fields["tool_result_spill"].default == "off"
-    assert fields["tool_result_spill_chars"].default == 24000
-    assert fields["tool_result_preview_chars"].default == 4000
+    assert fields["tool_result_spill_chars"].default == 60000
+    assert fields["tool_result_preview_chars"].default == 16000
     assert tool_result_spill_chars() > 0 and tool_result_preview_chars() > 0
 
 
@@ -273,6 +283,21 @@ class TestOn:
         assert before[0] == after[0]
         for i in (1, 2):
             assert before[i] - after[i] >= 24000
+
+    async def test_a_50k_result_reaches_the_model_whole_and_a_61k_one_spills(
+            self, as_run) -> None:
+        """CTX-2 (task 5890): the spill size is 60,000 and the preview 16,000."""
+        as_run()
+        agent, client = _agent(
+            [("call", "fetch_50k", {}), ("call", "fetch_61k", {}), ("text", "Done.")],
+            tools=[fetch_50k, fetch_61k, fetch_small, read_tool_result])
+        await _view(agent, "on").run("go")
+        seen = [t for req in client.requests[1:] for t in _tool_texts(req)]
+        assert _big(50_000) in seen
+        assert not any("Stored result" in t and "50,000 chars" in t for t in seen)
+        spilled = [t for t in seen if "Stored result" in t]
+        assert spilled and re.search(r"61,000 chars", spilled[0])
+        assert PREVIEW <= len(spilled[0]) <= PREVIEW + 300
 
     async def test_a_short_result_is_not_touched(self, as_run) -> None:
         as_run()
@@ -603,7 +628,7 @@ def test_the_module_writes_no_lasting_row() -> None:
 
 # ── 7. the number check ──────────────────────────────────────────────────────
 
-CRM_BIG = "Deals, sum_amount by status:\n- Open: INR 1,234,567\n" + _big(30_000)
+CRM_BIG = "Deals, sum_amount by status:\n- Open: INR 1,234,567\n" + _big(70_000)
 
 
 async def crm_aggregate(entity: str) -> str:
@@ -628,7 +653,7 @@ class TestTheNumberCheck:
 
     async def test_a_figure_past_the_preview_is_still_a_source(self, as_run) -> None:
         as_run()
-        late = _big(30_000) + "- Won: INR 7,654,321\n"
+        late = _big(70_000) + "- Won: INR 7,654,321\n"
 
         async def crm_report(entity: str) -> str:
             """A fake CRM report with its figure late in the text."""
@@ -666,7 +691,7 @@ class TestTheNumberCheck:
         """Why the order matters: a spill INSIDE the check hides the late
         figure from it, and the check rejects a true answer."""
         as_run()
-        late = _big(30_000) + "- Won: INR 7,654,321\n"
+        late = _big(70_000) + "- Won: INR 7,654,321\n"
 
         async def crm_report(entity: str) -> str:
             """A fake CRM report with its figure late in the text."""
