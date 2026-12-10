@@ -49,7 +49,9 @@ mine('with a clear yes, an agent starts in the mode that checks each command, an
   assert.equal(mode(sb.records()[1].argv), 'acceptEdits');
   // Allow, remove, allow: the old yes does not come back.
   sb.run(['allow', sb.work, '--commands'], { env: PERSON });
-  sb.run(['disallow', sb.work]); sb.run(['allow', sb.work]);
+  sb.run(['disallow', sb.work]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(sb.home, 'commands.json'), 'utf8')), []);
+  sb.run(['allow', sb.work]);
   assert.deepEqual(sb.run(['allow', '--list', '--json']).json.commands, []);
 });
 

@@ -112,7 +112,11 @@ world('one task has one session, also when two runs name it', { extraEnv: { FAKE
   f.add(run({ task_id: a.task_id })); // another run of the same task
   f.add(answered({ task_id: a.task_id }));
   assert.deepEqual(once(f).json.started.map((s) => s.task), [a.task_id]);
+  // Also when the copies move, so the folder of the live job is not in the way.
+  fs.mkdirSync(path.join(f.root, 'moved'));
+  f.run(['config', 'agentsFolder', path.join(f.root, 'moved')]);
   assert.deepEqual(once(f).json.started, []);
+  assert.ok(!/did not start/.test(f.log()), 'it did not even try');
   f.add(run());
   assert.equal(once(f).json.started.length, 1, 'another task is free');
   await until(() => f.records().length === 2, 30000);
