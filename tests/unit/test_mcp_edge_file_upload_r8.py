@@ -112,7 +112,7 @@ def world():
     todo, other_todo = a.status(team, "To do", "todo", 0), a.status(other, "To do", "todo", 0)
     t = {key: a.task(team, todo, key)
          for key in ("mine", "twice", "race", "keys", "full", "gone", "narrow", "plain",
-                     "flag", "direct")}
+                     "flag", "direct", "day")}
     t["other"] = a.task(other, other_todo, "other")
     b = w._Seeder(eng, org_b)
     b.number = 800_000
@@ -121,7 +121,9 @@ def world():
     b.one("INSERT INTO pm_project_grants (project_id, subject, created_by, organization_id)"
           " VALUES (CAST(:p AS uuid), :s, :a, CAST(:o AS uuid)) RETURNING project_id",
           p=theirs, s=tenant.MEMBER_B, a=w.OWNER, o=org_b)
-    t["theirs"] = b.task(theirs, b.status(theirs, "To do", "todo", 0), "theirs")
+    theirs_todo = b.status(theirs, "To do", "todo", 0)
+    t["theirs"] = b.task(theirs, theirs_todo, "theirs")
+    t["theirs_day"] = b.task(theirs, theirs_todo, "theirs_day")
 
     made = SimpleNamespace(admin=eng, org=org, org_b=org_b, seeder=a, c={}, tok={}, t=t,
                            store=store, team=team, other=other)
@@ -263,7 +265,9 @@ class TestAFileLands:
 
 class TestOneUse:
 
-    async def test_g2_two_uploads_of_one_link_make_one_row(self, live):
+    async def test_g2_two_uploads_of_one_link_make_one_row(self, live, monkeypatch):
+        """Two slots, so the spend alone decides."""
+        monkeypatch.setattr(file_upload, "UPLOADS_PER_CONNECTION", 2)
         link = await _link(live, "race")
 
         async def both() -> list[httpx.Response]:
@@ -397,7 +401,7 @@ class TestTheOtherOrganization:
             connection_id=live.c["b"], session=None, task_id=live.t["mine"],
             filename="report.pdf", size_bytes=len(PDF), sha256=None, key_digest="0" * 64,
             fingerprint="1" * 64)
-        link = links.new_link(tw.KEY, live.org_b)
+        link = links.new_link(tw.KEY, live.org_b, live.c["b"])
         assert await links.keep(live.org_b, link, ticket)
         assert _error(await _send(live, link)) == (400, tools.TEXT_TASK_NOT_FOUND)
         assert len(_files(live, "mine")) == before
@@ -409,7 +413,7 @@ class TestTheOtherOrganization:
             connection_id=live.c["write"], session=None, task_id=live.t["theirs"],
             filename="report.pdf", size_bytes=len(PDF), sha256=None, key_digest="2" * 64,
             fingerprint="3" * 64)
-        link = links.new_link(tw.KEY, live.org_b)
+        link = links.new_link(tw.KEY, live.org_b, live.c["write"])
         assert await links.keep(live.org_b, link, ticket)
         assert _error(await _send(live, link)) == (403, file_upload.TEXT_CONNECTION_OFF)
         assert _files(live, "theirs") == []
@@ -432,6 +436,37 @@ class TestTheBudgetAndTheFlag:
         fits = b"%PDF-" + b"x" * 95
         assert (await _send(live, await _link(live, "full", fits), fits)).status_code == 200
         assert sum(r.size_bytes for r in _files(live, "full")) == BUDGET
+
+    async def test_p3_the_day_of_an_organization_bounds_its_agents_only(
+            self, live, monkeypatch):
+        """Mutation: drop the ``_agent_day_refusal`` call of ``attach_file``."""
+        from acb_auth import agent_upload_link as links
+
+        monkeypatch.setattr(links, "AGENT_BYTES_PER_DAY", len(PDF))
+        assert (await _send(live, await _link(live, "day"))).status_code == 200
+        on_disk = sorted(os.listdir(live.store))
+        assert _error(await _send(live, await _link(live, "day"))) == (
+            429, tools.TEXT_FILE_DAY)
+        # No row and no byte on the disk.
+        assert len(_files(live, "day")) == 1
+        assert sorted(os.listdir(live.store)) == on_disk
+        # Another organization has its own day, and a person has none.
+        assert (await _send(live, await _link(live, "theirs_day", who="b"))).status_code == 200
+        r = await tenant._person(
+            live, "POST", f"/projects/tasks/{live.t['day']}/attachments",
+            files={"file": ("spec.pdf", PDF, "application/pdf")})
+        assert r.status_code == 201, r.text
+
+    async def test_p3_no_count_means_no_file(self, live, monkeypatch):
+        from acb_auth import agent_upload_link as links
+
+        link = await _link(live, "flag")
+
+        async def down(*_a: Any) -> bool:
+            raise links.StoreUnavailable()
+        monkeypatch.setattr(links, "spend_bytes", down)
+        assert _error(await _send(live, link)) == (503, tools.TEXT_BUSY)
+        assert _files(live, "flag") == []
 
     async def test_the_gateway_reads_the_flag_itself(self, live, monkeypatch):
         """The edge believes that the flag is on, and the gateway does not."""

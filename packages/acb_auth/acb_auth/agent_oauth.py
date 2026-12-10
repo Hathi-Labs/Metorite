@@ -1409,6 +1409,10 @@ AGENT_FILE_MAX_BYTES = 10 * 1024 * 1024
 #: each task.
 AGENT_FILE_TOO_LARGE = "agent_file_too_large"
 
+#: FORGE-W6. The ``detail`` of the 429 of a signed agent upload past the bytes
+#: of a day of its organization (``agent_upload_link.AGENT_BYTES_PER_DAY``).
+AGENT_UPLOAD_DAY_FULL = "agent_upload_day_full"
+
 
 def playbook_allowed(organization_id: object) -> bool:
     """True when ``playbook_orgs`` allows *organization_id*.
@@ -2715,6 +2719,7 @@ __all__ = [
     "AGENT_FILE_TOO_LARGE",
     "AGENT_IMAGE_MAX_BYTES",
     "AGENT_IMAGE_TOO_LARGE",
+    "AGENT_UPLOAD_DAY_FULL",
     "ALL_ORGS",
     "APPROVAL_MISMATCH_CODE",
     "APPROVAL_REQUIRED_CODE",

@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_auth import UserContext, agent_oauth, agent_upload_link, get_current_user
 from acb_common.file_probe import agent_file_type
 from acb_common.image_probe import RASTER_MIMES, looks_like_svg, sniff_image_mime
 from fastapi import Depends, HTTPException, UploadFile
@@ -247,6 +247,28 @@ def _agent_type(user: UserContext, name: str, mime: str, content: bytes) -> str:
 
 
 
+#: FORGE-W6. The 503 of an agent upload whose bytes nothing could count.
+UPLOADS_NOT_COUNTED = "The upload could not be counted. Try again."
+
+
+async def _agent_day_refusal(user: UserContext, size: int) -> None:
+    """For a signed agent: the bytes of a day of its organization (FORGE-W6).
+
+    The caller runs it right before it writes the file, so the count is of
+    bytes on the disk. Past the cap it is 429, and a store that does not answer
+    is 503, so nothing lands that nothing counted. A person is never counted.
+    """
+    if getattr(user, "agent", None) is None:
+        return
+    try:
+        fits = await agent_upload_link.spend_bytes(str(user.organization_id), size)
+    except agent_upload_link.StoreUnavailable:
+        raise HTTPException(status_code=503, detail=UPLOADS_NOT_COUNTED,
+                            headers={"Retry-After": "2"}) from None
+    if not fits:
+        raise HTTPException(status_code=429, detail=agent_oauth.AGENT_UPLOAD_DAY_FULL)
+
+
 def served_url(attachment_id: object, name: str) -> str:
     """The cookie serve route of a file, as the UI loads it through the BFF
     proxy. ONE builder: the descriptor, the upload answer and the images of an
@@ -396,6 +418,9 @@ async def attach_file(
                     )
                 ),
             )
+
+        # FORGE-W6: the bytes of a day, last, so a refused file counts nothing.
+        await _agent_day_refusal(user, len(content))
 
         att_id = str(uuid4())
         dest = _storage_dir() / f"{att_id}{Path(name).suffix.lower()}"

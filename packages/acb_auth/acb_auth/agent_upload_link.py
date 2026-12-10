@@ -7,12 +7,13 @@ it one link, and then the shell of the agent sends the bytes. This module
 holds the link and its one record in Redis. The agent edge has the door
 (``agent_edge/file_upload.py``), and it names no Redis client of its own.
 
-**The link.** ``mul_`` and the base64url of 64 bytes: the organization id (16),
-256 random bits (32) and a tag (16). The tag is the HMAC-SHA256 of the first
-48 bytes, under a key that comes from ``agent_edge_signing_key`` and a label
-of this module. So the organization of a link is a value that the server
-signed and never a request input (R5), and a link that the server did not
-make costs no Redis call.
+**The link.** ``mul_`` and the base64url of 84 bytes: the organization id (16),
+the connection id (16), the end time in Unix seconds (4), 256 random bits
+(32) and a tag (16). The tag is the HMAC-SHA256 of the first 68 bytes, under a
+key that comes from ``agent_edge_signing_key`` and a label of this module. So
+the organization and the connection of a link are values that the server
+signed and never a request input (R5). A link that the server did not make,
+and a link past its end, cost no slot and no Redis call.
 
 **The record.** One key for each link, in the tenant wrapper::
 
@@ -34,6 +35,13 @@ can hold, and not a rate limit (edge rule 8)::
 
     cc:<org>:agent_upload:n:<connection>            600 seconds
 
+**The bytes of a day.** The agents of one organization put at most
+:data:`AGENT_BYTES_PER_DAY` on the disk in one day, by the UTC date
+(:func:`spend_bytes`). The upload route of the gateway counts each file of a
+signed agent right before it writes the file. A person is never counted::
+
+    cc:<org>:agent_upload:d:<yyyy-mm-dd>            2 days
+
 **No secret in a log.** No line here holds a link or a part of one.
 """
 from __future__ import annotations
@@ -51,6 +59,7 @@ import time
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from acb_common import get_logger, tenant_redis
@@ -66,6 +75,13 @@ LINK_TTL_S = 600
 #: The most links that one connection gets in :data:`LINK_TTL_S`.
 LINKS_PER_CONNECTION = 30
 
+#: The most bytes that the agents of one organization put on the disk in one
+#: day: 1 GB. The budget of 10 MB for each task holds too.
+AGENT_BYTES_PER_DAY = 1024**3
+
+#: The life of the count of a day. Longer than the day, so it never ends early.
+DAY_TTL_S = 2 * 24 * 60 * 60
+
 #: The first characters of a link, so a person or a scanner knows what it is.
 PREFIX = "mul_"
 
@@ -73,15 +89,25 @@ PREFIX = "mul_"
 STORE_TIMEOUT_S = 2.0
 
 _LABEL = b"agent-upload-link-v1"
-_ORG_BYTES = 16
+_ID_BYTES = 16
+_END_BYTES = 4
 _RANDOM_BYTES = 32
 _TAG_BYTES = 16
-#: 64 bytes are 86 base64url characters with no padding.
-_SHAPE = re.compile(re.escape(PREFIX) + r"[A-Za-z0-9_-]{86}")
+_HEAD_BYTES = 2 * _ID_BYTES + _END_BYTES + _RANDOM_BYTES
+#: 84 bytes are 112 base64url characters, with no padding.
+_SHAPE = re.compile(re.escape(PREFIX) + r"[A-Za-z0-9_-]{112}")
 
 
 class StoreUnavailable(Exception):
     """Redis did not answer. The caller gives the busy text."""
+
+
+@dataclass(frozen=True)
+class Link:
+    """Whose link it is, as the server signed it."""
+
+    organization_id: str
+    connection_id: str
 
 
 @dataclass(frozen=True)
@@ -110,32 +136,37 @@ def _tag(signing_key: str, head: bytes) -> bytes:
     return hmac.new(derived, head, hashlib.sha256).digest()[:_TAG_BYTES]
 
 
-def new_link(signing_key: str, organization_id: str) -> str:
-    """A fresh link of *organization_id*. *signing_key* is the one of the edge."""
-    head = uuid.UUID(organization_id).bytes + secrets.token_bytes(_RANDOM_BYTES)
+def new_link(signing_key: str, organization_id: str, connection_id: str) -> str:
+    """A fresh link of *connection_id*, which ends in :data:`LINK_TTL_S`.
+    *signing_key* is the one of the edge."""
+    ends = int(time.time()) + LINK_TTL_S
+    head = (uuid.UUID(organization_id).bytes + uuid.UUID(connection_id).bytes
+            + ends.to_bytes(_END_BYTES, "big") + secrets.token_bytes(_RANDOM_BYTES))
     raw = head + _tag(signing_key, head)
-    return PREFIX + base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    return PREFIX + base64.urlsafe_b64encode(raw).decode("ascii")
 
 
-def organization_of(link: object, keys: Iterable[str]) -> str | None:
-    """The organization of a link that one of *keys* made, or ``None``.
+def read_link(link: object, keys: Iterable[str]) -> Link | None:
+    """Whose link it is, or ``None`` for one that none of *keys* made and for
+    one past its end.
 
-    The tag is checked first, with ``hmac.compare_digest``. So the answer is
-    always an organization that the server wrote. It says nothing about the
-    record: the link may be used or late."""
+    The tag is checked first, with ``hmac.compare_digest``. So both ids are
+    always ids that the server wrote. The answer says nothing about the
+    record: the link may be used."""
     if not isinstance(link, str) or _SHAPE.fullmatch(link) is None:
         return None
     try:
-        raw = base64.urlsafe_b64decode(link[len(PREFIX):] + "==")
+        raw = base64.urlsafe_b64decode(link[len(PREFIX):])
     except (binascii.Error, ValueError):
         return None
-    head, tag = raw[:-_TAG_BYTES], raw[-_TAG_BYTES:]
-    if len(head) != _ORG_BYTES + _RANDOM_BYTES:
+    head, tag = raw[:_HEAD_BYTES], raw[_HEAD_BYTES:]
+    if not any(hmac.compare_digest(_tag(key, head), tag) for key in keys):
         return None
-    for key in keys:
-        if hmac.compare_digest(_tag(key, head), tag):
-            return str(uuid.UUID(bytes=head[:_ORG_BYTES]))
-    return None
+    ends = int.from_bytes(head[2 * _ID_BYTES:2 * _ID_BYTES + _END_BYTES], "big")
+    if ends <= time.time():
+        return None
+    return Link(organization_id=str(uuid.UUID(bytes=head[:_ID_BYTES])),
+                connection_id=str(uuid.UUID(bytes=head[_ID_BYTES:2 * _ID_BYTES])))
 
 
 # ── The record ──────────────────────────────────────────────────────────────
@@ -161,8 +192,7 @@ async def keep(organization_id: str, link: str, ticket: Ticket) -> bool:
 
     Raises :class:`StoreUnavailable`. *organization_id* is the one of the
     token row."""
-    value = json.dumps({**dataclasses.asdict(ticket), "ends": time.time() + LINK_TTL_S},
-                       separators=(",", ":"))
+    value = json.dumps(dataclasses.asdict(ticket), separators=(",", ":"))
     try:
         async with asyncio.timeout(STORE_TIMEOUT_S):
             client = tenant_redis.get_tenant_redis()
@@ -179,22 +209,19 @@ async def keep(organization_id: str, link: str, ticket: Ticket) -> bool:
 
 
 def _ticket(raw: Any) -> Ticket | None:
-    """The record of a link, or ``None`` for one that ended or that this
-    release cannot read."""
+    """The record of a link, or ``None`` for one that this release cannot
+    read."""
     try:
-        data = json.loads(raw)
-        ends = float(data.pop("ends"))
-        found = Ticket(**data)
-    except (TypeError, ValueError, KeyError, AttributeError):
+        return Ticket(**json.loads(raw))
+    except (TypeError, ValueError):
         return None
-    return found if ends > time.time() else None
 
 
 async def take(organization_id: str, link: str) -> Ticket | None:
     """Spend *link*: its record, one time. ``None`` for a link that is used,
     late or unknown. Raises :class:`StoreUnavailable`.
 
-    *organization_id* is the answer of :func:`organization_of`."""
+    *organization_id* is the one of :func:`read_link`."""
     try:
         async with asyncio.timeout(STORE_TIMEOUT_S):
             client = tenant_redis.get_tenant_redis()
@@ -206,15 +233,49 @@ async def take(organization_id: str, link: str) -> Ticket | None:
     return None if raw is None else _ticket(raw)
 
 
+# ── The bytes of a day ──────────────────────────────────────────────────────
+
+
+def _today() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+async def spend_bytes(organization_id: str, size: int) -> bool:
+    """Count *size* bytes of a file of an agent of *organization_id* today.
+
+    ``False`` when the day would pass :data:`AGENT_BYTES_PER_DAY`, and then the
+    count does not move. Raises :class:`StoreUnavailable`, and the caller then
+    writes no file, so an outage never opens the cap. *organization_id* is the
+    one of the session, never request input."""
+    try:
+        async with asyncio.timeout(STORE_TIMEOUT_S):
+            client = tenant_redis.get_tenant_redis()
+            with tenant_redis.organization_scope(organization_id):
+                counter = tenant_redis.key(NAMESPACE, "d", _today())
+                total = int(await client.incr(counter, size))
+                await client.expire(counter, DAY_TTL_S)
+                if total <= AGENT_BYTES_PER_DAY:
+                    return True
+                await client.decrby(counter, size)
+                return False
+    except Exception as exc:
+        _log.warning("agent_upload.store_unavailable", act="spend",
+                     error=type(exc).__name__)
+        raise StoreUnavailable() from None
+
+
 __all__ = [
+    "AGENT_BYTES_PER_DAY",
     "LINKS_PER_CONNECTION",
     "LINK_TTL_S",
     "NAMESPACE",
     "PREFIX",
+    "Link",
     "StoreUnavailable",
     "Ticket",
     "keep",
     "new_link",
-    "organization_of",
+    "read_link",
+    "spend_bytes",
     "take",
 ]

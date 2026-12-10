@@ -6361,7 +6361,8 @@ async def _post_file(ctx: Context, task_id: str, filename: str, data: bytes, mim
     _, row = _written(answer, TEXT_TASK_NOT_FOUND,
                       details={(404, agent_oauth.IMAGE_UPLOAD_OFF): words.off,
                                (413, agent_oauth.AGENT_IMAGE_TOO_LARGE): words.too_large,
-                               (413, agent_oauth.AGENT_FILE_TOO_LARGE): words.too_large},
+                               (413, agent_oauth.AGENT_FILE_TOO_LARGE): words.too_large,
+                               (429, agent_oauth.AGENT_UPLOAD_DAY_FULL): TEXT_FILE_DAY},
                       texts={400: words.name, 409: TEXT_UPLOAD_RACE,
                              413: words.budget, 415: words.kind})
     if not isinstance(row, dict) or _id(row.get("attachment_id")) is None:
@@ -6471,6 +6472,8 @@ TEXT_FILE_TOO_LARGE = "The file is larger than 10 MB, so send a smaller file."
 TEXT_FILE_BUDGET = (
     "A task holds 10 MB of files at most, so remove a file from the task or send a"
     " smaller one.")
+#: Both file tools, ``upload_task_image`` too: one day of one organization.
+TEXT_FILE_DAY = "The agents of this organization sent 1 GB of files today, so try again tomorrow."
 TEXT_FILE_SHA256 = "The file is not the one that sha256 named, so call attach_task_file again."
 TEXT_FILE_ALREADY = "The file of this idempotency_key is already on the task."
 TEXT_FILE_KEY_REUSED = "This idempotency_key was used for a different file, so send a new key."
@@ -6574,7 +6577,7 @@ async def _attach_task_file(ctx: Context, args: dict[str, Any]) -> dict[str, Any
         return {**first, "upload": None}
     await _get(ctx, TASK_ROUTE, TEXT_TASK_NOT_FOUND, path_params={"task_id": task_id})
     organization_id = ctx.caller.lookup.organization_id
-    link = upload_links.new_link(ctx.key, organization_id)
+    link = upload_links.new_link(ctx.key, organization_id, ticket.connection_id)
     try:
         kept = await upload_links.keep(organization_id, link, ticket)
     except upload_links.StoreUnavailable:
@@ -17417,6 +17420,7 @@ __all__ = [
     "TEXT_FILE_ALREADY",
     "TEXT_FILE_BUDGET",
     "TEXT_FILE_BYTES",
+    "TEXT_FILE_DAY",
     "TEXT_FILE_GONE",
     "TEXT_FILE_KEY_REUSED",
     "TEXT_FILE_KEY_UNKNOWN",

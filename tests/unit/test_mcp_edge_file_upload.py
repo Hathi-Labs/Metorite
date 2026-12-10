@@ -45,6 +45,10 @@ Run::
 * F8. ``E/file_upload.py``: log the link. ``test_f8_no_log_line_holds_the_link``.
 * F9. ``gateway/routes/projects/attachments.py`` ``_agent_type``: return the
   declared type. ``test_f9_the_gateway_decides_the_type_of_an_agent_file``.
+
+The fix round of the review adds ``test_p2_*`` (the slot of a connection and
+the first bytes), ``test_p3_*`` (the bytes of a day), ``test_p4_*`` (the end in
+the link) and ``test_p5_*`` (three rules of the write).
 """
 from __future__ import annotations
 
@@ -99,7 +103,7 @@ ORG_B = "99999999-2222-4333-8444-555555555555"
 CONN_2 = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 CONN_B = "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 PDF = b"%PDF-1.7\n" + b"x" * 300
-LINK_RE = re.compile(r"mul_[A-Za-z0-9_-]{86}")
+LINK_RE = re.compile(r"mul_[A-Za-z0-9_-]{112}")
 
 
 def _zip(name: str = "word/document.xml") -> bytes:
@@ -122,6 +126,13 @@ class _Redis(tw._FakeRedis):
         found = self._live(name)
         self.store.pop(name, None)
         return found[0] if found else None
+
+    async def decrby(self, name: str, amount: int = 1) -> int:
+        self._check("decrby", name)
+        found = self._live(name)
+        value = (int(found[0]) if found else 0) - amount
+        self.store[name] = (str(value), found[1] if found else None)
+        return value
 
 
 class _Gateway:
@@ -275,10 +286,12 @@ async def _refused(r: httpx.Response, gateway: _Gateway, status: int, text: str)
 
 
 async def _raw(link: str, length: int, chunks: list[bytes | None], *,
-               more: bool = False, stall: bool = False) -> tuple[int, bytes, int]:
+               more: bool = False, stall: bool = False,
+               pause: float = 0.0) -> tuple[int, bytes, int]:
     """One POST at the ASGI level: ``(status, body, reads)``. ``None`` in
     *chunks* is a client that went away. With *more*, the last chunk says that
-    more comes. With *stall*, nothing comes after the last chunk."""
+    more comes. With *stall*, nothing comes after the last chunk. *pause* is
+    the wait before each chunk but the first."""
     reads = 0
     out: dict[str, Any] = {"status": 0, "body": b""}
 
@@ -289,6 +302,8 @@ async def _raw(link: str, length: int, chunks: list[bytes | None], *,
                 await asyncio.sleep(3600)
             return {"type": "http.disconnect"}
         chunk = chunks[reads]
+        if reads:
+            await asyncio.sleep(pause)
         reads += 1
         if chunk is None:
             return {"type": "http.disconnect"}
@@ -399,7 +414,9 @@ class TestALinkThatDoesNotWork:
         assert (r.status_code, _error(r)) == (404, file_upload.TEXT_LINK_BAD)
         assert len(world.gateway.uploads()) == 1
 
-    async def test_f1_two_uploads_of_one_link_send_one_file(self, world):
+    async def test_f1_two_uploads_of_one_link_send_one_file(self, world, monkeypatch):
+        """Two slots, so the spend alone decides."""
+        monkeypatch.setattr(file_upload, "UPLOADS_PER_CONNECTION", 2)
         link = await _link()
         a, b = await asyncio.gather(_send(link), _send(link))
         assert sorted((a.status_code, b.status_code)) == [200, 404]
@@ -410,21 +427,25 @@ class TestALinkThatDoesNotWork:
         world.redis.now += links.LINK_TTL_S
         await _refused(await _send(link), world.gateway, 404, file_upload.TEXT_LINK_BAD)
 
-    async def test_a_record_past_its_time_is_refused_even_when_redis_kept_it(
-            self, world, monkeypatch):
+    async def test_p4_a_late_link_costs_no_slot_and_no_redis_call(self, world, monkeypatch):
+        """The end sits in the link, so the door needs no store to refuse it.
+        The store still holds the record here."""
         link = await _link()
         now = links.time.time()
         monkeypatch.setattr(links, "time", SimpleNamespace(
             time=lambda: now + links.LINK_TTL_S + 1))
+        monkeypatch.setattr(file_upload, "UPLOADS_AT_ONCE", 0)
+        before = len(world.redis.calls)
         await _refused(await _send(link), world.gateway, 404, file_upload.TEXT_LINK_BAD)
+        assert len(world.redis.calls) == before
 
     async def test_each_bad_link_gives_the_same_answer(self, world):
         used = await _link()
         assert (await _send(used)).status_code == 200
         late = await _link()
         world.redis.now += links.LINK_TTL_S + 1
-        unknown = links.new_link(KEY, ORG)
-        forged = links.new_link("z" * 40, ORG)
+        unknown = links.new_link(KEY, ORG, CONN)
+        forged = links.new_link("z" * 40, ORG, CONN)
         answers = [await _send(x) for x in (
             used, late, unknown, forged, "mul_short", "x" * 5000, GOOD, None)]
         assert {(r.status_code, r.content) for r in answers} == {
@@ -434,21 +455,25 @@ class TestALinkThatDoesNotWork:
 
     async def test_f2_a_link_with_another_tag_never_reaches_the_store(self, world):
         link = await _link()
-        assert links.organization_of(link, [KEY]) == ORG
-        raw = bytearray(base64.urlsafe_b64decode(link[4:] + "=="))
+        assert links.read_link(link, [KEY]) == links.Link(ORG, CONN)
+        raw = bytearray(base64.urlsafe_b64decode(link[4:]))
         raw[-1] ^= 1
-        swapped = "mul_" + base64.urlsafe_b64encode(bytes(raw)).rstrip(b"=").decode()
+        swapped = "mul_" + base64.urlsafe_b64encode(bytes(raw)).decode()
         before = len(world.redis.calls)
-        for bad in (swapped, links.new_link("z" * 40, ORG)):
+        for bad in (swapped, links.new_link("z" * 40, ORG, CONN)):
             await _refused(await _send(bad), world.gateway, 404, file_upload.TEXT_LINK_BAD)
         assert len(world.redis.calls) == before
 
-    async def test_a_link_never_moves_to_another_organization(self, world):
-        """The organization sits under the tag, so nobody can change it."""
+    @pytest.mark.parametrize("at,value", [
+        (0, uuid.UUID(ORG_B).bytes), (16, uuid.UUID(CONN_2).bytes),
+        (32, (2**32 - 1).to_bytes(4, "big")),
+    ], ids=["organization", "connection", "end"])
+    async def test_nobody_can_change_the_head_of_a_link(self, world, at, value):
+        """The organization, the connection and the end sit under the tag."""
         link = await _link()
-        raw = bytearray(base64.urlsafe_b64decode(link[4:] + "=="))
-        raw[:16] = uuid.UUID(ORG_B).bytes
-        moved = "mul_" + base64.urlsafe_b64encode(bytes(raw)).rstrip(b"=").decode()
+        raw = bytearray(base64.urlsafe_b64decode(link[4:]))
+        raw[at:at + len(value)] = value
+        moved = "mul_" + base64.urlsafe_b64encode(bytes(raw)).decode()
         await _refused(await _send(moved), world.gateway, 404, file_upload.TEXT_LINK_BAD)
         assert (await _send(link)).status_code == 200
 
@@ -591,8 +616,9 @@ class TestTheSlots:
     async def test_one_organization_never_holds_every_slot(self, world, monkeypatch):
         monkeypatch.setattr(file_upload, "BODY_TIMEOUT_S", 0.5)
         assert file_upload.UPLOADS_PER_ORG < file_upload.UPLOADS_AT_ONCE
-        slow = [asyncio.create_task(_raw(await _link(), len(PDF), [PDF[:10]], stall=True))
-                for _ in range(file_upload.UPLOADS_PER_ORG)]
+        assert file_upload.UPLOADS_PER_ORG == 2
+        slow = [asyncio.create_task(_raw(await _link(token=who), len(PDF), [PDF[:10]],
+                                         stall=True)) for who in (GOOD, "second")]
         await asyncio.sleep(0.05)
         link, other = await _link(), await _link(token="other-org")
         r = await _send(link)
@@ -606,6 +632,7 @@ class TestTheSlots:
     async def test_the_edge_holds_four_uploads_at_most(self, world, monkeypatch):
         monkeypatch.setattr(file_upload, "BODY_TIMEOUT_S", 0.5)
         monkeypatch.setattr(file_upload, "UPLOADS_PER_ORG", 99)
+        monkeypatch.setattr(file_upload, "UPLOADS_PER_CONNECTION", 99)
         slow = [asyncio.create_task(_raw(await _link(), len(PDF), [PDF[:10]], stall=True))
                 for _ in range(file_upload.UPLOADS_AT_ONCE)]
         await asyncio.sleep(0.05)
@@ -615,8 +642,32 @@ class TestTheSlots:
 
     async def test_a_bad_link_never_waits_for_a_slot(self, world, monkeypatch):
         monkeypatch.setattr(file_upload, "UPLOADS_AT_ONCE", 0)
-        r = await _send(links.new_link("z" * 40, ORG))
+        r = await _send(links.new_link("z" * 40, ORG, CONN))
         assert r.status_code == 404
+
+    async def test_p2_one_connection_sends_one_file_at_a_time(self, world, monkeypatch):
+        monkeypatch.setattr(file_upload, "BODY_TIMEOUT_S", 0.5)
+        assert file_upload.UPLOADS_PER_CONNECTION == 1
+        slow = asyncio.create_task(_raw(await _link(), len(PDF), [PDF[:10]], stall=True))
+        await asyncio.sleep(0.05)
+        mine, other = await _link(), await _link(token="second")
+        r = await _send(mine)
+        assert (r.status_code, _error(r)) == (503, file_upload.TEXT_FILES_BUSY)
+        assert (await _send(other)).status_code == 200
+        assert (await slow)[0] == 408
+        assert (await _send(mine)).status_code == 200
+
+    async def test_p2_a_body_that_never_starts_is_408(self, world, monkeypatch):
+        assert file_upload.FIRST_BYTES_TIMEOUT_S == 10
+        monkeypatch.setattr(file_upload, "FIRST_BYTES_TIMEOUT_S", 0.05)
+        status, body, _ = await asyncio.wait_for(
+            _raw(await _link(), len(PDF), [], stall=True), 5)
+        assert status == 408 and json.loads(body) == {"error": file_upload.TEXT_FILE_SLOW}
+
+    async def test_p2_the_first_limit_ends_with_the_first_byte(self, world, monkeypatch):
+        monkeypatch.setattr(file_upload, "FIRST_BYTES_TIMEOUT_S", 0.05)
+        status, body, _ = await _raw(await _link(), len(PDF), [PDF[:10], PDF[10:]], pause=0.2)
+        assert status == 200, body
 
 
 class TestTheName:
@@ -865,7 +916,8 @@ class TestTheKey:
         assert (r.status_code, _error(r)) == (400, tools.TEXT_FILE_ALREADY)
         assert len(world.gateway.uploads()) == 1
 
-    async def test_two_links_of_one_key_at_once_send_one_file(self, world):
+    async def test_two_links_of_one_key_at_once_send_one_file(self, world, monkeypatch):
+        monkeypatch.setattr(file_upload, "UPLOADS_PER_CONNECTION", 2)
         args = _args(key="same-key-0004")
         first, second = await _link(args), await _link(args)
         world.gateway.hold = asyncio.Event()
@@ -918,6 +970,90 @@ class TestTheKey:
         assert (await _send(await _link(args))).status_code == 200
         assert (await _send(await _link(args, "second"))).status_code == 200
         assert len(world.gateway.uploads()) == 2
+
+
+class TestTheWrite:
+    """P2-5: three rules of the write that had no red test."""
+
+    @pytest.mark.parametrize("args,data", [
+        ({"sha256": "0" * 64}, PDF), ({}, b"MZ" + b"x" * (len(PDF) - 2))],
+        ids=["sha256", "first_bytes"])
+    async def test_p5_a_refused_file_never_takes_its_key(self, world, args, data):
+        assert (await _send(await _link(_args(**args)), data)).status_code in (400, 415)
+        assert world.redis.slots() == {}
+
+    async def test_p5_the_write_of_a_file_has_a_limit_of_its_own(self, world, monkeypatch):
+        """A plain request of the edge ends in 10 s. A file gets 30 s."""
+        link, late = await _link(), await _link()
+        monkeypatch.setattr(gateway_client, "REQUEST_TIMEOUT_S", 0.05)
+        world.gateway.hold = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.3, world.gateway.hold.set)
+        assert (await _send(link)).status_code == 200
+        world.gateway.hold.clear()
+        monkeypatch.setattr(tools, "FILE_WRITE_TIMEOUT_S", 0.05)
+        assert (await _send(late)).status_code == 503
+
+    async def test_p5_no_log_line_holds_the_name_of_the_file(self, world):
+        with structlog.testing.capture_logs() as lines:
+            r = await _send(await _link(_args(name="Payroll of Asha.pdf")))
+        assert r.status_code == 200
+        assert "agent_edge.file_attached" in {x["event"] for x in lines}
+        assert "Payroll" not in json.dumps(lines, default=str)
+
+
+class TestADayOfFiles:
+    """The bytes that the agents of one organization send in one day."""
+
+    @pytest.fixture
+    def day(self, world, monkeypatch):
+        monkeypatch.setattr(links, "AGENT_BYTES_PER_DAY", 1000)
+        return world.redis
+
+    def test_the_cap_is_one_gigabyte(self):
+        assert links.AGENT_BYTES_PER_DAY == 1024**3
+
+    async def test_p3_the_cap_holds_to_the_byte(self, day):
+        assert await links.spend_bytes(ORG, 600) is True
+        assert await links.spend_bytes(ORG, 401) is False
+        # A refused file costs nothing, so a smaller one still fits.
+        assert await links.spend_bytes(ORG, 400) is True
+        assert await links.spend_bytes(ORG, 1) is False
+
+    async def test_p3_each_organization_has_its_own_day(self, day):
+        assert await links.spend_bytes(ORG, 1000) is True
+        assert await links.spend_bytes(ORG_B, 1000) is True
+
+    async def test_p3_a_new_day_starts_at_zero(self, day, monkeypatch):
+        assert await links.spend_bytes(ORG, 1000) is True
+        monkeypatch.setattr(links, "_today", lambda: "2099-01-01")
+        assert await links.spend_bytes(ORG, 1000) is True
+
+    async def test_p3_the_count_ends_and_names_no_one(self, day):
+        await links.spend_bytes(ORG, 10)
+        ((name, (_, ends)),) = day.store.items()
+        assert re.fullmatch(rf"cc:{ORG}:agent_upload:d:\d{{4}}-\d\d-\d\d", name)
+        assert ends is not None
+
+    async def test_p3_a_store_outage_is_closed(self, day):
+        day.fail = ConnectionError("down")
+        with pytest.raises(links.StoreUnavailable):
+            await links.spend_bytes(ORG, 1)
+
+    async def test_p3_a_full_day_is_one_sentence_and_frees_the_key(self, world):
+        args = _args(key="day-key-0001")
+        world.gateway.answer = (429, {"detail": agent_oauth.AGENT_UPLOAD_DAY_FULL})
+        r = await _send(await _link(args))
+        assert (r.status_code, _error(r)) == (429, tools.TEXT_FILE_DAY)
+        world.gateway.answer = None
+        assert (await _send(await _link(args))).status_code == 200
+
+    async def test_p3_the_image_tool_reads_the_same_sentence(self, world, monkeypatch):
+        monkeypatch.setattr(world.settings, "mcp_image_upload_orgs", "*")
+        world.gateway.answer = (429, {"detail": agent_oauth.AGENT_UPLOAD_DAY_FULL})
+        result = await _tool("upload_task_image", {
+            "task_id": TASK, "filename": "x.png", "idempotency_key": "day-key-0002",
+            "content_base64": base64.b64encode(TINY_PNG).decode()})
+        assert _text(result) == tools.TEXT_FILE_DAY
 
 
 class TestAThousandLinks:
@@ -1059,7 +1195,8 @@ class TestTheTexts:
         assert len(text.split()) <= 25, text
 
     RULE = ("Attach each file that you made for a person, link each pull request, and"
-            " finish with a summary in plain words.")
+            " finish with a summary in plain words. Do not attach a file that holds a"
+            " password, a key or a token.")
 
     async def test_the_tool_text_tells_an_agent_to_attach_its_files(self, world):
         r = await w._post(_rpc("tools/list"))

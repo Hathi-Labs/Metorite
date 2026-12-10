@@ -50,8 +50,9 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - **Keep the order.** Each check before `links.take` leaves the link alive. After it, the link is gone. Do not move a check that needs no record behind the spend.
 - A used, a late, an unknown and a forged link get one answer. Do not tell them apart, also not in a log.
 - No link goes into a log line, an error, an address or a gateway request. A link is in the `Authorization` header only.
-- The tag of the link names the organization (rule 4). The tag is checked before any Redis act.
-- The body must declare `size_bytes` as its length. The read ends in `BODY_TIMEOUT_S`. The edge holds `UPLOADS_AT_ONCE` files, and `UPLOADS_PER_ORG` of one organization.
+- The tag of the link signs the organization, the connection and the end (rule 4). `links.read_link` refuses a forged link and a late link before any slot and any Redis act.
+- The body must declare `size_bytes` as its length. Its first bytes come in `FIRST_BYTES_TIMEOUT_S`, and the read ends in `BODY_TIMEOUT_S`. The edge holds `UPLOADS_AT_ONCE` files, `UPLOADS_PER_ORG` of one organization and `UPLOADS_PER_CONNECTION` of one connection.
+- The 429 `agent_oauth.AGENT_UPLOAD_DAY_FULL` of the upload route maps to `TEXT_FILE_DAY`, for `upload_task_image` too.
 - The cap of 30 links for each connection is a cap on state, and not the rate limit of rule 8.
 - The tool claims no slot. A link lives 10 minutes and a `pending` slot lives 60 seconds, so the door claims the slot when the file comes (`idempotency.Slot.of_digest`).
 - The Caddyfile caps the body of the host at 10 MiB. The edge caps each path itself. Do not add a path matcher to that site, because it changes the sign-in hash (gate (a)).

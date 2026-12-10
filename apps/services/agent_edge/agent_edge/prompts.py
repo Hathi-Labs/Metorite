@@ -491,7 +491,8 @@ HOST_RULE = (
 #: Fence: ``test_mcp_edge_file_upload.py`` ``TestTheTexts``.
 FILE_RULE = (
     " Attach each file that you made for a person, link each pull request, and"
-    " finish with a summary in plain words."
+    " finish with a summary in plain words. Do not attach a file that holds a"
+    " password, a key or a token."
 )
 
 #: CIV-14a. One sentence at the claim step, not in ``instructions()``.
