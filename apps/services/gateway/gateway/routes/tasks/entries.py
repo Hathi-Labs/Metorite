@@ -252,6 +252,9 @@ class EntryModel(BaseModel):
     #: the account that sends it. The window of a change shows both.
     guests: list[str] | None = None
     send_from: str | None = None
+    #: MEET-3 fix round P3-2. True when the meeting reached the provider once,
+    #: so a cancel tells the guests even after a later send failed.
+    at_provider: bool | None = None
 
 
 def _answer_place(data: dict[str, Any]) -> str | None:
@@ -286,7 +289,8 @@ def _wire(value: Any) -> Any:
     return value
 
 
-_MEETING_FIELDS = ("invite_state", "invite_error", "call", "guests", "send_from")
+_MEETING_FIELDS = ("invite_state", "invite_error", "call", "guests", "send_from",
+                   "at_provider")
 
 
 def _out(row: Any, me: str) -> dict[str, Any]:
@@ -303,6 +307,7 @@ def _out(row: Any, me: str) -> dict[str, Any]:
         data["call"] = getattr(row, "call_kind", None)
         data["guests"] = list(getattr(row, "guest_emails", None) or [])
         data["send_from"] = getattr(row, "send_from", None)
+        data["at_provider"] = getattr(row, "external_id", None) is not None
     return EntryModel(**data).model_dump()
 
 
@@ -910,6 +915,9 @@ def _free_meeting(stored: Any) -> bool:
     state = getattr(stored, "provider_sync_state", None)
     if getattr(stored, "status", None) == "cancelled" and state in ("sent", None):
         return True
+    if (getattr(stored, "status", None) == "cancelled" and state == "failed"
+            and getattr(stored, "provider_sync_error", None) == meetings.CANCEL_AT_PROVIDER):
+        return True  # Metorite could not find it to cancel it: the member did, in Outlook
     return (state == "failed" and getattr(stored, "external_id", None) is None
             and getattr(stored, "provider_sync_error", None) in meetings.NOTHING_SENT)
 
@@ -1137,7 +1145,11 @@ async def _send_after(org: str | None, entry_id: UUID, me: str, stored: Any) -> 
     if stored.provider_sync_state == "pending":
         return
     assert org is not None
-    await meetings.send(org, str(entry_id), me, retry=stored.provider_sync_state == "failed")
+    # After ``changed_at_provider`` the row holds the provider's fields and
+    # etag, so the next change goes with If-Match and no read (fix round P1-A).
+    retry = (stored.provider_sync_state == "failed"
+             and stored.provider_sync_error != "changed_at_provider")
+    await meetings.send(org, str(entry_id), me, retry=retry)
 
 
 _INSERT_GUEST_SQL = (

@@ -190,11 +190,16 @@ export function canChange(view: ExternalView): boolean {
   return m.state === "sent" || (m.state === "failed" && m.error === "changed_at_provider");
 }
 
-/** True when a cancel tells the guests: the meeting reached the provider. */
+/**
+ * True when a cancel tells the guests: the meeting reached the provider. The
+ * server makes the same check: a NOTHING_SENT failure of a meeting with a
+ * provider id (`atProvider`) still sends its cancel.
+ */
 export function canCancel(view: ExternalView): boolean {
   const m = view.meeting;
   if (!m || view.cancelled) return false;
-  return m.state === "sent" || (m.state === "failed" && !NOTHING_SENT.has(m.error ?? ""));
+  if (m.state === "sent" || m.atProvider === true) return m.state !== "pending";
+  return m.state === "failed" && !NOTHING_SENT.has(m.error ?? "");
 }
 
 /** The words of one confirm, for `ConfirmDialog`. */

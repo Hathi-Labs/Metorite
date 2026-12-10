@@ -129,6 +129,9 @@ class RemoteEvent:
     #: MEET-3. The hash of the fields that Metorite sent last, from a private
     #: extended property of the event. ``None`` on any other event.
     fields_hash: str | None = None
+    #: MEET-3 fix round. The hash of ALL that Metorite sent last: the fields
+    #: of rule 16, the notes and the member's own link.
+    full_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -215,10 +218,15 @@ class OutMeeting:
     #: MEET-3 (§8.5 rule 16). The hash of the fields of this send. The
     #: provider stores it in a private extended property of the event.
     fields_hash: str | None = None
+    #: MEET-3 fix round. The hash of all that this send carries, the notes
+    #: and the link included. A second private property holds it.
+    full_hash: str | None = None
 
 
 #: MEET-3. The name of the private extended property that holds the hash.
 FIELDS_PROPERTY = "metoriteFields"
+#: MEET-3 fix round. The private property of the full hash.
+FULL_PROPERTY = "metoriteSent"
 
 
 def sent_place(meeting: OutMeeting) -> str | None:
@@ -286,6 +294,7 @@ def clean_title(raw: str | None) -> str:
 __all__ = [
     "CALLS",
     "FIELDS_PROPERTY",
+    "FULL_PROPERTY",
     "METORITE_CALENDAR_NAME",
     "OWNING_APP",
     "TITLE_MAX",

@@ -27,6 +27,7 @@ from acb_common.invite import address
 
 from gateway.calendar_sync.provider import (
     FIELDS_PROPERTY,
+    FULL_PROPERTY,
     OutEvent,
     OutMeeting,
     RemoteEvent,
@@ -58,6 +59,9 @@ _ERROR_MAX = 500
 #: name space, and it never changes.
 FIELDS_PROPERTY_ID = (
     "String {6f1d6c52-3b0e-4f43-9d2a-6a7c5e0b8f21} Name " + FIELDS_PROPERTY)
+#: MEET-3 fix round. The property of the full hash, in the same name space.
+FULL_PROPERTY_ID = (
+    "String {6f1d6c52-3b0e-4f43-9d2a-6a7c5e0b8f21} Name " + FULL_PROPERTY)
 
 
 class GraphParseError(ValueError):
@@ -231,10 +235,10 @@ def _guests(ev: Mapping[str, Any]) -> tuple[str, ...] | None:
     return tuple(out)
 
 
-def _fields_hash(ev: Mapping[str, Any]) -> str | None:
+def _fields_hash(ev: Mapping[str, Any], prop_id: str = FIELDS_PROPERTY_ID) -> str | None:
     for prop in ev.get("singleValueExtendedProperties") or ():
         if (isinstance(prop, Mapping) and str(prop.get("id") or "").lower()
-                == FIELDS_PROPERTY_ID.lower() and isinstance(prop.get("value"), str)):
+                == prop_id.lower() and isinstance(prop.get("value"), str)):
             return prop["value"][:200] or None
     return None
 
@@ -318,6 +322,7 @@ def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
         url=ev.get("webLink") if isinstance(ev.get("webLink"), str) else None,
         guests=_guests(ev),
         fields_hash=_fields_hash(ev),
+        full_hash=_fields_hash(ev, FULL_PROPERTY_ID),
     )
 
 
@@ -518,15 +523,17 @@ def meeting_update_payload(meeting: OutMeeting) -> dict[str, Any]:
     body["attendees"] = [
         {"emailAddress": {"address": g.email, **({"name": g.name} if g.name else {})},
          "type": "required"} for g in meeting.guests]
-    if meeting.fields_hash:
-        body["singleValueExtendedProperties"] = [
-            {"id": FIELDS_PROPERTY_ID, "value": meeting.fields_hash}]
+    props = [{"id": i, "value": v} for i, v in ((FIELDS_PROPERTY_ID, meeting.fields_hash),
+                                                (FULL_PROPERTY_ID, meeting.full_hash)) if v]
+    if props:
+        body["singleValueExtendedProperties"] = props
     return body
 
 
 def meeting_read_url(event_id: str) -> str:
     """MEET-3. One event of the member, with the hash property."""
-    expand = f"singleValueExtendedProperties($filter=id eq '{FIELDS_PROPERTY_ID}')"
+    expand = (f"singleValueExtendedProperties($filter=id eq '{FIELDS_PROPERTY_ID}' "
+              f"or id eq '{FULL_PROPERTY_ID}')")
     return (f"{GRAPH_BASE}/me/events/{quote(event_id, safe='')}?"
             + urlencode({"$expand": expand}))
 

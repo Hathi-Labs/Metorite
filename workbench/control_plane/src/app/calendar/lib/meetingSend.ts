@@ -80,6 +80,7 @@ const ERROR_LINES: Record<string, string> = {
   // MEET-3 (§8.5 rule 16).
   changed_at_provider: "This meeting changed in your calendar. We kept that change.",
   conflict: "This meeting changed in your calendar while we sent. Try again.",
+  cancel_at_provider: "Cancel this meeting in Outlook too. Metorite could not find it there.",
 };
 
 export const CANCELLING_LINE = "Sending the cancel…";

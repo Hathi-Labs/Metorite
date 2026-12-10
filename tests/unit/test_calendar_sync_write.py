@@ -584,6 +584,7 @@ class FakeGoogle:
         self.tag = 3500
         self.lose_next = False
         self.during_patch: Any = None
+        self.during_post: Any = None
         self.cancel_status = 204
         self.w = w
         self._real_send = w.http.send_json
@@ -621,6 +622,10 @@ class FakeGoogle:
             event = recorded("google_meeting_created.json", body["id"])
             self._apply(event, body)
             self.events[body["id"]] = event
+            if self.during_post is not None:
+                hook, self.during_post = self.during_post, None
+                hook()
+                return answer({"error": {"code": 503}}, 503)  # it landed, the answer did not
             return answer(event)
         event_id = path.rsplit("/", 1)[1]
         event = self.events.get(event_id)
@@ -886,7 +891,9 @@ async def test_r8_a_sync_during_a_pending_send_leaves_the_row_alone(on) -> None:
     assert row_of(on, entry) == before  # the fields, the etag and updated_at
     # Rule 20: a sent row with another etag takes the provider fields and guests.
     with on.p.admin_engine.begin() as c:
-        c.execute(text("UPDATE calendar_entries SET provider_sync_state = 'sent' "
+        # Rule 20 takes a read that began after the last write of the row.
+        c.execute(text("UPDATE calendar_entries SET provider_sync_state = 'sent', "
+                       "updated_at = now() - interval '1 hour' "
                        "WHERE id = CAST(:e AS uuid)"), {"e": entry})
     _feed(on, [changed], "S11")
     assert (await _sync(on, cid)).status == "ok"
@@ -999,3 +1006,144 @@ async def test_a_google_update_goes_to_primary_with_all_updates_and_the_hash() -
     with pytest.raises(ProviderError) as info:
         await prov.update_meeting(gcred(send=False), "cid0123", meeting(), '"1"')
     assert info.value.code == "needs_permission" and len(http.calls) == 1
+
+
+
+# ── MEET-3 fix round: each test failed before its fix ──────────────────────
+
+
+def _age(w: Any, entry: str) -> None:
+    """The last write of the row was an hour ago, before any read below."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET updated_at = now() - interval '1 hour' "
+                       "WHERE id = CAST(:e AS uuid)"), {"e": entry})
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_after_the_provider_won_the_next_change_sends_once(on) -> None:
+    """P1-A. The row holds the provider's etag, so the next change goes with
+    If-Match and no read, and the old hash at Google does not win again."""
+    _cid, entry, event_id, fake = await _sent(on)
+    fake.edit(event_id, summary="Moved in Google")
+    assert (await _patch(on, entry, {"title": "Mine"})).json()["invite_error"] == "changed_at_provider"
+    on.http.calls.clear()
+    done = await _patch(on, entry, {"title": "Mine again"})
+    assert done.json()["invite_state"] == "sent", done.text
+    ((_, sent, headers),) = fake.requests("PATCH")
+    assert sent["summary"] == "Mine again" and headers["If-Match"]
+    assert fake.events[event_id]["summary"] == "Mine again"
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_notes_only_change_after_an_answer_still_goes(on) -> None:
+    """P1-B. The fields of rule 16 leave out the notes, so the full hash
+    decides: the notes go in a second update after the 412."""
+    _cid, entry, event_id, fake = await _sent(on)
+    fake.answer_as(event_id, "guest.one@example.com")
+    done = await _patch(on, entry, {"notes": "Bring the numbers"})
+    assert done.json()["invite_state"] == "sent", done.text
+    patches = fake.requests("PATCH")
+    assert len(patches) == 2  # the 412, then the update with the notes
+    assert fake.events[event_id]["description"] == "Bring the numbers"
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_guest_change_behind_a_cut_list_is_never_overwritten(on) -> None:
+    """P1-C. Google's sync read cuts the guests. The row keeps its old etag,
+    so the next update gets 412, reads the whole event, and Google wins."""
+    cid, entry, event_id, fake = await _sent(on)
+    _age(on, entry)
+    old_etag = row_of(on, entry).etag
+    fake.edit(event_id, attendees=[
+        {"email": "guest.one@example.com", "responseStatus": "needsAction"},
+        {"email": "guest.new@example.com", "responseStatus": "needsAction"}])
+    cut = {k: v for k, v in fake.events[event_id].items() if k != "attendees"} | {
+        "attendeesOmitted": True,
+        "attendees": [{"email": ANA, "self": True, "organizer": True,
+                       "responseStatus": "accepted"}]}
+    _feed(on, [cut], "S30")
+    assert (await _sync(on, cid)).status == "ok"
+    assert row_of(on, entry).etag == old_etag
+    later = START + timedelta(hours=3)
+    done = await _patch(on, entry, {"starts_at": later.isoformat(),
+                                    "ends_at": (later + timedelta(minutes=30)).isoformat()})
+    assert done.json()["invite_error"] == "changed_at_provider", done.text
+    ((_, _, headers),) = fake.requests("PATCH")
+    assert headers["If-Match"] == old_etag  # the one PATCH got 412
+    assert {a["email"] for a in fake.events[event_id]["attendees"]} == {
+        "guest.one@example.com", "guest.new@example.com"}
+    assert guests(on, entry) == [("organizer", ANA), ("attendee", "guest.new@example.com"),
+                                 ("attendee", "guest.one@example.com")]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_read_older_than_the_last_write_changes_nothing(on) -> None:
+    """P2-1. The sync read began before the last write of the row."""
+    cid, entry, event_id, fake = await _sent(on)
+    before = row_of(on, entry)
+    stale = fake.events[event_id] | {"summary": "Older read", "etag": '"1"'}
+    _feed(on, [stale], "S40")
+    assert (await _sync(on, cid)).status == "ok"
+    assert row_of(on, entry) == before
+
+
+class _NoFind:
+    """The provider of an account with no read by client id, as Graph."""
+
+    def __init__(self, real: Any) -> None:
+        self._real = real
+        self.cancels: list[str] = []
+        self.refresh = real.refresh
+        self.needs_refresh = real.needs_refresh
+
+    async def cancel_meeting(self, cred: Any, event_id: str) -> None:
+        self.cancels.append(event_id)
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_cancel_during_a_lost_create_finds_the_event_and_cancels_it(on) -> None:
+    """P2-2. A create landed and lost its answer while a delete moved the
+    row. The next round finds the event by its client id and cancels it."""
+    cid = await _account(on, ANA)
+    fake = FakeGoogle(on)
+    holder: dict[str, str] = {}
+
+    def member_cancels() -> None:
+        with on.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE calendar_entries SET status = 'cancelled', "
+                           "updated_at = now() WHERE owner_email = :m"), {"m": ANA})
+        holder["done"] = "yes"
+
+    fake.during_post = member_cancels
+    done = await _request(on, "POST", "/tasks/calendar/entries", body(cid))
+    # The row is gone when the create answers, so the route reads nothing.
+    assert done.status_code in (201, 404) and holder == {"done": "yes"}
+    assert rows(on) == [] and fake.events == {}  # found and cancelled
+    assert len(fake.requests("DELETE")) == 1
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_an_outlook_cancel_with_no_provider_id_keeps_the_row_and_says_so(on) -> None:
+    """P2-2. With no read by client id, the row stays cancelled and failed
+    with cancel_at_provider. The member may then remove it."""
+    cid = await _account(on, ANA)
+    on.http.on("POST", "/calendars/primary/events", answer({"error": {}}, 503))
+    entry = (await _request(on, "POST", "/tasks/calendar/entries", body(cid))).json()["id"]
+    with on.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET status = 'cancelled', "
+                       "provider_sync_state = 'pending' WHERE id = CAST(:e AS uuid)"), {"e": entry})
+    no_find = _NoFind(on.prov)
+    async with tenant_engine_scope(_dsn(on.p)):
+        out = await meetings.send(on.org, entry, ANA, retry=True, provider_for=lambda _p: no_find)
+    assert (out.state, out.error) == ("failed", meetings.CANCEL_AT_PROVIDER)
+    row = row_of(on, entry)
+    assert (row.status, row.state, row.error) == ("cancelled", "failed", "cancel_at_provider")
+    assert no_find.cancels == []
+    assert (await _request(on, "DELETE", f"/tasks/calendar/entries/{entry}")).status_code == 204
+    assert rows(on) == []

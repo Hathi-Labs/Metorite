@@ -533,9 +533,9 @@ class OutlookProvider:
         A stale etag raises ``conflict``. A 404 or a 410 raises ``gone``."""
         url = f"{g.GRAPH_BASE}/me/events/{quote(event_id, safe='')}"
         body = g.meeting_update_payload(meeting)
-        # A place or notes that the member cleared is cleared at Microsoft too.
+        # A place that the member cleared is cleared at Microsoft too. An
+        # empty body is not sent: it would drop the Teams join text (MEET-6).
         body.setdefault("location", {"displayName": ""})
-        body.setdefault("body", {"contentType": "text", "content": ""})
         data = await self._graph("PATCH", url, cred, body=body,
                                  ok_missing=True, if_match=etag, conflict=True)
         if data is None:

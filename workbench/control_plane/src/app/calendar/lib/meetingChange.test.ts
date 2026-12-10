@@ -126,6 +126,23 @@ describe("when a change or a cancel is offered", () => {
     expect(canChange(meetingRow({ invite_state: "failed", invite_error: "changed_at_provider" }))).toBe(true);
   });
 
+  it("offers a cancel when a later send failed before it left, as the server does", () => {
+    const later = meetingRow({ invite_state: "failed", invite_error: "not_connected", at_provider: true });
+    expect(canCancel(later)).toBe(true);
+    expect(canCancel(meetingRow({ invite_state: "pending", at_provider: true }))).toBe(false);
+  });
+
+  it("drops a meeting that the provider cancelled, and keeps one that waits or failed", () => {
+    const wire = (state: string) => ({
+      id: "e2", kind: "event", source: "metorite", is_mine: true, title: "T", all_day: false,
+      starts_at: "2026-12-14T14:30:00Z", ends_at: "2026-12-14T15:00:00Z", status: "cancelled",
+      busy: true, invite_state: state, call: "meet", guests: [], send_from: null,
+    });
+    expect(readExternal(wire("sent"))).toBeNull();
+    expect(readExternal(wire("pending"))?.cancelled).toBe(true);
+    expect(readExternal(wire("failed"))?.cancelled).toBe(true);
+  });
+
   it("draws my cancelled meeting struck, with the state of its cancel", () => {
     const v = meetingRow({ status: "cancelled", invite_state: "pending" });
     expect(v.cancelled).toBe(true);

@@ -41,6 +41,8 @@ export interface MeetingView {
   /** MEET-3. The guest addresses, and the account that sends it. */
   guests: string[];
   sendFrom: string | null;
+  /** MEET-3 fix round. The meeting reached the provider once, so a cancel tells the guests. */
+  atProvider?: boolean;
 }
 
 /** One external entry, as the grid draws it. */
@@ -116,6 +118,7 @@ function readMeeting(v: Record<string, unknown>): MeetingView | null {
     call: CALLS.find((c) => c === v.call) ?? null,
     guests: Array.isArray(v.guests) ? v.guests.filter((g): g is string => typeof g === "string" && g.length > 0) : [],
     sendFrom: cleanText(v.send_from),
+    ...(v.at_provider === true ? { atProvider: true } : {}),
   };
 }
 
@@ -133,7 +136,8 @@ export function readExternal(value: unknown): ExternalView | null {
   // server drops it after 24 hours (§8.4 rule 4). MEET-3 rule 18: my own
   // cancelled meeting shows struck too, while its cancel waits or failed.
   const meeting = own ? readMeeting(v) : null;
-  if (cancelled && !invite && !meeting) return null;
+  // A meeting that the provider cancelled (state sent) has nothing left to do.
+  if (cancelled && !invite && (!meeting || meeting.state === "sent")) return null;
   const id = str(v.id);
   const source: ExternalSource | null = invite
     ? v.source === "email" ? "email" : null

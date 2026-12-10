@@ -167,6 +167,10 @@ _UPDATED_SQL = (
     "external_url = COALESCE(:url, external_url), "
     "conference_url = COALESCE(conference_url, :link), "
     f"provider_sync_state = CASE WHEN {_UNMOVED} THEN 'sent' ELSE 'pending' END, "
+    # The sent write moves updated_at, so a sync read that began before it
+    # never writes its older fields (fix round P2-1). The etag-only write of
+    # a moved row keeps updated_at (rule 15).
+    f"updated_at = CASE WHEN {_UNMOVED} THEN now() ELSE updated_at END, "
     f"provider_sync_error = NULL {_SAME_ROW} AND external_id = :eid "
     "RETURNING provider_sync_state AS state")
 
@@ -226,6 +230,10 @@ _CLAIM_SQL = (
     "AND (provider_sync_state = 'failed' OR (provider_sync_state = 'pending' "
     f"AND updated_at < now() - interval '{STALE_PENDING_MINUTES} minutes')) "
     "RETURNING id")
+
+#: MEET-3 fix round P2-2. A cancel of an Outlook meeting whose create may
+#: have landed, with no provider id: Metorite cannot find it to cancel it.
+CANCEL_AT_PROVIDER = "cancel_at_provider"
 
 #: The codes of a send that failed BEFORE any provider request. Nothing went
 #: out, so the member may delete such a meeting (review P2).
@@ -316,6 +324,14 @@ def fields_hash(fields: Fields) -> str:
     return hashlib.sha256(raw.encode("ascii")).hexdigest()[:40]
 
 
+def full_hash(fields: Fields, notes: str | None, link: str | None) -> str:
+    """The hash of all that one send carries: the fields of rule 16, the
+    notes and the member's own link. ``same`` needs it equal (fix round)."""
+    raw = json.dumps([*fields, (notes or "").strip(), (link or "").strip()],
+                     ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("ascii")).hexdigest()[:40]
+
+
 def _want(meeting: OutMeeting, sender: str) -> Fields:
     return meeting_fields(
         title=meeting.title, starts_at=meeting.starts_at, ends_at=meeting.ends_at,
@@ -333,17 +349,28 @@ def _have(ev: RemoteEvent, sender: str, call: str | None) -> Fields | None:
         guests=ev.guests, sender=sender, call=call)
 
 
-def decide(remote: RemoteEvent | None, want: Fields, sender: str, call: str | None) -> str:
+def decide(
+    remote: RemoteEvent | None, want: Fields, sender: str, call: str | None,
+    want_full: str | None = None,
+) -> str:
     """Rule 16, after a 412 or before a Try again: ``gone``, ``same`` (store
-    the etag and send nothing), ``resend`` (only a guest's answer changed
-    the event), or ``provider`` (a change at the provider wins)."""
+    the etag and send nothing), ``resend`` (the provider holds an older send
+    of Metorite, and only a guest's answer changed it), or ``provider`` (a
+    change at the provider wins).
+
+    ``same`` needs the fields AND the full hash of the last send equal to the
+    row now (*want_full*), so a change of the notes or the link still goes.
+    An event from before the full hash (none stored) is ``same`` on the fields."""
     if remote is None or remote.deleted or remote.status == "cancelled":
         return "gone"
     have = _have(remote, sender, call)
     if have is None:
         return "provider"
-    if have == want:
+    if have == want and (remote.full_hash is None or want_full is None
+                         or remote.full_hash == want_full):
         return "same"
+    if have == want:
+        return "resend"  # only the notes or the link differ: Metorite changed them
     if remote.fields_hash and remote.fields_hash == fields_hash(have):
         return "resend"
     return "provider"
@@ -361,6 +388,7 @@ class _Round:
     sender: str
     meeting: OutMeeting
     want: Fields
+    want_full: str
 
     @property
     def keys(self) -> dict[str, Any]:
@@ -446,15 +474,16 @@ async def _one_round(
         ends_at=row.ends_at, start_date=row.start_date, end_date=row.end_date,
         tz=row.tz, busy=row.busy)
     want = _want(meeting, sender)
-    meeting = replace(meeting, fields_hash=fields_hash(want))
-    turn = _Round(org, entry_id, me, row, conn, sender, meeting, want)
+    want_full = full_hash(want, meeting.notes, meeting.link)
+    meeting = replace(meeting, fields_hash=fields_hash(want), full_hash=want_full)
+    turn = _Round(org, entry_id, me, row, conn, sender, meeting, want, want_full)
     # 2. The provider, with no session open. 3. The answer on the SAME row.
     try:
         cred = await _credential_of(org, conn, provider)
         if cred is None:
             return await fail("not_connected")
         if row.status == "cancelled":
-            return await _cancel(turn, provider, cred, retry=retry)
+            return await _cancel(turn, provider, cred)
         if row.external_id is None:
             return await _create(turn, provider, cred, retry=retry and first,
                                  word=word, sleep=sleep, guests=len(guests))
@@ -535,13 +564,20 @@ async def _create(
 
 async def _update(turn: _Round, provider: Any, cred: Any, *, retry: bool) -> SendOutcome | None:
     """Rules 15 to 17: ONE update with ``If-Match``. A 412 reads the event
-    and compares the fields. A Try again reads first."""
+    and compares the fields. A Try again reads first, and when the provider
+    still holds the etag of the row, nothing changed there: the update goes
+    with that etag and no compare (fix round P1-A)."""
     eid = str(turn.row.external_id)
     etag = turn.row.etag
     for attempt in (0, 1):
         if retry or attempt == 1:
             remote = await provider.read_meeting(cred, eid)
-            verdict = decide(remote, turn.want, turn.sender, turn.meeting.call)
+            if (attempt == 0 and remote is not None and not remote.deleted
+                    and remote.status != "cancelled" and etag and remote.etag == etag):
+                verdict = "resend"
+            else:
+                verdict = decide(remote, turn.want, turn.sender, turn.meeting.call,
+                                 turn.want_full)
             if verdict == "gone":
                 return await _gone(turn)
             if verdict == "same":
@@ -603,10 +639,19 @@ async def _provider_wins(turn: _Round, remote: RemoteEvent) -> SendOutcome | Non
     return SendOutcome("failed", "changed_at_provider")
 
 
-async def _cancel(turn: _Round, provider: Any, cred: Any, *, retry: bool) -> SendOutcome | None:
-    """Rule 18: ONE cancel, with no ``If-Match``. Then the row goes."""
+async def _cancel(turn: _Round, provider: Any, cred: Any) -> SendOutcome | None:
+    """Rule 18: ONE cancel, with no ``If-Match``. Then the row goes.
+
+    A row with no provider id reaches here only when its create may have
+    landed: the route deletes a send that never left (``NOTHING_SENT``) as a
+    plain event. So Google always looks the event up by its client id. Graph
+    has no such read: the row stays ``cancelled`` and ``failed`` with
+    ``cancel_at_provider``, so the member cancels it in Outlook too."""
     eid = turn.row.external_id
-    if eid is None and retry and hasattr(provider, "find_meeting"):
+    if eid is None and not hasattr(provider, "find_meeting"):
+        return await _mark_failed(turn.org, turn.entry_id, turn.me, CANCEL_AT_PROVIDER,
+                                  str(turn.conn.id), turn.row.updated_at)
+    if eid is None:
         # A create that failed may still have landed: find it by its id.
         try:
             found = await provider.find_meeting(cred, turn.meeting.client_id)
@@ -627,6 +672,7 @@ async def _cancel(turn: _Round, provider: Any, cred: Any, *, retry: bool) -> Sen
 
 __all__ = [
     "CALL_OF_PROVIDER",
+    "CANCEL_AT_PROVIDER",
     "COUNT_SQL",
     "DAILY_LIMIT",
     "LIMIT_LOCK_SQL",
@@ -638,6 +684,7 @@ __all__ = [
     "client_id",
     "decide",
     "fields_hash",
+    "full_hash",
     "meeting_fields",
     "replace_guests",
     "send",

@@ -44,6 +44,7 @@ from acb_common.invite import address
 from gateway.calendar_sync.http import CalendarHttp, Http
 from gateway.calendar_sync.provider import (
     FIELDS_PROPERTY,
+    FULL_PROPERTY,
     METORITE_CALENDAR_NAME,
     AccountIdentity,
     CalendarInfo,
@@ -170,10 +171,10 @@ def _guests(item: Mapping[str, Any]) -> tuple[str, ...] | None:
     return tuple(out)
 
 
-def _fields_hash(item: Mapping[str, Any]) -> str | None:
+def _fields_hash(item: Mapping[str, Any], name: str = FIELDS_PROPERTY) -> str | None:
     props = item.get("extendedProperties")
     private = props.get("private") if isinstance(props, Mapping) else None
-    value = private.get(FIELDS_PROPERTY) if isinstance(private, Mapping) else None
+    value = private.get(name) if isinstance(private, Mapping) else None
     return _text(value, 200)
 
 
@@ -240,6 +241,7 @@ def map_event(item: Mapping[str, Any]) -> RemoteEvent | None:
         my_rsvp=_my_rsvp(item),
         guests=_guests(item),
         fields_hash=_fields_hash(item),
+        full_hash=_fields_hash(item, FULL_PROPERTY),
     )
     original = item.get("originalStartTime")
     instance = common["external_series_id"] is not None
@@ -324,8 +326,10 @@ def _meeting_fields(meeting: OutMeeting) -> dict[str, Any]:
     body["attendees"] = [
         {"email": g.email, **({"displayName": g.name} if g.name else {})}
         for g in meeting.guests]
-    if meeting.fields_hash:
-        body["extendedProperties"] = {"private": {FIELDS_PROPERTY: meeting.fields_hash}}
+    private = {k: v for k, v in ((FIELDS_PROPERTY, meeting.fields_hash),
+                                 (FULL_PROPERTY, meeting.full_hash)) if v}
+    if private:
+        body["extendedProperties"] = {"private": private}
     return body
 
 
