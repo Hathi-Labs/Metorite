@@ -165,6 +165,12 @@ def _row_version(ns: Any, org: str) -> str:
                            "AND owner_email = :w", o=org, w=OWNER))
 
 
+def _waiting(ns: Any) -> int:
+    """The sessions of this database that wait for a lock now."""
+    return int(_scalar(ns, "SELECT count(*) FROM pg_stat_activity "
+                           "WHERE datname = current_database() AND wait_event_type = 'Lock'"))
+
+
 def _contact(ns: Any, org: str, first: str) -> str:
     with ns.admin_engine.begin() as c:
         return str(c.execute(text(
@@ -343,18 +349,23 @@ async def test_r8_two_creates_that_wait_for_one_row_both_stay(
     # A box under load must not turn the wait into a busy answer.
     monkeypatch.setattr(store, "ROW_LOCK_WAIT_MS", 15_000)
 
-    async def make(label: str) -> None:
-        await _bound(ns.org_a, lambda db: store.add_org_object(
-            db, "a@crx1a.test", "crm", _entry(label)))
+    # Made here, because the first import of the routes takes seconds.
+    entries = [_entry("First"), _entry("Second")]
+
+    async def make(entry: dict[str, Any]) -> None:
+        await _bound(ns.org_a, lambda db: store.add_org_object(db, "a@crx1a.test", "crm", entry))
 
     async with tenant_engine_scope(_app_dsn(ns)):
         await _bound(ns.org_a, lambda db: store.ensure_system_package(db, "crm"))
         with ns.admin_engine.connect() as c, c.begin() as held:
             c.execute(text("SELECT 1 FROM apps WHERE organization_id = CAST(:o AS uuid) "
                            "AND owner_email = :w FOR UPDATE"), {"o": ns.org_a, "w": OWNER})
-            tasks = [asyncio.create_task(make(label)) for label in ("First", "Second")]
-            await asyncio.sleep(1.0)
-            assert not any(t.done() for t in tasks), "a create did not wait for the row"
+            tasks = [asyncio.create_task(make(entry)) for entry in entries]
+            for _ in range(100):
+                await asyncio.sleep(0.1)
+                if _waiting(ns) >= 2:
+                    break
+            assert _waiting(ns) >= 2, "the two creates did not wait for the row"
             held.rollback()
         await asyncio.wait_for(asyncio.gather(*tasks), 30)
     assert set(await _listed(ns, ns.org_a)) == {"First", "Second"}
