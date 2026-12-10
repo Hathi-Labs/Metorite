@@ -481,6 +481,34 @@ class TestTheRefusal:
         assert pr["pr_number"] == 300
         assert _assignees(clean, new) == [] and _runs_of(clean, new) == 0
 
+    async def test_a_session_that_a_member_started_is_seen_by_the_gate_as_before(
+            self, clean, flags, runs_on):
+        """FORGE-W3 (spec §11.4). A start by a member stores NO label, because
+        this gate reads ``agent_label`` as a key. The session of that start is
+        in the bucket of "no label", exactly as before the pull request:
+        claim, then an old PR, then a second claim that the gate refuses."""
+        flags(refuse=True)
+        task = _task(clean, "started by a member")
+        started = await _send(clean, "POST", f"/projects/tasks/{task}/agent-runs", signed=None,
+                              body={"connection_id": clean.c["write"], "body": "Do it",
+                                    "idempotency_key": _label()})
+        assert started.status_code == 201, started.text
+        with clean.admin.begin() as c:
+            row = c.execute(text("SELECT id, agent_label FROM pm_agent_runs"
+                                 " WHERE task_id = CAST(:t AS uuid)"), {"t": task}).one()
+            assert row.agent_label is None
+            c.execute(text("UPDATE pm_agent_runs SET created_at = now() - interval '4 days'"
+                           " WHERE id = :r"), {"r": row.id})
+        claimed = await _claim(clean, task, None)
+        assert claimed.status_code == 200, claimed.text
+        _pr(clean, task, 7101, hours=60)
+        with clean.admin.begin() as c:
+            assert c.execute(text("SELECT agent_label FROM pm_agent_runs"
+                                  " WHERE task_id = CAST(:t AS uuid)"), {"t": task}
+                             ).scalar() is None
+        prs = _refused(await _claim(clean, _task(clean, "second"), None))
+        assert [p["pr_number"] for p in prs] == [7101]
+
     async def test_another_label_is_not_counted(self, clean, flags):
         flags(refuse=True)
         _old(clean, _label(), 401)

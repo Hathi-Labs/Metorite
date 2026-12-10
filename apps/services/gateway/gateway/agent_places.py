@@ -81,7 +81,7 @@ def _utc(value: datetime) -> datetime:
 
 def _plain(value: Any) -> str:
     """One line of display text: no control, no format character, one space."""
-    return _SPACE.sub(" ", _CONTROL.sub("", str(value or ""))).strip()
+    return _SPACE.sub(" ", _CONTROL.sub("", _SPACE.sub(" ", str(value or "")))).strip()
 
 
 def _cut(text: str, cap: int) -> str:
@@ -92,6 +92,28 @@ def _cut(text: str, cap: int) -> str:
     if text[cap] != " " and " " in head:
         head = head[: head.rindex(" ")]
     return head.rstrip(" ,.:;-") or text[:cap]
+
+
+#: The longest session name that a read makes from a task.
+SESSION_NAME_MAX = 40
+
+
+def session_name(label: Any, number: Any, title: Any) -> str | None:
+    """The name of a session, worked out ON THE READ (spec §11.4).
+
+    The label that the agent gave its session, else ``#5990 Fix the invoice
+    total`` of its task, cut at a word to :data:`SESSION_NAME_MAX`. ``None``
+    when there is neither. It is NEVER stored: the claim gate reads the label
+    as a key (``claim_gate.py``), so a stored name would change that gate. No
+    SQL key, gate, route or lane reads this text. The title is untrusted
+    display text, as the label is.
+    """
+    own = _plain(label)
+    if own:
+        return own
+    head = f"#{number}" if isinstance(number, int) and not isinstance(number, bool) else ""
+    named = _plain(f"{head} {_plain(title)}")
+    return _cut(named, SESSION_NAME_MAX) or None
 
 
 def day_text(moment: datetime, *, year: bool = False) -> str:
@@ -143,7 +165,7 @@ def _starts_text(starts: str, last_use: datetime | None) -> str:
     if starts == NOW:
         return "Starts right away"
     if starts == WHEN_OPEN:
-        return "Starts when you open it"
+        return "Waits until you open it"
     if last_use is None:
         return "Not connected yet"
     return f"Not connected since {day_text(last_use)}"
@@ -189,6 +211,7 @@ def make_places(
             "id": row.id, "name": name, "detail": detail, "starts": starts,
             "starts_text": _starts_text(starts, last_use), "offer": offer,
             "_use": last_use or created, "_created": created,
+            "anonymous": (not is_box) and len(hosts) != 1,
         })
     # Two rows with one name: only the newer one is offered.
     seen: dict[str, dict[str, Any]] = {}
@@ -200,6 +223,12 @@ def make_places(
             d["offer"] = False
         else:
             seen[key] = d
+    # An editor sign-in that names no machine is a row that differs from the
+    # others by a date only. It stays out when any other row is offered.
+    anonymous = [d for d in drafts if d["offer"] and d["anonymous"]]
+    if anonymous and len(anonymous) < sum(1 for d in drafts if d["offer"]):
+        for d in anonymous:
+            d["offer"] = False
     drafts.sort(key=lambda d: (not d["offer"], _RANK[d["starts"]],
                                -d["_use"].timestamp(), d["id"]))
     return {

@@ -18,7 +18,7 @@ export interface PlaceView {
   id: string;
   name: string;
   detail: string | null;
-  /** "Starts right away", "Starts when you open it", "Not connected since 8 Dec". */
+  /** "Starts right away", "Waits until you open it", "Not connected since 8 Dec". */
   startsText: string | null;
 }
 

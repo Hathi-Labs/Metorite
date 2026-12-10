@@ -181,6 +181,7 @@ from acb_common import active_runs, get_settings
 from acb_common.brand import branded
 from acb_common.capacity_advice import FLOOR_ITEMS
 from fastapi import Depends, HTTPException
+from gateway import agent_places
 from gateway.agent_lenses_flag import agent_lenses_allowed
 from gateway.routes.projects import agent_notices, limit_pause
 from gateway.routes.projects.agent_runs import (
@@ -416,6 +417,7 @@ _SEEN_RUNS_SQL = """
            r.waiting_on, r.waiting_until, r.waiting_ref_kind, r.waiting_ref_target,
            """ + box_checked_sql("r") + """ AS box_checked,
            r.dispatched_by_run_id,
+           t.task_number AS name_no, t.title AS name_title,
            """ + run_life_at_sql("r") + """ AS life_at,
            {state} AS state,
            COALESCE(r.started_at, r.created_at) AS run_at,
@@ -924,6 +926,7 @@ _NODE_SQL = (
 _MAP_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), live AS (
     SELECT seen.id, seen.client_via, seen.task_id, seen.state, seen.run_at,
            seen.life_at, seen.agent_label, lower(seen.member_email) AS person,
+           seen.name_no, seen.name_title,
            seen.agent_host, seen.agent_host_kind, seen.agent_model, seen.box_checked,
            seen.role, seen.topology,
            seen.dispatched_by_run_id, seen.waiting_on, seen.waiting_until,
@@ -955,6 +958,8 @@ SELECT node_id,
          FILTER (WHERE dispatched_by_run_id IS NOT NULL) AS refs,
        (array_agg(person ORDER BY life_at DESC, id DESC))[1] AS person,
        (array_agg(agent_label ORDER BY life_at DESC, id DESC))[1] AS agent_label,
+       (array_agg(name_no ORDER BY life_at DESC, id DESC))[1] AS name_no,
+       (array_agg(name_title ORDER BY life_at DESC, id DESC))[1] AS name_title,
        (array_agg(client_via ORDER BY life_at DESC, id DESC))[1] AS client_via,
        (array_agg(agent_host ORDER BY life_at DESC, id DESC))[1] AS agent_host,
        (array_agg(agent_host_kind ORDER BY life_at DESC, id DESC))[1] AS agent_host_kind,
@@ -1102,6 +1107,7 @@ MAP_NODE_ID = re.compile(r"[0-9a-f]{24}")
 _MAP_CUR_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), cur AS (
     SELECT seen.id, seen.client_via, seen.task_id, seen.state, seen.status, seen.run_at,
            seen.life_at, seen.ended_at, seen.agent_label,
+           seen.name_no, seen.name_title,
            lower(seen.member_email) AS person,
            seen.agent_host, seen.agent_host_kind, seen.agent_model, seen.box_checked,
            seen.role, seen.topology,
@@ -1145,6 +1151,8 @@ SELECT node_id,
          FILTER (WHERE is_open AND dispatched_by_run_id IS NOT NULL) AS refs,
        (array_agg(person """ + _NEWEST_SQL + """))[1] AS person,
        (array_agg(agent_label """ + _NEWEST_SQL + """))[1] AS agent_label,
+       (array_agg(name_no """ + _NEWEST_SQL + """))[1] AS name_no,
+       (array_agg(name_title """ + _NEWEST_SQL + """))[1] AS name_title,
        (array_agg(client_via """ + _NEWEST_SQL + """))[1] AS client_via,
        (array_agg(agent_host """ + _NEWEST_SQL + """))[1] AS agent_host,
        (array_agg(agent_host_kind """ + _NEWEST_SQL + """))[1] AS agent_host_kind,
@@ -1285,6 +1293,7 @@ SELECT DISTINCT src.node_id AS to_id, src.dispatched_by_run_id AS ref,
 #: the context row of a dispatcher that step 3 does not list.
 _MAP_DISPATCHERS_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """)
 SELECT seen.id, """ + _NODE_SQL + """ AS node_id, seen.agent_label,
+       seen.name_no, seen.name_title,
        lower(seen.member_email) AS person
   FROM seen
 """
@@ -1361,6 +1370,7 @@ MAP_CONTEXT_KEYS: tuple[str, ...] = ("id", "name", "person", "context", "context
 _MAP_KEEP_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """)
 SELECT seen.id, """ + _NODE_SQL + """ AS node_id, seen.task_id, seen.state, seen.status,
        seen.run_at, seen.ended_at, lower(seen.member_email) AS person, seen.agent_label,
+       seen.name_no, seen.name_title,
        seen.client_via, seen.agent_host, seen.agent_host_kind, seen.agent_model,
        seen.box_checked, seen.role, seen.topology, seen.waiting_on, seen.waiting_until,
        seen.waiting_ref_kind, seen.waiting_ref_target,
@@ -1417,6 +1427,7 @@ def _kept_nodes(named: list[Any], shown: set[str]) -> list[SimpleNamespace]:
         d = runs[0]
         out.append(SimpleNamespace(
             node_id=node, person=d.person, agent_label=d.agent_label,
+            name_no=getattr(d, "name_no", None), name_title=getattr(d, "name_title", None),
             client_via=d.client_via, agent_host=d.agent_host,
             agent_host_kind=d.agent_host_kind, agent_model=d.agent_model,
             box_checked=d.box_checked, role=d.role, topology=d.topology,
@@ -1897,13 +1908,25 @@ def _teams(lines: list[tuple[str, str]], at: dict[tuple[str, str], Any]) -> dict
     return {t: rank[1] for t, rank in best.items()}
 
 
+def _session_name(row: Any) -> str:
+    """The name of a session node on the read (FORGE-W3, spec §11.4): its own
+    label, else ``#<number> <title>`` of the task of its newest run
+    (:func:`gateway.agent_places.session_name`). Display data only. The node
+    id (:data:`_NODE_SQL`) still reads the stored label alone, so the name is
+    no key of any gate, route or lane."""
+    return _line(
+        agent_places.session_name(
+            row.agent_label, getattr(row, "name_no", None), getattr(row, "name_title", None)),
+        UNNAMED_SESSION)
+
+
 def _session_row(row: Any, state: str, team: str | None = None) -> dict[str, Any]:
     """One session node of an answer (:data:`MAP_SESSION_KEYS`). SW-115:
     *team* is the node of its dispatcher (:func:`_teams`), else its own id."""
     return {
         "id": str(row.node_id),
         "person": str(row.person),
-        "name": _line(row.agent_label, UNNAMED_SESSION),
+        "name": _session_name(row),
         # The one label seam, as on the run pill and the overview.
         "client": _line(agent_oauth.client_label(row.client_via), "Agent"),
         "state": state,
@@ -2383,7 +2406,7 @@ def _context_row(row: Any, project_name: str | None) -> dict[str, Any]:
     nothing else: no person count, no run, no child and no ``count``."""
     return {
         "id": str(row.node_id),
-        "name": _line(row.agent_label, UNNAMED_SESSION),
+        "name": _session_name(row),
         "person": str(row.person),
         "context": True,
         "context_project": {"name": project_name} if project_name else None,
