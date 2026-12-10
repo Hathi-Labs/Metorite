@@ -244,6 +244,14 @@ class TestTheKindsOnARealDatabase:
         late = promises[f"tasks:{s['p_late']}"]
         assert (late["kind"], late["folded"]) == ("overdue", ["promise_due"])
         assert late["why"].endswith(" You promised this by mail.")
+        # PW-1: both mailboxes of ME have drafts off, ME manages both, and a
+        # thread waits in each. So ME gets ONE offer, for one mailbox.
+        offers = _by_kind(answer, "followup_offer")
+        assert len(offers) == 1
+        [offer] = offers.values()
+        assert offer["facts"]["account"] in {s["box"], s["box10"]}
+        assert offer["facts"]["waiting"] == 1
+        assert [a["act"] for a in offer["acts"]] == ["follow_up_drafts"]
 
     async def test_the_window_holds_in_sql(self, promoted, seeded, monkeypatch):  # noqa: F811
         """16 threads older than 30 days come first in the oldest-first list.
@@ -363,7 +371,8 @@ class TestTheSessions:
             found = await feed._email_followups(_member(ME))
         assert opened == ["accounts", "digest", "digest", "digest", "digest"]
         assert len(opened) <= 1 + 2 * 2
-        assert {s.kind for s in found.signals()} == {"no_answer", "promise_due"}
+        assert {s.kind for s in found.signals()} == {"no_answer", "promise_due",
+                                                     "followup_offer"}
 
 
 # ── A role that bypasses RLS: each statement still names the tenant ─────────
@@ -476,6 +485,80 @@ def dataclass_dict(signal) -> dict:
     import dataclasses
 
     return dataclasses.asdict(signal)
+
+
+# ── PW-1: the draft of a waiting thread, on a real database ──────────────────
+
+DRAFTER = f"mail-drafter-{TAG}@md3d.test"
+
+
+@pytest.fixture(scope="module")
+def drafted(promoted):  # noqa: F811
+    """DRAFTER owns one mailbox with drafts ON. One thread waits 6 days, and
+    it holds two drafts: an older one, and a newer one with a quoted chain.
+    A second waiting thread holds no draft. Its own member, so no other
+    class of this file sees these rows."""
+    p = promoted
+    org = p.org_b
+    s: dict[str, str] = {}
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+            "VALUES (:e, :e, 'employee', 'active', CAST(:o AS uuid))"), {"e": DRAFTER, "o": org})
+        s["box"] = box = _account(c, org=org, owner=DRAFTER, wait_days=3)
+        c.execute(text("UPDATE email_assistant_settings SET follow_up_auto_draft = true "
+                       "WHERE account_id = CAST(:a AS uuid)"), {"a": box})
+        s["wait"], _ = _thread(c, org=org, box=box, subject="Quote QT-0139",
+                               at=NOW - timedelta(days=6))
+        s["bare"], _ = _thread(c, org=org, box=box, subject="No draft here",
+                               at=NOW - timedelta(days=7))
+        for key, body, age in (
+            ("old_draft", "An older draft.", 2),
+            ("draft", "Hi Dana, a gentle nudge on the quote.\n\nOn Mon, Me wrote:\n> Quote", 1),
+        ):
+            s[key] = str(c.execute(text(
+                "INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
+                "folder, from_address, to_addresses, subject, body_text, received_at, "
+                "updated_at, is_read, organization_id) VALUES (CAST(:a AS uuid), :p, :t, "
+                "'drafts', CAST(:frm AS jsonb), CAST(:to AS jsonb), 'Re: Quote QT-0139', "
+                ":b, :r, :r, true, CAST(:o AS uuid)) RETURNING id"),
+                {"a": box, "p": f"pm-{uuid.uuid4().hex[:10]}", "t": s["wait"],
+                 "frm": json.dumps({"name": "Me", "email": _address(c, box)}),
+                 "to": json.dumps([{"name": "Dana", "email": DANA}]), "b": body,
+                 "r": NOW - timedelta(days=age), "o": org}).scalar_one())
+    return s
+
+
+class TestTheDraftOnARealDatabase:
+    async def test_the_newest_draft_with_no_quoted_chain(self, promoted, drafted):  # noqa: F811
+        async with _as_member(promoted, promoted.org_b):
+            view = await digest.followup_threads(_member(DRAFTER), drafted["box"], 16,
+                                                 after=NOW - timedelta(days=30))
+        by_id = {t["thread_id"]: t for t in view["threads"]}
+        assert set(by_id) == {drafted["wait"], drafted["bare"]}
+        assert by_id[drafted["wait"]]["draft_id"] == drafted["draft"]
+        assert by_id[drafted["wait"]]["draft_text"] == "Hi Dana, a gentle nudge on the quote."
+        assert (by_id[drafted["bare"]]["draft_id"], by_id[drafted["bare"]]["draft_text"]) == (
+            None, None)
+        # Drafts on: no offer.
+        assert (view["auto_draft"], view["offer"]) == (True, None)
+
+    async def test_the_card_shows_the_draft_and_opens_it(self, promoted, drafted, monkeypatch):  # noqa: F811
+        answer = await _feed(promoted, monkeypatch, _member(DRAFTER))
+        assert answer["sources"]["email_followups"] == "ok"
+        c = _by_kind(answer, "no_answer")[f"email:{drafted['box']}:{drafted['wait']}"]
+        assert c["facts"]["draft"] == "Hi Dana, a gentle nudge on the quote."
+        assert c["acts"] == [{"id": "review-send", "label": "Review and send", "class": "A",
+                              "way": "open",
+                              "href": f"/email?email={drafted['draft']}&account={drafted['box']}"}]
+        assert not _by_kind(answer, "followup_offer")
+
+    async def test_another_member_reads_no_draft(self, promoted, drafted):  # noqa: F811
+        async with _as_member(promoted, promoted.org_b):
+            with pytest.raises(HTTPException) as err:
+                await digest.followup_threads(_member(ME), drafted["box"], 16,
+                                              after=NOW - timedelta(days=30))
+        assert err.value.status_code == 404
 
 
 # ── done-when 8: the digest did not change, on a real mailbox ───────────────

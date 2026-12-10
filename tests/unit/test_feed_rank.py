@@ -70,6 +70,8 @@ class TestTheTable:
             "unblocked": 38, "waiting_quiet": 37, "block_soon": 36, "no_answer": 35,
             "deal_close_passed": 34, "deal_quiet": 33, "day_overbooked": 32,
             "stale_next": 30, "no_plan_yet": 28, "colleague_out": 26,
+            # PW-1: the offer "Draft follow-ups for me", a suggestion.
+            "followup_offer": 25,
             # WS-53 CRM-Q28 item 14.
             "digest_ready": 24,
             # WS-53 CRM-Q32-4: the open questions, below the digest.

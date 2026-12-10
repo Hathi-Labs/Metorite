@@ -135,6 +135,10 @@ BASE: dict[str, int] = {
     "stale_next": 30,
     "no_plan_yet": 28,
     "colleague_out": 26,
+    # PW-1 (proactive_agent.md §13.6): the one offer "Draft follow-ups for
+    # me". A suggestion, so it sits below every MD-3 kind and above the
+    # digest.
+    "followup_offer": 25,
     # WS-53 CRM-Q28 item 14: the weekly CRM digest is ready. A thing to
     # know, so it sits below every MD-3 kind.
     "digest_ready": 24,
@@ -296,7 +300,8 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
         # WS-STU I10a-2b: a broken connection waits on its owner and the app owners.
         # CRM-FORMS S8: a form task waits on the owner of the post.
         return "needs_you"
-    if kind == "unblocked":
+    if kind in ("unblocked", "followup_offer"):
+        # PW-1: the offer is work that Mira can prepare, so it is ready.
         return "ready"
     if kind in ("stale_next", "deal_quiet", "colleague_out", "digest_ready", "kb_gap",
                 "doc_needs_review", "doc_shared_with_me"):

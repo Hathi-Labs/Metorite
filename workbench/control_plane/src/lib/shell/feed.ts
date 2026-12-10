@@ -152,7 +152,29 @@ export interface FeedCard {
    * an org that learns gets it. Absent, the card has no such menu item.
    */
   why_seen?: string[];
+  /**
+   * PW-1 (`proactive_agent.md` §13.6). The start of the follow-up draft of a
+   * `no_answer` thread, read only (`facts.draft`). The card draws it with
+   * `DraftPreview`, and its one act opens the draft. Absent: no draft.
+   */
+  draft?: string;
 }
+
+/**
+ * PW-1 (`proactive_agent.md` §13.6, Metorite task 5787). The kind of the one
+ * offer "Draft follow-ups for me", and the act of its tap. The tap runs the
+ * email app's own settings write (`followUpOffer.ts`), never a needs act. The
+ * gateway sends the same two names (`feed.py`).
+ */
+export const FOLLOW_UP_OFFER_KIND = "followup_offer";
+export const FOLLOW_UP_OFFER_ACT = "follow_up_drafts";
+
+/** True for the card of the offer. Its why line states the cost, so the card draws it in full. */
+export const isOfferCard = (card: Pick<FeedCard, "kind">): boolean => card.kind === FOLLOW_UP_OFFER_KIND;
+
+/** True for the tap of the offer: it names its mailbox in `act_ref`. */
+export const isOfferAct = (act: Pick<FeedAct, "way" | "act" | "act_ref">): boolean =>
+  act.way === "tap" && act.act === FOLLOW_UP_OFFER_ACT && !!act.act_ref;
 
 /**
  * The card of the agent questions that wait on the member (WS-55 EA-18c,
@@ -368,7 +390,16 @@ function readCard(raw: unknown): FeedCard | null {
     acts: Array.isArray(c.acts) ? c.acts.map(readAct).filter((a): a is FeedAct => a !== null) : [],
     ...readState(c),
     ...readWhy(c.why_seen),
+    ...readDraft(c),
   };
+}
+
+/** PW-1: the draft of a `no_answer` card, only as a text that is not empty. */
+function readDraft(c: Record<string, unknown>): Pick<FeedCard, "draft"> {
+  const facts = c.facts as Record<string, unknown> | null;
+  if (c.kind !== "no_answer" || !facts || typeof facts !== "object") return {};
+  const draft = typeof facts.draft === "string" ? facts.draft.trim() : "";
+  return draft ? { draft } : {};
 }
 
 const BY_KINDS: ReadonlySet<string> = new Set<HandledByKind>(["you", "person", "agent", "system", "rules"]);
@@ -865,8 +896,67 @@ const TAP_ACTS = new Set(["done", "read"]);
  */
 export function drawnActs(card: Pick<FeedCard, "acts">): FeedAct[] {
   return card.acts.filter((a) =>
-    a.way === "tap" ? !!a.act && TAP_ACTS.has(a.act) && actRows(a).length > 0 : a.way === "open" ? !!a.href : false,
+    a.way === "tap"
+      ? isOfferAct(a) || (!!a.act && TAP_ACTS.has(a.act) && actRows(a).length > 0)
+      : a.way === "open"
+        ? !!a.href
+        : false,
   );
+}
+
+/** The icon of a `tap` act. */
+export function tapIcon(act: Pick<FeedAct, "act">): string {
+  if (act.act === "done") return "Check";
+  if (act.act === FOLLOW_UP_OFFER_ACT) return "Sparkles";
+  return "CheckCheck";
+}
+
+// ── PW-1: the fold of the follow-ups ────────────────────────────────────────
+
+/** The kind that folds: a mail of mine that waits for an answer. */
+export const FOLLOW_UP_KIND = "no_answer";
+
+/**
+ * The `no_answer` cards that show at once (PW-1, `proactive_agent.md` §13.6).
+ * The pilot holds 403 threads that wait. The rest fold into "Show more".
+ */
+export const FOLLOW_UPS_SHOWN = 5;
+
+/**
+ * Keep the first `FOLLOW_UPS_SHOWN` `no_answer` cards, in the order of the
+ * groups and of the server (by weight), and fold the rest. `open` keeps
+ * them all. A group that loses cards keeps its full count in `total`, so its
+ * header says the truth. `at` names the group that draws "Show more". Pure,
+ * so `feedFollowUps.test.ts` fences it.
+ */
+export function foldFollowUps<C extends { kind: string }, G extends { id: string; cards: C[]; total?: number }>(
+  groups: readonly G[],
+  open: boolean,
+  shown: number = FOLLOW_UPS_SHOWN,
+): { groups: G[]; folded: number; at: string | null } {
+  let left = Math.max(0, shown);
+  let folded = 0;
+  let at: string | null = null;
+  const out = groups.map((g) => {
+    const kept = g.cards.filter((c) => {
+      if (c.kind !== FOLLOW_UP_KIND) return true;
+      if (left > 0) {
+        left -= 1;
+        return true;
+      }
+      folded += 1;
+      return false;
+    });
+    if (kept.length === g.cards.length) return g;
+    at ??= g.id;
+    return { ...g, cards: kept, total: g.total ?? g.cards.length };
+  });
+  return open ? { groups: [...groups], folded: 0, at: null } : { groups: out, folded, at };
+}
+
+/** "Show more · 2 follow-ups": the words of the fold. */
+export function followUpsMoreLabel(n: number): string {
+  return `Show more · ${n} follow-up${n === 1 ? "" : "s"}`;
 }
 
 /** The refs of a `tap` act: `act_refs` for a merged read, else `[act_ref]`. */
@@ -1102,6 +1192,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   absent_on_due: "Due while you are away",
   promise_due: "You promised",
   no_answer: "No answer yet",
+  // PW-1: the one offer "Draft follow-ups for me".
+  followup_offer: "Follow-up drafts",
   crm_followup_due: "Follow-up due",
   deal_quiet: "Quiet deal",
   deal_close_passed: "Close date passed",

@@ -561,8 +561,9 @@ register(Provider("tasks_followups", ("projects",), _tasks_followups, TASK_FOLLO
 # (§5.9 item 7). A failed mailbox costs only its own rows, as in the needs
 # provider `_email`.
 
-#: The kinds of the source (§5.9 item 12).
-MAIL_FOLLOWUP_KINDS = frozenset({"promise_due", "no_answer"})
+#: The kinds of the source (§5.9 item 12). PW-1 (``proactive_agent.md``
+#: §13.6) adds ``followup_offer``: the one offer "Draft follow-ups for me".
+MAIL_FOLLOWUP_KINDS = frozenset({"promise_due", "no_answer", "followup_offer"})
 #: A promise is due within this many days, or past due: the horizon of the
 #: emailed digest (``digest._generate_digest``).
 PROMISE_HORIZON_DAYS = 3
@@ -589,24 +590,61 @@ def _promise_signal(row: dict[str, Any], account_id: str) -> Signal:
 
 
 def _no_answer_signal(thread: dict[str, Any], account_id: str) -> Signal | None:
-    """``no_answer``, from one row of ``digest.awaiting_threads``. It keys on
+    """``no_answer``, from one row of ``digest.followup_threads``. It keys on
     the thread, as a needs-reply row does. A thread with no last message has
-    nothing to open, so it gives no signal."""
+    nothing to open, so it gives no signal.
+
+    PW-1 (``proactive_agent.md`` §13.6): a thread with a draft carries the
+    draft in ``facts["draft"]``, read only, and its one act is "Review and
+    send". That act is a LINK to the draft in the email app. The email app's
+    own Send sends it, so nothing goes out without the member's tap. The card
+    holds no act that sends. Fence: ``test_feed_mail_kinds.py``
+    (``TestTheDraftedFollowUp``)."""
     message_id = thread.get("message_id")
     if not message_id:
         return None
     subject = str(thread.get("subject") or "").strip() or "(no subject)"
     href = needs._email_href(str(message_id), account_id)
     sent = _iso(thread.get("last_message_at"))
+    facts: dict[str, Any] = {"who": str(thread.get("who") or "").strip() or None,
+                             "waiting_since": sent, "account": account_id,
+                             "message_id": str(message_id)}
+    act = link("follow-up", "Follow up", href)
+    if thread.get("draft_id") and thread.get("draft_text"):
+        draft_href = needs._email_href(str(thread["draft_id"]), account_id)
+        facts.update(draft=str(thread["draft_text"]), draft_id=str(thread["draft_id"]))
+        act = link("review-send", "Review and send", draft_href)
     return Signal(
         signal_id=f"email:{account_id}:{thread['thread_id']}", app="email",
         kind="no_answer",
         entity={"type": "thread", "id": str(thread["thread_id"]), "label": subject},
-        title=subject,
-        facts={"who": str(thread.get("who") or "").strip() or None,
-               "waiting_since": sent, "account": account_id,
-               "message_id": str(message_id)},
-        href=href, acts=(link("follow-up", "Follow up", href),), at=sent,
+        title=subject, facts=facts, href=href, acts=(act,), at=sent,
+    )
+
+
+#: The act of the offer (PW-1). The client runs it through the email app's
+#: own settings read and write, ``PUT /email/assistant/settings``, so the
+#: owner check of that route decides (``_assert_account_owner`` at
+#: ``manage``). ``act_ref`` is the mailbox.
+FOLLOW_UP_OFFER_ACT = "follow_up_drafts"
+
+
+def _followup_offer_signal(account_id: str, offer: dict[str, Any]) -> Signal:
+    """``followup_offer``: the one offer "Draft follow-ups for me", for a
+    mailbox with drafts off (PW-1, ``proactive_agent.md`` §13.6). It keys on
+    the mailbox, so a mailbox gets one offer card. Its facts hold no state
+    fact, so a dismiss holds for good (``state.state_fp``). The why line
+    states the cost before the tap (``_offer_line``)."""
+    return Signal(
+        signal_id=f"email:{account_id}:followup-offer", app="email",
+        kind="followup_offer",
+        entity={"type": "mailbox", "id": account_id, "label": "Follow-up drafts"},
+        title="Let Mira draft your follow-ups",
+        facts={"account": account_id, "waiting": int(offer.get("waiting") or 0),
+               "wait_days": int(offer.get("wait_days") or 0)},
+        href="/email",
+        acts=(needs.tap("follow-up-drafts", "Draft follow-ups for me",
+                        FOLLOW_UP_OFFER_ACT, account_id),),
     )
 
 
@@ -624,15 +662,19 @@ async def _email_followups(user: UserContext) -> Found:
     # 12). Without it, the provider makes no promise read at all.
     promises = user.has_permission("feature:projects")
 
-    async def _mailbox(account_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        threads = await digest.awaiting_threads(user, account_id, size, after=after)
+    async def _mailbox(account_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        view = await digest.followup_threads(user, account_id, size, after=after)
         rows: list[dict[str, Any]] = []
         if promises:
             rows = await digest.promise_tasks(
                 user, account_id, horizon_days=PROMISE_HORIZON_DAYS, limit=size, now=now)
-        return threads, rows
+        return view, rows
 
     signals: list[Signal] = []
+    # PW-1: one offer at most, for the first mailbox that may get one, in
+    # the order of the mailbox list. So a member sees one unprompted offer
+    # at a time from this source (D-PZ-13, the gap is in `_offer_line`).
+    offer: Signal | None = None
     asked = failed = 0
     full = False
     for mailbox in await feed_mailboxes(user):
@@ -641,8 +683,8 @@ async def _email_followups(user: UserContext) -> Found:
         account_id = str(mailbox["id"])
         try:
             # One bound for the mailbox, both reads in it (§5.9 item 12).
-            threads, rows = await asyncio.wait_for(_mailbox(account_id),
-                                                   needs.MAILBOX_TIMEOUT_S)
+            view, rows = await asyncio.wait_for(_mailbox(account_id),
+                                                needs.MAILBOX_TIMEOUT_S)
         except HTTPException as exc:
             if exc.status_code == 404:
                 # The owner check names the bound tenant. Read past RLS, the
@@ -663,15 +705,20 @@ async def _email_followups(user: UserContext) -> Found:
                            type(exc).__name__)
             continue
         asked += 1
+        threads = list(view.get("threads") or [])
         full = full or len(threads) >= size or len(rows) >= size
         signals += [s for s in (_no_answer_signal(t, account_id) for t in threads) if s]
         signals += [_promise_signal(r, account_id) for r in rows if r.get("due_at")]
+        if offer is None and view.get("offer"):
+            offer = _followup_offer_signal(account_id, view["offer"])
     if asked and failed == asked:
         # Every mailbox failed: the source failed, never an empty `ok`.
         raise RuntimeError("every mailbox failed")
     signals.sort(key=_followup_order)
-    return Found([], 0, capped=full or failed > 0 or len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP])
+    # The offer leads, so the cap of the source never cuts it.
+    found = ([offer] if offer else []) + signals
+    return Found([], 0, capped=full or failed > 0 or len(found) > PER_APP,
+                 signals=lambda: found[:PER_APP])
 
 
 # The gate (§5.9 item 12): the mail reads need `feature:email`, and the
@@ -1615,10 +1662,8 @@ def _md3_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
     if kind == "promise_due":
         return "promised", (f"You promised this by mail. It is due "
                             f"{_when(facts.get('due_at'), tz, today)}.")
-    if kind == "no_answer":
-        return "no_answer", (f"You wrote {_when(facts.get('waiting_since'), tz, today)}. "
-                             f"{facts.get('who') or 'They'} "
-                             f"{'has' if facts.get('who') else 'have'} not answered.")
+    if kind in ("no_answer", "followup_offer"):
+        return _mail_followup_why(kind, facts, tz, today)
     if kind == "crm_followup_due":
         return "followup_due", _followup_line(facts, tz, today)
     if kind == "deal_quiet":
@@ -1641,6 +1686,43 @@ def _md3_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
         return "asks", (f"Asked {_when(at, tz, today)} at {_clock(at, tz)}. "
                         "The run waits for your answer.")
     raise KeyError(kind)
+
+
+def _mail_followup_why(kind: str, facts: dict[str, Any], tz: ZoneInfo,
+                       today: date) -> tuple[str, str]:
+    """``no_answer`` and PW-1's ``followup_offer``. A thread with a draft
+    says so, and the draft shows under the line, read only."""
+    if kind == "followup_offer":
+        return "followup_offer", _offer_line(facts)
+    line = (f"You wrote {_when(facts.get('waiting_since'), tz, today)}. "
+            f"{facts.get('who') or 'They'} "
+            f"{'has' if facts.get('who') else 'have'} not answered.")
+    if facts.get("draft"):
+        return "no_answer_draft", f"{line} A follow-up draft is ready."
+    return "no_answer", line
+
+
+def _offer_line(facts: dict[str, Any]) -> str:
+    """The why line of ``followup_offer`` (PW-1, ``proactive_agent.md``
+    §13.6 and §12). It states the cost BEFORE the tap: how many drafts the
+    first scans write, and that each draft uses the member's AI credits.
+
+    ⚠️ It gives no credit figure. No per-draft price exists in this tree:
+    the rate card is Console data, and a draft costs what its model call
+    costs. The count of drafts is the cost that code knows. Advisory (R7)
+    until a priced rate card gives a figure.
+
+    ⚠️ D-PZ-13 (one unprompted offer a day) has no shared budget in code.
+    The provider gives one offer at most for each member, and a mailbox
+    gets one offer card. A dismiss holds, because the card has no state
+    fact. Advisory (R7) until a shared budget exists."""
+    n = max(0, int(facts.get("waiting") or 0))
+    days = max(1, int(facts.get("wait_days") or 1))
+    mails = "1 mail that you sent waits" if n == 1 else f"{n} mails that you sent wait"
+    drafts = "1 draft" if n == 1 else f"{n} drafts"
+    return (f"{mails} for an answer. Mira can draft a follow-up after "
+            f"{_days(days).replace('day', 'business day')}, and you send it. "
+            f"That is about {drafts} now, and each draft uses your AI credits.")
 
 
 def _questions_card_line(facts: dict[str, Any]) -> str:

@@ -177,7 +177,7 @@ async def _digest_thread_list(
     db: Any, account_id: str, status: str, limit: int,
     *, prioritized: bool = False, with_time: bool = False,
     before: datetime | None = None, after: datetime | None = None,
-    this_tenant: bool = False,
+    this_tenant: bool = False, drafts: bool = False,
 ) -> list[dict[str, Any]]:
     """Live threads in one status, with enough identity for the dashboard to
     open the thread: thread_id, the last message id, and the counterparty
@@ -200,7 +200,15 @@ async def _digest_thread_list(
     old ones outside it. ``this_tenant`` names the session's bound tenant,
     as defence in depth beside RLS (R5). With none of the three, the
     statement does not change, so
-    the digest does not change (fence: ``test_email_digest.py``)."""
+    the digest does not change (fence: ``test_email_digest.py``).
+
+    ``drafts`` adds the draft of each thread, for the ``no_answer`` card of
+    My Day (PW-1, ``proactive_agent.md`` §13.6). The rule is the rule of the
+    Reply Zero list (``replyzero``, "View draft"): the newest row of the
+    thread in the mailbox's Drafts folder. Each row then holds ``draft_id``
+    and ``draft_text``, the new text of the draft with no quoted chain, or
+    None for both. It reads the draft and writes nothing. Off, the statement
+    does not change."""
     order = (f"{_PRIORITY_SCORE} DESC, ts.last_message_at ASC"
              if prioritized else "ts.last_message_at ASC")
     params: dict[str, Any] = {"aid": account_id, "lim": limit}
@@ -213,6 +221,12 @@ async def _digest_thread_list(
         params["after"] = after
     if this_tenant:
         bounds += f" AND ts.organization_id = {_bound_org()}"
+    draft_cols = draft_join = ""
+    if drafts:
+        draft_cols = (",\n                   dm.id AS draft_id, dm.body_text AS draft_body,"
+                      "\n                   dm.snippet AS draft_snippet")
+        draft_join = _THREAD_DRAFT_JOIN.format(
+            tenant=f" AND d.organization_id = {_bound_org()}" if this_tenant else "")
     rows = (await db.execute(text(
         f"""SELECT ts.thread_id, ts.last_message_id, em.subject,
                    em.from_address->>'name'  AS from_name,
@@ -223,9 +237,9 @@ async def _digest_thread_list(
                    em.is_read AS is_read,
                    GREATEST(0, EXTRACT(DAY FROM now() - ts.last_message_at))::int
                      AS age_days,
-                   ts.last_message_at AS last_at
+                   ts.last_message_at AS last_at{draft_cols}
             FROM email_thread_status ts
-            LEFT JOIN email_messages em ON ts.last_message_id = em.id
+            LEFT JOIN email_messages em ON ts.last_message_id = em.id{draft_join}
             WHERE ts.account_id = :aid AND ts.status = '{status}'
               AND ts.last_message_at IS NOT NULL
               AND {_LIVE_THREAD}{bounds}
@@ -254,8 +268,47 @@ async def _digest_thread_list(
         if with_time:
             item["last_message_at"] = (
                 r.last_at.isoformat() if r.last_at is not None else None)
+        if drafts:
+            item.update(_draft_of(r))
         out.append(item)
     return out
+
+
+#: The newest draft of the thread in the mailbox (PW-1). The same rule as the
+#: Reply Zero list's "View draft" (``replyzero``). ``{tenant}`` names the
+#: bound tenant beside RLS, or is empty.
+_THREAD_DRAFT_JOIN = """
+            LEFT JOIN LATERAL (
+              SELECT d.id, d.body_text, d.snippet FROM email_messages d
+              WHERE d.account_id = ts.account_id
+                AND d.thread_id = ts.thread_id
+                AND LOWER(COALESCE(d.folder, '')) IN ('drafts', 'draft'){tenant}
+              ORDER BY d.updated_at DESC NULLS LAST, d.received_at DESC
+              LIMIT 1
+            ) dm ON true"""
+
+#: The most characters of a draft that the My Day card shows (PW-1). The card
+#: shows the start of the draft, read only, and the email app shows the rest.
+DRAFT_PREVIEW_CHARS = 280
+
+
+def _draft_of(row: Any) -> dict[str, Any]:
+    """``draft_id`` and ``draft_text`` of one row of the draft join. The text
+    is the new text of the draft, with no quoted chain, on one line, and
+    :data:`DRAFT_PREVIEW_CHARS` at most, cut at a word. A thread with no
+    draft, or a draft with no text, gives None for both."""
+    from gateway.routes.email.quoting import split_quoted_text
+
+    draft_id = getattr(row, "draft_id", None)
+    raw = (getattr(row, "draft_body", None) or "").strip() or (
+        getattr(row, "draft_snippet", None) or "")
+    words = " ".join(split_quoted_text(raw)[0].split())
+    if draft_id is None or not words:
+        return {"draft_id": None, "draft_text": None}
+    if len(words) > DRAFT_PREVIEW_CHARS:
+        cut = words[:DRAFT_PREVIEW_CHARS].rsplit(" ", 1)[0] or words[:DRAFT_PREVIEW_CHARS]
+        words = cut.rstrip(" ,.;:") + "…"
+    return {"draft_id": str(draft_id), "draft_text": words}
 
 
 async def needs_reply_threads(
@@ -338,6 +391,71 @@ async def awaiting_threads(
         return await _digest_thread_list(
             db, account_id, "AWAITING", limit, with_time=True,
             before=before, after=after, this_tenant=True)
+
+
+#: The wait that "Draft follow-ups for me" sets for a mailbox with no wait of
+#: its own (PW-1, ``proactive_agent.md`` §13.6). It is the wait that the
+#: ``no_answer`` card already uses, so the job starts where the card starts.
+FOLLOW_UP_OFFER_DAYS = NO_ANSWER_DEFAULT_DAYS
+
+
+async def followup_threads(
+    user: UserContext, account_id: str, limit: int, *, after: datetime,
+) -> dict[str, Any]:
+    """The ``no_answer`` read of ONE mailbox, for My Day (PW-1,
+    ``proactive_agent.md`` §13.6). One tenant session, as
+    :func:`awaiting_threads`, so the feed opens no more sessions.
+
+    The answer has three keys:
+
+    * ``threads``: the rows of :func:`awaiting_threads`, each with the draft
+      of the thread (``_digest_thread_list`` with ``drafts``).
+    * ``auto_draft``: ``follow_up_auto_draft`` of the mailbox. No settings
+      row reads False, as the column default of migration 81 does.
+    * ``offer``: None, or ``{"waiting", "wait_days"}`` when the card may
+      offer "Draft follow-ups for me". The offer needs three things. Drafts
+      are off, a thread waits, and the member may MANAGE the mailbox
+      (``may_access`` at ``manage``, with the tenant). So a mailbox that is
+      shared with the member never gets the offer, because its settings
+      are not the member's (D-EM-4). ``waiting`` counts the threads that
+      wait now, with the window of the rows. ``wait_days`` is the wait that
+      the offer keeps: the mailbox's own, or :data:`FOLLOW_UP_OFFER_DAYS`.
+
+    The owner check runs first and names the tenant, so a mailbox of
+    another member is 404 before any read. Each statement names the bound
+    tenant beside RLS (R5). It raises on any error and writes nothing.
+    Not a route: the shell calls it after its own ``feature:email`` check.
+    """
+    from gateway.routes.email.automation.replyzero import _business_days_cutoff
+    from gateway.routes.email.mailbox_access import may_access
+
+    member = user.email or "anonymous"
+    async with _tenant_session() as db:
+        await _assert_account_owner(db, account_id, member, this_tenant=True, level="read")
+        row = (await db.execute(text(
+            "SELECT follow_up_awaiting_days, follow_up_auto_draft "
+            "FROM email_assistant_settings "
+            f"WHERE account_id = :aid AND organization_id = {_bound_org()}"
+        ), {"aid": account_id})).fetchone()
+        stored = int(getattr(row, "follow_up_awaiting_days", 0) or 0) if row else 0
+        auto_draft = bool(getattr(row, "follow_up_auto_draft", False)) if row else False
+        before = _business_days_cutoff(float(stored if stored > 0 else NO_ANSWER_DEFAULT_DAYS))
+        threads = await _digest_thread_list(
+            db, account_id, "AWAITING", limit, with_time=True,
+            before=before, after=after, this_tenant=True, drafts=True)
+        offer: dict[str, int] | None = None
+        if not auto_draft and threads and await may_access(
+                db, account_id, member, "manage", this_tenant=True):
+            waiting = (await db.execute(text(
+                f"""SELECT COUNT(*) FROM email_thread_status ts
+                    WHERE ts.account_id = :aid AND ts.status = 'AWAITING'
+                      AND ts.last_message_at IS NOT NULL AND {_LIVE_THREAD}
+                      AND ts.last_message_at < :before AND ts.last_message_at > :after
+                      AND ts.organization_id = {_bound_org()}"""
+            ), {"aid": account_id, "before": before, "after": after})).scalar() or 0
+            offer = {"waiting": int(waiting),
+                     "wait_days": stored if stored > 0 else FOLLOW_UP_OFFER_DAYS}
+        return {"threads": threads, "auto_draft": auto_draft, "offer": offer}
 
 
 async def _digest_backlog_aging(

@@ -172,6 +172,9 @@ def _signal_of(kind: str) -> shell.Signal:
     if kind == "idle_work":
         # IDLE-6d: the idle work of the machines, keyed on the day.
         return feed._idle_work_signal(3, 1, NOW)
+    if kind == "followup_offer":
+        # PW-1: the one offer, keyed on the mailbox. It folds with no kind.
+        return feed._followup_offer_signal(ACCT, {"waiting": 3, "wait_days": 3})
     real = _real(kind)
     if real is not None:
         return real

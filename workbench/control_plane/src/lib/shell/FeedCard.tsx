@@ -51,6 +51,8 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import DraftPreview from "@/app/email/components/DraftPreview";
+import { turnOnFollowUpDrafts, undoFollowUpDrafts } from "@/app/email/lib/followUpOffer";
 import type { DoneRow } from "@/app/tasks/lib/completeFromHome";
 import { ContextMenu, type CtxItem } from "@/components/ContextMenu";
 import Icon, { themedIcon } from "@/components/Icon";
@@ -74,6 +76,11 @@ import {
   type FeedCard as Card,
   isAgentQuestionsCard,
   isExpandAct,
+  isOfferAct,
+  isOfferCard,
+  foldFollowUps,
+  followUpsMoreLabel,
+  tapIcon,
   type HandledEntry,
   type Visit,
   actLeavesCard,
@@ -116,6 +123,7 @@ import {
   runMenuAct,
   stateItem,
 } from "./feedState";
+import { runOfferAct } from "./feedOffer";
 import dynamic from "next/dynamic";
 
 import { AiWaitingGroup } from "./AiWaitingCard";
@@ -139,7 +147,7 @@ import {
 } from "./needsActs";
 import { joinNeedsPoll } from "./ShellBell";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
-import { OVERDUE_GROUP, REFRESH_TOP, topGroups, withOverdueGroup } from "./refreshHome";
+import { OVERDUE_GROUP, REFRESH_TOP, type RefreshGroup, topGroups, withOverdueGroup } from "./refreshHome";
 
 /** EA-18e. The question list loads when a card opens it, not with My Day. */
 const QuestionsInCard = dynamic(() => import("./QuestionsInCard"), {
@@ -324,6 +332,28 @@ export function useFeed(enabled: boolean): Feed {
     [changeMenu, toast, setMenuError],
   );
 
+  // PW-1: the tap of the offer "Draft follow-ups for me" is no needs act. It
+  // runs the email app's own settings write, and it hides its card as a menu
+  // act does (`feedOffer.ts`). Every other act runs as before.
+  const actOrOffer = useCallback(
+    (card: Card, a: FeedAct, from: HTMLElement | null) => {
+      if (!isOfferAct(a)) {
+        act(card, a, from);
+        return;
+      }
+      void runOfferAct(card, a, {
+        overlay: changeMenu,
+        toast: (spec) => {
+          toast.show(spec);
+        },
+        setError: setMenuError,
+        turnOn: turnOnFollowUpDrafts,
+        undo: undoFollowUpDrafts,
+      });
+    },
+    [act, changeMenu, toast, setMenuError],
+  );
+
   return {
     answer: feed.data,
     loading: feed.loading,
@@ -332,7 +362,7 @@ export function useFeed(enabled: boolean): Feed {
     refresh,
     marked,
     errors,
-    act,
+    act: actOrOffer,
     hidden,
     menuErrors,
     menu,
@@ -632,6 +662,8 @@ export function FeedColumn({
   const [handledOpen, setHandledOpen] = useState(false);
   // The refresh's "See all": the list shows REFRESH_TOP rows until then.
   const [allOpen, setAllOpen] = useState(false);
+  // PW-1: the follow-ups past the first five, folded until the member asks.
+  const [followUpsOpen, setFollowUpsOpen] = useState(false);
 
   // The visit (§7 rule 4): it starts with the first answer this column draws,
   // and it holds each card's place until the member takes the new cards in.
@@ -684,7 +716,9 @@ export function FeedColumn({
   // Off, `drawn` is `shownGroups` and `cutTop` is 0, so nothing changes.
   const regrouped = refresh ? withOverdueGroup(shownGroups) : shownGroups;
   const top = refresh && !filtered && !allOpen ? topGroups(regrouped, REFRESH_TOP) : { groups: regrouped, hidden: 0 };
-  const drawn = top.groups;
+  // PW-1: five `no_answer` cards at most, by weight. The rest fold into "Show more".
+  const followUps = foldFollowUps<Card, RefreshGroup<Card>>(top.groups, followUpsOpen);
+  const drawn = followUps.groups;
   const cutTop = top.hidden;
   const tabBar =
     tabs.length > 0 ? (
@@ -777,6 +811,20 @@ export function FeedColumn({
             {/* One surface per group, a row per card (owner, 2026-11-01:
                 optimise My Day). The rows part with a hairline. */}
             <div className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">{group.cards.map((c) => drawCard(c, group.id === OVERDUE_GROUP))}</div>
+            {followUps.at === group.id && followUps.folded > 0 ? (
+              <div className="flex justify-center pt-1">
+                <Button
+                  variant="text"
+                  size="none"
+                  icon="ChevronDown"
+                  data-feed-follow-ups-more=""
+                  onClick={() => setFollowUpsOpen(true)}
+                  className="min-h-8 gap-1 text-xs font-medium"
+                >
+                  {followUpsMoreLabel(followUps.folded)}
+                </Button>
+              </div>
+            ) : null}
             {cappedLinks(group, capped, feed.answer?.source_apps).map((link) => (
               <div key={link.app} className="flex justify-center pt-1">
                 <Button
@@ -1036,7 +1084,7 @@ export function phoneMenuItems(
   const items: CtxItem[] = acts.map((a) => ({
     kind: "item",
     label: a.label,
-    icon: themedIcon(a.way === "tap" ? (a.act === "done" ? "Check" : "CheckCheck") : "ArrowRight"),
+    icon: themedIcon(a.way === "tap" ? tapIcon(a) : "ArrowRight"),
     onSelect: () => (a.way === "tap" || expandHere(a) ? onAct(a) : go(a.href ?? card.href)),
   }));
   const menu = onMenu ? cardMenuItems(onMenu, onWhy) : [];
@@ -1153,6 +1201,21 @@ export function FeedCard({
   const acts = drawnActs(card).filter((a) => !marked || !actSpent(a, marked));
   const mark = stateMark(card);
   const withMenu = !!onMenu && sendable(card);
+  // PW-1. The offer's why line states its cost, so it shows in full under
+  // the row, before the tap, and never cut in the meta line. A `no_answer`
+  // card with a draft shows the draft, read only.
+  const whyBelow = isOfferCard(card) && !!card.why;
+  const body =
+    whyBelow || card.draft ? (
+      <>
+        {whyBelow ? (
+          <p className="break-words text-xs text-muted-foreground" data-feed-offer-cost="">
+            {card.why}
+          </p>
+        ) : null}
+        {card.draft ? <DraftPreview text={card.draft} /> : null}
+      </>
+    ) : null;
   // "Why am I seeing this" (LOOP-4b). The box shows only while the card still
   // carries its sentences. "Hide" gives the focus back to the control that
   // opened the menu (`opener`).
@@ -1278,7 +1341,7 @@ export function FeedCard({
                 </span>
               </>
             ) : null}
-            {card.why ? <span data-feed-why="">{` · ${card.why}`}</span> : null}
+            {card.why && !whyBelow ? <span data-feed-why="">{` · ${card.why}`}</span> : null}
             {showTime ? (
               <span className="tabular-nums sm:hidden" data-feed-phone-time="">{` · ${time}`}</span>
             ) : null}
@@ -1297,7 +1360,7 @@ export function FeedCard({
               <Button
                 variant="secondary"
                 size="icon-sm"
-                icon={quick.act === "done" ? "Check" : "CheckCheck"}
+                icon={tapIcon(quick)}
                 title={quick.label}
                 data-row-act=""
                 data-feed-quick-act=""
@@ -1330,7 +1393,7 @@ export function FeedCard({
                   key={a.id}
                   variant={i === 0 ? "secondary" : "ghost"}
                   size="sm"
-                  icon={a.act === "done" ? "Check" : "CheckCheck"}
+                  icon={tapIcon(a)}
                   data-feed-act={i}
                   data-row-act=""
                   data-leaves-card={actLeavesCard(card, a) ? "" : undefined}
@@ -1402,6 +1465,12 @@ export function FeedCard({
             onClose={closeMenu}
           />
         ) : null}
+        {body ? (
+          // PW-1: under the text, in line with it (the icon is 2rem and the gap 0.75rem).
+          <div className="flex basis-full flex-col gap-2 pl-11" data-feed-body="">
+            {body}
+          </div>
+        ) : null}
         <div id={expandedId} className="basis-full empty:hidden" hidden={!expanded}>
           {expanded ? renderExpand?.(card, () => { setExpanded(false); toggle.current?.focus(); }) : null}
         </div>
@@ -1424,6 +1493,8 @@ export function FeedCard({
         </p>
       ) : null}
       {whyOpen && whyLines.length > 0 ? <WhyBox lines={whyLines} onHide={hideWhy} className="mx-2 mb-1" /> : null}
+      {/* PW-1: the card draws its why line in full, so only the draft is new here. */}
+      {card.draft ? <DraftPreview text={card.draft} className="mx-2 mb-1" /> : null}
       {acts.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 px-2 pt-1 pb-1">
           {/* §4.2 item 5, by POSITION and never by way: act 0 is the one
@@ -1436,7 +1507,7 @@ export function FeedCard({
                 key={a.id}
                 variant={i === 0 ? "primary" : "secondary"}
                 size="sm"
-                icon={a.act === "done" ? "Check" : "CheckCheck"}
+                icon={tapIcon(a)}
                 data-feed-act={i}
                 data-row-act=""
                 data-leaves-card={actLeavesCard(card, a) ? "" : undefined}

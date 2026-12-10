@@ -73,6 +73,9 @@ class MailReads:
         self.promises: dict[str, list[dict]] = {}
         self.fail: dict[tuple[str, str], BaseException] = {}
         self.slow: set[str] = set()
+        #: PW-1: what `followup_threads` gives beside the rows, by mailbox.
+        #: A mailbox with no entry has drafts on, so it gets no offer.
+        self.offers: dict[str, dict] = {}
 
     def _owned(self, user, account_id: str) -> None:
         if account_id not in {a["id"] for a in self.f.accounts.get(user.email, [])}:
@@ -88,6 +91,14 @@ class MailReads:
             raise self.fail[("awaiting_threads", account_id)]
         return [dict(t) for t in self.threads.get(account_id, [])][:limit]
 
+    async def followup_threads(self, user, account_id, limit, *, after):
+        """PW-1: the rows of `awaiting_threads` in the same one read, with
+        the offer of a mailbox that has drafts off and a thread waiting."""
+        threads = await self.awaiting_threads(user, account_id, limit, after=after)
+        offer = self.offers.get(account_id)
+        return {"threads": threads, "auto_draft": offer is None,
+                "offer": dict(offer) if offer is not None and threads else None}
+
     async def promise_tasks(self, user, account_id, *, horizon_days, limit, now=None):
         self.calls.append(("promise_tasks", account_id,
                            {"horizon_days": horizon_days, "limit": limit, "now": now}))
@@ -101,6 +112,7 @@ class MailReads:
 def mail(fakes, monkeypatch) -> MailReads:  # noqa: F811
     r = MailReads(fakes)
     monkeypatch.setattr(digest, "awaiting_threads", r.awaiting_threads)
+    monkeypatch.setattr(digest, "followup_threads", r.followup_threads)
     monkeypatch.setattr(digest, "promise_tasks", r.promise_tasks)
     return r
 
@@ -143,7 +155,7 @@ class TestDarkUntilListed:
         p = shell.REGISTRY["email_followups"]
         assert (p.gated, p.needs, p.features, p.app, p.handled, p.permission, p.admin) == (
             True, False, ("email",), "email", None, None, False)
-        assert p.kinds == frozenset(MAIL_KINDS)
+        assert p.kinds == frozenset((*MAIL_KINDS, "followup_offer"))
         assert shell.source_app("email_followups") == "email"
 
     def test_with_the_list_empty_no_read_runs_and_no_byte_changes(self, mail, monkeypatch):
@@ -456,6 +468,140 @@ class TestTheSourceOfACard:
         assert "source" not in cards["email:a-1:th-2"]
 
 
+# ── PW-1 (proactive_agent.md §13.6): the drafted follow-up and the offer ────
+
+#: An act that would send mail from the card. PW-1 holds the card to none:
+#: the email app's own Send sends, after the member's tap (D124.2).
+SEND_ACTS = {"send", "send_draft", "send-draft", "reply", "send_email"}
+
+DRAFT_TEXT = ("Dear Mr Rao, I am writing to check whether you had a chance to look "
+              "at our quote QT-0139 for the two tool holders.")
+
+
+def _drafted(r: MailReads, thread_id: str = "th-wait", draft_id: str = "d-wait",
+             text: str | None = DRAFT_TEXT) -> dict:
+    row = _thread(thread_id, f"m-{thread_id}", "Quote QT-0139", r.now - timedelta(days=4))
+    row.update(draft_id=draft_id, draft_text=text)
+    return row
+
+
+class TestTheDraftedFollowUp:
+    """Done-when of PW-1: a thread with a follow-up draft gives ONE card that
+    shows the draft, its one act opens the draft, and no act sends."""
+
+    @pytest.fixture()
+    def answer(self, mail, monkeypatch):
+        _list(monkeypatch, "email_followups")
+        mail.threads["a-mine"] = [_drafted(mail)]
+        self.mail = mail
+        return run_feed(member(*FULL))
+
+    def test_one_card_carries_the_draft_and_no_send_act(self, answer):
+        cards = [c for c in answer["cards"] if c["signal_id"] == "email:a-mine:th-wait"]
+        assert len(cards) == 1
+        c = cards[0]
+        assert (c["kind"], c["why_key"], c["group"]) == ("no_answer", "no_answer_draft",
+                                                        "needs_you")
+        assert c["facts"]["draft"] == DRAFT_TEXT
+        assert c["facts"]["draft_id"] == "d-wait"
+        assert c["why"].endswith(" A follow-up draft is ready.")
+        # The one act is a LINK to the draft in the email app. No act runs in
+        # the card, and none sends.
+        assert c["acts"] == [{"id": "review-send", "label": "Review and send", "class": "A",
+                              "way": "open", "href": "/email?email=d-wait&account=a-mine"}]
+        assert all(a["way"] == "open" for a in c["acts"])
+        assert not {a["id"] for a in c["acts"]} & SEND_ACTS
+        assert not any((a.get("act") or "") in SEND_ACTS for a in c["acts"])
+
+    def test_the_draft_is_no_state_fact(self, answer):
+        """A draft that arrives does not move the state fingerprint, so the
+        card keeps its life (``state.STATE_FACTS``)."""
+        from gateway.routes.shell import state
+
+        assert "draft" not in state.STATE_FACTS and "draft_id" not in state.STATE_FACTS
+
+    def test_a_thread_with_no_draft_keeps_follow_up(self, mail, monkeypatch):
+        _list(monkeypatch, "email_followups")
+        mail.threads["a-mine"] = [_drafted(mail, draft_id=None, text=None)]
+        c = card(run_feed(member(*FULL)), "email:a-mine:th-wait")
+        assert c["why_key"] == "no_answer"
+        assert "draft" not in c["facts"]
+        assert [a["id"] for a in c["acts"]] == ["follow-up"]
+
+    def test_a_draft_with_no_text_keeps_follow_up(self, mail, monkeypatch):
+        _list(monkeypatch, "email_followups")
+        mail.threads["a-mine"] = [_drafted(mail, text="")]
+        c = card(run_feed(member(*FULL)), "email:a-mine:th-wait")
+        assert [a["id"] for a in c["acts"]] == ["follow-up"]
+
+
+class TestTheOffer:
+    """Done-when of PW-1: a mailbox with drafts off sees the offer once,
+    with its cost. The client half (the tap, both settings and Undo) is
+    ``followUpOffer.test.ts``."""
+
+    def _run(self, mail, monkeypatch, **offers):
+        _list(monkeypatch, "email_followups")
+        _seed(mail)
+        mail.offers.update(offers)
+        return run_feed(member(*FULL))
+
+    def test_drafts_off_gives_one_offer_with_its_cost(self, mail, monkeypatch):
+        answer = self._run(mail, monkeypatch, **{"a-mine": {"waiting": 6, "wait_days": 3}})
+        c = card(answer, "email:a-mine:followup-offer")
+        assert (c["kind"], c["app"], c["group"], c["why_key"], c["source"]) == (
+            "followup_offer", "email", "ready", "followup_offer", "email_followups")
+        assert c["acts"] == [{"id": "follow-up-drafts", "label": "Draft follow-ups for me",
+                              "class": "A", "way": "tap", "act": "follow_up_drafts",
+                              "act_ref": "a-mine"}]
+        assert c["facts"] == {"account": "a-mine", "waiting": 6, "wait_days": 3}
+        # The cost before the tap: how many drafts, and that each uses credits.
+        assert c["why"] == ("6 mails that you sent wait for an answer. Mira can draft a "
+                            "follow-up after 3 business days, and you send it. That is "
+                            "about 6 drafts now, and each draft uses your AI credits.")
+        assert c["score"] == feed_rank.BASE["followup_offer"]
+
+    def test_drafts_on_gives_no_offer(self, mail, monkeypatch):
+        answer = self._run(mail, monkeypatch)
+        assert not [c for c in answer["cards"] if c["kind"] == "followup_offer"]
+
+    def test_one_offer_for_two_mailboxes(self, mail, monkeypatch):
+        mail.f.accounts[ME] = [*mail.f.accounts[ME], {"id": "a-two", "in_all_inboxes": True}]
+        mail.threads["a-two"] = [_thread("th-two", "m-two", "Two", mail.now - timedelta(days=5))]
+        answer = self._run(mail, monkeypatch, **{"a-mine": {"waiting": 1, "wait_days": 5},
+                                                 "a-two": {"waiting": 2, "wait_days": 3}})
+        offers = [c for c in answer["cards"] if c["kind"] == "followup_offer"]
+        assert [c["signal_id"] for c in offers] == ["email:a-mine:followup-offer"]
+        assert offers[0]["why"].startswith("1 mail that you sent waits for an answer.")
+        assert "after 5 business days" in offers[0]["why"]
+
+    def test_a_separate_mailbox_gets_no_offer(self, mail, monkeypatch):
+        answer = self._run(mail, monkeypatch, **{"a-separate": {"waiting": 1, "wait_days": 3}})
+        assert not [c for c in answer["cards"] if c["kind"] == "followup_offer"]
+        assert {a for _n, a, _k in mail.calls} == {"a-mine"}
+
+    def test_the_cap_of_the_source_never_cuts_the_offer(self, mail, monkeypatch):
+        _list(monkeypatch, "email_followups")
+        mail.threads["a-mine"] = [_thread(f"th-{n:02d}", f"m-{n:02d}", f"T {n}",
+                                          mail.now - timedelta(days=4 + n)) for n in range(16)]
+        mail.offers["a-mine"] = {"waiting": 16, "wait_days": 3}
+        found = _bound(lambda: feed._email_followups(member(*FULL)))
+        signals = found.signals()
+        assert found.capped is True
+        assert len(signals) == shell.PER_APP
+        assert signals[0].kind == "followup_offer"
+
+    def test_the_offer_reaches_nobody_and_its_dismiss_holds(self):
+        from gateway.reach.classes import REACH_CLASS
+        from gateway.routes.shell import state
+
+        assert REACH_CLASS["followup_offer"] == "none"
+        one = feed._followup_offer_signal("a-1", {"waiting": 3, "wait_days": 3})
+        two = feed._followup_offer_signal("a-1", {"waiting": 9, "wait_days": 5})
+        # No state fact: a dismissed offer stays dismissed as the count moves.
+        assert state.state_fp(one.signal_id, one.facts) == state.state_fp(two.signal_id, two.facts)
+
+
 # ── done-when 10: 1 session, plus 2 for each mailbox ────────────────────────
 
 
@@ -481,9 +627,13 @@ class _Recorder:
     the SQL to what ``fetchone`` and ``fetchall`` give."""
 
     def __init__(self, *, owner: bool = True, settings: object = None, threads=(),
-                 fail: str | None = None) -> None:
+                 fail: str | None = None, manage: bool = True, waiting: int = 0) -> None:
         self.sql: list[tuple[str, dict]] = []
         self.owner = owner
+        #: PW-1: the answer of the second owner check (``manage``).
+        self.manage = manage
+        self.waiting = waiting
+        self.checks = 0
         self.settings = settings
         self.threads = list(threads)
         self.fail = fail
@@ -501,7 +651,11 @@ class _Recorder:
             raise DB_DOWN
         r = MagicMock()
         if sql.startswith("SELECT 1 FROM email_accounts"):
-            r.fetchone.return_value = (1,) if self.owner else None
+            self.checks += 1
+            ok = self.owner if self.checks == 1 else self.manage
+            r.fetchone.return_value = (1,) if ok else None
+        elif sql.startswith("SELECT COUNT(*) FROM email_thread_status ts"):
+            r.scalar.return_value = self.waiting
         elif sql.startswith("SELECT user_id FROM email_accounts"):
             r.fetchone.return_value = SimpleNamespace(user_id=ME)
         elif "FROM email_assistant_settings" in sql:
@@ -583,6 +737,82 @@ class TestAwaitingThreads:
         with pytest.raises(OperationalError):
             asyncio.run(digest.awaiting_threads(member("email"), "acc-1", 16,
                                                 after=self.NOW, before=self.NOW))
+
+
+class TestFollowupThreads:
+    """PW-1: ``digest.followup_threads``, the one read of a mailbox for the
+    ``no_answer`` cards and the offer."""
+
+    NOW = datetime(2026, 10, 15, 9, 0, tzinfo=ZoneInfo("UTC"))
+    ROW = SimpleNamespace(
+        thread_id="th-1", last_message_id="m-1", subject="Quote", from_name=None,
+        from_email=None, to_name="Ravi Rao", to_email="ravi@x.example", high=False,
+        is_read=True, age_days=4, last_at=datetime(2026, 10, 10, tzinfo=ZoneInfo("UTC")),
+        draft_id="d-1", draft_body="Hello Ravi, any news on the quote?\n\nOn Mon, X wrote:\n> old",
+        draft_snippet=None)
+
+    def _run(self, monkeypatch, **kw):
+        s = _wrapped(monkeypatch, _Recorder(**kw))
+        out = asyncio.run(digest.followup_threads(member("email"), "acc-1", 16,
+                                                  after=self.NOW - timedelta(days=30)))
+        return s, out
+
+    def test_the_owner_check_runs_first_and_refuses(self, monkeypatch):
+        s = _wrapped(monkeypatch, _Recorder(owner=False))
+        with pytest.raises(HTTPException) as err:
+            asyncio.run(digest.followup_threads(member("email"), "acc-x", 16, after=self.NOW))
+        assert err.value.status_code == 404
+        [(sql, params)] = s.sql
+        assert sql.startswith("SELECT 1 FROM email_accounts WHERE id = :id AND user_id = :uid")
+        assert TENANT in sql and params == {"id": "acc-x", "uid": ME}
+
+    def test_the_rows_carry_the_draft_with_no_quoted_chain(self, monkeypatch):
+        s, out = self._run(monkeypatch, threads=[self.ROW], waiting=7,
+                           settings=SimpleNamespace(follow_up_awaiting_days=0,
+                                                    follow_up_auto_draft=False))
+        [thread] = out["threads"]
+        assert (thread["draft_id"], thread["draft_text"]) == (
+            "d-1", "Hello Ravi, any news on the quote?")
+        [(sql, _p)] = [x for x in s.sql if x[0].startswith("SELECT ts.thread_id")]
+        assert "LEFT JOIN LATERAL" in sql
+        assert "LOWER(COALESCE(d.folder, '')) IN ('drafts', 'draft')" in sql
+        assert f"AND d.{TENANT}" in sql and f"AND ts.{TENANT}" in sql
+        [(settings_sql, _q)] = [x for x in s.sql if "email_assistant_settings" in x[0]]
+        assert settings_sql.startswith(
+            "SELECT follow_up_awaiting_days, follow_up_auto_draft FROM email_assistant_settings")
+        assert TENANT in settings_sql
+        # Drafts off, a thread waits, the member manages the mailbox: the offer.
+        assert out["auto_draft"] is False
+        assert out["offer"] == {"waiting": 7, "wait_days": 3}
+        [(count_sql, _c)] = [x for x in s.sql if x[0].startswith("SELECT COUNT(*)")]
+        assert f"AND ts.{TENANT}" in count_sql
+        # Two owner checks: read first, then manage. Both name the tenant.
+        checks = [x for x in s.sql if x[0].startswith("SELECT 1 FROM email_accounts")]
+        assert len(checks) == 2 and all(TENANT in c[0] for c in checks)
+
+    def test_the_offer_keeps_the_members_own_wait(self, monkeypatch):
+        _s, out = self._run(monkeypatch, threads=[self.ROW], waiting=1,
+                            settings=SimpleNamespace(follow_up_awaiting_days=5,
+                                                     follow_up_auto_draft=False))
+        assert out["offer"] == {"waiting": 1, "wait_days": 5}
+
+    @pytest.mark.parametrize("kw", [
+        {"settings": SimpleNamespace(follow_up_awaiting_days=3, follow_up_auto_draft=True),
+         "threads": [ROW]},
+        {"settings": None, "threads": []},
+        {"settings": None, "threads": [ROW], "manage": False},
+    ], ids=["drafts-on", "nothing-waits", "no-manage-shared"])
+    def test_no_offer(self, monkeypatch, kw):
+        s, out = self._run(monkeypatch, **kw)
+        assert out["offer"] is None
+        assert not [x for x in s.sql if x[0].startswith("SELECT COUNT(*)")]
+
+    def test_a_draft_with_no_text_gives_none(self):
+        row = SimpleNamespace(draft_id="d-2", draft_body="  ", draft_snippet="")
+        assert digest._draft_of(row) == {"draft_id": None, "draft_text": None}
+        long = SimpleNamespace(draft_id="d-3", draft_body="word " * 200, draft_snippet=None)
+        text = digest._draft_of(long)["draft_text"]
+        assert len(text) <= digest.DRAFT_PREVIEW_CHARS + 1 and text.endswith("…")
 
 
 class _CommitmentSeam:
@@ -668,6 +898,7 @@ def test_a_feed_member_other_than_me_reads_only_their_own(fakes, monkeypatch):  
     """The fakes answer by the member they are handed, as the real reads do."""
     r = MailReads(fakes)
     monkeypatch.setattr(digest, "awaiting_threads", r.awaiting_threads)
+    monkeypatch.setattr(digest, "followup_threads", r.followup_threads)
     monkeypatch.setattr(digest, "promise_tasks", r.promise_tasks)
     _list(monkeypatch, "email_followups")
     _seed(r)
