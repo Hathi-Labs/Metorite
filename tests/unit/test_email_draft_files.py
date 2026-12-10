@@ -48,7 +48,7 @@ def _files(monkeypatch, rows: list[Any], texts: dict[str, Any] | None = None,
     async def list_files(db, mid):
         return rows
 
-    async def read_text(aid, user):
+    async def read_text(aid, user, **_kw):
         read.append(aid)
         if aid in slow:
             await asyncio.sleep(5)
@@ -444,3 +444,70 @@ async def test_a_file_reads_on_past_one_page(monkeypatch) -> None:
     got = await df._read_text("a1", USER)
     assert calls == [0, 48_000]
     assert len(got.text) == 96_000 and got.truncated is True
+
+
+async def test_a_rule_draft_keeps_the_old_file_caps(monkeypatch) -> None:
+    """Cost guard: a rule draft (an outside sender sets the size) reads
+    10,000 characters a file and 30,000 in all. Mutation: pass no caps."""
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.email.automation import actions
+
+    seen: list[Any] = []
+
+    async def load(db, mid, user, **kw):
+        seen.append(kw)
+        return df.DraftFiles()
+
+    monkeypatch.setattr(df, "load_draft_files", load)
+    token = bind_tenant("00000000-0000-4000-8000-0000000000b2")
+    try:
+        await actions._rule_draft_files(object(), "m1", "dana@fracktal.test")
+    finally:
+        release_tenant(token)
+    assert (seen[0]["max_file_chars"], seen[0]["max_total_chars"]) == (10_000, 30_000)
+
+
+async def test_the_file_caps_cut_each_file_and_the_total(monkeypatch) -> None:
+    _files(monkeypatch, [_row("a.pdf", "application/pdf", aid="a1"),
+                         _row("b.pdf", "application/pdf", aid="b1"),
+                         _row("c.pdf", "application/pdf", aid="c1"),
+                         _row("d.pdf", "application/pdf", aid="d1")],
+           {k: SimpleNamespace(text="x" * 20_000, kind="pdf", truncated=False)
+            for k in ("a1", "b1", "c1", "d1")})
+    got = await df.load_draft_files(object(), "m1", USER, vision=False,
+                                    max_file_chars=10_000, max_total_chars=30_000)
+    assert [len(t) for _n, t, _c in got.texts] == [10_000, 10_000, 10_000]
+    assert [w for _n, w in got.unread] == [df.UNREAD_LIMIT]
+
+
+async def test_the_rule_draft_thread_cap_is_the_old_one(monkeypatch) -> None:
+    from gateway.routes.email.automation import drafting
+
+    assert drafting._RULE_THREAD_MAX_CHARS == 60_000
+    thread = "\n\n---\n\n".join(f"From: P{k:02d}\n" + "m" * 5000 for k in range(1, 41))
+    tail = drafting._thread_tail(thread, drafting._RULE_THREAD_MAX_CHARS)
+    assert len(tail) <= 60_000 and "From: P40" in tail
+    assert len(drafting._thread_tail(thread)) == len(thread)
+
+
+async def test_a_later_page_that_fails_keeps_the_pages_read(monkeypatch) -> None:
+    """Task 5890: page 2 raises, so the file reads in part, never as unread.
+    Mutation: let the error out of ``_read_text``."""
+    import gateway.routes.email.transport.attachments as at
+
+    async def fake(aid, user, ocr=False, offset=0):
+        if offset:
+            raise RuntimeError("redis down")
+        return SimpleNamespace(text="a" * 48_000, kind="txt", truncated=True,
+                               next_offset=48_000)
+
+    monkeypatch.setattr(at, "attachment_text", fake)
+    got = await df._read_text("a1", USER)
+    assert len(got.text) == 48_000 and got.truncated is True
+
+    async def list_files(db, mid):
+        return [_row("a.txt", "text/plain", aid="a1")]
+
+    monkeypatch.setattr(df, "_list_files", list_files)
+    out = await df.load_draft_files(object(), "m1", USER, vision=False)
+    assert out.texts and out.texts[0][2] is True and out.unread == []

@@ -44,6 +44,10 @@ MAX_FILES = 6
 MAX_FILE_CHARS = 60_000
 #: The characters of all files together.
 MAX_TOTAL_CHARS = 200_000
+#: The caps of a RULE draft (an outside sender sets the size of the mail and
+#: no member waits or pays by choice), as before task 5890.
+RULE_FILE_CHARS = 10_000
+RULE_TOTAL_CHARS = 30_000
 #: The seconds that all reads of one draft may take. The reply card waits
 #: for them, then for the drafter, inside the 60 s of ``compose_reply``.
 READ_BUDGET_S = 10.0
@@ -162,7 +166,8 @@ async def _list_files(db: Any, message_id: str) -> list[Any]:
         return []
 
 
-async def _read_text(aid: str, user: UserContext) -> Any:
+async def _read_text(aid: str, user: UserContext, *,
+                     max_chars: int = MAX_FILE_CHARS) -> Any:
     """The text of one file, with NO OCR (WS-67 OA-3 fix round 2).
 
     The drafter reads up to six files inside one budget of 8 to 20 s
@@ -182,17 +187,22 @@ async def _read_text(aid: str, user: UserContext) -> Any:
     # read on while the file has more and the room is not full (task 5890).
     text = str(getattr(first, "text", "") or "")
     last = first
-    while (len(text) < MAX_FILE_CHARS and getattr(last, "next_offset", None)
+    partial = False
+    while (len(text) < max_chars and getattr(last, "next_offset", None)
            and isinstance(last.next_offset, int)):
-        last = await attachment_text(aid, user, ocr=False, offset=last.next_offset)
+        try:
+            last = await attachment_text(aid, user, ocr=False, offset=last.next_offset)
+        except Exception:  # noqa: BLE001 - keep the pages already read
+            partial = True
+            break
         more = str(getattr(last, "text", "") or "")
         if not more:
             break
         text += more
-    if last is first:
+    if last is first and not partial:
         return first
     return SimpleNamespace(text=text, kind=getattr(first, "kind", ""),
-                           truncated=bool(getattr(last, "truncated", False)))
+                           truncated=partial or bool(getattr(last, "truncated", False)))
 
 
 async def _read_image(aid: str, user: UserContext, mime: str) -> str | None:
@@ -212,6 +222,7 @@ async def _read_image(aid: str, user: UserContext, mime: str) -> str | None:
 async def load_draft_files(
     db: Any, message_id: str, user: UserContext | None, *,
     budget_s: float = READ_BUDGET_S, vision: bool | None = None,
+    max_file_chars: int = MAX_FILE_CHARS, max_total_chars: int = MAX_TOTAL_CHARS,
 ) -> DraftFiles:
     """Read the files of *message_id* for the drafter, within *budget_s*.
 
@@ -267,7 +278,9 @@ async def load_draft_files(
                 else:
                     out.unread.append((name, UNREAD_IMAGE))
                 continue
-            answer = await asyncio.wait_for(_read_text(aid, user), timeout=left)
+            reading = (_read_text(aid, user) if max_file_chars == MAX_FILE_CHARS
+                       else _read_text(aid, user, max_chars=max_file_chars))
+            answer = await asyncio.wait_for(reading, timeout=left)
         except TimeoutError:
             out.unread.append((name, UNREAD_SLOW))
             continue
@@ -281,7 +294,7 @@ async def load_draft_files(
             why = {"no_text": UNREAD_NO_TEXT, "busy": UNREAD_BUSY}.get(kind, UNREAD_KIND)
             out.unread.append((name, why))
             continue
-        room = min(MAX_FILE_CHARS, MAX_TOTAL_CHARS - total)
+        room = min(max_file_chars, max_total_chars - total)
         if room <= 0:
             out.unread.append((name, UNREAD_LIMIT))
             continue

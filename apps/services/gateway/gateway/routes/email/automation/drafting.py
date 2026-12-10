@@ -175,6 +175,8 @@ def _normalize_text(s: str) -> str:
 # safety net against pathological multi-MB bodies, not the normal limiter.
 _DRAFT_BODY_MAX_CHARS = 100_000     # the message being replied to (~25k tokens)
 _DRAFT_THREAD_MAX_CHARS = 240_000   # the whole prior thread, joined (~60k tokens)
+#: The thread cap of a RULE draft, as before task 5890 (an outside sender sets the size).
+_RULE_THREAD_MAX_CHARS = 60_000
 _THREAD_MSG_MAX_CHARS = 12_000      # per earlier message in the thread
 _THREAD_MSG_LIMIT = 20              # how many earlier messages to include
 
@@ -1296,7 +1298,8 @@ async def _llm_draft_reply(
         # of the one user message, where the latest mail sits.
         parts = DraftParts(
             latest=(email.get("body", "") or "")[:_DRAFT_BODY_MAX_CHARS],
-            thread=_thread_tail(thread),
+            thread=_thread_tail(thread, _RULE_THREAD_MAX_CHARS if email.get("_rule_draft")
+                                else _DRAFT_THREAD_MAX_CHARS),
             files=list(files.texts) if isinstance(files, DraftFiles) else [],
             memories=memories[:2000], examples=examples[:2500], voice=voice[:2500])
         # The tier by the size of the mail (owner, 2026-10-22): a long thread
