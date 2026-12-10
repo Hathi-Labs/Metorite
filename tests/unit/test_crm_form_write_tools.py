@@ -1831,3 +1831,162 @@ def test_the_kinds_and_keys_of_the_tool_are_those_of_the_server() -> None:
         assert f'"kind": "{kind}"' in " ".join(doc.split()), kind
     for page in (_PAGE, {"parts": [{"kind": "form"}, _QUOTE]}):
         assert form_landing.stored(form_landing.Landing.model_validate(page)) == page
+
+
+# ── 16. A picture of a landing page (WF-4 LP-3, task 5900) ──────────────────
+
+_PIC_ID = "9a7d1c20-31b4-4f0a-8d55-6e2f10c4b7aa"
+_JPEG = b"\xff\xd8\xff\xe0" + b"j" * 40
+_PHOTO = {"kind": "picture", "file": "printer.jpg", "alt": "The NL-1200 in a workshop",
+          "caption": "Our largest printer"}
+_STORED_PIC = {**{k: v for k, v in _PHOTO.items() if k != "file"}, "id": _PIC_ID}
+_PIC_PAGE = {"parts": [_PHOTO, {"kind": "form"}]}
+
+
+@pytest.fixture()
+def folder(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
+    """The files of this chat. The reads of it are in ``folder["reads"]``."""
+    import acb_skills.attachment_tools as attachment_tools
+
+    files: dict[str, Any] = {"printer.jpg": _JPEG, "reads": []}
+
+    async def read(name: str) -> tuple[str, bytes] | str:
+        files["reads"].append(name)
+        held = files.get(name)
+        if not isinstance(held, bytes):
+            return f"No file named {name} was attached in this chat. Files attached here: none."
+        return name, held
+
+    monkeypatch.setattr(attachment_tools, "read_attachment_bytes", read)
+    return files
+
+
+def _upload_gateway(monkeypatch: Any, status: str = "draft", *, upload: Any = None,
+                    **over: Any) -> list[dict]:
+    base = _with_form(status, **over)
+    return _landing_gateway(monkeypatch, lambda call: (
+        (upload or (201, {"id": _PIC_ID, "width": 64, "height": 48, "bytes": 44}))
+        if call["path"] == "/crm/forms/pictures" else base(call)))
+
+
+async def test_a_photo_of_the_chat_goes_into_a_draft_with_no_card(
+    folder, monkeypatch, page_calls,
+) -> None:
+    """The member says "add this photo to the landing page". The file goes to the
+    server once, and the page names the id that the server gave. Mutation: send
+    the file name on -> red."""
+    import base64
+
+    cards = approve(monkeypatch)
+    calls = _upload_gateway(monkeypatch)
+    with _chat():
+        await _M.crm_create_form("Launch", _FIELDS, landing=_PIC_PAGE)
+    up, save = writes(calls)
+    assert (up["method"], up["path"]) == ("POST", "/crm/forms/pictures")
+    assert up["json"] == {"data": base64.b64encode(_JPEG).decode()}
+    want = {"parts": [_STORED_PIC, {"kind": "form"}]}
+    assert save["json"]["landing"] == want and cards == [] and folder["reads"] == ["printer.jpg"]
+    # The same file twice goes once. A stored picture keeps its id and is not read.
+    folder["reads"].clear()
+    old = {"parts": [_STORED_PIC, {"kind": "form"}]}
+    calls = _upload_gateway(monkeypatch, landing=old)
+    more = {"parts": [_STORED_PIC, _PHOTO, {**_PHOTO, "alt": "Again"}, {"kind": "form"}]}
+    with _chat():
+        out = await _M.crm_update_form(FORM_ID, {"landing": more, "version": 3})
+    assert [c["path"] for c in writes(calls)] == ["/crm/forms/pictures", f"/crm/forms/{FORM_ID}"]
+    sent = writes(calls)[1]["json"]["landing"]["parts"]
+    assert [p.get("id") for p in sent] == [_PIC_ID] * 3 + [None] and not any("file" in p for p in sent)
+    assert folder["reads"] == ["printer.jpg"] and cards == []
+    assert "added landing part 2, a picture" in out
+
+
+async def test_a_file_that_is_no_picture_of_this_chat_writes_nothing(folder, monkeypatch) -> None:
+    """The words come before a card and before a write."""
+    cards = approve(monkeypatch)
+    calls = _upload_gateway(monkeypatch, "live")
+    folder["notes.pdf"], folder["big.jpg"] = b"%PDF-1.7", _JPEG + b"x" * _M._PICTURE_BYTES
+    for name, words in (("../secret.jpg", "No file named"), ("gone.jpg", "No file named"),
+                        ("notes.pdf", "not a picture that a page can show"),
+                        ("big.jpg", "larger than 5 MB")):
+        page = {"parts": [{**_PHOTO, "file": name}, {"kind": "form"}]}
+        with _chat():
+            for out in (await _M.crm_create_form("Launch", _FIELDS, landing=page),
+                        await _M.crm_update_form(FORM_ID, {"landing": page, "version": 3})):
+                assert out.startswith("Nothing was changed.") and words in out, out
+    assert cards == [] and writes(calls) == []
+
+
+async def test_nothing_goes_up_before_a_yes(folder, monkeypatch) -> None:
+    """A live form asks, and its card names the file and what it shows. A no
+    sends no byte. Mutation: upload before the gate -> red."""
+    cards = deny(monkeypatch)
+    calls = _upload_gateway(monkeypatch, "live", landing=_PAGE)
+    page = {"parts": [*_PAGE["parts"], _PHOTO]}
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"landing": page, "version": 3})
+    assert ("added landing part 4, a picture «printer.jpg» «The NL-1200 in a workshop» "
+            "«Our largest printer»") in _card_text(cards[0])
+    # A chat that holds outside text asks for a draft too.
+    with _chat(no_egress=True):
+        await _M.crm_create_form("Launch", _FIELDS, landing=_PIC_PAGE)
+    assert "a picture «printer.jpg»" in _card_text(cards[1])
+    assert writes(calls) == []
+    approve(monkeypatch)
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"landing": page, "version": 3})
+    assert [c["path"] for c in writes(calls)] == ["/crm/forms/pictures", f"/crm/forms/{FORM_ID}"]
+
+
+@pytest.mark.parametrize(("status", "code"), [
+    (413, "picture_too_large"), (422, "picture_invalid"), (503, "picture_busy"),
+    (409, "pictures_full")])
+async def test_a_refusal_of_the_upload_saves_no_form(status: int, code: str, folder,
+                                                     monkeypatch) -> None:
+    approve(monkeypatch)
+    calls = _upload_gateway(monkeypatch, upload=(status, {"detail": {"code": code, "message": "x"}}))
+    with _chat():
+        for out in (await _M.crm_create_form("Launch", _FIELDS, landing=_PIC_PAGE),
+                    await _M.crm_update_form(FORM_ID, {"landing": _PIC_PAGE, "version": 3})):
+            assert _M._FORM_CODE_WORDS[code] in out, out
+    assert {c["path"] for c in writes(calls)} == {"/crm/forms/pictures"}
+
+
+async def test_the_publish_card_names_a_picture_and_its_words(monkeypatch) -> None:
+    """A card cannot show a picture, so it says what the picture shows and
+    where to look at it. An id shows nothing to a person. Mutation: drop the
+    line -> red."""
+    cards = approve(monkeypatch)
+    page = {"parts": [_STORED_PIC, {"kind": "form"}, {**_STORED_PIC, "id": "x", "alt": "Odd"}]}
+    _landing_gateway(monkeypatch, _with_form(landing=page))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    shown = _card_text(cards[0])
+    assert ("field Page part 1: a picture «The NL-1200 in a workshop» «Our largest printer»\n" in shown)
+    assert "field Pictures: This card cannot show a picture. Look at the page in the editor" in shown
+    assert FORM_ID in shown and _PIC_ID not in shown
+    assert "a picture «Odd»" in shown and "other key «id» «x»" in shown, "an odd id shows"
+    _landing_gateway(monkeypatch, _with_form(landing=_PAGE))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    assert "field Pictures" not in _card_text(cards[1])
+
+
+def test_the_tools_teach_a_picture_of_the_chat() -> None:
+    from acb_skills import tool_packs
+
+    def flat(text: str) -> str:
+        return " ".join(text.split())
+
+    doc = flat(_M.crm_create_form.__doc__)
+    assert "``file`` is the name of a PNG or a JPEG that the member attached to this chat." in doc
+    assert "with the ``id`` of each picture" in flat(_M.crm_update_form.__doc__)
+    assert "goes in as a picture part, by its file name" in flat(tool_packs.rules_for("crm-forms"))
+    assert "by its file name" in flat(
+        (REPO / "apps/agents/agent-crm/instructions.md").read_text(encoding="utf-8"))
+
+
+def test_the_caps_of_the_tool_are_those_of_the_server() -> None:
+    from gateway.routes.crm import form_pictures
+
+    assert _M._PICTURE_BYTES == form_pictures.UPLOAD_MAX
+    assert set(_M._PICTURE_MAGIC) == set(form_pictures._MAGIC.values())

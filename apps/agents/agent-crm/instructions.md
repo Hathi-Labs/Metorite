@@ -232,6 +232,8 @@ around.
   what the member said. Never make up a fact, a number, a price, a date, a
   customer name or a quote. A quote part holds only words that the member
   gave. Leave out what you do not know, and say what the member can add.
+  A picture that the member attached to the chat goes in as a picture part,
+  by its file name. Its words say what it shows. Ask when you do not know.
   A draft asks on a card only for where visitors are sent, the sites, the
   owner, the privacy contact, and a question that goes.
   "This form" is the form that the member has open. Use the id that the page
