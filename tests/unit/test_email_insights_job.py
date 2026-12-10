@@ -518,7 +518,10 @@ class TestTheScreen:
         ("unreadable:ValueError", "try"), ("unreadable answer: x", "try"),
         ("budget", "budget"), ("cooldown", "no_call"), ("mode_off", "no_call"),
         ("no_question", "no_call"), ("build_failed:KeyError", "no_call"),
-        ("timeout", "wait"), ("unavailable", "wait"), ("HTTP 503", "wait"),
+        ("timeout", "wait"), ("HTTP 503", "wait"), ("HTTP 500", "wait"),
+        ("unavailable", "pause"), ("insufficient_credits", "pause"),
+        ("forbidden", "pause"), ("tier_unknown", "pause"), ("HTTP 429", "pause"),
+        ("ConsoleRouterUnavailable", "pause"),
     ])
     def test_each_no_answer_reason_has_one_outcome(self, reason, outcome):
         assert job._screen_outcome(reason) == outcome
@@ -551,7 +554,7 @@ class TestTheScreen:
     @pytest.mark.parametrize(("exc", "gone"), [
         (ValueError("Attachment not found"), True),
         (FileNotFoundError("x"), True),
-        (KeyError("k"), True),
+        (KeyError("k"), False),
         (TimeoutError("t"), False),
         (RuntimeError("provider down"), False),
         (ValueError("bad"), False),
@@ -575,6 +578,26 @@ class TestTheScreen:
         exc = ProviderSignInUnchecked("gmail", "probe", "HTTP 503")
         assert job._transient(exc) is True
         assert job._file_gone(exc) is False
+
+    @pytest.mark.parametrize(("status", "org"), [
+        (401, True), (402, True), (403, True), (429, True),
+        (408, False), (500, False), (503, False), (400, False),
+    ])
+    def test_a_condition_of_the_mailbox_or_the_org_runs_no_clock(self, status, org):
+        """Review of 105955bc65, P1: a sign-in, no credits or a rate limit
+        comes from the mailbox or the org, not from this mail."""
+        from acb_llm.routed import RoutedRefusal
+
+        assert job._org_wide(RoutedRefusal(status, "x")) is org
+
+    def test_a_sign_in_and_a_router_outage_are_org_wide(self):
+        from email_ingestion.providers.base import ProviderSignInUnchecked
+
+        class ConsoleRouterUnavailable(Exception):
+            pass
+        assert job._org_wide(ProviderSignInUnchecked("gmail", "probe", "HTTP 503"))
+        assert job._org_wide(ConsoleRouterUnavailable())
+        assert not job._org_wide(TimeoutError("t"))
 
     def test_a_name_that_passes_with_time(self):
         class RefreshError(Exception):
@@ -1083,6 +1106,34 @@ class TestTheFiles:
             assert stats.busy == 0 and stats.busy_ids == set()
             assert len(model.screens) == 1
             assert row.insights_at is not None and row.insights_tries == 0
+        finally:
+            _purge(p.admin_engine, tag)
+
+    @pytest.mark.parametrize("status", [401, 402])
+    async def test_a_long_disconnect_or_no_credits_uses_no_try(
+        self, promoted, app_engine, ready, monkeypatch, status,  # noqa: F811
+    ):
+        """Review of 105955bc65, P1: a mailbox that stays disconnected (401)
+        or an org with no credits (402) for days loses no try and no fact."""
+        from fastapi import HTTPException
+
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        self._file(p.admin_engine, org=p.org_a, mid=mid)
+
+        async def _out(*_a, **_k):
+            raise HTTPException(status_code=status, detail="x")
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _out)
+        try:
+            for _ in range(job.MAX_TRIES + 1):
+                _age_busy(p.admin_engine, mid, job.BUSY_LIMIT_HOURS + 1)
+                async with _as_app(p, p.org_a):
+                    await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
+            assert model.screens == [] and model.calls == []
         finally:
             _purge(p.admin_engine, tag)
 
