@@ -1675,8 +1675,11 @@ def test_r8_the_21st_staged_file_is_429_and_an_old_one_does_not_count(world, upl
 
 
 def _waiters(world: Any) -> int:
-    """The locks of this database that some session waits for now."""
-    return int(_admin(world, "SELECT count(*) FROM pg_locks WHERE NOT granted")[0][0])
+    """The sessions of this database that wait for a lock now. The scratch server
+    holds the databases of other test workers too."""
+    return int(_admin(world, "SELECT count(*) FROM pg_stat_activity "
+                             "WHERE wait_event_type = 'Lock' "
+                             "AND datname = current_database()")[0][0])
 
 
 def test_r8_an_upload_that_waits_for_the_apps_row_holds_no_org_lock(world, uploads) -> None:
