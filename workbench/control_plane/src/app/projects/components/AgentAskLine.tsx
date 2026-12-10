@@ -20,7 +20,7 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Input";
 
-import { type BlockPlace, chooseStart, instructionOf, readLastPlace, writeLastPlace } from "../lib/agentBlock";
+import { type BlockPlace, chooseStart, instructionOf, readLastPlace, startKey, writeLastPlace } from "../lib/agentBlock";
 import { BLOCK_COPY, STARTERS } from "../lib/agentBlockCopy";
 import { type AgentStartResult, newIdempotencyKey } from "../lib/agentRuns";
 import { CONNECT_AGENT_HREF, MAX_INSTRUCTION, startFailure } from "../lib/askAgent";
@@ -52,6 +52,8 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
   const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const line = useRef<HTMLDivElement | null>(null);
+  /** The key of the last start that did not finish, for a retry of the same words. */
+  const attempt = useRef<{ sig: string; key: string } | null>(null);
 
   // No place at all: one line, with the link to connect one.
   if (places.length === 0) {
@@ -75,11 +77,13 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
     setError(null);
     try {
       const body = instructionOf(text).slice(0, MAX_INSTRUCTION);
+      attempt.current = startKey(attempt.current, place.id, body, newIdempotencyKey);
       const result = await agentRunsApi.start(taskId, {
         connection_id: place.id,
         body,
-        idempotency_key: newIdempotencyKey(),
+        idempotency_key: attempt.current.key,
       });
+      attempt.current = null;
       writeLastPlace(email, projectId, place.id);
       setText("");
       onStarted(result);

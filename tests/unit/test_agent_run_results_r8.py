@@ -81,33 +81,33 @@ def _key() -> str:
     return secrets.token_urlsafe(16)
 
 
-def _file(w: Any, task: str, name: str, at: str) -> str:
+def _file(w: Any, task: str, name: str, at: str, by: str = ALICE) -> str:
     """One attachment row and its join, the join stamped at the SQL time *at*."""
     with w.p.admin_engine.begin() as c:
         aid = str(c.execute(text(
             "INSERT INTO attachments (user_id, name, mime, size_bytes, path,"
             " organization_id) VALUES (:u, :n, 'application/pdf', 10, :p,"
             " CAST(:o AS uuid)) RETURNING id"),
-            {"u": ALICE, "n": name, "p": f"/nowhere/{name}", "o": w.org}).scalar_one())
+            {"u": by, "n": name, "p": f"/nowhere/{name}", "o": w.org}).scalar_one())
         c.execute(text(
             "INSERT INTO pm_task_attachments (task_id, attachment_id, added_by,"
             " organization_id, created_at) VALUES (CAST(:t AS uuid),"
             " CAST(:a AS uuid), :b, CAST(:o AS uuid), " + at + ")"),
-            {"t": task, "a": aid, "b": ALICE, "o": w.org})
+            {"t": task, "a": aid, "b": by, "o": w.org})
     return aid
 
 
 def _pr(w: Any, task: str, number: int, at: str, state: str = "open",
-        checks: str = "passing") -> None:
+        checks: str = "passing", by: str = "system:github", via: str = "github") -> None:
     with w.p.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO pm_task_refs (organization_id, task_id, kind, provider, ref,"
             " url, title, state, checks_state, via, created_by, created_at)"
             " VALUES (CAST(:o AS uuid), CAST(:t AS uuid), 'pull_request', 'github',"
-            " :r, :u, 'Demo form', :s, :c, 'github', 'system:github', " + at + ")"),
+            " :r, :u, 'Demo form', :s, :c, :via, :by, " + at + ")"),
             {"o": w.org, "t": task, "r": f"acme/widgets#{number}",
              "u": f"https://github.com/acme/widgets/pull/{number}", "s": state,
-             "c": checks})
+             "c": checks, "by": by, "via": via})
 
 
 async def _run(w: Any, call: Any) -> tuple[str, str]:
@@ -125,7 +125,7 @@ class TestResults:
         async with _session(w.p) as call:
             task, run_id = await _run(w, call)
             aid = _file(w, task, "Form demo.pdf", "now()")
-            _pr(w, task, 4310, "now()")
+            _pr(w, task, 4310, "now()", by=ALICE, via="ui")
             got = await call(w.person, "GET", f"/projects/agent-runs/{run_id}", None)
         assert got.status_code == 200, got.text
         results = got.json()["run"]["results"]
@@ -156,3 +156,28 @@ class TestResults:
             got = await call(w.person, "GET", f"/projects/agent-runs/{run_id}", None)
         assert got.status_code == 200, got.text
         assert got.json()["run"]["results"]["links"] == []
+
+    async def test_another_members_file_and_link_are_no_result(self, w):
+        """D2. Only what the member of the run added shows. A link that the
+        agent's own stamp made shows too, whoever the row names."""
+        async with _session(w.p) as call:
+            task, run_id = await _run(w, call)
+            _file(w, task, "mine.pdf", "now()")
+            _file(w, task, "bobs.pdf", "now()", by="bob@results.test")
+            _pr(w, task, 4320, "now()", by="bob@results.test", via="ui")
+            _pr(w, task, 4321, "now()", by="system:github", via=R8_VIA)
+            _pr(w, task, 4322, "now()", by=ALICE, via="ui")
+            got = await call(w.person, "GET", f"/projects/agent-runs/{run_id}", None)
+        results = got.json()["run"]["results"]
+        assert [f["name"] for f in results["files"]] == ["mine.pdf"]
+        assert sorted(link["number"] for link in results["links"]) == [4321, 4322]
+
+    async def test_the_newest_rows_stay_and_read_oldest_first(self, w):
+        """D1. More rows than the bound keep the NEWEST, oldest first."""
+        async with _session(w.p) as call:
+            task, run_id = await _run(w, call)
+            for n in range(23):
+                _file(w, task, f"f{n:02d}.pdf", f"now() + interval '{n} seconds'")
+            got = await call(w.person, "GET", f"/projects/agent-runs/{run_id}", None)
+        names = [f["name"] for f in got.json()["run"]["results"]["files"]]
+        assert names == [f"f{n:02d}.pdf" for n in range(3, 23)]

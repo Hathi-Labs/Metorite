@@ -10,7 +10,7 @@
  * <machine>", with no clock.
  */
 
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -29,9 +29,13 @@ interface Props {
   onChange: () => void;
   /** The place has more than one machine to pick from. */
   canChange: boolean;
+  /** The strand line, outside the fold, or null. */
+  strand?: ReactNode;
+  /** The Details fold, or null. */
+  details?: ReactNode;
 }
 
-export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canChange }: Props) {
+export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canChange, strand = null, details = null }: Props) {
   const stalled = view.kind === "stalled";
   return (
     <AgentBlockFrame
@@ -76,6 +80,8 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canC
           </Button>
         )}
       </div>
+      {strand}
+      {details}
     </AgentBlockFrame>
   );
 }

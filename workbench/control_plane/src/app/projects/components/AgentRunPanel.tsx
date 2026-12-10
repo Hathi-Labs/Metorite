@@ -707,7 +707,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // The rare parts, behind ONE fold: who holds the task and Release, a strand,
   // the verify line, the machine and the model, the session link, the note.
   const details = (
-    <AgentBlockDetails open={Boolean(live.stranded)}>
+    <AgentBlockDetails>
       {/* The plan waits here while the agent asks: the question comes first. */}
       {asking ? <AgentRunPlan plan={live.plan} /> : null}
       {/* EA-14a: who holds the task, and the Release control. The holder
@@ -730,18 +730,6 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             ) : null}
             {live.stranded ? null : releaseControl}
           </div>
-          {live.stranded ? (
-            <div className="flex min-w-0 items-center gap-2">
-              <p
-                className="min-w-0 break-words text-warning"
-                data-agent-stranded=""
-                title="The session went quiet. Release it to give the task back."
-              >
-                {strandedLine(live.stranded)}
-              </p>
-              {releaseControl}
-            </div>
-          ) : null}
         </div>
       ) : null}
       {verifiedLine}
@@ -779,6 +767,21 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       {noteCard}
     </AgentBlockDetails>
   );
+
+  // A strand is a warning, so it stays OUTSIDE the fold, in every open state.
+  const strandNode =
+    holding && live.stranded ? (
+      <div className="flex min-w-0 items-center gap-2 text-xs" data-agent-held-by="">
+        <p
+          className="min-w-0 break-words text-warning"
+          data-agent-stranded=""
+          title="The session went quiet. Release it to give the task back."
+        >
+          {strandedLine(live.stranded)}
+        </p>
+        {releaseControl}
+      </div>
+    ) : null;
 
   const confirms = (
     <>
@@ -839,6 +842,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           onCancel={() => void stop()}
           onTryAgain={() => void startOver(false)}
           onChange={() => void startOver(true)}
+          strand={strandNode}
+          details={details}
         />
         {errorLine}
         {confirms}
@@ -935,6 +940,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             <PausedLimitChip limit={pausedLimitOf(live.paused_limit)} onTask resetsAt={live.paused_resets_at} />
           </div>
         ) : null}
+
+        {strandNode}
 
         {/* SW-64b: the agent did not read a steer in 10 minutes. */}
         <SteerNotReadLine value={live.steer_unread} />

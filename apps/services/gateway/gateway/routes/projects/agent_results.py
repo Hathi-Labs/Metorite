@@ -19,7 +19,8 @@ open run has no end, so its window stays open.
 **Visibility.** The caller of :func:`results_of` has loaded the run through
 ``_load_visible_run``, so the task is one the caller sees. Each query names the
 task of the run, and RLS binds the tenant. Each query is bounded by
-:data:`MAX_RESULTS`.
+:data:`MAX_RESULTS` and keeps the NEWEST rows, oldest first. Only rows that the
+member of the run added count.
 """
 
 from __future__ import annotations
@@ -34,28 +35,41 @@ MAX_RESULTS = 20
 #: A link that the agent adds just after its finish still counts.
 GRACE_MINUTES = 5
 
+# The NEWEST rows of the window, shown oldest first. Only what the member of the
+# run added: a file or a link of another member who worked on the task in the
+# same time is no result of this session (``added_by``, ``created_by``).
 _FILES_SQL = f"""
-SELECT a.id, a.name, a.mime, a.size_bytes, ta.added_by, ta.created_at
-  FROM pm_task_attachments ta
-  JOIN attachments a ON a.id = ta.attachment_id
- WHERE ta.task_id = CAST(:tid AS uuid)
-   AND ta.created_at >= CAST(:since AS timestamptz)
-   AND (CAST(:until AS timestamptz) IS NULL
-        OR ta.created_at <= CAST(:until AS timestamptz) + interval '{GRACE_MINUTES} minutes')
- ORDER BY ta.created_at
- LIMIT {MAX_RESULTS}
+SELECT * FROM (
+  SELECT a.id, a.name, a.mime, a.size_bytes, ta.added_by, ta.created_at
+    FROM pm_task_attachments ta
+    JOIN attachments a ON a.id = ta.attachment_id
+   WHERE ta.task_id = CAST(:tid AS uuid)
+     AND lower(ta.added_by) = lower(:member)
+     AND ta.created_at >= CAST(:since AS timestamptz)
+     AND (CAST(:until AS timestamptz) IS NULL
+          OR ta.created_at <= CAST(:until AS timestamptz) + interval '{GRACE_MINUTES} minutes')
+   ORDER BY ta.created_at DESC
+   LIMIT {MAX_RESULTS}
+) newest
+ORDER BY created_at
 """
 
+# A link is the member's by ``created_by``, or the agent's by its stamp ``via``.
 _LINKS_SQL = f"""
-SELECT r.id, r.kind, r.provider, r.ref, r.url, r.title, r.state, r.checks_state,
-       r.merged_at, r.created_at
-  FROM pm_task_refs r
- WHERE r.task_id = CAST(:tid AS uuid)
-   AND r.created_at >= CAST(:since AS timestamptz)
-   AND (CAST(:until AS timestamptz) IS NULL
-        OR r.created_at <= CAST(:until AS timestamptz) + interval '{GRACE_MINUTES} minutes')
- ORDER BY r.created_at
- LIMIT {MAX_RESULTS}
+SELECT * FROM (
+  SELECT r.id, r.kind, r.provider, r.ref, r.url, r.title, r.state, r.checks_state,
+         r.merged_at, r.created_at
+    FROM pm_task_refs r
+   WHERE r.task_id = CAST(:tid AS uuid)
+     AND (lower(r.created_by) = lower(:member)
+          OR (CAST(:via AS text) IS NOT NULL AND r.via = CAST(:via AS text)))
+     AND r.created_at >= CAST(:since AS timestamptz)
+     AND (CAST(:until AS timestamptz) IS NULL
+          OR r.created_at <= CAST(:until AS timestamptz) + interval '{GRACE_MINUTES} minutes')
+   ORDER BY r.created_at DESC
+   LIMIT {MAX_RESULTS}
+) newest
+ORDER BY created_at
 """
 
 
@@ -94,7 +108,11 @@ async def results_of(db: Any, run: Any) -> dict[str, list[dict[str, Any]]]:
     task_id = getattr(run, "task_id", None)
     if since is None or task_id is None:
         return {"files": [], "links": []}
-    params = {"tid": str(task_id), "since": since, "until": getattr(run, "ended_at", None)}
+    params = {
+        "tid": str(task_id), "since": since, "until": getattr(run, "ended_at", None),
+        "member": getattr(run, "member_email", "") or "",
+        "via": getattr(run, "client_via", None),
+    }
     files = (await db.execute(text(_FILES_SQL), params)).fetchall()
     links = (await db.execute(text(_LINKS_SQL), params)).fetchall()
     return {"files": [descriptor(r) for r in files], "links": [link_out(r) for r in links]}

@@ -108,6 +108,22 @@ export function writeLastPlace(email: string, projectId: string, id: string, sto
   }
 }
 
+/**
+ * The idempotency key of a start. A retry of the SAME words on the SAME machine
+ * (after a timeout) keeps its key, so the server never starts a second session.
+ * Another text or machine gets a new key, and so does the next start after a
+ * success (the caller drops `prev` then).
+ */
+export function startKey(
+  prev: { sig: string; key: string } | null,
+  placeId: string,
+  body: string,
+  make: () => string,
+): { sig: string; key: string } {
+  const sig = `${placeId}\u0000${body}`;
+  return prev && prev.sig === sig ? prev : { sig, key: make() };
+}
+
 /** The start body text: the member's words, or "Work on this task". */
 export function instructionOf(text: string): string {
   return cleanInstruction(text) ?? BLOCK_COPY.defaultBody;

@@ -34,6 +34,7 @@ import {
   prStateWords,
   readLastPlace,
   resultTiles,
+  startKey,
   startingView,
   summaryOf,
   tookText,
@@ -503,5 +504,39 @@ describe("the plain question (Asks state)", () => {
     const card = source("components", "AgentQuestionCard.tsx");
     expect(card).toContain("plain={plain}");
     expect(card.match(/plain=\{plain\}/g)).toHaveLength(1);
+  });
+});
+
+describe("the key of a start (D4)", () => {
+  let n = 0;
+  const make = () => `k${++n}`;
+
+  // Mutation caught: a retry after a timeout gets a new key.
+  it("keeps the key for the same words on the same machine, and changes it for anything else", () => {
+    const a = startKey(null, "p1", "Make the form", make);
+    expect(startKey(a, "p1", "Make the form", make).key).toBe(a.key);
+    expect(startKey(a, "p1", "Make the form better", make).key).not.toBe(a.key);
+    expect(startKey(a, "p2", "Make the form", make).key).not.toBe(a.key);
+  });
+
+  it("the ask line drops its key after a success and keeps it after a failure", () => {
+    const src = source("components", "AgentAskLine.tsx");
+    expect(src).toMatch(/attempt\.current = startKey\(attempt\.current, place\.id, body, newIdempotencyKey\)/);
+    expect(src).toMatch(/idempotency_key: attempt\.current\.key[\s\S]{0,80}attempt\.current = null;/);
+  });
+});
+
+describe("the open states keep the rare parts", () => {
+  it("draws the strand outside the fold, and the fold in Starting", () => {
+    const panel = source("components", "AgentRunPanel.tsx");
+    expect(panel).toContain("strand={strandNode}");
+    expect(panel).toContain("details={details}");
+    expect(panel.match(/\{strandNode\}/g)).toHaveLength(1);
+    expect(source("components", "AgentStarting.tsx")).toContain("{details}");
+  });
+
+  // D6: at 390 px only the icon shows, so the label must be on the control.
+  it("labels the icon-only Stop for a screen reader", () => {
+    expect(source("components", "AgentRunPanel.tsx")).toMatch(/aria-label="Stop agent"\s+title="Stop agent"\s+data-agent-stop/);
   });
 });
