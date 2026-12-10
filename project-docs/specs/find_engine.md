@@ -8,6 +8,9 @@ planned (§9.2). **FIND-1 is built (branch `mt-45237431-find-misses-eval`, task
 `--fixture` prints its score. **HRD-4 is built (task 2983, 2026-11-16):** the sources run at once, 4 at most, and `find_tasks` ranks by the words held on a miss. The owner accepted D-FIND-1 to D-FIND-8 as
 recommended on 2026-11-14 (task 3233, answer `30dfa0d6`, §10).
 
+**The meaning half is its own ask (task 6027, 2026-12-10).** Rung 5 no longer
+waits inside a source, so a slow embed drops no word hit (§3.1, §3.2).
+
 **HRD-18b is built (task 3226, 2026-11-16).** Behind `FIND_ORGS`, a miss of
 §3.3 (D-FIND-4) starts rung 2 and rung 3. `query_inbox` asks for the near
 spelling of a sender (`near_sender`). The Mail UI never asks.
@@ -157,6 +160,8 @@ Measured on production on 2026-11-14, over the last 3 days (task 3232):
 - One call said "Skipped: email", because the sources share one budget.
 - On 2026-11-11 the meaning half timed out on 20 of 20 searches. The embed
   limit is 0.8 s (`QUERY_EMBED_TIMEOUT_S` in `kb_index/query.py`).
+- On 2026-12-10 it timed out on 23 of 31 searches. One embed took 1.2 s on
+  average. Task 6027 gave rung 5 its own time (§3.2).
 - The median chat answer took 12 seconds, and the 90th percentile took 39
   seconds.
 
@@ -201,11 +206,11 @@ Measured on production on 2026-11-14, over the last 3 days (task 3232):
 
 | # | Rung | What it does | When it runs | Budget | `matched_by` | Slices |
 |---|---|---|---|---|---|---|
-| 1 | Exact words | Each app's own search, with the whole query. Inside one app, each word may match a different field (HRD-18a) | Always, pass 1 | 1.5 s for a source. Pass 1 ends at 2.0 s | `exact` or `words` | KR-1, HRD-4, HRD-18a |
+| 1 | Exact words | Each app's own search, with the whole query. Inside one app, each word may match a different field (HRD-18a) | Always, pass 1 | 1.5 s for a source. Pass 1 ends at 4.0 s | `exact` or `words` | KR-1, HRD-4, HRD-18a |
 | 2 | Each word | Each content word alone, against each app that answered | On a miss, pass 2 | Shares 2.5 s with rung 3 | `word` | KR-ZERO, HRD-4 |
 | 3 | Near spelling | The near names of up to 3 words, from records the member can open. Then the query again with the best spelling | On a miss, pass 2 | 0.5 s for the lookup, inside the 2.5 s | `near` | HRD-18a, HRD-18b |
 | 4 | Related records | The records that link to the best hits: the contacts and the lead of a deal, the deals of a company, the mail from and to an address, and the mail of a company's own domain (no free-mail domain, the rule of KG-5) | When a pass found a person, contact, lead, deal or company | 1.0 s, at most 3 for each hit | `related` | FIND-3, then KG-6 |
-| 5 | Meaning | The vector half of each source that has one | The embed starts at 0 s, beside rung 1. A source waits at most 0.8 s for it | 3.0 s for the embed | `meaning` | KR-ZERO, KG-3b |
+| 5 | Meaning | The vector half of each source that has one | The embed starts at 0 s, beside rung 1. The vector read of each source follows it, apart from the word hits of that source (task 6027) | 2.5 s for the embed. The rung ends at 3.5 s | `meaning` | KR-ZERO, KG-3b |
 | 6 | Past chats | The member's own chat sessions | Pass 1, when `CHAT_SEARCH_ORGS` names the org | 1.5 s, as each source of pass 1. A LOCAL `statement_timeout` of 1.6 s stops its statement | `chat` | HRD-21 |
 | 7 | Outside sources | An outside app that an admin made a find source | On a miss after pass 2, or when the member names it | 3.0 s. The answer cap rises to 8 s | `outside` | FIND-10 |
 | 8 | Honest zero | The answer says what it searched, what it tried and where else to look | Each answer with a miss | None. Code writes it | none | KR-ZERO, FIND-4 |
@@ -253,9 +258,11 @@ Measured on production on 2026-11-14, over the last 3 days (task 3232):
 
 ```text
 0 s     pass 1: rung 1 on every source (4 at a time), rung 6, and the embed of rung 5
-2.0 s   pass 2, on a miss only: the near lookup of rung 3, then rungs 2 and 3 ask again
-4.5 s   pass 3: rung 4 on the best 5 hits, and rung 7 on a miss
-5.5 s   the merge and the answer. The cap is 6 s, or 8 s with rung 7
+2.5 s   the embed ends. Rung 5 reads the vectors, and it ends at 3.5 s
+4.0 s   pass 1 ends
++2.5 s  pass 2, on a miss only: the near lookup of rung 3, then rungs 2 and 3 ask again
++1.0 s  pass 3: rung 4 on the best 5 hits, and rung 7 on a miss
+6 s     the cap of the answer, or 8 s with rung 7
 ```
 
 These are limits, not the usual times. On staging the p50 of the route was
@@ -269,6 +276,20 @@ every word goes straight to pass 3.
    D-FIND-6).
 4. Keep the command bar on rung 1 only.
 5. Call no chat model in any rung.
+
+**Rung 5 (as built, task 6027).** The constants are in `retrieval/company.py`.
+
+- The route starts one embed at 0 s, and every source shares it
+  (`EMBED_BUDGET_S`). The same org keeps the vector of the same words for 10
+  minutes in the process (`turn_vector.RECENT_S`).
+- Email and Knowledge are asked two times: once for the word hits, and once
+  by meaning. The word ask never waits for the embed. The wait holds no slot
+  of `FIND_SESSIONS` and no session.
+- An org with no mail vector and no `KNOWLEDGE_EMBED` waits for no embed.
+- When rung 5 is late or fails, the word hits answer. The key `meaning` says
+  `timed_out` or `failed`.
+- The log line `search.company.embed` holds `outcome`, `ms` (the embed),
+  `read_ms` (the slowest vector read), `budget_ms` and `cached`.
 
 **Why a cap of 4.** One gateway process has 7 async sessions and 2 more
 (`db_pool_size`, `db_max_overflow` in `acb_common/settings.py`). Each source

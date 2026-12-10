@@ -18,9 +18,9 @@ The claims, each written so a wrong build fails it:
 * **``meaning`` says what became of the embed** (criterion 3): ``ran``,
   ``timed_out``, ``failed`` or ``off``.
 * **One embed task, started first** (criterion 4). A door slower than the
-  wait of one source still lands, because the task ran while the keyword
-  sources ran. Two sources share one door call. The log line names the time
-  and the outcome.
+  0.8 s of a Knowledge page search still lands, because the meaning half is
+  its own ask (task 6027, ``test_company_search_meaning.py``). Two sources
+  share one door call. The log line names the time and the outcome.
 * **The tool text** (criterion 5) and **the answer text** (criterion 6).
 * **Flag off, byte for byte** (criterion 7).
 
@@ -359,16 +359,17 @@ class TestAnOperatorStopsIt:
 @pytest.fixture()
 def meaning(apps, recency, monkeypatch):  # noqa: F811
     """The real email and knowledge sources over fake app functions, and a
-    fake embed door. Knowledge embeds through the real ``embed_query``."""
-    import email_ingestion.email_embeddings as ee
+    fake embed door. Knowledge embeds through the real ``embed_query``.
+
+    ``state["knowledge"]`` holds the vector of each Knowledge read: ``None``
+    for the word ask, then the vector for the meaning ask."""
     import gateway.routes.email.transport.search as email_search
     import gateway.routes.knowledge.search as kb_search
     from acb_common import get_settings
 
     recency(True)
     state: dict[str, Any] = {"door": [], "door_delay": 0.0, "door_vector": [0.5, 0.5],
-                             "knowledge": [], "email": [], "own_email_embed": [],
-                             "cancelled": 0}
+                             "knowledge": [], "email": [], "cancelled": 0}
 
     async def door(texts, **_kw):
         state["door"].append(list(texts))
@@ -388,14 +389,9 @@ def meaning(apps, recency, monkeypatch):  # noqa: F811
         state["email"].append(await embed(words))
         return []
 
-    async def own_embed(words, org=None):
-        state["own_email_embed"].append(words)
-        return [9.0, 9.0]
-
     monkeypatch.setattr(kb_query.embed_door, "embed", door)
     monkeypatch.setattr(kb_search, "search_pages", pages)
     monkeypatch.setattr(email_search, "semantic_messages", semantic)
-    monkeypatch.setattr(ee, "embed_query", own_embed)
     settings = get_settings()
     monkeypatch.setattr(settings, "knowledge_embed", ORG, raising=False)
     monkeypatch.setattr(settings, "email_semantic_search_enabled", False, raising=False)
@@ -413,10 +409,10 @@ class TestTheMeaningKey:
     def test_ran_when_the_vector_came(self, meaning):
         answer = run("acme")
         assert answer["meaning"] == "ran"
-        assert meaning["knowledge"] == [[0.5, 0.5]]
+        assert meaning["knowledge"] == [None, [0.5, 0.5]]
 
     def test_timed_out_when_the_door_is_late(self, meaning, monkeypatch):
-        monkeypatch.setattr(kb_query, "QUERY_EMBED_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(company, "EMBED_BUDGET_S", 0.05)
         meaning["door_delay"] = 2.0
         answer = run("acme")
         assert answer["meaning"] == "timed_out"
@@ -436,16 +432,14 @@ class TestTheMeaningKey:
 # ── Criterion 4: one embed task, started with the route ─────────────────────
 
 class TestOneEmbedTask:
-    def test_a_door_slower_than_one_wait_still_lands(self, meaning, apps, monkeypatch):  # noqa: F811
-        # Knowledge waits 0.05 s only. The door takes 0.1 s. HRD-4 runs four
-        # sources at once, so Knowledge takes a slot after the first four
-        # (about 0.07 s), and the task has run under them.
+    def test_a_door_slower_than_one_wait_still_lands(self, meaning, monkeypatch):
+        # A Knowledge page search waits 0.05 s only. The door takes 0.1 s, and
+        # the meaning ask waits for it apart from the word asks.
         monkeypatch.setattr(kb_query, "QUERY_EMBED_TIMEOUT_S", 0.05)
         meaning["door_delay"] = 0.1
-        apps.delay = 0.06
         answer = run("acme")
         assert answer["meaning"] == "ran"
-        assert meaning["knowledge"] == [[0.5, 0.5]]
+        assert meaning["knowledge"] == [None, [0.5, 0.5]]
         assert meaning["door"] == [["acme"]]
 
     def test_two_sources_share_one_door_call(self, meaning, monkeypatch):
@@ -453,8 +447,8 @@ class TestOneEmbedTask:
                             raising=False)
         answer = run("acme")
         assert meaning["door"] == [["acme"]]
-        assert meaning["email"] == [[0.5, 0.5]] and meaning["knowledge"] == [[0.5, 0.5]]
-        assert meaning["own_email_embed"] == []
+        assert meaning["email"] == [[0.5, 0.5]]
+        assert meaning["knowledge"] == [None, [0.5, 0.5]]
         assert answer["meaning"] == "ran"
 
     def test_the_task_starts_for_email_alone(self, meaning, monkeypatch):
@@ -466,11 +460,10 @@ class TestOneEmbedTask:
         assert answer["meaning"] == "ran"
 
     def test_the_gate_of_email_still_binds(self, meaning):
-        # Knowledge starts the task. Email's own switch is off, so its
-        # vector half takes no vector from it.
+        # Knowledge starts the task. Email's own switch is off, so it is
+        # asked no meaning half and takes no vector.
         run("acme")
-        assert meaning["email"] == [None]
-        assert meaning["own_email_embed"] == []
+        assert meaning["email"] == []
         assert meaning["door"] == [["acme"]]
 
     def test_the_embed_is_logged_with_its_time_and_outcome(self, meaning, monkeypatch):
@@ -489,7 +482,8 @@ class TestOneEmbedTask:
         assert [e for e, _f in log.lines if e == "search.company.embed"] == []
 
     def test_a_task_still_running_is_cancelled_with_the_answer(self, meaning, monkeypatch):
-        monkeypatch.setattr(kb_query, "QUERY_EMBED_TIMEOUT_S", 0.05)
+        # The pass ends at 1.0 s, so the meaning half stops its wait at 0.5 s.
+        monkeypatch.setattr(company, "TOTAL_BUDGET_S", 1.0)
         meaning["door_delay"] = 5.0
 
         async def ask() -> tuple[dict[str, Any], int]:

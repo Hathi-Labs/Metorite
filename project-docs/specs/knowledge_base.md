@@ -1729,7 +1729,8 @@ page.
 - **Meaning (KB-3c).** When `KNOWLEDGE_EMBED` names the member's org, the
   route asks the Knowledge source for the vector half. That source embeds
   the words once, within 0.8 s, and answers the lexical half when the door
-  fails. So one search makes at most one embedding call. The command bar
+  fails. With `CONTEXT_RECENCY` on, the meaning half is an ask of its own
+  (task 6027, below). So one search makes at most one embedding call. The command bar
   asks for the lexical half only, so a keystroke costs no embedding.
 - **Output.** `{query, hits: [hit], skipped: [key]}`. No chat model runs.
 - **A zero is not proof (KR-ZERO, task 2974).** Each app matches every word
@@ -1739,11 +1740,13 @@ page.
   different CRM record, such as the deal «Neuropeak - Snowflake 3D printer».
   With `CONTEXT_RECENCY` on, the route does three more things:
   1. It starts the query embed at its start, as one task, when a source with
-     meaning is asked. The task runs while the keyword sources run. Each
-     source that needs the vector waits for that task inside its own time.
-     The log line is `search.company.embed ms=… outcome=…`.
-  2. The answer says in `meaning` what became of that embed: `ran`,
-     `timed_out`, `failed` or `off`.
+     meaning is asked. The task runs while the keyword sources run. The
+     meaning half of Email and of Knowledge is its own ask (task 6027). It
+     waits for that task, and the word hits of the source do not.
+     The log line is `search.company.embed`, with `ms`, `read_ms`,
+     `budget_ms`, `cached` and `outcome`.
+  2. The answer says in `meaning` what became of that half: `ran`,
+     `timed_out`, `failed` or `off`. A vector read that is late is `timed_out`.
   3. When every app that answered found nothing, and the query holds 2 to 5
      bare words, the route asks those apps again with each word alone. It
      skips a stop word and a one-letter word, and it runs no vector half.
@@ -1752,7 +1755,8 @@ page.
      broadened.
 
   The budgets are constants in `retrieval/company.py`. The embed task has
-  3 s (`EMBED_BUDGET_S`), and each source still waits at most 0.8 s for it.
+  2.5 s (`EMBED_BUDGET_S`). The meaning half ends 0.5 s before the first pass
+  (`MEANING_RESERVE_S`), so the 4 s and the 6 s below do not change.
   The second pass has 2.5 s (`BROADEN_BUDGET_S`), and the words share it
   equally. The whole answer stops at 6 s (`ANSWER_CAP_S`), so the worst case
   is 1.5 times the 4 s of the first pass. With the flag off, the answer of

@@ -8,7 +8,8 @@ answers ``{query, hits, skipped}``. No chat model runs.
   on for the member's org, the route asks each source with ``meaning`` for
   ``hybrid``. Today that is Knowledge alone. Its route embeds the words
   once, within 0.8 s, and answers the lexical half when the door fails. So
-  one search costs at most one embedding call and no chat model.
+  one search costs at most one embedding call and no chat model. With
+  ``CONTEXT_RECENCY`` on, the meaning half is an ask of its own (below).
 
 * **The member comes from the session.** The route takes ``q``, ``apps``,
   ``k``, ``after`` (a date, CX-1), ``verified``, ``explain`` and
@@ -50,9 +51,9 @@ settings, so a change of the env file needs a restart. With it on:
 * the answer is ONE list, sorted by :func:`score` across every app, in place
   of :func:`_interleave`. That score is reciprocal rank fusion with k = 60,
   lowered by age. A tie goes to the app named first, then to the lower rank;
-* Email also asks its vector half (``vectors``) and fuses it with its
-  lexical half by the same rank sum (``kb_index.query.rrf_scores``). An org
-  with no email vector gets the lexical answer, and no embed call is made;
+* Email also asks its vector half and fuses it with its lexical half by the
+  same rank sum (``kb_index.query.rrf_scores``). An org with no email vector
+  gets the lexical answer, and it waits for no embed;
 * the route opens a turn (:mod:`gateway.retrieval.turn_vector`), so the
   query is embedded once, for every source that asks.
 
@@ -64,12 +65,18 @@ Each app matches every word of the query, so "Aroh Attero" finds nothing
 when no record holds both words. With the flag on:
 
 * the route starts the query embed at its start, as one task
-  (:func:`turn_vector.start`), when a source with meaning is asked. Its
-  wait overlaps the keyword sources. Each source that needs the vector
-  awaits that task inside its own time, and makes no call of its own;
-* the answer says in ``meaning`` what became of that embed: ``ran``,
+  (:func:`turn_vector.start`), when a source with meaning is asked. A later
+  search with the same words takes the kept vector and calls no door;
+* the meaning half is its own ask, beside the word asks (task 6027,
+  :func:`_ask_meaning`). Each source with meaning awaits that one task with
+  no slot and no session, reads its vectors, and :func:`_with_meaning` adds
+  what it found to the word hits. So a slow embed drops no word hit, and it
+  holds no other source. The half ends :data:`MEANING_RESERVE_S` before
+  :data:`TOTAL_BUDGET_S`;
+* the answer says in ``meaning`` what became of that half: ``ran``,
   ``timed_out``, ``failed`` or ``off``. The log line is
-  ``search.company.embed ms=… outcome=…``;
+  ``search.company.embed`` with ``ms`` (the embed), ``read_ms`` (the slowest
+  vector read), ``budget_ms``, ``cached`` and ``outcome``;
 * when every app that answered found nothing, and the query holds 2 to 5
   bare words, the route asks again with each word alone (:func:`alone_words`),
   inside :data:`BROADEN_BUDGET_S`. Only the apps that answered are asked,
@@ -211,10 +218,14 @@ MAX_CHARS = 300
 DEFAULT_K = 10
 MAX_K = 10
 
-#: Seconds the one query embed of a turn may take (KR-ZERO). The task starts
-#: with the route, so the door gets most of the first pass, while each source
-#: still waits at most its own limit. It ends before TOTAL_BUDGET_S.
-EMBED_BUDGET_S = 3.0
+#: Seconds the one query embed of a turn may take (KR-ZERO, task 6027). The
+#: task starts with the route. On 2026-12-10 the embeds that came in time on
+#: production took 1.2 s on average. The vector reads after it keep at least 1 s.
+EMBED_BUDGET_S = 2.5
+#: The meaning half of pass 1 stops this long before :data:`TOTAL_BUDGET_S`
+#: (task 6027). So a late half leaves pass 2 its full BROADEN_BUDGET_S inside
+#: ANSWER_CAP_S.
+MEANING_RESERVE_S = 0.5
 #: Seconds for the second pass of a zero answer, each word alone (KR-ZERO).
 #: The words share it equally, and each source keeps SOURCE_TIMEOUT_S.
 BROADEN_BUDGET_S = 2.5
@@ -587,7 +598,7 @@ def _failure(exc: BaseException) -> str:
 async def _ask_one(
     user: UserContext, key: str, words: str, per_app: int, *,
     hybrid: bool, options: dict[str, Any], since: datetime | None,
-    deadline: float, timed: bool,
+    deadline: float,
 ) -> _Asked:
     """Ask one source for a slot, then for its hits (HRD-4).
 
@@ -610,15 +621,9 @@ async def _ask_one(
             # pool, and the filter runs before the cut to `per_app`.
             source = REGISTRY[key]
             ask = pool(per_app) if since is not None and not source.dated else per_app
-            allowed = min(SOURCE_TIMEOUT_S, left)
-            # Each source has its own copy: the sources run at once.
-            mine = dict(options)
-            if timed:
-                # KG-3b: the vector half of a source gets the true time left.
-                mine["budget_s"] = allowed
             hits = await asyncio.wait_for(
-                source.find(user, words, ask, hybrid=hybrid, **mine),
-                allowed,
+                source.find(user, words, ask, hybrid=hybrid, **options),
+                min(SOURCE_TIMEOUT_S, left),
             )
         except HTTPException:
             # The app's own refusal: a query too short for it, an access rule.
@@ -640,7 +645,7 @@ async def _ask_one(
 async def _ask_each(
     user: UserContext, words: str, order: list[str], per_app: int, *,
     hybrid: bool, options: dict[str, Any], since: datetime | None,
-    deadline: float, timed: bool, notes: dict[str, dict[str, Any]] | None = None,
+    deadline: float, notes: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, list[Hit]], list[str], int | None]:
     """Ask each source of *order* once, at once, before *deadline*.
 
@@ -649,7 +654,6 @@ async def _ask_each(
     not hold a fast one. It returns the hits of each app that answered, the
     apps it skipped, and the hits Knowledge answered before ``after`` filtered
     them (KB-9a). Both lists follow *order*, whatever finishes first.
-    *timed* gives each source its true time left as ``budget_s`` (KG-3b).
 
     *notes* (FIND-4) keeps, for each source, its outcome, its hits and its
     time, with :func:`find.add_note`. ``None`` keeps nothing.
@@ -657,7 +661,7 @@ async def _ask_each(
     answers = await asyncio.gather(*(
         _ask_one(
             user, key, words, per_app, hybrid=hybrid, options=options,
-            since=since, deadline=deadline, timed=timed,
+            since=since, deadline=deadline,
         )
         for key in order
     ))
@@ -683,14 +687,15 @@ async def _ask_each(
     return found, skipped, knowledge_hits
 
 
-def _meaning_wanted(user: UserContext, order: list[str], hybrid: bool) -> bool:
-    """True when a source of *order* will ask for the query's vector (KR-ZERO).
+def _meaning_keys(order: list[str], hybrid: bool) -> list[str]:
+    """The sources of *order* that ask for the query's vector (KR-ZERO).
 
     Knowledge asks when ``KNOWLEDGE_EMBED`` names the org (*hybrid*). Email
     asks when ``EMAIL_SEMANTIC_SEARCH_ENABLED`` is on. The member holds each
     app of *order* already.
     """
-    return bool(hybrid and "knowledge" in order) or ("email" in order and email_meaning_on())
+    wanted = {"knowledge": hybrid, "email": "email" in order and email_meaning_on()}
+    return [key for key in order if wanted.get(key)]
 
 
 def _start_embed(user: UserContext, words: str) -> None:
@@ -707,6 +712,161 @@ def _start_embed(user: UserContext, words: str) -> None:
         lambda: kb_query.turn_embed(org, words, timeout=EMBED_BUDGET_S),
         budget_s=EMBED_BUDGET_S,
     )
+
+
+class _Slot:
+    """One slot of :func:`_slots` that its holder may give back for a wait.
+
+    ``async with`` takes the slot, and gives it back at the end when the
+    holder still has it (task 6027).
+    """
+
+    def __init__(self) -> None:
+        self._slots = _slots()
+        self._held = False
+
+    async def take(self) -> None:
+        await self._slots.acquire()
+        self._held = True
+
+    def give_back(self) -> None:
+        if self._held:
+            self._held = False
+            self._slots.release()
+
+    async def __aenter__(self) -> _Slot:
+        await self.take()
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.give_back()
+
+
+async def _ask_meaning_of(
+    user: UserContext, key: str, words: str, per_app: int, *,
+    options: dict[str, Any], since: datetime | None, until: float,
+) -> list[Hit] | None:
+    """The hits of one source by meaning, before *until*, or ``None``.
+
+    The source reads what it needs in a slot of FIND_SESSIONS. Its wait for
+    the vector holds no slot, so a slow embed never holds another source. A
+    late or failed read gives ``None``, and the word hits stay as they are.
+    The log line holds the source key and the reason, and no word.
+    """
+    loop = asyncio.get_running_loop()
+    source = REGISTRY[key]
+    ask = pool(per_app) if since is not None and not source.dated else per_app
+    came: float | None = None
+    async with _Slot() as slot:
+
+        async def vector(q: str) -> list[float] | None:
+            nonlocal came
+            slot.give_back()
+            got = await turn_vector.wait(user.organization_id, q, until - loop.time())
+            if got is not None:
+                came = loop.time()
+                await slot.take()
+            return got
+
+        fault: str | None = None
+        hits: list[Hit] | None = None
+        try:
+            hits = list(await asyncio.wait_for(
+                source.find(user, words, ask, hybrid=True, vector=vector, **options),
+                max(0.0, until - loop.time()),
+            ))
+        except Exception as exc:
+            late = isinstance(exc, TimeoutError)
+            fault = turn_vector.MEANING_TIMED_OUT if late else turn_vector.MEANING_FAILED
+            logger.info("search.company vectors skipped",
+                        extra={"source": key, "why": fault, "error": type(exc).__name__})
+    if came is not None or fault is not None:
+        turn_vector.note_read(None if came is None else _ms_since(loop, came), fault)
+    return hits if came is not None else None
+
+
+async def _ask_meaning(
+    user: UserContext, words: str, keys: list[str], per_app: int, *,
+    options: dict[str, Any], since: datetime | None, until: float,
+) -> dict[str, list[Hit]]:
+    """The hits by meaning of each source of *keys*, all at once (task 6027).
+
+    A source with no such hit is not in the answer.
+    """
+    answers = await asyncio.gather(*(
+        _ask_meaning_of(user, key, words, per_app, options=options, since=since, until=until)
+        for key in keys
+    ))
+    return {key: hits for key, hits in zip(keys, answers, strict=True) if hits}
+
+
+def _with_meaning(
+    found: dict[str, list[Hit]], meant: dict[str, list[Hit]], per_app: int,
+    since: datetime | None,
+) -> dict[str, list[Hit]]:
+    """*found* with the hits by meaning (task 6027). Pure.
+
+    Knowledge gives one list that holds its word hits too, so it takes the
+    place of them. Email gives its vector hits alone, so the two lists fuse by
+    the rank sum of KG-3b. A source whose word ask gave no answer stays out.
+    """
+    from gateway.kb_index.query import rrf_scores
+
+    out = dict(found)
+    for key, hits in meant.items():
+        if since is not None:
+            hits = [h for h in hits if _kept(h, since)]
+        if key not in found or not hits:
+            continue
+        if not REGISTRY[key].meaning:
+            scores, items = rrf_scores((found[key], hits), key=lambda h: h.id)
+            # `sorted` is stable, so the first seen wins a tie: the word hit.
+            hits = [items[i] for i in sorted(items, key=lambda i: -scores[i])]
+        out[key] = hits[:per_app]
+    return out
+
+
+async def _pass_one(
+    user: UserContext, words: str, order: list[str], per_app: int, *,
+    meaning_keys: list[str], hybrid: bool, recency: bool, options: dict[str, Any],
+    since: datetime | None, deadline: float, notes: dict[str, dict[str, Any]],
+) -> tuple[dict[str, list[Hit]], list[str], int | None, str]:
+    """Pass 1: the word ask of each source of *order*, and beside them the
+    meaning ask of each source of *meaning_keys* (task 6027).
+
+    It returns what :func:`_ask_each` does, with the hits by meaning added,
+    and what became of the meaning half. With the flag off there is no
+    meaning ask, and Knowledge answers its own two halves, as in KR-1.
+    """
+    meaning = turn_vector.MEANING_OFF
+    if meaning_keys:
+        # KR-ZERO: the embed runs while the keyword sources run.
+        _start_embed(user, words)
+    try:
+        (found, skipped, knowledge_hits), meant = await asyncio.gather(
+            _ask_each(
+                user, words, order, per_app, hybrid=hybrid and not recency,
+                options=options, since=since, deadline=deadline, notes=notes,
+            ),
+            _ask_meaning(
+                user, words, meaning_keys, per_app, options=options, since=since,
+                until=deadline - MEANING_RESERVE_S,
+            ),
+        )
+    finally:
+        if recency:
+            meaning = turn_vector.outcome()
+            if meaning != turn_vector.MEANING_OFF:
+                _events.info(
+                    "search.company.embed", ms=turn_vector.embed_ms(), outcome=meaning,
+                    read_ms=turn_vector.read_ms(), budget_ms=round(EMBED_BUDGET_S * 1000),
+                    cached=turn_vector.cached(),
+                )
+            turn_vector.end_turn()
+    if knowledge_hits is not None:
+        # A page found by meaning alone is no gap (KB-9a).
+        knowledge_hits = max(knowledge_hits, len(meant.get("knowledge", [])))
+    return _with_meaning(found, meant, per_app, since), skipped, knowledge_hits, meaning
 
 
 def _merge(order: list[str], passes: list[dict[str, list[Hit]]],
@@ -744,14 +904,13 @@ async def _broaden(
     *notes* keeps what each source did over every word (FIND-4).
     """
     loop = asyncio.get_running_loop()
-    lexical = {k: v for k, v in options.items() if k not in ("vectors", "budget_s")}
     report: list[dict[str, Any]] = []
     passes: list[dict[str, list[Hit]]] = []
     for i, word in enumerate(alone):
         share = max(0.0, until - loop.time()) / (len(alone) - i)
         found, skipped, _knowledge = await _ask_each(
-            user, word, asked, per_app, hybrid=False, options=dict(lexical),
-            since=since, deadline=loop.time() + share, timed=False, notes=notes,
+            user, word, asked, per_app, hybrid=False, options=options,
+            since=since, deadline=loop.time() + share, notes=notes,
         )
         if tag is not None:
             # FIND-2: each hit says which word found it, and how many it holds.
@@ -993,20 +1152,19 @@ async def _near_step(
         looked.update({word: complete and not find.named_itself(word, names)
                        for word in chosen})
     asks = near_asks(words_of, chosen, names, asked) if names else []
-    lexical = {k: v for k, v in options.items() if k not in ("vectors", "budget_s")}
     passes: list[dict[str, list[Hit]]] = []
     #: Each word and spelling, and the records that they found, with no repeat.
     counts: dict[tuple[str, str], set[tuple[str, str]]] = {}
     for i, ask in enumerate(asks):
         share = max(0.0, until - loop.time()) / (len(asks) - i)
-        extra = dict(lexical)
+        extra = dict(options)
         if ask.sender:
             # Email: the mail from the sender that holds the other words.
             extra["sender"] = ask.sender
             extra["sender_words"] = ask.rest
         got, _skipped, _knowledge = await _ask_each(
             user, ask.q, list(ask.keys), per_app, hybrid=False, options=extra,
-            since=since, deadline=loop.time() + share, timed=False, notes=notes,
+            since=since, deadline=loop.time() + share, notes=notes,
         )
         typed = find.asked_form(words, ask.word)
         # A spelling that was tried and found nothing still names its word.
@@ -1494,15 +1652,11 @@ def _chat_current(user: UserContext, current_chat: str | None, words: str) -> st
     return here
 
 
-def _options(recency: bool, since: datetime | None, current: str | None, *,
-             agent: bool = False) -> dict[str, Any]:
+def _options(recency: bool, since: datetime | None, current: str | None) -> dict[str, Any]:
     """The options of each ask. Off, none, as before CX-1. *current* goes to
     the ``chat`` source only when the route asks it (HRD-21). A source that
-    does not declare an option ignores it. *agent* (KG-8, AD-11) leaves out
-    ``vectors``, so an outside agent's words are never embedded. Pure."""
-    options: dict[str, Any] = (
-        {"after": since, "reviewed": True, **({} if agent else {"vectors": True})}
-        if recency else {})
+    does not declare an option ignores it. Pure."""
+    options: dict[str, Any] = {"after": since, "reviewed": True} if recency else {}
     if current is not None:
         options["current"] = current
     return options
@@ -1606,7 +1760,7 @@ async def company_search(
     recency = recency_enabled()
     # Off, `after` is not read at all, as before CX-1.
     since = _after(after) if recency else None
-    options = _options(recency, since, current, agent=agent)
+    options = _options(recency, since, current)
     if recency:
         turn_vector.begin_turn()
     only_verified = bool(recency and verified)
@@ -1622,25 +1776,16 @@ async def company_search(
     loop = asyncio.get_running_loop()
     began = loop.time()
     deadline = began + TOTAL_BUDGET_S
-    meaning = turn_vector.MEANING_OFF
-    if recency and not agent and _meaning_wanted(user, order, hybrid):
-        # KR-ZERO: the embed runs while the keyword sources run.
-        _start_embed(user, words)
-    try:
-        # KB-9a: `knowledge_hits` is the hits Knowledge answered, before
-        # `after` filters them. None when the route did not ask Knowledge,
-        # or Knowledge failed.
-        found, skipped, knowledge_hits = await _ask_each(
-            user, words, order, per_app, hybrid=hybrid, options=options,
-            since=since, deadline=deadline, timed=recency, notes=ladder.notes["exact"],
-        )
-    finally:
-        if recency:
-            meaning = turn_vector.outcome()
-            if meaning != turn_vector.MEANING_OFF:
-                _events.info("search.company.embed", ms=turn_vector.embed_ms(),
-                             outcome=meaning)
-            turn_vector.end_turn()
+    # KG-8: an outside agent's words are never embedded, so it asks no meaning.
+    meaning_keys = _meaning_keys(order, hybrid) if recency and not agent else []
+    # KB-9a: `knowledge_hits` is the hits Knowledge answered, before
+    # `after` filters them. None when the route did not ask Knowledge,
+    # or Knowledge failed.
+    found, skipped, knowledge_hits, meaning = await _pass_one(
+        user, words, order, per_app, meaning_keys=meaning_keys, hybrid=hybrid,
+        recency=recency, options=options, since=since, deadline=deadline,
+        notes=ladder.notes["exact"],
+    )
     ladder.ms["exact"] = _ms_since(loop, began)
 
     # A filtered search that finds nothing says nothing about a gap (KB-AI-4).
