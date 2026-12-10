@@ -1299,12 +1299,15 @@ def test_gmail_connect_list_is_none_in_the_metadata_by_default(tmp_path: Path, c
     assert "evil.example" not in out
 
 
-def test_the_prod_gmail_list_is_empty_and_test_has_none():
-    assert _prod_env()["AROH_GMAIL_CONNECT_MEMBERS"] == ""
+def test_the_prod_gmail_list_names_only_dewin_members_and_test_has_none():
+    """Task 5935: the live Gmail test is internal. Each listed address is a
+    Dewin address, so no customer is on the list before go-live."""
+    members = _prod_env()["AROH_GMAIL_CONNECT_MEMBERS"]
+    assert members, "the prod list names the internal testers"
+    assert "," not in members
+    for addr in members.split(";"):
+        assert addr.strip().endswith("@dewin.in"), addr
     assert "AROH_GMAIL_CONNECT_MEMBERS" not in _gcp_env()
-    line = next(ln for ln in _read(GCP / "gcp.prod.conf").splitlines()
-                if ln.startswith("AROH_GMAIL_CONNECT_MEMBERS="))
-    assert "@" not in line
 
 
 def _infra_copy(tmp_path: Path, members: str) -> Path:
