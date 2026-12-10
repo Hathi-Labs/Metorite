@@ -98,9 +98,10 @@ class TestThePlaceReadOnARealDatabase:
         scope = clear_tenant()
         try:
             bind_tenant(w.org)
-            from tests.unit._tenant_ladder import tenant_engine_scope
             from gateway.db import current_tenant  # noqa: F401  (the bound tenant)
             from sqlalchemy.ext.asyncio import AsyncEngine  # noqa: F401
+
+            from tests.unit._tenant_ladder import tenant_engine_scope
 
             async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
                 conns = await agent_tokens.list_connections(w.org, member_email=ALICE)
