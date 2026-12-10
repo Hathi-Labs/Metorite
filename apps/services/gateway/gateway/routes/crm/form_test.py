@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/crm_conversational.md`` "CRM-M10. Forms", the
 "UX-4 build notes", which win where they differ. Epic 4933. No migration.
 
     POST /crm/forms/{form_id}/test   {fields, tag, marketing}
-        -> {outcome, record_kind, record, task_to, consent, mail, mail_on, door}
+        -> {outcome, record_kind, record, place, task_to, consent, mail, mail_on, door}
 
 **Why not the door.** The door is anonymous, and its token is public. A test
 flag on the door is a flag that any outsider can set. So the door has no test
@@ -47,8 +47,12 @@ lock of the org stay, to the end of the request.
 ``needs_fix``, and a ``linked`` deal post, which makes a new deal for a known
 contact. It holds the values that the post wrote on that record, and its
 owner. For a ``linked`` lead post and ``duplicate`` it is None, and the answer
-names no id, no owner and no value of the match. ``task_to`` is the owner of
-the task: the owner of the new record, ``match_owner`` when the task goes to
+names no id, no owner and no value of the match. ``place`` says where the new
+record lands (WF-2a and WF-2b): ``pipeline`` and ``stage`` are the names on the
+record, ``choice`` is the answer whose rule picked the place, ``other`` is True
+when the form has rules and none picked it ("Anything else"), and ``gone`` is
+True when the place that the form names is gone. It is None with no new record.
+``task_to`` is the owner of the task: the owner of the new record, ``match_owner`` when the task goes to
 the owner of a matched lead or contact, the owner of the form when that owner
 is not active, or None. ``mail`` is the value of ``form_mail.enqueue``, and
 ``mail_on`` says whether the thank-you mail of the form is on. ``door`` says
@@ -77,7 +81,7 @@ from acb_common import get_logger
 from fastapi import Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_mail, public_form
+from gateway.routes.crm import flags, form_mail, form_routing, public_form
 from gateway.routes.crm.core import _tenant_session, current_tenant, router
 from gateway.routes.crm.form_deal import DEAL_KEYS
 from gateway.routes.crm.form_lead import LEAD_COLUMN_KEYS
@@ -123,6 +127,20 @@ _LOCK_SQL = "SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0)) AS got"
 #: The new record of a post, as JSON. The table comes from :data:`_TABLES`.
 _RECORD_SQL = "SELECT to_jsonb(t) AS rec FROM {table} t WHERE t.id = CAST(:r AS uuid)"
 _TABLES: dict[str, str] = {"lead": "crm_leads", "deal": "crm_deals"}
+
+#: The names of the pipeline and the stage of the new record.
+_PLACE_SQL: dict[str, str] = {
+    "lead": (
+        "SELECT p.name AS pipeline, s.name AS stage FROM crm_leads r "
+        "LEFT JOIN crm_pipelines p ON p.id = r.pipeline_id AND p.kind = 'lead' "
+        "LEFT JOIN crm_lead_statuses s ON s.id = r.status_id WHERE r.id = CAST(:r AS uuid)"
+    ),
+    "deal": (
+        "SELECT p.name AS pipeline, s.name AS stage FROM crm_deals r "
+        "LEFT JOIN crm_pipelines p ON p.id = r.pipeline_id AND p.kind = 'deal' "
+        "LEFT JOIN crm_deal_statuses s ON s.id = r.status_id WHERE r.id = CAST(:r AS uuid)"
+    ),
+}
 
 #: The owner of a person that a ``linked`` lead post matched. The answer never
 #: shows it. The route only compares it with the owner of the task.
@@ -210,16 +228,37 @@ def mail_on(org: str, form: Any) -> bool:
     return bool(flags.forms_mail_allowed(org) and block and block.get("enabled"))
 
 
-async def _record(db: Any, made: form_targets.Made) -> dict[str, Any] | None:
-    """The values that the post wrote on its NEW lead or deal, and its owner.
-    For ``created`` and ``needs_fix``, and for a ``linked`` deal post, which
-    makes a new deal for a known contact. A ``linked`` lead post and a
-    ``duplicate`` make no new record, so they get None."""
-    table = _TABLES.get(str(made.record_kind))
+def _made_new(made: form_targets.Made) -> bool:
+    """True for a post that made a new lead or deal. That is ``created`` and
+    ``needs_fix``, and a ``linked`` deal post, which makes a new deal for a
+    known contact. A ``linked`` lead post and a ``duplicate`` make none."""
     new = made.outcome in ("created", "needs_fix") or (
         made.outcome == "linked" and made.record_kind == "deal")
-    if not new or table is None or not made.record_id:
+    return bool(new and made.record_kind in _TABLES and made.record_id)
+
+
+async def _place(db: Any, made: form_targets.Made, form: Any, fields: list[dict[str, Any]],
+                 answers: dict[str, Any]) -> dict[str, Any] | None:
+    """Where the new record of the post landed, by name (WF-2a and WF-2b), or
+    None for no new record. It names no id."""
+    if not _made_new(made):
         return None
+    row = (await db.execute(text(_PLACE_SQL[str(made.record_kind)]),
+                            {"r": made.record_id})).first()
+    if row is None:
+        return None
+    picked = await form_routing.place_for(db, form, fields, answers)
+    has_rules = form_routing.switch_key(form) is not None
+    return {"pipeline": row.pipeline, "stage": row.stage, "choice": picked.choice,
+            "other": has_rules and picked.choice is None, "gone": picked.note is not None}
+
+
+async def _record(db: Any, made: form_targets.Made) -> dict[str, Any] | None:
+    """The values that the post wrote on its NEW lead or deal, and its owner,
+    or None for no new record (:func:`_made_new`)."""
+    if not _made_new(made):
+        return None
+    table = _TABLES[str(made.record_kind)]
     row = (await db.execute(text(_RECORD_SQL.format(table=table)), {"r": made.record_id})).first()
     if row is None:
         return None
@@ -252,13 +291,15 @@ async def _task_to(db: Any, fid: str, made: form_targets.Made) -> str | None:
 
 
 async def answer_of(db: Any, fid: str, wrote: public_form.Wrote, *, door: str,
-                    mail_is_on: bool) -> dict[str, Any]:
-    """The answer of a test, read in the savepoint before the rollback."""
+                    mail_is_on: bool, place: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The answer of a test, read in the savepoint before the rollback.
+    *place* is the value of :func:`_place`."""
     made = wrote.made
     return {
         "outcome": made.outcome,
         "record_kind": made.record_kind,
         "record": await _record(db, made),
+        "place": place,
         "task_to": await _task_to(db, fid, made),
         "consent": list(wrote.consent),
         "mail": wrote.mail,
@@ -310,7 +351,9 @@ async def run_form_test(db: Any, org: str, fid: str, fields: list[dict[str, Any]
             answers, public_form._tag(tag_raw, locked),
             consent={"marketing": True} if marketing else None, wording=wording,
             idem=None, utm=None, page_url=None, referrer=None, address_hash=None)
-        return await answer_of(db, fid, wrote, door=door, mail_is_on=mail_on(org, locked))
+        place = await _place(db, wrote.made, locked, fields, answers)
+        return await answer_of(db, fid, wrote, door=door, mail_is_on=mail_on(org, locked),
+                               place=place)
     except HTTPException:
         raise
     except Exception as exc:  # the test keeps nothing, and says so
@@ -343,7 +386,7 @@ async def form_test_submit(form_id: str, request: Request,
         if public_form._unstorable({"fields": given, "tag": tag_raw}):
             raise _invalid({})
         fields = list(public_form._json(row.fields) or [])
-        answers, errors = public_form.check_values(fields, given)
+        answers, errors = public_form.check_values(fields, given, form_routing.switch_key(row))
         if errors:
             raise _invalid(errors)
         got = (await db.execute(text(_LOCK_SQL), {"k": lock_key(org)})).first()

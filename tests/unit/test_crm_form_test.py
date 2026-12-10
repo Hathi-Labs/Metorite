@@ -404,7 +404,7 @@ async def test_a_created_answer_shows_the_values_and_the_owner() -> None:
     assert out == {
         "outcome": "created", "record_kind": "lead",
         "record": {"values": {"first_name": "Asha", "email": "asha@shop.test", "lead_name": "Asha"},
-                   "owner_email": "rep@shop.test"},
+                   "owner_email": "rep@shop.test"}, "place": None,
         "task_to": "rep@shop.test", "consent": ["enquiry_notice", "marketing_email"],
         "mail": "queued", "mail_on": True, "door": "open"}
     assert FID not in repr(out) and "sub-1" not in repr(out)
