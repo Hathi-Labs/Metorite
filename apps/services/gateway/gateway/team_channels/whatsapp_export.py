@@ -28,13 +28,28 @@ few body lines that look like headers count toward that limit.
 
 Date order
 ----------
-Day-first against month-first comes from the whole file. An order is
-possible when every header is a real date in that order and the dates never
-go backward. When exactly one order is possible, the file says it. When none
-or both are possible, ``date_order`` is ``"unknown"`` and ``messages`` is
-empty. The module never guesses. The caller then asks a person and calls
-again with ``date_order="dmy"`` or ``"mdy"``. A caller order is trusted: a
-header that is not a real date in that order becomes a continuation line.
+Day-first against month-first comes from the whole file, by evidence. A
+first number over 12 votes dmy, and a second number over 12 votes mdy. A vote
+that is more than twice the other side wins. With no vote, the order with
+clearly fewer backward date steps wins (fewer than half as many). Anything
+else is ``date_order = "unknown"`` and ``messages`` is empty. The module never
+guesses. The caller then asks a person and calls again with
+``date_order="dmy"`` or ``"mdy"``. One stray line never refuses a file: a
+header that is not a real date in the chosen order is body text.
+
+One header style: the first header sets it (brackets or dash, with or without
+seconds, 12 or 24 hour). A header-shaped line in another style is body text.
+
+A paste: people copy messages and paste them in a group. A header-shaped line
+that is more than one hour before the newest time so far, when a later header
+within the next 50 header lines returns to that newest time, stays in the body
+of the message before it. ``ParsedExport.pasted_lines`` counts them. When
+nothing returns, the line is real. No text is lost by these rules.
+
+System lines: WhatsApp's own text (``Arun created group "Ops: Sales"``) has no
+sender. A short list of its phrases in the part before the first colon marks
+it, with straight or curly quotes. The iOS mark U+200E at the start of the
+text after ``Name: `` counts only together with a phrase.
 
 Time
 ----
@@ -96,7 +111,7 @@ import re
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MAX_TEXT_BYTES = 25 * 1024 * 1024
@@ -154,6 +169,7 @@ class ParsedExport:
     date_order: str  # dmy | mdy | unknown
     platform: str  # android | ios | unknown
     messages: tuple[ParsedMessage, ...]
+    pasted_lines: int = 0  # header-shaped lines kept as body text (a paste)
 
     @property
     def needs_date_order(self) -> bool:
@@ -162,7 +178,7 @@ class ParsedExport:
 
 # ---------------------------------------------------------------- text helpers
 
-_MARKS = "‎‏‪‫‬‭‮⁦⁧⁨⁩﻿"
+_MARKS = "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"
 _STRIP_MARKS = {ord(c): None for c in _MARKS}
 _SPACES = {0x202F: " ", 0x00A0: " "}
 
@@ -218,6 +234,7 @@ class _Header:
     second_: int
     ampm: str
     style: str
+    has_sec: bool
     line_start: int  # offset of the line in the text
     rest_start: int  # offset of the first character after the header
 
@@ -250,9 +267,14 @@ def _match_header(text: str, start: int, end: int) -> _Header | None:
         int(ss) if ss else 0,
         ap.lower() if ap else "",
         style,
+        ss is not None,
         start,
         start + lead + m.end(),
     )
+
+
+def _style_of(h: _Header) -> tuple[str, bool, bool]:
+    return (h.style, h.has_sec, bool(h.ampm))
 
 
 def _date_in(h: _Header, order: str) -> date | None:
@@ -274,26 +296,40 @@ def _time_ok(h: _Header) -> int | None:
     return h.hour if h.hour <= 23 else None
 
 
-def _order_possible(headers: list[_Header], order: str) -> bool:
+def _backward_steps(headers: list[_Header], order: str) -> int:
+    """Count how often the date steps back, over the headers valid in ``order``."""
     prev: date | None = None
+    steps = 0
     for h in headers:
         d = _date_in(h, order)
-        if d is None or _time_ok(h) is None:
-            return False
+        if d is None:
+            continue
         if prev is not None and d < prev:
-            return False
+            steps += 1
         prev = d
-    return True
+    return steps
 
 
 def _infer_order(headers: list[_Header]) -> str:
-    if not headers:
-        return ORDER_UNKNOWN
-    dmy = _order_possible(headers, ORDER_DMY)
-    mdy = _order_possible(headers, ORDER_MDY)
-    if dmy and not mdy:
+    """Pick the date order by evidence. A tie is ``unknown``. It never guesses.
+
+    First evidence: a first number over 12 votes dmy, a second number over 12
+    votes mdy. A clear majority (more than twice the other side) wins. With no
+    such vote, the order with clearly fewer backward date steps wins.
+    """
+    dmy_votes = sum(1 for h in headers if h.first > 12)
+    mdy_votes = sum(1 for h in headers if h.second > 12)
+    if dmy_votes > 2 * mdy_votes:
         return ORDER_DMY
-    if mdy and not dmy:
+    if mdy_votes > 2 * dmy_votes:
+        return ORDER_MDY
+    if dmy_votes or mdy_votes:
+        return ORDER_UNKNOWN  # votes split with no clear majority: ask a person
+    dmy = _backward_steps(headers, ORDER_DMY)
+    mdy = _backward_steps(headers, ORDER_MDY)
+    if dmy * 2 < mdy:
+        return ORDER_DMY
+    if mdy * 2 < dmy:
         return ORDER_MDY
     return ORDER_UNKNOWN
 
@@ -301,20 +337,61 @@ def _infer_order(headers: list[_Header]) -> str:
 # ---------------------------------------------------------------- one message
 
 
+_SYSTEM_LABEL_PHRASES = (
+    " created group ",
+    " created this group",
+    " changed the subject",
+    " changed the group name",
+    " changed this group",
+    " changed the group description",
+    " added ",
+    " removed ",
+    " left ",
+    " joined using",
+    " pinned a message",
+    " changed their phone number",
+)
+_SYSTEM_LABEL_STARTS = ("your security code with",)
+_SYSTEM_BODY_PHRASES = (
+    "messages and calls are end-to-end encrypted",
+    "created this group",
+    "changed the subject",
+    "changed this group",
+    "changed the group",
+    "joined using",
+    "pinned a message",
+    "security code changed",
+)
+
+
+def _is_system_label(label: str) -> bool:
+    hay = _strip_marks(label).lower().strip() + " "
+    return hay.startswith(_SYSTEM_LABEL_STARTS) or any(p in hay for p in _SYSTEM_LABEL_PHRASES)
+
+
 def _split_sender(rest: str) -> tuple[str | None, str]:
-    """Split ``Name: body``. A system line has no sender."""
+    """Split ``Name: body``. A system line has no sender.
+
+    WhatsApp writes its own text as ``Arun created group "Ops: Sales"``. The
+    part before the first colon holds one of its phrases, so it is not a name.
+    On iOS the app puts U+200E at the start of its own text after ``Name: ``.
+    That mark counts only together with a phrase, because a media line has it too.
+    """
     i = rest.find(": ", 0, _SENDER_SCAN)
     if i < 0 and rest.endswith(":") and len(rest) < _SENDER_SCAN:
         i = len(rest) - 1
     if i <= 0:
         return None, rest
     label = rest[:i]
-    if '"' in label:  # `You created group "Ops: Sales"` is a system line
+    if _is_system_label(label):
+        return None, rest
+    body = rest[i + 2 :]
+    if body.startswith("\u200e") and any(p in body[:200].lower() for p in _SYSTEM_BODY_PHRASES):
         return None, rest
     label = _strip_marks(label).strip().lstrip("~").strip()
     if not label:
         return None, rest
-    return label, rest[i + 2 :]
+    return label, body
 
 
 def _phone_of(label: str) -> str | None:
@@ -396,6 +473,37 @@ def _scan_headers(text: str) -> list[_Header]:
     return headers
 
 
+_PASTE_BACK = timedelta(hours=1)
+_PASTE_LOOKAHEAD = 50
+
+
+def _drop_pastes(
+    starts: list[tuple[_Header, int, datetime]],
+) -> tuple[list[tuple[_Header, int, datetime]], int]:
+    """Keep a pasted header line in the body of the message before it.
+
+    A line more than an hour before the newest time so far is a paste when a
+    later header, within the next 50 header lines, returns to that newest time.
+    When nothing returns, the line is real and it sets a new newest time. No
+    text is lost: a dropped line stays in the body of the message before it.
+    """
+    kept: list[tuple[_Header, int, datetime]] = []
+    pasted = 0
+    newest: datetime | None = None
+    for i, item in enumerate(starts):
+        t = item[2]
+        if newest is not None and t < newest - _PASTE_BACK:
+            ahead = starts[i + 1 : i + 1 + _PASTE_LOOKAHEAD]
+            if kept and any(a[2] >= newest for a in ahead):
+                pasted += 1
+                continue
+            newest = t
+        elif newest is None or t > newest:
+            newest = t
+        kept.append(item)
+    return kept, pasted
+
+
 def parse_chat_text(
     text: str,
     *,
@@ -412,6 +520,11 @@ def parse_chat_text(
     text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
 
     headers = _scan_headers(text)
+    # One header style for the file: the first header sets it. A header-shaped
+    # line in another style is body text.
+    if headers:
+        sig = _style_of(headers[0])
+        headers = [h for h in headers if _style_of(h) == sig]
 
     order = date_order or _infer_order(headers)
     platform = headers[0].style if headers else "unknown"
@@ -426,6 +539,7 @@ def parse_chat_text(
         utc = _to_utc(h, hour, order, zone) if hour is not None else None
         if utc is not None:
             starts.append((h, hour or 0, utc))
+    starts, pasted = _drop_pastes(starts)
     raw: list[tuple[datetime, str]] = []
     for i, (h, _hour, utc) in enumerate(starts):
         stop = starts[i + 1][0].line_start - 1 if i + 1 < len(starts) else len(text)
@@ -482,7 +596,7 @@ def parse_chat_text(
                 media_name=msg.media_name,
             )
         out.append(msg)
-    return ParsedExport(order, platform, tuple(out))
+    return ParsedExport(order, platform, tuple(out), pasted)
 
 
 def _read_capped(fp: io.BufferedIOBase | zipfile.ZipExtFile) -> bytes:

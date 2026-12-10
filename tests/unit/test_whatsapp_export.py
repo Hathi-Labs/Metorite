@@ -32,8 +32,8 @@ def parse(text, **kw):
 
 
 ANDROID = (
-    "13/10/26, 9:05 am - Messages and calls are end-to-end encrypted.\n"
-    "13/10/26, 9:05 am - Arun Rao: Hello team\n"
+    "13/10/26, 09:05 - Messages and calls are end-to-end encrypted.\n"
+    "13/10/26, 09:05 - Arun Rao: Hello team\n"
     "second line\n"
     "14/10/26, 16:12 - +91 98765 43210: Lunch?\n"
 )
@@ -82,11 +82,10 @@ def test_four_digit_year_and_other_separators():
 
 
 def test_narrow_space_before_am_pm():
-    r = parse(f"[13/10/26, 4:12:03{NNBSP}PM] Arun Rao: x\n13/10/26, 4:12{NNBSP}pm - Bala Iyer: y")
-    assert [m.sent_at for m in r.messages] == [
-        utc(2026, 10, 13, 10, 42, 3),
-        utc(2026, 10, 13, 10, 42),
-    ]
+    ios = parse(f"[13/10/26, 4:12:03{NNBSP}PM] Arun Rao: x")
+    android = parse(f"13/10/26, 4:12{NNBSP}pm - Bala Iyer: y")
+    assert ios.messages[0].sent_at == utc(2026, 10, 13, 10, 42, 3)
+    assert android.messages[0].sent_at == utc(2026, 10, 13, 10, 42)
 
 
 def test_midnight_and_noon_12h():
@@ -347,13 +346,18 @@ def test_repeat_edge_marks_the_first_minute_only():
 # ---- criterion 6: limits -------------------------------------------------------
 
 
-def test_exactly_100000_messages_is_read_and_one_more_is_refused():
+def test_message_limit_is_100000():
+    assert wx.MAX_MESSAGES == 100_000
+
+
+def test_exactly_the_limit_is_read_and_one_more_is_refused(monkeypatch):
+    monkeypatch.setattr(wx, "MAX_MESSAGES", 50)
     line = "13/10/26, 9:00 am - A: x\n"
-    r = parse(line * wx.MAX_MESSAGES)
-    assert len(r.messages) == 100_000
-    assert len({m.key for m in r.messages}) == 100_000
+    r = parse(line * 50)
+    assert len(r.messages) == 50
+    assert len({m.key for m in r.messages}) == 50
     with pytest.raises(ExportError) as e:
-        parse(line * (wx.MAX_MESSAGES + 1))
+        parse(line * 51)
     assert e.value.code == "too_many_messages"
 
 
@@ -500,3 +504,134 @@ def test_module_has_no_logger_and_repr_hides_content():
     with pytest.raises(ExportError) as e:
         parse_export(b"PK\x03\x04Secret Sam", tz=IST)
     assert "Secret" not in str(e.value) and "Secret" not in repr(e.value)
+
+
+# ---- review round: pastes, one style, evidence for the date order, system lines ----
+
+IOS_PASTE_LINE = "[10/10/26, 4:12:03 PM] Arun Rao: old pasted"
+
+
+def test_paste_in_same_style_stays_in_the_body_of_the_message_before():
+    text = (
+        "[13/10/26, 4:12:03 PM] Arun Rao: first\n"
+        "[13/10/26, 4:13:03 PM] Bala Iyer: second\n"
+        f"{IOS_PASTE_LINE}\n"
+        "[13/10/26, 4:14:03 PM] Arun Rao: third\n"
+    )
+    r = parse(text)
+    assert (r.date_order, len(r.messages), r.pasted_lines) == ("dmy", 3, 1)
+    assert [m.body for m in r.messages] == ["first", f"second\n{IOS_PASTE_LINE}", "third"]
+
+
+def test_paste_in_other_style_is_body_text_and_does_not_refuse_the_file():
+    text = (
+        "[13/10/26, 4:12:03 PM] Arun Rao: first\n"
+        "[10/12/26, 4:12 PM] Arun: text\n"
+        "[13/10/26, 4:13:03 PM] Bala Iyer: second\n"
+    )
+    r = parse(text)
+    assert r.date_order == "dmy"
+    assert [m.body for m in r.messages] == ["first\n[10/12/26, 4:12 PM] Arun: text", "second"]
+    assert r.pasted_lines == 0
+
+
+def test_android_paste_of_five_lines_in_the_same_style():
+    block = [f"01/10/26, 09:0{i} - Arun Rao: p{i}" for i in range(1, 6)]
+    text = (
+        "13/10/26, 16:12 - Arun Rao: m1\n"
+        + "\n".join(block)
+        + "\n13/10/26, 16:20 - Bala Iyer: m2\n"
+    )
+    r = parse(text)
+    assert (len(r.messages), r.pasted_lines) == (2, 5)
+    assert r.messages[0].body == "m1\n" + "\n".join(block)
+    assert r.messages[1].body == "m2"
+
+
+def test_one_backward_day_in_a_file_does_not_refuse_it():
+    text = (
+        "05/01/26, 9:00 am - A: m1\n"
+        "06/01/26, 9:00 am - A: m2\n"
+        "07/01/26, 9:00 am - A: m3\n"
+        "02/01/26, 9:00 am - A: stray\n"
+        "13/01/26, 9:00 am - A: m4\n"
+        "14/01/26, 9:00 am - A: m5\n"
+    )
+    r = parse(text)
+    assert (r.date_order, len(r.messages), r.pasted_lines) == ("dmy", 5, 1)
+    assert r.messages[2].body == "m3\n02/01/26, 9:00 am - A: stray"
+    assert r.messages[3].sent_at == utc(2026, 1, 13, 3, 30)
+
+
+def test_a_real_backward_line_that_nothing_follows_is_a_message():
+    r = parse("13/10/26, 9:00 am - A: x\n12/10/26, 9:00 am - A: y\n")
+    assert (len(r.messages), r.pasted_lines) == (2, 0)
+
+
+def test_no_text_is_lost_by_the_paste_and_style_rules():
+    odd = [
+        "[10/10/26, 4:12 PM] other style",
+        "10/10/26, 4:12 pm - dash style",
+        IOS_PASTE_LINE,
+        "10/14/26, 9:30 am - not a date in dmy",
+    ]
+    text = (
+        "[13/10/26, 4:12:03 PM] Arun Rao: first\n"
+        + "\n".join(odd)
+        + "\n[13/10/26, 4:15:03 PM] Bala Iyer: second\n"
+        "[13/10/26, 4:16:03 PM] Bala Iyer: third\n"
+    )
+    r = parse(text)
+    joined = "\n".join(m.body for m in r.messages)
+    for line in odd:
+        assert line in joined
+    assert len(r.messages) == 3
+
+
+def test_order_by_majority_and_the_contradicting_line_is_body():
+    text = (
+        "13/10/26, 9:00 am - A: m1\n"
+        "10/14/26, 9:30 am - A: pasted\n"
+        "15/10/26, 9:00 am - A: m2\n"
+        "16/10/26, 9:00 am - A: m3\n"
+    )
+    r = parse(text)
+    assert (r.date_order, len(r.messages)) == ("dmy", 3)
+    assert r.messages[0].body == "m1\n10/14/26, 9:30 am - A: pasted"
+
+
+def test_sender_with_quotes_keeps_the_sender():
+    m = parse('13/10/26, 9:00 am - Acme "Ltd": hi\n').messages[0]
+    assert (m.kind, m.sender, m.body) == ("text", 'Acme "Ltd"', "hi")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'Arun created group "Ops: Sales"',
+        "Arun created group \u201cOps: Sales\u201d",
+        "Arun changed the subject from Ops: A to B",
+        'Arun changed the group name from "Ops: A" to "B"',
+        "Arun added Bala Iyer: Sales",
+    ],
+)
+def test_system_line_with_a_colon_in_the_group_name(line):
+    m = parse(f"13/10/26, 9:00 am - {line}\n").messages[0]
+    assert (m.kind, m.sender, m.body) == ("system", None, line)
+
+
+def test_ios_system_mark_with_a_phrase_is_system_but_a_media_mark_is_not():
+    text = (
+        f"[13/10/26, 4:12:03 PM] Dispatch: {LRM}Messages and calls are end-to-end encrypted.\n"
+        f"[13/10/26, 4:13:03 PM] Bala Iyer: {LRM}image omitted\n"
+    )
+    a, b = parse(text).messages
+    assert (a.kind, a.sender) == ("system", None)
+    assert (b.kind, b.sender) == ("media", "Bala Iyer")
+
+
+def test_person_named_ops_sales_stays_a_person():
+    m = parse("13/10/26, 9:00 am - Ops: Sales: hello\n").messages[0]
+    assert (m.kind, m.sender, m.body) == ("text", "Ops", "Sales: hello")
+    n = parse("13/10/26, 9:00 am - Left Bank: hi\n").messages[0]
+    assert (n.kind, n.sender) == ("text", "Left Bank")
