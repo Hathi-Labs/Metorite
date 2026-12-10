@@ -9174,9 +9174,8 @@ def _form_site_lines(form: dict[str, Any]) -> list[str]:
     seen = _rows_of(form.get("seen_on"))
     if seen:
         last = seen[0]
-        page = f"{last.get('host')}{last.get('path')}"
-        more = f" It loaded on {len(seen)} pages in all." if len(seen) > 1 else ""
-        return [f"Last seen on the page {data(page)} at {last.get('last_at')}. "
+        more = f" It loaded on {len(seen)} websites in all." if len(seen) > 1 else ""
+        return [f"Last seen on the website {data(last.get('host'))} at {last.get('last_at')}. "
                 f"The browser of a visitor says so.{more}"]
     if form.get("status") == "live" and "seen_on" in form:
         return ["No website loaded it yet."]

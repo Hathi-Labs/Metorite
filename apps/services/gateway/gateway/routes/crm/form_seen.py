@@ -11,30 +11,41 @@ last act, for a live form only.
 **The sighting** (:func:`sighting_of`). The script code sends ``origin`` and
 ``page_url`` in its query, and its ``via`` is ``script``. The plain iframe
 sends neither, so the ``Referer`` of the browser names the website, and its
-``via`` is ``iframe``. Most browsers send the origin only to another site, so
-the path of an iframe is often empty: "we do not know which page".
+``via`` is ``iframe``.
 
 **What counts.** A load in a frame: ``Sec-Fetch-Dest`` says so, or the header
 is absent and the query has ``embed=1``. A link that a person opens is no
 website, so it never counts. The site is ``https``, with a public host name
-and no port. Our own hosts, the editors and previews of site builders (FX-34)
-and the admin pages of WordPress do not count. A form with a list of allowed
-sites counts only those sites.
+and no port. Our own hosts and the hosts of site editors do not count
+(:data:`PREVIEW_DOMAINS`, FX-34). A form with a list of allowed sites counts
+only those sites.
+
+⚠️ **A preview can count.** Only a preview on a host of the builder is known.
+A preview on the host of the website itself looks like the website. One case
+is known: the script code sends ``page_url``, so an admin page of WordPress
+does not count. The iframe code sends the bare origin, so there it counts.
+The Share tab says that a preview can count.
 
 **A claim, for display only** (FX-64). Anybody can send any ``origin``. A
 false one only adds a line that a member reads. Nothing trusts it, no code
 links to it, and ``frame-ancestors`` stays the one control of the embed.
 
-**What is stored** (:func:`merged`). At most :data:`SEEN_MAX` pages, newest
-first: the host, the path, how, and the first and the last time. Never a
-query, a fragment, an address or anything about a visitor.
+**What is stored** (:func:`merged`). At most :data:`SEEN_MAX` websites, newest
+first: the host, how, and the first and the last time.
+
+🔴 **The host only, never a path, a query or a fragment.** A form can sit in
+the footer of each page, and the path of a page can name a visitor or hold a
+secret (``/account/reset/<id>/<token>``). Members and the chat read the list.
 
 * A host that was seen in the last :data:`WINDOW` is not written again.
-* On a full list, a new page takes the place of one that was not seen in that
-  window: the oldest page of a site that has another page on the list, else
-  the oldest page. When each page is that new, the new one is left out. So a
-  flood of false sites never takes the place of a site that the last minutes
+* On a full list, a new host takes the place of the oldest one that was not
+  seen in that window. When each host is that new, the new one is left out. So
+  a flood of false sites never takes the place of a site that the last minutes
   saw, and it makes at most :data:`SEEN_MAX` writes in each window.
+
+**What a member reads** (:func:`shown`). With a list of allowed sites, only
+the websites on the list as it is now. So a site that a member takes off the
+list is gone at once.
 
 **It never hurts the page.** :func:`record` runs no statement when there is
 nothing to write. Else it takes the form row with ``SKIP LOCKED``, so a save
@@ -56,7 +67,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -68,12 +78,10 @@ from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_seen")
 
-#: The most pages that a form keeps (the CHECK ``crm_forms_seen_on``).
+#: The most websites that a form keeps (the CHECK ``crm_forms_seen_on``).
 SEEN_MAX = 10
 #: A host that was seen in this time is not written again.
 WINDOW = timedelta(minutes=10)
-#: The longest path that a form keeps.
-PATH_MAX = 200
 #: The longest address that is read. ``embed.js`` sends at most 500 letters.
 URL_MAX = 4096
 
@@ -105,38 +113,27 @@ PREVIEW_DOMAINS: tuple[str, ...] = (
 )
 #: An editor on a domain that also holds real websites: this host only.
 PREVIEW_HOSTS: frozenset[str] = frozenset({"wordpress.com", "carrd.co"})
-#: The admin pages of a WordPress site, on its own host.
-_PREVIEW_PATH = re.compile(r"/wp-admin(/|\Z)")
+#: The admin pages of a WordPress site, on its own host. Only the check reads
+#: the page, and nothing keeps it.
+_PREVIEW_PAGE = re.compile(r"\Ahttps://[^/?#]+/wp-admin(?:[/?#]|\Z)", re.I)
 
-#: The letters of a path that is kept. ``@`` is not one, so a path with an
-#: email address is not kept.
-_PATH_RE = re.compile(r"\A/[A-Za-z0-9._~!$&'()*+,=:%/-]*\Z")
 _BLANK = re.compile(r"[\x00-\x20\x7f]")
 
 
 @dataclass(frozen=True, slots=True)
 class Sighting:
-    """One load of a form in a page of a website. ``path`` is empty when the
-    browser did not say which page."""
+    """One load of a form in a website. It holds no page of the website."""
 
     host: str
-    path: str
     via: str
 
 
 # ── The sighting ────────────────────────────────────────────────────────────
 
 
-def _path(raw: str) -> str:
-    """A path that is safe to show, or ``""`` for one that is not."""
-    path = raw.split(";", 1)[0].rstrip("/") or "/"
-    if not _PATH_RE.match(path) or "%40" in path:
-        return ""
-    return path[:PATH_MAX]
-
-
-def site_of(raw: Any) -> tuple[str, str] | None:
-    """``(host, path)`` of an address on a public https website, or None."""
+def site_of(raw: Any) -> str | None:
+    """The host of an address on a public https website, or None. The rest of
+    the address goes no further than this function."""
     if not isinstance(raw, str) or len(raw) > URL_MAX or not raw.isascii() or _BLANK.search(raw):
         return None
     try:
@@ -149,7 +146,7 @@ def site_of(raw: Any) -> tuple[str, str] | None:
         return None
     if not _HOST_RE.match(host) or host.rsplit(".", 1)[-1] in _PRIVATE_LABELS:
         return None
-    return host, _path(parts.path)
+    return host
 
 
 def own_hosts() -> frozenset[str]:
@@ -162,9 +159,10 @@ def own_hosts() -> frozenset[str]:
     return frozenset(out)
 
 
-def is_preview(host: str, path: str) -> bool:
-    """True for an editor or a preview of a site builder (FX-34)."""
-    if host in PREVIEW_HOSTS or _PREVIEW_PATH.match(path):
+def is_preview(host: str, page: Any = None) -> bool:
+    """True for an editor or a preview of a site builder (FX-34). *page* is
+    the address that the script code sent, if any."""
+    if host in PREVIEW_HOSTS or (isinstance(page, str) and _PREVIEW_PAGE.match(page)):
         return True
     return any(host == d or host.endswith(f".{d}") for d in PREVIEW_DOMAINS)
 
@@ -178,27 +176,25 @@ def sighting_of(query: Mapping[str, str], *, referer: str | None = None,
         return None
     framed_by = site_of(referer)
     if "origin" in query:
-        via, site = SCRIPT, site_of(query["origin"])
-        if site is None or (framed_by is not None and framed_by[0] != site[0]):
+        via, host = SCRIPT, site_of(query["origin"])
+        if framed_by is not None and framed_by != host:
             return None
-        page = site_of(query.get("page_url"))
-        path = page[1] if page is not None and page[0] == site[0] else ""
-        host = site[0]
-    elif framed_by is not None:
-        via, host = IFRAME, framed_by[0]
-        # A browser sends the bare origin to another site, so "/" says nothing.
-        path = "" if framed_by[1] == "/" else framed_by[1]
     else:
+        via, host = IFRAME, framed_by
+    if host is None or not _allowed(host, allowed):
         return None
-    listed = {str(o).strip().rstrip("/").lower() for o in allowed if o}
-    if listed and f"https://{host}" not in listed:
+    if host in own_hosts() or is_preview(host, query.get("page_url")):
         return None
-    if host in own_hosts() or is_preview(host, path):
-        return None
-    return Sighting(host, path, via)
+    return Sighting(host, via)
 
 
 # ── The list ────────────────────────────────────────────────────────────────
+
+
+def _allowed(host: str, allowed: Iterable[str]) -> bool:
+    """True when the form may show on *host*: an empty list is any site."""
+    listed = {str(o).strip().rstrip("/").lower() for o in allowed if o}
+    return not listed or f"https://{host}" in listed
 
 
 def _at(value: Any) -> datetime | None:
@@ -221,28 +217,25 @@ def entries(stored: Any) -> list[dict[str, str]]:
     for row in stored if isinstance(stored, list) else []:
         if not isinstance(row, dict):
             continue
-        host, path, via = row.get("host"), row.get("path"), row.get("via")
-        if not (isinstance(host, str) and _HOST_RE.match(host) and isinstance(path, str)
+        host, via = row.get("host"), row.get("via")
+        if not (isinstance(host, str) and _HOST_RE.match(host)
                 and via in (SCRIPT, IFRAME) and _at(row.get("first_at")) and _at(row.get("last_at"))):
             continue
-        out.append({"host": host, "path": path[:PATH_MAX], "via": via,
+        out.append({"host": host, "via": via,
                     "first_at": row["first_at"], "last_at": row["last_at"]})
     out.sort(key=lambda r: _at(r["last_at"]), reverse=True)
     return out[:SEEN_MAX]
 
 
+def shown(stored: Any, allowed: Iterable[str] | None) -> list[dict[str, str]]:
+    """The list that a member reads: the stored websites that are still on the
+    list of allowed sites."""
+    listed = list(allowed or ())
+    return [r for r in entries(stored) if _allowed(r["host"], listed)]
+
+
 def _fresh(row: Mapping[str, str], now: datetime) -> bool:
     return abs(now - _at(row["last_at"])) < WINDOW
-
-
-def _leaver(rows: list[dict[str, str]], now: datetime) -> dict[str, str] | None:
-    """The entry of a full list that makes room, or None. *rows* is newest
-    first. It was not seen in the window, and a site keeps its newest page as
-    long as another site has two."""
-    old = [r for r in rows if not _fresh(r, now)]
-    pages = Counter(r["host"] for r in rows)
-    more = [r for r in old if pages[r["host"]] > 1]
-    return (more or old or [None])[-1]
 
 
 def merged(stored: Any, seen: Sighting, now: datetime) -> list[dict[str, str]] | None:
@@ -251,19 +244,14 @@ def merged(stored: Any, seen: Sighting, now: datetime) -> list[dict[str, str]] |
     if any(r["host"] == seen.host and _fresh(r, now) for r in rows):
         return None
     stamp = now.astimezone(UTC).isoformat(timespec="seconds")
-    first = stamp
-    for row in rows:
-        if (row["host"], row["path"]) == (seen.host, seen.path):
-            first = row["first_at"]
-            rows.remove(row)
-            break
+    first = min((r["first_at"] for r in rows if r["host"] == seen.host), default=stamp)
+    rows = [r for r in rows if r["host"] != seen.host]
     if len(rows) >= SEEN_MAX:
-        leaver = _leaver(rows, now)
-        if leaver is None:
+        old = [r for r in rows if not _fresh(r, now)]
+        if not old:
             return None
-        rows.remove(leaver)
-    return [{"host": seen.host, "path": seen.path, "via": seen.via,
-             "first_at": first, "last_at": stamp}, *rows]
+        rows.remove(old[-1])  # newest first, so the last one is the oldest
+    return [{"host": seen.host, "via": seen.via, "first_at": first, "last_at": stamp}, *rows]
 
 
 # ── The write ───────────────────────────────────────────────────────────────
@@ -322,6 +310,7 @@ __all__ = [
     "merged",
     "own_hosts",
     "record",
+    "shown",
     "sighting_of",
     "site_of",
 ]

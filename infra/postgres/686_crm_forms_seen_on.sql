@@ -4,9 +4,9 @@
 --
 -- What:
 --   1. `crm_forms.seen_on`: a JSONB array of at most 10 entries, or NULL. NULL
---      is "not seen yet". One entry is one page of a website that loaded the
---      form: {"host", "path", "via", "first_at", "last_at"}. It holds no query,
---      no fragment, no address and nothing about a visitor.
+--      is "not seen yet". One entry is one website that loaded the form:
+--      {"host", "via", "first_at", "last_at"}. It holds no path, no query, no
+--      fragment, no address and nothing about a visitor.
 --   2. The CHECK `crm_forms_seen_on`: NULL, or an array of at most 10 items
 --      and at most 8192 letters of text. The gateway checks each entry
 --      (`routes/crm/form_seen.py`). The CHECK only keeps the row a row.
@@ -57,8 +57,8 @@ END
 $check$;
 
 COMMENT ON COLUMN crm_forms.seen_on IS
-    'CRM-FORMS UX-5 (task 5015): the pages that loaded the form, newest first, '
-    'or NULL for none. A claim of the browser, for display only. Only '
+    'CRM-FORMS UX-5 (task 5015): the websites that loaded the form, the host '
+    'only, newest first, or NULL for none. A claim of the browser, for display only. Only '
     'gateway/routes/crm/form_seen.py writes it, and a new link clears it '
     '(forms.py). crm_conversational.md UX-5 build notes.';
 

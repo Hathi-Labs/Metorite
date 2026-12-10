@@ -8,13 +8,14 @@ What this proves against a REAL Postgres, as the role with no BYPASSRLS,
 through the real door routes and the real ``/crm`` router:
 
 1. A load of the script code and of the iframe code shows on the form of its
-   own org only, with no query, no fragment and no address.
+   own org only. The row holds the host, and never a path, a query, a fragment
+   or an address.
 2. A burst of loads writes the row once.
 3. A load during a save of the editor does not wait, and the save of an open
    editor gets no conflict, because ``version`` and ``updated_at`` stay. The
    history gets no row.
 4. A forged or hostile origin writes nothing. A list of allowed sites counts
-   only its own.
+   only its own, and a narrower list hides the websites that left it.
 5. A paused, closed, past, deleted or Mirror form writes nothing.
 6. The page shows when the write fails, and the transaction is still good.
 7. A new link clears the list. The CHECK refuses an 11th entry.
@@ -132,11 +133,11 @@ class TestTheSighting:
         res = await _load(ns, form, "?embed=1", Referer="https://blog.acme-shop.com/")
         assert res.status_code == 200
         seen = await _seen(ns, form, a)
-        assert [(r["host"], r["path"], r["via"]) for r in seen] == [
-            ("blog.acme-shop.com", "", "iframe"), (HOST, "/contact", "script")]
-        assert all(set(r) == {"host", "path", "via", "first_at", "last_at"} for r in seen)
+        assert [(r["host"], r["via"]) for r in seen] == [
+            ("blog.acme-shop.com", "iframe"), (HOST, "script")]
+        assert all(set(r) == {"host", "via", "first_at", "last_at"} for r in seen)
         raw = json.dumps(_stored(ns, form))
-        for word in ("a@b.com", "email", "top", "198.51.100"):
+        for word in ("/", "?", "#", "@", "contact", "email", "198.51.100"):
             assert word not in raw, word
         # Another form of the org, and the other org.
         assert await _seen(ns, other, a) == [] and await _seen(ns, theirs, b) == []
@@ -145,6 +146,25 @@ class TestTheSighting:
         listed = {r["id"]: r["seen_host"] for r in
                   (await _call(ns, _rep(a), "GET", "/forms")).json()["items"]}
         assert listed == {form["id"]: "blog.acme-shop.com", other["id"]: None}
+
+    async def test_the_page_of_a_visitor_is_never_stored_or_answered(self, ns) -> None:  # noqa: F811
+        """A form in a footer loads on the page of a password reset too.
+        Mutation: store any part of the address but the host -> red."""
+        form = await _form(ns, ns.org_a)
+        secret = "/account/reset/81e9d182/FR5KsErwifCk?email=a@b.com&t=S3CRET#S3CRET"
+        for query, referer in ((_script(path=secret), SITE + secret),
+                               ("?embed=1", "https://blog.acme-shop.com" + secret),
+                               (_script("https://x.acme-shop.com" + secret), "")):
+            res = await _load(ns, form, query, **({"Referer": referer} if referer else {}))
+            assert res.status_code == 200
+        stored = _stored(ns, form)
+        assert {r["host"] for r in stored} == {HOST, "blog.acme-shop.com", "x.acme-shop.com"}
+        assert all(set(r) == {"host", "via", "first_at", "last_at"} for r in stored)
+        answer = (await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}")).json()["seen_on"]
+        listed = (await _call(ns, _rep(ns.org_a), "GET", "/forms")).json()["items"]
+        raw = json.dumps([stored, answer, [r["seen_host"] for r in listed]])
+        for part in ("/", "?", "#", "@", "reset", "81e9d182", "S3CRET", "FR5K"):
+            assert part not in raw, part
 
     async def test_the_session_of_another_org_writes_nothing(self, ns) -> None:  # noqa: F811
         """The write names the org of the door, and RLS holds it as well."""
@@ -303,6 +323,25 @@ class TestAForgedOrigin:
         assert _stored(ns, form) is None
         await _load(ns, form)
         assert [r["host"] for r in _stored(ns, form)] == [HOST]
+
+    async def test_a_narrower_list_hides_the_websites_that_left_it(self, ns) -> None:  # noqa: F811
+        """Mutation: answer the stored list as it is -> red."""
+        form = await _form(ns, ns.org_a)
+        await _load(ns, form, _script("https://old.com"))
+        await _load(ns, form)
+        res = await _call(ns, _admin(ns.org_a), "PATCH", f"/forms/{form['id']}",
+                          {"version": form["version"], "allowed_origins": ["https://old.com"]})
+        assert res.status_code == 200, res.text
+
+        async def listed() -> Any:
+            items = (await _call(ns, _rep(ns.org_a), "GET", "/forms")).json()["items"]
+            return items[0]["seen_host"]
+
+        assert [r["host"] for r in res.json()["seen_on"]] == ["old.com"]
+        assert await listed() == "old.com"
+        await _call(ns, _admin(ns.org_a), "PATCH", f"/forms/{form['id']}",
+                    {"version": res.json()["version"], "allowed_origins": ["https://new.com"]})
+        assert await _seen(ns, form, ns.org_a) == [] and await listed() is None
 
 
 # ── 5. A form that takes no answers ─────────────────────────────────────────

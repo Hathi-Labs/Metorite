@@ -7,7 +7,9 @@ notes". Code: ``gateway/routes/crm/form_seen.py``, ``public_form.py`` and
 * A sighting is a public https website that loaded the form in a frame. A
   hostile ``origin``, an IP address, a port, our own host and the preview of
   a site builder are no sighting.
-* The list holds the host and the path only, at most 10 pages.
+* The list holds the host of a website only, at most 10. A path, a query and
+  a fragment never reach the row, the member, the list of forms or the chat.
+* A website that leaves the list of allowed sites leaves the answer at once.
 * A host that was seen in the last 10 minutes runs no statement.
 * A flood of false hosts takes no place of a host seen in that time.
 * The page shows when the write fails, and it never shows the list.
@@ -48,9 +50,9 @@ def _script(origin: str = SITE, page: str | None = None, **over: str) -> dict[st
     return {"embed": "1", "origin": origin, "page_url": page or f"{origin}/contact", **over}
 
 
-def _row(host: str = HOST, path: str = "/contact", ago: timedelta = timedelta(0),
+def _row(host: str = HOST, ago: timedelta = timedelta(0),
          first: timedelta | None = None, via: str = "script") -> dict[str, str]:
-    return {"host": host, "path": path, "via": via,
+    return {"host": host, "via": via,
             "first_at": (NOW - (first if first is not None else ago)).isoformat(),
             "last_at": (NOW - ago).isoformat()}
 
@@ -85,18 +87,17 @@ def test_both_suites_are_in_the_fence_lists() -> None:
 
 
 @pytest.mark.parametrize(("raw", "want"), [
-    ("https://www.acme-shop.com", (HOST, "/")),
-    ("https://WWW.Acme-Shop.COM/Contact/", (HOST, "/Contact")),
-    ("https://acme.co.in/a/b?token=s3cret&email=a@b.com#frag", ("acme.co.in", "/a/b")),
-    ("https://xn--fiqs8s.xn--fiqz9s/x", ("xn--fiqs8s.xn--fiqz9s", "/x")),
-    ("https://a1.io/p;jsessionid=123", ("a1.io", "/p")),
-    ("https://shop.com/caf%C3%A9", ("shop.com", "/caf%C3%A9")),
-    ("https://shop.com/u/rohan@example.com", ("shop.com", "")),
-    ("https://shop.com/u/rohan%40example.com", ("shop.com", "")),
-    ("https://shop.com/<script>", ("shop.com", "")),
-    ("https://shop.com/" + "a" * 900, ("shop.com", "/" + "a" * (form_seen.PATH_MAX - 1))),
+    ("https://www.acme-shop.com", HOST),
+    ("https://WWW.Acme-Shop.COM/Contact/", HOST),
+    ("https://acme.co.in/a/b?token=s3cret&email=a@b.com#frag", "acme.co.in"),
+    ("https://xn--fiqs8s.xn--fiqz9s/x", "xn--fiqs8s.xn--fiqz9s"),
+    ("https://a1.io/p;jsessionid=123", "a1.io"),
+    ("https://shop.com/u/rohan@example.com", "shop.com"),
+    ("https://shop.com/<script>", "shop.com"),
+    ("https://shop.com?token=1", "shop.com"),
+    ("https://shop.com#token", "shop.com"),
 ])
-def test_a_public_website_is_its_host_and_its_path(raw: str, want: tuple[str, str]) -> None:
+def test_a_public_website_is_its_host(raw: str, want: str) -> None:
     assert form_seen.site_of(raw) == want
 
 
@@ -122,25 +123,58 @@ def test_anything_else_is_no_website(raw: Any) -> None:
 # ── The sighting ────────────────────────────────────────────────────────────
 
 
-def test_the_script_code_names_the_website_and_the_page() -> None:
-    want = Sighting(HOST, "/contact", "script")
+def test_the_script_code_names_the_website() -> None:
+    want = Sighting(HOST, "script")
     assert form_seen.sighting_of(_script()) == want
     assert form_seen.sighting_of(_script(), referer=f"{SITE}/", fetch_dest="iframe") == want
-    page = f"{SITE}/contact?utm_source=x&id=7#top"
-    assert form_seen.sighting_of(_script(page=page)) == want
-    other = _script(page="https://evil.com/login")
-    assert form_seen.sighting_of(other) == Sighting(HOST, "", "script"), "another host is no page"
-    assert form_seen.sighting_of({"embed": "1", "origin": SITE}) == Sighting(HOST, "", "script")
+    assert form_seen.sighting_of(_script(page="https://evil.com/login")) == want
+    assert form_seen.sighting_of({"embed": "1", "origin": SITE}) == want
+
+
+#: A secret of a visitor, in each part of an address that can hold one.
+SECRET = "/account/reset/81e9d182/FR5KsErwifCk?email=a@b.com&t=S3CRET#S3CRET"
+#: Each way that an address of the visitor's page reaches the door.
+LEAKS = [
+    (_script(page=SITE + SECRET), None),
+    (_script(SITE + SECRET, page=SITE + SECRET), None),
+    (_script(page=SITE + SECRET, referrer=SITE + SECRET), SITE + SECRET),
+    ({"embed": "1"}, SITE + SECRET),
+    ({"embed": "1", "page_url": SITE + SECRET}, f"{SITE}/"),
+]
+
+
+@pytest.mark.parametrize(("query", "referer"), LEAKS)
+async def test_a_path_a_query_and_a_fragment_are_never_stored(query: Any, referer: Any) -> None:
+    """A form in the footer of a site loads on each page, also on the page of
+    a password reset. Mutation: keep any part of the address but the host ->
+    red."""
+    db = _Db(SimpleNamespace(seen_on=None))
+    req = public_door.DoorRequest(
+        public_door.Door(FORM, ORG, "crm_form", FORM, ()), "view", db, b"", query, None, "h",
+        "/f/x", referer)
+    await form_seen.record(req, _live())
+    assert [set(r) for r in db.saved[0]] == [{"host", "via", "first_at", "last_at"}]
+    raw = json.dumps(db.saved)
+    for part in ("/", "?", "#", "@", "reset", "81e9d182", "S3CRET", "FR5K"):
+        assert part not in raw, part
+
+
+def test_a_stored_path_is_never_read() -> None:
+    """A row that another head wrote."""
+    old = {**_row(), "path": "/account/reset/S3CRET", "query": "S3CRET"}
+    for rows in (form_seen.entries([old]), form_seen.shown([old], []),
+                 form_seen.merged([old], Sighting("b.com", "script"), NOW)):
+        assert "S3CRET" not in json.dumps(rows) and HOST in json.dumps(rows)
 
 
 def test_the_iframe_code_counts_where_the_browser_names_the_website() -> None:
     embed = {"embed": "1"}
-    assert form_seen.sighting_of(embed, referer=f"{SITE}/") == Sighting(HOST, "", "iframe")
-    assert form_seen.sighting_of(embed, referer=f"{SITE}/a/b?x=1") == Sighting(HOST, "/a/b", "iframe")
+    assert form_seen.sighting_of(embed, referer=f"{SITE}/") == Sighting(HOST, "iframe")
+    assert form_seen.sighting_of(embed, referer=f"{SITE}/a/b?x=1") == Sighting(HOST, "iframe")
     assert form_seen.sighting_of(embed) is None
     # Google Sites takes the plain link, and puts it in a frame.
     assert form_seen.sighting_of({}, referer=f"{SITE}/", fetch_dest="iframe") == Sighting(
-        HOST, "", "iframe")
+        HOST, "iframe")
 
 
 @pytest.mark.parametrize("dest", ["document", "empty", "script", "image", "DOCUMENT"])
@@ -186,13 +220,16 @@ def test_an_editor_or_a_preview_of_a_site_builder_does_not_count(host: str) -> N
 ])
 def test_a_published_website_on_a_name_of_its_builder_counts(host: str) -> None:
     """FX-73: Wix draws an embed of a live site in a frame of filesusr.com."""
-    assert form_seen.sighting_of(_script(f"https://{host}")) == Sighting(host, "/contact", "script")
+    assert form_seen.sighting_of(_script(f"https://{host}")) == Sighting(host, "script")
 
 
-def test_the_admin_of_a_wordpress_site_is_a_preview() -> None:
-    for path in ("/wp-admin", "/wp-admin/post.php"):
+def test_the_admin_of_a_wordpress_site_is_a_preview_for_the_script_code_only() -> None:
+    """The iframe code sends the bare origin, so there a preview counts. The
+    help of the Share tab says so."""
+    for path in ("/wp-admin", "/wp-admin/post.php", "/wp-admin?x=1"):
         assert form_seen.sighting_of(_script(page=f"{SITE}{path}")) is None
     assert form_seen.sighting_of(_script(page=f"{SITE}/wp-administration")) is not None
+    assert form_seen.sighting_of({"embed": "1"}, referer=f"{SITE}/") is not None
 
 
 def test_our_own_hosts_do_not_count(monkeypatch) -> None:
@@ -205,38 +242,36 @@ def test_our_own_hosts_do_not_count(monkeypatch) -> None:
 
 # ── The list ────────────────────────────────────────────────────────────────
 
-SEEN = Sighting(HOST, "/contact", "script")
+SEEN = Sighting(HOST, "script")
 
 
-def test_the_first_sighting_and_a_later_one_of_the_same_page() -> None:
+def test_the_first_sighting_and_a_later_one_of_the_same_website() -> None:
     first = form_seen.merged(None, SEEN, NOW)
-    assert first == [{"host": HOST, "path": "/contact", "via": "script",
+    assert first == [{"host": HOST, "via": "script",
                       "first_at": NOW.isoformat(), "last_at": NOW.isoformat()}]
     later = NOW + _minutes(10)
-    again = form_seen.merged(json.dumps(first), Sighting(HOST, "/contact", "iframe"), later)
-    assert again == [{"host": HOST, "path": "/contact", "via": "iframe",
+    again = form_seen.merged(json.dumps(first), Sighting(HOST, "iframe"), later)
+    assert again == [{"host": HOST, "via": "iframe",
                       "first_at": NOW.isoformat(), "last_at": later.isoformat()}]
 
 
 def test_a_host_seen_in_the_window_is_not_written_again() -> None:
-    for path in ("/contact", "/other", ""):
-        for ago in (timedelta(0), _minutes(9), timedelta(minutes=9, seconds=59)):
-            stored = [_row(ago=ago)]
-            assert form_seen.merged(stored, Sighting(HOST, path, "script"), NOW) is None
+    for ago in (timedelta(0), _minutes(9), timedelta(minutes=9, seconds=59)):
+        assert form_seen.merged([_row(ago=ago)], SEEN, NOW) is None
     assert form_seen.merged([_row(ago=_minutes(10))], SEEN, NOW) is not None
-    assert form_seen.merged([_row()], Sighting("acme-shop.com", "/", "script"), NOW) is not None
+    assert form_seen.merged([_row()], Sighting("acme-shop.com", "script"), NOW) is not None
 
 
 def test_a_clock_that_is_ahead_never_stops_the_list_for_good() -> None:
     assert form_seen.merged([_row(ago=-timedelta(days=3))], SEEN, NOW) is not None
 
 
-def test_the_list_keeps_the_10_newest_pages() -> None:
+def test_the_list_keeps_the_10_newest_websites() -> None:
     """By ``last_at``, and never by the place in the stored list."""
     rows = [_row(f"s{i}.com", ago=_minutes(20 + i)) for i in range(10)]
     out = form_seen.merged([rows[9], *rows[:9]], SEEN, NOW)
     assert [r["host"] for r in out] == [HOST, *(f"s{i}.com" for i in range(9))]
-    again = form_seen.merged(rows, Sighting("s9.com", "/contact", "script"), NOW)
+    again = form_seen.merged(rows, Sighting("s9.com", "script"), NOW)
     assert [r["host"] for r in again][:2] == ["s9.com", "s0.com"] and len(again) == 10
     assert again[0]["first_at"] == rows[9]["first_at"]
 
@@ -247,31 +282,39 @@ def test_a_flood_of_false_hosts_never_takes_the_place_of_a_site_seen_in_the_wind
     red."""
     stored: Any = [_row(ago=_minutes(9))]
     for i in range(60):
-        stored = form_seen.merged(stored, Sighting(f"fake{i}.com", "", "script"), NOW) or stored
+        stored = form_seen.merged(stored, Sighting(f"fake{i}.com", "script"), NOW) or stored
     assert len(stored) == form_seen.SEEN_MAX
     assert HOST in {r["host"] for r in stored}
-    assert form_seen.merged(stored, Sighting("more.com", "", "script"), NOW) is None
+    assert form_seen.merged(stored, Sighting("more.com", "script"), NOW) is None
 
 
-def test_a_site_with_many_pages_never_takes_the_place_of_another_site() -> None:
-    """FX-40: the list shows each website. The other site was seen first."""
-    big = [_row("big.com", f"/p{i}", ago=_minutes(20 + i)) for i in range(9)]
-    stored: Any = [*big, _row("small.com", ago=timedelta(days=3))]
+def test_a_site_with_many_pages_is_one_line() -> None:
+    """FX-40: the list shows each website once."""
+    stored: Any = [_row("small.com", ago=timedelta(days=3))]
     for i in range(30):
-        at = NOW + _minutes(11 * i)
-        stored = form_seen.merged(stored, Sighting("big.com", f"/new{i}", "script"), at)
-        assert len(stored) == 10 and "small.com" in {r["host"] for r in stored}, i
-    out = form_seen.merged(stored, Sighting("third.com", "/", "script"), NOW + timedelta(days=1))
-    assert [r["host"] for r in out].count("big.com") == 8
-    assert {"small.com", "third.com"} <= {r["host"] for r in out}
-    assert out[1]["path"] == "/new29", "the newest page of the big site stays"
+        query = _script("https://big.com", page=f"https://big.com/p{i}")
+        seen = form_seen.sighting_of(query)
+        stored = form_seen.merged(stored, seen, NOW + _minutes(11 * i))
+    assert [r["host"] for r in stored] == ["big.com", "small.com"]
+    assert stored[0]["first_at"] == NOW.isoformat()
+
+
+def test_a_website_that_leaves_the_allowed_list_leaves_the_answer() -> None:
+    """Mutation: read the stored list with no look at ``allowed_origins`` ->
+    red."""
+    stored = [_row("a.com"), _row("b.com", ago=_minutes(30))]
+    hosts = lambda allowed: [r["host"] for r in form_seen.shown(stored, allowed)]  # noqa: E731
+    assert hosts([]) == hosts(None) == ["a.com", "b.com"]
+    assert hosts(["https://b.com"]) == ["b.com"]
+    assert hosts(["https://B.com/", "https://c.com"]) == ["b.com"]
+    assert hosts(["https://www.a.com"]) == [], "www is another website"
 
 
 @pytest.mark.parametrize("stored", [
     None, "", "x", "{}", "[", b"[]", 7, {}, [1, None, "x", []], [{}], [{"host": HOST}],
     [{**_row(), "host": "javascript:alert(1)"}], [{**_row(), "host": 5}],
     [{**_row(), "last_at": "soon"}], [{**_row(), "last_at": "2026-12-10T10:00:00"}],
-    [{**_row(), "via": "mail"}], [{**_row(), "path": None}],
+    [{**_row(), "via": "mail"}],
 ])
 def test_a_stored_value_that_is_not_valid_is_left_out(stored: Any) -> None:
     assert form_seen.entries(stored) == []
@@ -416,12 +459,12 @@ def test_the_page_shows_and_says_nothing_of_the_list(world, monkeypatch, fail) -
         yield db
 
     monkeypatch.setattr(public_door, "tenant_session", session)
-    secret = _row("secret-partner.com", "/hidden-page", ago=_minutes(60))
+    secret = _row("secret-partner.com", ago=_minutes(60))
     token = world.add(_form(seen_on=[secret]))
     res = world.client.get(f"/f/{token}{QUERY}")
     assert res.status_code == 200 and "<form" in res.text
     assert len(db.saved) == (0 if fail else 1)
-    for word in ("secret-partner", "hidden-page", "seen_on", "last_at"):
+    for word in ("secret-partner", "seen_on", "last_at"):
         assert word not in res.text, word
 
 
@@ -448,8 +491,9 @@ def test_only_one_module_writes_the_list_and_a_new_link_clears_it() -> None:
 
 
 @pytest.mark.parametrize(("over", "want"), [
-    ({"seen_on": [_row()]}, "Last seen on the page «www.acme-shop.com/contact» at "),
-    ({"seen_on": [_row(), _row("b.com", "")]}, "It loaded on 2 pages in all."),
+    ({"seen_on": [_row()]}, "Last seen on the website «www.acme-shop.com» at "),
+    ({"seen_on": [_row(), _row("b.com")]}, "It loaded on 2 websites in all."),
+    ({"seen_on": [{**_row(), "path": "/S3CRET"}]}, "website «www.acme-shop.com» at "),
     ({"seen_on": []}, "No website loaded it yet."),
     ({"seen_on": [], "status": "draft"}, None),
     ({}, None),
@@ -463,4 +507,4 @@ async def test_the_chat_says_where_the_form_was_seen(monkeypatch, over, want) ->
     if want is None:
         assert "seen" not in out.lower() and "No website" not in out
     else:
-        assert want in out
+        assert want in out and "S3CRET" not in out
