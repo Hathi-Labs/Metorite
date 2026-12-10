@@ -740,6 +740,7 @@ The name of the machine shows in the line only when the person has two or more.
 **FORGE-1 · The Foreman on one PC (task 5930).** The task holds its acceptance. This spec adds §7.
 
 **FORGE-2 · The kit teaches the Foreman.**
+- **Status.** Built (task 5953), dark behind `FORGE_PLAYBOOK_ORGS`. The topic `foreman` is in `packages/acb_playbook/`. The prompt `set_up_agent_team` carries it through `GATED_TOPICS`. The flip is FORGE-D1.
 - **Scope.** One topic `foreman` in `packages/acb_playbook/`. It says when to start one agent or many, and it names the commands of FORGE-1. It says one task for each agent, and that a verifier is another agent. The prompt `set_up_agent_team` carries it.
 - **Done when.** A fresh session with only the kit gets "use two agents for these two tasks". It starts two jobs, and each job claims its own task. The page names no HathiLabs rule.
 - **Verify.** `uv run pytest tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py tests/unit/test_playbook_org_neutral.py -q`
