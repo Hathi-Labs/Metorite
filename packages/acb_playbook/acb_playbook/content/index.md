@@ -33,6 +33,7 @@ This playbook helps a team set up agents that work on a shared board. It gives p
 - `brief-contract`, `gates`, `failures`, `cost-model`.
 - `fleet`: run your machines and accounts, and switch an account and prove it.
 - `fleet/recipes`: run each topology in Claude Code, Codex or Antigravity.
+- `foreman`: start one agent or many on your own PC with the Foreman, one task for each agent.
 - `kit/team-setup`: the setup for a team of people and agents on one board.
 - `kit/paste-in`: one block of rules to paste into the rules file of an agent.
 - `kit/plan-the-work`: plan a goal on the board, with the approval of a person at each gate.
