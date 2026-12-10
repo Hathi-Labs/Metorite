@@ -54,7 +54,7 @@ from typing import Any, NamedTuple
 import httpx
 from acb_common.card_body import CardWontFit, unseen_escaped
 from acb_common.no_person import NO_PERSON_TEXT, no_person_present
-from acb_common.paging import bounds, page_line
+from acb_common.paging import bounds, page_line, paged
 
 from skill_projects import client
 from skill_projects.client import GatewayRefusal, data, get, post, uuid_of
@@ -390,10 +390,12 @@ def _closed_hit(hit: dict[str, Any]) -> bool:
 
 
 def _hit_list(hits: list[dict[str, Any]]) -> str:
+    page = paged(hits, default=_HITS)
     lines = [f"- {_ref(r)} · {data(r.get('project_name') or '?')}\n    full_id: {r['id']}"
-             for r in hits[:_HITS]]
-    if len(hits) > _HITS:
-        lines.append(f"and {len(hits) - _HITS} more. Ask for more words of the title.")
+             for r in page.items]
+    if left := page.total - len(page.items):
+        # The tool has no next page. More words of the title find the task.
+        lines.append(f"and {left} more. Ask for more words of the title.")
     return "\n".join(lines)
 
 
