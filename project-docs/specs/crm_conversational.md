@@ -2,6 +2,8 @@
 
 **Status: ACTIVE, 2026-11-02. CRM-M1 PR 1 is merged (2026-11-04, migration 341). CRM-M2a is built (2026-11-08, in review): the CRM route manifest and its ratchet. CRM-M2b is built (2026-11-07, in review): the chat edits a record field, completes a task and sets a due date. CRM-M3a is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-07, no migration). CRM-M4a is built and ships dark behind the same flag (2026-11-08, migration 386). Task 1570 is built (2026-11-21, in review, no migration, no flag). A member purge deletes the member's private CRM saved views, and a shared view stays (D175.5). CRM-M2e is partly built (2026-11-25, task 3951, in review, no migration, no flag): the chat adds and changes a stage, a lead status and a lost reason, and resets the Zoho order. Task 3994 builds the rest of CRM-M2e (2026-11-27, in review, no migration, no flag). The chat deletes a stage, a lead status and a lost reason, and sets the stage order. Each shows one card first. The owner allowed a DELETE and a PUT on a fixed list of paths only (answer 47891971, 2026-11-26). These three routes log no Change history row. Task 3952 is built (2026-11-29, in review, no migration, no flag). In a CRM in Native mode, the chat adds, changes and retires a field. It adds, renames and deletes a section, and sets the order of a form. It reads the lead conversion map and changes one cell of it. Each write shows one card first. These routes log no Change history row. Task 3956 (P-3f) is built (2026-11-30, in review, no migration, no flag). The chat reads, adds, changes and removes a business rule. It reads, saves, changes and deletes a saved view, and reads the weekly digests. Each write shows one card first, and a held chat drops the four writes. A rule comes only from the member's own words (the CRM-Q33 guard). Task 3957 (P-3g) is built (2026-11-30, in review, no migration, no flag). The chat deletes a record, reads and changes a record of a custom module, and adds and removes a contact of a deal. Each write shows one card first, and a held chat drops the four writes. The delete card names the activities and links that go. It says that a Zoho twin stays in Zoho, because no engine sends a delete to Zoho now. These routes log no Change history row. Task 3958 (P-3h) is built (2026-12-01, in review, no migration, no flag). The chat reads the Zoho connection, the sync status and the sync health. It starts a sync and holds one module of the sync, each on one card. A held chat drops both writes. By the owner answer e060acd8, the org-admin tool `disconnect_integration` disconnects Zoho, and the Zoho stage import is class X. Task 3959 (P-3i) is built (2026-12-01, in review, no migration, no flag). The chat reads the cutover preview, the cutover status, the settings and the record counts. It renames one record type of a Native CRM on one card, and a held chat drops the rename. The cutover start, the switch, the reset and the settings change are class X: an admin does them in CRM settings, and the CRM chat debt is 0. Task 3954 (P-3) is built (2026-11-25, in review, no migration, no flag): the chat reads, previews, uses, dismisses and undoes a field map suggestion, and reads and starts the AI analysis. That pays the suggestion rows of CRM-M2i, the re-run of CRM-M2k and the analysis read of CRM-M2l. CRM-M3b is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-09, migration 513, task 2041, repair round 3 in review). Task 3971 is built (2026-11-29, in review, no migration, no flag): those four writes log a Change history row.**
 
+**Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking. The chat makes and changes a DRAFT form with no card. The open editor follows the chat, and the chat knows which form is open. The docked chat of Mira does not reach the form tools yet. See "WF-6a build notes" under CRM-M10.
+
 **Task 5352 (CRM-M10 S10b, built 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS`).** The chat makes, changes, publishes, pauses, closes and deletes a web form, and gives it a new link. Each write shows one card first. The owner approves the merge of the one new `_LISTED_WRITES` entry. See "S10b build notes" under CRM-M10.
 
 **Task 4934 (2026-12-02, built, no migration, dark behind `CRM_FORMS_ORGS`).** It built the Forms section of CRM-M10 in the CRM app: a list, an editor with a live preview, and the Embed tab. It is client only. See "The builder (UI)" under CRM-M10.
@@ -1147,6 +1149,7 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44, see S8 build notes). MERGED 2026-12-05 (#3835), no migration, dark behind `CRM_FORMS_ORGS` |
 | S9. Builder UI and Embed tab | 4942 | 3 | STANDARD UI | Built by gcp-amr from this section. It raises the CRM chat debt from 0 to 9 until S10. The owner previews it. S9b (task 5201) adds the privacy contact refusal and the consent wording view, built, in review |
 | S10. Chat tools | 4943 | 3 | HIGH | One tool for each route. It clears the chat debt in `test_chat_parity.py`. S10a: the five reads, MERGED 2026-12-05 (#3847), no migration, dark behind `CRM_FORMS_ORGS`. S10b (task 5352): the seven writes, BUILT 2026-12-05, in review, no migration, dark behind `CRM_FORMS_ORGS`. The owner approves the merge of its `_LISTED_WRITES` entry. See S10b build notes |
+| WF-6a. Build a form by talking | 5905 | 1 | HIGH | A draft saves from the chat with no card, the open editor follows the chat, and the chat knows the open form (see WF-6a build notes). BUILT 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS` |
 | S11. Tablet mode | 4944 | later | STANDARD | The form clears after each visitor |
 | S12. Studio target | 5010 | later | HIGH | A manifest target with one action, after S7 |
 | S13. Confirmation mail (CRM-M12) | 1440 | 2 | HIGH | `confirmation_mail {enabled,subject,body}` on a form, the queue, the checks, and items 3 and 4 of CRM-M11. Dark: it needs `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS`. Sub-slices: S13a 5348, S13b 5349, S13c 5350, S13d 5351 ("S13 build notes") |
@@ -1228,8 +1231,8 @@ The owner said yes to the S10b proposal (answer a235d46f on task 4943). Point 3 
 
 | Tool | Route | Ladder (D164) |
 |---|---|---|
-| `crm_create_form` | `POST /crm/forms` | card |
-| `crm_update_form` | `PATCH /crm/forms/{id}` | card |
+| `crm_create_form` | `POST /crm/forms` | card. Since WF-6a, none for a draft |
+| `crm_update_form` | `PATCH /crm/forms/{id}` | card. Since WF-6a, none for a draft |
 | `crm_pause_form` | `POST /crm/forms/{id}/pause` | card |
 | `crm_publish_form` | `POST /crm/forms/{id}/publish` | always asks |
 | `crm_close_form` | `POST /crm/forms/{id}/close` | always asks |
@@ -1281,6 +1284,40 @@ The owner said yes to the S10b proposal (answer a235d46f on task 4943). Point 3 
 **Demo (rung 3).** On the local stack, an admin says "make a demo request form" in chat and approves the card. Then the admin asks to publish it and approves that card. The form shows as live in the Forms tab.
 
 **Fences.** `tests/unit/test_crm_form_write_tools.py` (new), the R8 cases in `tests/unit/test_crm_form_tools_r8.py`, and the shared lists in `test_crm_agent.py`, `test_tool_packs_registry.py`, `test_crm_agent_write.py`, `test_held_card_writes.py`, `test_no_egress_tool_audit.py`, `test_delegation_no_egress.py`, `test_crm_ui_actions.py` and `test_chat_parity.py`.
+
+#### WF-6a build notes (task 5905, 2026-12-10)
+
+The owner asked on 2026-12-10: "ensure that we can do all of this creation from the chat as well, where we can use the chat interface to build whatever we want, similar to how we do the AI studio". Before this slice, each change of a draft showed a card. Tier: HIGH, because it changes the write gate of chat tools. No migration and no route change.
+
+**A draft is free.** `crm_create_form`, and `crm_update_form` of a form with the status `draft`, write at once. The precedent is `studio_save`, which saves the draft of an app with no card. A draft takes no public post, so the change reaches no outside person. The publish is the gate, and it keeps its card. The manifest class of each route stays B.
+
+**The gate.** `_draft_form_acts_at_once` in `apps/agents/agent-crm/agents.py` is the one gate, and only these two tools call it. It reads two functions of `acb_skills/egress.py`, and a fault shows the card:
+
+- `write_must_show_card`: a chat that read outside text, a delegated run and a run whose mark is not known show the card.
+- `member_watches_run`: a run with no person, a WhatsApp run and a member that the run did not verify show the card.
+
+A held chat does not change. The tools say no `card_write`, so the run assembly drops all seven (D169).
+
+**The race.** The tool reads the status and the version in one call, and the PATCH sends that version. A publish adds one to the version. So the route refuses a form that went live in between with 409 `version_conflict`. The tool does not try again.
+
+**Undo.** The answer of a free change gives each value before and after. A field that goes shows whole, with its place. "Undo" is one more `crm_update_form` with the values before. A change whose line is over 4,000 characters claims no Undo. No table and no route hold the old values.
+
+**The open editor follows the chat.** A reload of the Forms tab reads the open form again. `lib/forms/followServer.ts` decides what the editor does, by the version:
+
+- No unsaved edits: the new version shows at once, in the same tab and place.
+- Unsaved edits, and a change of the form: one line offers "Show the new version" and "Keep mine". "Keep mine" takes the new version number, so the next save goes through.
+- Unsaved edits, and a change of the status only: the editor takes the status and keeps the edits.
+
+**A form that the chat made opens.** `crm_create_form` sends the browser event `crm.open_form` (`acb_skills/frontend_tools.py`). The Forms tab registers the handler. It does not move a page with unsaved edits. On each other page, the link of the answer is the way there.
+
+**"This form".** The Forms tab publishes the name, the id and the status of the open form through `useAssistantFacts`. The id is a hint. `_form_pick` checks it, and the route reads it with the rights of the member.
+
+**Open points.**
+
+1. **The docked chat of Mira has no form tool.** No pack holds the 13 form tools. Where the loader offers `crm-records`, the run drops the `crm_assistant` tool and refuses a hand-off to `crm-assistant`. So only a chat with the CRM Assistant itself reaches the form tools. A `crm-forms` pack closes the gap. A pack call runs in the chat of the member, so the gate above needs no change.
+2. **The publish card names no value of the form.** Before this slice, a card showed each value of a draft. Now the first card is the publish card, and it shows the name, the status and the effect only.
+
+**Fences.** Sections 9 and 10 of `tests/unit/test_crm_form_write_tools.py`, the race case in `tests/unit/test_crm_form_tools_r8.py`, and `src/app/crm/lib/forms/followServer.test.ts`.
 
 #### The builder (UI), tasks 4934 and 4942
 
