@@ -705,7 +705,11 @@ async def _channel_tasks(pin: Any, params: dict[str, Any]) -> str:
     page, size = params["page"], params["page_size"]
     if any(key in params for key in CHANNEL_HIDDEN_TASK_FILTERS):
         return _channel_refusal("list_tasks")
-    projects = [str(p) for p in pin.task_projects()][:CHANNEL_PROJECT_CAP]
+    projects = [str(p) for p in pin.task_projects()]
+    if len(projects) > CHANNEL_PROJECT_CAP:
+        # A policy holds at most this many. More fails closed, and no row
+        # is cut in silence.
+        return _channel_refusal("list_tasks")
     if "project_id" in params:
         if str(params["project_id"]) not in projects:
             return _channel_refusal("list_tasks")
