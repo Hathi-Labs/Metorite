@@ -206,16 +206,15 @@ def test_the_welcome_line_and_the_other_lines_take_the_brand_word(
     assert other not in page
 
 
-def test_the_keep_running_switches_start_on():
-    """Mutation: show the saved False when nothing is chosen → red. The page
-    draws both switches ON until the person saves, or until a saved ON value
-    comes back. A saved choice of this session wins, so a switch turned off
-    stays off."""
+def test_the_keep_running_switches_start_on_until_the_connector_says_saved():
+    """Mutation: bring back the sessionStorage flag, or draw ON when saved is
+    true → red. The connector says "saved". A saved OFF and OFF wins."""
     script = (STATIC / "setup.js").read_text(encoding="utf-8")
-    assert 'recall("machine-chosen") === "1"' in script
+    assert "var chosen = !!m.saved;" in script
     assert '$("machine-start").checked = chosen ? !!m.start_tally_at_signin : true;' in script
     assert '$("machine-awake").checked = chosen ? !!m.keep_awake : true;' in script
-    assert 'remember("machine-chosen", "1");' in script
+    assert "machine-chosen" not in script
     page = (STATIC / "setup.html").read_text(encoding="utf-8")
-    assert "Both switches are on." in page
+    assert "Both switches are on." not in page
+    assert "Turn both switches on." in page
     assert "was found at" in page and "An administrator sets" not in page

@@ -294,9 +294,9 @@
   function showMachine(m) {
     $("machine").hidden = !m;
     if (!m) { return; }
-    // LCJ-2b: both switches start ON. A saved choice (this session) or a
-    // saved ON value wins, so a person who turned one off sees it off.
-    var chosen = recall("machine-chosen") === "1" || !!m.start_tally_at_signin || !!m.keep_awake;
+    // LCJ-2b: both switches start ON until a person saves. The connector says
+    // so with "saved". A saved choice, even OFF and OFF, always wins.
+    var chosen = !!m.saved;
     $("machine-start").checked = chosen ? !!m.start_tally_at_signin : true;
     $("machine-exe").textContent = m.tally_exe || "not found yet. Ask your administrator for help.";
     $("machine-awake").checked = chosen ? !!m.keep_awake : true;
@@ -647,7 +647,6 @@
         $("machine-line").textContent = res.data.error || "The switches were not saved.";
         return;
       }
-      remember("machine-chosen", "1");
       showMachine(res.data.machine);
       $("machine-line").textContent = res.data.note || "Saved.";
     }, function () {
