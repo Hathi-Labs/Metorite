@@ -1114,6 +1114,18 @@ Its one reader is `orchestrator._maf_mcp.connect_retry_org_allowed`, which
 `attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`MCP_FILE_UPLOAD_ORGS` lets an outside agent attach a file to a task
+(`metorite_forge.md` §11.7, FORGE-W6): a PDF, an Office file, a ZIP, a text
+file or an image. Off, the MCP edge hides `attach_task_file`, the upload door
+`/files/upload` answers 404, and the gateway takes no such file of a signed
+agent. A person's upload in the app does not read it. Its one reader is
+`acb_auth.agent_oauth.file_upload_allowed`, and the gateway and the agent edge
+both ask it. The edge reads its flags at start. So set the same value in the
+env file of both units, reload `acb-gateway`, and restart `acb-agent-edge`.
+`scripts/flag_flip.py` does all of that. Flip it only after the release that
+installs the Caddyfile of this slice, because the old one refuses a file over
+6 MiB. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
 upload of a signed agent answers 404 and `attachment_ids` answers 422, and the

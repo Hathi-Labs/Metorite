@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The agent on the task card</title>
+<style>
+:root{--bg:#121214;--card:#1c1c1e;--raise:#252528;--fg:#f5f5f7;--mut:#98989d;--line:#333337;--fill:rgb(118 118 128/.24);--pri:#0a84ff;--prif:#0975e3;--ok:#30d158;--warn:#ffb340;--bad:#ff7b72}
+*{box-sizing:border-box}
+body{margin:0;background:#000;color:var(--fg);font:14px/1.45 -apple-system,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:44px 28px 90px}
+h1{font-size:30px;line-height:1.15;margin:0 0 8px;letter-spacing:-.02em}
+.lead{color:var(--mut);font-size:16px;max-width:66ch;margin:0 0 36px}
+h2{font-size:19px;margin:52px 0 4px;letter-spacing:-.01em}
+.sub{color:var(--mut);margin:0 0 16px;max-width:72ch}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:22px;align-items:start}
+.cap{color:var(--mut);font-size:13px;margin:0 0 8px}
+.panel{background:var(--card);border:1px solid #2a2a2d;border-radius:14px;padding:14px 16px 16px;overflow:hidden}
+.crumb{color:var(--mut);font-size:12.5px;display:flex;gap:7px;align-items:center}.crumb b{color:var(--fg)}
+.ttl{font-size:17px;font-weight:650;margin:8px 0 10px;letter-spacing:-.01em}
+.row{display:flex;align-items:center;gap:8px;min-width:0}.sp{margin-left:auto}
+.pill{display:inline-flex;align-items:center;gap:6px;background:var(--fill);border-radius:999px;padding:4px 11px;font-size:12.5px;white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--mut);flex:none}.dot.on{background:var(--pri)}.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}
+.btn{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:5px 12px;font-size:12.5px;background:var(--fill);white-space:nowrap}
+.btn.p{background:var(--prif);font-weight:600}.btn.q{background:none;color:var(--mut)}.btn.o{background:none;box-shadow:inset 0 0 0 1px var(--line)}
+.foot .btn{color:var(--fg)}.foot .btn.q{color:var(--mut)}
+.ghost{color:var(--mut);display:inline-flex;gap:7px;align-items:center;padding:8px}
+.hr{height:1px;background:#2d2d30;margin:12px -16px}
+.old{border:1px solid var(--line);border-radius:14px;padding:20px 26px;color:var(--mut);margin:4px 0 12px}
+.tabs{display:flex;gap:20px;border-bottom:1px solid #2d2d30;margin:14px -16px 0;padding:0 16px;color:var(--mut);font-size:13.5px}.tabs span{padding:8px 0}.tabs .on{color:var(--fg);font-weight:600;border-bottom:2px solid var(--pri)}
+.ag{background:var(--raise);border:1px solid #37373b;border-radius:12px;margin:12px 0}
+.ag.warn{border-color:rgb(255 179 64/.55)}.ag.ok{border-color:rgb(48 209 88/.42)}
+.in{padding:11px 13px}
+.say{color:var(--mut);font-size:14px}
+.foot{display:flex;align-items:center;gap:8px;padding:8px 10px 8px 13px;border-top:1px solid #333337;font-size:12.5px;color:var(--mut)}
+.where{display:inline-flex;align-items:center;gap:6px;color:var(--fg)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}.chip{box-shadow:inset 0 0 0 1px var(--line);border-radius:999px;padding:3px 10px;font-size:12px;color:var(--mut)}.chip.on{background:rgb(10 132 255/.16);box-shadow:inset 0 0 0 1px rgb(10 132 255/.5);color:#cfe6ff}
+.list{border-top:1px solid #333337;padding:6px}
+.opt{display:grid;grid-template-columns:22px 1fr auto;gap:9px;align-items:center;padding:8px 9px;border-radius:9px}.opt.on{background:rgb(10 132 255/.14)}.opt small{color:var(--mut);display:block;font-size:12px}.opt .st{font-size:12px;color:var(--mut)}.opt .st.now{color:var(--ok)}
+.h{display:flex;gap:8px;align-items:center;font-weight:600;font-size:13.5px}.h .t{font-weight:400;color:var(--mut)}
+.steps{display:grid;gap:5px;margin:10px 0 0;font-size:13px}.steps div{display:flex;gap:8px;align-items:center}.steps .d{color:var(--mut)}
+.inp{background:rgb(118 118 128/.16);border-radius:9px;padding:7px 11px;color:var(--mut);font-size:13px;flex:1;min-width:0}
+.res{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.tile{background:#1a1a1c;border:1px solid #343438;border-radius:10px;overflow:hidden;min-width:0}
+.th{height:74px;background:#101012;display:grid;place-items:center;border-bottom:1px solid #343438}
+.tile .b{padding:8px 10px 9px}.tile .n{font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tile .m{font-size:11.5px;color:var(--mut)}.tile .m.ok{color:var(--ok)}
+.add{display:flex;gap:6px;flex-wrap:wrap}
+.quest{font-size:14px;margin:8px 0 10px}
+.ans{display:flex;gap:7px;flex-wrap:wrap}
+.sum{font-size:13.5px;margin:8px 0 0;max-width:60ch}
+.hist{color:var(--mut);font-size:12.5px;padding:9px 13px;border-top:1px solid #333337;display:flex;gap:7px;align-items:center}
+.board{display:grid;gap:8px;max-width:300px}.bc{background:var(--card);border:1px solid #2d2d30;border-radius:11px;padding:11px 12px}.bc .n{font-weight:600;font-size:13px;margin-bottom:8px}.bc .x{display:flex;gap:10px;color:var(--mut);font-size:12px;align-items:center;flex-wrap:wrap}
+.chat{display:grid;gap:12px}.me{justify-self:end;background:var(--prif);border-radius:16px 16px 4px 16px;padding:8px 13px;max-width:80%}
+.kv{display:grid;grid-template-columns:78px 1fr;gap:5px 10px;font-size:13px;margin:9px 0 2px}.kv dt{color:var(--mut)}.kv dd{margin:0}
+.phone{width:320px;border:1px solid #38383c;border-radius:30px;padding:14px 12px 18px;background:var(--bg)}
+.phone .res{grid-template-columns:1fr}.phone .tile{display:grid;grid-template-columns:62px 1fr}.phone .th{height:100%;min-height:52px;border-bottom:0;border-right:1px solid #343438}
+svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.big svg{width:26px;height:26px;stroke-width:1.5}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:14px}.keys p{margin:3px 0 0;color:var(--mut)}
+@media(max-width:860px){.grid,.keys{grid-template-columns:1fr}.res{grid-template-columns:1fr}}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 13v2M15 13v2M2 14h2M20 14h2"/></symbol>
+<symbol id="hour" viewBox="0 0 24 24"><path d="M6 3h12M6 21h12M7 3c0 5 5 6 5 9s-5 4-5 9M17 3c0 5-5 6-5 9s5 4 5 9"/></symbol>
+<symbol id="sub" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h7M18 14v6M15 17h6"/></symbol>
+<symbol id="link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></symbol>
+<symbol id="clip" viewBox="0 0 24 24"><path d="M20 11l-8 8a5 5 0 0 1-7-7l8-8a3.5 3.5 0 0 1 5 5l-8 8a2 2 0 0 1-3-3l7-7"/></symbol>
+<symbol id="bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="M7 4l12 8-12 8z"/></symbol>
+<symbol id="srv" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+<symbol id="pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+<symbol id="code" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+<symbol id="ok" viewBox="0 0 24 24"><path d="M4 12.5l5 5L20 6.5"/></symbol>
+<symbol id="circ" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></symbol>
+<symbol id="stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1"/></symbol>
+<symbol id="send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+<symbol id="pr" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.500v7M18 15.500V11a4 4 0 0 0-4-4h-3"/></symbol>
+<symbol id="pdf" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M9 17h4"/></symbol>
+<symbol id="deck" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.500"/><path d="M12 16v4M8 20h8M8 12v-2M12 12V8M16 12v-3"/></symbol>
+<symbol id="q" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 1 1 3.500 2.300c-.7.300-1 .8-1 1.700M12 17h.01"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+</defs></svg>
+<div class="wrap">
+<h1>The agent on the task card</h1>
+<p class="lead">One block at the top of the card. You ask in it, you watch in it, and the results come back to it.</p>
+
+<h2>1. Ask</h2><p class="sub">Two presses: Start, or type first. No dialog. With no text, Start means "do this task".</p>
+<div class="grid">
+<div><p class="cap">Today</p><div class="panel">
+ <div class="crumb">Metorite › <b>CRM</b> › #5893</div><div class="ttl">Web forms · Rung 1 demo · Our form, on our website</div>
+ <div class="row"><span class="pill"><i class="dot"></i>Backlog</span><span class="btn sp"><svg><use href="#play"/></svg>Start focus</span></div><div class="hr"></div>
+ <div class="ghost"><svg><use href="#bot"/></svg>Ask an agent</div>
+ <div class="old row"><svg><use href="#hour"/></svg>Wait on someone</div>
+ <div class="add"><span class="btn"><svg><use href="#sub"/></svg>Subtask</span><span class="btn"><svg><use href="#link"/></svg>Link</span><span class="btn"><svg><use href="#clip"/></svg>Attach</span><span class="btn"><svg><use href="#bell"/></svg>Remind me</span></div>
+ <div class="tabs"><span class="on">Overview</span><span>Related</span><span>Files</span><span>Discussion</span></div></div></div>
+<div><p class="cap">New</p><div class="panel" id="idle">
+ <div class="crumb">Metorite › <b>CRM</b> › #5893</div><div class="ttl">Web forms · Rung 1 demo · Our form, on our website</div>
+ <div class="row"><span class="pill"><i class="dot"></i>Backlog</span><span class="btn sp"><svg><use href="#play"/></svg>Start focus</span></div>
+ <div class="ag"><div class="in row"><svg style="color:var(--pri)"><use href="#bot"/></svg><span class="say">Ask an agent to do this task…</span><span class="btn p sp">Start</span></div>
+ <div class="foot"><span class="where"><svg><use href="#srv"/></svg>metorite-home</span>Starts right away<span class="btn q sp">Change</span></div></div>
+ <div class="add"><span class="btn"><svg><use href="#sub"/></svg>Subtask</span><span class="btn"><svg><use href="#link"/></svg>Link</span><span class="btn"><svg><use href="#clip"/></svg>Attach</span><span class="btn"><svg><use href="#hour"/></svg>Wait on someone</span><span class="btn"><svg><use href="#bell"/></svg>Remind me</span></div>
+ <div class="tabs"><span class="on">Overview</span><span>Related</span><span>Files</span><span>Discussion</span></div></div></div>
+</div>
+
+<h2>2. Choose the machine</h2><p class="sub">Each row is one machine, with a real name. The ones that start right away come first. Old sign-ins do not show.</p>
+<div class="grid">
+<div><p class="cap">Today: 17 rows, and 13 of them look the same</p><div class="panel" style="font-size:13px;color:var(--mut)">
+ <div class="opt on" style="color:var(--fg)"><svg><use href="#bot"/></svg>claude.ai, connected 2026-12-09<span></span></div><div class="opt"><svg><use href="#bot"/></svg>claude.ai, connected 2026-12-06<span></span></div><div class="opt"><svg><use href="#bot"/></svg>claude.ai, connected 2026-12-04<span></span></div><div class="opt"><svg><use href="#bot"/></svg>claude.ai, connected 2026-12-04<span></span></div><div class="opt"><svg><use href="#bot"/></svg>claude.ai, connected 2026-12-02<span></span></div><div class="opt"><svg><use href="#bot"/></svg>… 12 more<span></span></div></div></div>
+<div><p class="cap">New</p><div class="panel" id="pick"><div class="ag" style="margin:0"><div class="in"><div class="say" style="color:var(--fg)">Make the demo form, and send me the slides for Friday</div><div class="chips"><span class="chip">Do this task</span><span class="chip">Plan it first</span><span class="chip">Review it</span></div></div>
+ <div class="list">
+ <div class="opt on"><svg><use href="#srv"/></svg><span>metorite-home<small>Home server, Claude Code</small></span><span class="st now">Starts right away</span></div>
+ <div class="opt"><svg><use href="#pc"/></svg><span>My PC<small>Windows, Claude Code</small></span><span class="st now">Starts right away</span></div>
+ <div class="opt"><svg><use href="#srv"/></svg><span>aroh-dev-1<small>Google Cloud server, Claude Code</small></span><span class="st">Account full until 02:00</span></div>
+ <div class="opt"><svg><use href="#code"/></svg><span>VS Code on Ingenuity<small>Your editor</small></span><span class="st">Starts when you open it</span></div>
+ </div><div class="foot"><span class="btn q">Connect a machine</span><span class="btn p sp">Start on metorite-home</span></div></div></div></div>
+</div>
+
+<h2>3. Watch, and answer</h2><p class="sub">The same block changes. You see who works, where, and on what. A question shows its answers as buttons, also on the phone.</p>
+<div class="grid">
+<div><p class="cap">It works</p><div class="panel" id="work"><div class="ag" style="margin:0"><div class="in"><div class="h"><i class="dot on"></i>Claude Code works on it<span class="t">12 min</span><span class="btn q sp"><svg><use href="#stop"/></svg>Stop</span></div>
+ <div style="color:var(--mut);font-size:12.5px;margin-top:2px">On metorite-home</div>
+ <div class="steps"><div class="d"><svg style="color:var(--ok)"><use href="#ok"/></svg>Read the form code</div><div><svg style="color:var(--pri)"><use href="#clock"/></svg>Build the form in our colours</div><div class="d"><svg><use href="#circ"/></svg>Make the slides</div></div></div>
+ <div class="foot"><span class="inp">Tell the agent something…</span><span class="btn"><svg><use href="#send"/></svg></span></div></div></div></div>
+<div><p class="cap">It asks you</p><div class="panel" id="ask"><div class="ag warn" style="margin:0"><div class="in"><div class="h"><svg style="color:var(--warn)"><use href="#q"/></svg>Claude Code asks you<span class="t">1 min ago</span><span class="btn q sp"><svg><use href="#stop"/></svg>Stop</span></div>
+ <div class="quest">Which colour goes on the Send button of the form?</div><div class="ans"><span class="btn p">Blue, as in the logo</span><span class="btn">Green</span><span class="btn">You decide</span></div></div>
+ <div class="foot"><span class="inp">Or type your answer…</span><span class="btn"><svg><use href="#send"/></svg></span></div></div></div></div>
+</div>
+
+<h2>4. Get the results</h2><p class="sub">The summary comes first. Each file and each pull request is a card you can open. Files open inside Metorite.</p>
+<div class="panel" id="done" style="max-width:720px"><div class="ag ok" style="margin:0"><div class="in"><div class="h"><svg style="color:var(--ok)"><use href="#ok"/></svg>Claude Code finished<span class="t">14:32, took 18 min</span></div>
+ <p class="sum">The demo form works on the test page, in our colours. The slides show it in four steps. One thing to check: the privacy text is still a draft.</p>
+ <div class="res">
+ <div class="tile"><div class="th big" style="color:#b58cff"><svg><use href="#pr"/></svg></div><div class="b"><div class="n">Demo form in our colours</div><div class="m">Pull request 4310</div><div class="m ok">Open, tests passed</div></div></div>
+ <div class="tile"><div class="th big" style="color:#ff9f43"><svg><use href="#deck"/></svg></div><div class="b"><div class="n">Form demo.pptx</div><div class="m">8 slides</div><div class="m">1.2 MB</div></div></div>
+ <div class="tile"><div class="th big" style="color:#ff6b6b"><svg><use href="#pdf"/></svg></div><div class="b"><div class="n">Setup guide.pdf</div><div class="m">3 pages</div><div class="m">240 KB</div></div></div>
+ </div></div>
+ <div class="foot" style="padding:10px 13px"><span class="btn p">Looks good, close the task</span><span class="btn">Ask for a change</span></div>
+ <div class="hist"><svg><use href="#down"/></svg>2 earlier sessions</div></div></div>
+
+<h2>5. On the board, in the chat and on the phone</h2><p class="sub">The same words everywhere. From the chat, one card finds or makes the task and starts the agent.</p>
+<div class="grid" style="grid-template-columns:300px 1fr 330px">
+<div><p class="cap">On the board</p><div class="board">
+ <div class="bc"><div class="n">Our form, on our website</div><div class="x"><span class="row" style="color:var(--fg)"><i class="dot on"></i>Claude Code works, 12 min</span></div></div>
+ <div class="bc"><div class="n">Fix the invoice total</div><div class="x"><span class="row" style="color:var(--warn)"><i class="dot warn"></i>Asks you</span></div></div>
+ <div class="bc"><div class="n">Slides for Friday</div><div class="x"><span class="row" style="color:var(--ok)"><i class="dot ok"></i>Ready</span><span class="row"><svg><use href="#pr"/></svg>1</span><span class="row"><svg><use href="#clip"/></svg>2</span></div></div></div></div>
+<div><p class="cap">In the chat</p><div class="chat" id="chat"><div class="me">Fix the invoice total on the home server</div>
+ <div class="ag" style="margin:0"><div class="in"><div class="h"><svg style="color:var(--pri)"><use href="#bot"/></svg>Start an agent?</div>
+ <dl class="kv"><dt>Task</dt><dd>Fix the invoice total <span style="color:var(--mut)">(new, in Billing)</span></dd><dt>Machine</dt><dd>metorite-home, starts right away</dd><dt>It will do</dt><dd>The total on the invoice page is wrong by one paisa on split taxes. Find the cause, fix it, add a test, and open a pull request.</dd></dl></div>
+ <div class="foot"><span class="btn p">Start</span><span class="btn">Change</span><span class="btn q">Cancel</span></div></div>
+ <div class="row" style="color:var(--mut);font-size:13px"><i class="dot on"></i>Claude Code works on “Fix the invoice total” on metorite-home. <span style="color:#6cb6ff">Open the task</span></div></div></div>
+<div><p class="cap">On the phone</p><div class="phone"><div class="crumb"><b>#5893</b></div><div class="ttl" style="font-size:15px">Our form, on our website</div><div class="ag ok" style="margin:0"><div class="in"><div class="h"><svg style="color:var(--ok)"><use href="#ok"/></svg>Claude Code finished</div><p class="sum">The demo form works on the test page. The slides show it in four steps.</p>
+ <div class="res"><div class="tile"><div class="th big" style="color:#b58cff"><svg><use href="#pr"/></svg></div><div class="b"><div class="n">Demo form</div><div class="m ok">Open, tests passed</div></div></div><div class="tile"><div class="th big" style="color:#ff9f43"><svg><use href="#deck"/></svg></div><div class="b"><div class="n">Form demo.pptx</div><div class="m">8 slides</div></div></div></div></div>
+ <div class="foot" style="flex-wrap:wrap"><span class="btn p">Looks good</span><span class="btn">Ask for a change</span></div></div></div></div>
+</div>
+</div></body></html>
