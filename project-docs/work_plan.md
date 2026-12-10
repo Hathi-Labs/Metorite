@@ -7212,6 +7212,28 @@ Why: under FORCE RLS `@@` is not leakproof, so the app role gets no GIN index. O
 
 Fences: `tests/unit/test_email_search_ids_source.py` and `tests/unit/test_email_search_ids_r8.py`. `tests/unit/test_decision_ids.py` fails when two D264 entries merge. D261, D262 and D263 sit in open PRs 4077, 4078 and 4103 on 2026-12-10. **Re-check this number at merge.**
 
+### D265 — Keep the intent: an intent page, a live walk, a dark list, and state on the board only (DECIDED, owner, 2026-12-10)
+
+D265 (2026-12-10, owner, in chat: "apply A-D everywhere"). The owner asked if our planning is comprehensive, or so complex that the intent gets lost on the board. The answer was: it is comprehensive, and the intent does get lost, because nothing checks the result against the plan. Four rules now bind each feature with more than one slice.
+
+A. One committed intent page for each feature, and a Why line with its link on each task. B. A rung closes only after a walk on production with real data. C. Each thing that ships dark gets a dated flip task. D. State lives on the board only (D118).
+
+Why: the live walk of the CRM on 2026-12-10 found reports that pass their tests and mislead on real data. Owning spec: **`specs/orchestration_playbook.md`** §6d, "Keep the intent". It amends the "Done" rule of D211.
+
+Fence: advisory, and task 5903 builds it. `tests/unit/test_decision_ids.py` fails when two D265 entries merge. **Re-check this number at merge.**
+
+### D266 — Web forms are on for every organization, and the lawyer's read no longer blocks a form (DECIDED, owner, 2026-12-10)
+
+D266 (2026-12-10, owner, in chat: "you can turn on web forms, public form page, thank you email … for all organizations"). On 2026-12-09 the owner answered Q7 on task 2733 and let Fracktal Works go live before the lawyer reads the consent wording. This entry extends that to every organization. It amends D175.4 and D246.
+
+1. **The flags.** `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` are `*` on production since 05:09 UTC.
+2. **What stays.** The consent wording keeps its version, and each record stores it. A thank-you mail still needs the approval of the mailbox owner, for each form. A Mirror organization gets no form. The lawyer still reads the wording, and that no longer blocks a form.
+3. **Unattended workflows are on for each organization too** (owner, in chat: "yes turn on workflows for all"). `WORKFLOW_UNATTENDED_ORGS` lists 16 ids since 06:46 UTC, because the flag ignores `*`. Task 5902 changes that.
+
+Owning spec: **`specs/crm_conversational.md`** CRM-M10 and CRM-M11.
+
+Fence: none. A flag value is production state. `tests/unit/test_decision_ids.py` fails when two D266 entries merge. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
