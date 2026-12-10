@@ -680,6 +680,18 @@ class Settings(FlagRegistry):
     # 🔴 OWNER-GATE: a flip on production is the owner's act only (gate
     # `enforcement-flip`), because the tick deletes member data.
     package_expiry_enabled: bool = False
+    # STU-FILE slice 5 (task 5773): STUDIO_FILE_SWEEP_ENABLED starts the daily
+    # sweep of the files that members upload to Studio apps. Default OFF. While
+    # it is false, the gateway starts no loop task, and a tick reads nothing.
+    # When it is on, the tick DELETES each staged row that no record claimed in
+    # 48 hours, each released row, and each object under `<org>/studio-files/`
+    # that no row names and that is older than one hour. The delete is
+    # one-way. Never start it on a box whose database and bucket are not a
+    # pair: the sweep deletes each object that THIS database does not name.
+    # Reader: `gateway.studio.files_sweep.sweep_enabled`. Only a restart
+    # changes it. A flip on a box is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/STU-FILE.md Q9.
+    studio_file_sweep_enabled: bool = False
     vapid_public_key: str = ""
     vapid_private_key: str = ""
     vapid_subject: str = ""

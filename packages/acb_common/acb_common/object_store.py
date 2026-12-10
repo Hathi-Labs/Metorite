@@ -81,6 +81,7 @@ import weakref
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +91,7 @@ _log = get_logger("acb_common.object_store")
 
 __all__ = [
     "Chunks",
+    "ListedKey",
     "ObjectKeyRefused",
     "ObjectNotFound",
     "ObjectStoreDisabled",
@@ -102,6 +104,7 @@ __all__ = [
     "get_bytes",
     "head",
     "iter_chunks",
+    "list_keys",
     "new_key",
     "put_bytes",
     "put_file",
@@ -158,6 +161,14 @@ class StoredObject:
     size: int
     content_type: str
     sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class ListedKey:
+    """One object of :func:`list_keys`: its key, and when the store wrote it."""
+
+    key: str
+    modified: datetime
 
 
 def _backend(s: Any) -> str:
@@ -634,6 +645,58 @@ class Chunks:
         self._finalizer.detach()
         self._closing = _start(_close_quietly, self._body)
         await asyncio.shield(self._closing)
+
+
+def _sync_list(prefix: str, token: str | None) -> tuple[list[tuple[str, Any]], str | None]:
+    """One page of the list under *prefix*: each key with its time, and the
+    token of the next page, or None at the end."""
+    kwargs: dict[str, Any] = {"Bucket": _bucket(), "Prefix": prefix}
+    if token is not None:
+        kwargs["ContinuationToken"] = token
+    try:
+        page = _CREDS.client().list_objects_v2(**kwargs)
+    except ObjectStoreError:
+        raise
+    except Exception as exc:
+        raise _fail("list", exc) from None
+    entries = [(str(o.get("Key") or ""), o.get("LastModified")) for o in page.get("Contents") or ()]
+    if not page.get("IsTruncated"):
+        return entries, None
+    following = str(page.get("NextContinuationToken") or "")
+    if not following or following == token:
+        raise ObjectStoreError("the list of the object store stopped before its end")
+    return entries, following
+
+
+async def list_keys(app: str, *, organization_id: str | None = None) -> list[ListedKey]:
+    """Each object of the app slug *app* of the caller's tenant (STU-FILE Q9).
+
+    The prefix ``<org>/<app>/`` comes from the tenant check of this seam,
+    never from text of the caller. So a list never holds a key of another
+    organization or of another app, and a key of another shape is left out.
+
+    It reads each page. A page that fails raises, so a list that stops in the
+    middle never reads as a full one. It holds each key in memory, so it is for
+    a background job and not for a request.
+    """
+    if not enabled():
+        raise ObjectStoreDisabled("the object store is off")
+    if not _APP_RE.fullmatch(app or ""):
+        raise ObjectKeyRefused(f"app slug {app!r} is not allowed")
+    org = _tenant(organization_id)
+    found: list[ListedKey] = []
+    token: str | None = None
+    while True:
+        entries, token = await _run(_sync_list, f"{org}/{app}/", token)
+        for key, modified in entries:
+            m = _KEY_RE.fullmatch(key)
+            if m is None or m.group("org") != org or m.group("app") != app:
+                continue
+            if not isinstance(modified, datetime) or modified.tzinfo is None:
+                raise ObjectStoreError("the list of the object store gives no time of an object")
+            found.append(ListedKey(key, modified))
+        if token is None:
+            return found
 
 
 def _sync_head(key: str) -> StoredObject | None:

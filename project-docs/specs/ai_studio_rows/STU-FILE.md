@@ -508,6 +508,14 @@ Gate: AGENT-SAFE.
 
 Gate: AGENT-SAFE. The start switch `STUDIO_FILE_SWEEP_ENABLED` ships off. Its flip is `enforcement-flip`. The agent names the box and the first counts of the log in the same message.
 
+🔨 **BUILT, dark (2026-12-10, task 5773).** No migration. The owner chose the next daily sweep for a removed file (Q3, 2026-12-09). Read these notes before you change it:
+
+- **The rows commit first.** Steps 1 and 2 of Q9 run in one session, and it commits before the list runs. A rollback after the delete of an object would leave a row with no bytes.
+- **No session is open during the list or a delete.** Each read of `held_keys` opens its own session of the same org.
+- **The times.** Each cutoff comes from the database clock, and the first tick waits 15 minutes after the start.
+- **A store that refuses deletes.** After 20 failed deletes, the tick leaves that org, so a store that is down does not hold the tick for hours.
+- ⚠️ **The database and the bucket of a box must be a pair.** The sweep deletes each object that its own database does not name.
+
 - **Files.** `acb_common/object_store.py` (`list_keys`, for the s3 and gcs backends), `gateway/studio/files_sweep.py`, `gateway/main.py` (start and stop) and `test_db_engine_seam.py` (the discovery site). The list case of the MT-1g-2 row in `saas_multitenancy.md` is already written, in round 2 of this design.
 - **Done when.**
   - A staged row older than 48 hours goes, and a saved row stays.

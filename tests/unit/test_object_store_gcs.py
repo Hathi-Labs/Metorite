@@ -37,6 +37,8 @@ class _Fake(ThreadingHTTPServer):
         self.parts: dict[str, dict[int, bytes]] = {}
         self.types: dict[str, str] = {}
         self.storage_headers: list[dict[str, str]] = []
+        self.lists: list[dict[str, list[str]]] = []
+        self.list_status = 200
         self.tokens_given = 0
         self.token_ttl = 3600
 
@@ -105,7 +107,10 @@ class _Handler(BaseHTTPRequestHandler):
             body = {"access_token": f"fake-token-{self.server.tokens_given}", "expires_in": self.server.token_ttl}
             self._reply(200, json.dumps(body).encode(), Content_Type="application/json")
             return
-        path, _ = self._route()
+        path, query = self._route()
+        if query.get("list-type") == ["2"]:
+            self._list(path, query)
+            return
         if path not in self.server.objects:
             self._missing()
             return
@@ -117,6 +122,27 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(206, part, Content_Type=content_type, Content_Range=f"bytes {start}-{end}/{len(data)}")
             return
         self._reply(200, data, Content_Type=content_type)
+
+    def _list(self, bucket: str, query: dict[str, list[str]]) -> None:
+        """The list of Cloud Storage: its XML, one key on each page."""
+        self.server.lists.append(query)
+        if self.server.list_status != 200:
+            self._reply(self.server.list_status, b"<Error><Code>AccessDenied</Code></Error>",
+                        Content_Type="application/xml")
+            return
+        prefix = query["prefix"][0]
+        root = bucket.rstrip("/") + "/"
+        keys = sorted(p.removeprefix(root) for p in self.server.objects
+                      if p.removeprefix(root).startswith(prefix))
+        at = int((query.get("continuation-token") or ["0"])[0])
+        item = "".join(f"<Contents><Key>{urllib.parse.quote(k)}</Key><LastModified>"
+                       "2026-12-01T10:00:00.000Z</LastModified><Size>1</Size></Contents>"
+                       for k in keys[at:at + 1])
+        more = at + 1 < len(keys)
+        following = f"<NextContinuationToken>{at + 1}</NextContinuationToken>" if more else ""
+        xml = (f"<ListBucketResult><IsTruncated>{str(more).lower()}</IsTruncated>"
+               f"<EncodingType>url</EncodingType>{following}{item}</ListBucketResult>")
+        self._reply(200, xml.encode(), Content_Type="application/xml")
 
     def do_HEAD(self) -> None:
         path, _ = self._route()
@@ -257,6 +283,29 @@ async def test_the_tenant_check_binds_the_gcs_backend_too(fake: _Fake, cfg, org_
     with pytest.raises(store.ObjectKeyRefused):
         await store.get_bytes(f"{ORG_B}/tasks/{'a' * 32}")
     assert fake.storage_headers == [] and fake.tokens_given == 0
+
+
+async def test_the_list_of_one_tenant_and_one_app(fake: _Fake, cfg, org_a) -> None:
+    """STU-FILE Q9. The list reads each page, with the bearer of the VM on each
+    one, and it holds no key of another org or app."""
+    mine = sorted([(await store.put_bytes("studio-files", b"x")).key for _ in range(3)])
+    await store.put_bytes("tasks", b"another app")
+    fake.objects[f"/{BUCKET}/{ORG_B}/studio-files/{'b' * 32}"] = (b"theirs", "")
+    listed = await store.list_keys("studio-files")
+    assert [k.key for k in listed] == mine
+    assert {k.modified.isoformat() for k in listed} == {"2026-12-01T10:00:00+00:00"}
+    assert len(fake.lists) == 3
+    assert {q["prefix"][0] for q in fake.lists} == {f"{ORG_A}/studio-files/"}
+    _check_headers(fake)
+
+
+async def test_a_refused_list_is_a_store_error_and_never_an_empty_list(
+        fake: _Fake, cfg, org_a) -> None:
+    await store.put_bytes("studio-files", b"x")
+    for status in (403, 404, 500):
+        fake.list_status = status
+        with pytest.raises(store.ObjectStoreError):
+            await store.list_keys("studio-files")
 
 
 async def test_one_token_serves_many_calls_and_is_renewed(fake: _Fake, cfg, org_a) -> None:

@@ -817,6 +817,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.package_expiry_skipped", error=str(exc))
 
+    # Start the daily sweep of the files of Studio records (gateway/studio/
+    # files_sweep.py; spec ai_studio_rows/STU-FILE.md Q9). Each day it deletes
+    # the uploads that no record holds, and their objects in the store. Dark
+    # by default: with STUDIO_FILE_SWEEP_ENABLED off it starts no task and
+    # logs once. The gate lives inside the start function.
+    try:
+        from gateway.studio.files_sweep import start_files_sweep
+        files_sweep_started = await start_files_sweep()
+        _log.info("gateway.studio_files_sweep", started=files_sweep_started)
+    except Exception as exc:
+        _log.warning("gateway.studio_files_sweep_skipped", error=str(exc))
+
     # Chat-run liveness (incident 2026-10-09). This process beats a heartbeat
     # key, so a run it holds reads as alive and a run of a dead process reads
     # as dead. The loop also sweeps: each run a dead process left is closed,
@@ -1044,6 +1056,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.package_host.expiry_loop import stop_package_expiry
         await stop_package_expiry()
+    except Exception:
+        pass
+
+    # Stop the sweep of the files of Studio records and wait for a tick in
+    # progress.
+    try:
+        from gateway.studio.files_sweep import stop_files_sweep
+        await stop_files_sweep()
     except Exception:
         pass
 

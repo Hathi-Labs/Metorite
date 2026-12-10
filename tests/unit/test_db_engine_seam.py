@@ -874,6 +874,14 @@ H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
         "and each call of `expire_due` after it binds one organization with "
         "`tenant_session`. The loop starts only while "
         "`PACKAGE_EXPIRY_ENABLED` is on",
+    ("apps/services/gateway/gateway/studio/files_sweep.py",
+     "_organization_ids"):
+        "STU-FILE slice 5 (task 5773): which organizations the daily sweep of "
+        "the files of Studio records looks at. It lists the RLS-EXEMPT "
+        "`organization` table, so it does not go blind. Each read and delete "
+        "after it binds one organization with `tenant_session`, and each call "
+        "of the object store names that one organization. The loop starts "
+        "only while `STUDIO_FILE_SWEEP_ENABLED` is on",
     ("apps/services/gateway/gateway/routes/notes/live.py",
      "_meeting_org"):
         "Task 4126: which org owns the meeting that the meeting-bot worker "
