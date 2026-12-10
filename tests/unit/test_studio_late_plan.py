@@ -44,8 +44,6 @@ from tests.unit.test_studio_package_tools import (  # noqa: F401 - the fixtures
     who,
 )
 from tests.unit.test_studio_publish_card import (  # noqa: F401 - the fixtures
-    SCREEN,
-    PublishGateway,
     _app,
     _msg,
     code_first,
@@ -125,7 +123,7 @@ def _notes(shown: dict[str, Any]) -> list[str]:
 
 
 async def test_a_late_yes_counts(gw, card, redis) -> None:  # noqa: F811
-    """The owner's sequence: plan, park, "Build it" an hour later, then the file saves with no card."""
+    """The owner's sequence: plan, park, "Build it" an hour later, and the build goes on with no card."""
     m = _visit()
     pid = _app(gw, m, files={})
     act = await _park(card, m, pid)
@@ -135,10 +133,7 @@ async def test_a_late_yes_counts(gw, card, redis) -> None:  # noqa: F811
     assert out["note"].startswith(st._PLAN_LATE_YES) and "context" not in out and out["package_id"] == pid
     found = await st._approved_plan(m)
     assert found is not None and found.first is True and found.hash == st.manifest_hash(m) and found.pid == pid
-    read = await st.studio_files(pid)
-    saved = await st.studio_file_save(pid, read["based_on"], [
-        {"path": "screens/visits/index.tsx", "op": "write", "text": SCREEN}])
-    assert saved["ok"], saved
+    assert await st._build_open(pid, m, None), "the next file save goes on with no card"
     again = await st.studio_plan(copy.deepcopy(m), GAP, pid)
     assert again["ok"] and "decision" not in again and len(card.shown) == 1, "no second plan card"
     # The yes is for the build alone. The publish shows its own card.
@@ -152,22 +147,6 @@ async def test_a_late_yes_counts_with_no_package(gw, card, redis) -> None:  # no
     act = await _park(card, m)
     out = await _late(card, act, m)
     assert out["decision"] == "approved" and len(card.shown) == 1, out
-
-
-async def test_a_long_plan_takes_a_late_yes_too(gw, card, redis) -> None:  # noqa: F811
-    """The text of a big plan is cut at 4,000 characters. The facts name the whole plan, so the yes covers it."""
-    m = _visit()
-    pieces = [{"need": f"need number {n} " + "x" * 150, "source": "custom", "kind": "screen",
-               "gap": f"gap {n} " + "y" * 200} for n in range(20)]
-    card.answer = Parked
-    with pytest.raises(Parked):
-        await st.studio_plan(m, pieces)
-    assert len(card.shown[0]["context"]) > 4000, "non-vacuity"
-    act = card.acts[-1]
-    card.answer, card.yes = True, act
-    with stored_call.resuming({}):
-        out = await st.studio_plan(m, pieces)
-    assert act is not None and out["decision"] == "approved" and len(card.shown) == 1
 
 
 async def test_a_plan_that_the_member_approved_is_forgotten(gw, card, redis) -> None:  # noqa: F811
@@ -254,6 +233,8 @@ def test_a_long_change_counts_the_rest() -> None:
     doc = {"name": "x", "pages": [{"id": f"p{n}", "title": f"Page {n}"} for n in range(20)]}
     lines = st._since_last(last, "b", "", doc)
     assert len(lines) == st.MAX_SINCE_LINES + 1 and lines[-1] == "and 14 more"
+    long = st._since_last(last, "b", "", {"name": "x", "pages": [{"id": "p", "title": "t" * 200}]})
+    assert [len(x) for x in long] == [st.MAX_SINCE_CHARS]
     # The client draws at most 10 notes (``planCard.ts``). Two notes of the check can come first.
     assert len(plan_card.plan_card_data(doc, since=lines, first=True)["notes"]) <= 8
     assert st._since_last(last, "a", "", doc) == ()
@@ -342,7 +323,7 @@ def _card(facts: dict[str, Any] | None, tool: Any = st.studio_plan, cut: bool = 
 def test_only_the_bound_card_of_the_real_tool_takes_a_late_yes() -> None:
     fact = {late_approve.BUILD_FACT: True}
     assert late_approve.act_of(_card(fact), "orchestrator") is not None
-    assert late_approve.act_of(_card(fact, cut=True), "orchestrator") is not None, "the facts name the whole plan"
+    assert late_approve.act_of(_card(fact, cut=True), "orchestrator") is None, "a cut card, as each other card"
     for facts in (None, {}, {late_approve.BUILD_FACT: False}, {late_approve.BUILD_FACT: "yes"}, {"plan": "x"}):
         assert late_approve.act_of(_card(facts), "orchestrator") is None, facts
 

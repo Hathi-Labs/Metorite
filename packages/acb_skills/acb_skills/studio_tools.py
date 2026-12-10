@@ -4390,8 +4390,10 @@ CARD_LIFE_SECONDS = 7 * 24 * 60 * 60
 #: The most bytes of the stored names of one plan. A plan above it keeps none, and the next card then says
 #: only that the plan changed.
 MAX_LAST_CARD_BYTES = 48 * 1024
-#: The most lines of what changed on a plan card.
+#: The most lines of what changed on a plan card, and the most characters of one. The card gate cuts a text
+#: of more than :data:`CARD_CLIP` characters, and a cut card takes no late yes.
 MAX_SINCE_LINES = 6
+MAX_SINCE_CHARS = 90
 
 
 @dataclass(frozen=True)
@@ -4577,7 +4579,7 @@ def _since_last(last: _LastCard | None, plan: str, draft: str, doc: dict[str, An
     else:
         lines = [_DRAFT_CHANGED_LINE] if draft and draft not in (last.draft, plan) else []
     more = len(lines) - MAX_SINCE_LINES
-    return (*lines[:MAX_SINCE_LINES], *([f"and {more} more"] if more > 0 else []))
+    return (*(_line_of(x, MAX_SINCE_CHARS) for x in lines[:MAX_SINCE_LINES]), *([f"and {more} more"] if more > 0 else []))
 
 
 async def _delete_record(manifest: Any) -> bool:

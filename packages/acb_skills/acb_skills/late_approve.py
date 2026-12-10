@@ -334,15 +334,13 @@ def act_of(card: Any, agent: str) -> Act | None:
     that do not read. *agent* is the run's agent.
 
     Task 6012: a card of a tool of :data:`BUILD_TOOLS` takes one only when the
-    tool bound :data:`BUILD_FACT` for it. The facts of such a card name all
-    that the yes covers, so a cut of its text hides nothing from the digest."""
-    if card is None:
+    tool bound :data:`BUILD_FACT` for it."""
+    if card is None or bool(getattr(card, "cut", True)):
         return None
     tool = getattr(card, "tool", None)
-    if is_build_tool(tool):
-        if (getattr(card, "facts", None) or {}).get(BUILD_FACT) is not True:
-            return None
-    elif bool(getattr(card, "cut", True)) or not may_take_late_yes(tool):
+    if not may_take_late_yes(tool):
+        return None
+    if is_build_tool(tool) and (getattr(card, "facts", None) or {}).get(BUILD_FACT) is not True:
         return None
     wire = keys_wire(getattr(card, "keys", None), agent)
     if wire is None:
