@@ -34,7 +34,7 @@ export function StudioPublishBody({ publish }: { publish: PublishCard }) {
       {publish.since.length > 0 && (
         <div data-publish-since="" className="rounded-md border border-border bg-secondary/40 px-2 py-1.5">
           <p className="mb-0.5 font-medium">You approved an earlier version. Since then:</p>
-          <ul className="list-inside list-disc space-y-0.5 marker:text-muted-foreground">
+          <ul className="list-disc space-y-0.5 pl-4 marker:text-muted-foreground">
             {publish.since.map((s, i) => <li key={i} className="break-words">{s}</li>)}
             <More n={publish.sinceMore} />
           </ul>
@@ -49,7 +49,7 @@ export function StudioPublishBody({ publish }: { publish: PublishCard }) {
               <More n={g.more} />
             </ul>
           ) : (
-            <ul className="list-inside list-disc space-y-0.5 marker:text-muted-foreground">
+            <ul className="list-disc space-y-0.5 pl-4 marker:text-muted-foreground">
               {g.rows.map((r, i) => <li key={i} className="break-words">{r.text}</li>)}
               <More n={g.more} />
             </ul>

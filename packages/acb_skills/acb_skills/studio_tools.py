@@ -5134,11 +5134,14 @@ async def _publish_with_card(pid: str, notes: str) -> dict[str, Any]:
     if problem:
         return problem
     live = await _live_app(pid, now.live) if now.live else None
-    if live is not None and manifest_hash(live[0]) == now.hash and live[1] == now.files:
+    # The manifests themselves, and not their hashes: ``manifest_hash`` leaves the logo out, and a new
+    # logo alone is a change that the member may publish.
+    if live is not None and live[0] == now.manifest and live[1] == now.files:
         return _refusal(_PUBLISH_SAME.format(version=now.live), package_id=pid, version=now.live)
     approved = await _approved_publish(now.manifest)
     same = (approved is not None and approved.hash == now.hash and approved.files == now.files_hash
             and approved.pid == pid and approved.live == now.live
+            and approved.parts == studio_publish_card.parts_of(now.manifest, now.files)
             and approved.notes == _notes_mark(notes))
     if not same or await _must_ask():
         refused = await _publish_card(pid, now, live, approved, notes)
@@ -5157,7 +5160,7 @@ async def _publish_card(
     the live version of the card. ``stopped`` and ``revised`` withdraw each earlier approval."""
     since: list[str] | None = None
     if approved is not None and approved.pid == pid and (
-            approved.hash != now.hash or approved.files != now.files_hash):
+            approved.parts != studio_publish_card.parts_of(now.manifest, now.files)):
         since = studio_publish_card.since_lines(approved.parts, now.manifest, now.files)
     old, old_files = live if live is not None else (None, {})
     version = now.live + 1
@@ -5187,7 +5190,9 @@ async def _publish_card(
     if not again.ok:
         return _package_fail(again, "published", decision=decision)
     package = _package_of(again)
-    if manifest_hash(package.get("manifest")) != now.hash or (package.get("live_version") or 0) != now.live:
+    # The whole manifest, so a logo that changed under the card counts too. The store compares the
+    # two hashes once more, under its row lock.
+    if package.get("manifest") != now.manifest or (package.get("live_version") or 0) != now.live:
         return _refusal(_PUBLISH_MOVED, package_id=pid, decision=decision)
     return None
 

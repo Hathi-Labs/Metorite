@@ -382,6 +382,27 @@ async def test_a_draft_that_is_live_already_shows_no_card(gw, card) -> None:  # 
     assert card.shown == [] and len(gw.posts()) == 1
 
 
+async def test_a_new_logo_alone_is_a_change_that_the_card_names(gw, card) -> None:  # noqa: F811
+    """``manifest_hash`` leaves the logo out (task 5588), so the hash of the draft does not move. The card
+    shows still, it names the logo, and a logo that changes under the card is not published. Mutation:
+    compare the hashes in place of the manifests -> red."""
+    pid = await _live(gw, card)
+    manifest = gw.packages[pid]["manifest"]
+    manifest["logo"] = "a1b2c3d4e5f6"
+
+    def move() -> None:
+        manifest["logo"] = "0123456789ab"
+
+    card.between = move
+    out = await st.studio_publish(pid)
+    assert out["ok"] is False and _msg(out) == st._PUBLISH_MOVED, out
+    card.between = None
+    out = await st.studio_publish(pid)
+    assert out["ok"] and out["version"] == 2, out
+    assert [g["rows"] for g in card.shown[0]["plan"]["groups"]] == [[{"text": "The logo"}]]
+    assert card.shown[1]["plan"]["since"] == ["The logo"]
+
+
 async def test_a_live_version_that_cannot_be_read_shows_no_card(gw, card) -> None:  # noqa: F811
     """A card that cannot say what changed is no consent. Mutation: show the card with no live read -> red."""
     pid = await _live(gw, card)
