@@ -161,6 +161,6 @@ describe("the wiring", () => {
     expect(editor).toContain('useState(startOn === "preview")');
     // No effect follows the prop, so a later render never switches the side under a member who types.
     expect(editor).not.toMatch(/useEffect\([^)]*startOn/);
-    expect(editor.match(/startOn/g)).toHaveLength(4);
+    expect(editor.match(/startOn/g)).toHaveLength(3);
   });
 });

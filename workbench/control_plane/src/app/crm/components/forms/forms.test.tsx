@@ -55,12 +55,13 @@ describe("FormsList", () => {
 describe("FormEditor start side (narrow pane)", () => {
   const side = (startOn?: "settings" | "preview") =>
     html(createElement(FormEditor, { ...editor, form: of("draft"), startOn }));
-  const settingsShown = (out: string) => !/class="[^"]*hidden @4xl:block[^"]*"[^>]*><div class="@container[^"]*">/.test(out);
+  const settingsHidden = (out: string) => out.includes('class="@container hidden @4xl:block"');
+  const active = (out: string) => /aria-selected="true"[^>]*>[^<]*<\/button>/.exec(out.slice(out.indexOf("Settings</button>") - 400))?.[0] ?? "";
   it("opens on the Settings by default and on the Preview when asked", () => {
-    expect(settingsShown(side())).toBe(true);
-    expect(side()).toMatch(/aria-selected="true"[^>]*>(<[^>]+>)*Settings/);
-    expect(settingsShown(side("preview"))).toBe(false);
-    expect(side("preview")).toMatch(/aria-selected="true"[^>]*>(<[^>]+>)*Preview/);
+    expect(settingsHidden(side())).toBe(false);
+    expect(active(side())).toContain(">Settings<");
+    expect(settingsHidden(side("preview"))).toBe(true);
+    expect(active(side("preview"))).toContain(">Preview<");
   });
 });
 
