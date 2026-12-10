@@ -1,11 +1,12 @@
 -- ============================================================================
--- 657_email_messages_thread_refs.sql - the references of an IMAP mail, so a
+-- 677_email_messages_thread_refs.sql - the references of an IMAP mail, so a
 -- reply joins its conversation (WS-17, Metorite task 5648, Rung 0)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §25, D-EM-76 · R1 · R5 ·
 --   R6.
 --
--- R1: main held 654 and open branches held 655 and 656 on 2026-12-08. Check
+-- R1: main held 669 on 2026-12-10, and the box ledger booked 677 (task 5648
+--   moved from 657 on the merge with main). Check
 --   the number again at merge (scripts/premerge.sh).
 --
 -- Why: the IMAP parse gave each mail its own Message-ID as `thread_id`, so a
