@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-1a and UX-6
 build notes". Code: ``gateway/routes/crm/form_design.py``, ``form_page.py``,
-``forms.py`` (``POST /crm/forms/preview``), ``public_form.py`` and
+``form_preview.py`` (``POST /crm/forms/preview``), ``public_form.py`` and
 ``form_embed.py``. The R8 half is ``TestTheDesign`` of ``test_crm_forms_r8.py``.
 
 Mutations this file catches (R7):
@@ -40,7 +40,14 @@ import pytest
 pytest.importorskip("gateway.routes.crm", reason="gateway not installed")
 
 from acb_common import get_settings
-from gateway.routes.crm import form_consent, form_design, form_embed, form_page, forms
+from gateway.routes.crm import (
+    form_consent,
+    form_design,
+    form_embed,
+    form_page,
+    form_preview,
+    forms,
+)
 from pydantic import ValidationError
 
 from tests.unit.test_crm_public_form import (  # noqa: F401 — the fixture `world`
@@ -285,8 +292,8 @@ def test_a_hostile_design_never_reaches_the_page(world, bad: str) -> None:  # no
     assert page.count("<script") == page.count("</script>") == 1
     assert page.count("<style") == page.count("</style>") == 1
     assert "<img" not in page and "evil.test" not in _style(page)
-    css = _style(page)
-    assert css == _style(_page({"headline": "x"})), "no hostile value changes the CSS"
+    plain = world.client.get(f"/f/{world.add(_form(name='Contact us'))}").text
+    assert _style(page) == _style(plain), "no hostile value changes the CSS"
     assert "img-src" not in res.headers["content-security-policy"]
 
 
@@ -456,7 +463,7 @@ def member(monkeypatch):
     async def org_name(_db: Any, _org: Any) -> str:
         return ORG_NAME
 
-    monkeypatch.setattr(forms, "_tenant_session", session)
+    monkeypatch.setattr(form_preview, "_tenant_session", session)
     monkeypatch.setattr(form_consent, "org_name", org_name)
     user = UserContext(email="rep@shop.test", role=UserRole.EMPLOYEE, organization_id=ORG,
                        access=build_access(["feature:crm", "admin:access:manage"]))
@@ -527,7 +534,7 @@ def test_a_draft_names_what_it_has_not(member) -> None:
     page = member.post("/crm/forms/preview", json={
         "fields": [{"key": "f1", "label": " ", "type": "text"}]}).text
     assert ">Untitled form</h1>" in page and ">Untitled field</label>" in page
-    assert forms.PREVIEW_NO_CONTACT in page
+    assert form_preview.PREVIEW_NO_CONTACT in page
 
 
 @pytest.mark.parametrize(("content", "status"), [

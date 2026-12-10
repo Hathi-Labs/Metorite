@@ -21,7 +21,9 @@ FX-51 and FX-56. Task 4936, epic 4933. migration 612.
     POST   /crm/forms/{form_id}/confirmation-mail/approve   Form (S13b)
 
 S3 (task 4937) adds ``/preview``: the page of ``form_page.render_form`` with
-submit off, no script, and a CSP with ``sandbox``. S6 (task 4939) adds
+submit off, no script, and a CSP with ``sandbox``. WF-1a (task 5891) adds the
+preview of edits that are not saved, and ``routes/crm/form_preview.py`` holds
+both. S6 (task 4939) adds
 ``/embed`` and ``/qr.svg`` in ``routes/crm/form_embed.py``. The hosted page and the submit route are
 ``routes/crm/public_form.py``.
 
@@ -113,10 +115,7 @@ A closed form needs a CRM admin. A member deletes a draft.
 
 **The look** (WF-1a and UX-6, tasks 5891 and 5016, migration 675). ``design`` is
 a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
-reader and writer, and ``form_page`` draws with it. ``POST /crm/forms/preview``
-draws the page of a form that is not saved. It has the gates and the headers of
-the preview of a saved form. A draft may be incomplete, so :func:`draft_page`
-draws each part that is valid and leaves out the others. It stores nothing.
+reader and writer, and ``form_page`` draws with it.
 
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
@@ -133,7 +132,6 @@ import base64
 import binascii
 import json
 import re
-import secrets
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -144,9 +142,8 @@ from acb_common import get_logger
 from acb_common.studio_fields import validate_field_spec
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_consent, form_design, form_mail, form_page
+from gateway.routes.crm import flags, form_consent, form_design, form_mail
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -187,9 +184,6 @@ DEFAULT_THANK_YOU: dict[str, str] = {"kind": "message", "text": "Thank you. We g
 MIRROR_TEXT = "Forms are not available while your CRM is synced from Zoho."
 ADMIN_TEXT = "Ask a CRM admin."
 NOT_FOUND_TEXT = "Form not found"
-#: The ``{contact}`` of the preview of a form with no ``privacy_contact``.
-#: Only a member sees the preview. A visitor sees no form until it has one.
-PREVIEW_NO_CONTACT = "(add a privacy contact)"
 
 
 # ── The body ────────────────────────────────────────────────────────────────
@@ -1265,89 +1259,3 @@ async def list_submissions(
     more = len(rows) > PAGE_SIZE
     return {"items": items,
             "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
-
-
-def draft_fields(raw: Any) -> list[dict[str, Any]]:
-    """The fields of a draft that a page can draw. A field that is not valid
-    is left out. A field with no label yet says so."""
-    out: list[dict[str, Any]] = []
-    for item in raw[:FIELDS_MAX] if isinstance(raw, list) else []:
-        try:
-            field = stored_field(FormFieldIn.model_validate(item))
-        except ValidationError:
-            continue
-        out.append({**field, "label": str(field["label"]).strip() or "Untitled field"})
-    return out
-
-
-def draft_page(raw: dict[str, Any], org_name: str, nonce: str,
-               logo: form_design.Logo | None = None) -> bytes:
-    """The preview of a form that is not saved. *raw* is the body of the
-    member, with the keys of :class:`FormIn`. Each part that is valid shows."""
-    name = raw.get("name")
-    contact = raw.get("privacy_contact")
-    contact = contact.strip() if isinstance(contact, str) else ""
-    return _preview_page(
-        name.strip()[:80] if isinstance(name, str) and name.strip() else "Untitled form",
-        draft_fields(raw.get("fields")), raw.get("show_marketing_box", True) is True,
-        contact if form_consent.is_email(contact) else "", org_name, nonce,
-        form_design.design_of(raw.get("design")), logo)
-
-
-def _preview_page(name: str, fields: list[dict[str, Any]], show_box: bool, contact: str,
-                  org_name: str, nonce: str, design: dict[str, Any],
-                  logo: form_design.Logo | None) -> bytes:
-    """The page of a preview: the hosted page with submit off and no script."""
-    wording = form_consent.render(org_name, contact or PREVIEW_NO_CONTACT)
-    box = wording.box if form_consent.box_shows(fields, show_box) else None
-    return form_page.render_form(name, fields, nonce, None, notice=wording.notice, box=box,
-                                 design=design, logo=logo)
-
-
-def _preview_answer(page: bytes, nonce: str, logo: form_design.Logo | None) -> Response:
-    """The one answer of both previews: a page that shows only inside the
-    product, with no script, and that no cache keeps."""
-    return HTMLResponse(page, headers={
-        "Content-Security-Policy": form_page.page_csp(nonce, (), script=False, preview=True,
-                                                      image=logo is not None),
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-    })
-
-
-@router.get("/forms/{form_id}/preview", dependencies=_GATE)
-async def preview_form(form_id: str, user: UserContext = Depends(get_current_user)) -> Response:
-    """The page of one form, as a visitor sees it, with submit off (S3). The
-    renderer is the one of the hosted page. The page runs no script, and its
-    CSP is a ``sandbox`` that shows only inside the product. A member with
-    CRM access reads it, in any state."""
-    fid = _form_id(form_id)
-    async with _tenant_session() as db:
-        row = await _load(db, fid)
-        org = current_tenant()
-        name = await form_consent.org_name(db, org)
-        design = form_design.design_of(getattr(row, "design", None))
-        logo = await form_design.read_logo(db, org, name, design)
-    nonce = secrets.token_urlsafe(16)
-    page = _preview_page(row.name, list(_json(row.fields) or []), row.show_marketing_box,
-                         str(row.privacy_contact or "").strip(), name, nonce, design, logo)
-    return _preview_answer(page, nonce, logo)
-
-
-@router.post("/forms/preview", dependencies=_GATE)
-async def preview_draft(request: Request,
-                        user: UserContext = Depends(get_current_user)) -> Response:
-    """The page of a form that is not saved (WF-1a). The body has the keys of
-    :class:`FormIn`. It is the preview of a saved form in all else, and it
-    stores nothing. A key that is not valid is left out, never refused."""
-    raw = await _read_json(request)
-    if not isinstance(raw, dict):
-        raise RequestValidationError([{"type": "dict_type", "loc": ("body",),
-                                       "msg": "The body is an object."}])
-    async with _tenant_session() as db:
-        org = current_tenant()
-        name = await form_consent.org_name(db, org)
-        logo = await form_design.read_logo(db, org, name,
-                                           form_design.design_of(raw.get("design")))
-    nonce = secrets.token_urlsafe(16)
-    return _preview_answer(draft_page(raw, name, nonce, logo), nonce, logo)

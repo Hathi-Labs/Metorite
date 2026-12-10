@@ -1790,7 +1790,7 @@ A see-through page shows the website of the customer. The server cannot see that
 
 **The logo.** It is the logo of the company settings, read in the bound tenant session, in a savepoint. Only a PNG, JPEG or WebP `data:` URL shows, and its bytes must say the same type. The CSP gains `img-src data:` only for a page that draws a logo.
 
-**The preview.** `POST /crm/forms/preview` has the gates, the CSP and the headers of the preview of a saved form. It draws each part that is valid and leaves out the others. The app shows it in a frame with an empty `sandbox`. That frame has no response header, so the preview page says its CSP in a tag too. The editor loads it again 0.4 seconds after the last key.
+**The preview.** `routes/crm/form_preview.py` holds `POST /crm/forms/preview`. It has the gates, the CSP and the headers of the preview of a saved form. It draws each part that is valid and leaves out the others. The app shows it in a frame with an empty `sandbox`. That frame has no response header, so the preview page says its CSP in a tag too. The editor loads it again 0.4 seconds after the last key.
 
 **Two columns.** The page script hides the form after a post. A plain `display:grid` would show it again, so the rule names `form:not([hidden])`.
 
