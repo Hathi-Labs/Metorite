@@ -154,7 +154,7 @@ describe("the places", () => {
     const rows = [
       row({ id: "a", place: { name: "VS Code on Ingenuity", detail: "Computer", starts: "when_open", starts_text: "Starts when you open it", offer: true, order: 2 } }),
       row({ id: "b", place: { name: "metorite-home", detail: "Server, Claude Code", starts: "now", starts_text: "Starts right away", offer: true, order: 0 } }),
-      row({ id: "c", place: { name: "old", offer: false, order: 1 } }),
+      row({ id: "c", place: { name: "old", detail: null, starts: "offline", starts_text: "", offer: false, order: 1 } }),
     ];
     const got = placesOf(rows);
     expect(got.map((p) => p.name)).toEqual(["metorite-home", "VS Code on Ingenuity"]);

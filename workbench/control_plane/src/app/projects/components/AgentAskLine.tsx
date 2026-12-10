@@ -183,9 +183,10 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
             <Button
               key={p.id}
               variant="ghost"
-              size="sm"
+              size="none"
+              layout="flex items-center"
               selected={p.id === place.id}
-              className="h-auto w-full justify-start gap-2 py-1.5 text-left"
+              className="w-full gap-2 px-2 py-2 text-left"
               onClick={() => {
                 setChosen(p.id);
                 setPicking(false);

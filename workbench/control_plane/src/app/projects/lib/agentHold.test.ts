@@ -147,7 +147,7 @@ describe("AgentRunPanel", () => {
   it("draws the held-by line, the stale word and a Release behind a confirm", () => {
     expect(source).toContain("data-agent-held-by");
     expect(source).toContain("heldByLine(live, personLabels)");
-    expect(source).toContain("runHolderFree(run)");
+    expect(source).toContain("runHolderFree(live)");
     expect(source).not.toContain("run.lease_expired");
     expect(source).toContain("STALE_HOLD_TEXT");
     expect(source).toContain("data-agent-release");
