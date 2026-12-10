@@ -33,7 +33,7 @@ export default function SharePicker({ formName, embed, initial = "", top }: { fo
           <label htmlFor="forms-share-platform" className="block text-xs font-medium text-foreground">
             {SHARE_QUESTION}
           </label>
-          <SelectButton id="forms-share-platform" label={SHARE_QUESTION} value={choice} options={CHOICES} onChange={setChoice} prompt="Choose one" widthClass="w-full sm:w-72" />
+          <SelectButton id="forms-share-platform" label={SHARE_QUESTION} value={choice} options={CHOICES} onChange={setChoice} prompt="Choose one" widthClass="w-full @md:w-72" />
         </div>
         {platform && code ? (
           <div className="space-y-2">
