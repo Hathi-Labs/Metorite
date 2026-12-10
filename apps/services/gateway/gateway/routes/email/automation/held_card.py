@@ -584,16 +584,18 @@ async def file_payloads(user: UserContext, attachment_ids: Sequence[str]) -> lis
     import base64
 
     from gateway.routes.email.transport.attachments import _fetch_owned_attachment
+    from gateway.routes.email.transport.imap_files import read_pending
 
     out: list[dict[str, Any]] = []
-    async with _tenant_session() as db:
-        for aid in attachment_ids:
+    for aid in attachment_ids:
+        async with _tenant_session() as db:
             got = await _fetch_owned_attachment(db, aid, user, max_bytes=MAX_FILES_BYTES)
-            out.append({
-                "filename": str(got.row.filename or "file"),
-                "mime_type": str(got.row.mime_type or "application/octet-stream"),
-                "content_b64": base64.b64encode(got.content or b"").decode("ascii"),
-            })
+        got = await read_pending(got)
+        out.append({
+            "filename": str(got.row.filename or "file"),
+            "mime_type": str(got.row.mime_type or "application/octet-stream"),
+            "content_b64": base64.b64encode(got.content or b"").decode("ascii"),
+        })
     return out
 
 

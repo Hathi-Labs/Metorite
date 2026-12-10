@@ -10,8 +10,8 @@ R7 fences named here, each a test class:
   the text of a PDF, a DOCX, a CSV, a ``.txt`` and a ``.md`` file. A row of
   another member is 404. A file over 15 MB is 413, before the fetch and after
   it, also after a cache hit. Long text comes back cut at 48,000 characters
-  with ``truncated``. An unknown type, an image, an attached mail and an IMAP
-  mailbox answer with no text and no fetch. A PDF with a password answers its
+  with ``truncated``. An unknown type, an image and an attached mail answer
+  with no text and no fetch. A PDF with a password answers its
   reason, not ``no_text``. Empty provider bytes answer ``unsupported`` and are
   never cached. A binary file with the name ``.txt`` is refused.
   Review round 1: a suffix wins over an image type, a PDF whose every page
@@ -75,6 +75,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -753,15 +754,6 @@ class TestTheTextRoute:
         assert "attached mail" in (got.reason or "")
         assert h.provider_calls == 0
 
-    async def test_an_imap_mailbox_is_unsupported(self, monkeypatch) -> None:
-        """imap.py stores an ordinal as the attachment id, and its fetch gives
-        a MIME part that is still encoded."""
-        h = _Harness(monkeypatch, filename="brief.pdf", payload=b"%PDF-", provider="imap")
-        got = await _text()
-        assert (got.kind, got.text) == ("unsupported", "")
-        assert "IMAP" in (got.reason or "")
-        assert h.provider_calls == 0
-
     async def test_an_id_that_is_not_a_uuid_is_404_before_a_session(self, monkeypatch) -> None:
         """Review round 1: ``uuid.UUID`` takes braces and ``urn:uuid:``, and
         asyncpg refuses both. Each is 404 with no session and no fetch."""
@@ -1106,10 +1098,52 @@ class TestTheDownloadRouteIsUnchanged:
         assert miss == hit == payload
         assert got.text == payload.decode().strip()
         assert (miss_headers["x-cache"], hit_headers["x-cache"]) == ("MISS", "HIT")
-        assert miss_headers["content-disposition"] == "attachment; filename=\"hours 'q1'.csv\""
+        assert miss_headers["content-disposition"] == (
+            "attachment; filename=\"hours _q1_.csv\"; filename*=UTF-8''hours%20%22q1%22.csv")
         assert miss_headers["content-length"] == str(len(payload))
         assert miss_headers["content-type"].startswith("text/csv")
         assert h.provider_calls == 1
+
+    @pytest.mark.parametrize(("name", "ascii_name"), [
+        ("Quote ₹ 4,200.pdf", "Quote _ 4,200.pdf"),
+        ("Quote \u2013 final.pdf", "Quote _ final.pdf"),
+        ("\u0915\u094b\u091f.pdf", "___.pdf"),
+        ('a "b".pdf', "a _b_.pdf"),
+        ("a\r\nX-Evil: 1.pdf", "a__X-Evil: 1.pdf"),
+    ], ids=["rupee", "en-dash", "hindi", "quote", "line-break"])
+    async def test_a_file_of_any_name_downloads(self, monkeypatch, name, ascii_name) -> None:
+        """Task 6029. Before it, a name outside Latin-1 answered 500, for each
+        provider. The browser reads the real name from ``filename*``."""
+        _Harness(monkeypatch, filename=name, payload=b"x")
+        headers, body = await _download()
+        assert body == b"x"
+        assert headers["content-disposition"] == (
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}")
+        assert not set("\r\n") & set("".join(headers.values()))
+
+    async def test_a_download_is_not_cut_at_each_line(self, monkeypatch) -> None:
+        """Task 6029. Mutation caught: ``BytesIO`` gives one chunk for each
+        line, and 26 MB then took 30 s."""
+        payload = b"x\n" * 100_000
+        _Harness(monkeypatch, filename="a.bin", payload=payload)
+        resp = await m.download_attachment(ATT_ID, _user())
+        chunks = [c async for c in resp.body_iterator]
+        assert b"".join(chunks) == payload
+        assert len(chunks) == 4
+
+    @pytest.mark.parametrize(("mime", "size", "status"), [
+        ("message/rfc822", 0, 422), ("application/pdf", 900, 422), ("text/plain", 0, 200),
+    ], ids=["attached-mail", "cloud-link", "an-empty-file"])
+    async def test_a_file_with_no_bytes_says_so(
+        self, monkeypatch, mime, size, status,
+    ) -> None:
+        _Harness(monkeypatch, filename="a", payload=b"", mime=mime, size=size)
+        if status == 200:
+            assert (await _download())[1] == b""
+            return
+        with pytest.raises(HTTPException) as err:
+            await _download()
+        assert (err.value.status_code, "no bytes" in err.value.detail) == (status, True)
 
     async def test_another_member_downloads_nothing(self, monkeypatch) -> None:
         h = _Harness(monkeypatch, filename="a.txt", payload=b"x")
