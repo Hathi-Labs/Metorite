@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  codeFilesLine, filesSeenFor, guardedClose, PUBLISH_BUSY, PUBLISH_STALE, PUBLISH_TOOL_REFUSED, PUBLISH_UNKNOWN, getVersionManifest, publishBlock, publishDraft, publishedWords, syncProblems,
+  codeFilesLine, filesSeenFor, PUBLISH_FILES_UNNAMED, guardedClose, PUBLISH_BUSY, PUBLISH_STALE, PUBLISH_TOOL_REFUSED, PUBLISH_UNKNOWN, getVersionManifest, publishBlock, publishDraft, publishedWords, syncProblems,
 } from "./publish";
 import { StudioOff } from "./realDoor";
 
@@ -38,6 +38,11 @@ describe("publishDraft", () => {
   });
   it("says the draft changed on 409 draft_changed", async () => {
     expect(await publishDraft("p", "", HASH, null, reply(409, { detail: { code: "draft_changed", message: "x" } }))).toEqual({ kind: "stale", message: PUBLISH_STALE });
+  });
+  it("says files_unnamed apart from a moved draft, because a reload cannot help (STU-IDE-PUB)", async () => {
+    const r = await publishDraft("p", "", HASH, null, reply(409, { detail: { code: "draft_changed", reason: "files_unnamed" } }));
+    expect(r).toEqual({ kind: "failed", message: PUBLISH_FILES_UNNAMED });
+    expect(r).not.toEqual({ kind: "stale", message: PUBLISH_STALE });
   });
   it("says a stored tool gets its next version from a build, not a publish", async () => {
     const r = await publishDraft("p", "", HASH, null, reply(409, { detail: { code: "sandbox_tool_publish_refused", message: "x" } }));

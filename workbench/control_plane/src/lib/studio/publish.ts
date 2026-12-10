@@ -25,6 +25,9 @@ export const PUBLISH_UNKNOWN =
 export const PUBLISH_FAILED = "Studio could not publish. Nothing was published. Press Publish again, or check the Problems panel.";
 /** 409 `sandbox_tool_publish_refused` (agent_sandbox.md §12.6 decision 12): a stored tool gets a new version from a build only. */
 export const PUBLISH_TOOL_REFUSED = "Nothing was published. To change this tool, ask the assistant in the chat to build it again.";
+/** 409 `files_unnamed`: the draft holds code, and this page did not name it. A reload cannot help. */
+export const PUBLISH_FILES_UNNAMED =
+  "This app holds code that this page cannot read. Nothing was published. Ask the assistant in the chat to publish it.";
 /** The page has no read of the code files, so it cannot name the files that it would publish. */
 export const PUBLISH_FILES_UNKNOWN = "The page has not read the code files of this app. Press Reload, then try again.";
 export const LIVE_READ_FAILED = "The live version did not load, so the page cannot list what changes. Close this box, then press Publish again.";
@@ -122,6 +125,7 @@ export async function publishDraft(
   const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
   if (res.status === 409) {
     if (detail.code === "sandbox_tool_publish_refused") return { kind: "failed", message: PUBLISH_TOOL_REFUSED };
+    if (detail.reason === "files_unnamed") return { kind: "failed", message: PUBLISH_FILES_UNNAMED };
     if (detail.code === "objects_out_of_sync") {
       const problems = syncProblems(body);
       return { kind: "problems", problems, message: `The records of the live app do not fit this draft. Nothing was published. ${problems.length === 1 ? "The problem is" : "The problems are"} in the Problems panel.` };

@@ -485,7 +485,8 @@ function Ide({ pkg }: { pkg: string }) {
   const dialog = (
     <PublishDialog open={publishOpen} pkg={pkg} name={draft.name} manifest={draft.manifest} hash={draft.manifestHash} files={filesSeen}
       liveVersion={draft.liveVersion} onClose={() => setPublishOpen(false)} onPublished={watch.refresh}
-      onProblems={(ps) => { setPublishProblems(ps); setProblemsOpen(true); setPhoneProblemsOpen(true); }} onReload={editor.reload} />
+      onProblems={(ps) => { setPublishProblems(ps); setProblemsOpen(true); setPhoneProblemsOpen(true); }}
+      onReload={() => { editor.reload(); if (FILES_ON) files.reload(); }} />
   );
 
   // The problems, the missing connections and a failed read of the connections, as one count.

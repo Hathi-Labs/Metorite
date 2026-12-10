@@ -22,6 +22,8 @@ describe("G5 wiring", () => {
     expect(dialog).toMatch(/publishDraft\(pkg, notes, seen\.hash, seen\.files\.sha\)/);
     // STU-IDE-PUB: the page names the code files that it shows, and never reads a newer hash at the click.
     expect(page).toMatch(/files=\{filesSeen\}/);
+    // Reload after a stale answer reads the files again too, or the next publish names the same old hash.
+    expect(page).toMatch(/onReload=\{\(\) => \{ editor\.reload\(\); if \(FILES_ON\) files\.reload\(\); \}\}/);
     expect(dialog).toMatch(/setSnap\(\{ hash: p\.hash, manifest: p\.manifest, liveVersion, files: p\.files \}\)/);
     expect(dialog).toMatch(/value=\{notes\}/);
   });
