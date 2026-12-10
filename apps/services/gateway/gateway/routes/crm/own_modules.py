@@ -25,8 +25,8 @@ hot, so a list sorts and filters on them. Three hot fields for each module is
 the whole cost: a company field is never hot, because the hot budget of an
 org (96) is shared with its other apps. The types are :data:`FIELD_TYPES`, the
 types of ``acb_common.studio_fields`` that need only a label. A dropdown is not
-one of them: a stored option list cannot change, so it would refuse each later
-choice. A member uses text for it. The server makes each field key.
+one of them: only the stages have a route that changes an option list. A member
+uses text for it. The server makes each field key.
 
 **The stages.** An admin adds a stage and changes the order. No stage goes,
 because a record may hold it. The first stage is the one of a new record.

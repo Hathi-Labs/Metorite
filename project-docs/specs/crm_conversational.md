@@ -39,6 +39,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Tasks 5891 and 5016 (CRM-FORMS slices WF-1a and CRM-M10-UX-6) are built in part (2026-12-10, in review, migration 679). It follows `CRM_FORMS_ORGS`, which is on for each organization (D266).** A form has a look and its own words for a visitor. The editor shows the page of the server for edits that are not saved. See "WF-1a and UX-6 build notes" under CRM-M10.
 
+**Task 5896 (CRM-FORMS slice WF-2c) is built (2026-12-11, in review, no migration, dark behind `CRM_MODULES_ORGS`).** A web form can send its answers to a module of the company. See "WF-2c build notes" under CRM-M10.
+
 **Task 2734 (CRM-FORMS slice CRX-1a) is built (2026-12-10, in review, no migration, dark behind `CRM_MODULES_ORGS`).** A CRM admin makes a module of the company, and each CRM member reads and writes its records. It is server only. See "Modules, the build rows" and "CRX-1a build notes" under CRM-M10.
 
 **Tasks 5894 and 5895 (CRM-FORMS slices WF-2a and WF-2b) are merged (2026-12-10, PR 4272, migration 685). They follow `CRM_FORMS_ORGS`, which is on for each organization (D266).** A CRM admin changes where the answers of a live form go. One dropdown question of a form can pick the pipeline, the stage and the owner of each answer. See "WF-2a and WF-2b build notes" under CRM-M10.
@@ -1924,7 +1926,7 @@ A see-through page shows the website of the customer. The server cannot see that
 |---|---|---|---|---|
 | CRX-1a, the store | 2734 | HIGH | `packages_store.add_org_object`, `POST /crm/modules`, `POST /crm/modules/{m}/records`, and the two GET paths and the PATCH path for a name that starts with `m_`. No screen | Two creates at once give two modules. A changed `crm_objects.MANIFEST` keeps them. `/crm/products` still answers. Company B reads none. Flag off gives 404. A member who is not a CRM admin gets 403. The newest record is first. Fence: `test_crm_own_modules_r8.py` |
 | CRX-1b, the screen and the chat | 2734 | STANDARD | The rail row, the list, the record sheet, the edit row and a "New record" dialog. The board is the Studio board with a small adapter, and a drag PATCHes `stage`. The chat tools `crm_create_module` (one card) and `crm_add_module_record` join the pack `crm-forms`. It stacks on PR 4256 | A member adds a record, edits it and drags it. Mira makes a module |
-| WF-2c, a form feeds a module | 5896 | HIGH | `resolve_target(db, id)` at each `target_for` site: `forms.py`, `public_form.py` and `form_test.py`. The new file is `form_module.py`. The editor shows a list in place of the Lead and Deal tabs. It stacks on PR 4256 | A post makes one module record that links to one contact. The same post again is `duplicate`. A module id of company B resolves to nothing. With the module gone, the row stays `needs_fix`. R8 proves each one |
+| WF-2c, a form feeds a module | 5896 | HIGH | `resolve_target(db, id)` at each `target_for` site: `forms.py`, `public_form.py` and `form_test.py`. The new file is `form_module.py`. The editor shows a list in place of the Lead and Deal tabs. It stacks on PR 4256. **BUILT 2026-12-11, in review** | A post makes one module record that links to one contact. The same post again is `duplicate`. A module id of company B resolves to nothing. With the module gone, the row stays `needs_fix`. R8 proves each one |
 | WF-2d, a module from a form | 5897 | HIGH | `POST /crm/forms/{id}/module`. Each question becomes a field, and then the form maps to them, in one transaction. An admin gets a "New module" button, and the chat gets `crm_module_from_form` (one card). It reuses the move check of WF-2a | "Event sign-up" gives a list, a board and a mapped draft. A stale version gives 409 and no module |
 
 **Out of these slices.** A rename or a delete of a module, the delete of a field, the association table, tags, segments, totals and the export stay out. An imported Zoho module is not a destination, because its records come from Zoho.
@@ -1936,7 +1938,9 @@ A see-through page shows the website of the customer. The server cannot see that
 | Route | Who | Answer |
 |---|---|---|
 | `POST /crm/modules` (`name`, `fields` as a list of `{label, type}`, `stages`) | A CRM admin | 201, the module. `api_name` is its id |
+| `PATCH /crm/modules/{m}` (`stages`) | A CRM admin | 200, the module. It adds stages and changes their order |
 | `POST /crm/modules/{m}/records` (`name`, `owner_email`, `fields`) | Each CRM member | 201, the record page |
+| `DELETE /crm/modules/{m}/records/{id}` | Each CRM member | 204. The record history of the Studio store keeps the old values |
 | `GET /crm/modules` | Each CRM member | The imported modules, and then the modules of the company with `own: true` |
 | `GET /crm/modules/{m}/records`, `GET .../{id}`, `GET .../{id}/timeline` | Each CRM member | The shapes of an imported module. The timeline is empty |
 | `PATCH /crm/modules/{m}/records/{id}` (`name`, `owner_email`, `fields`) | Each CRM member | 200, the record page |
@@ -1949,25 +1953,56 @@ A see-through page shows the website of the customer. The server cannot see that
 | The CRM has a list with this name | 409 `module_name_taken` |
 | The company has 20 modules, or a cap of the Studio store is full | 409 `module_no_room` |
 | A bad name, stage or field | 422 `name_invalid`, `stage_invalid` or `field_invalid` |
+| A list of stages leaves a stage out | 422 `stage_in_use` |
+| Another admin changed the stages at the same time | 409 `stages_changed` |
 | A bad record | 422 `field_unknown`, `field_invalid`, `contact_not_found` or `owner_not_member` |
 
-1. **The repair.** `ensure_system_package` gives the sync the objects of the code and then the objects of the company. Its fast path hashes the part of the code only. So a new release keeps each module, and `/crm/products` still answers.
+1. **The repair.** `ensure_system_package` gives the sync the objects of the code and then the objects of the company. Its fast path hashes the part of the code only. So a new release keeps each module, and `/crm/products` still answers. The store never checks a stored module again (`keep`), so a stricter rule of a later release refuses a new module only.
 2. **The lock order** is the one of a publish: the `apps` row, and then the org lock. The cap and the name are read under the row lock.
 3. **The id.** The server makes `m_` and 12 hex digits. An object of the code never starts with `m_`.
 4. **A name is used once.** Two modules cannot have one name, in any case. Nothing deletes a module yet, so a copy would stay.
 5. **Six fields.** Each module has `name`, `stage`, `added_at`, `owner`, `contact` and `answers`. The first three are hot. A field of the company is never hot.
-6. **The field types** are `text`, `longText`, `number`, `money`, `date`, `datetime`, `checkbox`, `email`, `phone`, `url`, `person` and `rating`. A dropdown is refused, because its choices cannot change later.
+6. **The field types** are `text`, `longText`, `number`, `money`, `date`, `datetime`, `checkbox`, `email`, `phone`, `url`, `person` and `rating`. A dropdown is refused, because only the stages have a route that changes choices.
 7. **The server checks the owner and the contact.** The Studio store checks only their shape. `added_at` is the time of the server.
 8. **The order** is `added_at`, the newest first. The list also sorts by `name` and `stage`, and it filters by text, email, person and stage.
 9. **No Undo.** The Change history keeps one row of each new module, in the area `module`.
 10. **No way back.** A release from before CRX-1a answers 503 on `/crm/products` for a company with a module. So do not flip the flag before that release is final.
 11. **The type words.** `field_defs` uses the words of the CRM screens. `longText` reads as `textarea`, `checkbox` as `boolean`, `relation` as `lookup`, `person` as `text` and `rating` as `number`. A money value stays `{minor, currency}`, and its word is `money`.
 12. **What CRX-1b must handle.** With the flag on, the rail of today shows the modules. Its sorts "Owner" and "Modified" give 422 on a module of the company. The totals, the field list and the company search do not read such a module yet.
-13. **The limits of a list.** The owner filter works up to 5,000 records, because `owner` is not hot. The list reaches 10,000 records.
+13. **The limits of a list.** The owner filter works up to 5,000 records, because `owner` is not hot. The list reaches 10,000 records. Past that count the answer says `total_at_least: true`.
 14. **A contact that is gone.** A delete of the contact, or a start over of the CRM, leaves the id on the record. The record then shows no link.
 15. **The other names.** A module cannot take the name of a record type or of an imported module.
+16. **The stages.** A stage never goes, even when no record holds it. `packages_store.set_org_object_options` changes the stored field and the stored manifest in one savepoint. The first stage is the one of a new record.
+17. **A delete is final.** The route has no Undo, as each other write of a module.
 
 Fences: `test_crm_own_modules.py` and `test_crm_own_modules_r8.py` (R8).
+
+#### WF-2c build notes (task 5896, 2026-12-11)
+
+**Status: BUILT 2026-12-11, in review, no migration, dark behind `CRM_MODULES_ORGS`.** A member opens a form and picks a module in "Send each answer to". The chat does the same with `crm_update_form` or `crm_create_form`. The code is `routes/crm/form_module.py` and `form_targets.TargetSource`.
+
+| A post | Outcome | What it makes |
+|---|---|---|
+| A new person | `created` | One contact, and one record of the module that links to it |
+| A person that the CRM knows | `linked` | One record. The contact does not change |
+| The same answers of this form again, in 10 minutes | `duplicate` | Nothing |
+| A question maps to a field that is gone | `needs_fix` | The record, with each answer in `Answers` |
+| The module is gone, or the org left the flag | `needs_fix` | The contact only. The note on it says why |
+| The read of the module failed, or the store is busy | `failed` | Nothing yet. The retry job makes the record |
+
+1. **The tenant** comes from the row of the token only. The target id comes from the stored form under its lock. No key of the body names a place.
+2. **The resolver** is `form_targets.post_target`. It reads in its own savepoint, it writes nothing, and it never raises. It takes no lock and makes no anchor row.
+3. **Who makes the record.** The actor is `system:form`, and the Studio viewer is an address that no member has. The owner comes from the owner rule of the form.
+4. **The lock order.** A post takes the person locks first, the email and then the phone. The org lock of the Studio store is last.
+5. **The duplicate check** needs an email or a phone. Two visitors of a poll may send the same answers, and each one makes a record.
+6. **The note and the task** go on the contact, as a module record has no timeline yet. A post with no email and no phone makes no contact, no note and no task.
+7. **The fields.** A question maps to `module.<key>` or to `contact.<key>`. Money, date with time, and person take no form answer. `Answers` always holds every answer.
+8. **A value that a field refuses** stays in `Answers`. An example is a phone with no country code.
+9. **The picker.** An org with no module sees the two buttons of before. With a module, it is one list: Lead, Deal, and then "Your modules". A pick maps each question that it can.
+10. **A module has no pipeline**, so the pipeline lists and "Depends on an answer" hide.
+11. **The link.** Results opens the record at `/crm?tab=module&module=<m>&mrec=<m>:<id>`.
+
+Fences: `test_crm_form_module.py`, `test_crm_form_module_r8.py` (R8), `test_crm_form_module_tools.py` and `components/forms/place.test.tsx`.
 
 #### WF-2a and WF-2b build notes (tasks 5894 and 5895, 2026-12-10)
 
@@ -2464,7 +2499,7 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-2b | 5895 | 2 | HIGH | "Depends on an answer". MERGED 2026-12-10 (PR 4272) |
 | CRX-1a | 2734 | 2 | HIGH | The module store. BUILT 2026-12-10, in review. See "Modules, the build rows" |
 | CRX-1b | 2734 | 2 | STANDARD | Modules on the screen and in the chat. See "Modules, the build rows" |
-| WF-2c | 5896 | 2 | HIGH | Every module is a destination. See "Modules, the build rows" |
+| WF-2c | 5896 | 2 | HIGH | Every module is a destination. BUILT 2026-12-11, in review. See "WF-2c build notes" |
 | WF-2d | 5897 | 2 | HIGH | A new module from a form. See "Modules, the build rows" |
 | WF-3 | 5899 | 3 | HIGH | The start box, the editor on the page, the looks, the draft. To be cut after the Rung 1 demo |
 | WF-6b | 5906 | 3 | STANDARD | A form that the chat makes draws in the chat, and opens beside it |
