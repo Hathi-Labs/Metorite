@@ -176,6 +176,34 @@ export interface SheetBodyProps {
   onAddOffice?: () => void;
 }
 
+/** LCJ-6: the two link-row acts. Own component, so the note state is a hook of its own. */
+function OfficeActions({ onAddOffice }: { onAddOffice: () => void }) {
+  const [companiesOpen, setCompaniesOpen] = useState(false);
+  return (
+    <>
+      <Button variant="secondary" size="sm" icon="Plus" onClick={onAddOffice} data-add-office="">
+        Add another office
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        icon="Building2"
+        aria-expanded={companiesOpen}
+        onClick={() => setCompaniesOpen((v) => !v)}
+        data-change-companies=""
+      >
+        Change the companies
+      </Button>
+      {companiesOpen ? (
+        <p className="w-full rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground" data-companies-note="">
+          {COMPANIES_NOTE}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+
 export function SheetBody({
   row,
   canManage,
@@ -200,7 +228,6 @@ export function SheetBody({
   chat,
   onAddOffice,
 }: SheetBodyProps) {
-  const [companiesOpen, setCompaniesOpen] = useState(false);
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
@@ -303,29 +330,8 @@ export function SheetBody({
       {offer === "ask" ? (
         <p className="text-xs text-muted-foreground" data-api-reconnect="ask">{ASK_ADMIN_LINE}</p>
       ) : null}
-      {plan.link && canManage && onAddOffice && companiesOpen ? (
-        <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground" data-companies-note="">
-          {COMPANIES_NOTE}
-        </p>
-      ) : null}
       <div className="flex flex-wrap gap-2">
-        {plan.link && canManage && onAddOffice ? (
-          <>
-            <Button variant="secondary" size="sm" icon="Plus" onClick={onAddOffice} data-add-office="">
-              Add another office
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="Building2"
-              aria-expanded={companiesOpen}
-              onClick={() => setCompaniesOpen((v) => !v)}
-              data-change-companies=""
-            >
-              Change the companies
-            </Button>
-          </>
-        ) : null}
+        {plan.link && canManage && onAddOffice ? <OfficeActions onAddOffice={onAddOffice} /> : null}
         {offer === "button" ? (
           <Button variant="primary" size="sm" icon="LogIn" loading={reconnecting} disabled={reconnecting}
             onClick={onApiReconnect} data-api-reconnect="button">
