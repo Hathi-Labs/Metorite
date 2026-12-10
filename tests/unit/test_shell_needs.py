@@ -1594,7 +1594,8 @@ class TestTheConnectionAskSource:
         assert (provider.needs, provider.gated, provider.admin) == (True, False, False)
         assert provider.features == ("integrations",)
         assert provider.permission == self.RIGHT
-        assert provider.kinds == {"connection_ask"}
+        # LCJ-5: the same source gives the link rows that need an admin.
+        assert provider.kinds == {"connection_ask", "connection_attention"}
         order = [p.source for p in shell.needs_providers()]
         assert order.index("integrations") == order.index("email") + 1
         # WS-STU I10a-2b: `studio_connections` sits between the asks and `studio`.

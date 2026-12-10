@@ -1163,7 +1163,8 @@ class TestTheWrite:
                               "chat_topics": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
-                              "app_home": False, "studio_code_first": False}
+                              "app_home": False, "studio_code_first": False,
+                              "studio_logo": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
         assert params == {"uid": "ana@alpha.example"}
@@ -1211,7 +1212,8 @@ class TestTheRead:
                               "chat_topics": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
-                              "app_home": False, "studio_code_first": False}
+                              "app_home": False, "studio_code_first": False,
+                              "studio_logo": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
         fake.fail = True
@@ -1231,7 +1233,8 @@ class TestTheRead:
                         "chat_topics": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
-                              "app_home": False, "studio_code_first": False}
+                              "app_home": False, "studio_code_first": False,
+                              "studio_logo": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
         fake.stored = json.dumps({"answered": "answered", "preset": "engineer",
@@ -1362,3 +1365,49 @@ class TestTheStudioCodeFirstFact:
         assert "studio_code_first" in me.READ_ONLY_ANSWER_KEYS
         with pytest.raises(ValidationError, match="studio_code_first"):
             me.ShellPrefs.model_validate({"studio_code_first": True})
+
+
+def _logo_orgs(monkeypatch: pytest.MonkeyPatch, studio: str, logo: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_orgs", studio, raising=False)
+    monkeypatch.setattr(get_settings(), "studio_logo_orgs", logo, raising=False)
+
+
+class TestTheStudioLogoFact:
+    """STU-LOGO (task 5588, dark by STU-LAND task 5554): the shell read says `studio_logo: true` only
+    for an org on STUDIO_LOGO_ORGS and STUDIO_ORGS. The bar of the Studio IDE shows the logo menu only
+    then, so an org off the flag never sees Generate. `gateway.routes.studio.flags.logo_allowed` is the
+    one reader, and the org is the session's. Mutation: answer True always, or drop the STUDIO_ORGS
+    check -> red."""
+
+    @pytest.mark.parametrize(("studio", "logo", "org", "on"), [
+        ("*", "*", "org-a", True),
+        ("org-a", "org-b, ORG-A", "org-a", True),
+        ("*", "org-b", "org-a", False),
+        ("*", "", "org-a", False),
+        ("", "*", "org-a", False),
+        ("*", "*", None, False),
+    ])
+    def test_the_read_says_logo_for_the_session_s_org(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, studio: str, logo: str, org: str | None, on: bool,
+    ) -> None:
+        _logo_orgs(monkeypatch, studio, logo)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["studio_logo"] is on
+
+    def test_the_org_comes_from_the_session_never_the_request(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _logo_orgs(monkeypatch, "*", "org-b")
+        res = _client(_in_org("org-a")).get(
+            "/auth/me/shell?organization_id=org-b", headers={"X-Organization-Id": "org-b"},
+        )
+        assert res.json()["studio_logo"] is False
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "studio_logo" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="studio_logo"):
+            me.ShellPrefs.model_validate({"studio_logo": True})
