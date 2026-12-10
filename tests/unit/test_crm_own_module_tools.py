@@ -4,8 +4,8 @@ Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "CRX-1b build notes"
 The tools are ``crm_create_module`` and ``crm_add_module_record`` of
 ``apps/agents/agent-crm/agents.py``, and ``crm_list_modules`` of
 ``packages/acb_skills/acb_skills/crm_tools.py``. The routes are the ones of
-``own_modules.py``. The two writes are in the pack ``crm-forms``
-(``test_crm_forms_pack.py``) and in the lists of ``test_held_card_writes.py``.
+``own_modules.py``. The two writes are in the dark pack ``crm-modules``
+(``test_crm_modules_pack_dark.py``) and in the lists of ``test_held_card_writes.py``.
 
 Mutations this file catches (R7):
 
@@ -70,6 +70,8 @@ def _gateway(monkeypatch: pytest.MonkeyPatch, world: _World | None = None) -> li
         path, method = call["path"], call["method"]
         if path == "/crm/mode":
             return world.mode
+        if path == f"/crm/contacts/{_CONTACT}":
+            return {"id": _CONTACT, "first_name": "Asha", "last_name": "Iyer"}
         if path == "/crm/modules" and method == "GET":
             return world.modules
         if path == f"/crm/modules/{_MID}/records" and method == "GET":
@@ -108,7 +110,7 @@ async def test_the_new_module_card_names_its_stages_fields_and_the_limit(monkeyp
     assert "stage 1: «New»" in context and "stage 3: «Done»" in context
     assert "field Company size: Number" in context and "field City: Text" in context
     assert _M.MODULE_NO_TAKING_AWAY in context
-    assert "Nothing goes to Zoho." in context
+    assert "Zoho" not in context  # a card of the company's own list says nothing of Zoho
     [sent] = writes(calls)
     assert (sent["method"], sent["path"]) == ("POST", "/crm/modules")
     assert sent["json"] == {"name": "Event sign-ups", "fields": [
@@ -178,6 +180,8 @@ async def test_a_record_goes_only_to_a_module_of_the_company_at_one_of_its_stage
     assert cards[0]["title"] == "Add «Asha» to «Event sign-ups»?"
     assert "field Stage: «In progress»" in context and "field Company size: «40»" in context
     assert "owner_email: «vj@fracktal.in»" in context
+    assert "contact: «Asha Iyer»" in context and _CONTACT not in context  # the name, not the id
+    assert "Zoho" not in context and "Zoho" not in out
     [sent] = writes(calls)
     assert (sent["method"], sent["path"]) == ("POST", f"/crm/modules/{_MID}/records")
     assert sent["json"] == {
@@ -216,7 +220,7 @@ async def test_the_list_names_own_modules_as_own(monkeypatch) -> None:
     own = out.split(_T.OWN_MODULES_HEAD)[1]
     assert f"- Event sign-ups (api_name {_MID}): 2 records" in own
     assert "Zoho" not in own.split("\n")[1]  # the line of the module itself
-    assert "crm-forms" in own and "crm_add_module_record" in own
+    assert "crm-modules" in own and "crm-forms" not in own and "crm_add_module_record" in own
     # The company has no Zoho module: the answer still names its own.
     fake_gateway(_T, monkeypatch, lambda c: [OWN], client_class=_CatalogueOff)
     only = await _T.crm_list_modules()
@@ -243,3 +247,11 @@ async def test_the_catalogue_answer_is_followed_by_the_own_modules(monkeypatch) 
     fake_gateway(_T, monkeypatch, responder)
     out = await _T.crm_list_modules()
     assert _T.OWN_MODULES_HEAD in out and _MID in out
+
+
+async def test_a_type_that_the_screen_cannot_edit_is_refused_before_a_card(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    out = await _M.crm_create_module("Deals of May", fields=[{"label": "Price", "type": "money"}])
+    assert "has the type «money»" in out and "Nothing was changed." in out
+    assert cards == [] and writes(calls) == []

@@ -83,3 +83,25 @@ def test_the_words_load_nothing_with_the_flag_off(box, monkeypatch) -> None:
     turn = tp.PackTurn(ORG, "chat-1", member, 1, (), "make a module for event sign-ups", True)
     on = tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=56)
     assert tp.MODULES_PACK in on.slugs
+
+
+def test_a_run_of_an_org_off_the_flag_loses_both_tools(monkeypatch) -> None:
+    from orchestrator import _tool_injection as ti
+
+    assert ti.MODULE_WRITES == frozenset(TOOLS)
+    monkeypatch.setattr(ti, "_crm_modules_open", lambda: False)
+    src = __import__("inspect").getsource(ti._drop_mirror_record_writes)
+    assert "MODULE_WRITES" in src and "_crm_modules_open()" in src
+    assert "MODULE_WRITES" in __import__("inspect").getsource(ti._drop_pack_mirror_writes)
+
+
+def test_a_run_that_holds_only_the_module_pack_closes_the_hand_off() -> None:
+    assert tp._handoff_closed("crm-assistant", {tp.MODULES_PACK})
+    assert not tp._handoff_closed("crm-assistant", set())
+
+
+def test_the_dark_pack_stays_out_of_studio_and_of_the_studio_catalog() -> None:
+    from acb_skills import skill_packs as skp
+
+    assert tp.PACKS[tp.MODULES_PACK].quiet_on == ("studio",)
+    assert tp.MODULES_PACK in skp.CHAT_TOOL_LEFT_OUT

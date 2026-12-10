@@ -5314,11 +5314,11 @@ async def crm_list_modules(page: int = 1) -> str:
 
 
 #: The line of the modules that the company made (CRX-1b). The CRM never
-#: calls them Zoho modules. A write tool of the pack ``crm-forms`` adds a record.
+#: calls them Zoho modules. A write tool of the pack ``crm-modules`` adds a record.
 OWN_MODULES_HEAD = "Your own modules (made in this CRM, not imported from Zoho):"
 OWN_MODULES_HINT = (
     "To read the records of one, call crm_list_module_records. To add a record "
-    "or to make a module, load the tool pack crm-forms with load_skill_tools, "
+    "or to make a module, load the tool pack crm-modules with load_skill_tools, "
     "then call crm_add_module_record or crm_create_module."
 )
 

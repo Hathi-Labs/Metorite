@@ -291,7 +291,7 @@ CHAT_TOOL_OWNERS: frozenset[str] = frozenset(
     {"crm-assistant", "email-assistant", "projects-assistant"})
 #: TOF-1a. The packs of those owners that give no ``tool`` row.
 #: ``email-setup`` changes the rules and the settings of the assistant.
-CHAT_TOOL_LEFT_OUT: frozenset[str] = frozenset({"email-setup"})
+CHAT_TOOL_LEFT_OUT: frozenset[str] = frozenset({"email-setup", "crm-modules"})
 #: TOF-1a. A tool name with this prefix never gives a ``tool`` row.
 _STUDIO_TOOL = "studio_"
 #: TOF-5a-1. The prefix of an MCP action of the catalog: ``mcp:<server>.<tool>``.

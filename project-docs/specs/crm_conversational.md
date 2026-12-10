@@ -1984,7 +1984,7 @@ Fences: `test_crm_own_modules.py` and `test_crm_own_modules_r8.py` (R8).
 2. **Uses the list.** The list sorts by name, stage and added date, and it searches by name. Its filters are the stage and the owner. The sorts "Owner" and "Modified" give 422 on this module, and so does the date range. So the list does not offer them. The New button (also in the app bar) opens a dialog. The dialog asks for the name, the stage, the owner and each field. A record opens in the side card. Each field edits there, with the owner and the contact (`ModuleEditRow`).
 3. **Sees the board.** The layout switch of the list view bar has a Board. The lanes are the stages. It is the Studio Board (`StudioBoard`) with a small door adapter (`moveDoor`). A drop sends one `PATCH` of `fields.stage`. The keyboard (Space and the arrows) and the "Move to" menu of a phone make the same move. A refusal puts the card back and shows its words. The board reads at most 100 cards, and says so when the module holds more.
 4. **Reads an empty state that helps.** "No records yet. Add one, or let a web form fill this in." A search with no hit offers "Clear filters".
-5. **Uses the chat.** "Make a module for event sign-ups with company size and city" calls `crm_create_module`. Its card names the module, each stage and each field. The card has the sentence of item 1. "Add Asha to Event sign-ups" calls `crm_add_module_record`. Its card names the module, the stage and each value. Both are in the pack `crm-forms` (15 tools now). `crm_list_modules` names the company's own modules as its own. It gives them a block of their own, and it never calls them Zoho modules. A company with no module of its own gets the old answer, byte for byte.
+5. **Uses the chat.** "Make a module for event sign-ups with company size and city" calls `crm_create_module`. Its card names the module, each stage and each field. The card has the sentence of item 1. "Add Asha to Event sign-ups" calls `crm_add_module_record`. Its card names the module, the stage and each value. Both are in the dark pack `crm-modules`. `crm_list_modules` names the company's own modules as its own. It gives them a block of their own, and it never calls them Zoho modules. A company with no module of its own gets the old answer, byte for byte.
 
 **Server changes.** `GET /crm/mode` gets the key `modules`, true for a Native org on `CRM_MODULES_ORGS`. The screen reads it for "New module". Each module route checks the flag again.
 
@@ -1992,11 +1992,13 @@ Fences: `test_crm_own_modules.py` and `test_crm_own_modules_r8.py` (R8).
 
 **Types.** The dialog offers Text, Long text, Number, Date, Yes or no, Email, Phone and Web link. Money, Date and time, Person and Rating are left out, because the shared editor does not round-trip them yet. A dropdown stays out, as `own_modules.py` says.
 
-**The pack grew.** `crm-forms` holds 15 tools. In the four turns of `studio_split_matrix.json` that already hold 98 tools, the loader no longer offers the CRM packs, because 15 tools do not fit. Both goldens are written again, and their diff shows nothing else.
+**The pack is dark.** `crm-modules` is not in `FOLLOWS`. `packs_on` adds it only for an org on `CRM_MODULES_ORGS` that holds `crm-records`, and `_tool_injection.MODULE_WRITES` takes both tools from the run of any other org. So with the flag off, each tool list, each persona and each golden is the one of main. Its words and its references load it by a request such as "make a module" or "add Asha to the Event sign-ups module". Fence: `test_crm_modules_pack_dark.py`.
 
 **A held chat drops both writes** (no owner decision keeps them), as it drops the seven form writes.
 
-Fences: `crmModules.test.ts`, `test_crm_own_module_tools.py` and `test_crm_own_modules_ui.py`.
+**Two people drag one card.** The last write wins, and the board shows the stage that the server holds after the next read.
+
+Fences: `crmModules.test.ts`, `test_crm_own_module_tools.py`, `test_crm_modules_pack_dark.py` and `test_crm_own_modules_ui.py`.
 
 #### WF-2a and WF-2b build notes (tasks 5894 and 5895, 2026-12-10)
 

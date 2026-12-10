@@ -36,6 +36,8 @@ export default function NewModuleRecordDialog({
   defs,
   owners,
   me = null,
+  loadFailed = false,
+  onRetry,
   saving,
   onClose,
   onCreate,
@@ -48,6 +50,9 @@ export default function NewModuleRecordDialog({
   owners: CrmOwner[] | null;
   /** The signed-in member. A new record starts with this owner, as a new deal does. */
   me?: string | null;
+  /** The read of the fields failed. The dialog says so and offers a retry, in place of "Loading…". */
+  loadFailed?: boolean;
+  onRetry?: () => void;
   saving: boolean;
   onClose: () => void;
   /** Null when the record is made, else the refusal. */
@@ -64,6 +69,15 @@ export default function NewModuleRecordDialog({
       {open &&
         (defs ? (
           <NewRecordForm defs={defs} owners={owners} me={me} saving={saving} onCancel={onClose} onCreate={onCreate} />
+        ) : loadFailed ? (
+          <div className="flex flex-col items-center gap-3 p-8 text-center">
+            <p role="alert" className="text-xs text-destructive">
+              The fields of this list did not load. Check your connection, then try again.
+            </p>
+            <Button variant="secondary" size="sm" icon="RefreshCw" onClick={onRetry}>
+              Try again
+            </Button>
+          </div>
         ) : (
           <p className="p-8 text-center text-xs text-muted-foreground">Loading…</p>
         ))}

@@ -7866,15 +7866,13 @@ _MODULES_MIRROR = (
 )
 
 _MODULE_WRITE_NOTE = branded(
-    "This writes to your CRM in Metorite. Nothing goes to Zoho. Change history "
-    "keeps no Undo for it."
+    "This writes to your CRM in Metorite. Change history keeps no Undo for it."
 )
 
 #: The words of a field type, as the screen says them.
 _MODULE_TYPE_WORDS: dict[str, str] = {
     "text": "Text", "longText": "Long text", "number": "Number", "date": "Date",
     "checkbox": "Yes or no", "email": "Email", "phone": "Phone", "url": "Web link",
-    "money": "Money", "datetime": "Date and time", "person": "Person", "rating": "Rating",
 }
 
 #: The stages of a module that the chat gave none for (``own_modules.DEFAULT_STAGES``).
@@ -7924,7 +7922,12 @@ def _module_field_asks(fields: Any) -> tuple[list[dict[str, str]], str]:
         label = " ".join(str(item.get("label") or "").split())
         if not label:
             return [], "Each field needs a label. Nothing was changed."
-        out.append({"label": label, "type": str(item.get("type") or "text").strip() or "text"})
+        kind = str(item.get("type") or "text").strip() or "text"
+        if kind not in _MODULE_TYPE_WORDS:
+            return [], (f"{data(label)} has the type {data(kind)}, and a module takes none of "
+                        "that kind. Use one of: " + ", ".join(_MODULE_TYPE_WORDS)
+                        + ". Use text for a dropdown. Nothing was changed.")
+        out.append({"label": label, "type": kind})
     return out, ""
 
 
@@ -7937,7 +7940,7 @@ async def crm_create_module(
     """Make a list of the company's own in the CRM, with stages and fields, such
     as "Event sign-ups" with "Company size" and "City". Only a CRM admin can,
     and the person you act for approves it on a card first. A held chat does not
-    offer this tool. Nothing goes to Zoho.
+    offer this tool.
 
     ``name`` is the name of the module, at most 40 characters. ``stages`` is the
     stage names in order. With none, the module has New, In progress and Done.
@@ -7987,6 +7990,18 @@ async def crm_create_module(
             f"{MODULE_NO_TAKING_AWAY} It shows in the CRM rail under More modules.")
 
 
+async def _module_contact_name(contact_id: str) -> tuple[str, str]:
+    """The name of the contact for a card, or the words that refuse a contact that is
+    not in the CRM. A card that shows an id tells a person nothing."""
+    try:
+        row = await _get(f"/crm/contacts/{contact_id}")
+    except GatewayRefusal as refused:
+        if refused.status == 404:
+            return "", "This contact is not in your CRM. Nothing was changed."
+        raise
+    return _row_title("contacts", row if isinstance(row, dict) else {}), ""
+
+
 async def _own_module(wanted: str) -> tuple[dict[str, Any] | None, str]:
     """The one module of the company called *wanted* (its label or its id), or
     the words of a refusal. An imported module is not one."""
@@ -8018,7 +8033,7 @@ async def crm_add_module_record(
 ) -> str:
     """Add one record to a module that the company made, such as "Asha" to
     "Event sign-ups". The person you act for approves it on a card first. A
-    held chat does not offer this tool. Nothing goes to Zoho.
+    held chat does not offer this tool.
 
     ``module`` is the name of the module, or its id, from crm_list_modules.
     ``name`` is the name of the record. ``stage`` is one of the stages of the
@@ -8058,18 +8073,25 @@ async def crm_add_module_record(
                 return (f"The module has no stage {data(value)}. Its stages: "
                         f"{', '.join(data(o) for o in options)}. Nothing was changed.")
             value = match[0]
+        shown = _shown(value)
         if key == "contact":
             value = {"id": _record_uuid(str(value))}
+            shown, bad = await _module_contact_name(value["id"])
+            if bad:
+                return bad
         body_fields[key] = value
         label = " ".join(str(field.get("label") or key).split())
-        lines[f"field {label}"] = data(_shown(value)) if key != "contact" else data(str(value["id"]))
+        lines[f"field {label}"] = data(shown)
     body: dict[str, Any] = {"name": title, "fields": body_fields}
     if owner_email.strip():
         body["owner_email"] = owner_email.strip()
         lines["owner_email"] = data(owner_email.strip())
     if contact_id.strip() and "contact" not in body_fields:
         body_fields["contact"] = {"id": _record_uuid(contact_id)}
-        lines["contact"] = data(contact_id.strip())
+        name_of, bad = await _module_contact_name(body_fields["contact"]["id"])
+        if bad:
+            return bad
+        lines["contact"] = data(name_of)
     noun = str(found.get("label") or slug)
     card: dict[str, Any] = {"field Module": data(noun), "name": data(title), **lines,
                             "what changes": f"The CRM keeps a new record in {data(noun)}."}
@@ -8091,7 +8113,7 @@ async def crm_add_module_record(
     stage_now = (row.get("fields") or {}).get("stage") if isinstance(row, dict) else None
     return (f"Added {data(title)} to {data(noun)}"
             + (f", at the stage {data(stage_now)}" if stage_now else "")
-            + f" (record id={row.get('id')}). Nothing went to Zoho.")
+            + f" (record id={row.get('id')}).")
 
 
 async def _deal_people(deal_id: str) -> tuple[str, list[dict[str, Any]]]:

@@ -2990,6 +2990,7 @@ PACKS: dict[str, Pack] = {
         references=(_MODULE_ACT, _MODULE_RECORD),
         words=("crm module", "crm modules", "my own module", "our own module", "custom crm module"),
         delegation_refusal=_CRM_DELEGATION_REFUSED,
+        quiet_on=("studio",),
         handoff_swap=(_CRM_NO_AGENT_LINE, _CRM_NO_AGENT_LINE),
         loader_route=_CRM_RECORDS_LOAD_LINE,
     ),
@@ -4666,7 +4667,10 @@ CLOSES_WITH_ONE_PACK: frozenset[str] = frozenset({"crm-assistant"})
 def _handoff_closed(owner: str, held: Iterable[str]) -> bool:
     """True when a run that holds the packs *held* refuses a hand-off to *owner*."""
     packs, have = set(owner_packs(owner)), set(held)
-    return packs <= have or (owner in CLOSES_WITH_ONE_PACK and bool(packs & have))
+    # CRX-1b: the dark ``crm-modules`` pack is no part of ``owner_packs``, but a run that
+    # holds it holds the CRM tools of a write, so it closes the hand-off too.
+    own = packs | ({MODULES_PACK} if SKILL_FAMILIES[MODULES_PACK].get("owner") == owner else set())
+    return packs <= have or (owner in CLOSES_WITH_ONE_PACK and bool(own & have))
 
 
 def _loader_handoff_refusal(owner: str, held: Iterable[str]) -> str | None:

@@ -274,8 +274,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     () =>
       api
         .listModuleRecords(view.module!, { page: 1, page_size: 1 })
-        .then((res) => res.field_defs ?? null)
-        .catch(() => null),
+        .then((res) => res.field_defs ?? null),
   );
   const { isMobile } = useViewMode();
   // The deal pipelines (CRM-Q3). Null until read, and null when the gateway
@@ -1648,6 +1647,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           open={makingRecord}
           noun={moduleLabel(modules, view.module)}
           defs={ownDefs.data ?? null}
+          loadFailed={ownDefs.error !== null && ownDefs.error !== undefined}
+          onRetry={ownDefs.refresh}
           owners={owners}
           me={access.email}
           saving={moduleSaving}
