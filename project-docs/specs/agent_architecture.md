@@ -1,7 +1,7 @@
 # Agent Architecture — how agents are declared, stored, and run
 
 **Status:** Active · **Date:** 2026-08-03 · verified against code on 2026-08-03 · **Owner:** vjvarada
-**Updated:** 2026-12-10. §12.2 WS-8c item 36 (task 6023, owner order of 2026-12-10) completes items 34 and 35. The mail pack loads in a run that holds a connected system, and each write keeps its card. Item 36 is BUILT under the same flag. 2026-12-07: §12.2 WS-8c item 35 (PERM-1b, task 5527, owner directive of about 08:20 UTC) extends item 34 across the app. A platform read runs with no card after outside content, and a member's `no_egress` run that outside content holds keeps its platform reads. A covered run (H-236) keeps its whole hold, and each write and send keeps the card. Item 35 is BUILT dark behind `PERM_READ_GRANT_ORGS`. Earlier on 2026-12-07: §12.2 WS-8c item 34 (PERM-1, task 5527, owner directive) adds one grant at connection. A read of a granted MCP server or API connection runs with no card in a member's chat, also after the chat read mail. Item 34 is BUILT dark behind `PERM_READ_GRANT_ORGS`, and the flip waits for the owner's preview. 2026-11-17: §12.2 WS-8c item 33 (MCP-NC1, task 3603, owner directive) amends H-299. A run that a verified member started in Metorite calls an MCP tool with no card. A run with no member, and a WhatsApp run, still refuse a tool that does not say read-only. A new server has "always confirm" off, and a re-register keeps the stored switch. Item 33 is BUILT on branch `mt-7b0b9e6d-mcp-cards-off`, and it waits for the verifier and the merge. 2026-11-04: §12.2 WS-8c adds the admin's read-only key for each MCP server (MCP-C2, item 32, owner request). Item 32 is built on branch `mcp-c2-read-only-key`, and it waits for the verifier and the merge. 2026-10-12: §12.2 WS-8c adds the admin's "always confirm" switch for each MCP server (H-300, item 31). It also adds on-demand MCP tools (items 22 to 30), merged in #922. Earlier the same day, it added the MCP confirmation card (H-299, items 13 to 17) and its hardening (items 18 to 21). 2026-10-11: §12.2 WS-8c is re-scoped: MAF agents get an MCP client behind `MAF_MCP_ORGS`, and the production flip is gate `enforcement-flip`. On 2026-10-03, `apis-config` moved to native MAF, and `task-manager` stays on the Copilot path until H-215 (§11.3.1).
+**Updated:** 2026-12-10. §12.2 WS-8c item 36 (task 6023, owner order of 2026-12-10) completes items 34 and 35. The mail pack loads in a run that holds a connected system, a run that starts with mail keeps its systems whole, and each write keeps its card. Item 36 is BUILT under the same flag. 2026-12-07: §12.2 WS-8c item 35 (PERM-1b, task 5527, owner directive of about 08:20 UTC) extends item 34 across the app. A platform read runs with no card after outside content, and a member's `no_egress` run that outside content holds keeps its platform reads. A covered run (H-236) keeps its whole hold, and each write and send keeps the card. Item 35 is BUILT dark behind `PERM_READ_GRANT_ORGS`. Earlier on 2026-12-07: §12.2 WS-8c item 34 (PERM-1, task 5527, owner directive) adds one grant at connection. A read of a granted MCP server or API connection runs with no card in a member's chat, also after the chat read mail. Item 34 is BUILT dark behind `PERM_READ_GRANT_ORGS`, and the flip waits for the owner's preview. 2026-11-17: §12.2 WS-8c item 33 (MCP-NC1, task 3603, owner directive) amends H-299. A run that a verified member started in Metorite calls an MCP tool with no card. A run with no member, and a WhatsApp run, still refuse a tool that does not say read-only. A new server has "always confirm" off, and a re-register keeps the stored switch. Item 33 is BUILT on branch `mt-7b0b9e6d-mcp-cards-off`, and it waits for the verifier and the merge. 2026-11-04: §12.2 WS-8c adds the admin's read-only key for each MCP server (MCP-C2, item 32, owner request). Item 32 is built on branch `mcp-c2-read-only-key`, and it waits for the verifier and the merge. 2026-10-12: §12.2 WS-8c adds the admin's "always confirm" switch for each MCP server (H-300, item 31). It also adds on-demand MCP tools (items 22 to 30), merged in #922. Earlier the same day, it added the MCP confirmation card (H-299, items 13 to 17) and its hardening (items 18 to 21). 2026-10-11: §12.2 WS-8c is re-scoped: MAF agents get an MCP client behind `MAF_MCP_ORGS`, and the production flip is gate `enforcement-flip`. On 2026-10-03, `apis-config` moved to native MAF, and `task-manager` stays on the Copilot path until H-215 (§11.3.1).
 **Supersedes:** the distributed-repo framing in the 2026-07-26 first draft of this file.
 
 > **Read §12.1 before writing any code against this spec.** Roughly 60% of what §12 calls
@@ -1348,14 +1348,9 @@ directly do the reads."
       CSY-5 reasons pass counts the new code as no card, so it never names a granted read
       `asks_each_call`. The executor gate holds only `untrusted_answer_confirm`, and an
       injected tool never gets the new code.
-    - **A run that holds the email pack.** In a member's run, each granted server attaches
-      with its read tools only (`McpServer.reads_only`, `_maf_mcp._hold_reads_only`). The
-      hold runs after the connect and after each load of the list. The gate refuses each
-      other tool of such a server with `unknown_tool.WITHHELD_MAIL_READS`. A server set to
-      "always confirm" stays out, with the CSY-5 `mail` line. The HRD-1d answer of a held
-      tool of an attached server says that the chat can still read that system, but cannot
-      change or send through it. It names no new chat. The three API tools attach too. Item 36 adds
-      the mirror tools and `data_query`. An agent of `UNTRUSTED_INPUT_AGENTS` and a `no_egress` run
+    - **A run that holds the email pack.** In a member's run, each granted server attaches.
+      PERM-1 attached its read tools only. Item 36 attaches the server whole. The three API
+      tools attach too. Item 36 adds the mirror tools and `data_query`. An agent of `UNTRUSTED_INPUT_AGENTS` and a `no_egress` run
       still get no server. A WhatsApp run and a run with no member keep OA-7b.
     - **The texts of a chat that read mail.** The owner saw this answer in a chat of the
       Shaurrya app: "This chat reads mail, so the Shaurrya console is switched off here." The
@@ -1363,15 +1358,12 @@ directly do the reads."
       that the model reads in a member's chat names a new chat. No text says that the reads
       of a granted system are off. The CSY-5 lines `mail` and `asks_each_call` take the
       texts of `server_brief.PERM1_REASON_TEXT`, and the reason codes and their counts stay.
-      A server held whole gets `unknown_tool.WITHHELD_MAIL_HELD`. The note of a held pack
-      (`egress.egress_hold_note`) adds `EGRESS_HOLD_READS_NOTE`, which says that the read
+      The note of a held pack (`egress.egress_hold_note`) adds `EGRESS_HOLD_READS_NOTE`, which says that the read
       tools still work. A `no_egress` run gets no server, so its note stays as it was.
-    - **A server with no read.** A server whose tools all say that they can change data
-      attaches with no tool in a mail run. The chat names it with the `mail` line, and the
-      line says why: no tool of it says it only reads. The Shaurrya console has one tool,
-      `call_operation`, and it says that it is destructive. So its reads run after mail only
-      when an admin ticks "This key can only read" (item 32). The hints get no more trust
-      than before.
+    - **A server with no read.** Each tool of such a server asks the card after mail. The
+      Shaurrya console has one tool, `call_operation`, and it says that it is destructive. So
+      each call of it asks the card after mail, until an admin ticks "This key can only
+      read" (item 32). The hints get no more trust than before.
     - **The skipped calls.** In a member's chat run, the gate records each call of a
       connected system that did not run: a card that the member did not approve, a refusal,
       and a held tool. So does the HRD-1d answer. The record is the run's record of task 3130
@@ -1467,10 +1459,14 @@ Those kinds of restrictions should not be there across the app."
       card (step 3a of `decide()`). A mail send is held or shows its own card. A platform
       tool that reaches outside asks the card, and a store write is refused. These are the
       rules of a chat that read mail before the run.
-    - **The one difference.** A run that holds mail at its start attaches a server with its
-      read tools only. After a late join, the server keeps its write tools, each behind the
-      card. A server set to "always confirm" is in the run too, and each call of it asks the
-      card. The note `EGRESS_HOLD_READS_NOTE` says so.
+    - **A run that starts with the mail pack.** A pack that the model loads stays for the
+      next turns, so the next turn starts with it. Such a run keeps each server whole
+      (`_tool_injection._mail_servers_open`, `McpServer.after_mail`). The gate counts each
+      call of the server as a call after an untrusted answer, also before a mail tool ran
+      (`_maf_mcp.server_after_mail`). The page facts of the mail app can name the subject
+      of a mail in such a run, with no mark on the chat. So a proven read shows no card.
+      Each other tool asks the card. A server set to "always confirm" asks for each call.
+      The note `EGRESS_HOLD_READS_NOTE` says that such a tool asks the card.
     - **The reads at the start of a run.** A run that holds the mail pack gets the Salesforce
       mirror tools and `data_query` too, because each one only reads.
     - **Reads that stay held.** The email agent's own run. A child run of a chat that read

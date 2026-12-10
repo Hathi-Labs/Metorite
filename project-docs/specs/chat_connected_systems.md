@@ -147,7 +147,7 @@ Four causes, in order of weight:
    need to ask for that many permissions, and we can directly do the reads."
    With the flag on, a read of a granted server runs with no card in a
    member's chat, also after the mark. A run that holds the email pack keeps
-   the read tools of each granted server. A write, a send, a tool with no
+   each granted server (item 36, task 6023). A write, a send, a tool with no
    hints and a server set to "always confirm" still ask the card. With the
    flag on, the CSY-5 lines `mail` and `asks_each_call` name no new chat, and
    they do not say that the reads of a granted system are off.

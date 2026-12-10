@@ -49,7 +49,7 @@ SITES: dict[str, str] = {
     _PACKS + "tool_packs.py::LoadSkillTools._admit_pack": "open: a load asks _beside_mcp",
     _PACKS + "tool_packs.py::_admit_found": "open: find_tools asks _beside_mcp",
     _INJECT + "_plan_pack_loader": "open: the plan of the loader follows _beside_mcp",
-    _INJECT + "_inject_mcp_servers": "open: reads attach beside mail (PERM-1)",
+    _INJECT + "_inject_mcp_servers": "open: servers attach beside mail (PERM-1, 6023)",
     _INJECT + "_api_run_gate": "open: the API reads attach beside mail (PERM-1)",
     _INJECT + "_inject_api_connections": "open: the mirror reads and data_query (6023)",
     _INJECT + "_apply_no_egress": "open: a held run keeps platform reads (PERM-1b)",

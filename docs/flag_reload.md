@@ -1290,8 +1290,8 @@ changes it.
 `PERM_READ_GRANT_ORGS` turns on one grant at connection (PERM-1, task 5527,
 `agent_architecture.md` §12.2 WS-8c item 34). For each listed org, a READ of a
 granted MCP server or API connection runs with no card in a member's chat, also
-after the chat read mail. A run that holds the email pack keeps the read tools
-of each granted server, and the answer names each call that did not run. "Always
+after the chat read mail. A run that holds the email pack keeps each granted
+server, and the answer names each call that did not run. "Always
 confirm" on a server revokes its grant. `*` lists every org, and the default is
 empty. Empty keeps each rule as it was.
 
@@ -1301,7 +1301,8 @@ content holds keeps its platform reads. A covered run keeps its whole hold, and
 each write and send keeps the card.
 
 Task 6023 (item 36) adds the other direction. The mail pack loads in a chat that
-holds a connected system. A write of that system asks the card after a mail read.
+holds a connected system. A chat that starts with mail keeps its systems whole.
+In both, a proven read shows no card, and each other tool asks the card after mail.
 
 Its one reader is `acb_skills.permission_policy.read_grant_on`. The MCP gate,
 the injection and the answer of a held tool ask it at each call, on the run's

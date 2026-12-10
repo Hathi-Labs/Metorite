@@ -1867,8 +1867,8 @@ class FlagRegistry(BaseSettings):
     # PERM_READ_GRANT_ORGS: a comma list of organization ids, or `*`. Empty: off,
     # the default. On, in a member's chat, a READ of a granted MCP server or API
     # connection runs with no card, also after the chat read an untrusted
-    # answer. A run that holds the email pack keeps the read tools of each
-    # granted server, and the answer names each call that did not run.
+    # answer. A run that holds the email pack keeps each granted server, and
+    # the answer names each call that did not run.
     # "Always confirm" on a server revokes its grant. Off, each rule stays as
     # it was, byte for byte. The one reader is
     # `acb_skills.permission_policy.read_grant_on`, on the run's org. A SIGHUP

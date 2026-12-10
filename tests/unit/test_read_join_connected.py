@@ -21,6 +21,10 @@ R7 fences named here (``read-join-connected``):
   before, and the catalog line keeps its note.
 * (d) A run that holds the mail pack at its start gets the mirror tools and
   ``data_query`` too. ``data_fetch`` stays out, because it keeps a copy.
+* (e) TURN 2. The pack that turn 1 loaded is sticky, so turn 2 starts with
+  it. The connected system stays whole: a proven read shows no card, each
+  other tool shows one, and an "always confirm" system asks for each call.
+  Mutation: drop ``server_after_mail`` AND the mark from the gate -> red.
 
 Run: ``uv run pytest tests/unit/test_read_join_connected.py -q``.
 """
@@ -62,6 +66,8 @@ _fresh_loggers, _clean = PERM._fresh_loggers, PERM._clean
 ORG, MEMBER, EA = LS.ORG, LS.MEMBER, LS.EA
 SERVER = "probe-srv"
 ECHO, WRITE = f"{SERVER}_echo", f"{SERVER}_delete_record"
+#: A tool with no hint at all, as the one call tool of some systems.
+NOTE = f"{SERVER}_plain_note"
 
 
 def _flag(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
@@ -185,6 +191,7 @@ SEND = ("send_email", {"account_id": "acc-1", "to": ["kim@else.test"], "subject"
 OUTSIDE = ("run_workflow", {"workflow": "month end"})
 STORE = ("save_memory", {"fact": "The total is 4"})
 SYSTEM_READ, SYSTEM_WRITE = (ECHO, {"text": "total"}), (WRITE, {"record_id": "r-9"})
+SYSTEM_NOTE = (NOTE, {"text": "paid"})
 
 
 def _description(turn: _Turn) -> str:
@@ -336,6 +343,87 @@ async def test_a_pack_that_joined_before_mail_asks_the_card_after_it(
     assert [s["tool"] for s in seen] == ["px_t0", "query_inbox"]
     assert len(cards) == 1 and "px_t0" in cards[0]
     assert refused == ti.UNTRUSTED_ANSWER_REFUSED.format(tool="px_t0")
+
+
+# ── (e) Turn 2: the run starts with the mail pack ───────────────────────────
+
+
+def _turn_one(monkeypatch: pytest.MonkeyPatch, **server_keys: Any) -> None:
+    """Turn 1 of the chat: the mail pack joins late, and a mail tool runs."""
+    turn = _run(monkeypatch, [LOAD, READ_MAIL], run_id="run-6023-one", **server_keys)
+    assert turn.results[tp.LOAD_TOOL].startswith("Loaded the Email tools"), turn.results
+
+
+def _starts_with_mail(turn: _Turn) -> None:
+    names = LS._tool_names(turn.first)
+    assert "query_inbox" in names, "non-vacuity: the run starts with the mail pack"
+    assert {ECHO, WRITE, NOTE} <= set(names), "each tool of the system is in the run"
+
+
+def test_turn_two_reads_the_system_with_no_card(store, monkeypatch) -> None:
+    """(e) a. The tool that says it only reads."""
+    _flag(monkeypatch, ORG)
+    _turn_one(monkeypatch)
+    turn = _run(monkeypatch, [SYSTEM_READ], run_id="run-6023-two")
+    _starts_with_mail(turn)
+    assert turn.codes[ECHO] == [MCP_READ_GRANTED]
+    assert turn.cards == [] and turn.server == ["total"]
+
+
+@pytest.mark.parametrize("answer", ["REJECT", "APPROVE"])
+@pytest.mark.parametrize(("step", "ran"), [
+    (SYSTEM_NOTE, "note:paid"), (SYSTEM_WRITE, "delete:r-9")], ids=["no-hint", "write"])
+def test_turn_two_asks_one_card_for_each_other_tool(
+        step, ran, answer, store, monkeypatch) -> None:
+    """(e) b. THE case of a customer whose system is one tool with no read
+    hint. A no never reaches the server. A yes runs the call one time."""
+    _flag(monkeypatch, ORG)
+    _turn_one(monkeypatch)
+    turn = _run(monkeypatch, [step], run_id="run-6023-two", answer=answer)
+    _starts_with_mail(turn)
+    assert turn.codes[step[0]] == [UNTRUSTED_ANSWER_CONFIRM] and len(turn.cards) == 1
+    assert turn.server == ([ran] if answer == "APPROVE" else [])
+
+
+def test_turn_two_asks_for_each_call_of_an_always_confirm_system(store, monkeypatch) -> None:
+    """(e) c. The system is in the run, and a read of it asks the card too."""
+    _flag(monkeypatch, ORG)
+    _turn_one(monkeypatch, always_confirm=True)
+    turn = _run(monkeypatch, [SYSTEM_READ, SYSTEM_NOTE], run_id="run-6023-two",
+                always_confirm=True)
+    _starts_with_mail(turn)
+    assert turn.codes[ECHO] == turn.codes[NOTE] == [UNTRUSTED_ANSWER_CONFIRM]
+    assert len(turn.cards) == 2 and turn.server == []
+
+
+def test_turn_two_keeps_the_whole_write_guard(store, monkeypatch) -> None:
+    """(e) The four writes of (b), in the run that starts with the pack."""
+    _flag(monkeypatch, ORG)
+    _turn_one(monkeypatch)
+    turn = _run(monkeypatch, _WRITES, run_id="run-6023-two")
+    _starts_with_mail(turn)
+    _no_write_ran(turn)
+
+
+def test_a_mail_run_in_a_clear_chat_asks_the_card_too(store, monkeypatch) -> None:
+    """(e) The words of the member choose the pack, and no mail tool ran, so
+    the chat has no mark. The page facts of the mail app can name the subject
+    of a mail in such a run, so the gate counts it as marked from its start."""
+    _flag(monkeypatch, ORG)
+    turn = _run(monkeypatch, [SYSTEM_NOTE], run_id="run-6023-two", words="check my inbox")
+    _starts_with_mail(turn)
+    assert turn.codes[NOTE] == [UNTRUSTED_ANSWER_CONFIRM] and len(turn.cards) == 1
+    assert turn.server == []
+
+
+def test_with_the_flag_off_a_mail_run_gets_no_system(store, monkeypatch) -> None:
+    """(e) The flag off: the run that starts with the pack gets no server, as
+    before (OA-7b)."""
+    _flag(monkeypatch, "")
+    turn = _run(monkeypatch, [READ_MAIL], run_id="run-6023-off2", words="check my inbox")
+    names = LS._tool_names(turn.first)
+    assert "query_inbox" in names, "non-vacuity: the run starts with the mail pack"
+    assert not [n for n in names if n.startswith(SERVER)]
 
 
 # ── (c) The flag, the member and the texts ──────────────────────────────────
