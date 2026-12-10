@@ -85,7 +85,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const requests = (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Requests" description={`${shown.length} of ${rows.length} requests`} />
+      <PageHeader title="All requests" description={`${shown.length} of ${rows.length} requests`} />
       <ViewSwitcher value={view} onValueChange={setView} />
       <FilterBar
         search={q}
@@ -119,7 +119,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const overview = (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Overview" description="Open spend and the requests by stage." />
+      <PageHeader title="Spend at a glance" description="Open spend and the requests by stage." />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
         <StatTile label="Open requests" value={rows.filter((r) => r.status === "submitted").length} icon="Inbox" />
         <StatTile label="Approved" value={rows.filter((r) => r.status === "approved").length} icon="CircleCheck" />
@@ -146,7 +146,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         {(active: string) =>
           active === "pipeline" ? (
             <div className="flex flex-col gap-4">
-              <PageHeader title="Pipeline" description="Drag a request to its next stage." />
+              <PageHeader title="Where requests stand" description="Drag a request to its next stage." />
               {board(rows)}
             </div>
           ) : active === "overview" ? overview : requests

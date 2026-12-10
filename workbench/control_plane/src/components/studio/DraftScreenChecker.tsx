@@ -25,7 +25,7 @@ import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScre
 import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
 import {
   type CheckBody, type CheckLedger, type ProbeSeen, NO_SENDS, PROBE_START, RUNTIME_SETTLE_MS, answerCheck, draftScreenPaths, dueChecks, keptRead,
-  CHECK_FRAME_BOX, mayStoreChecks, probeBody, probeConsole, RENDER_WAIT_MS, reportCheck, screenSource, sentKey, startDraftPoll,
+  BLANK_SETTLE_MS, CHECK_FRAME_BOX, mayStoreChecks, probeBody, probeConsole, RENDER_WAIT_MS, reportCheck, screenSource, sentKey, startDraftPoll,
 } from "@/lib/studio/draftScreens";
 import { frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { getPackage } from "@/lib/studio/realDoor";
@@ -76,6 +76,7 @@ function Probe({ entry, basedOn, files, door, notes, report }: ProbeProps) {
         door={door}
         onNavigate={() => undefined}
         author
+        walkViews
         onResult={(o) => {
           seen.current = { ...seen.current, outcome: o };
           // A compile error is final for this hash, so it goes at once. An ok waits for the frame.
@@ -89,8 +90,8 @@ function Probe({ entry, basedOn, files, door, notes, report }: ProbeProps) {
         onRendered={(painted, note) => {
           seen.current = { ...seen.current, render: { painted, note } };
           if (timer.current) clearTimeout(timer.current);
-          // A blank frame is final. A painted one waits for the quiet window of runtime errors.
-          timer.current = setTimeout(emit, painted ? RUNTIME_SETTLE_MS : 0);
+          // A blank frame waits a little for the error that names its cause. A painted one waits for the quiet window.
+          timer.current = setTimeout(emit, painted ? RUNTIME_SETTLE_MS : BLANK_SETTLE_MS);
         }}
         onConsoleEvent={(e) => {
           // A console error of the frame fails the check. After the ok went out, the error goes out too and replaces
