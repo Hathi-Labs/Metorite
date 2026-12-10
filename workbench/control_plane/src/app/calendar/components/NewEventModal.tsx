@@ -166,10 +166,10 @@ export function NewEventView(p: NewEventViewProps) {
             aria-label="Date"
             aria-invalid={errors.when ? true : undefined}
             aria-describedby={errors.when ? `${ids}-when-err` : undefined}
-            className="min-w-0 flex-1"
+            className="w-36 shrink-0"
           />
           {!form.allDay && (
-            <>
+            <div className="flex shrink-0 gap-2">
               <Input
                 inputSize="sm"
                 type="time"
@@ -178,7 +178,7 @@ export function NewEventView(p: NewEventViewProps) {
                 aria-label="Start"
                 aria-invalid={errors.when ? true : undefined}
                 aria-describedby={errors.when ? `${ids}-when-err` : undefined}
-                className="w-28"
+                className="w-32 shrink-0"
               />
               <Input
                 inputSize="sm"
@@ -188,9 +188,9 @@ export function NewEventView(p: NewEventViewProps) {
                 aria-label="End"
                 aria-invalid={errors.when ? true : undefined}
                 aria-describedby={errors.when ? `${ids}-when-err` : undefined}
-                className="w-28"
+                className="w-32 shrink-0"
               />
-            </>
+            </div>
           )}
           <span className="flex items-center gap-1.5 text-xs text-foreground">
             <Switch checked={form.allDay} onChange={(v) => p.onChange({ allDay: v })} label="All day" />
@@ -303,7 +303,8 @@ export function NewEventView(p: NewEventViewProps) {
                 )}
               </>
             )}
-            {form.callNote && (
+            {/* The note says the call changed to the call of the new account. It holds only while that call is the one in use. */}
+            {form.callNote && (call === "meet" || call === "teams") && (
               <p role="status" className="text-[11px] text-muted-foreground">
                 {form.callNote}
               </p>

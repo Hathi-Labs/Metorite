@@ -192,8 +192,16 @@ describe("the account and the call", () => {
   });
 
   it("says why the call changed after a change of account", () => {
-    const html = draw({ form: form({ callNote: "The call is now Microsoft Teams, to match me@contoso.com." }) });
-    expect(html).toContain("The call is now Microsoft Teams, to match me@contoso.com.");
+    const note = "The call is now Microsoft Teams, to match me@contoso.com.";
+    const html = draw({ form: form({ callNote: note, guestsText: "ada@x.com" }), accounts: [G, O], provider: "outlook", options: TEAMS });
+    expect(html).toContain(note);
+  });
+
+  it("holds the call note back when the new account cannot make that call", () => {
+    const note = "The call is now Microsoft Teams, to match me@contoso.com.";
+    const noTeams: SendOptions = { ...TEAMS, calls: [], noTeams: true };
+    const html = draw({ form: form({ callNote: note, guestsText: "ada@x.com" }), accounts: [G, O], provider: "outlook", options: noTeams });
+    expect(html).not.toContain(note);
   });
 
   it("asks for the link with My own link", () => {
