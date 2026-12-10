@@ -30,6 +30,7 @@ pytest.importorskip("agent_framework", reason="MAF not installed")
 pytest.importorskip("gateway.routes.api_connections", reason="gateway not installed")
 
 from acb_common import get_settings
+from acb_skills import egress
 from gateway import outbound_guard
 from orchestrator import executor
 
@@ -70,13 +71,29 @@ def _drive(monkeypatch: pytest.MonkeyPatch, answers: list[Any]) -> tuple[
     async def _authorizer_of_run(*_a: Any, **_k: Any) -> Any:
         return authz
 
+    async def _clear(*_a: Any, **_k: Any) -> bool:
+        return False
+
     monkeypatch.setattr(executor, "_integration_authorizer", _authorizer_of_run)
+    # The eval job has no Redis. The gate reads an unknown session mark as
+    # marked, so each read would ask a card (``egress.session_is_marked``).
+    monkeypatch.setattr(egress, "session_is_marked", _clear)
     call = json.dumps({"connection": "zoho_books", "op": "list_invoices", "args": {}})
     model = ScriptedModel([tool_turn("api_read", call), text_turn("done")])
+    cards: list[dict[str, Any]] = []
+
+    def _reject(event: dict[str, Any]) -> None:
+        # A read asks no card. If one shows, the run must not park on it.
+        if event.get("type") == "CUSTOM" and event.get("name") == "confirmation_requested":
+            cards.append(event)
+            executor._pending_user_input[event["value"]["request_id"]].set_result(
+                {"answer": "REJECT"})
+
     with structlog.testing.capture_logs() as logs:
         events, _agents = drive_native(
             "apis-config", "apps/agents/agent-apis-config", monkeypatch, model,
-            thread_id="thread-6024", session_user=f.ADMIN)
+            thread_id="thread-6024", session_user=f.ADMIN, on_event=_reject)
+    assert cards == [], "a member's read asked a card"
     results = [str(m.get("content")) for body in model.bodies
                for m in body.get("messages") or [] if m.get("role") == "tool"]
     assert len(model.bodies) == 2, "the model needed one more round"
