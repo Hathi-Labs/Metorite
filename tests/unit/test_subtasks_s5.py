@@ -27,6 +27,7 @@ import pytest
 from fastapi import HTTPException
 from gateway.routes.projects import bulk, cascade, core, move, personal, tasks
 
+
 @pytest.fixture(autouse=True)
 def _project_is_open(monkeypatch):
     """ARC-2b. These tests pin the lifecycle cascades on faked helpers, so the
@@ -401,7 +402,23 @@ async def test_patch_into_done_without_the_flag_does_not_cascade(patch_door):
 
 
 @pytest.fixture
-def shelf(monkeypatch):
+def bells(monkeypatch):
+    """SW-18e (task 5932): ``archive_subtree`` closes the review bell of each
+    task that it shelves. A fake records the task ids, since ``db`` is None."""
+    from gateway.routes.projects import agent_review
+
+    closed: list[str] = []
+
+    async def close_review_bells(db, task_id):
+        closed.append(task_id)
+        return []
+
+    monkeypatch.setattr(agent_review, "close_review_bells", close_review_bells)
+    return closed
+
+
+@pytest.fixture
+def shelf(monkeypatch, bells):
     written: list[tuple] = []
 
     async def update_row(db, table, rid, values):
@@ -416,7 +433,7 @@ def shelf(monkeypatch):
     return written
 
 
-async def test_archive_cascade_shelves_every_visible_descendant(subtree, shelf):
+async def test_archive_cascade_shelves_every_visible_descendant(subtree, shelf, bells):
     got = await cascade.archive_subtree(None, VIS, "parent", by="me@x.in")
     # The done child is shelved too (archive is any status). The archived
     # one is already there, and the hidden one is not the actor's to touch.
@@ -424,6 +441,9 @@ async def test_archive_cascade_shelves_every_visible_descendant(subtree, shelf):
     assert [w[0] for w in shelf if w[0] != "activity"] == got.ids
     assert ("activity", "great-1", {"cascade_from": "parent"}) in shelf
     assert [e[0] for e in got.events] == ["pm.task.archived"] * 4
+    # SW-18e (task 5932): each shelved task closes its review bell. Mutation:
+    # drop the call in ``cascade.archive_subtree`` and this line goes red.
+    assert bells == got.ids
 
 
 @pytest.fixture
@@ -453,10 +473,11 @@ async def test_complete_cascade_skips_a_subtask_in_a_filed_project(
 
 
 async def test_archive_cascade_skips_a_subtask_in_a_filed_project(
-    subtree, shelf, proj_b_filed,
+    subtree, shelf, proj_b_filed, bells,
 ):
     got = await cascade.archive_subtree(None, VIS, "parent", by="me@x.in")
     assert got.ids == ["child-1", "child-2"]
+    assert bells == got.ids  # a skipped subtask closes no bell
     assert proj_b_filed == ["proj-a", "proj-b"]
 
 
