@@ -58,7 +58,8 @@ not write a second copy of that seam. A bare test file name is under
    - A worker outside this dir gets the path from its parent. The gateway's signature image child (`gateway/signature_image_worker.py`, WS-17 SG-1) is the first: `gateway/signature_image.py` puts the file of `acb_skills.child_confine` in the spec. The gateway's API document child (`gateway/connections/api_document_child.py`, task 4900) finds this file through `find_spec("acb_skills")`. A move or a rename of this file breaks both children.
    - `confine(min_abi)` fails closed on Linux with `Refused("unavailable")`. The OCR child asks ABI 4, and the web child asks ABI 1 (the file system), because seccomp already refuses `socket`.
    - `SECCOMP_DENIED` holds `truncate` and the `chmod`, `chown`, `utime` and `xattr` calls, so a file of the gateway user is safe at every ABI. Both workers call `close_inherited_fds()` first.
-   - Fences: `test_attachment_ocr.py` (`TestTheConfinement`) and `test_web_reader_confine.py`.
+   - `allow_only()` is the opt-in ALLOW list (task 6040, `one_assistant_context.md` §4.1.2). The OCR child calls it last, before its first hostile byte. After it, the child makes the twelve calls of `SECCOMP_ALLOWED` only. ⚠️ A new call there needs a reason in the table of the spec. The other children keep the deny list, and a fence pins that list byte for byte.
+   - Fences: `test_attachment_ocr.py` (`TestTheConfinement`), `test_attachment_ocr_allow_list.py` and `test_web_reader_confine.py`.
 5. write_artifact.py -- the `write_artifact` tool, which surfaces created files in the UI.
    - The chat shows a card for each file, so the tool texts tell the model to paste no link. Fence: `test_artifact_link_prompts.py`.
    - It owns the run's artifact context, the ContextVar seam that every workspace tool reads through `artifact_context()`. Never add a module-level dict for run state.
@@ -172,7 +173,7 @@ not write a second copy of that seam. A bare test file name is under
 5f-1. attachment_ocr.py + attachment_ocr_worker.py -- OCR of a scanned file (D116, spec `one_assistant_context.md` §4.1), dark behind `ATTACHMENT_OCR` (reader `ocr_enabled()`).
    - Only a caller that can wait gets OCR. `TestTheCallers` fails on a new caller.
    - The child starts as `python -I <path>`, never with `-m`. It imports nothing from `acb_` packages, and at most one child lives in the process.
-   - ⚠️ The order of `main()` is the control: Landlock check, `_confine` while ONE thread runs, `_preload`, `_close_limits`, then the bytes. A new lazy thread starts in `_preload`. Fence: `test_attachment_ocr.py`.
+   - ⚠️ The order of `main()` is the control: Landlock check, `_confine` while ONE thread runs, `_preload`, `_close_limits`, `_allow_only`, then the bytes. ⚠️ After `_allow_only` nothing opens, not even a Python module. So `_preload` must import each module that a read can need. Fences: `test_attachment_ocr.py`, `test_attachment_ocr_allow_list.py`.
 5g. egress.py -- the network control on a covered run and every run under it (spec `maf_coding_engine.md` §16.3). It FAILS CLOSED.
    - `is_egress_tool()` is the one test. A tool with no `open_world` annotation is an egress tool, and so is an MCP tool and a `STORE_WRITES` member.
    - A held run keeps a card-bound send only through `is_card_bound_send`, which pins the exact parameters.

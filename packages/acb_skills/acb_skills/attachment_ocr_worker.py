@@ -41,12 +41,17 @@ in a native parser must find nothing to read and nowhere to send it:
    write nowhere. With ABI 4 or later it refuses each TCP bind and connect.
    The seccomp filter is :func:`seccomp_program`, a DENY list.
 4. ``_preload``: every native library loads, all three models load, and one
-   small OCR run warms the engine. Loading onnxruntime starts a helper
-   thread, which now starts confined.
+   small OCR run warms the engine. The telemetry of onnxruntime is off
+   (:data:`NO_TELEMETRY`), so no thread and no process starts here.
 5. ``_close_limits``: ``RLIMIT_NPROC`` is 0, so no fork and no new thread,
    and ``RLIMIT_FSIZE`` is 0, so no file grows. The filter lets
    ``prlimit64`` act on the child itself only, so these two calls pass.
-6. Only then does the child read the untrusted bytes from stdin.
+6. ``_allow_only`` (task 6040, C3): a second seccomp filter, an ALLOW list.
+   From here the child can read stdin, write its answer, take and give back
+   memory, and end. Each other call answers EPERM: it opens no file, not even
+   a Python one, and it maps no code. So ``_preload`` must load everything
+   that the parse uses.
+7. Only then does the child read the untrusted bytes from stdin.
 
 The probe of ``TestTheConfinement`` proves each of these on a confined child,
 on Linux 6.8 with Landlock ABI 4: it cannot read a file of the app dir or
@@ -54,12 +59,12 @@ its parent's environ, write a file, fork, open a TCP, UDP or Unix socket, or
 set up io_uring. It cannot send a signal to its parent, set the parent's
 limits or priority, or make the kernel send the parent SIGIO through
 ``F_SETOWN`` or ``FIOSETOWN``. A glibc ``abort()`` still ends the child,
-because abort falls back to a fault. The filter refuses each call that it
-names. It does not refuse a call that it does not name, so it is no proof
-against a call that nobody listed (spec §4.1, the residual risk).
+because abort falls back to a fault. That filter refuses each call that it
+names, and no other. The allow list of step 6 closes the rest before the
+first hostile byte (``test_attachment_ocr_allow_list.py``, spec §4.1.2).
 
 Landlock and seccomp are Linux features. On Windows, the dev box only, steps
-2, 3 and 5 do nothing, and the parent logs ``attachment_ocr.unconfined``. On
+2, 3, 5 and 6 do nothing, and the parent logs ``attachment_ocr.unconfined``. On
 a Linux box that is not x86-64, the filter cannot be built, so the child
 answers ``unavailable``.
 
@@ -83,6 +88,7 @@ import math
 import os
 import sys
 import time
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -97,6 +103,12 @@ CLS_MODEL = "ch_ppocr_mobile_v2.0_cls_mobile.onnx"
 #: ("min" 736) scales a page UP and took 9 s for one page. "max" 960 took
 #: 1.6 s and found the same lines (measured 2026-10-25).
 DET_LIMIT_SIDE = 960
+
+#: The switch that onnxruntime reads before it starts (its ``Privacy.md``). The
+#: wheel of 1.30.0 reports to Microsoft by default. To do that, it started a
+#: thread, forked a shell for ``blkid; hostname``, and wrote a device id. The
+#: confinement refused the shell and the file. Now nothing asks.
+NO_TELEMETRY = ("ORT_DISABLE_TELEMETRY", "1")
 
 #: The fields of a spec, each with its type. The parent sends every field.
 _SPEC_FIELDS: dict[str, type] = {
@@ -150,6 +162,7 @@ _EPERM = _cc._EPERM
 _AUDIT_ARCH_X86_64 = _cc._AUDIT_ARCH_X86_64
 _X32_SYSCALL_BIT = _cc._X32_SYSCALL_BIT
 _close_limits = _cc.close_limits
+_allow_only = _cc.allow_only
 
 
 def _confine(spec: dict[str, Any]) -> None:
@@ -330,8 +343,23 @@ def _preload(kind: str) -> Any:
     ``_confine`` and before ``_close_limits`` stops new threads. Landlock
     lets each library and model file be read here, because each one lies in
     a Python dir or a library dir.
+
+    After ``_allow_only`` no module can load. So the two modules that Pillow
+    loads only for some files load here: the reader of a JPEG with a second
+    picture in it (a phone photo), and the one of a file with EXIF. A warning
+    would open a source file to print a line that nobody reads, so it is off.
+    ``test_the_parse_opens_no_file`` fails on a new one.
     """
-    from PIL import Image, ImageDraw, ImageFont, ImageOps, TiffImagePlugin  # noqa: F401
+    os.environ[NO_TELEMETRY[0]] = NO_TELEMETRY[1]
+    warnings.simplefilter("ignore")
+    from PIL import (  # noqa: F401
+        Image,
+        ImageDraw,
+        ImageFont,
+        ImageOps,
+        MpoImagePlugin,
+        TiffImagePlugin,
+    )
 
     Image.preinit()
     if kind == "pdf":
@@ -398,6 +426,7 @@ def main(argv: list[str]) -> int:
         _confine(spec)
         engine = _preload(spec["kind"])
         _close_limits()
+        _allow_only()
         # The untrusted bytes arrive only now, after the confinement.
         data = sys.stdin.buffer.read(spec["max_bytes"] + 1)
         if len(data) > spec["max_bytes"]:
