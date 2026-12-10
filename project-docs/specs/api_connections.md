@@ -705,8 +705,8 @@ then it gave up. The `mcp.call` line said `ok`.
   time. A limit of one minute can outlast the wait. Then the text asks the
   member to wait.
 - A limit of the day, and a wait that does not fit, get no second try.
-- No database session is open during the wait. The second try spends no
-  second call of our own budgets.
+- No database session is open during the wait. The second try spends one more
+  call of our own limits. When a limit refuses it, no second request goes.
 - Only a chat tool waits: `api_read` and `data_fetch` pass `on_wait`. The HTTP
   route, the sandbox door, the org read and the test read answer at once.
 - `on_wait` shows the member one line: "Zoho Books is busy. I wait 12 seconds
@@ -729,13 +729,17 @@ failed step. A text holds our own words, numbers and a checked name only.
 
 - The model still answers with each part that it has, and it names the part
   that is missing.
-- `busy` offers to try again after the wait that the API asked for.
+- `busy` asks the member to write again after the wait that the API asked for.
 - `daily_limit` says "today" and "tomorrow". It never asks for a short wait.
-  Our own daily budget gives this kind too. Before, it said "Wait 40000
-  seconds".
+  Our own daily budget gives this kind too, with the hours until 00:00 UTC.
+  Before, it said "Wait 40000 seconds". Salesforce names its limit of the day
+  with a 403 and `REQUEST_LIMIT_EXCEEDED`.
+- No text leads the model to promise that it tries again later. Nothing of the
+  chat runs later by itself, so each text says "You cannot start by yourself."
 
 **The MCP servers use the same seam.** A server that says "too many requests"
-gets the `busy` text (`chat_connected_systems.md` §3.5).
+gets the `busy` text. A write with no answer may have been done, so its text
+never offers it again (`chat_connected_systems.md` §3.5).
 
 **The log.** A call that sent no request logs `outcome=refused`. A failure of
 the API logs `error`, or `timeout`. The line adds `failure`, the kind, and

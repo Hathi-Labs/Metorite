@@ -31,8 +31,9 @@ GET runs one more time: :data:`READ_TRIES` requests in all, and at most
 day and a wait that does not fit get no second try. A write never gets one.
 One :class:`Patience` serves one tool call, so a walk of many pages waits at
 most one time. No database session is open during the wait: the row read and
-:func:`ready` ended before. The second try spends no second call of our own
-budgets. ⚠️ The org read and the test read give no :class:`Patience`.
+:func:`ready` ended before. The second try spends one more call of our own
+limits (``Patience.spend``), and a refused spend ends it. ⚠️ The org read and
+the test read give no :class:`Patience`.
 
 **A key in a header and no sign-in (API-8a, §2.14).** For the kinds of
 :data:`STATIC_SIGN_INS`, :func:`ready` asks for no refresh, and
@@ -193,8 +194,20 @@ class Patience:
     is True after the second try, so a walk of many pages waits one time."""
 
     on_wait: Callable[[float], Awaitable[object]]
+    #: One call of our own limits, for the second request. None spends nothing.
+    spend: Callable[[], Awaitable[None]] | None = None
     ends_at: float | None = None
     used: bool = False
+
+    async def may_spend(self) -> bool:
+        """Spend one call of our own limits. False when a limit refuses it, or
+        when it cannot count, and then no second request goes."""
+        try:
+            if self.spend is not None:
+                await self.spend()
+        except Exception:
+            return False
+        return True
 
 
 def _monotonic() -> float:
@@ -605,7 +618,7 @@ async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
     except Refused as refused:
         wait = (_wait_for(refused, ready_call.op, patience, _monotonic() - started)
                 if patience is not None else None)
-        if patience is None or wait is None:
+        if patience is None or wait is None or not await patience.may_spend():
             raise
     patience.used = record.second_try = True
     if wait:
@@ -622,7 +635,12 @@ async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
 
 def _limit_of(template: Template, answer: outbound_guard.Answer) -> dict[str, Any]:
     """The closed facts of a "not now" answer of the API (task 6024): the kind
-    of the limit, and the seconds of ``Retry-After``. Never a text of the API."""
+    of the limit, and the seconds of ``Retry-After``. Never a text of the API.
+
+    Salesforce says 403 ``REQUEST_LIMIT_EXCEEDED`` for its limit of the day."""
+    if (answer.status_code == 403 and template.id == "salesforce"
+            and b'"REQUEST_LIMIT_EXCEEDED"' in answer.body):
+        return {"limit": call.LIMIT_DAILY}
     if answer.status_code not in BUSY_STATUSES:
         return {}
     kind = (call.limit_kind(template.id, answer.body) if answer.status_code == 429

@@ -687,7 +687,7 @@ def test_15_each_refusal_is_a_fixed_text() -> None:
     ]
     texts = [api_tools.refusal_text(c) for c in cases]
     assert all(secret not in t and f.S_ACCESS not in t for t in texts), texts
-    assert "offer to try again in about 1 minute" in texts[3]
+    assert "write again in about 1 minute" in texts[3]
 
 
 async def test_16_the_schemas_cost_a_pinned_number_for_one_or_five(world, monkeypatch) -> None:

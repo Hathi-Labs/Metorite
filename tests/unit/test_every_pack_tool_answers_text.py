@@ -190,7 +190,7 @@ async def test_a_read_that_timed_out_two_times_says_so() -> None:
         text = await build.tools[0](email_id="m-1")
     assert len(calls) == 2, "a read ran more than two times"
     assert text.startswith("The tool failed (ReadTimeout). It did not answer in time.")
-    assert "Nothing changed." in text and "Offer to try again" in text
+    assert "Nothing changed." in text and "write again in a few minutes" in text
     assert "name the part that is missing" in text and is_refusal(text)
 
 

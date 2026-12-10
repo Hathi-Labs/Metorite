@@ -527,9 +527,9 @@ async def test_a_transport_fault_still_raises(make: Any) -> None:
 
 
 @pytest.mark.parametrize(("make", "words", "next_words"), [
-    (_is_error_answer, "Too many requests", "offer to try again in a few minutes"),
-    (_is_error_answer, "HTTP 429: rate limit exceeded", "offer to try again in a few minutes"),
-    (_json_rpc_error, "Rate limit reached", "offer to try again in a few minutes"),
+    (_is_error_answer, "Too many requests", "write again in a few minutes"),
+    (_is_error_answer, "HTTP 429: rate limit exceeded", "write again in a few minutes"),
+    (_json_rpc_error, "Rate limit reached", "write again in a few minutes"),
     (_is_error_answer, "The daily quota: rate limit for the day", "opens again tomorrow"),
 ], ids=["is-error", "429", "json-rpc", "daily"])
 async def test_a_busy_server_asks_for_a_wait_and_not_for_a_new_argument(
@@ -582,7 +582,7 @@ def _status_429() -> BaseException:
 
 
 async def test_a_429_in_the_middle_of_a_call_is_busy_and_not_function_failed() -> None:
-    """Mutation: drop ``_answer_busy_server``, and the call raises."""
+    """Mutation: drop ``_answer_no_answer``, and the call raises."""
     fn = _function()
     gate = _gate(fn)
     codes: list[int] = [429, 200]  # a 429 of an EARLIER call says nothing
@@ -615,6 +615,52 @@ async def test_a_429_of_an_earlier_call_keeps_the_fault() -> None:
     gate.tools[0].__dict__[_maf_mcp._CODES_KEY] = [429, 200]
     with pytest.raises(BaseException) as raised:
         await _bounded(gate.process(_ctx(fn), _Fails(exc := _lost_429())))
+    assert raised.value is exc
+
+
+@pytest.mark.parametrize("fault", [
+    _lost_429, _status_429, _connect_error,
+    lambda: _raised(_tool_exc("Connection closed"), cause=_mcp_error(-32000, "Connection closed")),
+    lambda: _raised(_tool_exc("connection lost"), cause=_mcp_error(32600, "Session terminated")),
+    lambda: TimeoutError(),
+], ids=["beside-a-429", "429-in-the-chain", "reconnect-failed", "closed", "session-lost",
+        "timeout"])
+async def test_a_write_beside_a_429_of_another_call_may_have_been_done(fault: Any) -> None:
+    """Review of PR 4305 (P1). The model sends three writes of one server in
+    one step. The server takes 1 and 2, and answers 429 to 3. The SDK then
+    loses the session, so all three fail, and 1 and 2 see the 429 of 3 in the
+    shared list. A text that offers to try again makes the invoice twice.
+
+    Mutation: take a 429 of ``codes`` for a write, or let the fault raise, and
+    this fails."""
+    fn = _function()
+    gate = _gate(fn, hints={"readOnlyHint": False, "destructiveHint": False})
+    codes: list[int] = [200, 202, 200, 200]
+    gate.tools[0].__dict__[_maf_mcp._CODES_KEY] = codes
+    remote = _Answers429(codes, fault())
+    texts = []
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(4):
+            ctx = _ctx(fn)
+            await _bounded(gate.process(ctx, remote))
+            texts.append(ctx.result)
+    assert remote.count == _maf_mcp.ERROR_RETRY_MAX, "a fourth write reached the server"
+    for text in texts[:3]:
+        assert is_refusal(text)
+        assert "It may have been done. Check before you do it again." in text, text
+        assert "busy" not in text and "try again" not in text and "write again" not in text
+    lines = [e for e in logs if e["event"] == "mcp.call_error"]
+    assert {e["kind"] for e in lines} == {"lost_write"} and len(lines) == 3
+    assert {e["outcome"] for e in logs if e["event"] == "mcp.call"} <= {
+        "error", "timeout", "refused"}
+
+
+async def test_a_write_that_the_guard_refused_still_raises() -> None:
+    """No request went out, so nothing can be done."""
+    fn = _function()
+    exc = _raised(_tool_exc("refused"), cause=outbound_guard.OutboundRefused("x", "private"))
+    with pytest.raises(BaseException) as raised:
+        await _bounded(_gate(fn, hints={"readOnlyHint": False}).process(_ctx(fn), _Fails(exc)))
     assert raised.value is exc
 
 

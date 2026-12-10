@@ -202,7 +202,7 @@ def failure_of(exc: Any) -> OutsideFailure | None:
     if status == 429:
         day = code in _OUR_DAY_LIMITS
         return OutsideFailure("daily_limit" if day else "busy", tries=0, ours=True,
-                              wait_s=None if day else _count(extra.get("retry_after")))
+                              wait_s=_count(extra.get("retry_after")))
     if code == "transport_error" or (code == "refused" and extra.get("reason") == "timeout"):
         # ``timeout`` is the guard's own word (``outbound_guard``).
         return OutsideFailure("timed_out", tries=tries, seconds=seconds)

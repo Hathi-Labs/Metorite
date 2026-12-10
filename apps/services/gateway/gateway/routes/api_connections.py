@@ -453,9 +453,11 @@ _Record = api_egress.Record
 type OnWait = Callable[[float], Awaitable[object]]
 
 
-def _patience(on_wait: OnWait | None) -> api_egress.Patience | None:
-    """The one wait of a tool call, or None for a caller that cannot wait."""
-    return None if on_wait is None else api_egress.Patience(on_wait=on_wait)
+def _patience(on_wait: OnWait | None,
+              spend: Callable[[], Awaitable[None]]) -> api_egress.Patience | None:
+    """The one wait of a tool call, or None for a caller that cannot wait.
+    *spend* counts the second request in our own limits."""
+    return None if on_wait is None else api_egress.Patience(on_wait=on_wait, spend=spend)
 
 
 async def _fetch(ready: api_egress.Ready, args: dict[str, Any], record: _Record, *,
@@ -933,11 +935,11 @@ async def read_for(user: Caller, name: str,
     as columns and rows."""
     started = time.monotonic()
     record = _Record()
-    patience = _patience(on_wait)
     found: _Found | None = None
     op_name = ""
     try:
-        found = await _resolve(user, name)
+        found = this = await _resolve(user, name)
+        patience = _patience(on_wait, lambda: _spend(this))
         body = await body_of()
         op_name = body.op
         # A hidden op (class B or C while writes are off) is the same 404 as
@@ -1145,7 +1147,7 @@ async def fetch_for(user: Caller, name: str,
     found: _Found | None = None
     op_name = ""
     try:
-        found = await _resolve(user, name)
+        found = this = await _resolve(user, name)
         body = await body_of()
         op_name = body.op
         op = _visible_op(found.template, body.op)
@@ -1188,7 +1190,7 @@ async def fetch_for(user: Caller, name: str,
                               seconds=seconds, on_page=_on_page, wire_cap=wire_cap,
                               share=fetch_budget(found.template),
                               spend_page=lambda: _spend_fetch_page(found),
-                              patience=_patience(on_wait))
+                              patience=_patience(on_wait, lambda: _spend_fetch_page(this)))
         record.status = 200
         return Fetched(connection=found.template.id, op=op.name, rows=read, stopped_by=stopped)
     except HTTPException as exc:

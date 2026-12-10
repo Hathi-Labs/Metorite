@@ -166,10 +166,11 @@ The rules:
     stop after errors in a row sees no raise. :func:`server_tool_error`
     asks the map of ``failure_log.mcp_error_code`` first. So a timeout, a
     closed or lost session, an HTTP status and a connect fault still raise,
-    and the attach path (rule 9) does not change. Task 6024: a "too many
-    requests" answer is the one exception (:func:`_answer_busy_server`), and
-    its ``Next:`` line comes from ``acb_common.outside_failures``. The words
-    of the server only CHOOSE that line. The text marks no session,
+    and the attach path (rule 9) does not change. Task 6024 makes two
+    exceptions (:func:`_answer_no_answer`): a read that met a 429 is busy, and
+    a write with no answer may have been done. Both texts come from
+    ``acb_common.outside_failures``. The words of a server only CHOOSE one of
+    them. The text marks no session,
     as an answer marks none, except for a ``link`` row (rule 15). Fence:
     ``tests/unit/test_mcp_tool_error_text.py``.
 14. **A listed tool loads when the model calls it** (task 3924,
@@ -2753,6 +2754,7 @@ _ERROR_NEXT = (
 _KIND_TOOL_ERROR = "tool_error"
 _KIND_JSON_RPC = "json_rpc_error"
 _KIND_BUSY = "http_429"
+_KIND_LOST_WRITE = "lost_write"
 
 
 @dataclass(frozen=True)
@@ -3033,27 +3035,46 @@ def _status_codes(owner: Any) -> list[int]:
     return codes if isinstance(codes, list) else []
 
 
-def _answer_busy_server(context: Any, exc: BaseException, *, server: str, remote: str,
-                        shown: str, codes: list[int],
-                        errors: dict[tuple[str, str], int]) -> bool:
-    """Answer *exc* with text when the server said 429 to this call (task
-    6024). False for any other fault.
+def _answer_no_answer(context: Any, exc: BaseException, *, server: str, remote: str,
+                      shown: str, owner: Any, codes: list[int],
+                      errors: dict[tuple[str, str], int]) -> bool:
+    """Answer *exc* with text when the call got no answer of the server (task
+    6024). False when the fault raises as before.
 
-    The MCP SDK drops the status of an answer in the middle of a call, and
-    MAF then raises a timeout. So *codes* holds the statuses that the server
-    gave since this call started (:func:`_watch_status`). The gate sends no
-    second call by itself, because it cannot know that the tool only reads.
-    The error counts as each other error of the tool (:data:`ERROR_RETRY_MAX`)."""
-    if _maf_signal(exc) or (429 not in codes and _http_status(exc) != 429):
+    **A read** (:func:`remote_is_read`) that met a 429 is ``busy``. The MCP SDK
+    drops the status of an answer in the middle of a call, and MAF then raises
+    a timeout. So *codes* holds the statuses that the server gave since this
+    call started (:func:`_watch_status`). Each other fault of a read raises.
+
+    **A write** may have been done, so its text says so and never offers it
+    again. ⚠️ *codes* says nothing about a write: calls of one step share the
+    client, so the 429 can belong to another call. The status in the chain
+    says nothing either, because MAF sends a lost call one more time after a
+    reconnect, and the reconnect can meet the 429. A fault of our own, and a
+    refusal of the guard, raise as before: no request went out.
+
+    The error counts as each other error of the tool
+    (:data:`ERROR_RETRY_MAX`)."""
+    if owner is None or _maf_signal(exc):
         return False
+    from acb_common import failure_log
     from acb_common.outside_failures import OutsideFailure, failure_text
 
+    if remote_is_read(owner, remote):
+        if 429 not in codes and _http_status(exc) != 429:
+            return False
+        failure, kind = OutsideFailure("busy", status=429), _KIND_BUSY
+    elif failure_log.mcp_error_code(exc) in ("mcp_refused", "mcp_exception"):
+        return False
+    else:
+        failure, kind = OutsideFailure("timed_out", may_have_run=True), _KIND_LOST_WRITE
     key = (server, remote)
     errors[key] = errors.get(key, 0) + 1
-    context.result = (error_stop_text(shown, errors[key]) if errors[key] >= ERROR_RETRY_MAX
-                      else failure_text(_local_name(server), OutsideFailure("busy", status=429)))
+    stop = errors[key] >= ERROR_RETRY_MAX and not failure.may_have_run
+    context.result = (error_stop_text(shown, errors[key]) if stop
+                      else failure_text(_local_name(server), failure))
     _log.warning("mcp.call_error", server=server, tool=remote, error=type(exc).__name__,
-                 kind=_KIND_BUSY, code=429, reason_chars=0)
+                 kind=kind, code=failure.status, reason_chars=0)
     return True
 
 
@@ -3065,8 +3086,9 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
 
     A server-side error answers as text (task 3896,
     :func:`_answer_server_error`), and the ``mcp.call`` line of the gate
-    keeps ``outcome=error``. Any other fault raises as before, and MAF then
-    shows the model only "Error: Function failed.". The capture site C5
+    keeps ``outcome=error``. A write with no answer, and a read that met a 429,
+    answer with text too (:func:`_answer_no_answer`). Any other fault raises
+    as before, and MAF then shows the model only "Error: Function failed.". The capture site C5
     wraps *call_next*, so it records the failure first.
 
     LNK-3c, rule d: for a tool of a ``link`` row (:func:`server_is_link`),
@@ -3086,10 +3108,10 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
     except Exception as exc:
         if not _answer_server_error(context, exc, server=server, remote=remote,
                                     shown=shown, owner=owner, errors=errors) and (
-                not _answer_busy_server(context, exc, server=server, remote=remote,
-                                        shown=shown, codes=codes[seen:], errors=errors)):
+                not _answer_no_answer(context, exc, server=server, remote=remote, shown=shown,
+                                      owner=owner, codes=codes[seen:], errors=errors)):
             raise
-        rec["outcome"] = "error"
+        rec["outcome"] = "timeout" if isinstance(exc, TimeoutError) else "error"
         if link:
             await _mark_link_answer(context, shown)
     finally:

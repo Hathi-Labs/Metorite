@@ -122,7 +122,7 @@ async def test_a_429_that_does_not_clear_says_what_to_do(world) -> None:
     assert "Zoho Books is busy" in text
     assert "tried 2 times over 15 seconds" in text
     assert "Answer with each part that you have" in text
-    assert "offer to try again in a few minutes" in text
+    assert "write again in a few minutes" in text
     assert SECRET_WORDS not in text
     assert (line["outcome"], line["failure"], line["status"]) == ("error", "busy", 429)
 
@@ -143,7 +143,7 @@ async def test_a_wait_past_the_cap_gets_no_second_try(world, after, words) -> No
     text, line = await _read()
     assert len(world.wire.sent) == 1 and world.waits == []
     assert f"asked for a wait of {words}" in text
-    assert f"offer to try again in {words}" in text
+    assert f"write again in {words}" in text
     assert line["outcome"] == "error"
 
 
@@ -299,11 +299,38 @@ def test_several_reads_do_not_try_again_at_the_same_moment() -> None:
     assert all(19.0 <= w <= 20.0 for w in _waits(19)), "a stagger passed the cap"
 
 
-async def test_the_second_try_spends_no_second_call_of_our_budget(world) -> None:
+async def test_the_second_try_spends_one_more_call_of_our_own_limits(world) -> None:
     world.wire.answer = [_limit(), _ok()]
     await _read()
-    counts = [v for k, v in world.redis.data.items() if "api-budget" in k and isinstance(v, int)]
-    assert counts and set(counts) == {1}, world.redis.data
+    counts = [v for k, v in world.redis.data.items()
+              if ("api-budget" in k or "api-call" in k) and isinstance(v, int)]
+    assert len(counts) >= 4 and set(counts) == {2}, world.redis.data
+
+
+async def test_our_own_limit_stops_the_second_try(world, monkeypatch) -> None:
+    """Mutation: drop ``may_spend``, and a second request goes."""
+    monkeypatch.setattr(api_egress, "API_MEMBER_CALLS_PER_MINUTE", 1)
+    world.wire.answer = [_limit(), _ok()]
+    text, line = await _read()
+    assert len(world.wire.sent) == 1 and world.waits == []
+    assert "Zoho Books is busy" in text and "tried one time" in text
+    assert (line["outcome"], line["status"]) == ("error", 429)
+
+
+@pytest.mark.parametrize(("status", "body", "kind"), [
+    (403, b'[{"errorCode":"REQUEST_LIMIT_EXCEEDED","message":"x"}]', "daily_limit"),
+    (403, b'[{"errorCode":"INSUFFICIENT_ACCESS","message":"x"}]', "not_allowed"),
+])
+def test_the_daily_limit_of_salesforce_is_a_403(status, body, kind) -> None:
+    from fastapi import HTTPException
+    from orchestrator import api_tools
+
+    answer = outbound_guard.Answer(status_code=status, body=body)
+    extra = api_egress._limit_of(SimpleNamespace(id="salesforce"), answer)
+    failure = api_tools.failure_of(HTTPException(502, {
+        "code": "upstream_error", "status": status, **extra}))
+    assert failure is not None and failure.kind == kind
+    assert api_egress._limit_of(SimpleNamespace(id="zoho_books"), answer) == {}
 
 
 async def test_no_database_session_is_open_during_the_wait(world, monkeypatch) -> None:
@@ -361,8 +388,12 @@ async def test_a_fault_of_the_line_never_fails_the_read(world, monkeypatch) -> N
 # ── 4. Our own limits, and the log line ─────────────────────────────────────
 
 
-async def test_our_own_daily_budget_is_a_daily_limit(world) -> None:
-    """Before, the text said "Wait 40000 seconds, then try once more"."""
+async def test_our_own_daily_budget_is_a_daily_limit(world, monkeypatch) -> None:
+    """Before, the text said "Wait 40000 seconds, then try once more". The
+    budget opens at 00:00 UTC."""
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(routes, "_utcnow", lambda: datetime(2026, 12, 10, 18, 30, tzinfo=UTC))
     agent_budget = api_egress.member_budget(ZOHO_BOOKS)
     await _read()
     for key in [k for k in world.redis.data if "api-budget" in k]:
@@ -371,7 +402,8 @@ async def test_our_own_daily_budget_is_a_daily_limit(world) -> None:
     text, line = await _read()
     assert len(world.wire.sent) == sent, "the call passed the budget"
     assert "that Metorite allows for today are used up" in text
-    assert "tomorrow" in text and "second" not in text and "minute" not in text, text
+    assert "opens again in about 6 hours" in text and "tomorrow" not in text, text
+    assert "second" not in text and "minute" not in text, text
     assert (line["outcome"], line["failure"], line["status"]) == ("refused", "daily_limit", 429)
 
 

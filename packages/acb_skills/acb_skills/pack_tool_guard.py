@@ -148,7 +148,8 @@ _NEXT_READ = (
 )
 _NEXT_READ_LATE = (
     "Next: answer with each part that you have, and name the part that is missing. "
-    "Offer to try again in a few minutes. Do not call this tool again in this answer."
+    "Ask the member to write again in a few minutes. You cannot start by yourself. Do not "
+    "call this tool again in this answer."
 )
 _NEXT_WRITE = (
     "Next: read the object again with a read tool, and tell the member what "

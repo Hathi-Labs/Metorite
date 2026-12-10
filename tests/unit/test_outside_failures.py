@@ -63,9 +63,9 @@ def test_a_busy_system_offers_to_try_again() -> None:
         "busy", tries=2, seconds=14, status=429, wait_s=300))
     assert "Zoho Books is busy" in tried and "(status 429)" in tried
     assert "tried 2 times over 14 seconds" in tried
-    assert "offer to try again in about 5 minutes" in tried
+    assert "write again in about 5 minutes" in tried
     unknown = failure_text("Zoho Books", OutsideFailure("busy", tries=2, seconds=14))
-    assert "offer to try again in a few minutes" in unknown
+    assert "write again in a few minutes" in unknown
     too_long = failure_text("Zoho Books", OutsideFailure("busy", wait_s=300))
     assert "asked for a wait of about 5 minutes" in too_long
 
@@ -73,11 +73,39 @@ def test_a_busy_system_offers_to_try_again() -> None:
 @pytest.mark.parametrize("failure", [
     OutsideFailure("daily_limit", status=429, wait_s=60),
     OutsideFailure("daily_limit", ours=True, tries=0),
-], ids=["theirs", "ours"])
+], ids=["theirs", "ours-with-no-time"])
 def test_a_daily_limit_never_asks_for_a_short_wait(failure: OutsideFailure) -> None:
     text = failure_text("Zoho Books", failure)
     assert "tomorrow" in text and "smaller part" in text
     assert not re.search(r"second|minute|hour", text), text
+
+
+def test_our_own_daily_limit_names_the_time_when_it_opens() -> None:
+    """It opens at 00:00 UTC, which is 05:30 in India, and not "tomorrow"."""
+    text = failure_text("Zoho Books", OutsideFailure(
+        "daily_limit", ours=True, tries=0, wait_s=19_800))
+    assert "opens again in about 6 hours" in text
+    assert "write again in about 6 hours" in text and "tomorrow" not in text
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_no_text_leads_to_a_promise_to_work_later(kind: str) -> None:
+    """Nothing of the chat runs later by itself. Mutation: say "offer to try
+    again in about 5 minutes", and this fails."""
+    for failure in (OutsideFailure(kind), OutsideFailure(kind, wait_s=300),
+                    OutsideFailure(kind, ours=True, wait_s=300)):
+        text = failure_text("Zoho Books", failure)
+        assert not re.search(r"offer to|will try|try again in|you will", text), text
+        if "write again" in text:
+            assert "You cannot start by yourself." in text
+
+
+def test_a_write_with_no_answer_is_never_offered_again() -> None:
+    text = failure_text("zoho-books", OutsideFailure("timed_out", may_have_run=True))
+    assert is_refusal(text)
+    assert "It may have been done. Check before you do it again." in text
+    assert "try again" not in text and "write again" not in text and "busy" not in text
+    assert "Do not call this tool again before you know." in text
 
 
 @pytest.mark.parametrize(("seconds", "words"), [
@@ -110,6 +138,8 @@ NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
     ("7", 7.0), ("0", 0.0), (" 2.5 ", 2.5),
     ("Thu, 10 Dec 2026 12:01:30 GMT", 90.0), ("Thu, 10 Dec 2026 11:00:00 GMT", 0.0),
     ("nan", None), ("inf", None), ("-3", None), ("soon", None), ("", None), (None, None),
+    ("Thu, 10 Dec 99999999999999999999 12:01:30 GMT", None),  # OverflowError
+    ("Thu, 10 Dec 2026 12:01:30 +99999999999999", None),
 ])
 def test_the_retry_after_header(header: object, seconds: float | None) -> None:
     assert retry_after_seconds(header, now=NOW) == seconds
@@ -119,8 +149,13 @@ def test_the_retry_after_header(header: object, seconds: float | None) -> None:
     ("Too Many Requests", None, "busy"), ("Rate limit exceeded", None, "busy"),
     ("HTTP 429 from the API", None, "busy"), ("status: 429", None, "busy"),
     ("slow down", 429, "busy"),
-    ("The daily API limit is reached", None, "daily_limit"),
-    ("quota of 1000 calls per day used", None, "daily_limit"),
+    ("Rate limit: the daily quota is used", None, "daily_limit"),
+    ("Too many requests. The quota of 1000 calls per day is used", None, "daily_limit"),
+    # A limit of a minute beside one of a day: the short wait helps now.
+    ("Rate limit: 5 calls per minute, quota 500 per day", None, "busy"),
+    # No "too many requests" in the words: no limit of calls.
+    ("5 calls per minute, limit of 500 per day", None, None),
+    ("The daily report exceeds the row limit of 1000", None, None),
     ("Invoice 429 was not found", None, None), ("Fix the date_range argument", -32602, None),
     ("", None, None), (None, None, None),
 ])

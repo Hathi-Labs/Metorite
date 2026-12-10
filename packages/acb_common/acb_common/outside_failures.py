@@ -88,6 +88,9 @@ class OutsideFailure:
     status: int | None = None
     #: True when the limit is Metorite's own limit of calls to the system.
     ours: bool = False
+    #: True for a WRITE with no answer (``timed_out`` only). It may have been
+    #: done, so the text never asks for it again.
+    may_have_run: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -111,7 +114,7 @@ def retry_after_seconds(header: object, *, now: datetime | None = None) -> float
     except ValueError:
         try:
             when = parsedate_to_datetime(text)
-        except (TypeError, ValueError, IndexError):
+        except (TypeError, ValueError, IndexError, OverflowError):
             return None
         if when.tzinfo is None:
             when = when.replace(tzinfo=UTC)
@@ -125,6 +128,8 @@ def retry_after_seconds(header: object, *, now: datetime | None = None) -> float
 _BUSY_WORDS = re.compile(
     r"too[ _-]?many[ _-]?requests|rate[ _-]?limit"
     r"|\b(?:http|status|code|error)[^A-Za-z0-9]{0,4}429\b", re.IGNORECASE)
+#: Words of a limit that ends soon, also when a limit of the day is beside it.
+_SHORT_WORDS = re.compile(r"\bper[ _-]?(?:second|minute|hour)\b", re.IGNORECASE)
 #: Words that say that the limit is the limit of the day.
 _DAILY_WORDS = re.compile(
     r"\b(?:daily|per day|for the day)\b.{0,40}\b(?:limit|quota)\b"
@@ -136,11 +141,16 @@ _WORDS_MAX = 2_000
 def kind_of_words(words: object, code: object = None) -> str | None:
     """``busy``, ``daily_limit`` or None, for the error *words* of an outside
     system and its numeric *code*. The words only CHOOSE the kind: no text of
-    this module holds them."""
+    this module holds them.
+
+    The words must say "too many requests" first. A "daily report" with a "row
+    limit" is no limit of calls. A limit of a minute wins over one of a day,
+    because the short wait is the one that helps now."""
     text = str(words or "")[:_WORDS_MAX]
-    if _DAILY_WORDS.search(text):
-        return "daily_limit"
-    return "busy" if code == 429 or _BUSY_WORDS.search(text) else None
+    if code != 429 and not _BUSY_WORDS.search(text):
+        return None
+    day = _DAILY_WORDS.search(text) and not _SHORT_WORDS.search(text)
+    return "daily_limit" if day else "busy"
 
 
 # ── The three parts of the text ─────────────────────────────────────────────
@@ -197,6 +207,8 @@ def what_happened(name: object, failure: OutsideFailure) -> str:
 def _what_was_tried(failure: OutsideFailure) -> str:
     """The second part: one sentence that says what the platform tried."""
     us = product_name()
+    if failure.may_have_run:
+        return "It may have been done. Check before you do it again."
     if failure.tries > 1:
         return f"{us} tried {failure.tries} times over {max(1, failure.seconds)} seconds."
     if failure.tries < 1:
@@ -212,23 +224,36 @@ _PARTS = ("Answer with each part that you have, and name the part that is missin
           "Do not guess the data.")
 
 
+def _write_again(when: str) -> str:
+    """The words of "later". Nothing of the chat runs later by itself, so no
+    text may lead the model to promise it."""
+    return f"Ask the member to write again {when}. You cannot start by yourself."
+
+
 def next_step(name: object, failure: OutsideFailure, *, fix: str = "") -> str:
     """The third part: the ``Next:`` line. *fix* is one more sentence of the
     caller's own, and it comes first."""
     who = _named(name)
-    if failure.kind == "busy":
+    if failure.may_have_run:
+        body = ("Read the item with a read tool, and tell the member what you find. If you "
+                "cannot read it, tell the member that you do not know. Do not call this tool "
+                "again before you know.")
+    elif failure.kind == "busy":
         body = (f"Do not call it again in this answer. {_PARTS} Tell the member that {who} is "
-                f"busy, and offer to try again in {_duration(failure.wait_s)}.")
+                f"busy. {_write_again(f'in {_duration(failure.wait_s)}')}")
     elif failure.kind == "daily_limit":
+        # Only our own limit names the time when it opens (00:00 UTC). The
+        # ``Retry-After`` of an outside daily limit is not the end of its day.
+        known = failure.ours and failure.wait_s is not None
+        when = f"in {_duration(failure.wait_s)}" if known else "tomorrow"
         body = (f"Do not call it again in this answer. {_PARTS} Tell the member that the limit "
-                "is for today, and that it opens again tomorrow. Ask if a smaller part from "
-                "the data that you have is enough now, or if they want the rest tomorrow.")
+                f"is for today, and that it opens again {when}. Ask if a smaller part from "
+                f"the data that you have is enough now. For the rest: {_write_again(when)}")
     elif failure.kind == "timed_out":
-        body = (f"{_PARTS} Tell the member that {who} did not answer, and offer to try again "
-                "in a few minutes.")
+        body = (f"{_PARTS} Tell the member that {who} did not answer. "
+                f"{_write_again('in a few minutes')}")
     elif failure.kind == "refused":
-        body = (f"{_PARTS} Tell the member that {who} gave an error, and what you will do "
-                "in its place.")
+        body = f"{_PARTS} Tell the member that {who} gave an error."
     elif failure.kind == "needs_sign_in":
         body = (f"Do not try again. {_PARTS} Tell the member that an admin must connect {who} "
                 "again.")
@@ -238,8 +263,8 @@ def next_step(name: object, failure: OutsideFailure, *, fix: str = "") -> str:
     elif failure.kind == "too_large":
         body = "" if fix else "Ask for a smaller part, or use a narrower filter."
     else:
-        body = (f"{_PARTS} Tell the member that the fault is on our side, and offer to try "
-                "again in a few minutes.")
+        body = (f"{_PARTS} Tell the member that the fault is on our side. "
+                f"{_write_again('in a few minutes')}")
     return " ".join(part for part in ("Next:", fix, body) if part)
 
 

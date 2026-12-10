@@ -122,7 +122,7 @@ def test_a_busy_api_that_stays_busy_gives_the_next_step(monkeypatch) -> None:
     assert text.startswith("Refused: Zoho Books is busy"), text
     assert "tried 2 times over 12 seconds" in text
     assert "Answer with each part that you have" in text
-    assert "offer to try again in about 1 minute" in text
+    assert "write again in about 1 minute" in text
     assert WORDS not in text
     assert (line["kind"], line["outcome"], line["failure"], line["status"]) == (
         "api", "error", "busy", 429)
