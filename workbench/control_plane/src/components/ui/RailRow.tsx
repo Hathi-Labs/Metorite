@@ -363,9 +363,11 @@ export function RailRow({
       {ownColumn ? (
         // The phone's chevron column, as the tree drew it before the swap.
         <span
-          className={`flex shrink-0 items-center justify-center ${
-            isMobile ? "-ml-1 mr-1 w-6" : "-ml-1 w-4"
-          }`}
+          className={
+            isMobile
+              ? "-ml-1 mr-1 flex w-6 shrink-0 items-center justify-center"
+              : "-ml-1 flex w-4 shrink-0 items-center justify-center"
+          }
         >
           {toggleButton}
         </span>
