@@ -313,6 +313,11 @@ describe("2b. no text is cut on a narrow phone or at a high zoom", () => {
   it("breaks a long word of the heading and of the lead, such as an email address", () => {
     expect(layoutRule(".ao-lead")).toContain("overflow-wrap: anywhere;");
     expect(layoutRule(".ao-display")).toContain("overflow-wrap: anywhere;");
+    // The email of the shared account row wraps in the card too.
+    const row = layoutRule(".ao-card [data-orgless-accounts] .truncate");
+    expect(row).toContain("white-space: normal;");
+    expect(row).toContain("overflow-wrap: anywhere;");
+    expect(read("../AccountSwitcher.tsx")).toMatch(/data-orgless-accounts=""/);
   });
 });
 

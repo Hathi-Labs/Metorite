@@ -954,7 +954,7 @@ html[data-brand="aroh"] .aroh-onboarding {
   --ao-ghost-hover-shadow: inset 0 0 0 1px color-mix(in srgb, #f1f5f2 40%, transparent);
   --ao-off: #1b2a22;
   --ao-off-ink: #a3b3aa;
-  --ao-off-line: #263b30;
+  --ao-off-line: #3a5646;
   --ao-off-seed: #263b30;
 }
 html[data-brand="aroh"].light .aroh-onboarding {
@@ -4080,13 +4080,19 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   justify-self: center;
   width: 100%;
   max-width: 30rem;
-  padding: clamp(1.375rem, 3cqi, 2rem);
+  /* A 320 px phone gets 16 px, so the card keeps room for an email address. */
+  padding: clamp(1rem, 5cqi, 2rem);
   border-radius: 1.75rem;
   color: var(--ao-ink);
   background: var(--ao-glass);
   -webkit-backdrop-filter: blur(22px) saturate(170%);
   backdrop-filter: blur(22px) saturate(170%);
   box-shadow: var(--ao-glass-edge), var(--ao-glass-shadow);
+}
+/* The shared account row cuts a long email. In the card it wraps (UX rubric U5). */
+.ao-card [data-orgless-accounts] .truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ao-card a:not(.cc-button) {
   color: var(--ao-ink);
@@ -4134,7 +4140,7 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
 }
 .ao-card .cc-button.ao-act[data-variant="primary"] {
   justify-content: space-between;
-  padding: 0.5rem 0.5rem 0.5rem 1.5rem;
+  padding: 0.5rem 0.5rem 0.5rem clamp(1rem, 6cqi, 1.5rem);
   text-align: left;
   color: var(--ao-pill-ink);
   background: var(--ao-pill);
