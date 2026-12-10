@@ -478,6 +478,8 @@ For AUTO-8b-1: the AUTO-8a command, plus `tests/unit/test_job_effects_fence.py`,
 
 The owner said: "It will have a human in the loop appropriately before executing the final sending or execution." Autonomy may come later, as its own decision.
 
+**The intent page** (D265) is `project-docs/research/prepared_work_2026-12/README.md`. It says what a person gets.
+
 ### 13.1 The rule, and the gates that exist
 
 The rule adds no gate. It restates D131 rule 4 and D124.2 for prepared work.
