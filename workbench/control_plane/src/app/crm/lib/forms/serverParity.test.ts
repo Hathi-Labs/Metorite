@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { CONTACT_PATTERN, createFormsStub, seedForms, WORDING } from "./__fixtures__/formsStub";
 import { COMMON_FIELDS, commonField, SOURCE_TAG_PATTERN } from "./editorState";
 import { FORM_ERROR_WORDS, PRIVACY_CODE } from "./formsErrors";
+import { BODY_MAX, footerOf, MERGE_FIELDS, SUBJECT_MAX } from "./mailModel";
 
 const gateway = (name: string) =>
   readFileSync(new URL(`../../../../../../../apps/services/gateway/gateway/routes/crm/${name}`, import.meta.url), "utf-8");
@@ -73,5 +74,29 @@ describe("the refusals and the consent wording of the server (task 5201)", () =>
     const live = stub.forms.find((f) => f.id === "form-live")!;
     expect(code("PATCH", "/api/crm/forms/form-live", { ...live, privacy_contact: null })).toBe(PRIVACY_CODE);
     expect(code("PATCH", "/api/crm/forms/form-live", { ...live, privacy_contact: "nobody" })).toBe(PRIVACY_CODE);
+  });
+});
+
+describe("the thank-you mail card and the S13b server (task 5351)", () => {
+  const mailSource = () => gateway("form_mail.py");
+  it("holds the same limits and merge fields", () => {
+    const source = mailSource();
+    expect(Number(/^SUBJECT_MAX = (\d+)/m.exec(source)?.[1])).toBe(SUBJECT_MAX);
+    expect(Number(/^BODY_MAX = (\d+)/m.exec(source)?.[1])).toBe(BODY_MAX);
+    const fields = /^MERGE_FIELDS: tuple\[str, \.\.\.\] = \(([^)]*)\)/m.exec(source)?.[1] ?? "";
+    expect([...fields.matchAll(/"([^"]+)"/g)].map((m) => m[1])).toEqual([...MERGE_FIELDS]);
+  });
+  it("previews the footer that `render_mail` adds", () => {
+    const body = /footer = \(([\s\S]*?)\)\n/.exec(mailSource())?.[1] ?? "";
+    const parts = [...body.matchAll(/f?"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+    const python = parts.join("").replace(/\\n/g, "\n").replace(/\{org\}/g, "ORG").replace(/\{optout_url\}/g, "LINK");
+    expect(footerOf("ORG", "LINK")).toBe(python);
+  });
+  it("sends the keys of `ConfirmationMailIn` and no approval key", () => {
+    const keys = /INPUT_KEYS: tuple\[str, \.\.\.\] = \(([^)]*)\)/.exec(mailSource())?.[1] ?? "";
+    expect([...keys.matchAll(/"([a-z_]+)"/g)].map((m) => m[1])).toEqual(["enabled", "subject", "body", "mailbox_account_id"]);
+  });
+  it("has plain words for the three mail codes", () => {
+    for (const code of ["mail_off", "mailbox_required", "not_mailbox_owner"]) expect(FORM_ERROR_WORDS[code], code).toBeTruthy();
   });
 });

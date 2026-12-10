@@ -199,11 +199,11 @@ _BLOB_BY_ID_SQL = (
     "AND status <> 'disconnected' FOR UPDATE"
 )
 
-#: The arbiter of each upsert is the 6-part key of migration 676
+#: The arbiter of each upsert is the 6-part key of migration 681
 #: (``integration_connections_account_live_idx``). ``account_key`` is a
 #: generated column: '' for every app except ``calendar``, so every other app
 #: keeps one row. The old 5-part index stays until CE-10i-2 (task 5924), so
-#: the code before 676 still finds its arbiter. Fence:
+#: the code before 681 still finds its arbiter. Fence:
 #: ``tests/unit/test_calendar_account_key_r8.py``.
 _UPSERT_SQL = (
     "INSERT INTO integration_connections (organization_id, provider, "

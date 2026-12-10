@@ -1,7 +1,7 @@
 """CE-10i-1 (task 5910): the account key of a calendar connection, the EXPAND half (R8).
 
 Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.1a point 5 and the
-§10 row CE-10i-1. Decision: D267. Migration 676 adds the generated column
+§10 row CE-10i-1. Decision: D267. Migration 681 adds the generated column
 ``integration_connections.account_key`` and the unique index
 ``integration_connections_account_live_idx`` on the old five parts plus the key.
 The old index ``integration_connections_one_live_idx`` stays until CE-10i-2
@@ -12,7 +12,7 @@ superuser, no BYPASSRLS), with two organizations:
 
 * The column is ``provider_meta.account_id`` for a calendar row and '' for
   every other app, and it follows a change of ``provider_meta``.
-* R6: the upsert of the code BEFORE 676 (the 5-part ON CONFLICT) still runs on
+* R6: the upsert of the code BEFORE 681 (the 5-part ON CONFLICT) still runs on
   the new schema, for a calendar row and for another app.
 * The upserts of this release (the 6-part ON CONFLICT) refresh the one row of
   another app, and a second row of another app is still refused.
@@ -36,9 +36,9 @@ A skip is not a pass.
   ``test_r8_the_callback_writes_another_account_into_the_row_by_id`` (23505).
 * M2. One ON CONFLICT of ``store.py`` names the 5 parts again ->
   ``test_the_store_upserts_name_the_six_part_key``.
-* M3. 676 drops the old index ->
+* M3. 681 drops the old index ->
   ``test_r8_the_upsert_of_the_old_code_still_runs_on_the_new_schema``.
-* M4. The CASE of 676 gives the key to every app ->
+* M4. The CASE of 681 gives the key to every app ->
   ``test_r8_the_key_is_the_account_for_calendar_and_empty_for_other_apps``.
 """
 
@@ -79,7 +79,7 @@ _OLD_TARGET = ("ON CONFLICT (organization_id, provider, owning_app, scope_kind, 
 
 
 def _old_upsert() -> str:
-    """The upsert of the code before 676: today's statement with the 5-part target."""
+    """The upsert of the code before 681: today's statement with the 5-part target."""
     from gateway.connections import store
 
     new = store._UPSERT_SQL
@@ -145,7 +145,7 @@ def test_the_store_upserts_name_the_six_part_key() -> None:
 
 
 def test_the_migration_keeps_the_old_index() -> None:
-    """M3. 676 adds the new index and never drops the old one (R6)."""
+    """M3. 681 adds the new index and never drops the old one (R6)."""
     mig = Path(__file__).resolve().parents[2] / "infra" / "postgres"
     found = [p for p in mig.glob("*.sql") if "integration_connections_account_live_idx"
              in p.read_text(encoding="utf-8")]
@@ -181,7 +181,7 @@ async def test_r8_the_key_is_the_account_for_calendar_and_empty_for_other_apps(c
 @pytest.mark.asyncio
 @_DB_GATE
 async def test_r8_the_upsert_of_the_old_code_still_runs_on_the_new_schema(clean) -> None:
-    """R6, M3. The statement of the code before 676 finds its arbiter, for a
+    """R6, M3. The statement of the code before 681 finds its arbiter, for a
     calendar row (a reconnect) and for another app (insert, then update)."""
     w = clean
     cid = await _connect(w, ANA)

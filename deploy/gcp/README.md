@@ -325,8 +325,7 @@ Task 4257 holds the describe output of each resource.
    exists, Caddy retries its certificate, and the other hosts still serve.
 7. Start the VM on purpose:
    `gcloud compute instances start aroh-prod-1 --zone=asia-south1-a --project=aroh-prod`.
-   The first boot deploys. A later deploy is
-   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <ref>`.
+   The first boot deploys. A later deploy is the release of §12a.
 
 **The evidence** is in the serial port:
 `gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|EDGE|ORG|PROBE)'`.
@@ -355,7 +354,63 @@ in the app stays. To stop the step, do both of these, or `configure` and
 2. Remove the keys from the VM:
    `gcloud compute instances remove-metadata aroh-prod-1 --zone=asia-south1-a --project=aroh-prod --keys=aroh-org-name,aroh-org-domain,aroh-org-admins`.
 
-**Not done by these steps:** operator Google sign-in, and customer go-live.
-Each one waits on a decision of the owner.
+**Not done by these steps:** operator Google sign-in, which waits on a decision
+of the owner. Go-live waits on nothing (§12a).
 Before "New customer" works in the operator console, the Console needs a
 `deployment` row with the label `aroh-prod`. Without it, the console answers 404.
+
+## 12a. Release Aroh production at once (D269)
+
+**Aroh production may go live at any time.** The owner decided it on 2026-12-10.
+A release of `aroh.si` needs no release slot, no date and no new approval. The
+three slots of `project-docs/specs/staging_and_daily_release.md` §4.1b bind
+`metorite.com` only.
+
+Three checks stay, because a migration cannot roll back:
+
+- **A backup first.** Cloud SQL must show `SUCCESSFUL` before the redeploy.
+- **A tested commit.** Ship the commit that `metorite.com` serves, or `green/main`.
+  `green/main` is the newest commit that passed the full suite.
+- **The evidence after.** A command that ends is not a release.
+
+**Who can run it.** An account with rights in the project `aroh-prod`. The login
+of `aroh-dev-1` has none: it was refused on 2026-12-10.
+
+⚠️ **The release resets the VM.** `app.`, `api.`, `operator.`, `mcp.` and
+`forms.aroh.si` stop until the deploy ends. Tell the people who use it first.
+
+1. Pick the commit. The first command gives the commit of `metorite.com`:
+
+   ```bash
+   curl -s https://api.metorite.com/version    # its "sha", or:
+   git ls-remote origin refs/heads/green/main
+   ```
+
+2. Make the backup, and read that it is done:
+
+   ```bash
+   gcloud sql backups create --instance=aroh-sql-prod --project=aroh-prod
+   gcloud sql backups list --instance=aroh-sql-prod --project=aroh-prod --limit=1
+   ```
+
+   Stop here when the newest row does not show `SUCCESSFUL`.
+3. Release the commit:
+
+   ```bash
+   AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <sha>
+   ```
+
+4. Read the evidence lines of §12 in the serial port. `AROH-DEPLOYED` must give
+   the commit of step 1.
+5. Read `curl -s https://api.aroh.si/version`. Its `sha` must be the same commit.
+   Then sign in at `https://app.aroh.si`.
+6. Report the release: the commit, the backup and the two versions.
+
+**When it fails.** A boot that stops early leaves the metadata on the new
+commit, and each reboot tries it again. Fix the cause on `main`, and release the
+fix the same way. A release of the older commit is safe only when the new
+commit adds no migration.
+
+**The public site is separate.** `aroh.si` and `www` are a Cloudflare Worker in
+the repository `Dewin-Solutions/aroh-web`. It also needs no slot: merge to its
+`main`, then run `npm run deploy` from a clean, pushed `main`.

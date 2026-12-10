@@ -4843,13 +4843,15 @@ async def _drop_pack_unless_studio(
     ``studio`` core, *app*: an app skill of the turn brings ``studio-more``),
     then :func:`_keep_viewer_reads` (F10b-3, *viewer*: each app of the turn
     is an install viewer app), then :func:`_drop_studio_repair_unless_open`
-    (TOF-3a F12c), and then :func:`_drop_studio_code_unless_writable` (G16a,
-    *run_ctx*: the run of the build, for the one read of each run)."""
+    (TOF-3a F12c), then :func:`_drop_studio_logo_unless_on` (STU-LAND), and
+    then :func:`_drop_studio_code_unless_writable` (G16a, *run_ctx*: the run
+    of the build, for the one read of each run)."""
     if await _studio_member_open():
         tools, dropped = await _drop_studio_writes_unless_requests(tools, dropped, held=held)
         tools, dropped = _drop_studio_more_unless_core(tools, dropped, core=core, app=app)
         tools, dropped = _keep_viewer_reads(tools, dropped, core=core, viewer=viewer)
         tools, dropped = _drop_studio_repair_unless_open(tools, dropped)
+        tools, dropped = _drop_studio_logo_unless_on(tools, dropped)
         return await _drop_studio_code_unless_writable(tools, dropped, run_ctx=run_ctx)
     return [], [*dropped, *(_tool_name(t) for t in tools)]
 
@@ -5177,6 +5179,51 @@ def _drop_studio_repair_unless_open(
         return tools, dropped
     kept = [t for t in tools if _tool_name(t) not in STUDIO_REPAIR_NAMES]
     gone = [_tool_name(t) for t in tools if _tool_name(t) in STUDIO_REPAIR_NAMES]
+    return kept, [*dropped, *gone]
+
+
+#: The pack of the one logo tool (STU-LOGO, task 5588).
+LOGO_PACK = "studio-logo"
+
+
+def _logo_open() -> bool:
+    """True when the run's org is on ``STUDIO_LOGO_ORGS`` and ``STUDIO_ORGS``
+    (``gateway.routes.studio.flags.logo_allowed``, STU-LAND, task 5554). The
+    org is the run's own, never an argument (R5). It fails closed."""
+    try:
+        from gateway.routes.studio.flags import logo_allowed
+
+        return bool(logo_allowed(_run_org_or_none()))
+    except Exception:  # fail closed
+        return False
+
+
+def _without_closed_logo(allow: frozenset[str]) -> frozenset[str]:
+    """*allow* less :data:`LOGO_PACK` while the org of the run is off
+    ``STUDIO_LOGO_ORGS`` (STU-LAND). Then ``tool_packs.choose`` and the loader
+    plan never offer it, also where the owner pack list names it, because each
+    logo buys a picture. An *allow* with no logo pack reads no flag."""
+    if LOGO_PACK in allow and not _logo_open():
+        return allow - {LOGO_PACK}
+    return allow
+
+
+def _drop_studio_logo_unless_on(
+    tools: list[Any], dropped: list[str],
+) -> tuple[list[Any], list[str]]:
+    """Take the logo tool out of a Studio build while the org is off
+    ``STUDIO_LOGO_ORGS`` (STU-LAND, :func:`_logo_open`). A build with no logo
+    tool reads no flag. The names are
+    ``acb_skills.studio_tools.STUDIO_LOGO_NAMES``, the one list. Fence:
+    ``tests/unit/test_studio_logo_tool.py``."""
+    from acb_skills.studio_tools import STUDIO_LOGO_NAMES
+
+    if not any(_tool_name(t) in STUDIO_LOGO_NAMES for t in tools):
+        return tools, dropped
+    if _logo_open():
+        return tools, dropped
+    kept = [t for t in tools if _tool_name(t) not in STUDIO_LOGO_NAMES]
+    gone = [_tool_name(t) for t in tools if _tool_name(t) in STUDIO_LOGO_NAMES]
     return kept, [*dropped, *gone]
 
 
@@ -5985,6 +6032,8 @@ async def _apply_tool_packs(
     # TOF-3a F12c: the repair pack is off for an org off the switches of the
     # repair, so neither ``choose`` nor the loader offers it there.
     allow = _without_closed_repair(allow)
+    # STU-LAND: the logo pack is off for an org off STUDIO_LOGO_ORGS, as the repair pack is.
+    allow = _without_closed_logo(allow)
     # WS-STU F3: the published skills that the words of this turn name. G2: a
     # WhatsApp turn loads none.
     # TOF-3a F12b: the facts of each skill that the turn reads, for the record

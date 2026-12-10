@@ -1704,6 +1704,26 @@ _STUDIO_LOOK_WORDS = (
     "app looks good",
 )
 
+#: The rules of the ``studio-logo`` pack (WS-STU STU-LOGO, task 5588). The one tool that it names
+#: is the tool of this pack.
+_STUDIO_LOGO_RULES = """STUDIO LOGO TOOL. You hold studio_logo, the tool that makes the logo of a Studio app. Use it yourself.
+- Call it with the package id, and with a short hint when the member asks for a look.
+- Make the logo ONCE, after the member approved the plan and the app is saved. Make it again
+  only when the member asks for a new one, because each picture is charged.
+- The house style is flat, geometric, a rounded square, no text and the colours of the brand.
+  Put a wish of the member in the hint. Never put a name, a number or a word to draw in it.
+- A logo does not change the hash of the draft, so the plan card and the next save still count.
+- When the result says that nothing was made, tell the member the reason in plain words.
+- Never name a tool to the member. Say what it does in product words.
+"""
+
+#: The words of the ``studio-logo`` pack (STU-LOGO). Each names the logo of a Studio app. A bare
+#: "logo" is out: the settings pack holds the logo of the organization.
+_STUDIO_LOGO_WORDS = (
+    "logo for my studio app", "logo of my studio app", "logo for my app", "logo of my app",
+    "new logo for my studio app", "new logo for the app", "make a logo for the app", "app logo", "regenerate the logo",
+)
+
 #: The rules of the ``studio-apps`` pack (PAR-9, task 3950): the Custom Apps of
 #: the App Workshop. Each result says what changed and the next step.
 _STUDIO_APPS_RULES = """CUSTOM APP TOOLS. You hold the tools of the Custom Apps of the App Workshop. Use them yourself.
@@ -2460,10 +2480,12 @@ PACKS: dict[str, Pack] = {
     ),
     # WS-AP AP-10a: the ask of a member about a task. After the cycle pack, so
     # the cap drops it before the Projects packs that carry the daily work. It
-    # follows `projects` (FOLLOWS).
+    # follows `projects` (FOLLOWS). SW-18d (task 5833): the line names the
+    # review of agent work, so a turn such as "the agent finished, accept it"
+    # loads this pack and not projects-authority.
     "projects-waiting": Pack(
         slug="projects-waiting",
-        when="Load to ask a member a question about a task, to wait on someone, or to withdraw an ask.",
+        when="Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
         rules=_PROJECTS_WAITING_RULES,
         words=_PROJECTS_WAITING_WORDS,
         replaces_core="projects",
@@ -2636,6 +2658,16 @@ PACKS: dict[str, Pack] = {
         when="Load to check the look of the first page of a Studio app against the look rubric.",
         rules=_STUDIO_LOOK_RULES,
         words=_STUDIO_LOOK_WORDS,
+        delegation_refusal=_STUDIO_DELEGATION_REFUSED,
+    ),
+    # WS-STU STU-LOGO (task 5588): the one tool of the logo of an app. As ``studio-look``: no
+    # surface and NOT in FOLLOWS, so a Studio turn holds no new tool and it stays off until the
+    # owner adds a TOOL_PACKS line. It sits before ``studio-share``.
+    "studio-logo": Pack(
+        slug="studio-logo",
+        when="Load to make or replace the logo of a Studio app.",
+        rules=_STUDIO_LOGO_RULES,
+        words=_STUDIO_LOGO_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
     ),
     # WS-STU J2d (TOF-4b): the share of a skill with the org, one tool. As
@@ -2897,6 +2929,8 @@ FOLLOWS: dict[str, str] = {
     # (:data:`CODE_FIRST_FOLLOWS`, :func:`with_followers` with the org).
     # WS-STU LOOK-4c-1: ``studio-look`` is NOT here. It ships dark until the
     # owner's TOOL_PACKS line (studio_layouts.md §11.7).
+    # WS-STU STU-LOGO: ``studio-logo`` is NOT here for the same reason. A Studio turn is at its
+    # 110-tool budget (the golden split matrix), and a logo costs a picture.
 }
 
 

@@ -1,11 +1,11 @@
 -- ============================================================================
--- 676_calendar_account_key.sql - the account of a calendar connection, and a
+-- 681_calendar_account_key.sql - the account of a calendar connection, and a
 -- 6-part unique key beside the old one (CE-10i-1, Metorite task 5910)
 -- ============================================================================
 -- Spec: project-docs/specs/calendar_events_reminders.md §8.1a point 5, §10
 --   row CE-10i-1 · D267 · R1 · R5 · R6 · R7 · R8.
 --
--- R1: booked as 676 on ~/lanes/migration-numbers.tsv (lane-calinv4,
+-- R1: booked as 681 on ~/lanes/migration-numbers.tsv (lane-calinv4,
 --   2026-12-10). Check the number again at merge (scripts/premerge.sh).
 --
 -- What (the EXPAND half of two releases):

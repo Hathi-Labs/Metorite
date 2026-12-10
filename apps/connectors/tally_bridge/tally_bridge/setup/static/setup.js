@@ -475,6 +475,13 @@
         banner("");
       }
 
+      // The admin ended the link: the welcome card offers a new pairing.
+      var again = m === "disconnected";
+      $("welcome-lead").hidden = again;
+      $("welcome-ended").hidden = !again;
+      $("welcome-start").hidden = again;
+      $("welcome-again").hidden = !again;
+
       show(cardFor(s));
 
       if (m === "waiting_approval" && linkTimer === null) {
@@ -509,12 +516,14 @@
     b.addEventListener("click", function () { banner(""); show(before(view)); });
   });
 
-  $("welcome-start").addEventListener("click", function () {
+  function startFromWelcome() {
     banner("");
     if (isBc()) { paintBc(last); }
     show(after("welcome"));
     load();
-  });
+  }
+  $("welcome-start").addEventListener("click", startFromWelcome);
+  $("welcome-again").addEventListener("click", startFromWelcome);
 
   $("kind-next").addEventListener("click", function () {
     var picked = chosenRadio();
