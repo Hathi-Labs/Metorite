@@ -107,7 +107,7 @@ class TestThePlaceReadOnARealDatabase:
         scope = clear_tenant()
         try:
             bind_tenant(w.org)
-            from acb_common.db import tenant_engine_scope
+            from tests.unit._tenant_ladder import tenant_engine_scope
             from gateway.db import current_tenant  # noqa: F401  (the bound tenant)
             from sqlalchemy.ext.asyncio import AsyncEngine  # noqa: F401
 
