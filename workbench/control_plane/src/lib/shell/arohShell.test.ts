@@ -472,7 +472,7 @@ describe("Settings in the foot (§8.1, §8.4)", () => {
   });
 
   it("draws the Aroh bell as a plain ring, and leaves the Metorite bell its chrome", () => {
-    const bell = read("lib/shell/ShellBell.tsx");
+    const bell = code(read("lib/shell/ShellBell.tsx"));
     expect(bell).toContain(
       "className={dot ? `relative ${className}` : `relative glass:glass-chrome glass:glass-press glass:rounded-full ${className}`}",
     );
