@@ -70,7 +70,7 @@ export function CalendarSettings({
       icon="Settings2"
       size="4xl"
       closeLabel="Close calendar settings"
-      className="h-[80vh] max-sm:h-[calc(100dvh-2rem)] max-sm:max-h-[calc(100dvh-2rem)]"
+      className="h-[80vh] max-sm:h-[calc(100dvh-var(--phone-nav-h,0px)-2rem)] max-sm:max-h-[calc(100dvh-var(--phone-nav-h,0px)-2rem)]"
     >
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
         <nav aria-label="Calendar settings" className="shrink-0 border-b border-border px-2 pt-1 sm:w-56 sm:border-b-0 sm:border-r sm:p-2">

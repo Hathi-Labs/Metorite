@@ -94,7 +94,7 @@ import { productName } from "@/lib/brand";
 export function HowToConnectPanel({ defaultOpen = false }: { defaultOpen?: boolean }) {
   const [copied, setCopied] = useState(false);
   return (
-    <CollapsibleSection label="How to connect" defaultOpen={defaultOpen} keepMounted className="mb-2">
+    <CollapsibleSection label="How to connect" defaultOpen={defaultOpen} keepMounted className="mb-2 [&_h3]:text-xs">
       <div className="space-y-3 text-xs leading-snug text-muted-foreground">
         {GUIDE_LISTS.map((list) => (
           <div key={list.id}>
@@ -409,7 +409,7 @@ export function AccountCard({
         </div>
       )}
       {state !== "needs_reconnect" && row.calendars.length > 1 && (
-        <CollapsibleSection label={chooseCalendarsLabel(row)} keepMounted className="mt-2">
+        <CollapsibleSection label={chooseCalendarsLabel(row)} keepMounted className="mt-2 [&_h3]:text-xs">
           <ul className="space-y-1 text-sm">
             {row.calendars.map((cal) => {
               const boxId = `cal-${row.id}-${cal.id}`;
