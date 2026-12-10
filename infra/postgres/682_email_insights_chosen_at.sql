@@ -1,5 +1,5 @@
 -- ============================================================================
--- 677_email_insights_chosen_at.sql - the time of the member's Insights choice
+-- 682_email_insights_chosen_at.sql - the time of the member's Insights choice
 -- (WS-17 EM-T14b-2, Metorite task 5644)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §13.2 (D-EM-39 and

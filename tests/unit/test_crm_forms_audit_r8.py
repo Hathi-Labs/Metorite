@@ -72,7 +72,7 @@ _ALLOWED = {
     "name", "status", "target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id",
     "fields", "owner_rule", "allowed_origins", "thank_you", "show_marketing_box",
     "source_tags", "daily_cap", "privacy_contact", "campaign_id", "closes_at",
-    "confirmation_mail",
+    "confirmation_mail", "design",
 }
 _FIELD_KEYS = {"key", "label", "type", "required", "placeholder", "options", "maps_to"}
 

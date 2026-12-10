@@ -307,7 +307,7 @@ def _file_gone(exc: BaseException) -> bool:
 #: A message that waits longer than this gets one try, and its wait starts
 #: again. So a wait that never ends leaves the queue after MAX_TRIES days.
 #: The start of the wait is in the database (``insights_busy_since``,
-#: migration 677), so a restart at a release slot does not reset it
+#: migration 682), so a restart at a release slot does not reset it
 #: (review of b860c28001, P1-b).
 BUSY_LIMIT_HOURS = 24
 

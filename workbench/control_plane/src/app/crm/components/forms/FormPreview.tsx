@@ -1,26 +1,36 @@
 "use client";
 
 /**
- * The preview of a form (CRM-M10, tasks 4934 and 4942).
+ * The preview of a form (CRM-M10, tasks 4934, 4942 and 5891).
  *
- * It is a local drawing of `previewModel(form)`, for a new form and a saved one,
- * and a line says that it is local. The server preview comes with slice S3.
- * "Preview the thank-you" shows the message, or the web page as text. It never
- * follows the address.
+ * It is the page of the server for the edits that are not saved yet
+ * (`POST /crm/forms/preview`), in a frame with no right at all: no script, no
+ * post and no link. The page loads again when the member stops typing. When it
+ * does not load, the old local drawing of `previewModel(form)` shows, and a line
+ * says so. "Preview the thank-you" shows the message, or the web page as text.
+ * It never follows the address.
  */
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
+import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
+import type { FormModel } from "../../lib/forms/editorState";
+import { getFormsApi } from "../../lib/forms/formsApi";
+import { FRAME_WIDTHS, frameScale, PREVIEW_DELAY_MS, previewInput, startPreview, type FrameKind } from "../../lib/forms/livePreview";
 import { previewModel, type PreviewField } from "../../lib/forms/previewModel";
-import type { ConsentWording, FormIn } from "../../lib/forms/types";
+import type { ConsentWording, FormIn, FormPreviewIn } from "../../lib/forms/types";
 
-type PreviewSource = Pick<FormIn, "name" | "fields" | "show_marketing_box" | "thank_you">;
+type PreviewSource = Pick<FormIn, "name" | "fields" | "show_marketing_box" | "thank_you" | "design">;
 
-export const LOCAL_PREVIEW_NOTE = "Local preview. The page that visitors see may look different.";
+export const LOCAL_PREVIEW_NOTE =
+  "The page did not load, so this is a simple drawing of it. It may look different. Your next change tries again.";
+export const PREVIEW_LOADING = "Loading the preview";
+/** The height of the frame, in CSS pixels of the app. */
+const FRAME_HEIGHT = 560;
 
 /** A dropdown list. The preview keeps the pick in memory and sends nothing. */
 function PreviewChoice({ id, label, placeholder, options }: { id: string; label: string; placeholder: string; options: string[] }) {
@@ -70,17 +80,109 @@ function PreviewInput({ field, uid }: { field: PreviewField; uid: string }) {
   );
 }
 
-export default function FormPreview({ form, wording }: { form: PreviewSource; wording?: ConsentWording | null }) {
+/** The old drawing, for a page that did not load. Inert: it never submits. */
+export function LocalFormPreview({ form, wording }: { form: PreviewSource; wording?: ConsentWording | null }) {
   const uid = useId();
+  const model = previewModel(form, wording);
+  return (
+    // Enter in an input does nothing.
+    <form className="space-y-3 px-4 py-4" onSubmit={(e) => e.preventDefault()} noValidate>
+      <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground" data-forms-local-preview="">{LOCAL_PREVIEW_NOTE}</p>
+      <h4 className="text-base font-semibold text-foreground">{model.title}</h4>
+      {model.fields.map((f) => (
+        <PreviewInput key={f.key} field={f} uid={uid} />
+      ))}
+      {model.fields.length === 0 ? <p className="text-xs text-muted-foreground">Add a field to see it here.</p> : null}
+      {model.marketing ? (
+        <label htmlFor={`${uid}-marketing`} className="flex items-start gap-2 text-xs text-muted-foreground">
+          <Checkbox id={`${uid}-marketing`} className="mt-0.5" />
+          <span>{model.marketing.label}</span>
+        </label>
+      ) : null}
+      <p className="text-[11px] text-muted-foreground">{model.notice}</p>
+      <Button type="button" variant="primary" size="md" aria-disabled onClick={(e) => e.preventDefault()}>
+        {model.submit}
+      </Button>
+    </form>
+  );
+}
+
+/**
+ * The page of the server, in a frame. `sandbox=""` gives it nothing: no script,
+ * no form post, no link and an origin of its own. The page also says its own
+ * CSP in a tag, because a `srcDoc` frame has no response header.
+ */
+export function PageFrame({ html, kind }: { html: string; kind: FrameKind }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState(0);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const watch = new ResizeObserver(([entry]) => setRoom(entry.contentRect.width));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const width = FRAME_WIDTHS[kind];
+  const scale = frameScale(room, kind);
+  return (
+    <div ref={box} className="overflow-hidden rounded-b-xl bg-secondary/40" style={{ height: FRAME_HEIGHT }} data-forms-page={kind}>
+      <iframe
+        title="Form preview"
+        srcDoc={html}
+        sandbox=""
+        referrerPolicy="no-referrer"
+        className="mx-auto block border-0 bg-white"
+        style={{ width, height: FRAME_HEIGHT / scale, colorScheme: "light", ...(scale < 1 ? { transform: `scale(${scale})`, transformOrigin: kind === "phone" ? "top center" : "top left" } : {}) }}
+      />
+    </div>
+  );
+}
+
+/** The last page that loaded, and true after a load that failed. */
+type Page = { html: string | null; failed: boolean };
+
+/** The page of the server for `input`. It loads at once, then after each pause in the typing. */
+function usePreviewPage(input: FormPreviewIn): Page {
+  const [page, setPage] = useState<Page>({ html: null, failed: false });
+  const first = useRef(true);
+  const body = JSON.stringify(input);
+  useEffect(() => {
+    const delay = first.current ? 0 : PREVIEW_DELAY_MS;
+    first.current = false;
+    return startPreview((signal) => getFormsApi().preview(JSON.parse(body) as FormPreviewIn, signal), delay, {
+      page: (html) => setPage({ html, failed: false }),
+      fail: () => setPage((p) => ({ ...p, failed: true })),
+    });
+  }, [body]);
+  return page;
+}
+
+export default function FormPreview({ form, wording }: { form: FormModel; wording?: ConsentWording | null }) {
   const [thanks, setThanks] = useState(false);
+  const [kind, setKind] = useState<FrameKind>("desktop");
+  const page = usePreviewPage(previewInput(form));
   const model = previewModel(form, wording);
   return (
     <section aria-label="Form preview" className="rounded-xl border border-border bg-card" data-forms-preview="">
-      <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Preview</h3>
-        <Button variant="ghost" size="sm" onClick={() => setThanks((v) => !v)} aria-pressed={thanks}>
-          {thanks ? "Back to the form" : "Preview the thank-you"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {thanks || page.failed ? null : (
+            <Tabs
+              tabs={[
+                { id: "desktop", label: "Desktop" },
+                { id: "phone", label: "Phone" },
+              ]}
+              activeTab={kind}
+              onTabChange={(id) => setKind(id as FrameKind)}
+              variant="segmented"
+              chrome="inline"
+            />
+          )}
+          <Button variant="ghost" size="sm" onClick={() => setThanks((v) => !v)} aria-pressed={thanks}>
+            {thanks ? "Back to the form" : "Preview the thank-you"}
+          </Button>
+        </div>
       </header>
       {thanks ? (
         <div className="space-y-2 px-4 py-6" role="status" data-forms-thanks="">
@@ -96,26 +198,12 @@ export default function FormPreview({ form, wording }: { form: PreviewSource; wo
             </>
           )}
         </div>
+      ) : page.failed ? (
+        <LocalFormPreview form={form} wording={wording} />
+      ) : page.html === null ? (
+        <p className="px-4 py-6 text-sm text-muted-foreground" role="status" style={{ height: FRAME_HEIGHT }}>{PREVIEW_LOADING}</p>
       ) : (
-        // Inert: a form that never submits. Enter in an input does nothing.
-        <form className="space-y-3 px-4 py-4" onSubmit={(e) => e.preventDefault()} noValidate>
-          <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground" data-forms-local-preview="">{LOCAL_PREVIEW_NOTE}</p>
-          <h4 className="text-base font-semibold text-foreground">{model.title}</h4>
-          {model.fields.map((f) => (
-            <PreviewInput key={f.key} field={f} uid={uid} />
-          ))}
-          {model.fields.length === 0 ? <p className="text-xs text-muted-foreground">Add a field to see it here.</p> : null}
-          {model.marketing ? (
-            <label htmlFor={`${uid}-marketing`} className="flex items-start gap-2 text-xs text-muted-foreground">
-              <Checkbox id={`${uid}-marketing`} className="mt-0.5" />
-              <span>{model.marketing.label}</span>
-            </label>
-          ) : null}
-          <p className="text-[11px] text-muted-foreground">{model.notice}</p>
-          <Button type="button" variant="primary" size="md" aria-disabled onClick={(e) => e.preventDefault()}>
-            {model.submit}
-          </Button>
-        </form>
+        <PageFrame html={page.html} kind={kind} />
       )}
     </section>
   );
