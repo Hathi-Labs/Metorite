@@ -239,6 +239,17 @@ describe("the second group holds the pages that left the member menu", () => {
     }
   });
 
+  it("the conditions are those of the account menu: a change there fails here", () => {
+    const two = new Set(settingsAreaLinks({ assistant: true, agents: true }).map((l) => l.href));
+    expect(two.size).toBe(2);
+    for (const assistant of [false, true]) {
+      for (const agents of [false, true]) {
+        const menu = accountLinks(sections, { assistant, agents }).filter((l) => two.has(l.href));
+        expect(settingsAreaLinks({ assistant, agents }), `${assistant} ${agents}`).toEqual(menu);
+      }
+    }
+  });
+
   it("an unresolved member gets no row, and a member with no grant gets the same rows", () => {
     const links = settingsAreaLinks({ assistant: true, agents: true });
     expect(settingsAreaMore(visibleSections(null, false), links)).toEqual([]);
@@ -498,7 +509,8 @@ describe("the area is a utility, on the shared seams", () => {
   const FILES = ["lib/shell/SettingsAreaFrame.tsx", "lib/shell/SettingsAreaHome.tsx"];
 
   it("draws no gradient, no glow and no colour of its own", () => {
-    for (const rel of FILES) {
+    // The shared tile is in the list too: its row shape draws the area page.
+    for (const rel of [...FILES, "components/ui/CardTile.tsx"]) {
       const src = code(read(rel));
       expect(src, rel).not.toMatch(/gradient|shadow-\[|blur|#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(/);
     }

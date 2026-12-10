@@ -53,11 +53,11 @@ export function CardTile({ href, title, line, icon, detail, shape = "stack" }: C
             <Icon name={icon} size={18} />
           </span>
         ) : null}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="min-w-0 truncate text-sm font-medium text-foreground">{title}</span>
           {line ? <span className="min-w-0 break-words text-xs text-muted-foreground">{line}</span> : null}
-          {detail ? <span className="min-w-0">{detail}</span> : null}
-        </span>
+          {detail ? <div className="min-w-0">{detail}</div> : null}
+        </div>
         <Icon name="ChevronRight" size={16} className="shrink-0 text-muted-foreground" aria-hidden />
       </Link>
     );
