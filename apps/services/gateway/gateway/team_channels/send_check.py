@@ -11,8 +11,9 @@ Before a send, :func:`send_check` does three things:
    the start of the run, and it says when the list changed.
 2. It finds each typed reference of the message. A typed reference is a
    record id that a channel tool returned in this run, with its kind, or a
-   Metorite record URL in the text (``/crm?tab=<kind>&<param>=<id>`` or
-   ``/projects?task=<id>``). Any other uuid in the text is a reference of
+   Metorite record URL in the text. A CRM link is the link that
+   ``retrieval/sources.crm_href`` builds. A task link is
+   ``/projects?task=<id>``. Any other uuid in the text is a reference of
    no known kind, and it fails. So the id or the link of a mail thread never
    passes.
 3. It reads each reference again through ``read_scope.reads_record``. A
@@ -32,6 +33,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from gateway.retrieval.sources import CRM_KINDS as _LINK_KINDS
+from gateway.retrieval.sources import crm_href
 from gateway.team_channels.policy import CRM_KINDS
 from gateway.team_channels.read_scope import (
     NO_CHANNEL,
@@ -45,10 +48,19 @@ UNKNOWN_KIND = "unknown"
 
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _ANY_UUID = re.compile(_UUID)
-#: ``retrieval/sources.crm_href``: ``/crm?tab=<tab>&<param>=<id>``.
+#: A stand-in id. Each CRM link comes from ``retrieval/sources.crm_href``,
+#: the ONE builder of the link, so this module writes no copy of its shape
+#: (fence: ``TestOneLinkBuilder`` in ``test_feed_crm_kinds.py``).
+_MARK = "0" * 32
+#: The start of the link of each kind of ``policy.CRM_KINDS``, to that kind.
+_CRM_LINK_STARTS: dict[str, str] = {
+    crm_href(key, _MARK).removesuffix(_MARK): tab
+    for key, (_noun, _fields, tab, _param) in _LINK_KINDS.items()
+    if tab in CRM_KINDS
+}
 _CRM_URL = re.compile(
-    r"/crm\?tab=(?P<tab>leads|deals|contacts|organizations)"
-    r"&(?:lead|deal|contact|organization)=(?P<id>" + _UUID + ")")
+    "(?P<start>" + "|".join(re.escape(s) for s in sorted(_CRM_LINK_STARTS)) + ")"
+    "(?P<id>" + _UUID + ")")
 #: The link of a task: ``/projects?task=<id>``.
 _TASK_URL = re.compile(r"/projects\?task=(?P<id>" + _UUID + ")")
 
@@ -120,7 +132,8 @@ def typed_references(text: str, returned: dict[str, str]) -> list[tuple[int, Typ
     for index, line in enumerate(text.splitlines()):
         typed: dict[tuple[int, int], TypedRef] = {}
         for match in _CRM_URL.finditer(line):
-            typed[match.span("id")] = TypedRef(match["tab"], match["id"].lower())
+            kind = _CRM_LINK_STARTS[match["start"]]
+            typed[match.span("id")] = TypedRef(kind, match["id"].lower())
         for match in _TASK_URL.finditer(line):
             typed[match.span("id")] = TypedRef(TASK_KIND, match["id"].lower())
         for match in _ANY_UUID.finditer(line):
