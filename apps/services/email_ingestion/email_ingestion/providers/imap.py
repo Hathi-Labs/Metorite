@@ -66,7 +66,7 @@ from ..addresses import (
     parse_sender,
     raw_header_values,
 )
-from ..imap_threads import MAX_REFS, own_ref, reference_ids
+from ..imap_threads import MAX_REFS, imap_threading_on, own_ref, reference_ids
 from .base import (
     Attachment,
     BaseEmailProvider,
@@ -1092,7 +1092,10 @@ class IMAPProvider(BaseEmailProvider):
         (as no header) when it has one."""
         pid = str(reply_to_message_id or "")
         _box, uid = split_imap_message_id(pid)
-        if uid.isdigit():
+        # Dark (review P2, 2026-12-10): with the flag off, a thread_id is
+        # still the parent's own Message-ID, so the rule of task 4965 holds
+        # and no UID read goes to the server.
+        if uid.isdigit() and imap_threading_on():
             try:
                 own, refs = (await self.fetch_thread_headers([pid])).get(
                     pid, (None, []))
@@ -1333,6 +1336,10 @@ def _fetch_planned(
 _THREAD_ITEMS = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)])"
 
 
+#: SELECT response codes that mean "not now" (RFC 5530), not "gone".
+_TRANSIENT_SELECT = ("[UNAVAILABLE]", "[INUSE]", "[LIMIT]", "[SERVERBUG]", "[CONTACTADMIN]")
+
+
 def _fetch_thread_headers(
     imap: Any, by_box: dict[str, dict[str, str]],
 ) -> dict[str, tuple[str | None, list[str]]]:
@@ -1341,10 +1348,18 @@ def _fetch_thread_headers(
     after it, so each part reads the line of its literal and the next one."""
     out: dict[str, tuple[str | None, list[str]]] = {}
     for box, uids in by_box.items():
-        status, _ = imap.select(
+        status, answer = imap.select(
             "INBOX" if box.upper() == "INBOX" else _imap_quote(box),
             readonly=True)
         if status != "OK":
+            # A folder that is gone is skipped: its mails read as no answer.
+            # A short refusal raises, so the rows stay NULL and the next run
+            # reads them again (review P2, 2026-12-10).
+            said = " ".join(
+                x.decode("ascii", "replace") if isinstance(x, bytes) else str(x)
+                for x in (answer or [])).upper()
+            if any(code in said for code in _TRANSIENT_SELECT):
+                raise RuntimeError(f"IMAP SELECT of a folder answered {status}: {said[:80]}")
             continue
         typ, data = imap.uid("FETCH", ",".join(uids), _THREAD_ITEMS)
         if typ != "OK":

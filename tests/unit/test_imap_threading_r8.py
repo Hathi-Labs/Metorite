@@ -47,7 +47,7 @@ rethread = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rethread)
 
 
-def test_migration_657_adds_the_column() -> None:
+def 677_email_adds_the_column() -> None:
     """Found by CONTENT, never by number (R1)."""
     hits = [p for p in (ROOT / "infra" / "postgres").glob("*.sql")
             if "ADD COLUMN IF NOT EXISTS thread_refs TEXT[]" in p.read_text(encoding="utf-8")]

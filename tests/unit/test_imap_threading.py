@@ -206,7 +206,10 @@ def _provider(answer: dict | Exception):
     return p
 
 
-async def test_a_reply_takes_the_headers_of_the_answered_mail() -> None:
+async def test_a_reply_takes_the_headers_of_the_answered_mail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "email_imap_threading_orgs", "*")
     p = _provider({"17": ("<CAKx+AbC@mail.example>", ["<Root@x>", "<Mid@x>"])})
     irt, refs = await p._reply_headers("17", "root@x")
     assert irt == "<CAKx+AbC@mail.example>"  # the case of the server
@@ -234,3 +237,82 @@ def test_thread_refs_is_not_counted_by_the_storage_meter() -> None:
 
     assert "thread_refs" in storage.MESSAGE_DERIVED_COLUMNS
     assert "thread_refs" not in storage.MESSAGE_COLUMNS
+
+
+# ── Review P2s of 2026-12-10 ────────────────────────────────────────────────
+
+
+async def test_with_the_flag_off_a_reply_reads_no_header_and_keeps_task_4965(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dark: with the flag off, a thread_id is still the parent's own
+    Message-ID. Mutation: drop ``imap_threading_on()`` from
+    ``_reply_headers`` -> red (the UID read answers <Other@x>)."""
+    monkeypatch.setattr(get_settings(), "email_imap_threading_orgs", "")
+    p = _provider({"17": ("<Other@x>", [])})
+    assert await p._reply_headers("17", "<A@x>") == ("<A@x>", "<A@x>")
+
+
+class _RefusingImap(_FakeImap):
+    def __init__(self, said: bytes) -> None:
+        super().__init__()
+        self.said = said
+
+    def select(self, box: str, readonly: bool = False):
+        self.selected.append((box, readonly))
+        return "NO", [self.said]
+
+
+def test_a_short_select_refusal_raises_so_the_rows_stay_unread() -> None:
+    """Mutation: let a [UNAVAILABLE] SELECT fall to ``continue`` -> red, and
+    ``store_refs`` would write '{}' for each mail of the folder for good."""
+    with pytest.raises(RuntimeError, match="SELECT"):
+        _fetch_thread_headers(_RefusingImap(b"[UNAVAILABLE] try later"), {"INBOX": {"7": "7"}})
+
+
+def test_a_folder_that_is_gone_is_skipped() -> None:
+    got = _fetch_thread_headers(_RefusingImap(b"[NONEXISTENT] no such folder"), {"Old": {"7": "7"}})
+    assert got == {}
+
+
+async def test_one_mailbox_that_fails_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutation: drop the try around ``run_mailbox`` in ``run_org`` -> red."""
+    import contextlib
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "rethread_imap_mail", ROOT / "scripts" / "rethread_imap_mail.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(get_settings(), "email_imap_threading_orgs", "*")
+
+    class _Rows:
+        def fetchall(self):
+            return [SimpleNamespace(id="a1"), SimpleNamespace(id="a2")]
+
+    class _Db:
+        async def execute(self, *_a, **_k):
+            return _Rows()
+
+    @contextlib.asynccontextmanager
+    async def _session(_org):
+        yield _Db()
+
+    import acb_common.db as db_mod
+    monkeypatch.setattr(db_mod, "tenant_session", _session)
+    seen: list[str] = []
+
+    async def _run_mailbox(org, aid, **_k):
+        seen.append(aid)
+        if aid == "a1":
+            raise mod.MailboxUnreachable("login refused")
+        return {"read": 3}
+
+    monkeypatch.setattr(mod, "run_mailbox", _run_mailbox)
+    out = await mod.run_org(ORG, apply=True, max_mails=10)
+    assert seen == ["a1", "a2"]
+    assert "error=MailboxUnreachable skipped=1" in out["lines"][0]
+    assert "read=3" in out["lines"][1]
+

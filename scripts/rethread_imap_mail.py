@@ -62,6 +62,10 @@ SELECT a.id FROM email_accounts a
 BATCH = 200
 
 
+class MailboxUnreachable(Exception):
+    """One mailbox cannot be read now. The run skips it and goes on."""
+
+
 async def _fetch(org: str, aid: str, pids: list[str]) -> dict[str, Any]:
     """The headers of *pids*, with no database session open in the call."""
     from acb_common.db import tenant_session
@@ -70,7 +74,8 @@ async def _fetch(org: str, aid: str, pids: list[str]) -> dict[str, Any]:
     async with tenant_session(org) as db:
         provider, _store, _addr = await _provider_for_account_any(db, aid)
     try:
-        await provider.authenticate()
+        if await provider.authenticate() is False:
+            raise MailboxUnreachable("the IMAP login was refused")
         return await provider.fetch_thread_headers(pids)
     finally:
         close = getattr(provider, "close_open_connection", None)
@@ -128,8 +133,11 @@ def _keeper(fh: Any) -> Any:
 
 async def run_org(org: str, *, apply: bool, max_mails: int,
                   fetch: Any = _fetch, backup: Any = None) -> dict[str, Any]:
-    """*backup* is an open file for the deleted side rows."""
-    """Each IMAP mailbox of *org*. Refuses an org outside the flag."""
+    """Each IMAP mailbox of *org*. Refuses an org outside the flag.
+    *backup* is an open file for the deleted side rows. A mailbox that cannot
+    sign in or answer is skipped with an error line, so one dead mailbox does
+    not stop the repair of the others (review P2, 2026-12-10). Its rows stay
+    NULL, so the next run reads them again."""
     from acb_common.db import tenant_session
     from email_ingestion.imap_threads import imap_threading_on
     from sqlalchemy import text
@@ -142,8 +150,12 @@ async def run_org(org: str, *, apply: bool, max_mails: int,
     lines = []
     left = max_mails
     for aid in aids:
-        got = await run_mailbox(org, aid, apply=apply, max_mails=left,
-                                fetch=fetch, keep=_keeper(backup))
+        try:
+            got = await run_mailbox(org, aid, apply=apply, max_mails=left,
+                                    fetch=fetch, keep=_keeper(backup))
+        except Exception as exc:  # noqa: BLE001 - one mailbox, never the run
+            lines.append(f"{aid} org={org} error={type(exc).__name__} skipped=1")
+            continue
         left = max(0, left - got["read"])
         lines.append(f"{aid} org={org} " + " ".join(
             f"{k}={v}" for k, v in got.items()))
