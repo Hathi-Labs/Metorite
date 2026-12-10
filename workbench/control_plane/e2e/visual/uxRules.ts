@@ -558,6 +558,31 @@ function iconOverFieldFindings(snap: UxSnapshot, rule: Pick<UxRule, "id" | "rank
   return out;
 }
 
+// ------------------------------------------------------------------ U15 ----
+
+/** A class or style that sets text under 12 px: `text-[10px]`, `text-[11px]`, `font-size: 10px`. */
+const SMALL_TEXT = /(?:^|[\s:])text-\[(\d+(?:\.\d+)?)px\]|font-size:\s*(\d+(?:\.\d+)?)px/g;
+
+/** U15's decision on the markup: an element with its own text and a font size under 12 px. */
+function smallTextFindings(snap: UxSnapshot, rule: Pick<UxRule, "id" | "rank">): UxFinding[] {
+  const out: UxFinding[] = [];
+  walk(snap.root, (n, path) => {
+    const own = n.children.filter((c): c is string => typeof c === "string").join(" ").trim();
+    if (!own) return;
+    const sizes = [...`${n.attrs.class ?? ""} ${n.attrs.style ?? ""}`.matchAll(SMALL_TEXT)].map((m) => parseFloat(m[1] ?? m[2]));
+    const px = sizes.find((v) => v < 12);
+    if (px === undefined) return;
+    out.push({
+      rule: rule.id,
+      rank: rule.rank,
+      message: `The text is ${px} px. Use 12 px or more.`,
+      evidence: cut(own),
+      where: pathOf(path, n),
+    });
+  });
+  return out;
+}
+
 // ------------------------------------------------------------------ U14 ----
 
 /** A class that makes the container a row (or a grid) at some width. */
@@ -806,6 +831,15 @@ export const UX_RULES: UxRule[] = [
     rank: "P2",
     check(snap) {
       return sidebarStackFindings(snap, this);
+    },
+  },
+  {
+    id: "U15",
+    title: "No text under 12 px",
+    source: "complaint 2026-12-10, the Calendar settings drop-down held too much small text in one place",
+    rank: "P2",
+    check(snap) {
+      return smallTextFindings(snap, this);
     },
   },
 ];

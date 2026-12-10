@@ -171,6 +171,22 @@ export function connectedLine(row: CalendarConnection): string {
   return `Connected as ${row.account_email}. ${reading} ${tasks}`;
 }
 
+/** CAL-UX-1: the one status line of an account card, such as "Connected · synced just now · 50 events". */
+export function accountStatusLine(row: CalendarConnection, now: number = Date.now()): string {
+  if (rowState(row) === "needs_reconnect") return reconnectLine(row.provider);
+  if (hasSyncError(row)) return `Sync problem · ${syncFailedLine(row)}`;
+  const synced = row.last_sync_at ? `synced ${relativeTime(row.last_sync_at, now)}` : "not synced yet";
+  return `Connected · ${synced} · ${plural(row.entry_count, "event", "events")}`;
+}
+
+/** CAL-UX-1: the one success line after a connect. Drawn once, in the card of that account. */
+export const CONNECTED_LINE = "Connected. Your events appear in about a minute.";
+
+/** CAL-UX-1: the fold of the tick list, such as "Choose calendars (3 of 5)". */
+export function chooseCalendarsLabel(row: Pick<CalendarConnection, "calendars">): string {
+  return `Choose calendars (${row.calendars.filter((c) => c.on).length} of ${row.calendars.length})`;
+}
+
 /** The row line while the switch is off. */
 export const PUSH_OFF_LINE = "Your tasks do not go to this calendar.";
 /** The note after the member turns the switch off. The server note wins when it sends one. */

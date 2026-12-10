@@ -58,10 +58,10 @@ describe("the calendar return result card", () => {
     expect(draw("calendar_error=access_denied", "1")).not.toContain("data-result-card");
   });
 
-  it("draws no card with the flag off, and the banner stays", () => {
+  it("draws no card with the flag off, and the one line stays", () => {
     const out = draw("calendar_connected=google", "0");
     expect(out).not.toContain("data-result-card");
-    expect(out).toContain("Google is connected.");
+    expect(out).toContain("Connected. Your events appear in about a minute.");
     expect(calendarResultCard({ kind: "connected", provider: "google" }, {})).toBeNull();
     expect(resultCardEnabled({})).toBe(false);
   });
