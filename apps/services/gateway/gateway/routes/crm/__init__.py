@@ -156,6 +156,11 @@ catalog product. The product is a Studio object of the system package
 ``crm``, read and written through ``gateway/studio``. An org outside
 ``CRM_PRODUCTS_ORGS`` gets 404.
 
+``own_modules.py`` is CRX-1a (task 2734) — ``POST /crm/modules`` and ``POST
+/crm/modules/{module}/records``, the modules that a company makes. A module is
+a Studio object of the system package ``crm``. ``modules.py`` asks it first for
+a name that starts with ``m_``. An org outside ``CRM_MODULES_ORGS`` gets 404.
+
 ``forms.py`` is CRM-FORMS S2 (task 4936, ``crm_conversational.md`` CRM-M10)
 — the web forms of a Native CRM: the list, the targets, the draft and its
 PATCH, publish, pause, close, the token rotate, the soft delete and the
@@ -225,6 +230,7 @@ from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
 from gateway.routes.crm import note_search as _note_search  # noqa: F401
+from gateway.routes.crm import own_modules as _own_modules  # noqa: F401
 from gateway.routes.crm import package_fields as _package_fields  # noqa: F401
 from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401

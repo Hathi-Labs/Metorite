@@ -420,6 +420,7 @@
       "tests/unit/test_crm_forms_r8.py",
       "tests/unit/test_crm_lead_pipelines.py",
       "tests/unit/test_crm_module_delete_walk_r8.py",
+      "tests/unit/test_crm_own_modules_r8.py",
       "tests/unit/test_crm_pipelines_native.py",
       "tests/unit/test_crm_product_r8.py",
       "tests/unit/test_crm_public_form_deal.py",

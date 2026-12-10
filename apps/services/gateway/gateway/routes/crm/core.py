@@ -2857,6 +2857,13 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
 CATALOG_PRODUCT = "studio:crm.product"
 MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT})
 
+#: Targets that the guard refuses on each write (CRX-1a). They are no table. A
+#: module that the org makes is a Studio object of the system package ``crm``,
+#: and it belongs to the Native CRM. So a Mirror org makes none, and it
+#: changes no record of one: 409 ``mirror_mode_module``.
+OWN_MODULE = "studio:crm.module"
+MIRROR_NATIVE_ONLY: frozenset[str] = frozenset({OWN_MODULE})
+
 #: Pipeline settings. In Mirror mode the provider owns the stage picklist and
 #: the deal pipelines (WS-53 CRM-Q2).
 MIRROR_SETTINGS_TABLES: frozenset[str] = frozenset({
@@ -2963,6 +2970,8 @@ async def assert_writable(
     * a new lead, deal, contact or company: 409 ``mirror_mode_create``;
     * a new catalog product (:data:`MIRROR_CREATE_ONLY`, OPM-1b): 409
       ``mirror_mode_create``. Only a create of it is guarded;
+    * a write to a module that the org made (:data:`MIRROR_NATIVE_ONLY`,
+      CRX-1a): 409 ``mirror_mode_module``;
     * a write to pipeline settings: 409 ``mirror_mode_settings``, except an
       edit whose every column is in :data:`MIRROR_OVERLAY_COLUMNS` (CRM-C3);
     * an activity with ``ext_source`` NULL passes (§3.3).
@@ -2977,9 +2986,16 @@ async def assert_writable(
         table in MIRROR_RECORD_TABLES or table in MIRROR_SETTINGS_TABLES
         or table == "crm_activities"
         or (table in MIRROR_CREATE_ONLY and creating)
+        or table in MIRROR_NATIVE_ONLY
     )
     if not guarded or not await is_mirror_mode(db, organization_id, lock=True):
         return
+    if table in MIRROR_NATIVE_ONLY:
+        raise _conflict(
+            "mirror_mode_module",
+            "Your CRM shows the records of Zoho, so it takes no module of your own. "
+            "Switch the CRM to Metorite first.",
+        )
     if table in MIRROR_SETTINGS_TABLES:
         # The overlay is Metorite-only, so a Mirror admin may edit it. A create
         # or a delete is never an overlay edit, and neither is an empty edit.

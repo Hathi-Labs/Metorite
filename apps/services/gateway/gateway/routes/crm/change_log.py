@@ -128,12 +128,17 @@ AREAS: dict[str, str] = {
     # the form id, and ``GET /change-history?area=form&entity=<id>`` reads
     # the history of one form.
     "form": "Web form",
+    # CRX-1a (task 2734): a module that the company makes. Only an admin makes
+    # one. Nothing deletes a module yet, so no Undo reverses the row, and it
+    # says ``reversible: false``. ``entity_id`` is the id of the module.
+    "module": "Module",
 }
 
 #: The areas whose routes need ``admin:access:manage``. Their Undo needs it too.
 ADMIN_AREAS: frozenset[str] = frozenset({
     "access", "setup", "record_names", "deal_stage", "lead_status",
     "lost_reason", "pipeline", "pipeline_stage", "mapping_suggestion", "analysis",
+    "module",
 })
 
 #: The longest summary. The CHECK of migration 341 holds the same number.
