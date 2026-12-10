@@ -456,13 +456,33 @@ describe("the code view (L1b)", () => {
     expect(codeCells[0]).toMatchObject({ pkg: "p1", access: "viewer", screen: "kiosk" });
   });
 
+  // The owner's report of 2026-12-10: after a publish, an open app page kept the old screen. Mutation: pass
+  // `version={draft ? filesKey : null}` again -> red.
+  it("keys the screen of a live app by the published version, so a publish reads it again", () => {
+    const versionOf = (liveVersion: number | undefined, draftHash: string) => {
+      codeCells.length = 0;
+      codeFlag.on = true;
+      try {
+        draw("", true, { ...CODE, liveVersion, draftHash });
+      } finally {
+        codeFlag.on = false;
+      }
+      return codeCells[0].version;
+    };
+    expect(versionOf(2, "a")).not.toBeNull();
+    expect(versionOf(3, "a")).not.toBe(versionOf(2, "a"));
+    // A save of the draft moves the hash of the draft and no version, so the screen does not restart.
+    expect(versionOf(2, "b")).toBe(versionOf(2, "a"));
+    expect(versionOf(undefined, "a")).toBeNull();
+  });
+
   it("draws through CodeScreenCell, with no second compile, bridge, door or frame", async () => {
     const { readFileSync } = await import("node:fs");
     const path = await import("node:path");
     const src = (rel: string) => readFileSync(path.resolve(__dirname, "../../..", rel), "utf8");
     const frame = src("app/studio/package-preview/AppFrame.tsx");
     const cell = src("components/studio/CodeScreenCell.tsx");
-    expect(frame).toMatch(/case "code":[\s\S]*<CodeScreenCell pkg=\{pkg\} access=\{detail\.access\} screen=\{model\.screen\} door=\{door\} version=\{draft \? filesKey : null\} \/>/);
+    expect(frame).toMatch(/case "code":[\s\S]*<CodeScreenCell pkg=\{pkg\} access=\{detail\.access\} screen=\{model\.screen\} door=\{door\} version=\{draft \? filesKey : liveScreenVersion\(detail\.liveVersion\)\} \/>/);
     for (const text of [frame, cell]) {
       expect(text).not.toMatch(/SandboxedHtml|<iframe|srcDoc|useCcBridge|screenDispatcher|screenCompile"|esbuild|createRealDoor|createDoorKeeper/);
     }

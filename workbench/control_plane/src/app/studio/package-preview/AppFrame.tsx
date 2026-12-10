@@ -94,6 +94,7 @@ import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { READ_ONLY_SENTENCE, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
+import { liveScreenVersion } from "@/lib/studio/screenFiles";
 import {
   closeRecord, openRecord, openedRecord, recordLinkBase, withFullPage, withRecordTab,
 } from "@/lib/studio/recordPageModel";
@@ -694,7 +695,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
         if (!CODE_SCREENS_ON) return null;
         return (
           <div className={PANEL} data-code-view={view!.id}>
-            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} version={draft ? filesKey : null} />
+            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} version={draft ? filesKey : liveScreenVersion(detail.liveVersion)} />
           </div>
         );
       case "recordPdf":

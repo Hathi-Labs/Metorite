@@ -55,9 +55,44 @@ export function screenUrl(pkg: string, access: PackageAccess): string {
 /**
  * The cache key of one screen read. The `version` is the `sha` of the draft files in the IDE. A cell that
  * mounted before Mira wrote the file read `missing`, so a new `sha` must read again (STU-CF-R2, task 5548).
+ * On the page of a live app the `version` is {@link liveScreenVersion}, so a publish reads the screen again.
  */
 export function screenCacheKey(pkg: string, access: PackageAccess, name: string, version: string | null = null): string {
   return `studio:screen:${access}:${pkg}:${name}:${version ?? ""}`;
+}
+
+/**
+ * The `version` of a screen on the page of a live app: the number of the published version. A version never
+ * changes, so one number names one set of files. A save of the draft does not move it, so a member who types
+ * in the live app keeps the screen while Mira edits the draft. Null while nothing is live.
+ */
+export function liveScreenVersion(liveVersion: number | undefined): string | null {
+  return liveVersion === undefined ? null : `live:${liveVersion}`;
+}
+
+/** The screen that a cell draws now: its files, and the text that tells two screens apart. */
+export interface HeldScreen {
+  /** The screen that the files belong to: the access, the package and the name. */
+  of: string;
+  text: string;
+  source: ScreenSource;
+}
+
+/** The text of a good read, or null for each other answer. Equal text is the same screen. */
+export function screenText(load: ScreenLoad | undefined): string | null {
+  return load?.kind === "ok" ? JSON.stringify([load.entry, load.files]) : null;
+}
+
+/**
+ * The screen that the cell draws after `load`. A read that runs, and a read that failed, keep the screen that
+ * shows, so a new version never blanks the cell. Files that did not change keep the SAME object, so the frame
+ * does not mount again and the member loses no typed text. Each other answer (missing, refused, off) drops it.
+ */
+export function nextScreen(prev: HeldScreen | null, of: string, load: ScreenLoad | undefined, text: string | null): HeldScreen | null {
+  const same = prev !== null && prev.of === of ? prev : null;
+  if (load === undefined || load.kind === "failed") return same;
+  if (load.kind !== "ok" || text === null) return null;
+  return same && same.text === text ? same : { of, text, source: { files: load.files, entry: load.entry } };
 }
 
 /**
