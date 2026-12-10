@@ -14,7 +14,7 @@
 
 import { IDLE_RUN, reduceRun, type RunEvent, type RunStatus } from "@/lib/runStatus";
 import { CARD_ANSWERED, type CardLogEntry } from "@/lib/cardReplay";
-import type { CardKept } from "@/lib/cardSlots";
+import type { CardKept, TurnPlace } from "@/lib/cardSlots";
 import type { FormEdits } from "@/lib/confirmationQueue";
 
 // ── ChatMessage type (co-located here to avoid circular imports) ────────────
@@ -310,10 +310,10 @@ const MOVE_EVENTS: ReadonlySet<string> = new Set([
 ]);
 
 /** Keep a card event of the run in flight. Other events are ignored. */
-export function noteCardEvent(threadId: string, name: string, value: unknown): void {
+export function noteCardEvent(threadId: string, name: string, value: unknown, place?: TurnPlace): void {
   if (!CARD_EVENTS.has(name)) return;
   const log = _cardLog.get(threadId) ?? [];
-  log.push({ name, value });
+  log.push({ name, value, ...(place ? { place } : {}) });
   if (log.length > CARD_LOG_MAX) log.splice(0, log.length - CARD_LOG_MAX);
   _cardLog.set(threadId, log);
 }
@@ -337,7 +337,8 @@ export function noteCardAnswered(
  *  question asked before it is answered: it never redraws as waiting.
  *  Returns the request ids of the questions that this event moved past for
  *  the first time (ASK-1b: the chat then asks the server whether each still
- *  waits, `questionsToSettle` in `lib/cardReplay.ts`). */
+ *  waits, `questionsToSettle` in `lib/cardReplay.ts`). An approval card is
+ *  never in this list: `approvalsMoved` below. */
 export function noteRunMoved(threadId: string, type: string): string[] {
   if (!MOVE_EVENTS.has(type)) return [];
   const log = _cardLog.get(threadId);
@@ -349,6 +350,34 @@ export function noteRunMoved(threadId: string, type: string): string[] {
       const rid = (e.value as { request_id?: unknown } | null)?.request_id;
       if (typeof rid === "string" && rid) ids.push(rid);
     }
+  }
+  return ids;
+}
+
+/**
+ * ASK-1b (task 5887, approval card c6cb5e): the approval cards that a REPLAY
+ * wrote past, each once, with no close event and no answer of this tab. The
+ * chat then asks the server whether each still waits. This proves nothing
+ * alone, so the card stays in the log as waiting, and a live stream never
+ * calls it. Typed words never approve a card, and this sends no answer.
+ */
+export function approvalsMoved(threadId: string, type: string): string[] {
+  if (!MOVE_EVENTS.has(type)) return [];
+  const log = _cardLog.get(threadId);
+  if (!log) return [];
+  const idOf = (e: CardLogEntry) => {
+    const rid = (e.value as { request_id?: unknown } | null)?.request_id;
+    return typeof rid === "string" ? rid : "";
+  };
+  const closed = new Set(log
+    .filter((e) => e.name === "confirmation_resolved" || e.name === CARD_ANSWERED)
+    .map(idOf));
+  const ids: string[] = [];
+  for (const e of log) {
+    if (e.moved || e.name !== "confirmation_requested") continue;
+    e.moved = true;
+    const id = idOf(e);
+    if (id && !closed.has(id)) ids.push(id);
   }
   return ids;
 }

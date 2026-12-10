@@ -29,7 +29,15 @@
  * the point of the answer (`cardInTurn`), so the new text draws below it.
  * Until then the card keeps its slot, so nothing moves at the answer.
  *
- * Pure, so the node-env vitest holds it. Fence: `src/lib/cardSlots.test.ts`.
+ * ASK-1b (task 5887, owner report 2026-12-10): a run can go on after the
+ * answer with no new text. Its next step runs, or an approval card comes. In
+ * a Studio build chat both draw inside the reply (the coding trail), so the
+ * answered row stood below the approval card that came after it. So the
+ * caller also says that the reply went on (`wentOn`), and the card carries
+ * the step that asked (`step`), so the trail draws it right after that step.
+ *
+ * Pure, so the node-env vitest holds it. Fence: `src/lib/cardSlots.test.ts`
+ * and `e2e/chat-card-order.spec.ts`.
  */
 
 import type { ElicitationAnswers } from "./elicitationAnswer";
@@ -77,6 +85,48 @@ export function foldedCardDrawsTurn(
 export interface TurnPlace {
   replyId?: string;
   cutoff?: number;
+  /** ASK-1b: the last step of that reply then, which is the step that asked. */
+  step?: string;
+  /** ASK-1b: when the member answered, for the order of two cards at one place. */
+  answeredAt?: number;
+}
+
+/** A message, as the place of a card reads it. */
+interface PlacedMessage {
+  id: string;
+  content: string;
+  segments?: readonly { text: string }[];
+  toolEvents?: readonly { id: string }[];
+}
+
+/**
+ * Where a card that arrives now stands in its reply. The stream loops read it
+ * from the message that they build, so a replay after a reload gives the place
+ * of the first time, also when the saved reply already holds what came later.
+ */
+export function turnPlaceOf(reply: PlacedMessage | null | undefined): TurnPlace | undefined {
+  if (!reply) return undefined;
+  const step = reply.toolEvents?.[reply.toolEvents.length - 1]?.id;
+  return {
+    replyId: reply.id,
+    cutoff: textSegments(reply.segments, reply.content).length,
+    ...(step ? { step } : {}),
+  };
+}
+
+/** True when the reply ran another step after the step `step`. */
+export function stepsAfter(toolEvents: readonly { id: string }[] | undefined, step: string | undefined): boolean {
+  if (!step || !toolEvents) return false;
+  const at = toolEvents.findIndex((e) => e.id === step);
+  return at >= 0 && toolEvents.slice(at + 1).some((e) => e.id !== step);
+}
+
+/** True when a line of the reply was answered after the card was. A time that is not known counts. */
+export function answeredAfter(
+  lines: readonly { at?: number }[] | undefined,
+  card: Pick<TurnPlace, "answeredAt">,
+): boolean {
+  return !!lines?.some((l) => l.at === undefined || card.answeredAt === undefined || l.at >= card.answeredAt);
 }
 
 /**
@@ -91,7 +141,9 @@ export interface CardKept extends TurnPlace {
 /**
  * Where a folded card draws inside its reply (task 5538), or null while it
  * keeps its slot after a message: it waits, or the reply wrote no text since
- * the answer, or the reply is gone or hidden from this reader.
+ * the answer, or the reply is gone or hidden from this reader. ASK-1b:
+ * `wentOn` says that something of this reply that is not text came after the
+ * answer: a step, an approval card or the line of one.
  */
 export function cardInTurn(
   card: (TurnPlace & { waits: boolean }) | null | undefined,
@@ -102,9 +154,16 @@ export function cardInTurn(
     segments?: readonly { text: string }[];
     redacted?: boolean;
   }[],
-): { messageId: string; cutoff: number } | null {
+  wentOn = false,
+): { messageId: string; cutoff: number; step?: string; answeredAt?: number } | null {
   if (!card || card.waits || !card.replyId || card.cutoff === undefined) return null;
   const reply = messages.find((m) => m.id === card.replyId && m.role === "assistant" && !m.redacted);
-  if (!reply || textCount(textSegments(reply.segments, reply.content)) <= card.cutoff) return null;
-  return { messageId: reply.id, cutoff: card.cutoff };
+  if (!reply) return null;
+  if (!wentOn && textCount(textSegments(reply.segments, reply.content)) <= card.cutoff) return null;
+  return {
+    messageId: reply.id,
+    cutoff: card.cutoff,
+    ...(card.step ? { step: card.step } : {}),
+    ...(card.answeredAt === undefined ? {} : { answeredAt: card.answeredAt }),
+  };
 }

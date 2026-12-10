@@ -25,6 +25,7 @@ import {
   releaseLoading,
   setSessionAgent,
   dispatchRun,
+  approvalsMoved,
   noteCardEvent,
   noteRunMoved,
   clearCardLog,
@@ -46,7 +47,8 @@ import { planReplay, rejectFor, replayIdOf } from "@/lib/runReplay";
 import { mergePolledRows, placeReplayRows } from "@/lib/chatOrder";
 import { REPLAY_OPEN, RUN_RESUMED_FRAME, attachPickOf, replayEndAfter, type ReplayEnd } from "@/lib/chatResume";
 import type { ChatMessage, ToolEvent } from "@/lib/chatStore";
-import { QUESTION_MOVED } from "@/lib/cardReplay";
+import { APPROVAL_MOVED, QUESTION_MOVED } from "@/lib/cardReplay";
+import { turnPlaceOf } from "@/lib/cardSlots";
 import { activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
 import { emitAgentEvent } from "@/lib/agentEvents";
 import { noteToolEnd, noteToolStart } from "@/lib/assistantWrites";
@@ -131,6 +133,9 @@ const HITL_CONTROL_EVENTS = new Set([
   // off the message so it neither draws a raw-JSON fold nor is saved.
   "frontend_tool",
 ]);
+
+/** The events of a question card (ASK-1b): each carries its place in the reply. */
+const QUESTION_EVENTS: ReadonlySet<string> = new Set(["elicitation_requested", "user_input_requested"]);
 
 /**
  * The server opened a page (`show_in_app`, WS-62 CF-3). The live loop emits
@@ -875,9 +880,13 @@ export function useAgentChat({
                 break;
               case "custom": {
                 const evtName = String(evt.name ?? "");
+                // ASK-1b: a question card stands where it was asked.
+                const place = QUESTION_EVENTS.has(evtName)
+                  ? turnPlaceOf(getSessionState(threadId).messages.find((x) => x.id === assistantId))
+                  : undefined;
                 // A chat that mounts again draws the card of the run again.
-                noteCardEvent(threadId, evtName, evt.value ?? evt.data);
-                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId });
+                noteCardEvent(threadId, evtName, evt.value ?? evt.data, place);
+                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId, place });
                 if ((evtName === "artifact_created" || evtName === "artifact_updated") && onArtifactRef.current) {
                   const data = (evt.value ?? evt.data) as Record<string, unknown> | undefined;
                   onArtifactRef.current({
@@ -1506,9 +1515,15 @@ export function useAgentChat({
                 // ElicitationCard via the subscriber and are NOT stored as
                 // displayable customEvents (no duplicate "Interactive view").
                 const evtName = String(evt.name ?? "");
+                // ASK-1b: a question card stands where it was asked. The place
+                // comes from the copy that the replay builds, never from the
+                // saved reply, which may hold what came after the question.
+                const place = QUESTION_EVENTS.has(evtName)
+                  ? turnPlaceOf(shadow ?? getSessionState(threadId).messages.find((x) => x.id === lastId))
+                  : undefined;
                 // A chat that mounts again draws the card of the run again.
-                noteCardEvent(threadId, evtName, evt.value ?? evt.data);
-                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId });
+                noteCardEvent(threadId, evtName, evt.value ?? evt.data, place);
+                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId, place });
                 if ((evtName === "artifact_created" || evtName === "artifact_updated") && onArtifactRef.current) {
                   const data = (evt.value ?? evt.data) as Record<string, unknown> | undefined;
                   onArtifactRef.current({
@@ -1595,6 +1610,9 @@ export function useAgentChat({
             {
               const moved = noteRunMoved(threadId, String(evt.type ?? ""));
               if (moved.length) emitAgentEvent("onCustomEvent", { name: QUESTION_MOVED, value: { request_ids: moved }, threadId });
+              // The same for an approval card, in a replay only.
+              const approvals = approvalsMoved(threadId, String(evt.type ?? ""));
+              if (approvals.length) emitAgentEvent("onCustomEvent", { name: APPROVAL_MOVED, value: { request_ids: approvals }, threadId });
             }
             if (evt.type !== "done" && evt.type !== "error") noteEvent();
         }

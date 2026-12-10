@@ -6980,6 +6980,22 @@ Code: `lib/receiptPlace.ts`, `genUiFlow` in `lib/chatPlacement.ts` and
 `MessageBubble.tsx`. Fences: `lib/receiptPlace.test.ts` and
 `e2e/chat-receipt-order.spec.ts`.
 
+**Amended 2026-12-10 (ASK-1b, task 5887, owner).** The owner saw an approval
+card above the answered questions that came before it. Two rules now hold:
+
+1. **The order is the order of time.** A card that came first stands above a
+   card that came later. An answered question card stands where the run asked
+   it. In a Studio build chat, that place is after the step that asked it. The
+   order is the same in the live run, after a reload and in a second tab.
+2. **An answered approval card never comes back as waiting.** The pending list
+   of the server is the truth. The chat closes a card that this list does not
+   hold, and it sends no answer. A failed read closes nothing. Typed words
+   never approve a card.
+
+Code: `lib/cardSlots.ts`, `turnRecords` in `lib/receiptPlace.ts` and
+`approvalsMoved` in `lib/chatStore.ts`. Fences: `e2e/chat-card-order.spec.ts`,
+`lib/cardSlots.test.ts` and `lib/cardReplay.test.ts`.
+
 ### 24.13 The step lines of a long turn (owner, 2026-12-09, task 5843)
 
 **Status.** Built 2026-12-09 on branch `chat-narration-5843`. It is dark
