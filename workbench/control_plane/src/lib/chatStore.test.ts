@@ -88,7 +88,7 @@ describe("the cards of the run in flight (CI regression of #1171)", () => {
 
   it("the stream loops note each card, and a send, a done and a Stop clear the log", () => {
     const hook = readFileSync(fileURLToPath(new URL("../hooks/useAgentChat.ts", import.meta.url)), "utf8");
-    expect(hook.match(/noteCardEvent\(threadId, evtName, evt\.value \?\? evt\.data\)/g)?.length).toBe(2);
+    expect(hook.match(/noteCardEvent\(threadId, evtName, evt\.value \?\? evt\.data, place\)/g)?.length).toBe(2);
     expect(hook.match(/clearCardLog\(threadId\)/g)?.length).toBeGreaterThanOrEqual(4);
     const chat = readFileSync(fileURLToPath(new URL("../components/AgentChat.tsx", import.meta.url)), "utf8");
     expect(chat).toContain("for (const c of planCardRedraw(getCardLog(sessionId))) {");

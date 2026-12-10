@@ -103,7 +103,9 @@ describe("an open question", () => {
   });
 
   it("offers a free-text field beside the options", () => {
-    expect(html).toContain("<textarea");
+    // ASK-2 (task 5888): "Something else…" opens the line.
+    expect(html).toContain("data-elicitation-other");
+    expect(html).toContain("Something else…");
   });
 
   it("names the agent in the line beside Submit", () => {
