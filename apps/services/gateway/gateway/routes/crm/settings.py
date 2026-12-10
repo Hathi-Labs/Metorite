@@ -133,6 +133,7 @@ from gateway.routes.crm.fill_rank import (
 )
 from gateway.routes.crm.flags import (
     crm_mirror_allowed,
+    form_landing_allowed,
     forms_allowed,
     modules_allowed,
     pipelines_allowed,
@@ -458,6 +459,11 @@ class CrmModeModel(BaseModel):
     modules: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-FORMS WF-4 (task 5900): ``true`` when ``CRM_FORM_LANDING_ORGS`` lets a
+    #: form of this Native CRM be a landing page. Each other CRM leaves it OUT.
+    form_landing: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 #: CRM-Z10b: a Native CRM that the switch made. Read in Native mode only.
@@ -503,6 +509,7 @@ async def get_crm_mode(
         pipeline_create=True if mode == "native" and pipelines_allowed(org) else None,
         forms=True if mode == "native" and forms_allowed(org) else None,
         modules=True if mode == "native" and modules_allowed(org) else None,
+        form_landing=True if mode == "native" and form_landing_allowed(org) else None,
     )
 
 

@@ -245,9 +245,11 @@ describe("saving", () => {
     expect(d.fields[0].placeholder).toBeUndefined();
   });
   it("takes only the editable keys of a server form", () => {
-    const form = seedForms()[0];
+    // A server with landing pages on gives the key `landing` (WF-4). With them off it gives none.
+    const form = { ...seedForms()[0], landing: null };
     const model = modelOf(form);
     expect(Object.keys(model).sort()).toEqual(Object.keys(valid()).sort());
+    expect(Object.keys(modelOf(seedForms()[0]))).not.toContain("landing");
     expect(validate(model, lists)).toEqual([]);
   });
 });
