@@ -11552,7 +11552,8 @@ usage row and no refusal row.
 **The reader.** `acb_llm.model_limits` is the one reader on the box, through
 `routed.router_tier_windows`. The gateway reads the door once at the start,
 with a timeout of 3 seconds, and then a daemon thread reads it every 5
-minutes. A failed read keeps the last good table. Before the first good read,
+minutes, or every 30 seconds until the first good read. A failed read keeps
+the last good table. Before the first good read,
 the old path answers and `model_limits.router_tiers_cold` logs once. With
 routing on, `get_limits` answers a tier with the source `router`, and an
 `ACB_LIMITS__<ALIAS>__*` override still wins.
