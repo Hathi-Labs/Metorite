@@ -3813,6 +3813,7 @@ async def test_a_failed_first_run_persists_nothing(
     smoke test runs no first run.
 
     Mutation: persist when the first run failed -> red."""
+    from acb_skills import user_tool_build as ute
     from orchestrator import sandbox_broker as sb
 
     if backend.kind == "docker":
@@ -3823,7 +3824,9 @@ async def test_a_failed_first_run_persists_nothing(
         got = await _docker_chat(real, monkeypatch, files)
         assert got.told.startswith("The build of the gap"), got.told
         assert real.persist.persisted == [] and got.moves == ["build_failed"]
-        expect = ["smoke", "run"] if step == "run" else ["smoke"]
+        # Task 6028: a build whose smoke test fails gets its other rounds, and
+        # none of them reaches the first run.
+        expect = ["smoke", "run"] if step == "run" else ["smoke"] * ute.MAX_ROUNDS
         assert [m["phase"] for m in real.mints] == expect
         if step == "run":
             assert "run_exit_code" in got.told

@@ -4653,8 +4653,9 @@ _WRITE_RULE = ("`write_scopes` holds only the write scopes that the first messag
                "the member on a card.")
 #: Task 6028: the approved read scopes of a build with none. The tool then
 #: reads no Metorite data, and each door read answers 403.
-SESSION_NO_READS = ("none. The tool reads no Metorite data, so `read_scopes` in tool.json "
-                    "is `[]` and main.py does not use `metorite_door`")
+SESSION_NO_READS = branded(
+    "none. The tool reads no Metorite data, so `read_scopes` in tool.json is `[]` and main.py "
+    "does not use `metorite_door`")
 _LOCK_RULE_IMAGE_ONLY = ("leave it empty. This build may use only the packages that the image "
                          "holds, and the check refuses a lock with a line.")
 
