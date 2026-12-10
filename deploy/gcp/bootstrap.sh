@@ -174,7 +174,7 @@ if ! cmp -s "$tmp" /etc/caddy/Caddyfile; then
   # `admin off` means no reload, so Caddy restarts (deploy/hostinger/caddy/Caddyfile).
   systemctl enable caddy >/dev/null 2>&1
   systemctl restart caddy
-  note "Caddyfile installed for app.$base, api.$base, operator.$base and mcp.$base (tls: $tls)"
+  note "Caddyfile installed for app.$base, api.$base, operator.$base, mcp.$base and forms.$base (tls: $tls)"
 else
   systemctl enable --now caddy >/dev/null 2>&1
   note "Caddyfile unchanged"

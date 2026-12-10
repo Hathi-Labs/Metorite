@@ -177,6 +177,7 @@ __all__ = [
     "RUN_SPEND_DOOR",
     "SANDBOX_ADMIT_DOOR",
     "SANDBOX_RECORD_DOOR",
+    "TIER_WINDOWS_DOOR",
     "TRANSCRIBE_TIER",
     "WORKSPACE_CHOOSER_REQUIRED",
     "ConsoleBillingUnavailable",
@@ -194,6 +195,7 @@ __all__ = [
     "create_order_on_console",
     "decide_on_console",
     "embeddings_on_console",
+    "images_on_console",
     "invalidate",
     "invite_member_on_console",
     "is_wired",
@@ -207,6 +209,7 @@ __all__ = [
     "rename_org_on_console",
     "resolve_for_signin",
     "router_is_wired",
+    "router_tier_windows_on_console",
     "run_spend_on_console",
     "sandbox_admit_on_console",
     "sandbox_meter_credential",
@@ -2843,6 +2846,79 @@ async def chat_completion_on_console(
     return status, body
 
 
+# ── The tier window read (task 5883) ────────────────────────────────────────
+#
+# The box asks the Router for the live chat chain of each tier and the least
+# window over it. `acb_llm.model_limits` is the one reader, through
+# `acb_llm.routed.router_tier_windows`. The same credential as the chat hop
+# (`router_credential`), and no member: the answer names no organization.
+
+#: The Console door of the tier windows. The same text as
+#: ``customer_console.main.TIER_WINDOWS_DOOR``.
+TIER_WINDOWS_DOOR = "/v1/tiers/windows"
+
+#: A tier slug is short and plain, as the Console's `tier_catalog` writes it.
+_TIER_SLUG = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+
+
+def _tier_window_row(raw: Any) -> dict[str, Any] | None:
+    """One checked tier row, or None. A window must be a positive integer."""
+    if not isinstance(raw, dict):
+        return None
+    window = raw.get("context_window")
+    output = raw.get("max_output")
+    models = raw.get("models")
+    if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+        return None
+    if not (isinstance(output, int) and not isinstance(output, bool) and output > 0):
+        output = None
+    if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
+        models = []
+    unprofiled = raw.get("unprofiled")
+    if not isinstance(unprofiled, list) or not all(isinstance(m, str) for m in unprofiled):
+        unprofiled = []
+    return {
+        "context_window": window,
+        "max_output": output,
+        "models": list(models),
+        "partial": raw.get("partial") is True,
+        "unprofiled": list(unprofiled),
+    }
+
+
+async def router_tier_windows_on_console(
+    timeout: float = _HTTP_TIMEOUT_SECONDS,
+) -> dict[str, dict[str, Any]]:
+    """Read ``{tier: {context_window, max_output, models, partial, unprofiled}}``.
+
+    Raises :class:`ConsoleRouterUnavailable` on an unwired box, a transport
+    fault, or any status other than 200. A row with no positive window is
+    dropped. It sends the Router credential and no member, and it bills
+    nothing.
+    """
+    chosen = router_credential()
+    if chosen is None:
+        raise ConsoleRouterUnavailable("unwired")
+    _kind, key = chosen
+    status, body = await _post_deployment_door(
+        TIER_WINDOWS_DOOR, {}, unavailable=ConsoleRouterUnavailable,
+        key=key, timeout=timeout,
+    )
+    if status != 200:
+        raise ConsoleRouterUnavailable(f"HTTP {status}")
+    tiers = body.get("tiers")
+    if not isinstance(tiers, dict):
+        raise ConsoleRouterUnavailable("a body with no tiers map")
+    out: dict[str, dict[str, Any]] = {}
+    for tier, raw in tiers.items():
+        if not isinstance(tier, str) or not _TIER_SLUG.match(tier):
+            continue
+        row = _tier_window_row(raw)
+        if row is not None:
+            out[tier] = row
+    return out
+
+
 #: A decision is not a completion. The vendor states 70 to 500 ms end to end,
 #: and the caller holds a fallback path (§6A.14 adoption rule 3). So a slow
 #: decision should give up soon and let the caller take its old path. The
@@ -2991,6 +3067,98 @@ async def embeddings_on_console(
         async with client:
             response = await client.post(
                 f"{base}/v1/embeddings", headers=headers, json=payload
+            )
+    except Exception as exc:
+        raise ConsoleRouterUnavailable(str(exc)[:200]) from exc
+
+    status = response.status_code
+    if status >= 500 or status in (401, 408, 429):
+        raise ConsoleRouterUnavailable(f"HTTP {status}")
+
+    try:
+        body = response.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    return status, body
+
+
+#: The ONE tier that names a picture (`016_tier_task.sql` binds it to the
+#: `image` task). The door bills one unit for each picture that it returns.
+IMAGE_TIER = "tier-image"
+
+#: The Console's worst case for one picture (PR 4187 review P2-2). Its image
+#: door (``customer_console/main.py`` ``images_generations``) calls each step
+#: of its chain with ``"timeout": 120`` and ``"num_retries": 1``, so a step
+#: tries twice. A chain holds at most ``router.MAX_CHAIN_ATTEMPTS`` steps, 3.
+#: ``test_studio_logo.py`` reads the three numbers from the Console code.
+CONSOLE_IMAGE_STEPS = 3
+CONSOLE_IMAGE_TRIES_PER_STEP = 2
+CONSOLE_IMAGE_STEP_SECONDS = 120.0
+#: The bound of this client is LONGER than the Console's worst case, 3 x 2 x
+#: 120 s = 720 s, with 30 s for the door. A shorter bound gives up while the
+#: Console can still bill the picture, and a retry then bills a second one.
+IMAGES_TIMEOUT_SECONDS = (
+    CONSOLE_IMAGE_STEPS * CONSOLE_IMAGE_TRIES_PER_STEP * CONSOLE_IMAGE_STEP_SECONDS + 30.0)
+
+
+async def images_on_console(
+    payload: dict[str, Any],
+    *,
+    member: str | None = None,
+    #: Whether the gateway VERIFIED that member (H-73). A cap may key on it.
+    member_proven: bool = False,
+    agent: str | None = None,
+    module_slug: str | None = None,
+    run_id: str | None = None,
+    #: STU-J3b-2a: ``X-CC-Build`` as the caller sent it. Not parsed here.
+    build_id: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Console's ``POST /v1/images/generations`` door for a picture.
+
+    STU-LOGO (task 5588). ``payload`` is ``{"model": "tier-image", "prompt":
+    ..., "n": 1}``. The door refuses any other field (``extra="forbid"``), and
+    in particular a ``size``, so the caller sends none.
+
+    Returns the Console's ``(status_code, body)``, and raises
+    :class:`ConsoleRouterUnavailable` when no answer was produced. The line
+    between the two is the one :func:`embeddings_on_console` draws.
+
+    🔴 **The credential path is the chat client's, exactly.** The same
+    :func:`router_is_wired` gate, the same :func:`router_credential` pick and
+    the same :func:`_attribution_headers`. A second credential picker here
+    would be the second Console client this module forbids.
+
+    ⚠️ **THERE IS NO RETRY.** The Console CHARGES each picture that it
+    returns, so a blind retry of a request that succeeded bills twice.
+    """
+    if not router_is_wired():
+        raise ConsoleRouterUnavailable("unwired")
+
+    settings = get_settings()
+    base = settings.customer_console_url.strip().rstrip("/")
+    chosen = router_credential()
+    if chosen is None:  # pragma: no cover - `router_is_wired` guards above
+        raise ConsoleRouterUnavailable("unwired")
+    kind, key = chosen
+
+    # The same local refusal the chat and decide clients make.
+    _require_proven_member_on_deployment(kind, member, member_proven)
+
+    headers = {"Authorization": f"Bearer {key}"}
+    headers.update(
+        _attribution_headers(
+            member=member, agent=agent, module_slug=module_slug, run_id=run_id,
+            member_proven=member_proven, build_id=build_id,
+        )
+    )
+
+    try:
+        client = _new_http_client(IMAGES_TIMEOUT_SECONDS)
+        async with client:
+            response = await client.post(
+                f"{base}/v1/images/generations", headers=headers, json=payload
             )
     except Exception as exc:
         raise ConsoleRouterUnavailable(str(exc)[:200]) from exc

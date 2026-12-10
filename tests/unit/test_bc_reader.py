@@ -706,3 +706,25 @@ async def test_companies_in_odata_mode_reads_odata_only(fake):
     found = await reader.companies()
     assert found.mode == "odata"
     assert [s.path for s in fake.seen] == [f"/{INSTANCE}/ODataV4/Company"]
+
+
+async def test_bjain_port_1095_builds_each_request_url_on_1095():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"value": []})
+
+    reader = bc_client.BcClient(
+        _settings("https://bc01.office.lan:1095", bc_tls="verify"),
+        BcCredential(USER, KEY),
+        transport=httpx.MockTransport(handler),
+        sleep=Waits(),
+        jitter=lambda lo, hi: 1.0,
+    )
+    await reader.api_rows(FIRST, "customers")
+    await reader.odata_rows("SYNTHETIC", "CustomerLedgerEntries")
+    assert len(calls) == 2
+    for call in calls:
+        assert (call.url.host, call.url.port) == ("bc01.office.lan", 1095)
+        assert call.url.scheme == "https"

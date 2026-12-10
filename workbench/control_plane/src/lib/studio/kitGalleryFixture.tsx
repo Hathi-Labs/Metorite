@@ -75,7 +75,7 @@ export default function KitGallery() {
           ) : (
             <div className="flex flex-col gap-4">
               <PageHeader
-                title="Overview"
+                title="Visits this week"
                 description="The visits of this week."
                 actions={<Badge variant="outline">{added} added</Badge>}
               />
@@ -92,6 +92,7 @@ export default function KitGallery() {
                 </CardHeader>
                 <CardContent>
                   <DataTable
+                    filterable
                     pageSize={5}
                     columns={[
                       { key: "site", header: "Site" },

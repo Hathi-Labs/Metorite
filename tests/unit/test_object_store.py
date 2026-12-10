@@ -18,13 +18,16 @@ a missing key and delete against the real protocol.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import hashlib
 import io
 import json
 import os
 import re
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 from acb_common import get_settings
@@ -156,6 +159,229 @@ async def test_every_read_checks_the_tenant_before_any_call(cfg, org_a, monkeypa
     with pytest.raises(store.ObjectKeyRefused):
         await store.iter_chunks(theirs)  # refused at the call, before any status
     assert called == []
+
+
+class _Body:
+    """A stand-in for the open body of the store: it reads and counts closes."""
+
+    def __init__(self, data: bytes = b"abcdef", fail: bool = False) -> None:
+        self._data, self._fail, self.closes = io.BytesIO(data), fail, 0
+
+    def read(self, n: int) -> bytes:
+        if self._fail:
+            raise OSError("the store hung up")
+        return self._data.read(n)
+
+    def close(self) -> None:
+        self.closes += 1
+
+
+@pytest.fixture
+def opened(cfg, org_a, monkeypatch) -> list[_Body]:
+    """Each body that ``iter_chunks`` opens, with no store."""
+    bodies: list[_Body] = []
+
+    def _open(key: str, byte_range: Any) -> _Body:
+        bodies.append(_Body(fail=getattr(_open, "fail", False)))
+        return bodies[-1]
+
+    monkeypatch.setattr(store, "_sync_open", _open)
+    return bodies
+
+
+async def test_the_chunks_close_the_body_when_closed_before_the_first_read(opened) -> None:
+    """STU-FILE slice 4 review. An async generator that never starts never runs
+    its ``finally``, so an answer dropped before its first chunk left the body
+    of the store open. ``Chunks.aclose`` closes it before any read, once.
+    Mutation: make ``iter_chunks`` return an async generator again, and this
+    goes red."""
+    chunks = await store.iter_chunks(store.new_key("studio-files"))
+    assert isinstance(chunks, store.Chunks) and opened[0].closes == 0
+    await chunks.aclose()
+    await chunks.aclose()
+    assert opened[0].closes == 1 and chunks.closed
+    assert [c async for c in chunks] == []
+
+
+async def test_the_chunks_close_the_body_at_the_end_and_at_a_fault(opened) -> None:
+    chunks = await store.iter_chunks(store.new_key("studio-files"), chunk_size=4)
+    assert [c async for c in chunks] == [b"abcd", b"ef"]
+    assert opened[0].closes == 1
+    _open = store._sync_open
+    _open.fail = True  # type: ignore[attr-defined]
+    broken = await store.iter_chunks(store.new_key("studio-files"))
+    with pytest.raises(OSError):
+        await broken.__anext__()
+    assert opened[1].closes == 1 and broken.closed
+
+
+async def test_a_close_that_raises_is_logged_once_and_never_fails_the_stream(
+        opened, monkeypatch) -> None:
+    """A fault of the close at the end of a stream is logged and not raised, so
+    the iteration ends normally. The body closes once: no second close comes
+    from ``aclose`` or from the finalizer. Mutation: let the fault raise, or
+    close again on it, and this goes red."""
+    import gc
+
+    logged: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(store._log, "warning", lambda event, **kw: logged.append((event, kw)))
+    chunks = await store.iter_chunks(store.new_key("studio-files"), chunk_size=4)
+
+    def _fail_close() -> None:
+        opened[0].closes += 1
+        raise OSError("the socket is gone")
+
+    opened[0].close = _fail_close  # type: ignore[method-assign]
+    assert [c async for c in chunks] == [b"abcd", b"ef"]
+    await chunks.aclose()
+    del chunks
+    gc.collect()
+    assert opened[0].closes == 1
+    assert logged == [("object_store.close_failed", {"code": "OSError"})]
+
+
+async def test_a_cancel_during_a_slow_read_never_stops_the_event_loop(opened) -> None:
+    """The review of PR 4219. A close waits for the lock that a read in flight
+    holds. A client that leaves cancels the read, and the close must not run
+    on the event loop, because the gateway has one worker and each org would
+    wait. Mutation: call the close, or the finalizer, in ``aclose`` on a
+    cancel, and this goes red."""
+    import threading
+    import time
+
+    lock, reading, go_on = threading.Lock(), threading.Event(), threading.Event()
+    chunks = await store.iter_chunks(store.new_key("studio-files"))
+    body = opened[0]
+    on_loop = threading.get_ident()
+    closed_by: list[int] = []
+
+    def _read(n: int) -> bytes:
+        with lock:
+            reading.set()
+            go_on.wait(5)
+        return b""
+
+    def _close() -> None:
+        with lock:
+            closed_by.append(threading.get_ident())
+
+    body.read, body.close = _read, _close  # type: ignore[method-assign]
+    task = asyncio.create_task(chunks.__anext__())
+    while not reading.is_set():
+        await asyncio.sleep(0.01)
+    # A cancel, and a second one, as anyio repeats it.
+    began = time.monotonic()
+    task.cancel()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert time.monotonic() - began < 1.0
+    assert chunks.closed and closed_by == []
+    assert chunks.closing is not None and not chunks.closing.done()
+    go_on.set()
+    await asyncio.wait_for(chunks.closing, timeout=5)
+    assert len(closed_by) == 1 and closed_by[0] != on_loop
+
+
+class _Stall:
+    """A store that does not answer: each call waits until :meth:`free`."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self._go_on, self._lock, self.started = threading.Event(), threading.Lock(), 0
+
+    def __call__(self, *_args: Any) -> Any:
+        with self._lock:
+            self.started += 1
+        self._go_on.wait(10)
+        return b""
+
+    def free(self) -> None:
+        self._go_on.set()
+
+
+def _stalled_call(op: str, stall: _Stall, monkeypatch) -> Any:
+    """One coroutine of the seam that waits for a store that stalls."""
+    key = f"{ORG_A}/studio-files/{uuid.uuid4().hex}"
+    body = _Body()
+    body.read = stall  # type: ignore[method-assign]
+    if op == "close":
+        body.close = stall  # type: ignore[method-assign]
+    chunks = store.Chunks(body, 4)
+    for name in ("open", "put_bytes", "get", "head", "delete"):
+        monkeypatch.setattr(store, f"_sync_{name}", stall)
+    return {"open": lambda: store.iter_chunks(key), "read": chunks.__anext__,
+            "close": chunks.aclose, "put": lambda: store.put_bytes("studio-files", b"x"),
+            "get": lambda: store.get_bytes(key), "head": lambda: store.head(key),
+            "delete": lambda: store.delete(key)}[op]()
+
+
+@pytest.mark.parametrize("op", ["open", "read", "close", "put", "get", "head", "delete"])
+async def test_a_stalled_store_never_holds_the_default_thread_pool(
+        cfg, org_a, monkeypatch, op) -> None:
+    """STU-FILE slice 2, from the review of PR 4219. A store that does not
+    answer holds a thread for up to 60 s. In the default pool of asyncio (6
+    threads on the production box), a few such calls stop each other
+    ``to_thread`` call of the gateway. The default pool of this test holds 2
+    threads, and 3 calls stall. Mutation: run the calls of the seam in the
+    default pool again, and each case goes red."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    default = ThreadPoolExecutor(max_workers=2)
+    asyncio.get_running_loop().set_default_executor(default)
+    stall = _Stall()
+    calls = [asyncio.ensure_future(_stalled_call(op, stall, monkeypatch)) for _ in range(3)]
+    try:
+        while stall.started < 2:
+            await asyncio.sleep(0.01)
+        assert await asyncio.wait_for(asyncio.to_thread(len, "abc"), timeout=2) == 3
+        # The clients leave. Each close of a stream waits in a thread too.
+        for call in calls:
+            call.cancel()
+        await asyncio.sleep(0)
+        assert await asyncio.wait_for(asyncio.to_thread(len, "abcd"), timeout=2) == 4
+    finally:
+        stall.free()
+        await asyncio.gather(*calls, return_exceptions=True)
+        default.shutdown(wait=False)
+
+
+def test_the_seam_uses_its_own_thread_pool_only() -> None:
+    """Each thread of the seam comes from ``_POOL``, and that pool is bounded.
+    Mutation: one ``asyncio.to_thread`` in the seam, or ``run_in_executor``
+    with None, and this goes red."""
+    import ast
+
+    tree = ast.parse(_SEAM.read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute)]
+    assert [n for n in calls if n.func.attr == "to_thread"] == []
+    pools = [ast.unparse(n.args[0]) for n in calls if n.func.attr == "run_in_executor"]
+    assert pools == ["_POOL"]
+    assert store._POOL._max_workers == store.POOL_THREADS == 12
+
+
+async def test_a_call_of_the_seam_keeps_the_context_of_its_caller(cfg, org_a, monkeypatch) -> None:
+    """``run_in_executor`` copies no context, and ``asyncio.to_thread`` did. So
+    a log line of a store fault keeps the ids that the request bound."""
+    import contextvars
+
+    mark: contextvars.ContextVar[str] = contextvars.ContextVar("mark", default="")
+    mark.set("request 7")
+    monkeypatch.setattr(store, "_sync_head", lambda key: mark.get())
+    assert await store.head(store.new_key("studio-files")) == "request 7"
+
+
+async def test_the_chunks_close_the_body_when_dropped_unread(opened) -> None:
+    import gc
+
+    chunks = await store.iter_chunks(store.new_key("studio-files"))
+    del chunks
+    gc.collect()
+    assert opened[0].closes == 1
 
 
 # ── The flag and the sign-in rules ─────────────────────────────────────────
@@ -423,6 +649,21 @@ class TestRoundTrip:
         assert put.size == big.stat().st_size
         got = b"".join([c async for c in await store.iter_chunks(put.key)])
         assert got == big.read_bytes()
+        await store.delete(put.key)
+
+    async def test_a_studio_upload_round_trips_with_its_digest(self, org_a) -> None:
+        """STU-FILE Q1 and Q7. An upload puts under the slug ``studio-files``,
+        with the key shape that the CHECK of migration 673 holds, and the serve
+        route streams it back in chunks, byte for byte."""
+        data = os.urandom(300 * 1024)
+        put = await store.put_bytes("studio-files", data, content_type="image/png")
+        assert re.fullmatch(rf"{ORG_A}/studio-files/[0-9a-f]{{32}}", put.key)
+        assert put.sha256 == hashlib.sha256(data).hexdigest()
+        chunks = [c async for c in await store.iter_chunks(put.key, organization_id=ORG_A,
+                                                           chunk_size=64 * 1024)]
+        assert b"".join(chunks) == data and len(chunks) == 5
+        meta = await store.head(put.key)
+        assert meta is not None and meta.content_type == "image/png" and meta.size == len(data)
         await store.delete(put.key)
 
     async def test_another_tenant_cannot_read_a_key(self, org_a) -> None:

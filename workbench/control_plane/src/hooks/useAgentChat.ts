@@ -25,6 +25,7 @@ import {
   releaseLoading,
   setSessionAgent,
   dispatchRun,
+  approvalsMoved,
   noteCardEvent,
   noteRunMoved,
   clearCardLog,
@@ -41,12 +42,13 @@ import {
 import { foldFailedTurns, isFailedTurn } from "@/lib/chatRunFailed";
 import { isLivePhase, isRestingPhase, restConfirmed, serverHoldsRun, type RunStatus } from "@/lib/runStatus";
 import { phaseWordOf, QUIET_STEP_WORDS, stepOfMessage } from "@/lib/runStep";
-import { fetchMessagesFromDb } from "@/lib/sessions";
+import { fetchMessagesFromDb, onSaveRefused, saveBlockedBy, unblockSave } from "@/lib/sessions";
 import { planReplay, rejectFor, replayIdOf } from "@/lib/runReplay";
 import { mergePolledRows, placeReplayRows } from "@/lib/chatOrder";
 import { REPLAY_OPEN, RUN_RESUMED_FRAME, attachPickOf, replayEndAfter, type ReplayEnd } from "@/lib/chatResume";
 import type { ChatMessage, ToolEvent } from "@/lib/chatStore";
-import { QUESTION_MOVED } from "@/lib/cardReplay";
+import { APPROVAL_MOVED, QUESTION_MOVED } from "@/lib/cardReplay";
+import { turnPlaceOf } from "@/lib/cardSlots";
 import { activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
 import { emitAgentEvent } from "@/lib/agentEvents";
 import { noteToolEnd, noteToolStart } from "@/lib/assistantWrites";
@@ -56,11 +58,16 @@ import { applyStreamEvent, applySubAgentEvent, nanoid, parseReasoning, PROGRESS_
 import { STEP_NARRATION_EVENT } from "@/lib/stepNarration";
 import { isInterruptedReply } from "@/lib/chatInterrupted";
 import {
+  CHAT_SYNC_REFUSAL_ID,
   RUN_CAP_NOTICE_ID,
+  clearSyncRefusal,
+  refusalViewOf,
+  refusedTurnOf,
   settleFailedTurn,
+  showSyncRefusal,
   type SessionRefusedHandler,
 } from "@/lib/chatTurnFailure";
-import { ChatRunError } from "@/lib/runErrors";
+import { ChatRunError, refusalShowsRow, roomCheckRetryAfter } from "@/lib/runErrors";
 import {
   holdForUpdate,
   idleAfterStaleRecovery,
@@ -126,6 +133,9 @@ const HITL_CONTROL_EVENTS = new Set([
   // off the message so it neither draws a raw-JSON fold nor is saved.
   "frontend_tool",
 ]);
+
+/** The events of a question card (ASK-1b): each carries its place in the reply. */
+const QUESTION_EVENTS: ReadonlySet<string> = new Set(["elicitation_requested", "user_input_requested"]);
 
 /**
  * The server opened a page (`show_in_app`, WS-62 CF-3). The live loop emits
@@ -310,6 +320,9 @@ interface UseAgentChatReturn {
   outage: boolean;
   /** The "Metorite is updating" notice's Retry: try the held sends now. */
   retryHeld: () => void;
+  /** Retry a refused request by its card id (task 5635). False when the
+   *  card is no refusal, so the chat's one retry path takes it. */
+  retryRefused: (cardId: string) => boolean;
   /** The ONE run state (`lib/runStatus.ts`). Every run indicator reads it. */
   run: RunStatus;
 }
@@ -394,6 +407,10 @@ export function useAgentChat({
     },
     [threadId],
   );
+
+  // The Retry of a refused request (task 5635). Set below, after
+  // `sendMessage`, and read by the one automatic retry of a 503.
+  const retryRefusedRef = useRef<((cardId: string) => boolean) | null>(null);
 
   const sendMessage = useCallback(
     async (content: string, opts?: SendOptions) => {
@@ -574,6 +591,8 @@ export function useAgentChat({
       // The HTTP status of a refused request, so the failure below can tell a
       // refused SESSION from a failed turn. Null for an error inside a stream.
       let failedStatus: number | null = null;
+      // The Retry-After of that refusal, if it named one (task 5635).
+      let failedRetryAfter: string | null = null;
       // Did any response arrive? With none, the app never took the send.
       let gotResponse = false;
       // The run cap refused the send (WS-51 D-3): the turn left the thread.
@@ -681,9 +700,12 @@ export function useAgentChat({
           }),
         });
         gotResponse = true;
+        // Only a room-check 503 names its wait here (task 5635). The deploy
+        // page and `db_busy` send a Retry-After too, and stay an app update.
+        const resRetryAfter = roomCheckRetryAfter(res.headers);
         // Only a 429 can be the run cap, and an update outage is no answer.
         // Any other answer confirms the turn.
-        if (res.status !== 429 && !isUpdateOutage({ status: res.status, gotResponse: true })) confirmTurn();
+        if (res.status !== 429 && !isUpdateOutage({ status: res.status, gotResponse: true, retryAfter: resRetryAfter })) confirmTurn();
         // A stream, or a 202 that steered the words into a live run.
         // A stream: the server took the turn. A 202 is settled below, by
         // what the server did with it.
@@ -706,7 +728,7 @@ export function useAgentChat({
           const accepted = res.status !== 202 && res.ok && !!res.body;
           // The app is updating: the gateway never saw the edit. Hold it,
           // target and answer included, and change nothing in the thread.
-          if (!accepted && isUpdateOutage({ status: res.status, gotResponse: true })) {
+          if (!accepted && isUpdateOutage({ status: res.status, gotResponse: true, retryAfter: resRetryAfter })) {
             if (getSessionState(threadId).abortController === controller) {
               setSessionState(threadId, (prev) => ({ ...prev, isLoading: false, abortController: null }));
             }
@@ -764,6 +786,7 @@ export function useAgentChat({
         if (!res.ok || !res.body) {
           const text = await res.text().catch(() => `status ${res.status}`);
           failedStatus = res.status;
+          failedRetryAfter = resRetryAfter;
           throw new Error(text);
         }
 
@@ -857,9 +880,13 @@ export function useAgentChat({
                 break;
               case "custom": {
                 const evtName = String(evt.name ?? "");
+                // ASK-1b: a question card stands where it was asked.
+                const place = QUESTION_EVENTS.has(evtName)
+                  ? turnPlaceOf(getSessionState(threadId).messages.find((x) => x.id === assistantId))
+                  : undefined;
                 // A chat that mounts again draws the card of the run again.
-                noteCardEvent(threadId, evtName, evt.value ?? evt.data);
-                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId });
+                noteCardEvent(threadId, evtName, evt.value ?? evt.data, place);
+                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId, place });
                 if ((evtName === "artifact_created" || evtName === "artifact_updated") && onArtifactRef.current) {
                   const data = (evt.value ?? evt.data) as Record<string, unknown> | undefined;
                   onArtifactRef.current({
@@ -962,7 +989,7 @@ export function useAgentChat({
           if (getSessionState(threadId).abortController === controller) {
             setSessionState(threadId, (prev) => ({ ...prev, isLoading: false, abortController: null }));
           }
-          if (isUpdateOutage({ status: failedStatus, gotResponse, err })) holdEdit(!!opts?.fromHold);
+          if (isUpdateOutage({ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter })) holdEdit(!!opts?.fromHold);
           else answerEdit({ ok: false, reason: EDIT_UNSENT });
           return;
         }
@@ -979,7 +1006,7 @@ export function useAgentChat({
         // The app is updating: the gateway did not take this send. Hold it
         // once, show ONE notice, and send it when the gateway is back. The
         // composer stays live (lib/chatRecovery.ts, incident 2026-10-09).
-        if (isUpdateOutage({ status: failedStatus, gotResponse, err })) {
+        if (isUpdateOutage({ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter })) {
           setSessionState(threadId, (prev) => ({
             ...prev,
             messages: prev.messages.filter((m) => m.id !== assistantId),
@@ -1054,6 +1081,10 @@ export function useAgentChat({
           onRunCapped: opts?.cardAnswer || !onRunCappedRef.current
             ? undefined
             : (words: string) => onRunCappedRef.current?.(words, opts?.typed === true),
+          // Task 5635: a 503 with a Retry-After goes again ONCE, after that
+          // wait. Its card shows while it waits. A 403 never goes again.
+          retryAfter: failedRetryAfter,
+          autoRetry: (cardId: string) => { retryRefusedRef.current?.(cardId); },
         });
         capped = outcome === "capped";
         settleSend("refused");
@@ -1094,6 +1125,46 @@ export function useAgentChat({
 
   // The held sends of an app update go out through the latest sender.
   useEffect(() => { registerSender(threadId, sendMessage); }, [threadId, sendMessage]);
+
+  // ── Retry of a refused request (task 5635) ─────────────────────────────
+  // A refused turn goes again as the SAME turn: its bubble and its id stay,
+  // so the server saves no second row (the held-send path, `heldId`). The
+  // row of a refused load or save goes, and the save line sends again.
+  // Returns false for a card that is not a refusal, so the caller uses the
+  // chat's one retry path (`lib/chatRetry.ts`).
+  const retryRefused = useCallback((cardId: string): boolean => {
+    const st = getSessionState(threadId);
+    if (cardId === CHAT_SYNC_REFUSAL_ID) {
+      unblockSave(threadId);
+      clearSyncRefusal(threadId);
+      return true;
+    }
+    const plan = refusedTurnOf(st.messages, cardId);
+    if (!plan) return false;
+    setSessionState(threadId, (prev) => ({
+      ...prev,
+      error: null,
+      messages: prev.messages.filter((m) => m.id !== cardId),
+    }));
+    void sendMessage(plan.content, { heldId: plan.turnId });
+    return true;
+  }, [threadId, sendMessage]);
+  useEffect(() => { retryRefusedRef.current = retryRefused; }, [retryRefused]);
+
+  // A save or a load of this thread that the server refused shows its row
+  // (task 5635). A refused load may go again once, after its Retry-After:
+  // the poll below asks at that time. A save that worked clears the row.
+  useEffect(() => {
+    // A save that a refusal blocked while this chat was not mounted emitted
+    // to nobody. Show its row now, so the member gets Retry (task 5635).
+    const blocked = saveBlockedBy(threadId);
+    if (blocked) showSyncRefusal(threadId, blocked, { autoRetry: false });
+    return onSaveRefused((r) => {
+      if (r.sessionId !== threadId) return;
+      if (r.status < 300) clearSyncRefusal(threadId);
+      else showSyncRefusal(threadId, r, { autoRetry: !!r.load });
+    });
+  }, [threadId]);
   // The nav's run badge names the app of a run by its agent (WS-51 S1).
   useEffect(() => { setSessionAgent(threadId, agentName); }, [threadId, agentName]);
   const retryHeld = useCallback(() => { void retryHeldNow(threadId); }, [threadId]);
@@ -1444,9 +1515,15 @@ export function useAgentChat({
                 // ElicitationCard via the subscriber and are NOT stored as
                 // displayable customEvents (no duplicate "Interactive view").
                 const evtName = String(evt.name ?? "");
+                // ASK-1b: a question card stands where it was asked. The place
+                // comes from the copy that the replay builds, never from the
+                // saved reply, which may hold what came after the question.
+                const place = QUESTION_EVENTS.has(evtName)
+                  ? turnPlaceOf(shadow ?? getSessionState(threadId).messages.find((x) => x.id === lastId))
+                  : undefined;
                 // A chat that mounts again draws the card of the run again.
-                noteCardEvent(threadId, evtName, evt.value ?? evt.data);
-                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId });
+                noteCardEvent(threadId, evtName, evt.value ?? evt.data, place);
+                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId, place });
                 if ((evtName === "artifact_created" || evtName === "artifact_updated") && onArtifactRef.current) {
                   const data = (evt.value ?? evt.data) as Record<string, unknown> | undefined;
                   onArtifactRef.current({
@@ -1533,6 +1610,9 @@ export function useAgentChat({
             {
               const moved = noteRunMoved(threadId, String(evt.type ?? ""));
               if (moved.length) emitAgentEvent("onCustomEvent", { name: QUESTION_MOVED, value: { request_ids: moved }, threadId });
+              // The same for an approval card, in a replay only.
+              const approvals = approvalsMoved(threadId, String(evt.type ?? ""));
+              if (approvals.length) emitAgentEvent("onCustomEvent", { name: APPROVAL_MOVED, value: { request_ids: approvals }, threadId });
             }
             if (evt.type !== "done" && evt.type !== "error") noteEvent();
         }
@@ -1809,6 +1889,13 @@ export function useAgentChat({
       // Regardless, still poll so we don't miss messages.
     }
 
+    // A refused load or save shows its row, and nothing polls in silence
+    // behind it (task 5635). Only the member's Retry, or the one automatic
+    // retry of a 503, asks again.
+    const refusalRow = messages.find((m) => m.id === CHAT_SYNC_REFUSAL_ID);
+    const refusal = refusalRow ? refusalViewOf(refusalRow) : null;
+    if (refusalRow && !refusal?.retryAt) return;
+
     let cancelled = false;
     let pollTimer: ReturnType<typeof setTimeout>;
 
@@ -1856,7 +1943,21 @@ export function useAgentChat({
         );
         // A failed poll used to end the polling for good, and a recovery
         // then stayed "Reconnecting…" with a Stop button until a reload.
+        // A 403, a room-check 503 or another 5xx shows its row and
+        // stops here (task 5635): the poll asked again every 10 s in silence.
+        // An app update (502, 504, a bare 503) keeps the poll alive, so the
+        // recovery fallback can fire, and the shell's outage notice shows.
+        const pollRetryAfter = res.ok ? null : roomCheckRetryAfter(res.headers);
+        const refusedPoll = !res.ok && refusalShowsRow(res.status, pollRetryAfter);
+        if (refusedPoll) {
+          const text = await res.text().catch(() => "");
+          showSyncRefusal(threadId, { status: res.status, text, retryAfter: pollRetryAfter }, { autoRetry: true });
+          return;
+        }
         if (!res.ok) { pollAgain(10000); return; }
+        // A load that works says nothing about a blocked save line: its row
+        // stays until Retry, so the line never stops in silence (task 5635).
+        if (!saveBlockedBy(threadId)) clearSyncRefusal(threadId);
         // The gateway serves this endpoint in camelCase (chat.py
         // _render_message) and always has. This mapper read snake_case, so
         // every recovery poll rebuilt messages with an empty tool timeline, no
@@ -1995,7 +2096,8 @@ export function useAgentChat({
     // let the poll function dynamically adjust based on recovering/incomplete state.
     const hasMessages = messages.length > 0;
     const initialInterval = hasMessages ? 2000 : 30000;
-    pollTimer = setTimeout(poll, initialInterval);
+    // The one automatic retry of a 503 waits for its Retry-After.
+    pollTimer = setTimeout(poll, refusal?.retryAt ? Math.max(0, refusal.retryAt - Date.now()) : initialInterval);
 
     return () => { cancelled = true; clearTimeout(pollTimer); };
   }, [threadId, messages, isLoading]);
@@ -2006,7 +2108,7 @@ export function useAgentChat({
 
   return {
     messages, isLoading, error, sendMessage, steerMessage, clearMessages, stopGeneration, setMessages,
-    recovering, runStatus, outage, retryHeld, run: sessionState.run,
+    recovering, runStatus, outage, retryHeld, retryRefused, run: sessionState.run,
     stopping: !!sessionState.stopping, stopError: sessionState.stopError ?? null,
   };
 }

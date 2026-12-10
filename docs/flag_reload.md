@@ -1584,6 +1584,21 @@ org, and the default is empty. Its one reader is
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
+Studio record (`ai_studio_rows/STU-FILE.md`). For each listed org, a member who
+may write the object sends the bytes to
+`POST /studio/packages/{id}/objects/{name}/files`. `*` lists every org, and the
+default is empty. Empty means the route answers 404 with no session and no read
+of the body. Its one reader is
+`gateway.routes.studio.flags.file_upload_allowed`, and each request asks it.
+
+The route also needs `STUDIO_ORGS` and the object store. With
+`OBJECT_STORE_ENABLED` off, it answers 503 `files_off`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`). Do not flip it
+before the bucket of MT-1g-2 exists and the sweep of removed files runs. The
+switch of that sweep is `STUDIO_FILE_SWEEP_ENABLED` (task 5773). It does not
+reload, and only a restart changes it.
+
 `STUDIO_FOLDER_ORGS` opens the draft of a Studio app as a folder
 (`ai_studio.md` §6.5, ONE-3). For each listed org, the owner of a draft reads it
 with `GET /studio/packages/{id}/tree` and saves it with `PUT` on the same path.
@@ -1642,6 +1657,17 @@ default is empty. Its one reader is `gateway.routes.studio.flags.logic_allowed`,
 and each request asks it. The registry of modules ships empty, so the flag opens
 nothing until a module registers. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_LOGO_ORGS` opens the logo of a Studio app (`ai_studio.md` §14,
+STU-LOGO, task 5588). For each listed org, the owner makes a logo or uploads
+one. Each new logo costs one picture. `*` lists every org, and the default is
+empty. Empty means that each logo route answers 404, and the run drops the
+`studio-logo` pack and its tool. The shell read then says `studio_logo: false`,
+so the bar of the Studio IDE shows no logo menu.
+
+Its one reader is `gateway.routes.studio.flags.logo_allowed`, which also needs
+`STUDIO_ORGS`. Each request and each run ask it. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
 catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,

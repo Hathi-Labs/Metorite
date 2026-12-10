@@ -19,13 +19,15 @@
  */
 
 import { QUESTION_RESOLVED, questionResolvedFold } from "./typedAnswer";
-import type { CardKept } from "./cardSlots";
+import type { CardKept, TurnPlace } from "./cardSlots";
 
 /** One entry of the log. `moved`: the run sent an event after it. */
 export interface CardLogEntry {
   name: string;
   value: unknown;
   moved?: boolean;
+  /** ASK-1b: where the card stands in its reply (`turnPlaceOf`). */
+  place?: TurnPlace;
 }
 
 /** The log entry of an answer the member sent. */
@@ -47,6 +49,8 @@ export interface CardRedraw {
   declined?: boolean;
   /** Task 5538: the place and the picks of the answer. */
   kept?: CardKept;
+  /** ASK-1b: where the card stands in its reply. */
+  place?: TurnPlace;
 }
 
 const KIND_OF: Record<string, CardKind> = {
@@ -73,6 +77,7 @@ export function planCardRedraw(log: readonly CardLogEntry[]): CardRedraw[] {
         kind, requestId: id, value: e.value,
         // A question the run moved past is answered, here or elsewhere.
         waiting: !(kind !== "confirmation" && e.moved),
+        ...(e.place ? { place: e.place } : {}),
       });
       continue;
     }
@@ -150,9 +155,14 @@ export function missingWaitingCards(
  */
 export const QUESTION_MOVED = "question_moved";
 
+/** The same signal for an approval card. Only the replay of a run sends it. */
+export const APPROVAL_MOVED = "approval_moved";
+
 /**
- * The questions that the chat settles as answered, of those the run moved
- * past (owner report, 2026-12-10). A card answered before ASK-1 has no
+ * The cards that the chat settles as answered, of those the run moved
+ * past (owner report, 2026-12-10). An approval card takes the same rule
+ * (ASK-1b, chat 20951cdb): only the server's list closes it, and it closes
+ * with no answer sent. A card answered before ASK-1 has no
  * `question_resolved` in its stream, so an attach after a reload drew it as
  * waiting at the foot of a later turn. The server's row is the truth: a
  * question the server's REAL list does not hold no longer waits. A parked

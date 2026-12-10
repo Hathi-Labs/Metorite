@@ -6629,7 +6629,7 @@ async def studio_record_delete(
 #: The client limit of the call. The door waits 30 s (``door_op.TIMEOUT_S``).
 APP_READ_TIMEOUT = 35.0
 #: The most characters of the wrapped answer. A longer answer gives a refusal.
-MAX_APP_READ_CHARS = 24_000
+MAX_APP_READ_CHARS = 56_000
 
 #: The sentence of a 423. A package cannot import the gateway, so
 #: ``test_studio_app_read.py`` reads this copy against ``invoke.PAUSED_TEXT``.
@@ -12062,6 +12062,60 @@ async def studio_check_look(package_id: str, audience: str | None = None) -> dic
 STUDIO_LOOK_TOOLS = (studio_check_look,)
 
 
+# ── The logo of an app (STU-LOGO, task 5588) ─────────────────────────────────
+
+_LOGO_NO_ID = "The package id must be a UUID. Use the package_id that studio_save gave."
+_LOGO_NOT_YOURS = ("No package of yours has this id, or AI Studio is not open for this "
+                   "organization.")
+_LOGO_MAYBE = ("The logo may have been made. Open the app to see it before you ask again, "
+               "because each logo is charged.")
+_LOGO_HINT = "The hint is text of at most 200 characters."
+_LOGO_DONE = ("The app has its logo. The logo does not change the hash of the draft, so the "
+              "plan card and the next save still count. Do not name the tool to the member.")
+_LOGO_FAILED = "The logo could not be made now. Try again in a moment."
+_LOGO_MAX_HINT = 200
+
+
+@annotate(read_only=False, idempotent=False, open_world=False)
+async def studio_logo(package_id: str, hint: str = "") -> dict[str, Any]:
+    """Make the logo of one app of the member, once, with the picture service.
+
+    Send the package id, and an optional hint of at most 200 characters, such
+    as "use a blue basket". The picture follows the house style: flat,
+    geometric, a rounded square, no text, on-brand colours. It replaces the
+    old logo, and the Console charges each picture. Call it once after the
+    plan is approved, and again only when the member asks for a new one.
+    """
+    pid = _skill_path(package_id)
+    if pid is None:
+        return _refusal(_LOGO_NO_ID)
+    if not isinstance(hint, str) or len(hint) > _LOGO_MAX_HINT:
+        return _refusal(_LOGO_HINT)
+    try:
+        # The path is a literal, so the chat-parity fence reads the route.
+        reply = await _send("POST", f"/studio/packages/{pid}/logo", {"hint": hint.strip()},
+                            "make", _LOGO_MAYBE, timeout=150.0, via=ACTOR_VIA)
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if reply.status == 404:
+        return _refusal(_LOGO_NOT_YOURS, status=404)
+    if not reply.ok:
+        detail = _detail(reply)
+        message = detail.get("message") if isinstance(detail, dict) else None
+        text = message if isinstance(message, str) and message else _LOGO_FAILED
+        return _refusal(_clip(text, 200), status=reply.status, code=_code(reply))
+    data = reply.data if isinstance(reply.data, dict) else {}
+    return _result(True, [], [], package_id=pid, logo=_tag(data.get("logo"), 12),
+                   manifest_hash=_tag(data.get("manifest_hash"), 80), note=_LOGO_DONE)
+
+
+#: The one tool of the dark pack ``studio-logo`` (STU-LOGO).
+STUDIO_LOGO_TOOLS = (studio_logo,)
+#: The names of :data:`STUDIO_LOGO_TOOLS`, the one list. The run drops them while the org is
+#: off ``STUDIO_LOGO_ORGS`` (``_tool_injection._drop_studio_logo_unless_on``, STU-LAND).
+STUDIO_LOGO_NAMES = frozenset({"studio_logo"})
+
+
 #: The eight tools, in the order of the skill family ``studio``.
 STUDIO_TOOLS = (
     studio_describe,
@@ -12100,6 +12154,8 @@ __all__ = [
     "STUDIO_APPROVAL_TOOLS",
     "STUDIO_CODE_NAMES",
     "STUDIO_CODE_TOOLS",
+    "STUDIO_LOGO_NAMES",
+    "STUDIO_LOGO_TOOLS",
     "STUDIO_LOOK_TOOLS",
     "STUDIO_PACKAGE_TOOLS",
     "STUDIO_RECORD_TOOLS",
@@ -12138,6 +12194,7 @@ __all__ = [
     "studio_interview",
     "studio_list_actions",
     "studio_list_approvals",
+    "studio_logo",
     "studio_outline",
     "studio_package_get",
     "studio_patch",

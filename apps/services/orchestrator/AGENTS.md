@@ -367,6 +367,9 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
 The executor puts `acb_llm.prompt_cache.CACHE_BREAK` between the stable prefix and
 the dynamic memory. **Never put per-request or per-turn content before the
 sentinel.** A cache hit needs byte-stability before it.
+**The text after it, and each earlier message, stay the same in every step of one
+turn.** The last message holds a mark too (task 4962), so a change there makes the
+next step pay for the whole turn again.
 
 ### Injected tools
 - `_inject_agent_tools()` gives every loaded agent the cross-cutting tools of `acb_skills`, so no agent repo declares them.

@@ -51,6 +51,9 @@ router:
     changes after the save refuses the publish, the resume and the next
     PATCH, and pause and close still work. The list is the list of the
     caller's org only.
+18. The look (WF-1a, task 5891, migration 679): a save, a PATCH and a clear of
+    ``design``, the CHECK of the column, the preview of unsaved edits that
+    stores nothing, and the logo of the caller's org only.
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
@@ -58,6 +61,7 @@ is not a pass.
 
 from __future__ import annotations
 
+import base64
 import json
 import uuid
 from pathlib import Path
@@ -460,6 +464,7 @@ async def test_the_flag_off_is_404_on_every_route_before_403_and_422(ns, monkeyp
         ("GET", "/forms?status=nope", None),
         ("GET", "/forms/targets", None),
         ("POST", "/forms", {"bad": True}),
+        ("POST", "/forms/preview", {"bad": True}),
         ("GET", f"/forms/{fid}", None),
         ("PATCH", f"/forms/{fid}", {"name": ""}),
         ("POST", f"/forms/{fid}/publish", None),
@@ -846,6 +851,27 @@ async def test_the_submissions_read_newest_first_in_this_org_only(ns) -> None:
     assert listed[0]["submissions_7d"] == 3
 
 
+@_DB_GATE
+async def test_the_detail_read_adds_answers_and_whole_form_counts_for_this_org_only(ns) -> None:
+    form = await _live(ns, ns.org_a)
+    other = await _live(ns, ns.org_b)
+    for tag, org, fid in (("fair", ns.org_a, form["id"]), ("fair", ns.org_a, form["id"]),
+                          (None, ns.org_a, form["id"]), ("fair", ns.org_b, other["id"])):
+        _exec(ns, "INSERT INTO crm_form_submissions (organization_id, form_id, outcome, tag, "
+                  "page_url, answers) VALUES (CAST(:o AS uuid), CAST(:f AS uuid), 'created', :t, "
+                  "'https://shop.example/a', CAST(:a AS jsonb))",
+              o=org, f=fid, t=tag, a=json.dumps({"f1": "Rohan"}))
+    plain = (await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions")).json()
+    assert "answers" not in plain["items"][0] and "counts" not in plain
+    res = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions?detail=1")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["items"][0]["answers"] == {"f1": "Rohan"}
+    assert body["items"][0]["page_url"] == "https://shop.example/a"
+    assert body["counts"] == {"total": 3, "by_tag": [{"tag": "fair", "count": 2},
+                                                      {"tag": None, "count": 1}]}
+
+
 # ── 11. The source CHECK ────────────────────────────────────────────────────
 
 
@@ -888,7 +914,7 @@ class TestTheEmbed:
         assert out["hosted_url"] == url
         assert out["script_snippet"] == (
             f'<script src="{_BASE}/f/embed.js" data-form="{token}" async></script>')
-        assert f'src="{url}"' in out["iframe_snippet"] and 'height="' in out["iframe_snippet"]
+        assert f'src="{url}?embed=1"' in out["iframe_snippet"] and 'height="' in out["iframe_snippet"]
         assert out["links"] == [{"tag": None, "url": url},
                                 {"tag": "website", "url": f"{url}?tag=website"},
                                 {"tag": "stall", "url": f"{url}?tag=stall"}]
@@ -1049,3 +1075,85 @@ class TestThePicklist:
         free = {**field, "maps_to": {"target_id": "lead", "field_key": "industry"}}
         res = await _call(ns, _rep(ns.org_a), "POST", "/forms", _body(fields=[free]))
         assert res.status_code == 201, res.text
+
+
+# ── 18. The look (WF-1a, task 5891) ─────────────────────────────────────────
+
+#: The first bytes of a PNG of 64 by 32, which is all that the probe reads.
+_PNG_URI = "data:image/png;base64," + base64.b64encode(
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x40\x00\x00\x00\x20\x08\x06" + b"\x00" * 64
+).decode()
+
+
+@_DB_GATE
+class TestTheDesign:
+
+    async def test_a_save_a_patch_and_a_clear(self, ns) -> None:
+        rep = _rep(ns.org_a)
+        look = {"headline": "Get a quote", "look": "bold", "color": "#1A7F5A", "columns": 2}
+        form = await _draft(ns, ns.org_a, design=look)
+        want = {**look, "color": "#1a7f5a"}
+        assert form["design"] == want
+        got = (await _call(ns, rep, "GET", f"/forms/{form['id']}")).json()
+        assert got["design"] == want
+        # A change of another key keeps the look.
+        res = await _call(ns, rep, "PATCH", f"/forms/{form['id']}", {"version": 1, "name": "Two"})
+        assert (res.status_code, res.json()["design"]) == (200, want), res.text
+        res = await _call(ns, rep, "PATCH", f"/forms/{form['id']}",
+                          {"version": 2, "design": {"color": "red"}})
+        assert res.status_code == 422, res.text
+        assert (await _call(ns, rep, "GET", f"/forms/{form['id']}")).json()["version"] == 2
+        version = 2
+        for clear in ({}, None):
+            res = await _call(ns, rep, "PATCH", f"/forms/{form['id']}",
+                              {"version": version, "design": clear})
+            assert (res.status_code, res.json()["design"]) == (200, {}), res.text
+            version = res.json()["version"]
+
+    async def test_an_old_insert_gets_the_plain_page_and_the_check_holds(self, ns) -> None:
+        form = await _draft(ns, ns.org_a)
+        assert form["design"] == {}
+        _exec(ns, "INSERT INTO crm_forms (organization_id, name, owner_rule, thank_you, "
+                  "created_by) VALUES (CAST(:o AS uuid), 'Old', "
+                  "CAST(:r AS jsonb), CAST(:t AS jsonb), 'a@b.test')", o=ns.org_a,
+              r='{"kind":"member","email":"a@b.test"}', t='{"kind":"message","text":"T"}')
+        [row] = _q(ns, "SELECT design FROM crm_forms WHERE name = 'Old' "
+                       "AND organization_id = CAST(:o AS uuid)", o=ns.org_a)
+        assert row.design == {}
+        for bad in ("[]", '"x"', json.dumps({"headline": "x" * 5000})):
+            with pytest.raises(DBAPIError):
+                _exec(ns, "UPDATE crm_forms SET design = CAST(:d AS jsonb) "
+                          "WHERE id = CAST(:f AS uuid)", d=bad, f=form["id"])
+
+    async def test_the_preview_of_unsaved_edits_stores_nothing(self, ns) -> None:
+        before = _q(ns, "SELECT count(*) AS n FROM crm_forms")[0].n
+        res = await _call(ns, _rep(ns.org_a), "POST", "/forms/preview",
+                          _body(name="Inside name", design={"headline": "Get a quote"}))
+        assert res.status_code == 200, res.text
+        assert ">Get a quote</h1>" in res.text and "Inside name" not in res.text
+        assert "<script" not in res.text
+        assert _q(ns, "SELECT count(*) AS n FROM crm_forms")[0].n == before
+        # A Mirror org reads the preview too, as it reads the preview of a form.
+        _set_mode(ns, ns.org_a, "mirror")
+        res = await _call(ns, _rep(ns.org_a), "POST", "/forms/preview", _body())
+        assert res.status_code == 200, res.text
+
+    async def test_a_logo_is_the_logo_of_the_callers_org(self, ns) -> None:
+        """R5: the branding row of company A is on a form of A, never of B."""
+        _exec(ns, "INSERT INTO org_settings (organization_id, key, value) VALUES "
+                  "(CAST(:o AS uuid), 'branding', CAST(:v AS jsonb)) "
+                  "ON CONFLICT (organization_id, key) DO UPDATE SET value = EXCLUDED.value",
+              o=ns.org_a, v=json.dumps({"logo": {"dataUri": _PNG_URI}}))
+        try:
+            for org, shows in ((ns.org_a, True), (ns.org_b, False)):
+                form = await _draft(ns, org, design={"logo": True})
+                for method, path, body in (("POST", "/forms/preview", _body(design={"logo": True})),
+                                           ("GET", f"/forms/{form['id']}/preview", None)):
+                    res = await _call(ns, _rep(org), method, path, body)
+                    assert res.status_code == 200, res.text
+                    assert ("<img" in res.text) is shows, (org, path)
+                    csp = res.headers["content-security-policy"]
+                    assert ("img-src data:" in csp) is shows
+        finally:
+            _exec(ns, "DELETE FROM org_settings WHERE organization_id = CAST(:o AS uuid) "
+                      "AND key = 'branding'", o=ns.org_a)

@@ -228,7 +228,15 @@ _PICKER_CRLF = (
 
 def _fake_pytest(repo: Path) -> Path:
     path = repo.parent / "fake_pytest.sh"
-    path.write_text('printf "%s|" "$@" >> "$(dirname "$0")/pytest-args"\n', encoding="utf-8")
+    # The stage passes the selection as @argsfile (task 5875). The fake reads it back, so the
+    # log still holds one path for each test, as when they were on argv.
+    path.write_text(
+        'for a in "$@"; do case "$a" in\n'
+        '  @*) while IFS= read -r l; do printf "%s|" "$l"; done < "${a#@}" >> "$(dirname "$0")/pytest-args";;\n'
+        '  *) printf "%s|" "$a" >> "$(dirname "$0")/pytest-args";;\n'
+        'esac; done\n',
+        encoding="utf-8",
+    )
     return path
 
 
@@ -243,6 +251,39 @@ def test_a_cr_in_the_picker_output_never_reaches_pytest(repo):
     assert res.returncode == 0, res.stderr
     args = (repo.parent / "pytest-args").read_text(encoding="utf-8")
     assert "\r" not in args and "tests/a.py|" in args and "tests/b.py|" in args
+
+
+def test_a_long_selection_goes_through_an_argsfile_not_argv(repo):
+    """Task 5875: on Windows a selection of many tests failed with 'env: uv: Argument list too
+    long'. The stage passes the paths as @argsfile, as affected_tests.py does (PR 4106). Fence:
+    this test. A stub pytest records its argv and the argsfile it was given."""
+    n = 3000
+    paths = [f"tests/unit/test_generated_{i:04d}_with_a_long_name_for_the_command_line.py" for i in range(n)]
+    picker = (
+        "import sys\n"
+        "a = sys.argv\n"
+        "out = lambda flag: a[a.index(flag) + 1]\n"
+        "open(out('--first-out'), 'w').write('1\\n')\n"
+        "open(out('--note-out'), 'w').write('\\n')\n"
+        f"print('\\n'.join({paths!r}))\n"
+    )
+    _stub_picker(repo, picker)
+    _advance_main(repo, "other.py")
+    stub = repo.parent / "argv_stub.sh"
+    stub.write_text(
+        'd="$(dirname "$0")"; n=$(($(cat "$d/calls" 2>/dev/null || echo 0) + 1)); echo $n > "$d/calls"\n'
+        'echo "$#" > "$d/argc-$n"\n'
+        'for a in "$@"; do case "$a" in @*) cp "${a#@}" "$d/argsfile-$n";; esac; done\n',
+        encoding="utf-8",
+    )
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3",
+               PREMERGE_PYTEST_CMD=f"bash {stub.as_posix()}")
+    assert res.returncode == 0, res.stdout + res.stderr
+    seen = []
+    for k in (1, 2):
+        assert int((repo.parent / f"argc-{k}").read_text().strip()) == 1, "argv holds only the @file"
+        seen += (repo.parent / f"argsfile-{k}").read_text(encoding="utf-8").split()
+    assert seen == paths
 
 
 def _bash_stub(repo: Path, name: str, body: str) -> str:

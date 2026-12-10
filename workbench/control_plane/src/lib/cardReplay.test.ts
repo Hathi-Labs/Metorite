@@ -10,6 +10,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  approvalsMoved,
   clearCardLog,
   getCardLog,
   noteCardAnswered,
@@ -228,5 +229,49 @@ describe("a question that the run moved past (ASK-1b, owner report 2026-12-10)",
     expect(chat).toContain("const foldQuestion = (");
     expect(chat).toContain("place: ReturnType<typeof answeredPlace> = answeredPlace()");
     expect(QUESTION_MOVED).toBe("question_moved");
+  });
+});
+
+describe("an approval card that was answered never comes back as waiting (ASK-1b, card c6cb5e)", () => {
+  const hook = () => readFileSync(fileURLToPath(new URL("../hooks/useAgentChat.ts", import.meta.url)), "utf8");
+  const chat = () => readFileSync(fileURLToPath(new URL("../components/AgentChat.tsx", import.meta.url)), "utf8");
+
+  it("a replay gives each approval it wrote past once, and the card still reads as waiting", () => {
+    const t = "t-approval-moved";
+    clearCardLog(t);
+    noteCardEvent(t, "confirmation_requested", { request_id: "c6cb5e", title: "Build it?" });
+    expect(approvalsMoved(t, "tool_start")).toEqual([]);
+    expect(approvalsMoved(t, "delta")).toEqual(["c6cb5e"]);
+    expect(approvalsMoved(t, "delta")).toEqual([]);
+    // The stream proves nothing: only the server's list closes the card.
+    expect(planCardRedraw(getCardLog(t))[0].waiting).toBe(true);
+    clearCardLog(t);
+  });
+
+  it("an approval that the stream closed, or that this tab answered, is not asked about", () => {
+    const t = "t-approval-closed";
+    clearCardLog(t);
+    noteCardEvent(t, "confirmation_requested", { request_id: "c1", title: "Build it?" });
+    noteCardEvent(t, "confirmation_resolved", { request_id: "c1", answer: "APPROVE" });
+    noteCardEvent(t, "confirmation_requested", { request_id: "c2", title: "Build it?" });
+    noteCardAnswered(t, "c2", "APPROVE");
+    expect(approvalsMoved(t, "delta")).toEqual([]);
+    clearCardLog(t);
+  });
+
+  it("only the replay loop sends the signal, so a live card is never asked about for it", () => {
+    expect(hook().match(/approvalsMoved\(threadId/g)?.length).toBe(1);
+    expect(hook().match(/name: APPROVAL_MOVED/g)?.length).toBe(1);
+  });
+
+  it("the one way out asks the server's list, and it sends no answer (typed words never approve)", () => {
+    const src = chat();
+    const body = src.slice(src.indexOf("const settleApprovals = "), src.indexOf("// Subscribe to agent events"));
+    expect(body).toContain("fetchPendingAsksOrNull(threadId)");
+    expect(body).toContain("questionsToSettle(ids, asks)");
+    expect(body).toContain('dispatchConfirmation({ type: "resolved", requestId: id })');
+    expect(body).not.toMatch(/postRespondInput|submitText|answerConfirmation|APPROVE/);
+    // A room can show the card of another member, so nothing settles there.
+    expect(src).toContain("if (!shownApprovals || !listKeptRef.current || isRoom) return;");
   });
 });

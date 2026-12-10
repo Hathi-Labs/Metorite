@@ -270,6 +270,17 @@ Until LAD-4 ships, an agent applies the order of this section by hand, with the 
 
 ---
 
+### Keep the intent (D265)
+
+**Owner directive, 2026-12-10 (D265).** The owner asked if the intent of a plan gets lost once it is on the board. It did, because nothing checked the finished result against the plan. Four rules close that gap. They bind each feature with more than one slice, in every area.
+
+1. **A. One intent page.** Each feature has one committed page that says what a person gets. It sits in `project-docs/research/<topic>_<yyyy-mm>/`, with a `README.md` and a row in that folder's catalog. Each task of the feature starts with a **Why** line that says the reason and links the page. A small change on an existing screen needs no page, and it keeps the Why line.
+2. **B. A live walk closes a rung.** The last step of a demo task is a walk on production with real data, as the person in the story. Post what you saw on the demo task: what worked, what misled, and what is missing. A green test or a merged pull request does not close a rung. This adds to the "Done" rule above.
+3. **C. A dark list.** Each thing that ships dark gets a task on the day it ships. The task names the flag, who decides, what must be true first and a date. A feature with a dark flag and no such task is not done.
+4. **D. State lives on the board.** A spec and an intent page state rules and intent. They do not state progress. D118 is the same rule. A page may say what worked on its own date.
+
+**Fence.** Advisory. The reviewer of a plan checks A and C. The owner of the demo task checks B. Task 5903 builds the fence.
+
 ## 6e. Multi-agent topologies — the catalog and the pick rule
 
 **Task 4138, 2026-11-28.** This section owns the catalog of topologies, with when each one wins and what it costs. `agent_coordination.md` §3.12.10 owns how each topology shows on the map, and §3.12.11 owns the `topology` record. The names here are the eight values of that record. The evidence is in `research/multi_agent_topologies_2026-11.md`.

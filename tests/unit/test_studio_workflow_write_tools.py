@@ -865,13 +865,14 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # STU-AF10b-3 (task 3292): the view pack of the studio owner comes before the share pack.
     # WS-STU G16a (task 4787): the code pack comes after it, before the share pack.
     # WS-STU LOOK-4c-1 (task 5074): the look pack comes after the code pack.
-    assert sf.pack_slugs()[-17:-7] == ("studio", "studio-more", "studio-approvals", PACK,
+    # STU-LOGO (task 5588): the logo pack comes after the look pack.
+    assert sf.pack_slugs()[-18:-7] == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
-                                      "studio-code", "studio-look", "studio-share"), (
+                                      "studio-code", "studio-look", "studio-logo", "studio-share"), (
         "after studio, so the cap drops it first")
     assert tp.owner_packs(STUDIO) == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
-                                      "studio-code", "studio-look", "studio-share")
+                                      "studio-code", "studio-look", "studio-logo", "studio-share")
     assert not set(fam["tools"]) & set(sf.SKILL_FAMILIES["studio-more"]["tools"])
     found = tp.PACKS[PACK]
     assert found.owner == STUDIO and found.delegation_refusal and not found.surface_slugs
