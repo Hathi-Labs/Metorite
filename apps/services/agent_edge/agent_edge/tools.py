@@ -6626,7 +6626,7 @@ ATTACH_TASK_FILE = Tool(
     title="Attach a file to a task",
     description=(
         branded("Attach a file from your machine to a task that this member can see, so"
-        " that people open it in Metorite." + prompts.FILE_RULE
+                " that people open it in Metorite.") + prompts.FILE_RULE
         + " This call sends no file. It gives one upload link and the command that"
         " sends the file, for two shells: run curl in a POSIX shell, or powershell in"
         " PowerShell. Run it in the folder of the file, or put the path of the file"
@@ -6637,7 +6637,7 @@ ATTACH_TASK_FILE = Tool(
         " holds 10 MB of files at most. When the command failed, call this tool again"
         " with the same key for a new link. After the upload, the same key gives back"
         " the attachment with created false. The member can remove the file in the"
-        " Files tab of the task.")
+        " Files tab of the task."
         + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
