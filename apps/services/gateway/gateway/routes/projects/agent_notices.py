@@ -452,7 +452,8 @@ async def post_agent_notices(
     that the sender cannot see. 403 for a signed agent, before any read. One
     call handles :data:`NOTICE_RUNS_MAX` runs at most (EOS-3b): ``over_limit``
     counts the rest, and a retry with the same key reaches them. A retry also
-    returns the notice of a run that ended after the first call.
+    returns the notice of a run that ended after the first call, for at most
+    :data:`NOTICE_RUNS_MAX` ended runs more.
     """
     if not agent_notices_allowed(getattr(user, "organization_id", None)):
         raise HTTPException(status_code=404, detail="Not Found")
@@ -526,6 +527,9 @@ async def post_agent_notices(
             {**vis.params, "open": open_, "me": me, "lead_runs": lead_runs_param(user),
              "target": target_id},
         )).fetchall()]
+        # A run that ended between the two reads is in ``steerable`` too: its
+        # notice is already in ``pre``, so it is not returned twice.
+        ended = [i for i in ended if i not in set(steerable)]
         if ended:
             replayed.extend((await db.execute(text(_REPLAY_ENDED_SQL), {
                 "ids": ended, "key": key, "me": me, "lim": NOTICE_RUNS_MAX})).fetchall())
