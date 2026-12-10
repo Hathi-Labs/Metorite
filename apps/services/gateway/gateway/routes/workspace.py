@@ -198,11 +198,11 @@ async def _faultin_from_store(
     rel = rel_path.replace("\\", "/").lstrip("/")
     try:
         from acb_memory import get_file, is_stored_path
-        from acb_skills.agent_paths import is_tenant_instance, tenant_instance
+        from acb_skills.agent_paths import is_kept_rel, is_tenant_instance, tenant_instance
     except ImportError:
         return False
-    if not is_stored_path(rel):
-        return False
+    if not is_stored_path(rel) or is_kept_rel(rel):
+        return False  # AM-10: a kept file is the library's, and never a file on disk
     if _is_shared_clone(workspace):
         return False
     agent, instance = _blob_key_for_workspace(workspace)
@@ -995,13 +995,14 @@ def _is_other_thread_path(rel: str, own_slug: str | None) -> bool:
     """True when *rel* lies in the output or upload folder of a thread that is
     not *own_slug*.
 
-    ``None`` (no tenant dir) never matches. The rule is
+    ``None`` (no tenant dir) never matches, except the kept folder of deleted
+    chats (AM-10): no session of any dir reaches a kept file. The rule is
     ``agent_paths.is_other_thread_rel``, the one rule of every writer.
     """
-    if own_slug is None:
-        return False
-    from acb_skills.agent_paths import is_other_thread_rel
+    from acb_skills.agent_paths import is_kept_rel, is_other_thread_rel
 
+    if own_slug is None:
+        return is_kept_rel(rel)
     return is_other_thread_rel(rel, own_slug)
 
 
@@ -1218,6 +1219,12 @@ def _first_write(rows: list[dict]) -> dict | None:
     return min(writes, key=_history_time) if writes else None
 
 
+def _last_write(rows: list[dict]) -> dict | None:
+    """The newest row that writes bytes at a path, or ``None``."""
+    writes = [r for r in rows if r.get("action") != "delete"]
+    return max(writes, key=_history_time) if writes else None
+
+
 def _is_batch_row(row: dict) -> bool:
     """True for a row that a batch run wrote (the H-227 decision, PR #616).
 
@@ -1350,6 +1357,11 @@ async def purge_thread_files(
 ) -> None:
     """Delete the files of a chat that its owner deletes (H-227, PR #616 review).
 
+    ⚠️ With the artifact registry on, the delete route KEEPS the files
+    (``gateway.chat_keep``, WS-60 AM-10) and does not call this. The doors of a
+    new chat still do, and a file of a member's library then survives
+    (``chat_keep.rescue``).
+
     A client chooses the id of a chat session (``POST /chat/sessions`` takes
     ``id`` from the body). So after a delete, any member who knows the id can
     make a new session with it, and the thread rule would hand that session
@@ -1434,14 +1446,10 @@ async def _purge_thread_files(
     """Read first, then change (fix round 2 of PR #616). Every read that can
     fail runs before the first removal, so a failure changes nothing. The
     disk goes before the store, so a retry still finds the rows it needs."""
-    from acb_memory import file_history, purge_files, session_paths
+    from acb_memory import artifacts as registry
+    from acb_memory import purge_files
     from acb_skills import safe_open
-    from acb_skills.agent_paths import (
-        THREAD_HEADS,
-        is_loose_rel,
-        tenant_instance,
-        thread_slug,
-    )
+    from acb_skills.agent_paths import THREAD_HEADS, tenant_instance, thread_slug
 
     key = tenant_instance(organization_id)
     try:
@@ -1449,31 +1457,22 @@ async def _purge_thread_files(
     except ValueError:
         slug = None  # an id that names no folder has no thread folders
     # 1. The reads. `session_paths` raises on a database error.
-    began: list[tuple[str, str]] = []
-    for agent, path in await session_paths(
-        session_id, instance=key, organization_id=organization_id, db=db,
-    ):
-        if not is_loose_rel(path):
-            continue
-        rows: list[dict] = []
-        for instance in (key, ""):
-            rows += await file_history(
-                agent, path, 1000, instance=instance, organization_id=organization_id,
-                db=db,
-            )
-        if not rows:
-            # The chat wrote at this path, so its history cannot be empty: the
-            # read failed. Stop before anything goes.
-            raise ThreadPurgeFailed(f"no history read for {path[:120]}")
-        if _first_writer(rows) != session_id:
-            continue
-        # H-242 step 2: a file that this chat began goes, also when another
-        # session wrote its newest bytes. Those bytes can hold this chat's
-        # text, and a kept file would make that session the owner.
-        began.append((agent, path))
+    loose = await _began_loose(session_id, organization_id, key, db=db)
+    began = list(loose)
     dirs = {ws.parent.name: ws for ws in await asyncio.to_thread(_tenant_dirs, organization_id)}
     # The chat's own working dir, for its zips (a read, so it comes first).
     chat_dir = await _chat_dir(session_id, member, organization_id, slug)
+    if registry.enabled():
+        # AM-10: the delete of a chat keeps its files, and does not come here.
+        # So this is a new chat that takes an old id. A file that a run wrote
+        # after that chat was deleted can lie here, in the library of its
+        # owner. It leaves the new chat's reach, and it is not lost.
+        from gateway import chat_keep
+
+        await asyncio.to_thread(
+            chat_keep.rescue, session_id, organization_id,
+            loose=tuple(k for k, shas in loose.items() if shas is not None), db=db,
+        )
     # 2. The disk.
     if slug:
         for ws in dirs.values():
@@ -1499,6 +1498,52 @@ async def _purge_thread_files(
         "workspace.thread_purged", session_id=session_id[:12],
         dirs=len(dirs), loose=len(began), rows=gone,
     )
+
+
+async def _began_loose(
+    session_id: str, organization_id: str, key: str, *, db: Any = None,
+) -> dict[tuple[str, str], frozenset[str] | None]:
+    """The loose files that *session_id* began (:func:`_first_writer`).
+
+    ``{(agent, path): shas}``. *shas* are the bytes that this session wrote
+    there, when it also wrote the newest ones. It is ``None`` when another
+    session wrote the newest bytes (main let any session change a loose file).
+    The purge deletes both kinds (H-242 step 2): such bytes can hold this
+    chat's text, and a kept file would make that session the owner. The keep of
+    AM-10 keeps only the first kind, because the member who deletes may not
+    read another session's bytes (:func:`_session_wrote`).
+
+    It reads only, so a failure changes nothing. ``session_paths`` raises on a
+    database error, and an empty history raises :class:`ThreadPurgeFailed`.
+    """
+    from acb_memory import file_history, session_paths
+    from acb_skills.agent_paths import is_loose_rel
+
+    began: dict[tuple[str, str], frozenset[str] | None] = {}
+    for agent, path in await session_paths(
+        session_id, instance=key, organization_id=organization_id, db=db,
+    ):
+        if not is_loose_rel(path):
+            continue
+        rows: list[dict] = []
+        for instance in (key, ""):
+            rows += await file_history(
+                agent, path, 1000, instance=instance, organization_id=organization_id,
+                db=db,
+            )
+        if not rows:
+            # The chat wrote at this path, so its history cannot be empty: the
+            # read failed. Stop before anything goes.
+            raise ThreadPurgeFailed(f"no history read for {path[:120]}")
+        if _first_writer(rows) != session_id:
+            continue
+        newest = _last_write(rows)
+        mine = newest is not None and newest.get("session_id") == session_id
+        began[(agent, path)] = frozenset(
+            str(r.get("sha256") or "") for r in rows
+            if r.get("session_id") == session_id and r.get("action") != "delete"
+        ) if mine else None
+    return began
 
 
 async def _chat_dir(

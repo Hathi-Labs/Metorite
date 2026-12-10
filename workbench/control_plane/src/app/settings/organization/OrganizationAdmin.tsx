@@ -117,6 +117,8 @@ const PURGE_LABELS: Record<string, string> = {
   role_grants: "role grant",
   permission_overrides: "permission override",
   group_memberships: "team membership",
+  // TC-2a: a team chat that an admin named the member for. The chat stays.
+  team_chat_readers: "team chat read right",
   room_participations: "room membership",
   app_grants: "app grant",
   app_tool_grants: "remembered tool approval",

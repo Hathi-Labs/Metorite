@@ -608,6 +608,24 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+@pytest.mark.parametrize("table", ["team_channel_messages", "team_channel_readers",
+                                   "team_channel_imports"])
+def test_the_team_chat_tables_are_tenant_scoped(table: str) -> None:
+    """TC-2a (task 6036, ``team_chats.md`` §3). A message of a work group, the
+    people who may read it and the file that it came from hold the data of
+    one organization. None may be exempt, and the committed policy phase must
+    carry each (R5). Mutation: remove one from ``generated/04``, and this
+    fails."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_team_channel_policy_table_is_tenant_scoped() -> None:
     """FO-43b (task 5512, ``whatsapp_assistant_channel.md`` §19.3, migration
     649). A policy binds a channel of one organization to one of its groups,
