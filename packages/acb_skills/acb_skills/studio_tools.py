@@ -1356,8 +1356,10 @@ async def studio_plan(manifest: dict[str, Any],
     if pid is not None:
         extra["package_id"] = pid
     # With added actions, the approval holds THIS manifest, so it comes back.
-    return _result(True, [], [], doc if added or card.moved else None, title=title, **shown,
-                   decision=decision, **extra, **_record_extra(added, skipped))
+    out = _result(True, [], [], doc if added or card.moved else None, title=title, **shown,
+                  decision=decision, **extra, **_record_extra(added, skipped))
+    # The run of a late yes reads the first 4,000 characters, so what to do comes before the manifest.
+    return {"note": extra["note"], **out} if late else out
 
 
 def _plan_decision(answer: Any) -> str:

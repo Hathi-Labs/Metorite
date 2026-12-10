@@ -5454,6 +5454,24 @@ def pack_of_tool(name: str, allowed: Iterable[str]) -> str:
     return ""
 
 
+def resume_packs(name: str, allowed: Iterable[str], org: object) -> tuple[str, ...]:
+    """The packs that a continuation run holds for its stored tool *name*: the
+    pack that holds the tool (:func:`pack_of_tool`), and, for an *org* on
+    ``STUDIO_CODE_FIRST_ORGS``, each pack of :data:`CODE_FIRST_FOLLOWS` that
+    follows it (task 6012).
+
+    A Studio turn holds the code tools with the core, by its surface. A
+    continuation has no surface, so a late "Build it" to a plan card would start
+    a run with no tool that saves a file. *org* is the bound tenant (R5)."""
+    allow = frozenset(allowed)
+    slug = pack_of_tool(name, allow)
+    if not slug:
+        return ()
+    follow = CODE_FIRST_FOLLOWS.items() if code_first_on(org) else ()
+    return (slug, *(pack_slug for pack_slug, parent in follow
+                    if parent == slug and pack_slug in allow))
+
+
 def with_resume_pack(turn: PackTurn, slug: str) -> PackTurn:
     """*turn* with pack *slug* as a sticky pack that THIS turn used
     (RESUME-2a review, P1-B).

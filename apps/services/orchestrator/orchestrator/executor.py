@@ -2342,8 +2342,8 @@ def _start_pack_turn(
 
     RESUME-2a review, P1-B: *resume_tool* is the tool name of the stored call
     of a continuation run, from the server's ``resume_call`` kwarg only
-    (R11). The pack that holds it (``tool_packs.pack_of_tool``, within the
-    allowed packs) goes into the turn as a pack used now
+    (R11). The pack that holds it, and a code-first pack that follows it
+    (``tool_packs.resume_packs``, within the allowed packs), go into the turn as packs used now
     (``tool_packs.with_resume_pack``), so the run holds the stored tool. It
     lifts no guard above, and an admin toggle still drops the pack.
     """
@@ -2378,7 +2378,7 @@ def _start_pack_turn(
     # run, and begin_turn cleans it again. It adds the core pack of that app
     # only when the flag allows it, and it changes no guard.
     surface = "" if whatsapp else tool_packs.current_surface()
-    hold = tool_packs.pack_of_tool(resume_tool, allowed) if resume_tool else ""
+    holds = tool_packs.resume_packs(resume_tool, allowed, organization_id) if resume_tool else ()
 
     async def _read() -> tuple[Any, frozenset[str]]:
         if whatsapp:  # G2: the sticky state of the WhatsApp channel only
@@ -2388,7 +2388,7 @@ def _start_pack_turn(
         else:
             turn = await tool_packs.begin_turn(
                 organization_id, thread_id, verified, words, surface)
-        if hold:
+        for hold in holds:
             turn = tool_packs.with_resume_pack(turn, hold)
         return turn, allowed
 
