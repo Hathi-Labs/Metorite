@@ -1,7 +1,7 @@
 """WS-STU STU-LOGO (task 5588) — the logo store and its three routes, on a real database (R8).
 
 Code: ``gateway/routes/studio/logo.py``, ``gateway/studio/logo_store.py`` and the
-migration that adds ``studio_package_logos`` (672), found by its CONTENT
+migration that adds ``studio_package_logos`` (675), found by its CONTENT
 (R1). The hermetic twin is ``tests/unit/test_studio_logo.py``.
 
 The real routes run on a phase-4 promoted scratch database, as the
@@ -403,7 +403,7 @@ def test_r8_a_parallel_burst_over_four_packages_passes_the_cap_only_twice(world,
 
 
 def test_r8_the_partial_index_of_the_daily_cap_is_on_the_ladder(world) -> None:
-    """PR 4187 re-review P2-1. Migration 672 adds ``app_audit_logo_generates``, so the count reads
+    """PR 4187 re-review P2-1. Migration 675 adds ``app_audit_logo_generates``, so the count reads
     the generate rows only, and not each audit row of the org."""
     rows = _admin(world, "SELECT indexdef FROM pg_indexes WHERE tablename = 'app_audit' "
                          "AND indexname = 'app_audit_logo_generates'")

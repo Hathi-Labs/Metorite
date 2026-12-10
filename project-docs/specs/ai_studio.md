@@ -1743,7 +1743,7 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 
 **STU-LOGO.** 🔨 **BUILT**, dark behind `STUDIO_ORGS` and `STUDIO_LOGO_ORGS` (task 5588, STU-LAND task 5554). An app gets a logo from the Console tier `tier-image`, which bills one picture.
 
-- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 672). The table is tenant-scoped with FORCE RLS. Migration 672 also adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
+- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. Migration 672 also adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
 - **Manifest.** The optional key `logo` holds a 12-digit stamp. It never holds a URL. `manifest_hash` leaves the key out, so a logo voids no plan card. A save of the manifest or of the folder that names no logo keeps the stamp. A revert and a rollback keep the stamp of the draft (`packages_store._keep_logo`), because the store holds only the logo of now.
 - **Routes.** `GET`, `POST` and `PUT` on `/studio/packages/{id}/logo` (`routes/studio/logo.py`). Only the owner writes.
 - **The bounds of a generate** (PR 4187 review).

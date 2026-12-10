@@ -1,6 +1,6 @@
 """The one store of the logo of a Studio app (WS-STU STU-LOGO, task 5588).
 
-Migration: the file that adds ``studio_package_logos`` (672, R1).
+Migration: the file that adds ``studio_package_logos`` (675, R1).
 
 **One module names the table.** This is the one module that runs SQL on
 ``studio_package_logos``. It also counts the ``app_audit`` rows of the logo
@@ -54,7 +54,7 @@ _READ_SQL = (
 #: writer keeps the address as given.
 #:
 #: The op is a literal of the SQL, never a parameter, so the partial index
-#: ``app_audit_logo_generates`` of migration 672 serves each plan, a generic
+#: ``app_audit_logo_generates`` of migration 675 serves each plan, a generic
 #: plan of a prepared statement too. Its key is ``at`` alone: the plain ladder
 #: has no ``app_audit.organization_id`` (only the generated MT-1b phases add
 #: it), and under FORCE RLS ``lower()`` is no index condition. So the org and
