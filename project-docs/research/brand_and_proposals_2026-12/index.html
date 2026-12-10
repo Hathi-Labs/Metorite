@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Your company, in every document</title>
+<style>
+:root{--bg:#f6f6f3;--card:#fff;--ink:#1d1d1f;--mut:#5f6368;--line:#e2e2dc;--acc:#0a6fc2;--acc-s:#e8f1fa;--ok:#15703a;--ok-s:#e5f4ea;--wa:#9a5a00;--wa-s:#fcf1dd;--no:#a32222;--no-s:#fbe9e9;
+--a0:#161618;--a1:#1f1f22;--a2:#2a2a2e;--a3:#3a3a3f;--at:#f2f2f4;--am:#a3a3ab;--ab:#2b8ae2;--teal:#0b5d57;--teal-d:#08413d;--sand:#f3ede2;--amber:#e8a13a}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Segoe UI",system-ui,-apple-system,sans-serif}
+.w{max-width:1120px;margin:0 auto;padding:0 24px}
+header{padding:52px 0 26px}header h1{font-size:40px;line-height:1.12;letter-spacing:-.02em;margin:0 0 12px;max-width:760px}
+header p{font-size:19px;color:var(--mut);max-width:720px;margin:0}
+nav{position:sticky;top:0;z-index:9;background:rgba(246,246,243,.95);border-bottom:1px solid var(--line)}
+nav .w{display:flex;gap:20px;overflow-x:auto;padding-top:11px;padding-bottom:11px}nav a{color:var(--mut);text-decoration:none;font-size:14px;white-space:nowrap}nav a:hover{color:var(--acc)}
+section{padding:46px 0 4px;scroll-margin-top:40px}h2{font-size:28px;letter-spacing:-.015em;line-height:1.2;margin:0 0 8px}h3{font-size:19px;margin:34px 0 6px}
+.lead{color:var(--mut);max-width:740px;margin:0 0 18px}section p{max-width:760px}
+table{width:100%;border-collapse:collapse;background:var(--card);font-size:14.5px}th,td{text-align:left;vertical-align:top;padding:10px 13px;border-bottom:1px solid var(--line)}th{font-size:13px;color:var(--mut);font-weight:600;background:#fafaf7}tr:last-child td{border-bottom:0}
+.tb{border:1px solid var(--line);border-radius:12px;overflow-x:auto;margin:14px 0}
+.p{display:inline-block;font-size:12.5px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}.ok{background:var(--ok-s);color:var(--ok)}.wa{background:var(--wa-s);color:var(--wa)}.no{background:var(--no-s);color:var(--no)}.nx{background:var(--acc-s);color:var(--acc)}
+.ans{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:18px}.ans>div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}.ans b{display:block;font-size:16.5px;margin:0 0 4px}.ans p{margin:6px 0 0;font-size:15px;color:#3d4045}
+figure{margin:16px 0 8px}figcaption{font-size:14px;color:var(--mut);margin-top:9px;max-width:780px}
+.today{display:grid;grid-template-columns:1.5fr 1fr;gap:18px;align-items:start}.today img{width:100%;border:1px solid var(--line);border-radius:12px;display:block}
+/* app mock */
+.app{background:var(--a0);color:var(--at);border:1px solid #303034;border-radius:16px;overflow:hidden;font-size:13.5px;line-height:1.45;box-shadow:0 18px 44px -22px rgba(0,0,0,.5)}
+.app p{max-width:none}
+.app .top{display:flex;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid #303034;flex-wrap:wrap}.app .top b{font-size:14px}
+.st{display:flex;gap:4px;margin:0 auto}.st span{padding:5px 13px;border-radius:99px;color:var(--am)}.st .on{background:#39393e;color:#fff}
+.b{display:inline-block;border-radius:99px;padding:6px 15px;background:var(--a2);border:1px solid var(--a3);color:var(--at);font-size:13px;white-space:nowrap;margin:0 2px 5px 0}.top .b{margin:0}.b.pr{background:#1f78cc;border-color:#1f78cc;color:#fff;font-weight:600}.b.on{background:#1b3753;border-color:var(--ab)}
+.tag{font-size:12px;border-radius:99px;padding:2px 9px;background:var(--a2);color:var(--am);white-space:nowrap}.tag.g{background:#12351f;color:#5fd98a}
+.m{color:var(--am)}.box{background:var(--a1);border:1px solid #323237;border-radius:13px;padding:14px 16px}
+.in{background:var(--a2);border:1px solid var(--a3);border-radius:10px;padding:8px 12px;display:block}.ai{border:1px solid #36506b;background:linear-gradient(90deg,#16283a,#1d1d2c);border-radius:99px;padding:9px 16px;color:#b9d4ee}
+.sel{display:inline-block;background:var(--a2);border:1px solid var(--a3);border-radius:8px;padding:3px 10px;white-space:nowrap;line-height:1.45}.sel:after{content:" \25BE";color:var(--am)}
+.ed{display:grid;grid-template-columns:152px minmax(0,1fr) 222px}.ed>div{padding:14px}.ed .l{border-right:1px solid #303034}.ed .r{border-left:1px solid #303034}.ed .c{background:#0f0f11}
+.ed .l div{padding:5px 8px;border-radius:8px;color:#cfcfd4}.lab{font-size:12px;color:var(--am);margin:12px 0 4px}.lab:first-child{margin-top:0}.ed .l .lab{padding:0 8px;color:var(--am)}
+.dest{display:grid;grid-template-columns:repeat(5,1fr);gap:9px}.dest div{background:var(--a1);border:1px solid #323237;border-radius:12px;padding:11px 12px}.dest div b{display:block}.dest .on{border:2px solid var(--ab);background:#152536}.dest .mk{border-style:dashed}
+.rule{display:grid;grid-template-columns:1.2fr 24px 1.1fr 1fr 1.2fr;gap:8px;align-items:center;padding:8px 0;border-top:1px solid #2c2c30}
+.say{background:var(--a1);border:1px solid #323237;border-radius:13px;padding:14px 18px;font-size:15.5px;line-height:2.15}
+/* site mock */
+.site{background:#fff;color:#16302e;border-radius:10px;overflow:hidden;font-size:13px}.site .nb{display:flex;justify-content:space-between;padding:10px 18px;font-size:12px;color:#4d6663}.site .nb b{color:var(--teal);font-size:14px}
+.hero{display:grid;grid-template-columns:1.1fr .9fr;background:var(--sand);align-items:stretch}.hero .tx{padding:46px 22px 26px}.hero h4{font-size:27px;line-height:1.1;letter-spacing:-.02em;margin:0 0 9px;color:var(--teal-d)}.hero p{margin:0 0 14px;font-size:13.5px}
+.cta{display:inline-block;background:var(--teal);color:#fff;border-radius:8px;padding:9px 17px;font-weight:600}
+.pts{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;padding:18px 22px}.pts b{display:block;font-size:17px;color:var(--teal)}
+.pick{outline:2px solid var(--ab);outline-offset:-2px;position:relative}.pick .fl{position:absolute;top:8px;left:8px;background:#1b1b1e;color:#fff;border-radius:9px;padding:4px 10px;font-size:12px;display:flex;gap:11px}
+.fm{padding:18px 22px;display:grid;gap:9px}.fm .f span{display:block;font-size:12px;font-weight:600;margin-bottom:3px}.fm .f i{display:block;height:31px;border:1px solid #b9c6c4;border-radius:7px;background:#fff}
+/* looks */
+.looks{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.lk{border-radius:14px;padding:18px;min-height:238px;border:1px solid var(--line);background:#fff}.lk h5{margin:0 0 11px;font-size:17px}.lk label{display:block;font-size:12px;margin:0 0 3px;font-weight:600}.lk i{display:block;height:32px;margin-bottom:10px}.lk .g{display:inline-block;padding:8px 18px;font-weight:600;font-size:13.5px;color:#fff;background:var(--teal)}
+.k1 i{border:1px solid #b9c6c4;border-radius:7px}.k1 .g{border-radius:7px}
+.k2{background:#e3efed;border-color:#e3efed}.k2 i{background:#fff;border-radius:99px}.k2 .g{border-radius:99px;width:100%;text-align:center}
+.k3{border:3px solid #16302e;border-radius:0}.k3 h5{font-size:23px;line-height:1;letter-spacing:-.02em}.k3 i{border:2px solid #16302e}.k3 .g{background:var(--amber);color:#16302e;border:2px solid #16302e}
+.k4{background:repeating-conic-gradient(#f3f3ef 0 25%,#fbfbf8 0 50%) 0 0/18px 18px}.k4 h5{font-family:Georgia,serif;font-weight:400;font-size:22px}.k4 i{border-bottom:1.5px solid #8b978f;height:24px}.k4 label{font-weight:400;color:#57615b}.k4 .g{background:none;color:var(--teal);border-bottom:2px solid var(--teal);padding:4px 0}
+.k5{background:#0e2624;border-color:#0e2624;color:#e6f2ef}.k5 i{background:#1a3a37;border-radius:9px}.k5 .g{background:var(--amber);color:#16302e;border-radius:9px}
+.k6{padding:0;overflow:hidden;display:grid;grid-template-columns:.8fr 1.2fr}.k6 .ph{background:linear-gradient(160deg,var(--teal-d),var(--teal) 55%,#0f837a);color:#fff;padding:16px;font-size:16px;line-height:1.2;font-weight:600;display:flex;align-items:flex-end}.k6 .bd{padding:16px}.k6 i{border:1px solid #b9c6c4;border-radius:7px;height:26px;margin-bottom:8px}.k6 .g{border-radius:7px}
+.cap{font-size:14px;margin-top:7px}.cap b{font-weight:600}.cap span{color:var(--mut)}
+.lays{display:grid;grid-template-columns:repeat(6,1fr);gap:14px;margin-top:10px}.lays svg{width:100%;background:#fff;border:1px solid var(--line);border-radius:10px;display:block}
+.ways{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.ways>div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:15px 17px;font-size:14.5px}.ways b{display:block;font-size:16px;margin-bottom:3px}.ways .p{margin-top:8px}
+code{font:13px ui-monospace,Consolas,monospace;background:#efefe9;border-radius:5px;padding:1px 5px}.app code{display:block;background:#0d0d0f;color:#c9d6e2;padding:9px 12px;border-radius:9px;overflow-x:auto;white-space:nowrap}
+.ph1{width:250px;background:#fff;border:9px solid #1b1b1e;border-radius:34px;overflow:hidden;color:#16302e;font-size:13px}.ph1 .in2{padding:20px 17px}
+.flow3{display:grid;grid-template-columns:250px 250px minmax(0,1fr);gap:22px;align-items:start}
+.bars{display:grid;grid-template-columns:118px minmax(0,1fr) 140px;gap:9px 12px;align-items:center}.bars .t{height:26px}.bars .t i{display:block;height:26px;background:#3d93e0;border-radius:0 4px 4px 0}
+.dk{background:none;color:var(--at);font-size:13.5px}.dk td{border-color:#303034}
+.rg{display:grid;grid-template-columns:86px 1fr;gap:18px;padding:17px 0;border-top:1px solid var(--line)}.rg b.n{font-size:15px;color:var(--acc)}.rg h4{margin:0 0 3px;font-size:17px}.rg p{margin:2px 0;font-size:15px}.rg .d{color:var(--ok)}
+footer{padding:40px 0 70px;color:var(--mut);font-size:14px}
+@media(max-width:880px){.ans,.looks,.ways,.dest,.lays{grid-template-columns:1fr 1fr}.today,.flow3,.hero,.ed,.s2{grid-template-columns:1fr!important}.ed .l,.ed .r{display:none}.rule{grid-template-columns:1fr 1fr}.bars{grid-template-columns:100px 1fr 90px}.st{margin:0}header h1{font-size:31px}}
+@media(max-width:560px){.ans,.looks,.ways,.dest,.lays{grid-template-columns:1fr}}
+
+/* this page */
+.rg p.m,.dec .m{color:var(--mut)}
+.map{display:grid;grid-template-columns:1fr 34px 1.15fr 34px 1fr;gap:10px;align-items:stretch}
+.map .col{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}.map .col h4{margin:0 0 10px;font-size:14px;color:var(--mut);font-weight:600}
+.map .col ul{margin:0;padding:0;list-style:none}.map .col li{padding:5px 0;font-size:15px}
+.map .ar{align-self:center;text-align:center;color:var(--acc);font-size:26px}
+.map .mid{background:var(--acc-s);border-color:#c5dcf0}.shelf{background:#fff;border:1px solid #c5dcf0;border-radius:11px;padding:10px 13px;margin-top:9px}.shelf b{display:block;font-size:17px}.shelf span{font-size:14px;color:var(--mut)}
+.back{border:1px dashed #9cc3e6;border-radius:99px;text-align:center;padding:7px 14px;margin-top:12px;font-size:14.5px;color:#2b5f8c;background:#fff}
+.brand{display:grid;grid-template-columns:1fr 1fr;gap:13px;padding:18px 20px}.brand .box b{display:block;margin-bottom:7px}.need{border-color:#7a5a1e!important;background:#2a2214!important}
+.logos{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.logos div{background:#fff;border-radius:9px;height:54px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;color:#0b5d57}.logos .sel2{outline:2px solid var(--ab);outline-offset:2px}.logos .old{color:#6c6c6c;font-family:Georgia,serif}.logos .dark{background:#0e2624;color:#fff}.logos+.lg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:7px;font-size:12px;color:var(--am)}
+.sw{display:flex;gap:9px}.sw div{flex:1;font-size:12px;color:var(--am)}.sw i{display:block;height:34px;border-radius:8px;margin-bottom:5px}
+.two{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}.two>div{padding:18px}.two .chat{border-left:1px solid #303034;display:flex;flex-direction:column;gap:11px}
+.bub{border-radius:14px;padding:9px 13px;max-width:94%}.bub.me{background:#1f78cc;color:#fff;align-self:flex-end}.bub.it{background:var(--a2);align-self:flex-start}.bub .b{margin:9px 5px 0 0}
+.paper{background:#fff;color:#1b2a28;border-radius:8px;padding:22px 24px;font-size:12.5px;line-height:1.45}.paper .hd{display:flex;justify-content:space-between;border-bottom:3px solid var(--teal);padding-bottom:11px;margin-bottom:13px}.paper .hd b{color:var(--teal);font-size:17px}.paper .r{text-align:right}
+.paper table{background:none;font-size:12.5px;width:100%}.paper th{background:none;color:#5b6f6c;font-size:11.5px;padding:5px 6px;border-bottom:1px solid #c9d6d3}.paper td{padding:7px 6px;border-bottom:1px solid #e4ecea}.paper td:nth-child(n+2),.paper th:nth-child(n+2){text-align:right;white-space:nowrap}.paper .tot td{font-weight:700;font-size:14.5px;color:var(--teal-d);border-bottom:0}.paper .sub td{border-bottom:0;padding:3px 6px}
+.flag{background:#fcf1dd;color:#8a5200;border-radius:6px;padding:1px 7px;font-weight:600;font-size:11.5px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}.pair>.app{padding:17px 19px}
+.slides{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.sl{aspect-ratio:16/9;background:#fff;border-radius:7px;overflow:hidden;color:#16302e;padding:11px 12px;font-size:9.5px;line-height:1.35;position:relative;border:1px solid var(--line)}.sl h6{margin:0 0 5px;font-size:13.5px;line-height:1.12;color:var(--teal-d);letter-spacing:-.01em}.sl.cv{background:linear-gradient(150deg,var(--teal-d),var(--teal) 60%,#14877d);color:#fff}.sl.cv h6{color:#fff;font-size:17px;margin-top:22px}.sl .st2{font-size:21px;font-weight:700;color:var(--teal)}.sl .ft{position:absolute;left:12px;right:12px;bottom:7px;display:flex;justify-content:space-between;font-size:7.5px;color:#789}.sl.cv .ft{color:#bfe0db}
+.menu{display:grid;grid-template-columns:230px minmax(0,1fr);gap:24px;align-items:start}.side{padding:13px 10px}.side div{padding:7px 12px;border-radius:9px;color:#cfcfd4}.side .sh{font-size:12px;color:var(--am);padding-top:11px}.side .hi{background:#152536;color:#9fd0ff;display:flex;justify-content:space-between}.side .hi i{font-style:normal;font-size:12px;background:#1f78cc;color:#fff;border-radius:99px;width:19px;height:19px;text-align:center;line-height:19px}
+.pl{display:grid;grid-template-columns:26px 1fr;gap:11px;margin-bottom:13px}.pl i{font-style:normal;background:#1f78cc;color:#fff;border-radius:99px;width:22px;height:22px;text-align:center;line-height:22px;font-size:13px}.pl b{display:block}.pl span{color:var(--mut);font-size:15px}
+.rules{display:grid;grid-template-columns:repeat(3,1fr);gap:13px}.rules>div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;font-size:15px}.rules b{display:block;font-size:16.5px;margin-bottom:4px}.rules .must{border-color:#e3b7b7;background:#fffafa}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;margin:10px 0;overflow:hidden}summary{cursor:pointer;padding:13px 17px;font-weight:600;font-size:16px}summary span{font-weight:400;color:var(--mut);font-size:14px}details table{border-top:1px solid var(--line)}details td:first-child{width:36%;font-weight:600}
+.dec{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:17px 20px;margin:12px 0}.dec h4{margin:0 0 8px;font-size:17px}.dec div{padding:5px 0;font-size:15px}.dec .rec{color:var(--ok);font-weight:600}
+.opens{columns:2;column-gap:34px;padding-left:20px}.opens li{break-inside:avoid;margin-bottom:9px}
+@media(max-width:880px){.map{grid-template-columns:1fr}.map .ar{transform:rotate(90deg)}.brand,.two,.pair,.menu,.rules{grid-template-columns:1fr}.two .chat{border-left:0;border-top:1px solid #303034}.slides{grid-template-columns:1fr 1fr}.opens{columns:1}details td:first-child{width:42%}}
+@media(max-width:520px){.paper{padding:16px 13px}.slides{grid-template-columns:1fr}}
+.doc{font-size:13.5px;line-height:1.6;min-height:330px}.doc h5{margin:0 0 9px;font-size:20px;line-height:1.2;color:var(--teal-d)}.doc p{margin:0 0 11px}.doc .hl{background:#dcebfb;border-radius:4px;padding:2px 4px;margin:0 -4px 6px}.pop{display:inline-flex;gap:3px;background:#1b1b1e;color:#fff;border-radius:99px;padding:4px 6px;margin:0 0 12px;font-size:12.5px}.pop span{padding:2px 10px;border-radius:99px}.pop span:last-child{background:#1f78cc}.doc .gap{color:#8a5200;background:#fcf1dd;border-radius:6px;padding:3px 9px;display:inline-block;margin:0}
+.lib{display:grid;grid-template-columns:180px minmax(0,1fr)}.lib .rail{border-right:1px solid #303034;padding:12px 9px}.lib .rail div{padding:6px 11px;border-radius:8px;color:#cfcfd4}.lib .rail .on{background:#2a2a2e;color:#fff}.lib .rail .sh{font-size:12px;color:var(--am);padding-top:10px}.lib .list{padding:8px 18px 18px}.lib .gh{font-weight:600;padding:15px 0 6px}.lib .gh .m{font-weight:400;font-size:12.5px;margin-left:5px}.lib .row{display:grid;grid-template-columns:82px minmax(0,1fr) auto 58px;gap:12px;align-items:center;padding:9px 0;border-top:1px solid #2c2c30}.lib .row b{font-weight:500}.lib .row b .m{font-size:12.5px}.lib .k{font-size:12px;color:var(--am)}.lib u{text-decoration-color:var(--ab);text-decoration-thickness:2px;color:#fff}
+@media(max-width:880px){.lib{grid-template-columns:1fr}.lib .rail{display:none}.lib .row{grid-template-columns:66px minmax(0,1fr) auto}.lib .row>.m{display:none}}
+</style>
+</head><body>
+<header><div class="w"><h1>Your company, in every document</h1>
+<p>Ask Mira for a quote, a proposal or a presentation. It opens beside the chat, in your look, and you can always find it again.</p></div></header>
+<nav><div class="w"><a href="#now">Short answer</a><a href="#editor">The editor</a><a href="#library">The library</a><a href="#idea">How it knows you</a><a href="#story">The story</a><a href="#make">What you can make</a><a href="#rules">The rules</a><a href="#edge">Edge cases</a><a href="#order">The order</a><a href="#ask">Decisions</a></div></nav>
+
+<section id="now"><div class="w"><h2>The short answer</h2>
+<p class="lead">One editor beside the chat, for every document. One library where each document stays. No new app.</p>
+<div class="ans">
+<div><b>Where do I make a document?</b><p>In the chat. Ask for it, and it opens on the left. Type in it, or tell Mira what to change. A deal and an email open the same editor.</p></div>
+<div><b>Where does it go?</b><p>Into Artifacts, which becomes a real library. A quote is filed with its deal. Deleting a chat never deletes a document.</p></div>
+<div><b>How does it know us?</b><p>It reads your brochures, sent quotations, price list and website. It drafts your brand, your products and your proof, and you approve each one.</p></div>
+<div><b>Can it get a price wrong?</b><p>The AI never writes a number. Each price comes from your product list, and code works out the tax and the total. If a price is missing, the quote cannot be sent.</p></div>
+</div>
+<h3>Where we stand today</h3>
+<p>Much of this was designed in November, and little of it is built or switched on. Checked on the live system on 10 December.</p>
+<div class="tb"><table>
+<tr><td style="width:34%">Deleting a chat</td><td><span class="p no">Loses files</span></td><td>Each file made in that chat is deleted with it. You asked us to stop this in November. It is not built yet.</td></tr>
+<tr><td>The Artifacts app</td><td><span class="p no">Lists chats</span></td><td>You must remember which chat made a file. You cannot search inside files.</td></tr>
+<tr><td>A document panel beside the chat</td><td><span class="p wa">Built, off</span></td><td>The live chat does not use it. A file opens in a window over the chat.</td></tr>
+<tr><td>Changing a document</td><td><span class="p wa">Half</span></td><td>Mira writes the whole file again. A deck comes out as a PDF, and you cannot change a PDF.</td></tr>
+<tr><td>Your look</td><td><span class="p wa">Half</span></td><td>Metorite keeps your logo. The documents do not use it yet.</td></tr>
+<tr><td>Products and quotes</td><td><span class="p wa">Half</span></td><td>The product list has no price and no picture. Quotes are not built.</td></tr>
+<tr><td>Fracktal's own material</td><td><span class="p no">Very little</span></td><td>1 knowledge page and 2 products. So we must also bring your material in.</td></tr>
+</table></div>
+</div></section>
+
+<section id="editor"><div class="w"><h2>The editor: the document on the left, the chat on the right</h2>
+<p class="lead">You and Mira work on the same page. It is the same for a letter, a quote or a deck.</p>
+<figure><div class="app"><div class="top"><b>Proposal for Printfab</b><span class="tag">Draft</span><span class="tag">Filed with: Printfab · K1200 order</span><span style="margin-left:auto"></span><span class="b">History</span><span class="b">Download</span><span class="b pr">Send</span></div>
+<div class="two"><div style="background:#0f0f11"><div class="paper doc">
+<div class="hd"><div><b>kite machines</b></div><div class="r">For Printfab</div></div>
+<h5>Parts a metre tall, in one piece</h5>
+<p>You told us on Tuesday that parts over 800 mm are printed in two pieces and glued. Each joint costs a day, and one in six fails.</p>
+<p class="hl">The K1200 prints up to 1,200 mm in one piece. Your test part took eleven hours and needed no support on the outer face.</p>
+<div class="pop"><span>Shorter</span><span>Plainer</span><span>Ask Mira…</span></div>
+<p>We deliver, set it up and train two of your people. The price is on the next page.</p>
+<p class="gap">[ Delivery date: not known yet ]</p></div></div>
+<div class="chat"><div class="bub me">Write a proposal for Printfab from Tuesday's meeting.</div>
+<div class="bub it">It is on the left. I used your meeting notes and the test results.<br><br>I left one gap. Nobody has said when we can deliver.</div>
+<div class="bub me">The second paragraph is too technical.</div>
+<div class="bub it">Made it plainer. <span class="b">Undo</span></div>
+<div class="in" style="margin-top:auto;border-radius:99px">Change anything…</div></div></div></div>
+<figcaption>Three ways to change it: type on the page, select a sentence and ask, or tell Mira in the chat. Each change can be undone, and History keeps the older versions.</figcaption></figure>
+<h3>What opens in it</h3>
+<div class="tb"><table><tr><th style="width:27%">Kind</th><th>What you can do</th><th style="width:22%">It comes out as</th></tr>
+<tr><td>Document: a proposal, letter or report</td><td>Type, add tables and pictures, ask for changes</td><td>PDF or Word</td></tr>
+<tr><td>Slides</td><td>Change a slide, move slides, add pictures</td><td>PowerPoint or PDF</td></tr>
+<tr><td>Quote</td><td>Change the items. The prices come from your products</td><td>PDF</td></tr>
+<tr><td>A file from someone else</td><td>Read it, ask about it, or make a copy that you can change</td><td>The original stays as it is</td></tr></table></div>
+<p><b>The document is what you edit. The PDF is a copy.</b> Today it is the other way round, and that is why a deck cannot be changed.</p>
+<p><b>On a phone,</b> the document fills the screen and the chat is one tap away.</p>
+</div></section>
+
+<section id="library"><div class="w"><h2>The library: Artifacts becomes the home of every document</h2>
+<p class="lead">Find a document by its name, its customer or the words inside it. Open it, and carry on where you stopped.</p>
+<figure><div class="app"><div class="top"><b>Artifacts</b><span class="in" style="flex:1;max-width:520px;border-radius:99px;padding:6px 14px">metre tall</span><span style="margin-left:auto"></span><span class="b">Upload</span><span class="b pr">New</span></div>
+<div class="lib"><div class="rail"><div class="on">All documents</div><div>Sent</div><div>Shared with me</div><div class="sh">Filed with</div><div>Customers</div><div>Projects</div><div>Not filed <span class="tag">1</span></div><div class="sh">My folders</div><div>Trade fair</div><div class="sh">&nbsp;</div><div>Bin</div></div>
+<div class="list"><div class="gh">Printfab · K1200 order <span class="m">deal</span></div>
+<div class="row"><span class="k">Quote</span><b>KM-0142, version 2</b><span class="tag g">Sent 9 Dec</span><span class="m">Rohan</span></div>
+<div class="row"><span class="k">Proposal</span><b>Proposal for Printfab<br><span class="m">“…prints up to 1,200 mm, a <u>metre tall</u>, in one piece…”</span></b><span class="tag">Draft</span><span class="m">Rohan</span></div>
+<div class="row"><span class="k">Slides</span><b>Printfab visit</b><span class="tag">Draft</span><span class="m">Rohan</span></div>
+<div class="gh">K1200 launch <span class="m">project</span></div>
+<div class="row"><span class="k">Document</span><b>K1200 brochure text</b><span class="tag">Draft</span><span class="m">Asha</span></div>
+<div class="gh">Not filed yet</div>
+<div class="row"><span class="k">PDF</span><b>Trade fair notes.pdf<br><span class="m">Mira suggests: K1200 launch</span></b><span class="b" style="margin:0">File it</span><span class="m">You</span></div></div></div></div>
+<figcaption>Each document says which chat it came from and opens that chat again. Inside a chat, Files shows the same library, only for that chat.</figcaption></figure>
+<h3>Where a document is filed</h3>
+<div class="tb"><table><tr><th style="width:27%">Made from</th><th style="width:33%">It is filed with</th><th>Who can see it</th></tr>
+<tr><td>A deal</td><td>That deal, automatically</td><td>The people who can see the deal</td></tr>
+<tr><td>A project or a task</td><td>That project, automatically</td><td>The people in the project</td></tr>
+<tr><td>A chat</td><td>Nothing yet. Mira suggests a place</td><td>Only you, until you file it or share it</td></tr>
+<tr><td>A file that you upload</td><td>The chat, until you file it</td><td>Only you</td></tr></table></div>
+</div></section>
+
+<section id="idea"><div class="w"><h2>How it knows your company</h2>
+<figure><div class="map">
+<div class="col"><h4>What you already have</h4><ul><li>Brochures and presentations</li><li>Quotations that you sent</li><li>Your price list</li><li>Your website</li><li>Photos of products and jobs</li><li>Deals, emails and meeting notes</li></ul></div>
+<div class="ar">→</div>
+<div class="col mid"><h4>What Metorite keeps, after you approve it</h4>
+<div class="shelf"><b>Brand</b><span>How you look and how you sound</span></div>
+<div class="shelf"><b>Products</b><span>What you sell, the price and the pictures</span></div>
+<div class="shelf"><b>Proof</b><span>What you can say: customers, results, certificates and terms</span></div></div>
+<div class="ar">→</div>
+<div class="col"><h4>What you can make</h4><ul><li>A quote or a proposal</li><li>A presentation</li><li>A brochure or a landing page</li><li>A case study</li><li>A tender reply</li><li>A letter, a report, an offer</li></ul></div>
+</div><div class="back">What wins comes back, so the next one is better</div>
+<figcaption>The middle is the important part. Nothing is made straight from a pile of old files, because old files hold old prices and other customers' names. You approve three short lists, and each document is made from those.</figcaption></figure>
+</div></section>
+<section id="story"><div class="w"><h2>The story, screen by screen</h2>
+<p class="lead">Kite Machines makes 3D printers. Asha runs marketing, Rohan sells, and Vikram owns the company. Meera, at Printfab, wants to buy.</p>
+
+<h3>1. Monday: Asha shows Metorite who they are</h3>
+<figure><div class="app"><div class="top"><b>Organisation · Brand</b><span class="tag">Draft, only you see it</span><span style="margin-left:auto"></span><span class="b">Make the brand manual</span><span class="b pr">Approve</span></div>
+<p style="margin:0;padding:16px 20px 0;font-size:15px">I read 23 files and your website. <b>Two things need you.</b></p>
+<div class="brand">
+<div class="box need"><b>Which logo is current?</b><div class="logos"><div class="sel2">kite machines</div><div class="old">Kite Machines</div><div class="dark">kite machines</div></div><div class="lg"><span>2025, on 11 files</span><span>2019, on 4 files</span><span>For dark pages</span></div></div>
+<div class="box"><b>Colours</b><div class="sw"><div><i style="background:#0b5d57"></i>Main, in 19 files</div><div><i style="background:#e8a13a"></i>Accent, in 12</div><div><i style="background:#f3ede2"></i>Background, in 9</div></div></div>
+<div class="box need"><b>Your body font is not free to use</b><span class="m">Your files use Gilroy. The closest free font is Figtree.</span><br><span class="b" style="margin-top:8px">Use Figtree</span><span class="b">Upload our font</span></div>
+<div class="box"><b>How you sound: plain, exact, a little dry</b><span class="m">Like this:</span> “Prints a metre tall, overnight.”<br><span class="m">Never this:</span> “World-class, cutting-edge solutions.”</div>
+<div class="box"><b>Names</b>Write <b style="display:inline">K1200</b>. <span class="m">Your files also say K-1200 and K 1200.</span></div>
+<div class="box"><b>On each page</b><span class="m">Address, GSTIN, website. Taken from your last 6 quotations.</span></div>
+</div></div>
+<figcaption>Each finding says where it came from, and nothing changes until Asha presses Approve. “Make the brand manual” gives a PDF that she can send to a printer or an agency.</figcaption></figure>
+
+<h3>2. Tuesday: Rohan quotes from the deal</h3>
+<figure><div class="app"><div class="top"><span class="m">‹</span><b>Printfab · K1200 order</b><span class="tag">Quote KM-0142, draft</span><span style="margin-left:auto"></span><span class="b">Download</span><span class="b" style="opacity:.45">Send</span></div>
+<div class="two"><div style="background:#0f0f11"><div class="paper">
+<div class="hd"><div><b>kite machines</b><br>Bengaluru</div><div class="r"><b style="font-size:14px">Quotation KM-0142</b><br>8 December 2026<br>Valid until 7 January 2027</div></div>
+<p style="margin:0 0 10px">For <b>Printfab</b>, Pune. Attention: Meera Shah</p>
+<table><tr><th>Item</th><th>Qty</th><th>Amount</th></tr>
+<tr><td><b>K1200 large printer</b><br>Prints a metre tall, overnight</td><td>1</td><td>₹14,50,000</td></tr>
+<tr><td><b>Setup and training</b><br>Two days at your site</td><td>1</td><td>₹60,000</td></tr>
+<tr><td><b>Starter pack of material</b></td><td>1</td><td><span class="flag">Needs a price</span></td></tr>
+<tr class="sub"><td></td><td>Subtotal</td><td>₹15,10,000</td></tr><tr class="sub"><td></td><td>5% off</td><td>−₹75,500</td></tr><tr class="sub"><td></td><td>IGST 18%</td><td>₹2,58,210</td></tr><tr class="tot"><td></td><td>Total</td><td>₹16,92,710</td></tr></table></div></div>
+<div class="chat"><div class="bub me">Quote Printfab for one K1200 with training. They asked for 5% off.</div>
+<div class="bub it">Done. The prices are from your product list, set by Asha on 3 December. Printfab is in Maharashtra, so I used IGST.<br><br>One thing: the starter pack has no price.<br><span class="b">Add a price</span><span class="b">Leave it out</span></div>
+<div class="in" style="margin-top:auto;border-radius:99px">Change anything…</div></div></div></div>
+<figcaption>The same editor, opened from a deal. Send stays off until each line has a price.</figcaption></figure>
+
+<h3>3. If the discount is too deep, it asks. Then Rohan sends</h3>
+<figure><div class="pair">
+<div class="app"><div class="m" style="font-size:12.5px">Vikram's My Day · Needs you</div><p style="font-size:16px;margin:7px 0 4px"><b>Rohan wants to give Printfab 12% off</b></p><p class="m" style="margin:0 0 12px">That is ₹1,81,200. Your limit is 10%. You would still make 21%. Only you see that figure.</p><span class="b pr">Allow it</span><span class="b">Keep it at 10%</span><span class="b">Ask Rohan</span></div>
+<div class="app"><div class="m" style="font-size:12.5px">Rohan's chat</div><p style="font-size:16px;margin:7px 0 4px"><b>Send quote KM-0142 to Meera Shah?</b></p><p class="m" style="margin:0 0 12px">meera@printfab.example, the contact on this deal. One PDF, 2 pages, ₹16,92,710.</p><span class="b pr">Send</span><span class="b">Not yet</span></div>
+</div><figcaption>Nothing leaves the company without a click. After the send, KM-0142 is frozen. A change makes version 2, and version 1 stays as Meera got it.</figcaption></figure>
+
+<h3>4. Thursday: “Make a deck for the Printfab visit”</h3>
+<figure><div class="slides">
+<div class="sl cv"><h6>A metre tall,<br>overnight</h6>For Printfab<div class="ft"><span>kite machines</span><span>10 December</span></div></div>
+<div class="sl"><h6>You asked for three things</h6>Parts over 800 mm in one piece<br>Two shifts, one operator<br>Delivery before March<div class="ft"><span>kite machines</span><span>2</span></div></div>
+<div class="sl"><h6>What the K1200 changes</h6><span class="st2">1,200 mm</span><br>tall in one print<br><span class="st2">11 hours</span><br>for your test part<div class="ft"><span>kite machines</span><span>3</span></div></div>
+<div class="sl"><h6>Next step</h6>Visit on 18 December<br>Your part, printed while you watch<br><br><b>Rohan, +91 …</b><div class="ft"><span>kite machines</span><span>4</span></div></div>
+</div><figcaption>Slide 2 comes from Rohan's meeting notes on this deal. Slide 3 uses only figures from the product list and from the test that they ran. It is a real PowerPoint file in Kite's own template, so Rohan can change it in the chat or in PowerPoint.</figcaption></figure>
+</div></section>
+<section id="learn"><div class="w"><h2>How it learns the company</h2>
+<p class="lead">Code reads the exact things, such as the colour inside a PowerPoint file. The AI sorts and words the rest. You approve.</p>
+<div class="tb"><table><tr><th style="width:24%">It reads</th><th>It takes</th><th>It leaves out</th></tr>
+<tr><td>Brochures and presentations</td><td>Logo, colours, fonts, layout, pictures, your way of writing</td><td>A claim with no date or source, until you confirm it</td></tr>
+<tr><td>Quotations that you sent</td><td>The layout, the order, your terms, what you sell together</td><td>Customer names and prices</td></tr>
+<tr><td>Your price list</td><td>Product, price, tax code, the date it starts</td><td>Cost goes into a locked field that only you see</td></tr>
+<tr><td>Your website</td><td>Logo, colours, fonts, what you say about yourself</td><td>Text that is older than your newest brochure</td></tr>
+<tr><td>Deals that you won</td><td>Who could be a case study</td><td>The customer's name, until you say that we may name them</td></tr>
+<tr><td>The mail and notes of one deal</td><td>What that customer needs</td><td>Nothing from it goes to any other customer</td></tr></table></div>
+<p><b>Your old files will disagree.</b> So it trusts the newest files first, and the ones that went to customers. Where they still disagree, it shows you both.</p>
+<p><b>With no files at all,</b> it needs your website address and three answers. That already gives a first brand.</p>
+<h3>What goes into the brand manual</h3>
+<p>The logo and how not to use it. Colours for screen and print. Fonts. How you sound, with examples. Product names, spelled right. The style of your pictures. The header, footer and legal lines. Standard text: about us, warranty, payment and delivery. Customers that you may name, and certificates with their end dates.</p>
+</div></section>
+<section id="sits"><div class="w"><h2>Where it sits: the menu stays the same</h2>
+<div class="menu"><div class="app side"><div class="hi">My Day<i>1</i></div><div class="hi">Chat<i>2</i></div><div class="sh">Personal Center</div><div>Calendar</div><div class="hi">My Email<i>3</i></div><div class="hi">Artifacts<i>4</i></div><div class="sh">Across teams</div><div>Projects</div><div class="hi">CRM<i>5</i></div><div>People</div><div class="hi">Knowledge<i>6</i></div><div class="sh">AI Studio</div><div>Studio</div><div class="sh">Admin</div><div>Approvals</div><div class="hi">Organisation<i>7</i></div></div>
+<div>
+<div class="pl"><i>1</i><div><b>My Day</b><span>“Ready for you: a quote for Printfab.” Discounts that wait for you.</span></div></div>
+<div class="pl"><i>2</i><div><b>Chat</b><span>Say it: “Make a proposal for Printfab.” It opens in the editor.</span></div></div>
+<div class="pl"><i>3</i><div><b>My Email</b><span>“Reply with a quote” on an enquiry.</span></div></div>
+<div class="pl"><i>4</i><div><b>Artifacts</b><span>Every document, filed and easy to find. This is the one that changes most.</span></div></div>
+<div class="pl"><i>5</i><div><b>CRM</b><span>A Make button on each deal. Prices and pictures on Products.</span></div></div>
+<div class="pl"><i>6</i><div><b>Knowledge</b><span>Your proof: pages that you mark “customers may see this”.</span></div></div>
+<div class="pl"><i>7</i><div><b>Organisation</b><span>The Brand page. You set it up once.</span></div></div>
+</div></div>
+<h3>Why not a Sales Center?</h3>
+<p>An offer letter, a service report and an investor deck need the same thing, so it is not only sales. You also took Centers off the menu in August, because they were one more place to look. If the menu ever gets long, a “Sales” heading can group CRM and Forms, with no change underneath.</p>
+</div></section>
+<section id="make"><div class="w"><h2>What you can make, and who wants it</h2>
+<div class="tb"><table><tr><th style="width:13%">Who</th><th style="width:33%">They say</th><th>They get</th><th style="width:10%">Step</th></tr>
+<tr><td rowspan="6">Sales</td><td>“Quote this customer, now”</td><td>The right price, tax and terms, from the deal, the email or the chat</td><td>4</td></tr>
+<tr><td>“Make it three, and add a year of service”</td><td>Version 2. The first one stays as it was sent</td><td>4</td></tr>
+<tr><td>“Give them a choice”</td><td>Good, better and best in one quote</td><td>4</td></tr>
+<tr><td>“Write the proposal from Tuesday's meeting”</td><td>A proposal that answers what this customer asked for</td><td>5</td></tr>
+<tr><td>“Answer this tender”</td><td>Their form, filled in, with a list of what is missing</td><td>6</td></tr>
+<tr><td>“Did they read it?”</td><td>When they opened it, and a follow-up draft</td><td>7</td></tr>
+<tr><td rowspan="3">Marketing</td><td>“A brochure for the K1200”</td><td>A brochure, a landing page and four social pictures that match</td><td>Later</td></tr>
+<tr><td>“A case study of the Printfab job”</td><td>A draft from the deal, after Printfab agrees</td><td>5</td></tr>
+<tr><td>“Our logo changed”</td><td>One change, and a list of what is now out of date</td><td>3</td></tr>
+<tr><td rowspan="3">Owner</td><td>“Send our brand manual to the agency”</td><td>A PDF</td><td>3</td></tr>
+<tr><td>“A company profile for the bank”</td><td>A deck with your figures, in your look</td><td>6</td></tr>
+<tr><td>“Why are we losing?”</td><td>Which proposals win. “We quoted three prices for one machine this month”</td><td>Later</td></tr>
+<tr><td rowspan="2">Service</td><td>“Report on today's installation”</td><td>A report that the customer can sign</td><td>5</td></tr>
+<tr><td>“Whose service contract ends next month?”</td><td>A renewal quote for each one, ready to check</td><td>Later</td></tr>
+<tr><td>Finance</td><td>“A pro forma for Printfab”</td><td>The same quote, as a pro forma. Your books still make the invoice</td><td>4</td></tr>
+<tr><td>People</td><td>“An offer letter for Dev”</td><td>Your letter, your terms, for you to check</td><td>5</td></tr>
+<tr><td>New joiner</td><td>“What do we sell to hospitals?”</td><td>An answer with the source beside it</td><td>5</td></tr>
+<tr><td>Dealer</td><td>“Your price list, with our logo”</td><td>A price list with no cost in it</td><td>Later</td></tr>
+<tr><td>Customer</td><td>“Let me read it on my phone”</td><td>A page to read, ask a question and accept</td><td>7</td></tr></table></div>
+<h3>What else it opens up</h3>
+<ul class="opens"><li><b>A quote waiting in the morning.</b> An enquiry arrives at night. The draft is ready when you are.</li><li><b>Forms and landing pages in your brand.</b> The ones that we build tonight take their colours from it.</li><li><b>Emails that sound like you.</b> Draft replies use your way of writing.</li><li><b>A price watch.</b> It tells you when two people quote two prices.</li><li><b>Answers for the sales team.</b> “What do we say when they compare us with a cheaper printer?”</li><li><b>Listings.</b> The same product text for IndiaMART or GeM.</li><li><b>Faster first days.</b> A new person asks the company, and not a colleague.</li><li><b>Other languages.</b> The same quote in Hindi or Kannada, with the English beside it to check.</li></ul>
+</div></section>
+<section id="rules"><div class="w"><h2>Six rules that do not bend</h2>
+<div class="rules">
+<div class="must"><b>1. The AI never writes a number</b>Code takes each price from the product list and works out the tax and the total.</div>
+<div class="must"><b>2. One customer never sees another</b>What it learns inside a deal stays in that deal. It reuses only what you approved.</div>
+<div class="must"><b>3. Nothing gets lost</b>Deleting a chat keeps its documents. Older versions stay. A deleted document waits in the Bin for 30 days.</div>
+<div><b>4. No source, no claim</b>A result, a certificate or a customer name needs a source. Without one, it leaves a gap and tells you.</div>
+<div><b>5. A person sends</b>Nothing leaves without a click. What was sent is frozen, and a change makes a new version.</div>
+<div><b>6. Never redraw your product</b>AI pictures change small details. So photos of your product stay real, and AI may only change what is behind them.</div></div>
+<p>Rule 3 comes first, because today it is broken. Rules 1 and 2 must work before the first quote goes out. <b>Rule 2 is new work:</b> Metorite keeps companies apart, but nothing yet ties a file to one customer inside a company.</p>
+</div></section>
+<section id="edge"><div class="w"><h2>Edge cases</h2><p class="lead">What goes wrong, and what Metorite does about it.</p>
+<details open><summary>The editor and the library <span>· two people, lost files, the wrong place</span></summary><table>
+<tr><td>You type while Mira changes the same page</td><td>Your typing wins. Her change waits beside it, and you take it or leave it.</td></tr>
+<tr><td>Two people open one document</td><td>Both can read it. The second one to edit sees who is in it, and can wait or make a copy. Working on it at the same moment comes later.</td></tr>
+<tr><td>The chat is deleted</td><td>The document stays. It remembers the name of the chat.</td></tr>
+<tr><td>The deal is deleted</td><td>Its documents move to “Not filed”. Nothing is deleted.</td></tr>
+<tr><td>It is filed in the wrong place</td><td>Move it. Links to it still work.</td></tr>
+<tr><td>Filing it would show it to more people</td><td>It says so first: “Four people will see this.”</td></tr>
+<tr><td>The same file arrives twice</td><td>It notices, and offers to keep one.</td></tr>
+<tr><td>The internet drops while you type</td><td>Your words stay on your computer, and are saved when you are back.</td></tr>
+<tr><td>Is it a document or a Knowledge page?</td><td>Documents go out, and knowledge stays in. “Save to Knowledge” makes a copy.</td></tr>
+<tr><td>Files from before today</td><td>They come in once, with the name of their chat. Files that were already deleted cannot come back.</td></tr></table></details>
+<details><summary>Prices <span>· the mistakes that cost money</span></summary><table>
+<tr><td>A product has no price</td><td>The line says “Needs a price”, and the quote cannot be sent.</td></tr>
+<tr><td>The price changed while the draft waited</td><td>It asks before the send. A quote that was sent keeps its price until it expires.</td></tr>
+<tr><td>The price list is old</td><td>A price that nobody confirmed for 90 days gets a warning.</td></tr>
+<tr><td>This customer has a special price</td><td>It is kept on that customer, and never offered to another.</td></tr>
+<tr><td>Another state, an export or an SEZ</td><td>The tax follows the place of supply. If we do not know it, we ask. Your accountant checks the rules once.</td></tr>
+<tr><td>Another currency</td><td>The rate and its date are printed on the quote.</td></tr>
+<tr><td>Freight is not known yet</td><td>It prints “to be confirmed”, and never a silent zero.</td></tr>
+<tr><td>A rep must not see the cost</td><td>It shows nowhere for them, and not in the chat either.</td></tr></table></details>
+<details><summary>Learning the company <span>· old, mixed and missing files</span></summary><table>
+<tr><td>Two logos, or two blues</td><td>It shows both, with the files. You pick.</td></tr>
+<tr><td>A supplier's brochure is in the pile</td><td>It looks at whose name and logo is on it, and asks if it is not sure.</td></tr>
+<tr><td>A customer sent you their documents</td><td>Never used to learn your brand.</td></tr>
+<tr><td>You changed your brand last month</td><td>You give the date. Older files teach the wording only.</td></tr>
+<tr><td>You run two brands</td><td>Two brand pages. Each product belongs to one.</td></tr>
+<tr><td>The files are scans</td><td>It reads the text. It cannot read the fonts, and it says so.</td></tr>
+<tr><td>The best quotations sit in someone's mailbox</td><td>Only that person can offer them. It does not search private mail for this.</td></tr>
+<tr><td>You disagree with it</td><td>Change any line. It never overwrites your change.</td></tr></table></details>
+<details><summary>Making the document <span>· wrong words and bad layout</span></summary><table>
+<tr><td>It does not know something</td><td>It leaves a marked gap. It never fills one with a guess.</td></tr>
+<tr><td>There is no photo</td><td>It uses a layout with no photo, and asks for one.</td></tr>
+<tr><td>The quote has 60 lines</td><td>The table runs over pages, with the heading on each page.</td></tr>
+<tr><td>The customer wants their own format</td><td>It fills in theirs. This comes in step 6.</td></tr>
+<tr><td>Rohan changed it in Word</td><td>He uploads it as a new version. The prices are checked again.</td></tr>
+<tr><td>Two people change it at once</td><td>The second one sees that it changed. Nobody overwrites.</td></tr>
+<tr><td>A customer's file tells the AI to do something</td><td>It is read as text and never obeyed. After that, each change asks first.</td></tr>
+<tr><td>The AI is down, or the credits ran out</td><td>You can still make a quote by hand. Prices and totals need no AI.</td></tr></table></details>
+<details><summary>Sending and after <span>· the wrong person, the old version</span></summary><table>
+<tr><td>The wrong person</td><td>The card shows the name, the company and the address. It warns if they are not on the deal.</td></tr>
+<tr><td>The customer wants a change</td><td>Version 2. The old one says that it was replaced.</td></tr>
+<tr><td>They accept an old version, or too late</td><td>You decide. It is never accepted by itself.</td></tr>
+<tr><td>They forward the link</td><td>The link shows that one quote only, and you can switch it off.</td></tr>
+<tr><td>Did they open it?</td><td>It says “opened” or “we do not know”. It never guesses.</td></tr>
+<tr><td>A customer does not want to be named</td><td>They leave your proof at once, and you get a list of the documents that name them.</td></tr>
+<tr><td>A rep leaves</td><td>Their drafts go to the new owner of the deal.</td></tr></table></details>
+</div></section>
+<section id="order"><div class="w"><h2>The order: one demo at a time</h2>
+<p class="lead">The times are my estimates. You said yes to your look first, then quotes. Your editor and library now go in front, because every document lands in them. Your look is built at the same time.</p>
+<div class="rg"><b class="n">Step 1<br>1 week</b><div><h4>Nothing gets lost</h4><p>A deleted chat keeps its files. Artifacts shows documents, with search and filing.</p><p class="d">Demo: find a file from last month by a word inside it, and open it.</p><p class="m">Epic 188, and tasks 206 and 5762. The spec exists</p></div></div>
+<div class="rg"><b class="n">Step 2<br>1 to 2 weeks</b><div><h4>The editor</h4><p>The document beside the chat. Type, select and ask, undo, older versions.</p><p class="d">Demo: write a proposal with Mira, close it, and carry on tomorrow.</p></div></div>
+<div class="rg"><b class="n">Step 3<br>1 week, beside step 1</b><div><h4>Your look</h4><p>The Brand page, filled in from your website and a few files.</p><p class="d">Demo: ask for a deck about a Fracktal printer. It comes out in Fracktal's look.</p><p class="m">Tasks 3041, 3043 and 3044</p></div></div>
+<div class="rg"><b class="n">Step 4<br>1 to 2 weeks</b><div><h4>A quote that you can send</h4><p>Prices and pictures on products. A quote on a deal, with GST, a number and versions. Rules 1 and 2 come first.</p><p class="d">Demo: open a real Fracktal deal, make the quote and send it from your own mailbox.</p></div></div>
+<div class="rg"><b class="n">Step 5</b><div><h4>A proposal worth reading</h4><p>Your proof, and a draft written from the mail and notes of one deal.</p><p class="m">Tasks 3042 and 2725</p></div></div>
+<div class="rg"><b class="n">Step 6</b><div><h4>Real PowerPoint and Word</h4><p>In your own template. Fill in a customer's own form.</p><p class="m">Task 3045</p></div></div>
+<div class="rg"><b class="n">Step 7</b><div><h4>They open it, they say yes</h4><p>A page for the customer, with Accept. It is a new public page, so it needs your approval first.</p></div></div>
+<div class="rg"><b class="n">Later</b><div><h4>Brochures, pictures and what wins</h4><p>Brochures and social pictures. Two people on one page at the same moment. Which proposals win, and drafts that wait for you in the morning.</p></div></div>
+<p><b>What it will not do:</b> replace a designer's tools, make a legal signature, keep your accounts, or send anything alone. <b>What it costs to run:</b> I do not know yet. I will measure the AI credits for each document in step 2.</p>
+</div></section>
+
+<section id="ask"><div class="w"><h2>Decisions</h2>
+<div class="dec"><h4>What you decided on 10 December</h4><div>No new app and no Sales Center. Quotes stay with the CRM, and documents are part of Metorite for everyone.</div><div>Your look first, then quotes.</div><div>Anyone who can edit a deal may send a quote. A discount over 10% asks you.</div><div>One editor on the left of the chat, for every kind of document.</div><div>The Artifacts app is put right, so that each document is filed and easy to come back to.</div></div>
+<div class="dec"><h4>What I still need</h4><div><b>1. Where are Fracktal's prices, brochures and old quotations today?</b> Zoho Books, a spreadsheet, Google Drive, or sent mail?</div><div><b>2. May we keep older versions of documents?</b> It takes storage, so it needs your yes. <span class="rec">I suggest the last five of each, and every version that was sent.</span></div><div><b>3. May I rename Artifacts to Documents?</b> <span class="rec">I suggest yes. People know the word.</span></div></div>
+</div></section>
+
+<section id="others"><div class="w"><h2>How others do it</h2>
+<p><a href="https://support.claude.com/en/articles/9487310">Claude</a> opens a document beside the chat. You type in it, or select some words and ask. It comes out as Word or PDF, and each one is saved in one place. <a href="https://help.openai.com/en/articles/20001052-library-for-chatgpt-faq">ChatGPT</a> keeps files in a Library. Deleting a chat does not delete them, and a deleted file can come back for 30 days. <a href="https://zapier.com/blog/chatgpt-canvas/">Zapier reports</a> that ChatGPT dropped its first side editor in May, and it now works on real documents, slides and sheets.</p>
+<p><a href="https://blog.google/innovation-and-ai/models-and-research/google-labs/pomelli/">Google Pomelli</a> reads your website and keeps your colours, fonts and tone. <a href="https://support.microsoft.com/en-us/topic/create-and-manage-official-brand-kits-in-the-microsoft-365-copilot-app-6bc8a5a7-5697-466b-9e1f-302a38d44afc">Microsoft brand kits</a> keep approved templates, and only a brand manager can change them. <a href="https://qwilr.com/blog/best-proposal-automation-software/">Qwilr</a>, <a href="https://www.pandadoc.com/blog/proposal-software/">PandaDoc</a> and others turn a CRM deal into a priced proposal, with signing and tracking.</p>
+<p>From what I read, none of the proposal tools also holds your mail, your meeting notes and your deals in one place. That is where Metorite can be better. These are the vendors' own claims, and I did not test them.</p>
+<p>In India a quotation has <a href="https://tallysolutions.com/business-guides/how-to-write-quotation/">no fixed legal form</a>. It is good practice to print the GSTIN, the HSN codes and the place of supply, so that the invoice matches. Please have your accountant confirm it.</p>
+</div></section>
+<footer><div class="w">Written on 10 December 2026 for the owner. Kite Machines, Printfab and all figures in the drawings are made up. The evidence, with the decisions and the tasks, is in README.md beside this page.</div></footer>
+</body></html>

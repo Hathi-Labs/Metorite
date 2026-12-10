@@ -37,6 +37,17 @@ export function rowActions(status: FormStatus): { id: RowAction; label: string }
   return [edit, del];
 }
 
+export const NOT_CONNECTED = "Not connected yet";
+
+/**
+ * The small line under the name of a live form (CRM-M10-UX-5): the website that loaded it last. A form
+ * with no website and no answer says so. One with answers says nothing, because its link or its QR code works.
+ */
+export function seenText(form: Pick<FormSummary, "status" | "seen_host" | "submissions_total">): string {
+  if (form.status !== "live") return "";
+  return form.seen_host || (form.submissions_total === 0 ? NOT_CONNECTED : "");
+}
+
 export function submissionsText(n: number): string {
   return new Intl.NumberFormat("en-US").format(n);
 }
