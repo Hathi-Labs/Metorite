@@ -78,6 +78,7 @@ from tally_bridge.setup.bc_routes import (
     offered_kinds,
 )
 from tally_bridge.setup.guard import KEY_HEADER, SECURITY_HEADERS, SetupGuard, refused
+from tally_bridge.tally_finder import find_installed
 
 log = logging.getLogger("tally_bridge.setup")
 
@@ -292,10 +293,15 @@ class _SetupApi:
         opened = await self._open_companies()
         last = calllog.last_call_at()
         link = self._link.state() if self._link is not None else {"mode": "off"}
+        # LCJ-2c: the value of the administrator wins. Else the page shows the path
+        # that the finder reads. The finder writes nothing, and validate() ignores it.
+        shown_exe = s.tally_exe or (
+            await asyncio.to_thread(find_installed) if link.get("mode") != "off" else ""
+        )
         machine = (
             {
                 "start_tally_at_signin": s.start_tally_at_signin,
-                "tally_exe": s.tally_exe,
+                "tally_exe": shown_exe,
                 "keep_awake": s.keep_awake,
                 # An older file may hold an ON value with no flag. That is a saved choice.
                 "saved": s.machine_chosen or s.start_tally_at_signin or s.keep_awake,
