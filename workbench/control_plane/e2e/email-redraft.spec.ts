@@ -25,14 +25,14 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 
 /**
- * The text box of the card (task 5536). The card opens on the formatted
- * mail, so the box shows after "Edit text".
+ * The text box of the card (task 5909). A text with no mark is the box
+ * itself. A text with marks opens the box on a click on its formatted view.
  */
 async function cardText(scope: Page | Locator, name: string): Promise<Locator> {
   const body = scope.locator("[data-mail-body]").first();
   await body.waitFor();
-  const edit = body.getByRole("button", { name: "Edit text" });
-  if (await edit.isVisible()) await edit.click();
+  const view = body.locator('[role="textbox"]');
+  if (await view.isVisible()) await view.click();
   return scope.getByRole("textbox", { name });
 }
 
@@ -277,6 +277,38 @@ async function openCard(page: Page, firstCards: StubCard[], newCards: StubCard[]
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.locator("[data-new-mail-card]")).toBeVisible({ timeout: 15_000 });
   return box;
+}
+
+/** Task 5909: click in the middle of the card's text and type a word. The
+ *  text box itself takes the click: no "Edit text" first, no second copy.
+ *  Returns the text that Send must carry. */
+async function typeInTheMiddle(page: Page, scope: Page | Locator, name: string, before: string, word: string): Promise<string> {
+  const body = scope.locator("[data-mail-body]").first();
+  await body.waitFor();
+  await expect(body.getByRole("button", { name: "Edit text" })).toHaveCount(0);
+  await expect(body.locator("[data-mail-preview]")).toHaveCount(0);
+  const box = scope.getByRole("textbox", { name });
+  await expect(box).toHaveCount(1);
+  await expect(box).toHaveValue(before);
+  // The app's own type, not monospace, and no resize handle.
+  expect(await box.evaluate((el) => getComputedStyle(el).resize)).toBe("none");
+  expect(await box.evaluate((el) => getComputedStyle(el).fontFamily)).not.toMatch(/mono/i);
+  const bb = (await box.boundingBox())!;
+  await box.click({ position: { x: bb.width / 2, y: bb.height / 2 } });
+  const at = await box.evaluate((el) => (el as HTMLTextAreaElement).selectionStart);
+  expect(at).toBeGreaterThan(0);
+  expect(at).toBeLessThan(before.length);
+  await page.keyboard.type(word);
+  const want = before.slice(0, at) + word + before.slice(at);
+  await expect(box).toHaveValue(want);
+  return want;
+}
+
+/** True when *answer* carries *text*, as JSON or as JSON inside a string. */
+function carries(answer: unknown, text: string): boolean {
+  const s = JSON.stringify(answer);
+  const once = JSON.stringify(text).slice(1, -1);
+  return s.includes(once) || s.includes(JSON.stringify(once).slice(1, -1));
 }
 
 test.describe("a redraft through the chat keeps the member's edits", () => {
@@ -605,6 +637,16 @@ test.describe("a redraft through the chat keeps the member's edits", () => {
     const [answer] = await answersOf(page);
     expect(JSON.stringify(answer)).not.toContain(GEO);
     expect(JSON.stringify(answer)).toContain("I will call you.");
+  });
+
+  test("task 5909: click in the middle of the email text, type a word, Send carries it there", async ({ page }) => {
+    await openCard(page, [stubCard(OLD, `Email to ${KIM}`, form(FIRST))], []);
+    const want = await typeInTheMiddle(page, page, "Email text", FIRST, " kindly ");
+    await page.waitForTimeout(600);
+    await page.locator("[data-reply-send]").click();
+    await expect.poll(() => answersOf(page).then((a) => a.length)).toBe(1);
+    const [answer] = await answersOf(page);
+    expect(carries(answer, want)).toBe(true);
   });
 
   test("a failed Send brings the card back with the edits, and the next Send does not name Geo", async ({ page }) => {
