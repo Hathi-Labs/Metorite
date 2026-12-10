@@ -83,9 +83,10 @@ _RESULT_MAX = 56_000
 #: forwarded on WhatsApp (``bot_run.FORWARDED_EVENT``). It is never a key of
 #: the answer (:func:`_framed_forward`).
 #:
-#: TC-3a (``team_chats.md`` §7.3): a chat that read a team chat gives no row.
-#: Without that line, its answers came into another chat of the member, and the
-#: member can share that chat. A chat that read mail is not held.
+#: TC-3a (``team_chats.md`` §7.3): a chat that read a team chat gives its rows
+#: to itself only. Else its answers came into another chat of the member, and
+#: the member can share that chat. ``:here`` is the chat of the run, from the
+#: run binding. A chat that read mail is not held.
 _SEARCH_HEAD = """
 SELECT m.role,
        m.content,
@@ -106,7 +107,7 @@ SELECT m.role,
    AND
 """
 _SEARCH_TAIL = """
-   AND s.team_chat_read_at IS NULL
+   AND (s.team_chat_read_at IS NULL OR s.id = :here)
    AND NOT (
        COALESCE(s.history_visibility, 'full') = 'since_join'
        AND EXISTS (
@@ -166,6 +167,17 @@ def _framed_forward(entry: dict, frame: UntrustedFrame) -> dict:
     return {"role": _FORWARDED, "note": frame.note(_FORWARD_NOTE),
             **{k: v for k, v in entry.items() if k != "role"},
             "content": frame.wrap(_FORWARD_LABEL, str(entry.get("content") or ""))}
+
+
+def _this_chat() -> str:
+    """The chat of the run on this frame, as the run boundary bound it, or ``""``.
+    Never a tool argument."""
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        return str(artifact_context().get("session_id") or "")
+    except Exception:
+        return ""
 
 
 def _fit(output: list[dict], start: int, line: str) -> tuple[str, str]:
@@ -237,6 +249,7 @@ async def query_history(
         "since_days": days,
         "limit": lim,
         "offset": start,
+        "here": _this_chat(),
     }
 
     # H-201 (``projects_ai_chat.md`` §21.13). ``chat_message`` and

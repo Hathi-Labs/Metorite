@@ -10,9 +10,13 @@ takes the words or says here why it does not. It lists Python files with a
 glob, so it is a file of its own. ``test_team_chats_guards.py`` reads the texts
 of ``egress`` through the functions that give them.
 
+It COUNTS the places that give each text. One place of a text with the words
+does not cover a second place with none.
+
 Mutations, each red here (R7): give one of the :data:`WORDED` texts back as it
-is; drop its phrase from ``egress._TEAM_CHAT_WORDS``; add a text "This chat
-read mail, so ..." to another module.
+is, also at one of its places only; drop its phrase from
+``egress._TEAM_CHAT_WORDS``; add a text "This chat read mail, so ..." to another
+module.
 """
 
 from __future__ import annotations
@@ -37,26 +41,36 @@ GATE = "apps/services/orchestrator/orchestrator/_tool_injection.py"
 MY_TASKS = "apps/skills/skill-my-tasks/skill_my_tasks/core.py"
 SKILLS = "packages/acb_skills/acb_skills/"
 
-#: Each text that takes the words, outside ``egress``, and the call that gives
-#: them. The key is the file and the name that holds the text.
+#: The calls that give a text its words.
+WRAPPERS = {"in_words_of_mark", "_in_words", "_in_words_of_mark"}
+
+#: Each text that takes the words, outside ``egress``, and HOW MANY places give
+#: it. The key is the file and the name that holds the text: a constant, or the
+#: function that holds it inline. Each place must be inside a call of
+#: :data:`WRAPPERS`, so one place with no words is red, and so is a new place.
 WORDED = {
-    (EMAIL_AGENT, "_OLDER_HELD"): "_in_words_of_mark(_OLDER_HELD)",
-    (EMAIL_AGENT, "_HELD_REPLY_CC_REFUSED"): "_in_words_of_mark(_HELD_REPLY_CC_REFUSED)",
-    (EMAIL_AGENT, "_held_settings"): "_in_words_of_mark(\n",
-    (EMAIL_AGENT, "edit_draft"): "_in_words_of_mark(\n",
-    (DATASETS, "MAIL_REFUSED"): "in_words_of_mark(MAIL_REFUSED)",
-    (GATE, "UNTRUSTED_ANSWER_REFUSED"): "in_words_of_mark(UNTRUSTED_ANSWER_REFUSED)",
-    (MY_TASKS, "MAIL_HELD_AI"): "in_words_of_mark(MAIL_HELD_AI)",
-    (SKILLS + "chat_room_tools.py", "_HELD"): "_in_words(_HELD)",
-    (SKILLS + "chat_room_tools.py", "_TARGET_MARKED"): "_in_words(_TARGET_MARKED, cid)",
-    (SKILLS + "server_brief.py", "REASON_TEXT"): "in_words_of_mark(text)",
-    (SKILLS + "server_brief.py", "PERM1_REASON_TEXT"): "in_words_of_mark(text)",
-    (SKILLS + "studio_plan_card.py", "approve_line"): "in_words_of_mark(\n",
-    (SKILLS + "studio_tools.py", "PLAN_APPROVE_HELD"): "_in_words(PLAN_APPROVE_HELD)",
-    (SKILLS + "studio_tools.py", "_SMUGGLED"): "_in_words(_SMUGGLED)",
-    (SKILLS + "studio_tools.py", "_PUBLISH_HELD_WONT_FIT"): "_in_words(_PUBLISH_HELD_WONT_FIT)",
-    (SKILLS + "studio_tools.py", "_LIVE_SAVE_NOTE"): "_in_words(_LIVE_SAVE_NOTE)",
-    (SKILLS + "whatsapp_acts.py", "EGRESS_PARKED_TEXT"): "in_words_of_mark(EGRESS_PARKED_TEXT)",
+    (EMAIL_AGENT, "_OLDER_HELD"): 2,
+    (EMAIL_AGENT, "_HELD_REPLY_CC_REFUSED"): 1,
+    (EMAIL_AGENT, "_held_settings"): 1,
+    (EMAIL_AGENT, "edit_draft"): 1,
+    (DATASETS, "MAIL_REFUSED"): 1,
+    (GATE, "UNTRUSTED_ANSWER_REFUSED"): 1,
+    (MY_TASKS, "MAIL_HELD_AI"): 1,
+    (SKILLS + "chat_room_tools.py", "_HELD"): 1,
+    (SKILLS + "chat_room_tools.py", "_TARGET_MARKED"): 6,
+    (SKILLS + "studio_plan_card.py", "approve_line"): 1,
+    (SKILLS + "studio_tools.py", "PLAN_APPROVE_HELD"): 1,
+    (SKILLS + "studio_tools.py", "_SMUGGLED"): 1,
+    (SKILLS + "studio_tools.py", "_PUBLISH_HELD_WONT_FIT"): 1,
+    (SKILLS + "studio_tools.py", "_LIVE_SAVE_NOTE"): 1,
+    (SKILLS + "whatsapp_acts.py", "EGRESS_PARKED_TEXT"): 1,
+}
+
+#: Two tables of texts by a reason code. ``server_brief.reason_line`` is their
+#: one reader, and ``test_team_chats_guards.py`` reads the texts through it.
+BY_READER = {
+    (SKILLS + "server_brief.py", "REASON_TEXT"),
+    (SKILLS + "server_brief.py", "PERM1_REASON_TEXT"),
 }
 
 #: Each text that stays, and why.
@@ -124,21 +138,67 @@ def found() -> dict[tuple[str, str], list[str]]:
 def test_each_text_is_known(found) -> None:
     """A new name here: give its text through ``egress.in_words_of_mark``, with
     its phrase in ``egress._TEAM_CHAT_WORDS``, and add it to :data:`WORDED`."""
-    assert set(found) == set(WORDED) | set(STAYS)
+    assert set(found) == set(WORDED) | BY_READER | set(STAYS)
+
+
+def _places(source: str, name: str) -> tuple[int, int]:
+    """How many places of *source* give the text *name*: with the words, and
+    without. A constant is given where the code reads it, and an inline text of
+    the function *name* is given where it stands."""
+    tree = ast.parse(source)
+    inline = next((n for n in ast.walk(tree)
+                   if isinstance(n, _FUNCTIONS) and n.name == name), None)
+    found = [0, 0]
+
+    def given(node: ast.AST) -> bool:
+        if inline is not None:
+            text = _text(node)
+            return text is not None and bool(_REASON.search(" ".join(text.split())))
+        return isinstance(getattr(node, "ctx", None), ast.Load) and (
+            getattr(node, "id", None) == name or getattr(node, "attr", None) == name)
+
+    def visit(node: ast.AST, worded: bool) -> None:
+        if given(node):
+            found[0 if worded else 1] += 1
+            return
+        func = getattr(node, "func", None)
+        inside = worded or (isinstance(node, ast.Call) and WRAPPERS & {
+            getattr(func, "id", None), getattr(func, "attr", None)} != set())
+        for child in ast.iter_child_nodes(node):
+            visit(child, inside)
+
+    visit(inline if inline is not None else tree, False)
+    return found[0], found[1]
 
 
 @pytest.mark.parametrize("key", sorted(WORDED), ids=lambda k: f"{Path(k[0]).stem}.{k[1]}")
-def test_each_text_takes_the_words(found, key, monkeypatch) -> None:
-    source = (ROOT / key[0]).read_text(encoding="utf-8-sig").replace("\r\n", "\n")
-    assert WORDED[key] in source, f"{key[1]} is given with no words"
+def test_each_place_gives_the_words(found, key) -> None:
+    source = (ROOT / key[0]).read_text(encoding="utf-8-sig")
+    assert _places(source, key[1]) == (WORDED[key], 0), (
+        f"{key[1]}: the places with the words, and the places with none")
+    # No other file gives it: a text with the words here and none there is red.
+    assert not [other for other, name in found if name == key[1] and other != key[0]]
+
+
+@pytest.mark.parametrize("key", sorted(WORDED), ids=lambda k: f"{Path(k[0]).stem}.{k[1]}")
+def test_the_words_change_each_text(found, key, monkeypatch) -> None:
     monkeypatch.setattr(egress, "mark_source", lambda _ctx=None: egress.MARK_SOURCE_TEAM_CHAT)
-    texts = [t for t in found[key] if "because this chat reads mail" not in t
-             and not t.startswith("This message reads mail")]  # the run holds an email pack
-    assert texts, key
-    for text in texts:
+    for text in found[key]:
         worded = egress.in_words_of_mark(text)
         assert "team chat" in worded, worded
         assert not _REASON.search(" ".join(worded.split())), worded
+
+
+def test_the_count_sees_a_place_with_no_words() -> None:
+    """Non-vacuity."""
+    two = ("T = 'This chat read mail, so no.'\n"
+           "def a():\n    return _refusal(_in_words(T), x=1)\n"
+           "def b():\n    return _refusal(T)\n")
+    assert _places(two, "T") == (1, 1)
+    inline = ("def a(x):\n    if x:\n        return in_words_of_mark('This chat read mail.')\n"
+              "    return 'This chat read mail.'\n")
+    assert _places(inline, "a") == (1, 1)
+    assert _places("import m\nm._in_words(m.T)\nm.T.format(1)\n", "T") == (1, 1)
 
 
 def test_the_finder_sees_the_texts_that_it_must() -> None:

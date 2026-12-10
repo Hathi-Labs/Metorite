@@ -58,10 +58,10 @@ def wired(monkeypatch):
     # in ``test_team_chats_guards_r8.py``, and here no chat read one.
     from gateway import team_chat_mark
 
-    async def no_team_chat(_org: str | None, _sid: str | None) -> bool:
-        return False
+    async def no_team_chat(_org: str | None, _sid: str | None) -> str:
+        return team_chat_mark.CLEAR
 
-    monkeypatch.setattr(team_chat_mark, "chat_used_team_chat", no_team_chat)
+    monkeypatch.setattr(team_chat_mark, "chat_state", no_team_chat)
     return SimpleNamespace(memory=memory, mem0=mem0, asked=asked, forwards=forwards)
 
 

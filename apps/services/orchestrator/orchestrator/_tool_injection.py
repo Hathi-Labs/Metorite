@@ -1697,13 +1697,10 @@ UNTRUSTED_ANSWER_REFUSED = (
 
 def _untrusted_answer_refused_text(tool_name: str) -> str:
     """:data:`UNTRUSTED_ANSWER_REFUSED`, in the words of the chat's mark
-    (TC-3a, ``egress.in_words_of_mark``). A fault gives the words of before."""
-    try:
-        from acb_skills.egress import in_words_of_mark
+    (TC-3a, ``egress.in_words_of_mark``, which never raises)."""
+    from acb_skills.egress import in_words_of_mark
 
-        return in_words_of_mark(UNTRUSTED_ANSWER_REFUSED).format(tool=tool_name)
-    except Exception:
-        return UNTRUSTED_ANSWER_REFUSED.format(tool=tool_name)
+    return in_words_of_mark(UNTRUSTED_ANSWER_REFUSED).format(tool=tool_name)
 
 
 def _handoff_child_held(fn: Any) -> bool:

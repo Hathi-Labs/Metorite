@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import enum
 import functools
 import re
 import sys
@@ -141,6 +142,8 @@ __all__ = [
     "EgressGuardProvider",
     "MarkRunOnToolCall",
     "RefuseEgressTools",
+    "TeamChatMark",
+    "TeamChatState",
     "WithholdEgressTools",
     "call_too_long_text",
     "chat_is_held",
@@ -191,6 +194,7 @@ __all__ = [
     "session_is_marked",
     "session_mark_state",
     "store_write_refused_text",
+    "team_chat_state",
     "tool_name",
     "write_must_show_card",
 ]
@@ -601,26 +605,59 @@ async def mark_untrusted_session(
     return await mark_untrusted_answer(ctx)
 
 
-async def mark_team_chat_read(ctx: Mapping[str, Any] | None = None) -> bool:
+class TeamChatMark(enum.StrEnum):
+    """What :func:`mark_team_chat_read` found. Only :attr:`OK` is true, so
+    ``if not await mark_team_chat_read()`` gives no message on each other one."""
+
+    #: The chat is marked. The tool may give messages.
+    OK = "ok"
+    #: Another person can read this chat. The member starts a chat of their own.
+    SHARED = "shared"
+    #: The database or Redis did not answer, and nothing changed. Try again.
+    UNAVAILABLE = "unavailable"
+    #: No chat of the member: no member, no chat row, another member's chat, a
+    #: batch run, or a run that another run started.
+    NOT_A_CHAT = "not_a_chat"
+
+    def __bool__(self) -> bool:
+        return self is TeamChatMark.OK
+
+
+class TeamChatState(enum.StrEnum):
+    """What :func:`team_chat_state` found."""
+
+    CLEAR = "clear"      # this chat read no team chat, or there is no chat
+    READ = "read"        # this chat read a team chat
+    UNKNOWN = "unknown"  # the database did not answer
+
+
+def _is_sub_run(ctx: Mapping[str, Any]) -> bool:
+    """True for a run that another run started. The executor sets both keys,
+    and no request does."""
+    from acb_skills.write_artifact import DELIVER_TO
+
+    return ctx.get("sub_run") is True or isinstance(ctx.get(DELIVER_TO), Mapping)
+
+
+async def mark_team_chat_read(ctx: Mapping[str, Any] | None = None) -> TeamChatMark:
     """THE seam of a tool that reads a team chat (TC-3a, ``team_chats.md`` §6.1).
 
     Call it BEFORE the tool gives a message, and give none unless it answers
-    True. It records two things, and True means that both hold:
+    :attr:`TeamChatMark.OK`. It records two things in ONE transaction, and OK
+    means that both hold:
 
     1. ``chat_session.team_chat_read_at`` (``gateway.team_chat_mark``). It
-       closes the share of the chat, the save to memory on close,
-       ``query_history`` and the Knowledge writes. It holds only for the solo
-       chat of the member of the run. It locks the row of the chat, so a share
-       in another tab comes before it or after it, and never between.
+       closes the share of the chat, the save to memory, ``query_history``, a
+       file that other people read, and the Knowledge writes. It holds only for
+       the solo chat of the member of the run. It locks the row of the chat, so
+       a share in another tab comes before it or after it, and never between.
     2. The mark of :func:`mark_untrusted_answer`, with the source
-       :data:`MARK_SOURCE_TEAM_CHAT`. It holds what each outside text holds.
+       :data:`MARK_SOURCE_TEAM_CHAT`, before the commit of the first. So a
+       Redis fault leaves neither, and a chat that read nothing stays free.
 
-    It FAILS CLOSED. Each of these gives False: no tenant, no session or no
-    member on the frame, a batch run, a chat with no row, a chat that another
-    person can read, and a fault of the database or of Redis. The order is the
-    database first, so a chat that is not solo takes no mark. A Redis fault
-    after it leaves a chat that cannot be shared, and that read nothing. That
-    is the safe side, and the next call repairs it.
+    It FAILS CLOSED, and each answer but OK is false. A run that another run
+    started is :attr:`TeamChatMark.NOT_A_CHAT`: a delegated batch run binds a
+    session of its own, so nothing would hold the chat that asked.
 
     *ctx* is the bound artifact context. Omit it to read the context of this
     frame. No part comes from a tool argument or a request field (R5). The
@@ -630,38 +667,90 @@ async def mark_team_chat_read(ctx: Mapping[str, Any] | None = None) -> bool:
     session = _session_of(ctx)
     bound = ctx if ctx is not None else _bound_context()
     member = str((bound or {}).get("member") or "").strip()
-    if session is None or not member or _minted_session(bound):
+    if session is None or not member or _minted_session(bound) or _is_sub_run(bound):
         _log.info("egress.team_chat_unmarked")
-        return False
+        return TeamChatMark.NOT_A_CHAT
     org, thread = session
     try:
         from gateway.team_chat_mark import mark_chat
 
-        if not await mark_chat(org, thread, member):
-            return False
+        found = await mark_chat(
+            org, thread, member,
+            before_commit=functools.partial(
+                mark_untrusted_answer, ctx, source=MARK_SOURCE_TEAM_CHAT))
     except Exception as exc:  # the class only: a value never reaches a log
         _log.warning("egress.team_chat_mark_failed", error=type(exc).__name__)
-        return False
-    return await mark_untrusted_answer(ctx, source=MARK_SOURCE_TEAM_CHAT)
+        return TeamChatMark.UNAVAILABLE
+    if found is TeamChatMark.OK:
+        _TEAM_CHAT_CLEAR.clear()
+    return found
+
+
+async def team_chat_state(ctx: Mapping[str, Any] | None = None) -> TeamChatState:
+    """Whether the chat of the run on this frame read a team chat (TC-3a).
+
+    It reads the column of :func:`mark_team_chat_read`, and never the mark in
+    Redis, so a chat that read mail is CLEAR. It reads the run's own session,
+    and for a run that another run started, the chat that asked
+    (``deliver_to``) too, because that run works with the text of that chat. A
+    frame with no chat is CLEAR, and so is a workflow, which has no chat row."""
+    from acb_skills.write_artifact import DELIVER_TO
+
+    session = _session_of(ctx)
+    if session is None:
+        return TeamChatState.CLEAR
+    bound = (ctx if ctx is not None else _bound_context()) or {}
+    target = bound.get(DELIVER_TO)
+    threads = [] if _minted_session(bound) else [session[1]]
+    if isinstance(target, Mapping) and str(target.get("session_id") or ""):
+        threads.append(str(target["session_id"]))
+    try:
+        from gateway.team_chat_mark import UNKNOWN, USED, chat_state
+
+        found = {await chat_state(session[0], t) for t in dict.fromkeys(threads)}
+    except Exception:
+        return TeamChatState.UNKNOWN
+    if USED in found:
+        return TeamChatState.READ
+    return TeamChatState.UNKNOWN if UNKNOWN in found else TeamChatState.CLEAR
 
 
 async def chat_read_team_chat(ctx: Mapping[str, Any] | None = None) -> bool:
-    """True when the chat of the run on this frame read a team chat (TC-3a).
+    """True unless :func:`team_chat_state` is clear. So a fault is True, and
+    the caller keeps nothing (fail closed)."""
+    return await team_chat_state(ctx) is not TeamChatState.CLEAR
 
-    It reads the column of :func:`mark_team_chat_read`, and never the mark in
-    Redis, so a chat that read mail is False. A frame with no chat is False. A
-    fault is True, so the caller keeps nothing (fail closed)."""
+
+#: The runs whose chat read no team chat: ``(org, session, run)``. One run asks
+#: the column once (:func:`_run_holds_team_chat`). A mark in this process
+#: empties it. Bounded: a full set is emptied, which costs one more read.
+_TEAM_CHAT_CLEAR: set[tuple[str, str, str]] = set()
+_TEAM_CHAT_CLEAR_MAX = 1024
+
+
+async def _run_holds_team_chat(ctx: Mapping[str, Any] | None) -> bool:
+    """:func:`chat_read_team_chat` for a hold of a run, with one read of the
+    column for each run. The run id comes from the run binding. With none, it
+    reads each time. A chat whose mark Redis lost gets it back, so the readers
+    of that mark hold again too."""
     session = _session_of(ctx)
     if session is None:
         return False
-    if _minted_session(ctx if ctx is not None else _bound_context()):
-        return False  # the seam above refuses a batch run, so it read none
-    try:
-        from gateway.team_chat_mark import chat_used_team_chat
-
-        return await chat_used_team_chat(*session)
-    except Exception:  # fail closed
-        return True
+    run = str(((ctx if ctx is not None else _bound_context()) or {}).get("run_id") or "")
+    key = (*session, run)
+    if run and key in _TEAM_CHAT_CLEAR:
+        return False
+    state = await team_chat_state(ctx)
+    if state is TeamChatState.CLEAR:
+        if run:
+            if len(_TEAM_CHAT_CLEAR) >= _TEAM_CHAT_CLEAR_MAX:
+                _TEAM_CHAT_CLEAR.clear()
+            _TEAM_CHAT_CLEAR.add(key)
+        return False
+    if state is TeamChatState.READ:
+        with contextlib.suppress(Exception):
+            await mark_untrusted_answer(ctx, source=MARK_SOURCE_TEAM_CHAT)
+    return True
 
 
 #: The three answers of :func:`session_mark_state`.
@@ -1046,10 +1135,18 @@ async def run_holds_mail(
     A run for which this is true writes no Mem0 memory and no Graphiti
     episode, keeps no ``agent_run`` trace body, and holds no tool of
     :data:`STORE_WRITES`. Fence: ``tests/unit/test_mail_copies_in_chat_stores.py``.
+
+    TC-3a (``team_chats.md`` §6.1): it is true for a chat that read a team chat
+    too, as the column ``chat_session.team_chat_read_at`` says. Redis can lose
+    the mark, and the column stays. So it reads the column, only when the mark
+    is clear, and once for each run that its context names
+    (:func:`_run_holds_team_chat`). Fence: ``tests/unit/test_team_chats_guards_r8.py``.
     """
     if str(agent_name or "") in UNTRUSTED_INPUT_AGENTS:
         return True
-    return await session_mark_state(ctx, fail_closed=True) != MARK_CLEAR
+    if await session_mark_state(ctx, fail_closed=True) != MARK_CLEAR:
+        return True
+    return await _run_holds_team_chat(ctx)
 
 
 #: The answer of a :data:`STORE_WRITES` tool in a run that holds mail

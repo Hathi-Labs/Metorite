@@ -6,19 +6,25 @@ opens a chat to another person is in ``test_team_chats_share_doors.py``. This
 file holds the seam and the words. ``test_team_chats_words.py`` finds each text
 that gives mail as a reason:
 
-1. ``egress.mark_team_chat_read`` records the database first and Redis second,
-   and it fails closed: each thing that can fail gives False.
+1. ``egress.mark_team_chat_read`` records the column and the mark together,
+   and it fails closed: each answer but ``ok`` is false, and each one says why.
+   A run that another run started is no chat.
 2. Each text of a mark names a team chat, and no email, in a chat that read a
    team chat. In a chat that read mail, each text stays as it was, byte for
    byte. A chat that read both names the team chat.
 3. A chat that read a team chat writes nothing to Knowledge, and shows no card.
-   A chat that read mail shows its card as before.
+   A chat that read mail shows its card as before. A fault says that nobody
+   could check the chat, and it names no team chat.
+4. A hold of a run reads the column when Redis lost the mark, and once for each
+   run.
 
-Mutations, each red here (R7): the seam returns True when ``mark_chat`` gives
-False (case 1); the seam writes Redis first (case 1); ``_merged_source`` lets
-email win (case 2); the email mark writes ``"email"`` over a team chat
-(case 2); ``in_words_of_mark`` gives its text back (case 2); the check in
-``knowledge_tools._card`` goes (case 3).
+Mutations, each red here (R7): the seam gives ``ok`` when ``mark_chat`` gives
+another answer (case 1); ``TeamChatMark`` loses its ``__bool__`` (case 1); the
+``sub_run`` test goes (case 1); ``_merged_source`` lets email win (case 2); the
+email mark writes ``"email"`` over a team chat (case 2); ``in_words_of_mark``
+gives its text back (case 2); the check in ``knowledge_tools._card`` goes, or a
+fault takes the words of a team chat (case 3); ``run_holds_mail`` does not ask
+the column, or asks it at each call (case 4).
 """
 
 from __future__ import annotations
@@ -68,19 +74,23 @@ def store(monkeypatch) -> Any:
 
 
 class _Db:
-    """The database half of the mark: what it answers, and what it was asked."""
+    """The database half of the mark: what it answers, and what it was asked.
+    With ``ok``, it runs the Redis half before its commit, as the real one."""
 
     def __init__(self, store: Any) -> None:
-        self.answer: Any = True
+        self.answer: Any = egress.TeamChatMark.OK
         self.asked: list[tuple[str, str, str]] = []
         self.redis_first = False
         self._store = store
 
-    async def mark_chat(self, org: str, session: str, member: str) -> bool:
+    async def mark_chat(self, org: str, session: str, member: str, *,
+                        before_commit: Any) -> egress.TeamChatMark:
         self.asked.append((org, session, member))
         self.redis_first = KEY in self._store.values
         if isinstance(self.answer, Exception):
             raise self.answer
+        if self.answer is egress.TeamChatMark.OK and not await before_commit():
+            return egress.TeamChatMark.UNAVAILABLE
         return self.answer
 
 
@@ -94,21 +104,34 @@ def marks(store, monkeypatch) -> _Db:
 # ── 1. The seam ─────────────────────────────────────────────────────────────
 
 
-async def test_the_seam_records_the_database_first_and_then_the_mark(store, marks) -> None:
-    assert await egress.mark_team_chat_read() is True
+async def test_the_seam_records_the_column_and_the_mark(store, marks) -> None:
+    assert await egress.mark_team_chat_read() is egress.TeamChatMark.OK
     assert marks.asked == [(ORG, CHAT, MEMBER)]
     assert marks.redis_first is False, "a chat that is not solo must take no mark"
     assert store.values[KEY] == egress.MARK_SOURCE_TEAM_CHAT
     assert await egress.run_holds_mail("orchestrator") is True
 
 
-@pytest.mark.parametrize("answer", [False, RuntimeError("no database")])
-async def test_no_record_in_the_database_is_a_no(store, marks, answer) -> None:
+@pytest.mark.parametrize(("answer", "says"), [
+    (egress.TeamChatMark.SHARED, "shared"),
+    (egress.TeamChatMark.NOT_A_CHAT, "not_a_chat"),
+    (egress.TeamChatMark.UNAVAILABLE, "unavailable"),
+    (RuntimeError("no database"), "unavailable"),
+])
+async def test_no_record_in_the_database_is_a_no(store, marks, answer, says) -> None:
     """Not solo, no row, another org, and a fault. No mark goes to Redis."""
     marks.answer = answer
-    assert await egress.mark_team_chat_read() is False
+    found = await egress.mark_team_chat_read()
+    assert found == says and not found
     assert KEY not in store.values
     assert await egress.session_mark_state() == egress.MARK_CLEAR
+
+
+def test_only_ok_is_true() -> None:
+    """A tool that writes ``if not await mark_team_chat_read()`` is safe."""
+    assert [m.value for m in egress.TeamChatMark if m] == ["ok"]
+    assert {m.value for m in egress.TeamChatMark} == {
+        "ok", "shared", "unavailable", "not_a_chat"}
 
 
 async def test_a_fault_of_redis_is_a_no(store, marks, monkeypatch) -> None:
@@ -116,15 +139,19 @@ async def test_a_fault_of_redis_is_a_no(store, marks, monkeypatch) -> None:
         raise ConnectionError("no Redis")
 
     monkeypatch.setattr(egress, "get_tenant_redis", _down)
-    assert await egress.mark_team_chat_read() is False
+    assert await egress.mark_team_chat_read() is egress.TeamChatMark.UNAVAILABLE
 
 
 @pytest.mark.parametrize("ctx", [
     {"session_id": ""}, {"member": ""}, {"member": None}, {"batch_thread": True},
+    # A run that another run started: a streamed one shares the session of the
+    # chat, and a batch one binds a session of its own.
+    {"sub_run": True}, {"deliver_to": {"session_id": "the-chat-that-asked"}},
+    {"session_id": "its-own-run-id", "sub_run": True},
 ])
 async def test_a_frame_that_is_not_a_chat_of_a_member_is_a_no(store, marks, ctx) -> None:
     with _frame(**ctx):
-        assert await egress.mark_team_chat_read() is False
+        assert await egress.mark_team_chat_read() is egress.TeamChatMark.NOT_A_CHAT
     assert marks.asked == [] and store.values == {}
 
 
@@ -133,7 +160,7 @@ async def test_a_frame_with_no_tenant_is_a_no(store, marks) -> None:
 
     token = bind_tenant("")
     try:
-        assert await egress.mark_team_chat_read() is False
+        assert await egress.mark_team_chat_read() is egress.TeamChatMark.NOT_A_CHAT
     finally:
         release_tenant(token)
     assert marks.asked == []
@@ -142,21 +169,132 @@ async def test_a_frame_with_no_tenant_is_a_no(store, marks) -> None:
 # ── The read of the mark ────────────────────────────────────────────────────
 
 
-async def test_the_read_of_the_mark_fails_closed(store, monkeypatch) -> None:
+class _Column(dict[str, str]):
+    """What the column says of each chat. A chat that is not here has no row.
+    ``asked`` holds each read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[str] = []
+
+    async def read(self, org: str | None, sid: str | None) -> str:
+        assert org == ORG
+        self.asked.append(str(sid))
+        return self.get(str(sid), team_chat_mark.GONE)
+
+
+@pytest.fixture
+def column(store, monkeypatch) -> _Column:
+    """The real readers of the run, over a column that the test sets."""
+    from tests.unit._egress_mark_store import REAL_TEAM_CHAT_STATE
+
+    found = _Column()
+    monkeypatch.setattr(team_chat_mark, "chat_state", found.read)
+    monkeypatch.setattr(egress, "team_chat_state", REAL_TEAM_CHAT_STATE)
+    egress._TEAM_CHAT_CLEAR.clear()
+    return found
+
+
+async def test_the_read_of_the_column_never_guesses(monkeypatch) -> None:
     @contextlib.asynccontextmanager
     async def _broken(_org: str | None = None):
         raise RuntimeError("no database")
         yield  # pragma: no cover
 
     monkeypatch.setattr(team_chat_mark, "tenant_session", _broken)
-    assert await team_chat_mark.chat_used_team_chat(ORG, CHAT) is True
-    assert await egress.chat_read_team_chat() is True
+    assert await team_chat_mark.chat_state(ORG, CHAT) == team_chat_mark.UNKNOWN
     # Nothing to check, and an org that nobody knows.
-    assert await team_chat_mark.chat_used_team_chat(ORG, "") is False
-    assert await team_chat_mark.chat_used_team_chat(ORG, None) is False
-    assert await team_chat_mark.chat_used_team_chat(None, CHAT) is True
-    with _frame(session_id=""):
-        assert await egress.chat_read_team_chat() is False
+    assert await team_chat_mark.chat_state(ORG, "") == team_chat_mark.CLEAR
+    assert await team_chat_mark.chat_state(ORG, None) == team_chat_mark.CLEAR
+    assert await team_chat_mark.chat_state(None, CHAT) == team_chat_mark.UNKNOWN
+
+
+@pytest.mark.parametrize(("found", "says", "holds"), [
+    ("used", "read", True), ("clear", "clear", False),
+    ("gone", "clear", False), ("unknown", "unknown", True),
+])
+async def test_the_state_of_the_chat_of_a_run(column, found, says, holds) -> None:
+    """No row is clear here, because a workflow has none. The save on close
+    reads no row as "skip" (``test_team_chats_guards_r8.py``)."""
+    column[CHAT] = found
+    assert await egress.team_chat_state() == says
+    assert await egress.chat_read_team_chat() is holds
+
+
+async def test_a_run_with_no_chat_reads_nothing(column) -> None:
+    for ctx in ({"session_id": ""}, {"batch_thread": True}):
+        with _frame(**ctx):
+            assert await egress.team_chat_state() == "clear"
+    assert column.asked == []
+
+
+async def test_a_delegated_run_reads_the_chat_that_asked(column) -> None:
+    """A delegated batch run binds a session of its own, with no row."""
+    column[CHAT] = team_chat_mark.USED
+    with _frame(session_id="its-own-run-id", deliver_to={"session_id": CHAT}):
+        assert await egress.team_chat_state() == "read"
+        assert await egress.run_holds_mail("orchestrator") is True
+    with _frame(session_id="its-own-run-id", deliver_to={"session_id": "another"}):
+        assert await egress.team_chat_state() == "clear"
+
+
+# ── 4. The hold of a run, when Redis lost the mark ──────────────────────────
+
+
+async def test_the_column_holds_a_run_when_redis_lost_the_mark(store, column) -> None:
+    from orchestrator import _tool_injection as ti
+
+    column[CHAT] = team_chat_mark.USED
+    assert KEY not in store.values
+    assert await ti._store_write_refusal("save_note") is not None
+    # The chat has its mark again, so the readers of the mark hold too, with
+    # the words of a team chat.
+    assert store.values[KEY] == egress.MARK_SOURCE_TEAM_CHAT
+    assert await egress.session_is_marked()
+    assert "team chat" in egress.store_write_refused_text("save_note")
+
+
+async def test_a_run_reads_the_column_once_and_only_for_a_hold(column) -> None:
+    column[CHAT] = team_chat_mark.CLEAR
+    with _frame(run_id="run-1"):
+        assert column.asked == []
+        for _ in range(3):
+            assert await egress.run_holds_mail("orchestrator") is False
+        assert column.asked == [CHAT]
+    with _frame(run_id="run-2"):
+        assert await egress.run_holds_mail("orchestrator") is False
+    assert column.asked == [CHAT, CHAT]
+
+
+async def test_a_team_chat_in_the_middle_of_a_run_holds_it(column, marks) -> None:
+    column[CHAT] = team_chat_mark.CLEAR
+    with _frame(run_id="run-3"):
+        assert await egress.run_holds_mail("orchestrator") is False
+        assert await egress.mark_team_chat_read()
+        assert not egress._TEAM_CHAT_CLEAR
+        assert await egress.run_holds_mail("orchestrator") is True
+
+
+async def test_a_chat_that_read_mail_reads_no_column(column) -> None:
+    """Item 4. The mark of the mail already holds it."""
+    assert await egress.mark_untrusted_answer()
+    assert await egress.run_holds_mail("orchestrator") is True
+    assert await egress.run_holds_mail("email-assistant") is True
+    assert column.asked == []
+
+
+async def test_the_profile_holds_too(column) -> None:
+    from acb_common import assistant_profile
+    from acb_skills import profile_tools as pt
+
+    column[CHAT] = team_chat_mark.USED
+    token = assistant_profile.bind_writes(True)
+    try:
+        with pytest.raises(pt._Refused) as caught:
+            await pt._still_open()
+    finally:
+        assistant_profile.release_writes(token)
+    assert str(caught.value) == pt.MARKED
 
 
 def test_a_fault_of_the_read_ends_the_share(monkeypatch) -> None:
@@ -365,26 +503,28 @@ def _writes() -> dict[str, Any]:
     }
 
 
-async def test_a_team_chat_writes_nothing_to_knowledge(store, cards, monkeypatch) -> None:
+async def test_a_team_chat_writes_nothing_to_knowledge(column, cards, monkeypatch) -> None:
     from acb_skills import knowledge_tools as kt
 
     monkeypatch.setattr(kt, "_current_user_email", lambda: MEMBER)
-    used = {"yes": True}
-
-    async def _used(_org: str | None, _sid: str | None) -> bool:
-        return used["yes"]
-
-    monkeypatch.setattr(team_chat_mark, "chat_used_team_chat", _used)
+    column[CHAT] = team_chat_mark.USED
     for name, call in _writes().items():
         assert await call() == kt.TEAM_CHAT_HELD, name
+    # A fault: no customer reads of a team chat that nobody has.
+    column[CHAT] = team_chat_mark.UNKNOWN
+    for name, call in _writes().items():
+        said = await call()
+        assert said == kt.CHAT_NOT_CHECKED and "team chat" not in said, name
     assert cards == [], "a refused write shows no card"
 
-    # Item 4: a chat that read mail, and one that read nothing, show the card.
-    used["yes"] = False
+    # Item 4: a chat that read mail shows the card. So does a workflow, which
+    # has no chat row.
     assert await egress.mark_untrusted_answer()
-    for name, call in _writes().items():
-        assert await call() != kt.TEAM_CHAT_HELD, name
-    assert len(cards) == len(_writes())
+    for state in (team_chat_mark.CLEAR, team_chat_mark.GONE):
+        column[CHAT] = state
+        for name, call in _writes().items():
+            assert await call() not in (kt.TEAM_CHAT_HELD, kt.CHAT_NOT_CHECKED), name
+    assert len(cards) == 2 * len(_writes())
 
 
 def test_each_knowledge_write_passes_the_one_card() -> None:

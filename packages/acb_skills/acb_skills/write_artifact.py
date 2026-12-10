@@ -680,6 +680,9 @@ async def _deliver(
     if isinstance(placed, dict):
         return placed
     root, rel = placed
+    reason = await team_chat_write_refusal(rel, dest)
+    if reason:
+        return {"error": f"Path '{path}' was refused: {reason}."}
     try:
         # The same lock as the chat's own file tools and every container on
         # its dir, and the same quota rule (TenantFileStore.write).
@@ -751,6 +754,66 @@ def _thread_scoped(rel: str, ctx: Mapping[str, Any]) -> str | None:
         return thread_scoped_rel(rel, ctx.get("session_id"))
     except ValueError:
         return None
+
+
+#: Why a chat that read a team chat may not write a file there (TC-3a).
+TEAM_CHAT_FILE_REFUSED = (
+    "this chat used a team chat, and other people or a later chat can read that "
+    "folder. Save it in outputs/ instead"
+)
+#: The same, when nobody could say whether the chat read one.
+CHAT_NOT_CHECKED = "this chat could not be checked. Try again"
+
+
+async def team_chat_write_refusal(
+    rel: str, ctx: Mapping[str, Any], *, own_slug: str | None = None,
+) -> str | None:
+    """Why the chat of this run may not write *rel*, or ``None`` (TC-3a,
+    ``team_chats.md`` §6.1).
+
+    Only a person whom the admin names may read a group. So a chat that read
+    one writes only where no other person reads:
+
+    * ``agent-data/`` is refused in EVERY dir. It is the memory of the agent:
+      a later run reads it (``recall_notes``), and in a shared dir a later run
+      of any member of the organization.
+    * In a dir that more than one member uses (``agent_paths.is_shared_instance``:
+      a tenant dir, a team dir and the key ``''``), only this chat's own
+      ``inputs/`` and ``outputs/`` folders are free. Each other path is
+      refused: the flat folders, another thread's folder and the root.
+    * In a personal dir (``u:<email>``), each other path is free.
+
+    *rel* is the RESOLVED path, so ``outputs/../agent-data/x`` and a link read
+    as the folder that they reach. *ctx* names the dir that the file goes to:
+    its ``instance`` and ``session_id``. *own_slug* is this chat's folder name,
+    for a caller that holds it. The chat is the one of the run on this frame
+    (``egress.team_chat_state``), and a fault of that read refuses. The read
+    comes last, so a file in the chat's own folder costs nothing.
+
+    Each writer of a working dir asks it: :func:`write_artifact`,
+    :func:`_deliver`, ``documents.save_outputs`` and ``TenantFileStore.write``.
+    ``save_note`` needs no call, because ``egress.STORE_WRITES`` holds it.
+    Fence: ``tests/unit/test_team_chats_files.py``.
+    """
+    from acb_skills.agent_paths import THREAD_HEADS, is_shared_instance, thread_slug
+
+    parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or parts[0] != "agent-data":
+        if not is_shared_instance(ctx.get("instance") or ""):
+            return None
+        try:
+            own = own_slug or thread_slug(ctx.get("session_id"))
+        except ValueError:
+            own = ""
+        if len(parts) >= 3 and parts[0] in THREAD_HEADS and own and parts[1] == own:
+            return None
+    from acb_skills import egress
+
+    state = await egress.team_chat_state()
+    if state is egress.TeamChatState.CLEAR:
+        return None
+    return (TEAM_CHAT_FILE_REFUSED if state is egress.TeamChatState.READ
+            else CHAT_NOT_CHECKED)
 
 
 def resolve_in_workspace(root: str | Path, rel: str) -> Path | None:
@@ -857,9 +920,13 @@ async def write_artifact(
     # another member's skill folder, or the skill author marker.
     from acb_skills.agent_paths import refused_write
 
+    # The chat's own folder can hold a link, so the path resolves again.
+    real = resolve_in_workspace(root_r, clean_path)
+    if real is None:
+        return {"error": f"Path '{path}' escapes the workspace and was refused."}
     reason = refused_write(
         root_r, clean_path, member=ctx.get("member"), thread_id=session_id,
-    )
+    ) or await team_chat_write_refusal(real.relative_to(root_r).as_posix(), ctx)
     if reason:
         return {"error": f"Path '{path}' was refused: {reason}."}
 

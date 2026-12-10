@@ -61,6 +61,11 @@ ROOM_SCOPE_PREFIX = "room:"
 PREFS_SCOPE_PREFIX = "prefs:"
 
 
+#: Why the save on close kept nothing (TC-3a). The words of a chat that is gone
+#: and of a fault are neutral, because nobody knows what that chat read.
+_SKIPPED = {"used": "team_chat", "gone": "chat_gone", "unknown": "not_checked"}
+
+
 class SearchRequest(BaseModel):
     query: str
     limit: int = 8
@@ -318,14 +323,18 @@ async def add_memories(
         _log.info("memory.add_skipped_forwarded_thread")
         return {"status": "skipped", "reason": "forwarded_thread"}
     # TC-3a (team_chats.md §7.3): no memory keeps a message of a team chat
-    # (D251). A chat that read one saves nothing. The org is the session's, and
-    # a fault of the read skips the save too. A chat that read mail is not held
-    # here (H-336). Fence: ``tests/unit/test_team_chats_guards_r8.py``.
-    from gateway.team_chat_mark import chat_used_team_chat
+    # (D251). A chat that read one saves nothing. A chat that is gone saves
+    # nothing too, because it can have read one before its delete in another
+    # tab. So does a fault of the read. The org is the session's. A chat that
+    # read mail is not held here (H-336). Fence:
+    # ``tests/unit/test_team_chats_guards_r8.py``.
+    from gateway import team_chat_mark
 
-    if await chat_used_team_chat(getattr(user, "organization_id", None), req.thread_id):
-        _log.info("memory.add_skipped_team_chat")
-        return {"status": "skipped", "reason": "team_chat"}
+    state = await team_chat_mark.chat_state(
+        getattr(user, "organization_id", None), req.thread_id)
+    if state != team_chat_mark.CLEAR:
+        _log.info("memory.add_skipped_team_chat", state=state)
+        return {"status": "skipped", "reason": _SKIPPED.get(state, "not_checked")}
     client = _get_mem0()
     if client is None:
         return {"status": "mem0_disabled"}

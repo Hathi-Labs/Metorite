@@ -164,9 +164,10 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 
 - **The link.** Each row carries `/team-chats/<channel>?message=<id>`, so the answer shows a source pill.
 - **All text is untrusted.** Each answer sits in an `UntrustedFrame`. An answer holds 56,000 characters at most.
-- **Mark first.** The tool calls `egress.mark_team_chat_read()` before it returns a row (§6.1). A False gives no row. The refusals name a team chat, and not an email.
+- **Mark first.** The tool calls `egress.mark_team_chat_read()` before it returns a row (§6.1). Each answer but `ok` gives no row. The refusals name a team chat, and not an email.
 - **The member's own run only.** The tool needs `executor.run_is_solo()`. A room, a workflow and a headless run get a refusal.
-- **No memory.** The mark holds the run-end extraction and the five `STORE_WRITES` tools. TC-3a closes the save on close (`routes/memory.py`), `query_history` and the Knowledge writes.
+- **Not in a delegated run.** The pack stays out of each run that another run starts. Such a batch run binds a session of its own, so nothing would hold the chat that asked. The seam answers `not_a_chat` there.
+- **No memory.** The column of §6.1 holds the run-end extraction, the five `STORE_WRITES` tools, the run trace, the save on close, `query_history`, the Knowledge writes and each shared file.
 - **Not in a channel run.** The three tools never join `CHANNEL_RUN_TOOLS`.
 - **Not for an outside agent.** The MCP door does not give them, and no pair of `MCP_ROUTES` holds `/team-chats`.
 
@@ -174,12 +175,18 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 
 **The choice.** The column `chat_session.team_chat_read_at` says that a chat read a team chat, and the Redis mark gets the source `team_chat` for its words only. The Redis mark cannot decide a share, because a chat that read mail holds it too, Redis can lose it, and only a row lock puts a share and a read in one order.
 
-**The seam.** `await egress.mark_team_chat_read(ctx=None) -> bool` is the one call of a tool that reads a team chat.
+**The seam.** `await egress.mark_team_chat_read(ctx=None) -> TeamChatMark` is the one call of a tool that reads a team chat.
 
-- Call it before the first row, and give no row unless it answers True. An empty result needs no call.
-- It writes the column first, and the Redis mark second. True means that both hold.
-- The column takes the mark only for the solo chat of the member of the run. So a tool still asks `executor.run_is_solo()` first, for a room, a workflow and a headless run.
-- Each fault gives False: no member, no chat row, another org, the database, Redis.
+| Answer | What it means | What the tool says |
+|---|---|---|
+| `ok` | The column and the Redis mark both hold | It gives the rows |
+| `shared` | Another person can read this chat | Start a chat of your own |
+| `unavailable` | The database or Redis did not answer, and nothing changed | Try again |
+| `not_a_chat` | No member, no chat row, another member's chat, a batch run, or a run that another run started | It cannot read a team chat here |
+
+- Call it before the first row, and give no row unless it answers `ok`. Only `ok` is true in an `if`. An empty result needs no call.
+- The Redis mark is set before the commit of the column. A Redis fault rolls the column back, so a chat that read nothing can still be shared.
+- The column takes the mark only for the solo chat of the member of the run. A tool still asks `executor.run_is_solo()` first, for a room, a workflow and a headless run.
 
 **The race.** `mark_chat` and `refuse_share` each lock the `chat_session` row first (`FOR NO KEY UPDATE`). A share that comes first makes the chat a room, so the mark writes nothing and the tool gives no row. A read that comes first makes the share refuse.
 
@@ -187,15 +194,19 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 |---|---|
 | A person, a group or the org joins (`routes/rooms.py`) | A 409: "This chat used a team chat, so it can't be shared. Start a new chat to share something else." The Share dialog shows the sentence |
 | The visibility leaves `private` (`routes/rooms.py`) | The same 409 |
-| The save on close (`routes/memory.py`) | It saves nothing. A fault of the read saves nothing too |
-| `query_history` | It gives no row of that chat. Else its answers come into a chat that can be shared |
-| Each Knowledge write of the chat | It shows no card and saves nothing. A card alone let a message into a page that others read |
+| The save on close (`routes/memory.py`) | It saves nothing. A fault of the read saves nothing too. So does a chat that is gone, because another tab can have deleted it |
+| The run-end memory, the `STORE_WRITES` tools, the run trace and the data sets | `egress.run_holds_mail` asks the column when the Redis mark is clear, once for each run. A chat that lost its Redis mark gets it back |
+| The search of past chats | Its SQL leaves the chat out |
+| `query_history` | It gives the rows of that chat to that chat only. Else its answers come into a chat that can be shared |
+| Each Knowledge write of the chat | It shows no card and saves nothing. A card alone let a message into a page that others read. A fault says "I could not check this chat. Try again." |
+| A file that others read (`write_artifact.team_chat_write_refusal`) | `agent-data/` is refused in each dir, because a later run reads it. In a shared dir, only the chat's own `inputs/` and `outputs/` are free. `write_artifact`, the document tools, a delegated run and the file tools of a sandbox all ask it |
+| "I replied: ..." in the memory of the mailbox | A draft of that chat sends `remember: false`, so the drafter writes none |
 
 **The words.** Each text that gives mail as a reason goes through `egress.in_words_of_mark`. In a chat that read a team chat it says "the messages of a team chat". Two texts of the reply card stay, because their route holds no run.
 
 **What stays open.** A member can copy a message by hand. A task, a mail or a file that the member asks for can hold a message, behind its card. Those are acts of the member, and D271 lets the member read the group.
 
-**Two limits.** The run-end extraction and the five `STORE_WRITES` tools still read the Redis mark, and a crash of Redis can lose it. And a chat that the member deletes in the middle of a run comes back with no mark, when that run saves its answer.
+**Three limits.** A chat that the member deletes in the middle of a run comes back with no mark, when that run saves its answer. A reply that the member SENDS teaches the mailbox, as each sent reply does (`_learn_from_sent`). And a draft goes to Drafts with no card, so in a shared mailbox a colleague can read it.
 
 ---
 

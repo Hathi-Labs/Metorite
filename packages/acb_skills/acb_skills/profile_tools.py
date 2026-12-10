@@ -747,9 +747,10 @@ async def _write_gate() -> dict[str, str]:
         raise _Refused(NOT_OWN_CHAT, "not_your_turn")
     if not channel_writes():
         raise _Refused(WHATSAPP_OFF, "not_your_turn")
-    from acb_skills.egress import session_is_marked
+    from acb_skills.egress import chat_read_team_chat, session_is_marked
 
-    if await session_is_marked():
+    # TC-3a: the column too, because Redis can lose the mark of a team chat.
+    if await session_is_marked() or await chat_read_team_chat():
         raise _Refused(MARKED, "marked")
     return {
         **internal_auth_headers(),
@@ -768,9 +769,9 @@ async def _still_open() -> None:
         if writes_closed_by_read():
             raise _Refused(CLOSED_BY_READ, "closed_by_read")
         raise _Refused(NOT_OWN_CHAT, "not_your_turn")
-    from acb_skills.egress import session_is_marked
+    from acb_skills.egress import chat_read_team_chat, session_is_marked
 
-    if await session_is_marked():
+    if await session_is_marked() or await chat_read_team_chat():
         raise _Refused(MARKED, "marked")
 
 

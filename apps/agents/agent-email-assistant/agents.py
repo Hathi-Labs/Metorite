@@ -228,6 +228,19 @@ def _in_words_of_mark(text: str) -> str:
     return in_words_of_mark(text)
 
 
+async def _no_memory() -> dict[str, bool]:
+    """``{"remember": False}`` for a draft in a chat that read a team chat
+    (TC-3a), else ``{}``, so each other request is the request of before. The
+    drafter writes "I replied: ..." to the memory of the mailbox before the
+    member answers the card, and no memory keeps a message of a team chat. A
+    fault of the read gives the False."""
+    try:
+        from acb_skills.egress import chat_read_team_chat
+    except ImportError:
+        return {}
+    return {"remember": False} if await chat_read_team_chat() else {}
+
+
 async def _confirm_destructive(
     title: str, detail: str, context: str = "", *, earlier: dict[str, str] | None = None,
 ) -> Any:
@@ -4218,7 +4231,8 @@ async def draft_reply(
          # A held chat keeps Reply: Reply all could put a stranger of an
          # outside mail on the draft with no card (review of §22.6, P2).
          **({} if _egress_held() else {"auto_reply_all": True}),
-         **({"instruction": instruction} if (instruction or "").strip() else {})},
+         **({"instruction": instruction} if (instruction or "").strip() else {}),
+         **await _no_memory()},
     )
     note = " (saved to Drafts)" if res.get("created") else ""
     # Task 3978: the record of the drafts of this chat holds the reply, so a
@@ -4952,6 +4966,8 @@ async def compose_reply(
     check_thread = _thread_check_on()
     if check_thread:
         steer["thread_head"] = True
+    # The server writes the text when none was agreed, and it remembers it.
+    steer.update(await _no_memory())
     try:
         prep = await _post("/email/reply-card", {"message_id": email_id, **steer})
     except GatewayError as exc:

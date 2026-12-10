@@ -21,6 +21,10 @@ chat deletes it.
   a NEW statement. The chat is not solo any more, so the mark writes nothing
   and the caller gives no message.
 
+**One transaction for the column and the mark in Redis.** :func:`mark_chat`
+sets the mark in Redis (*before_commit*) before its own commit. A Redis fault
+rolls the column back, so a chat that read nothing can still be shared.
+
 The lock is ``FOR NO KEY UPDATE``, so it never blocks the insert of a message
 or of a participant row. Two transactions that take it wait for each other.
 
@@ -35,9 +39,11 @@ binding or from the session, never from a request field. Fences:
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from acb_common import get_logger
+from acb_skills.egress import TeamChatMark
 from fastapi import HTTPException
 from sqlalchemy import text
 
@@ -60,39 +66,63 @@ _LOCK_SQL = (
     "SELECT team_chat_read_at FROM chat_session WHERE id = :sid FOR NO KEY UPDATE"
 )
 
-#: The mark. Only a solo chat of the member of the run takes it, and the first
-#: read keeps its time.
+#: Whose chat it is, and whether only that member reads it. It runs under the
+#: lock, so a share that comes later sees the mark.
+_WHO_SQL = (
+    "SELECT lower(btrim(s.user_id)) = lower(btrim(:member)) AS mine, "
+    + SOLO_ROOM_SQL + " AS solo FROM chat_session s WHERE s.id = :sid"
+)
+
+#: The mark. The first read keeps its time.
 _MARK_SQL = (
-    "UPDATE chat_session AS s "
-    "SET team_chat_read_at = COALESCE(s.team_chat_read_at, now()) "
-    "WHERE s.id = :sid AND lower(btrim(s.user_id)) = lower(btrim(:member)) AND "
-    + SOLO_ROOM_SQL + " RETURNING s.id"
+    "UPDATE chat_session SET team_chat_read_at = COALESCE(team_chat_read_at, now()) "
+    "WHERE id = :sid"
 )
 
-_USED_SQL = (
-    "SELECT 1 FROM chat_session WHERE id = :sid AND team_chat_read_at IS NOT NULL"
+_STATE_SQL = (
+    "SELECT team_chat_read_at IS NOT NULL AS used FROM chat_session WHERE id = :sid"
 )
 
+#: The answers of :func:`chat_state`.
+USED = "used"        # the chat read a team chat
+CLEAR = "clear"      # the chat read none, or no chat was named
+GONE = "gone"        # no such chat in the org: a deleted chat, or a workflow
+UNKNOWN = "unknown"  # no org, or a fault of the read
 
-async def mark_chat(organization_id: str, session_id: str, member: str) -> bool:
-    """Record that *member*'s chat *session_id* read a team chat. True when the
-    record holds.
 
-    False when the chat has no row in the org, when it is the chat of another
-    member, or when another person can read it. Then the caller must give no
-    message. A fault raises, and ``egress.mark_team_chat_read`` reads it as
-    False.
+class _NotMarked(Exception):
+    """*before_commit* said no. It rolls the column back."""
+
+
+async def mark_chat(
+    organization_id: str, session_id: str, member: str, *,
+    before_commit: Callable[[], Awaitable[bool]],
+) -> TeamChatMark:
+    """Record that *member*'s chat *session_id* read a team chat.
+
+    ``OK`` only when the record holds. ``NOT_A_CHAT`` when the chat has no row
+    in the org, or is the chat of another member. ``SHARED`` when another
+    person can read it. *before_commit* runs after the write and before the
+    commit, and a False rolls the write back (``UNAVAILABLE``). So does a
+    fault, which raises. ``egress.mark_team_chat_read`` is the one caller.
     """
-    if not (member or "").strip():
-        return False
-    async with tenant_session(organization_id) as db:
-        if (await db.execute(text(_LOCK_SQL), {"sid": session_id})).first() is None:
-            return False
-        marked = (await db.execute(
-            text(_MARK_SQL), {"sid": session_id, "member": member})).first()
-    if marked is None:
-        _log.info("team_chat.mark_refused_not_solo")
-    return marked is not None
+    try:
+        async with tenant_session(organization_id) as db:
+            if (await db.execute(text(_LOCK_SQL), {"sid": session_id})).first() is None:
+                return TeamChatMark.NOT_A_CHAT
+            who = (await db.execute(
+                text(_WHO_SQL), {"sid": session_id, "member": member or ""})).first()
+            if who is None or not who.mine:
+                return TeamChatMark.NOT_A_CHAT
+            if not who.solo:
+                _log.info("team_chat.mark_refused_not_solo")
+                return TeamChatMark.SHARED
+            await db.execute(text(_MARK_SQL), {"sid": session_id})
+            if not await before_commit():
+                raise _NotMarked
+    except _NotMarked:
+        return TeamChatMark.UNAVAILABLE
+    return TeamChatMark.OK
 
 
 def refuse_share(s: Any, session_id: str) -> None:
@@ -109,21 +139,27 @@ def refuse_share(s: Any, session_id: str) -> None:
         raise HTTPException(status_code=409, detail=SHARE_REFUSED)
 
 
-async def chat_used_team_chat(organization_id: str | None, session_id: str | None) -> bool:
-    """True when the chat *session_id* of the org read a team chat.
+async def chat_state(organization_id: str | None, session_id: str | None) -> str:
+    """What the record says of the chat *session_id* of the org: :data:`USED`,
+    :data:`CLEAR`, :data:`GONE` or :data:`UNKNOWN`. It never raises.
 
-    No session is False, because there is no chat. No org is True, and so is a
-    fault of the read. The caller then keeps nothing of the chat (fail closed).
+    Each caller decides what a missing chat means. The save on close keeps
+    nothing of a chat that is gone, because the chat can have read a team chat
+    before its delete. A workflow has no chat row, so a Knowledge write takes
+    :data:`GONE` as clear.
     """
     sid = str(session_id or "").strip()
     if not sid:
-        return False
+        return CLEAR
     org = str(organization_id or "").strip()
     if not org:
-        return True
+        return UNKNOWN
     try:
         async with tenant_session(org) as db:
-            return (await db.execute(text(_USED_SQL), {"sid": sid})).first() is not None
+            row = (await db.execute(text(_STATE_SQL), {"sid": sid})).first()
     except Exception as exc:  # the record names the class only
         _log.warning("team_chat.mark_unread", error_type=type(exc).__name__)
-        return True
+        return UNKNOWN
+    if row is None:
+        return GONE
+    return USED if row.used else CLEAR

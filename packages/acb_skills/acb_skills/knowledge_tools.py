@@ -167,6 +167,9 @@ TEAM_CHAT_HELD = (
     "of a team chat. Tell the member that in one sentence."
 )
 
+#: What the model reads when nobody could say whether the chat read one.
+CHAT_NOT_CHECKED = "Nothing was saved. I could not check this chat. Try again."
+
 #: What the model reads for a ``base_version`` that is not a whole number.
 BAD_VERSION = "Give base_version: the version number that read_page printed."
 
@@ -321,10 +324,13 @@ async def _card(title: str, detail: str, context: str) -> bool:
     chat that read a team chat writes nothing to Knowledge, and shows no card.
     Fence: ``tests/unit/test_team_chats_guards.py``."""
     from acb_skills.ask_tools import request_confirmation
-    from acb_skills.egress import chat_read_team_chat
+    from acb_skills.egress import TeamChatState, team_chat_state
 
-    if await chat_read_team_chat():
+    state = await team_chat_state()
+    if state is TeamChatState.READ:
         raise _Refused(TEAM_CHAT_HELD)
+    if state is not TeamChatState.CLEAR:
+        raise _Refused(CHAT_NOT_CHECKED)
     answer = await request_confirmation(title=title, detail=detail, context=context)
     return answer is True
 
