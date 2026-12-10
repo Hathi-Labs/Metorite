@@ -677,6 +677,22 @@ def test_rollback_copies_the_old_manifest_into_a_new_version_and_the_draft() -> 
     assert audit["draft_overwritten"] is True and db.calls[7][1]["kind"] == "rollback"
 
 
+
+def test_rollback_keeps_the_logo_stamp_of_the_draft() -> None:
+    """STU-LOGO (PR 4187 review P2-1). The store holds only the logo of now, and no version keeps an
+    old one. So the copy takes the stamp of the draft, in the new version and in the draft. Mutation:
+    copy ``old.manifest`` as it is -> the stamp is gone -> red."""
+    stamp = "0123456789ab"
+    old = _manifest(name="Old name")
+    cur = {**_manifest(name="New name"), "logo": stamp}
+    db = _FakeDb(_pkg_row(cur, live=2), _ver_row(old, 1), (None,), (None, None), _ver_row(old, 3))
+    new = _run(store.rollback(db, "ana@x.test", str(uuid.uuid4()), 1, catalog={},
+                              author=store.NO_HISTORY))
+    assert new is not None
+    encoded = store.check_manifest({**old, "logo": stamp})
+    assert db.calls[4][1]["manifest"] == encoded
+    assert db.calls[5][1]["manifest"] == encoded and db.calls[5][1]["name"] == "Old name"
+
 def test_rollback_refuses_the_live_version_and_a_missing_one() -> None:
     doc = _manifest()
     live = _FakeDb(_pkg_row(doc, live=2), _ver_row(doc, 2))

@@ -464,14 +464,14 @@ async def image_on_router(prompt: str, *, source: str | None = None) -> bytes:
 async def _image_on_local_router(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """The dev arm of :func:`image_on_router`: the LiteLLM router of the dev box."""
     import httpx
-    from acb_auth.console_resolve import ConsoleRouterUnavailable
+    from acb_auth.console_resolve import IMAGES_TIMEOUT_SECONDS, ConsoleRouterUnavailable
     from acb_common.settings import get_settings
 
     settings = get_settings()
     base = str(settings.litellm_base_url).rstrip("/")
     headers = {"Authorization": f"Bearer {settings.litellm_master_key}"}
     try:
-        async with httpx.AsyncClient(timeout=180.0) as client:
+        async with httpx.AsyncClient(timeout=IMAGES_TIMEOUT_SECONDS) as client:
             response = await client.post(f"{base}/v1/images/generations",
                                          headers=headers, json=payload)
     except Exception as exc:

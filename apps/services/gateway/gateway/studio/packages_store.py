@@ -1530,6 +1530,28 @@ async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
             for r in rows]
 
 
+def _keep_logo(manifest: dict[str, Any], stored: Mapping[str, Any], *,
+               stored_wins: bool = False) -> dict[str, Any]:
+    """STU-LOGO. *manifest* with the logo stamp of the *stored* draft.
+
+    The logo store holds ONE logo of a package (``logo_store.py``), and
+    ``manifest_hash`` leaves the key ``logo`` out, so no revision and no
+    version keeps an old logo. A save that names no ``logo`` keeps the stored
+    stamp (:func:`update_manifest`, :func:`save_draft_tree`, PR 4187 review
+    P2-1). With *stored_wins*, the stored stamp also replaces another stamp
+    of *manifest*: a revert and a rollback copy an old manifest, and its old
+    stamp names a logo that the store no longer holds. Answers *manifest*
+    itself when nothing changes."""
+    kept = stored.get("logo") if isinstance(stored, Mapping) else None
+    if not kept:
+        return manifest
+    if "logo" in manifest and not stored_wins:
+        return manifest
+    if manifest.get("logo") == kept:
+        return manifest
+    return {**manifest, "logo": kept}
+
+
 async def update_manifest(db: Any, member: str, package_id: str,
                           manifest: dict[str, Any], *,
                           author: Author | _NoHistory,
@@ -1579,9 +1601,9 @@ async def update_manifest(db: Any, member: str, package_id: str,
     _refuse_new_dark_keys(manifest, current.manifest, open_keys)
     # STU-LOGO: a save that names no logo keeps the stamp of the stored one. The hash leaves the
     # key out, so a save that read the draft before the logo was made still passes its check.
-    kept = current.manifest.get("logo")
-    if kept and "logo" not in manifest:
-        manifest = {**manifest, "logo": kept}
+    kept = _keep_logo(manifest, current.manifest)
+    if kept is not manifest:
+        manifest = kept
         encoded = check_manifest(manifest, held=asked)
     if asked:
         await _check_held(db, m, current, manifest, asked)
@@ -2251,7 +2273,9 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     ``apps.manifest`` to that copy (the name and the description follow it),
     and sets ``apps.live_version = N+1``. It writes an ``app_audit`` row (kind
     ``rollback``) whose detail names both numbers, and says the draft was
-    overwritten. Any edit of the draft since the last publish is lost.
+    overwritten. Any edit of the draft since the last publish is lost. The
+    copy keeps the ``logo`` stamp of the draft (STU-LOGO, :func:`_keep_logo`),
+    because the store holds only the logo of now.
 
     Answers None for a missing package or a missing version. Raises
     :class:`PackageStoreError` (:data:`ROLLBACK_LIVE`) for the live version.
@@ -2303,7 +2327,10 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
         return None
     if current.live_version == version:
         raise PackageStoreError(ROLLBACK_LIVE)
-    encoded = _check_publishable(old.manifest, known)
+    # STU-LOGO (PR 4187 review P2-1): the copy keeps the stamp of the logo that the store
+    # holds now, as a revert does. The rollback writes the copy to the draft and the new version.
+    restored = _keep_logo(old.manifest, current.manifest, stored_wins=True)
+    encoded = _check_publishable(restored, known)
     found = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
         "m": m, "id": pid, "v": version})).first()
     paths = None if found is None else found[0]
@@ -2326,11 +2353,11 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
                       else _draft_snap(got[0], None if got[1] is None else str(got[1])))
     revision: int | None = None
     if who is not None:
-        saved = await _record_save(db, m, pid, current.manifest, old.manifest, encoded, who,
+        saved = await _record_save(db, m, pid, current.manifest, restored, encoded, who,
                                    ROLLBACK_TEXT.format(version=version),
                                    stored_files=now_files, files=back_files)
         revision = (saved.seq if saved is not None
-                    else await _revision_holding(db, m, pid, old.manifest, encoded,
+                    else await _revision_holding(db, m, pid, restored, encoded,
                                                  files=back_files))
     new = await _append_version(db, m, pid, encoded, f"Rollback to version {version}.",
                                 copy_from=version, revision=revision)
@@ -4050,7 +4077,8 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     draft, its files and the revision, runs :func:`check_manifest` on the
     copy, and writes the draft through the statement of
     :func:`update_manifest`. So the name and the description follow the
-    copy. A revert always writes a revision, so *author* is an
+    copy. The copy keeps the ``logo`` stamp of the draft (STU-LOGO,
+    :func:`_keep_logo`), because the store holds only the logo of now. A revert always writes a revision, so *author* is an
     :class:`Author` and never :data:`NO_HISTORY`.
 
     **The files (G17b).** The draft files follow the revision. When the
@@ -4098,9 +4126,12 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     old = await get_revision(db, m, pid, seq)
     if old is None or old.manifest is None:
         return None
+    # STU-LOGO (PR 4187 review P2-1): the copy keeps the stamp of the logo that the store
+    # holds now. No revision keeps a logo, so an older stamp would name a logo that is gone.
+    restored = _keep_logo(old.manifest, current.manifest, stored_wins=True)
     # A stored revision holds its own dotted targets (REL-R4a), as a rollback
     # holds those of its version (_check_publishable).
-    encoded = check_manifest(old.manifest, held=held_targets(old.manifest))
+    encoded = check_manifest(restored, held=held_targets(restored))
     if current.manifest.get("id") != old.manifest.get("id"):  # pragma: no cover - the id is fixed
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
     now_files = await _draft_files_now(db, m, pid)
@@ -4129,7 +4160,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
         await db.execute(text(_DRAFT_FILES_UPDATE_SQL), {
             "m": m, "id": pid, "files": back.encoded if back.doc else None,
             "sha": back.sha if back.doc else None})
-    revision = await _record_save(db, m, pid, current.manifest, old.manifest, encoded, who,
+    revision = await _record_save(db, m, pid, current.manifest, restored, encoded, who,
                                   note or REVERT_TEXT.format(seq=seq), stored_files=now_files,
                                   files=back, restores=seq)
     if revision is None:  # pragma: no cover - REVERT_SAME refused an equal draft
@@ -4268,6 +4299,12 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
     if current.manifest.get("id") != manifest["id"]:
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
     _refuse_new_dark_keys(manifest, current.manifest, open_keys)
+    # STU-LOGO (PR 4187 review P2-1): a folder that names no logo keeps the stored stamp,
+    # as a save of the manifest does (:func:`update_manifest`).
+    kept = _keep_logo(manifest, current.manifest)
+    if kept is not manifest:
+        manifest = kept
+        encoded = check_manifest(manifest, held=asked)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     after = stored

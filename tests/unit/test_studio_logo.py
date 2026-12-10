@@ -208,10 +208,11 @@ class _Req:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     w = SimpleNamespace(trace=[], owner=True, saved=None, put=None, picture=_image(),
-                        error=None, stored=None, reach=True)
+                        error=None, stored=None, reach=True, made=0, audits=[], logged=[])
     monkeypatch.setattr(get_settings(), "studio_orgs", ORG)
     monkeypatch.setattr(get_settings(), "studio_logo_orgs", ORG)  # STU-LAND (task 5554)
     route._last.clear()
+    route._busy.clear()
 
     @contextlib.asynccontextmanager
     async def _session() -> AsyncIterator[object]:
@@ -249,9 +250,25 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             raise w.error
         return w.picture
 
+    async def _count(db: Any, member: str, *, op: str) -> int:
+        w.trace.append("count")
+        assert op == route.GENERATE_OP and member == ANA
+        return w.made
+
+    async def _audit(db: Any, **kw: Any) -> None:
+        w.trace.append("audit")
+        w.audits.append(kw)
+
+    class _Log:
+        def warning(self, event: str, **kw: Any) -> None:
+            w.logged.append((event, kw))
+
     from acb_llm import routed
 
     monkeypatch.setattr(route, "_tenant_session", _session)
+    monkeypatch.setattr(route.logo_store, "generates_today", _count)
+    monkeypatch.setattr(route, "record_app_audit_in", _audit)
+    monkeypatch.setattr(route, "_log", _Log())
     monkeypatch.setattr(route.store, "get_package", _get)
     monkeypatch.setattr(route.store, "update_manifest", _update)
     monkeypatch.setattr(route.logo_store, "put_logo", _put)
@@ -333,20 +350,135 @@ def test_a_second_generate_inside_the_cooldown_is_429(world: SimpleNamespace) ->
 def test_a_refused_picture_stores_nothing_and_frees_the_cooldown(world: SimpleNamespace) -> None:
     from acb_llm.routed import RoutedRefusal
 
-    world.error = RoutedRefusal(402, "Out of credits.")
+    world.error = RoutedRefusal(402, "{'reason': 'insufficient_credits', 'top_up': '/billing'}")
     status, detail = _generate({})
-    assert status == 402 and detail["message"] == "Out of credits."
+    assert status == 402 and detail == {"code": "logo_refused", "message": route.CREDITS_TEXT}
     assert "update" not in world.trace and "put" not in world.trace
     world.error = None
     assert _generate({})[0] == 200
 
 
-def test_an_outage_is_502(world: SimpleNamespace) -> None:
+#: PR 4187 review P1-1. What the Console really sends for each status, as
+#: ``routed._refusal`` turns its ``detail`` into text, and the words that the
+#: member must see. Mutation: show ``exc.detail`` again -> red.
+_CONSOLE_REFUSALS = [
+    (402, "{'reason': 'insufficient_credits', 'top_up': 'https://console.test/billing'}", 402,
+     route.CREDITS_TEXT),
+    (400, "no binding for tier 'tier-image' and task 'image'", 400, route.NO_PICTURE),
+    (403, "{'reason': 'model_not_allowed'}", 403, route.NO_PICTURE),
+    (502, "The picture service returned no image.", 502, route.NO_PICTURE),
+    (409, "a status that the route does not name", 502, route.NO_PICTURE),
+]
+
+
+@pytest.mark.parametrize(("status", "raw", "shown", "words"), _CONSOLE_REFUSALS)
+def test_a_refusal_shows_the_words_of_its_status_and_logs_the_console_text(
+        world: SimpleNamespace, status: int, raw: str, shown: int, words: str) -> None:
+    from acb_llm.routed import RoutedRefusal
+
+    world.error = RoutedRefusal(status, raw)
+    got_status, detail = _generate({})
+    assert (got_status, detail) == (shown, {"code": "logo_refused", "message": words})
+    assert raw not in json.dumps(detail)
+    assert world.logged == [("studio.logo_refused", {"router_status": status, "router_detail": raw})]
+
+
+def test_the_credit_words_are_the_words_that_the_menu_test_draws() -> None:
+    """``LogoMenu.test.tsx`` uses the bodies that this route really sends."""
+    menu = (_ROOT / "workbench" / "control_plane" / "src" / "components" / "studio"
+            / "LogoMenu.test.tsx").read_text(encoding="utf-8")
+    assert route.CREDITS_TEXT in menu and route.NO_PICTURE in menu
+
+
+def test_an_outage_is_502_and_keeps_the_cooldown(world: SimpleNamespace) -> None:
+    """PR 4187 review P2-2. After an outage or a timeout the Console can have billed a
+    picture, so a retry inside the cooldown is 429 and buys nothing. Mutation: pop the
+    cooldown on an outage -> a second picture -> red."""
     from acb_auth.console_resolve import ConsoleRouterUnavailable
 
-    world.error = ConsoleRouterUnavailable("down")
-    assert _generate({})[0] == 502
+    world.error = ConsoleRouterUnavailable("timed out")
+    assert _generate({}) == (502, {"code": "logo_unavailable", "message": route.NO_PICTURE})
     assert "put" not in world.trace
+    world.error = None
+    status, detail = _generate({})
+    assert status == 429 and detail["code"] == "logo_busy"
+    assert world.trace.count("image") == 1
+    assert world.logged == [("studio.logo_unavailable", {"error_type": "ConsoleRouterUnavailable"})]
+
+
+def test_a_generate_in_flight_holds_the_slot_past_the_cooldown(world: SimpleNamespace) -> None:
+    """A picture can take minutes, longer than the cooldown. While one runs, a second
+    generate of the package is 429. Mutation: drop the busy test -> red."""
+    slot = route._cooldown(ORG, PID)
+    route._last[slot] = -1e9  # the cooldown alone has run out
+    with pytest.raises(HTTPException) as exc:
+        route._cooldown(ORG, PID)
+    assert exc.value.status_code == 429
+    route._release(slot, billed=False)
+    assert route._cooldown(ORG, PID) == slot
+
+
+def test_the_daily_cap_of_a_member_is_429_and_buys_nothing(world: SimpleNamespace) -> None:
+    """PR 4187 review P2-2. A member makes at most DAILY_GENERATE_CAP logos in 24 h,
+    counted from the app_audit rows. Over it: 429, no row and no picture, and the
+    cooldown is free. Under it: one row with the op, BEFORE the picture call.
+    Mutation: count after the call, or write the row after it -> red."""
+    world.made = route.DAILY_GENERATE_CAP
+    status, detail = _generate({})
+    assert status == 429 and detail["code"] == "logo_daily_cap"
+    assert str(route.DAILY_GENERATE_CAP) in detail["message"]
+    assert "image" not in world.trace and world.audits == []
+    world.made = route.DAILY_GENERATE_CAP - 1
+    assert _generate({})[0] == 200
+    assert world.trace.index("count") < world.trace.index("audit") < world.trace.index("image")
+    assert world.audits == [{"app_id": PID, "user_email": ANA, "kind": "action",
+                             "detail": {"op": route.GENERATE_OP}}]
+
+
+def test_an_upload_counts_no_generate(world: SimpleNamespace) -> None:
+    status, _ = _run(route.upload_logo(PID, _Req(_image()), user=_user()))
+    assert status == 200 and "count" not in world.trace and world.audits == []
+
+
+def test_the_image_bound_outlasts_the_console_worst_case() -> None:
+    """PR 4187 review P2-2. The client waits longer than the Console can take, so it never
+    gives up on a picture that the Console then bills. The three numbers come from the
+    Console code. Mutation: set the bound to 180 s -> red."""
+    import re
+
+    from acb_auth import console_resolve
+
+    console = _ROOT / "apps" / "services" / "customer_console" / "customer_console"
+    router_src = (console / "router.py").read_text(encoding="utf-8")
+    steps = int(re.search(r"^MAX_CHAIN_ATTEMPTS = (\d+)", router_src, re.M).group(1))
+    main_src = (console / "main.py").read_text(encoding="utf-8")
+    door = main_src[main_src.index("def images_generations("):]
+    door = door[:door.index("\n@app.")]
+    step = int(re.search(r'"timeout": (\d+)', door).group(1))
+    retries = int(re.search(r'"num_retries": (\d+)', door).group(1))
+    assert (steps, step, retries) == (console_resolve.CONSOLE_IMAGE_STEPS,
+                                      int(console_resolve.CONSOLE_IMAGE_STEP_SECONDS),
+                                      console_resolve.CONSOLE_IMAGE_TRIES_PER_STEP - 1)
+    worst = steps * (retries + 1) * step
+    assert worst < console_resolve.IMAGES_TIMEOUT_SECONDS
+    bff = (_ROOT / "workbench" / "control_plane" / "src" / "app" / "api" / "studio" / "[[...path]]"
+           / "route.ts").read_text(encoding="utf-8")
+    wait = int(re.search(r'isLogoPath\(path\) \? ([\d_]+) :', bff).group(1).replace("_", ""))
+    assert wait / 1000 > console_resolve.IMAGES_TIMEOUT_SECONDS, "the BFF waits longer than the gateway"
+
+
+def test_a_save_keeps_the_stored_stamp_and_a_copy_takes_it() -> None:
+    """PR 4187 review P2-1. ``_keep_logo`` is the one rule of the stamp."""
+    from gateway.studio import packages_store as store
+
+    stored = {**MANIFEST, "logo": "0123456789ab"}
+    plain = dict(MANIFEST)
+    assert store._keep_logo(plain, stored) == stored
+    assert store._keep_logo(plain, MANIFEST) is plain
+    other = {**MANIFEST, "logo": "abcdefabcdef"}
+    assert store._keep_logo(other, stored) is other
+    assert store._keep_logo(other, stored, stored_wins=True) == stored
+    assert store._keep_logo(plain, stored, stored_wins=True) == stored
 
 
 def test_a_picture_that_is_no_image_stores_nothing(world: SimpleNamespace) -> None:
