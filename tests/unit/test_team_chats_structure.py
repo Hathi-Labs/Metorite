@@ -1,0 +1,102 @@
+"""The structure of Team chats: one writer for each table, and each door that
+changes the status of a member (TC-2a, task 6036).
+
+Spec: ``project-docs/specs/team_chats.md`` §3 and §4. Hermetic: it reads the
+source and runs no SQL.
+
+These tests list the Python files of the platform, so any change of a Python
+file selects them. That is why they are not in the R8 file
+``test_team_chats_r8.py``: a scan there makes each change run a slow database
+suite (``test_affected_tests.py`` holds the cap, CIV-3d).
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+_PACKAGE = _ROOT / "apps" / "services" / "gateway" / "gateway" / "team_channels"
+
+
+def _sources() -> Iterator[tuple[Path, str]]:
+    for base in ("apps", "packages"):
+        for path in sorted((_ROOT / base).rglob("*.py")):
+            yield path, path.read_text(encoding="utf-8-sig", errors="replace")
+
+
+@pytest.mark.parametrize(("table", "writer"), [
+    ("team_channels", "store.py"), ("team_channel_readers", "store.py"),
+    ("team_channel_messages", "ingest.py"), ("team_channel_imports", "ingest.py")])
+def test_each_table_has_one_writer(table: str, writer: str) -> None:
+    """One module adds a row. A second one is a second seam."""
+    pattern = re.compile(rf"INSERT\s+INTO\s+{table}\b", re.I)
+    assert {p for p, src in _sources() if pattern.search(src)} == {_PACKAGE / writer}
+
+
+#: A status write that can leave a member not active. ``'active'`` is the one
+#: value that cannot. The column may stand anywhere in the SET list.
+_STATUS_WRITE = re.compile(
+    r"UPDATE\s+(?:public\.)?app_user\b(?:(?!\bWHERE\b).)*?"
+    r"(?:\bSET\b|,)\s*status\s*=(?!\s*'active')", re.I | re.S)
+
+
+@pytest.mark.parametrize(("sql", "found"), [
+    ("UPDATE app_user SET status = 'suspended' WHERE id = :u", True),
+    ("UPDATE app_user SET updated_at = now(), status = 'suspended'", True),
+    ("UPDATE app_user SET a = 1, b = 2,\n  status = :status, c = 3 WHERE id = :u", True),
+    ("update public.app_user as u set role = 'x' , status=:s where u.id = :u", True),
+    ("UPDATE app_user SET updated_at = now(), status = 'active' WHERE id = :u", False),
+    ("UPDATE app_user SET updated_at = now() WHERE status = 'suspended'", False),
+    ("UPDATE app_user SET a = 1 WHERE x IN (1, 2) AND status = 'removed'", False),
+    ("UPDATE app_user SET joined_at = CASE WHEN :status = 'x' THEN now() END", False),
+    ("UPDATE app_user_old SET status = 'removed'", False),
+])
+def test_the_pattern_finds_a_status_write_anywhere_in_the_set_list(
+        sql: str, found: bool) -> None:
+    assert bool(_STATUS_WRITE.search(sql)) is found
+
+
+def _strings(node: ast.AST) -> Iterator[tuple[int, int, str]]:
+    """``(id, line, text)`` of each string of *node*. The parts of one f-string
+    are one text."""
+    parts = {id(v) for n in ast.walk(node) if isinstance(n, ast.JoinedStr) for v in n.values}
+    for n in ast.walk(node):
+        if isinstance(n, ast.JoinedStr):
+            yield id(n), n.lineno, "".join(
+                str(v.value) if isinstance(v, ast.Constant) else "{}" for v in n.values)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in parts:
+            yield id(n), n.lineno, n.value
+
+
+def test_each_change_of_a_member_status_ends_the_naming() -> None:
+    """D271. Each function that can take a member out of ``active`` calls
+    ``members.drop_team_chat_reads`` after the write, in its transaction.
+    A third door fails here. The two upserts (``_PROVISION_MEMBER_SQL`` and
+    the owner bootstrap) never take a member out of ``active``."""
+    doors: dict[str, tuple[int, ast.AST]] = {}
+    loose: list[str] = []
+    for path, src in _sources():
+        if "app_user" not in src:
+            continue
+        tree = ast.parse(src)
+        held: set[int] = set()
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for key, line, value in _strings(fn):
+                if _STATUS_WRITE.search(value):
+                    held.add(key)
+                    doors[f"{path.name}::{fn.name}"] = (line, fn)
+        loose += [f"{path.name}:{line}" for key, line, value in _strings(tree)
+                  if key not in held and _STATUS_WRITE.search(value)]
+    assert not loose, f"a status write outside a function hides its caller: {loose}"
+    assert set(doors) == {"members.py::update_member", "members.py::remove_member_rows"}
+    for name, (line, fn) in doors.items():
+        drops = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", "") == "drop_team_chat_reads"]
+        assert drops and drops[0] > line, f"{name} drops no naming after its status write"

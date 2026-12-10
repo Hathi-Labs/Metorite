@@ -64,6 +64,7 @@ fields_at
 finished_at
 first_fired_at
 first_seen_at
+first_sent_at
 fix_live_at
 fix_merged_at
 follow_up_reminded_at
