@@ -54,7 +54,6 @@ from skill_projects.reads import legend
 from skill_projects.refusals import REFUSED
 from skill_projects.writes import (
     _access_lines,
-    _act_ran,
     _bind_card_facts,
     _brief,
     _confirm,
@@ -589,7 +588,6 @@ async def start_agent(instruction: str, task: str = "", new_task_title: str = ""
             return (f"{f'The agent did not start: {why}' if known else why} The task exists: "
                     f"{shown}\n  link: /projects?task={tid}")
         return f"{REFUSED} {why} Nothing was started." if known else why
-    _act_ran()
     return _started(written, chosen, shown, tid)
 
 
@@ -745,7 +743,6 @@ async def stop_agent(run_id: str) -> str:
             raise
         said = str(getattr(exc, "detail", "") or "").strip() or "The server refused it."
         return f"{REFUSED} {said} Nothing was stopped."
-    _act_ran()
     after = ((written or {}).get("run") or {}).get("status")
     ends = "It stopped." if after == "stopped" else "It stops when it next looks."
     return f"Asked {label} to stop. {ends}\n  link: /projects?task={run.get('task_id')}"
