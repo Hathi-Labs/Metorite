@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { brandFor } from "@/lib/brand";
 import { PANES, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
 import {
   AGENTS_LINK,
@@ -14,12 +15,17 @@ import {
   TAKE_TOUR_ITEM,
   TEAM_GROUPS,
   HOME_PANE,
+  AROH_GROUPS,
+  AROH_SETTINGS_HREF,
   accountLinks,
   accountMenu,
+  arohShell,
+  arohSidebar,
   desktopFrame,
   homePane,
   isActive,
   launcherGroups,
+  settingsLinks,
   shellSidebar,
 } from "./shellNav";
 
@@ -444,3 +450,190 @@ describe("the star model: each category lists only its starred apps (owner, 2026
   });
 });
 
+
+// AROH-10d (task 6048, `aroh_look.md` §8.1): the Aroh shell's sidebar, its
+// member menu and its Settings. The brand is the one switch.
+describe("the Aroh shell is the Aroh brand's, and no other build's", () => {
+  it("is on for the Aroh brand only", () => {
+    expect(arohShell(brandFor("aroh"))).toBe(true);
+    expect(arohShell(brandFor("metorite"))).toBe(false);
+    // An empty or unknown value is Metorite, so a typo never changes the shell.
+    expect(arohShell(brandFor(""))).toBe(false);
+    expect(arohShell(brandFor("arroh"))).toBe(false);
+  });
+});
+
+describe("the Aroh sidebar groups and orders what the member holds", () => {
+  const home = homePane(false);
+
+  it("for a fully granted admin: Personal, Apps and AI Studio, in the order of the spec, and no Admin group", () => {
+    expect(shape(arohSidebar(visibleSections(ALL, true), home))).toEqual([
+      ["personal", ["/", "/email", "/calendar", "/artifacts"]],
+      ["apps", ["/projects", "/crm", "/people", "/knowledge"]],
+      ["ai-studio", ["/chat", "/studio"]],
+    ]);
+  });
+
+  it("names the groups as the mockups do", () => {
+    expect(arohSidebar(visibleSections(ALL, true), home).map((g) => g.label)).toEqual(["Personal", "Apps", "AI Studio"]);
+  });
+
+  it("holds no page about the member and no Admin app: those open from the member menu and from Settings", () => {
+    const hrefs = arohSidebar(visibleSections(ALL, true), home).flatMap((g) => g.items.map((p) => p.href));
+    for (const gone of ["/people/me", "/approvals", "/settings/organization", "/settings/appearance", "/integrations"]) {
+      expect(hrefs).not.toContain(gone);
+    }
+  });
+
+  it("never shows an app that visibleSections did not give: Home is the one item from outside", () => {
+    for (const [features, admin] of [[ALL, true], [ALL, false], [["tasks", "email"], false], [[], false]] as const) {
+      const sections = visibleSections([...features], admin);
+      const heldHrefs = new Set(sections.flatMap((s) => s.items.map((p) => p.href)));
+      const shown = arohSidebar(sections, home).flatMap((g) => g.items.map((p) => p.href));
+      expect(shown.filter((h) => h !== "/" && !heldHrefs.has(h))).toEqual([]);
+    }
+  });
+
+  it("for a member with Tasks and Email only: Home, My Email and Calendar, and no empty group", () => {
+    expect(shape(arohSidebar(visibleSections(["tasks", "email"], false), home))).toEqual([
+      ["personal", ["/", "/email", "/calendar"]],
+    ]);
+  });
+
+  it("for a member with no grant: Home alone", () => {
+    expect(shape(arohSidebar(visibleSections([], false), home))).toEqual([["personal", ["/"]]]);
+  });
+
+  it("for an unresolved viewer: nothing, so the skeleton holds the place", () => {
+    expect(arohSidebar(visibleSections(null, true), home)).toEqual([]);
+  });
+
+  it("keeps a held pane that the list does not name, after the named ones", () => {
+    // The preview flag restores every pane. None may vanish from the sidebar.
+    const sections = visibleSections(ALL, true, true);
+    const groups = arohSidebar(sections, home);
+    const personal = groups.find((g) => g.id === "personal")!.items.map((p) => p.href);
+    expect(personal.slice(0, 4)).toEqual(["/", "/email", "/calendar", "/artifacts"]);
+    expect(personal).toContain("/tasks");
+    // A Center's landing page has team `across`, so it follows Knowledge in Apps.
+    const apps = groups.find((g) => g.id === "apps")!.items.map((p) => p.href);
+    expect(apps.slice(0, 4)).toEqual(["/projects", "/crm", "/people", "/knowledge"]);
+    expect(apps.some((h) => h.startsWith("/centers/"))).toBe(true);
+    // Each sidebar door that is not an Admin pane shows once.
+    const doors = sections
+      .flatMap((s) => s.items)
+      .filter((p) => (p.door ?? "sidebar") === "sidebar" && p.team !== "admin")
+      .map((p) => p.href);
+    const shown = groups.flatMap((g) => g.items.map((p) => p.href)).filter((h) => h !== "/");
+    expect([...shown].sort()).toEqual([...doors].sort());
+  });
+
+  it("puts a pane of an unknown team in Apps, so it still renders", () => {
+    const odd: NavPane = { href: "/odd", label: "Odd", icon: "Box", note: "", team: "finance", launch: "live" };
+    const groups = arohSidebar([{ id: "x", label: "X", items: [odd] }], home);
+    expect(shape(groups)).toEqual([["personal", ["/"]], ["apps", ["/odd"]]]);
+  });
+
+  it("names Home as the page names it", () => {
+    expect(arohSidebar(visibleSections(ALL, true), homePane(true))[0].items[0].label).toBe("My Day");
+    expect(arohSidebar(visibleSections(ALL, true), homePane(false))[0].items[0]).toBe(HOME_PANE);
+  });
+
+  it("orders only hrefs that are panes, or Home", () => {
+    const paneHrefs = new Set(PANES.map((p) => p.href));
+    for (const href of AROH_GROUPS.flatMap((g) => g.order)) {
+      expect(href === "/" || paneHrefs.has(href)).toBe(true);
+    }
+  });
+});
+
+describe("the Aroh Settings holds the Admin apps the member holds", () => {
+  it("for an admin: the four Admin apps, in nav.ts order", () => {
+    expect(settingsLinks(visibleSections(ALL, true)).map((l) => l.href)).toEqual([
+      "/approvals",
+      "/settings/organization",
+      "/settings/appearance",
+      "/integrations",
+    ]);
+  });
+
+  it("for a member: no Organisation, because hiding follows the grant", () => {
+    expect(settingsLinks(visibleSections(ALL, false)).map((l) => l.href)).not.toContain("/settings/organization");
+  });
+
+  it("for a member with no grant: Appearance and Integrations, which no grant gates", () => {
+    expect(settingsLinks(visibleSections([], false)).map((l) => l.href)).toEqual(["/settings/appearance", "/integrations"]);
+  });
+
+  it("adds Assistant settings and Agents only when their switch is on", () => {
+    const all = visibleSections(ALL, true);
+    expect(settingsLinks(all, { assistant: true, agents: true }).slice(-2)).toEqual([ASSISTANT_LINK, AGENTS_LINK]);
+    expect(settingsLinks(all).map((l) => l.href)).not.toContain(ASSISTANT_LINK.href);
+  });
+
+  it("for an unresolved viewer: nothing", () => {
+    expect(settingsLinks(visibleSections(null, true), { assistant: true })).toEqual([]);
+  });
+
+  it("points at the route of the Settings area", () => {
+    expect(AROH_SETTINGS_HREF).toBe("/settings");
+  });
+
+  it("with the sidebar, gives every sidebar door one place: no app is lost", () => {
+    const sections = visibleSections(ALL, true);
+    const doors = sections.flatMap((s) => s.items).filter((p) => (p.door ?? "sidebar") === "sidebar").map((p) => p.href);
+    const placed = [
+      ...arohSidebar(sections, homePane(false)).flatMap((g) => g.items.map((p) => p.href)).filter((h) => h !== "/"),
+      ...settingsLinks(sections).map((l) => l.href),
+    ];
+    expect([...placed].sort()).toEqual([...doors].sort());
+  });
+});
+
+describe("the Aroh member menu", () => {
+  const all = visibleSections(ALL, true);
+  const kinds = (groups: ReturnType<typeof accountMenu>) =>
+    groups.map((g) => [g.id, g.items.map((i) => (i.kind === "link" ? i.href : i.kind))]);
+
+  it("holds My Profile, the colour mode and Sign Out", () => {
+    expect(kinds(accountMenu(all, { layout: false, switcher: false, others: 0, aroh: true }))).toEqual([
+      ["current", ["current"]],
+      ["you", ["/people/me", "colour-mode"]],
+      ["sign-out", ["sign-out"]],
+    ]);
+  });
+
+  it("holds no settings page and no signature, with every switch on", () => {
+    const menu = accountMenu(all, { layout: true, switcher: false, others: 0, assistant: true, agents: true, aroh: true });
+    const items = menu.flatMap((g) => g.items);
+    expect(items.some((i) => i.kind === "link" && i.href !== "/people/me")).toBe(false);
+    expect(items.some((i) => i.kind === "brand")).toBe(false);
+    expect(items).not.toContainEqual(CHANGE_LAYOUT_ITEM);
+  });
+
+  it("keeps the accounts, because the switcher has no other door", () => {
+    expect(kinds(accountMenu(all, { layout: false, switcher: true, others: 2, aroh: true }))).toEqual([
+      ["current", ["current"]],
+      ["accounts", ["others", "add-account"]],
+      ["you", ["/people/me", "colour-mode"]],
+      ["sign-out", ["sign-out", "sign-out-all"]],
+    ]);
+  });
+
+  it("keeps the tour while the guide is on for the organization", () => {
+    const menu = accountMenu(all, { layout: false, switcher: false, others: 0, tour: true, aroh: true });
+    expect(menu.find((g) => g.id === "you")!.items).toContainEqual(TAKE_TOUR_ITEM);
+  });
+
+  it("for a member with no organization: the account and sign-out only", () => {
+    expect(kinds(accountMenu([], { layout: false, switcher: false, others: 0, pages: false, aroh: true }))).toEqual([
+      ["current", ["current"]],
+      ["sign-out", ["sign-out"]],
+    ]);
+  });
+
+  it("without the Aroh shell, the menu is the menu it was", () => {
+    const opts = { layout: true, switcher: true, others: 1, assistant: true, agents: true, tour: true };
+    expect(accountMenu(all, { ...opts, aroh: false })).toEqual(accountMenu(all, opts));
+  });
+});

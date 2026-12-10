@@ -294,7 +294,22 @@ function initial(name: string | null | undefined, email: string): string {
 }
 
 /** A round initial, in the account's own stable hue, as Gmail does. */
-function Avatar({ email, name, size = "md" }: { email: string; name?: string | null; size?: "xs" | "sm" | "md" | "lg" }) {
+function Avatar({
+  email,
+  name,
+  size = "md",
+  brand = false,
+}: {
+  email: string;
+  name?: string | null;
+  size?: "xs" | "sm" | "md" | "lg";
+  /**
+   * The Aroh member row (`aroh_look.md` §8.1): the primary fill, and the text
+   * colour made for it, in place of the account's own hue. The pair reads at
+   * AA in both modes (§3.2).
+   */
+  brand?: boolean;
+}) {
   const box =
     size === "lg"
       ? "h-10 w-10 text-base"
@@ -306,7 +321,9 @@ function Avatar({ email, name, size = "md" }: { email: string; name?: string | n
   return (
     <span
       aria-hidden
-      className={`flex shrink-0 items-center justify-center rounded-full border font-semibold ${box} ${categoricalAccent(email).chip}`}
+      className={`flex shrink-0 items-center justify-center rounded-full border font-semibold ${box} ${
+        brand ? "border-transparent bg-primary text-primary-foreground" : categoricalAccent(email).chip
+      }`}
       {...(DESIGN_REFRESH ? { "data-account-avatar": "" } : {})}
     >
       {initial(name, email)}
@@ -626,6 +643,19 @@ export function footBox(rect: { left: number; top: number }, innerHeight: number
 }
 
 /**
+ * The same menu under a trigger at the sidebar's HEAD (AROH-10d, the Aroh
+ * member row): its TOP edge sits 6px under the trigger, and its height is
+ * capped by the room BELOW it, less 8px. The menu scrolls inside itself.
+ * Fence: `shellAccount.test.ts`.
+ */
+export type HeadBox = { left: number; top: number; maxHeight: number };
+
+export function headBox(rect: { left: number; bottom: number }, innerHeight: number): HeadBox {
+  const top = rect.bottom + 6;
+  return { left: Math.max(8, rect.left), top, maxHeight: Math.max(0, innerHeight - top - 8) };
+}
+
+/**
  * The sidebar's foot with the shell bar on (owner, 2026-10-14). The owner
  * said: "move the account selection and the UI element that shows the
  * current account back to the bottom left where it was before. Combine it
@@ -649,11 +679,19 @@ export function footBox(rect: { left: number; top: number }, innerHeight: number
  *
  * The classic frame (shell bar off) keeps `SidebarAccountFooter`. The phone
  * has no sidebar, so this never shows there.
+ *
+ * **`placement="head"` is the Aroh member row** (AROH-10d, task 6048,
+ * `aroh_look.md` §8.1). The same control sits under the lockup, in every
+ * frame of an Aroh build. It shows the avatar, the name and an Online dot,
+ * its menu opens DOWNWARD (`headBox`), and the menu takes the Aroh shape of
+ * `accountMenu`: My Profile, the colour mode and Sign Out. The Aroh phone
+ * drawer draws it too.
  */
 export function AccountFoot({
   collapsed,
   sections,
   layout,
+  placement = "foot",
 }: {
   collapsed: boolean;
   /**
@@ -664,7 +702,10 @@ export function AccountFoot({
   sections: readonly NavSection[];
   /** "Change my layout" shows only while the shell nav is on (NS-7). */
   layout: boolean;
+  /** `head`: the Aroh member row, under the lockup. Default: the foot. */
+  placement?: "foot" | "head";
 }) {
+  const head = placement === "head";
   const { accounts: switcher, reload } = useAccounts();
   const { data: session } = useSession();
   const { access } = useAccess();
@@ -688,7 +729,8 @@ export function AccountFoot({
   // edge on the button's. ⚠️ Not AnchoredPanel, which places a flipped panel
   // by its top edge from its MAXIMUM height. A short menu then floated about
   // 200px above the button it belongs to.
-  const [box, setBox] = useState<FootBox | null>(null);
+  const [box, setBox] = useState<FootBox | HeadBox | null>(null);
+  const boxOf = (r: DOMRect) => (head ? headBox(r, window.innerHeight) : footBox(r, window.innerHeight));
   const rootRef = useRef<HTMLDivElement | null>(null);
   // Plain functions, so `useDismiss` binds its two listeners again on each
   // render while the menu is open, which costs nothing here. A `useCallback`
@@ -710,18 +752,22 @@ export function AccountFoot({
     if (!open) return;
     const onResize = () => {
       const r = rootRef.current?.getBoundingClientRect();
-      if (r) setBox(footBox(r, window.innerHeight));
+      if (r) setBox(boxOf(r));
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, [open]);
   const active = accounts.active;
-  const block = `border-t border-sidebar-border ${collapsed ? "flex flex-col p-2" : "px-2 py-2"}`;
+  const block = head
+    ? collapsed
+      ? "flex shrink-0 flex-col px-2 pb-1"
+      : "shrink-0 px-3 pb-1"
+    : `border-t border-sidebar-border ${collapsed ? "flex flex-col p-2" : "px-2 py-2"}`;
   // The row's place, held while nobody is known yet, so nothing moves.
   if (!active) {
     return (
-      <div data-account-foot="" className={block}>
-        <span aria-hidden className={collapsed ? "mx-auto block h-10 w-10" : "block h-10"} />
+      <div data-account-foot="" data-account-placement={head ? "head" : undefined} className={block}>
+        <span aria-hidden className={collapsed ? "mx-auto block h-10 w-10" : head ? "block h-14" : "block h-10"} />
       </div>
     );
   }
@@ -732,13 +778,13 @@ export function AccountFoot({
     if (!open) {
       void reload(true);
       const r = rootRef.current?.getBoundingClientRect();
-      if (r) setBox(footBox(r, window.innerHeight));
+      if (r) setBox(boxOf(r));
     }
     setOpen((o) => !o);
   };
 
   return (
-    <div data-account-foot="" className={block}>
+    <div data-account-foot="" data-account-placement={head ? "head" : undefined} className={block}>
       <div ref={rootRef} className={collapsed ? "flex flex-col" : ""}>
         <button
           type="button"
@@ -749,11 +795,13 @@ export function AccountFoot({
           aria-label={`Account and settings: ${active.email}`}
           data-rail-row={collapsed ? "" : undefined}
           title={tip}
-          className={`cc-link group flex items-center rounded-lg text-left hover:bg-sidebar-accent tech-transition ${
-            collapsed ? "w-full justify-center p-1.5" : "w-full gap-2.5 px-2 py-1.5"
+          className={`cc-link group flex items-center text-left hover:bg-sidebar-accent tech-transition ${
+            head ? "rounded-xl" : "rounded-lg"
+          } ${
+            collapsed ? "w-full justify-center p-1.5" : head ? "w-full gap-3 px-2 py-2" : "w-full gap-2.5 px-2 py-1.5"
           }`}
         >
-          <Avatar email={active.email} name={active.name} size="sm" />
+          <Avatar email={active.email} name={active.name} size={head && !collapsed ? "lg" : "sm"} brand={head} />
           {/* Folded, the name waits beside the avatar for the rail to peek
               (Sidebar.tsx, hover to expand). The button's name says it. */}
           {collapsed ? (
@@ -761,7 +809,27 @@ export function AccountFoot({
               {name ?? active.email}
             </span>
           ) : null}
-          {!collapsed && (
+          {!collapsed && head && (
+            <>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold text-sidebar-foreground">
+                  {name ?? active.email}
+                </span>
+                {/* The member looks at this row, so the member is online. The
+                    dot is a decoration, and the word says it. */}
+                <span data-account-online="" className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-primary" />
+                  Online
+                </span>
+              </span>
+              <Icon
+                name="ChevronDown"
+                size={16}
+                className={`shrink-0 text-muted-foreground tech-transition ${open ? "rotate-180" : ""}`}
+              />
+            </>
+          )}
+          {!collapsed && !head && (
             <>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13px] font-medium text-sidebar-foreground/90">
@@ -790,14 +858,17 @@ export function AccountFoot({
             // window. The header is not sticky: in a short window it would
             // take the room the rows need. The menu opens at its top, so the
             // header shows first, and the sign-out rows are a scroll away.
-            style={{ left: box.left, bottom: box.bottom, maxHeight: box.maxHeight }}
-            className="fixed z-[60] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain rounded-md border border-border bg-card shadow-md"
+            style={box}
+            className={`fixed z-[60] max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain border border-border bg-card shadow-md ${
+              head ? "w-72 rounded-xl" : "w-80 rounded-md"
+            }`}
           >
             <AccountFootMenu
               accounts={accounts}
               orgName={orgName}
               sections={sections}
               layout={layout}
+              aroh={head}
               assistant={assistant}
               agents={agents}
               tour={tour}
@@ -854,6 +925,7 @@ export function AccountFootMenu({
   assistant = false,
   agents = false,
   tour = false,
+  aroh = false,
   go,
   push,
 }: {
@@ -871,6 +943,8 @@ export function AccountFootMenu({
   agents?: boolean;
   /** True adds "Take the tour" to Settings (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
   tour?: boolean;
+  /** The Aroh member menu (`accountMenu`, `aroh`). The Aroh member row passes it. */
+  aroh?: boolean;
   /**
    * Moves the page: the app router's `push`, which `AccountFoot` passes. Absent
    * (a test render, which has no router), a full load does the move.
@@ -913,7 +987,7 @@ export function AccountFootMenu({
     }
   };
 
-  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, tour });
+  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, tour, aroh });
 
   const row = (item: AccountMenuItem) => {
     switch (item.kind) {

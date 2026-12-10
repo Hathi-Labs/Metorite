@@ -29,6 +29,7 @@
  *    Day is on (NS-3, `homePane`). A heading over nothing, or a name the
  *    page does not keep, costs trust.
  */
+import { brand, type Brand } from "@/lib/brand";
 import type { NavPane, NavSection } from "@/lib/nav";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { myDayOn } from "@/lib/shell/myDayFlag";
@@ -152,6 +153,104 @@ export function shellSidebar(
 
 /** The Chat pane, which the chat bar takes out of the sidebar (D99). */
 export const CHAT_PANE_HREF = "/chat";
+
+// ---------------------------------------------------------------------------
+// The Aroh shell (AROH-10d, task 6048, `aroh_look.md` §8.1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether this build draws the Aroh shell: the compact sidebar with the
+ * member row under the lockup, and the slim header. The brand is the one
+ * switch, and `brand()` is the one helper that reads it. A Metorite build
+ * answers false, so its shell does not change. Fence: `shellNav.test.ts`.
+ *
+ * ⚠️ It turns on no flag. The header's search and bell still need
+ * `NEXT_PUBLIC_SHELL_BAR` and `NEXT_PUBLIC_SHELL_DOCK`, and only the owner
+ * turns those on in production (`navigation_shell.md` §13.1, task 6052).
+ */
+export function arohShell(b: Brand = brand()): boolean {
+  return b.key === "aroh";
+}
+
+/**
+ * The groups of the Aroh sidebar, and the order of the apps in each
+ * (`aroh_look.md` §8.1). `teams` names the pane teams that a group holds.
+ * The ids are the ids of `NAV_SECTIONS`, so the panes of the installs still
+ * join "apps" (`mergeInstallNav`).
+ */
+export const AROH_GROUPS: readonly {
+  id: string;
+  label: string;
+  teams: readonly string[];
+  order: readonly string[];
+}[] = [
+  { id: "personal", label: "Personal", teams: ["personal"], order: ["/", "/email", "/calendar", "/artifacts"] },
+  { id: "apps", label: "Apps", teams: ["across", "apps"], order: ["/projects", "/crm", "/people", "/knowledge"] },
+  { id: "ai-studio", label: "AI Studio", teams: ["studio"], order: ["/chat", "/studio"] },
+];
+
+/** The team whose panes live in the Settings area, not in the Aroh sidebar. */
+const AROH_SETTINGS_TEAM = "admin";
+
+/**
+ * The Aroh sidebar's groups: Personal, Apps and AI Studio.
+ *
+ * This list orders and groups. It never adds or removes an app: each item
+ * comes from `sections` (`visibleSections`), so a pane that the member does
+ * not hold, or that is not live, cannot show. The one item from outside is
+ * Home, as the shell nav has it (`HOME_PANE`). A held pane that `AROH_GROUPS`
+ * does not name follows the named ones, in `nav.ts` order. A pane of an
+ * unknown team (a Center's) joins Apps, so it still renders.
+ *
+ * The Admin panes are not here. They open from Settings in the sidebar's
+ * foot (`settingsLinks`). A page about the member (`door: "account"`) opens
+ * from the member row's menu. No sections is an unresolved viewer, and the
+ * answer is nothing (`launch_surface.md` §8.1).
+ */
+export function arohSidebar(sections: readonly NavSection[], home: NavPane = homePane()): NavSection[] {
+  if (sections.length === 0) return [];
+  const doors = held(sections).filter(
+    (p) => (p.door ?? "sidebar") === "sidebar" && p.team !== AROH_SETTINGS_TEAM,
+  );
+  const known = new Set<string>([...AROH_GROUPS.flatMap((g) => g.teams), AROH_SETTINGS_TEAM]);
+  return AROH_GROUPS.map((g) => {
+    const mine = doors.filter((p) => g.teams.includes(p.team) || (g.id === "apps" && !known.has(p.team)));
+    const named = g.order.flatMap((href) =>
+      href === home.href && g.id === "personal" ? [home] : mine.filter((p) => p.href === href),
+    );
+    const rest = mine.filter((p) => !g.order.includes(p.href));
+    return { id: g.id, label: g.label, items: [...named, ...rest] };
+  }).filter((g) => g.items.length > 0);
+}
+
+/**
+ * Where the Settings row of the Aroh sidebar's foot points. AROH-10g (task
+ * 6051) builds the Settings area at this route. Until then the route
+ * redirects to Appearance, so the row opens a menu of `settingsLinks`.
+ */
+export const AROH_SETTINGS_HREF = "/settings";
+
+/**
+ * What the Aroh Settings holds for this member: each Admin pane that the
+ * member holds, in `nav.ts` order, then "Assistant settings" and "Agents"
+ * when their switch is on for the organization. Hiding is never a
+ * permission: a member sees only what `visibleSections` gave, and the
+ * gateway still authorizes each page.
+ */
+export function settingsLinks(
+  sections: readonly NavSection[],
+  opts: { assistant?: boolean; agents?: boolean } = {},
+): AccountLink[] {
+  if (sections.length === 0) return [];
+  const admin = held(sections)
+    .filter((p) => p.team === AROH_SETTINGS_TEAM && (p.door ?? "sidebar") === "sidebar")
+    .map((p): AccountLink => ({ href: p.href, label: p.label, icon: p.icon }));
+  return [
+    ...admin,
+    ...(opts.assistant === true ? [ASSISTANT_LINK] : []),
+    ...(opts.agents === true ? [AGENTS_LINK] : []),
+  ];
+}
 
 /** The line All apps shows when the sidebar's "Add apps" opens it. */
 export const ADD_APPS_HINT = "Star the apps you want in your sidebar.";
@@ -283,6 +382,9 @@ export interface AccountMenuGroup {
  */
 const APP_MENU_ONLY: ReadonlySet<AccountMenuGroup["id"]> = new Set(["you", "settings", "brand"]);
 
+/** My Profile, the one page of the Aroh member menu. */
+const MY_PROFILE_HREF = "/people/me";
+
 /** The account pages that are settings, not facts about the member. */
 const SETTINGS_PAGES: ReadonlySet<string> = new Set(["/settings/appearance", "/settings/assistant", "/settings/agents"]);
 
@@ -341,11 +443,48 @@ export function accountMenu(
     assistant?: boolean;
     agents?: boolean;
     tour?: boolean;
+    /**
+     * The Aroh shell's menu, under the member row (`aroh_look.md` §8.1): My
+     * Profile, the colour mode and Sign Out. The accounts stay, because the
+     * switcher has no other door. The settings pages open from Settings in
+     * the sidebar's foot (`settingsLinks`), and the lockup signs the sidebar,
+     * so the menu holds neither.
+     */
+    aroh?: boolean;
   },
 ): AccountMenuGroup[] {
   const links = accountLinks(sections, { assistant: opts.assistant, agents: opts.agents });
   const link = (l: AccountLink): AccountMenuItem => ({ kind: "link", ...l });
   const others = opts.switcher ? opts.others : 0;
+  if (opts.aroh) {
+    const pages = opts.pages ?? true;
+    const aroh: AccountMenuGroup[] = [
+      { id: "current", label: null, items: [{ kind: "current" }] },
+      {
+        id: "accounts",
+        label: null,
+        items: [
+          ...(others > 0 ? [{ kind: "others" } as const] : []),
+          ...(opts.switcher ? [{ kind: "add-account" } as const] : []),
+        ],
+      },
+      {
+        id: "you",
+        label: null,
+        items: [
+          ...links.filter((l) => l.href === MY_PROFILE_HREF).map(link),
+          { kind: "colour-mode" },
+          ...(opts.tour ? [TAKE_TOUR_ITEM] : []),
+        ],
+      },
+      {
+        id: "sign-out",
+        label: null,
+        items: [{ kind: "sign-out" }, ...(others > 0 ? [{ kind: "sign-out-all" } as const] : [])],
+      },
+    ];
+    return aroh.filter((g) => g.items.length > 0 && (pages || !APP_MENU_ONLY.has(g.id)));
+  }
   const groups: AccountMenuGroup[] = [
     { id: "current", label: null, items: [{ kind: "current" }] },
     {
