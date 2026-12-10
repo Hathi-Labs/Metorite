@@ -13,6 +13,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -210,8 +211,9 @@ def test_the_ring_keeps_the_message_and_no_traceback():
 
 def test_tail_lines(tmp_path):
     path = tmp_path / "bridge.log"
-    path.write_text("\n".join(f"l{i}" for i in range(50)), encoding="utf-8")
-    assert diagnostics.tail_lines(path, 3) == ["l47", "l48", "l49"]
+    head = "2026-12-10 08:00:01 INFO tally_bridge.setup"
+    path.write_text("\n".join(f"{head} l{i}" for i in range(50)), encoding="utf-8")
+    assert diagnostics.tail_lines(path, 3) == [f"{head} l{i}" for i in (47, 48, 49)]
     assert diagnostics.tail_lines(tmp_path / "none.log") == []
 
 
@@ -382,11 +384,11 @@ def test_the_file_tail_drops_the_lines_of_the_data_loggers(tmp_path):
         f"Traceback: continuation of the dropped line {LEDGER}",
         f"2026-12-10 08:00:04,100 INFO tally_bridge.reader.client got {BOOKS_CO}",
         "2026-12-10 08:00:05,100 INFO tally_bridge.setup second plain line",
-        "2026-12-10 08:00:06,100 INFO tally_bridge.callsite not a data logger name token",
+        "2026-12-10 08:00:06,100 INFO tally_bridge.callsite is not an allowed logger",
     ]
     path.write_text("\n".join(lines), encoding="utf-8")
     kept = diagnostics.tail_lines(path)
-    assert kept == [lines[0], lines[5], lines[6]]
+    assert kept == [lines[0], lines[5]]
     _assert_clean("\n".join(kept))
     # A message that only quotes a logger name does not drop the line.
     other = tmp_path / "other.log"
@@ -560,3 +562,58 @@ def test_the_button_shows_the_text_selected_without_a_clipboard(tmp_path):
     assert got["areaHidden"] is False and got["areaSelected"] is True
     assert got["areaValue"] == "Connector diagnostics\nLink state: linked\n"
     assert got["line"] == "Copy the text below."
+
+
+def test_the_tail_drops_a_first_line_cut_inside_a_call_record(tmp_path):
+    path = tmp_path / "bridge.log"
+    head = '2026-12-10 08:00:01,123 INFO tally_bridge.calls {"tool":"x","inputs":'
+    cut_part = f'{{"ledger":"{LEDGER}","party":"{QUOTED}"}}}}'
+    tail = "2026-12-10 08:00:09,000 INFO tally_bridge.setup last plain line\n"
+    body = (head + "z" * 70000 + f' "inputs": {cut_part}\n' + tail).encode("utf-8")
+    path.write_bytes(body)
+    kept = diagnostics.tail_lines(path)
+    assert kept == [tail.strip()]
+    _assert_clean("\n".join(kept))
+
+
+@pytest.mark.parametrize(
+    "name", ["tally_bridge.bc.reader", "tally_bridge.bc.tools", "tally_bridge.localcopy"]
+)
+def test_a_books_logger_never_reaches_the_block(ring, name):
+    lg = logging.getLogger(name)
+    old = lg.level
+    lg.setLevel(logging.INFO)
+    try:
+        lg.warning("read %s of %s", LEDGER, BOOKS_CO)
+        logging.getLogger("tally_bridge.transport").warning("a plain warning line")
+    finally:
+        lg.setLevel(old)
+    assert len(ring.lines) == 1 and "a plain warning line" in ring.lines[0]
+    _assert_clean(_block(log_lines=list(ring.lines)))
+
+
+def test_an_allowed_logger_matches_by_name_not_by_chars():
+    ok = diagnostics._is_allowed_logger
+    assert ok("tally_bridge") and ok("uvicorn") and ok("uvicorn.error")
+    assert ok("tally_bridge.setup.x") and ok("tally_bridge.setup_pipe")
+    assert not ok("tally_bridge.bc.reader") and not ok("uvicorn.access")
+    assert not ok("tally_bridge.setupx") and not ok("tally_bridge.calls")
+
+
+@pytest.mark.parametrize("text", ["pin" * 2000, "pass" * 2000, "a" * 100000])
+def test_a_long_line_is_scrubbed_in_under_a_second(text):
+    start = time.perf_counter()
+    diagnostics.redact_line(text)
+    assert time.perf_counter() - start < 1.0
+
+
+def test_an_encoded_company_name_is_hidden():
+    line = "GET /Company('Bjain%20Pharmaceuticals%20Pvt%20Ltd')/Ledger ok"
+    out = diagnostics.redact_line(line, ["Bjain Pharmaceuticals Pvt Ltd"])
+    assert "Bjain" not in out and "Pharmaceuticals" not in out
+    plus = diagnostics.redact_line(
+        "c=Bjain+Pharmaceuticals+Pvt+Ltd", ["Bjain Pharmaceuticals Pvt Ltd"]
+    )
+    assert "Bjain" not in plus
+    dbl = diagnostics.redact_line("Company 'Bjain''s Co' x", ["Bjain's Co"])
+    assert "Bjain" not in dbl

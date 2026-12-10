@@ -9,6 +9,9 @@ A field with no real source in the code prints ``not known``. This module
 does not probe for it. Only the log lines can hold a secret by accident, so
 ``redact_line`` scrubs each of them, and drops a line that still looks like a
 secret after the scrub.
+
+Only the loggers in ``ALLOWED_LOGGERS`` reach the block. A new logger must be
+added there on purpose, after a check that it holds no books data.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote, quote_plus
 
 NOT_KNOWN = "not known"
 NOT_REACHED = "not reached"
@@ -34,15 +38,38 @@ LINK_MODES = frozenset(
 #: The names of the standard proxy variables. The block reads the names, never a value.
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 
-#: The loggers that carry data from the books (names of companies, ledgers and
-#: parties). Neither the ring nor the file tail may keep a line of them.
-DATA_LOGGERS = ("tally_bridge.calls", "tally_bridge.tools", "tally_bridge.reader")
+#: The ONLY loggers whose records the ring and the file tail may keep. Each one
+#: logs link, setup, pipe, tray, update or service lifecycle text and holds no
+#: books data. A name matches when it is equal to an entry or starts with the
+#: entry and a dot. A new logger is NOT kept until a person adds it here on
+#: purpose, after a check that it never logs data from the books.
+ALLOWED_PREFIXES = (
+    "tally_bridge.transport",  # transport/address.py
+    "tally_bridge.link",  # transport/link/*.py and linkcli.py
+    "tally_bridge.setup",  # setup/routes.py and setup/bc_routes.py
+    "tally_bridge.setup_pipe",  # windows/setup_pipe.py
+    "tally_bridge.windows",
+    "tally_bridge.macos",
+    "tally_bridge.tray",  # tray/*.py and __main__.py
+    "tally_bridge.update",  # update/check.py
+    "uvicorn.error",
+)
+#: Names that match only when equal, with no prefix match.
+ALLOWED_EXACT = (
+    "tally_bridge",  # __main__.py lifecycle messages
+    "uvicorn",
+)
+ALLOWED_LOGGERS = ALLOWED_PREFIXES + ALLOWED_EXACT
 #: The words of the line header: date, time, level, then the logger name.
 _HEADER = re.compile(r"^\d{4}-\d\d-\d\d[ T][\d:,.]+\s+[A-Z]+\s+(\S+)\s")
+#: A message is cut to this length before any pattern runs on it.
+MAX_INPUT = 1000
 
 
-def _is_data_logger(name: str) -> bool:
-    return any(name == n or name.startswith(n + ".") for n in DATA_LOGGERS)
+def _is_allowed_logger(name: str) -> bool:
+    return name in ALLOWED_EXACT or any(
+        name == n or name.startswith(n + ".") for n in ALLOWED_PREFIXES
+    )
 
 
 _SECRET_WORDS = (
@@ -53,7 +80,7 @@ _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[^\s\"',;]+")
 _USERINFO = re.compile(r"(?i)(://)[^/\s@]+@")
 _QUERY = re.compile(r"\?\S+")
 _PAIR = re.compile(
-    r"(?i)([\w.-]*(?:" + _SECRET_WORDS + r")[\w.-]*[\"']?)(\s*[=:]\s*)"
+    r"(?i)([\w.-]{0,40}(?:" + _SECRET_WORDS + r")[\w.-]{0,40}[\"']?)(\s{0,5}[=:]\s{0,5})"
     r"(\"[^\"]*\"|'[^']*'|[^\s,;&}]+)"
 )
 _SHORT_K = re.compile(r"(?i)\bk\s*=\s*[^\s,;&}]+")
@@ -82,14 +109,23 @@ def redact_line(line: str, company_names: Iterable[str] = ()) -> str:
     """One log line, with each secret kind removed, cut to 200 characters.
     The whole line becomes ``[line removed]`` when it still looks like a
     secret after the scrub."""
-    text = _CONTROL.sub(" ", str(line)).strip()
+    text = _CONTROL.sub(" ", str(line)[: MAX_INPUT * 2]).strip()[:MAX_INPUT]
     if _BOOKS_TEXT.search(text):
         return REMOVED
     # A JSON line escapes the quote of a name. Undo that before the name match.
     text = text.replace('\\"', '"')
     for name in sorted({n.strip() for n in company_names if isinstance(n, str)}, key=len)[::-1]:
-        if len(name) >= 3:
-            text = re.sub(re.escape(name), COMPANY, text, flags=re.IGNORECASE)
+        if len(name) < 3:
+            continue
+        forms = {
+            name,
+            quote(name, safe=""),
+            quote_plus(name),
+            name.replace("'", "''"),
+            quote(name.replace("'", "''"), safe=""),
+        }
+        for form in sorted(forms, key=len, reverse=True):
+            text = re.sub(re.escape(form), COMPANY, text, flags=re.IGNORECASE)
     text = _USERINFO.sub(r"\1" + HIDDEN + "@", text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} {HIDDEN}", text)
     text = _ENCODED_K.sub("?k=" + HIDDEN, text)
@@ -164,7 +200,7 @@ class RingHandler(logging.Handler):
         self.lines: collections.deque[str] = collections.deque(maxlen=size)
 
     def emit(self, record: logging.LogRecord) -> None:
-        if _is_data_logger(record.name):
+        if not _is_allowed_logger(record.name):
             return
         try:
             when = datetime.fromtimestamp(record.created).isoformat(timespec="seconds")
@@ -197,11 +233,12 @@ def tail_lines(path: Path, count: int = LOG_LINES) -> list[str]:
     except OSError:
         return []
     kept: list[str] = []
-    skip = False
+    # Lines before the first header may be the tail of a cut record. Drop them.
+    skip = True
     for line in data.decode("utf-8", errors="replace").splitlines():
         header = _HEADER.match(line)
         if header:
-            skip = _is_data_logger(header.group(1))
+            skip = not _is_allowed_logger(header.group(1))
         if not skip:
             kept.append(line)
     return kept[-count:]
