@@ -4409,6 +4409,14 @@ async def apply_status_transition(
         row = await update_row(db, "pm_tasks", str(task.id), {
             "agent_reviewer": None, "agent_review_requested_at": None,
         })
+        # SW-18d (task 5833). The wait ended, so its bell closes in this
+        # transaction, for every recipient. One SELECT, only when a wait
+        # ends. Imported here: `agent_review` imports this module. The list
+        # of recipients is dropped, so no caller changes: My Day reads the
+        # unread rows, so the card goes at its next read.
+        from gateway.routes.projects.agent_review import close_review_bells
+
+        await close_review_bells(db, str(task.id))
     await record_activity(
         db,
         activity_type="status_change",

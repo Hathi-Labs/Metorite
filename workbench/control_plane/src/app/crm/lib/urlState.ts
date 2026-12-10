@@ -88,8 +88,8 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
 export const NON_ENTITY_TABS = ["settings", "reports", "module", "forms"] as const;
 export type NonEntityTab = (typeof NON_ENTITY_TABS)[number];
 
-/** The two tabs inside the editor of one form (`?ftab=`). */
-export const FORM_TABS = ["edit", "embed"] as const;
+/** The tabs inside the editor of one form (`?ftab=`). `embed` is the Share tab: the key stays, so old links work. */
+export const FORM_TABS = ["edit", "embed", "results"] as const;
 export type FormTab = (typeof FORM_TABS)[number];
 
 /** `?ftab=`. An unknown value opens Edit. */
@@ -490,7 +490,7 @@ export function serializeView(view: CrmView): string {
   if (view.tab === "settings" && view.section) params.set("section", view.section);
   if (view.tab === "forms" && view.form) {
     params.set("form", view.form);
-    if (view.formTab === "embed" && view.form !== NEW_FORM) params.set("ftab", "embed");
+    if ((view.formTab === "embed" || view.formTab === "results") && view.form !== NEW_FORM) params.set("ftab", view.formTab);
   }
   // A board that carries a filter says so, or the link would reopen as a list
   // (parseLayout): the filter is what the reader sent.

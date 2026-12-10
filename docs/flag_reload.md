@@ -1655,6 +1655,17 @@ and each request asks it. The registry of modules ships empty, so the flag opens
 nothing until a module registers. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_LOGO_ORGS` opens the logo of a Studio app (`ai_studio.md` §14,
+STU-LOGO, task 5588). For each listed org, the owner makes a logo or uploads
+one. Each new logo costs one picture. `*` lists every org, and the default is
+empty. Empty means that each logo route answers 404, and the run drops the
+`studio-logo` pack and its tool. The shell read then says `studio_logo: false`,
+so the bar of the Studio IDE shows no logo menu.
+
+Its one reader is `gateway.routes.studio.flags.logo_allowed`, which also needs
+`STUDIO_ORGS`. Each request and each run ask it. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
 catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,
 `GET /studio/actions?modules=true` lists one `module:<package>.<name>` row for

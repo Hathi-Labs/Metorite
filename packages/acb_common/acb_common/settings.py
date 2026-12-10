@@ -361,9 +361,9 @@ class Settings(FlagRegistry):
     # grant `enforcement-flip`. Fence: tests/unit/test_tool_result_spill.py.
     tool_result_spill: str = "off"
     # A result longer than this many characters spills (mode `on`).
-    tool_result_spill_chars: int = 24000
+    tool_result_spill_chars: int = 60000
     # The preview keeps about this many characters of the head of a result.
-    tool_result_preview_chars: int = 4000
+    tool_result_preview_chars: int = 16000
 
     # ── The My Day loop (WS-58 MD-5b, 2026-10-14) ───────────────────────────
     #
@@ -1590,6 +1590,13 @@ class Settings(FlagRegistry):
     # reads as 1 (D187.3), and a negative value reads as 0. A change needs a
     # restart. Fence: tests/unit/test_user_tool_repair.py.
     user_tool_repairs_per_run: int = 1
+    # SBX-12b1 (agent_sandbox.md §12.12, SBX-12b1 D6; owner answer q4a,
+    # 2026-12-10). A platform setting, default OFF. True lets the repair run
+    # for a tool that writes: version N+1 keeps the write scopes of version
+    # N, and its smoke rounds and first run are dry. It needs
+    # user_tool_repairs_per_run above 0 too. A fault reads as off. A change
+    # needs a restart. Fence: tests/unit/test_user_tool_repair.py.
+    user_tool_repair_writes: bool = False
     user_tool_max_total: int = 1
     user_tool_step_seconds_build: int = 600
     # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the
@@ -2587,9 +2594,9 @@ def _positive_int(name: str, default: int) -> int:
 
 def tool_result_spill_chars() -> int:
     """``TOOL_RESULT_SPILL_CHARS``: the size above which a result spills."""
-    return _positive_int("tool_result_spill_chars", 24000)
+    return _positive_int("tool_result_spill_chars", 60000)
 
 
 def tool_result_preview_chars() -> int:
     """``TOOL_RESULT_PREVIEW_CHARS``: the head of a result that stays in the prompt."""
-    return _positive_int("tool_result_preview_chars", 4000)
+    return _positive_int("tool_result_preview_chars", 16000)

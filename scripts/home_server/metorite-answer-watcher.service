@@ -1,5 +1,5 @@
 # The answer watcher of the home box (CIV-14f, task 1731). A user unit of `dev`.
-# metorite-answer-watcher.timer starts it every 2 minutes. It starts ONE fresh
+# metorite-answer-watcher.timer starts it every 30 seconds. It starts ONE fresh
 # headless session for each agent run that a person answered or queued.
 # It reads the token from ~/.config/metorite/watcher.env (mode 0600) when that
 # file exists, else the box token through ~/.local/bin/metorite-box-headers
@@ -10,6 +10,8 @@
 Description=Metorite answer watcher: start a fresh session for each answered run (CIV-14f)
 
 [Service]
+# Type=oneshot: systemd keeps ONE instance. A tick that comes while this one
+# runs does not start a second (FORGE-W1).
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-%h/.config/metorite/watcher.env
