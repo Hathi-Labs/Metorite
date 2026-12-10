@@ -153,8 +153,7 @@ func (r *relay) openSecretEdit(e *events.Message) *events.Message {
 }
 
 func (r *relay) deliver(b batch) bool {
-	if r.isHolding() {
-		r.hold(&b)
+	if r.keptForLater(b) {
 		return false
 	}
 	answer, code := r.gateway.post(r.ctx, b)
@@ -177,7 +176,7 @@ func (r *relay) count(answer verdict) {
 
 // hold keeps a batch and leaves WhatsApp until the gateway answers. WhatsApp
 // keeps each message that nobody acknowledged, and sends it again after the
-// next connect. So a message may reach the gateway twice, and never zero times.
+// next connect (LIVE). So a message may reach the gateway twice.
 func (r *relay) hold(b *batch) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -194,9 +193,14 @@ func (r *relay) hold(b *batch) {
 	go r.waitForGateway()
 }
 
-func (r *relay) isHolding() bool {
+// keptForLater adds a batch to a hold that runs already. One lock covers the
+// question and the answer, so a hold that ends now cannot lose the batch.
+func (r *relay) keptForLater(b batch) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.holding {
+		r.held = append(r.held, b)
+	}
 	return r.holding
 }
 

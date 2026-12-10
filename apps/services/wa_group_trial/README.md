@@ -151,7 +151,9 @@ pr-check runs them when a file of this folder changes. `tests/unit/test_wa_trial
 | `github.com/skip2/go-qrcode` | 2020-06-17 | MIT |
 | `google.golang.org/protobuf` | v1.36.12 | BSD-3-Clause |
 
-whatsmeow needs libsignal, so the GPL covers the binary. That binds us only when we give the binary to another company. So never ship it.
+whatsmeow brings the rest, and `go.mod` pins each version. MIT: `argo-go`, `orderedmap`, `go-colorable`, `go-isatty`, `zerolog`, `gqlparser` and `julianday`. BSD-3-Clause: `edwards25519`, `uuid` and `golang.org/x`. ISC: `coder/websocket`. Apache-2.0: `goid`.
+
+⚠️ **The GPL.** whatsmeow needs `libsignal`, and `log.go` names it too. So the binary holds GPL-3.0 code. Nothing here gives the binary to another company. The owner decides what the GPL means for us.
 
 The two `ncruces` modules must match. With a wrong pair, the first query panics and each test of the store fails. Change both together.
 

@@ -1,6 +1,8 @@
 # Front office apps: the App Store's first apps for a clinic and for growth, and workflow parity with n8n (WS-FO)
 
-**Status: PROPOSED, 2026-11-30 (D241, task 4414, epic task 4425).** This is a plan. It orders the work and points to the owning specs, and it copies no fact that another spec owns. The owner answered the questions of §8.1 (D241.5, D241.6, D241.8 to D241.13, D241.17). The owner decided QW-4 (D241.18, §8.2). Three slices of Rung 7 are on `main`, dark: FO-74 (task 5107), FO-43b (task 5512) and CH-TEAM-1b (task 5124). `team_chats.md` (D271) owns the store and the read of a group message. FO-70a (task 4484), the listen-only trial service, is built on the branch `wa-group-trial`. It is paired with no number and runs nowhere. Nothing else of WS-FO is built.
+**Status: PROPOSED, 2026-11-30 (D241, task 4414, epic task 4425).** This is a plan. It orders the work and points to the owning specs, and it copies no fact that another spec owns. The owner answered the questions of §8.1 (D241.5, D241.6, D241.8 to D241.13, D241.17). The owner decided QW-4 (D241.18, §8.2).
+
+Three slices of Rung 7 are on `main`, dark: FO-74 (task 5107), FO-43b (task 5512) and CH-TEAM-1b (task 5124). `team_chats.md` (D271) owns the store and the read of a group message. FO-70a (task 4484), the listen-only trial service, is **built on 2026-12-11** on the branch `wa-group-trial`, not merged. No number is paired, and the service runs nowhere. Nothing else of WS-FO is built.
 
 **What it is.** The umbrella plan of workstream WS-FO. It joins seven apps, the core blocks under them, the workflow engine that runs them, and one ladder of rungs (`orchestration_playbook.md` §6d, D211).
 
