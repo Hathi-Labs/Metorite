@@ -23,6 +23,9 @@
  * `ungated` (WS-51 S3) is for a job whose link does not come from the command
  * bar: `open-chat`, which the activity panel builds with the shell bar flag
  * on or off. It opens a chat and saves nothing, so it needs no flag.
+ * `connect-tally` (LCJ-1e) is the second: the guide `integrations.connect-tally`
+ * links to it, and the command bar has no row for it. The page mounts it only
+ * when its Add menu holds Connect Tally, so that gate applies, not this flag.
  *
  * Fence: `doJob.test.ts`.
  */
