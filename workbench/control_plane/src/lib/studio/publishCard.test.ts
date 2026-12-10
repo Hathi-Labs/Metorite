@@ -65,12 +65,19 @@ describe("publishFromEvent", () => {
     const rows = Array.from({ length: 900 }, (_, i) => ({ text: `${"s".repeat(210)} ${i}` }));
     const [g] = publishFromEvent({ ...SHARED.card, groups: groups(rows) })!.groups;
     expect(g.rows.map((r) => r.text)).toEqual(rows.map((r) => r.text));
-    for (const bad of [{ text: "s".repeat(401) }, { text: "" }, { nope: 1 }, "x"]) {
+    for (const bad of [{ text: "s".repeat(481) }, { text: "" }, { nope: 1 }, "x"]) {
       expect(publishFromEvent({ ...SHARED.card, groups: groups([{ text: "a" }, bad]) })).toBeUndefined();
     }
-    expect(publishFromEvent({ ...SHARED.card, since: ["s".repeat(401)] })).toBeUndefined();
+    expect(publishFromEvent({ ...SHARED.card, since: ["s".repeat(481)] })).toBeUndefined();
     expect(publishFromEvent({ ...SHARED.card, since: "x" })).toBeUndefined();
   });
+});
+
+it("shows a row of 220 emoji, the longest row that the server sends", () => {
+  // An emoji is one character in Python and two units here. A refused row drops the whole card.
+  const rows = [{ text: "\u{1F4E7}".repeat(220) }, { text: "Connects to Gmail" }];
+  const card = publishFromEvent({ ...SHARED.card, groups: [{ id: "access", title: "New access", rows }] })!;
+  expect(card.groups[0].rows.map((r) => r.text)).toEqual(rows.map((r) => r.text));
 });
 
 describe("a row of code", () => {

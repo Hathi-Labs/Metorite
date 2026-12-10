@@ -47,8 +47,11 @@ function text(v: unknown, max = 240): string {
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.min(Math.floor(v), 999_999) : 0);
 const pick = <T extends string>(v: unknown, of: readonly T[]): T | null => of.find((x) => x === v) ?? null;
 
-/** The most characters of a row. The server sends at most 220 (`MAX_ROW_CHARS`), so a longer row is not its own. */
-const MAX_ROW = 400;
+/**
+ * The most UTF-16 units of a row. The server sends at most 220 characters (`MAX_ROW_CHARS`), and an emoji is ONE
+ * character there and TWO units here. So a row of 220 emoji is 440 units, and a longer row is not the server's own.
+ */
+const MAX_ROW = 480;
 
 function rowOf(raw: unknown): PublishRow | null {
   if (!isObject(raw) || !text(raw.text) || text(raw.text, 100_000).length > MAX_ROW) return null;
