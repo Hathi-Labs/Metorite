@@ -28,7 +28,7 @@ describe("the clean design", () => {
   it("knows which choice does something", () => {
     expect(lookOf({})).toBe("clean");
     expect(LOOKS.filter((l) => !hasCorners({ look: l.id })).map((l) => l.id)).toEqual(["quiet"]);
-    expect(LOOKS.filter((l) => !hasBackground({ look: l.id })).map((l) => l.id)).toEqual(["quiet", "night"]);
+    expect(LOOKS.filter((l) => !hasBackground({ look: l.id })).map((l) => l.id)).toEqual(["night"]);
   });
 });
 

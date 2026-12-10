@@ -17,7 +17,7 @@ export const LOOKS: { id: FormLook; label: string; note: string }[] = [
   { id: "clean", label: "Clean", note: "The safe choice" },
   { id: "soft", label: "Soft", note: "Rounded and friendly" },
   { id: "bold", label: "Bold", note: "For launches and events" },
-  { id: "quiet", label: "Quiet", note: "Your website shows behind it" },
+  { id: "quiet", label: "Quiet", note: "Lines, and a lot of space" },
   { id: "night", label: "Night", note: "For dark websites" },
 ];
 
@@ -33,8 +33,8 @@ export const lookOf = (d: FormDesign | null | undefined): FormLook => d?.look ??
 /** Quiet draws lines and no boxes, so it has no corner to choose. */
 export const hasCorners = (d: FormDesign | null | undefined): boolean => lookOf(d) !== "quiet";
 
-/** Quiet is always see-through. Night never is, because its words are light. */
-export const hasBackground = (d: FormDesign | null | undefined): boolean => !["quiet", "night"].includes(lookOf(d));
+/** Night is never see-through, because its words are light. */
+export const hasBackground = (d: FormDesign | null | undefined): boolean => lookOf(d) !== "night";
 
 /** What is wrong with the colour, or null. */
 export function colorIssue(d: FormDesign | null | undefined): string | null {

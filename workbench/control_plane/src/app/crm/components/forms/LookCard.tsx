@@ -36,6 +36,7 @@ const NO_COLOR = "#000000";
 
 export const LOOK_NOTE = "What your visitors see. The preview shows each change.";
 export const NO_HEADLINE = "With no headline, visitors read the form name.";
+export const NO_LOGO = "Your company has no logo yet, so the form shows none. An admin adds one in Settings, Organisation, Branding.";
 
 /** The shapes of one swatch: the page, the headline, a field and the button. */
 const SWATCHES: Record<FormLook, { page: string; title: string; field: string; button: string }> = {
@@ -89,12 +90,15 @@ export default function LookCard({
   design,
   formName,
   onChange,
+  noLogo = false,
   children,
 }: {
   design: FormDesign;
   /** The headline of a form that has none. */
   formName: string;
   onChange: (patch: Partial<FormDesign>) => void;
+  /** The company has no logo yet. */
+  noLogo?: boolean;
   /** The issues of this card. */
   children?: React.ReactNode;
 }) {
@@ -230,7 +234,9 @@ export default function LookCard({
             <span className="text-sm text-foreground">Show your logo</span>
             <Switch checked={!!design.logo} onChange={(logo) => onChange({ logo })} label="Show your logo" />
           </div>
-          <p className="text-xs text-muted-foreground">It is the logo of your company settings.</p>
+          <p className="text-xs text-muted-foreground" role={design.logo && noLogo ? "status" : undefined}>
+            {design.logo && noLogo ? NO_LOGO : "It is the logo of your company settings."}
+          </p>
         </div>
 
         {hasBackground(design) ? (

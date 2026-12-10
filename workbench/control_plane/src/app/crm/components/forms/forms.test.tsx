@@ -11,7 +11,7 @@ import EmbedTab, { copyText, EmbedCodes, STATUS_LINES } from "./EmbedTab";
 import FormEditor, { CLOSED_NOTE, NAME_HIDDEN, NAME_SHOWS, PRIVACY_HINT } from "./FormEditor";
 import FormPreview, { LOCAL_PREVIEW_NOTE, LocalFormPreview, PageFrame, PREVIEW_LOADING } from "./FormPreview";
 import FormsList, { FORMS_EMPTY } from "./FormsList";
-import LookCard, { NO_HEADLINE } from "./LookCard";
+import LookCard, { NO_HEADLINE, NO_LOGO } from "./LookCard";
 import { LOOKS } from "../../lib/forms/design";
 import FormsSection, { GATE_LINES } from "./FormsSection";
 import { DEFAULT_VIEW } from "../../lib/urlState";
@@ -224,7 +224,14 @@ describe("LookCard (WF-1a)", () => {
   });
   it("hides a choice that does nothing for the look", () => {
     expect(card({ look: "quiet" })).not.toContain("Corners");
-    for (const look of ["quiet", "night"] as const) expect(card({ look })).not.toContain("See-through");
+    expect(card({ look: "night" })).not.toContain("See-through");
+  });
+  it("says why a logo does not show", () => {
+    const at = (design: FormDesign, noLogo: boolean) =>
+      html(createElement(LookCard, { design, formName: "Form", onChange: noop, noLogo }));
+    expect(at({ logo: true }, true)).toContain(NO_LOGO);
+    expect(at({ logo: true }, false)).not.toContain(NO_LOGO);
+    expect(at({}, true)).not.toContain(NO_LOGO);
   });
   it("labels each control", () => {
     const out = card({ color: "red" });

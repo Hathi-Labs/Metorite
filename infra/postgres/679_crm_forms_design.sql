@@ -1,5 +1,5 @@
 -- ============================================================================
--- 675_crm_forms_design.sql — the look of a web form (CRM-FORMS slices WF-1a
+-- 679_crm_forms_design.sql — the look of a web form (CRM-FORMS slices WF-1a
 -- and CRM-M10-UX-6, tasks 5891 and 5016, epic 4933).
 --
 -- What:

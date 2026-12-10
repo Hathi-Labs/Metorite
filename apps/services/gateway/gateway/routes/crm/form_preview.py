@@ -72,7 +72,9 @@ def draft_page(raw: dict[str, Any], org_name: str, nonce: str,
     member, with the keys of ``forms.FormIn``. Each part that is valid shows."""
     name = raw.get("name")
     contact = raw.get("privacy_contact")
-    contact = contact.strip() if isinstance(contact, str) else ""
+    # A letter that UTF-8 has not becomes "?", as the page does it.
+    contact = (contact.strip().encode("utf-8", "replace").decode()
+               if isinstance(contact, str) else "")
     return _preview_page(
         name.strip()[:80] if isinstance(name, str) and name.strip() else "Untitled form",
         draft_fields(raw.get("fields")), raw.get("show_marketing_box", True) is True,

@@ -199,7 +199,7 @@ def test_a_form_with_no_design_is_the_plain_page() -> None:
     for selector, want in _PLAIN.items():
         assert set(rules[selector].split(";")) == set(want.split(";")), selector
     assert "accent-color" not in css and "grid" not in css and "a{color" not in css
-    assert page.split("<body>", 1)[1] == (
+    assert page.split('<body class="h">', 1)[1] == (
         '<main><h1>Contact us</h1><form id="form" method="post" novalidate>'
         '<div class="f"><label for="f_email">Email <span class="req">(Required)</span></label>'
         '<input type="email" id="f_email" name="f_email" aria-describedby="e_email" '
@@ -238,10 +238,10 @@ def test_each_look_keeps_the_form_whole(look: str) -> None:
     plain = _page(config=config, notice="Notice", box="Box")
     page = _page({"look": look, "corners": "round", "color": "#1a7f5a"}, config=config,
                  notice="Notice", box="Box")
-    assert page.split("<body>", 1)[1] == plain.split("<body>", 1)[1]
+    assert page.split("<main>", 1)[1] == plain.split("<main>", 1)[1]
     assert page.count("<style") == page.count("<script") == 1
     css = _style(page)
-    assert "min-height:44px" in css and ":focus-visible{outline:3px solid var(--ring)" in css
+    assert "min-height:48px" in css and ":focus-visible{outline:3px solid var(--ring)" in css
     assert not re.search(r"url\(|@import|expression|//", css)
     assert set(re.findall(r"var\(--(\w+)\)", css)) <= set(_vars(css))
 
@@ -251,11 +251,11 @@ def test_the_five_looks_are_five() -> None:
             for k in form_design.LOOKS}
     assert len(seen) == 5 == len(form_design.LOOKS)
     v = {k: form_design.page_vars({"look": k}) for k in form_design.LOOKS}
-    assert (v["clean"]["bg"], v["clean"]["fbw"], v["clean"]["fr"]) == ("#ffffff", "1px", "7px")
+    assert (v["clean"]["bg"], v["clean"]["fbw"], v["clean"]["fr"]) == ("#ffffff", "1px", "10px")
     assert (v["soft"]["bw"], v["soft"]["br"], v["soft"]["fbg"]) == ("100%", "999px", "#ffffff")
     assert (v["bold"]["fbw"], v["bold"]["fr"]) == ("3px", "0")
     assert (v["quiet"]["bg"], v["quiet"]["fbw"], v["quiet"]["mbg"]) == (
-        "transparent", "0 0 2px", "transparent")
+        "#ffffff", "0 0 2px", "transparent")
     assert "serif" in v["quiet"]["hf"]
     assert form_design.contrast("#ffffff", v["night"]["bg"]) > 15
 
@@ -366,7 +366,12 @@ def test_each_look_is_readable(look: str, background: str) -> None:
 
 def test_night_keeps_its_dark_page_and_the_preview_is_never_see_through() -> None:
     assert form_design.page_vars({"look": "night", "background": "clear"})["bg"] == "#10161d"
-    for design in ({"background": "clear"}, {"look": "quiet"}, {"look": "soft", "background": "clear"}):
+    # A look alone never makes the page see-through: dark words on a dark
+    # website are words that nobody can read.
+    for look in form_design.LOOKS:
+        assert form_design.page_vars({"look": look})["bg"] != "transparent", look
+    for design in ({"background": "clear"}, {"look": "quiet", "background": "clear"},
+                   {"look": "soft", "background": "clear"}):
         assert form_design.page_vars(design)["bg"] == "transparent"
         assert form_design.page_vars(design, opaque=True)["bg"] == "#ffffff"
 
@@ -539,8 +544,9 @@ def test_a_draft_names_what_it_has_not(member) -> None:
 
 @pytest.mark.parametrize(("content", "status"), [
     (b"", 422), (b"nope", 422), (b"[]", 422), (b"null", 422), (b"[" * 60000, 422),
+    (b'{"daily_cap":' + b"9" * 5000 + b"}", 422),
     (b'{"name":"' + b"x" * (forms.MAX_BODY_BYTES + 1) + b'"}', 413),
-])
+], ids=["empty", "words", "list", "null", "deep", "long-number", "too-large"])
 def test_a_body_that_is_no_form_is_refused_and_never_500(member, content, status) -> None:
     res = member.post("/crm/forms/preview", content=content,
                       headers={"content-type": "application/json"})
@@ -572,3 +578,10 @@ def test_a_see_through_page_has_no_ground_of_its_own(look: str) -> None:
     else:
         assert values["pg"] == values["bg"] == "transparent"
         assert values["cs"] == "none" and values["cb"] == "0"
+
+
+def test_a_contact_that_utf8_has_not_never_answers_500(member) -> None:
+    body = json.dumps({"name": "Form", "privacy_contact": "\udfff@x.co"}).encode()
+    res = member.post("/crm/forms/preview", content=body,
+                      headers={"content-type": "application/json"})
+    assert res.status_code == 200, res.text

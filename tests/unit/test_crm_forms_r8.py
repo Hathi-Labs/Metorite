@@ -51,7 +51,7 @@ router:
     changes after the save refuses the publish, the resume and the next
     PATCH, and pause and close still work. The list is the list of the
     caller's org only.
-18. The look (WF-1a, task 5891, migration 675): a save, a PATCH and a clear of
+18. The look (WF-1a, task 5891, migration 679): a save, a PATCH and a clear of
     ``design``, the CHECK of the column, the preview of unsaved edits that
     stores nothing, and the logo of the caller's org only.
 

@@ -35,7 +35,7 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Task 5350 (CRM-FORMS slice S13c) is built (2026-12-06, in review, no migration, dark behind `CRM_FORMS_MAIL_ORGS`).** The job `routes/crm/form_mail_job.py` sends each queued thank-you mail from the private mailbox of the approver, through `routes/email/transport/send.py::send_plain_as_owner`. It sends nothing while the owner's flag is empty. See "S13c build notes".
 
-**Tasks 5891 and 5016 (CRM-FORMS slices WF-1a and CRM-M10-UX-6) are built in part (2026-12-10, in review, migration 675). It follows `CRM_FORMS_ORGS`, which is on for each organization (D266).** A form has a look and its own words for a visitor. The editor shows the page of the server for edits that are not saved. See "WF-1a and UX-6 build notes" under CRM-M10.
+**Tasks 5891 and 5016 (CRM-FORMS slices WF-1a and CRM-M10-UX-6) are built in part (2026-12-10, in review, migration 679). It follows `CRM_FORMS_ORGS`, which is on for each organization (D266).** A form has a look and its own words for a visitor. The editor shows the page of the server for edits that are not saved. See "WF-1a and UX-6 build notes" under CRM-M10.
 
 **Task 5351 (CRM-FORMS slice S13d) is built (2026-12-10, in review, no migration, no route).** The form editor has the card "Thank-you mail": the switch, the mailbox, the text, the preview and the approval. The "No mail" note on a result row stays open. See "S13d build notes".
 
@@ -1581,7 +1581,7 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | CRM-M10-UX-3 (task 5013) | Templates, clone, test mode switch in the editor, "closes on" date, "changes go live" warning, copy-to-change-target | STANDARD | FX-13, FX-15, Flow 1.1, 1.7 (UI half), 1.10, 1.11 | UI |
 | CRM-M10-UX-4 (task 5014) | Test submit: an admin sends test answers from the editor. The server runs the write of a real post, answers what it did, and keeps nothing (see UX-4 build notes) | HIGH (it shares the write path of the public door) | Flow 1.7, FX-86 | Gateway and the chat tool. The editor button is UI (CRM-M10-UX-3). BUILT 2026-12-08, in review, no migration |
 | CRM-M10-UX-5 (task 5015) | Install steps for eight platforms, a load beacon, "Connected" state, diagnostics for CSP and ad blockers, "Seen on" list | HIGH (the beacon is a public-door write) for the beacon. STANDARD for the text | FX-30 to FX-34, FX-40, FX-41, Flow 2.2, 2.4, 2.5 | Both |
-| CRM-M10-UX-6 (task 5016) | Style panel (light, dark, auto, accent, corners, transparent, width), accessibility, 320 px, right-to-left, Back button | STANDARD | FX-24, FX-25, FX-28, FX-35, Flow 2.6 | Both (the hosted page is gateway). BUILT in part 2026-12-10, in review, migration 675 (see "WF-1a and UX-6 build notes") |
+| CRM-M10-UX-6 (task 5016) | Style panel (light, dark, auto, accent, corners, transparent, width), accessibility, 320 px, right-to-left, Back button | STANDARD | FX-24, FX-25, FX-28, FX-35, Flow 2.6 | Both (the hosted page is gateway). BUILT in part 2026-12-10, in review, migration 679 (see "WF-1a and UX-6 build notes") |
 | CRM-M10-UX-7 (task 5017) | Delete a submission, DPDP erasure of a person, form audit history | HIGH (personal data, deletes) | FX-53 to FX-55 | Both |
 | CRM-M10-UX-8 (task 5018) | Plan and suspended-org rules for forms, and the owner notice for a mail that waits | HIGH (plan, mail to real people) | FX-22, FX-47 notice | Gateway. BUILT 2026-12-08, in review, no migration: the FX-47 notice and the FX-22 fence. The suspended-org rule and the plan banner wait for WS-CM and WS-PLN (see UX-8 build notes) |
 
@@ -1776,7 +1776,7 @@ Fence: `TestTheMinimalTwin` and `TestTheMinimalTwinOfALead` in `tests/unit/test_
 
 #### WF-1a and UX-6 build notes (tasks 5891 and 5016, 2026-12-10)
 
-**The column.** Migration 675 adds `crm_forms.design`, a JSONB object that is `{}` by default. `gateway/routes/crm/form_design.py` is its one reader and writer. A save keeps only the keys that change the page.
+**The column.** Migration 679 adds `crm_forms.design`, a JSONB object that is `{}` by default. `gateway/routes/crm/form_design.py` is its one reader and writer. A save keeps only the keys that change the page.
 
 **The keys.** Each key is optional, and any other key is 422.
 
@@ -1794,13 +1794,15 @@ Fence: `TestTheMinimalTwin` and `TestTheMinimalTwinOfALead` in `tests/unit/test_
 
 **The name never leaks.** A form with a headline shows only the headline to a visitor. This covers the page, the tab title, the closed page, the paused page and the title of the iframe code.
 
-**An old form.** A form with no design keeps its page. Three rules of the plain page changed: a corner is 7 px, a long word wraps, and a tick box row is 44 px high.
+**The plain page.** A form with no design is the look `clean`. It has no headline of its own, so it shows the form name. Production held no form on 2026-12-10, so the new plain page changes no live form.
+
+**The card.** The hosted page is a card on a ground, from 640 px. An embed has no card and no ground, so it fits the website. Both embed codes send `embed=1`, and that key changes the look only. A see-through form has no card either.
 
 **Security.** No stored value reaches the CSS as it is. A look, a corner and a background pick constants of the module. A colour must match `#` and six hex digits. The save checks it, and each read checks it again. `esc` escapes the three texts. The button word also goes through `script_json`, because the script puts it back after a refused post.
 
 **Contrast.** The server picks black or white words for the button, whichever reaches 4.5:1. A button that does not stand out from the page gets a border. So no choice makes a page that a person cannot read.
 
-A see-through page shows the website of the customer. The server cannot see that colour, so it draws for a light website. `night` keeps its dark page with `clear`, because a hosted link opens on white.
+A see-through page shows the website of the customer. The server cannot see that colour, so it draws for a light website. A member must ask for it with `clear`, and no look gives it alone. `night` keeps its dark page with `clear`, because a hosted link opens on white.
 
 **The logo.** It is the logo of the company settings, read in the bound tenant session, in a savepoint. Only a PNG, JPEG or WebP `data:` URL shows, and its bytes must say the same type. The CSP gains `img-src data:` only for a page that draws a logo.
 

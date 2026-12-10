@@ -1,7 +1,7 @@
 """CRM · the look of a web form (CRM-FORMS WF-1a and UX-6, tasks 5891 and 5016).
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-1a and UX-6
-build notes". Column: ``crm_forms.design`` (migration 675). Epic 4933.
+build notes". Column: ``crm_forms.design`` (migration 679). Epic 4933.
 
 ``form_page.py`` draws each page with this module. ``forms.py`` saves with it.
 
@@ -212,7 +212,7 @@ _LOOK_VARS: dict[str, dict[str, str]] = {
     "quiet": {"mut": "#4b535c", "fbg": "transparent", "fbd": "#6e7781", "fbw": "0 0 2px",
               "fp": "8px 2px", "lw": "400", "hf": "Georgia,'Times New Roman',serif",
               "hs": "32px", "hw": "400", "hl": "1.2", "ht": "normal", "bp": "8px 2px",
-              "cr": "0", "cs": "none"},
+              "pg": "#ffffff", "cr": "0", "cs": "none"},
     "night": {"bg": "#10161d", "fg": "#f0f3f6", "mut": "#a9b4c0", "err": "#ffa198",
               "ring": "#79c0ff", "fbg": "#1b242e", "fbd": "#7d8996",
               "pg": "#070b0f", "cb": "1px solid #26313c", "cs": "none"},
@@ -253,8 +253,9 @@ def page_vars(design: Mapping[str, Any], *, opaque: bool = False) -> dict[str, s
     main = color or (out["fg"] if look == "night" else _MAIN)
     if look == "soft":
         out["bg"] = tint(main)
-    clear = design.get("background") == "clear" or look == "quiet"
-    see_through = clear and look != "night"
+    # Only a member who asks for it gets a see-through page. The words are
+    # dark, so nobody could read them on a dark website.
+    see_through = design.get("background") == "clear" and look != "night"
     ground = "#ffffff" if see_through else out["bg"]
     if see_through:
         out["bg"] = ground if opaque else "transparent"
@@ -312,7 +313,10 @@ _IMAGE_RE = re.compile(r"\Adata:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+
 #: The branding blob of the org (``GET /settings/branding``). The session of
 #: the caller binds the tenant, and the statement names the org too.
 _BRANDING_SQL = (
-    "SELECT value FROM org_settings WHERE organization_id = CAST(:org AS uuid) "
+    # Only the images that a page can draw: the row also holds the mark.
+    "SELECT jsonb_build_object('darkStyle', value->'darkStyle', 'logo', value->'logo', "
+    "'logoDark', CASE WHEN CAST(:dark AS boolean) THEN value->'logoDark' END) "
+    "FROM org_settings WHERE organization_id = CAST(:org AS uuid) "
     "AND key = 'branding'"
 )
 
@@ -372,10 +376,12 @@ async def read_logo(db: Any, org: str | None, alt: str, design: Mapping[str, Any
     page with no logo is better than no page."""
     if not org or not design.get("logo"):
         return None
+    dark = design.get("look") == "night"
     try:
         async with db.begin_nested():
-            blob = (await db.execute(text(_BRANDING_SQL), {"org": org})).scalar_one_or_none()
-        return pick_logo(blob, alt, dark=design.get("look") == "night")
+            blob = (await db.execute(text(_BRANDING_SQL),
+                                     {"org": org, "dark": dark})).scalar_one_or_none()
+        return pick_logo(blob, alt, dark=dark)
     except Exception as exc:  # the page matters more than its logo
         _log.warning("crm.form_design.logo_failed", error_class=type(exc).__name__)
         return None

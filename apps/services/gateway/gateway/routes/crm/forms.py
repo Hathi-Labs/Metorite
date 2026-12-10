@@ -113,7 +113,7 @@ and read. The submissions stay (the key from a submission to its form keeps
 them). A live or paused form gives 409 ``form_live`` (Forms UX, Decision 3).
 A closed form needs a CRM admin. A member deletes a draft.
 
-**The look** (WF-1a and UX-6, tasks 5891 and 5016, migration 675). ``design`` is
+**The look** (WF-1a and UX-6, tasks 5891 and 5016, migration 679). ``design`` is
 a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
 reader and writer, and ``form_page`` draws with it.
 
@@ -325,7 +325,8 @@ async def _read_json(request: Request) -> Any:
         raise HTTPException(status_code=413, detail="The body is too large.")
     try:
         return json.loads(raw or b"null")
-    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+    # ValueError: no JSON, no UTF-8, or a number with too many digits.
+    except (ValueError, RecursionError):
         raise RequestValidationError([{"type": "json_invalid", "loc": ("body",),
                                        "msg": "The body is not JSON."}]) from None
 

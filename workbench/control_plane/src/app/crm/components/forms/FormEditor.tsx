@@ -18,6 +18,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import UnsavedMark from "@/components/UnsavedMark";
 import { StatusChip } from "@/components/StatusChip";
 import Tabs from "@/components/Tabs";
+import { useOrgBranding } from "@/components/OrgBrandLockup";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -135,6 +136,7 @@ export default function FormEditor({
   contactRefused?: boolean;
 }) {
   const uid = useId();
+  const branding = useOrgBranding();
   const initial = useMemo(() => (form ? modelOf(form) : blankModel(lists)), [form, lists]);
   const [baseline, setBaseline] = useState<FormModel>(initial);
   const [model, setModel] = useState<FormModel>(initial);
@@ -280,7 +282,7 @@ export default function FormEditor({
 
   const settings = (
     <div className="space-y-4">
-      <LookCard
+      <LookCard noLogo={branding !== null && !branding.logo}
         design={model.design ?? {}}
         formName={model.name}
         onChange={(patch) => setModel((m) => patchModel(m, { design: { ...m.design, ...patch } }))}
