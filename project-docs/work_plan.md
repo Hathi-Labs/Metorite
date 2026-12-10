@@ -7228,7 +7228,7 @@ D266 (2026-12-10, owner, in chat: "you can turn on web forms, public form page, 
 
 1. **The flags.** `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` are `*` on production since 05:09 UTC.
 2. **What stays.** The consent wording keeps its version, and each record stores it. A thank-you mail still needs the approval of the mailbox owner, for each form. A Mirror organization gets no form. The lawyer still reads the wording, and that no longer blocks a form.
-3. **Unattended workflows are on for each organization too** (owner, in chat: "yes turn on workflows for all"). `WORKFLOW_UNATTENDED_ORGS` lists 16 ids since 06:46 UTC, because the flag ignores `*`. Task 5902 changes that.
+3. **Unattended workflows are on for each organization too** (owner, in chat: "yes turn on workflows for all"). `WORKFLOW_UNATTENDED_ORGS` lists 16 ids since 06:46 UTC, because the flag ignores `*`. Task 5902 changes that. The owner then said "yes, turn on the master switch". `WORKFLOW_SCHEDULER_ENABLED` is `true` in the production file since 07:16 UTC, and it takes effect at the next restart.
 
 Owning spec: **`specs/crm_conversational.md`** CRM-M10 and CRM-M11.
 

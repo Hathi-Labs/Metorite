@@ -20,6 +20,7 @@ forms (D265).
 3. A new module must show up as a destination. A form must feed one pipeline
    of many, by product or by event.
 4. Think of each user story: how forms are used, edited, designed and embedded.
+5. All of it must work from the chat too, as the AI Studio does.
 
 ## The evidence
 
@@ -43,8 +44,8 @@ Each row was read at `e8be43844e` or measured on production on 2026-12-10.
 | Step on the page | Tasks |
 |---|---|
 | 0. The link works | 4938 (PR 3739) |
-| 1. Our form, in our colours, on our website | 5891, 5892, 5012, 5015, 5016, 5351, 5567, 5568. Demo: 5893 |
+| 1. Our form, in our colours, on our website | 5891, 5892, 5905, 5012, 5015, 5016, 5351, 5567, 5568. Demo: 5893 |
 | 2. Any pipeline, any module | 5894, 5895, 5896, 5897, on 2042, 2045, 2734 and 5010. Demo: 5898 |
-| 3. Made in two minutes | 5899, on 5013 and 5671 |
+| 3. Made in two minutes | 5899 and 5906, on 5013 and 5671 |
 | 4. A landing page by evening | 5900, on 3043 |
 | 5. What works | 5901 |

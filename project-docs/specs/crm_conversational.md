@@ -2066,6 +2066,7 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 6. **A landing page is a form with parts around it.** It is one object with one list of answers. It is not a second app. It holds no customer script.
 7. **One brand.** The look of a form reads the brand kit of the org (CON-3, task 3043). Do not make a second one.
 8. **An address is for ever.** A printed QR code cannot change. A change of brand or of host keeps each old address working.
+9. **The chat can do what a click can do** (owner, 2026-12-10: "similar to how we do the AI studio"). A slice that adds a control ships its chat tool in the same pull request. A write of a draft shows no card, and the member can undo it. A draft takes no post, so no outside person sees it. Publish, a change of a live form, a new link and a delete keep their card. A held chat keeps its rule.
 
 **The slices.** Each one ships dark behind `CRM_FORMS_ORGS` or a new flag. The intent page names the step of each rung.
 
@@ -2075,11 +2076,13 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-1a | 5891 | 1 | HIGH | The headline, the intro line and the button words of a visitor |
 | WF-1b | 5892 | 1 | STANDARD | The lead pipeline picker |
 | UX-2, UX-5, UX-6, S13d | 5012, 5015, 5016, 5351 | 1 | As listed above | The list of answers, the connect steps, the look, the thank-you mail |
+| WF-6a | 5905 | 1 | HIGH | Build a form by talking: the open form follows the chat, and a draft needs no card |
 | WF-2a | 5894 | 2 | HIGH | A live form changes where answers go |
 | WF-2b | 5895 | 2 | HIGH | "Depends on an answer" |
 | WF-2c | 5896 | 2 | HIGH | Every module is a destination |
 | WF-2d | 5897 | 2 | HIGH | A new module from a form |
 | WF-3 | 5899 | 3 | HIGH | The start box, the editor on the page, the looks, the draft. To be cut after the Rung 1 demo |
+| WF-6b | 5906 | 3 | STANDARD | A form that the chat makes draws in the chat, and opens beside it |
 | WF-4 | 5900 | 4 | HIGH | Landing pages. Its first slice is an audit, because the page shows no picture today and the address needs an owner decision |
 | WF-5 | 5901 | 5 | HIGH | The results of each form |
 
