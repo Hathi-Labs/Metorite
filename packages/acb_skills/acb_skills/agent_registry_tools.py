@@ -1491,7 +1491,7 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
 
     The families that a member can switch:
         memory, documents, compute, history, crm, coding, workflows, email, email-setup,
-        crm-records, projects, projects-plan, projects-structure, projects-bulk,
+        crm-records, crm-forms, projects, projects-plan, projects-structure, projects-bulk,
         projects-reminders, projects-reports, projects-authority, projects-waiting,
         calendar-day, mail-tasks, calendar-day-state, projects-cycles, settings, studio,
         studio-more, studio-approvals, studio-workflows, studio-repair, studio-apps,

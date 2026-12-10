@@ -431,7 +431,8 @@ CRM = App(
         # chat tool. The S2 build notes record the raise of the ceiling.
         # S10a (task 4943) gives the five reads their tools. No answer shows the
         # token of a form. S10b (task 5352) gives the seven writes their tools,
-        # each on one card.
+        # each on one card. WF-6a (task 5905): a create and a change of a draft
+        # show no card in a clear chat, and they stay class B.
         Route("GET", "/crm/forms", "crm_list_forms", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/forms/targets", "crm_form_targets", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/forms", "crm_create_form", "B", off_door=_DOOR_WRITE),

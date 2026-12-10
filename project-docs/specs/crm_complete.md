@@ -1,0 +1,423 @@
+# CRM complete: the full CRM, rung by rung (WS-CX)
+
+**Status: ACTIVE, 2026-12-10.** Epic 2732 (WS-CX), CRX-0 task 2733. Verified against
+code on `origin/main` at `e486662823` on 2026-12-10. The owner approved the ladder
+and Q1 to Q7 (all A) on 2026-12-09, and Q8 A, Q9 A and Q10 on 2026-12-10.
+Q10: the Fracktal Works team works in Metorite. Zoho is a past record.
+
+This spec is the **single owner** of the rungs of the full CRM. Metorite holds
+the state of each slice (D118). This spec holds the scope, the order and the
+acceptance. The plan page `project-docs/research/crm_full_plan_2026-12/index.html`
+is the **intent page** (D265 A). The evidence is in `evidence.md` beside it.
+
+## 1. What this spec owns, and what it points to
+
+| It owns | It points to, and never copies |
+|---|---|
+| The ladder of rungs 1 to 10 (§3) | Web forms, hosted page, consent, thank-you mail: `crm_conversational.md` CRM-M10 |
+| The slices of rungs 1 to 4 (§4 to §7) | Many deal pipelines (CRM-M3) and lead pipelines (CRM-M4): `crm_conversational.md` |
+| The journey log and the funnel (§7) | CRM events and automations: `crm_conversational.md` CRM-M14 |
+| Value groups (§5) | The Native and Mirror modes, the tenant port: `crm_platform.md` |
+| The gate and flip rules (§2, §8) | Salesforce and the other mirrors: `crm_connectors.md` |
+| | The one record card frame: `one_record_card.md`. The as-built record: `crm_app.md` |
+
+**Non-goals.**
+- No second pipeline engine. No "Funnel" object (Q1 A: a funnel is a saved report over stages).
+- No multi-touch attribution (Q3 A). No visitor tracking before a form (Q4 A, D246.4).
+- No REST API or webhook product (Q6 A). Inbound only (D241.9).
+- No Mirror-mode write in rungs 1 to 6.
+
+**Decisions that bind.** Cite them. Do not reopen them.
+- D205: blocks and seams. D206.4: CRM complete.
+- D211 and D265: the ladder and the intent.
+- D238: Studio boundaries. D241: front office.
+- D246: forms. D266: forms are on for all organizations.
+- D95: Native and Mirror.
+
+## 2. Rules for every slice
+
+1. **D265 A. One intent page and one Why line.** This feature has its intent page
+   (the plan page). Each task carries a one-line Why and the link to that page.
+2. **D265 B. A rung closes only after a live walk.** The walk runs on production with
+   real data. The task comment holds what the walk saw, in words and counts. A green
+   test does not close a rung.
+3. **D265 C. Each dark item gets a dated flip task.** §8 lists them. A flag that
+   stays off with no dated task is a defect.
+4. **D265 D. State lives on the board only.** Do not write status into this file.
+   The header holds dates and decisions, and the board holds the rest.
+5. **R5, R6, R7, R8, R10** of `work_plan.md` §1 bind each slice. A new table is
+   tenant-scoped. A migration is expand only. Each rule names its fence. SQL runs on
+   a real Postgres. Each slice names its rung.
+6. **Gate labels.** Each slice says **AGENT-SAFE** or **OWNER-GATE**. A builder refuses
+   an OWNER-GATE act, says so, and hands it over with the exact words the owner must say.
+7. **Verification commands** (all slices, from `engineering_practice.md` §1):
+   `bash scripts/dev_db.sh` then `eval "$(bash scripts/dev_db.sh --export)"`,
+   `uv run python scripts/affected_tests.py --run`, and in `workbench/control_plane`
+   `npx tsc --noEmit && npx vitest run <files>`. Each slice names its own tests.
+8. **Every anchor below is a hint.** Re-verify each file and line at dispatch.
+   The code is the fact.
+
+## 3. The ladder
+
+| Rung | Name | Demo on production |
+|---|---|---|
+| 0 | Leaks and broken live features | Tasks 1827, 2313, 1444, 1570 on the CRM project. They outrank the ladder. |
+| 1 | Fracktal's CRM tells the truth | In the Fracktal org, the Funnel report narrows from Zoho's real stage history. Win rate counts real won and lost deals. A converted lead opens its deal. The New lead form asks only for what a person types. |
+| 2 | Website leads land with their source | The owner pastes one script line on the website and submits. The lead shows its form, tag, UTM and page. Source groups and filters. |
+| 3 | Shape your funnels | The owner makes a "Website enquiries" lead pipeline that feeds "Machines", edits its stages, converts a lead and sees the deal land. |
+| 4 | See where leads drop off | Reports, Funnel, "Website enquiries to Machines", 90 days. Click a drop and see the leads. The chat gives the same numbers. |
+| 5 | See the whole journey | A journey strip on each record, a flow chart, cumulative flow, cohorts, source to revenue, saved funnels on the CRM Home. Adds the flow chart kind. The CRM read operations open on the door for the chat's scripts. |
+| 6 | Bring your data, keep it clean | CSV and Excel import with a field map and dedupe (CRX-2), merge, bulk edit (task 2735), a recycle bin, tags. A first-run path for a new org. |
+| 7 | Keep your CRM | Mirror mode for any source with history. Salesforce on the CRM boards (MIR-3). Form leads written to Zoho or Salesforce (Q5 A). Reps see the copy (MIR-Q6). |
+| 8 | The CRM inside Metorite | Door write operations, Studio charts over CRM data, tabs on the record card, workflow CRM steps, follow-ups in Tasks, meetings from Calendar, custom objects as Studio objects (task 2734). |
+| 9 | Numbers you shape | An Explore builder over the aggregate route, tiles on the CRM Home, targets (task 2593), forecast categories, stage-exit rules, scheduled reports. |
+| 10 | Sell more | Campaigns (M8), lead score, assignment rules, stuck deals (M7), WS-CH nudges, products and quotes with an accept link, the customer card (CRM-SIG), WhatsApp on the record, scopes (M6). |
+
+Rungs 5 to 10 get their slices when the rung below them closes. Each re-plan follows
+the demo before it. Rungs 2 and 3 also run in parallel with rung 1, because they do not
+read rung 1 data (§9).
+
+## 4. Rung 1: Fracktal's CRM tells the truth
+
+**Today (live walk, 2026-12-10, `evidence.md` report 4).** The Fracktal org is Native
+since the one-off Zoho import of 11 October. It holds 575 deals and 18 recorded
+moves. Win rate reads 100% because 513 closed deals have no `closed_at`. No lead
+names its deal. The history still sits in Zoho while the Zoho account lives.
+
+### 1a. Close-date fix, WS-26f f4. OWNER-GATE
+- **Why:** Win/loss shows 12 won and 0 lost, because no imported deal has a close date.
+- **A member can then:** read a true win rate for the last 90 days.
+- **Today:** `routes/crm/stage_metadata.py:586` `POST /crm/import/zoho/stages`. Dry run by
+  default. `?apply=true` writes. `reports.py:711` `_undated_closed` counts the gap.
+- **Change:** none. Run it. Read the dry-run report first. It stops when Zoho has more than one pipeline (D-CRM-11).
+- **Migration:** no. **Flag:** none. **Tier:** STANDARD, run by the owner act.
+- **Fence:** `tests/unit/test_crm_stage_metadata.py`. **Done when:** `_undated_closed` falls to 0 or to the known no-date count, and Win/loss shows the lost count.
+- **Owner says (on the task):** "Apply the close-date fix for the Fracktal org." The
+  builder posts the dry-run counts first. The apply writes a live organization.
+
+### 1b. Read Zoho history without replacing records. Task 5884. HIGH, OWNER-GATE
+- **Why:** The Funnel has 18 moves for 575 deals. Zoho holds each deal's stage history.
+- **A member can then:** see a funnel that narrows, and open a converted lead's deal.
+- **Today:** the only Zoho button, "Connect Zoho", empties the CRM first (`StartOverDialog.tsx`, `cutover.py`). `crm_sources/base.py:216-300` has no history read. `routes/crm/import_zoho.py:188` reads times only. `ZOHO_READ_SCOPES` holds the deals read scope (`connection.py:146`).
+- **Change:** one read-only route in `routes/crm/` with a dry run and `?apply=true`. It keeps every record. For each Zoho deal it reads `Stage_History`, one call per deal (about 575). It reads the converted leads and the deal each became. It matches by Zoho id (`crm_leads.zoho_id`, `crm_deals.ext_id`). It writes (a) move rows to `crm_status_changes` with the real Zoho times, `changed_by = 'zoho-history'`, `dwell_seconds` from consecutive times, and (b) `crm_deals.lead_id` with `crm_leads.converted_deal_id`. Names map from Zoho stage ids through the pipeline settings. It skips a row that exists with the same entity, stages and time, so a second run adds nothing. It sets no `closed_at` (1a does). It uses the read budget of the source seam and stops on a rate limit.
+- **Migration:** no. **Flag:** none, because the route needs `admin:access:manage`. **Tier:** HIGH (a bulk write to a live org, a vendor call).
+- **Fence:** `tests/unit/test_crm_zoho_history_r8.py` (new, R8): a re-run adds zero rows. An unknown stage id lands in the report and not in a guess. A Mirror org gets 409. No deal row is deleted.
+- **Done when:** on the Fracktal org the dry run reports counts of deals read, rows to write and links to write. After the apply, the Funnel report shows more than 18 moves, and a converted lead opens its deal.
+- **Owner says:** "Run the Zoho history read for the Fracktal org, after the dry run." It writes to a live org and calls the live Zoho account. The Zoho account must stay open until the run ends. The owner states the end date of that account (Q10 B asks for it).
+
+### 1c. The imported CRM reads clean. LOW, AGENT-SAFE
+- **Why:** The New lead form shows Zoho system fields as inputs. "No next step" is red on nearly every card.
+- **A member can then:** add a lead with only the fields a person types, and see red only for what is late.
+- **Today:** `workbench/control_plane/src/app/crm/components/` `QuickCreateModal.tsx`, `FieldsPanel.tsx`, `FieldsCard.tsx`, `RecordSheet.tsx`, `StartOverDialog.tsx`, `CrmHome.tsx`, `Reports.tsx`, `lib/board.ts` and `lib/boardShape.ts`.
+- **Change:** hide Created By, Created Time, Last Activity Time, Full Name and Locked from forms and overviews. Show a person one way: one display name. "No next step" in muted text, red only when overdue. "Connect Zoho" and "Start over" in danger style. The Ask bar never covers a page end. The Dashboard tiles wrap at 390 px. The board opens on the first open stage on a phone.
+- **Migration:** no. **Flag:** none. **Tier:** LOW. **Fence:** `crmUx0.test.ts`, `crmListPolish.test.ts` and a new `crmClean.test.ts` that lists the hidden keys.
+- **Done when:** a capture at light mode, compact density and 390 px shows the form with no system field.
+- **Note:** `workbench/control_plane/DESIGN_SYSTEM.md` binds. Look at it beside its neighbour.
+
+**Close of rung 1.** The live walk in the Fracktal org shows four things. The funnel
+narrows. The win rate is true. A converted lead opens its deal. The form is clean.
+
+### 1d. DEWiN. OWNER-GATE
+Tasks 806 and 803 stay as planned for Shaurrya Tele (DEWiN), a Zoho mirror. They are not
+in this spec's slices. The Fracktal switch is not needed (Q10).
+
+## 5. Rung 2: website leads land with their source
+
+D266 (2026-12-10) put `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS`
+on `*`. The plan page still says "two flips for your main org". That is stale. §8 asks
+for the check of the flags and of the forms host. The Caddy line for PR 3739
+(task 4938) and the real `GATEWAY_SESSION_SECRET` stay owner acts (§8).
+
+### 2a. First and latest touch on the lead. HIGH (migration)
+- **Why:** A form lead keeps its UTM and page only on a back-office row. A deal has no lead source.
+- **A member can then:** see where a lead came from at the top of its card, and group by it.
+- **Today:** the submission holds `utm`, `page_url`, `referrer`, `tag` (`infra/postgres/612_crm_forms.sql:176-193`). `form_lead.py:233` `_insert_lead` copies none of it. `crm_leads.lead_source` is free text (`144_crm.sql:242`, `core.py:741`). `crm_deals` has no source column (`144_crm.sql:~311-331`), only `lead_id`. Convert (`pipeline.py:932` `_create_deal`) copies `source`, not `lead_source`.
+- **Change:** add nullable `crm_leads.first_touch JSONB` and `latest_touch JSONB` (keys: form id, tag, utm keys, page, referrer, at) and nullable `crm_deals.lead_source TEXT` with `first_touch JSONB`. `_insert_lead` writes both touches and fills the existing `lead_source` from the form tag, only when the field is empty. A second submission by a known lead (the dedupe path, `form_lead.py:157`) updates `latest_touch` only. `_create_deal` copies the lead's source and first touch. The card shows the touch at the top. No second source field.
+- **Migration:** yes, expand only: nullable columns, no default, no backfill (R6). **Flag:** `CRM_TOUCH_ORGS` (new, default OFF, writes only). **Tier:** HIGH (migration, and it writes lead rows from outside data).
+- **Fence:** `tests/unit/test_crm_touch_r8.py` (new): first touch is write-once. Latest touch moves. Convert copies both. Old code that names none of the columns still inserts. The `utm` value is length-bound and stays outside data.
+- **Done when:** a test form post makes a lead with its touch. The dedupe post moves only `latest_touch`. A convert gives the deal the source.
+- **Not parallel with:** 3e and 4a-H1. All three edit `pipeline.py` `_create_deal`.
+
+### 2b. Value groups. STANDARD
+- **Why:** "Website", "WebSite Visit" and "Chat" are three values, so the chat cannot count website leads (Q9 A).
+- **A member can then:** filter and group a report by source meaning, and the chat gives the same count each time.
+- **Today:** no grouping. `routes/crm/aggregate.py` groups by raw value (`aggregate.py:293-355`). The semantic model holds the words of the org (`semantic_model.md`, D226). The builder reads it first and reuses its store if it holds value synonyms.
+- **Change:** if the store does not exist, add `crm_value_groups` (organization, entity, field key, label, state `proposed` or `approved`) and `crm_value_group_members` (group, normalized value). Both tables are tenant-scoped (R5). One admin route reads the distinct values of a text field and asks the platform router for groups, through the decide tier (D93). The platform never calls a provider direct. An admin approves, renames or splits a group. A new value gets a suggested group when it arrives. The aggregate route, the filter bar and the chat read the approved groups, and make no AI call at question time. Lead source is the first field.
+- **Migration:** yes, new tables only. **Flag:** `CRM_VALUE_GROUPS_ORGS` (new, default OFF). **Tier:** STANDARD.
+- **Fence:** `tests/unit/test_crm_value_groups_r8.py` (new): the same question gives the same count twice, an unapproved group never changes a count, one org never reads another's groups.
+- **Done when:** on a seeded org the chat answers "how many website leads" with the approved group count.
+
+### 2c. Submissions tab and Connect a website. Tasks 5012, 5015. LOW
+`crm_conversational.md` records both as built on 2026-12-10, in review, no migration. The
+plan page lists them as open, and that is stale. The slice is **verify and merge**. Done
+when the Results tab counts entries by source tag on production and "Connected" shows.
+
+### 2d. Bell labels. Task 5567. LOW
+`lib/shell/myDay.ts` and `lib/shell/feed.ts` label a form row "New from a form". Waiting
+mail rows (`crm_forms:mail_wait:<mailbox id>`) need their own label. Spec text:
+`crm_conversational.md` UX-8. **Fence:** the shell tests in `src/lib/shell/`.
+
+### 2e. The captures not yet taken
+Dark mode, compact density, a Mirror org (DEWiN) and the form screens, on a dev box
+(`scripts/dev_up.sh`). They feed 2a and 2c. AGENT-SAFE.
+
+**Close of rung 2.** The owner pastes the script line, submits the form, and sees the
+lead with its source and a bell notice. The Results tab counts that entry by tag.
+
+## 6. Rung 3: shape your funnels
+
+Today the stage editor is not merged (`PipelineSettings.tsx:546`). Rename, add and remove
+a stage work (`pipelines.py:1096,1133,1232`). Create is behind `CRM_PIPELINES_ORGS`
+(`flag_registry.py:1192`). The Fracktal org has it on.
+
+### 3a. Tidy the stages. STANDARD, no migration
+- **Why:** Re-Evaluate (Lost) is column 1. "Rejected" holds 602 leads and is not Lost.
+- **A member can then:** see won and lost at the end of the board as drop targets, and fix lookalike stages in one click.
+- **Today:** the stage order is the `position` of `crm_deal_statuses` and `crm_lead_statuses` (`144_crm.sql:185-206`), members in `crm_pipeline_stages` (`247:90`) and `crm_lead_pipeline_stages` (`386`). Board code: `KanbanBoard.tsx`, `lib/boardShape.ts`.
+- **Change:** the board draws open stages in order, then won and lost apart. A setup check lists proposals ("Rejected holds 602 leads and is not marked Lost", "New Lead and New Leads look the same"). The admin decides each. A proposal writes through the existing stage routes, and each write goes to the change log with Undo (CRM-M1). The check never writes alone.
+- **Flag:** none (reads and proposals). **Fence:** `tests/unit/test_crm_stage_card_order_r8.py` (extend) and `crmM3.test.ts`.
+- **Done when:** the Fracktal board shows Won and Lost last and the phone opens on the first open stage.
+- **Owner says:** each applied fix on the Fracktal org writes a live org. The admin member of that org clicks it. A session does not click it.
+
+### 3b. Colour by stage kind. STANDARD, no migration
+- **Why:** "Discovery Meeting Done" draws green as if won. Every report bar is the red accent.
+- **A member can then:** read colour as open, won or lost.
+- **Today:** `workbench/control_plane/src/app/crm/lib/board.ts` `stageAccent` passes the stage name to `statusAccent`, and `lib/statusAccent.ts:357` `resolveHue` reads words. `Reports.tsx` bars use the main accent.
+- **Change:** when a stage has a `type`, the kind decides the hue and the name does not. Report bars use a neutral ramp. One vocabulary stays: `statusAccent.ts` (no second palette).
+- **Fence:** `statusAccent.test.ts` and `crmUx3.test.ts` (extend): a name with "Done" and type `open` is not green.
+
+### 3c. Chat stage edit. Task 4102 (CRM-M2j). STANDARD. Then 3d, the stage editor. Task 2042 (CRM-M3c). STANDARD
+Spec: `crm_conversational.md` CRM-M3 and CRM-M2. 4102 comes first, because M3c waits on it
+(`PipelineSettings.tsx:546-552`). Both edit `pipelines.py` and `PipelineSettings.tsx`. Run them in series.
+
+### 3e. This lead pipeline feeds that deal pipeline, with the board picker. Tasks 2045 (CRM-M4b) and new. STANDARD
+- **Why:** The `feeds` link exists only at create time. Convert ignores it.
+- **A member can then:** change which deal pipeline a lead pipeline feeds, and see a converted lead land there.
+- **Today:** `crm_pipelines.feeds_pipeline_id` exists (migration 386). `pipelines.py:883` sets it at create. No PATCH sets it. `pipeline.py:932` `_create_deal` takes `body.pipeline_id` or the default and never reads `feeds`.
+- **Change:** a PATCH on the lead pipeline sets or clears `feeds` (a deal pipeline of the org, the existing trigger guards it). Convert uses the feed when the caller names no pipeline. One rule for the `won` status in convert and in create (`crm_conversational.md` M4b note). The Leads board picks a pipeline. Chat twin: `crm_update_pipeline` (parity ceiling stays 0).
+- **Migration:** no. **Flag:** `CRM_PIPELINES_ORGS`. **Tier:** STANDARD.
+- **Fence:** `tests/unit/test_crm_lead_pipelines.py` and `test_crm_pipelines_r8.py` (extend): convert lands in the fed pipeline, an unfed lead still lands in the default.
+
+### 3f. Move a deal between pipelines. Task 2043 (CRM-M3d). STANDARD. OWNER-GATE (a rule)
+It waits for the owner's change-history rule (§8). Spec: `crm_conversational.md` CRM-M3.
+It must write a journey row (4a) when it ships. It does not start before 4a-H1.
+
+### 3g. Reports and forecast for each pipeline. Task 2046 (CRM-M3f). STANDARD
+Spec: `crm_conversational.md` CRM-M3. It adds `pipeline_id` to the forecast and the
+Win/loss reads (`reports.py:424,617`). H3 (§7) reuses its pipeline filter. Build 3g first.
+
+**Close of rung 3.** The owner makes "Website enquiries" and points the form at it. The
+owner feeds "Machines", edits stages and converts a lead. Then the owner reads the
+forecast on the CRM Home.
+
+## 7. Rung 4: see where leads drop off
+
+### What the log is today (verified)
+`crm_status_changes` (`infra/postgres/144_crm.sql:461-474`, tenant key added by
+`241_crm_tenancy.sql:104`, policy by `608`) has these columns, and no others:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | UUID | key |
+| `organization_id` | UUID | tenant, default from `app.tenant_id` |
+| `entity_type` | TEXT | `lead` or `deal` (CHECK) |
+| `entity_id` | UUID | the record. No foreign key. |
+| `from_status` | TEXT | a stage **name**, NULL for a first change |
+| `to_status` | TEXT | a stage **name** |
+| `changed_by` | TEXT | member email |
+| `changed_at` | TIMESTAMPTZ | default `now()` |
+| `dwell_seconds` | BIGINT | time in `from_status`, NULL for a first change |
+
+**One writer.** `pipeline.py:176` in `apply_status_transition` (`pipeline.py:123`). Two
+callers reach it: `patch_record` (`records.py:548`) and `_stamp_converted` (`pipeline.py:993`).
+`import_zoho.py` and `cutover.py` write no row. There is no row on create.
+
+**Four places create a lead or a deal.** Re-verify them at dispatch with
+`grep -rn "insert_row" routes/crm`. They are `records.py:486` (`create_record`: the UI,
+the chat and `auto_lead.py:921`), `pipeline.py:932` (`_create_deal`, convert),
+`form_lead.py:240` and `form_deal.py:329` (forms). The Zoho import (`import_zoho.py`) and
+the mirror engine (`core.upsert_from_source`) also write records. They stay out of the
+entry-row path. H1b covers the imported records.
+
+**Five readers can reach a new row.**
+- `reports.py:443-586` funnel: the visited set of `from_status`, `to_status` and the current stage.
+- `aggregate.py:2577` dwell: it needs `from_status IS NOT NULL`.
+- `home.py:362` Recent: it lists each row as a move.
+- `activities.py:269` the record timeline: it lists each row as a stage change.
+- `pipeline.py:114` `_dwell_since`: it takes the last `changed_at` of a lead.
+
+### 4a. H1, the journey log. HIGH, migration, R8
+- **Why:** The funnel counts names, not ids. A rename orphans history. A deal never logs its first stage.
+- **A member can then:** nothing new alone. It lets H3 count by pipeline and by date.
+- **Migration (expand only, next free number at build time, R1).** It adds these columns to `crm_status_changes`:
+  - `event TEXT NOT NULL DEFAULT 'move'`. The constant default does not rewrite the table. A CHECK allows `move` or `entered`. It goes in NOT VALID and validates in a guarded block, as migration 359 does.
+  - `pipeline_id`, `from_status_id` and `to_status_id`, all nullable UUID. They have no foreign key, so a deleted stage keeps its history.
+  - `to_kind TEXT NULL`. It holds the `type` of the target stage when the row was written.
+  - `origin TEXT NULL`. Its values are `live`, `backfill_current` and `zoho_history`.
+  - A partial unique index on `(entity_type, entity_id) WHERE event = 'entered'`. A retried form post then makes one entry.
+  - An index on `(organization_id, entity_type, pipeline_id, changed_at)`.
+
+  It renames nothing and drops nothing. The file sets `lock_timeout` and uses `IF NOT EXISTS`.
+- **How old code meets the new schema.** The deploy applies the migration first.
+  Old code inserts with the old column list. So `event` takes `move` and every id column
+  stays NULL. Nothing breaks.
+  **The writers of the new rows ship OFF.** The flag `CRM_JOURNEY_LOG_ORGS` (new, default
+  OFF) gates two writes. One is the id and kind columns on a move. The other is the entry
+  row on create.
+  The same release ships the reader changes, which are safe with no flag.
+  `home.py:362` and `activities.py:269` read `event = 'move'` only.
+  `reports.py` and `aggregate.py` treat an entry row as a visit with no departure.
+  `_dwell_since` keeps the newest row, so a lead's first dwell counts from its entry date.
+  The flag flips only after the release serves on every box. So no old reader sees an
+  `entered` row. This is the R6 two-step.
+- **Change.** One helper `pipeline.record_entry(db, entity, row, *, actor, at=None, origin)`
+  inserts the `entered` row with `ON CONFLICT DO NOTHING`, in the same session and the same
+  transaction as the record insert. The four create paths call it right after the insert.
+  `apply_status_transition` fills the id columns and `to_kind` on each move
+  (`entity.status_table` rows are already loaded there). `pipeline_id` of a deal is its
+  `pipeline_id`. For a lead it is `crm_leads.pipeline_id`, NULL for the default list.
+- **What "row on create" touches:**
+  - the four create paths above,
+  - the `ENTITY_TYPES` map (`pipeline.py:93`),
+  - the column map of `crm_status_changes` (`core.py:2749`, which names `changed_at` only),
+  - the purge and reset lists (`core.py:3869`, `settings.py:176`),
+  - the fixtures in `tests/unit/_crm_fakes.py`.
+
+  A Mirror org gets no entry row.
+- **Backfill rule (H1b below).** A job, not the migration.
+- **Flag:** `CRM_JOURNEY_LOG_ORGS`. **Tier:** HIGH.
+- **Fence:** `tests/unit/test_crm_journey_log_r8.py` (new, real Postgres). It has six cases.
+  (1) Each create path makes exactly one `entered` row. A retried form post still makes one.
+  (2) A move carries both ids, the pipeline and the kind.
+  (3) A move on a deal with no `entered` row still works.
+  (4) A stage rename keeps the history under the same id.
+  (5) An insert with the OLD column list succeeds.
+  (6) The Recent list and the timeline show no `entered` row as a move.
+  A structural test `test_crm_entry_row_fence.py` fails when a new
+  `INSERT INTO crm_leads` or `crm_deals` appears with no `record_entry` call near it, as
+  `test_crm_upsert_from_source_fence.py` does for the mirror.
+- **Done when:** four records each show one entry row with a pipeline id and a stage id.
+  The four are a new lead, a new deal, a converted deal and a form lead.
+  The existing reports give the same numbers as before.
+
+### 4a-b. H1b, entry rows for the records that exist. HIGH, OWNER-GATE for a live org
+- **Why:** Without an entry row, a record that never moved is invisible to a cohort.
+- **Rule (exact).** For each lead or deal with no `entered` row, insert one row.
+  `from_status` is NULL. `to_status` is the current stage name. The ids and the kind come
+  from the current stage. `changed_by` is `system:backfill` and `origin` is `backfill_current`.
+  **`changed_at` is the creation date in the source system:**
+  1. A native record (no `ext_source`, no `zoho_id`) takes `created_at`.
+  2. An imported lead takes Zoho `Created_Time`, kept in `custom`. Verify the key for each org with a read-only SELECT first.
+  3. An imported deal takes the first `Stage_History` time of task 5884. Zoho returned no `Created_Time` for Deals on 2026-08-06 (`sync_zoho.py:415`).
+  4. Otherwise the record gets **no row**. It counts as "undated" in the funnel footnote.
+  **The import day is never a date.** If it were, every cohort would land on 11 October.
+- **Zoho history rows** of 1b get `origin = 'zoho_history'` (matched by `changed_by = 'zoho-history'`) and their ids matched by stage name.
+- **Q8 A.** A deal with no history counts through each earlier open stage as an estimate. The row carries no estimate. H3 computes it and labels it.
+- **Run order.** 1b first. Then H1b. The job is idempotent (the partial unique index). It runs per org, in batches, and it reports counts.
+- **Migration:** no. **Flag:** `CRM_JOURNEY_LOG_ORGS`. **Tier:** HIGH. **Fence:** the R8 test above plus `test_crm_journey_backfill_r8.py` (new): a record with `ext_source` never gets the import day, a second run adds zero.
+- **Owner says:** "Run the journey backfill for the Fracktal org." It writes a live org. Dry run counts first.
+
+### 4b. H2, CRM events. STANDARD
+- **Why:** Workflows hear one CRM event today, `crm.form.submitted`.
+- **Today:** `core_events.py:47` holds it. `core_events.EMIT_SITES` and `catalog.EVENT_TOPICS` (workflows) list the topics. The bus is one in-process list (`ingestion/event_hooks.py:29-81`).
+- **Change:** emit `crm.lead.created`, `crm.deal.created`, `crm.deal.stage_changed`, `crm.deal.won` and `crm.deal.lost` on the one bus, from the same helper that writes the log (4a). Ids only in the payload. Add each as a workflow trigger (CRM-M14 part 1). No second bus.
+- **Migration:** no. **Flag:** `CORE_EVENTS_ORGS` (existing, check its value first) and `WORKFLOW_UNATTENDED_ORGS` (D266.3). **Tier:** STANDARD.
+- **Fence:** `tests/unit/test_crm_events.py` (named in CRM-M14): it lists the five topics against `EMIT_SITES`.
+- **Parallel:** yes, it edits `core_events.py` and the workflow catalog, not the CRM routes. It reads the 4a helper, so it starts after 4a merges.
+
+### 4c. H3, funnel route v2. HIGH, R8
+- **Why:** The Funnel counts "reached any later stage", has no pipeline or date filter, and mixes Lost into the order.
+- **A member can then:** read each step of one pipeline, or of a lead pipeline chained into a deal pipeline. The read takes a date range, a source group and an owner.
+- **Today:** `reports.py:443` `GET /crm/reports/funnel` returns entered, advanced, percent forward and a median dwell for each stage. It reads names (`reports.py:469`). It has no filter.
+- **Change:** a new route `GET /crm/reports/funnel/v2` (the old route stays until 4d, because the old screen calls it). 
+  - Inputs: `pipeline` (one, or a chain `lead>deal` through `feeds_pipeline_id`), `from` and `to` (the `changed_at` of the entry row), `source` (a value group, 2b) and `owner`.
+  - Output: open stages in `position` order, then Won and Lost apart.
+  - Each step gives: entered, reached from the start, and moved from the step before. It gives a median only when five departures exist. It gives the record ids behind each drop.
+  - A deal with no history counts by Q8 A and carries the label `estimated`. A switch returns recorded moves only.
+  - It reads ids, and falls back to names for a row with no id. It reads `event = 'entered'` as the entry.
+  - The chain joins a lead to its deal by `crm_deals.lead_id`.
+  - It runs one aggregate query for each pipeline. It reads through `_tenant_session` and the rules of `access.py`.
+- **Migration:** no. **Flag:** `CRM_FUNNEL_ORGS` (new, default OFF, on the route and the screen). **Tier:** HIGH (a number the owner decides on).
+- **Fence:** `tests/unit/test_crm_funnel_v2_r8.py` (new, real Postgres): the funnel narrows by design. Lost never appears among the steps. A renamed stage keeps its count. A deal with no history is `estimated`. A Mirror org returns 409. The same inputs give the same counts. The old `/reports/funnel` answer does not change. The seeded fixture holds a rename and an orphan name.
+- **Done when:** on a seeded org the route matches a hand count for a 3-stage pipeline. It also matches for a lead-to-deal chain. The `unmatched` tally is 0.
+
+### 4d. H4, the Funnel screen. STANDARD
+`Reports.tsx:241` draws the old funnel. Behind `CRM_FUNNEL_ORGS`, a new screen replaces it.
+It uses `ReportView` and the `funnel` chart kind (`src/lib/charts/kinds.mjs`).
+The screen has a pipeline picker, a date range, a source picker and a drop-off list.
+A click on a drop opens those leads with their lost reasons.
+A footnote states the estimate and the undated count.
+
+- **Fence:** `crmFunnel.test.ts` (new).
+- **Done when:** the plan's mockup (`funnel-drop-off.png`) matches the live screen in structure, not in numbers.
+
+### 4e. H5, the conversion strip on the board. STANDARD
+A strip of conversion above the board, turned on in Board options. Same route as 4c.
+`KanbanBoard.tsx` and `CrmViewBar.tsx`. **Fence:** `crmLeadBoard.test.ts` (extend).
+
+### 4f. H6, chat tool `crm_funnel`. STANDARD
+A chat twin on the same route as 4c in `apps/agents/agent-crm/agents.py` with a row in
+`app_manifests/crm.py`. The parity ceiling stays 0 (`chat_parity.py:1823`). It answers
+"where do website leads drop off?" with the numbers of 4c. **Fence:**
+`tests/unit/test_crm_chat_parity.py` and a new `test_crm_funnel_tool.py`.
+
+**Close of rung 4.** The owner's walk from §3 in the main org. The chat gives the same
+numbers as the screen.
+
+## 8. Owner acts and dated flip tasks
+
+| Act or flip | Gate | The owner says | Rung |
+|---|---|---|---|
+| Close-date fix (1a) | OWNER-GATE, live org write | "Apply the close-date fix for the Fracktal org." | 1 |
+| Zoho history read (1b) | OWNER-GATE, live org write and a vendor call | "Run the Zoho history read for the Fracktal org." Also: the end date of the Zoho account | 1 |
+| Journey backfill (4a-b) | OWNER-GATE, live org write | "Run the journey backfill for the Fracktal org." | 4 |
+| Apply a stage fix of 3a | The org's admin clicks it | none from the owner | 3 |
+| Move a deal between pipelines (3f) | Owner rule | The change-history rule for 2043 (the owner's pick in the task) | 3 |
+| Forms host, Caddy line for PR 3739 (task 4938) | Owner act | "Approve the Caddy line." Check D266 first | 2 |
+| `GATEWAY_SESSION_SECRET` is real on the box | Owner act | "The secret is set." (no post is accepted with the default) | 2 |
+| Thank-you mail | The mailbox owner, for each form (D266.2) | none new | 2 |
+
+Flips need a dated line in `.claude/OWNER_GRANTS.md`. `enforcement-flip` runs to
+2026-12-30. A flag that moves money or reaches a real person stays owner-only (§3a rule 3).
+
+**Dated flip tasks (D265 C).** Each flag ships OFF. The builder makes one dated flip task
+for each flag, in Backlog under epic 2732:
+- `CRM_TOUCH_ORGS` (2a).
+- `CRM_VALUE_GROUPS_ORGS` (2b).
+- `CRM_JOURNEY_LOG_ORGS` (4a). It flips only after the release serves everywhere.
+- `CRM_FUNNEL_ORGS` (4c to 4f).
+- `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` (4b). Check them first. D266.3 lists 16 ids, and task 5902 changes the `*` rule.
+- `CRM_PIPELINES_ORGS` and `APP_HOME_ORGS`, for each org where they are off.
+
+Each flip names the flag, the box and the evidence (§3a rule 2). All orgs are beta, so a
+flip goes to `*` unless the slice says otherwise.
+
+## 9. What runs in parallel
+
+| Lane | Slices | Files they own |
+|---|---|---|
+| A, frontend clean-up | 1c, 3b, 2d, 2e | `components/*`, `lib/board.ts`, `statusAccent.ts`, `lib/shell/` |
+| B, Zoho | 1a, then 1b | `stage_metadata.py`, a new history route, `crm_sources/zoho/` |
+| C, capture | 2a, then 2b | `form_lead.py`, `form_deal.py`, `aggregate.py`, new tables |
+| D, pipelines | 4102, 2042, 3a, then 2043 | `pipelines.py`, `PipelineSettings.tsx`, `KanbanBoard.tsx` |
+| E, log and funnel | 4a, then 4a-b, 4c, then 4d to 4f | `pipeline.py`, `records.py`, `reports.py`, `home.py`, `activities.py` |
+| F, events | 4b, after 4a | `core_events.py`, workflow catalog |
+
+**Do not run together** (same file): 2a, 3e and 4a all edit `pipeline.py` `_create_deal`.
+Order them 3e, then 2a, then 4a. 3a and 3d both edit `PipelineSettings.tsx` and the board
+files. 3g (task 2046) comes before 4c. 4a-b needs 1b for the deal dates, so lane B
+feeds lane E for the Fracktal org. Lane E may build and test 4a to 4c with seeded data before 1b runs.
+
+## 10. Claims of the plan page that the code contradicts
+
+1. Rung 2 flips "for your main org only": D266 set the three forms flags to `*` on 2026-12-10.
+2. Tasks 5012 and 5015 as open work: `crm_conversational.md` records them built, in review.
+3. "Feeds" as new work: `crm_pipelines.feeds_pipeline_id` exists (migration 386) and create sets it. Only the edit and the convert read are missing.
+4. "Zoho's Created Time" as the date of every imported record: Zoho returned no `Created_Time` for Deals (`sync_zoho.py:415`). Deals take their date from the stage history.
+5. "Rung 4 flips: `WORKFLOW_UNATTENDED_ORGS`": D266.3 lists 16 ids already.
+
+## 11. Shell manifest
+
+The CRM keeps the manifest of `crm_platform.md` and `app_manifests/crm.py`. This spec adds
+no palette, bell, assistant rail or command handler. The new screens join the shell through
+the existing CRM manifest (R9, D89).

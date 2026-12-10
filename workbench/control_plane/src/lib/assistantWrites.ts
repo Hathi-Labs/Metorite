@@ -69,7 +69,8 @@ const EMAIL_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * CRM write tools (`agent-crm`). Each asks the member first. A new pipeline
+ * CRM write tools (`agent-crm`). Each asks the member first, but a draft web
+ * form saves at once (CRM-M10 WF-6a). A new pipeline
  * (CRM-M3a) wakes the pipeline read, so an open Deals board shows the switcher.
  * A stage or a lost reason (CRM-M2e) changes the CRM app, so the CRM re-reads.
  * A field rule or a plan version (CRM-M2f, CRM-M2i) changes the Field map, so

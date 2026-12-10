@@ -91,7 +91,7 @@ describe("RoutingRules", () => {
   });
   it("wraps on a phone, and uses no raw colour", () => {
     const out = draw(split());
-    expect(out).toContain("sm:grid-cols-2");
+    expect(out).toContain("@md:grid-cols-2");
     expect(out).not.toMatch(/(?:bg|text|border)-(?:red|green|blue|amber|gray|slate|zinc)-\d/);
   });
 });

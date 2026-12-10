@@ -180,7 +180,7 @@ import {
   type AssistantFacts,
   type AssistantMode,
 } from "./assistant";
-import { surfaceOfPane } from "./surface";
+import { surfaceOfTurn } from "./surface";
 import { chatFilesHref, isPinned, mergeFileEntry, sessionTitle } from "./chatHistory";
 import { SessionPicker } from "./SessionPicker";
 import { buildTitle, pickBuildThread, visibleSessions } from "./buildThreads";
@@ -1028,7 +1028,7 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const agent = active?.agentName ?? ASSISTANT_AGENT;
   const context = surfaceContext(here, facts);
   // WS-67 OA-7d: the app slug of the pane, sent as `surface` (a hint for the tool packs).
-  const surface = surfaceOfPane(here);
+  const surface = surfaceOfTurn(here, facts);
   // WS-62 CF-3: the page line joins only with the chat-first flag on.
   // WS-OB GD-7: the guide line joins only when `guide` of the shell prefs is on.
   const guideOn = useGuideAllowed();

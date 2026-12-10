@@ -1733,6 +1733,7 @@ class TestReadPlaybook:
     def on(self, armed, monkeypatch):
         monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
         monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "forge_playbook_orgs", "*")
         return armed
 
     async def _names(self, token: str = READ_ONLY) -> list[str]:
@@ -1839,3 +1840,99 @@ class TestReadPlaybook:
         assert tool.playbook and tool.required_scope == "projects:read"
         assert dict(tool.annotations) == dict(tools.READ_ANNOTATIONS)
         assert "untrusted_text" in tool.description
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# FORGE-2 (task 5953): the topic ``foreman`` in ``set_up_agent_team``
+# ═══════════════════════════════════════════════════════════════════════════
+
+_FORGE_COMMANDS = ("foreman agents", "foreman allow", "foreman start", "foreman jobs",
+                   "foreman read", "foreman wait", "foreman tell", "foreman stop")
+
+
+class TestTheForemanTopic:
+    """Mutations (R7), each turns the named test red:
+
+    * FORGE2-M1. ``get`` skips the gate check of ``GATED_TOPICS``.
+      ``test_with_the_flag_off_the_prompt_is_the_text_of_today``.
+    * FORGE2-M2. ``forge_playbook_allowed`` drops ``playbook_orgs``.
+      ``test_both_flags_are_needed``.
+    * FORGE2-M3. The topic loses a command or the rule of one task each.
+      ``test_the_topic_names_the_commands`` and ``test_the_topic_teaches_the_rules``.
+    """
+
+    @pytest.fixture
+    def base(self, armed, monkeypatch):
+        monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+        monkeypatch.setattr(get_settings(), "fleet_playbook_orgs", "")
+        return monkeypatch
+
+    async def _text(self) -> str:
+        r = await _send(_get({}, name="set_up_agent_team"), READ_ONLY)
+        return r.json()["result"]["messages"][0]["content"]["text"]
+
+    async def test_with_the_flag_off_the_prompt_is_the_text_of_today(self, base):
+        from agent_edge import playbook_prompts as pp
+        base.setattr(get_settings(), "forge_playbook_orgs", "")
+        assert await self._text() == pp.text(pp.PROMPTS["set_up_agent_team"], None)
+        assert "Lead with the Foreman" not in await self._text()
+
+    @pytest.mark.parametrize(("playbook", "forge"), [("*", ""), ("", "*"), ("*", _ORG_ELSE)])
+    async def test_both_flags_are_needed(self, base, playbook, forge):
+        base.setattr(get_settings(), "playbook_orgs", playbook)
+        base.setattr(get_settings(), "forge_playbook_orgs", forge)
+        names = [p["name"] for p in await _listed(READ_ONLY)]
+        if "set_up_agent_team" in names:
+            assert "Lead with the Foreman" not in await self._text()
+        else:
+            assert playbook == ""
+
+    async def test_with_the_flag_on_the_prompt_carries_the_topic(self, base):
+        from acb_playbook import load_topic
+        from agent_edge import playbook_prompts as pp
+        base.setattr(get_settings(), "forge_playbook_orgs", "*")
+        topic = load_topic("foreman")
+        text = await self._text()
+        assert text.startswith(pp.text(pp.PROMPTS["set_up_agent_team"], None))
+        assert text.endswith(f"--- Playbook: {topic.title} (version {topic.version}) ---\n{topic.body}")
+        assert "foreman" not in pp.PROMPTS["set_up_agent_team"].topics  # a gated topic there hides the prompt
+
+    async def test_the_other_prompts_do_not_carry_the_topic(self, base):
+        base.setattr(get_settings(), "forge_playbook_orgs", "*")
+        r = await _send(_get({}, name="plan_slices"), READ_ONLY)
+        assert "Lead with the Foreman" not in r.json()["result"]["messages"][0]["content"]["text"]
+
+    def test_the_topic_names_the_commands(self):
+        from acb_playbook import load_topic
+        body = load_topic("foreman").body
+        for command in _FORGE_COMMANDS:
+            assert command in body, command
+
+    def test_the_commands_are_those_of_the_foreman_readme(self):
+        """The page names no command that the program lacks."""
+        from pathlib import Path
+
+        from acb_playbook import load_topic
+        readme = (Path(__file__).resolve().parents[2] / "apps/connectors/foreman/README.md"
+                  ).read_text(encoding="utf-8")
+        for name in set(re.findall(r"`foreman ([a-z]+)", load_topic("foreman").body)):
+            assert f"`foreman {name}" in readme, name
+
+    def test_the_topic_teaches_the_rules(self):
+        from acb_playbook import load_topic
+        body = load_topic("foreman").body
+        assert "One task for each agent" in body
+        assert "Never give two agents one task" in body
+        assert "claim_task" in body and "--task" in body
+        assert "A verifier is another agent" in body
+        assert "never verifies it" in body
+        assert "One agent or many" in body
+
+    def test_the_topic_is_gated_and_names_no_hathilabs_term(self):
+        from acb_playbook import load_topic
+        from agent_edge import playbook_gate
+
+        from tests.unit.test_playbook_org_neutral import hits
+        assert "foreman" in playbook_gate.GATED
+        topic = load_topic("foreman")
+        assert hits("\n".join([topic.title, topic.summary, topic.body])) == []

@@ -402,6 +402,23 @@ def test_fleet_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> 
     assert not fleet_playbook_allowed(other)
 
 
+def test_forge_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FORGE-2. The reader takes an organization id. It needs PLAYBOOK_ORGS too."""
+    from acb_auth.agent_oauth import forge_playbook_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FORGE_PLAYBOOK_ORGS")
+    monkeypatch.setenv("FORGE_PLAYBOOK_ORGS", "")
+    monkeypatch.setenv("PLAYBOOK_ORGS", "*")
+    get_settings.cache_clear()
+    assert not forge_playbook_allowed(org)
+    env(**{**_START, "PLAYBOOK_ORGS": "*", "FORGE_PLAYBOOK_ORGS": org})
+    assert "FORGE_PLAYBOOK_ORGS" in fr.reload_flags().applied
+    assert forge_playbook_allowed(org)
+    assert not forge_playbook_allowed(other)
+
+
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:
     """HRD-17e-1, chat_failure_modes.md §6. The reload list holds both keys,
     and the one reader of the guard sees each change with no restart."""

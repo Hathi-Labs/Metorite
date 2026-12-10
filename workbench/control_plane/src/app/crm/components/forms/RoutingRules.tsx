@@ -82,7 +82,7 @@ function Rule({
         If the answer is <span className="font-medium">{`"${choice}"`}</span>
       </p>
       {gone ? null : (
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="grid gap-2 @md:grid-cols-2">
           <div className="space-y-1">
             <label htmlFor={`${uid}-pipe`} className={LABEL}>Pipeline</label>
             <SelectButton
@@ -221,7 +221,7 @@ export default function RoutingRules({
             onChange={(key) => onChange(rulesOn(model, key, lists) ?? routing)}
             prompt="Pick a question"
             disabled={locked || !ready}
-            widthClass="w-full sm:w-72"
+            widthClass="w-full @md:w-72"
           />
           <p className="text-xs text-muted-foreground">You write its choices under Fields.</p>
         </div>
