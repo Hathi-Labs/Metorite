@@ -3160,12 +3160,15 @@ async def approve_agent_work(task_id: str, decision: str, comment: str = "") -> 
                 "review is not on. Nothing was changed.")
     if wait.get("can_decide") is not True:
         return f"{REFUSED} {REVIEW_REFUSED} Nothing was changed."
-    live = chosen == REVIEW_APPROVE and await _live_review_run(tid)
+    # SW-18g: the impact line claims a run effect only when a run still works.
+    run_works = await _live_review_run(tid)
+    live = chosen == REVIEW_APPROVE and run_works
     rows: dict[str, Any] = {"task": name}
     if chosen == REVIEW_APPROVE:
         rows["decision"] = "approve"
         impact = ("1 task moves to done, and the open agent run of the task closes. "
-                  "The chat cannot undo it")
+                  "The chat cannot undo it") if run_works else (
+            "1 task moves to done. The chat cannot undo it")
         title = "Approve the agent's work?"
         if live:
             rows["note"] = (f"{ARE_YOU_SURE} The agent run of this task still works. "
@@ -3174,8 +3177,11 @@ async def approve_agent_work(task_id: str, decision: str, comment: str = "") -> 
     else:
         rows["decision"] = "request changes"
         rows["comment"] = data(words)
-        impact = ("1 task goes back to a work status, and the agent reads the comment "
-                  "on its run")
+        impact = ("1 task goes back to a work status. The agent reads the comment on "
+                  "its run when the run can take it, and if not the comment goes on "
+                  "the task") if run_works else (
+            "1 task goes back to a work status, and the comment goes on the task. "
+            "No agent run is open to read it")
         title = "Send the work back to the agent?"
     if wait.get("reviewer"):
         rows["reviewer"] = data(wait.get("reviewer"))
