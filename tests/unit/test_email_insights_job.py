@@ -599,6 +599,18 @@ class TestTheScreen:
         assert job._org_wide(ConsoleRouterUnavailable())
         assert not job._org_wide(TimeoutError("t"))
 
+    @pytest.mark.parametrize(("text_", "org"), [
+        ("HTTP 401", True), ("HTTP 429", True), ("unwired", True),
+        ("HTTP 502", False), ("HTTP 503", False), ("ReadTimeout('timed out')", False),
+    ])
+    def test_a_stage_2_router_error_runs_the_clock_unless_org_wide(self, text_, org):
+        """Review of a0d7719645, P1: on the Router path a stage 2 timeout or
+        5xx is ``ConsoleRouterUnavailable``. It is a fault of this call."""
+        from acb_auth.console_resolve import ConsoleRouterUnavailable
+
+        assert job._stage2_org_wide(ConsoleRouterUnavailable(text_)) is org
+        assert job._transient(ConsoleRouterUnavailable(text_)) is True
+
     def test_a_name_that_passes_with_time(self):
         class RefreshError(Exception):
             pass
@@ -705,9 +717,12 @@ class TestTheScreen:
         box = _box(p, p.org_a, tag)
         model = Model(monkeypatch)
 
+        from acb_auth.console_resolve import ConsoleRouterUnavailable
+
         async def _down(model_name, messages, *, max_tokens, feature=None, **_kw):
             model.calls.append(messages)
-            raise TimeoutError("router down")
+            # The shape of a 5xx on the Router path in production.
+            raise ConsoleRouterUnavailable("HTTP 502")
         monkeypatch.setattr(email_core, "_llm_json", _down)
         mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
         try:
