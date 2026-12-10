@@ -17,8 +17,8 @@ export function placeIcon(detail?: string | null): string {
 
 export function PlaceMark({ place }: { place: Pick<BlockPlace, "name" | "detail"> }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground" data-agent-place-name="">
-      <Icon name={placeIcon(place.detail)} size={13} className="shrink-0" aria-hidden />
+    <span className="inline-flex min-w-0 items-center gap-2 text-foreground" data-agent-place-name="">
+      <Icon name={placeIcon(place.detail)} size={14} className="shrink-0" aria-hidden />
       <span className="min-w-0 truncate">{place.name}</span>
     </span>
   );

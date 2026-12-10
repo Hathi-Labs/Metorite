@@ -699,6 +699,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   }
 
   const blk = blockState(live, cardOpen);
+  const asking = blk === "asks";
   const place = placesState.places?.find((p) => p.id === live.connection_id) ?? null;
   const machine = machineNameOf(live, placesState.places);
   const elapsed = tookText(live.started_at ?? live.created_at, new Date().toISOString());
@@ -707,6 +708,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // the verify line, the machine and the model, the session link, the note.
   const details = (
     <AgentBlockDetails open={Boolean(live.stranded)}>
+      {/* The plan waits here while the agent asks: the question comes first. */}
+      {asking ? <AgentRunPlan plan={live.plan} /> : null}
       {/* EA-14a: who holds the task, and the Release control. The holder
           wraps and never truncates. A strand takes a second row, and Release
           sits at its end, so the narrow panel clips nothing (task 1045c). */}
@@ -880,7 +883,6 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     );
   }
 
-  const asking = blk === "asks";
   return (
     <>
       <AgentBlockFrame
@@ -953,7 +955,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           </div>
         ) : null}
 
-        <AgentRunPlan plan={live.plan} />
+        {asking ? null : <AgentRunPlan plan={live.plan} />}
 
         {elicitation ? (
           // EA-18b: the answer part is ONE component, shared with the Questions list.
@@ -965,6 +967,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             clientLabel={client}
             answer={answer}
             open={cardOpen}
+            plain
             canAnswer={live.can_answer !== false}
             archiveMine={archiveMine}
             busy={busy}

@@ -148,6 +148,13 @@ interface ElicitationCardProps {
    * card that mounts again shows what the member sent.
    */
   initial?: ElicitationAnswers;
+  /**
+   * FORGE-W5. The card inside a host that already has a head, such as the
+   * agent block: no frame, no "Question" title, no second box. With ONE question,
+   * a tap on an option of a single-choice question sends it at once. A
+   * many-choice question keeps Submit. Any other card ignores this flag.
+   */
+  plain?: boolean;
 }
 
 export default function ElicitationCard({
@@ -162,6 +169,7 @@ export default function ElicitationCard({
   title: openTitle,
   retryToken = 0,
   initial,
+  plain = false,
 }: ElicitationCardProps) {
   const [answers, setAnswers] = useState<ElicitationAnswers>(() => initial ?? {});
   const [freeformTexts, setFreeformTexts] = useState<Record<string, string>>(() =>
@@ -212,6 +220,84 @@ export default function ElicitationCard({
   };
 
   if (questions.length === 0) return null;
+
+  if (plain && questions.length === 1 && !closed) {
+    const q = questions[0];
+    const hasOptions = !!q.options && q.options.length > 0;
+    const multi = !!q.multiSelect;
+    const selected = answers[q.header]?.selected ?? [];
+    const ft = freeformTexts[q.header] ?? "";
+    const free = q.allowFreeformInput !== false;
+    const send = (next: ElicitationAnswers) => {
+      if (locked) return;
+      exit.current.submit(() => onSubmit(collectAnswers(questions, next, freeformTexts)));
+    };
+    return (
+      <div data-elicitation-card="open" data-elicitation-plain="" className="space-y-2">
+        <p
+          data-elicitation-question=""
+          className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground"
+        >
+          <GenUiText text={q.question} />
+        </p>
+        {hasOptions && (
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={q.question}>
+            {q.options!.map((opt, oi) => {
+              const on = selected.includes(opt.label);
+              return (
+                <Button
+                  key={oi}
+                  size="sm"
+                  variant={opt.recommended && !multi ? "primary" : "secondary"}
+                  selected={multi ? on : undefined}
+                  disabled={locked}
+                  data-elicitation-option=""
+                  title={opt.description || undefined}
+                  onClick={() =>
+                    multi
+                      ? toggleOption(q.header, opt.label, true)
+                      : send({ ...answers, [q.header]: { ...answers[q.header], selected: [opt.label] } })
+                  }
+                >
+                  {opt.label}
+                </Button>
+              );
+            })}
+          </div>
+        )}
+        {free && (
+          <div className="flex items-end gap-2">
+            <Textarea
+              value={ft}
+              onChange={(e) => setFreeformTexts((prev) => ({ ...prev, [q.header]: e.target.value }))}
+              disabled={locked}
+              aria-label={hasOptions ? "Your own answer" : "Your answer"}
+              placeholder={hasOptions ? "Or type your answer\u2026" : "Type your answer\u2026"}
+              rows={1}
+              inputSize="sm"
+              className="min-w-0 flex-1 resize-none"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              icon="Send"
+              aria-label="Send"
+              title="Send"
+              disabled={locked || (multi ? !canSubmit : !ft.trim())}
+              data-elicitation-submit=""
+              onClick={() => (multi ? handleSubmit() : send({ ...answers, [q.header]: { ...answers[q.header], selected: [] } }))}
+            />
+          </div>
+        )}
+        {multi && !free && (
+          <Button size="sm" icon="Send" disabled={locked || !canSubmit} data-elicitation-submit="" onClick={handleSubmit}>
+            Submit
+          </Button>
+        )}
+      </div>
+    );
+  }
+
   const many = questions.length > 1;
   const title = declined
     ? DECLINED_TITLE

@@ -51,6 +51,7 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement | null>(null);
+  const line = useRef<HTMLDivElement | null>(null);
 
   // No place at all: one line, with the link to connect one.
   if (places.length === 0) {
@@ -124,7 +125,23 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
             ref={box}
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              // Enter starts the agent, Shift+Enter makes a new line.
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void start();
+              }
+              // Escape closes the box, keeps the words, and gives the focus back.
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen(false);
+                requestAnimationFrame(() => line.current?.querySelector("button")?.focus());
+              }
+            }}
             aria-label={BLOCK_COPY.boxLabel}
+            aria-keyshortcuts="Enter Escape"
             placeholder={BLOCK_COPY.boxPlaceholder}
             rows={3}
             inputSize="sm"
@@ -160,15 +177,16 @@ export function AgentAskLine({ taskId, projectId, email, places, onStarted, init
           </div>
         </div>
       ) : (
-        <div className="flex min-w-0 items-center gap-2" data-agent-ask-line="">
+        <div ref={line} className="flex min-w-0 items-center gap-2" data-agent-ask-line="">
           <Button
-            className="min-w-0 flex-1 justify-start font-normal text-muted-foreground"
-            variant="ghost"
-            size="sm"
-            icon="Bot"
+            className="min-w-0 flex-1 gap-2 text-sm font-normal text-muted-foreground"
+            variant="text"
+            size="none"
+            layout="flex items-center justify-start"
             data-ask-agent=""
             onClick={openBox}
           >
+            <Icon name="Bot" size={14} className="shrink-0" aria-hidden />
             <span className="truncate">{BLOCK_COPY.askLine}</span>
           </Button>
           <Button size="sm" icon="Play" data-agent-start="" loading={busy} onClick={() => void start()}>
