@@ -49,6 +49,7 @@ named rule on that fixture.
 | 2026-12-10 | The line for an expired code said "Start the pairing again." It now says "Connect again." (LCJ-2b) | U2 | `e2e/visual/ux-fixtures/connector-words.html` |
 | 2026-12-10 | The Calendar settings drop-down held too much in one 320 px place, and the owner had to scroll. It is now one window with four tabs (CAL-UX-1, task 6014). Its text is 12 px or more. The "too much in one place" half stays advisory (J5) | U15 | `e2e/visual/ux-fixtures/small-text-dropdown.html` |
 | 2026-12-10 | The right side of the Calendar stacked the reminders over the tasks to schedule, in 10 and 11 px text, and it could not fold. It is now one panel with three tabs that folds (CAL-UX-4, task 6017). Its new text is 12 px or more. The "stacked, no choice of calendars" half stays advisory (J5) | U15 | `e2e/visual/ux-fixtures/calendar-side-stacked.html` |
+| 2026-12-10 | Six lines could stack above the Calendar grid (now and next, connect a calendar, start your day, new invites, the declined switch, a note, unfinished tasks), and the grid jumped when one left. It is now one line of notices of a fixed height, with "2 more" (CAL-UX-3, task 6016). The "most one line" half stays advisory (J5). The 12 px floor of U15 binds the new line | U15 | `e2e/visual/ux-fixtures/calendar-notices-stacked.html` |
 
 The install card fixture also breaks U1, U2, U3 and U8. Its fixed version,
 `e2e/visual/ux-fixtures/install-card-fixed.html`, passes every rule.

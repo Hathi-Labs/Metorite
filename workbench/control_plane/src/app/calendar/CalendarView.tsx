@@ -62,7 +62,11 @@ import { EndOfDayReview } from "./components/EndOfDayReview";
 import { ScheduleSheet } from "./components/ScheduleSheet";
 import { PlanDayPanel } from "./components/PlanDayPanel";
 import { CalendarSettings } from "./components/CalendarSettings";
-import { CalendarConnectPrompt, CalendarConnectReturn } from "./components/CalendarConnections";
+import { CalendarConnectReturn } from "./components/CalendarConnections";
+import { useCalendarConnections } from "./lib/useCalendarConnect";
+import { showsPrompt } from "./lib/calendarConnections";
+import { NoticeLine } from "./components/NoticeLine";
+import { inviteNotice, overdueWords, type Notice } from "./lib/notices";
 import type { ReturnNotice } from "./lib/calendarConnections";
 import { TimeGrid } from "./components/TimeGrid";
 import { MonthGrid } from "@/components/calendar/MonthGrid";
@@ -91,7 +95,8 @@ import {
 } from "./lib/reminders";
 import { calendarEventsOn } from "@/lib/shell/calendarEventsFlag";
 import { ExternalSheet } from "./components/ExternalSheet";
-import { NewInvites } from "./components/NewInvites";
+import { useNewInvites } from "./components/NewInvites";
+import { whenWords } from "./lib/externalEntries";
 import { useExternalEntries, visibleWindow } from "./lib/useExternalEntries";
 import { runReminderAct } from "@/lib/shell/reminderOpen";
 import { ShellJob } from "@/lib/shell/doJob";
@@ -762,6 +767,47 @@ export function CalendarView() {
     </>
   );
 
+  // The notices above the grid (CAL-UX-3). The order is in `lib/notices.ts`.
+  const invites = useNewInvites({ zone: remZone, served: invitesServed, onChanged: readExternals });
+  const connections = useCalendarConnections().data;
+  const notices: Notice[] = [];
+  const inviteLine = inviteNotice(invites.invites.map((i) => ({ title: i.entry.title, when: whenWords(i.entry, remZone) })));
+  if (inviteLine) notices.push({ id: "invite", ...inviteLine, action: { label: "Answer", onClick: invites.openSheet } });
+  if (overdueCount > 0) {
+    notices.push({ id: "overdue", text: overdueWords(overdueCount), action: { label: "Move to my list", onClick: rollOver } });
+  }
+  if (startupOffered && !startupOpen && !dayClosed) {
+    notices.push({
+      id: "start",
+      text: "Start your day: breathe, review, commit the One Thing.",
+      action: { label: "Begin (5 min)", onClick: () => setStartupOpen(true) },
+      secondary: {
+        label: "Skip",
+        onClick: () => {
+          saveFocusPrefs({ startupDoneOn: dayKey() });
+          setStartupOffered(false);
+        },
+      },
+    });
+  }
+  if (showsPrompt(connections)) {
+    notices.push({
+      id: "connect",
+      text: "Bring your Google or Outlook events into Calendar.",
+      action: {
+        label: "Connect a calendar",
+        onClick: () => {
+          setGuideOpen(false);
+          setSettingsOpen(true);
+        },
+      },
+    });
+  }
+  if (externalNote) notices.push({ id: "note", text: externalNote, action: { label: "Try again", onClick: readExternals } });
+  if (invites.readFailed) {
+    notices.push({ id: "note", text: "Could not read your new invites. Try again in a minute." });
+  }
+
   return (
     <div className="relative isolate flex h-full min-h-0 flex-col bg-background">
       {/* The reader of `?date=&at=` (MD-3a). `useSearchParams` needs a
@@ -821,66 +867,10 @@ export function CalendarView() {
         }}
       />
 
-      {/* CE-10c: offer Connect Google Calendar / Outlook when none is connected. Draws nothing
-          until the gateway says the feature is on. */}
-      <CalendarConnectPrompt
-        onOpenGuide={() => {
-          setGuideOpen(true);
-          setSettingsOpen(true);
-        }}
-      />
-
-      {/* Startup ritual offer — once per local day, dismissible. Habits form
-          around rituals; the banner invites, it never ambushes. */}
-      {startupOffered && !startupOpen && !dayClosed && (
-        <div className="flex items-center gap-2 border-b border-border bg-warning/5 px-4 py-2 text-xs glass:mx-3 glass:mt-2 glass:rounded-xl glass:border-0">
-          <Icon name="Sun" className="h-4 w-4 shrink-0 text-warning" />
-          <span className="min-w-0 flex-1 text-foreground">
-            Start your day — breathe · review · commit the One Thing.
-          </span>
-          <button
-            type="button"
-            onClick={() => setStartupOpen(true)}
-            {...(DESIGN_REFRESH ? { "data-rf-cal-warn": "" } : {})}
-            className="tech-transition shrink-0 rounded-md bg-warning/20 px-2.5 py-1 font-medium text-warning hover:bg-warning/30"
-          >
-            Begin (5 min)
-          </button>
-          <Button variant="text" size="none" radius="keep" layout="" type="button" onClick={() => {
-              saveFocusPrefs({ startupDoneOn: dayKey() });
-              setStartupOffered(false);
-            }} className="shrink-0 rounded-md px-2 py-1">
-            Skip
-          </Button>
-        </div>
-      )}
-
-      <NewInvites zone={remZone} served={invitesServed} onChanged={readExternals} />
-      {externalNote && (
-        <div role="status" className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">
-          {externalNote}
-        </div>
-      )}
-
-      {overdueCount > 0 && (
-        <div className="flex items-center gap-2 border-b border-warning/40 bg-warning/10 px-4 py-2 text-xs glass:mx-3 glass:mt-2 glass:rounded-xl glass:border-0">
-          <Icon name="AlertTriangle" className="h-4 w-4 shrink-0 text-warning" />
-          <span className="min-w-0 flex-1 text-foreground">
-            {overdueCount} unfinished task{overdueCount === 1 ? "" : "s"} from
-            earlier {overdueCount === 1 ? "is" : "are"} still on your calendar.
-          </span>
-          <button
-            type="button"
-            onClick={rollOver}
-            {...(DESIGN_REFRESH ? { "data-rf-cal-warn": "" } : {})}
-            title="Clear their times and move them back to your unscheduled list, so you can re-plan them (drag, or Rebuild my day)."
-            className="tech-transition inline-flex shrink-0 items-center gap-1.5 rounded-md bg-warning/20 px-2.5 py-1 font-medium text-warning hover:bg-warning/30"
-          >
-            <Icon name="RotateCcw" className="h-3.5 w-3.5" />
-            Move to my list
-          </button>
-        </div>
-      )}
+      {/* The one line of notices (CAL-UX-3): the most important notice with its
+          one button, and "N more" for the rest. Fixed height, so the grid stays still. */}
+      <NoticeLine notices={notices} />
+      {invites.sheet}
 
       <div className="flex min-h-0 flex-1">
         <div ref={gridScrollRef} className="min-w-0 flex-1 overflow-auto">

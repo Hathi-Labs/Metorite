@@ -1,8 +1,9 @@
 "use client";
 
 /**
- * The button and the sheet of "New invites" (CE-16d, §8.4 rule 8). Nothing
- * draws with the client flag off or with an empty list.
+ * The sheet of "New invites" (CE-16d, §8.4 rule 8) and its state. The notice
+ * line of the page holds the button (CAL-UX-3). Nothing shows with the client
+ * flag off or with an empty list.
  */
 import { useMemo, useState } from "react";
 
@@ -77,9 +78,12 @@ export function NewInviteList({
   );
 }
 
-/** `served`: the server sends events. Without it the route answers 404, and a
- *  call would leave an error in the console of each member. */
-export function NewInvites({
+/**
+ * The state of the new invites (CE-16d). The notice line shows the count and
+ * opens the sheet. `served`: the server sends events. Without it the route
+ * answers 404, and a call would leave an error in the console of each member.
+ */
+export function useNewInvites({
   zone,
   served,
   onChanged,
@@ -136,42 +140,34 @@ export function NewInvites({
     setError(null);
   }
 
-  if (!label) {
-    // A failed read must not look like "no invites".
-    return on && res.error && res.data === undefined ? (
-      <p className="px-3 pt-1 text-right text-xs text-muted-foreground">
-        Could not read your new invites. Try again in a minute.
-      </p>
+  const sheet =
+    label && open ? (
+      <Modal
+        open
+        onClose={() => {
+          setOpen(false);
+          setError(null);
+        }}
+        size="sm"
+        icon="Mail"
+        title="New invites"
+        description="From senders you do not know. They are not on your calendar."
+      >
+        <NewInviteList
+          invites={invites}
+          zone={zone}
+          busy={busy}
+          error={error}
+          onChoose={(id, choice) => void choose(id, choice)}
+        />
+      </Modal>
     ) : null;
-  }
-  return (
-    <>
-      <div className="flex justify-end px-3 pt-1">
-        <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>
-          {label}
-        </Button>
-      </div>
-      {open && (
-        <Modal
-          open
-          onClose={() => {
-            setOpen(false);
-            setError(null);
-          }}
-          size="sm"
-          icon="Mail"
-          title="New invites"
-          description="From senders you do not know. They are not on your calendar."
-        >
-          <NewInviteList
-            invites={invites}
-            zone={zone}
-            busy={busy}
-            error={error}
-            onChoose={(id, choice) => void choose(id, choice)}
-          />
-        </Modal>
-      )}
-    </>
-  );
+
+  return {
+    invites,
+    /** A failed read must not look like "no invites". */
+    readFailed: on && !label && !!res.error && res.data === undefined,
+    openSheet: () => setOpen(true),
+    sheet,
+  };
 }

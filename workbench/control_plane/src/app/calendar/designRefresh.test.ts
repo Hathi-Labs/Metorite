@@ -30,7 +30,7 @@ const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.met
 /** The gated sites of each mark, per file. A dropped site goes red. */
 const SITES: Record<string, Record<string, number>> = {
   "./page.tsx": { "data-design-refresh": 1 },
-  "./CalendarView.tsx": { "data-rf-cal-date": 1, "data-rf-cal-modes": 1, "data-rf-cal-mode": 1, "data-rf-cal-warn": 2 },
+  "./CalendarView.tsx": { "data-rf-cal-date": 1, "data-rf-cal-modes": 1, "data-rf-cal-mode": 1 },
   "./components/StartupRitual.tsx": { "data-rf-cal-warn": 1 },
   "./components/TimeGrid.tsx": {
     "data-rf-cal-day": 1,
