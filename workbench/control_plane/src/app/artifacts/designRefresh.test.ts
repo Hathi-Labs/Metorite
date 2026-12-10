@@ -162,4 +162,11 @@ describe("the Artifacts page refresh (AROH-8 stage 8c)", () => {
     expect(body).toContain("[data-rf-art-file][data-rf-art-file],");
     expect(body).toContain("[data-rf-art-folder][data-rf-art-folder] {");
   });
+
+  it("floors the small texts that task 5618 measured", () => {
+    // A dropped rule goes red. Each one drew under 12 px at compact density.
+    const css = artifactsBlock();
+    expect(css).toContain(`h3.text-\\[11px\\] {\n  font-size: max(12px, 0.75rem);`);
+    expect(css).toContain(`aside .text-xs.font-semibold {\n  font-size: max(12px, 0.8125rem);`);
+  });
 });

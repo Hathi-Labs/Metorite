@@ -100,6 +100,7 @@ from gateway.routes.email.automation import drafting as dr
 from gateway.routes.email.core import _row_to_message
 from pydantic import ValidationError
 
+from tests.unit._draft_send_lock import draft_lock_answer
 from tests.unit._email_fakes import bind_db
 
 _AGENT = (Path(__file__).resolve().parents[2]
@@ -534,6 +535,8 @@ def route(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     class _Db:
         async def execute(self, *_a: Any, **_kw: Any) -> Any:
+            if (lock := draft_lock_answer(_a[0] if _a else None)) is not None:
+                return lock
             return SimpleNamespace(fetchone=lambda: drow)
 
     @asynccontextmanager
@@ -1075,6 +1078,8 @@ class _SendDb:
     async def execute(self, stmt: Any, params: Any = None) -> Any:
         sql = str(stmt)
         self.sql.append(sql)
+        if (lock := draft_lock_answer(stmt)) is not None:
+            return lock
         if "FROM email_attachments" in sql:
             rows = [SimpleNamespace(**f) for f in self.files]
             return SimpleNamespace(fetchall=lambda: rows)

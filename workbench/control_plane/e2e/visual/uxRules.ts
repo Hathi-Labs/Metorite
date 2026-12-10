@@ -58,6 +58,8 @@ export interface UxNode {
   box?: UxBox;
   /** The layout cut the text with an ellipsis or a line clamp. Browser only. */
   truncated?: boolean;
+  /** The computed padding-left of a field, in px. Browser only. */
+  padLeft?: number;
 }
 
 export type UxChild = UxNode | string;
@@ -292,6 +294,11 @@ export const RAW_TERMS: { term: string; re: RegExp }[] = [
   { term: "slug", re: /\bslugs?\b/i },
   { term: "manifest", re: /\bmanifests?\b/i },
   { term: "« »", re: /[«»]/ },
+  // LCJ-2 (task 5679): the words of the connector dialog and setup page.
+  // MCP and port are right on the MCP pages and the mail form, so the dialog test fences them.
+  { term: "local connector", re: /\blocal connectors?\b/i },
+  { term: "registry name", re: /\bregistry names?\b/i },
+  { term: "pair", re: /\bpair(?:s|ed|ing)?\b(?!\s+of\b)/i },
 ];
 
 export function findRawTerm(text: string): string | null {
@@ -461,6 +468,135 @@ function isReceipt(n: UxNode): boolean {
  */
 export const TOOL_RECEIPT =
   /^(Used|Ran|Called)\s+(?!(the|a|an|your|this|my|our|by|in|out|on|for|to|at|up|with|from|as)\b)[a-z][a-z0-9]*([\s_][a-z0-9]+){1,4}\.?$/;
+
+// ------------------------------------------------------------------ U12 ----
+
+/**
+ * Phrases that speak to a builder or a model, not to a member. They match
+ * whole phrases, so "Door 4" and "Call Asha" pass. Keep the list tight.
+ */
+export const DEVELOPER_PHRASES: RegExp[] = [
+  /\bthe door (refused|rejected|denied|blocked|returned|said)\b/i,
+  /\b(change|fix|adjust|retry|repeat) the call to fit\b/i,
+  /\bread its reason\b/i,
+  /\bthe call (failed|was refused|was rejected|returned)\b/i,
+  /\bbased_on\b/i,
+  /\bpackage[ _]ids?\b/i,
+  /\brefresh the page and (type|say|send) ["“']?continue\b/i,
+  /\b(type|say|send) ["“']continue["”']/i,
+];
+
+/** The first developer phrase in the text, or null. */
+export function findDeveloperWords(text: string): string | null {
+  for (const re of DEVELOPER_PHRASES) {
+    const m = re.exec(text);
+    if (m) return m[0];
+  }
+  return null;
+}
+
+// ------------------------------------------------------------------ U13 ----
+
+const FIELD_TAGS = new Set(["input", "textarea", "select"]);
+
+/** Visit each element, input and svg included. Only an opt-out or a hidden part is skipped. */
+function walkAll(root: UxNode, visit: (n: UxNode, path: UxNode[]) => void): void {
+  const go = (n: UxNode, path: UxNode[]) => {
+    if ("data-ux-ignore" in n.attrs || "hidden" in n.attrs || n.attrs["aria-hidden"] === "true" && !isIconNode(n)) return;
+    visit(n, path);
+    const next = [...path, n];
+    for (const c of n.children) if (typeof c !== "string") go(c, next);
+  };
+  go(root, []);
+}
+
+const classes = (n: UxNode) => (n.attrs.class ?? "").split(/\s+/).filter(Boolean);
+const isIconNode = (n: UxNode) => n.tag === "svg" || "data-icon" in n.attrs;
+
+/** A field class that gives 1.75rem or more of left padding: pl-7, ps-8, px-10, pl-[2rem]. */
+function hasIconRoom(cls: string[]): boolean {
+  return cls.some((c) => {
+    const m = /^(?:[a-z]+:)*(?:pl|ps|px)-(\d+(?:\.\d+)?|\[.+\])$/.exec(c);
+    if (!m) return false;
+    return m[1].startsWith("[") || parseFloat(m[1]) >= 7;
+  });
+}
+
+/**
+ * U13's decision on the markup: an absolute icon with a `left-*` class sits in
+ * a wrapper beside a field, and the field has no class that gives it icon room.
+ */
+function iconOverFieldFindings(snap: UxSnapshot, rule: Pick<UxRule, "id" | "rank">): UxFinding[] {
+  const out: UxFinding[] = [];
+  walkAll(snap.root, (wrap, path) => {
+    if (!classes(wrap).some((c) => /^(relative|absolute|fixed|sticky)$/.test(c))) return;
+    const kids = wrap.children.filter((c): c is UxNode => typeof c !== "string");
+    // A field and an icon are children of the wrapper, or one level down.
+    const flat = kids.flatMap((k) => (k.tag === "label" || k.tag === "div" || k.tag === "span" ? [k, ...k.children.filter((c): c is UxNode => typeof c !== "string")] : [k]));
+    const fields = flat.filter((k) => FIELD_TAGS.has(k.tag));
+    const icons = flat.filter((k) => {
+      const c = classes(k);
+      return isIconNode(k) && c.includes("absolute") && c.some((x) => /^(?:[a-z]+:)*left-/.test(x));
+    });
+    if (!fields.length || !icons.length) return;
+    for (const f of fields) {
+      const cls = classes(f);
+      let covered: boolean;
+      const icon = icons[0];
+      if (f.box && icon.box && f.padLeft !== undefined) covered = icon.box.x + icon.box.width - f.box.x > f.padLeft + 1;
+      else covered = !hasIconRoom(cls);
+      if (covered)
+        out.push({
+          rule: rule.id,
+          rank: rule.rank,
+          message: "An icon sits over the text of the field. Give the field left padding of 2rem (pl-8) or more.",
+          evidence: cut(`${f.tag} class="${cls.join(" ")}"`),
+          where: pathOf(path, f),
+        });
+    }
+  });
+  return out;
+}
+
+// ------------------------------------------------------------------ U14 ----
+
+/** A class that makes the container a row (or a grid) at some width. */
+const ROW_RULE = /^(?:(?:sm|md|lg|xl|2xl):)?(?:flex-row|grid-cols-\d+)$/;
+
+/**
+ * U14's decision on the markup: a container with `flex-col`, a nav sidebar
+ * (a `nav` or `aside`, or `data-ux="sidebar"`) and a main as direct children,
+ * and no class that turns the container into a row at a breakpoint.
+ * A browser snapshot has boxes. Then a sidebar that sits above the main, with
+ * both overlapping across the width, at a width of 768 or more, fails.
+ */
+function sidebarStackFindings(snap: UxSnapshot, rule: Pick<UxRule, "id" | "rank">): UxFinding[] {
+  const out: UxFinding[] = [];
+  walk(snap.root, (n, path) => {
+    const kids = elementKids(n);
+    const side = kids.find((k) => k.tag === "aside" || k.tag === "nav" || k.attrs["data-ux"] === "sidebar");
+    const main = kids.find((k) => k.tag === "main" || k.attrs.role === "main" || k.attrs["data-ux"] === "main");
+    if (!side || !main) return;
+    let stacked: boolean;
+    const w = snap.viewport?.width;
+    if (side.box && main.box && w !== undefined) {
+      const overlapX = Math.min(side.box.x + side.box.width, main.box.x + main.box.width) - Math.max(side.box.x, main.box.x);
+      stacked = w >= 768 && side.box.y + side.box.height <= main.box.y + 1 && overlapX > Math.min(side.box.width, main.box.width) * 0.5 && side.box.width < w * 0.6;
+    } else {
+      const cls = classes(n);
+      stacked = cls.includes("flex-col") && !cls.some((c) => ROW_RULE.test(c));
+    }
+    if (stacked)
+      out.push({
+        rule: rule.id,
+        rank: rule.rank,
+        message: "The sidebar of pages sits above the page. At a desktop width, put it beside the page.",
+        evidence: cut(`${n.tag} class="${classes(n).join(" ")}"`),
+        where: pathOf(path, n),
+      });
+  });
+  return out;
+}
 
 // ---------------------------------------------------------------- the rules --
 
@@ -643,6 +779,33 @@ export const UX_RULES: UxRule[] = [
     rank: "P1",
     check(snap) {
       return eachOwnText(snap, this, (t) => (TOOL_RECEIPT.test(t) ? t : null), (hit) => `"${hit}" names a tool. Say what the step did.`);
+    },
+  },
+  {
+    id: "U12",
+    title: "No developer words in member text",
+    source: "complaint 2026-12-08, developer text in a draft app page",
+    rank: "P1",
+    check(snap) {
+      return eachOwnText(snap, this, findDeveloperWords, (hit) => `"${hit}" is a note for a builder or a model. Tell the member what happened and what to do.`);
+    },
+  },
+  {
+    id: "U13",
+    title: "An icon does not cover the text of a field",
+    source: "complaint 2026-12-08, the search icon over the word Search",
+    rank: "P1",
+    check(snap) {
+      return iconOverFieldFindings(snap, this);
+    },
+  },
+  {
+    id: "U14",
+    title: "The sidebar of pages sits beside the page at a desktop width",
+    source: "complaint 2026-12-08, the side panel above the page",
+    rank: "P2",
+    check(snap) {
+      return sidebarStackFindings(snap, this);
     },
   },
 ];

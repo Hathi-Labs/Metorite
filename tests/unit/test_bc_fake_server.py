@@ -108,3 +108,36 @@ def test_an_odata_service_that_is_not_published_is_404(fake):
     ok = _get(fake, f"/{INSTANCE}/ODataV4/{name}/CustomerLedgerEntries")
     assert ok.status_code == 200 and len(ok.json()["value"]) == 3
     assert _get(fake, f"/{INSTANCE}/ODataV4/{name}/VendorLedgerEntries").status_code == 404
+
+
+# -- BC-OP-3: the entities of the read tools ------------------------------------
+
+
+def test_each_api_entity_of_the_tools_answers_rows(fake):
+    from tests.unit.bc_fake_server import API_ENTITIES
+
+    for entity in API_ENTITIES:
+        answer = _get(fake, f"/{INSTANCE}/api/v2.0/companies({FIRST})/{entity}")
+        assert answer.status_code == 200, entity
+        assert answer.json()["value"], entity
+    # An entity that the fake does not hold is 404, as on BC.
+    path = f"/{INSTANCE}/api/v2.0/companies({FIRST})/agedAccountsReceivables"
+    assert _get(fake, path).status_code == 404
+
+
+def test_trial_balances_answer_the_newest_snapshot_on_or_before_the_date(fake):
+    base = f"/{INSTANCE}/api/v2.0/companies({FIRST})/trialBalances?$filter="
+    for op in ("eq", "le"):
+        rows = _get(fake, base + f"dateFilter%20{op}%202026-05-31").json()["value"]
+        assert {r["number"] for r in rows} == {"13100", "40100"}, op
+        assert {r["dateFilter"] for r in rows} == {"2026-05-31"}
+    rows = _get(fake, base + "dateFilter%20le%202026-03-31").json()["value"]
+    assert rows == []
+
+
+def test_the_vendor_ledger_service_answers_when_published(fake):
+    name = "Company('SYNTHETIC%20Kay%27%27s%20Stores%20%26%20Co')"
+    assert _get(fake, f"/{INSTANCE}/ODataV4/{name}/VendorLedgerEntries").status_code == 404
+    fake.services.add("VendorLedgerEntries")
+    answer = _get(fake, f"/{INSTANCE}/ODataV4/{name}/VendorLedgerEntries")
+    assert answer.status_code == 200 and len(answer.json()["value"]) == 3

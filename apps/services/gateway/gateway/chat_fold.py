@@ -25,6 +25,8 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_llm.message_hygiene import strip_placeholder_lines
+from acb_skills.step_narration import EVENT as STEP_NARRATION_EVENT
+from acb_skills.step_narration import strip_step_lines
 
 _log = get_logger("gateway.chat_fold")
 
@@ -34,8 +36,11 @@ _PROGRESS_MAX = 20  # mirror route.ts progressLines cap
 #: (AO-3), so the fold saves none. ``ai.route`` is
 #: ``acb_skills.tier_policy.ROUTE_EVENT``. The browser's twin is
 #: ``checkpointIsEmpty`` in ``lib/assistantCheckpoint.ts``. Fence:
-#: ``tests/unit/test_chat_ai_unavailable.py``.
-LABEL_EVENTS = frozenset({"ai.route"})
+#: ``tests/unit/test_chat_ai_unavailable.py``. ``step_narration`` is
+#: ``acb_skills.step_narration.EVENT`` (task 5843). The row keeps it, so a
+#: reload folds the step lines into the trail as the live chat did, and the
+#: row keeps every segment as it is. Fence: ``tests/unit/test_step_narration.py``.
+LABEL_EVENTS = frozenset({"ai.route", "step_narration"})
 
 
 # ── Fold helpers (ports of lib/chatStream.ts) ────────────────────────────────
@@ -378,6 +383,12 @@ def fold_run_events(events: list[dict[str, Any]]) -> dict[str, Any] | None:
                         reasoning_blocks[i] = ""
                         break
             content = _joined
+            # Task 5843: a run with the step-line label keeps its marked step
+            # lines in `segments` only. The flat `content` (Copy, the chat
+            # list, the memory text) holds the answer. A run with no label
+            # keeps the bytes of before. The twin is route.ts.
+            if any(e["name"] == STEP_NARRATION_EVENT for e in custom_events):
+                content = strip_step_lines(content)
 
     # Safety net (task 1787): litellm's empty-text placeholder never reaches
     # the stored row, even if it got past the stream filter.

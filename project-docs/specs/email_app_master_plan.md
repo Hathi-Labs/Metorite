@@ -1,5 +1,13 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-08, the default rules run by default (task 5636, D-EM-75, §12.3.13.7).** Owner 2026-12-08: "Have the default rules run by default." Built on branch `mailrules-5636`, not merged. Dark behind `EMAIL_DEFAULT_RULES_ORGS` (empty). Migration 656 adds `email_accounts.preset_rules_seeded_at`. For a listed org, a mailbox gets the preset rules once after its first sync, and a Gmail mailbox with no settings row reads Auto-run ON. `scripts/seed_default_email_rules.py` seeds the mailboxes with no rules (a dry run by default, `--apply` writes). Fences: `tests/unit/test_email_default_rules.py` and its `_r8` half.
+
+> **Dated 2026-12-08, a Send on a parked email card sends on the first press, once (task 5642, Rung 0, §18.9.2).** Built on branch `r0-5642-card-send-once`, not merged. No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on, and a new-mail card also needs `EMAIL_EDIT_CARD_ORGS`. The claim of the card's ask row is one Postgres statement, so two presses send once. The record of a reply card and of a new-mail card now lives as long as its ask row. Fences: `tests/unit/test_late_card_send.py`, `tests/unit/test_late_card_send_r8.py` (R8) and `src/lib/cardSend.test.ts`.
+
+> **Dated 2026-12-07, the chat mail card shows the formatted mail, and a send carries a text part with no marks (task 5536).** Built on branch `rsa-5536-mail-format`, not merged. No flag. The text part of a body with real structure has no Markdown marks, and a held run sends it. IMAP and SMTP send a mail with HTML as `multipart/alternative`.
+
+> **Task 5536, the card.** `POST /email/markdown/preview` draws the card preview with the send converter. The card opens on the preview, and "Edit text" opens a toolbar and the text box. A card form carries `held` for a held run. Drafts keep the Markdown (task 5537). Fences: `tests/unit/test_email_markdown_mail.py`, `test_imap_multipart_body.py`, `test_email_markdown_preview.py`, `src/lib/mailBody.test.ts`.
+
 > **Dated 2026-12-07, the health check covers the Zoho Books dataset store (DIG-6c, task 5480, §24.2d).** Built on branch `dig6c-books-5480`, not merged. Dark behind `ZOHO_BOOKS_HEALTH_ORGS` (off). The `zoho_books` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Its rows are the fetched rows of DATA-2a (task 5408). Books has five classes, each `log`, and no migration. The five reads live in `gateway/datasets/store.py`, the one module that names the dataset tables. Fence: `tests/unit/test_zoho_books_health_r8.py` (R8). `PENDING` of the coverage fence is now empty.
 
 > **Dated 2026-12-06, the health check covers the Salesforce store (DIG-6d, task 5257, §24.2c).** Built on branch `dig6c-books`, not merged. Dark behind `SALESFORCE_HEALTH_ORGS` (off). The `salesforce` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Salesforce has five classes, each `log`, and no migration. Fence: `tests/unit/test_salesforce_health_r8.py` (R8). Zoho Books keeps no rows today, so it stays in the `PENDING` list of the coverage fence until DATA-2a (task 5398).
@@ -868,7 +876,7 @@ or API client to create a pattern by hand.
 | **D-EM-12** | **The import goes from the newest mail to the oldest, across all folders.** When the storage limit stops it, the newest mail is present and the gap is at the old end. (Owner, 2026-10-02.) |
 | **D-EM-13** | **A sync after a pause continues from the last sync point.** A pause is sync turned off, a token that failed, or a reconnect. The next sync gets the mail since the last sync point. It does not import the range again. (Owner, 2026-10-02.) |
 | **D-EM-14** | **Each mailbox has a storage limit of 500 MB.** The meter measures the copy that Metorite keeps: message rows, bodies, attachment records and embeddings. At the limit, the import stops going back, and Metorite asks the member to remove older mail from Metorite. A removal deletes the copy in Metorite only. Metorite never deletes or changes mail in the Outlook mailbox of the member. (Owner, 2026-10-02. The answers to three checks follow this table.) **Amended 2026-11-04 (owner): the limit is 2 GB (2,048 MB) for each mailbox.** |
-| **D-EM-15** | **After the import, Metorite asks the member to set up AI rules.** The rules then run over the imported mail and give insights. The step offers no model choice, because EM-T5b moves the rules to the `decide` tier. Reply drafting is a separate step that the member turns on (D-EM-6). (Owner, 2026-10-02.) |
+| **D-EM-15** | **After the import, Metorite asks the member to set up AI rules.** The rules then run over the imported mail and give insights. The step offers no model choice, because EM-T5b moves the rules to the `decide` tier. Reply drafting is a separate step that the member turns on (D-EM-6). (Owner, 2026-10-02.) **Amended by D-EM-75 (owner, 2026-12-08):** where `EMAIL_DEFAULT_RULES_ORGS` lists the org, the mailbox already has the preset rules when the step opens. "Use the recommended rules" then adds nothing new, and "Skip for now" keeps the presets. The member deletes or turns off a rule in AI Settings. |
 | **D-EM-16** | **A short guided setup takes the member through each stage.** The stages are connect, the range, the import, the storage notice when it applies, AI rules, and done. The import shows real progress: the count of messages, an estimate of the total and the phase. A spinner alone is not progress. (Owner, 2026-10-02.) |
 | **D-EM-62** | **Build the cheaper triage decisions of EM-T16, dark, in the order PR-0 to PR-D** (owner, 2026-10-09). After PR-C merges, `email.cold_check` and `email.sender_pin` go to `on`. Two questions stay open for the owner. The record follows this table, and §10.4.17 holds the build. |
 | **D-EM-63** | **The AI context of a conversation is chosen, not cut** (owner directive, 2026-10-12). A draft considers the whole conversation. It loads the target in full, an index of every message, and the earlier bodies that `decide` chooses. A body is never cut in silence. Drafting and analysis never hang: each wait has a bound, and a failure degrades to a fixed fallback. The same selector serves insights across inboxes. §17 holds the build (EM-T17). |
@@ -14684,7 +14692,7 @@ connect is the precedent (`src/app/whatsapp/connect/page.tsx:340`), and
 | PR-G2 | **EM-G11b** — one set of Gmail scopes. ✅ Merged #1001 (2026-10-14) | 2 | 🟢 AGENT-SAFE | M, about 350 | §12.3.13.5 |
 | PR-G3 | **EM-G11c1** — a card for each chat write. ✅ Merged #1019 (2026-10-14) | 3 | 🟢 AGENT-SAFE · security review | M, about 550 | §12.3.13.6 |
 | PR-G3b | **EM-G11c1b** — cards in the email chat pane (Q-GM-14, owner answer 2026-10-14). ✅ Merged #1030 (2026-10-15). A browser spec proves the pane shows cards. In the pane and the Chat app, a saved draft card starts saved. On the D99 path a delegated `draft_reply` shows no draft card (§12.3.13.6b). The interim text names no chat | 3 | 🟢 AGENT-SAFE · one review round · visual review | S, about 150 | §12.3.13.6b |
-| PR-G4 | **EM-G11c2** — no background write without a member choice. 🔨 Built NARROWED, not merged (2026-10-15, branch `gmail-bg-writes`). Owner decision 2026-11-08 (task 2267): ON by default in setup, and a notice for existing Gmail mailboxes, built on branch `mt-b9f7225f-gmail-autorun-default`. Task 2305: only the member's own Auto-run act records a choice (`auto_run_chosen_at`, migration 390), built on branch `mt-9c4b68a8-auto-run-chosen-at` | 3 | 🟢 AGENT-SAFE · R8 · live for Outlook | M, about 500 | §12.3.13.7 |
+| PR-G4 | **EM-G11c2** — no background write without a member choice. 🔨 Built NARROWED, not merged (2026-10-15, branch `gmail-bg-writes`). Owner decision 2026-11-08 (task 2267): ON by default in setup, and a notice for existing Gmail mailboxes, built on branch `mt-b9f7225f-gmail-autorun-default`. Task 2305: only the member's own Auto-run act records a choice (`auto_run_chosen_at`, migration 390), built on branch `mt-9c4b68a8-auto-run-chosen-at`. Owner 2026-12-08 (task 5636, D-EM-75): the default rules run by default, behind `EMAIL_DEFAULT_RULES_ORGS` | 3 | 🟢 AGENT-SAFE · R8 · live for Outlook | M, about 500 | §12.3.13.7 |
 | PR-G5 | **EM-G11d** — UMCC: one frame, fewer tools, an eval set. ✅ Merged NARROWED #1060 (2026-10-16) | 4 | 🟢 AGENT-SAFE · security review | L, about 600 | §12.3.13.8 |
 | PR-G6 | **EM-G11e** — UMCC: the detector, dark | 4 | 🟢 AGENT-SAFE build. 🔴 OWNER-GATE for the vendor and the API (Q-GM-9). 🔴 `enforcement-flip` for `EMAIL_INJECTION_SCAN` | M, about 450 | §12.3.13.8 |
 | PR-G7 | **EM-G11f1** — one mailbox teardown, with the revoke and the filters. ✅ Merged NARROWED #1006 (2026-10-14) | 6 | 🟢 AGENT-SAFE · security review · R8 | M, about 550 | §12.3.13.9 |
@@ -15492,10 +15500,67 @@ Three points bind.
    missing row is ON for them. A failed save says that nothing changed and to press "Turn on" again.
 3. **Unchanged.** `rules.auto_run_on` and `AUTO_RUN_OFF_WITHOUT_ROW` stay. A Gmail mailbox with no
    stored choice still makes no background write. That is the Google-review promise of this slice.
+   **Reversed by the owner on 2026-12-08 (task 5636, D-EM-75), behind `EMAIL_DEFAULT_RULES_ORGS`.**
+   See "The default rules run by default" below.
 
 `GET /email/assistant/settings` gives the new read-only field `auto_run_chosen`. The PUT ignores
 it. Task 2305 corrects its rule below. Fences: `tests/unit/test_email_auto_draft_defaults.py` and
 `autoRunNotice.test.ts`.
+
+**The default rules run by default (owner 2026-12-08, task 5636, D-EM-75).** The owner said: "The
+default rule should be run. Have the default rules run by default." Dark behind
+`EMAIL_DEFAULT_RULES_ORGS` (empty, reloadable). With the flag off, nothing below changes. For a
+listed org, six points bind.
+
+1. **The seed at connect.** The rule hook of a sync cycle (`scheduler_hooks.auto_run_rules_for_account`)
+   calls `rules.seed_default_rules_once` first. It acts when the first sync is done
+   (`initial_sync_done`) and the mailbox has no seed mark. A quiet mailbox seeds at its next new mail.
+2. **Once.** `rules.seed_presets_once` is the one writer of `email_accounts.preset_rules_seeded_at`
+   (migration 656). It claims the row with `UPDATE ... WHERE preset_rules_seeded_at IS NULL
+   RETURNING`, so the loop, the webhook and a manual sync seed one set. A mailbox with any rule gets
+   the mark only. A mailbox with no rule and a rule run in `email_executed_rules` also gets the mark
+   only, because its member emptied it before the mark existed. A removal of old mail at the storage
+   limit deletes the log rows of that mail, so such a mailbox can lose this signal. A member who
+   deletes the rules after the mark never gets them again.
+3. **One seeder.** The seed is `_seed_preset_rules(skip_existing=True)`, the seeder of "Add defaults".
+   D-EM-6 holds: the Needs Reply preset gets DRAFT_EMAIL only when the member turned on reply drafts.
+   Each insert uses `ON CONFLICT (account_id, name) DO NOTHING`. So the seed and "Add defaults" can
+   run at the same time, and neither fails.
+4. **Auto-run ON for every provider.** `rules.auto_run_on` reads a missing settings row as ON for
+   Gmail too. A stored row gives its stored value, with or without a stamp. So a member's OFF stays
+   OFF, also an OFF from before migration 390. The notice of point 2 above hides when the GET
+   answers `auto_run: true`.
+   **The one-way edge (review round 2).** Each client spreads the GET body into the PUT. So a save
+   while the flag is on stores what the read gives, ON, as main does for Outlook. The PUT answer,
+   the stored row and the GET then agree. An empty flag stops new seeds, but that stored ON stays.
+   **Before the flip**, the operator keeps the ids of the Gmail rows that already hold an ON with
+   no stamp. A member chose that ON before migration 390, or before the stamp of task 2305:
+   `SELECT s.account_id FROM email_assistant_settings s JOIN email_accounts a ON a.id =
+   s.account_id WHERE a.provider = 'gmail' AND s.auto_run AND s.auto_run_chosen_at IS NULL`.
+   To undo the edge, the operator clears the rows that a save wrote after the flip with no stamp,
+   and leaves out the kept ids. A background job (`drafting._maybe_refresh_learned_style`) also
+   moves `updated_at`, so the date alone does not find a member's choice:
+   `UPDATE email_assistant_settings s SET auto_run = false FROM email_accounts a WHERE
+   a.id = s.account_id AND a.provider = 'gmail' AND s.auto_run AND s.auto_run_chosen_at IS NULL
+   AND s.updated_at >= '<flip time>' AND s.account_id <> ALL('<kept ids>'::uuid[])`.
+5. **New mail only.** The automatic rule run acts on mail received after the first enabled rule, and
+   never on history (`runner._NEW_MAIL_ONLY`, D-EM-74). So the seeded rules do not touch the
+   imported mail. ⚠️ The cleanup sweep of each sync cycle (`cleanup.sweep_uncategorized`,
+   `obey_auto_run=True`) has no new-mail floor. It skips history, and it labels up to 100 messages
+   of the imported window in each cycle by sender evidence. The Reply Zero backfill also writes
+   status labels on the imported window, and it skips history. With Auto-run ON for Gmail, a Gmail
+   mailbox of a listed org gets both, as Outlook and IMAP already do.
+6. **The backfill.** `scripts/seed_default_email_rules.py` seeds each mailbox with zero rules and no
+   mark, through `seed_presets_once`. It is a dry run by default, and `--apply` writes. It skips an
+   org that the flag does not list, and it has no option to seed one. It runs no rule and never starts
+   "Process past emails". It prints the mailbox id, the org, the provider, the rule count and the
+   Auto-run read, and no address.
+
+The flip of `EMAIL_DEFAULT_RULES_ORGS` is OWNER-GATE (`enforcement-flip`): it starts automatic
+writes in members' mailboxes. An empty flag stops each new seed, and a Gmail mailbox with no row
+reads OFF again. The rules that a seed made stay, as rules from "Add defaults" do. A stored ON
+from a save under the flag stays too (point 4). Fences: `tests/unit/test_email_default_rules.py` and
+`tests/unit/test_email_default_rules_r8.py` (R8).
 
 **Only the member's own act records a choice (task 2305, 2026-11-09).** Each client spreads the GET
 body into the PUT. So a save of the signature, or of any switch, on a Gmail mailbox with no row
@@ -18945,6 +19010,7 @@ owner's, except where a row says "agent decision".
 | **D-EM-60** | **A second mailbox goes through the same flow, plus one choice.** The member copies the rules of a mailbox that they pick, or sets up new rules. The copy keeps each folder and label name. The answer names each name that the new mailbox does not hold, and the provider makes it on first use. (Owner, 2026-10-07. The rule for a missing name is an agent decision.) |
 | **D-EM-73** | **Background work that changes a mailbox shows in the sync banner.** It extends D-EM-58 from a sync to a run of the rules over older mail (EM-S11), and then to the cleaner sweep (EM-S11b). One row for each mailbox. The end is honest: done, failed or stopped, and never "done" for a run that a restart ended. A test run shows no row. (Owner, 2026-11-14, task 3165.) |
 | **D-EM-74** | **A member can extend the window of a mailbox after the connect.** This holds for Gmail, Outlook and IMAP. The extension only moves the start earlier. The bound of 24 months of D-EM-56 stays. The imported history gets no rules and no Insights unless the member starts them, which amends D-EM-50 for that mail. It adds a preset of 24 months to the choices of D-EM-54. The dialog shows no estimate until HIST-1, which amends D-EM-57 for that time. (Owner, 2026-12-05, epic 5260. The history predicate and the amendments of D-EM-54 and D-EM-57 are agent decisions.) §14.4.5b holds the design. |
+| **D-EM-75** | **The default rules run by default.** A mailbox gets the preset rules once, after its first sync, with no member act. Auto-run reads ON for a mailbox with no settings row for every provider, Gmail too. A stored choice still wins, so a member's OFF stays OFF. A member who deletes the rules never gets them again. The seeded rules act only on mail that arrives after the seed, and never on history (D-EM-74). Reply drafting stays OFF until the member turns it on (D-EM-6). This reverses point 3 of the decision of 2026-11-08 (task 2267) and amends D-EM-15. (Owner, 2026-12-08, task 5636. The one-time mark and the flag are agent decisions.) §12.3.13.7 holds the design. |
 
 ### 14.4 The design
 
@@ -19336,7 +19402,8 @@ The history run also marks no calendar invite and runs no label learner. Search 
 | Slice | Task | Tier | Builds without | Acceptance |
 |---|---|---|---|---|
 | **HIST-2** | 5263 · ✅ MERGED 2026-12-06, `9862e4d1c9` | HIGH, migration, R8, dark behind `EMAIL_HISTORY_EXTEND` | HIST-3. It needs migration 632 of HIST-1, and no other part of HIST-1. It uses `CEILING_DAYS` as the bound | The extend act, the Stop route, the history run, the sweep floor and the history predicate, as above, for Gmail, Outlook and IMAP. The migration adds `history_before` and `history_set_at`, each NULL (R6, number at build time, R1). It reuses `window_chosen_at` of HIST-1. *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 was built first.* |
-| **HIST-2b** | 5363 · 🔨 BUILT 2026-12-06, branch `hist2b`, not merged | HIGH, R8, no migration, under the same flag | HIST-3 | Each automatic consumer of the table above skips history through `history_sql`, and each member path reaches it. The extend owner proof is built once. "HIST-2b as built" holds the decisions |
+| **HIST-2b** | 5363 · ✅ MERGED as `834da0bb04` (#3919) | HIGH, R8, no migration, under the same flag | HIST-3 | Each automatic consumer of the table above skips history through `history_sql`, and each member path reaches it. The extend owner proof is built once. "HIST-2b as built" holds the decisions |
+| **HIST-2c** | 5400 · ✅ MERGED 2026-12-08, `b3ea6e6a62` (#4073) | STANDARD, R8, no migration, under the same flag | HIST-3 | The follow-up scan skips a thread whose latest message is history. A second extend after a Stop with no point reached keeps the first mark. See "HIST-2c as built" |
 | **HIST-3** | 5264 · ✅ MERGED 2026-12-06, `91820e42fc`. Chat tools: 5383 (HIST-3b) 🔨 BUILT, branch `hist3b`, not merged | UI, captures, the same flag | HIST-1. It needs HIST-2 | Both doors open one dialog, up to 6 months. The banner shows the count and Stop. Captures in light mode, at compact density and on a phone |
 | **HIST-1** | 5262 · ✅ MERGED 2026-12-05, `1c42641eed` | HIGH, migration, R8, behind `EMAIL_SYNC_WINDOW_CHOICE` | HIST-3. It owns the migration of `window_chosen_at` | A start of 12 or 24 months works when `html_tier.hot_only()` is true, else 409. The IMAP import passes `max_days` and no longer clamps at 180 days. The estimate route answers as EM-S7 says. The dialog choices of 12 and 24 months and the counts go to HIST-3, because no dialog exists yet (task 5262) |
 | **Demo** | 5265 | The rung demo | — | On production, a member extends one mailbox, sees the count, presses Stop, extends again, and the run ends at the date |
@@ -19389,6 +19456,14 @@ A flip of `EMAIL_SYNC_WINDOW_CHOICE` stays Flip C, which is owner only.
   - H2b-M6 drops `history_sql` from `auto_lead._CANDIDATE_WHERE`. `test_auto_lead_skips_history` and `test_a_history_mail_makes_no_lead` fail.
   - H2b-M7 drops `automatic=True` from the sync hook. `test_the_sync_hook_marks_its_runs_automatic` fails.
   - H2b-M8 gives `extend_window` the old check that builds the text again. `test_a_flag_reload_between_two_builds_answers_no_500` fails.
+
+**HIST-2c as built (agent decisions, 2026-12-08, task 5400).** The Opus review of HIST-2b found two gaps.
+
+- **The follow-up scan skips history.** `followups._maybe_send_follow_up_reminders` reads `email_thread_status` and joins the latest message as `em`. It adds `AND NOT history_sql("em")`. So the sync loop labels no history thread "Follow-up" and drafts no nudge for it. A thread with no message row is not history, and the scan only marks it. `_HISTORY_CONSUMERS` in `test_email_history_extend.py` lists the scan.
+- **A second extend keeps the first mark.** A row with `import_since` NULL extends, and a Stop ends the run before its first batch. Then the row has no start again. A later extend read the watermark of the sweep, which had moved on, and `GREATEST` moved `history_before` up to it. `history_set_at` stayed. So each row that the sweep stored between the two extends became history. Now a row with `import_since` NULL that has a mark keeps it. A removal (`storage.advance_import_since`) leaves a start that is not NULL, so it still moves the mark up (`test_extend_writes_one_update_and_keeps_history_marks`).
+- **Item 3a was already closed.** `OwnerProof._key` has `init=False`, and `test_email_history_extend.py` copies a proof with `dataclasses.replace` and sees the refusal.
+- **Item 3b stays open.** A history row with NULL `received_at` is not history. A change to the one predicate would also mark new mail with a bad date as history. That needs a decision of its own.
+- **Fences (R8).** `tests/unit/test_email_history_followups_r8.py`. Without the follow-up change, `test_follow_up_scan_skips_history_threads` fails. Without the extend change, `test_second_extend_of_a_row_with_no_start_keeps_the_first_mark` fails.
 
 **The session budget of the history run (task 5595, rung 0, BUILT 2026-12-08, branch `mail-pool-5595`, not merged).** On 2026-12-07 production logged `EMAXCONNSESSION` 41 times between 07:00 and 12:59 UTC. In that window, the first history run read 55,843 mails. The session pooler allows 15 clients (`TestThePoolCeilingFitsThePoolerInFront`).
 
@@ -21909,15 +21984,137 @@ Save made an orphan draft.
 - A card made before this release has a record with no time, no flag and no draft id. Its
   act checks nothing and sends as before. The record expires after about one hour, so this
   gap closes.
-- A record expires after 3700 seconds, and a card waits 3600 seconds. A late answer, for
+- ~~A record expires after 3700 seconds, and a card waits 3600 seconds. A late answer, for
   example to a parked card, meets no record. Its act then checks nothing, as for a card
-  made before this release, and its draft can still be in Drafts.
+  made before this release, and its draft can still be in Drafts.~~ Closed by §18.9.2
+  (task 5642): the record lives as long as the ask row, and a late act with no record
+  sends nothing.
 - A draft write with an unknown outcome stops that card. A new card works only after the
   fault is gone. A lasting fault, such as a provider that times out each time, stops each
   new card too.
 
 **Fences.** `tests/unit/test_reply_card_left_drafts.py`, its R8 half
 `tests/unit/test_reply_card_left_drafts_r8.py`, and `src/lib/replyCardLeft.test.ts`.
+
+#### 18.9.2 Send on a card that parked: the mail goes once (2026-12-08, task 5642, Rung 0)
+
+**Status:** 🔨 BUILT on branch `r0-5642-card-send-once`, not merged (Metorite task 5642).
+No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on. A new-mail card
+also needs `EMAIL_EDIT_CARD_ORGS`, as its act does.
+
+**The defect.** A card waits 600 seconds. Then its run parks and ends. A Send on the
+parked card found no run, so `respond-input` answered the 409 `run_restarted`. The
+browser sent the answer as a chat message, and the next run drew a new card. The first
+press sent nothing, and the old card read "Approved". The RESUME path of
+`chat_run_continuity.md` §4.12 takes a bare `APPROVE` only, so it never took a form answer.
+
+**The decisions it rests on.**
+
+- **D-RES-1** (`chat_run_continuity.md` §4.12.8, owner 2026-11-14). A tap on a parked card
+  is the member's consent at the time of the tap, for the life of the row.
+- **D-RES-2** (same table). It kept a reply form on the resend path. The owner's design
+  call on task 5642 (2026-12-08) amends it for the reply card and the new-mail card only.
+  A Send of either acts on the old card with no model. A held card, a rows card, a
+  forward and a draft card keep D-RES-2.
+- **D-RES-6** (same table). A parked card looks the same as a live wait, so its Send
+  must act the same way.
+- **HRD-16** (owner decision 2026-11-23). A repeat of an answer that a card already took
+  acts on nothing, and the browser sends nothing again.
+- **HRD-22b** (`chat_run_continuity.md` S2 item 8). An approved twin of a parked card
+  stops a late act (`late_approve.twin_ran`).
+- **D15** (`work_plan.md` §3). The tenant is a row under FORCE RLS. Each read and the
+  claim run in the session's org, and R5 binds the new Redis marks.
+- **D211** (`work_plan.md` §3). This is a Rung 0 fix: a live feature that sent nothing on
+  the first press.
+
+**The rules.**
+
+1. **The late act.** `POST /agent/respond-input` calls `late_card.act_parked_card` for a
+   reply answer or a new-mail answer that no run took. The call comes after
+   `_resume_from_row` and before `_late_answer_from_row`. It acts on the old card with no
+   model, through the one act of the card (`act_new_mail`, `act_reply_card`). No second
+   send path exists.
+2. **Exactly once.** The claim is `pending_ask.move_ask`, one Postgres statement. It moves
+   the ask row from waiting to `answered`. Two presses race on the row lock, and exactly
+   one gets the row back. The loser never takes the card record. The winner's act takes
+   the record with `GETDEL`, and only then calls the provider.
+3. **The checks before the claim.** The answer parses as a reply or a new-mail answer. No
+   mark of an earlier press exists. The ask row waits in the session's tenant, for the
+   session's member, in the request's thread, with kind `confirmation`. An `open` row
+   needs a dead or an idle run, as for a late answer. A held new-mail card (§21) keeps
+   the old path, because `held_card_act` is its act: a `held-card` record of the id
+   returns None. Each miss takes the old path. With no waiting row, the press reads the
+   mark once more for up to 2 seconds, because another press can sit between its claim
+   and its mark (review P2-a). The other press writes its mark at once after the claim,
+   before the My Day bump.
+3a. **A newer card already sent it** (review P1-a). The mark of a card names that card
+   only, so it cannot see a newer card. Two witnesses run before the claim.
+   `late_approve.twin_ran` (HRD-22b) finds an approved twin of the card, with the same
+   title, detail and context, in any chat. `pending_ask.answered_since` finds an approved
+   card of the same chat, after this card was asked, that sent THE SAME mail. For a
+   reply, the same mail answers the same email (`message_id`). For a new mail, it has
+   the same subject, with no case, and shares a person of To and Cc together. A reply to
+   another email, or a new mail with another subject, still goes (review of
+   5b2c1cff19). Either witness answers "A newer card already sent this mail at 14:05",
+   nothing is sent, and the row closes. My Day then drops it, and a reload draws no
+   Send. A fault of the read is a 503, and only then the row stays parked.
+3b. **A word that mixes scripts** (review P1-b, H-393). A live card of a held chat refuses
+   such a word in the text or the subject. A late act has no run that can say whether
+   the chat is held, so it refuses the word for each card, before the claim. Its words
+   are the words of the live card.
+4. **Fail closed.** A gone record answers "This card expired, so nothing was sent. Ask the
+   assistant to draft it again." The reply act takes its record in a strict mode here, so a gone record never
+   sends with no check. A refusal of the act sends nothing and gives the act's own words.
+   When `card_sent` cannot write the mark, the act stops. A fault before the claim is a
+   503, and the card stays.
+5. **A send that may have gone.** A fault after the send started answers `unknown`. Its
+   words tell the member to check Sent, and they never say that nothing was sent.
+6. **The mark.** `card_sent` writes one mark for each card in tenant Redis. The states are
+   `sending`, `sent`, `saved`, `not_sent` and `unknown`, each with the time. A second press
+   reads the mark and answers "Already sent at 14:05". A `sending` mark older than 300
+   seconds reads as `unknown`, because its process stopped during the send. The mark gives
+   words, never the guard. The log line of a send, `email.card_sent`, names the card id
+   and the provider id only.
+7. **The life of a record.** The record of a reply card and of a new-mail card lives as
+   long as the ask row. That is `CHAT_ASK_TTL_HOURS` (168 hours) and 100 seconds. A held
+   card keeps `held_card.RECORD_TTL_S`, 3700 seconds.
+8. **Two more guards.** `POST /email/new-card/act` answers 409 for a card whose mark says
+   `sent`, before it takes the answer. `POST /email/drafts/send` takes
+   `pg_try_advisory_xact_lock` on the draft id before it reads the row. A second send of
+   the same draft gets 409 and calls no provider. The lock is of the transaction, because
+   `_commit_draft_move` writes the row from a second session. The tool `send_draft`
+   reads that 409 as "This draft is being sent now. Nothing else was sent.", and never
+   as a draft that changed (review P2-c).
+9. **The words.** A 200 carries `card: {action, at}`. Each refusal is a 409 with
+   `detail.error` `card_act` and an `outcome`. The browser reads it as answered, so it
+   never sends the answer again as a message. The line reads "Sent 14:05" in the member's
+   own clock. A live card reads "You pressed Send" with the neutral look, because its reply
+   says if the mail went. A press that another press already sends reads "Sending ·
+   Another press is already sending it" with the neutral look and no spinner, because
+   this tab gets no end of that send (review P2-b). No email card line reads "Approved", in this tab or in another.
+   Each refusal names one next step, such as "Ask the assistant to draft it again".
+10. **The sent record.** A late send writes the sent record of the chat (task 3594,
+    `card_record`) with the session's org and member and the row's thread. The next turn
+    then reads that the mail went. It is dark behind `CHAT_CARD_RECORD_ORGS`, as the
+    record is.
+
+**Known limits.**
+
+- A reload loses the line "Sent 14:05". The line is state of the browser, and no reply
+  row records the late send. After a reload the thread shows the parked reply with no
+  card. The member can then ask for the mail again, and a new card can send it twice.
+  The sent record closes this for the model only where `CHAT_CARD_RECORD_ORGS` names the
+  org.
+- A held card (§21), a draft card and a WhatsApp card keep the old path.
+- The newer-card check has four limits. A card payload over 64 KB has no title to
+  compare, so `twin_ran` refuses it. `answered_since` does not see a held `rows` card
+  or a bare `APPROVE` of `send_draft`. It reads 50 rows at most. A stored answer cut at
+  20,000 characters does not parse, so it counts as the same mail.
+- The line of a live card says "You pressed Send". It does not change to "Sent 14:05",
+  because no event of the run tells the chat when the mail went.
+
+**Fences.** `tests/unit/test_late_card_send.py`, its R8 half
+`tests/unit/test_late_card_send_r8.py`, and `src/lib/cardSend.test.ts`.
 
 ### 18.10 One email card for a new mail (2026-11-03, owner)
 
@@ -22445,9 +22642,13 @@ text part and the HTML part of the mail.
     (`<https://x.test>`) is this case.
   - This binds every chat, by construction. The words of a link, and the text beside it, do
     not change the clickable text. A long address, such as a file in a drive, shows whole.
-- **The text part rule.** The text part is the Markdown as written, and it never loses a
-  character. Only the bidi controls U+202A to U+202E and U+2066 to U+2069 go, from both
-  parts. A held run and a draft send or hold this same text.
+- **The text part rule** (changed by task 5536, owner 2026-12-07). A body with no real
+  structure keeps its text as written, and it never loses a character. A body with real
+  structure gets a text part with no Markdown marks. A list item starts with a bullet or its
+  number. A link shows its words and its address. A strikethrough keeps its `~~` marks, so a
+  struck word never reads as kept. Only the bidi controls U+202A to U+202E and U+2066 to
+  U+2069 go, from both parts. A held run sends this text part. A draft holds the Markdown
+  as written (task 5537 gives a draft its HTML).
 - **The HTML rule.** A body gets HTML only when it holds real structure. A block structure is
   a heading, a list, a table, a quote, a code block or a rule. An inline structure is inline
   code, a `[words](address)` link, or bold, italics or strikethrough with its marks at word
@@ -22494,7 +22695,13 @@ text part and the HTML part of the mail.
 
 - A capture of a sent mail in Gmail and in Outlook web. It needs a real mailbox, and outbound
   mail is off on the dev stack. A golden test holds the HTML of a fixed sample instead.
-- A formatted preview on the card, and a toolbar. Epic 2640 owns both.
+- ~~A formatted preview on the card, and a toolbar.~~ Task 5536 adds both. The card opens
+  on the mail as `POST /email/markdown/preview` draws it, with the send converter. "Edit
+  text" opens a toolbar (bold, italic, list, numbered list, link) and the text box. The
+  toolbar adds marks to the text, and it never writes the whole body again. A held card
+  previews the text part.
+- Task 5536 fixed the IMAP and SMTP send and draft: a mail with HTML goes as
+  `multipart/alternative`. Before, the text went under `text/html` and the HTML was lost.
 - A draft that keeps its formatting. A draft holds text only until the composer holds HTML.
   The composer shows no note about it. Only the answer of the tool says it.
 - The tool text of `edit_draft` and of `draft_reply` does not change. `draft_reply` has no

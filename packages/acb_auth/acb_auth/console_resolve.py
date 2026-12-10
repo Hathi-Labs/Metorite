@@ -177,6 +177,7 @@ __all__ = [
     "RUN_SPEND_DOOR",
     "SANDBOX_ADMIT_DOOR",
     "SANDBOX_RECORD_DOOR",
+    "TIER_WINDOWS_DOOR",
     "TRANSCRIBE_TIER",
     "WORKSPACE_CHOOSER_REQUIRED",
     "ConsoleBillingUnavailable",
@@ -207,6 +208,7 @@ __all__ = [
     "rename_org_on_console",
     "resolve_for_signin",
     "router_is_wired",
+    "router_tier_windows_on_console",
     "run_spend_on_console",
     "sandbox_admit_on_console",
     "sandbox_meter_credential",
@@ -2841,6 +2843,79 @@ async def chat_completion_on_console(
     if not isinstance(body, dict):
         body = {}
     return status, body
+
+
+# ── The tier window read (task 5883) ────────────────────────────────────────
+#
+# The box asks the Router for the live chat chain of each tier and the least
+# window over it. `acb_llm.model_limits` is the one reader, through
+# `acb_llm.routed.router_tier_windows`. The same credential as the chat hop
+# (`router_credential`), and no member: the answer names no organization.
+
+#: The Console door of the tier windows. The same text as
+#: ``customer_console.main.TIER_WINDOWS_DOOR``.
+TIER_WINDOWS_DOOR = "/v1/tiers/windows"
+
+#: A tier slug is short and plain, as the Console's `tier_catalog` writes it.
+_TIER_SLUG = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+
+
+def _tier_window_row(raw: Any) -> dict[str, Any] | None:
+    """One checked tier row, or None. A window must be a positive integer."""
+    if not isinstance(raw, dict):
+        return None
+    window = raw.get("context_window")
+    output = raw.get("max_output")
+    models = raw.get("models")
+    if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+        return None
+    if not (isinstance(output, int) and not isinstance(output, bool) and output > 0):
+        output = None
+    if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
+        models = []
+    unprofiled = raw.get("unprofiled")
+    if not isinstance(unprofiled, list) or not all(isinstance(m, str) for m in unprofiled):
+        unprofiled = []
+    return {
+        "context_window": window,
+        "max_output": output,
+        "models": list(models),
+        "partial": raw.get("partial") is True,
+        "unprofiled": list(unprofiled),
+    }
+
+
+async def router_tier_windows_on_console(
+    timeout: float = _HTTP_TIMEOUT_SECONDS,
+) -> dict[str, dict[str, Any]]:
+    """Read ``{tier: {context_window, max_output, models, partial, unprofiled}}``.
+
+    Raises :class:`ConsoleRouterUnavailable` on an unwired box, a transport
+    fault, or any status other than 200. A row with no positive window is
+    dropped. It sends the Router credential and no member, and it bills
+    nothing.
+    """
+    chosen = router_credential()
+    if chosen is None:
+        raise ConsoleRouterUnavailable("unwired")
+    _kind, key = chosen
+    status, body = await _post_deployment_door(
+        TIER_WINDOWS_DOOR, {}, unavailable=ConsoleRouterUnavailable,
+        key=key, timeout=timeout,
+    )
+    if status != 200:
+        raise ConsoleRouterUnavailable(f"HTTP {status}")
+    tiers = body.get("tiers")
+    if not isinstance(tiers, dict):
+        raise ConsoleRouterUnavailable("a body with no tiers map")
+    out: dict[str, dict[str, Any]] = {}
+    for tier, raw in tiers.items():
+        if not isinstance(tier, str) or not _TIER_SLUG.match(tier):
+            continue
+        row = _tier_window_row(raw)
+        if row is not None:
+            out[tier] = row
+    return out
 
 
 #: A decision is not a completion. The vendor states 70 to 500 ms end to end,

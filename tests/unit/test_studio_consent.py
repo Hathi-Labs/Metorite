@@ -401,7 +401,7 @@ def test_every_field_of_the_manifest_schema_has_a_consent_part() -> None:
 #: in NO_REACH, and a review of that reason.
 _NONE_FIELDS = {
     "Manifest.studio", "Manifest.name", "Manifest.purpose", "Manifest.pages", "Manifest.nav",
-    "ObjectDef.label", "ObjectDef.append_only", "ObjectDef.writer", "ObjectDef.notes_of",
+    "ObjectDef.label", "ObjectDef.append_only", "ObjectDef.writer", "ObjectDef.notes_of", "ObjectDef.samples",
     "FieldDef.label", "FieldDef.required", "FieldDef.options", "FieldDef.min", "FieldDef.max",
     "FieldDef.units", "FieldDef.normal", "FieldDef.critical", "FieldDef.conversions", "FieldDef.system",
     "FieldDef.format", "FieldDef.prefix", "FieldDef.pad", "FieldDef.reset",

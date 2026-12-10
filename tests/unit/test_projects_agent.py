@@ -224,6 +224,8 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "triage_verdict": [{}, {"project_id": UUID}, {"task_id": UUID}],
     # WS-AGA AGA-11: the agents at work, and the runs of one outside agent.
     "agents_list": [{}],
+    # SW-121c: who answers for the member, and with `candidates` the picker.
+    "answer_stand_ins": [{}, {"candidates": True}],
     "agent_recent_runs": [{"agent_key": "external:mcp:abc"}, {"agent_key": "built_in:projects"}],
     "notifications": [{}],
     # S7a — team intelligence

@@ -441,7 +441,8 @@ def test_inline_texts_name_no_tool() -> None:
     assert ute.REFUSED_GAP.startswith("build_tool refused:")
 
 
-@pytest.mark.parametrize("case", ["ran", "failed", "busy", "refused", "schema"])
+@pytest.mark.parametrize("case", ["ran", "failed", "busy", "refused", "schema",
+                                  "repair_busy"])
 async def test_inline_run_tool_texts(
         stored_inline: Any, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Done-when 6 (decisions 5 and 6). With the flag on, ``run_tool``
@@ -451,16 +452,34 @@ async def test_inline_run_tool_texts(
     model needs it to try again. No answer but the schema one names a tool,
     the package or "sandbox".
 
-    Mutation: answer RAN, RUN_FAILED or RUN_NOT_STARTED with the flag on -> red."""
+    SBX-12a (§12.12): *repair_busy* is a failed run whose repair finds the
+    sandbox busy. Its answer is ``NOT_STARTED_INLINE``, never ``REPAIR_BUSY``.
+
+    Mutation: answer RAN, RUN_FAILED or RUN_NOT_STARTED with the flag on, or
+    REPAIR_BUSY for an inline repair -> red."""
     import json
 
     from acb_common.tool_refusals import data
 
     w = stored_inline
     ute = w.ute
-    if case == "failed":
+    if case in ("failed", "repair_busy"):
         _hang_run(w, "fail")
     _start_fault(w, monkeypatch, "busy" if case == "busy" else "")
+    if case == "repair_busy":
+        from orchestrator import sandbox_broker as sb
+
+        monkeypatch.setattr(w.engine.settings, "user_tool_repairs_per_run", 1)
+        real_acquire = w.broker.acquire_tool
+        acquired: list[int] = []
+
+        async def busy_second() -> Any:
+            acquired.append(1)
+            if len(acquired) > 1:
+                raise sb.SandboxBusy("the org has its one tools sandbox")
+            return await real_acquire()
+
+        monkeypatch.setattr(w.broker, "acquire_tool", busy_second)
     if case == "refused":
         # Each refusal of the call: a bad id, a large input, a paused or
         # missing package, the gate off, and a box that refuses.
@@ -487,10 +506,14 @@ async def test_inline_run_tool_texts(
         "ran": ute.RAN_INLINE.format(result=data('{"pages": 2}')),
         "failed": ute.RUN_FAILED_INLINE,
         "busy": ute.NOT_STARTED_INLINE,
+        "repair_busy": ute.NOT_STARTED_INLINE,
         "schema": ute.RUN_REFUSED_SCHEMA.format(
             schema=ute._schema_text(json.loads(package_files()["tool.json"])["input_schema"])),
     }[case]
     assert told == want, told
+    if case == "repair_busy":
+        assert len(w.cards) == 1, "the repair asked, and then the sandbox was busy"
+        assert ute.REPAIR_BUSY.split(",")[0] not in told
     if case != "schema":
         assert not TOOL_TALK.search(told) and STORED_PKG not in told, told
 

@@ -84,6 +84,7 @@ import {
   type Side,
   bearingOf,
   closeRuns,
+  crossingCount,
   endsFit,
   headBox,
   nearBoxes,
@@ -1360,10 +1361,10 @@ function laneFaults(graph: Graph, u: number): number {
  * join. A line in one column with no clear route goes left edge to left
  * edge, through the gap. AMR-25: two or more dispatch lines of one kind that
  * run right from one card share one exit point, below the middle of its side,
- * and one trunk, with a level branch to each agent. A tree line into a card
- * keeps the curve of React
- * Flow, unless that curve passes closer than `CLEAR` to another card. A line
- * to the rail keeps the line of React Flow.
+ * and one trunk, with a level branch to each agent. AMR-26: the tree lines
+ * that leave one card on one side also start at ONE point, the middle of that
+ * side. Two or more that run right share one trunk in the same way. A line to
+ * the rail keeps the line of React Flow.
  */
 /** AMR-25: the exit points of the trunks of a card, as parts of its height: below the tree handle. */
 const FAN_FROM = 0.6;
@@ -1430,14 +1431,21 @@ function routeCards(graph: Graph, u: number): void {
       l.bus = "";
       l.dot = undefined;
       // AMR-25: the dispatch lines of one card and kind share one exit and one trunk, in every layout.
-      l.fan = l.edge.kind === "dispatch" ? `fan:${l.edge.from}|${kindKey(l.edge)}${l.edge.waits ? `|${l.edge.tone}` : ""}` : "";
+      // AMR-26: so do the tree lines of one card that leave its right side.
+      l.fan =
+        l.edge.kind === "dispatch"
+          ? `fan:${l.edge.from}|${kindKey(l.edge)}${l.edge.waits ? `|${l.edge.tone}` : ""}`
+          : l.edge.kind === "tree" && l.from === "right"
+            ? `tree:${l.edge.from}`
+            : "";
     }
     // A lone line keeps its own port and route.
     const members = new Map<string, number>();
     for (const l of lines) if (l.fan) members.set(l.fan, (members.get(l.fan) ?? 0) + 1);
     for (const l of lines) {
       if (l.fan && members.get(l.fan)! < 2) l.fan = "";
-      if (!l.fan) continue;
+      // AMR-23: a tree line keeps its entry on the left side.
+      if (!l.fan || l.edge.kind === "tree") continue;
       // The trunk leaves the right side. A branch enters the side of its bearing,
       // when no node and no frame head stands in the way there. Else the next side.
       l.to = (["left", sidesOf(bearingOf(l.s, l.t)).to, "top", "bottom", "right"] as Side[]).find((side) => clearBeside(l.t, side)) ?? "left";
@@ -1457,10 +1465,17 @@ function routeCards(graph: Graph, u: number): void {
       if (!l.fan) pin(l.s, l.from, { line: l, out: true, other: l.t });
       pin(l.t, l.to, { line: l, out: false, other: l.s });
     }
-    // AMR-25: one exit point for each trunk, on the right side below the middle, where the tree handle sits.
+    // AMR-26: the tree trunk of a card leaves its right side at the middle, the tree handle.
+    const treeExits = new Set<string>();
+    for (const l of lines) {
+      if (!l.fan || l.edge.kind !== "tree") continue;
+      l.start = sidePoint(l.s, "right", 0.5);
+      treeExits.add(l.s.id);
+    }
+    // AMR-25: one exit point for each dispatch trunk, on the right side below the middle.
     const exits = new Map<string, string[]>();
     for (const l of lines) {
-      if (!l.fan) continue;
+      if (!l.fan || l.edge.kind === "tree") continue;
       const list = exits.get(l.s.id) ?? [];
       if (!list.includes(l.fan)) exits.set(l.s.id, [...list, l.fan]);
     }
@@ -1469,19 +1484,25 @@ function routeCards(graph: Graph, u: number): void {
       fans.sort();
       // The stubs of two kinds stand a lane apart.
       const step = Math.min(0.14, (FAN_TO - FAN_FROM) / Math.max(1, fans.length - 1));
-      for (const l of lines) if (l.fan && l.s === card) l.start = sidePoint(card, "right", FAN_FROM + fans.indexOf(l.fan) * step);
+      for (const l of lines) if (l.fan && l.edge.kind !== "tree" && l.s === card) l.start = sidePoint(card, "right", FAN_FROM + fans.indexOf(l.fan) * step);
     }
     for (const { card, side, list } of pins.values()) {
       const across = side === "left" || side === "right";
       const along = across ? card.h : card.w;
       const order = (p: Pin) => (across ? p.other.y + p.other.h / 2 : p.other.x + p.other.w / 2);
       list.sort((a, b) => order(a) - order(b) || Number(a.out) - Number(b.out) || a.line.edge.id.localeCompare(b.line.edge.id));
-      let slots: Pin[][] = list.map((p) => [p]);
+      const mean = (g: Pin[]) => g.reduce((sum, p) => sum + order(p), 0) / g.length;
+      // AMR-26: the tree lines that leave this side start at one point, so they take one slot.
+      const treeOut = (p: Pin) => p.out && p.line.edge.kind === "tree";
+      const trees = list.filter(treeOut);
+      const others = list.filter((p) => !treeOut(p));
+      let slots: Pin[][] = others.map((p) => [p]);
+      if (trees.length > 0) slots = [...slots, trees].sort((a, b) => mean(a) - mean(b));
       if (!endsFit(slots.length, along)) {
         // The lines of one kind into this side join, and share one slot.
         const byKind = new Map<string, Pin[]>();
-        slots = [];
-        for (const p of list) {
+        slots = trees.length > 0 ? [trees] : [];
+        for (const p of others) {
           if (p.out) {
             slots.push([p]);
             continue;
@@ -1495,7 +1516,6 @@ function routeCards(graph: Graph, u: number): void {
             slots.push(fresh);
           }
         }
-        const mean = (g: Pin[]) => g.reduce((sum, p) => sum + order(p), 0) / g.length;
         slots.sort((a, b) => mean(a) - mean(b));
       }
       // AMR-24: a side holds at most one slot for each 3px, so no two stubs lie closer than that. The lines that
@@ -1506,26 +1526,35 @@ function routeCards(graph: Graph, u: number): void {
       // This holds past about 29 out-lines from one card side.
       const cap = Math.max(1, Math.floor((0.9 * along) / 3));
       if (slots.length > cap) {
-        const outs = slots.filter((g) => g.every((p) => p.out));
-        const rest = slots.filter((g) => !g.every((p) => p.out));
+        const outs = slots.filter((g) => g.every((p) => p.out && !treeOut(p)));
+        const rest = slots.filter((g) => !outs.includes(g));
         const room = Math.max(1, cap - rest.length);
         if (outs.length > room) {
           const per = Math.ceil(outs.length / room);
           const merged: Pin[][] = [];
           for (let i = 0; i < outs.length; i += per) merged.push(outs.slice(i, i + per).flat());
           slots = [...rest, ...merged];
-          const mean2 = (g: Pin[]) => g.reduce((sum, p) => sum + order(p), 0) / g.length;
-          slots.sort((a, b) => mean2(a) - mean2(b));
+          slots.sort((a, b) => mean(a) - mean(b));
         }
       }
-      // AMR-25: the other lines of a side with a trunk stay above the exit points. A tree line keeps the
-      // middle. Another line leaves above it, so no level branch of the trunk lies on its stub.
-      const fractions =
-        side === "right" && exits.has(card.id)
-          ? slots.map((slot, i) =>
-              slots.length === 1 ? (slot.every((p) => p.line.edge.kind === "tree") ? 0.5 : 0.3) : 0.15 + (i * 0.35) / (slots.length - 1),
-            )
-          : spreadFractions(slots.length, along);
+      // AMR-26: on a right side with tree lines, the tree exit keeps the middle. A dispatch line leaves below
+      // it. When a dispatch trunk holds the lower part, each other line leaves above the middle.
+      // AMR-25: on a side with a dispatch trunk and no tree line, the other lines stay above the exit points,
+      // so no level branch of the trunk lies on their stubs.
+      const treeSlot = slots.find((g) => g.every(treeOut));
+      let fractions: number[];
+      if (side === "right" && (treeSlot || treeExits.has(card.id))) {
+        const rest = slots.filter((g) => g !== treeSlot);
+        const lower = exits.has(card.id)
+          ? []
+          : rest.filter((g) => g.some((p) => p.out && p.line.edge.kind === "dispatch") || mean(g) >= card.y + card.h / 2);
+        const upper = rest.filter((g) => !lower.includes(g));
+        const spread = (g: Pin[], group: Pin[][], from: number, to: number) =>
+          group.length === 1 ? (from + to) / 2 : from + (group.indexOf(g) * (to - from)) / (group.length - 1);
+        fractions = slots.map((g) => (g === treeSlot ? 0.5 : lower.includes(g) ? spread(g, lower, 0.64, 0.84) : spread(g, upper, 0.2, 0.4)));
+      } else if (side === "right" && exits.has(card.id)) {
+        fractions = slots.map((_, i) => (slots.length === 1 ? 0.3 : 0.15 + (i * 0.35) / (slots.length - 1)));
+      } else fractions = spreadFractions(slots.length, along);
       slots.forEach((slot, i) => {
         const at = sidePoint(card, side, fractions[i]);
         for (const p of slot) {
@@ -1639,6 +1668,18 @@ function routeCards(graph: Graph, u: number): void {
    */
   /** The trunks read no other line, so the same ends give the same routes again. */
   const trunkMemo = new Map<string, Array<{ route: NonNullable<GraphEdge["route"]>; runs: Run[] }>>();
+  const isTree = (list: readonly Line[]) => list[0].edge.kind === "tree";
+  type Fan = [string, Line[]];
+  /**
+   * AMR-26: the orders in which the trunks take their lanes. `byColumn`: from
+   * left to right, and a dispatch trunk before a tree trunk of one column.
+   * `cardsFirst`: the tree trunks of the root and the people, then the dispatch
+   * trunks, then the other tree trunks. No one order gives the fewest crossings
+   * on every map, so `routeFans` tries both.
+   */
+  const rank = ([, list]: Fan) => (!isTree(list) ? 1 : list[0].s.kind === "root" || list[0].s.kind === "person" ? 0 : 2);
+  const byColumn = (a: Fan, b: Fan) => a[1][0].start.x - b[1][0].start.x || Number(isTree(a[1])) - Number(isTree(b[1])) || a[0].localeCompare(b[0]);
+  const cardsFirst = (a: Fan, b: Fan) => rank(a) - rank(b) || byColumn(a, b);
   const routeFans = (runs: Run[]) => {
     const members = lines.filter((l) => l.fan);
     const memoKey = members.map((l) => `${l.fan}:${l.start.x},${l.start.y},${l.end.x},${l.end.y},${l.to},${l.joined}`).join(";");
@@ -1652,12 +1693,30 @@ function routeCards(graph: Graph, u: number): void {
       return;
     }
     const fans = new Map<string, Line[]>();
-    for (const l of lines) {
-      if (!l.fan) continue;
-      l.edge.route = undefined;
-      fans.set(l.fan, [...(fans.get(l.fan) ?? []), l]);
+    for (const l of members) fans.set(l.fan, [...(fans.get(l.fan) ?? []), l]);
+    const snapshot = () => members.map((l) => ({ route: l.edge.route!, runs: routeRuns(l.edge.route!.points, l.fan) }));
+    routeTrunks(fans, byColumn, runs);
+    let best = snapshot();
+    // AMR-26: a map with trunks of both kinds tries the other order too, and keeps the one with fewer crossings.
+    const both = members.some((l) => l.edge.kind === "tree") && members.some((l) => l.edge.kind !== "tree");
+    if (both && members.length <= 2 * RETRY_LINES) {
+      const crossed = crossingCount(best.flatMap((r) => r.runs));
+      routeTrunks(fans, cardsFirst, []);
+      const other = snapshot();
+      if (crossingCount(other.flatMap((r) => r.runs)) < crossed) best = other;
+      members.forEach((l, i) => {
+        l.edge.route = best[i].route;
+        l.dot = best[i].route.dot;
+      });
+      runs.length = 0;
+      runs.push(...best.flatMap((r) => r.runs));
     }
-    const taken: number[] = [];
+    trunkMemo.set(memoKey, best);
+  };
+  /** Routes every trunk and its branches, the trunks in the order of `before`. It adds their runs to `runs`. */
+  const routeTrunks = (fans: ReadonlyMap<string, Line[]>, before: (a: Fan, b: Fan) => number, runs: Run[]) => {
+    for (const list of fans.values()) for (const l of list) l.edge.route = undefined;
+    const taken: Array<{ x: number; lo: number; hi: number; tree: boolean }> = [];
     const clear = CLEAR * u;
     const lane = LANE * u;
     const o = ROUTE.offset * u;
@@ -1683,12 +1742,20 @@ function routeCards(graph: Graph, u: number): void {
     // So no branch of one trunk runs along another trunk, and no trunk takes a lane that a branch holds.
     type Plan = { key: string; list: Line[]; x: number; sy: number; span: { lo: number; hi: number }; held: Run[] };
     const plans: Plan[] = [];
-    for (const [key, list] of [...fans].sort((a, b) => a[1][0].start.x - b[1][0].start.x || a[0].localeCompare(b[0]))) {
+    for (const [key, list] of [...fans].sort(before)) {
       const { x: sx, y: sy } = list[0].start;
-      // The trunk stands between the dispatcher and the nearest target on its right.
-      const ahead = list.filter((l) => l.to === "left" && l.end.x - sx >= o).map((l) => l.end.x - END_RUN);
+      const tree = isTree(list);
+      // The trunk stands between its card and the nearest target on its right.
+      // AMR-26: a tree trunk stays left of every target, also in the narrow gap after the root.
+      const ahead = list.filter((l) => l.to === "left" && l.end.x - sx >= (tree ? END_RUN : o)).map((l) => l.end.x - END_RUN);
       const nearest = ahead.length > 0 ? Math.min(...ahead) : sx + 3 * o;
-      const first = sx + o / 2;
+      const first = tree ? Math.min(sx + o / 2, Math.max(nearest, sx + 4)) : sx + o / 2;
+      // Two dispatch trunks never take one lane. A tree trunk shares an x only with a trunk that stands wholly
+      // above or below it, so no two trunks run beside each other in one lane.
+      const ends = [sy, ...list.map((l) => l.end.y)];
+      const reach = { lo: Math.min(...ends), hi: Math.max(...ends) };
+      const used = (x: number) =>
+        taken.some((t) => Math.abs(t.x - x) < lane - 0.01 && ((!tree && !t.tree) || (reach.lo < t.hi + 2 * lane && reach.hi > t.lo - 2 * lane)));
       const xs: number[] = [];
       const step = Math.max(lane, (nearest - first) / FAN_TRIES);
       for (let x = first; x <= nearest + 0.01; x += step) xs.push(x);
@@ -1697,7 +1764,7 @@ function routeCards(graph: Graph, u: number): void {
       let bestScore = Infinity;
       for (const x of xs) {
         let score = (x - sx) / 1000 + routeHits([list[0].start, { x, y: sy }], solid) * 100;
-        for (const t of taken) if (Math.abs(t - x) < lane - 0.01) score += 1e4;
+        if (used(x)) score += 1e4;
         for (const l of list) {
           if (score >= bestScore) break;
           if (!level(l, x)) continue;
@@ -1710,8 +1777,8 @@ function routeCards(graph: Graph, u: number): void {
         }
       }
       // No free lane near: the next lane to the right.
-      while (taken.some((t) => Math.abs(t - best) < lane - 0.01)) best += lane;
-      taken.push(best);
+      while (used(best)) best += lane;
+      taken.push({ x: best, ...reach, tree });
       // The part of the trunk that goes through no box.
       const span = { lo: -1e9, hi: 1e9 };
       for (const k of solid) {
@@ -1765,10 +1832,6 @@ function routeCards(graph: Graph, u: number): void {
         runs.push(...routeRuns(points, key));
       }
     });
-    trunkMemo.set(
-      memoKey,
-      members.map((l) => ({ route: l.edge.route!, runs: routeRuns(l.edge.route!.points, l.fan) })),
-    );
   };
   let wasLooped = new Set<Line>();
   const routeAll = (ordered: readonly Line[]): { faults: number; bad: Line[] } => {

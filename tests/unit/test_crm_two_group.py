@@ -256,7 +256,7 @@ async def test_the_tool_names_the_page_and_each_pair(monkeypatch) -> None:
                                     group_field="Site", group_field2="Invoice_Date",
                                     bucket="month", page=2)
     assert sent[-1]["group_field2"] == "Invoice_Date"
-    assert (sent[-1]["group_page"], sent[-1]["group_page_size"]) == (2, tools.MAX_ROWS)
+    assert (sent[-1]["group_page"], sent[-1]["group_page_size"]) == (2, tools.GROUP_ROWS)
     lines = out.splitlines()
     assert "- Site 1 · 2026-07: INR 900" in lines
     assert "- (none) · (none): INR 5" in lines
@@ -286,7 +286,7 @@ async def test_the_tool_sends_a_page_only_where_the_old_answer_stops(monkeypatch
     await tools.crm_aggregate("module:Invoices", group_field="Site", fields=["Qty", "Tax"])
     assert not {"group_page", "group_page_size"} & set(sent[-1])
     await tools.crm_aggregate("module:Invoices", group_field="Site", page=2)
-    assert (sent[-1]["group_page"], sent[-1]["group_page_size"]) == (2, tools.MAX_ROWS)
+    assert (sent[-1]["group_page"], sent[-1]["group_page_size"]) == (2, tools.GROUP_ROWS)
     assert "group_field2" not in sent[-1]
     await tools.crm_aggregate("module:Invoices", group_by="status", group_field2="Site")
     assert sent[-1]["group_field2"] == "Site" and sent[-1]["group_page"] == 1
@@ -367,11 +367,11 @@ async def test_page_1_says_that_page_2_continues_it(monkeypatch) -> None:
 def test_one_field_pages_by_the_cut_of_page_1(agg, monkeypatch) -> None:
     """Round 3: page 1 of one field always cuts MAX_GROUPS, so each later
     page holds that many, or page 2 would skip or repeat a group. Two
-    fields take any size from 1 to 200. The tool shows MAX_ROWS groups on
+    fields take any size from 1 to 200. The tool shows GROUP_ROWS groups on
     a page, so it must equal MAX_GROUPS."""
     import acb_skills.crm_tools as tools
 
-    assert tools.MAX_ROWS == agg.MAX_GROUPS
+    assert tools.GROUP_ROWS == agg.MAX_GROUPS
     _flag(agg, monkeypatch, True)
     assert agg._paging("Invoices", "Site", None, None, 2, agg.MAX_GROUPS) == (2, 50)
     for size in (1, 49, 51, 200):

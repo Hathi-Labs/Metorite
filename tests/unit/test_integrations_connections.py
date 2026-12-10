@@ -157,6 +157,8 @@ def test_the_row_model_has_no_field_that_can_hold_a_secret() -> None:
     assert set(mod.Row.model_fields) == {
         "id", "kind", "provider", "label", "owning_app", "scope", "owner", "status",
         "last_sync_at", "last_error", "setup_href", "can_disconnect", "detail",
+        # LCJ-1b: an ISO poll time. It holds no secret.
+        "link_first_poll_at",
         # IN-8c (D98): an admin email and a flag. Neither can hold a secret.
         "acts_as", "can_connect",
         # INT-WALK-2: the last Test, a boolean, a short code and a time, and
@@ -376,7 +378,8 @@ async def test_a_link_row_sends_its_display_facts_and_no_secret(monkeypatch) -> 
 
 
 async def _link_rows(monkeypatch, *, allowed: bool, health: Any, status: str = "connected",
-                     fault: bool = False) -> tuple[Any, list[str]]:
+                     fault: bool = False, connector: dict[str, str] | None = None,
+                     bc_allowed: bool | None = None) -> tuple[Any, list[str]]:
     """The row of one connected link server, and the ids that were read."""
     import time
 
@@ -385,7 +388,8 @@ async def _link_rows(monkeypatch, *, allowed: bool, health: Any, status: str = "
     from gateway.connections import mcp as mcp_registry
 
     link = _stored("tally-office", transport="link", url="", status=status,
-                   connection_id="conn-1", connector={"machine": "OFFICE-PC"})
+                   connection_id="conn-1",
+                   connector=connector or {"machine": "OFFICE-PC"})
     reads: list[str] = []
 
     async def _list(_org: str) -> list[Any]:
@@ -408,6 +412,8 @@ async def _link_rows(monkeypatch, *, allowed: bool, health: Any, status: str = "
     monkeypatch.setattr(connector_link, "read_health", _read)
     monkeypatch.setattr(link_transport, "redis_slots", lambda: _Slots())
     monkeypatch.setattr(connector_pairing, "link_connector_allowed", lambda _o: allowed)
+    if bc_allowed is not None:
+        monkeypatch.setattr(connector_pairing, "bc_connector_allowed", lambda _o: bc_allowed)
     monkeypatch.setattr(time, "time", lambda: 1_000.0)
     rows = await mod._mcp_rows("org", _user("integrations:manage"))
     return rows[0], reads
@@ -462,15 +468,130 @@ async def test_a_redis_fault_keeps_the_stored_row(monkeypatch) -> None:
     assert (row.status, row.last_error, row.last_sync_at) == ("connected", None, None)
 
 
-async def test_a_needs_reconnect_link_row_reads_no_health(monkeypatch) -> None:
-    row, reads = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "down"),
+async def test_a_needs_reconnect_link_row_with_no_fresh_poll_reads_no_credential(
+        monkeypatch) -> None:
+    """LCJ-1b: one health read, and no database read without a fresh poll."""
+    from acb_auth import connector_pairing
+    from gateway.connections import mcp as mcp_registry
+
+    def _no_db(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no credential read without a fresh poll")
+
+    monkeypatch.setattr(mcp_registry, "tenant_session", _no_db)
+    monkeypatch.setattr(connector_pairing, "live_credential_at", _no_db)
+    row, reads = await _link_rows(monkeypatch, allowed=True, health=_health(100.0, "up"),
+                                  status="needs_reconnect")
+    assert reads == ["conn-1"]
+    assert (row.status, row.last_sync_at) == ("needs_reconnect", None)
+
+
+class _Session:
+    async def __aenter__(self) -> str:
+        return "db"
+
+    async def __aexit__(self, *_a: Any) -> None:
+        return None
+
+
+def _live_credential(monkeypatch, claimed: float | None) -> None:
+    """Make the credential read answer *claimed*, or no live credential."""
+    from datetime import UTC, datetime
+
+    from acb_auth import connector_pairing
+    from gateway.connections import mcp as mcp_registry
+
+    async def _since(_db: Any, _org: str, _cid: str) -> Any:
+        return None if claimed is None else datetime.fromtimestamp(claimed, tz=UTC)
+
+    monkeypatch.setattr(mcp_registry, "tenant_session", lambda _o: _Session())
+    monkeypatch.setattr(connector_pairing, "live_credential_at", _since)
+
+
+async def test_a_needs_reconnect_link_row_with_a_fresh_poll_carries_the_first_poll(
+        monkeypatch) -> None:
+    """LCJ-1b: the stored status and error stay, as the Test and the run
+    filters read them. The derived fact rides in ``link_first_poll_at``."""
+    _live_credential(monkeypatch, 500.0)
+    row, reads = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "up"),
+                                  status="needs_reconnect")
+    assert reads == ["conn-1"]
+    assert (row.status, row.last_error, row.last_sync_at) == ("needs_reconnect", None, None)
+    assert row.link_first_poll_at.startswith("1970-01-01T00:16:30")
+    assert "link_first_poll_at" not in row.detail
+    # An ended credential keeps the stored row, with no field.
+    _live_credential(monkeypatch, None)
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "up"),
+                              status="needs_reconnect")
+    assert (row.status, row.link_first_poll_at) == ("needs_reconnect", None)
+    # Tally down at the first poll: the guide must not say it is open.
+    _live_credential(monkeypatch, 500.0)
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "down"),
+                              status="needs_reconnect")
+    assert (row.status, row.link_first_poll_at) == ("needs_reconnect", None)
+
+
+async def test_a_connected_link_row_carries_no_first_poll(monkeypatch) -> None:
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(995.0, "up"))
+    assert row.link_first_poll_at is None
+
+
+async def test_an_org_off_the_flag_reads_no_health_for_a_needs_reconnect_row(
+        monkeypatch) -> None:
+    row, reads = await _link_rows(monkeypatch, allowed=False, health=_health(990.0, "up"),
                                   status="needs_reconnect")
     assert reads == []
-    assert row.status == "needs_reconnect"
+    assert (row.status, row.link_first_poll_at) == ("needs_reconnect", None)
+
+
+async def test_a_redis_fault_on_a_needs_reconnect_row_keeps_the_row(monkeypatch) -> None:
+    row, reads = await _link_rows(monkeypatch, allowed=True, health=None, fault=True,
+                                  status="needs_reconnect")
+    assert reads == ["conn-1"]
+    assert (row.status, row.link_first_poll_at) == ("needs_reconnect", None)
+
+
+async def test_a_credential_read_fault_keeps_the_row_and_the_list(monkeypatch) -> None:
+    """P2: a fault of the credential read must not drop the MCP rows."""
+    from acb_auth import connector_pairing
+    from gateway.connections import mcp as mcp_registry
+
+    async def _boom(*_a: Any) -> Any:
+        raise RuntimeError("db down with a secret value")
+
+    monkeypatch.setattr(mcp_registry, "tenant_session", lambda _o: _Session())
+    monkeypatch.setattr(connector_pairing, "live_credential_at", _boom)
+    row, reads = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "up"),
+                                  status="needs_reconnect")
+    assert reads == ["conn-1"]
+    assert (row.status, row.link_first_poll_at) == ("needs_reconnect", None)
+
+    def _no_session(_o: str) -> Any:
+        raise RuntimeError("no session")
+
+    monkeypatch.setattr(mcp_registry, "tenant_session", _no_session)
+    row, _ = await _link_rows(monkeypatch, allowed=True, health=_health(990.0, "up"),
+                              status="needs_reconnect")
+    assert (row.status, row.link_first_poll_at) == ("needs_reconnect", None)
+
+
+async def test_a_bc_row_with_the_kind_off_gets_no_first_poll(monkeypatch) -> None:
+    _live_credential(monkeypatch, 500.0)
+    row, reads = await _link_rows(
+        monkeypatch, allowed=True, health=_health(990.0, "up"), status="needs_reconnect",
+        connector={"machine": "OFFICE-PC", "kind": "business-central"}, bc_allowed=False)
+    assert reads == []
+    assert (row.status, row.link_first_poll_at) == ("needs_reconnect", None)
+    row, reads = await _link_rows(
+        monkeypatch, allowed=True, health=_health(990.0, "up"), status="needs_reconnect",
+        connector={"machine": "OFFICE-PC", "kind": "business-central"}, bc_allowed=True)
+    assert reads == ["conn-1"]
+    assert row.link_first_poll_at is not None
 
 
 async def _link_test(monkeypatch, *, allowed: bool, health: Any, status: str = "connected",
-                     fault: bool = False) -> tuple[Any, list[str]]:
+                     fault: bool = False, last_error: str | None = None,
+                     writes: list[Any] | None = None,
+                     claimed_at: float | None = 500.0) -> tuple[Any, list[str]]:
     """LNK-4b part (d): the answer of the Test of one link row, and the Redis reads.
     ``handshake`` and ``get_one`` are the only other doors, and a call to the
     handshake fails the test."""
@@ -481,11 +602,48 @@ async def _link_test(monkeypatch, *, allowed: bool, health: Any, status: str = "
     from gateway.connections import mcp as mcp_registry
 
     link = _stored("tally-office", transport="link", url="", status=status,
-                   connection_id="conn-1")
+                   connection_id="conn-1", last_error=last_error)
     reads: list[str] = []
 
     async def _get(_org: str, _name: str) -> Any:
         return link
+
+    # Task 5860: the registry row that the settle read finds, and the writer.
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from gateway.connections import store as conn_store
+
+    registry_row = conn_store.Connection(
+        id="conn-1", organization_id="org", provider="mcp:tally-office",
+        owning_app="integrations", scope_kind="org", member_email=None, status=status,
+        provider_meta={"transport": "link"}, scopes=(), connected_by=None,
+        last_sync_at=None, last_error=last_error, created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC))
+
+    class _Db:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+    async def _by_id(_db: Any, _org: str, _cid: str) -> Any:
+        return registry_row
+
+    async def _write(_org: str, conn: Any, h: Any, now: float) -> Any:
+        # The one rule of the run read decides, as in production.
+        since = None if claimed_at is None else datetime.fromtimestamp(claimed_at, UTC)
+        target = mcp_registry._link_target(conn, since, h, now)
+        if target is None:
+            return None
+        if writes is not None:
+            writes.append(target)
+        return replace(conn, status=target[0], last_error=target[1])
+
+    monkeypatch.setattr(mcp_registry, "tenant_session", lambda _o: _Db())
+    monkeypatch.setattr(conn_store, "get_by_id", _by_id)
+    monkeypatch.setattr(mcp_registry, "_write_link_state", _write)
 
     async def _read(_org: str, cid: str) -> Any:
         reads.append(cid)
@@ -542,12 +700,49 @@ async def test_the_test_of_a_link_row_answers_no_poll_for_a_redis_fault(monkeypa
     assert reads == ["conn-1"]
 
 
-async def test_the_test_of_a_needs_reconnect_link_row_is_revoked_with_no_read(
+async def test_the_test_of_a_revoked_link_row_is_revoked_with_no_read_and_no_write(
         monkeypatch) -> None:
+    writes: list[Any] = []
     out, reads = await _link_test(monkeypatch, allowed=True, health=_health(995.0, "up"),
-                                  status="needs_reconnect")
+                                  status="needs_reconnect", last_error="link_revoked",
+                                  writes=writes)
     assert (out.ok, out.error) == (False, "link_revoked")
     assert reads == []
+    assert writes == []
+
+
+async def test_the_test_of_a_waiting_link_row_with_a_fresh_poll_moves_it_to_connected(
+        monkeypatch) -> None:
+    writes: list[Any] = []
+    out, reads = await _link_test(monkeypatch, allowed=True, health=_health(995.0, "up"),
+                                  status="needs_reconnect", writes=writes)
+    assert (out.ok, out.error) == (True, None)
+    assert writes == [("connected", None)]
+    assert reads and set(reads) == {"conn-1"}
+
+
+async def test_the_test_of_a_waiting_link_row_with_a_fresh_poll_and_no_live_credential_waits(
+        monkeypatch) -> None:
+    """A fresh poll is not enough: no live credential, or a credential claimed
+    after the poll, leaves the row waiting. The answer is ``link_no_poll``."""
+    for claimed_at in (None, 996.0):
+        writes: list[Any] = []
+        out, reads = await _link_test(
+            monkeypatch, allowed=True, health=_health(995.0, "up"),
+            status="needs_reconnect", writes=writes, claimed_at=claimed_at)
+        assert (out.ok, out.error) == (False, "link_no_poll")
+        assert writes == []
+        assert reads == ["conn-1"]
+
+
+async def test_the_test_of_a_waiting_link_row_with_no_poll_says_no_poll_and_writes_nothing(
+        monkeypatch) -> None:
+    writes: list[Any] = []
+    for health in (None, _health(100.0, "up")):
+        out, _ = await _link_test(monkeypatch, allowed=True, health=health,
+                                  status="needs_reconnect", writes=writes)
+        assert (out.ok, out.error) == (False, "link_no_poll")
+    assert writes == []
 
 
 async def test_the_test_of_a_link_row_of_an_org_off_the_flag_reads_no_redis(
@@ -555,6 +750,11 @@ async def test_the_test_of_a_link_row_of_an_org_off_the_flag_reads_no_redis(
     out, reads = await _link_test(monkeypatch, allowed=False, health=_health(995.0, "up"))
     assert (out.ok, out.error) == (False, "link_off")
     assert reads == []
+    writes: list[Any] = []
+    out, reads = await _link_test(monkeypatch, allowed=False, health=_health(995.0, "up"),
+                                  status="needs_reconnect", writes=writes)
+    assert (out.ok, out.error) == (False, "link_off")
+    assert reads == [] and writes == []
 
 
 def test_the_server_row_keeps_only_the_named_connector_keys() -> None:

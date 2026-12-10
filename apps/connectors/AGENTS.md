@@ -35,7 +35,11 @@ Build brief of the first one: `docs/tally_bridge_brief.md`.
 - `tally_bridge/tally_bridge/bc/`: Business Central on-premises, one more
   connector kind of the same program (BC-OP, `integrations_console.md`
   §3.8.15). `bc/reader/` reads BC and imports only `settings`.
-  `bc/credentials.py` holds the BC credential stores. The BC kind stays off
+  `bc/tools/` holds the `bc_` read tools. It imports only `bc/reader/`,
+  `settings` and `tools/base.py`, and `bc/tools/guard.py` maps the BC
+  errors to sentences. `tools/base.py` holds the tool helpers of every
+  kind and imports no reader (BC-D8). `bc/credentials.py` holds the BC
+  credential stores. The BC kind stays off
   until `bc_enabled` is on. Fence: `tests/unit/test_tally_bridge_fences.py`.
 - `tally_bridge/fixtures/bc/`: the SYNTHETIC answers of Business Central that
   the fake BC server (`tests/unit/bc_fake_server.py`) serves.

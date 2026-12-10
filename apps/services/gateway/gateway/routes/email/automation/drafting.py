@@ -4098,7 +4098,16 @@ async def upsert_draft(
             cc = [c for c in (req.cc or []) if c]
             bcc = [b for b in (req.bcc or []) if b]
             subject = req.subject or ""
-            atts = _resolve_draft_attachments(req.attachments, req.artifacts, user.email)
+            # Task 5785: `email-attachment:<id>` entries are pasted references to
+            # attachments of the member's own mail (the owned fetch of the download).
+            from gateway.routes.email.transport.attachments import (
+                owned_attachment_files,
+                split_email_attachment_refs,
+            )
+
+            mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
+            atts = _resolve_draft_attachments(req.attachments, workspace_refs, user.email)
+            atts = atts + await owned_attachment_files(db, user, mail_ids)
             _refuse_files_no_draft_holds(provider, atts)
             thread_id: str | None = None
             # EM-G3a-f7: only a Gmail save answers ``html``, and only a Gmail
@@ -4539,6 +4548,29 @@ async def draft_seal(
             "body_text": drow.body_text or ""}
 
 
+#: Task 5642: the lock of one send of a draft (``/drafts/send``). It is an
+#: advisory lock of the transaction, keyed by the draft id, so two sends of
+#: the same draft never both reach the provider. A try, never a wait: the
+#: first send holds it through the provider call.
+DRAFT_SEND_LOCK_SQL = (
+    "SELECT pg_try_advisory_xact_lock("
+    "hashtextextended('email-draft-send:' || CAST(:id AS text), 0))"
+)
+#: The 409 of a second send of a draft while the first one runs.
+DRAFT_SENDING_DETAIL = "This draft is sending now. Check Sent in a moment."
+
+
+async def _lock_draft_send(db: Any, draft_id: str) -> None:
+    """Task 5642: one send of a draft at a time, or a 409.
+
+    The lock is of the transaction of *db*, so it ends with the DELETE of the
+    row in the same block. A second send of the same draft gets 409 and calls
+    no provider. Never a row lock: ``_commit_draft_move`` updates the row from
+    a second session, and it would wait on the first for ever."""
+    if not (await db.execute(text(DRAFT_SEND_LOCK_SQL), {"id": draft_id})).scalar():
+        raise HTTPException(status_code=409, detail=DRAFT_SENDING_DETAIL)
+
+
 @router.post("/drafts/send")
 async def send_draft_endpoint(
     req: DraftSendRequest,
@@ -4551,6 +4583,7 @@ async def send_draft_endpoint(
     _refuse_bad_draft_id(req.draft_id)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
+        await _lock_draft_send(db, req.draft_id)
         drow = (await db.execute(text(
             "SELECT provider_message_id, subject, to_addresses, cc_addresses,"
             " bcc_addresses, body_text, thread_id, internet_message_id"

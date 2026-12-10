@@ -79,6 +79,9 @@ class CalendarInfo:
     name: str
     primary: bool
     writable: bool
+    #: CE-10e: a holiday or birthday calendar of the provider. The sync never
+    #: reads one, even when the member may edit it.
+    special: bool = False
 
 
 @dataclass(frozen=True)

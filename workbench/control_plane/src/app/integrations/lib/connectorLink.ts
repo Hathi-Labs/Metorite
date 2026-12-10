@@ -24,6 +24,17 @@ export function isLinkRow(row: Connection): boolean {
   return row.kind === "mcp" && row.detail?.transport === "link";
 }
 
+/**
+ * The `notice_accepted_at` stamp of the link row of this name, or null when no
+ * such row exists or it has no stamp. The pair dialog notes it before the
+ * approval, so the guide can tell the old pairing from the new one (LCJ-1c).
+ */
+export function acceptedStampOf(rows: readonly Connection[] | null, name: string): string | null {
+  const row = (rows ?? []).find((r) => isLinkRow(r) && r.detail?.name === name);
+  const stamp = row?.detail?.notice_accepted_at;
+  return typeof stamp === "string" && stamp ? stamp : null;
+}
+
 function machineOf(row: Connection): string {
   return row.detail?.machine?.trim() || "this machine";
 }
@@ -49,7 +60,7 @@ export function linkStateLine(row: Connection, nowMs = Date.now()): string | nul
     // The approval time is `notice_accepted_at`, a fact that the server sends.
     const since = row.detail?.notice_accepted_at;
     const then = since ? new Date(since).getTime() : Number.NaN;
-    if (!Number.isNaN(then) && nowMs - then > PAIR_AGAIN_MS) return "Pair this machine again.";
+    if (!Number.isNaN(then) && nowMs - then > PAIR_AGAIN_MS) return "Connect this computer again.";
     return `Waiting for ${machine}. The customer confirms there.`;
   }
   if (row.status === "error" && row.last_error === "link_source_down") {

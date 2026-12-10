@@ -45,7 +45,9 @@ and takes no ambient tenant, so a worker thread could not resolve it.
    ``TokenBudgetComposedStrategy`` runs over ``ToolResultCompactionStrategy``
    and then ``SlidingWindowStrategy``. ``SummarizationStrategy`` is excluded,
    because it calls a model. A ``session_json`` above
-   ``maf_session_max_bytes`` is refused. The tool result strategy is
+   ``maf_session_max_bytes`` compacts again with half the budget, down to
+   :data:`RECOMPACT_FLOOR_TOKENS` (task 5883). One that is still above the
+   limit is refused. The tool result strategy is
    :class:`FramedToolResultCompactionStrategy` (task 3849). When MAF's fold
    cuts its text at 4,096 characters, each block of ``acb_skills.untrusted``
    in it stays whole or goes. A load sends each cut fold of the stored
@@ -104,8 +106,15 @@ OUTCOMES = (HIT, NO_ROW, DIGEST_DROP, FINGERPRINT_DROP)
 #: holds ``state[HISTORY_SOURCE_ID]["messages"]`` and nothing else.
 HISTORY_SOURCE_ID = "metorite-native-session"
 
-#: The byte backstop when the setting cannot be read (§15.9.6, 2 MiB).
-DEFAULT_MAX_BYTES = 2 * 1024 * 1024
+#: The byte backstop when the setting cannot be read (§15.9.6, 8 MiB).
+DEFAULT_MAX_BYTES = 8 * 1024 * 1024
+
+#: The smallest token budget of a save that compacts again for its size
+#: (task 5883). It is the history ceiling of every tier before that task.
+RECOMPACT_FLOOR_TOKENS = 96_000
+
+#: The most times that one save compacts again for its size (task 5883).
+RECOMPACT_TRIES = 4
 
 #: How many of the newest user turns the browser view check compares.
 _BROWSER_CHECK_TURNS = 3
@@ -795,6 +804,18 @@ async def compact_history(messages: Sequence[Message], token_budget: int) -> lis
     return list(included_messages(working))
 
 
+def _run_off_loop(coro: Any) -> Any:
+    """Run *coro* to its end on this worker thread. Never call it on a loop.
+
+    Task 5883. MAF's compaction is async in form and CPU work in fact: it
+    awaits nothing, and it folds N tool groups in about N squared time.
+    Measured on 2026-12-10: 200 groups take 6 seconds, and 800 take 90. With
+    a 500,000-token ceiling, a chat reaches that many before its first fold.
+    On the event loop, that stops the gateway for every member.
+    """
+    return asyncio.run(coro)
+
+
 def _history(session: AgentSession) -> list[Message]:
     bucket = session.state.get(HISTORY_SOURCE_ID)
     messages = bucket.get("messages") if isinstance(bucket, Mapping) else None
@@ -913,7 +934,8 @@ async def begin_turn(
             history = _history(session)
             # Task 4423: a fold that a save before task 3849 cut through a block.
             repair_stored_folds(history)
-            messages = await compact_history(history, token_budget)
+            messages = await asyncio.to_thread(
+                _run_off_loop, compact_history(history, token_budget))
             session.state[HISTORY_SOURCE_ID] = {"messages": messages}
         except Exception as exc:
             outcome, reason = NO_ROW, "restore_failed"
@@ -941,8 +963,8 @@ def _max_bytes() -> int:
         return DEFAULT_MAX_BYTES
 
 
-async def _session_body(turn: SessionTurn, token_budget: int) -> tuple[str, int]:
-    """The compacted session as JSON, and its message count.
+def _body_of(turn: SessionTurn, messages: list[Message]) -> str:
+    """The JSON of the session of *turn* that holds only *messages*.
 
     Only the message history is kept. Every other state key of the run (a
     provider's own state, for example) is left out, so nothing but the turns
@@ -952,14 +974,48 @@ async def _session_body(turn: SessionTurn, token_budget: int) -> tuple[str, int]
     (incident 2026-10-09). ``session_json`` is ``jsonb``, and a tool result
     that holds a NUL dumps as ``\\u0000``, which ``jsonb`` refuses.
     """
-    messages = await compact_history(_history(turn.session), token_budget)
     stored = AgentSession(session_id=turn.session.session_id)
     stored.state[HISTORY_SOURCE_ID] = {"messages": messages}
     # WS-54 fix round 2, item 5: a model answer can hold a
     # <<<SETUP:service:KEY=value>>> marker with a secret in it. The session
     # stores no value (acb_common.setup_markers).
     body = redact_tree(storable(stored.to_dict()))
-    return json.dumps(body, ensure_ascii=False), len(messages)
+    return json.dumps(body, ensure_ascii=False)
+
+
+async def _session_body(
+    turn: SessionTurn, token_budget: int, limit: int,
+) -> tuple[str, int, int, list[int]]:
+    """The compacted session as JSON, inside *limit* bytes when it can be.
+
+    Returns ``(body, message count, bytes, the smaller budgets tried)``. The
+    list is empty when the first pass fits. The body can still pass *limit*,
+    and :func:`finish_turn` then refuses it.
+
+    Task 5883. A history ceiling of 500,000 tokens can serialise above the
+    byte limit. A refused save keeps the OLD row, and the next load is then a
+    ``digest_drop``: the model loses each tool result. So the save compacts
+    again with half the budget, at most :data:`RECOMPACT_TRIES` times, and
+    never below :data:`RECOMPACT_FLOOR_TOKENS`.
+
+    🔴 **Each try compacts the OUTPUT of the try before it.** The strategies
+    mark a folded message as excluded on the message itself, and they put the
+    fold only in the list that they return. A second pass over the session's
+    own list would find the tool groups excluded and no fold, so it would
+    drop each tool result. Fence (R7): ``test_a_recompacted_save_keeps_the_folds``.
+    """
+    messages = await compact_history(_history(turn.session), token_budget)
+    body = _body_of(turn, messages)
+    size = len(body.encode("utf-8"))
+    tried: list[int] = []
+    budget = token_budget
+    while size > limit and budget > RECOMPACT_FLOOR_TOKENS and len(tried) < RECOMPACT_TRIES:
+        budget = max(RECOMPACT_FLOOR_TOKENS, budget // 2)
+        tried.append(budget)
+        messages = await compact_history(messages, budget)
+        body = _body_of(turn, messages)
+        size = len(body.encode("utf-8"))
+    return body, len(messages), size, tried
 
 
 def _is_foreign_key_error(exc: BaseException) -> bool:
@@ -1007,13 +1063,17 @@ async def finish_turn(turn: SessionTurn, *, token_budget: int) -> str:
     if not turn.usable:
         return "skipped"
     log = {"agent": turn.agent_name, "thread_id": turn.thread_id[:40]}
+    limit = _max_bytes()
     try:
-        body, count = await _session_body(turn, token_budget)
+        body, count, size, tried = await asyncio.to_thread(
+            _run_off_loop, _session_body(turn, token_budget, limit))
     except Exception as exc:
         _log.warning("native_session.save_failed", **log, error=str(exc)[:200])
         return "failed"
-    size = len(body.encode("utf-8"))
-    limit = _max_bytes()
+    if tried:
+        # Numbers only, never text.
+        _log.info("native_session.recompacted_for_size", **log, bytes=size, limit=limit,
+                  budget=token_budget, budgets_tried=tried, fits=size <= limit)
     if size > limit:
         _log.warning("native_session.save_refused", **log, bytes=size, limit=limit)
         return "too_large"

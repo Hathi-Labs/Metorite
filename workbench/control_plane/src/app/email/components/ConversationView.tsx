@@ -1,5 +1,9 @@
 "use client";
 
+import { PasteRefChip } from "@/components/PasteRefChip";
+import { readRef, refToArtifact, type ClipRef } from "@/lib/appClipboard";
+import { useFileDrop } from "@/lib/useFileDrop";
+import { DropOverlay } from "@/components/DropOverlay";
 import Button from "@/components/ui/Button";
 import AppIcon from "@/components/Icon";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -455,7 +459,7 @@ export function DraftCard({
   const readingRef = useRef(0);
   // The files that an earlier save of this card already put on the draft.
   const draftFilesRef = useRef<DraftFiles | null>(null);
-  const addFiles = async (files: FileList | null) => {
+  const addFiles = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
     const picked = Array.from(files);
     const problem = pickProblem(attachments, picked, readingRef.current);
@@ -475,6 +479,18 @@ export function DraftCard({
       release();
     }
   };
+  // Task 5783: a drop or a paste goes through the same add path as the button.
+  const attachRef = (r: ClipRef) => {
+    const a = refToArtifact(r);
+    dirty.current = true;
+    setArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
+  };
+  const drop = useFileDrop({
+    enabled: !sending,
+    guardWindow: true,
+    reference: { read: () => readRef(), onRef: attachRef },
+    onFiles: (f) => void addFiles(f),
+  });
   // EM-G3a-f7: the HTML that the card read for a Gmail draft with none, a
   // save that answered `lost`, and a stopped send. The member saw the notice
   // after a stop, so the next press sends the text only (D-G3a-f7-11, -12).
@@ -808,9 +824,11 @@ export function DraftCard({
       ref={cardRef}
       data-email-composer=""
       data-ask-clear=""
+      {...drop.zoneProps}
       style={size.rootStyle}
-      className={`border border-primary/40 rounded-lg bg-primary/5 px-3 py-3 ${size.rootClass}`}
+      className={`relative border border-primary/40 rounded-lg bg-primary/5 px-3 py-3 ${size.rootClass}`}
     >
+      <DropOverlay show={drop.over} />
       <div className="flex items-center gap-1.5 mb-2">
         <AppIcon name="PenLine" size={12} className="text-primary" />
         <span className="text-xs font-medium text-primary">Draft</span>
@@ -895,6 +913,7 @@ export function DraftCard({
         )}
         <ComposerBody size={size} value={body}>
         <textarea
+          onPaste={drop.onPaste}
           value={body}
           onChange={(e) => { dirty.current = true; setSendStopped(false); setBody(e.target.value); }}
           rows={7}
@@ -928,6 +947,7 @@ export function DraftCard({
           />
         </div>
       )}
+      <PasteRefChip attachedPaths={artifacts.map((a) => a.path)} onPaste={attachRef} className="mt-2" />
       <div className="flex items-center gap-2 mt-2">
         <Button layout="flex items-center" onClick={send} disabled={sending || recipients().length === 0}>
           {sending ? (

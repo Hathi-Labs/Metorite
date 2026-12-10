@@ -276,6 +276,36 @@
       "path": 7,
       "source": false,
       "screen": false
+    },
+    {
+      "name": "listing.json (PUB-2a)",
+      "path": "listing.json",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "Listing.json in another case (PUB-2a)",
+      "path": "Listing.json",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "listing.json in a folder (PUB-2a)",
+      "path": "docs/listing.json",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "listing.json under screens (PUB-2a)",
+      "path": "screens/listing.json",
+      "source": false,
+      "screen": false
+    },
+    {
+      "name": "listing.json.ts (PUB-2a)",
+      "path": "listing.json.ts",
+      "source": true,
+      "screen": true
     }
   ]
 }

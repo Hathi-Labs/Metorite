@@ -203,6 +203,10 @@ async def new_mail_card(
     shared = (await resolve_metorite_files(user, list(req.metorite_files))
               if req.metorite_files else [])
     artifacts = [a.model_dump(exclude_none=True) for a in req.artifacts]
+    if any(str(a.get("path", "")).startswith("email-attachment:") for a in artifacts):
+        # Task 5785: a pasted mail attachment is for the composer, not for a
+        # card an agent builds (the label comes from the caller, not the file).
+        raise HTTPException(status_code=422, detail="A mail attachment cannot go on this card.")
     thread = req.card_thread_id.strip()
     # §18.11 rule 7: a person that the member unticked on a card that a chat
     # message revised starts unticked here, even when the tool names that
@@ -226,7 +230,12 @@ async def new_mail_card(
         **({"unticked": unticked} if unticked else {}),
         **({"replaces": req.replaces.strip()} if req.replaces.strip() else {}),
     }
-    card_id = await write_record(user, record, namespace=RECORD_NAMESPACE)
+    # Task 5642: the record lives as long as the card's ask row, so a Send of
+    # a parked card still finds it (``card_sent.card_record_ttl_s``).
+    from gateway.routes.email.automation.card_sent import card_record_ttl_s
+
+    card_id = await write_record(user, record, namespace=RECORD_NAMESPACE,
+                                 ttl_s=card_record_ttl_s())
     # The one label of a file row (``held_card.file_label``): the name in
     # quotes, so a name that a sender chose never reads as a person.
     files = ([file_label(str(a.get("name") or a["path"]), "") for a in artifacts]
@@ -268,16 +277,73 @@ async def new_mail_card_act(
 ) -> dict[str, Any]:
     """Send the member's new mail, or save it as a new draft, as answered.
 
+    0. Task 5642: a card that already sent answers 409 and sends nothing
+       (:func:`refuse_if_sent`).
     1. Take the answer once (``reply_card.take_reply_answer``). A miss, a
        second answer, another member, another thread or another text does
        nothing.
-    2. Take the card record once. Only the member who asked has one.
-    3. Take the people from the record. Each ticked person must be on it
+    2. to 5. :func:`act_new_mail`, the one act of the card."""
+    from acb_skills.reply_card import take_reply_answer
+
+    _off(user)
+    owner = _owner(user).lower()
+    org = _org_of(user)
+    await refuse_if_sent(user, req.card_id)
+    if not await take_reply_answer(org, req.card_id, owner, req.answer, req.card_thread_id,
+                                   wait_s=ANSWER_WAIT_S):
+        _log.warning("email.new_mail_card_refused", reason="no_answer")
+        raise HTTPException(status_code=409, detail=NOT_CONFIRMED)
+    return await act_new_mail(req.card_id, req.answer, background, user)
+
+
+#: Task 5642: the 409 of an act of a card that already sent. The tool puts
+#: "Nothing was sent." before it, and that is true of this act.
+ALREADY_SENT = "This email already went at {at}, so it was not sent again."
+
+
+async def refuse_if_sent(user: UserContext, card_id: str) -> None:
+    """Answer 409 when the mark of *card_id* says that its mail went
+    (task 5642). The guard of exactly once is the take of the record. This
+    check gives the true words, so a repeat never reads "expired" for a mail
+    that went. A fault of the read answers 503, and nothing is sent."""
+    from gateway.routes.email.automation import card_sent
+
+    try:
+        mark = await card_sent.read(user, card_id)
+    except Exception as exc:  # the class only
+        _log.warning("email.new_mail_card_refused", reason="mark_unread",
+                     error=type(exc).__name__)
+        raise HTTPException(status_code=503, detail=MARK_UNREAD) from None
+    if mark and mark.get("state") == card_sent.SENT:
+        _log.warning("email.new_mail_card_refused", reason="already_sent")
+        raise HTTPException(status_code=409, detail=ALREADY_SENT.format(
+            at=card_sent.clock_utc(mark.get("at", "")) or "an earlier time"))
+
+
+#: The 503 when the sent mark of a card cannot be read. Nothing is sent.
+MARK_UNREAD = "The card could not be checked, so nothing was sent or saved. Try again."
+
+
+async def act_new_mail(
+    card_id: str, answer: str, background: BackgroundTasks, user: UserContext,
+    *, progress: dict[str, bool] | None = None,
+) -> dict[str, Any]:
+    """The one act of a new-mail card, after the answer is proved.
+
+    The route proves the answer with the record that respond-input wrote.
+    The late Send of a parked card (task 5642, ``late_card``) proves it with
+    the claim of the card's ask row. Each refusal sends and saves nothing.
+
+    1. Take the card record once. Only the member who asked has one.
+    2. Take the people from the record. Each ticked person must be on it
        (``reply_card.ticked_subset``), and a To must be ticked.
-    4. Check the answered text and subject again (§18.10 rules 2 and 3).
-    5. Send, or save a NEW draft, with exactly that text, the ticked people
-       and the recorded files."""
-    from acb_skills.reply_card import parse_new_mail_answer, take_reply_answer
+    3. Check the answered text and subject again (§18.10 rules 2 and 3).
+    4. Send, or save a NEW draft, with exactly that text, the ticked people
+       and the recorded files. ``progress["sending"]`` becomes True just
+       before the send, so a caller can tell a refusal from a send that may
+       have gone. A send writes the ``sent`` mark (``card_sent``)."""
+    from acb_skills.reply_card import parse_new_mail_answer
+    from gateway.routes.email.automation import card_sent
     from gateway.routes.email.automation.drafting import replace_fields, save_chat_draft
     from gateway.routes.email.core import _assert_account_owner
     from gateway.routes.email.transport.send import (
@@ -286,21 +352,16 @@ async def new_mail_card_act(
         send_email,
     )
 
-    _off(user)
     # The session's email as it is: `mailbox_predicate` compares `user_id`
     # with case (fix round 1). Only the digest of the answer folds the case.
     member = _owner(user)
     owner = member.lower()
     org = _org_of(user)
-    if not await take_reply_answer(org, req.card_id, owner, req.answer, req.card_thread_id,
-                                   wait_s=ANSWER_WAIT_S):
-        _log.warning("email.new_mail_card_refused", reason="no_answer")
-        raise HTTPException(status_code=409, detail=NOT_CONFIRMED)
-    rec = await take_record(user, req.card_id, namespace=RECORD_NAMESPACE)
+    rec = await take_record(user, card_id, namespace=RECORD_NAMESPACE)
     if rec is None or rec.get("kind") != "new-mail":
         _log.warning("email.new_mail_card_refused", reason="no_card")
         raise HTTPException(status_code=409, detail=NO_CARD)
-    choice = parse_new_mail_answer(req.answer)
+    choice = parse_new_mail_answer(answer)
     if choice is None or choice.files is not None:
         # This card's files are fixed lines, with no tick, so its answer
         # names no ``files`` (fix round 1). The files are the record's.
@@ -329,6 +390,8 @@ async def new_mail_card_act(
     if bcc:
         out["bcc"] = bcc
     if choice.action == "send":
+        if progress is not None:
+            progress["sending"] = True
         # Task 3605: the text of the card is Markdown, as the chat wrote it and
         # the member edited it. The send makes the text part and the HTML part.
         res = await send_email(SendEmailRequest(
@@ -343,8 +406,14 @@ async def new_mail_card_act(
                 out[key] = [a for a in out[key] if a.lower() not in set(refused)]
         _log.info("email.new_mail_card_sent", edited=edited, left_out=left_out,
                   refused=len(refused))
+        # Task 5642: the mark of the send, so a second press says when it went.
+        at = await card_sent.settle(user, card_id, card_sent.SENT,
+                                    provider_id=str((res or {}).get("id") or ""))
         return {**out, "action": "send", "id": (res or {}).get("id"),
+                **({"sent_at": at} if at else {}),
                 **({"refused": refused} if refused else {})}
+    if progress is not None:
+        progress["sending"] = True
     # Task 3814: one draft for one email of a chat. The thread is the one that
     # the card's record holds, and the member and the org are the session's.
     saved = await save_chat_draft(dict(
@@ -358,5 +427,7 @@ async def new_mail_card_act(
     # Markdown formatting of the text did not go into the draft.
     res = saved.result
     kept = {"formatting": res["formatting"]} if res.get("formatting") else {}
+    at = await card_sent.settle(user, card_id, card_sent.SAVED)
     return {**out, "action": "save", "draft_id": str(res.get("id") or ""),
+            **({"saved_at": at} if at else {}),
             **replace_fields(saved, rec), **kept}

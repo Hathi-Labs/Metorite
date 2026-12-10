@@ -29,7 +29,9 @@ stream, and the run's detached task is cancelled. The drain's ``on_complete``
 then saves the reply so far: that is the checkpoint. The card's answer
 reaches ``POST /agent/respond-input`` later, and the gateway answers 409
 ``run_restarted`` with the question and the answer as one message, the shape
-of #797 (``gateway.chat_recovery.card_answer_from_ask``).
+of #797 (``gateway.chat_recovery.card_answer_from_ask``). A Send on an email
+card form acts on that card once instead, with :func:`move_ask` as its claim
+(task 5642, ``gateway/routes/email/automation/late_card.py``).
 
 **Tenancy (R5).** Every read and write opens ``acb_graph.tenant_session(org)``
 under FORCE row level security. The org of a write is the run's own,
@@ -155,6 +157,14 @@ def _ttl_hours() -> int:
         return max(1, int(getattr(get_settings(), "chat_ask_ttl_hours", 168)))
     except Exception:
         return 168
+
+
+def ask_ttl_seconds() -> int:
+    """How long a row waits for its answer, in seconds (``CHAT_ASK_TTL_HOURS``).
+
+    Task 5642: the record of an email card lives as long as its row, so a late
+    Send of a parked card still finds the record (``email/automation/card_sent``)."""
+    return _ttl_hours() * 3600
 
 
 def question_of(value: Any) -> str | None:
@@ -439,6 +449,51 @@ def twin_approved_since(organization_id: str, member: str, row: dict[str, Any]) 
     }
     with tenant_session(organization_id) as s:
         return s.execute(text(_TWIN_APPROVED_SQL), params).first() is not None
+
+
+#: Task 5642 (review P1-a): the columns of :func:`answered_since`, and no
+#: more. It needs the answer and its time only, so it names no payload and,
+#: as each read of a browser route, never ``stored_call`` (RESUME-1a). Fence:
+#: ``test_resume_stored_call.py::test_the_columns_of_a_browser_read_leave_the_stored_call_out``.
+_ANSWERED_COLUMNS = "request_id, answer, answered_at"
+
+#: The answers of the other cards of one thread and member, answered after a
+#: parked card was asked. The org predicate stands beside RLS, as in
+#: ``move_ask``.
+_ANSWERED_SINCE_SQL = (
+    f"SELECT {_ANSWERED_COLUMNS} FROM chat_pending_ask "
+    "WHERE organization_id = CAST(:org AS uuid) AND thread_id = :tid "
+    "  AND actor_email = :actor AND kind = 'confirmation' AND state = 'answered' "
+    "  AND request_id <> :rid AND answered_at > CAST(:since AS timestamptz) "
+    "  AND answer LIKE 'APPROVE %' "
+    "ORDER BY answered_at LIMIT 50"
+)
+
+
+def answered_since(organization_id: str, *, thread_id: str, member: str,
+                   since: str, request_id: str) -> list[dict[str, Any]]:
+    """The other cards of *thread_id* that *member* approved after *since*,
+    oldest first: ``request_id``, ``answer`` and ``answered_at``.
+
+    The late Send of a parked email card (task 5642) reads it before its
+    claim. A newer card of the same chat that already sent a mail to the same
+    people stops the old card, so one mail never goes twice. Sync: callers run
+    it in a thread. R8 fence: ``tests/unit/test_late_card_send_r8.py``."""
+    from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
+    from sqlalchemy import text
+
+    with tenant_session(organization_id) as s:
+        rows = s.execute(text(_ANSWERED_SINCE_SQL), {
+            "org": organization_id, "tid": thread_id,
+            "actor": (member or "").strip().lower(), "rid": request_id, "since": since,
+        }).fetchall()
+    out = []
+    for r in rows:
+        m = dict(r._mapping)
+        if m.get("answered_at") is not None:
+            m["answered_at"] = m["answered_at"].isoformat()
+        out.append(m)
+    return out
 
 
 def waiting_asks(
