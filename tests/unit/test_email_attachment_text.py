@@ -75,6 +75,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -753,14 +754,6 @@ class TestTheTextRoute:
         assert "attached mail" in (got.reason or "")
         assert h.provider_calls == 0
 
-    async def test_an_imap_mailbox_reads_as_each_other_one(self, monkeypatch) -> None:
-        """Task 6029: the IMAP fetch gives the decoded bytes now. The real
-        IMAP provider is in test_email_imap_files.py."""
-        h = _Harness(monkeypatch, filename="notes.txt", payload=b"the price", provider="imap")
-        got = await _text()
-        assert (got.kind, got.text) == ("txt", "the price")
-        assert h.provider_calls == 1
-
     async def test_an_id_that_is_not_a_uuid_is_404_before_a_session(self, monkeypatch) -> None:
         """Review round 1: ``uuid.UUID`` takes braces and ``urn:uuid:``, and
         asyncpg refuses both. Each is 404 with no session and no fetch."""
@@ -1105,10 +1098,28 @@ class TestTheDownloadRouteIsUnchanged:
         assert miss == hit == payload
         assert got.text == payload.decode().strip()
         assert (miss_headers["x-cache"], hit_headers["x-cache"]) == ("MISS", "HIT")
-        assert miss_headers["content-disposition"] == "attachment; filename=\"hours 'q1'.csv\""
+        assert miss_headers["content-disposition"] == (
+            "attachment; filename=\"hours _q1_.csv\"; filename*=UTF-8''hours%20%22q1%22.csv")
         assert miss_headers["content-length"] == str(len(payload))
         assert miss_headers["content-type"].startswith("text/csv")
         assert h.provider_calls == 1
+
+    @pytest.mark.parametrize(("name", "ascii_name"), [
+        ("Quote ₹ 4,200.pdf", "Quote _ 4,200.pdf"),
+        ("Quote \u2013 final.pdf", "Quote _ final.pdf"),
+        ("\u0915\u094b\u091f.pdf", "___.pdf"),
+        ('a "b".pdf', "a _b_.pdf"),
+        ("a\r\nX-Evil: 1.pdf", "a__X-Evil: 1.pdf"),
+    ], ids=["rupee", "en-dash", "hindi", "quote", "line-break"])
+    async def test_a_file_of_any_name_downloads(self, monkeypatch, name, ascii_name) -> None:
+        """Task 6029. Before it, a name outside Latin-1 answered 500, for each
+        provider. The browser reads the real name from ``filename*``."""
+        _Harness(monkeypatch, filename=name, payload=b"x")
+        headers, body = await _download()
+        assert body == b"x"
+        assert headers["content-disposition"] == (
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}")
+        assert not set("\r\n") & set("".join(headers.values()))
 
     async def test_another_member_downloads_nothing(self, monkeypatch) -> None:
         h = _Harness(monkeypatch, filename="a.txt", payload=b"x")

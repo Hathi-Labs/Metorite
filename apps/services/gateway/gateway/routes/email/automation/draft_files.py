@@ -211,9 +211,11 @@ async def _read_image(aid: str, user: UserContext, mime: str) -> str | None:
     from gateway.routes.email.transport.attachments import (  # noqa: PLC0415
         _fetch_owned_attachment,
     )
+    from gateway.routes.email.transport.imap_files import read_pending
 
     async with _tenant_session() as db:
         got = await _fetch_owned_attachment(db, aid, user, max_bytes=MAX_IMAGE_BYTES)
+    got = await read_pending(got)
     if not got.content or len(got.content) > MAX_IMAGE_BYTES:
         return None
     return f"data:{mime};base64,{base64.b64encode(got.content).decode('ascii')}"

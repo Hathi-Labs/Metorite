@@ -37,10 +37,10 @@ from acb_skills.attachment_text import (
     unsupported_sentence,
 )
 from acb_skills.attachment_tools import parse_bounded
-from email_ingestion.providers.base import ProviderFileRefused, file_checked
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from gateway.db import TenantUnbound
+from gateway.pdf_render import attachment_disposition
 from gateway.routes.email.core import (
     ATTACHMENT_CACHE_TTL_SECS,
     _log,
@@ -172,12 +172,18 @@ class _OwnedAttachment:
 
     ``stopped`` holds what the caller's ``stop`` returned, and then
     ``content`` is empty: the helper read no cache and called no provider.
+
+    ``pending`` is the read of a file of an IMAP mailbox, which is still to
+    come (task 6029). ⚠️ Each caller gives the answer to
+    ``imap_files.read_pending``, after its session has closed. Fence:
+    ``test_email_imap_files.py::test_each_caller_of_the_owned_fetch_reads_what_is_due``.
     """
 
     row: Any
     content: bytes = b""
     cached: bool = False
     stopped: Any = None
+    pending: Any = None
 
 
 async def _fetch_owned_attachment(
@@ -227,7 +233,7 @@ async def _fetch_owned_attachment(
             """SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes,
                       ea.provider_attachment_id, ea.storage_path,
                       em.provider_message_id, em.account_id, p.provider,
-                      em.internet_message_id
+                      em.id AS message_id
                FROM email_attachments ea
                JOIN email_messages em ON ea.message_id = em.id
                JOIN email_accounts p ON em.account_id = p.id
@@ -263,7 +269,18 @@ async def _bytes_of_row(
     a background job). Both share the cache and its caps (§13.5 item 4).
     ``user_email`` None selects the unscoped loader of ``provider_session``,
     which the background jobs use.
+
+    A file of an IMAP mailbox comes back ``pending`` when it is not in the
+    cache (task 6029, ``imap_files``). Its caller calls ``read_pending``.
     """
+    if str(getattr(row, "provider", None) or "").lower() == "imap":
+        from gateway.routes.email.transport import imap_files
+
+        ready = await imap_files.prepare(db, row, org_id=org_id, user_email=user_email)
+        if isinstance(ready, bytes):
+            return _OwnedAttachment(row=row, content=ready, cached=True)
+        return _OwnedAttachment(row=row, pending=ready)
+
     # ── Ownership confirmed — NOW it's safe to serve from the Redis cache.
     #    Reading the cache before this check was an IDOR: any caller who knew
     #    an attachment_id could pull another user's cached bytes. ──
@@ -274,13 +291,6 @@ async def _bytes_of_row(
     #    The key holds the id of the ROW, never the path text (review round
     #    1): `uuid.UUID` and asyncpg read an upper-case id and extra hyphens,
     #    and each spelling used to write its own 15 MB entry.
-    #    Task 6029: an IMAP file has a namespace of its own, because the old
-    #    one can hold the encoded bytes that the old IMAP fetch gave.
-    def _cache_key() -> Any:
-        if str(getattr(row, "provider", None) or "").lower() == "imap":
-            return key("email-att-imap", str(row.id))
-        return key("email-att", str(row.id))
-
     use_cache = bool(org_id)
     cached: bytes | None = None
     if use_cache:
@@ -288,7 +298,7 @@ async def _bytes_of_row(
             async with _binary_redis_gate():
                 with organization_scope(org_id):
                     cached = await get_tenant_redis(binary=True).get(
-                        _cache_key()
+                        key("email-att", str(row.id))
                     )
         except Exception:
             use_cache = False  # fall through to provider fetch
@@ -302,16 +312,9 @@ async def _bytes_of_row(
     async with provider_session(
         db, user_email, account_id=str(row.account_id),
     ) as sess:
-        try:
-            content = await file_checked(
-                sess.provider, row.provider_message_id, row.provider_attachment_id,
-                filename=row.filename, size_bytes=row.size_bytes,
-                message_id=getattr(row, "internet_message_id", None),
-            )
-        except ProviderFileRefused as exc:
-            # Task 6029: the words of the refusal reach the member and the
-            # model. A bare error is a 500 or a 502 with no words.
-            raise HTTPException(status_code=exc.status, detail=exc.reason) from None
+        content = await sess.provider.get_attachment(
+            row.provider_message_id, row.provider_attachment_id
+        )
 
     # ── Store in Redis cache ── never empty bytes: an Outlook item or
     #    reference attachment gives b"", and a cached b"" reads as a miss.
@@ -323,7 +326,7 @@ async def _bytes_of_row(
             async with _binary_redis_gate():
                 with organization_scope(org_id):
                     await get_tenant_redis(binary=True).setex(
-                        _cache_key(),
+                        key("email-att", str(row.id)),
                         ATTACHMENT_CACHE_TTL_SECS,
                         content,
                     )
@@ -338,7 +341,7 @@ _ACCOUNT_FILE_SQL = text(
     """SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes,
               ea.provider_attachment_id, ea.storage_path,
               em.provider_message_id, em.account_id, p.provider,
-              em.internet_message_id
+              em.id AS message_id
        FROM email_attachments ea
        JOIN email_messages em ON ea.message_id = em.id
        JOIN email_accounts p ON em.account_id = p.id
@@ -401,6 +404,9 @@ async def download_attachment(
         except Exception as exc:
             _log.error("download_attachment.failed", aid=attachment_id, error=str(exc)[:200])
             raise HTTPException(status_code=500, detail="Failed to download attachment")
+    from gateway.routes.email.transport.imap_files import read_pending
+
+    got = await read_pending(got)
     row = got.row
     if format_ in ("table", "slides", "text"):
         # The ownership check and the provider fetch above are the download's,
@@ -409,13 +415,6 @@ async def download_attachment(
 
         return await preview_response(format_, got.content, _text_suffix(row.filename, row.mime_type))
 
-    # Sanitise the filename for the Content-Disposition header — strip quotes
-    # / CR / LF so an attacker-controlled attachment name can't break out of
-    # the quoted value (header-injection / filename-spoofing).
-    safe_name = (
-        (row.filename or "attachment")
-        .replace('"', "'").replace("\n", " ").replace("\r", " ")
-    )
     # A hit keeps the octet-stream default, and a miss sends the row's type
     # as it is, exactly as the route did before EM-T11.
     media_type = (row.mime_type or "application/octet-stream") if got.cached else row.mime_type
@@ -423,7 +422,10 @@ async def download_attachment(
         io.BytesIO(got.content),
         media_type=media_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            # A sender chooses the name. The one builder drops the quotes and
+            # the line breaks, and it carries a name outside Latin-1, which
+            # answered 500 before task 6029.
+            "Content-Disposition": attachment_disposition(row.filename or "attachment"),
             "Content-Length": str(len(got.content)),
             "X-Cache": "HIT" if got.cached else "MISS",
         },
@@ -998,6 +1000,8 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
     time bound on the fetch. The reply drafter (``draft_files.py``) passes
     it, because it reads up to six files in a budget of 8 to 20 s.
     """
+    from gateway.routes.email.transport.imap_files import read_pending
+
     aid = _canonical_uuid(attachment_id)
     if aid is None:
         raise HTTPException(status_code=404, detail="Attachment not found")
@@ -1041,12 +1045,13 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
         ``_fetch_for_text`` raises each fault of the database as it is.
         """
         async with _tenant_session() as own:
-            return await asyncio.wait_for(
+            got = await asyncio.wait_for(
                 _fetch_owned_attachment(
                     own, aid, user, max_bytes=MAX_TEXT_INPUT_BYTES, stop=_answer_first,
                 ),
                 BACKGROUND_FETCH_LIMIT_S,
             )
+        return await asyncio.wait_for(read_pending(got), BACKGROUND_FETCH_LIMIT_S)
 
     async def _fetch_once() -> Any:
         if use_ocr:
@@ -1058,12 +1063,13 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
         # ⚠️ The session opens OUTSIDE the try (review round 1), so
         # `TenantUnbound` and a refused connect reach main.py's handlers.
         async with _tenant_session() as db:
-            return await _fetch_for_text(
+            got = await _fetch_for_text(
                 _fetch_owned_attachment(
                     db, aid, user, max_bytes=MAX_TEXT_INPUT_BYTES, stop=_answer_first,
                 ),
                 aid, None,
             )
+        return await _fetch_for_text(read_pending(got), aid, None)
 
     try:
         got = await _fetch_once()
@@ -1252,6 +1258,8 @@ async def owned_attachment_files(
     member may not read, or that does not exist, is 404 with one sentence, and
     nothing is sent. The caps of the Attach button apply to the whole set.
     """
+    from gateway.routes.email.transport.imap_files import read_pending
+
     ids = list(dict.fromkeys(str(a) for a in (attachment_ids or []) if a))
     if not ids:
         return []
@@ -1266,7 +1274,9 @@ async def owned_attachment_files(
                 status_code=404,
                 detail="Attachment not found. Remove the pasted file and copy it again.",
             )
-        got = await _fetch_owned_attachment(db, aid, user, max_bytes=MAX_REFERENCED_BYTES)
+        # The session is the caller's, so it stays open here.
+        got = await read_pending(await _fetch_owned_attachment(
+            db, aid, user, max_bytes=MAX_REFERENCED_BYTES))
         if not got.content:
             raise HTTPException(
                 status_code=422,

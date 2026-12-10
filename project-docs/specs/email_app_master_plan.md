@@ -5341,13 +5341,19 @@ summarise a PDF that came in a mail. Each chat must quote the file.
 **A file of an IMAP mailbox (task 6029, 2026-12-10).** The text route and the download route read it as each other file. Before this, no file of an IMAP mailbox could be read, and a download gave the bytes of another part, still in base64.
 
 1. **The id.** The import numbers the files of a mail in `imap._file_parts`: the parts of `walk()` whose Content-Disposition holds "attachment", from 1. The read walks the mail with the same function, so the two never drift.
-2. **The guard.** `base.file_checked` passes the stored name, size and Message-ID. The part at the ordinal must have the name and the size. Else the one part that has both is the file. With none or several, the route answers 404 with words, and never gives another file.
+2. **The guard.** The part at the ordinal must have the stored name and size. Else the one part that has both is the file. With none or several, the route answers 404 with words, and never gives another file.
 3. **The size.** The import decodes a mail as UTF-8. So a file with raw 8-bit bytes has a wrong stored size. The read compares in that view, and it gives the bytes of a second parse.
-4. **A moved mail.** The mail at the UID must have the stored Message-ID. Else the read looks for that Message-ID in the folders of the account, for 10 s at most. With no such mail it answers 404, "This mail moved or was deleted".
-5. **The cap.** The read asks `RFC822.SIZE` first. A mail over 35 MB (`FILE_MAIL_MAX_BYTES`) answers 413, and is never fetched.
-6. **The cache.** The bytes of an IMAP file have the namespace `email-att-imap`, so the old encoded bytes in `email-att` are never served.
+4. **The mail.** The mail at the UID must have the stored Message-ID. The read compares it in the parse of the import, so each shape of the header agrees. `core._stored_message_id_before_trash` gives the stored value.
+5. **A moved mail.** Else the read looks for that Message-ID in the other folders, for 15 s at most. It leaves out Junk, Trash and Drafts. Two mails of different sizes with that id are both refused. With no such mail it answers 404, "This mail moved or was deleted".
+6. **The cap.** The read asks `RFC822.SIZE` first. A mail over 35 MB (`FILE_MAIL_MAX_BYTES`) answers 413, and is never fetched.
+7. **The cost.** A read fetches a whole mail, and a pane asks for each picture at once. So `transport/imap_files.py` reads a mail once for all its files, and caches each one. No database session is open across the mail server.
+8. **The gate.** Two reads run at once in the process, and one for each member. Another read waits 20 s, and then answers 503. A refusal is kept for 5 minutes.
+9. **The cache.** The bytes have the namespace `email-att-imap`, so the old encoded bytes in `email-att` are never served.
+10. **The log.** `email.imap_file_refused` gives the reason: `moved_uid_gone`, `moved_other_mail`, `several_mails`, `search_failed`, `mismatch`, `ambiguous`, `too_large` or `busy`. It holds no name and no address. `email.imap_files_read` is a read that worked, and `email.imap_file_failed` is a fault of the server.
 
-Known limits: an inline file with a name (`Content-Disposition: inline`) is not imported. An attached mail gives no bytes. Each file of one mail fetches the whole mail again. Fence: `tests/unit/test_email_imap_files.py`.
+Known limits: an inline file with a name (`Content-Disposition: inline`) is not imported. An attached mail gives no bytes. A send with a pasted file of an IMAP mailbox holds its database session during the read. Fence: `tests/unit/test_email_imap_files.py` (R8 too).
+
+**The name of a download (task 6029).** The route sends an ASCII `filename` and the real name in `filename*`. Before this, a name outside Latin-1 answered 500, for each provider. Fence: `test_email_attachment_text.py::test_a_file_of_any_name_downloads`.
 
 #### 10.4.13 EM-T11b — the assistant reads an Excel file and an HTML file
 

@@ -293,6 +293,14 @@ def _body_part(body_text: str, body_html: str | None) -> Any:
     return alt
 
 
+class FileWanted(NamedTuple):
+    """The stored row of one file: what a read of its bytes checks (task 6029)."""
+
+    attachment_id: str | None
+    filename: str
+    size: int | None
+
+
 class IMAPProvider(BaseEmailProvider):
     """IMAP + SMTP email provider for generic email accounts."""
 
@@ -1080,35 +1088,33 @@ class IMAPProvider(BaseEmailProvider):
         imap = await self._get_imap()
         return await asyncio.to_thread(step, imap, *args)
 
-    #: Task 6029: a file is checked against its stored row (``file_checked``).
-    FILE_CHECKS_ROW = True
-
     async def get_attachment(
-        self, provider_message_id: str, provider_attachment_id: str, *,
-        filename: str | None = None, size_bytes: int | None = None,
-        message_id: str | None = None,
+        self, provider_message_id: str, provider_attachment_id: str
     ) -> bytes:
-        """The decoded bytes of one file of a mail (task 6029).
+        """Refused. An IMAP file id is a count, so it alone can name another
+        file. :meth:`get_files` checks it against its stored row (task 6029)."""
+        raise ValueError("An IMAP file reads through get_files, with its row")
+
+    async def get_files(
+        self, provider_message_id: str, wanted: list[FileWanted], *,
+        message_id: str | None,
+    ) -> list[bytes | ProviderFileRefused]:
+        """The decoded bytes of some files of ONE mail, in the order of
+        ``wanted`` (task 6029). A file that does not match its row gives a
+        ``ProviderFileRefused`` in its place.
 
         The stored id of an IMAP file is its place in the walk of the import
-        (``_file_parts``). It is no MIME section, so the read fetches the mail
-        with ``BODY.PEEK[]``, which leaves it unread, and walks it again.
-        ``_file_bytes`` checks the part against ``filename`` and
-        ``size_bytes`` of the stored row. ``message_id`` is the stored
-        Message-ID, and ``_find_mail`` checks the mail at the UID against it.
-        Each refusal raises ``ProviderFileRefused``. Call it through
-        ``base.file_checked``.
+        (``_file_parts``). It is no MIME section, so the read fetches the whole
+        mail once, with ``BODY.PEEK[]``, which leaves it unread. It raises
+        ``ProviderFileRefused`` when no mail with the stored ``message_id`` is
+        there, or when the mail is too large.
 
-        The commands and the parse run on one worker thread. A request has a
-        provider of its own, so the read never takes the connection of the
-        sync."""
-        if not filename:
-            raise ValueError("An IMAP file read needs the stored file name")
+        The commands and the parse run on one worker thread, for at most
+        :data:`FILE_READ_S`. The gateway builds a provider for each request,
+        so the read never takes the connection of the sync."""
         mailbox, uid = split_imap_message_id(provider_message_id)
-        raw = await self._in_imap(
-            _mail_of_file, mailbox, uid, _message_id_key(message_id))
-        return await asyncio.to_thread(
-            _file_bytes, raw, provider_attachment_id, filename, size_bytes)
+        return await self._in_imap(
+            _read_files, mailbox, uid, _message_id_key(message_id), wanted)
 
 
 # -- The search and the read by date (task 5225) --------------------------------
@@ -1594,8 +1600,16 @@ def _trash_inbox_uid(imap: Any, uid: str, wanted: str) -> None:
 #: files that a forward and a saved chat file allow, in base64.
 FILE_MAIL_MAX_BYTES = 36_700_160
 
+#: The most seconds of one read of a mail, from its first command. A timer
+#: shuts the socket down, so a slow server cannot hold a worker thread.
+FILE_READ_S = 60.0
+
 #: The seconds that the read looks in the other folders for a moved mail.
-FILE_SEARCH_S = 10.0
+FILE_SEARCH_S = 15.0
+
+#: The folders that this search leaves out. Anyone can put a mail in Junk, and
+#: a mail in Trash or Drafts is not the mail of the row.
+_NOT_SEARCHED = frozenset({"junk", "trash", "drafts"})
 
 _MAIL_MOVED = (
     "This mail moved or was deleted in the mailbox, so its file cannot be "
@@ -1654,104 +1668,188 @@ def _parse_as_import(raw: bytes) -> Any:
         raw.decode("utf-8", errors="replace"), policy=email_lib.policy.default)
 
 
-def _file_bytes(
-    raw: bytes, attachment_id: str, filename: str, size: int | None,
-) -> bytes:
-    """The decoded bytes of one file of the mail ``raw``, or a refusal.
+def _one_file(
+    files: list[_FilePart], exact: list[Any] | None, want: FileWanted,
+) -> bytes | ProviderFileRefused:
+    """The decoded bytes of one file of a mail, or the refusal.
 
-    The part at the ordinal ``attachment_id`` must have the stored name and
-    size. Else the one part that has both is the file. With none or several
-    it raises ``ProviderFileRefused``, and never gives a wrong file.
-
-    The compare reads the mail as the import did. A part with raw 8-bit bytes
-    is damaged in that view, and so is its stored size, so the bytes come from
-    a second parse, of the bytes themselves. An attached mail has no bytes of
-    its own and gives ``b""``, as an attached mail of Outlook does."""
-    parsed = _parse_as_import(raw)
-    files = _file_parts(parsed)
-
+    The part at the stored place must have the stored name and size. Else the
+    one part that has both is the file. With none or several it refuses, and
+    never gives a wrong file. An attached mail has no bytes of its own and
+    gives ``b""``, as an attached mail of Outlook does."""
     def _fits(f: _FilePart) -> bool:
-        return (f.filename.replace("\x00", "") == filename
-                and (size is None or f.size == size))
+        return (f.filename.replace("\x00", "") == want.filename
+                and (want.size is None or f.size == want.size))
 
-    ordinal = re.fullmatch(r"[0-9]{1,6}", attachment_id or "")
-    place = int(attachment_id) - 1 if ordinal else -1
+    ordinal = re.fullmatch(r"[0-9]{1,6}", want.attachment_id or "")
+    place = int(ordinal.group()) - 1 if ordinal else -1
     at_place = files[place:place + 1] if place >= 0 else []
     fits = [f for f in at_place if _fits(f)] or [f for f in files if _fits(f)]
     if len(fits) != 1:
-        _log.warning("imap.file_refused reason=no_match files=%d fits=%d",
-                     len(files), len(fits))
-        raise ProviderFileRefused(_FILE_NOT_FOUND)
-    part = fits[0].part
+        return ProviderFileRefused("mismatch" if not fits else "ambiguous", _FILE_NOT_FOUND)
+    part = exact[fits[0].index] if exact is not None else fits[0].part
+    return part.get_payload(decode=True) or b""
+
+
+def _files_of_mail(
+    raw: bytes, parsed: Any, wanted: list[FileWanted],
+) -> list[bytes | ProviderFileRefused]:
+    """The files of the mail ``raw``, which ``parsed`` holds as the import
+    parses it. Names and sizes compare in that view.
+
+    A part with raw 8-bit bytes is damaged in that view, and so is its stored
+    size. So the bytes then come from a second parse, of the bytes."""
+    exact: list[Any] | None = None
     if not raw.isascii():
         exact = list(email_lib.message_from_bytes(
             raw, policy=email_lib.policy.default).walk())
         # The two parses split the mail on the same lines. If not, refuse.
         if len(exact) != sum(1 for _ in parsed.walk()):
-            raise ProviderFileRefused(_FILE_NOT_FOUND)
-        part = exact[fits[0].index]
-    return part.get_payload(decode=True) or b""
+            return [ProviderFileRefused("mismatch", _FILE_NOT_FOUND) for _ in wanted]
+    files = _file_parts(parsed)
+    return [_one_file(files, exact, want) for want in wanted]
+
+
+def _is_the_mail(parsed: Any, wanted: str) -> bool:
+    """True when the mail has the stored Message-ID, or when none is stored.
+
+    It reads the id as the import does, from the same parse, so the two agree
+    for any shape of the header. The import takes the In-Reply-To of a mail
+    with no Message-ID. Python cuts an odd id such as ``<a@b@c>``, so the raw
+    text of the header counts too."""
+    def _keys(name: str) -> set[str]:
+        values = [str(parsed.get(name, "")), *raw_header_values(parsed, name)]
+        return {k for k in map(_message_id_key, values) if k}
+
+    return not wanted or wanted in (_keys("Message-ID") or _keys("In-Reply-To"))
+
+
+def _answer_bytes(data: Any) -> bytes:
+    """Each byte of one FETCH answer, whatever its shape: a literal, a quoted
+    string, or an attribute before or after it."""
+    flat: list[bytes] = []
+    for item in data or []:
+        flat += [x for x in (item if isinstance(item, tuple) else (item,))
+                 if isinstance(x, bytes)]
+    return b" ".join(flat)
 
 
 def _mail_size(imap: Any, uid: str) -> int | None:
     """The bytes of mail ``uid`` of the selected folder, or None when the
     folder has no such mail."""
     status, data = imap.uid("FETCH", uid, "(UID RFC822.SIZE)")
-    for item in (data or []) if status == "OK" else []:
-        line = item.decode("ascii", errors="replace") if isinstance(item, bytes) else ""
-        size = re.search(r"\bRFC822\.SIZE\s+(\d+)", line)
-        if size and re.search(rf"\bUID\s+{uid}\b", line):
-            return int(size.group(1))
-    return None
+    size = re.search(rb"\bRFC822\.SIZE\s+(\d+)", _answer_bytes(data), re.IGNORECASE)
+    return int(size.group(1)) if status == "OK" and size else None
 
 
-def _find_mail(imap: Any, mailbox: str, uid: str, wanted: str) -> tuple[str, int]:
-    """Select the folder that holds the mail, and give its UID and its size.
-
-    A stored UID can name no mail, or another mail: a client moved the mail,
-    or the server built the folder again. ``wanted`` is the compare key of the
-    stored Message-ID (``_message_id_key``), and the mail at the UID must hold
-    it. Else the mail with that Message-ID in another folder is the mail.
-    With no stored Message-ID, the UID alone names the mail, and
-    ``_file_bytes`` still checks the name and the size of the file."""
-    if re.fullmatch(r"[0-9]+", uid) and imap.select(
-            _imap_quote(mailbox), readonly=True)[0] == "OK":
-        size = _mail_size(imap, uid)
-        if size is not None and (not wanted or wanted in _message_id_at(imap, uid)):
-            return uid, size
-    # Printable ASCII only: a mail chose this text, and it goes in a command.
-    if re.fullmatch(r"[!-~]{1,500}", wanted):
-        names = [mailbox, *(n for _f, n in _open_folders(imap) if n.isascii())]
-        end = time.monotonic() + FILE_SEARCH_S
-        for name in dict.fromkeys(names):
-            if time.monotonic() > end:
-                break
-            if imap.select(_imap_quote(name), readonly=True)[0] != "OK":
-                continue
-            # SEARCH HEADER finds a part of a value, so each hit is checked.
-            for hit in _search_uids(imap, "HEADER", "Message-ID", _imap_quote(wanted))[-3:]:
-                size = _mail_size(imap, str(hit))
-                if size is not None and wanted in _message_id_at(imap, str(hit)):
-                    return str(hit), size
-    _log.warning("imap.file_refused reason=mail_moved")
-    raise ProviderFileRefused(_MAIL_MOVED)
-
-
-def _mail_of_file(imap: Any, mailbox: str, uid: str, wanted: str) -> bytes:
-    """The raw bytes of the mail that holds a file. It runs on one worker
-    thread, so no other command can select another folder between the steps.
-
-    ``BODY.PEEK[]`` leaves the mail unread. A mail over
+def _mail_at(imap: Any, mailbox: str, uid: str) -> bytes | None:
+    """The raw bytes of mail ``uid`` of ``mailbox``, or None when it is not
+    there. ``BODY.PEEK[]`` leaves the mail unread. A mail over
     :data:`FILE_MAIL_MAX_BYTES` raises before the fetch."""
-    uid, size = _find_mail(imap, mailbox, uid, wanted)
+    if imap.select(_imap_quote(mailbox), readonly=True)[0] != "OK":
+        return None
+    size = _mail_size(imap, uid)
+    if size is None:
+        return None
     if size > FILE_MAIL_MAX_BYTES:
-        raise ProviderFileRefused(_FILE_MAIL_TOO_LARGE, status=413)
+        raise ProviderFileRefused("too_large", _FILE_MAIL_TOO_LARGE, status=413)
     status, data = imap.uid("FETCH", uid, "(UID BODY.PEEK[])")
     found = [p[1] for p in data or []
              if isinstance(p, tuple) and len(p) > 1 and isinstance(p[1], bytes)]
-    if status != "OK" or len(found) != 1:
+    if status != "OK" or not found:
         raise RuntimeError(f"IMAP UID FETCH answered {status}")
-    return found[0]
+    return max(found, key=len)
+
+
+def _searched_folders(imap: Any, mailbox: str) -> list[str]:
+    """The folders where a moved mail can be, the folder of the row first."""
+    names = [mailbox]
+    for flags, name in _open_folders(imap):
+        last = re.split(r"[/.]", name)[-1]
+        kind = {f.lstrip("\\") for f in flags} | {
+            canonical_folder(name), canonical_folder(last)}
+        if name.isascii() and not (kind & _NOT_SEARCHED or name in TRASH_FOLDER_NAMES):
+            names.append(name)
+    return list(dict.fromkeys(names))
+
+
+def _find_moved(imap: Any, mailbox: str, wanted: str) -> tuple[str, str] | None:
+    """The folder and the UID of the one mail with the Message-ID ``wanted``,
+    or None.
+
+    It reads each folder before it answers. A sender can write any
+    Message-ID, so two mails of different sizes with one id are refused, and
+    neither is read. After :data:`FILE_SEARCH_S` it refuses too."""
+    # Printable ASCII only: a mail chose this text, and it goes in a command.
+    if not re.fullmatch(r"[!-~]{1,500}", wanted):
+        return None
+    sock = getattr(imap, "sock", None)
+    if sock is not None:
+        sock.settimeout(FILE_SEARCH_S)
+    end = time.monotonic() + FILE_SEARCH_S
+    hits: list[tuple[str, str, int]] = []
+    try:
+        for name in _searched_folders(imap, mailbox):
+            if imap.select(_imap_quote(name), readonly=True)[0] != "OK":
+                continue
+            for hit in _search_uids(imap, "HEADER", "Message-ID", _imap_quote(wanted))[-5:]:
+                # SEARCH HEADER finds a part of a value, so check the hit.
+                ids = _message_id_at(imap, str(hit))
+                size = None if ids and wanted not in ids else _mail_size(imap, str(hit))
+                if size is not None:
+                    hits.append((name, str(hit), size))
+            if time.monotonic() > end:
+                raise TimeoutError
+    except (OSError, imaplib.IMAP4.error, RuntimeError):
+        raise ProviderFileRefused("search_failed", _MAIL_MOVED) from None
+    if len({size for _name, _hit, size in hits}) > 1:
+        raise ProviderFileRefused("several_mails", _MAIL_MOVED)
+    if sock is not None:
+        sock.settimeout(_TIMEOUT_DEFAULT_S)
+    return hits[0][:2] if hits else None
+
+
+def _mail_of_files(
+    imap: Any, mailbox: str, uid: str, wanted: str,
+) -> tuple[bytes, Any]:
+    """The mail that holds the files: its raw bytes, and its parse.
+
+    A stored UID can name no mail, or another mail: a client moved the mail,
+    or the server built the folder again. So the mail at the UID must hold the
+    stored Message-ID ``wanted``, else the read looks for that id. With no
+    stored Message-ID the UID alone names the mail, and ``_one_file`` still
+    checks the name and the size of each file."""
+    raw = _mail_at(imap, mailbox, uid) if re.fullmatch(r"[0-9]+", uid) else None
+    if raw is not None:
+        parsed = _parse_as_import(raw)
+        if _is_the_mail(parsed, wanted):
+            return raw, parsed
+    code = "moved_uid_gone" if raw is None else "moved_other_mail"
+    del raw
+    found = _find_moved(imap, mailbox, wanted)
+    raw = _mail_at(imap, *found) if found else None
+    if raw is not None:
+        parsed = _parse_as_import(raw)
+        if _is_the_mail(parsed, wanted):
+            return raw, parsed
+    raise ProviderFileRefused(code, _MAIL_MOVED)
+
+
+def _read_files(
+    imap: Any, mailbox: str, uid: str, wanted_id: str, wanted: list[FileWanted],
+) -> list[bytes | ProviderFileRefused]:
+    """The files of one mail. It runs on one worker thread, so no other
+    command can select another folder between the steps. It ends after
+    :data:`FILE_READ_S`, because the timer shuts the socket down."""
+    deadline = _Deadline(FILE_READ_S)
+    sock = getattr(imap, "sock", None)
+    if sock is not None:
+        deadline.arm(sock)
+    try:
+        raw, parsed = _mail_of_files(imap, mailbox, uid, wanted_id)
+    finally:
+        deadline.cancel()
+    return _files_of_mail(raw, parsed, wanted)
 
 
 # -- IMAP message parsing helpers ----------------------------------------------

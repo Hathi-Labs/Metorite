@@ -136,8 +136,8 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - A UID is a provider id and never a Message-ID, so it never goes into a header. Fence: `test_email_imap_reply_headers.py`.
 23. **A file of an IMAP mail** (task 6029, `email_app_master_plan.md` §10.4.12). The stored id of the file is its place in `imap._file_parts`, and not a MIME section.
    - ⚠️ The import and the read of a file share `_file_parts`. A change of its rule gives a stored id to another file, so it needs a migration of the stored ids.
-   - The read uses `BODY.PEEK[]`, after `RFC822.SIZE` passes `FILE_MAIL_MAX_BYTES`. The part must have the stored name and size, and the mail must have the stored Message-ID. Else it raises `ProviderFileRefused`, and never gives another file.
-   - Call it through `base.file_checked`, as the trash through `base.trash_checked`. Fence: `test_email_imap_files.py`.
+   - `IMAPProvider.get_files` reads some files of one mail in one fetch. It uses `BODY.PEEK[]`, after `RFC822.SIZE` passes `FILE_MAIL_MAX_BYTES`. `get_attachment` refuses, because an ordinal alone can name another file.
+   - The part must have the stored name and size, and the mail must have the stored Message-ID. Else it is a `ProviderFileRefused`, and never another file. A search for a moved mail leaves out Junk, Trash and Drafts. Fence: `test_email_imap_files.py`.
 
 ## Inbound SMTP Server
 

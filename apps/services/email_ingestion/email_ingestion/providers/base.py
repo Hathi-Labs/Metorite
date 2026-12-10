@@ -254,9 +254,11 @@ class ProviderFileRefused(Exception):
 
     ``reason`` is a sentence for the member, with no name and no address. The
     gateway answers it with ``status``: 404 when the mailbox no longer holds
-    that file, and 413 when its mail is too large to read."""
+    that file, and 413 when its mail is too large to read. ``code`` is one
+    word for the log line."""
 
-    def __init__(self, reason: str, status: int = 404) -> None:
+    def __init__(self, code: str, reason: str, status: int = 404) -> None:
+        self.code = code
         self.reason = reason
         self.status = status
         super().__init__(reason)
@@ -824,12 +826,6 @@ class BaseEmailProvider(ABC):
     #: an IMAP UID can name another mail after a change of UIDVALIDITY. Call
     #: the trash through :func:`trash_checked`, which reads this flag.
     TRASH_CHECKS_MESSAGE_ID: bool = False
-
-    #: True when :meth:`get_attachment` takes the stored name and size of the
-    #: file and the stored Message-ID of its mail, and refuses another file
-    #: (task 6029). Only IMAP does, because its id of a file is a count and
-    #: not a handle. Read a file through :func:`file_checked`.
-    FILE_CHECKS_ROW: bool = False
 
     #: The ``max_days`` of the floor of this mailbox (WS-17 HIST-1). The
     #: scheduler sets it from ``window_policy.window_max_days(row)`` before
@@ -1434,24 +1430,6 @@ async def trash_checked(
     if trash_checks_message_id(provider):
         return await provider.trash_message(provider_message_id, message_id=message_id)
     return await provider.trash_message(provider_message_id)
-
-
-async def file_checked(
-    provider: Any, provider_message_id: str, provider_attachment_id: str, *,
-    filename: str | None, size_bytes: int | None, message_id: str | None,
-) -> bytes:
-    """The bytes of one file, checked against its stored row when the
-    provider needs it (task 6029).
-
-    IMAP gets the stored name, size and Message-ID, and it raises
-    :class:`ProviderFileRefused` for another file. Gmail and Outlook get the
-    call as before, so their signature and each test fake stay as they are."""
-    if getattr(provider, "FILE_CHECKS_ROW", False) is True:
-        return await provider.get_attachment(
-            provider_message_id, provider_attachment_id,
-            filename=filename, size_bytes=size_bytes, message_id=message_id)
-    return await provider.get_attachment(
-        provider_message_id, provider_attachment_id)
 
 
 def local_folder_after_move(provider: Any, name: str) -> str | None:
