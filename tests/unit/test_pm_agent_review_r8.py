@@ -2306,3 +2306,191 @@ class TestTheBellIndexOnARealDatabase:
         # An Index Scan or a Bitmap Index Scan, each on the task arm.
         assert BELL_INDEX in plan, plan
         assert "Cond: (task_id = " in plan, plan
+
+
+def _waiting_with_bell(live, project: str, status: str, name: str) -> str:
+    """A task in *status* with a wait for REVIEWER and one unread bell row."""
+    task = _plant_wait(live, _fresh_title(name), project=project, status=status)
+    # MEMBER made it, so MEMBER may move it to another project.
+    live.seeder.one("UPDATE pm_tasks SET created_by = :m WHERE id = CAST(:t AS uuid)"
+                    " RETURNING id", m=MEMBER, t=task)
+    _plant_bell(live, task, REVIEWER)
+    return task
+
+
+#: SW-18e. A member who may change the settings of a project.
+SETTINGS = "settings@mcpwrites.test"
+
+
+def _settings_member(live, project: str) -> str:
+    """:data:`SETTINGS`, made once, with a grant on the space of *project*."""
+    if not getattr(live, "settings_member", False):
+        live.seeder.member(SETTINGS, ["feature:projects", "projects:settings:write"])
+        live.settings_member = True
+    _grant(live.seeder, live.seeder.root(project), SETTINGS)
+    return SETTINGS
+
+
+def _assert_wait(live, task: str, *, held: bool) -> None:
+    """The wait and its bell agree: both held, or both ended."""
+    row = _row(live, task)
+    assert (row.agent_review_requested_at is not None) is held, row
+    assert (row.agent_reviewer is not None) is held, row
+    assert _bell_states(live, task) == [(REVIEWER, held)]
+
+
+async def _bulk_move(live, task: str, dest: str, status_map: dict[str, str] | None = None
+                     ) -> None:
+    """The person's bulk move (``move.move_tasks``), as MEMBER."""
+    body: dict[str, Any] = {"task_ids": [task], "destination_project_id": dest,
+                            "accepted_drops": []}
+    if status_map is not None:
+        body["status_map"] = status_map
+    moved = await _send(live, "POST", "/projects/tasks/move", body=body, signed=None)
+    assert moved.status_code == 200, moved.text
+
+
+_NO_REVIEW = (("Doing", "in_progress"), ("Done", "done"))
+_WITH_REVIEW = (("Doing", "in_progress"), ("Needs review", "in_progress"), ("Done", "done"))
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestADirectStatusWriteEndsAWait:
+    """SW-18e item 2. A write of ``status_id`` that skips
+    ``core.apply_status_transition`` ends a wait that it leaves out of the
+    review lane of the task's own set, and closes its bells. A wait that stays
+    in the review lane holds. ``agent_review.end_waits_out_of_lane`` is the
+    one helper. The mutations:
+
+    * M1. ``G/move.py``: ``move_tasks`` drops its call of
+      ``end_waits_out_of_lane``. ``test_a_bulk_move_out_of_the_lane_ends_the_wait``.
+    * M2. ``G/agent_review.py``: ``end_waits_out_of_lane`` skips the lane test
+      (it ends every wait). ``test_a_bulk_move_into_a_review_lane_keeps_the_wait``
+      and ``test_a_deleted_review_lane_hands_its_wait_to_the_next_review_lane``.
+    * M3. ``G/tasks.py``: ``move_task_in`` drops its call.
+      ``test_a_single_move_across_sets_ends_the_wait``.
+    * M4. ``G/admin.py``: ``delete_status`` calls the helper BEFORE the
+      DELETE. ``test_a_deleted_review_lane_hands_its_wait_to_the_next_review_lane``.
+    * M5. ``G/admin.py``: ``delete_status`` drops its call.
+      ``test_a_deleted_review_lane_hands_its_work_to_doing_ends_the_wait``.
+    * M6. ``G/core.py``: ``remap_task_statuses`` drops its call.
+      ``test_a_switch_of_the_status_set_ends_a_wait_out_of_the_lane``.
+    """
+
+    pytestmark = _DB_GATE
+
+    async def test_a_bulk_move_out_of_the_lane_ends_the_wait(self, live):
+        """A person moves a waiting task to a project whose set has no review
+        lane. The wait ends and the bell is read. A waiting task of the same
+        project that does NOT move keeps both. Mutation M1 -> red."""
+        src = _fresh(live, _fresh_title("sw18e move src"))
+        dest = _fresh_board(live, _fresh_title("sw18e move plain"), _NO_REVIEW)
+        task = _waiting_with_bell(live, src.id, src.review, "sw18e moved")
+        stays = _waiting_with_bell(live, src.id, src.review, "sw18e stays")
+        await _bulk_move(live, task, dest.id)
+        assert str(_row(live, task).status_id) == dest.lanes["Doing"]
+        _assert_wait(live, task, held=False)
+        _assert_wait(live, stays, held=True)
+
+    async def test_a_bulk_move_into_a_review_lane_keeps_the_wait(self, live):
+        """The person maps the review lane to the review lane of the new set.
+        The task still waits, so the wait and the bell hold. Mutation M2 ->
+        red."""
+        src = _fresh(live, _fresh_title("sw18e keep src"))
+        dest = _fresh_board(live, _fresh_title("sw18e keep dest"), _WITH_REVIEW)
+        task = _waiting_with_bell(live, src.id, src.review, "sw18e kept")
+        await _bulk_move(live, task, dest.id, {src.review: dest.lanes["Needs review"]})
+        assert str(_row(live, task).status_id) == dest.lanes["Needs review"]
+        _assert_wait(live, task, held=True)
+
+    async def test_a_single_move_across_sets_ends_the_wait(self, live):
+        """The narrow move (``POST /tasks/{id}/move``) to a set with no review
+        lane ends the wait, and the answer shows no wait. Mutation M3 -> red."""
+        src = _fresh(live, _fresh_title("sw18e one src"))
+        dest = _fresh_board(live, _fresh_title("sw18e one dest"), _NO_REVIEW)
+        task = _waiting_with_bell(live, src.id, src.review, "sw18e one")
+        moved = await _send(live, "POST", f"/projects/tasks/{task}/move",
+                            body={"project_id": dest.id}, signed=None)
+        assert moved.status_code == 200, moved.text
+        _assert_wait(live, task, held=False)
+
+    async def test_a_deleted_review_lane_hands_its_wait_to_the_next_review_lane(self, live):
+        """An admin deletes "In review" and hands its tasks to "Code review".
+        After the DELETE, "Code review" is the review lane, so the wait and
+        the bell hold. Mutation M2 or M4 -> red."""
+        board = _fresh_board(live, _fresh_title("sw18e delete keep"), (
+            ("Doing", "in_progress"), ("In review", "in_progress"),
+            ("Code review", "in_progress"), ("Done", "done")))
+        task = _waiting_with_bell(live, board.id, board.lanes["In review"], "sw18e del keep")
+        gone = await _person(live, _settings_member(live, board.id), "DELETE",
+                             f"/projects/statuses/{board.lanes['In review']}"
+                             f"?move_to={board.lanes['Code review']}")
+        assert gone.status_code == 200, gone.text
+        assert str(_row(live, task).status_id) == board.lanes["Code review"]
+        _assert_wait(live, task, held=True)
+
+    async def test_a_deleted_review_lane_hands_its_work_to_doing_ends_the_wait(self, live):
+        """An admin deletes "In review" and hands its tasks to "Doing". The
+        task leaves the review lane, so the wait ends and the bell is read.
+        Mutation M5 -> red."""
+        board = _fresh_board(live, _fresh_title("sw18e delete end"), (
+            ("Doing", "in_progress"), ("In review", "in_progress"),
+            ("Code review", "in_progress"), ("Done", "done")))
+        task = _waiting_with_bell(live, board.id, board.lanes["In review"], "sw18e del end")
+        gone = await _person(live, _settings_member(live, board.id), "DELETE",
+                             f"/projects/statuses/{board.lanes['In review']}"
+                             f"?move_to={board.lanes['Doing']}")
+        assert gone.status_code == 200, gone.text
+        _assert_wait(live, task, held=False)
+
+    async def test_a_switch_of_the_status_set_ends_a_wait_out_of_the_lane(self, live):
+        """A child project with its own lanes switches to the set of its
+        parent (``core.remap_task_statuses``). The task in "In review" lands
+        in the parent's "In review" by name, so it keeps its wait. The task
+        mapped to "Doing" loses its wait. Mutation M6 -> red, and M2 -> red."""
+        parent = _fresh(live, _fresh_title("sw18e switch parent"))
+        child = str(live.seeder.one(
+            "INSERT INTO pm_projects (name, status, source, created_by, organization_id,"
+            " timezone, owns_statuses, parent_project_id) VALUES (:n, 'active', 'manual',"
+            " :a, CAST(:o AS uuid), 'Asia/Kolkata', true, CAST(:p AS uuid)) RETURNING id",
+            n=_fresh_title("sw18e switch child"), a=w.OWNER, o=live.org, p=parent.id))
+        live.seeder.root_of[child] = parent.space
+        c_doing = live.seeder.status(child, "Doing", "in_progress", 1)
+        c_review = live.seeder.status(child, "In review", "in_progress", 2)
+        c_qa = live.seeder.status(child, "QA", "in_progress", 3)
+        live.seeder.status(child, "Done", "done", 4)
+        keeps = _waiting_with_bell(live, child, c_review, "sw18e switch keeps")
+        ends = _waiting_with_bell(live, child, c_qa, "sw18e switch ends")
+        switched = await _person(live, _settings_member(live, child), "POST",
+                                 f"/projects/nodes/{child}/status-set",
+                                 body={"mode": "inherit", "mapping": {c_qa: "Doing"}})
+        assert switched.status_code == 200, switched.text
+        assert str(_row(live, keeps).status_id) == parent.review
+        assert str(_row(live, ends).status_id) == parent.doing
+        _assert_wait(live, keeps, held=True)
+        _assert_wait(live, ends, held=False)
+        del c_doing
+
+    async def test_a_task_of_another_tenant_stays_untouched(self, live):
+        """R5. The helper, called in tenant A with the id of a waiting task of
+        tenant B, ends nothing: FORCE RLS and the org arm hide the row.
+        Mutation: drop the org arm of ``_WAITING_SQL`` and of
+        ``_END_WAIT_SQL`` -> still green, because RLS binds the app role (this
+        case proves the RLS half)."""
+        from acb_common.db import bind_tenant, release_tenant
+        from gateway.db import tenant_session
+        from gateway.routes.projects import agent_review
+
+        _plant_bell(live, live.b_task, REVIEWER)
+
+        async def go() -> list[str]:
+            token = bind_tenant(live.org)
+            try:
+                async with tenant_session() as db:
+                    return await agent_review.end_waits_out_of_lane(db, [live.b_task])
+            finally:
+                release_tenant(token)
+        assert await t._in_scope(live, go) == []
+        row = _row(live, live.b_task)
+        assert row.agent_review_requested_at is not None
+        assert (REVIEWER, True) in _bell_states(live, live.b_task)
