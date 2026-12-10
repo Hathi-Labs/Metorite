@@ -42,7 +42,9 @@ describe("the three states", () => {
   it("is connected with the website, the page and the time", () => {
     const c = connectionOf([seen()], NOW);
     expect(c.state).toBe("connected");
-    expect(connectionWords(c, NOW, true)).toEqual({ title: "www.acme.com/contact", line: "Your form was on this page 5 min ago." });
+    expect(connectionWords(c, NOW, true)).toEqual({ title: "www.acme.com/contact", line: "Your form loaded on this page 5 min ago." });
+    const whole = connectionWords(connectionOf([seen({ path: "" })], NOW), NOW, true);
+    expect(whole).toEqual({ title: "www.acme.com", line: "Your form loaded on this website 5 min ago." });
   });
   it("is not seen for a while after 14 days, and not before", () => {
     expect(connectionOf([seen({ last_at: ago(STALE_DAYS) })], NOW).state).toBe("connected");
@@ -174,7 +176,7 @@ describe("the watch", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
   it("stops with the tab, also in the middle of a read", async () => {
-    let answer = (_: boolean) => {};
+    let answer: (done: boolean) => void = () => {};
     const read = vi.fn(() => new Promise<boolean>((r) => (answer = r)));
     const { stop, doc } = start(read);
     stop();

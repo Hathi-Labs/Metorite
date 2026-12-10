@@ -54,7 +54,7 @@ export function connectionWords(c: Connection, nowMs: number, watching: boolean)
   }
   const page = pageOf(c.newest);
   const ago = seenAgo(c.newest, nowMs);
-  if (c.state === "connected") return { title: page, line: `Your form was on this page ${ago}.` };
+  if (c.state === "connected") return { title: page, line: `Your form loaded on this ${c.newest.path ? "page" : "website"} ${ago}.` };
   return {
     title: "Not seen for a while",
     line: `It was last on ${page}, ${ago}. Open the page to check that the form still shows.`,
