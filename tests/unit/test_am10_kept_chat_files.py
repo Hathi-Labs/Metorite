@@ -886,116 +886,113 @@ def test_a_members_upload_stays_whatever_its_name_is(
     assert len(_registry(graph_as_app, a, sid)) == sum(r["stays"] for r in said) + 1
 
 
-class _Clock:
-    """The statements and the seconds of each transaction of the sync engine."""
+class _Transactions:
+    """The statements of each transaction of the sync engine, and which are open.
 
-    def __init__(self, engine: Any) -> None:
-        import time
+    It counts the work and reads no clock (``test_no_new_clock_flakes.py``)."""
 
+    def __init__(self) -> None:
+        from acb_graph import db as graph_db
         from sqlalchemy import event
 
-        self.engine, self.done, self._open = engine, [], {}
-        self._now, self._event = time.monotonic, event
-        event.listen(engine, "begin", self._begin)
-        event.listen(engine, "before_cursor_execute", self._statement)
-        event.listen(engine, "commit", self._end)
-        event.listen(engine, "rollback", self._end)
+        self.engine = graph_db._session_factory().kw["bind"]
+        self.done: list[list[str]] = []
+        self.open: dict[int, list[str]] = {}
+        self._on = {"begin": self._begin, "before_cursor_execute": self._statement,
+                    "commit": self._end, "rollback": self._end}
+        self._event = event
+
+    def __enter__(self) -> _Transactions:
+        for name, fn in self._on.items():
+            self._event.listen(self.engine, name, fn)
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        for name, fn in self._on.items():
+            self._event.remove(self.engine, name, fn)
 
     def _begin(self, conn: Any) -> None:
-        self._open[id(conn)] = [self._now(), []]
+        self.open[id(conn)] = []
 
     def _statement(self, conn: Any, _cur: Any, sql: str, *_rest: Any) -> None:
-        if id(conn) in self._open:
-            self._open[id(conn)][1].append(sql)
+        if id(conn) in self.open:
+            self.open[id(conn)].append(sql)
 
     def _end(self, conn: Any) -> None:
-        if id(conn) in self._open:
-            start, said = self._open.pop(id(conn))
-            self.done.append((self._now() - start, said))
-
-    def stop(self) -> None:
-        for name, fn in (("begin", self._begin), ("before_cursor_execute", self._statement),
-                         ("commit", self._end), ("rollback", self._end)):
-            self._event.remove(self.engine, name, fn)
+        if id(conn) in self.open:
+            self.done.append(self.open.pop(id(conn)))
 
 
 @_DB_GATE
 def test_a_chat_of_a_thousand_files_never_holds_a_connection_for_long(
     graph_as_app, disk, registry_on, monkeypatch,  # noqa: F811
 ) -> None:
-    """The sync pool has three connections for every company. So no transaction
-    of a delete grows with the number of files: the move is a fixed number of
-    statements, and the rest comes in short batches. 700 files are in the
-    store and the registry, 150 are in the store alone, and 150 on the disk
-    alone. Mutations: move a file a statement, or prepare with no batches."""
-    import time
-
+    """The sync pool has three connections for every company. So the move runs
+    the SAME number of statements for a thousand files as for twenty, and
+    everything else comes in short batches. Of each chat, 70 % of the files are
+    in the store and the registry, 15 % in the store alone, and 15 % on the
+    disk alone. No hash runs while a connection is open."""
     from acb_common.db import bind_tenant, release_tenant
-    from acb_graph import db as graph_db
     from acb_memory.artifacts import Provenance
     from acb_memory.blob_store import _sync_put
     from acb_skills.agent_paths import tenant_instance, thread_slug
     from gateway import chat_keep
 
     a = graph_as_app.org_a
-    sid = _sid()
     alice = _chat_and_files(_user(_ALICE, a))
-    assert _make_chat(alice, sid, "Many").status_code == 200
-    slug, key = thread_slug(sid), tenant_instance(a)
-    folder = _tenant_dir(a) / f"outputs/{slug}"
-    folder.mkdir(parents=True)
-    token = bind_tenant(a)
-    try:
-        for n in range(1000):
-            rel, data = f"outputs/{slug}/f{n:04}.md", f"FILE {n}".encode()
-            (folder / f"f{n:04}.md").write_bytes(data)
-            if n < 850:
-                _sync_put(
-                    _S, rel, data, "text/markdown", action="create", run_id=None,
-                    session_id=sid, actor="agent", instance=key, organization_id=a,
-                    provenance=Provenance(owner_email=_ALICE, made_by=_S, session_id=sid)
-                    if n < 700 else None,
-                )
-    finally:
-        release_tenant(token)
-    hashed_inside: list[bool] = []
     real_scan = chat_keep.scan
-    clock = _Clock(graph_db._session_factory().kw["bind"])
-
-    def _scan(files: Any) -> Any:
-        hashed_inside.append(bool(clock._open))
-        return real_scan(files)
-
-    monkeypatch.setattr(chat_keep, "scan", _scan)
-    start = time.monotonic()
-    try:
-        gone = alice.delete(f"/chat/sessions/{sid}")
-    finally:
-        took = time.monotonic() - start
-        clock.stop()
-    assert gone.status_code == 204, gone.text
-    assert hashed_inside and not any(hashed_inside), "the hashes hold a connection"
-    [move] = [said for _t, said in clock.done if any("DELETE FROM chat_session" in q for q in said)]
-    assert len(move) <= 25, f"the move runs {len(move)} statements"
-    # A batch is 50 files, with three statements each.
-    assert max(len(said) for _t, said in clock.done) <= 200
-    assert max(t for t, _said in clock.done) < 5, "one transaction held a connection too long"
-    assert took < 30, took
-    assert not folder.exists()
-    kept = _registry(graph_as_app, a, sid)
-    assert len(kept) == 1000 and _orphans(graph_as_app, a, sid) == 0
-    assert all(r["path"].startswith("outputs/.kept/") and r["owner_email"] == _ALICE for r in kept)
-    for row in (kept[0], kept[700], kept[999]):
-        n = int(row["path"].rsplit("/f", 1)[1][:4])
-        assert _content(graph_as_app, _user(_ALICE, a), row["id"]) == (200, f"FILE {n}".encode())
+    moves: dict[int, int] = {}
+    for count in (20, 1000):
+        sid = _sid()
+        assert _make_chat(alice, sid, "Many").status_code == 200
+        slug = thread_slug(sid)
+        folder = _tenant_dir(a) / f"outputs/{slug}"
+        folder.mkdir(parents=True)
+        prov = Provenance(owner_email=_ALICE, made_by=_S, session_id=sid)
+        token = bind_tenant(a)
+        try:
+            for n in range(count):
+                rel, data = f"outputs/{slug}/f{n:04}.md", f"FILE {n}".encode()
+                (folder / f"f{n:04}.md").write_bytes(data)
+                if n < count * 0.85:
+                    _sync_put(
+                        _S, rel, data, "text/markdown", action="create", run_id=None,
+                        session_id=sid, actor="agent", instance=tenant_instance(a),
+                        organization_id=a, provenance=prov if n < count * 0.7 else None,
+                    )
+        finally:
+            release_tenant(token)
+        hashed_inside: list[bool] = []
+        with _Transactions() as ran, monkeypatch.context() as m:
+            m.setattr(chat_keep, "scan", lambda files, ran=ran, seen=hashed_inside: (
+                seen.append(bool(ran.open)), real_scan(files))[1])
+            gone = alice.delete(f"/chat/sessions/{sid}")
+        assert gone.status_code == 204, gone.text
+        assert hashed_inside and not any(hashed_inside), "the hashes hold a connection"
+        [move] = [said for said in ran.done if any("DELETE FROM chat_session" in q for q in said)]
+        moves[count] = len(move)
+        # A batch is 50 files, with three statements each, and six around them.
+        assert max(len(said) for said in ran.done) <= 200
+        assert not folder.exists()
+        kept = _registry(graph_as_app, a, sid)
+        assert len(kept) == count and _orphans(graph_as_app, a, sid) == 0
+        assert all(r["path"].startswith("outputs/.kept/") for r in kept)
+        for row in (kept[0], kept[count // 2], kept[-1]):
+            n = int(row["path"].rsplit("/f", 1)[1][:4])
+            assert row["owner_email"] == _ALICE
+            assert _content(graph_as_app, _user(_ALICE, a), row["id"]) == (
+                200, f"FILE {n}".encode())
+    assert moves[1000] == moves[20], f"the move grows with the files: {moves}"
 
 
 @_DB_GATE
 def test_no_connection_waits_for_the_lock_of_a_chat(
     graph_as_app, disk, registry_on, monkeypatch,  # noqa: F811
 ) -> None:
-    """Another step holds the lock of the id. The delete gives its connection
-    back after each try, and answers 503 in the end. The chat stays."""
+    """Another step holds the lock of the id. The delete asks for it and never
+    waits on it: each try ends its transaction, and the pause between two tries
+    holds no connection. It answers 503 while the lock is still held, and the
+    chat stays."""
     import time
 
     from gateway.routes import chat
@@ -1004,15 +1001,18 @@ def test_no_connection_waits_for_the_lock_of_a_chat(
     sid = _sid()
     alice = _chat_and_files(_user(_ALICE, a))
     files = _chat_with_files(graph_as_app, disk, alice, a, _ALICE, sid, "Busy")
-    monkeypatch.setattr(chat, "_LOCK_PAUSE_S", 0.01)
-    with graph_as_app.admin_engine.connect() as c, c.begin():
+    pauses: list[bool] = []
+    with (graph_as_app.admin_engine.connect() as c, c.begin(), _Transactions() as ran,
+          monkeypatch.context() as m):
+        m.setattr(time, "sleep", lambda _s: pauses.append(bool(ran.open)))
         c.execute(text("SELECT pg_advisory_xact_lock("
                        "hashtextextended('chat_new:' || :id, 0))"), {"id": sid})
-        start = time.monotonic()
         busy = alice.delete(f"/chat/sessions/{sid}")
-        took = time.monotonic() - start
-    assert busy.status_code == 503, busy.text
-    assert took < 8, f"a connection waited {took:.1f} s for the lock"
+        assert busy.status_code == 503, busy.text  # the lock is still held here
+    asked = [q for said in ran.done for q in said if "advisory" in q]
+    assert len(asked) == chat._LOCK_TRIES
+    assert all("pg_try_advisory_xact_lock" in q for q in asked), "a connection waits for the lock"
+    assert pauses == [False] * (chat._LOCK_TRIES - 1), "a pause holds a connection"
     assert _chat_exists(graph_as_app, sid)
     assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
     assert _read_all(graph_as_app, _ALICE, a, sid) == _tails(files)
