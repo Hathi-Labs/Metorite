@@ -313,7 +313,8 @@ FORM = "22222222-2222-2222-2222-222222222222"
 
 def _request(db: Any, query: dict[str, str] | None = None) -> Any:
     door = public_door.Door("33333333-3333-3333-3333-333333333333", ORG, "crm_form", FORM, ())
-    return public_door.DoorRequest(door, "view", db, b"", query or _script(), None, "h", "/f/x")
+    query = _script() if query is None else query
+    return public_door.DoorRequest(door, "view", db, b"", query, None, "h", "/f/x")
 
 
 def _live(seen_on: Any = None) -> Any:
