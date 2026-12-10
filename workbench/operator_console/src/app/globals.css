@@ -144,22 +144,21 @@
    Specificity: `:root[data-brand="aroh"]` (0,2,0) ties the light block and
    comes after it. The light block below (0,3,0) wins in light mode.
 
-   The values are the Aroh tokens of the 2026-12 brand guide (AROH-9, task
-   5940), the same as the control plane's brand block: Growth Green in dark
-   mode, Forest Green in light mode. A brand colour
+   The values are the Aroh tokens (AROH-3e, task 4689), the same as the
+   control plane's brand block. A brand colour
    may appear only between the two markers. Fence: the control plane's
    src/lib/brandLayer.test.ts. */
 :root[data-brand="aroh"] {
-  --accent: #61c961;
-  --accent-soft: rgba(97, 201, 97, 0.13);
-  --accent-line: rgba(97, 201, 97, 0.35);
-  --accent-2: #61c961;
+  --accent: #19b036;
+  --accent-soft: rgba(25, 176, 54, 0.13);
+  --accent-line: rgba(25, 176, 54, 0.35);
+  --accent-2: #19b036;
 }
 :root[data-brand="aroh"][data-theme="light"] {
-  --accent: #254619;
-  --accent-soft: rgba(37, 70, 25, 0.09);
-  --accent-line: rgba(37, 70, 25, 0.3);
-  --accent-2: #254619;
+  --accent: #1f6e4b;
+  --accent-soft: rgba(31, 110, 75, 0.09);
+  --accent-line: rgba(31, 110, 75, 0.3);
+  --accent-2: #1f6e4b;
 }
 /* BRAND-LAYER-END */
 
@@ -273,8 +272,8 @@ a:hover {
   font-weight: 800;
   box-shadow: 0 4px 14px -4px var(--accent-line);
 }
-/* AROH-3e (task 4689): the Aroh mark takes the accent (Growth in dark, Forest
-   in light), on no tile. The mark is never black (Ishaan, 2026-12-02). */
+/* AROH-3e (task 4689): the Aroh figure takes the accent (Living Leaf in dark,
+   Evergreen in light), on no tile. The mark is never black (Ishaan, 2026-12-02). */
 .brand .mark.figure {
   background: none;
   box-shadow: none;

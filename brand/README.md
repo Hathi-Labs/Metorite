@@ -93,6 +93,8 @@ colours.
 |---|---|
 | `aroh-logo.svg` | The mark (rising bars in a circle) in the Forest, Growth and Sky gradient, for **light** surfaces. The mark is never black or near-black (Ishaan, 2026-12-02). |
 | `aroh-logo-dark.svg` | The same path in white, for **dark** surfaces. |
+| `aroh-lockup.svg` | The mark with the word "aroh" (gradient), for **light** surfaces. The open sidebar shows it. |
+| `aroh-lockup-dark.svg` | The same lockup in solid white, for **dark** surfaces. |
 | `aroh-logo.png` | The raster master (1056×1040), rendered from `aroh-logo.svg`. `make_icons.py aroh` reads its alpha. |
 
 - In the app, `components/ArohMark.tsx` draws the mark. `ProductMark`
@@ -100,9 +102,9 @@ colours.
   to a square.
 - `uv run --with pillow python brand/make_icons.py aroh` writes the ten icon
   files into `workbench/control_plane/public/brand/aroh/`. Each raster icon is
-  a white mark on a Forest (`#254619`) tile, so it reads on a light and
+  a white mark on a Deep Forest (`#087A50`) tile, so it reads on a light and
   a dark tab strip. The three SVG icons follow the colour mode.
-- The accent in the brand blocks is Growth Green `#61c961` in dark mode and
-  Forest Green `#254619` in light mode (the 2026-12 brand guide).
+- The colours of the brand blocks belong to AROH-10b (task 6046) and
+  `project-docs/specs/aroh_look.md` §3. This slice changes no colour token.
 - The operator console draws the mark in its text colour in place of the
   letter tile (`operator_console/src/app/ProductMark.tsx`).

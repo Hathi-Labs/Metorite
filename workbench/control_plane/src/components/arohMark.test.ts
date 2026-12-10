@@ -1,5 +1,5 @@
 /**
- * The Aroh mark (AROH-9, Metorite task 5940).
+ * The Aroh mark (AROH-9, Metorite task 5940) and its lockup (AROH-10c, task 6047).
  *
  * These checks fail on the wrong builds that look right:
  *   1. A figure path that drifted from `brand/`, or a second copy of it.
@@ -15,6 +15,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { ArohLockup } from "./ArohLockup";
 import { AROH_GRADIENT_STOPS, AROH_MARK_VIEWBOX, ArohMark } from "./ArohMark";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
@@ -102,5 +103,39 @@ describe("the fill follows the colour mode", () => {
     const named = html({ label: "Aroh" });
     expect(named).toContain('role="img"');
     expect(named).toContain('aria-label="Aroh"');
+  });
+});
+
+describe("the lockup (AROH-10c, task 6047)", () => {
+  const lockup = (props: Parameters<typeof ArohLockup>[0] = {}) => renderToStaticMarkup(createElement(ArohLockup, props));
+  const dOf = (svg: string) => [...svg.matchAll(/<path\b[^>]*\sd="([^"]+)"/g)].map((m) => m[1].trim());
+
+  it("draws the mark and the word of the two lockup masters, verbatim", () => {
+    const light = dOf(master("aroh-lockup.svg"));
+    const dark = dOf(master("aroh-lockup-dark.svg"));
+    expect(light).toHaveLength(2);
+    expect(dark).toEqual(light);
+    expect(light[0]).toBe(pathOf(master("aroh-logo.svg")));
+    for (const mode of ["light", "dark"] as const) expect(dOf(lockup({ mode }))).toEqual(light);
+  });
+
+  it("uses the box of the master and keeps its ratio", () => {
+    expect(master("aroh-lockup.svg")).toContain('viewBox="658 410 595.438 260"');
+    expect(lockup({ height: 26 })).toContain('viewBox="658 410 595.438 260"');
+    expect(lockup({ height: 26 })).toContain('width="60"');
+  });
+
+  it("is white in dark mode, gradient with an ink word in light mode, and unique per copy", () => {
+    expect(lockup({ mode: "dark" })).not.toContain("url(#");
+    expect(lockup({ mode: "light" })).toMatch(/fill="url\(#aroh-lg-/);
+    const two = renderToStaticMarkup(createElement("div", null, createElement(ArohLockup), createElement(ArohLockup)));
+    const ids = [...two.matchAll(/<linearGradient id="([^"]+)"/g)].map((m) => m[1]);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it("is named only when it has a label", () => {
+    expect(lockup()).toContain('aria-hidden="true"');
+    expect(lockup({ label: "aroh" })).toContain('aria-label="aroh"');
   });
 });

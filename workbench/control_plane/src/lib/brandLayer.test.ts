@@ -135,7 +135,7 @@ describe("the brand layer holds the brand colours", () => {
     // gradient stops, and only in the mark and its test, are exempt. They are
     // read from the master, so a stop that drifts from it fails here too.
     const MARK = {
-      files: ["components/ArohMark.tsx", "components/arohMark.test.ts"],
+      files: ["components/ArohMark.tsx", "components/ArohLockup.tsx", "components/arohMark.test.ts"],
       hexes: [...read(join(CP_SRC, "..", "..", "..", "brand", "aroh-logo.svg")).matchAll(/stop-color="(#[0-9a-fA-F]{6})"/g)].map((m) => m[1].toLowerCase()),
     };
     expect(MARK.hexes).toHaveLength(9);
@@ -295,7 +295,7 @@ describe("the mode tile previews (THEME-1c, task 5164)", () => {
 describe("the logo slot", () => {
   it("draws the mark only through ProductMark", () => {
     const hits = sourceFiles(CP_SRC)
-      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("ProductMark.tsx"))
+      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("ProductMark.tsx") && !path.endsWith("ArohLockup.tsx"))
       .filter((path) => /from "(@\/components|\.)\/(MetoriteMark|ArohMark)"/.test(read(path)));
     expect(hits).toEqual([]);
   });

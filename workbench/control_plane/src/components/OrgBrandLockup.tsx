@@ -27,7 +27,9 @@ import Link from "next/link";
 import { useAccess } from "@/components/AccessProvider";
 import { useEffect, useState } from "react";
 
+import { ArohLockup } from "@/components/ArohLockup";
 import { ProductMark } from "@/components/ProductMark";
+import { brand } from "@/lib/brand";
 import {
   type OrgBranding,
   lockup,
@@ -309,6 +311,16 @@ export function BrandMark({
         <span className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">
           {orgName.trim() || mark.title}
         </span>
+      </span>
+    );
+  }
+
+  // AROH-10c (task 6047): the Aroh build shows its lockup, the mark with the
+  // word, in the open bar. The folded bar and the compact case keep the mark.
+  if (brand().key === "aroh") {
+    return (
+      <span data-our-lockup="" className="flex min-w-0 items-center">
+        <ArohLockup height={Math.round(height * 0.86)} mode={mode} label={mark.title} />
       </span>
     );
   }

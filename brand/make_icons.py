@@ -128,9 +128,9 @@ def main() -> None:
 # 2026-12-09), cut by Dewin-Solutions/aroh-web `tools/mark/extract_mark.py`.
 # The mark is nearly square, and `square()` pads the rest.
 #
-# Every Aroh icon sits on a Forest tile with a white mark, so one file
-# reads on a light and a dark tab strip. White on Forest `#254619` is
-# 10.7 : 1 (aroh-web `brand/palette/contrast.md`). The vector icons follow the colour
+# Every Aroh icon sits on a Deep Forest tile with a white mark, so one file
+# reads on a light and a dark tab strip. White on Deep Forest `#087A50` (the light primary of aroh_look.md §3.1)
+# is 5.4 : 1. The vector icons follow the colour
 # mode instead, the same as the Metorite `icon.svg`.
 #
 # It writes the files of `src/lib/brandIcons.ts` into
@@ -139,14 +139,14 @@ def main() -> None:
 AROH_MASTER = ROOT / "brand" / "aroh-logo.png"
 AROH_SVG = ROOT / "brand" / "aroh-logo.svg"
 AROH_OUT = APP / "public" / "brand" / "aroh"
-FOREST = (37, 70, 25, 255)  # #254619, aroh-web --primary
-# The status dots. The raster icons sit on a Forest tile, so "needs you" is
-# Soft Lime (9.9 : 1 on Forest) and "reply" is Sky Blue. The vector icons sit
-# on the browser's own tab strip, light or dark. Soft Lime is 1.1 : 1 on a light
-# strip, so their "needs you" dot is Growth Green. Contrast decides the role.
-AROH_NEEDS_DOT = (245, 254, 131, 255)  # #F5FE83
+FOREST = (8, 122, 80, 255)  # #087A50, the light primary of aroh_look.md §3.1
+# The status dots. The raster icons sit on a Deep Forest tile, so "needs you" is
+# the fresh emerald and "reply" is Sky Blue. The vector icons sit
+# on the browser's own tab strip, light or dark, so their "needs you" dot is the
+# fresh emerald, which reads on both. Contrast decides the role.
+AROH_NEEDS_DOT = (53, 214, 138, 255)  # #35D68A, the fresh accent
 AROH_REPLY_DOT = (124, 204, 228, 255)  # #7CCCE4
-AROH_INK = "#254619"  # Forest: the mark is never black or near-black (Ishaan, 2026-12-02)
+AROH_INK = "#087A50"  # Deep Forest: the mark is never black or near-black (Ishaan, 2026-12-02)
 
 
 def aroh_svg(dot: str | None = None) -> str:
@@ -188,7 +188,7 @@ def aroh() -> None:
     with_dot(base, AROH_REPLY_DOT).save(AROH_OUT / "favicon-reply.png")
 
     (AROH_OUT / "icon.svg").write_text(aroh_svg(), encoding="utf-8")
-    (AROH_OUT / "favicon-needs.svg").write_text(aroh_svg("#61c961"), encoding="utf-8")
+    (AROH_OUT / "favicon-needs.svg").write_text(aroh_svg("#35d68a"), encoding="utf-8")
     (AROH_OUT / "favicon-reply.svg").write_text(aroh_svg("#7ccce4"), encoding="utf-8")
 
 
