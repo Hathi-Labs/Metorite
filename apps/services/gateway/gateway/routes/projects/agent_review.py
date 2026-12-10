@@ -150,6 +150,13 @@ NO_REVIEW_LANE_NOTE = (
 #: The detail codes of the approve.
 NOT_WAITING = "not_waiting"
 NO_DONE_STATUS = "no_done_status"
+#: SW-18e (task 5932). The 409 of an approve of an archived task. A request
+#: for changes refuses it too, with :data:`TASK_CLOSED`.
+TASK_ARCHIVED = "task_archived"
+APPROVE_ARCHIVED_TEXT = (
+    "This task is archived, so nobody decides its review. Restore the task "
+    "first, then decide."
+)
 #: The 403 of a signed agent on the approve.
 AGENT_REFUSED = "A person decides this. An agent connection cannot."
 
@@ -934,7 +941,8 @@ async def _approve_in(db: Any, user: UserContext, task_id: str, seen: Any
                       ) -> tuple[dict, Any, list[str]]:
     """The approve (SW-18a), in the route's transaction: clear the wait,
     move the task to done and close the open agent run. A second approve
-    finds no wait: 409, and nothing changes. Returns the answer, the move
+    finds no wait: 409, and nothing changes. An archived task gets 409
+    :data:`TASK_ARCHIVED` (SW-18e). Returns the answer, the move
     and the members whose question rows or review bell rows (SW-18d) the
     decision marked read."""
     from gateway.routes.projects.agent_runs import close_reviewed_run, lock_open_task_run
@@ -945,6 +953,14 @@ async def _approve_in(db: Any, user: UserContext, task_id: str, seen: Any
                ).fetchone()
     if claimed is None:
         raise HTTPException(status_code=409, detail=NOT_WAITING)
+    # SW-18e. An archived task is decided by nobody: the request for changes
+    # refuses it (`_task_closed`), so the approve does too. After the claim,
+    # which holds the task row, so the read is exact. The raise rolls the
+    # claim back with the transaction, and the wait stays.
+    if getattr(claimed, "archived_at", None) is not None:
+        raise HTTPException(status_code=409, detail={
+            "error": TASK_ARCHIVED, "message": APPROVE_ARCHIVED_TEXT,
+        })
     status = await require_row(db, "pm_task_statuses", str(claimed.status_id), "Status")
     if status.category not in CLOSING_CATEGORIES:
         done = await _done_lane(db, claimed)

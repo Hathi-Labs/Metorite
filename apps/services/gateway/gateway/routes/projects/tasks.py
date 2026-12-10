@@ -46,6 +46,7 @@ from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
     attach_review_wait,
+    close_review_bells,
     end_waits_out_of_lane,
     review_target,
     settle_review,
@@ -2754,6 +2755,12 @@ async def archive_task_in(
         from gateway.routes.projects.agent_runs import end_runs_of_closed_task
 
         runs_cleared = await end_runs_of_closed_task(db, task_id, "archived", user)
+    if not was_archived:
+        # WS-MCP SW-18e (task 5932). No person decides the review of an
+        # archived task (both decisions refuse it), so its bell asks no more.
+        # The wait stays: a restore puts the task back, and a decision works
+        # again. The bell row stays read.
+        await close_review_bells(db, task_id)
     cascade = (
         await archive_subtree(db, vis, task_id, by=actor(user))
         if include_subtasks else None

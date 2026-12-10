@@ -2494,3 +2494,84 @@ class TestADirectStatusWriteEndsAWait:
         row = _row(live, live.b_task)
         assert row.agent_review_requested_at is not None
         assert (REVIEWER, True) in _bell_states(live, live.b_task)
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestAnArchivedTaskAsksNoReview:
+    """SW-18e item 3. Nobody decides the review of an archived task: the
+    approve and the request for changes both refuse it. So each task archive
+    closes the review bells of the task, and keeps the wait. A restore puts
+    the task back, and a decision works again. The mutations:
+
+    * A1. ``G/tasks.py``: ``archive_task_in`` drops its call of
+      ``close_review_bells``. ``test_an_archive_closes_the_bell_and_keeps_the_wait``.
+    * A2. ``G/cascade.py``: ``archive_subtree`` drops its call.
+      ``test_an_archive_with_its_subtasks_closes_the_bell_of_a_subtask``.
+    * A3. ``G/bulk.py``: the bulk ``archive`` drops its call.
+      ``test_a_bulk_archive_closes_the_bell``.
+    * A4. ``G/agent_review.py``: ``_approve_in`` drops the archive refusal.
+      ``test_the_approve_refuses_an_archived_task_as_the_request_does``.
+    """
+
+    pytestmark = _DB_GATE
+
+    async def test_an_archive_closes_the_bell_and_keeps_the_wait(self, live):
+        """The archive route closes the bell. The wait stays, so a restore
+        brings the question back to the task. Mutation A1 -> red."""
+        src = _fresh(live, _fresh_title("sw18e archive"))
+        task = _waiting_with_bell(live, src.id, src.review, "sw18e archived")
+        stays = _waiting_with_bell(live, src.id, src.review, "sw18e not archived")
+        done = await _send(live, "POST", f"/projects/tasks/{task}/archive", signed=None)
+        assert done.status_code == 200, done.text
+        row = _row(live, task)
+        assert row.archived_at is not None and row.agent_review_requested_at is not None
+        assert _bell_states(live, task) == [(REVIEWER, False)]
+        _assert_wait(live, stays, held=True)
+
+    async def test_an_archive_with_its_subtasks_closes_the_bell_of_a_subtask(self, live):
+        """``include_subtasks`` archives a waiting subtask through
+        ``cascade.archive_subtree``, and its bell closes. Mutation A2 -> red."""
+        src = _fresh(live, _fresh_title("sw18e cascade"))
+        parent = live.task(src.id, src.doing, _fresh_title("sw18e cascade parent"))
+        live.seeder.one("UPDATE pm_tasks SET created_by = :m WHERE id = CAST(:t AS uuid)"
+                        " RETURNING id", m=MEMBER, t=parent)
+        child = _waiting_with_bell(live, src.id, src.review, "sw18e cascade child")
+        live.seeder.one("UPDATE pm_tasks SET parent_task_id = CAST(:p AS uuid)"
+                        " WHERE id = CAST(:t AS uuid) RETURNING id", p=parent, t=child)
+        done = await _send(live, "POST", f"/projects/tasks/{parent}/archive",
+                           query="include_subtasks=true", signed=None)
+        assert done.status_code == 200, done.text
+        assert _row(live, child).archived_at is not None
+        assert _bell_states(live, child) == [(REVIEWER, False)]
+
+    async def test_a_bulk_archive_closes_the_bell(self, live):
+        """The bulk ``archive`` action closes the bell. Mutation A3 -> red."""
+        src = _fresh(live, _fresh_title("sw18e bulk archive"))
+        task = _waiting_with_bell(live, src.id, src.review, "sw18e bulk archived")
+        done = await _send(live, "POST", "/projects/tasks/bulk",
+                           body={"task_ids": [task], "action": "archive"}, signed=None)
+        assert done.status_code == 200, done.text
+        assert _row(live, task).archived_at is not None
+        assert _bell_states(live, task) == [(REVIEWER, False)]
+
+    async def test_the_approve_refuses_an_archived_task_as_the_request_does(self, live):
+        """Both decisions refuse an archived task with 409, and nothing
+        changes. After a restore, the approve works. Mutation A4 -> the
+        approve moves the archived task to done -> red."""
+        src = _fresh(live, _fresh_title("sw18e archived decide"))
+        task = _waiting_with_bell(live, src.id, src.review, "sw18e archived decide")
+        live.seeder.one("UPDATE pm_tasks SET archived_at = now() WHERE id = CAST(:t AS uuid)"
+                        " RETURNING id", t=task)
+        refused = await _approve(live, LEAD, task)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["error"] == "task_archived"
+        changes = await _changes(live, LEAD, task)
+        assert changes.status_code == 409, changes.text
+        assert changes.json()["detail"]["error"] == "task_closed"
+        row = _row(live, task)
+        assert str(row.status_id) == src.review and row.agent_review_requested_at is not None
+        live.seeder.one("UPDATE pm_tasks SET archived_at = NULL WHERE id = CAST(:t AS uuid)"
+                        " RETURNING id", t=task)
+        approved = await _approve(live, LEAD, task)
+        assert approved.status_code == 200, approved.text
+        assert str(_row(live, task).status_id) == src.done
