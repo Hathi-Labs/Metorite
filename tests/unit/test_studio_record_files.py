@@ -22,6 +22,11 @@ h. D13c-3, slice 4771b. A viewer reads a file only when its row holds the
    live version. A row of another version, or with no version, is 404 for a
    viewer, also when it is newer than the publish. The migration that adds
    ``app_version`` is expand only, and found by its CONTENT.
+i. STU-FILE slice 1 (task 5769). The upload migration is expand only, and the
+   rate index builds CONCURRENTLY with no transaction. Each statement of the
+   store binds the org. No statement changes the name, the type, the size, the
+   key or the digest of a row, also through an upsert. The stale sweep holds
+   its predicate outside the subselect too.
 """
 
 from __future__ import annotations
@@ -108,15 +113,20 @@ def _file(mime: str = "application/pdf", name: str = "Invoice 1.pdf",
 def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Studio on. Each store call is a stand-in that records its name."""
     w = SimpleNamespace(trace=[], reach=None, record=_record(), obj=_obj(), file=_file(),
-                        slots=[], slot_ok=True,
+                        slots=[], slot_ok=True, open_sessions=0, reader_held=0, opened=[],
                         live=resolve.LiveVersion(version=1, published_at=PUBLISHED,
                                                  manifest=_MANIFEST))
     monkeypatch.setattr(get_settings(), "studio_orgs", ORG)
+    files._STREAMS_IN_FLIGHT.clear()
 
     @contextlib.asynccontextmanager
     async def _session() -> AsyncIterator[object]:
         w.trace.append("session")
-        yield object()
+        w.open_sessions += 1
+        try:
+            yield object()
+        finally:
+            w.open_sessions -= 1
 
     async def _reach(db: Any, member: str, org: Any, pid: str) -> Any:
         w.trace.append("reach")
@@ -140,7 +150,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     @contextlib.contextmanager
     def _slot(org: str, wanted: bool) -> Any:
         w.slots.append((org, wanted))
-        yield wanted and w.slot_ok
+        w.reader_held += 1
+        try:
+            yield wanted and w.slot_ok
+        finally:
+            w.reader_held -= 1
+
+    async def _no_stream(key: str, **kw: Any) -> Any:
+        # STU-FILE slice 4: a render row never opens the object store.
+        w.opened.append((key, kw))
+        raise AssertionError("a render row opened the object store")
 
     async def _live(db: Any, *, app_id: str) -> Any:
         w.trace.append("live")
@@ -154,6 +173,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(files.files_store, "read_file", _read)
     monkeypatch.setattr(files, "_reader_slot", _slot)
     monkeypatch.setattr(files._resolve, "live_version", _live)
+    monkeypatch.setattr(files.object_store, "iter_chunks", _no_stream)
     return w
 
 
@@ -489,8 +509,9 @@ def test_the_store_writes_and_reads_the_version() -> None:
     version. ``read_file`` selects it and returns it, and NULL reads as None.
     Mutation: drop ``app_version`` from the INSERT or the SELECT, and this
     goes red."""
-    assert "app_version) " in files_store._INSERT_SQL and ":version)" in files_store._INSERT_SQL
-    assert "created_at, app_version " in files_store._READ_SQL
+    assert "created_by, app_version, source) " in files_store._INSERT_SQL
+    assert ":version, 'render')" in files_store._INSERT_SQL
+    assert "created_at, app_version, object_key" in files_store._READ_SQL
     seen: dict[str, Any] = {}
 
     class _Db:
@@ -507,7 +528,8 @@ def test_the_store_writes_and_reads_the_version() -> None:
             name="a.pdf", mime="application/pdf", content=b"x", app_version=version))
         assert fid == FID and seen["version"] == version
         got = asyncio.run(files_store.read_file(
-            _Db((FID, "a.pdf", "application/pdf", 1, b"x", PUBLISHED, version)),
+            _Db((FID, "a.pdf", "application/pdf", 1, b"x", PUBLISHED, version,
+                 None, "render", None, None)),
             package_id=PID, object_id=OID, record_id=RID, field_key="pdf", file_id=FID))
         assert got is not None and got.app_version == version
 
@@ -612,3 +634,726 @@ def test_a_viewer_takes_the_field_type_of_the_installed_version(world) -> None:
     assert "file" not in world.trace
     world.reach = _owner()
     assert _call()[0] == 200
+
+
+# ── i. STU-FILE slice 1: the upload columns, the migrations and the store ───
+#
+# Row: ``project-docs/specs/ai_studio_rows/STU-FILE.md``, slice 1 (task 5769).
+# The R8 twin is ``tests/unit/test_studio_file_upload_r8.py``.
+
+#: STU-FILE slice 1: the file that adds the upload columns, found by content (R1).
+_UPLOAD_MIGRATION = next(
+    p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+    if "ALTER TABLE studio_record_files ADD COLUMN IF NOT EXISTS object_key"
+    in p.read_text(encoding="utf-8"))
+#: STU-FILE slice 1: the file of the rate index, found by content (R1).
+_RATE_MIGRATION = next(
+    p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+    if "CREATE INDEX CONCURRENTLY IF NOT EXISTS studio_upload_rate_idx"
+    in p.read_text(encoding="utf-8"))
+_STORE = _ROOT / "apps/services/gateway/gateway/studio/files_store.py"
+KEY = f"{ORG}/studio-files/{'a' * 32}"
+SHA = "b" * 64
+
+
+def _sql_body(path: Path) -> str:
+    """The SQL of a migration with each ``--`` comment removed."""
+    return "\n".join(re.sub(r"--.*$", "", line)
+                     for line in path.read_text(encoding="utf-8").splitlines())
+
+
+def test_the_upload_migration_is_expand_only() -> None:
+    """STU-FILE Q4 (R6). Four nullable columns with no default, exactly the two
+    ``DROP NOT NULL`` lines of the row, eight CHECKs that each go in only
+    while ``pg_constraint`` lacks the name, three indexes, and lock_timeout
+    before the first ALTER. No SET NOT NULL, no RENAME, no DROP COLUMN, no
+    TYPE change, no backfill and no new table. The file does not hold the
+    texts by which the tests find 523 and 595. Mutation: add ``SET NOT
+    NULL`` or a third ``DROP NOT NULL``, and this goes red."""
+    raw = _UPLOAD_MIGRATION.read_text(encoding="utf-8")
+    assert _UPLOAD_MIGRATION not in (_MIGRATION, _VERSION_MIGRATION)
+    assert "CREATE TABLE IF NOT EXISTS studio_record_files" not in raw
+    assert "ADD COLUMN IF NOT EXISTS app_version" not in raw
+    body = _sql_body(_UPLOAD_MIGRATION)
+    upper = body.upper()
+    assert upper.index("SET LOCAL LOCK_TIMEOUT") < upper.index("ALTER TABLE")
+    for column, kind in (("source", "TEXT"), ("object_key", "TEXT"), ("sha256", "TEXT"),
+                         ("released_at", "TIMESTAMPTZ")):
+        assert (f"ALTER TABLE studio_record_files ADD COLUMN IF NOT EXISTS {column} {kind};"
+                in body), column
+    drops = re.findall(r"ALTER COLUMN (\w+) DROP NOT NULL", body)
+    assert drops == ["content", "record_id"]
+    assert upper.count("NOT NULL") == upper.count("DROP NOT NULL") + upper.count(
+        "IS NOT NULL")
+    for word in (r"SET\s+NOT\s+NULL", r"\bRENAME\b", r"DROP\s+COLUMN", r"\bTYPE\b",
+                 r"\bDEFAULT\b", r"DROP\s+TABLE", r"DROP\s+INDEX", r"DROP\s+CONSTRAINT",
+                 r"\bUPDATE\b", r"\bDELETE\b", r"CREATE\s+TABLE", r"\bINSERT\b"):
+        assert re.search(word, upper) is None, word
+    for check in ("source IS NULL OR source IN ('render', 'upload')",
+                  "(content IS NULL) <> (object_key IS NULL)",
+                  "object_key IS NULL OR object_key ~ "
+                  "'^[0-9a-f-]{36}/studio-files/[0-9a-f]{32}$'",
+                  "object_key IS NULL OR split_part(object_key, '/', 1) = "
+                  "organization_id::text",
+                  "record_id IS NOT NULL OR source IS NOT DISTINCT FROM 'upload'",
+                  "released_at IS NULL OR source IS NOT DISTINCT FROM 'upload'",
+                  "(source IS NOT DISTINCT FROM 'upload') = (object_key IS NOT NULL)",
+                  "sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'"):
+        assert check in body, check
+    # A NULL source is a render from before 673. A rule on the source that
+    # compares with `=` gives NULL for it, and a CHECK passes on NULL.
+    assert re.search(r"OR source = 'upload'", body) is None
+    assert "FROM pg_constraint" in body and "conname = c.name" in body
+    names = re.findall(r"CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (\w+)", body)
+    assert names == ["studio_upload_key_idx", "studio_upload_staged_idx",
+                     "studio_upload_released_idx"]
+    assert not any(n.startswith("studio_record_files") for n in names)
+    assert "ON studio_record_files (object_key) WHERE object_key IS NOT NULL" in body
+    assert ("ON studio_record_files (organization_id, created_by, created_at)\n"
+            "    WHERE record_id IS NULL") in body
+    assert ("ON studio_record_files (organization_id, released_at)\n"
+            "    WHERE released_at IS NOT NULL") in body
+
+
+def test_the_rate_migration_builds_concurrently_with_no_transaction() -> None:
+    """STU-FILE Q4. ``app_audit`` takes a row for each action of the door, so
+    the rate index builds CONCURRENTLY, in a file with no BEGIN, as 635. A DO
+    block drops an INVALID leftover first, and lock_timeout rises for the
+    build. The predicate of the index is the text of ``UPLOAD_RATE_SQL``."""
+    body = _sql_body(_RATE_MIGRATION)
+    assert _RATE_MIGRATION != _UPLOAD_MIGRATION
+    assert re.search(r"^\s*(BEGIN|COMMIT)\s*;", body, re.MULTILINE | re.IGNORECASE) is None
+    create = body.index("CREATE INDEX CONCURRENTLY IF NOT EXISTS studio_upload_rate_idx")
+    assert body.index("NOT i.indisvalid") < body.index("SET lock_timeout = '10min';") < create
+    assert body.index("RESET lock_timeout;") > create
+    assert ("ON app_audit (app_id, user_email, at)\n    WHERE detail->>'op' = 'upload';"
+            in body)
+    assert "detail->>'op' = 'upload'" in files_store.UPLOAD_RATE_SQL
+    upper = body.upper()
+    for word in ("DROP TABLE", "DROP COLUMN", "ALTER TABLE", "RENAME", "UPDATE ", "DELETE "):
+        assert word not in upper, word
+
+
+def _sql_constants() -> dict[str, str]:
+    """Each module-level SQL text of the store, by name."""
+    return {k: v for k, v in vars(files_store).items()
+            if isinstance(v, str) and k.endswith("_SQL")}
+
+
+def test_each_sql_text_is_a_module_constant() -> None:
+    """Each ``text(...)`` of the store takes a module constant, so the scans
+    below see every statement. Mutation: inline a statement into a call, and
+    this goes red."""
+    tree = ast.parse(_STORE.read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "text"]
+    assert calls
+    names = set(_sql_constants())
+    for call in calls:
+        assert len(call.args) == 1 and isinstance(call.args[0], ast.Name), ast.unparse(call)
+        assert call.args[0].id in names, call.args[0].id
+
+
+_TABLE_REF = re.compile(r"\b(?:FROM|UPDATE)\s+(?:studio_record_files|app_audit)\b")
+
+
+def test_each_upload_statement_names_the_bound_org() -> None:
+    """R5. Each statement that reads, changes or deletes rows of the table, or
+    reads ``app_audit`` (the rate), filters on the bound org, once for each
+    place that names a table (a subselect too). No INSERT names the org: the
+    column DEFAULT reads the bound tenant. Mutation: drop the org filter of the
+    subselect of the stale sweep, or of ``UPLOAD_RATE_SQL``, and this goes red."""
+    bound = f"organization_id = {files_store._BOUND_ORG}"
+    seen = 0
+    assert "FROM app_audit" in files_store.UPLOAD_RATE_SQL
+    for name, sql in _sql_constants().items():
+        if "studio_record_files" not in sql and "app_audit" not in sql:
+            continue
+        seen += 1
+        if sql.startswith("INSERT INTO studio_record_files"):
+            columns = sql[sql.index("(") + 1:sql.index(")")]
+            assert "organization_id" not in columns, name
+            assert bound not in sql, name
+            continue
+        refs = len(_TABLE_REF.findall(sql))
+        assert refs >= 1 and sql.count(bound) >= refs, name
+    assert seen >= 14
+
+
+#: The columns that no statement may change once a row exists (STU-FILE Q3).
+_FROZEN = ("name", "mime", "size_bytes", "object_key", "sha256")
+#: The SET clause of an UPDATE, with or without an alias (``UPDATE t AS f
+#: SET``, ``UPDATE t f SET``, ``UPDATE ONLY t SET``), and of an upsert
+#: (``DO UPDATE SET``), up to the next clause.
+_SET_CLAUSE = re.compile(
+    r"\b(?:UPDATE\s+(?:ONLY\s+)?[\w.]+(?:\s+(?:AS\s+)?(?!SET\b)\w+)?|DO\s+UPDATE)"
+    r"\s+SET\s+(.*?)(?=\bWHERE\b|\bRETURNING\b|\bFROM\b|$)",
+    re.IGNORECASE | re.DOTALL)
+#: The column list of the row form ``SET (a, b) = (...)``.
+_SET_ROW = re.compile(r"\(([^()]*)\)\s*=", re.DOTALL)
+
+
+def _frozen_writes(sql: str) -> list[str]:
+    """The frozen columns that a SET of *sql* assigns: a plain UPDATE (an
+    alias too), an upsert with ``ON CONFLICT ... DO UPDATE SET``, a column
+    with an alias prefix, and the row form ``SET (a, b) = (...)``."""
+    hits: list[str] = []
+    for clause in _SET_CLAUSE.findall(sql):
+        rows = [c.strip().rsplit(".", 1)[-1].lower() for group in _SET_ROW.findall(clause)
+                for c in group.split(",")]
+        for column in _FROZEN:
+            if column in rows or re.search(rf"(?:^|[\s,(.]){column}\s*=", clause,
+                                           re.IGNORECASE):
+                hits.append(column)
+    return hits
+
+
+def test_the_frozen_scan_sees_each_form() -> None:
+    """The scan of the next test, on texts that must be red and texts that
+    must stay green. A column in a WHERE is no write."""
+    for bad in ("UPDATE studio_record_files SET name = :n WHERE id = :i",
+                "UPDATE studio_record_files SET record_id = :r, mime = :m WHERE id = :i",
+                "update studio_record_files set size_bytes=1",
+                "INSERT INTO studio_record_files (id, name) VALUES (:i, :n) "
+                "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name",
+                "INSERT INTO studio_record_files (id) VALUES (:i) ON CONFLICT (object_key) "
+                "DO UPDATE SET object_key = EXCLUDED.object_key, sha256 = EXCLUDED.sha256 "
+                "RETURNING id",
+                # An alias, with AS and without, and a column with the alias prefix.
+                "UPDATE studio_record_files AS f SET record_id = :r, name = :n WHERE f.id = :i",
+                "UPDATE studio_record_files f SET mime = :m WHERE f.id = :i",
+                "UPDATE ONLY studio_record_files SET size_bytes = 1",
+                "UPDATE studio_record_files AS f SET f.name = :n",
+                # The row form.
+                "UPDATE studio_record_files SET (record_id, name) = (:r, :n) WHERE id = :i",
+                "UPDATE studio_record_files AS f SET (record_id,\n sha256) = "
+                "(SELECT :r, :h) WHERE f.id = :i"):
+        assert _frozen_writes(bad), bad
+    for good in ("UPDATE studio_record_files SET record_id = :r WHERE name = :n "
+                 "AND mime = :m RETURNING name, size_bytes",
+                 "UPDATE studio_record_files SET released_at = now() WHERE sha256 = :s",
+                 "INSERT INTO studio_record_files (name, mime) VALUES (:n, :m) "
+                 "ON CONFLICT DO NOTHING",
+                 "UPDATE studio_record_files AS f SET (record_id, released_at) = "
+                 "(:r, now()) WHERE f.name = :n"):
+        assert _frozen_writes(good) == [], good
+
+
+def test_no_statement_updates_the_name_type_or_size() -> None:
+    """STU-FILE Q3. No statement of the store changes the name, the type, the
+    size, the key or the digest of a row, also through an upsert. So the names
+    of ``card.files`` match the rows that the write claims. Mutation: give
+    ``_STAGE_SQL`` an ``ON CONFLICT (object_key) DO UPDATE SET name =
+    EXCLUDED.name``, and this goes red."""
+    hits = {name: _frozen_writes(sql) for name, sql in _sql_constants().items()}
+    assert {k: v for k, v in hits.items() if v} == {}
+    updates = [n for n, sql in _sql_constants().items() if re.search(r"\bUPDATE\b", sql)]
+    assert sorted(updates) == ["_CLAIM_SQL", "_DROP_RELEASED_SQL", "_DROP_STALE_SQL",
+                               "_RELEASE_SQL"]
+
+
+@pytest.mark.parametrize("name", ["_DROP_STALE_SQL", "_DROP_RELEASED_SQL"])
+def test_the_stale_sql_holds_its_predicate_outside_the_subselect(name) -> None:
+    """STU-FILE Q9. The predicate goes in the OUTER WHERE and in the subselect,
+    and the subselect skips a locked row. So after a wait on a claim, the outer
+    predicate reads the row again, and the sweep never deletes a row that a
+    claim committed. Mutation: drop the outer ``record_id IS NULL``, and this
+    goes red."""
+    sql = getattr(files_store, name)
+    outer, inner = sql.split("AND id = ANY(ARRAY(", 1)
+    pred = ("record_id IS NULL AND created_at < :cutoff" if name == "_DROP_STALE_SQL"
+            else "released_at IS NOT NULL AND released_at < :cutoff")
+    bound = f"organization_id = {files_store._BOUND_ORG}"
+    assert outer.startswith("DELETE FROM studio_record_files ")
+    assert pred in outer and bound in outer
+    assert pred in inner and bound in inner
+    assert inner.rstrip(")").endswith("LIMIT :n FOR UPDATE SKIP LOCKED")
+
+
+def test_the_claim_binds_each_column_and_the_member() -> None:
+    """STU-FILE Q3. The claim binds the org, the package, the object, the field
+    of each id and the member, and takes a staged, unreleased upload only.
+    The R8 twin runs each bind on a real database."""
+    sql = files_store._CLAIM_SQL
+    assert sql.startswith("UPDATE studio_record_files SET record_id = CAST(:rid AS uuid) ")
+    for part in (f"organization_id = {files_store._BOUND_ORG}",
+                 "package_id = CAST(:pid AS uuid)", "object_id = CAST(:oid AS uuid)",
+                 "record_id IS NULL", "source = 'upload'", "released_at IS NULL",
+                 "created_by = lower(:me)", "id = ANY(CAST(:fids AS uuid[]))",
+                 files_store._PAIRS):
+        assert part in sql, part
+    release = files_store._RELEASE_SQL
+    for part in ("record_id = CAST(:rid AS uuid)", "source = 'upload'",
+                 "released_at IS NULL", files_store._PAIRS):
+        assert part in release, part
+    assert "released_at IS NULL" in files_store._HELD_SQL
+    assert "released_at IS NULL" in files_store._READ_SQL
+
+
+def test_the_read_takes_the_bytes_of_a_render_row_only() -> None:
+    """STU-FILE Q7. The read selects ``content`` only for a row with no key,
+    so the bytes of an upload never pass through Postgres."""
+    sql = files_store._READ_SQL
+    assert "CASE WHEN object_key IS NULL THEN content END" in sql
+    assert re.search(r"(?<!THEN )\bcontent\b(?! END)", sql) is None
+
+
+def test_the_key_of_the_seam_fits_the_check_of_the_table() -> None:
+    """STU-FILE Q1. A key that the seam makes for :data:`files_store.UPLOAD_SLUG`
+    passes the key rule of the store, and that rule is the text of the CHECK
+    of 673. So the put of slice 2 and the row never disagree on a key."""
+    from acb_common import object_store
+
+    key = object_store.new_key(files_store.UPLOAD_SLUG, organization_id=ORG)
+    assert key.startswith(f"{ORG}/studio-files/")
+    assert files_store._OBJECT_KEY.fullmatch(key)
+    assert f"object_key ~ '^{files_store._OBJECT_KEY.pattern}$'" in _sql_body(_UPLOAD_MIGRATION)
+    assert object_store.check_key(key, organization_id=ORG) == key
+
+
+def test_the_rate_binds_the_member_lower_cased_and_compares_plain_text() -> None:
+    """STU-FILE Q5. The upload route writes ``user_email`` lower-cased and
+    trimmed, and the rate binds the member the same way. The statement
+    compares the column as plain text: ``lower(user_email)`` is not leakproof,
+    so the app role would get no index condition on the member. Mutation:
+    bind the member as given, or compare ``lower(user_email)``, and this goes
+    red."""
+    sql = files_store.UPLOAD_RATE_SQL
+    assert "user_email = :me" in sql and "lower(" not in sql
+    seen: dict[str, Any] = {}
+
+    class _Db:
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+            seen.update(params)
+            return SimpleNamespace(one=lambda: (1, 2))
+
+    got = asyncio.run(files_store.upload_rate(_Db(), "  Ana@Example.TEST ", package_id=PID))
+    assert got == (1, 2) and seen == {"pid": PID, "me": "ana@example.test"}
+    with pytest.raises(files_store.FileStoreError):
+        asyncio.run(files_store.upload_rate(_NoDb(), " ", package_id=PID))
+
+
+def test_the_store_writes_each_source() -> None:
+    assert "'render')" in files_store._INSERT_SQL and "object_key" not in files_store._INSERT_SQL
+    assert "NULL, 'upload', :object_key, :sha256)" in files_store._STAGE_SQL
+    assert "VALUES (CAST(:pid AS uuid), CAST(:oid AS uuid), NULL," in files_store._STAGE_SQL
+    assert files_store.UPLOAD_SLUG == "studio-files"
+
+
+class _NoDb:
+    async def execute(self, *a: Any, **k: Any) -> Any:  # pragma: no cover
+        raise AssertionError("no statement")
+
+
+def _stage(**change: Any) -> Any:
+    base = dict(package_id=PID, object_id=OID, field_key="pdf", name="a.pdf",
+                mime="application/pdf", size_bytes=3, object_key=KEY, sha256=SHA)
+    return files_store.stage_file(_NoDb(), ANA, **{**base, **change})
+
+
+@pytest.mark.parametrize("change", [
+    {"mime": "image/svg+xml"}, {"size_bytes": 10_000_001}, {"size_bytes": -1},
+    {"size_bytes": True}, {"name": ""}, {"name": "x" * 256}, {"field_key": "Bad"},
+    {"package_id": "x"}, {"object_key": f"{ORG}/tasks/{'a' * 32}"},
+    {"object_key": f"{ORG}/studio-files/{'a' * 32}.pdf"}, {"object_key": None},
+    {"sha256": "B" * 64}, {"sha256": "b" * 63}])
+def test_stage_file_refuses_a_bad_upload_before_a_statement(change) -> None:
+    with pytest.raises(files_store.FileStoreError):
+        asyncio.run(_stage(**change))
+
+
+def test_stage_file_refuses_no_member() -> None:
+    with pytest.raises(files_store.FileStoreError):
+        asyncio.run(files_store.stage_file(
+            _NoDb(), " ", package_id=PID, object_id=OID, field_key="pdf", name="a.pdf",
+            mime="application/pdf", size_bytes=3, object_key=KEY, sha256=SHA))
+
+
+def test_stage_file_binds_the_member_in_lower_case_and_the_key() -> None:
+    seen: dict[str, Any] = {}
+
+    class _Db:
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+            seen.update(params, sql=str(stmt))
+            return SimpleNamespace(first=lambda: (FID,))
+
+    got = asyncio.run(files_store.stage_file(
+        _Db(), "Ana@Example.Test", package_id=PID, object_id=OID, field_key="pdf",
+        name="a.pdf", mime="image/png", size_bytes=3, object_key=KEY, sha256=SHA))
+    assert got == FID and seen["sql"] == files_store._STAGE_SQL
+    assert (seen["me"], seen["object_key"], seen["sha256"], seen["size"]) == (
+        "ana@example.test", KEY, SHA, 3)
+
+
+def test_each_pair_function_runs_no_statement_with_no_pair_and_refuses_a_bad_id() -> None:
+    base = {"package_id": PID, "object_id": OID}
+    assert asyncio.run(files_store.claim_staged(_NoDb(), ANA, **base, record_id=RID,
+                                                wanted=[])) == set()
+    assert asyncio.run(files_store.release_files(_NoDb(), **base, record_id=RID,
+                                                 released=[])) == 0
+    assert asyncio.run(files_store.describe(_NoDb(), ANA, **base, wanted=[])) == []
+    assert asyncio.run(files_store.held_keys(_NoDb(), [])) == set()
+    for call in (
+            files_store.claim_staged(_NoDb(), ANA, **base, record_id=RID, wanted=[("pdf", "x")]),
+            files_store.claim_staged(_NoDb(), ANA, **base, record_id="x", wanted=[("pdf", FID)]),
+            files_store.claim_staged(_NoDb(), "", **base, record_id=RID, wanted=[("pdf", FID)]),
+            files_store.release_files(_NoDb(), **base, record_id=RID, released=[("Bad", FID)]),
+            files_store.describe(_NoDb(), ANA, **base, wanted=[("pdf", "x")]),
+            files_store.held_keys(_NoDb(), [KEY] * 1001),
+            files_store.drop_stale_staged(_NoDb(), cutoff=PUBLISHED, limit=501),
+            files_store.drop_released(_NoDb(), cutoff=PUBLISHED, limit=0)):
+        with pytest.raises(files_store.FileStoreError):
+            asyncio.run(call)
+
+
+# ── j. STU-FILE slice 4: the serve route for both kinds of row ─────────────
+#
+# Row: ``project-docs/specs/ai_studio_rows/STU-FILE.md``, slice 4 (task 5772).
+# CI runs no S3 server, so each case runs on a fake of the seam
+# (``object_store.iter_chunks``). The R8 twin is ``test_studio_file_upload_r8.py``.
+
+UPLOAD_BYTES = (b"%PDF-", b"\x00\xff", b"end")
+
+
+def _upload(mime: str = "application/pdf", version: int | None = None,
+            source: str | None = "upload") -> files_store.RecordFile:
+    return files_store.RecordFile(
+        id=FID, name="Receipt 1.pdf", mime=mime, size_bytes=sum(map(len, UPLOAD_BYTES)),
+        content=None, created_at=PUBLISHED, app_version=version, object_key=KEY,
+        source=source, sha256=SHA)
+
+
+@pytest.fixture
+def store(world, monkeypatch) -> SimpleNamespace:
+    """A fake of the seam. Each chunk checks that no session is open and that
+    the stream slot is taken. ``closed`` is True once the chunks closed."""
+    st = SimpleNamespace(calls=[], during=[], closed=False, raise_on_open=None)
+    world.file = _upload()
+
+    async def _chunks() -> AsyncIterator[bytes]:
+        try:
+            for part in UPLOAD_BYTES:
+                st.during.append((world.open_sessions, dict(files._STREAMS_IN_FLIGHT),
+                                  world.reader_held))
+                yield part
+        finally:
+            st.closed = True
+
+    async def _iter_chunks(key: str, *, organization_id: str | None = None) -> Any:
+        st.calls.append((key, organization_id, world.open_sessions,
+                         dict(files._STREAMS_IN_FLIGHT)))
+        if st.raise_on_open is not None:
+            raise st.raise_on_open
+        return _chunks()
+
+    monkeypatch.setattr(files.object_store, "iter_chunks", _iter_chunks)
+    yield st
+    files._STREAMS_IN_FLIGHT.clear()
+
+
+def _drain(resp: Any, *, stop_after: int | None = None) -> tuple[bytes, Exception | None]:
+    """Send *resp* as the ASGI server does. With *stop_after*, the client
+    stops reading after that many body messages."""
+    body: list[bytes] = []
+
+    async def receive() -> Any:  # pragma: no cover - spec 2.4 never reads
+        return {"type": "http.request"}
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.body":
+            if stop_after is not None and len(body) >= stop_after:
+                raise OSError("the client stopped reading")
+            body.append(message.get("body", b""))
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}, "method": "GET"}
+    try:
+        asyncio.run(resp(scope, receive, send))
+    except Exception as exc:
+        return b"".join(body), exc
+    return b"".join(body), None
+
+
+def test_an_upload_row_streams_with_the_upload_headers(world, store) -> None:
+    """STU-FILE Q5 and Q7. ``attachment`` for each type, a PDF too, with
+    ``Content-Security-Policy: sandbox``, ``nosniff``, ``private, no-store`` and
+    the length of the row. The object opens with the key of the row and the
+    session org. Mutation: serve an upload with the headers of a render, and
+    this goes red."""
+    world.reach = _owner()
+    status, resp = _call()
+    assert status == 200 and isinstance(resp, files._UploadResponse)
+    assert world.trace == ["session", "reach", "object", "record", "file"]
+    assert resp.headers["content-disposition"].startswith('attachment; filename="Receipt_1.pdf"')
+    assert resp.headers["content-security-policy"] == "sandbox"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["cache-control"] == "private, no-store"
+    assert resp.headers["content-length"] == str(sum(map(len, UPLOAD_BYTES)))
+    assert resp.media_type == "application/pdf"
+    assert [c[:2] for c in store.calls] == [(KEY, ORG)]
+    body, err = _drain(resp)
+    assert err is None and body == b"".join(UPLOAD_BYTES)
+
+
+def test_no_session_is_open_while_the_bytes_stream(world, store) -> None:
+    """STU-FILE Q7. The route reads the row, closes the session, and only then
+    opens the object and streams it. Mutation: open the object inside the
+    session, and this goes red."""
+    world.reach = _owner()
+    _, resp = _call()
+    _drain(resp)
+    assert [c[2] for c in store.calls] == [0]
+    assert store.during and all(open_ == 0 for open_, _, _ in store.during)
+
+
+def test_the_stream_slot_stays_taken_until_the_last_chunk(world, store) -> None:
+    """STU-FILE Q7. The slot is taken before the object opens, stays taken for
+    each chunk, and goes back after the last one. Mutation: give the slot back
+    when the handler returns, and this goes red."""
+    world.reach = _owner()
+    _, resp = _call()
+    assert files._STREAMS_IN_FLIGHT == {ORG: 1}
+    assert store.calls[0][3] == {ORG: 1}
+    _drain(resp)
+    assert [slots for _, slots, _ in store.during] == [{ORG: 1}] * len(UPLOAD_BYTES)
+    assert files._STREAMS_IN_FLIGHT == {} and store.closed
+
+
+def test_the_stream_slot_goes_back_when_the_client_stops_reading(world, store) -> None:
+    world.reach = _owner()
+    _, resp = _call()
+    body, err = _drain(resp, stop_after=1)
+    assert err is not None and body == UPLOAD_BYTES[0]
+    assert files._STREAMS_IN_FLIGHT == {} and store.closed
+
+
+def test_the_stream_slot_goes_back_on_a_disconnect_of_asgi_2_3(world, store) -> None:
+    """uvicorn 0.54 with h11 sends ASGI spec 2.3, so Starlette sends the body
+    in a task group and cancels it on ``http.disconnect``. The client takes one
+    chunk and leaves while the second send waits. The chunks close and the
+    slot goes back. Mutation: drop the ``finally`` of ``_UploadResponse``, and
+    this goes red."""
+    world.reach = _owner()
+    _, resp = _call()
+    sent: list[bytes] = []
+
+    async def go() -> None:
+        first = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            await first.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            if message["type"] != "http.response.body":
+                return
+            if sent:
+                await asyncio.Event().wait()  # the client reads no more
+            sent.append(message.get("body", b""))
+            first.set()
+
+        scope = {"type": "http", "asgi": {"spec_version": "2.3"}, "method": "GET"}
+        await asyncio.wait_for(resp(scope, receive, send), timeout=10)
+
+    asyncio.run(go())
+    assert sent == [UPLOAD_BYTES[0]]
+    assert files._STREAMS_IN_FLIGHT == {} and store.closed
+
+
+def test_an_answer_dropped_before_the_first_chunk_closes_the_body_of_the_store(
+        world, store, monkeypatch) -> None:
+    """STU-FILE slice 4 review. The client leaves before the first chunk: the
+    send of the status fails. The route closes the chunks of the seam, and
+    ``object_store.Chunks`` closes the body of the store, which an async
+    generator that never started could not do. The slot goes back too.
+    Mutation: let ``_HeldStream.aclose`` skip the close of the chunks, and this
+    goes red. ``test_object_store.py`` holds the seam half."""
+    from acb_common import object_store
+
+    bodies: list[Any] = []
+
+    class _Body:
+        closes = 0
+
+        def read(self, n: int) -> bytes:  # pragma: no cover - never read
+            raise AssertionError("no read")
+
+        def close(self) -> None:
+            self.closes += 1
+
+    async def _iter_chunks(key: str, *, organization_id: str | None = None) -> Any:
+        bodies.append(_Body())
+        return object_store.Chunks(bodies[-1], 4)
+
+    monkeypatch.setattr(files.object_store, "iter_chunks", _iter_chunks)
+    world.reach = _owner()
+    _, resp = _call()
+
+    async def receive() -> Any:  # pragma: no cover - spec 2.4 never reads
+        return {"type": "http.request"}
+
+    async def send(message: dict[str, Any]) -> None:
+        raise OSError("the client left before the first chunk")
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}, "method": "GET"}
+    from starlette.requests import ClientDisconnect
+
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(resp(scope, receive, send))
+    assert [b.closes for b in bodies] == [1]
+    assert files._STREAMS_IN_FLIGHT == {}
+
+
+def test_the_stream_slot_goes_back_when_the_answer_is_never_read(world, store) -> None:
+    """An async generator that never starts never runs its ``finally``. The
+    stream gives its slots back when it is dropped unread."""
+    import gc
+
+    world.reach = _viewer()
+    got = _call()
+    assert got[0] == 200 and files._STREAMS_IN_FLIGHT == {ORG: 1}
+    del got
+    gc.collect()
+    assert files._STREAMS_IN_FLIGHT == {} and world.reader_held == 0
+
+
+def test_a_viewer_gives_the_reader_slot_back_before_the_stream_starts(world, store) -> None:
+    """The review of PR 4219. The reader slot bounds the database sessions of
+    the viewers, and a stream holds none. Three slow downloads must not refuse
+    each read of the org. Mutation: hold the reader slot until the stream
+    ends, and this goes red."""
+    world.reach = _viewer()
+    _, resp = _call()
+    assert world.reader_held == 0 and files._STREAMS_IN_FLIGHT == {ORG: 1}
+    _drain(resp)
+    assert [held for _, _, held in store.during] == [0] * len(UPLOAD_BYTES)
+    assert world.slots == [(ORG, True)] and files._STREAMS_IN_FLIGHT == {}
+
+
+def test_a_client_that_leaves_a_slow_read_keeps_the_stream_slot_until_the_read_ends(
+        world, monkeypatch) -> None:
+    """The review of PR 4219. The client leaves while a thread reads from a
+    slow store. The event loop goes on, and the slot goes back only when the
+    read ends, so clients that leave never pass the cap. Mutation: release the
+    slot in ``_HeldStream.aclose`` at once, and this goes red."""
+    import threading
+
+    from acb_common import object_store
+
+    reading, go_on, lock = threading.Event(), threading.Event(), threading.Lock()
+
+    class _SlowBody:
+        closes = 0
+
+        def read(self, n: int) -> bytes:
+            with lock:
+                reading.set()
+                go_on.wait(10)
+            return b""
+
+        def close(self) -> None:
+            with lock:  # as the buffer of http.client does
+                self.closes += 1
+
+    body = _SlowBody()
+
+    async def _iter_chunks(key: str, *, organization_id: str | None = None) -> Any:
+        return object_store.Chunks(body, 4)
+
+    monkeypatch.setattr(files.object_store, "iter_chunks", _iter_chunks)
+    world.reach, world.file = _owner(), _upload()
+    _, resp = _call()
+
+    async def go() -> None:
+        async def receive() -> Any:
+            while not reading.is_set():
+                await asyncio.sleep(0.01)
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            return None
+
+        scope = {"type": "http", "asgi": {"spec_version": "2.3"}, "method": "GET"}
+        # The answer ends while the read is stuck: the loop never waits on it.
+        await asyncio.wait_for(resp(scope, receive, send), timeout=5)
+        assert body.closes == 0 and files._STREAMS_IN_FLIGHT == {ORG: 1}
+        go_on.set()
+        for _ in range(200):
+            if not files._STREAMS_IN_FLIGHT:
+                break
+            await asyncio.sleep(0.01)
+        assert body.closes == 1 and files._STREAMS_IN_FLIGHT == {}
+
+    try:
+        asyncio.run(go())
+    finally:
+        go_on.set()
+
+
+def test_a_stream_past_the_cap_is_503_and_opens_nothing(world, store, monkeypatch) -> None:
+    monkeypatch.setattr(files, "STREAMS_PER_ORG", 1)
+    files._STREAMS_IN_FLIGHT[ORG] = 1
+    world.reach = _owner()
+    status, detail = _call()
+    assert status == 503 and detail["code"] == "store_busy"
+    assert store.calls == [] and files._STREAMS_IN_FLIGHT == {ORG: 1}
+
+
+@pytest.mark.parametrize("fault, want", [
+    ("missing", (404, "Not found")), ("refused", (404, "Not found")),
+    ("off", (503, "files_off")), ("down", (503, "store_unavailable"))])
+def test_a_fault_of_the_store_answers_after_the_door_and_frees_the_slot(
+        world, store, fault, want) -> None:
+    """STU-FILE Q7. ``ObjectNotFound`` is the one 404 body. ``ObjectStoreDisabled``
+    is 503 ``files_off``. Each comes only after the door passed, and each gives
+    the slots back."""
+    from acb_common import object_store
+
+    store.raise_on_open = {
+        "missing": object_store.ObjectNotFound("x"), "refused": object_store.ObjectKeyRefused("x"),
+        "off": object_store.ObjectStoreDisabled("x"), "down": object_store.ObjectStoreError("x"),
+    }[fault]
+    world.reach = _viewer()
+    status, detail = _call()
+    assert (status, detail if status == 404 else detail["code"]) == want
+    assert files._STREAMS_IN_FLIGHT == {} and world.reader_held == 0
+
+
+def test_the_store_off_tells_nothing_before_the_door_passes(world, store) -> None:
+    """A file that the record does not hold is 404 with the store off: the
+    route never opens the object."""
+    from acb_common import object_store
+
+    store.raise_on_open = object_store.ObjectStoreDisabled("x")
+    world.reach = _owner()
+    world.record = _record({"title": "A", "pdf": {"id": OTHER}})
+    assert _call() == (404, "Not found")
+    assert store.calls == []
+
+
+def test_an_upload_row_has_no_version_compare_and_a_render_keeps_it(world, store) -> None:
+    """STU-FILE Q4. The version rule of D13c-3 binds each row whose ``source``
+    is not ``'upload'``: a render, and a render from before 673 (NULL). An
+    upload with no version serves a viewer. Mutation: compare the version of
+    each row again, and the upload case goes red. Key the rule on
+    ``object_key`` in place of ``source``, and the render-with-a-key case goes
+    red."""
+    world.reach = _viewer()
+    world.file = _upload(version=None)
+    assert _call()[0] == 200
+    for source in ("render", None):
+        world.file = _upload(version=None, source=source)
+        assert _call() == (404, "Not found"), source
+        world.file = _upload(version=1, source=source)
+        assert _call()[0] == 200, source
+    world.reach = _owner()
+    world.file = _upload(version=None, source=None)
+    assert _call()[0] == 200
+
+
+def test_a_render_row_answers_as_today_and_takes_no_stream_slot(world) -> None:
+    world.reach = _viewer()
+    status, got = _call()
+    assert status == 200 and type(got) is files.Response and got.body == b"abc"
+    assert got.headers["content-disposition"].startswith("inline;")
+    assert "content-security-policy" not in got.headers
+    assert world.opened == [] and files._STREAMS_IN_FLIGHT == {}
