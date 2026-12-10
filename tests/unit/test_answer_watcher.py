@@ -120,6 +120,16 @@ def test_a_stopping_stranded_or_fresh_run_gives_none(tmp_path):
     assert s.calls == []
 
 
+def test_a_run_whose_addressee_is_gone_gives_none(tmp_path):
+    """SW-121e2. Nobody answered a gone run, and the agent itself finishes it
+    and asks again, so the watcher wakes no session for it. Mutation: drop the
+    needs_agent test of wanted()."""
+    s = Starter()
+    gone = run(R1, state="awaiting", status="awaiting", needs_agent="addressee_gone")
+    assert go([gone, run(R2, needs_agent="answered")], tmp_path, s) == [R2]
+    assert s.calls == [R2]
+
+
 def test_a_run_id_that_is_not_a_uuid_gives_none(tmp_path):
     s = Starter()
     assert go([run("../../etc/passwd"), run("not-a-uuid")], tmp_path, s) == []

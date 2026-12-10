@@ -2081,10 +2081,14 @@ async def get_version(
     package_id: str,
     version: str,
     user: UserContext = Depends(get_current_user),
+    files: str | None = None,
 ) -> dict[str, Any]:
     """One version of a package of the caller, with its manifest and the
     ``manifest_hash`` of that manifest (STU-G5). The Studio IDE reads the live
-    version with it, to show what a publish changes. It writes nothing. A
+    version with it, to show what a publish changes. With ``?files=1`` the
+    answer also holds ``files``, the files of that version (an empty map for
+    none): the publish card of Mira counts the lines that a publish changes
+    (``studio_publish_card``). It writes nothing. A
     package of another member or org, and a version that does not exist, answer
     404. A version that is not a whole number from 1 is 422."""
     if not flags.studio_allowed(user.organization_id):
@@ -2096,10 +2100,15 @@ async def get_version(
         if await store.get_package(db, user.email, pid) is None:
             raise _not_found()
         found = await store.get_version(db, user.email, pid, int(version))
+        held = (await store.version_files(db, user.email, pid, int(version))
+                if files == "1" and found is not None else None)
     if found is None or found.manifest is None:
         raise _not_found()
-    return {"version": {**_version_out(found), "manifest": found.manifest},
-            "manifest_hash": manifest_hash(found.manifest)}
+    out: dict[str, Any] = {"version": {**_version_out(found), "manifest": found.manifest},
+                           "manifest_hash": manifest_hash(found.manifest)}
+    if held is not None:
+        out["files"] = held
+    return out
 
 
 # ── The save history of a draft (G17 routes, task 5293) ────────────────────

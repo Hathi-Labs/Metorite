@@ -1505,6 +1505,8 @@ change, and the flip stays OWNER-GATE (`enforcement-flip`).
 `studio-code` pack follows `studio` and has the Studio surface. So each Studio
 turn of a code writer holds the code tools. A file save of a draft shows no
 card there. The code right still decides who may save. `*` lists every org.
+Each publish of Mira shows its own card with what changed, and an approved plan
+card opens no publish there.
 
 The default is empty. Empty means that the pack has no surface and follows no
 pack. Only a `TOOL_PACKS` line turns it on, and each file save shows its card.
