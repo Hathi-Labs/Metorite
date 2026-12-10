@@ -16653,7 +16653,7 @@ TOOLS_FINGERPRINT_CHARS = 12
 TOOLS_HINT_TOOLS: frozenset[str] = frozenset({MY_WORK.name, WHOAMI.name})
 
 #: The text block that the hint adds, after the JSON block of the result.
-TEXT_TOOLS_CHANGED = (
+TEXT_TOOLS_CHANGED = branded(
     "The Metorite tool list changed after this session connected."
     " Reconnect the Metorite connection to see the new tools.")
 
