@@ -130,35 +130,86 @@
   color-scheme: light;
 }
 
-/* BRAND-LAYER-START ── The accent of a brand that is not the default ──────
-   AROH-3d (task 4568). `layout.tsx` renders `data-brand` on <html> only for
-   a brand that is not Metorite (`brandAttributes()` in lib/brand.ts). A
-   Metorite page has no such attribute, so these blocks never match it.
+/* BRAND-LAYER-START ── The look of a brand that is not the default ────────
+   AROH-3d (task 4568), widened by AROH-10b (task 6046). `layout.tsx` renders
+   `data-brand` on <html> only for a brand that is not Metorite
+   (`brandAttributes()` in lib/brand.ts). A Metorite page has no such
+   attribute, and every rule between the two markers names it. So a Metorite
+   page matches no rule of this layer.
 
-   A brand changes the accent and nothing else. The glow, the focus ring and
-   `--brand-grad` read the accent tokens, so they follow. `--accent-2` takes
-   the accent too, so the gradient is one flat tint: a brand adds no second
-   hue. Each soft and line value is the accent at the alpha of the Metorite
-   block above.
+   The Aroh look (project-docs/specs/aroh_look.md §3, §4, §6), with the
+   values of the control plane's brand block. The console is a utility, so
+   it is flat: no wash under the page and no second hue in the gradient.
+   `--accent-2` takes the accent, and each soft and line value is the accent
+   at the alpha of the Metorite block above. `--on-accent` is the ink on the
+   accent. Outside the layer each rule reads it with a white fallback, so a
+   Metorite page draws white, as before.
 
    Specificity: `:root[data-brand="aroh"]` (0,2,0) ties the light block and
-   comes after it. The light block below (0,3,0) wins in light mode.
+   comes after it. So the dark block also applies in light mode, and the
+   light block below (0,3,0) restates each value that differs.
 
-   The values are the Aroh tokens (AROH-3e, task 4689), the same as the
-   control plane's brand block. A brand colour
-   may appear only between the two markers. Fence: the control plane's
-   src/lib/brandLayer.test.ts. */
+   A brand colour may appear only between the two markers. Fence: the
+   control plane's src/lib/brandLayer.test.ts. */
 :root[data-brand="aroh"] {
-  --accent: #19b036;
-  --accent-soft: rgba(25, 176, 54, 0.13);
-  --accent-line: rgba(25, 176, 54, 0.35);
-  --accent-2: #19b036;
+  /* Colour, dark (§3.1). The steps are page, surface, raised, line. */
+  --bg: #080e0c;
+  --bg-subtle: #080e0c;
+  --panel: #111b17;
+  --panel-2: #1b2a22;
+  --panel-3: #263b30;
+  --border: #263b30;
+  --border-strong: color-mix(in srgb, var(--text) 18%, var(--border));
+  --text: #f1f5f2;
+  --muted: #a3b3aa;
+  /* Nothing is lighter than the second text (§3.2, rule 3). */
+  --faint: var(--muted);
+  --accent: #35d68a;
+  --accent-soft: rgba(53, 214, 138, 0.13);
+  --accent-line: rgba(53, 214, 138, 0.35);
+  --accent-2: #35d68a;
+  /* Emerald is light, so its ink is the page colour, never white. */
+  --on-accent: #080e0c;
+  /* The fresh accent: a dot, a ring or a gradient stop. Never a text colour. */
+  --aroh-fresh: #35d68a;
+  --bg-glow: none;
+
+  /* Shape (§6): 12 px for a row and a button, 16 px for a card. */
+  --r-sm: 8px;
+  --r: 12px;
+  --r-lg: 16px;
+  /* Depth (§6): dark mode uses the surface steps and almost no shadow. */
+  --shadow-1: 0 0 0 0 transparent;
+  --shadow-2: 0 12px 28px -14px rgba(0, 0, 0, 0.7);
+  --lift: 0 12px 28px -14px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--border-strong);
 }
 :root[data-brand="aroh"][data-theme="light"] {
-  --accent: #1f6e4b;
-  --accent-soft: rgba(31, 110, 75, 0.09);
-  --accent-line: rgba(31, 110, 75, 0.3);
-  --accent-2: #1f6e4b;
+  /* Colour, light (§3.1): a warm off-white page and white cards. */
+  --bg: #f7f9f7;
+  --bg-subtle: #f0f4f1;
+  --panel: #ffffff;
+  --panel-2: #f7f9f7;
+  --panel-3: #f0f4f1;
+  --border: #dfe7e1;
+  --text: #17211c;
+  --muted: #59665f;
+  --accent: #087a50;
+  --accent-soft: rgba(8, 122, 80, 0.09);
+  --accent-line: rgba(8, 122, 80, 0.3);
+  --accent-2: #087a50;
+  --on-accent: #ffffff;
+  /* 2.6 : 1 on white: a fill, never a text colour. */
+  --aroh-fresh: #20b879;
+
+  /* Very soft shadows (§6). */
+  --shadow-1: 0 1px 2px rgba(23, 33, 28, 0.04);
+  --shadow-2: 0 8px 24px -12px rgba(23, 33, 28, 0.1);
+  --lift: 0 8px 24px -12px rgba(23, 33, 28, 0.16), 0 0 0 1px var(--border-strong);
+}
+/* Type (§4): Geist Sans. `layout.tsx` loads it through next/font, and sets
+   its variable on <html> only for this brand. */
+:root[data-brand="aroh"] body {
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 /* BRAND-LAYER-END */
 
@@ -265,7 +316,7 @@ a:hover {
   height: 28px;
   border-radius: 8px;
   background: var(--brand-grad);
-  color: #fff;
+  color: var(--on-accent, #fff);
   display: grid;
   place-items: center;
   font-size: 15px;
@@ -352,7 +403,7 @@ a:hover {
   height: 26px;
   border-radius: 50%;
   background: var(--brand-grad);
-  color: #fff;
+  color: var(--on-accent, #fff);
   display: grid;
   place-items: center;
   font-size: 11px;
@@ -930,7 +981,7 @@ button {
   margin-top: 12px;
   padding: 8px 14px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent, #fff);
   border: 1px solid transparent;
   border-radius: var(--r-sm);
   font-size: 14px;
@@ -2590,7 +2641,7 @@ textarea {
 }
 .rail-step.now .stepno {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent, #fff);
   box-shadow: 0 0 0 4px var(--accent-soft);
 }
 

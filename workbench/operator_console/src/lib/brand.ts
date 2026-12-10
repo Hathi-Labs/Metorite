@@ -96,6 +96,16 @@ export function brandAttributes(b: Brand = brand()): Record<string, string> {
 }
 
 /**
+ * True when brand `b` has its own look (AROH-10b, task 6046): the Aroh look of
+ * `project-docs/specs/aroh_look.md`. A layout that differs for the look reads
+ * this helper, and never a second check of the brand. The colours of the look
+ * are in the brand layer of `globals.css`, never here.
+ */
+export function arohLook(b: Brand = brand()): boolean {
+  return b.key === "aroh";
+}
+
+/**
  * The brand of this build. `process.env.NEXT_PUBLIC_BRAND` must be spelled
  * whole here: Next inlines only a literal `process.env.NEXT_PUBLIC_*` read.
  */

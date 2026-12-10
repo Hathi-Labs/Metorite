@@ -274,3 +274,45 @@ const rapidtool: Theme = {
  * the two drift. Change a colour in both, or not at all.
  */
 export const THEME: Theme = rapidtool;
+
+/**
+ * The Aroh look, as data (AROH-10b, task 6046): the ten colour roles of
+ * `project-docs/specs/aroh_look.md` §3.1, in each mode.
+ *
+ * ⚠️ A MIRROR. The source is the brand layer of `globals.css`, which is what
+ * the browser reads in a build with `BRAND=aroh`. `brandLayer.test.ts` reads
+ * that layer and fails if the two drift. Change a colour in both, or not at
+ * all. The same test lets a brand colour sit only in the layer and between
+ * the two markers below. A Metorite build never reads this record.
+ */
+// AROH-LOOK-MIRROR-START
+export const AROH_LOOK = {
+  dark: {
+    background: "#080e0c",
+    sidebar: "#080e0c",
+    surface: "#111b17",
+    elevated: "#1b2a22",
+    text: "#f1f5f2",
+    textSecondary: "#a3b3aa",
+    border: "#263b30",
+    primary: "#35d68a",
+    onPrimary: "#080e0c",
+    fresh: "#35d68a",
+  },
+  light: {
+    background: "#f7f9f7",
+    sidebar: "#f0f4f1",
+    surface: "#ffffff",
+    elevated: "#ffffff",
+    text: "#17211c",
+    textSecondary: "#59665f",
+    border: "#dfe7e1",
+    primary: "#087a50",
+    onPrimary: "#ffffff",
+    fresh: "#20b879",
+  },
+} as const;
+// AROH-LOOK-MIRROR-END
+
+/** One colour role of the Aroh look. */
+export type ArohLookRole = keyof (typeof AROH_LOOK)["dark"];
