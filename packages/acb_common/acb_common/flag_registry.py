@@ -1683,6 +1683,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_maf_mcp_connect_retry.py.
     mcp_connect_retry_orgs: str = ""
 
+    # FORGE-W6 (metorite_forge.md §11.7): the organizations where an outside
+    # agent may attach a file to a task (`attach_task_file`): a PDF, an Office
+    # file, a ZIP, a text file or an image, of at most 10 MB. The same shape as
+    # `agent_access_orgs`: ids with a comma between them, or `*`. Empty, the
+    # default, keeps it dark: the edge hides the tool, its upload door answers
+    # 404, and the upload route takes no such file of a signed agent. The
+    # gateway reads it at each call, so a SIGHUP reload applies a change there.
+    # The edge reads its flags at start, so a flip sets the same value in both
+    # env files and restarts the edge (`docs/flag_reload.md`).
+    # `acb_auth.agent_oauth.file_upload_allowed` is the one reader. 🔴 A change
+    # on a box is gate `enforcement-flip`.
+    mcp_file_upload_orgs: str = ""
+
     # CIV-14b (external_agent_access.md §12.9): the organizations where an
     # outside agent may upload an image to a task (`upload_task_image`) and
     # put up to 4 images on a question or an activity (`attachment_ids`). The
