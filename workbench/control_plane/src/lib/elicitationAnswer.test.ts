@@ -54,6 +54,21 @@ describe("the blocking answer", () => {
     expect(blockingAnswer(q, both)).toEqual({ answer: "and tag it", wasFreeform: false });
   });
 
+  // Review of PR 4282, P1-3: the ticks of a question with several choices were
+  // lost as soon as the member also typed words.
+  it("one question with several choices sends its ticks AND its typed words", () => {
+    const q: ElicitationQuestion[] = [{ header: "Topics", question: "Which topics?", multiSelect: true,
+      options: [{ label: "Prices" }, { label: "Dates" }] }];
+    const both = collectAnswers(q, { Topics: { selected: ["Prices", "Dates"] } }, { Topics: "the new office hours" });
+    expect(blockingAnswer(q, both)).toEqual({
+      answer: "[Topics]\nSelected: Prices, Dates\nAnswer: the new office hours", wasFreeform: false,
+    });
+    expect(answerSummary(q, both)).toBe("Prices, Dates, the new office hours");
+    // Ticks alone, and words alone, stay as they were.
+    expect(blockingAnswer(q, { Topics: { selected: ["Prices"] } })).toEqual({ answer: "Prices", wasFreeform: false });
+    expect(blockingAnswer(q, { Topics: { selected: [], freeform: "hours" } })).toEqual({ answer: "hours", wasFreeform: true });
+  });
+
   it("more than one question sends the formatted blocks", () => {
     const answers = collectAnswers(TWO, { Scope: { selected: ["#22", "#23"] } }, { Note: "Same request" });
     const shape = "[Scope]\nSelected: #22, #23\n\n[Note]\nAnswer: Same request";

@@ -3889,6 +3889,15 @@ def _request_id_of(fut: Any) -> str | None:
     return None
 
 
+def _ask_tools_or_none() -> Any:
+    """``acb_skills.ask_tools``, or None when the platform package is absent."""
+    try:
+        from acb_skills import ask_tools  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return None
+    return ask_tools
+
+
 def _make_user_input_handler(thread_id: str) -> Any:
     """Build an ``on_user_input_request`` handler bound to *thread_id*.
 
@@ -3933,11 +3942,12 @@ def _make_user_input_handler(thread_id: str) -> Any:
         if isinstance(request, dict):
             question = request.get("question", "") or ""
             choices = request.get("choices") or []
-            allow_freeform = request.get("allowFreeform", True)
         else:
             question = getattr(request, "question", "") or ""
             choices = getattr(request, "choices", None) or []
-            allow_freeform = getattr(request, "allowFreeform", True)
+        # ASK-1: every question card takes typed text. The model cannot turn
+        # the text box off (an ask_user card is never a CRM card).
+        allow_freeform = True
 
         request_id = _uuid.uuid4().hex
         payload: dict[str, Any] = {
@@ -3958,18 +3968,45 @@ def _make_user_input_handler(thread_id: str) -> Any:
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         _pending_user_input.park(request_id, fut, thread_id)
 
+        # ASK-1 (task 5887): read the steers BEFORE the card reaches the
+        # member. A new steer then closes the card (``ask_tools.watch_question``).
+        _ask = _ask_tools_or_none()
+        _baseline = _ask.question_baseline(thread_id) if _ask is not None else None
         # Push to the relay so the live HTTP subscriber receives the prompt.
         await _push_sse_to_stream(thread_id, line, organization_id=_org_at_build)
 
+        _watch = _ask.watch_question(fut, _baseline, request_id) if _ask is not None else None
+        _outcome = "CANCELLED"
         try:
             result = await wait_user_future(
                 fut, _USER_INPUT_TIMEOUT, thread_id=thread_id,
                 organization_id=_org_at_build,
             )
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+            _outcome = _ask.question_outcome(result) if _ask is not None else "ANSWERED"
+        except asyncio.TimeoutError:
+            _outcome = "TIMEOUT"
+            result = {"answer": "", "wasFreeform": True}
+        except asyncio.CancelledError:
             result = {"answer": "", "wasFreeform": True}
         finally:
             _pending_user_input.pop(request_id, None)
+            if _ask is not None:
+                _ask.stop_question_watch(_watch)
+                # The card closes in each tab. A parked card stays open.
+                with contextlib.suppress(Exception):
+                    if not _ask.question_was_parked(request_id):
+                        await _push_sse_to_stream(
+                            thread_id,
+                            f"data: {json.dumps(_ask.question_resolved_event(request_id, _outcome))}\n\n",
+                            organization_id=_org_at_build,
+                        )
+
+        # ASK-1: the member wrote in the chat. The Copilot SDK run reads no
+        # steer inside the run (no SteerTurns), so the model ends its turn,
+        # and the steer follow-up brings the words as the next turn.
+        if _ask is not None and _ask.question_closed_by_message(result):
+            return {"answer": _ask.closed_question_text(result) + " " + _ask.END_TURN_TEXT,
+                    "wasFreeform": True}
 
         # The member's "Not now" (owner request, 2026-10-18): the SDK hands
         # the answer to the model as the member's words, so the answer IS
@@ -10411,6 +10448,11 @@ async def run_agent_stream(
                                         _entry["default"] = _card_default(_q)
                                     if _crm_tag(_q):
                                         _entry["crm_question"] = _crm_tag(_q)
+                                    else:
+                                        # ASK-1: every question card takes
+                                        # typed text. Only a CRM card keeps
+                                        # the model's choice.
+                                        _entry["allowFreeformInput"] = True
                                     _valid.append(_entry)
                             if _valid:
                                 _req_id = uuid.uuid4().hex

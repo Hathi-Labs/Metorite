@@ -102,6 +102,8 @@ const PANEL_HIDDEN_EVENTS = new Set([
   // A closed card. The chat translator saves every custom event on the
   // message, so a reloaded thread carries this one too.
   "confirmation_resolved",
+  // A question card that the server closed (ASK-1): saved on the message too.
+  "question_resolved",
   // A refused approve (task 3827): saved on the message like the one above.
   "confirmation_not_done",
   // WT-6a: the Undo of an archive receipt. The receipt line draws it.

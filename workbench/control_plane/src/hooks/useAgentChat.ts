@@ -12,6 +12,7 @@
  * entry and streams independently.
  */
 
+import type { CardPicks } from "@/lib/typedAnswer";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import {
@@ -24,6 +25,7 @@ import {
   releaseLoading,
   setSessionAgent,
   dispatchRun,
+  approvalsMoved,
   noteCardEvent,
   noteRunMoved,
   clearCardLog,
@@ -45,6 +47,8 @@ import { planReplay, rejectFor, replayIdOf } from "@/lib/runReplay";
 import { mergePolledRows, placeReplayRows } from "@/lib/chatOrder";
 import { REPLAY_OPEN, RUN_RESUMED_FRAME, attachPickOf, replayEndAfter, type ReplayEnd } from "@/lib/chatResume";
 import type { ChatMessage, ToolEvent } from "@/lib/chatStore";
+import { APPROVAL_MOVED, QUESTION_MOVED } from "@/lib/cardReplay";
+import { turnPlaceOf } from "@/lib/cardSlots";
 import { activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
 import { emitAgentEvent } from "@/lib/agentEvents";
 import { noteToolEnd, noteToolStart } from "@/lib/assistantWrites";
@@ -113,6 +117,9 @@ const HITL_CONTROL_EVENTS = new Set([
   // A card the server closed (`lib/confirmationQueue.ts`). It drives the
   // queue, and is no data to draw.
   "confirmation_resolved",
+  // ASK-1: a question card the server closed (`lib/typedAnswer.ts`). It
+  // folds the card, and is no data to draw.
+  "question_resolved",
   // A refused approve (task 3827). It turns a receipt line into "Not done",
   // and is no data to draw.
   "confirmation_not_done",
@@ -126,6 +133,9 @@ const HITL_CONTROL_EVENTS = new Set([
   // off the message so it neither draws a raw-JSON fold nor is saved.
   "frontend_tool",
 ]);
+
+/** The events of a question card (ASK-1b): each carries its place in the reply. */
+const QUESTION_EVENTS: ReadonlySet<string> = new Set(["elicitation_requested", "user_input_requested"]);
 
 /**
  * The server opened a page (`show_in_app`, WS-62 CF-3). The live loop emits
@@ -265,6 +275,12 @@ interface UseAgentChatOptions {
    * as `cardDraft`. A send that starts a run never carries it.
    */
   cardDraft?: () => CardDraft[];
+  /**
+   * ASK-1 (task 5887): the picks made so far on a waiting question card
+   * (`lib/typedAnswer.ts` `cardPicksOf`). Each steer asks it once, and
+   * carries the answer as `cardPicks`. A send that starts a run never does.
+   */
+  cardPicks?: () => CardPicks | null;
 }
 
 interface UseAgentChatReturn {
@@ -328,11 +344,14 @@ export function useAgentChat({
   onSessionRefused,
   onRunCapped,
   cardDraft,
+  cardPicks,
 }: UseAgentChatOptions): UseAgentChatReturn {
   const onArtifactRef = useRef(onArtifact);
   useEffect(() => { onArtifactRef.current = onArtifact; }, [onArtifact]);
   const cardDraftRef = useRef(cardDraft);
   useEffect(() => { cardDraftRef.current = cardDraft; }, [cardDraft]);
+  const cardPicksRef = useRef(cardPicks);
+  useEffect(() => { cardPicksRef.current = cardPicks; }, [cardPicks]);
   const onSessionRefusedRef = useRef(onSessionRefused);
   useEffect(() => { onSessionRefusedRef.current = onSessionRefused; }, [onSessionRefused]);
   const onRunCappedRef = useRef(onRunCapped);
@@ -861,9 +880,13 @@ export function useAgentChat({
                 break;
               case "custom": {
                 const evtName = String(evt.name ?? "");
+                // ASK-1b: a question card stands where it was asked.
+                const place = QUESTION_EVENTS.has(evtName)
+                  ? turnPlaceOf(getSessionState(threadId).messages.find((x) => x.id === assistantId))
+                  : undefined;
                 // A chat that mounts again draws the card of the run again.
-                noteCardEvent(threadId, evtName, evt.value ?? evt.data);
-                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId });
+                noteCardEvent(threadId, evtName, evt.value ?? evt.data, place);
+                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId, place });
                 if ((evtName === "artifact_created" || evtName === "artifact_updated") && onArtifactRef.current) {
                   const data = (evt.value ?? evt.data) as Record<string, unknown> | undefined;
                   onArtifactRef.current({
@@ -940,7 +963,11 @@ export function useAgentChat({
             }
             // The step after this event, for the one run state.
             // An event that proves the run moved on settles its question.
-            noteRunMoved(threadId, String(evt.type ?? ""));
+            // ASK-1b: the chat asks the server whether each moved question still waits.
+            {
+              const moved = noteRunMoved(threadId, String(evt.type ?? ""));
+              if (moved.length) emitAgentEvent("onCustomEvent", { name: QUESTION_MOVED, value: { request_ids: moved }, threadId });
+            }
             if (evt.type !== "done" && ownsStream(threadId, assistantId, streamToken)) {
               const tail = getSessionState(threadId).messages;
               let m: ChatMessage | undefined;
@@ -1154,6 +1181,8 @@ export function useAgentChat({
     const card = opts?.cardAnswer ?? null;
     // §18.11 step 1: the member's own version of an open new-mail card.
     const draft = cardDraftRef.current?.() ?? [];
+    // ASK-1: a card answer is no steer past the card, so it sends no picks.
+    const picks = card ? null : (cardPicksRef.current?.() ?? null);
     const out = await sendSteer({
       threadId,
       text: content,
@@ -1177,6 +1206,8 @@ export function useAgentChat({
         userMessageTs,
         ...(card ? { cardAnswer: card } : {}),
         ...(draft.length ? { cardDraft: draft } : {}),
+        // ASK-1: the picks of a waiting question card, made before the words.
+        ...(picks ? { cardPicks: picks } : {}),
         // WS-63 D-PZ-37: a steer carries the typed mark the same way a send
         // does. Only the composer sets it (`lib/typedMark.ts`).
         ...typedField(opts?.typed),
@@ -1484,9 +1515,15 @@ export function useAgentChat({
                 // ElicitationCard via the subscriber and are NOT stored as
                 // displayable customEvents (no duplicate "Interactive view").
                 const evtName = String(evt.name ?? "");
+                // ASK-1b: a question card stands where it was asked. The place
+                // comes from the copy that the replay builds, never from the
+                // saved reply, which may hold what came after the question.
+                const place = QUESTION_EVENTS.has(evtName)
+                  ? turnPlaceOf(shadow ?? getSessionState(threadId).messages.find((x) => x.id === lastId))
+                  : undefined;
                 // A chat that mounts again draws the card of the run again.
-                noteCardEvent(threadId, evtName, evt.value ?? evt.data);
-                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId });
+                noteCardEvent(threadId, evtName, evt.value ?? evt.data, place);
+                emitAgentEvent("onCustomEvent", { name: evtName, value: evt.value ?? evt.data, threadId, place });
                 if ((evtName === "artifact_created" || evtName === "artifact_updated") && onArtifactRef.current) {
                   const data = (evt.value ?? evt.data) as Record<string, unknown> | undefined;
                   onArtifactRef.current({
@@ -1569,7 +1606,14 @@ export function useAgentChat({
                 }));
                 break;
             }
-            noteRunMoved(threadId, String(evt.type ?? ""));
+            // ASK-1b: the chat asks the server whether each moved question still waits.
+            {
+              const moved = noteRunMoved(threadId, String(evt.type ?? ""));
+              if (moved.length) emitAgentEvent("onCustomEvent", { name: QUESTION_MOVED, value: { request_ids: moved }, threadId });
+              // The same for an approval card, in a replay only.
+              const approvals = approvalsMoved(threadId, String(evt.type ?? ""));
+              if (approvals.length) emitAgentEvent("onCustomEvent", { name: APPROVAL_MOVED, value: { request_ids: approvals }, threadId });
+            }
             if (evt.type !== "done" && evt.type !== "error") noteEvent();
         }
       } finally {
