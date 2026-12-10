@@ -5,6 +5,8 @@ import { useSyncExternalStore } from "react";
 import { visibleSections } from "@/lib/nav";
 import { useAccess } from "@/components/AccessProvider";
 import ThemedIcon from "@/components/Icon";
+import { brand } from "@/lib/brand";
+import ArohHome from "@/lib/shell/ArohHome";
 import MyDay from "@/lib/shell/MyDayPage";
 import { myDayOn, myDayOnServer } from "@/lib/shell/myDayFlag";
 
@@ -27,8 +29,17 @@ import { myDayOn, myDayOnServer } from "@/lib/shell/myDayFlag";
 // after hydration, with no mismatch.
 const noSubscribe = () => () => {};
 
+// AROH-10e (task 6049, `aroh_look.md` §8.2): an Aroh build draws its own
+// Home, with the banner, Needs you and the launcher. The brand is a
+// build-time value, read from the one helper (`lib/brand.ts`), so the server
+// and the browser agree. A Metorite build never takes this branch, and its
+// `/` is the two forms below, unchanged. Fence:
+// `src/lib/shell/arohHomePage.test.ts`.
+const AROH_HOME = brand().key === "aroh";
+
 export default function Home() {
   const on = useSyncExternalStore(noSubscribe, myDayOn, myDayOnServer);
+  if (AROH_HOME) return <ArohHome />;
   return on ? <MyDay /> : <WelcomeBack />;
 }
 

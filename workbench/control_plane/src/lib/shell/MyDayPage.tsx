@@ -83,6 +83,7 @@ import { pinSuggestOn, pinSuggestOnServer } from "./pinSuggestFlag";
 import TodayBand from "./TodayBand";
 import { showTodayBand, todayBandOn, todayBandOnServer } from "./todayBandFlag";
 import { useMyDayPeek } from "./useMyDayPeek";
+import { useMinute } from "./useMinute";
 import { rereadFeed } from "./feedState";
 import { needsKey } from "./needs";
 import { CARD_PAGE_ATTR, CARD_PAGE_COLUMN_ATTR } from "@/components/CardPanel";
@@ -102,23 +103,6 @@ import { LIST_ANCHOR, countKind, summaryTiles } from "./refreshHome";
 // the server render reads the build-time value only, and a browser's dev
 // override takes effect after hydration, with no mismatch.
 const noSubscribe = () => () => {};
-
-/**
- * The clock, by the minute, on the client only. The server renders no time,
- * because its zone is not the member's, and a greeting that changes during
- * hydration is a mismatch.
- */
-function useMinute(): Date | null {
-  const minute = useSyncExternalStore(
-    (notify) => {
-      const id = window.setInterval(notify, 30_000);
-      return () => window.clearInterval(id);
-    },
-    () => Math.floor(Date.now() / 60_000),
-    () => null,
-  );
-  return minute === null ? null : new Date(minute * 60_000);
-}
 
 export default function MyDay() {
   const { access, loading: accessLoading } = useAccess();
