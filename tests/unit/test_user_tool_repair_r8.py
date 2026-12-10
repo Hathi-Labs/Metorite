@@ -1062,6 +1062,72 @@ def test_a_member_repairs_again_after_a_newer_install_retired_the_pin(shared: An
     assert out["owner"].version == 3 and out["owner"].via == store.VIA_OWNER
 
 
+async def _pin_row(org: str, member: str, pid: str) -> bool:
+    async with tenant_session(org) as db:
+        return await store.member_pin_row_exists(db, member, pid)
+
+
+@_DB_GATE
+def test_the_pin_row_read_is_proven_on_a_database(shared: Any) -> None:
+    """SBX-12c P2-1 (the read that the gate of the build uses), as the
+    NOBYPASSRLS role. ``member_pin_row_exists`` is False for a member with no
+    private install, and True for an active, a paused and an archived pin of
+    the member. The pin of ANOTHER member in the same org does not count, and
+    a pin in org B is never seen from org A, or the other way round. The
+    ``pin_version`` of the read is set only for the ACTIVE pin, so a paused or
+    archived pin reads as ``pin_version`` None with a pin row: the gate then
+    refuses it before the card.
+
+    Mutation: drop the member filter from ``_MEMBER_PIN_ROW_SQL`` -> red. The
+    scope filter and the explicit org filter are second layers: an address
+    subject is always private, and RLS binds the org, so dropping either one
+    alone stays green."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        pid = await _org_tool(a)
+        out["none"] = await _pin_row(a, BEN, pid)
+        assert getattr(await _mpersist(a, BEN, pid), "version", None) == 2
+        out["active"] = await _pin_row(a, BEN, pid)
+        out["active_read"] = await _read(a, BEN, pid)
+        out["other_member"] = await _pin_row(a, CAL, pid)
+        out["owner"] = await _pin_row(a, ANA, pid)
+        out["unknown_package"] = await _pin_row(a, BEN, str(uuid.uuid4()))
+        pin_id = next(r[5] for r in _snap(w, pid)["installs"] if r[0] == "private")
+        async with tenant_session(a) as db:
+            assert await host.pause_install(db, install_id=pin_id)
+        out["paused"] = await _pin_row(a, BEN, pid)
+        out["paused_read"] = await _read(a, BEN, pid)
+        async with tenant_session(a) as db:
+            assert await host.resume_install(db, install_id=pin_id)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE package_install SET state = 'archived', archived_at = now() "
+                           "WHERE id = CAST(:i AS uuid)"), {"i": pin_id})
+        out["archived"] = await _pin_row(a, BEN, pid)
+        out["archived_read"] = await _read(a, BEN, pid)
+        other = await _tool(w.b)
+        async with tenant_session(w.b) as db:
+            await host.install(db, app_id=other, version=1, scope_subject=BEN,
+                               scope_kind="private", installed_by=BEN, ends_at=None,
+                               contributions=[])
+        out["b_in_b"] = await _pin_row(w.b, BEN, other)
+        out["b_from_a"] = await _pin_row(a, BEN, other)
+        out["a_from_b"] = await _pin_row(w.b, BEN, pid)
+        return out
+
+    out = _go(w, go)
+    assert out["none"] is False and out["active"] is True
+    assert out["active_read"].pin_version == 2 and out["active_read"].via == store.VIA_PIN
+    assert out["other_member"] is False and out["owner"] is False
+    assert out["unknown_package"] is False
+    assert out["paused"] is True and out["paused_read"].pin_version is None
+    assert out["archived"] is True and out["archived_read"].pin_version is None
+    assert out["b_in_b"] is True
+    assert out["b_from_a"] is False and out["a_from_b"] is False
+
+
 def _admin_write(w: Any, sql: str, pid: str) -> None:
     with w.p.admin_engine.begin() as c:
         c.execute(text(sql), {"p": pid})

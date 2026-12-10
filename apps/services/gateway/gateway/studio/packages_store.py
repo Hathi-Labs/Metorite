@@ -117,10 +117,11 @@ runs. It reads in the caller's one tenant session, in this order:
    the package (the repair pin), runs the version of that install. It needs
    ``published_by`` = the member, or ``review_status`` = ``approved``.
    SBX-12c (owner answer q1a, 2026-12-10): the pin runs only while another
-   active install still reaches the member, and only while no APPROVED
-   install that reaches the member holds a version at or above the version
-   of the pin, in any scope. An install that is not approved never ends the
-   pin. Else branch 3 decides.
+   active install still reaches the member, and only while its version is
+   above that install's version. "That install" is the widest install that
+   reaches the member, and it ends the pin only when it is approved and at
+   or above the version of the pin (the build notes of §12.12). Else branch
+   3 decides.
 3. Else the widest active install that reaches the member
    (``package_host/resolve.reaching_installs`` and ``widest_per_app``, so a
    share with people counts). Its version must be ``approved``.
@@ -2870,9 +2871,10 @@ async def runnable_tool_files(db: Any, member: str,
     The order: the owner runs the live version. A member who is not the owner
     runs their own active private install (the repair pin) when its version
     is theirs or approved. The pin ends while no other active install reaches
-    the member, and while an approved install that reaches them holds a
-    version at or above the version of the pin, in any scope (SBX-12c, q1a). An
-    install that is not approved never ends the pin. Else the widest active
+    the member, and while the widest install that reaches them (the install
+    that runs without the pin) is approved and at or above the version of the
+    pin (SBX-12c, q1a). An install that is not approved never ends the pin.
+    Else the widest active
     install that reaches them, when its version is approved. Branches 2 and 3 need
     :func:`tool_share_open` of the bound org."""
     who = _member(member)
@@ -2894,18 +2896,20 @@ async def runnable_tool_files(db: Any, member: str,
     reach = [r for r in seen if r.app_id == pid and r.version is not None]
     pin = next((r for r in reach if r.scope_kind == "private" and r.scope_subject == who),
                None)
-    # SBX-12c (q1a): the pin ends while no other install reaches the member,
-    # and while an APPROVED install that reaches them holds a version at or
-    # above the version of the pin, in any scope. An install that is not
-    # approved never ends the pin, and the widest install by scope is not the
-    # test (P2-2).
+    # SBX-12c (q1a): "that install" is the install that RUNS for the member
+    # without the pin: the widest one that reaches them, as the menus pick it.
+    # The pin ends while no other install reaches the member, and while that
+    # install is APPROVED and at or above the version of the pin. An install
+    # that is not approved never ends a working pin. An approved install at a
+    # lower version does not end it. A narrower install at a newer version
+    # does not end it either, because it is not the install that runs.
     pin_version = None if pin is None else int(pin.version or 0)
     rest = [r for r in reach if r is not pin]
-    if pin is not None and (not rest or any(
-            r.review_status == "approved" and int(r.version or 0) >= int(pin.version or 0)
-            for r in rest)):
-        pin = None
     other = widest_per_app(rest)[0] if rest else None
+    if pin is not None and (other is None or (
+            other.review_status == "approved"
+            and int(other.version or 0) >= int(pin.version or 0))):
+        pin = None
     chosen = pin if pin is not None else other
     if chosen is None:
         return await _not_running(db, who, pid, status, paused, groups)

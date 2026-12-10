@@ -1029,10 +1029,11 @@ def test_a_newer_approved_install_wins_over_the_pin(world) -> None:
     assert _ran(out["equal"]) == (2, FILES_FIXED, _sha(FILES_FIXED), None, store.VIA_INSTALL)
 
 
-def test_an_unapproved_or_narrow_install_never_ends_the_pin_wrongly(world) -> None:
-    """SBX-12c P2-2 (q1a, as narrowed in the build notes). Only an APPROVED
-    install that reaches the member, at or above the version of the pin, ends
-    the pin, in any scope.
+def test_only_the_install_that_runs_ends_the_pin(world) -> None:
+    """SBX-12c P2-2 and the re-check P1 (q1a, as read in the build notes).
+    "That install" is the install that runs for the member without the pin:
+    the widest one that reaches them. It ends the pin only when it is approved
+    and at or above the version of the pin.
 
     Case (a): OWEN shares his own private install (version 1, approved) with
     DAN, and DAN repairs it (pin version 2). With no org or group install,
@@ -1043,12 +1044,13 @@ def test_an_unapproved_or_narrow_install_never_ends_the_pin_wrongly(world) -> No
 
     Case (b): BEA, who is in the group, repairs version 1 of the org install
     (pin version 2). Then an APPROVED version 3 goes to the group install. The
-    widest install, by scope, is the org install at version 1, but the approved
-    install at version 3 is at or above the pin, so the pin ends, and BEA runs
-    what her installs give: version 1 by the install, never the pin.
+    install that runs is the org install, at version 1, which is below the
+    pin. A narrower install at a newer version does not end the pin, so BEA
+    keeps running her repair, version 2, and never the failed version 1.
 
-    Mutations: end the pin by the widest install by scope (the first form of
-    the reader), or end it by an install that is not approved -> red."""
+    Mutations: end the pin by ANY approved install at or above it, in any
+    scope (the form of the first re-check), by the widest install with no
+    approval test, or by the widest install by scope only -> red."""
     a = world.a
 
     async def go() -> dict[str, Any]:
@@ -1078,7 +1080,7 @@ def test_an_unapproved_or_narrow_install_never_ends_the_pin_wrongly(world) -> No
     out = _go(world, go)
     assert _ran(out["a"]) == (2, FILES_FIXED, _sha(FILES_FIXED), None, store.VIA_PIN)
     assert out["b_pin"].version == 2 and out["b_pin"].via == store.VIA_PIN
-    assert _ran(out["b"]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_INSTALL)
+    assert _ran(out["b"]) == (2, FILES_FIXED, _sha(FILES_FIXED), None, store.VIA_PIN)
 
 
 def test_a_share_never_gives_version_n_plus_1(routes_on) -> None:

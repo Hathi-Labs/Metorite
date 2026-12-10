@@ -2009,8 +2009,7 @@ person (D180.3, D180.4).
   them, as the resolve picks it (`package_host.md` §5.2, `resolve.py:126`).
 - A repair version of level (b) runs only for its author. The author gets a
   private install of the package at that version. `run_tool` reads the
-  private pin of the caller first, with one limit from q1a (§12.12): an
-  approved install at or above the version of the pin ends the pin. The menus
+  private pin of the caller first, with the limit of q1a (§12.12). The menus
   still show the widest install.
 - A new version never moves the pin of an install. The pin moves only through
   the PKG-8b route (§12.7 decision 8). One exception exists. A level (b)
@@ -5918,11 +5917,11 @@ SBX-6 owns these rules:
       install of the package (the repair pin) runs that version. The version
       needs `published_by` = the member, or `review_status` = `approved`.
       Owner answer q1a (SBX-12c, answer `f65387c5`, 2026-12-10): the pin
-      runs only while another active install still reaches the member, and
-      only while no approved install that reaches the member holds a version
-      at or above the version of the pin, in any scope. An install that is
-      not approved never ends the pin. With no other install the pin reads
-      as `not_found`.
+      then runs only while another active install still reaches the member,
+      and only while its version is above that install's version. With no
+      other install the pin reads as `not_found`. With an approved install
+      at the same or a newer version, that install runs. The build notes of
+      §12.12 hold the reading of "that install".
    3. Otherwise the widest active install that reaches the member
       (`resolve.read_installs` and `widest_per_app`). Its version must be
       `approved`. A share with people counts here.
@@ -8049,7 +8048,7 @@ no table and no migration. It adds no DB connection and no Redis site.
 
 | # | Question | Option a (chosen, 2026-12-10) | Option b (not chosen) |
 |---|---|---|---|
-| Q1 | When does the repair pin of a member stop running? | q1a: the pin runs only while another active install still reaches the member, and only while no approved install that reaches the member holds a version at or above the version of the pin (the build notes explain the word "approved"). It edits the pin branch of `runnable_tool_files` and amends §12.7 decision 5 | q1b: the pin runs until a package delete or a member purge removes it. A revoke does not stop it, and a newer approved version never replaces it |
+| Q1 | When does the repair pin of a member stop running? | q1a: the pin runs only while another active install still reaches the member, and only while its version is above that install's version. It edits the pin branch of `runnable_tool_files` and amends §12.7 decision 5 | q1b: the pin runs until a package delete or a member purge removes it. A revoke does not stop it, and a newer approved version never replaces it |
 | Q2 | Who can read version N+1, which the repair session of the member wrote? | q2a: the owner and the approvers can read it. The repair card tells the member that the owner of the tool can read the new version | q2b: hide N+1 from the owner until the member asks. It needs a new read rule, in a later slice |
 | Q3 | Does the member repair get a switch of its own? | q3a: yes. `user_tool_repair_others: bool = False`, beside `user_tool_repair_writes` | q3b: no. `user_tool_share_orgs` (SBX-G7) and `user_tool_repairs_per_run` gate it |
 | Q4 | Does level (b) cover a tool that writes? | q4a: no, not in SBX-12c. The code is `not_owner_writes` | q4b: yes, with the rules of SBX-12b1 |
@@ -8061,7 +8060,7 @@ no table and no migration. It adds no DB connection and no Redis site.
 2. `persist_repair` (`packages_store.py:2434`) locks the package with `_REPAIR_BASE_SQL` (`:2423`). That statement filters on `owner_email`, so a package of another member gives `not_found`.
 3. `persist_repair` moves `live_version` with `_PUBLISH_POINT_SQL` (`:635`). A level (b) repair must never run that statement.
 4. `_VERSION_INSERT_SQL` (`:499` to `:516`) has no owner filter. It writes `published_by` as the member that it gets. So the new function must lock the `apps` row first.
-5. The pin branch of `runnable_tool_files` (`:2682` to `:2693`) runs a pin with no other check. A pin outlives a revoke, and a newer approved version never replaces it (Q1). After the build, an approved install at or above the pin version ends the pin. A pin with no other reaching install reads as `not_found`.
+5. The pin branch of `runnable_tool_files` (`:2682` to `:2693`) runs a pin with no other check. A pin outlives a revoke, and a newer approved version never replaces it (Q1). After the build, the widest install ends the pin when it is approved and at or above the pin version. A pin with no other reaching install reads as `not_found`.
 6. `package_install_scope_key` (`infra/postgres/324_package_registry.sql:125`) allows one install for each package and scope. So a second repair moves the pin with `set_version` (`package_host/store.py:1731`). It never inserts a second row.
 7. `set_version` keeps the state and the end date of an install. A paused pin stays paused, and its new version does not run.
 8. `install_at_scope` (`package_host/store.py:1020`) answers the id, the version, the installer and the end date. It gives no state. The run read gives only an active install, so a paused or ended pin does not show there.
@@ -8143,15 +8142,15 @@ D3 (R8). The pin is one private install of the author, with `installed_by` = the
 
 D4 (R8, SBX-F17 level (b), final: owner answer q1a, 2026-12-10, answer `f65387c5`). After the repair, the author runs N+1 by `VIA_PIN`. The owner runs `live_version`. The third member runs the approved version N by `VIA_INSTALL`. The menus of the author and of the third member show the widest install. Test: `test_user_tool_review_r8.py::test_version_n_plus_1_runs_for_its_author_only`.
 
-D5 (R8). `persist_member_repair` refuses each case of step 6. It also refuses a package of org B, an owner caller and a member who is not an address (`bad_member`). A pin in the state paused, archived or ended gives `pin_not_active`. A retired pin does not refuse, and the repair moves it. Test: `test_a_member_repairs_again_after_a_newer_install_retired_the_pin`.
+D5 (R8). `persist_member_repair` refuses each case of step 6. It also refuses a package of org B, an owner caller and a member who is not an address (`bad_member`). A pin in the state paused, archived or ended gives `pin_not_active`. A retired pin does not refuse, and the repair moves it. Test: `test_user_tool_repair_r8.py::test_a_member_repairs_again_after_a_newer_install_retired_the_pin`.
 
-Each refusal writes no version, no install and no audit row. Test: `test_user_tool_repair_r8.py::test_persist_member_repair_refusals`.
+Each refusal writes no version, no install and no audit row. Tests: `test_user_tool_repair_r8.py::test_persist_member_repair_refusals` and, for the read of the pin row that the gate uses, `test_user_tool_repair_r8.py::test_the_pin_row_read_is_proven_on_a_database`.
 
 D6 (R8). An uninstall of the install that reached the author commits before the persist. The persist then refuses, and nothing is written. A publish of the owner during the persist does not deadlock. Test: `test_user_tool_repair_r8.py::test_a_revoke_during_the_repair_stops_the_persist`.
 
-D7 (R8, final: owner answer q1a, 2026-12-10, answer `f65387c5`). With no other active install that reaches the author, the pin reads as `not_found`. An approved install that reaches the author, at or above the pin version, in any scope, ends the pin. Then the installs run. An install that is not approved never ends the pin.
+D7 (R8, final: owner answer q1a, 2026-12-10, answer `f65387c5`). With no other active install that reaches the author, the pin reads as `not_found`. The widest install that reaches the author is the install that runs. It ends the pin only when it is approved and at or above the pin version. An install that is not approved never ends the pin, and a narrower install at a newer version does not end it.
 
-Tests: `test_user_tool_review_r8.py::test_a_pin_with_no_other_reach_does_not_run`, `test_a_newer_approved_install_wins_over_the_pin` and `test_an_unapproved_or_narrow_install_never_ends_the_pin_wrongly`.
+Tests: `test_user_tool_review_r8.py::test_a_pin_with_no_other_reach_does_not_run`, `test_a_newer_approved_install_wins_over_the_pin` and `test_only_the_install_that_runs_ends_the_pin`.
 
 D8 (R8). A member repair writes exactly one `app_audit` row, with op `package.repair_pin` and the author as `user_email`. `ACTS` gets the act `member_repair`. Test: `test_user_tool_audit.py::test_each_act_on_a_tool_package_writes_exactly_one_audit_row`.
 
@@ -8202,13 +8201,19 @@ code, and a test names it.
   The `via` is known only after the read, so `_switch_refusal` did not
   change. The gates after the card and after the build pass `expect_via`, so a
   change of the way gives `via_moved`.
-- In the pin branch of `runnable_tool_files`, an approved install at or
-  above the version of the pin ends the pin, in any scope. This narrows
-  the words of q1a, "its version is above that install's version", to
-  approved installs. The first build compared the pin with the widest
-  install by scope. That install can be an old one, or one that is not
-  approved. So an unapproved version never ends the pin of a member. A pin with no other reaching install still
-  reads as `not_found`.
+- The reading of q1a, "its version is above that install's version". In
+  the pin branch of `runnable_tool_files`, "that install" is the install
+  that runs for the member. It is the widest one that reaches them, and the
+  menus show it. The pin ends only when that install is approved and at or
+  above the pin version. An approved install at a lower version does not end
+  the pin. A narrower install at a newer version does not end it, because
+  it does not run. A pin with no other reaching install still reads as
+  `not_found`.
+- This narrows the words of the owner for one case, and the owner should
+  confirm it. An install that is not approved never ends a working pin. The
+  words "above that install's version" alone would end the pin. Then the
+  member would read `not_approved` and could not run the tool. A pin at the
+  same version as an approved install also ends, as the old rule did.
 - A pin row of the member with the state paused, archived or ended gives
   `pin_not_active`. The gate of the build refuses it before the card, and
   the store refuses it again. A pin that a newer approved install retired
