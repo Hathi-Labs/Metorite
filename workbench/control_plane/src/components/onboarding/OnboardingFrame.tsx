@@ -34,8 +34,7 @@ import type { ReactNode } from "react";
 import { ProductMark } from "@/components/ProductMark";
 import { ArohOnboardingFrame, type OnboardingScene } from "@/components/onboarding/ArohOnboardingFrame";
 import { useForceLight } from "@/components/onboarding/ForcedLight";
-import { brand, productName } from "@/lib/brand";
-import { arohOnboarding } from "@/lib/designRefresh";
+import { arohLook, brand, productName } from "@/lib/brand";
 
 /** The picture of each brand, under `public/onboarding/`. */
 export function onboardingPicture(key: string): string {
@@ -70,7 +69,7 @@ export function OnboardingFrame({
 }) {
   // A no-op in an Aroh build, so the hook order is the same for both brands.
   useForceLight();
-  if (arohOnboarding()) {
+  if (arohLook()) {
     return (
       <ArohOnboardingFrame heading={heading} lead={lead} full={full} scene={scene}>
         {children}

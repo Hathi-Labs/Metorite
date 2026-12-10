@@ -24,7 +24,8 @@ import { ThemeProvider } from "next-themes";
 import type { ComponentProps, ReactNode } from "react";
 import { createContext, useContext, useLayoutEffect, useState } from "react";
 
-import { DESIGN_REFRESH, arohOnboarding, refreshForcesLight } from "@/lib/designRefresh";
+import { arohLook } from "@/lib/brand";
+import { DESIGN_REFRESH, refreshForcesLight } from "@/lib/designRefresh";
 
 const ForceLightContext = createContext<(on: boolean) => void>(() => {});
 
@@ -37,7 +38,7 @@ const ForceLightContext = createContext<(on: boolean) => void>(() => {});
 export function useForceLight(): void {
   const set = useContext(ForceLightContext);
   useLayoutEffect(() => {
-    if (!DESIGN_REFRESH || arohOnboarding()) return;
+    if (!DESIGN_REFRESH || arohLook()) return;
     set(true);
     return () => set(false);
   }, [set]);

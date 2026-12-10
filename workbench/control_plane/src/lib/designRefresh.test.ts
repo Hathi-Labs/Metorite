@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { DESIGN_REFRESH, arohOnboarding, onboardingFrameOn, refreshForcesLight } from "./designRefresh";
+import { arohLook } from "./brand";
+import { DESIGN_REFRESH, onboardingFrameOn, refreshForcesLight } from "./designRefresh";
 
 describe("the design refresh flag", () => {
   it("is off when NEXT_PUBLIC_DESIGN_REFRESH is unset", () => {
@@ -28,7 +29,7 @@ describe("the design refresh flag", () => {
   });
 
   it("with the default brand and the flag off, onboarding keeps the classic card", () => {
-    expect(arohOnboarding()).toBe(false);
+    expect(arohLook()).toBe(false);
     expect(onboardingFrameOn()).toBe(false);
   });
 

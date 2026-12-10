@@ -15,7 +15,7 @@ import { signInErrorMessage } from "../signin/errorCopy";
 import { productName } from "@/lib/brand";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
-import { onboardingFrameOn } from "@/lib/designRefresh";
+import { DESIGN_REFRESH, onboardingFrameOn } from "@/lib/designRefresh";
 import { MODE_QUESTION, ModeTiles, modeQuestionLead } from "@/components/onboarding/ModeQuestion";
 import { markModeAsked, saveModeChoice } from "@/lib/theme/storage";
 import type { ThemeMode } from "@/lib/theme/types";
@@ -279,7 +279,9 @@ export default function SignUpForm({
         // record the answer in the marker, so the dialog never asks again
         // and a sign-out does not lose the answer.
         // The first screen then paints it (`boot.ts`, `scope.ts`).
-        if (frame) {
+        // Only with the refresh flag: `ThemeProvider` and `boot.ts` read the
+        // answer only then. The Aroh frame alone does not switch it on.
+        if (DESIGN_REFRESH) {
           const email = session?.user?.email ?? null;
           saveModeChoice(email, mode);
           markModeAsked(email, mode);
@@ -555,9 +557,10 @@ export default function SignUpForm({
           </label>
 
           {/* THEME-1 (task 4966): the colour mode, with the design refresh
-              only. The page stays light, and the first screen after it
-              uses the answer. */}
-          {frame && (
+              only. The first screen after this page uses the answer. With
+              the default brand this page stays light. An Aroh build shows
+              it in the mode of the browser (AROH-10f, task 6050). */}
+          {DESIGN_REFRESH && (
             <div className="flex flex-col gap-1.5 text-left">
               <span className="text-xs font-medium text-muted-foreground">{MODE_QUESTION}</span>
               <ModeTiles value={mode} onChange={setMode} />

@@ -909,7 +909,14 @@ html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
    • Buttons: aroh-web `brand/components/buttons.css`. The main act is the
      forest pill with the lime seed that holds the arrow. The second act is
      the ghost pill. One main act in a view.
-   • Text on a photograph: the veil keeps it at 4.5 : 1 or more.
+   • Text on a photograph: the veil keeps it at 4.5 : 1 or more. Light has
+     the ivory veil of the dawn sections of aroh.si with ink text, and not
+     the dark veil of its access section: these photographs are bright where
+     the text sits. Dark draws the night field 64% taller, so its horizon and
+     the town lights sit below the text.
+   • A loading act shows the app's spinner in the seed, and not the sweep
+     line of aroh.si. The app has one loading idiom.
+   • The focus ring keeps the member's accent.
 
    The block sets no shared token, so a member's accent still colours the
    focus ring. Fences: `components/onboarding/arohOnboarding.test.tsx` (the
@@ -919,6 +926,7 @@ html[data-brand="aroh"] .aroh-onboarding {
   --ao-photo: var(--ao-photo-dark);
   --ao-photo-at: center;
   --ao-photo-flip: scaleX(-1);
+  --ao-photo-inset: 0 0 -64% 0;
   --ao-ground: #151f11;
   --ao-on-photo: #f1f5f2;
   --ao-veil: linear-gradient(90deg, rgba(5, 12, 5, 0.45), rgba(5, 12, 5, 0.25) 70%);
@@ -928,18 +936,22 @@ html[data-brand="aroh"] .aroh-onboarding {
   --ao-glass-shadow: 0 40px 70px -40px rgba(5, 12, 5, 0.6);
   --ao-ink: #f1f5f2;
   --ao-ink-2: #a3b3aa;
+  --ao-ink-3: #a3b3aa;
   --ao-line: #263b30;
   --ao-field: #1b2a22;
   --ao-pill: #35d68a;
   --ao-pill-ink: #080e0c;
   --ao-pill-hover: color-mix(in srgb, #35d68a 86%, #fff);
   --ao-pill-shadow: 0 1px 2px rgba(5, 12, 5, 0.4), 0 10px 24px -12px rgba(5, 12, 5, 0.7);
+  --ao-pill-hover-shadow: 0 2px 4px rgba(5, 12, 5, 0.4), 0 16px 32px -14px rgba(5, 12, 5, 0.8);
+  --ao-pill-press-shadow: inset 0 2px 4px rgba(5, 12, 5, 0.4);
   --ao-seed: #080e0c;
   --ao-seed-ink: #35d68a;
   --ao-ghost: color-mix(in srgb, #fff 6%, transparent);
   --ao-ghost-hover: color-mix(in srgb, #fff 12%, transparent);
   --ao-ghost-ink: #f1f5f2;
-  --ao-ghost-line: color-mix(in srgb, #f1f5f2 28%, transparent);
+  --ao-ghost-shadow: inset 0 0 0 1px color-mix(in srgb, #f1f5f2 28%, transparent);
+  --ao-ghost-hover-shadow: inset 0 0 0 1px color-mix(in srgb, #f1f5f2 40%, transparent);
   --ao-off: #1b2a22;
   --ao-off-ink: #a3b3aa;
   --ao-off-line: #263b30;
@@ -949,6 +961,7 @@ html[data-brand="aroh"].light .aroh-onboarding {
   --ao-photo: var(--ao-photo-light);
   --ao-photo-at: center bottom;
   --ao-photo-flip: none;
+  --ao-photo-inset: 0;
   --ao-ground: #7ccce4;
   --ao-on-photo: #050c05;
   --ao-veil: linear-gradient(90deg, rgba(245, 242, 232, 0.66), rgba(245, 242, 232, 0) 62%);
@@ -960,18 +973,22 @@ html[data-brand="aroh"].light .aroh-onboarding {
   /* Forest-900, and not the ink-2 of aroh.si: that one measures 4.36 on the
      glass where the card covers the dark trees of the sky photograph. */
   --ao-ink-2: #263123;
+  --ao-ink-3: #47683d;
   --ao-line: #ccc9c0;
   --ao-field: #fcfaf4;
   --ao-pill: #254619;
   --ao-pill-ink: #fff;
   --ao-pill-hover: #263123;
   --ao-pill-shadow: 0 1px 2px rgba(5, 12, 5, 0.22), 0 10px 24px -12px rgba(37, 70, 25, 0.6);
+  --ao-pill-hover-shadow: 0 2px 4px rgba(5, 12, 5, 0.22), 0 16px 32px -14px rgba(37, 70, 25, 0.7);
+  --ao-pill-press-shadow: inset 0 2px 4px rgba(5, 12, 5, 0.4);
   --ao-seed: #f5fe83;
   --ao-seed-ink: #254619;
   --ao-ghost: rgba(252, 250, 244, 0.6);
   --ao-ghost-hover: #e1ded4;
   --ao-ghost-ink: #050c05;
-  --ao-ghost-line: #b0aea6;
+  --ao-ghost-shadow: inset 0 0 0 1px #b0aea6, 0 1px 2px rgba(5, 12, 5, 0.06);
+  --ao-ghost-hover-shadow: inset 0 0 0 1px #94928b, 0 6px 16px -10px rgba(37, 70, 25, 0.4);
   --ao-off: #e1ded4;
   --ao-off-ink: #47683d;
   --ao-off-line: #ccc9c0;
@@ -4006,7 +4023,7 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
 }
 .ao-photo {
   position: absolute;
-  inset: 0;
+  inset: var(--ao-photo-inset);
   z-index: -2;
   background: var(--ao-photo) var(--ao-photo-at) / cover no-repeat;
   transform: var(--ao-photo-flip);
@@ -4042,12 +4059,15 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   letter-spacing: -0.035em;
   line-height: 1.06;
   text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 .ao-lead {
   max-width: 44ch;
   margin-top: 0.75rem;
   font-size: 1.0625rem;
   line-height: 1.5;
+  /* A long email address breaks, and the frame never clips it. */
+  overflow-wrap: anywhere;
 }
 /* The glass card. Inside it, the shared tokens take the card's inks, so a
    field, a label and a note of the form follow with no class of their own. */
@@ -4083,33 +4103,39 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   background: var(--ao-field);
 }
 .ao-card input.cc-control::placeholder {
-  color: var(--ao-ink-2);
+  color: var(--ao-ink-3);
 }
 /* The acts. `OnboardingAct` puts `ao-act` on its button, and that button is
-   a pill, 52 px tall. The main act (`data-variant="primary"`) is the forest
-   pill with the seed. Each other act is the ghost pill. Each other button of
-   the card keeps the app's shape. */
+   a pill, 52 px tall or more. The main act (`data-variant="primary"`) is the
+   forest pill with the seed. Each other act is the ghost pill. Each other
+   button of the card keeps the app's shape.
+   The label wraps and the pill grows: on a 320 px phone, and at 400% zoom,
+   a long label has two lines and is never cut. */
 .ao-card .cc-button.ao-act {
   --button-radius: 999px;
   gap: 0.75rem;
-  height: 3.25rem;
-  padding: 0 1.5rem;
+  height: auto;
+  min-height: 3.25rem;
+  padding: 0.5rem 1.5rem;
   border: 0;
   font-size: 1rem;
   font-weight: 500;
-  white-space: nowrap;
+  line-height: 1.25;
+  white-space: normal;
   color: var(--ao-ghost-ink);
   background: var(--ao-ghost);
-  box-shadow: inset 0 0 0 1px var(--ao-ghost-line);
+  box-shadow: var(--ao-ghost-shadow);
 }
 .ao-card .cc-button.ao-act:hover:not(:disabled) {
   opacity: 1;
   color: var(--ao-ghost-ink);
   background: var(--ao-ghost-hover);
+  box-shadow: var(--ao-ghost-hover-shadow);
 }
 .ao-card .cc-button.ao-act[data-variant="primary"] {
   justify-content: space-between;
-  padding: 0 0.5rem 0 1.5rem;
+  padding: 0.5rem 0.5rem 0.5rem 1.5rem;
+  text-align: left;
   color: var(--ao-pill-ink);
   background: var(--ao-pill);
   box-shadow: var(--ao-pill-shadow);
@@ -4117,6 +4143,10 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
 .ao-card .cc-button.ao-act[data-variant="primary"]:hover:not(:disabled) {
   color: var(--ao-pill-ink);
   background: var(--ao-pill-hover);
+  box-shadow: var(--ao-pill-hover-shadow);
+}
+.ao-card .cc-button.ao-act[data-variant="primary"]:active:not(:disabled) {
+  box-shadow: var(--ao-pill-press-shadow);
 }
 .ao-card .cc-button.ao-act:disabled {
   opacity: 1;
@@ -4125,8 +4155,8 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   box-shadow: inset 0 0 0 1px var(--ao-off-line);
 }
 .ao-act-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ao-seed {
   display: grid;

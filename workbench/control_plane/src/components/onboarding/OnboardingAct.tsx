@@ -16,7 +16,7 @@
  */
 import Icon from "@/components/Icon";
 import Button, { type ButtonProps } from "@/components/ui/Button";
-import { arohOnboarding } from "@/lib/designRefresh";
+import { arohLook } from "@/lib/brand";
 
 export function OnboardingAct({
   rank = "main",
@@ -28,21 +28,38 @@ export function OnboardingAct({
   /** `main`: the one main act of the view. `second`: each other act. */
   rank?: "main" | "second";
 }) {
-  if (!arohOnboarding()) {
+  if (!arohLook()) {
     return (
       <Button {...rest} variant={variant} size="lg" className={className}>
         {children}
       </Button>
     );
   }
+  if (rank === "second") {
+    return (
+      <Button {...rest} variant="secondary" size="lg" className={`${className} ao-act`}>
+        <span className="ao-act-label">{children}</span>
+      </Button>
+    );
+  }
+  // The main act shows its loading state in the seed: the spinner takes the
+  // place of the arrow, and the label does not move. `Button` puts its own
+  // spinner before the label, so `loading` does not go to it. The button is
+  // disabled while it loads, as `Button` does it.
+  const { loading = false, disabled, ...other } = rest;
   return (
-    <Button {...rest} variant={rank === "main" ? "primary" : "secondary"} size="lg" className={`${className} ao-act`}>
+    <Button
+      {...other}
+      variant="primary"
+      size="lg"
+      className={`${className} ao-act`}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+    >
       <span className="ao-act-label">{children}</span>
-      {rank === "main" && (
-        <span className="ao-seed" aria-hidden="true">
-          <Icon name="ArrowRight" size={16} />
-        </span>
-      )}
+      <span className="ao-seed" aria-hidden="true">
+        {loading ? <Icon name="Loader2" size={16} className="animate-spin" /> : <Icon name="ArrowRight" size={16} />}
+      </span>
     </Button>
   );
 }

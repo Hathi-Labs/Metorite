@@ -27,13 +27,31 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import Button from "@/components/ui/Button";
-import { BRAND_ATTRIBUTE } from "@/lib/brand";
-import { arohOnboarding, onboardingFrameOn } from "@/lib/designRefresh";
+import { BRAND_ATTRIBUTE, arohLook } from "@/lib/brand";
+import { onboardingFrameOn } from "@/lib/designRefresh";
 import { AA_NORMAL_TEXT } from "@/lib/theme/contrast";
 
+import SignInForm from "../../app/signin/SignInForm";
+import CodeForm from "../../app/signin/code/CodeForm";
+import SignUpForm from "../../app/signup/SignUpForm";
 import { ArohOnboardingFrame, arohOnboardingPhotos, type OnboardingScene } from "./ArohOnboardingFrame";
 import { OnboardingAct } from "./OnboardingAct";
+import { OrglessWelcome } from "./OrglessWelcome";
 import pixels from "./arohOnboardingPixels.json";
+
+// The views render with no router, no session provider and no account list.
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams("email=dana%40example.com"),
+  useRouter: () => ({ push() {}, replace() {}, refresh() {} }),
+  usePathname: () => "/signin",
+}));
+vi.mock("next-auth/react", () => ({
+  signIn: () => undefined,
+  signOut: () => undefined,
+  useSession: () => ({ data: { user: { email: "dana@example.com" } }, status: "authenticated" }),
+}));
+// Its buttons are ghost rows of the shared list. `AccountSwitcher` owns them.
+vi.mock("@/components/AccountSwitcher", () => ({ OrglessAccounts: () => null }));
 
 const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
 const CSS = read("../../app/globals.css");
@@ -148,14 +166,22 @@ type Photo = keyof typeof pixels.photos;
 
 /**
  * Where text can be, as fractions of the frame: [x0, x1, y0, y1].
- * Wide: the text column is the left 6 of 11 parts, above the last fifth. The
- * card is in the right half, at any height.
- * Phone: the text is above the card, in the top half. The card can be anywhere.
+ * Wide: the text column is the left 6 of 11 parts. The text is centred in the
+ * height, and three lines of heading with three lines of lead stay inside
+ * 0.05 to 0.78. The card is in the right half, at any height.
+ * Phone: the text is at the top, above the card: 390 px of it or less. The
+ * card can be anywhere.
+ * The two tall windows are the set-up form, which is taller than the screen.
  */
 const ZONES: Record<Window, { text: number[]; card: number[] }> = {
-  desktop: { text: [0, 0.56, 0.05, 0.8], card: [0.5, 1, 0, 1] },
+  desktop: { text: [0, 0.56, 0.05, 0.78], card: [0.5, 1, 0, 1] },
+  desktopTall: { text: [0, 0.56, 0.05, 0.78], card: [0.5, 1, 0, 1] },
   phone: { text: [0, 1, 0.03, 0.46], card: [0, 1, 0, 1] },
+  phoneTall: { text: [0, 1, 0.02, 0.33], card: [0, 1, 0, 1] },
 };
+const WINDOWS = Object.keys(ZONES) as Window[];
+/** The three colours of a cell: its mean, its darkest 8 px spot and its lightest. */
+const SPOTS = ["mean", "dark", "light"] as const;
 
 const SCENES: OnboardingScene[] = ["signin", "welcome", "setup"];
 const photoName = (path: string) => path.slice(path.lastIndexOf("/") + 1, -".webp".length) as Photo;
@@ -165,7 +191,7 @@ function measure(scene: OnboardingScene, mode: Mode, win: Window) {
   const t = tokens(HEADS[mode]);
   const w = pixels.windows[win];
   const grid = pixels.photos[photoName(arohOnboardingPhotos(scene)[mode])].grids[win];
-  const veil = gradient(win === "desktop" ? t["--ao-veil"] : t["--ao-veil-phone"]);
+  const veil = gradient(win.startsWith("desktop") ? t["--ao-veil"] : t["--ao-veil-phone"]);
   const glass = gradient(t["--ao-glass"]);
   // The thinnest part of the glass, so the result holds at each point of it.
   const glassAlpha = Math.min(...glass.stops.map((s) => s.alpha));
@@ -177,12 +203,15 @@ function measure(scene: OnboardingScene, mode: Mode, win: Window) {
       const y = (r + 0.5) / w.rows;
       const i = (r * w.columns + c) * 6;
       const v = at(veil, x, y);
-      const ground = over(v.rgb, v.alpha, hexRgb(grid.slice(i, i + 6)));
-      if (inside(ZONES[win].text, x, y)) low.text = Math.min(low.text, ratio(hexRgb(t["--ao-on-photo"]), ground));
-      if (inside(ZONES[win].card, x, y)) {
-        const card = over(glass.stops[0].rgb, glassAlpha, ground);
-        low.ink = Math.min(low.ink, ratio(hexRgb(t["--ao-ink"]), card));
-        low.ink2 = Math.min(low.ink2, ratio(hexRgb(t["--ao-ink-2"]), card));
+      // A mean hides a thin bright or dark part, so each spot of the cell counts.
+      for (const spot of SPOTS) {
+        const ground = over(v.rgb, v.alpha, hexRgb(grid[spot].slice(i, i + 6)));
+        if (inside(ZONES[win].text, x, y)) low.text = Math.min(low.text, ratio(hexRgb(t["--ao-on-photo"]), ground));
+        if (inside(ZONES[win].card, x, y)) {
+          const card = over(glass.stops[0].rgb, glassAlpha, ground);
+          low.ink = Math.min(low.ink, ratio(hexRgb(t["--ao-ink"]), card));
+          low.ink2 = Math.min(low.ink2, ratio(hexRgb(t["--ao-ink-2"]), card));
+        }
       }
     }
   }
@@ -238,8 +267,8 @@ describe("1. the colours stay in the brand layer, and the layout holds no colour
       .sort();
     expect(hits).toEqual(["components/onboarding/ArohOnboardingFrame.tsx", "components/onboarding/OnboardingAct.tsx"]);
     // Each of the two renders them only behind the brand.
-    expect(read("./OnboardingFrame.tsx")).toMatch(/if \(arohOnboarding\(\)\) \{\s+return \(\s+<ArohOnboardingFrame/);
-    expect(read("./OnboardingAct.tsx")).toMatch(/if \(!arohOnboarding\(\)\) \{\s+return \(\s+<Button \{\.\.\.rest\}/);
+    expect(read("./OnboardingFrame.tsx")).toMatch(/if \(arohLook\(\)\) \{\s+return \(\s+<ArohOnboardingFrame/);
+    expect(read("./OnboardingAct.tsx")).toMatch(/if \(!arohLook\(\)\) \{\s+return \(\s+<Button \{\.\.\.rest\}/);
   });
 
   it("sets no accent token, so a member's accent still wins", () => {
@@ -266,10 +295,24 @@ describe("2. the glass card and the pill keep the shape of aroh.si", () => {
   it("an act is a pill, 52 px tall, and the main act holds the seed at its right", () => {
     const act = layoutRule(".ao-card .cc-button.ao-act");
     expect(act).toContain("--button-radius: 999px;");
-    expect(act).toContain("height: 3.25rem;");
+    expect(act).toContain("min-height: 3.25rem;");
     const seed = layoutRule(".ao-seed");
     expect(seed).toContain("border-radius: 50%;");
     expect(seed).toContain("width: 2.25rem;");
+  });
+});
+
+describe("2b. no text is cut on a narrow phone or at a high zoom", () => {
+  it("lets the label of an act wrap, and the pill grow", () => {
+    const act = layoutRule(".ao-card .cc-button.ao-act");
+    expect(act).toContain("height: auto;");
+    expect(act).toContain("white-space: normal;");
+    expect(LAYOUT).not.toMatch(/white-space:\s*nowrap|text-overflow\s*:/);
+  });
+
+  it("breaks a long word of the heading and of the lead, such as an email address", () => {
+    expect(layoutRule(".ao-lead")).toContain("overflow-wrap: anywhere;");
+    expect(layoutRule(".ao-display")).toContain("overflow-wrap: anywhere;");
   });
 });
 
@@ -303,18 +346,33 @@ describe("3. text passes 4.5 : 1 on the photographs and on the glass over them",
     const photo = layoutRule(".ao-photo");
     expect(photo).toContain("background: var(--ao-photo) var(--ao-photo-at) / cover no-repeat;");
     expect(photo).toContain("transform: var(--ao-photo-flip);");
-    // Dark: the night field, centred and mirrored. Light: the bottom edge, not mirrored.
-    expect(tokens(HEADS.dark)).toMatchObject({ "--ao-photo": "var(--ao-photo-dark)", "--ao-photo-at": "center", "--ao-photo-flip": "scaleX(-1)" });
-    expect(tokens(HEADS.light)).toMatchObject({ "--ao-photo": "var(--ao-photo-light)", "--ao-photo-at": "center bottom", "--ao-photo-flip": "none" });
-    expect(pixels.photos.night).toMatchObject({ mirror: true, position: "centre" });
+    expect(photo).toContain("inset: var(--ao-photo-inset);");
+    // Dark: the night field, centred, mirrored, and taller than the frame, so
+    // its horizon sits below the text. Light: the bottom edge, not mirrored.
+    const night = pixels.photos.night;
+    expect(night).toMatchObject({ mirror: true, position: "centre" });
+    expect(night.grow).toBeGreaterThan(0);
+    expect(tokens(HEADS.dark)).toMatchObject({
+      "--ao-photo": "var(--ao-photo-dark)",
+      "--ao-photo-at": "center",
+      "--ao-photo-flip": "scaleX(-1)",
+      "--ao-photo-inset": `0 0 -${Math.round(night.grow * 100)}% 0`,
+    });
+    expect(tokens(HEADS.light)).toMatchObject({
+      "--ao-photo": "var(--ao-photo-light)",
+      "--ao-photo-at": "center bottom",
+      "--ao-photo-flip": "none",
+      "--ao-photo-inset": "0",
+    });
     for (const name of ["sky", "meadow", "aura"] as const) {
-      expect(pixels.photos[name]).toMatchObject({ mirror: false, position: "bottom" });
+      expect(pixels.photos[name]).toMatchObject({ mirror: false, position: "bottom", grow: 0 });
     }
+    expect(pixels.spot).toBe(8);
   });
 
   for (const mode of ["light", "dark"] as const) {
     for (const scene of SCENES) {
-      for (const win of ["desktop", "phone"] as const) {
+      for (const win of WINDOWS) {
         it(`${mode}, ${scene}, ${win}`, () => {
           const low = measure(scene, mode, win);
           expect(low.text, "the text on the photograph").toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
@@ -331,6 +389,7 @@ describe("3. text passes 4.5 : 1 on the photographs and on the glass over them",
       const pair = (fg: string, bg: string) => ratio(hexRgb(t[fg]), hexRgb(t[bg]));
       expect(pair("--ao-ink", "--ao-field")).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       expect(pair("--ao-ink-2", "--ao-field")).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      expect(pair("--ao-ink-3", "--ao-field"), "the placeholder").toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       expect(pair("--ao-pill-ink", "--ao-pill")).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       expect(pair("--ao-seed-ink", "--ao-seed")).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       expect(pair("--ao-off-ink", "--ao-off")).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
@@ -363,11 +422,18 @@ describe("4. the motion stops for a member who asked for less", () => {
 describe("5. one frame, one control, one main act", () => {
   it("reads the brand, and not the refresh flag", () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "");
-    expect(arohOnboarding()).toBe(false);
+    expect(arohLook()).toBe(false);
     expect(onboardingFrameOn()).toBe(false);
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
-    expect(arohOnboarding()).toBe(true);
+    expect(arohLook()).toBe(true);
     expect(onboardingFrameOn()).toBe(true);
+    // One check of the brand: `arohLook()` of `lib/brand.ts`. No file of the
+    // slice compares the brand key again. (`OnboardingFrame.tsx` reads
+    // `brand()` for the picture of stage 8a, and it compares no key for the look.)
+    for (const f of ["./OnboardingAct.tsx", "./ForcedLight.tsx", "./ArohOnboardingFrame.tsx", "../../lib/designRefresh.ts"]) {
+      expect(read(f), f).not.toMatch(/\.key\s*===|brand\(\)/);
+    }
+    expect(read("./OnboardingFrame.tsx")).not.toMatch(/\.key\s*===\s*"aroh"\s*\)\s*\{/);
   });
 
   it("default brand: an act is the shared Button, byte for byte", () => {
@@ -411,7 +477,46 @@ describe("5. one frame, one control, one main act", () => {
     expect(second).toMatch(/class="[^"]*\bao-act"/);
   });
 
-  it("each view gives the main rank to one act", () => {
+  it("Aroh: a loading main act keeps its label in place and spins in the seed", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    const html = renderToStaticMarkup(<OnboardingAct loading>Continue</OnboardingAct>);
+    // The label is the first child, so it does not move. One spinner, in the seed.
+    expect(html).toMatch(/^<button[^>]*><span class="ao-act-label">Continue<\/span><span class="ao-seed"/);
+    expect(html.match(/animate-spin/g)?.length).toBe(1);
+    expect(html).toMatch(/<button[^>]*\sdisabled=""/);
+    expect(html).toContain('aria-busy="true"');
+    // With the default brand, `loading` goes to the shared Button as before.
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "");
+    expect(renderToStaticMarkup(<OnboardingAct loading>Continue</OnboardingAct>)).toBe(
+      renderToStaticMarkup(
+        <Button loading size="lg" className="w-full">
+          Continue
+        </Button>,
+      ),
+    );
+  });
+
+  it("Aroh: each rendered view has one main act", () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    const mains = (html: string) => html.match(/data-variant="primary"/g)?.length ?? 0;
+    const google = { id: "google", label: "Continue with Google" } as const;
+    const microsoft = { id: "microsoft-entra-id", label: "Continue with Microsoft" } as const;
+    const email = { id: "resend", label: "Email me a sign-in code", kind: "email" } as const;
+    for (const providers of [[google], [google, microsoft], [google, microsoft, email], [email], [microsoft, email]]) {
+      const html = renderToStaticMarkup(<SignInForm providers={providers} />);
+      expect(html, providers.map((p) => p.id).join()).toContain("ao-frame");
+      expect(mains(html), providers.map((p) => p.id).join()).toBe(1);
+    }
+    expect(mains(renderToStaticMarkup(<CodeForm />))).toBe(1);
+    expect(mains(renderToStaticMarkup(<OrglessWelcome email="dana@example.com" onCheckAgain={() => undefined} />))).toBe(1);
+    const setup = renderToStaticMarkup(<SignUpForm providers={[google, microsoft]} />);
+    expect(setup).toContain('data-aroh-onboarding="setup"');
+    expect(mains(setup)).toBe(1);
+  });
+
+  it("each view gives the main rank to one act, in the source too", () => {
+    // The sign-in fallback of the set-up form shows after a 401, which a
+    // static render does not reach. So the source is held too.
     // Sign-in and the sign-in fallback of the set-up draw a list of providers:
     // the first is the main act. Each other view has one act with no rank,
     // which is the main one, and each further act says `second`.
