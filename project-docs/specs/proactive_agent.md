@@ -576,7 +576,7 @@ The owner added these designs in chat on 2026-12-09: "put this all into the plan
 | Id | Question | Recommendation |
 |---|---|---|
 | **PW-Q1** | May one tap send a batch of reminders that a person read? D124.2 asks for each send today | Ask for each send in rung 2. Decide before a batch of more than 10 |
-| **MAP-Q3** | Which value stands for an enquiry that got no answer? It has no quote yet | **ANSWERED** (owner in chat, 2026-12-10: "go with your recommendation for MAP-Q3"). The median value of a first quote in the same segment over the last 12 months. The admin confirms it once, and the leak then draws dashed with "about". §13.10 holds the rules |
+| **MAP-Q3** | Which value stands for an enquiry that got no answer? It has no quote yet | **ANSWERED** (owner in chat, 2026-12-10: "go with your recommendation for MAP-Q3"). The median value of a first quote in the same segment over the last 12 months. The admin confirms it once, and the leak then draws dashed with "about". §13.10 holds the decision and the rules that the design adds |
 | **PW-Q2** | Where does the pilot keep its prices today? D205.7 makes the CRM catalog the owner, but the catalog product has no price field yet | Rung 3 waits on the price book CRX-3a (task 2736) or on the owner's answer. Until then, a draft leaves the price empty and names the item. The person fills it |
 | **Option (b)** | Which roles may read which figures from the books? | A HIGH slice after rung 3, with its own decision |
 | **MAP-Q1** | May Aroh spend research credits on the market part of the Company map? | Yes, with a cap for each quarter. Each figure is an estimate with its source, and the owner confirms it |
@@ -639,15 +639,16 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 6. The map adds no store. It reads the books, the CRM and the company model.
 7. The pane ships as `preview`. It joins the live nav after the owner approves the preview (D145).
 
-**The value of an enquiry with no answer (MAP-Q3, owner, 2026-12-10).**
+**The value of an enquiry with no answer (MAP-Q3).** The owner decided three things on 2026-12-10. The value is the median first quote of the same segment over the last 12 months. The admin confirms it once. The leak then draws dashed, with "about ₹X".
 
-- **The basis.** The value is the median of the first quotes in the same segment over the last 12 months, in one currency. Code computes it at each read. A model never sets it.
-- **The confirm.** The basis is a measure part of the Sales area of the company model (`company_model.md` §3.2). The admin certifies it once, in the review of ONT-1g (task 5318). The review shows the figure of each segment. A change of the basis needs a new certify.
-- **Before the confirm,** the leak shows a count. After it, the leak draws dashed, with "about ₹X". The figure is the value that the customers asked about. It is not a forecast of lost sales.
-- **The source today.** The CRM has no quote record, and it keeps no history of a deal amount (read on 2026-12-10). Until a quote record exists, the amount of each deal stands for its first quote. The review says so.
-- **A floor of 5.** A segment with fewer than 5 such deals keeps its count. So the median never shows a member the value of one deal that they may not open.
+The design adds these rules. The owner has not ruled on them.
+
+- **The confirm is a certify.** The basis is a measure part of the Sales area of the company model (`company_model.md` §3.2). The admin certifies it in the review of ONT-1g (task 5318), which shows the figure of each segment. A change of the basis needs a new certify. Code computes the figure at each read.
+- **Before the confirm,** the leak shows a count, and its enquiries stay out of the rupee sum of the stage. So MAP-3 ships the count, and MAP-4 adds the value. The value is what the customers asked about. It is not a forecast of lost sales.
+- **The source of a first quote.** A company on Zoho CRM can have mirrored Quotes in `crm_module_records`, and the first quote of each deal comes from there. The native CRM has no quote record, and it keeps no history of a deal amount (read on 2026-12-10). There, the amount of the deal stands for its first quote. The review names the source.
+- **A floor of 5.** The median reads the deals of the segment that have a quote or an amount from the last 12 months, in one currency. With fewer than 5 of them, the segment keeps its count. So the median does not show a member the value of one deal that they may not open.
 - **No segment, no value.** An enquiry that matches no segment stays a count in the neutral band.
-- **Still to define.** The CRM does not record the first answer to an enquiry, and mail is private (D-EM-4). So MAP-3 must first define "not answered" from CRM records, and the spec audit of MAP-3 checks that definition.
+- **"Not answered" needs a definition.** The `no_answer` card does not fit. It is about mail that the member sent, in one private mailbox (D-EM-4). The CRM does not record the first answer to an enquiry. So MAP-3 defines "not answered" from CRM records first, and its spec audit checks that definition.
 
 **What each stretch needs.** Read on 2026-12-08.
 
