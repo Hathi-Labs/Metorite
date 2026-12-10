@@ -23,7 +23,6 @@ import {
   CONNECT_AGENT_HREF,
   askableConnections,
   cleanInstruction,
-  connectionLabel,
   hasOpenRunOf,
   startFailure,
   startPayload,
@@ -78,12 +77,20 @@ describe("the agents a member can ask", () => {
     expect(ASK_COPY.connect).toBe("Connect an agent");
   });
 
-  it("labels two connections of one client by their day", () => {
-    const a = conn();
-    const b = conn({ id: "c2", created_at: "2026-10-12T09:00:00Z" });
-    expect(connectionLabel(a)).toBe("Claude Code (claude.ai)");
-    expect(connectionLabel(a, [a, b])).toBe("Claude Code (claude.ai), connected 2026-10-10");
-    expect(connectionLabel(conn({ client_name: "claude.ai" }))).toBe("claude.ai");
+  it("offers the rows in the order of the server, and not a row it hides", () => {
+    const place = (order: number, offer = true) => ({
+      name: `n${order}`, detail: null, starts: "when_open", starts_text: "Starts when you open it", offer, order,
+    });
+    const rows = [
+      conn({ id: "late", place: place(2) }),
+      conn({ id: "hidden", place: place(0, false) }),
+      conn({ id: "first", place: place(1) }),
+    ];
+    expect(askableConnections(rows).map((r) => r.id)).toEqual(["first", "late"]);
+  });
+
+  it("keeps the order of an old gateway that sends no place", () => {
+    expect(askableConnections([conn({ id: "b" }), conn({ id: "a" })]).map((r) => r.id)).toEqual(["b", "a"]);
   });
 });
 

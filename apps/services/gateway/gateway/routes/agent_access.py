@@ -202,7 +202,7 @@ from pydantic import (
     ValidationError,
     field_validator,
 )
-from sqlalchemy import text
+from sqlalchemy import text as sql_text
 
 _log = get_logger("gateway.agent_access")
 
@@ -1067,7 +1067,7 @@ async def _places_of(
 
         try:
             async with _tenant_session() as db:
-                found = (await db.execute(text(_PLACE_USES_SQL), {
+                found = (await db.execute(sql_text(_PLACE_USES_SQL), {
                     "me": email.lower(), "ids": editors,
                     "since": now - agent_places.RUN_WINDOW,
                 })).fetchall()

@@ -534,6 +534,14 @@ def press_age_s(run: dict[str, Any], now: float) -> int | None:
     return max(0, int(age))
 
 
+def waits_for_editor(run: dict[str, Any]) -> bool:
+    """FORGE-W3. True for a press (:func:`untouched_queued`) with no ``box``.
+    No box token names a machine for it, so it is a sign-in of an editor, and
+    that editor starts it when the person opens it. An ANSWERED run with no box
+    keeps the old rule, because a session of that editor asked and ended."""
+    return untouched_queued(run) and not (_plain(run.get("box")) or "").strip()
+
+
 def other_box(run: dict[str, Any], own_box: str | None, box_known: bool = True) -> str | None:
     """FORGE-W1. The box name of *run* when it names a machine that is not this
     one, else None. The two names are compared as exact text.
@@ -755,7 +763,7 @@ def tick(
             continue
         press = untouched_queued(run)
         if lane is None:
-            if press and not (_plain(run.get("box")) or "").strip():
+            if waits_for_editor(run):
                 # FORGE-W3: a press on an editor sign-in waits for that editor.
                 unbound.append(run["id"])
                 continue
@@ -787,13 +795,19 @@ def tick(
         _start_once(run, start, state_dir, key, now, started)
         if started and started[-1] == run["id"]:
             slots.took(press)
+    _log_left_alone(state_dir, unbound, elsewhere, own_box)
+    return started
+
+
+def _log_left_alone(state_dir: pathlib.Path, unbound: list[str],
+                    elsewhere: dict[str, str], own_box: str | None) -> None:
+    """The two lines of a tick about the runs that it left alone."""
     if unbound:
         _log_unbound(state_dir, unbound)
     if elsewhere:
         names = ", ".join(sorted({_clean(n) for n in elsewhere.values()}))
         log(f"left {len(elsewhere)} run(s) alone: they name another box ({names}). "
             f"This box is {_clean(own_box) if own_box else 'not known'}.")
-    return started
 
 
 def _log_unbound(state_dir: pathlib.Path, ids: list[str]) -> None:

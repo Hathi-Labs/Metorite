@@ -11,10 +11,11 @@
  * `askAgent.test.ts` runs each rule in the node-env vitest.
  */
 
-import { agentClaim, agentHost, type AgentConnection } from "@/app/integrations/lib/agents";
+import type { AgentConnection } from "@/app/integrations/lib/agents";
 
 import type { AgentRun, AgentStartBody, AgentStartResult } from "./agentRuns";
 import { isOpenRun, newIdempotencyKey } from "./agentRuns";
+import { offeredPlaces } from "./agentPlaces";
 import { ProjectsApiError } from "./api";
 
 /** Where a member connects an agent: the Integrations "AI agents" view (EA-4b). */
@@ -125,30 +126,13 @@ export function outcomeLine(outcomes: readonly AskOutcome[]): string {
 /**
  * The connections a member can ask: live rows that may write to Projects.
  * A connection with `projects:read` only can find the run, but it can never
- * move it out of `queued`, so it is not offered.
+ * move it out of `queued`, so it is not offered. FORGE-W3: the rows come in
+ * the server's order, and a row with `place.offer` false stays out.
  */
 export function askableConnections(
   rows: readonly AgentConnection[] | null | undefined,
 ): AgentConnection[] {
-  return (rows ?? []).filter((row) => (row.scopes ?? []).includes(RUN_WRITE_SCOPE));
-}
-
-/**
- * The label of one connection in the picker: the verified host, then the
- * name the agent gives itself as a claim. Two connections of one client
- * differ by their dates, so the label adds the day it was connected.
- */
-export function connectionLabel(
-  row: AgentConnection,
-  all: readonly AgentConnection[] = [row],
-): string {
-  const host = agentHost(row);
-  const name = (row.client_name || "").trim();
-  const base = agentClaim(row) && name ? `${name} (${host})` : host;
-  const twins = all.filter((other) => agentHost(other) === host).length;
-  if (twins < 2) return base;
-  const day = (row.created_at || "").slice(0, 10);
-  return day ? `${base}, connected ${day}` : base;
+  return offeredPlaces((rows ?? []).filter((row) => (row.scopes ?? []).includes(RUN_WRITE_SCOPE)));
 }
 
 /** The instruction as the gateway gets it, or null when it is empty. */
