@@ -24,8 +24,10 @@ this module in their own slices.
    archived project and the ``If-Match`` rule of ``precondition_holds``. A
    failed item gets its own code, and the rest go on. Then the write fence
    of an agent session (SW-16b, ``write_fence.outside_of``): at most one
-   query for the items that passed, and none for a person or an org off the
-   flag. An item outside the fence fails with ``outside_write_fence``.
+   query for the items that passed. A person, an org off the flag and a
+   session with no MCP stamp run no query. A flag-on MCP session that holds
+   no task runs the one held-task query, and each item passes. An item
+   outside the fence fails with ``outside_write_fence``.
 5. The items that pass: ONE ``UPDATE`` and the set form of the field-change
    door (``core.record_field_changes``). No query runs inside a loop, and no
    item takes a savepoint.
@@ -36,8 +38,13 @@ this module in their own slices.
 These have no cascade. A status, an assignee, a tag, a move, a parent, a
 project, a Check and an epic contract stay on their own routes.
 
-**After the commit.** The PATCH of one task does four more things, and the
+**After the commit.** The PATCH of one task does five more things, and the
 batch does them too, with the same helpers, after the commit of the write:
+
+* It tells the open run of each task whose title or description moved
+  (``agent_notices.notify_task_changed``, EOS-4). It sends the names of the
+  fields that moved, as the PATCH does, so an edit that sets the same value
+  sends nothing.
 
 * It makes the editor a watcher of each changed task
   (``watchers.ensure_watchers``).
@@ -354,6 +361,8 @@ class _Written:
     items: list[_Item]
     after: dict[str, Any]
     answers: dict[str, dict[str, Any]]
+    #: The names of the fields that moved, for each written task (EOS-4).
+    moved: dict[str, list[str]] = field(default_factory=dict)
 
 
 async def _write_set(db: Any, user: UserContext, items: list[_Item]) -> _Written:
@@ -374,7 +383,9 @@ async def _write_set(db: Any, user: UserContext, items: list[_Item]) -> _Written
     passing = _judge(items, rows)
     # SW-16b: the write fence of an agent session, after the visibility of
     # step 4, so a hidden task stays `not_found`. At most one query for the
-    # set, and none for a person or an org off the flag.
+    # set. A person, an org off the flag and a session with no MCP stamp run
+    # none. A flag-on MCP session that holds no task runs the one held-task
+    # query, and each item passes.
     blocked = await outside_of(db, user, [item.key for item in passing])
     if blocked:
         for item in passing:
@@ -390,17 +401,17 @@ async def _write_set(db: Any, user: UserContext, items: list[_Item]) -> _Written
         )
     ).fetchall()
     after = {str(row.id): row for row in written}
-    await record_field_changes(
-        db,
-        created_by=actor(user),
-        items=[
-            (item.key, diff_changes(item.row, after[item.key], BATCH_FIELDS)) for item in passing
-        ],
-    )
+    diffs = [
+        (item.key, diff_changes(item.row, after[item.key], BATCH_FIELDS)) for item in passing
+    ]
+    await record_field_changes(db, created_by=actor(user), items=diffs)
+    moved = {key: [str(c["field"]) for c in changes] for key, changes in diffs}
     answers = [row_to_dict(after[item.key], TaskModel) for item in passing]
     await attach_agent_state(db, answers)
     await hide_run_parents(db, vis, answers)
-    return _Written(items=items, after=after, answers={str(a["id"]): a for a in answers})
+    return _Written(
+        items=items, after=after, answers={str(a["id"]): a for a in answers}, moved=moved
+    )
 
 
 async def _watch_and_mention(user: UserContext, written: _Written, changed: list[_Item]) -> None:
@@ -508,6 +519,14 @@ async def batch_edit(
     changed = [item for item in written.items if item.key in written.answers]
     # After the commit. The watchers, the notices and the jobs run in one transaction,
     # each group of links runs in its own, and `emit` is best effort.
+    # WS-MCP EOS-4, as the PATCH: a moved title or description tells the open
+    # run of the task. Only the fields that moved count. Imported here because
+    # `agent_notices` imports `agent_runs`, which imports `tasks`.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(
+        user, [(item.key, written.moved.get(item.key, [])) for item in changed]
+    )
     await _watch_and_mention(user, written, changed)
     await _link_texts(user, changed)
     for item in changed:

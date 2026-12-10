@@ -97,6 +97,13 @@ sql_ip="$(sql_host)"
 # metadata blip never turns the switch on or off by accident.
 email_otp="$(md_key instance/attributes/aroh-email-otp)" || exit 1
 case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail "aroh-email-otp must be on or off" ;; esac
+# The Gmail connect (task 5935): ON only for the members that the metadata
+# names. No list is OFF. This path never turns Gmail on for every member,
+# because the gateway reads the flag with an empty list as "every member".
+# The sync sweep at gateway start goes on with the list, so a connected
+# mailbox syncs again after a restart.
+gmail_members="$(gmail_connect_members)" || exit 1
+if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; fi
 label="$(deployment_label)"
 env_name="$(acb_env)"
 declare -A var=(
@@ -104,6 +111,7 @@ declare -A var=(
   [API_URL]="https://api.$base"
   [OPERATOR_URL]="https://operator.$base"
   [MCP_URL]="https://mcp.$base"
+  [FORMS_URL]="https://forms.$base"
   [SQL_HOST]="$sql_ip"
   [SQL_SSLMODE]="$sslmode"
   [SQL_OWNER]="$AROH_SQL_OWNER"
@@ -116,6 +124,9 @@ declare -A var=(
   [EMAIL_OTP_ENABLED]="$email_otp"
   [EMAIL_OTP_FROM]="no-reply@$base"
   [ACB_ENV]="$env_name"
+  [EMAIL_GMAIL_CONNECT]="$gmail_connect"
+  [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
+  [EMAIL_SYNC_ENABLED]="$gmail_connect"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.

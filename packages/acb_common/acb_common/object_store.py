@@ -65,7 +65,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import AsyncIterator
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -75,6 +75,7 @@ from acb_common import get_logger, get_settings
 _log = get_logger("acb_common.object_store")
 
 __all__ = [
+    "Chunks",
     "ObjectKeyRefused",
     "ObjectNotFound",
     "ObjectStoreDisabled",
@@ -495,7 +496,7 @@ def _sync_open(key: str, byte_range: tuple[int, int] | None) -> Any:
 async def iter_chunks(
     key: str, *, organization_id: str | None = None, chunk_size: int = _CHUNK,
     byte_range: tuple[int, int] | None = None,
-) -> AsyncIterator[bytes]:
+) -> Chunks:
     """Open the object at *key* and return an iterator of its chunks.
 
     *byte_range* is inclusive. Await this call itself: the flag, the tenant
@@ -505,23 +506,93 @@ async def iter_chunks(
 
         chunks = await iter_chunks(key)
         return StreamingResponse(chunks)
+
+    The open body of the store is a connection. :class:`Chunks` closes it at
+    the end, at a fault, at :meth:`Chunks.aclose` (also before the first
+    read), and when the iterator is dropped.
     """
     if not enabled():
         raise ObjectStoreDisabled("the object store is off")
     check_key(key, organization_id=organization_id)
     body = await asyncio.to_thread(_sync_open, key, byte_range)
-    return _stream(body, chunk_size)
+    return Chunks(body, chunk_size)
 
 
-async def _stream(body: Any, chunk_size: int) -> AsyncIterator[bytes]:
+def _close_quietly(body: Any) -> None:
+    """Close an open body, and swallow a fault: the caller is a close path."""
     try:
-        while True:
-            block = await asyncio.to_thread(body.read, chunk_size)
-            if not block:
-                break
-            yield block
-    finally:
-        await asyncio.to_thread(body.close)
+        body.close()
+    except Exception as exc:  # a close never raises to its caller
+        _log.warning("object_store.close_failed", code=type(exc).__name__)
+
+
+class Chunks:
+    """The chunks of one open object (STU-FILE Q7, slice 4 review).
+
+    An async generator that never starts never runs its ``finally``. So a
+    caller that drops the answer before the first chunk would leave the body
+    of the store open. This iterator closes the body at the last chunk, at a
+    fault or a cancel of a read, at :meth:`aclose` (also before the first
+    read), and, as the last resort, when it is dropped (``weakref.finalize``).
+    A second :meth:`aclose` does nothing. A fault of the close is logged and
+    never raised, so the last chunk of a stream never fails on it.
+
+    **The close never runs on the event loop.** A close waits for the lock of
+    the buffer, and a read in flight holds that lock until the store answers
+    (up to the read timeout of 60 s). So :meth:`aclose` hands the close to a
+    thread, and a cancel of the caller does not stop it. :attr:`closing` is
+    done when the body is closed, and so when no read is in flight.
+    """
+
+    def __init__(self, body: Any, chunk_size: int) -> None:
+        self._body = body
+        self._chunk_size = chunk_size
+        self._closed = False
+        self._closing: asyncio.Future[None] | None = None
+        # The callback names the body, never this object, so it can run. A
+        # drop has no read in flight: a read keeps this object, and the end of
+        # a read that a cancel stops goes through `aclose`, which detaches it.
+        self._finalizer = weakref.finalize(self, _close_quietly, body)
+
+    @property
+    def closed(self) -> bool:
+        """True once the close began. No read starts after it."""
+        return self._closed
+
+    @property
+    def closing(self) -> asyncio.Future[None] | None:
+        """The close that runs in a thread, or None before :meth:`aclose`."""
+        return self._closing
+
+    def __aiter__(self) -> Chunks:
+        return self
+
+    async def __anext__(self) -> bytes:
+        if self._closed:
+            raise StopAsyncIteration
+        try:
+            block = await asyncio.to_thread(self._body.read, self._chunk_size)
+        except BaseException:
+            await self.aclose()
+            raise
+        if not block:
+            await self.aclose()
+            raise StopAsyncIteration
+        return bytes(block)
+
+    async def aclose(self) -> None:
+        """Close the body of the store, in a thread. A second call does
+        nothing. A fault of the close is logged, not raised. A cancel of the
+        caller returns at once, and the thread still closes the body."""
+        if self._closed:
+            return
+        self._closed = True
+        # Before the thread starts: a drop of this object must not close the
+        # body on the event loop.
+        self._finalizer.detach()
+        self._closing = asyncio.get_running_loop().run_in_executor(
+            None, _close_quietly, self._body)
+        await asyncio.shield(self._closing)
 
 
 def _sync_head(key: str) -> StoredObject | None:

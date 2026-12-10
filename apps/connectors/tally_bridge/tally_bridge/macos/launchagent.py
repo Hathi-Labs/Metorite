@@ -18,6 +18,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
@@ -45,6 +46,14 @@ KEYCHAIN_LEFT = (
 #: The variables that ``launchctl`` needs. A child gets only these, never the
 #: whole environment of the program.
 CHILD_ENV_NAMES = ("PATH", "HOME", "USER", "LOGNAME", "TMPDIR")
+
+#: A reinstall waits until the old agent is gone before it bootstraps. The
+#: wait is ``UNLOAD_POLLS`` checks, ``UNLOAD_POLL_S`` seconds apart.
+UNLOAD_POLL_S = 0.25
+UNLOAD_POLLS = 40
+
+#: The pause. A test patches it, so no test really waits.
+sleep = time.sleep
 
 
 class KeyDeleter(Protocol):
@@ -203,6 +212,11 @@ def bootout(uid: int, brand: str | None = None) -> list[str]:
     return [LAUNCHCTL, "bootout", f"gui/{uid}/{label(brand)}"]
 
 
+def print_agent(uid: int, brand: str | None = None) -> list[str]:
+    """``launchctl print`` of the label. It exits non-zero when none is loaded."""
+    return [LAUNCHCTL, "print", f"gui/{uid}/{label(brand)}"]
+
+
 def bootout_menubar(uid: int, brand: str | None = None) -> list[str]:
     return [LAUNCHCTL, "bootout", f"gui/{uid}/{menubar_label(brand)}"]
 
@@ -239,12 +253,28 @@ def install(
 
     An agent that an earlier install loaded is unloaded first, so a second
     install loads the new plist. That ``bootout`` fails when no agent is
-    loaded, and the install ignores its code."""
+    loaded, and the install ignores its code. It then waits until the old
+    agent is gone. A failed bootstrap gets one retry after the same wait."""
     who = os.getuid() if uid is None else uid
     args = arguments if arguments is not None else current_program_arguments()
     path = write_plist(args, home, brand)
     runner(bootout(who, brand))
-    return runner(bootstrap(who, path))
+    _wait_unloaded(runner, who, brand)
+    code = runner(bootstrap(who, path))
+    if code != 0:
+        # macOS can refuse the bootstrap while the old agent still stops.
+        _wait_unloaded(runner, who, brand)
+        code = runner(bootstrap(who, path))
+    return code
+
+
+def _wait_unloaded(runner: Runner, uid: int, brand: str | None = None) -> bool:
+    """Poll until ``launchctl print`` no longer finds the agent. False on timeout."""
+    for _ in range(UNLOAD_POLLS):
+        if runner(print_agent(uid, brand)) != 0:
+            return True
+        sleep(UNLOAD_POLL_S)
+    return False
 
 
 def uninstall(

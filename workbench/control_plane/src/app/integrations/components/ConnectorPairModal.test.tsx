@@ -140,10 +140,10 @@ describe("the approval step", () => {
 });
 
 describe("the replace confirm, the countdown and the stale notice", () => {
-  const link = { kind: "link", machine: "OFFICE-PC" } as const;
   it("shows the replace warning and a tick for a link row of the same name", () => {
-    const html = approve({ clash: link });
-    expect(html).toContain(`This replaces the ${programName()} on OFFICE-PC.`);
+    const html = approve({ clash: { kind: "link", machine: "OLD-PC" }, lookup: { ...LOOKUP, machine: "NEW-PC" } });
+    expect(html).toContain("Replace OLD-PC with NEW-PC?");
+    expect(html).toContain(`The ${programName()} on OLD-PC stops until you connect it again.`);
     expect(html).toContain(`I understand the ${programName()} there stops`);
   });
   it("shows a stop line for a URL row of the same name", () => {
@@ -361,7 +361,7 @@ describe("plain words on the link screens (LCJ-2c)", () => {
       ...[0, 400, 403, 404, 409, 410, 422, 429, 500, 503].map((s) => lookupFailure(s, null, null).text),
       ...["notice_changed", "name_taken", "other_domain"].map((c) => approveFailure(409, { code: c } as never, null, "everyone").text),
       approveFailure(500, null, null, "everyone").text,
-      replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-x"),
+      replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-x", "NEW-PC"),
       successLine("OFFICE-PC"),
     ];
     for (const t of texts) expect(t).not.toMatch(SOFT);

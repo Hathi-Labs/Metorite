@@ -243,6 +243,43 @@ export function troubleItems(kind: GuideKind): TroubleItem[] {
 
 // ── The live line after the approval ───────────────────────────────────────
 
+/** The line while the program has not yet polled. */
+export function waitingLine(machine: string): string {
+  return `Waiting for ${machine || "the computer"} to confirm…`;
+}
+
+/** True when the line still waits. Connected and "Connect this computer again." do not. */
+export function lineWaits(line: string, machine: string): boolean {
+  return line === waitingLine(machine);
+}
+
+/** How often the done step re-reads the connection list while its line waits (task 5868). */
+export const LIVE_POLL_MS = 3_000;
+/** How long the done step re-reads. After it, the line stays as it is. */
+export const LIVE_POLL_DEADLINE_MS = 120_000;
+
+/**
+ * Re-read the list on an interval, and stop at the deadline (task 5868).
+ *
+ * The page reads the list at the approval, which is before the first poll of
+ * the program, and `useCachedResource` has no interval. The caller starts this
+ * while the line waits. It calls the returned function when the line settles,
+ * when the dialog closes or on unmount. It reads through the cache seam that
+ * the caller passes (`invalidateConnections`), so there is no second fetch path.
+ */
+export function startLivePoll(
+  reread: () => void,
+  everyMs = LIVE_POLL_MS,
+  deadlineMs = LIVE_POLL_DEADLINE_MS,
+): () => void {
+  const every = setInterval(reread, everyMs);
+  const deadline = setTimeout(() => clearInterval(every), deadlineMs);
+  return () => {
+    clearInterval(every);
+    clearTimeout(deadline);
+  };
+}
+
 /**
  * The line after the approval, from the row of the connections read.
  *
@@ -266,7 +303,7 @@ export function liveLine(
   nowMs = Date.now(),
   priorStamp?: string | null,
 ): string {
-  const waiting = `Waiting for ${machine || "the computer"} to confirm…`;
+  const waiting = waitingLine(machine);
   const row = (rows ?? []).find((r) => isLinkRow(r) && r.detail?.name === name);
   if (!row) return waiting;
   // A re-pair keeps the name. A row with the stamp of before the approval is the old pairing.

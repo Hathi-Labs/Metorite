@@ -13,7 +13,7 @@ What a fake cannot prove, and this file does:
 * the chat reads the wait from the real task read (G1), shows one card, and
   the real route approves or sends the work back;
 * two sessions of the reviewer race, one approves and one requests changes:
-  the route lets one through, and the other gets 409 ``not_waiting``;
+  the route lets one through, and the other gets 409, by order of the reads;
 * through the chat, the loser of the race says one sentence and writes nothing;
 * a signed agent gets 403 on the route, so an agent never decides;
 * the tool under ``no_person_present`` writes nothing.
@@ -251,8 +251,11 @@ async def test_r8_a_member_who_may_not_decide_gets_no_card(on, monkeypatch) -> N
 
 async def test_r8_two_sessions_race_and_one_decision_wins(on) -> None:
     """Two sessions of the reviewer at once: one approves, one requests
-    changes. The conditional clear lets ONE through. The other gets 409
-    ``not_waiting``, and it writes nothing."""
+    changes. The conditional clear lets ONE through. The other gets 409 and
+    writes nothing. Its answer depends on the order of the two reads, and both
+    answers are legal (``agent_coordination.md`` SW-18b): ``not_waiting`` when
+    the clear is what refuses it, ``task_closed`` when the approve closed the
+    task before its first check. The two tests below fix each order."""
     task = await _waiting(on, "SW18C race")
     path = APPROVE.format(task_id=task)
     got = await asyncio.gather(
@@ -262,9 +265,37 @@ async def test_r8_two_sessions_race_and_one_decision_wins(on) -> None:
     codes = sorted(r.status_code for r in got)
     assert codes == [200, 409], [r.text for r in got]
     [lost] = [r for r in got if r.status_code == 409]
-    assert lost.json()["detail"] == "not_waiting"
+    assert _lost_answer(lost) in {"not_waiting", "task_closed"}, lost.text
     decided = _decisions(on, task)
     assert decided[0] == "review_requested" and len(decided) == 2
+    assert tw._row(on, task).agent_review_requested_at is None
+
+
+def _lost_answer(r: httpx.Response) -> str:
+    """The code of a 409: the plain string of approve, or ``error`` of the
+    ``{error, message}`` detail of a request for changes."""
+    detail = r.json()["detail"]
+    return detail["error"] if isinstance(detail, dict) else detail
+
+
+@pytest.mark.parametrize("first,second", [
+    ({"decision": "approve"},
+     {"decision": "request_changes", "comment": "Add the tests"}),
+    ({"decision": "request_changes", "comment": "Add the tests"},
+     {"decision": "approve"}),
+], ids=["approve_then_changes", "changes_then_approve"])
+async def test_r8_a_decision_after_a_decision_is_not_waiting(on, first, second) -> None:
+    """Not at once, but one after the other, in either order: the first wins,
+    and the second gets the plain 409 ``not_waiting`` and writes nothing.
+    ``task_closed`` shows only when the two requests interleave (the second read
+    the wait before the first committed), so the race test above accepts both."""
+    task = await _waiting(on, "SW18C one after one")
+    path = APPROVE.format(task_id=task)
+    won = await _person(on, REVIEWER, "POST", path, first)
+    assert won.status_code == 200, won.text
+    lost = await _person(on, REVIEWER, "POST", path, second)
+    assert lost.status_code == 409 and _lost_answer(lost) == "not_waiting", lost.text
+    assert len(_decisions(on, task)) == 2
     assert tw._row(on, task).agent_review_requested_at is None
 
 

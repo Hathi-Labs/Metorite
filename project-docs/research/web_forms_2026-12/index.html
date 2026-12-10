@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Web forms and landing pages: the whole experience</title>
+<style>
+:root{--bg:#f6f6f3;--card:#fff;--ink:#1d1d1f;--mut:#5f6368;--line:#e2e2dc;--acc:#0a6fc2;--acc-s:#e8f1fa;--ok:#15703a;--ok-s:#e5f4ea;--wa:#9a5a00;--wa-s:#fcf1dd;--no:#a32222;--no-s:#fbe9e9;
+--a0:#161618;--a1:#1f1f22;--a2:#2a2a2e;--a3:#3a3a3f;--at:#f2f2f4;--am:#a3a3ab;--ab:#2b8ae2;--teal:#0b5d57;--teal-d:#08413d;--sand:#f3ede2;--amber:#e8a13a}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Segoe UI",system-ui,-apple-system,sans-serif}
+.w{max-width:1120px;margin:0 auto;padding:0 24px}
+header{padding:52px 0 26px}header h1{font-size:40px;line-height:1.12;letter-spacing:-.02em;margin:0 0 12px;max-width:760px}
+header p{font-size:19px;color:var(--mut);max-width:720px;margin:0}
+nav{position:sticky;top:0;z-index:9;background:rgba(246,246,243,.95);border-bottom:1px solid var(--line)}
+nav .w{display:flex;gap:20px;overflow-x:auto;padding-top:11px;padding-bottom:11px}nav a{color:var(--mut);text-decoration:none;font-size:14px;white-space:nowrap}nav a:hover{color:var(--acc)}
+section{padding:46px 0 4px;scroll-margin-top:40px}h2{font-size:28px;letter-spacing:-.015em;line-height:1.2;margin:0 0 8px}h3{font-size:19px;margin:34px 0 6px}
+.lead{color:var(--mut);max-width:740px;margin:0 0 18px}section p{max-width:760px}
+table{width:100%;border-collapse:collapse;background:var(--card);font-size:14.5px}th,td{text-align:left;vertical-align:top;padding:10px 13px;border-bottom:1px solid var(--line)}th{font-size:13px;color:var(--mut);font-weight:600;background:#fafaf7}tr:last-child td{border-bottom:0}
+.tb{border:1px solid var(--line);border-radius:12px;overflow-x:auto;margin:14px 0}
+.p{display:inline-block;font-size:12.5px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}.ok{background:var(--ok-s);color:var(--ok)}.wa{background:var(--wa-s);color:var(--wa)}.no{background:var(--no-s);color:var(--no)}.nx{background:var(--acc-s);color:var(--acc)}
+.ans{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:18px}.ans>div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}.ans b{display:block;font-size:16.5px;margin:0 0 4px}.ans p{margin:6px 0 0;font-size:15px;color:#3d4045}
+figure{margin:16px 0 8px}figcaption{font-size:14px;color:var(--mut);margin-top:9px;max-width:780px}
+.today{display:grid;grid-template-columns:1.5fr 1fr;gap:18px;align-items:start}.today img{width:100%;border:1px solid var(--line);border-radius:12px;display:block}
+/* app mock */
+.app{background:var(--a0);color:var(--at);border:1px solid #303034;border-radius:16px;overflow:hidden;font-size:13.5px;line-height:1.45;box-shadow:0 18px 44px -22px rgba(0,0,0,.5)}
+.app p{max-width:none}
+.app .top{display:flex;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid #303034;flex-wrap:wrap}.app .top b{font-size:14px}
+.st{display:flex;gap:4px;margin:0 auto}.st span{padding:5px 13px;border-radius:99px;color:var(--am)}.st .on{background:#39393e;color:#fff}
+.b{display:inline-block;border-radius:99px;padding:6px 15px;background:var(--a2);border:1px solid var(--a3);color:var(--at);font-size:13px;white-space:nowrap;margin:0 2px 5px 0}.top .b{margin:0}.b.pr{background:#1f78cc;border-color:#1f78cc;color:#fff;font-weight:600}.b.on{background:#1b3753;border-color:var(--ab)}
+.tag{font-size:12px;border-radius:99px;padding:2px 9px;background:var(--a2);color:var(--am);white-space:nowrap}.tag.g{background:#12351f;color:#5fd98a}
+.m{color:var(--am)}.box{background:var(--a1);border:1px solid #323237;border-radius:13px;padding:14px 16px}
+.in{background:var(--a2);border:1px solid var(--a3);border-radius:10px;padding:8px 12px;display:block}.ai{border:1px solid #36506b;background:linear-gradient(90deg,#16283a,#1d1d2c);border-radius:99px;padding:9px 16px;color:#b9d4ee}
+.sel{display:inline-block;background:var(--a2);border:1px solid var(--a3);border-radius:8px;padding:3px 10px;white-space:nowrap;line-height:1.45}.sel:after{content:" \25BE";color:var(--am)}
+.ed{display:grid;grid-template-columns:152px minmax(0,1fr) 222px}.ed>div{padding:14px}.ed .l{border-right:1px solid #303034}.ed .r{border-left:1px solid #303034}.ed .c{background:#0f0f11}
+.ed .l div{padding:5px 8px;border-radius:8px;color:#cfcfd4}.lab{font-size:12px;color:var(--am);margin:12px 0 4px}.lab:first-child{margin-top:0}.ed .l .lab{padding:0 8px;color:var(--am)}
+.dest{display:grid;grid-template-columns:repeat(5,1fr);gap:9px}.dest div{background:var(--a1);border:1px solid #323237;border-radius:12px;padding:11px 12px}.dest div b{display:block}.dest .on{border:2px solid var(--ab);background:#152536}.dest .mk{border-style:dashed}
+.rule{display:grid;grid-template-columns:1.2fr 24px 1.1fr 1fr 1.2fr;gap:8px;align-items:center;padding:8px 0;border-top:1px solid #2c2c30}
+.say{background:var(--a1);border:1px solid #323237;border-radius:13px;padding:14px 18px;font-size:15.5px;line-height:2.15}
+/* site mock */
+.site{background:#fff;color:#16302e;border-radius:10px;overflow:hidden;font-size:13px}.site .nb{display:flex;justify-content:space-between;padding:10px 18px;font-size:12px;color:#4d6663}.site .nb b{color:var(--teal);font-size:14px}
+.hero{display:grid;grid-template-columns:1.1fr .9fr;background:var(--sand);align-items:stretch}.hero .tx{padding:46px 22px 26px}.hero h4{font-size:27px;line-height:1.1;letter-spacing:-.02em;margin:0 0 9px;color:var(--teal-d)}.hero p{margin:0 0 14px;font-size:13.5px}
+.cta{display:inline-block;background:var(--teal);color:#fff;border-radius:8px;padding:9px 17px;font-weight:600}
+.pts{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;padding:18px 22px}.pts b{display:block;font-size:17px;color:var(--teal)}
+.pick{outline:2px solid var(--ab);outline-offset:-2px;position:relative}.pick .fl{position:absolute;top:8px;left:8px;background:#1b1b1e;color:#fff;border-radius:9px;padding:4px 10px;font-size:12px;display:flex;gap:11px}
+.fm{padding:18px 22px;display:grid;gap:9px}.fm .f span{display:block;font-size:12px;font-weight:600;margin-bottom:3px}.fm .f i{display:block;height:31px;border:1px solid #b9c6c4;border-radius:7px;background:#fff}
+/* looks */
+.looks{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.lk{border-radius:14px;padding:18px;min-height:238px;border:1px solid var(--line);background:#fff}.lk h5{margin:0 0 11px;font-size:17px}.lk label{display:block;font-size:12px;margin:0 0 3px;font-weight:600}.lk i{display:block;height:32px;margin-bottom:10px}.lk .g{display:inline-block;padding:8px 18px;font-weight:600;font-size:13.5px;color:#fff;background:var(--teal)}
+.k1 i{border:1px solid #b9c6c4;border-radius:7px}.k1 .g{border-radius:7px}
+.k2{background:#e3efed;border-color:#e3efed}.k2 i{background:#fff;border-radius:99px}.k2 .g{border-radius:99px;width:100%;text-align:center}
+.k3{border:3px solid #16302e;border-radius:0}.k3 h5{font-size:23px;line-height:1;letter-spacing:-.02em}.k3 i{border:2px solid #16302e}.k3 .g{background:var(--amber);color:#16302e;border:2px solid #16302e}
+.k4{background:repeating-conic-gradient(#f3f3ef 0 25%,#fbfbf8 0 50%) 0 0/18px 18px}.k4 h5{font-family:Georgia,serif;font-weight:400;font-size:22px}.k4 i{border-bottom:1.5px solid #8b978f;height:24px}.k4 label{font-weight:400;color:#57615b}.k4 .g{background:none;color:var(--teal);border-bottom:2px solid var(--teal);padding:4px 0}
+.k5{background:#0e2624;border-color:#0e2624;color:#e6f2ef}.k5 i{background:#1a3a37;border-radius:9px}.k5 .g{background:var(--amber);color:#16302e;border-radius:9px}
+.k6{padding:0;overflow:hidden;display:grid;grid-template-columns:.8fr 1.2fr}.k6 .ph{background:linear-gradient(160deg,var(--teal-d),var(--teal) 55%,#0f837a);color:#fff;padding:16px;font-size:16px;line-height:1.2;font-weight:600;display:flex;align-items:flex-end}.k6 .bd{padding:16px}.k6 i{border:1px solid #b9c6c4;border-radius:7px;height:26px;margin-bottom:8px}.k6 .g{border-radius:7px}
+.cap{font-size:14px;margin-top:7px}.cap b{font-weight:600}.cap span{color:var(--mut)}
+.lays{display:grid;grid-template-columns:repeat(6,1fr);gap:14px;margin-top:10px}.lays svg{width:100%;background:#fff;border:1px solid var(--line);border-radius:10px;display:block}
+.ways{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.ways>div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:15px 17px;font-size:14.5px}.ways b{display:block;font-size:16px;margin-bottom:3px}.ways .p{margin-top:8px}
+code{font:13px ui-monospace,Consolas,monospace;background:#efefe9;border-radius:5px;padding:1px 5px}.app code{display:block;background:#0d0d0f;color:#c9d6e2;padding:9px 12px;border-radius:9px;overflow-x:auto;white-space:nowrap}
+.ph1{width:250px;background:#fff;border:9px solid #1b1b1e;border-radius:34px;overflow:hidden;color:#16302e;font-size:13px}.ph1 .in2{padding:20px 17px}
+.flow3{display:grid;grid-template-columns:250px 250px minmax(0,1fr);gap:22px;align-items:start}
+.bars{display:grid;grid-template-columns:118px minmax(0,1fr) 140px;gap:9px 12px;align-items:center}.bars .t{height:26px}.bars .t i{display:block;height:26px;background:#3d93e0;border-radius:0 4px 4px 0}
+.dk{background:none;color:var(--at);font-size:13.5px}.dk td{border-color:#303034}
+.rg{display:grid;grid-template-columns:86px 1fr;gap:18px;padding:17px 0;border-top:1px solid var(--line)}.rg b.n{font-size:15px;color:var(--acc)}.rg h4{margin:0 0 3px;font-size:17px}.rg p{margin:2px 0;font-size:15px}.rg .d{color:var(--ok)}
+footer{padding:40px 0 70px;color:var(--mut);font-size:14px}
+@media(max-width:880px){.ans,.looks,.ways,.dest,.lays{grid-template-columns:1fr 1fr}.today,.flow3,.hero,.ed,.s2{grid-template-columns:1fr!important}.ed .l,.ed .r{display:none}.rule{grid-template-columns:1fr 1fr}.bars{grid-template-columns:100px 1fr 90px}.st{margin:0}header h1{font-size:31px}}
+@media(max-width:560px){.ans,.looks,.ways,.dest,.lays{grid-template-columns:1fr}}
+</style></head><body>
+<header><div class="w"><h1>Web forms and landing pages: the whole experience</h1>
+<p>From “I need a form” to a deal in the right pipeline. What works today, what we build, and what each screen looks like.</p></div></header>
+<nav><div class="w"><a href="#now">Short answer</a><a href="#where">Where answers go</a><a href="#screens">The screens</a><a href="#talk">Build it by talking</a><a href="#design">Design options</a><a href="#embed">Putting it on a website</a><a href="#uses">Who uses it</a><a href="#edit">Editing</a><a href="#wrong">When it goes wrong</a><a href="#order">Build order</a></div></nav>
+
+<section id="now"><div class="w"><h2>The short answer</h2>
+<p class="lead">The engine is built and it is sound. The last step to the public internet is missing, and the screens need a designer.</p>
+<div class="ans">
+<div><b>Can we make a form?</b><span class="p ok">Works today</span><p>CRM, then Forms. Pick the questions, say who owns the leads, publish.</p></div>
+<div><b>Can we embed it in a website?</b><span class="p wa">Built, but not reachable</span><p>A line of script, an iframe, a link and a QR code all exist. The public address behind them is not switched on (task 4938).</p></div>
+<div><b>Can a form feed any pipeline or module?</b><span class="p wa">Half</span><p>Any deal pipeline and stage: yes, today. Lead pipelines: the server can, the screen cannot. Your own modules: not yet.</p></div>
+<div><b>Can we design it, or make a landing page?</b><span class="p no">Not yet</span><p>Every form looks the same: white, with no logo and no colour. There is no landing page.</p></div>
+</div>
+<figure><div class="today"><img src="today-builder.png" alt="Today's form builder: a long settings list with a small preview"><img src="today-visitor.png" alt="Today's public form: plain black and white fields"></div>
+<figcaption>Today. Left, the builder: a list of settings, with a preview that says it “may look different”. Right, what a visitor gets. One fault to fix first: the builder says “Only you see this name”, but visitors see it as the headline.</figcaption></figure>
+</div></section>
+
+<section id="where"><div class="w"><h2>Where answers go: any module, any pipeline</h2>
+<p class="lead">Today the box offers Lead or Deal. It becomes a list that grows by itself. Make a new module, and it shows up here with no extra work.</p>
+<figure><div class="app"><div class="top"><span class="m">‹</span><b>Quote request</b><span class="tag">Draft</span><div class="st"><span>Design</span><span class="on">Answers</span><span>Publish</span><span>Results</span></div><span class="b pr">Publish</span></div>
+<div style="padding:18px 20px;display:grid;gap:16px">
+<div><div class="lab">What does each answer become?</div><div class="dest">
+<div><b>Lead</b><span class="m">Someone to qualify</span></div><div class="on"><b>Deal</b><span class="m">Ready to sell to</span></div><div><b>Dealer application</b><span class="m">Your module</span></div><div><b>Event sign-up</b><span class="m">Your module</span></div><div class="mk"><b>+ New module</b><span class="m">Built from this form's questions</span></div></div></div>
+<div class="box"><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><b>Which pipeline?</b><span><span class="b">One pipeline</span><span class="b on">Depends on an answer</span></span></div>
+<p class="m" style="margin:8px 0 10px">Use the answer to <span class="sel">What do you need?</span></p>
+<div class="rule m" style="border:0;padding:0;font-size:12px"><span>If the answer is</span><span></span><span>Pipeline</span><span>Starts at</span><span>Goes to</span></div>
+<div class="rule"><span>A printer</span><span class="m">→</span><span><span class="sel">Printers</span></span><span><span class="sel">New enquiry</span></span><span><span class="sel">Rohan</span></span></div>
+<div class="rule"><span>Printing as a service</span><span class="m">→</span><span><span class="sel">Print jobs</span></span><span><span class="sel">Needs a quote</span></span><span><span class="sel">Tara</span></span></div>
+<div class="rule"><span>Spare parts</span><span class="m">→</span><span><span class="sel">Spares</span></span><span><span class="sel">New order</span></span><span><span class="sel">Take turns, 3 people</span></span></div>
+<div class="rule"><span>Anything else</span><span class="m">→</span><span><span class="sel">Printers</span></span><span><span class="sel">New enquiry</span></span><span><span class="sel">Rohan</span></span></div>
+<p style="margin:12px 0 0"><span class="b">+ New pipeline</span> <span class="m">&nbsp;Copy the stages of Printers, then change them.</span></p></div>
+<div class="say">Each answer becomes a <span class="sel">Deal</span> in the pipeline above. If we already know the person, <span class="sel">add to the same person</span>. Then <span class="sel">give the owner a task today</span> and <span class="sel">send the visitor a thank-you</span>.</div>
+</div></div>
+<figcaption>One form can feed several products. Each rule picks a pipeline, a starting stage and a person. The sentence at the bottom replaces five boxes of settings.</figcaption></figure>
+<h3>The rules behind it</h3>
+<div class="tb"><table><tr><th style="width:26%">Rule</th><th>What it means for you</th></tr>
+<tr><td>Every module is a destination</td><td>Lead, Deal and each module you create are in one list. Its fields become the choices under “Saves to”. A module can opt out.</td></tr>
+<tr><td>A form can make its own module</td><td>Type “Event sign-up” and press New module. The questions become its fields. You get the list, the board and the form together.</td></tr>
+<tr><td>Each form names its pipeline</td><td>One pipeline for each product or kind of event. Two forms can share a pipeline, and one form can split across several.</td></tr>
+<tr><td>You can change your mind</td><td>Today a live form is locked to its pipeline. The new rule: new answers go to the new place, and the old ones stay where they are. The code on your website does not change.</td></tr>
+<tr><td>A person is one person</td><td>Whatever the answer becomes, it links to the same contact. So the journey stays whole: the event, then the quote, then the sale.</td></tr>
+<tr><td>Nothing is lost</td><td>If a pipeline, a stage or a module is deleted later, the answer still lands in the form's own list, marked “Needs a fix”.</td></tr></table></div>
+</div></section>
+
+<section id="screens"><div class="w"><h2>The screens, as a story</h2>
+<p class="lead">Asha runs marketing at a company that makes 3D printers. A new large printer launches on Monday. Rohan sells it. Meera might buy it.</p>
+<h3>1. Asha says what is needed</h3>
+<figure><div class="app"><div style="padding:40px 30px 34px;text-align:center"><div style="font-size:24px;font-weight:600;letter-spacing:-.01em;margin-bottom:16px">What do you want to make?</div>
+<div class="in" style="max-width:620px;margin:0 auto;border-radius:16px;padding:15px 18px;text-align:left;border-color:#3f5e7c;font-size:15px">A page for our new K1200 large printer, with a quote form. Send the leads to Rohan.<div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px"><span class="m">+ Add a brochure, photos or a web page</span><span class="b pr">Make it</span></div></div>
+<div class="s2" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;max-width:800px;margin:22px auto 0;text-align:left"><div class="box"><b>A form for my website</b><br><span class="m">Sits inside a page you have</span></div><div class="box"><b>A landing page</b><br><span class="m">A full page that we host</span></div><div class="box"><b>Link, QR or tablet</b><br><span class="m">For ads, posters and events</span></div><div class="box"><b>I already have a form</b><br><span class="m">Keep it, send us the answers</span></div></div>
+<p class="m" style="margin:18px auto 0">Or start from: Contact us, Request a quote, Event sign-up, Brochure download, Service request, Dealer application, Blank</p></div></div>
+<figcaption>One box. The first time, it also asks for the company's website. From that it reads the logo, colours and font, and keeps them as your brand for every later form, page and brochure.</figcaption></figure>
+
+<h3>2. Asha shapes it on the real page</h3>
+<figure><div class="app"><div class="top"><span class="m">‹</span><b>K1200 launch</b><span class="tag">Draft</span><div class="st"><span class="on">Design</span><span>Answers</span><span>Publish</span><span>Results</span></div><span class="b">See on a phone</span><span class="b pr">Publish</span></div>
+<div class="ed"><div class="l"><div class="lab">Questions</div><div>Short answer</div><div>Email</div><div>Phone</div><div>Choose one</div><div>Choose many</div><div>Upload a file</div><div class="lab" style="margin-top:14px">Page parts</div><div>Headline</div><div>Pictures</div><div>Key points</div><div>Customer quotes</div><div>Common questions</div></div>
+<div class="c"><div class="site"><div class="nb"><b>kite machines</b><span>Get a quote</span></div>
+<div class="hero pick"><div class="fl"><span>Layout 1 of 4</span><span>Move</span><span>Hide</span></div><div class="tx"><h4>Print parts a metre tall, overnight.</h4><p>The K1200 makes jigs, moulds and full-size prototypes in engineering plastics.</p><span class="cta">Get a quote</span></div>
+<svg viewBox="0 0 260 230" preserveAspectRatio="xMidYMax slice" style="width:100%;height:100%;min-height:210px;background:#dfe9e4" role="img" aria-label="Drawing of a tall 3D printer"><rect x="40" y="26" width="180" height="194" rx="8" fill="#0b5d57"/><rect x="56" y="44" width="148" height="150" rx="4" fill="#f6f3ea"/><rect x="56" y="76" width="148" height="7" fill="#08413d"/><rect x="118" y="70" width="26" height="22" rx="3" fill="#e8a13a"/><path d="M127 92h8l-4 8z" fill="#08413d"/><path d="M104 194c0-42 10-60 27-94 17 34 27 52 27 94z" fill="#0f837a"/><g stroke="#0b5d57" stroke-width="1.4" opacity=".55"><path d="M108 178h46M110 162h42M114 146h34M119 130h24M124 114h14"/></g><rect x="50" y="194" width="160" height="8" fill="#08413d"/><circle cx="62" cy="210" r="4" fill="#e8a13a"/></svg></div>
+<div class="pts"><div><b>1,200 mm</b>tall parts in one piece</div><div><b>Carbon nylon</b>and ten other materials</div><div><b>10 days</b>from order to installed</div></div>
+<div class="fm" style="border-top:1px solid #e6ebe9"><b style="font-size:17px;color:var(--teal-d)">Tell us what you want to print</b><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="f"><span>Name</span><i></i></div><div class="f"><span>Work email</span><i></i></div></div><div class="f"><span>What do you need?</span><i></i></div></div></div>
+<div class="ai" style="margin-top:12px">Ask Mira: make the headline shorter, and add a photo of the printer</div></div>
+<div class="r"><div class="lab">Headline</div><span class="in">Print parts a metre tall, overnight.</span><div class="lab">Picture</div><span class="in">K1200 drawing. Change</span><div class="lab">Button goes to</div><span class="in">The form below</span><div class="lab">Background</div><span style="display:flex;gap:7px"><i style="width:26px;height:26px;border-radius:8px;background:#f3ede2;outline:2px solid var(--ab);outline-offset:2px"></i><i style="width:26px;height:26px;border-radius:8px;background:#fff"></i><i style="width:26px;height:26px;border-radius:8px;background:#0b5d57"></i><i style="width:26px;height:26px;border-radius:8px;background:#e8a13a"></i></span><p class="m" style="margin:16px 0 0;font-size:12.5px">Colours and fonts come from your brand, so nothing clashes.</p></div></div></div>
+<figcaption>You edit the page itself. Click a part to change it. Each part has a few good layouts and no free dragging, so it always works on a phone. A plain form is the same screen, with only the form in the middle.</figcaption></figure>
+
+<h3>3. Asha puts it live and sees it connect</h3>
+<figure><div class="app"><div class="top"><span class="m">‹</span><b>Quote request</b><span class="tag g">Live</span><div class="st"><span>Design</span><span>Answers</span><span class="on">Publish</span><span>Results</span></div></div>
+<div class="s2" style="padding:18px 20px;display:grid;grid-template-columns:1fr 1fr;gap:16px"><div class="box" style="min-width:0"><b>On our website</b><div class="lab">Where is your website made?</div><span class="b on">WordPress</span><span class="b">Wix</span><span class="b">Shopify</span><span class="b">Webflow</span><span class="b">Other</span><span class="b">I do not know</span>
+<div class="lab">1. Copy this line</div><code>&lt;script src="https://forms.…/f/embed.js" data-form="k3Jq…"&gt;</code><div class="lab">2. In WordPress, open the page and add a “Custom HTML” block</div><div class="lab">3. Paste it there, then press Update</div><p style="margin:14px 0 0"><span class="b pr">Copy</span><span class="b">Send these steps to my web person</span></p></div>
+<div style="display:grid;gap:12px;align-content:start"><div class="box" style="border-color:#2c6b45"><b style="color:#6fdf98">✓ Connected</b><br>Seen on www.kitemachines.example/contact, 1 minute ago</div><div class="box"><b style="color:#6fdf98">✓ Test answer works</b><br><span class="m">It would become a deal in Printers, at New enquiry, for Rohan. The test is not kept.</span></div><div class="box"><b>Also share it</b><br><span class="m">Link, QR for a poster, popup button, tablet for an event</span></div></div></div></div>
+<figcaption>Asha sees proof. “Connected” turns green the first time the form loads on the website.</figcaption></figure>
+
+<h3>4. Meera answers, and Rohan knows at once</h3>
+<figure class="flow3"><div class="ph1"><div class="in2"><b style="color:var(--teal);font-size:14px">kite machines</b><h4 style="font-size:21px;line-height:1.12;margin:12px 0;color:var(--teal-d)">Tell us what you want to print</h4><div class="fm" style="padding:0"><div class="f"><span>Name</span><i></i></div><div class="f"><span>Work email</span><i></i></div><div class="f"><span>What do you need?</span><i></i></div></div><div style="display:flex;gap:7px;font-size:11.5px;margin:12px 0;align-items:center"><span style="width:14px;height:14px;border:1.5px solid #8b978f;border-radius:4px"></span>Send me news by email</div><span class="cta" style="width:100%;text-align:center">Get my quote</span></div></div>
+<div class="ph1"><div class="in2" style="min-height:372px"><b style="color:var(--teal);font-size:14px">kite machines</b><h4 style="font-size:23px;line-height:1.12;margin:96px 0 8px;color:var(--teal-d)">Thank you, Meera.</h4><p style="margin:0 0 16px;font-size:13.5px">Rohan will call you today. Your brochure is on its way to your mailbox.</p><span class="cta">See the K1200 at work</span></div></div>
+<div class="app"><div style="padding:16px 18px"><div style="display:flex;justify-content:space-between;gap:10px"><b style="font-size:16px">Meera Iyer</b><span class="tag">2 min ago</span></div><p class="m" style="margin:2px 0 12px">Deal in Printers, at New enquiry</p><div class="box"><div class="lab">Came from</div>K1200 launch page, from the LinkedIn ad<div class="lab">Asked for</div>“A printer for car bumpers, about 1 m long.”<div class="lab">Already known</div>Visited the Pune stall on 14 November</div><p style="margin:14px 0 0"><span class="b pr">Call</span><span class="b">Draft a reply</span><span class="b">Book a demo</span></p></div></div></figure>
+
+<h3>5. Asha sees what works</h3>
+<figure><div class="app"><div class="top"><span class="m">‹</span><b>K1200 launch</b><span class="tag g">Live</span><div class="st"><span>Design</span><span>Answers</span><span>Publish</span><span class="on">Results</span></div><span class="b">This month</span></div>
+<div class="s2" style="padding:20px;display:grid;grid-template-columns:1.2fr .8fr;gap:26px"><div><div class="bars"><span>Saw the page</span><div class="t"><i style="width:100%"></i></div><span>1,240</span><span>Started the form</span><div class="t"><i style="width:25%"></i></div><span>310 <span class="m">25% of visits</span></span><span>Sent it</span><div class="t"><i style="width:7.7%"></i></div><span>96 <span class="m">31% of starts</span></span><span>Became deals</span><div class="t"><i style="width:1.2%"></i></div><span>14 <span class="m">15% of answers</span></span></div><div class="ai" style="margin-top:18px;border-radius:14px">118 people stopped at the phone number. Make it optional? <span class="b" style="margin:0 0 0 8px">Do it</span></div></div>
+<table class="dk"><tr><td class="m">Came from</td><td class="m">Saw</td><td class="m">Sent</td><td class="m">Deals</td></tr><tr><td>Our website</td><td>520</td><td>44</td><td>7</td></tr><tr><td>LinkedIn ad</td><td>410</td><td>18</td><td>1</td></tr><tr><td>Poster QR</td><td>190</td><td>26</td><td>5</td></tr><tr><td>Direct</td><td>120</td><td>8</td><td>1</td></tr></table></div></div>
+<figcaption>Example numbers. Here the poster beat the paid ad. This joins the CRM funnel, so one view runs from the first visit to the paid invoice.</figcaption></figure>
+</div></section>
+
+<section id="talk"><div class="w"><h2>Build it by talking</h2>
+<p class="lead">The same idea as the AI Studio. The chat is on one side, the real page is on the other, and each sentence changes the page in front of you.</p>
+<figure><div class="app"><div class="top"><span class="m">‹</span><b>Quote request</b><span class="tag">Draft</span><div class="st"><span class="on">Design</span><span>Answers</span><span>Publish</span><span>Results</span></div><span class="b pr">Publish</span></div>
+<div class="s2" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)">
+<div style="padding:18px 20px;border-right:1px solid #303034;display:grid;gap:13px;align-content:start;font-size:14px">
+<div style="justify-self:end;max-width:88%;background:#1b3753;border-radius:14px 14px 4px 14px;padding:9px 13px">Make a quote form for our printers, in our colours. Send the leads to the Printers pipeline.</div>
+<div>Done. It is a draft, so nobody outside can see it yet.<div class="box" style="margin-top:8px;padding:10px 13px"><span class="m">Read</span> your website, for the logo and colours<br><span class="m">Made</span> Quote request, with 4 questions<br><span class="m">Set</span> answers go to Printers, at New enquiry, for Rohan</div></div>
+<div style="justify-self:end;max-width:88%;background:#1b3753;border-radius:14px 14px 4px 14px;padding:9px 13px">Ask for a phone number too, but do not force it. And the button should say “Get my quote”.</div>
+<div>Added the phone number as optional, and changed the button. <span class="b" style="margin-left:4px">Undo</span></div>
+<div style="justify-self:end;max-width:88%;background:#1b3753;border-radius:14px 14px 4px 14px;padding:9px 13px">Great. Publish it.</div>
+<div class="box" style="border-color:#3f5e7c"><b>Publish “Quote request”?</b><br><span class="m">Anyone with the link can send you an answer.</span><p style="margin:10px 0 0"><span class="b pr">Publish</span><span class="b">Not yet</span></p></div>
+</div>
+<div style="background:#0f0f11;padding:18px"><div class="site"><div class="nb"><b>kite machines</b></div><div class="fm"><b style="font-size:20px;line-height:1.15;color:var(--teal-d)">Tell us what you want to print</b><div class="f"><span>Name</span><i></i></div><div class="f"><span>Work email</span><i></i></div><div class="f" style="outline:2px solid var(--ab);outline-offset:4px;border-radius:4px"><span>Phone <em style="font-weight:400;color:#5c716e;font-style:normal">(optional)</em></span><i></i></div><div class="f"><span>What do you need?</span><i></i></div><span class="cta" style="justify-self:start;outline:2px solid var(--ab);outline-offset:4px">Get my quote</span></div></div></div>
+</div></div>
+<figcaption>What changed last is outlined. You can talk, click, or do both on the same form.</figcaption></figure>
+<div class="tb"><table><tr><th style="width:26%">Rule</th><th>What it means for you</th></tr>
+<tr><td>A draft never asks</td><td>Mira changes a draft at once, and you can undo. Nobody outside can see a draft, so there is nothing to approve.</td></tr>
+<tr><td>Going live always asks</td><td>Publish, a change of a live form, a new link and a delete show one card first. A mail to a visitor needs the owner of the mailbox.</td></tr>
+<tr><td>Chat can do what a click can do</td><td>Each control that we add to the screen gets its chat tool in the same release. Looks, pipelines, modules, pages, results: all of them.</td></tr>
+<tr><td>Mira sees what you see</td><td>“Add a phone question” means the form that is open. You do not have to name it.</td></tr>
+<tr><td>Start from what you have</td><td>Give Mira your website, a brochure, a photo of a paper form or a spreadsheet. It becomes the first draft.</td></tr></table></div>
+</div></section>
+
+<section id="design"><div class="w"><h2>Design options</h2><p class="lead">Start from your brand, pick a look, pick a layout. Each box below is the same form.</p>
+<div class="looks">
+<div><div class="lk k1"><h5>Get a quote</h5><label>Name</label><i></i><label>Email</label><i></i><span class="g">Send</span></div><div class="cap"><b>Clean</b> <span>the safe choice</span></div></div>
+<div><div class="lk k2"><h5>Get a quote</h5><label>Name</label><i></i><label>Email</label><i></i><span class="g">Send</span></div><div class="cap"><b>Soft</b> <span>rounded and friendly</span></div></div>
+<div><div class="lk k3"><h5>Get a quote</h5><label>Name</label><i></i><label>Email</label><i></i><span class="g">Send</span></div><div class="cap"><b>Bold</b> <span>for launches and events</span></div></div>
+<div><div class="lk k4"><h5>Get a quote</h5><label>Name</label><i></i><label>Email</label><i></i><span class="g">Send</span></div><div class="cap"><b>Quiet</b> <span>see-through, your page shows behind it</span></div></div>
+<div><div class="lk k5"><h5>Get a quote</h5><label>Name</label><i></i><label>Email</label><i></i><span class="g">Send</span></div><div class="cap"><b>Night</b> <span>for dark websites</span></div></div>
+<div><div class="lk k6"><div class="ph">Parts a metre tall</div><div class="bd"><h5>Get a quote</h5><label>Name</label><i></i><label>Email</label><i></i><span class="g">Send</span></div></div><div class="cap"><b>Picture</b> <span>your photo beside it</span></div></div>
+</div>
+<h3>Six layouts</h3>
+<div class="lays">
+<div><svg viewBox="0 0 120 90"><g fill="#cfd8d6"><rect x="34" y="14" width="52" height="9" rx="2"/><rect x="34" y="29" width="52" height="9" rx="2"/><rect x="34" y="44" width="52" height="9" rx="2"/></g><rect x="34" y="61" width="26" height="11" rx="3" fill="#0b5d57"/></svg><div class="cap">One column</div></div>
+<div><svg viewBox="0 0 120 90"><g fill="#cfd8d6"><rect x="18" y="18" width="39" height="9" rx="2"/><rect x="63" y="18" width="39" height="9" rx="2"/><rect x="18" y="34" width="39" height="9" rx="2"/><rect x="63" y="34" width="39" height="9" rx="2"/></g><rect x="18" y="55" width="26" height="11" rx="3" fill="#0b5d57"/></svg><div class="cap">Two columns</div></div>
+<div><svg viewBox="0 0 120 90"><rect x="18" y="14" width="84" height="4" rx="2" fill="#e4e9e8"/><rect x="18" y="14" width="28" height="4" rx="2" fill="#0b5d57"/><rect x="18" y="32" width="54" height="6" rx="2" fill="#9fb0ad"/><rect x="18" y="44" width="84" height="11" rx="2" fill="#cfd8d6"/><rect x="76" y="63" width="26" height="11" rx="3" fill="#0b5d57"/></svg><div class="cap">One question at a time</div></div>
+<div><svg viewBox="0 0 120 90"><rect x="10" y="38" width="70" height="14" rx="3" fill="#cfd8d6"/><rect x="83" y="38" width="28" height="14" rx="3" fill="#0b5d57"/></svg><div class="cap">One line</div></div>
+<div><svg viewBox="0 0 120 90"><rect width="120" height="90" rx="9" fill="#dfe4e3"/><rect x="31" y="13" width="58" height="64" rx="5" fill="#fff"/><g fill="#cfd8d6"><rect x="39" y="25" width="42" height="8" rx="2"/><rect x="39" y="39" width="42" height="8" rx="2"/></g><rect x="39" y="55" width="22" height="10" rx="3" fill="#0b5d57"/><path d="M79 17l5 5m0-5l-5 5" stroke="#8b9794" stroke-width="1.5"/></svg><div class="cap">Popup from a button</div></div>
+<div><svg viewBox="0 0 120 90"><rect x="78" y="0" width="42" height="90" fill="#eef2f1"/><g fill="#cfd8d6"><rect x="84" y="16" width="30" height="8" rx="2"/><rect x="84" y="30" width="30" height="8" rx="2"/></g><rect x="84" y="46" width="20" height="10" rx="3" fill="#0b5d57"/><rect x="66" y="28" width="12" height="36" rx="3" fill="#0b5d57"/></svg><div class="cap">Side tab</div></div>
+</div>
+<h3>What else you can set</h3>
+<div class="tb"><table><tr><th style="width:21%">Choice</th><th>Options</th><th style="width:17%">When</th></tr>
+<tr><td>Brand</td><td>Logo, up to three colours, one font for headings and one for text. Read from your website, then approved once by an admin</td><td><span class="p nx">Step 1</span></td></tr>
+<tr><td>Words</td><td>Headline, one line under it, button words, thank-you message. Today the button always says “Send”</td><td><span class="p nx">Step 1</span></td></tr>
+<tr><td>Background</td><td>White, a colour or see-through. Light, dark, or the same as the visitor's phone. Corners, width, spacing</td><td><span class="p nx">Step 1</span></td></tr>
+<tr><td>Questions</td><td>Short text, long text, email, phone, number, date, dropdown, tick box</td><td><span class="p ok">Works today</span></td></tr>
+<tr><td>More questions</td><td>Choose many, choice buttons, picture choice, rating, upload a file, a hidden value from the link</td><td><span class="p nx">Step 3</span></td></tr>
+<tr><td>Show a question only if</td><td>“Show <i>Which printer?</i> only if <i>What do you need?</i> is <i>Spare parts</i>”</td><td><span class="p nx">Step 3</span></td></tr>
+<tr><td>After sending</td><td>Show a message or open a page works today. A thank-you mail comes in step 1. Booking a time comes later</td><td><span class="p wa">Part today</span></td></tr>
+<tr><td>Full freedom</td><td>Open the page in AI Studio and change the code. The form inside stays connected</td><td><span class="p wa">Later</span></td></tr></table></div>
+</div></section>
+
+<section id="embed"><div class="w"><h2>Putting it on a website</h2><p class="lead">Six ways. All of them send to the same place and show in the same results.</p>
+<div class="ways">
+<div><b>Inside a page</b>Paste one line of script. It sizes itself to fit.<br><span class="p wa">Built, needs step 0</span></div>
+<div><b>iframe</b>For site builders that block scripts. Same form, fixed height.<br><span class="p wa">Built, needs step 0</span></div>
+<div><b>Link and QR</b>For an ad, an email or a poster. One for each source, so you know what worked.<br><span class="p wa">Built, needs step 0</span></div>
+<div><b>Popup or side tab</b>A button on any page opens the form over it.<br><span class="p nx">Step 3</span></div>
+<div><b>A page we host</b>A full landing page with its own address. No website needed.<br><span class="p nx">Step 4</span></div>
+<div><b>Keep your own form</b>Your existing form stays. One line sends us a copy of each answer.<br><span class="p wa">Later</span></div>
+</div>
+<h3>What the person does</h3>
+<div class="tb"><table><tr><th style="width:5%"></th><th style="width:27%">Step</th><th>What they see</th><th style="width:17%">Today</th></tr>
+<tr><td>1</td><td>Press Publish</td><td>A short check: a test answer works, an owner is set, a privacy contact is set</td><td><span class="p wa">Part</span></td></tr>
+<tr><td>2</td><td>Say where the website is made</td><td>WordPress, Wix, Shopify, Squarespace, Webflow, Framer, Google Sites, plain HTML, or “I do not know”. Then we read the address and tell them</td><td><span class="p no">No</span></td></tr>
+<tr><td>3</td><td>Copy one line</td><td>The line, and four plain steps for that website. Or “Send these steps to my web person”</td><td><span class="p wa">Copy only</span></td></tr>
+<tr><td>4</td><td>Paste it</td><td>Our screen says “Waiting for your website”, and turns green when the form loads there</td><td><span class="p no">No</span></td></tr>
+<tr><td>5</td><td>Send a test</td><td>“It would become a deal in Printers, for Rohan.” Nothing is kept</td><td><span class="p wa">In chat only</span></td></tr></table></div>
+<p><b>Why a frame, and not loose code in your page?</b> Your website cannot break the form, and the form cannot break your website. Other code on your page cannot read what people type. The price is that the form cannot copy your site's style by itself. So we read your brand once instead.</p>
+<p><b>One rule we must not break.</b> A printed QR code cannot change. The address we start with has to work for ever, also after the product moves from Metorite to Aroh.</p>
+</div></section>
+
+<section id="uses"><div class="w"><h2>Who uses it, and for what</h2>
+<div class="tb"><table><tr><th style="width:33%">I want to…</th><th style="width:27%">I make</th><th>Each answer becomes</th><th style="width:12%">Ready</th></tr>
+<tr><td>Let people contact us from our website</td><td>A form on the Contact page</td><td>A lead, in the general lead pipeline</td><td><span class="p nx">Step 1</span></td></tr>
+<tr><td>Sell one product</td><td>A quote form on the product page</td><td>A deal in that product's pipeline</td><td><span class="p nx">Step 1</span></td></tr>
+<tr><td>Sell several products from one form</td><td>One form that asks “What do you need?”</td><td>A deal in the pipeline that matches the answer</td><td><span class="p nx">Step 2</span></td></tr>
+<tr><td>Collect people at an exhibition</td><td>A QR on the stall. Later, a tablet that clears after each visitor</td><td>An event sign-up, with stages: met, followed up, qualified</td><td><span class="p nx">Step 2</span></td></tr>
+<tr><td>Run a webinar or a workshop</td><td>A sign-up form that closes on the day</td><td>An event sign-up, with stages: registered, came, followed up</td><td><span class="p nx">Step 2</span></td></tr>
+<tr><td>Sign up dealers or suppliers</td><td>An application form</td><td>A record in a Dealers module, with its own stages</td><td><span class="p nx">Step 2</span></td></tr>
+<tr><td>Give a brochure in return for an email</td><td>A two-question form</td><td>A lead, and the file goes to the visitor</td><td><span class="p nx">Step 3</span></td></tr>
+<tr><td>Run an ad for a launch</td><td>A landing page</td><td>A deal or a lead, marked with the ad it came from</td><td><span class="p nx">Step 4</span></td></tr>
+<tr><td>Take service requests</td><td>A form with a photo upload</td><td>A ticket, or a record in a service module</td><td><span class="p wa">Later</span></td></tr>
+<tr><td>Ask a customer how we did</td><td>A rating form after a sale</td><td>A score on that customer's deal</td><td><span class="p wa">Later</span></td></tr>
+<tr><td>Collect reports from our own staff</td><td>A form that needs a sign-in</td><td>A record in any module</td><td><span class="p wa">Later</span></td></tr></table></div>
+</div></section>
+
+<section id="edit"><div class="w"><h2>Editing a form that is already live</h2><p class="lead">Today each save changes the live form at once. The new rule: edits wait as a draft until you press Update.</p>
+<div class="tb"><table><tr><th style="width:33%">I want to…</th><th>What will happen</th><th style="width:17%">Today</th></tr>
+<tr><td>Change the words or the look</td><td>Edit, look at it on a phone, press Update. Every website shows it on the next load. No new code to paste</td><td><span class="p wa">No draft</span></td></tr>
+<tr><td>Add or remove a question</td><td>Old answers stay. A removed question shows as “Removed” in old answers</td><td><span class="p wa">Part</span></td></tr>
+<tr><td>Send answers to another pipeline or module</td><td>It asks first. New answers go to the new place, and the old ones stay. The code on the website stays the same</td><td><span class="p no">Refused</span></td></tr>
+<tr><td>Make the same form for another product</td><td>Duplicate. Change the name and the pipeline. The results stay apart</td><td><span class="p no">No</span></td></tr>
+<tr><td>Stop it for a while, or on a date</td><td>Pause, Resume, Close, or “Close on 31 March”. Visitors see a polite line</td><td><span class="p wa">Not on a date</span></td></tr>
+<tr><td>Undo a mistake, or see who changed it</td><td>A history, with “Go back to this version”</td><td><span class="p no">No</span></td></tr>
+<tr><td>Edit while a colleague edits</td><td>The second person is told before anything is overwritten</td><td><span class="p ok">Yes</span></td></tr>
+<tr><td>Just ask for it</td><td>“Add a phone question to the quote form, and make it optional.” Mira shows the change, and you approve</td><td><span class="p ok">Yes, in chat</span></td></tr></table></div>
+</div></section>
+
+<section id="wrong"><div class="w"><h2>When it goes wrong</h2>
+<div class="tb"><table><tr><th style="width:33%">What happens</th><th>What people see</th><th style="width:14%">Today</th></tr>
+<tr><td>The website blocks the form</td><td>We say why in one line, with a fix to send to the web person</td><td><span class="p no">No</span></td></tr>
+<tr><td>Spam</td><td>The form drops it, and it never reaches the pipeline</td><td><span class="p ok">Yes</span></td></tr>
+<tr><td>The same person sends it twice</td><td>One person, one record</td><td><span class="p ok">Yes</span></td></tr>
+<tr><td>The CRM fails while someone sends</td><td>We keep the answer first, then file it, with five tries</td><td><span class="p ok">Yes</span></td></tr>
+<tr><td>The connection drops while they send</td><td>Their words stay on the screen. “Try again” sends it once, never twice</td><td><span class="p ok">Yes</span></td></tr>
+<tr><td>The pipeline was deleted</td><td>The deal goes to the default pipeline, and the answer is marked “Needs a fix”. The owner gets a notice</td><td><span class="p wa">No notice</span></td></tr></table></div>
+</div></section>
+
+<section id="order"><div class="w"><h2>Build order</h2><p class="lead">Each step ends with something you can open and use.</p>
+<div class="rg"><b class="n">Step 0</b><div><h4>The link works</h4><p>Switch on the public address. <span class="p wa">Waits for one approval line from the owner</span></p><p class="d">You see: open a form on your phone, send it, and the lead is in the CRM.</p><p>Task 4938, PR 3739.</p></div></div>
+<div class="rg"><b class="n">Step 1</b><div><h4>Our form, in our colours, on our website</h4><p>Your brand, the headline and button words, the lead pipeline picker, the website steps with “Connected”, the list of answers, the thank-you mail, and building by talking.</p><p class="d">You see: a quote form on the Fracktal website that looks like it was always there.</p><p>Tasks 5891, 5892, 5905, 5012, 5015, 5016 and 5351. Demo task 5893.</p></div></div>
+<div class="rg"><b class="n">Step 2</b><div><h4>Any pipeline, any module</h4><p>The list of destinations, “Depends on an answer”, change the pipeline of a live form, new module from a form.</p><p class="d">You see: one form that sends printers, print jobs and spares to three pipelines.</p><p>Tasks 5894 to 5897, on 2042 and 2045 (pipelines), 2734 (modules) and 5010. Demo task 5898.</p></div></div>
+<div class="rg"><b class="n">Step 3</b><div><h4>Made in two minutes</h4><p>The start box, the templates, the editor on the real page, six looks, drafts and duplicate.</p><p class="d">You see: type one sentence, change two things, publish.</p><p>Tasks 5899 and 5906, on 5013 and 5671.</p></div></div>
+<div class="rg"><b class="n">Step 4</b><div><h4>A landing page by evening</h4><p>Page parts, pictures, a readable address, and a first draft by AI from a brochure or a web page.</p><p class="d">You see: a launch page for a real Fracktal product.</p><p>Task 5900. Uses the brand kit (task 3043).</p></div></div>
+<div class="rg"><b class="n">Step 5</b><div><h4>What works</h4><p>Saw, started, sent, became a deal, for each page and source. Joins rung 4 of the CRM plan. Task 5901.</p></div></div>
+<div class="rg"><b class="n">Later</b><div><p>Keep your own form. Your own address, such as go.yourcompany.com. Open in AI Studio. Tablet mode. Booking. Tickets. More languages.</p></div></div>
+</div></section>
+<footer><div class="w">Made on 2026-12-10. The names and numbers in the drawings are examples. <code>README.md</code> beside this page lists the evidence and the tasks. The CRM plan is in <code>../crm_full_plan_2026-12/</code>.</div></footer>
+</body></html>

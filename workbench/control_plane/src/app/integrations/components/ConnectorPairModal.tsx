@@ -54,6 +54,7 @@ import {
   namePlaceholders,
   nameProblem,
   normaliseCode,
+  freeName,
   programName,
   replaceWarning,
   successLine,
@@ -332,7 +333,7 @@ export function ApproveStep({
 
       {clash.kind === "link" ? (
         <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground">
-          <p>{replaceWarning(clash, form.name)}</p>
+          <p>{replaceWarning(clash, form.name, lookup.machine)}</p>
           <label className="flex items-center gap-2">
             <Checkbox checked={form.confirmReplace} onChange={(e) => set({ confirmReplace: e.target.checked })} />
             <span>{`I understand the ${programName()} there stops`}</span>
@@ -472,6 +473,7 @@ export default function ConnectorPairModal({
   intro = null,
   outro = null,
   doneLine,
+  anotherOf = null,
   onClose,
   onPaired,
 }: {
@@ -487,6 +489,8 @@ export default function ConnectorPairModal({
   outro?: React.ReactNode;
   /** LCJ-1: the line after the approval, from the approved name and machine. */
   doneLine?: (done: { machine: string; name: string; priorStamp: string | null }) => React.ReactNode;
+  /** LCJ-6: "Add another office". The name of the row it adds to. The suggested name never equals a row name. */
+  anotherOf?: string | null;
   onClose: () => void;
   /** The connection list reads again after an approval. */
   onPaired: () => void;
@@ -539,7 +543,8 @@ export default function ConnectorPairModal({
       setNowMs(Date.now());
       setEnded(false);
       setNoticeStale(false);
-      setForm(defaultForm(who.email ?? "", found.machine, access, found.kind));
+      const first = defaultForm(who.email ?? "", found.machine, access, found.kind);
+      setForm(anotherOf ? { ...first, name: freeName(first.name, rows) } : first);
     } catch (err) {
       if (err instanceof PairError && err.failure.kind === "off") setOff(true);
       setError(err instanceof Error ? err.message : "The request failed.");
