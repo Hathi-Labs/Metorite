@@ -26,6 +26,7 @@ always holds every answer, and no question maps to it.
 
 1. The person locks of the other targets, the email and then the phone. Two
    posts of one person run one after the other, whatever each form makes.
+   Each wait has a bound (:data:`ROW_WAIT_MS`).
 2. A twin. With an email or a phone, a record of this module that the same
    answers of this form made within the window is ``duplicate``. With none, two
    visitors may send the same answers, so each one makes a record.
@@ -33,7 +34,7 @@ always holds every answer, and no question maps to it.
    new one. A matched contact never changes. A note and the owner's task go on
    it. With no email and no phone: no contact, no note and no task.
 4. The record, last, because the Studio store takes the lock of the org. It
-   links to the contact.
+   links to the contact. The wait for that lock is :data:`STUDIO_WAIT_MS`.
 
 The outcome is ``needs_fix`` for a broken mapping, else ``linked`` when the
 contact existed, else ``created``.
@@ -46,6 +47,10 @@ submission, so nothing is lost and the record still goes in.
 and the retry job tries again. Any other failure of the full write gives a
 minimal one: the contact, and a record with its name and its answers, as
 ``needs_fix``. If that fails too, the error goes up, and the post is ``failed``.
+
+**A Studio store with no room** for one more record (``OrgCapReached``). A try
+again cannot pass, so the post is ``needs_fix``, and the contact, the note and
+the task go in with no record (:data:`FULL_LINE`).
 
 **A module that is gone** (:func:`lost`), or whose org left the flag. The
 submission stays, as ``needs_fix``, and it waits for a member. The contact is
@@ -60,6 +65,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import partial
 from typing import Any
 
@@ -115,6 +121,19 @@ FORM_TYPES: Mapping[str, tuple[str, ...]] = {
 }
 #: The fields of each module that the server fills, so no question maps to one.
 _SERVER_FILLS = frozenset({"added_at", "owner", "contact", "answers"})
+
+#: The longest wait of a post, in milliseconds. A visitor holds a connection of
+#: the gateway for the whole wait, and the gateway is one process with a few.
+#: The Studio lock first: a publish holds it for seconds, and the retry job runs
+#: the post again. Then a row or a person that another post holds.
+STUDIO_WAIT_MS = 100
+ROW_WAIT_MS = 1_000
+
+#: The line of the note when the Studio store has no room for the record.
+FULL_LINE = (
+    "The CRM has no room for one more record, so this answer made no record. "
+    "Delete records that you do not use. Then add this one by hand."
+)
 
 GONE_LINE = (
     "The place that this form sends its answers to is gone, so this answer made no record. "
@@ -182,6 +201,15 @@ async def every(db: Any) -> list[FormTarget]:
     if not _open():
         return []
     return [target_of(own) for own in await own_modules.read_modules(db)]
+
+
+def form_wait(db: Any, target_id: str) -> AbstractAsyncContextManager[None]:
+    """The bound of the wait for the form row, when the form feeds a module.
+    Past it, ``StoreBusy``, and the door answers 503. A lead or a deal form
+    waits as before."""
+    if packages_store.is_org_object(target_id):
+        return objects_store.bounded_wait(db, ROW_WAIT_MS)
+    return nullcontext()
 
 
 def lost(target_id: str) -> FormTarget:
@@ -259,6 +287,13 @@ def _contact(ctx: SubmitContext, *, full: bool) -> dict[str, Any]:
             if k in ("first_name", "last_name", "email", "phone", "mobile") and isinstance(v, str)}
 
 
+async def _lock_person(ctx: SubmitContext,
+                       contact: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The person locks, with a bound. Past it, ``StoreBusy``."""
+    async with objects_store.bounded_wait(ctx.db, ROW_WAIT_MS):
+        return await form_deal._lock_person(ctx, contact)
+
+
 async def _tell(ctx: SubmitContext, contact_id: str, owner: str | None, line: str) -> None:
     """A note with the answers, and the owner's task, on the contact. With no
     owner, the note is by :data:`ACTOR` and there is no task."""
@@ -317,7 +352,7 @@ async def _write(own: own_modules.OwnModule, ctx: SubmitContext, *, full: bool) 
     # The mode, as each other write of a module reads it (Native only).
     await assert_writable(ctx.db, ctx.org, OWN_MODULE, creating=True)
     contact = _contact(ctx, full=full)
-    email, phone = await form_deal._lock_person(ctx, contact)
+    email, phone = await _lock_person(ctx, contact)
     if email or phone:
         twin = await _twin(ctx, alive)
         if twin is not None:
@@ -335,6 +370,7 @@ async def _write(own: own_modules.OwnModule, ctx: SubmitContext, *, full: bool) 
     data["answers"] = _answers(ctx.summary, data,
                                MAX_LONG_TEXT_CHARS if full else DESCRIPTION_MAX)
     # Last: the store takes the lock of the org, and holds it to the commit.
+    await objects_store.lock_org(ctx.db, wait_ms=STUDIO_WAIT_MS)
     record = await own_modules.write_record(ctx.db, own, data, actor=ACTOR, viewer=VIEWER)
     if not full or ctx.broken:
         outcome = "needs_fix"
@@ -346,27 +382,32 @@ async def _write(own: own_modules.OwnModule, ctx: SubmitContext, *, full: bool) 
 async def create_record(own: own_modules.OwnModule, ctx: SubmitContext) -> Made:
     """The ``create`` of a module target. See the module docstring."""
     try:
+        try:
+            async with ctx.db.begin_nested():
+                return await _write(own, ctx, full=True)
+        except (objects_store.StoreBusy, objects_store.OrgCapReached):
+            raise  # a minimal record waits for the same lock, and needs the same room
+        except Exception as exc:  # the minimal record keeps the answers
+            _log.warning("crm.form_module.full_write_failed", form_id=ctx.form_id,
+                         error_class=type(exc).__name__)
         async with ctx.db.begin_nested():
-            return await _write(own, ctx, full=True)
-    except objects_store.StoreBusy:
-        raise  # the retry job makes the whole record, so no minimal one now
-    except Exception as exc:  # the minimal record keeps the answers
-        _log.warning("crm.form_module.full_write_failed", form_id=ctx.form_id,
-                     error_class=type(exc).__name__)
+            return await _write(own, ctx, full=False)
+    except objects_store.OrgCapReached:
+        _log.warning("crm.form_module.no_room", form_id=ctx.form_id)
     async with ctx.db.begin_nested():
-        return await _write(own, ctx, full=False)
+        return await keep_the_person(ctx, FULL_LINE)
 
 
-async def keep_the_person(ctx: SubmitContext) -> Made:
-    """The ``create`` of a target whose module is gone: the contact, its note
-    and its task, and ``needs_fix``."""
+async def keep_the_person(ctx: SubmitContext, line: str = GONE_LINE) -> Made:
+    """The contact, its note with *line* and its task, and ``needs_fix``. It is
+    the ``create`` of a target whose module is gone."""
 
     async def alive(kind: str, record_id: str) -> bool:
         return kind == "contact" and (await ctx.db.execute(
             text(_CONTACT_ALIVE_SQL), {"r": record_id})).first() is not None
 
     contact = _contact(ctx, full=False)
-    email, phone = await form_deal._lock_person(ctx, contact)
+    email, phone = await _lock_person(ctx, contact)
     if not email and not phone:
         return Made("needs_fix")
     twin = await _twin(ctx, alive)
@@ -374,7 +415,7 @@ async def keep_the_person(ctx: SubmitContext) -> Made:
         return twin
     match = await form_deal.find_contact(ctx.db, email, phone)
     owner = await ctx.owner(False)
-    contact_id = await _person(ctx, contact, match, owner, GONE_LINE, full=False)
+    contact_id = await _person(ctx, contact, match, owner, line, full=False)
     return Made("needs_fix", "contact" if contact_id else None, contact_id)
 
 

@@ -327,11 +327,9 @@ def _plain(value: str, most: int) -> bool:
 
 def _hidden(c: str) -> bool:
     """True for a control character, and for a format character such as a
-    zero-width space. The two joiners and the tags of a flag stay, because an
-    emoji and some Indian scripts need them."""
-    return (unicodedata.category(c) == "Cc"
-            or (unicodedata.category(c) == "Cf" and c not in "\u200c\u200d"
-                and not "\U000e0020" <= c <= "\U000e007f"))
+    zero-width space or a tag. The two joiners stay, because an emoji and some
+    Indian scripts need them."""
+    return unicodedata.category(c) in ("Cc", "Cf") and c not in "\u200c\u200d"
 
 
 def _field_key(label: str, taken: set[str]) -> str:

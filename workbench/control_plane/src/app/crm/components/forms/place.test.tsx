@@ -139,7 +139,7 @@ describe("Send a test", () => {
     task_to: null, consent: [], mail: null, mail_on: false, door: "open", ...over,
   });
   const form = { target: ID, deal_pipeline_id: null, deal_stage_id: null, lead_pipeline_id: null };
-  const words = (over: Partial<FormTestResult>) => testWords(result(over), form, lists)[0];
+  const words = (over: Partial<FormTestResult>, l: FormsLists = lists) => testWords(result(over), form, l)[0];
 
   it("says what the answer makes in the module", () => {
     expect(words({})).toBe("It would make a record in Event sign-up, at New, for Asha Rao.");
@@ -147,9 +147,13 @@ describe("Send a test", () => {
     expect(words({ outcome: "needs_fix" })).toContain("It would make a record in Event sign-up, at New, for Asha Rao, with only part of the answers.");
   });
   it("says what happens when the module is gone", () => {
-    const gone = words({ outcome: "needs_fix", record_kind: "contact", record: null, place: null });
+    const lost = { outcome: "needs_fix", record_kind: "contact", record: null, place: null };
+    const gone = words(lost, dark);
     expect(gone).toContain("is gone, so it would make no record");
     expect(gone).toContain("The person would be a contact.");
-    expect(words({ outcome: "needs_fix", record_kind: null, record: null, place: null })).not.toContain("contact");
+    expect(words({ ...lost, record_kind: null }, dark)).not.toContain("contact");
+    // The module is there, so the CRM has no room (P2-2 of the WF-2c review).
+    expect(words(lost)).toContain("The CRM has no room for one more record, so it would make no record.");
+    expect(words(lost)).not.toContain("gone");
   });
 });

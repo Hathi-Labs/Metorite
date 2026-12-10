@@ -362,15 +362,16 @@ async def test_r8_a_busy_store_retries_and_leaves_no_half(mods, monkeypatch) -> 
     """The lock of the org is the one of each Studio write. A wait past its
     bound makes no minimal record: the job makes the whole one. The lock is
     free right after the first wait, so a minimal record would go in.
-    Mutation: let a busy store fall to the minimal record -> red."""
-    from gateway.routes.crm import own_modules
+    A post waits :data:`form_module.STUDIO_WAIT_MS` only, and not the long
+    bound of the other writes. Mutations: let a busy store fall to the minimal
+    record -> red. Drop the short wait -> this test does not end -> red."""
     from gateway.studio import objects_store
 
     a = mods.org_a
     module = await _module(mods, a)
     form = await _live(mods, a, module)
-    monkeypatch.setattr(objects_store, "ORG_LOCK_WAIT_MS", 100)
-    real, waits = own_modules.write_record, []
+    monkeypatch.setattr(objects_store, "ORG_LOCK_WAIT_MS", 600_000)
+    real, waits = objects_store.lock_org, []
     with mods.admin_engine.connect() as c:
         held = c.begin()
         c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended("
@@ -385,8 +386,8 @@ async def test_r8_a_busy_store_retries_and_leaves_no_half(mods, monkeypatch) -> 
                     held.rollback()
                 raise
 
-        monkeypatch.setattr(own_modules, "write_record", freed)
-        res = await _submit(mods, form, ASHA)
+        monkeypatch.setattr(objects_store, "lock_org", freed)
+        res = await asyncio.wait_for(_submit(mods, form, ASHA), 30)
         assert waits == [1] and not held.is_active, "the post waited once"
     assert (res.status_code, res.json()) == (200, THANKS)
     assert _subs(mods, form)[0].outcome == "retrying"
@@ -396,6 +397,76 @@ async def test_r8_a_busy_store_retries_and_leaves_no_half(mods, monkeypatch) -> 
     assert _subs(mods, form)[0].outcome == "created"
     (record,) = _records(mods, a)
     assert record.data["company_size"] == 12, "the whole record"
+
+
+async def test_r8_a_post_waits_a_short_time_for_its_form_row(mods) -> None:
+    """Each post holds a connection of the gateway. So posts to one form never
+    wait in line for long: past the bound the visitor gets 503 and may send
+    again. Mutation: drop the bound -> the post waits for ever -> red."""
+    a = mods.org_a
+    module = await _module(mods, a)
+    form = await _live(mods, a, module)
+    with mods.admin_engine.connect() as c, c.begin() as held:
+        c.execute(text("SELECT 1 FROM crm_forms WHERE id = CAST(:f AS uuid) FOR UPDATE"),
+                  {"f": form["id"]})
+        res = await asyncio.wait_for(_submit(mods, form, ASHA), 30)
+        held.rollback()
+    assert (res.status_code, res.json()["error"]) == (503, "unavailable")
+    assert _subs(mods, form) == [] and _contacts(mods, a) == []
+    assert (await _submit(mods, form, ASHA)).status_code == 200, "the same form takes the next one"
+    assert [s.outcome for s in _subs(mods, form)] == ["created"]
+
+
+@pytest.mark.parametrize("gone", [False, True])
+async def test_r8_a_post_waits_a_short_time_for_its_person(mods, gone: bool) -> None:
+    """The lock of one person has the same bound. The answer stays, and the
+    retry job runs it again. Mutation: drop the bound -> red."""
+    a = mods.org_a
+    module = await _module(mods, a)
+    form = await _live(mods, a, module)
+    if gone:
+        _drop_modules(mods, a)
+    with mods.admin_engine.connect() as c, c.begin() as held:
+        c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                  {"k": f"crm-form:{a}:email:asha@shop.test"})
+        res = await asyncio.wait_for(_submit(mods, form, ASHA), 30)
+        held.rollback()
+    assert (res.status_code, res.json()) == (200, THANKS)
+    assert [s.outcome for s in _subs(mods, form)] == ["retrying"] and _contacts(mods, a) == []
+    await _run(mods, a, 1)
+    assert [s.outcome for s in _subs(mods, form)] == ["needs_fix" if gone else "created"]
+
+
+@pytest.mark.parametrize("cap", ["MAX_RECORDS_PER_ORG", "MAX_RECORD_BYTES_PER_ORG"])
+@pytest.mark.parametrize("full_write", [True, False])
+async def test_r8_with_no_room_for_a_record_the_visitor_is_kept(
+        mods, monkeypatch, cap: str, full_write: bool) -> None:
+    """P2-2 of the review. A cap of the Studio store drops the record, and the
+    contact, the note and the owner's task still go in. Mutation: let the error
+    of the cap go up -> the visitor is lost -> red."""
+    from gateway.routes.crm import form_module
+    from gateway.studio import objects_store
+
+    a = mods.org_a
+    module = await _module(mods, a)
+    form = await _live(mods, a, module)
+    monkeypatch.setattr(objects_store, cap, 0)
+    if not full_write:  # the minimal write meets the cap too
+        def broken(*_args: Any) -> Any:
+            raise RuntimeError("no values")
+
+        monkeypatch.setattr(form_module, "module_values", broken)
+    res = await _submit(mods, form, ASHA)
+    assert (res.status_code, res.json()) == (200, THANKS)
+    (sub,) = _subs(mods, form)
+    (contact,) = _contacts(mods, a)
+    assert (sub.outcome, sub.record_kind, sub.record_id) == ("needs_fix", "contact", contact.id)
+    note, task = _notes(mods, contact)
+    for said in (note, task):
+        assert "has no room for one more record" in said.body and "Message: Call me" in said.body
+    assert _records(mods, a) == []
+    await _submit(mods, form, ASHA)
+    assert [s.outcome for s in _subs(mods, form)] == ["needs_fix", "duplicate"]
 
 
 async def test_r8_a_failed_full_write_keeps_the_person_and_the_answers(mods, monkeypatch) -> None:

@@ -228,6 +228,7 @@ from gateway.routes.crm import (
     form_design,
     form_landing,
     form_mail,
+    form_module,
     form_page,
     form_routing,
     form_seen,
@@ -1158,7 +1159,9 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
     idem = idem_key(body.get("idem"))
     outer = await db.begin_nested()
     try:
-        locked = await load_form(db, req.door, lock=True)
+        # WF-2c: a form that feeds a module waits for its row with a bound.
+        async with form_module.form_wait(db, str(form.target)):
+            locked = await load_form(db, req.door, lock=True)
         if locked is None or locked.status != "live" or _past(locked):
             await outer.rollback()
             return public_door.not_found(public_door.SUBMIT)

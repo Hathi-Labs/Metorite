@@ -1991,12 +1991,13 @@ Fences: `test_crm_own_modules.py` and `test_crm_own_modules_r8.py` (R8).
 | The same answers of this form again, in 10 minutes | `duplicate` | Nothing |
 | A question maps to a field that is gone | `needs_fix` | The record, with each answer in `Answers` |
 | The module is gone, or the org left the flag | `needs_fix` | The contact only. The note on it says why |
+| The Studio store has no room for one more record | `needs_fix` | The contact only. The note on it says why |
 | The read of the module failed, or the store is busy | `failed` | Nothing yet. The retry job makes the record |
 
 1. **The tenant** comes from the row of the token only. The target id comes from the stored form under its lock. No key of the body names a place.
 2. **The resolver** is `form_targets.post_target`. It reads in its own savepoint, it writes nothing, and it never raises. It takes no lock and makes no anchor row.
 3. **Who makes the record.** The actor is `system:form`, and the Studio viewer is an address that no member has. The owner comes from the owner rule of the form.
-4. **The lock order.** A post takes the person locks first, the email and then the phone. The org lock of the Studio store is last.
+4. **The lock order.** A post takes the person locks first, the email and then the phone. The org lock of the Studio store is last. Each wait has a bound, because a post holds a connection of the gateway: 1 second for the form row and for a person, and 100 ms for the org lock. Past the bound of the form row, the visitor gets 503 and sends again. Past the other two, the retry job makes the record.
 5. **The duplicate check** needs an email or a phone. Two visitors of a poll may send the same answers, and each one makes a record.
 6. **The note and the task** go on the contact, as a module record has no timeline yet. A post with no email and no phone makes no contact, no note and no task.
 7. **The fields.** A question maps to `module.<key>` or to `contact.<key>`. Money, date with time, and person take no form answer. `Answers` always holds every answer.

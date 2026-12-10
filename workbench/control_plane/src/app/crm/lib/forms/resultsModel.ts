@@ -156,8 +156,10 @@ export function testWords(result: FormTestResult, form: Pick<Form, "target" | "d
       break;
     case "needs_fix":
       if (module && result.record_kind !== form.target) {
+        // The module is gone, or it is there and the CRM has no room for one more record.
+        const there = lists.targets?.some((t) => t.target_id === form.target) ?? false;
         lines.push(
-          `The module that this form sends answers to is gone, so it would make no record. The answer would wait in Results, marked "Needs a fix".${result.record_kind === "contact" ? " The person would be a contact." : ""} Pick another place in the Edit tab.`,
+          `${there ? "The CRM has no room for one more record" : "The module that this form sends answers to is gone"}, so it would make no record. The answer would wait in Results, marked "Needs a fix".${result.record_kind === "contact" ? " The person would be a contact." : ""} ${there ? "Delete records that you do not use." : "Pick another place in the Edit tab."}`,
         );
         break;
       }

@@ -1290,8 +1290,9 @@ def _sqlstate(exc: DBAPIError) -> str | None:
     return None if code is None else str(code)
 
 
-async def _lock_org(db: Any, share_package: str | None = None) -> bool:
-    """Take the advisory lock of the org, and wait at most
+async def _lock_org(db: Any, share_package: str | None = None, *,
+                    wait_ms: int | None = None) -> bool:
+    """Take the advisory lock of the org, and wait at most *wait_ms*, or
     :data:`ORG_LOCK_WAIT_MS`. Each write and each registry change comes here.
 
     The wait sits in its own SAVEPOINT, because a lock timeout aborts the
@@ -1320,7 +1321,8 @@ async def _lock_org(db: Any, share_package: str | None = None) -> bool:
     ``_SHARE_PACKAGE_SQL`` in place of the org lock and answers True when the
     row is there. The bounded wait stays in this one function.
     """
-    wait = await db.execute(text(_LOCK_WAIT_SQL), {"ms": str(ORG_LOCK_WAIT_MS)})
+    wait = await db.execute(text(_LOCK_WAIT_SQL), {
+        "ms": str(ORG_LOCK_WAIT_MS if wait_ms is None else wait_ms)})
     old = str(wait.one()[0])
     found = True
     try:
@@ -2480,13 +2482,17 @@ class ObjectCount:
     capped: bool
 
 
-async def lock_org(db: Any) -> None:
+async def lock_org(db: Any, *, wait_ms: int | None = None) -> None:
     """Take the advisory lock of the org with the bound of :func:`_lock_org`.
 
     The delete of a package (A5c-1) calls it right after it locks the
     ``apps`` row ``FOR UPDATE``: the one lock order. The lock holds to the end
-    of the caller's transaction. Raises :class:`StoreBusy` at the bound."""
-    await _lock_org(db)
+    of the caller's transaction. Raises :class:`StoreBusy` at the bound.
+
+    *wait_ms* is a shorter bound. The post of a web form passes one (WF-2c),
+    because a visitor must not hold a pool connection while a publish runs. A
+    write after it finds the lock held, so it waits no more."""
+    await _lock_org(db, wait_ms=wait_ms)
 
 
 async def lock_package(db: Any, package_id: str) -> bool:

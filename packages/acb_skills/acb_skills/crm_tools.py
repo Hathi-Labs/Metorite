@@ -5301,9 +5301,8 @@ async def _catalogue_body() -> Any | None:
 @_read_tool
 async def crm_list_modules(page: int = 1) -> str:
     """The other Zoho modules this CRM mirrors (Products, Quotes, custom
-    modules) and the modules that the company made, with a record count.
-    crm_aggregate and crm_list_fields take a Zoho module as entity
-    'module:<api_name>', and no module that the company made. When the
+    modules), with a record count. A Native CRM has none. crm_aggregate and
+    crm_list_fields take a module as entity 'module:<api_name>'. When the
     catalogue is on, it also says what each entity and module is for, its
     key fields, and where the money is."""
     body = await _catalogue_body()
@@ -5329,7 +5328,8 @@ async def _modules_answer(page: int | None) -> str:
         f"\nTo total a {'Zoho ' if made else ''}module, call crm_aggregate with entity "
         "'module:<api_name>'.")
     return "Modules:\n" + "\n".join(
-        f"- {m.get('label')} (api_name {m.get('api_name')}"
+        f"- {_fenced(m.get('label')) if m.get('own') else m.get('label')} "
+        f"(api_name {m.get('api_name')}"
         f"{', made by the company' if m.get('own') else ''}): {m.get('count', 0)} records"
         for m in shown.items
     ) + (f"\n{shown.line}" if shown.line else "") + hint + await _short_note(None)
@@ -5339,7 +5339,7 @@ async def _modules_answer(page: int | None) -> str:
 async def crm_list_module_records(
     module: str, q: str | None = None, page: int = 1, page_size: int = 25,
 ) -> str:
-    """The records of one module (an api_name from crm_list_modules),
+    """The records of one mirrored module (an api_name from crm_list_modules),
     with ids. q matches the record name. When the module search is
     on, q also finds words in a lookup name or text value, and marks a near
     spelling. It searches the first 40 text fields."""
@@ -5372,7 +5372,7 @@ async def _module_records_body(mod: str, data: dict[str, Any], number: int, size
     # the store stopped reads as "at least", and no total reads such a module.
     # WF-2c: a visitor of a web form may have typed its values (FX-62).
     own = data.get("own") is True
-    title = f"{data.get('label') or mod} (module {mod})" if own else mod
+    title = f"{_fenced(data.get('label') or mod)} (module {mod})" if own else mod
     count = f"at least {total}" if data.get("total_at_least") else str(total)
     lines = [f"{title}: {count} records, page {number}.{_TYPED_NOTE if own else ''}",
              *([found] if found else [])]
@@ -5417,7 +5417,7 @@ def _aggregate_fields(mod: str, defs: list[Any]) -> str:
 
 @_read_tool
 async def crm_get_module_record(module: str, record_id: str, page: int = 1) -> str:
-    """One record of a module (a module from crm_list_modules and an
+    """One record of a mirrored module (a module from crm_list_modules and an
     id from crm_list_module_records), each field under its label. The field
     keys and types are in crm_list_fields('module:<api_name>')."""
     return await _module_record_answer(_module_name(module), _record_uuid(record_id), page)
@@ -5435,7 +5435,7 @@ async def _module_record_answer(mod: str, record: str, page: int | None) -> str:
     # WF-2c: a module that the company made, with its name, and each value fenced.
     own = isinstance(summary, dict) and summary.get("own") is True
     name = row.get("name") or "(unnamed)"
-    lines = [f"{summary.get('label') or mod} (module {mod}): {_fenced(name)} "
+    lines = [f"{_fenced(summary.get('label') or mod)} (module {mod}): {_fenced(name)} "
              f"(id={row.get('id')}).{_TYPED_NOTE}" if own
              else f"{mod}: {name} (id={row.get('id')})"]
     if row.get("owner_email"):

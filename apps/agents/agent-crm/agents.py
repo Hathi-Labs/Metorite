@@ -9132,10 +9132,9 @@ async def crm_list_forms(status: str = "", cursor: str = "") -> str:
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def crm_form_targets() -> str:
-    """Read where a web form can send its answers: each target (a lead, a deal
-    or a module that the company made), and the CRM fields that a form field
-    can fill, with the field types that each one takes and whether it is
-    required."""
+    """Read where a web form can send its answers: each target (a lead or a
+    deal), and the CRM fields that a form field can fill, with the field
+    types that each one takes and whether it is required."""
     got, refusal = await _forms_get("/crm/forms/targets")
     if refusal:
         return refusal
@@ -9143,6 +9142,10 @@ async def crm_form_targets() -> str:
     if not targets:
         return "The CRM has no form target."
     out = [f"Form targets. {_FORMS_DATA_NOTE}"]
+    if any(_form_is_module(t.get("target_id")) for t in targets):
+        out.append("A target whose id starts with m_ is a module that this company made. A form "
+                   "takes that id as its target, and each answer becomes a record of the module. "
+                   "Such a form takes no pipeline and no routing.")
     for target in targets:
         out.append(f"Target {data(target.get('label'))} (id {data(target.get('target_id'))}):")
         fields = _rows_of(target.get("fields"))
@@ -10377,8 +10380,7 @@ async def crm_create_form(
     ``{"key", "label", "type", "required", "placeholder", "options",
     "maps_to": {"target_id", "field_key"}}``. A type is text, email, phone,
     textarea, select, checkbox, number or date. Read crm_form_targets for the
-    CRM fields that ``maps_to`` can name. ``target`` is "lead", "deal" or
-    the id of a module there. A module takes no pipeline and no routing. A
+    CRM fields that ``maps_to`` can name. ``target`` is "lead" or "deal". A
     deal form needs ``deal_pipeline_id`` and ``deal_stage_id``. Read
     crm_list_pipelines for each pipeline id and stage id.
     ``owner_rule`` is ``{"kind": "member", "email"}`` or ``{"kind":
@@ -10836,10 +10838,11 @@ def _form_test_module(got: dict[str, Any], outcome: str) -> str:
     of a form whose module is gone. The ``pipeline`` of the place is the name of
     the module."""
     if not _form_is_module(got.get("record_kind")):
-        return ("The module that this form sends its answers to is gone. A real post keeps "
-                "its answers in the Results of the form, marked to fix"
+        return ("The module that this form sends its answers to is gone, or the CRM has no room "
+                "for one more record. A real post keeps its answers in the Results of the form, "
+                "marked to fix"
                 + (", and makes the contact of the person." if got.get("record_kind") else ".")
-                + " An admin must pick another place.")
+                + " An admin must pick another place, or delete records.")
     if outcome not in ("created", "linked", "needs_fix"):
         return _FORM_TEST_OUTCOMES.get(outcome, f"The outcome is {data(outcome)}.")
     place = got.get("place") if isinstance(got.get("place"), dict) else {}
