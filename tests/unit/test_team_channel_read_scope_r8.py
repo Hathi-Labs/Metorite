@@ -35,7 +35,7 @@ Done-when of the CH-TEAM-1 list → test (the CH-TEAM-1b items):
 | 10 | ``test_dw10_a_channel_run_holds_no_line_of_the_askers_one_to_one_thread``, ``test_dw10_the_run_module_reads_no_thread_memory_or_mail``, ``test_dw3_dw10_the_guard_withholds_each_family_tool_off_the_list`` |
 | 11 | ``test_dw11_crm_list_records_prints_no_total``, ``test_dw11_list_tasks_prints_no_total`` |
 | 12 | ``test_dw12_a_channel_with_no_policy_reads_no_record``, ``test_dw12_a_run_with_no_policy_sends_no_tool_read`` |
-| 13 | ``test_dw13_the_package_never_names_resolve_session_access``, ``test_dw13_the_read_runs_with_resolve_session_access_broken`` |
+| 13 | ``test_team_channel_structure.py``, ``test_dw13_the_read_runs_with_resolve_session_access_broken`` |
 | 14 | ``test_dw14_data_org_read_does_not_widen_the_read_of_the_group`` |
 
 The fix round of the review (2026-12-10). Each test fails on a8cef13b92:
@@ -79,12 +79,10 @@ not a pass.
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -134,9 +132,6 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     promoted,
 )
 
-_ROOT = Path(__file__).resolve().parents[2]
-_GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
-_PACKAGE = _GATEWAY / "team_channels"
 TAG = uuid.uuid4().hex[:8]
 SALES = f"sales{TAG}"
 OPS = f"ops{TAG}"
@@ -244,82 +239,6 @@ async def test_dw7_the_guard_refuses_aggregate_and_note_search() -> None:
 
         await refuse.process(call, _never)
         assert call.result == f"{CHANNEL_REFUSAL} Tool: {name}."
-
-
-def _names(path: Path) -> set[str]:
-    """Each name that the code of *path* uses: names, attributes, imports
-    and string constants that are not docstrings."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    docs = {
-        id(node.body[0].value) for node in ast.walk(tree)
-        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        and node.body and isinstance(node.body[0], ast.Expr)
-        and isinstance(node.body[0].value, ast.Constant)
-    }
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            out.add(node.id)
-        elif isinstance(node, ast.Attribute):
-            out.add(node.attr)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            out.update(a.name.rsplit(".", 1)[-1] for a in node.names)
-            if isinstance(node, ast.ImportFrom) and node.module:
-                out.add(node.module)
-        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
-              and id(node) not in docs):
-            out.add(node.value)
-    return out
-
-
-def test_dw13_the_package_never_names_resolve_session_access() -> None:
-    """Done-when 13 (D-CHT-2): no module of ``gateway/team_channels/``
-    names ``resolve_session_access`` in code."""
-    files = sorted(_PACKAGE.glob("*.py"))
-    assert {p.name for p in files} >= {"read_scope.py", "run_tools.py", "send_check.py",
-                                       "adapters.py", "group_read.py"}
-    for path in files:
-        assert "resolve_session_access" not in _names(path), path.name
-
-
-def test_dw10_the_run_module_reads_no_thread_memory_or_mail() -> None:
-    """Done-when 10 (structure): the run module and the read rule import no
-    chat store, no memory and no mail, and name no chat table."""
-    for name in ("run_tools.py", "read_scope.py", "send_check.py", "adapters.py"):
-        used = _names(_PACKAGE / name)
-        for word in ("gateway.routes.chat", "gateway.chat_fold", "bot_run",
-                     "acb_memory", "memory_tools", "email_chat_context"):
-            assert word not in used, (name, word)
-        src = (_PACKAGE / name).read_text(encoding="utf-8").lower()
-        assert "chat_messages" not in src and "chat_sessions" not in src
-
-
-def test_dw6_no_code_calls_deliver_but_send_to_channel() -> None:
-    """Done-when 6 (structure): the one call of ``deliver_checked`` in the gateway
-    is in ``send_to_channel``, after its call of ``send_check``. Only
-    ``send_check.py`` names the seal."""
-    calls: list[tuple[str, str]] = []
-    for path in sorted(_GATEWAY.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for fn in ast.walk(tree):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for node in ast.walk(fn):
-                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                        and node.func.attr == "deliver_checked"):
-                    calls.append((path.relative_to(_GATEWAY).as_posix(), fn.name))
-        if path.name != "send_check.py":
-            assert "_SEAL" not in _names(path), path
-    assert calls == [("team_channels/adapters.py", "send_to_channel")]
-    tree = ast.parse((_PACKAGE / "adapters.py").read_text(encoding="utf-8"))
-    fn = next(n for n in ast.walk(tree)
-              if isinstance(n, ast.AsyncFunctionDef) and n.name == "send_to_channel")
-    lines = {}
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Call):
-            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-            lines.setdefault(name, node.lineno)
-    assert lines["send_check"] < lines["deliver_checked"]
 
 
 def test_dw6_only_the_send_check_makes_a_checked_message() -> None:

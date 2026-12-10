@@ -206,6 +206,7 @@
       "tests/unit/test_studio_skill_tests_route.py",
       "tests/unit/test_subdomain_host_vocabulary.py",
       "tests/unit/test_team_channel_readback.py",
+      "tests/unit/test_team_channel_structure.py",
       "tests/unit/test_tenancy_boundary.py",
       "tests/unit/test_tenancy_insert_fence.py",
       "tests/unit/test_tenant_coverage.py",
