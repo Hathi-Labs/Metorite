@@ -268,6 +268,7 @@ _READERS = {
     "AGENT_BULK_RELEASE_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),
+    "AGENT_CHAT_START_ORGS": ("acb_common.agent_chat_start_flag", "agent_chat_start_on"),
     "AGENT_PERSON_REVIEW_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_person_review_allowed",
     ),
@@ -290,6 +291,7 @@ _READERS = {
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
     "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),
+    "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),

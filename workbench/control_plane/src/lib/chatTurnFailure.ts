@@ -19,7 +19,7 @@ import {
   runErrorView,
   type RunErrorView,
 } from "@/lib/runErrors";
-import { nanoid } from "@/lib/chatStream";
+import { applyStreamEvent, nanoid } from "@/lib/chatStream";
 import { SAVED_FAILURE_CODES, failedMarker } from "@/lib/chatRunFailed";
 import { isSessionRefusal, isSessionRefusalText } from "@/lib/sessions";
 
@@ -118,11 +118,21 @@ export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error
     return "capped";
   }
   const cardId = SAVED_FAILURE_CODES.has(view.code) ? t.assistantId : nanoid();
+  // RUN-CEIL-1 (task 4718): an answer that used its credits keeps its reply,
+  // which the server saved too. Every other failure takes the reply away, and
+  // so does a reply that holds nothing: no empty bubble stays.
+  const settled = (m: ChatMessage): ChatMessage[] => {
+    if (m.id !== t.assistantId) return [m];
+    const holds = m.content.trim() !== "" || (m.toolEvents?.length ?? 0) > 0;
+    return view.code === "answer_cap" && holds
+      ? [applyStreamEvent(m, { type: "done" }, { foldedAnswerIdx: -1 })]
+      : [];
+  };
   setSessionState(t.threadId, (prev) => ({
     ...prev,
     error: t.rawErr,
     messages: prev.messages
-      .filter((m) => m.id !== t.assistantId)
+      .flatMap(settled)
       .concat({
         // A failure that is saved (AO-3b) keeps the id of the saved reply, so
         // a poll that merges the saved row by id adds no second card.
@@ -145,6 +155,30 @@ export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error
     }, wait);
   }
   return "error";
+}
+
+/**
+ * A joined run that used the credits of one answer (RUN-CEIL-1, task 4718).
+ *
+ * The re-attach loop reads the failure as a replayed frame, and the live loop
+ * never sees it. So a member who reloaded, or who opened the chat on another
+ * device, gets the same notice with Continue here. The caller commits the
+ * replay first, because the reply stays above the notice. A second replay of
+ * the same run adds no second notice. False for every other failure.
+ */
+export function settleReplayedCap(
+  threadId: string,
+  assistantId: string,
+  evt: { code?: unknown; ref?: unknown; content?: unknown },
+): boolean {
+  if (evt.code !== "answer_cap") return false;
+  if (!getSessionState(threadId).messages.some((m) => m.turnReplyId === assistantId)) {
+    settleFailedTurn({
+      threadId, userMsgId: "", assistantId, content: "", rawErr: String(evt.content ?? ""),
+      status: null, code: evt.code, ref: typeof evt.ref === "string" ? evt.ref : null,
+    });
+  }
+  return true;
 }
 
 // ── Refused requests (task 5635, incident 2026-12-08) ──────────────────────

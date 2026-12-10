@@ -886,6 +886,35 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # FORGE-W4 (metorite_forge.md §11.5): the coding agents of the member. A pack
+    # of its own, so no line of `projects-waiting` changes for an organization
+    # with the flag off. `tool_packs.AGENTS_PACK` hides it there.
+    "projects-agents": {
+        "label": "Coding agents",
+        "summary": (
+            "Start a coding agent on a machine of the member, see the agents "
+            "that work, and stop one."
+        ),
+        "description": (
+            "A tool pack: the Projects Assistant's own tools to start a coding "
+            "agent on a machine of the member, to list the machines and the "
+            "agent sessions, and to stop a session. Each start and each stop "
+            "asks the member first. The pack is hidden until the organization "
+            "is on AGENT_CHAT_START_ORGS. "
+            "A run loads a pack only where tool packs are on, so until then "
+            "this switch has no effect."
+        ),
+        "tools": (
+            "agent_places",
+            "agent_sessions",
+            "start_agent",
+            "stop_agent",
+        ),
+        "owner": "projects-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # CAL-1a (task 1675): the day planner, for the main chat. The tools are
     # the My Tasks planner and calendar settings tools (skill_my_tasks.core). The Projects assistant
     # builds them in `_agent_tools()` only, so the specialist's own tool list and
