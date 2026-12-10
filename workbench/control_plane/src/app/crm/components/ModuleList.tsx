@@ -16,7 +16,7 @@
  * list, and an answer for an older view is dropped.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { recountAfterListRead, type ChipCount } from "@/lib/savedViews/counts";
 import * as api from "../lib/api";
 import { CrmError } from "../lib/api";
@@ -210,6 +210,7 @@ export default function ModuleList({
   const board = own && layout === "board";
   // A card moved: read the cards again, so the lanes agree with the server.
   const [moved, setMoved] = useState(0);
+  const onMoved = useCallback(() => setMoved((n) => n + 1), []);
   const list = useModuleList(module, view, reloadToken + moved, own, board);
   const owners = useOwners(true);
   const [choosing, setChoosing] = useState(false);
@@ -276,7 +277,7 @@ export default function ModuleList({
             records={list.records}
             total={list.total}
             stages={stages}
-            onMoved={() => setMoved((n) => n + 1)}
+            onMoved={onMoved}
             onOpen={onOpen}
           />
         )

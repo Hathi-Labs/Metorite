@@ -14,7 +14,7 @@
  * Board settles. A click on a card title opens the record in the side card.
  */
 
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 
 import StudioBoard from "@/components/studio/StudioBoard";
 import { withMeta, type StudioDataDoor } from "@/lib/studio/dataDoor";
@@ -36,25 +36,19 @@ export default function OwnModuleBoard({
   /** All the records of the module that match, for the line "Showing the first N of M". */
   total: number;
   stages: readonly string[];
-  /** A move was kept. The page reads the rows again. */
+  /** A move was kept. The caller reads the rows again. It must keep its identity: the door is made from it. */
   onMoved: () => void;
   onOpen: (id: string) => void;
 }) {
-  // The door must keep its identity, because the mover of the Board is made from it. So the door
-  // calls this holder, and an effect points the holder at the newest `onMoved`.
-  const holder = useMemo(() => ({ moved: () => undefined as void }), []);
-  useEffect(() => {
-    holder.moved = onMoved;
-  }, [holder, onMoved]);
   const door = useMemo<StudioDataDoor>(
     () =>
       moveDoor({
         module,
         patch: api.patchModuleRecord,
-        onMoved: () => holder.moved(),
+        onMoved,
         words: (err) => (err instanceof CrmError ? err.message : "The card did not move. Try again."),
       }),
-    [module, holder],
+    [module, onMoved],
   );
   const data = useMemo(() => boardData(stages, `?mrec=${module}:`), [stages, module]);
   const rows = useMemo(() => withMeta(records.map(boardRow), { total }), [records, total]);
