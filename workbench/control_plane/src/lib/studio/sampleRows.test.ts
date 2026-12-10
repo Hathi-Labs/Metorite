@@ -303,3 +303,20 @@ describe("off the code-first fact, the rows and the doors are main's", () => {
     expect((await door.run("object:job.create", { data: { title: "Wrapped" } })).ok).toBe(true);
   });
 });
+
+// STU-FILE Q8 (task 5776). No sample row of the frame holds a file value: a fake id names no file, and a screen
+// would show it as a file. Mutation (2026-12-09): give `one()` its fake UUID back -> this test turns red.
+describe("a sample row holds no file (STU-FILE Q8)", () => {
+  it("gives a file field null, and a many file field an empty list", () => {
+    const rows = sampleRowsFor([
+      { key: "title", type: "text", label: "Title", required: true },
+      { key: "receipt", type: "file", label: "Receipt", required: true },
+      { key: "photos", type: "file", label: "Photos", many: true },
+    ], 5, { codeFirst: true });
+    expect(rows).toHaveLength(5);
+    for (const row of rows) {
+      expect(row.receipt).toBeNull();
+      expect(row.photos).toEqual([]);
+    }
+  });
+});
