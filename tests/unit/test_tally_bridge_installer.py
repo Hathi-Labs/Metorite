@@ -329,6 +329,22 @@ def test_the_folder_is_safe_before_any_file_or_run_step():
     assert '#define OldDirName "Tally Bridge"' in ISS
 
 
+def test_an_upgrade_keeps_the_old_folder_while_the_service_runs_from_it():
+    """CONN-9b (task 5856): Inno ignores a failed [Run] step. When the service
+    install step fails, ImagePath still names the old folder. So the setup
+    deletes the old folder only when ImagePath names a file of {app} and not
+    of the old folder. A failed read keeps the folder."""
+    guard = _pascal("function ServiceUsesNewDir(Old: String): Boolean;")
+    assert "Result := RegQueryStringValue(HKLM, ServiceKey, 'ImagePath', Image)" in guard
+    assert "and (Pos(Lowercase(ExpandConstant('{app}') + '\\'), Lowercase(Image)) > 0)" in guard
+    assert "and (Pos(Lowercase(Old + '\\'), Lowercase(Image)) = 0);" in guard
+    step = _pascal("procedure CurStepChanged(CurStep: TSetupStep);")
+    head = step.split("DelTree(Old, True, True, True);")[0]
+    assert "and ServiceUsesNewDir(Old) then" in head
+    # The guard is the only way in: DelTree of Old appears once, after it.
+    assert step.count("DelTree(") == 1
+
+
 def test_an_upgrade_stops_the_service_only_after_the_folder_is_safe():
     prep = _pascal("function PrepareToInstall(var NeedsRestart: Boolean): String;")
     assert "WasInstalled := RegKeyExists(HKLM, ServiceKey);" in prep

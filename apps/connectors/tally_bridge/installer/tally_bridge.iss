@@ -217,8 +217,18 @@ begin
 end;
 
 // CONN-9b: an upgrade over a build that installed to "Tally Bridge" leaves that
-// folder behind. The service points at the new folder after the [Run] steps, so
-// nothing runs from the old one, and the setup removes it when it is done.
+// folder behind. Inno ignores a failed [Run] step, so the setup removes the old
+// folder only when the service runs a file of the new folder. Otherwise it
+// keeps the folder, and a later setup removes it.
+function ServiceUsesNewDir(Old: String): Boolean;
+var
+  Image: String;
+begin
+  Result := RegQueryStringValue(HKLM, ServiceKey, 'ImagePath', Image)
+    and (Pos(Lowercase(ExpandConstant('{app}') + '\'), Lowercase(Image)) > 0)
+    and (Pos(Lowercase(Old + '\'), Lowercase(Image)) = 0);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Old: String;
@@ -226,7 +236,8 @@ begin
   if CurStep = ssDone then
   begin
     Old := ExpandConstant('{autopf}\{#OldDirName}');
-    if DirExists(Old) and (CompareText(Old, ExpandConstant('{app}')) <> 0) then
+    if DirExists(Old) and (CompareText(Old, ExpandConstant('{app}')) <> 0)
+      and ServiceUsesNewDir(Old) then
       DelTree(Old, True, True, True);
   end;
 end;

@@ -280,8 +280,6 @@ try {
     Test-Pipe
     Test-Names
     if ($ShotDir) { Test-Window }
-    # A failed upgrade can leave an uninstaller in both folders, so the
-    # cleanup below runs each one that it finds.
 } finally {
     $unins = @(@($appDir, $oldDir) | ForEach-Object { Join-Path $_ "unins000.exe" } | Where-Object { Test-Path $_ })
     foreach ($u in $unins) {
