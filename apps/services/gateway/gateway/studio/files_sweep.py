@@ -33,22 +33,26 @@ dangerous read. A restore of an older night, or a ``pg_restore`` that fails on
 that gap then looks like an orphan. So an orphan goes only when nothing points
 at a restore. The sweep keeps it in three cases:
 
-* **unseen.** The database remembers no upload of the org near the time of the
-  object (:data:`TRACE_BEFORE`, :data:`TRACE_AFTER`). Each upload leaves an
-  audit row, and no cascade deletes one. So such an object is newer than a
-  restored database, which is the exact mark of a restore.
 * **no_row_left.** No row of the org names any listed key.
 * **too_many.** More than :data:`MAX_ORPHANS` keys have no row, and they are
   more than :data:`MAX_ORPHAN_SHARE` of the list.
+* **unseen.** The database remembers no upload of the org near the time of the
+  object (:data:`TRACE_BEFORE`, :data:`TRACE_AFTER`). Each upload leaves an
+  audit row, and no cascade deletes one. So such an object is newer than a
+  restored database, which is the mark of a restore.
 
-A key that the sweep keeps stays kept for :data:`KEPT_AGE`, also when the org
-uploads new files, because a new upload does not bring the old rows back. Each
-tick writes ``studio.files_sweep.kept`` at the level error, with the counts and
-what to do. After that time the key goes when still no row names it.
+The first two are :func:`brake`. While it holds, NO orphan of the org goes, whatever
+its age. A key that the sweep keeps stays kept for :data:`KEPT_AGE`, also when
+the org uploads new files, because a new upload does not bring the old rows
+back. After that time it goes only at a tick where the brake is clear. Each tick
+writes ``studio.files_sweep.kept`` at the level error, with the counts and what
+to do. A person lets the keys of a real bulk delete go
+(``backup_and_restore.md`` section 3b).
 
 **The brake never stops a key that the sweep chose itself.** The key of a row of
-step 1 or 2, and the key of an earlier choice, is in an audit row. So a delete
-that failed is tried again, and a removed file goes at the next tick (Q3).
+step 1 or 2, and the key of an earlier choice, is in an :data:`OP_DELETE` audit
+row. So a delete that failed is tried again, and a removed file goes at the next
+tick (Q3). A key that a row names never goes, whatever an audit row says.
 
 **The audit rows.** ``app_audit`` holds the keys of each choice, so a person can
 choose what to bring back from the nightly copy of the bucket. A key is random
@@ -138,13 +142,14 @@ MAX_ORPHAN_SHARE = 0.10
 #: The database remembers an upload when one of its times is in this window of
 #: the time of the object. The route writes its audit row seconds after the put.
 #: A member who meets a crash sends the file again within minutes. The first
-#: number is the clock skew that the sweep accepts. A restore takes longer than
-#: the second one, so an upload after it never explains an object before it.
+#: number is the clock skew that the sweep accepts. ⚠️ The limit of the window: an
+#: upload of the org within 15 minutes after a lost file, or 5 minutes before it,
+#: explains that file too.
 TRACE_BEFORE = MAX_CLOCK_SKEW
 TRACE_AFTER = timedelta(minutes=15)
 
-#: How long the sweep keeps a key after the brake. The box keeps 14 nights of
-#: backups, so a person has two times that to bring the rows back.
+#: How long the sweep keeps a key at least. The box keeps 14 nights of backups,
+#: so a person has two times that to bring the rows back.
 KEPT_AGE = timedelta(days=30)
 
 #: The audit rows that a tick reads back. It is longer than :data:`KEPT_AGE`.
@@ -163,9 +168,8 @@ UNSEEN, NO_ROW_LEFT, TOO_MANY, WAITING = "unseen", "no_row_left", "too_many", "w
 #: What a person does about kept keys. The error line of the sweep holds it.
 KEPT_TEXT = (
     "Was this database restored, or did it lose rows? Then set STUDIO_FILE_SWEEP_ENABLED=false, "
-    "restart the gateway, and bring the rows back. Did the members delete these files? Then do "
-    f"nothing: the sweep deletes them {KEPT_AGE.days} days after it first kept them. See "
-    "backup_and_restore.md section 3b.")
+    "restart the gateway, and bring the rows back. Did the members delete these files? Then let "
+    "them go. backup_and_restore.md section 3b holds both.")
 
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
@@ -326,17 +330,19 @@ async def _choose(org: str, listed: list[object_store.ListedKey], now: datetime)
         for at in range(0, len(names), files_store.MAX_KEYS_PER_READ):
             held |= await files_store.held_keys(
                 db, names[at:at + files_store.MAX_KEYS_PER_READ])
-        mine = {key for key in names if key not in held
-                and (key in chosen or (key in kept and kept[key] < now - KEPT_AGE))}
+        mine = {key for key in names if key in chosen and key not in held}
         orphans = {key: put for key, put in old.items() if key not in held and key not in mine}
         fresh = {key: put for key, put in orphans.items() if key not in kept}
         reason = brake(len(old), len(held), len(orphans))
         hold = set(fresh) if reason else await _unseen(db, fresh)
-        go = sorted(mine | (set(fresh) - hold))
+        # The brake is clear: the fresh orphans that the database explains, and
+        # the kept ones whose time is over.
+        new = [] if reason else sorted(
+            key for key in orphans
+            if (key not in hold if key in fresh else kept[key] < now - KEPT_AGE))
         await _audit(db, OP_KEEP, sorted(hold), kept=len(hold))
-        new = [key for key in go if key not in chosen]
         await _audit(db, OP_DELETE, new, orphans=len(new))
-    return Choice(go=go, kept=len(orphans) - len(set(fresh) - hold), listed=len(old),
+    return Choice(go=sorted(mine) + new, kept=len(orphans) - len(new), listed=len(old),
                   held=len(held), reason=reason or (UNSEEN if hold else WAITING))
 
 

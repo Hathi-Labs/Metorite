@@ -597,27 +597,70 @@ def test_r8_a_removed_file_goes_also_when_it_was_the_last_one(world, bucket, mon
     assert bucket.deleted == [key] and _sweeps(world, world.a) == [key]
 
 
+def _age(world: Any, days: int) -> None:
+    """Make each audit row of the sweep *days* old."""
+    _admin(world, "UPDATE app_audit SET at = now() - make_interval(days => :d) "
+                  "WHERE app_id = CAST(:n AS uuid)", d=days, n=sweep.NO_APP)
+
+
 @r8
 def test_r8_a_kept_key_goes_after_30_days_and_a_key_whose_row_came_back_never(
         world, bucket, monkeypatch):
-    """A person has 30 days. The rows of one file come back from the dump, so the
-    sweep keeps it for good. Nobody claims the other one, so it goes."""
-    _, back = _staged(world, bucket)
-    _, gone = _staged(world, bucket)
-    _lose_rows(world, back, gone)
+    """The crash orphan: a put whose row never committed, with no upload near it. It
+    waits 30 days and then goes. A key whose row comes back from the dump stays
+    for good."""
+    _staged(world, bucket)
+    crash = _put(world, bucket, world.a, _ago(hours=9), trace=False)
+    back = _put(world, bucket, world.a, _ago(hours=9), trace=False)
     assert _tick(world, monkeypatch).kept == 2
-
-    def age(days: int) -> None:
-        _admin(world, "UPDATE app_audit SET at = now() - make_interval(days => :d) "
-                      "WHERE app_id = CAST(:n AS uuid)", d=days, n=sweep.NO_APP)
-
-    age(29)
+    _age(world, 29)
     assert _tick(world, monkeypatch).kept == 2 and bucket.deleted == []
     _run(world, lambda: _stage(world.a, OWEN, world.pid, world.inv, object_key=back))
-    age(31)
+    _age(world, 31)
     result = _tick(world, monkeypatch)
     assert (result.objects, result.kept) == (1, 0)
-    assert bucket.deleted == [gone] and set(bucket.objects) == {back}
+    assert bucket.deleted == [crash] and back in bucket.objects
+
+
+@r8
+@pytest.mark.parametrize("new_files", [0, 1])
+def test_r8_a_lost_table_deletes_no_live_file_on_any_day(
+        world, bucket, monkeypatch, logs, new_files):
+    """Nobody brings the rows back. The age of a kept key is no reason to delete it
+    while the brake holds: with no row left, and with one new file beside 21 lost
+    ones. Mutation: let an aged key pass the brake, and day 31 deletes each file."""
+    lost = {_put(world, bucket, world.a) for _ in range(sweep.MAX_ORPHANS + 1)}
+    for _ in range(new_files):
+        _staged(world, bucket)
+    for days in (0, 31, 45, 61):
+        _age(world, days)
+        result = _tick(world, monkeypatch)
+        assert (result.objects, result.kept) == (0, len(lost)), days
+        want = "too_many" if new_files else "no_row_left"
+        assert _errors(logs)[-1][1]["reason"] == want
+    assert bucket.deleted == [] and lost <= set(bucket.objects)
+
+
+@r8
+def test_r8_a_person_lets_the_keys_of_a_real_bulk_delete_go(world, bucket, monkeypatch):
+    """The SQL of ``backup_and_restore.md`` section 3b, as the runbook prints it.
+    The next tick deletes the kept keys, and it never deletes a key that a row
+    names. Mutation: drop the ``held`` test of a chosen key, and the named one
+    goes too."""
+    gone, named = _put(world, bucket, world.a), _put(world, bucket, world.a)
+    assert _tick(world, monkeypatch).kept == 2
+    _run(world, lambda: _stage(world.a, OWEN, world.pid, world.inv, object_key=named))
+    book = (_ROOT / "project-docs/specs/backup_and_restore.md").read_text(encoding="utf-8")
+    start = book.index("INSERT INTO app_audit")
+    sql = book[start:book.index("```", start)].replace("<org>", world.a).replace(
+        "<your address>", "ops@example.test")
+    _admin(world, sql.rstrip().rstrip(";"))
+    result = _tick(world, monkeypatch)
+    assert (result.objects, result.kept) == (1, 0)
+    assert bucket.deleted == [gone] and set(bucket.objects) == {named}
+    who = _admin(world, "SELECT user_email FROM app_audit WHERE app_id = CAST(:n AS uuid) "
+                        "AND user_email <> :a", n=sweep.NO_APP, a=sweep.ACTOR)
+    assert who == [("ops@example.test",)]
 
 
 @r8

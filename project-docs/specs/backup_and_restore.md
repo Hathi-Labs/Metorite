@@ -263,10 +263,31 @@ orphan in three cases:
 - More than 20 keys of the org have no row, and they are more than a tenth of
   its files.
 
-The sweep keeps such a key for 30 days. Each day it writes the error line
-`studio.files_sweep.kept` with the org, the counts and what to do. The brake
-cannot see a restore that lost 20 rows or fewer of an org, when the upload
-audit of those files is still there. So the rule above still binds.
+Each day the sweep writes the error line `studio.files_sweep.kept` with the org,
+the counts and what to do. While the second or the third mark holds, no orphan
+of the org goes, however old it is. A key with the first mark only goes after
+30 days.
+
+⚠️ **The brake has two blind spots, so the rule above still binds.**
+
+- A restore that lost 20 rows or fewer of an org, when the upload audit of those
+  files is still there. An example is one table that you copy back.
+- A lost file that has another upload of the org near it: up to 15 minutes after
+  it, or 5 minutes before it.
+
+**To let the kept keys of a real bulk delete go,** name them as chosen. The next
+tick deletes them. It still deletes no key that a row names. Put your own
+address in the row:
+
+```sql
+INSERT INTO app_audit (organization_id, app_id, user_email, kind, detail)
+SELECT organization_id, app_id, '<your address>', 'action',
+       jsonb_set(detail, '{op}', '"files_sweep"')
+  FROM app_audit
+ WHERE app_id = '00000000-0000-0000-0000-000000000000'
+   AND organization_id = '<org>'
+   AND detail->>'op' = 'files_sweep_kept';
+```
 
 **To bring a deleted file back,** read which keys the sweep deleted. Each choice
 is an `app_audit` row of the org:

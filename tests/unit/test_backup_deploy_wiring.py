@@ -365,7 +365,9 @@ def test_the_restore_runbook_holds_the_rule_of_the_file_sweep() -> None:
     section = " ".join(text[start:text.index("## 4. ", start)].split())
     for words in ("STUDIO_FILE_SWEEP_ENABLED=false", "restore_db.sh", "point-in-time",
                   f"More than {files_sweep.MAX_ORPHANS} keys", "a tenth of its files",
-                  f"for {files_sweep.KEPT_AGE.days} days", "`studio.files_sweep.kept`",
+                  f"after {files_sweep.KEPT_AGE.days} days", "`studio.files_sweep.kept`",
+                  f"up to {int(files_sweep.TRACE_AFTER.total_seconds() // 60)} minutes after",
+                  f"or {int(files_sweep.TRACE_BEFORE.total_seconds() // 60)} minutes before",
                   files_sweep.NO_APP, f"'{files_sweep.OP_DELETE}', '{files_sweep.OP_KEEP}'"):
         assert words in section, words
     assert files_sweep.MAX_ORPHAN_SHARE == 0.10

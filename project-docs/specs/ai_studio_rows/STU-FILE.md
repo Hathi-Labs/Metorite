@@ -322,8 +322,8 @@ A refusal names the limit and the next step. The org total answers 429 `storage_
 |---|---|---|
 | A write replaces or clears the file | The release of Q3 sets `released_at`. The sweep deletes the row | The next sweep |
 | A render replaces the file | `drop_replaced` (D13c-3) | A render row holds no object |
-| A record is deleted | The foreign key cascades | The next sweep |
-| A package is deleted | The foreign key cascades | The next sweep |
+| A record is deleted | The foreign key cascades | The next sweep, when the brake is clear |
+| A package is deleted | The foreign key cascades | The next sweep, when the brake is clear. The last files of an org, or a bulk delete past the two numbers, wait for a person |
 | Nobody saves an upload | The sweep deletes the staged row after 48 hours | The next sweep |
 | A row never committed after the put | None | The next sweep, after one hour. With no other upload near that time, after 30 days (the brake) |
 | A member is purged | The rows stay with the records (FO-11) | Stays |
@@ -337,7 +337,8 @@ A refusal names the limit and the next step. The org total answers 429 `storage_
   3. The new seam call `object_store.list_keys(UPLOAD_SLUG, organization_id=org)` lists the keys under `<org>/studio-files/`. The prefix comes from the tenant check of the seam, never from text of the caller.
   4. For each key older than one hour, `files_store.held_keys` reads which keys a row holds, 1000 in one statement. `object_store.delete` deletes the other keys.
 - **The brake.** An org whose database lost rows must lose no live file (review of slice 5, 2026-12-10). The sweep keeps an orphan in three cases. The database remembers no upload near the time of the object. Or no row of the org names any key. Or more than 20 keys have no row, and they are more than a tenth of the list.
-- A kept key stays for 30 days, and each tick writes `studio.files_sweep.kept` at the level error, with the org id, the counts and what to do. The brake never stops a key whose row the sweep deleted itself.
+- While no row names any key, or past the two numbers, no orphan of that org goes, however old it is. A person lets the keys of a real bulk delete go (`backup_and_restore.md` section 3b). A key that only lacks an upload near its time goes after 30 days.
+- Each tick with a kept key writes `studio.files_sweep.kept` at the level error, with the org id, the counts and what to do. The brake never stops a key whose row the sweep deleted itself.
 - **The audit.** Each choice writes one `app_audit` row with the random part of the keys. It commits before the first delete.
 - A failed list writes `studio.files_sweep.list_failed` at the level error, with the org id and the error type. That org then gets no delete of an object in this tick. A failed list never reads as a list with no keys.
 - A failed delete writes an error line too, and the next tick tries again.
@@ -520,7 +521,7 @@ Gate: AGENT-SAFE. The start switch `STUDIO_FILE_SWEEP_ENABLED` ships off. Its fl
 - ⚠️ **The database and the bucket of a box must be a pair.** The sweep deletes each object that its own database does not name. So `staging_refresh.sh` and `dev_up.sh` hold `STUDIO_FILE_SWEEP_ENABLED` off.
 - ⚠️ **Switch the sweep off before a restore.** `backup_and_restore.md` section 3b holds the runbook, and `restore_db.sh` prints it. The brake of Q9 is the second line of defence. It cannot see a restore that lost 20 rows or fewer of an org, when the audit rows of their uploads are still there.
 - **The mark of a restore is per object.** A check of the newest row against the newest object opens again at the first upload after the restore. So the sweep compares each orphan with the upload times near it.
-- **The first keep is the latch.** A new upload after a restore makes the counts look normal again. So a kept key stays kept for 30 days, whatever the counts say.
+- **The first keep is the latch.** A new upload after a restore makes the counts look normal again. So a kept key stays kept for 30 days at least, whatever the counts say.
 
 - **Files.** `acb_common/object_store.py` (`list_keys`, for the s3 and gcs backends), `gateway/studio/files_sweep.py`, `gateway/main.py` (start and stop) and `test_db_engine_seam.py` (the discovery site). The list case of the MT-1g-2 row in `saas_multitenancy.md` is already written, in round 2 of this design.
 - **Done when.**
