@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-10 (`origin/main` at `3ebf0e8883`).** This is the spec of epic 5929. **FORGE-W3 (task 5992) is built on branch `forgew3-mt-590c596c` (draft pull request, 2026-12-10): `agent_places.py`, `place` on the connections list, the dialog, the session label and the two watcher prompts. Not merged.** FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-10 (`origin/main` at `3ebf0e8883`).** This is the spec of epic 5929. **FORGE-W3 (task 5992) is built on branch `forgew3-mt-590c596c` (draft pull request, 2026-12-10): `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts. Not merged.** FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **The owner approved the shape on 2026-12-10.** The source is the product page `docs/forge/index.html` in claude-hub pull request 14. The words are the owner's, so they sit in a block that the linter does not read.
 
@@ -595,7 +595,7 @@ The name of the machine shows in the line only when the person has two or more.
 | `name` | At most 60 characters. A box token: the name that the member gave it. An editor sign-in: "Claude Code on Ingenuity", when its runs of the last 30 days name one machine. Else "Claude Code, signed in 21 Nov 2026" |
 | `detail` | "Server", "Computer" or "Cloud", then the agent: "Server, Claude Code". Null when nothing is known |
 | `starts` | `now`, `when_open` or `offline` |
-| `starts_text` | "Starts right away", "Starts when you open it", or "Not connected since 8 Dec" |
+| `starts_text` | "Starts right away", "Waits until you open it", or "Not connected since 8 Dec" |
 | `offer` | False hides the row from a start. The row stays in Integrations |
 | `order` | The place in the list: `now` first, then `when_open`, then `offline`. Inside each, the newest use first |
 
@@ -603,7 +603,8 @@ The name of the machine shows in the line only when the person has two or more.
 - `offer` is false for a sign-in that may not write to Projects, for a box that never called, for an editor sign-in with no use for 14 days, and for the older one of two rows with the same name.
 - **A name opens nothing.** The route picks by `connection_id` only, because a machine name is the claim of an agent.
 - **A press starts only where its row says.** A press on an editor sign-in waits for that editor. The watcher of metorite-home leaves it alone, and it keeps its rule for an answered run.
-- **A session has the name of its task.** A start by a member stores `#5990 Fix the invoice total` as the label of the run, cut to 40 characters. A claim with no label keeps it. A label that the agent sends replaces it. The prompts of the two watchers say to send none.
+- **A session has the name of its task, worked out on the read.** The Agents map shows the label that the agent gave, else `#5990 Fix the invoice total` of the task of its newest run, cut to 40 characters at a word. The name is never stored, because the claim gate reads the label as a key. A start by a member stores no label. The one function is `agent_places.session_name`. No SQL key, gate, route or lane reads it. On the card of the task, the panel shows the client and the machine, because the title is already there. Fence: `test_claim_gate_r8.py` (a session that a member started).
+- **An editor sign-in that names no machine is not offered** when at least one other row is offered. Else the member would see rows that differ only by a date. When it is the only kind of row, they all stay.
 
 ### 11.5 The chat (FORGE-W4)
 

@@ -999,24 +999,6 @@ def clean_agent_label(value: str | None) -> str | None:
     return _clean_name(value, AGENT_LABEL_MAX)
 
 
-def task_session_label(number: Any, title: Any) -> str | None:
-    """FORGE-W3 (``metorite_forge.md`` §11.4). The label of a session that a
-    MEMBER starts: ``#5990 Fix the invoice total``, cleaned as every label is
-    and cut at a word to :data:`AGENT_LABEL_MAX` characters. The title is
-    untrusted display text, as each label is on the wire. ``None`` when the
-    task has no number and no title. No gate reads it for a decision.
-    """
-    head = f"#{int(number)}" if isinstance(number, int) and not isinstance(number, bool) else ""
-    cleaned = _clean_name(f"{head} {title or ''}", 10_000)
-    if cleaned is None:
-        return None
-    if len(cleaned) <= AGENT_LABEL_MAX:
-        return cleaned
-    window = cleaned[: AGENT_LABEL_MAX + 1]
-    cut = window.rfind(" ")
-    return (window[:cut] if cut > len(head) else cleaned[:AGENT_LABEL_MAX]).rstrip(" ,.:;-") or None
-
-
 def _clean_name(value: str | None, cap: int) -> str | None:
     """The one clean of a name that an agent sends (SW-7b, SW-104). It lives
     in ``agent_oauth.clean_agent_name``, so the edge cleans a box name the
@@ -4134,10 +4116,7 @@ async def start_agent_run(
                 "by": via if via is not None else me,
                 "started": ts if via is not None else None,
                 "link": link, "ts": ts, "agent_ts": ts if via is not None else None,
-                "key": payload.idempotency_key, "sk": own_session,
-                # FORGE-W3: a session that a member starts has the name of its task.
-                "label": label if via is not None else task_session_label(
-                    getattr(task, "task_number", None), getattr(task, "title", None)),
+                "key": payload.idempotency_key, "sk": own_session, "label": label,
                 "own": own_connection, **_place_binds(place),
             })).fetchone()
             # A concurrent start won the open-run or the key index, or (task

@@ -66,29 +66,20 @@ _LABEL_SQL = "SELECT agent_label FROM pm_agent_runs WHERE id = CAST(:i AS uuid)"
 
 
 @_DB_GATE
-class TestTheLabelOnARealDatabase:
-    async def test_a_start_by_a_member_names_the_session_by_its_task(self, w):
+class TestAStartByAMemberStoresNoLabel:
+    async def test_the_label_stays_empty_because_the_claim_gate_reads_it_as_a_key(self, w):
         task = _seed_task(w.p, w.org, ALICE, n=95_001)
-        [t] = _rows(w.p, "SELECT task_number, title FROM pm_tasks WHERE id = CAST(:i AS uuid)", i=task)
         async with _session(w.p) as call:
             started = await call(w.person, "POST", f"/projects/tasks/{task}/agent-runs", {
                 "connection_id": w.conn, "body": "Do it", "idempotency_key": _key()})
             assert started.status_code == 201, started.text
-            run_id = started.json()["id"] if "id" in started.json() else started.json()["run"]["id"]
-            [row] = _rows(w.p, _LABEL_SQL, i=run_id)
-            assert row.agent_label.startswith(f"#{t.task_number}")
-            assert len(row.agent_label) <= 40
-            # A claim that sends no label keeps it.
-            session = _in_session(w.agent, _key())
-            claimed = await call(session, "POST", f"/projects/tasks/{task}/claim", None)
+            [row] = _rows(w.p, "SELECT id, agent_label FROM pm_agent_runs"
+                               " WHERE task_id = CAST(:t AS uuid)", t=task)
+            assert row.agent_label is None
+            claimed = await call(_in_session(w.agent, _key()), "POST",
+                                 f"/projects/tasks/{task}/claim", None)
             assert claimed.status_code == 200, claimed.text
-            assert claimed.json()["agent_run_id"] == run_id
-            assert _rows(w.p, _LABEL_SQL, i=run_id)[0].agent_label == row.agent_label
-            # A label that the agent sends replaces it.
-            again = await call(session, "POST", f"/projects/tasks/{task}/claim",
-                               {"agent_label": "lane-x"})
-            assert again.status_code == 200, again.text
-            assert _rows(w.p, _LABEL_SQL, i=run_id)[0].agent_label == "lane-x"
+        assert _rows(w.p, _LABEL_SQL, i=str(row.id))[0].agent_label is None
 
 
 @_DB_GATE

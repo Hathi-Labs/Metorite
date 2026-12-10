@@ -79,7 +79,7 @@ describe("the agents a member can ask", () => {
 
   it("offers the rows in the order of the server, and not a row it hides", () => {
     const place = (order: number, offer = true) => ({
-      name: `n${order}`, detail: null, starts: "when_open", starts_text: "Starts when you open it", offer, order,
+      name: `n${order}`, detail: null, starts: "when_open", starts_text: "Waits until you open it", offer, order,
     });
     const rows = [
       conn({ id: "late", place: place(2) }),

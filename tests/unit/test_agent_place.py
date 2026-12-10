@@ -62,7 +62,7 @@ def test_a_box_that_never_called_is_not_offered_and_a_read_only_one_neither():
 def test_an_editor_with_no_run_is_named_by_its_sign_in_date():
     p = places([Row("e", last_used_at=ago(days=1))])["e"]
     assert p["name"] == "Claude Code, signed in 21 Nov 2026"
-    assert p["starts"] == "when_open" and p["starts_text"] == "Starts when you open it"
+    assert p["starts"] == "when_open" and p["starts_text"] == "Waits until you open it"
     assert p["detail"] == "Claude Code" and p["offer"] is True
 
 
@@ -79,6 +79,24 @@ def test_an_editor_with_runs_on_one_machine_is_named_by_it():
 def test_two_machines_fall_back_to_the_date():
     uses = {"e": [ap.RunUse("A", None, ago(days=1)), ap.RunUse("B", None, ago(days=1))]}
     assert places([Row("e", last_used_at=ago(days=1))], uses)["e"]["name"].endswith("signed in 21 Nov 2026")
+
+
+def test_an_editor_with_no_machine_is_hidden_when_another_row_is_offered():
+    rows = [Row("a", last_used_at=ago(days=1)), Row("b", last_used_at=ago(days=2)),
+            box("live", "metorite-home", ago(seconds=5))]
+    p = places(rows)
+    assert (p["a"]["offer"], p["b"]["offer"], p["live"]["offer"]) == (False, False, True)
+
+
+def test_an_editor_with_a_machine_stays_beside_a_box():
+    uses = {"a": [ap.RunUse("Ingenuity", "computer", ago(days=1))]}
+    p = places([Row("a", last_used_at=ago(days=1)), box("live", "h", ago(seconds=5))], uses)
+    assert p["a"]["offer"] is True
+
+
+def test_editors_with_no_machine_stay_when_nothing_else_is_offered():
+    p = places([Row("a", last_used_at=ago(days=1))])
+    assert p["a"]["offer"] is True
 
 
 def test_an_editor_idle_for_14_days_is_not_offered():
@@ -101,7 +119,7 @@ def test_the_order_is_now_then_when_open_then_offline_newest_first():
         Row("ed", client_name="Cursor", last_used_at=ago(days=1)),
         box("live", "live-box", ago(seconds=10)),
     ]
-    p = places(rows)
+    p = places(rows, {"ed": [ap.RunUse("Mac", None, ago(days=1))]})
     ranked = sorted((k for k in p if p[k]["offer"]), key=lambda k: p[k]["order"])
     assert ranked == ["live", "ed", "off2", "off1"]
 
@@ -126,20 +144,27 @@ def test_the_uses_read_is_one_query_in_the_tenant_session():
     assert "GROUP BY" in sql
 
 
-class TestTheLabelOfAStartByAMember:
-    def test_it_is_the_number_and_the_title(self):
-        assert agent_runs.task_session_label(5990, "Fix the invoice total") == "#5990 Fix the invoice total"
+class TestTheSessionNameIsWorkedOutOnTheRead:
+    def test_the_label_of_the_agent_comes_first(self):
+        assert ap.session_name("backend-3", 5990, "Fix it") == "backend-3"
+
+    def test_else_the_number_and_the_title(self):
+        assert ap.session_name(None, 5990, "Fix the invoice total") == "#5990 Fix the invoice total"
 
     def test_it_is_cut_at_a_word_to_the_cap(self):
-        label = agent_runs.task_session_label(5990, "Fix the invoice total for every customer of the north")
-        assert len(label) <= agent_runs.AGENT_LABEL_MAX
-        assert label == "#5990 Fix the invoice total for every"
+        name = ap.session_name(None, 5990, "Fix the invoice total for every customer of the north")
+        assert name == "#5990 Fix the invoice total for every" and len(name) <= 40
 
-    def test_it_is_cleaned(self):
-        assert agent_runs.task_session_label(7, "a\x00b\n\tc​") == "#7 ab c"
-
-    def test_one_long_word_is_cut_hard(self):
-        assert len(agent_runs.task_session_label(1, "x" * 100)) == agent_runs.AGENT_LABEL_MAX
+    def test_it_is_cleaned_and_a_long_word_is_cut_hard(self):
+        assert ap.session_name(" ", 7, "a\x00b\n\tc\u200b") == "#7 ab c"
+        assert len(ap.session_name(None, 1, "x" * 100)) == 40
 
     def test_nothing_known_gives_none(self):
-        assert agent_runs.task_session_label(None, "  ") is None
+        assert ap.session_name(None, None, "  ") is None
+
+    def test_a_start_by_a_member_stores_no_label(self):
+        """The claim gate reads ``agent_label`` as a key, so a start never stores a name."""
+        import inspect
+
+        src = inspect.getsource(agent_runs.start_agent_run)
+        assert "session_name" not in src and "task_session_label" not in src
