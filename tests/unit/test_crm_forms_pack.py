@@ -12,7 +12,9 @@ Mutations this file catches (R7):
   -> ``test_the_list_of_production_turns_the_pack_on``;
 * a plain request that loads no pack, or an ordinary turn that does ->
   ``test_a_plain_request_loads_the_pack`` and ``test_an_ordinary_turn_does_not``;
-* the Forms tab with no pack -> ``test_the_forms_tab_loads_both_crm_packs``;
+* the Forms tab with no pack -> ``test_the_forms_tab_loads_the_pack``;
+* a mail word of a question ("a work email") that takes the form tools out, at
+  the base of production -> ``test_a_mail_word_never_takes_the_form_tools_out``;
 * a Studio turn that loads it and pushes a Studio pack out ->
   ``test_a_studio_turn_never_loads_it_by_words``;
 * a card for a draft in the main chat, or none for another write ->
@@ -62,8 +64,10 @@ from tests.unit.test_tool_packs_choice import (
 PRODUCTION = (
     "email,email-setup,crm-records,projects,projects-plan,projects-structure,"
     "projects-bulk,projects-reminders,studio,studio-repair,studio-code")
-#: The base of a real run with its specialists, in tools (OA-8f).
-BASE = 62
+#: The highest ``base_tools`` of ``executor.pack_plan`` on production on
+#: 2026-12-10 (69 and 71 over 19 turns), and the specialist tools in it.
+BASE = 71
+SPECIALISTS = {"email-assistant": 1, CRM: 1, "projects-assistant": 1}
 FORM = "crm-forms"
 
 
@@ -77,10 +81,11 @@ def production(monkeypatch: pytest.MonkeyPatch) -> frozenset[str]:
     return tp.packs_on(ORG)
 
 
-def _choose(words: str, allowed: frozenset[str], *, surface: str = "", **over: Any) -> tp.Choice:
-    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, over.pop("sticky", ()), words,
-                       True, surface=surface)
-    return tp.choose(turn, allowed=allowed, base_tools=BASE, **over)
+def _choose(words: str, allowed: frozenset[str], *, surface: str = "", turn: int = 1,
+            sticky: tuple[tp.Sticky, ...] = (), **over: Any) -> tp.Choice:
+    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), turn, sticky, words, True,
+                       surface=surface)
+    return tp.choose(turn, allowed=allowed, base_tools=BASE, specialists=SPECIALISTS, **over)
 
 
 # ── 1. The pack ─────────────────────────────────────────────────────────────
@@ -144,31 +149,73 @@ def test_an_ordinary_turn_does_not(words: str, production) -> None:
     assert FORM not in _choose(words, production).slugs, words
 
 
-def test_the_forms_tab_loads_both_crm_packs(production) -> None:
+def test_the_forms_tab_loads_the_pack(production) -> None:
     """The page sends the surface "crm-forms" from the Forms tab
     (``assistantFacts.ts``). "Add an optional phone question" needs no word of a
     form there. The rest of the CRM keeps its own pack and gets no form tool."""
     assert tp.clean_surface("crm-forms") == "crm-forms"
     on = _choose("add an optional phone question", production, surface="crm-forms")
-    assert on.slugs == ("crm-records", FORM)
-    assert BASE + sum(len(tp.PACKS[s].tools) for s in on.slugs) <= tp.MAX_REQUEST_TOOLS
+    assert on.slugs == (FORM,) and on.layers == {FORM: "surface"}
     assert _choose("who owns this deal?", production, surface="crm").slugs == ("crm-records",)
+
+
+#: Requests for a form that hold a word of another pack, as most forms do.
+MAIL_WORDS = (
+    "Make a quote form with name, work email and what do you need to print",
+    "make a contact form that asks for an email and a project",
+)
+
+
+@pytest.mark.parametrize("words", MAIL_WORDS)
+@pytest.mark.parametrize("surface", ["", "crm-forms"])
+def test_a_mail_word_never_takes_the_form_tools_out(
+    words: str, surface: str, production,
+) -> None:
+    """The word "email" loads the mail pack (31 tools), and at the base of
+    production the two packs are over the cap of 110. The form is the request, so
+    the mail pack leaves. Mutation: drop ``TURN_KEEPS`` -> the form tools leave,
+    and the chat cannot build the form that the member asked for -> red."""
+    both = BASE + len(tp.PACKS["email"].tools) + len(tp.PACKS[FORM].tools) - 2
+    assert both > tp.MAX_REQUEST_TOOLS, "non-vacuity: the two packs do not fit"
+    choice = _choose(words, production, surface=surface)
+    assert FORM in choice.slugs and "email" in choice.skipped, choice
+
+
+@pytest.mark.parametrize("surface", ["", "crm-forms"])
+def test_a_mail_word_in_the_next_turn_keeps_the_form_tools(surface: str, production) -> None:
+    """Turn 2 of the same chat. A sticky pack leaves before a new one, so the word
+    "email" would end the form work. Mutation: drop the sticky half of
+    ``_turn_kept`` -> red."""
+    used = tp.Sticky(slug=FORM, first=(1, 0), used=1)
+    choice = _choose("make the work email question required", production, surface=surface,
+                     sticky=(used,), turn=2)
+    assert FORM in choice.slugs and "email" in choice.skipped, choice
+
+
+def test_a_mail_turn_keeps_the_mail_tools(production) -> None:
+    """A plain word of a form is not enough to take the mail pack out. A form
+    pack that the chat did not use in its last turn leaves as each other one.
+    Mutation: keep the pack for each word -> red."""
+    choice = _choose("reply to the email about the contact form", production)
+    assert choice.slugs == ("email",) and choice.skipped == (FORM,)
+    old = tp.Sticky(slug=FORM, first=(1, 0), used=1)
+    choice = _choose("reply to the email from Ravi", production, sticky=(old,), turn=4)
+    assert choice.slugs == ("email",) and choice.evicted == (FORM,)
 
 
 def test_the_next_turn_keeps_the_pack(production) -> None:
     """The pack is sticky after its use, so a follow-up needs no word."""
     used = tp.Sticky(slug=FORM, first=(1, 0), used=1)
-    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 2, (used,),
-                       "then add an optional phone question", True)
-    assert tp.choose(turn, allowed=production, base_tools=BASE).slugs == (FORM,)
+    assert _choose("then add an optional phone question", production, sticky=(used,),
+                   turn=2).slugs == (FORM,)
 
 
 @pytest.mark.parametrize("words", ["make a form for leave requests", "add a field to the form"])
 def test_a_studio_turn_never_loads_it_by_words(words: str, production) -> None:
     """In the Studio, a form is a form of an app. Mutation: drop ``quiet_on``
-    -> 13 more tools, and the cap moves ``studio-more`` out -> red."""
+    -> 13 more tools in a Studio turn, which has no room for them -> red."""
     choice = _choose(words, production, surface="studio")
-    assert FORM not in choice.slugs and {"studio", "studio-more"} <= set(choice.slugs)
+    assert FORM not in choice.slugs and "studio" in choice.slugs
     assert FORM in _choose(words, production).slugs, "non-vacuity: the words do load it"
 
 

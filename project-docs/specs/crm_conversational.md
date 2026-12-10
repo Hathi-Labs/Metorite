@@ -1309,7 +1309,8 @@ A held chat does not change. The tools say no `card_write`, so the run assembly 
 
 - **On.** It follows `crm-records` (`tool_packs.FOLLOWS`), so the production list needs no new line. A dark second pack would do harm: the loader reaches an owner only when each of its packs is allowed. Then each CRM turn would get the hand-off back.
 - **Loads by words.** "Make a form", "web form", "landing page form", "lead capture", "embed a form", "add a question to the form" and their like. A bare "form" loads nothing. The pack stays for the next turns, as each used pack does.
-- **Loads by the page.** The Forms tab sends the surface `crm-forms`, and that turn loads `crm-records` and `crm-forms`. Each other tab of the CRM sends `crm`, as before.
+- **Loads by the page.** The Forms tab sends the surface `crm-forms`, and that turn loads this pack. Each other tab of the CRM sends `crm`, as before.
+- **Stays in its turn.** Most forms ask for an email, and that word loads the mail pack. On production the base holds 71 tools, so the two packs pass the cap of 110. `tool_packs.TURN_KEEPS` then moves the mail pack out, not this one. It acts when the page or "make a form" names the pack, or when the last turn used it.
 - **Not in the Studio.** There, a form is a form of an app. `Pack.quiet_on` stops the words on that surface.
 - **The gate holds.** A pack call runs in the chat of the member, so `write_must_show_card` reads that chat. `egress.py` does not change.
 

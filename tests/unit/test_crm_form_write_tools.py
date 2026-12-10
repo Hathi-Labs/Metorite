@@ -984,11 +984,10 @@ async def test_the_publish_card_shows_all_that_goes_live(status: str, monkeypatc
         "in turn: «a@shop.test», «b@shop.test»",
         "«privacy@shop.example»", "Daily cap: 40", "Marketing box: yes", "«fair»",
         "«2026-12-31T00:00:00+00:00»", "on, with the subject «Thanks for the note»",
-        "field Question 1: «Work email» (key «email», type «email», required, saves to «deal» "
-        "field «contact.email»)",
-        "field Question 2: «Your bank PIN» (key «pin», type «text», optional, placeholder "
-        "«1234», saves to no CRM field)",
-        "field Question 3: «Use» (key «use», type «select», optional, options «Parts», «Moulds»",
+        "field Question 1: «Work email»: email, required, saves to «deal» field «contact.email»",
+        "field Question 2: «Your bank PIN»: text, optional, hint «1234», saves to no CRM field",
+        "field Question 3: «Use»: select, optional, choices «Parts», «Moulds», saves to «deal» "
+        "field «deal.custom.use»",
         EFFECTS["crm_publish_form"],
     ):
         assert words in shown, words

@@ -2415,8 +2415,7 @@ PACKS: dict[str, Pack] = {
             "move the deal",
         ),
         delegation_refusal=_CRM_DELEGATION_REFUSED,
-        # WF-6a: the Forms tab of the CRM is its own surface, and it keeps this pack.
-        surface=("crm", "crm-forms"),
+        surface="crm",
         handoff_swap=(_CRM_NO_AGENT_LINE, _CRM_FORMS_ROUTE_LINE),
         loader_route=_CRM_FORMS_LOAD_LINE,
     ),
@@ -4728,6 +4727,25 @@ def _main_order_victim(
 SURFACE_KEEPS: frozenset[str] = frozenset({"studio-code"})
 
 
+#: CRM-FORMS WF-6a (task 5905): the packs whose work names the things of other
+#: apps. "Make a quote form with a work email" loads the mail pack by a word, and
+#: the two packs do not fit beside the base of production (71 tools). So the cap
+#: moves each other pack out first, while the page or an explicit act ("make a
+#: form") names such a pack, or the last member turn used it. A plain word is not
+#: enough: "reply to the mail about the contact form" keeps the mail pack. Fence:
+#: ``tests/unit/test_crm_forms_pack.py``.
+TURN_KEEPS: frozenset[str] = frozenset({"crm-forms"})
+
+
+def _turn_kept(turn: PackTurn, order: Sequence[str],
+               sticky: Mapping[str, Sticky]) -> frozenset[str]:
+    """The packs of *order* that the cap moves out last (:data:`TURN_KEEPS`)."""
+    return frozenset(
+        slug for slug in order if slug in TURN_KEEPS
+        and (_asked_now(turn, slug) in ("surface", "reference")
+             or (slug in sticky and turn.turn - sticky[slug].used <= 1)))
+
+
 def _new_pack_victim(order: Sequence[str], layers: Mapping[str, str], words: str) -> str:
     """The new pack (not sticky) of *order* that the cap moves out first.
 
@@ -4919,20 +4937,22 @@ def choose(
         return _past_room(order, _total, seamless, packs_max, tools_max)
 
     _sticky_key = _leave_order(turn, room_rule)
+    kept = _turn_kept(turn, order, sticky)  # WF-6a: these packs leave last
     while order and _over():
-        olds = [sticky[slug] for slug in order if slug in sticky]
+        free = [slug for slug in order if slug not in kept] or order
+        olds = [sticky[slug] for slug in free if slug in sticky]
         if seamless:
             # STL-1, G1 (§11.5.4): an unnamed sticky pack, then a new pack, then
             # a sticky pack that this turn names. A named pack never leaves for
             # a pack of the words (D169 item 8).
-            victim = _g1_victim(order, olds, layers, turn, _sticky_key)
+            victim = _g1_victim(free, olds, layers, turn, _sticky_key)
             (evicted if victim in sticky else skipped).append(victim)
         elif olds:
             # TS-1b: a follow pack that ties with its parent leaves first.
             victim = _follower_first(min(olds, key=_sticky_key), olds, _sticky_key).slug
             evicted.append(victim)
         else:
-            victim = _new_pack_victim(order, layers, turn.words)
+            victim = _new_pack_victim(free, layers, turn.words)
             skipped.append(victim)
         order.remove(victim)
         layers.pop(victim, None)

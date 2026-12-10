@@ -9708,6 +9708,25 @@ _FORM_LIVE_OWN_WORDS = frozenset({"name", "fields", "target", "lead_pipeline_id"
                                   "deal_pipeline_id", "deal_stage_id"})
 
 
+def _form_question(field: dict[str, Any]) -> str:
+    """One question on the card of a publish: the words that a visitor reads,
+    its type and where its answer goes. Each value is fenced."""
+    kind = str(field.get("type") or "")
+    bits = [kind if kind.isalpha() else f"type {data(kind)}",
+            "required" if field.get("required") is True else "optional"]
+    if field.get("placeholder"):
+        bits.append(f"hint {data(field.get('placeholder'))}")
+    options = field.get("options")
+    if isinstance(options, list) and options:
+        bits.append("choices " + ", ".join(data(o) for o in options))
+    maps = field.get("maps_to")
+    if isinstance(maps, dict):
+        bits.append(f"saves to {data(maps.get('target_id'))} field {data(maps.get('field_key'))}")
+    else:
+        bits.append("saves to no CRM field")
+    return f"{data(field.get('label'))}: {', '.join(bits)}"
+
+
 async def _form_answer_becomes(row: dict[str, Any]) -> str:
     """What each answer of a form makes, with the names of its pipeline and
     stage. An id with no name that the chat can read shows as the id."""
@@ -9754,7 +9773,7 @@ async def _form_live_card(row: dict[str, Any], form: str) -> dict[str, Any]:
     if isinstance(mail, dict) and mail.get("enabled"):
         card["field Thank-you mail"] = f"on, with the subject {data(mail.get('subject'))}"
     for n, field in enumerate(_rows_of(row.get("fields")), start=1):
-        card[f"field Question {n}"] = _form_field_card(field)
+        card[f"field Question {n}"] = _form_question(field)
     return await _form_card(f"Publish the form {data(title)}?", f"{data(title)} · publish", card)
 
 

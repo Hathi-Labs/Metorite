@@ -1664,7 +1664,7 @@ def test_the_crm_pack_refusal_and_surface() -> None:
     """Mutation: drop the refusal text, so the hand-off is never refused, or
     the surface, so a /crm turn loads nothing."""
     found = tp.PACKS["crm-records"]
-    assert found.owner == CRM and found.surface_slugs == ("crm", "crm-forms")
+    assert found.owner == CRM and found.surface == "crm"
     assert "No CRM agent exists" in found.delegation_refusal
     assert tp.owner_packs(CRM) == ("crm-records", "crm-forms")
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), "", True, surface="crm")

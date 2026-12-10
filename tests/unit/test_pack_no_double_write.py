@@ -777,7 +777,7 @@ async def test_crm_parity_the_write_is_recorded_and_the_pack_refusal_keeps_its_t
     monkeypatch.setattr("acb_skills.crm_tools.crm_mode", native)
     monkeypatch.setitem(ta.TOOL_ANNOTATIONS, "get_pipeline", dict(_READ_ONLY))
     monkeypatch.setitem(ta.TOOL_ANNOTATIONS, "log_activity", dict(_WRITE))
-    applied = await _apply_on(agents, "log a call on the deal", "crm-forms",
+    applied = await _apply_on(agents, "log a call on the deal, then pause the web form", "crm",
                               frozenset({"crm-records", "crm-forms"}))
     assert applied is not None
     assert applied.record.slugs == ("crm-records", "crm-forms"), "non-vacuity"
