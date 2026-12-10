@@ -354,7 +354,7 @@ const QUOTED_RE = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*
  * had no CSS and nobody heard of it: a layout of three columns drew as one (owner, 2026-12-10, task 5554). Outside
  * the brackets they end a word of prose or of markup.
  */
-const CANDIDATE_RE = /^[!-]?[A-Za-z0-9_@\[][^\s"'`<{}\;$]*$/;
+const CANDIDATE_RE = /^[!-]?[A-Za-z0-9_@\[][^\s"'`<{}\\;$]*$/;
 const BRACKETED_RE = /\[[^\]]*\]|\([^)]*\)/g;
 const isCandidate = (w: string): boolean => CANDIDATE_RE.test(w) && !/[,>]/.test(w.replace(BRACKETED_RE, ""));
 

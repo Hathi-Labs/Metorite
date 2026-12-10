@@ -167,6 +167,12 @@ describe("the CSS of a screen's own classes", () => {
     for (const k of ["STL,", "it,"]) expect(c).not.toContain(k);
   });
 
+  it("takes no class with a backslash, a semicolon or a brace: each one can end a rule early", () => {
+    const c = tailwindCandidates({ "index.tsx": 'const a = <div className="w-[a\\] h-[a\\b] p-[1px;x] m-[1px}] gap-2" />;\n' });
+    expect(c).toContain("gap-2");
+    expect(c.filter((k) => /[\\;{}]/.test(k))).toEqual([]);
+  });
+
   it("draws the columns of a layout with minmax: the three columns of the owner's app (2026-12-10)", async () => {
     const r = await compileWithEsbuild(node, screen('export default function S() { return <div className="grid grid-cols-1 lg:grid-cols-[272px_minmax(0,1fr)_320px] [&>svg]:size-4" />; }\n'), "index.tsx", tw);
     expect(r.ok, JSON.stringify(r)).toBe(true);
