@@ -286,13 +286,17 @@ every word goes straight to pass 3.
 - Email and Knowledge are asked two times: once for the word hits, and once
   by meaning. The word ask never waits for the embed. The wait holds no slot
   of `FIND_SESSIONS` and no session.
+- The vector reads hold at most 2 of the 4 slots (`MEANING_SESSIONS`). So a
+  slow vector read never holds the word hits of another member.
 - An org with no mail vector and no `KNOWLEDGE_EMBED` waits for no embed.
 - When rung 5 is late or fails, the word hits answer. The key `meaning` says
+  `ran` when one source read its vectors. With none, it says
   `timed_out` or `failed`.
 - The log line `search.company.embed` holds `outcome`, `ms` (the embed),
-  `read_ms` (the slowest vector read), `budget_ms`, `cached` and `waited`. A
-  `timed_out` line with `waited` false is no real time-out, because no source
-  asked for the vector.
+  `read_ms` (the slowest vector read), `read_fault` (the worst end of a vector
+  read), `budget_ms`, `cached` and `waited`. A `timed_out` line with `waited`
+  false and no `read_fault` is no real time-out, because no source asked for
+  the vector.
 
 **Why a cap of 4.** One gateway process has 7 async sessions and 2 more
 (`db_pool_size`, `db_max_overflow` in `acb_common/settings.py`). Each source

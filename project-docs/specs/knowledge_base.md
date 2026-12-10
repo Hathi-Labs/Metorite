@@ -1744,9 +1744,11 @@ page.
      meaning half of Email and of Knowledge is its own ask (task 6027). It
      waits for that task, and the word hits of the source do not.
      The log line is `search.company.embed`, with `ms`, `read_ms`,
-     `budget_ms`, `cached`, `waited` and `outcome`.
+     `read_fault`, `budget_ms`, `cached`, `waited` and `outcome`.
   2. The answer says in `meaning` what became of that half: `ran`,
-     `timed_out`, `failed` or `off`. A vector read that is late is `timed_out`.
+     `timed_out`, `failed` or `off`. It is `ran` when one
+     source read its vectors. When no read answered and one was late, it is
+     `timed_out`.
   3. When every app that answered found nothing, and the query holds 2 to 5
      bare words, the route asks those apps again with each word alone. It
      skips a stop word and a one-letter word, and it runs no vector half.

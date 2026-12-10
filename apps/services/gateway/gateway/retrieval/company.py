@@ -76,8 +76,9 @@ when no record holds both words. With the flag on:
 * the answer says in ``meaning`` what became of that half: ``ran``,
   ``timed_out``, ``failed`` or ``off``. The log line is
   ``search.company.embed`` with ``ms`` (the embed), ``read_ms`` (the slowest
-  vector read), ``budget_ms``, ``cached``, ``waited`` (a source asked for the
-  vector) and ``outcome``;
+  vector read), ``read_fault`` (the worst end of a vector read),
+  ``budget_ms``, ``cached``, ``waited`` (a source asked for the vector) and
+  ``outcome``;
 * when every app that answered found nothing, and the query holds 2 to 5
   bare words, the route asks again with each word alone (:func:`alone_words`),
   inside :data:`BROADEN_BUDGET_S`. Only the apps that answered are asked,
@@ -551,10 +552,17 @@ def _never_open(user: UserContext, key: str) -> bool:
 #: process has 7 async sessions and 2 more, and a search must leave room for
 #: every other request. A fifth source waits for a slot.
 FIND_SESSIONS = 4
+#: The most of those slots that the meaning half holds (task 6027). A vector
+#: read may take seconds, so the word asks of every member keep the others.
+MEANING_SESSIONS = 2
 
 #: One semaphore for each running event loop, so the cap holds for the whole
 #: process, and a test that starts a new loop gets a fresh one.
 _SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+#: The same, for :data:`MEANING_SESSIONS`.
+_MEANING_SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     weakref.WeakKeyDictionary()
 )
 
@@ -565,6 +573,15 @@ def _slots() -> asyncio.Semaphore:
     slots = _SLOTS.get(loop)
     if slots is None:
         slots = _SLOTS[loop] = asyncio.Semaphore(FIND_SESSIONS)
+    return slots
+
+
+def _meaning_slots() -> asyncio.Semaphore:
+    """The semaphore of :data:`MEANING_SESSIONS` for the running loop."""
+    loop = asyncio.get_running_loop()
+    slots = _MEANING_SLOTS.get(loop)
+    if slots is None:
+        slots = _MEANING_SLOTS[loop] = asyncio.Semaphore(MEANING_SESSIONS)
     return slots
 
 
@@ -716,24 +733,33 @@ def _start_embed(user: UserContext, words: str) -> None:
 
 
 class _Slot:
-    """One slot of :func:`_slots` that its holder may give back for a wait.
+    """One slot for the meaning half, which its holder may give back for a wait.
 
-    ``async with`` takes the slot, and gives it back at the end when the
-    holder still has it (task 6027).
+    It is a place of :func:`_meaning_slots` and then a slot of :func:`_slots`,
+    always in that order, so a holder that waits for a place holds no slot.
+    ``async with`` takes both, and gives them back at the end when the holder
+    still has them (task 6027).
     """
 
     def __init__(self) -> None:
+        self._places = _meaning_slots()
         self._slots = _slots()
         self._held = False
 
     async def take(self) -> None:
-        await self._slots.acquire()
+        await self._places.acquire()
+        try:
+            await self._slots.acquire()
+        except BaseException:  # a cancel while it waits for the slot
+            self._places.release()
+            raise
         self._held = True
 
     def give_back(self) -> None:
         if self._held:
             self._held = False
             self._slots.release()
+            self._places.release()
 
     async def __aenter__(self) -> _Slot:
         await self.take()
@@ -749,38 +775,42 @@ async def _ask_meaning_of(
 ) -> list[Hit] | None:
     """The hits of one source by meaning, before *until*, or ``None``.
 
-    The source reads what it needs in a slot of FIND_SESSIONS. Its wait for
-    the vector holds no slot, so a slow embed never holds another source. A
-    late or failed read gives ``None``, and the word hits stay as they are.
-    The log line holds the source key and the reason, and no word.
+    The source reads what it needs in a :class:`_Slot`, and its wait for one
+    counts in its time. Its wait for the vector holds no slot, so a slow embed
+    never holds another source. A late or failed read gives ``None``, and the
+    word hits stay as they are. The log line holds the source key and the
+    reason, and no word.
     """
     loop = asyncio.get_running_loop()
     source = REGISTRY[key]
     ask = pool(per_app) if since is not None and not source.dated else per_app
     came: float | None = None
-    async with _Slot() as slot:
+    slot = _Slot()
 
-        async def vector(q: str) -> list[float] | None:
-            nonlocal came
-            slot.give_back()
-            got = await turn_vector.wait(user.organization_id, q, until - loop.time())
-            if got is not None:
-                came = loop.time()
-                await slot.take()
-            return got
+    async def vector(q: str) -> list[float] | None:
+        nonlocal came
+        slot.give_back()
+        got = await turn_vector.wait(user.organization_id, q, until - loop.time())
+        if got is not None:
+            came = loop.time()
+            await slot.take()
+        return got
 
-        fault: str | None = None
-        hits: list[Hit] | None = None
-        try:
-            hits = list(await asyncio.wait_for(
-                source.find(user, words, ask, hybrid=True, vector=vector, **options),
-                max(0.0, until - loop.time()),
-            ))
-        except Exception as exc:
-            late = isinstance(exc, TimeoutError)
-            fault = turn_vector.MEANING_TIMED_OUT if late else turn_vector.MEANING_FAILED
-            logger.info("search.company vectors skipped",
-                        extra={"source": key, "why": fault, "error": type(exc).__name__})
+    async def read() -> list[Hit]:
+        async with slot:
+            return list(await source.find(
+                user, words, ask, hybrid=True, vector=vector, **options))
+
+    fault: str | None = None
+    hits: list[Hit] | None = None
+    try:
+        hits = await asyncio.wait_for(read(), max(0.0, until - loop.time()))
+    except Exception as exc:
+        late = isinstance(exc, TimeoutError)
+        fault = turn_vector.MEANING_TIMED_OUT if late else turn_vector.MEANING_FAILED
+        logger.log(logging.INFO if late else logging.WARNING,
+                   "search.company vectors skipped",
+                   extra={"source": key, "why": fault, "error": type(exc).__name__})
     if came is not None or fault is not None:
         turn_vector.note_read(None if came is None else _ms_since(loop, came), fault)
     return hits if came is not None else None
@@ -860,7 +890,8 @@ async def _pass_one(
             if meaning != turn_vector.MEANING_OFF:
                 _events.info(
                     "search.company.embed", ms=turn_vector.embed_ms(), outcome=meaning,
-                    read_ms=turn_vector.read_ms(), budget_ms=round(EMBED_BUDGET_S * 1000),
+                    read_ms=turn_vector.read_ms(), read_fault=turn_vector.read_fault(),
+                    budget_ms=round(EMBED_BUDGET_S * 1000),
                     cached=turn_vector.cached(), waited=turn_vector.waited(),
                 )
             turn_vector.end_turn()

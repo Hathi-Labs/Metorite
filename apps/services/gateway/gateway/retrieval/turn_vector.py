@@ -94,6 +94,8 @@ class _Embed:
     waited: bool = False
     #: The ms of the slowest vector read, once one ends.
     read_ms: int | None = None
+    #: True once one vector read answered.
+    read_ok: bool = False
     #: The worst end of a vector read: ``None``, ``failed`` or ``timed_out``.
     read_fault: str | None = None
 
@@ -125,10 +127,19 @@ def remember(org: str | None, words: str, vector: list[float] | None) -> None:
 
 
 def _recent(key: tuple[str, str]) -> list[float] | None:
-    """The vector that an earlier search kept for *key*, or ``None``."""
+    """The vector that an earlier search kept for *key*, or ``None``.
+
+    It first deletes each entry whose time ended, so the words of a member do
+    not stay. The store is in the order of those ends.
+    """
     store = _RECENT.get(asyncio.get_running_loop())
-    found = None if store is None or not key[0] else store.get(key)
-    return found[1] if found is not None and time.monotonic() < found[0] else None
+    if store is None:
+        return None
+    now = time.monotonic()
+    while store and next(iter(store.values()))[0] <= now:
+        store.popitem(last=False)
+    found = store.get(key) if key[0] else None
+    return None if found is None else found[1]
 
 
 def _keep_recent(key: tuple[str, str], vector: list[float]) -> None:
@@ -229,7 +240,9 @@ def note_read(ms: int | None, fault: str | None = None) -> None:
         return
     if ms is not None:
         state.read_ms = max(ms, state.read_ms or 0)
-    if fault is not None and state.read_fault != MEANING_TIMED_OUT:
+    if fault is None:
+        state.read_ok = True
+    elif state.read_fault != MEANING_TIMED_OUT:
         state.read_fault = fault
 
 
@@ -239,9 +252,19 @@ def read_ms() -> int | None:
     return None if state is None else state.read_ms
 
 
+def read_fault() -> str | None:
+    """The worst end of a vector read: ``timed_out``, ``failed`` or ``None``.
+
+    It can stand beside an :func:`outcome` of ``ran``: the read of one source
+    answered, and the read of another did not."""
+    state = _EMBED.get()
+    return None if state is None else state.read_fault
+
+
 def waited() -> bool:
-    """True when a source asked for the vector. False on a ``timed_out`` line
-    means that no source needed the embed, so it is no real time-out."""
+    """True when a source asked for the vector. A ``timed_out`` line with this
+    false and no :func:`read_fault` is no real time-out: no source needed the
+    embed."""
     state = _EMBED.get()
     return state is not None and state.waited
 
@@ -255,16 +278,16 @@ def cached() -> bool:
 def outcome() -> str:
     """What became of the meaning half: one of :data:`MEANINGS`.
 
-    ``off``: no task started. ``ran``: a source took the vector and its read
+    ``off``: no task started. ``ran``: the vector read of one source
     answered, or the vector came and no source needed it. ``timed_out``: a
-    source stopped its wait first, its vector read ran out of time, or the
-    task ran out of time or still runs. ``failed``: the door gave no vector,
-    or a vector read failed.
+    source stopped its wait first, no vector read answered and one ran out of
+    time, or the task ran out of time or still runs. ``failed``: the door gave
+    no vector, or no vector read answered and one failed.
     """
     state = _EMBED.get()
     if state is None or state.task is None:
         return MEANING_OFF
-    if state.read_fault is not None:
+    if state.read_fault is not None and not state.read_ok:
         return state.read_fault
     if state.used:
         return MEANING_RAN

@@ -14,6 +14,8 @@ The claims, each written so a wrong build fails it:
 * **The word hits never wait past the pass, and no source is skipped**, for an
   embed that is too slow, one that fails and a vector read that is too slow.
 * **The wait holds no slot.** A second search runs under the wait of the first.
+* **Slow vector reads leave slots for the word asks** of other members, and a
+  search that finds no free place for its read still answers on time.
 * **An org with no mail vector waits for no embed.**
 * **The same words embed once** for some minutes, for one org only.
 * **The log line proves it**: the outcome, the two times and the budget.
@@ -21,13 +23,16 @@ The claims, each written so a wrong build fails it:
 
 Mutations this file catches (R7): the route hands ``hybrid`` to the word asks
 again -> ``test_the_word_asks_take_no_vector``; the wait keeps its slot ->
-``test_the_wait_for_the_embed_holds_no_slot``; the recent store drops the org
-from its key -> ``test_another_org_embeds_the_same_words_itself``.
+``test_the_wait_for_the_embed_holds_no_slot``; a vector read takes no place of
+``MEANING_SESSIONS`` -> ``test_slow_vector_reads_leave_slots_for_the_word_asks``;
+the recent store drops the org from its key ->
+``test_another_org_embeds_the_same_words_itself``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -71,6 +76,10 @@ class _World:
         self.door_delay = 0.0
         self.vector: list[float] | None = [0.5, 0.5]
         self.read_delay = 0.0
+        #: The time of the vector read of Knowledge.
+        self.page_delay = 0.0
+        #: The vector reads of Email that run now.
+        self.reading = 0
         self.mail_vectors = True
         self.word_pages = ["k-word"]
 
@@ -88,11 +97,17 @@ class _World:
         vector = await embed(words)
         if vector is None:
             return []
-        await asyncio.sleep(self.read_delay)
+        self.reading += 1
+        try:
+            await asyncio.sleep(self.read_delay)
+        finally:
+            self.reading -= 1
         return [_mail("m-near")]
 
     async def pages(self, *, q: str, hybrid: bool, user: Any, **_kw: Any) -> dict[str, Any]:
         vector = await kb_query.embed_query(user.organization_id, q) if hybrid else None
+        if vector is not None:
+            await asyncio.sleep(self.page_delay)
         near = ["k-near"] if vector is not None else []
         return {"query": q, "degraded": vector is None,
                 "hits": [_page(i) for i in [*near, *self.word_pages]]}
@@ -173,14 +188,47 @@ class TestASlowEmbed:
         assert {"m-word", "k-word"} <= _ids(answer)
         assert answer["skipped"] == []
 
-    def test_a_vector_read_that_is_late_does_not_say_ran(self, world, monkeypatch):
+    def test_vector_reads_that_are_all_late_do_not_say_ran(self, world, monkeypatch):
         monkeypatch.setattr(company, "TOTAL_BUDGET_S", 1.5)
-        world.read_delay = 10.0
+        world.read_delay = world.page_delay = 10.0
         answer, took = _timed()
         assert answer["meaning"] == "timed_out"
         assert {"m-word", "k-word"} <= _ids(answer)
         assert answer["skipped"] == []
         assert took < world.read_delay
+
+    def test_one_late_read_keeps_the_hits_of_the_other(self, world, monkeypatch):
+        log = _Log()
+        monkeypatch.setattr(company, "_events", log)
+        monkeypatch.setattr(company, "TOTAL_BUDGET_S", 1.5)
+        world.read_delay = 10.0
+        answer, _took = _timed()
+        assert answer["meaning"] == "ran"
+        assert {"m-word", "k-near"} <= _ids(answer) and "m-near" not in _ids(answer)
+        # The line still names the read of Email that ran out of time.
+        assert log.embed()["outcome"] == "ran"
+        assert log.embed()["read_fault"] == "timed_out"
+
+    @pytest.mark.parametrize(("error", "level"), [
+        (None, logging.INFO), (RuntimeError("the database says no"), logging.WARNING)])
+    def test_a_failed_read_warns_and_a_late_one_does_not(
+            self, world, monkeypatch, caplog, error, level):
+        import gateway.routes.email.transport.search as email_search
+
+        async def semantic(*, embed: Any, words: str, **_kw: Any) -> list[dict[str, Any]]:
+            await embed(words)
+            if error is not None:
+                raise error
+            await asyncio.sleep(10)
+            return []
+
+        monkeypatch.setattr(email_search, "semantic_messages", semantic)
+        monkeypatch.setattr(company, "TOTAL_BUDGET_S", 1.5)
+        with caplog.at_level(logging.INFO, logger=company.logger.name):
+            _timed()
+        lines = [r for r in caplog.records if r.message == "search.company vectors skipped"]
+        assert [r.levelno for r in lines] == [level]
+        assert "the database says no" not in caplog.text
 
     def test_the_word_asks_take_no_vector(self, world, monkeypatch):
         """The word ask of Knowledge is done before the embed is."""
@@ -230,6 +278,68 @@ class TestTheWaitHoldsNothing:
 
         assert asyncio.run(both())
 
+    def test_slow_vector_reads_leave_slots_for_the_word_asks(self, world):
+        """The order, not a clock: four searches hold slow vector reads, and the
+        words of another member and ``resolve_name`` still answer first."""
+        from gateway.retrieval import names
+
+        world.read_delay = world.page_delay = 3.0
+
+        async def name() -> str:
+            return "name"
+
+        async def go() -> tuple[Any, ...]:
+            loop = asyncio.get_running_loop()
+            first = [asyncio.create_task(_ask(f"name {i}")) for i in range(4)]
+            while not world.reading:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.5)  # the other reads take each slot they can
+            named, got = await asyncio.gather(
+                names._timed(name, loop.time() + names.NAMES_BUDGET_S),
+                _ask("other words", member("projects", "people", "crm")),
+            )
+            ended = [t.done() for t in first]
+            for task in first:
+                task.cancel()
+            await asyncio.gather(*first, return_exceptions=True)
+            return named, got["skipped"], ended
+
+        assert asyncio.run(go()) == ("name", [], [False] * 4)
+
+    def test_a_search_with_no_place_for_its_read_answers_on_time(self, world, monkeypatch):
+        """Each place is taken for good. Mutation: take the slot outside the
+        ``wait_for`` of ``_ask_meaning_of`` -> the hang guard fires -> red."""
+        log = _Log()
+        monkeypatch.setattr(company, "_events", log)
+        monkeypatch.setattr(company, "TOTAL_BUDGET_S", 1.0)
+
+        async def go() -> dict[str, Any]:
+            for _ in range(company.MEANING_SESSIONS):
+                await company._meaning_slots().acquire()
+            return await asyncio.wait_for(_ask(), 10)
+
+        answer = asyncio.run(go())
+        assert {"m-word", "k-word"} <= _ids(answer)
+        assert answer["skipped"] == [] and answer["meaning"] == "timed_out"
+        # No read got to the vector, and the line still shows a real time-out.
+        fields = log.embed()
+        assert fields["waited"] is False and fields["read_fault"] == "timed_out"
+
+    def test_cancelled_and_late_searches_give_each_slot_back(self, world, monkeypatch):
+        monkeypatch.setattr(company, "TOTAL_BUDGET_S", 0.8)
+        world.door_delay, world.read_delay, world.page_delay = 0.1, 0.15, 0.15
+
+        async def storm() -> tuple[int, int]:
+            for turn in range(4):
+                tasks = [asyncio.create_task(_ask(f"w {turn} {i}")) for i in range(6)]
+                await asyncio.sleep(0.08 * turn)
+                for task in tasks[:3]:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            return company._slots()._value, company._meaning_slots()._value
+
+        assert asyncio.run(storm()) == (company.FIND_SESSIONS, company.MEANING_SESSIONS)
+
     def test_an_org_with_no_mail_vector_waits_for_no_embed(self, world, monkeypatch):
         from acb_common import get_settings
 
@@ -243,7 +353,7 @@ class TestTheWaitHoldsNothing:
         assert took < company.EMBED_BUDGET_S
         # No source asked for the vector, so the line is no real time-out.
         assert answer["meaning"] == "timed_out"
-        assert log.embed()["waited"] is False
+        assert log.embed()["waited"] is False and log.embed()["read_fault"] is None
 
     def test_a_page_found_by_meaning_alone_is_no_gap(self, world, monkeypatch):
         noted: list[int | None] = []
@@ -297,6 +407,17 @@ class TestTheSameWordsAgain:
 
         asyncio.run(twice())
         assert world.door == [WORDS, WORDS]
+
+    def test_an_ended_entry_leaves_the_memory_at_the_next_search(self, world, monkeypatch):
+        """Other words delete it too, so the words of a member do not stay."""
+        async def two() -> list[str]:
+            monkeypatch.setattr(turn_vector, "RECENT_S", 0.0)
+            await _ask("first words")
+            monkeypatch.setattr(turn_vector, "RECENT_S", 600.0)
+            await _ask("other words")
+            return [words for _org, words in turn_vector._RECENT[asyncio.get_running_loop()]]
+
+        assert asyncio.run(two()) == ["other words"]
 
     def test_a_failure_is_not_kept(self, world):
         async def twice() -> str:
