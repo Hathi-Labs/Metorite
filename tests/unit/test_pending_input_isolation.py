@@ -63,6 +63,19 @@ def test_the_autouse_fixture_empties_the_registry_around_each_test() -> None:
     assert calls[0].lineno < yields[0].lineno < calls[1].lineno
 
 
-def test_a_registry_is_empty_when_a_test_starts() -> None:
-    """The live case: whatever ran before in this worker, the registry is empty."""
+
+async def test_one_leaves_a_card_behind() -> None:
+    """Half 1 of the live pair: park a card and clean nothing up, as the nine
+    leaking tests did. The next test must not see it."""
+    fut = asyncio.get_running_loop().create_future()
+    executor._pending_user_input.park("rid-left-behind", fut, "thread-left")
+    assert "rid-left-behind" in executor._pending_user_input
+
+
+def test_two_starts_with_no_card_of_the_test_before() -> None:
+    """Half 2: the card of ``test_one_leaves_a_card_behind`` is gone. The pair
+    keeps its order in one worker (pytest runs a file in order). With xdist the
+    two may land on different workers and this passes with nothing to prove, but
+    with one process and no fixture it fails (the mutation of the header)."""
+    assert "rid-left-behind" not in executor._pending_user_input
     assert not executor._pending_user_input
