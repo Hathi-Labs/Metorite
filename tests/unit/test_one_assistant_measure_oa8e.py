@@ -113,9 +113,10 @@ def test_every_pack_has_a_turn_that_needs_it() -> None:
     # `calendar-day` (CAL-1a) shares the Projects owner but holds the day
     # planner, not Projects work. This work set has no turn for it. P-1b (task
     # 3922): neither does `mail-tasks`, the task from a mail. CAL-6a (task
-    # 1680): nor `calendar-day-state`, the two reads of the saved day.
+    # 1680): nor `calendar-day-state`, the two reads of the saved day. WF-6a
+    # (task 5905): nor `crm-forms`, the web forms of the CRM.
     assert needed == (set(tool_packs.owner_packs(CRM)) | set(tool_packs.owner_packs(PROJECTS))) - {
-        "calendar-day", "mail-tasks", "calendar-day-state"}
+        "calendar-day", "mail-tasks", "calendar-day-state", "crm-forms"}
     kinds = {(s.mode, s.surface) for s in CRM_SCENARIOS}
     assert ("mirror", "crm") in kinds and ("native", "") in kinds
 

@@ -60,7 +60,15 @@ from uuid import UUID
 import httpx
 from acb_common import get_logger, get_settings
 from acb_common.brand import BRANDS, branded
-from acb_common.card_body import CARD_CLIP, CUT_MARK, card_body, cut_refusal, is_cut, one_line
+from acb_common.card_body import (
+    CARD_CLIP,
+    CUT_MARK,
+    CardWontFit,
+    card_body,
+    cut_refusal,
+    is_cut,
+    one_line,
+)
 from acb_common.paging import bounds, page_line, paged
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
@@ -9691,6 +9699,65 @@ async def _form_status_card(row: dict[str, Any], form: str, act: str,
         {"name": data(title), "status": str(row.get("status") or ""), "what changes": effect})
 
 
+#: The keys that the card of a publish shows also when they are empty (WF-6a).
+_FORM_LIVE_KEYS = ("owner_rule", "thank_you", "allowed_origins", "privacy_contact",
+                   "daily_cap", "show_marketing_box")
+
+#: The keys that the card of a publish shows in words of their own.
+_FORM_LIVE_OWN_WORDS = frozenset({"name", "fields", "target", "lead_pipeline_id",
+                                  "deal_pipeline_id", "deal_stage_id"})
+
+
+async def _form_answer_becomes(row: dict[str, Any]) -> str:
+    """What each answer of a form makes, with the names of its pipeline and
+    stage. An id with no name that the chat can read shows as the id."""
+    target = str(row.get("target") or "")
+    out = {"lead": "a new lead", "deal": "a new deal"}.get(target) or f"a new {data(target)}"
+    deal = target == "deal"
+    pipeline = row.get("deal_pipeline_id" if deal else "lead_pipeline_id")
+    if not pipeline:
+        return out + (", with no pipeline" if deal else ", on the default lead list")
+    try:
+        rows = _rows_of(await _get("/crm/pipelines", None if deal else {"kind": "lead"}))
+    except GatewayRefusal:
+        rows = []
+    found = next((p for p in rows if p.get("id") == pipeline), {})
+    out += f", in the pipeline {data(found.get('name') or pipeline)}"
+    stage = row.get("deal_stage_id") if deal else None
+    if stage:
+        named = next((s for s in _rows_of(found.get("stages")) if s.get("id") == stage), {})
+        out += f", at the stage {data(named.get('name') or stage)}"
+    return out
+
+
+async def _form_live_card(row: dict[str, Any], form: str) -> dict[str, Any]:
+    """The card of a publish or a resume: everything that goes live (WF-6a).
+
+    A draft saves with no card, so this card is the one look of a person at
+    the form before visitors see it. A redirect, a site and each question show
+    whole, and each key of :data:`_FORM_KEY_WORDS` that holds a value shows. It
+    raises ``CardWontFit`` for a form that no card can hold."""
+    title = str(row.get("name") or form)
+    card: dict[str, Any] = {
+        "name": data(title), "status": str(row.get("status") or ""),
+        "what changes": "The public link takes posts from now on.",
+        "field Each answer becomes": await _form_answer_becomes(row)}
+    keys = [*_FORM_LIVE_KEYS, *(k for k in _FORM_KEY_WORDS if k not in _FORM_LIVE_KEYS)]
+    for key in keys:
+        value = row.get(key)
+        if key in _FORM_LIVE_OWN_WORDS or (
+                key not in _FORM_LIVE_KEYS and value in (None, "", [], {})):
+            continue
+        card[_form_card_key(key)] = ("any site" if key == "allowed_origins" and not value
+                                     else _form_key_card(key, value))
+    mail = row.get("confirmation_mail")
+    if isinstance(mail, dict) and mail.get("enabled"):
+        card["field Thank-you mail"] = f"on, with the subject {data(mail.get('subject'))}"
+    for n, field in enumerate(_rows_of(row.get("fields")), start=1):
+        card[f"field Question {n}"] = _form_field_card(field)
+    return await _form_card(f"Publish the form {data(title)}?", f"{data(title)} · publish", card)
+
+
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
 async def crm_create_form(
     name: str,
@@ -9838,8 +9905,9 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
 async def crm_publish_form(form: str) -> str:
     """Publish a web form: a draft goes live, and a paused form takes posts
-    again. Only a CRM admin can. The person you act for approves it on a card
-    first, each time. A held chat does not offer this tool.
+    again. Only a CRM admin can. The person you act for approves it first,
+    each time, on a card that shows all that goes live. A held chat does not
+    offer this tool.
 
     ``form`` is the id from crm_list_forms, or the exact name of the form."""
     row, record, refusal = await _form_for_write(form)
@@ -9848,12 +9916,18 @@ async def crm_publish_form(form: str) -> str:
     title = str(row.get("name") or form)
     from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(close_on_steer=True, **await _form_status_card(
-        row, form, "Publish", "The public link takes posts from now on."))
+    try:
+        card = await _form_live_card(row, form)
+    except CardWontFit:
+        return (f"Nothing was changed. The form {data(title)} is too long to show on one card, "
+                f"so the chat cannot publish it. Publish it in the editor: {_form_link(record)}.")
+    answer = await request_confirmation(close_on_steer=True, **card)
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
     try:
-        done = await _post(f"/crm/forms/{record}/publish")
+        # WF-6a: the version of the card. A form that changed after the card
+        # showed it does not go live (409).
+        done = await _post(f"/crm/forms/{record}/publish", {"version": row.get("version")})
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
     return _form_done(done, record, f"The form {data(title)} is live. Its public link takes posts.")

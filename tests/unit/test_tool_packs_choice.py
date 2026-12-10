@@ -1230,7 +1230,8 @@ def test_the_surface_adds_the_core_pack_and_nothing_else() -> None:
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), "", True, surface="email")
     assert tp.choose(turn, allowed=ALL, base_tools=40).slugs == ("email",)
     # OA-8b: the Projects core pack serves three apps over one task store.
-    assert tp.surfaces() == {"email", "crm", "projects", "tasks", "calendar", "studio"}
+    # WF-6a (task 5905): the Forms tab of the CRM is a surface of its own.
+    assert tp.surfaces() == {"email", "crm", "crm-forms", "projects", "tasks", "calendar", "studio"}
     assert tp.PACKS["email-setup"].surface == ""
 
 
@@ -1568,8 +1569,9 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # PAR-5 (task 3108): settings, the dark pack of settings-keeper, sits before studio.
     # WS-STU G16a (task 4787): studio-code, the two code tools, sits before studio-share.
     # WS-STU LOOK-4c-1 (task 5074): studio-look, the look check, sits after studio-code.
-    assert list(tp.PACKS)[-31:] == [
-        "crm-records", "projects", "projects-plan", "projects-structure", "projects-bulk",
+    # WF-6a (task 5905): crm-forms, the other pack of the CRM assistant, sits after crm-records.
+    assert list(tp.PACKS)[-32:] == [
+        "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state", "settings",
         "studio",
@@ -1632,9 +1634,15 @@ def test_the_crm_persona_swaps_nothing_and_adds_the_rules() -> None:
     bullets -> ``persona_for`` raises -> red."""
     persona = _agents_mod()._orchestrator_instructions(False)
     assert CRM not in _bullets() and EA in _bullets()
+    both = tp.persona_for(persona, [("crm-records", False), ("crm-forms", False)], _bullets())
+    assert both.count("No CRM agent exists to hand a task to.") == 2
+    # WF-6a (task 5905): with one CRM pack, its rules name the way to the other.
     text = tp.persona_for(persona, [("crm-records", False)], _bullets())
+    assert "For a web form, hand the task to the CRM assistant." in text
+    via = tp.persona_for(persona, [("crm-records", False)], _bullets(), via_loader=(CRM,))
+    assert "For a web form, call load_skill_tools with the pack crm-forms." in via
     assert text.startswith(persona.rstrip("\n") + "\n\n")
-    assert "CRM TOOLS." in text and "No CRM agent exists to hand a task to." in text
+    assert "CRM TOOLS." in text
     assert _agents_mod().EMAIL_DELEGATION_BULLETS in text, "the email text is not touched"
     assert text.count("CRM TOOLS.") == 1
 
@@ -1656,13 +1664,19 @@ def test_the_crm_pack_refusal_and_surface() -> None:
     """Mutation: drop the refusal text, so the hand-off is never refused, or
     the surface, so a /crm turn loads nothing."""
     found = tp.PACKS["crm-records"]
-    assert found.owner == CRM and found.surface == "crm"
+    assert found.owner == CRM and found.surface_slugs == ("crm", "crm-forms")
     assert "No CRM agent exists" in found.delegation_refusal
-    assert tp.owner_packs(CRM) == ("crm-records",)
+    assert tp.owner_packs(CRM) == ("crm-records", "crm-forms")
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), "", True, surface="crm")
     choice = tp.choose(turn, allowed=EVERY, base_tools=55)
     assert choice.slugs == ("crm-records",)
+    # WF-6a (task 5905): with one CRM pack, the hand-off stays open for the other,
+    # except while the loader reaches it. With both, the pack text answers.
     run = tp.PackRun.of(turn, choice, [("crm-records", False)])
+    assert run.refusal(CRM) is None
+    run = tp.PackRun.of(turn, choice, [("crm-records", False)], via_loader=(CRM,))
+    assert run.refusal(CRM) == tp.LOADER_HANDOFF_REFUSED.format(owner=CRM, packs="crm-forms")
+    run = tp.PackRun.of(turn, choice, [("crm-records", False), ("crm-forms", False)])
     assert run.refusal(CRM) == found.delegation_refusal
     assert run.refusal("projects-assistant") is None
 
@@ -1702,7 +1716,10 @@ async def test_a_crm_turn_holds_the_crm_pack_and_no_crm_assistant_tool(
     persona = orchestrator[0].default_options["instructions"]
     assert "CRM TOOLS." in persona and _agents_mod().EMAIL_DELEGATION_BULLETS in persona
     assert applied.record.replaced == {CRM}
-    assert applied.record.refusals == {CRM: tp.PACKS["crm-records"].delegation_refusal}
+    # WF-6a (task 5905): the loader reaches the other CRM pack, so a hand-off is refused.
+    assert applied.record.via_loader == {CRM}
+    assert applied.record.refusal(CRM) == tp.LOADER_HANDOFF_REFUSED.format(
+        owner=CRM, packs="crm-forms")
     assert "email_assistant" in names, "the email specialist is not touched"
 
 

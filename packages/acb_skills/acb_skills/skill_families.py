@@ -474,7 +474,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     },
     # CRM-FORMS WF-6a (task 5905): the web forms of the CRM, all 13 tools of the
     # CRM assistant. A pack of the same owner, after crm-records. It follows that
-    # pack (tool_packs.FOLLOWS), so it needs no TOOL_PACKS line. Fence:
+    # pack (tool_packs.FOLLOWS), so the pack list of a box needs no new line. Fence:
     # test_crm_forms_pack.py.
     "crm-forms": {
         "label": "CRM web forms",

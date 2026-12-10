@@ -196,6 +196,10 @@ class Pack:
     #: OA-8b: a tuple names more than one app, for the Projects core pack that
     #: serves Projects, Tasks and Calendar over one task store.
     surface: str | tuple[str, ...] = ""
+    #: CRM-FORMS WF-6a. The app slugs where the member's words do not load this
+    #: pack, because they mean a thing of that app there. In the Studio, "make a
+    #: form" asks for a form of an app. The loader still reaches the pack.
+    quiet_on: tuple[str, ...] = ()
 
     @property
     def surface_slugs(self) -> tuple[str, ...]:
@@ -445,13 +449,14 @@ No CRM agent exists to hand a task to.
   Say what it does in product words.
 """
 
-#: The member's words that load ``crm-forms`` by the act: a verb and, at most
-#: four words later, "form". So "make a quote form" loads it, and "fill in the
-#: tax form" or "create a task to send the form" does not. The other pattern is
-#: the in-app link of a form. Fence: ``test_crm_forms_pack.py``.
+#: The member's words that load ``crm-forms`` by the act: "make a", and, at most
+#: three words later, "form". So "make a quote form" loads it, and "fill in the
+#: tax form", "make the form blue" and "create a task to send the form" do not.
+#: The other pattern is the in-app link of a form. Fence:
+#: ``test_crm_forms_pack.py``.
 _FORM_ACT = re.compile(
-    r"(?i)\b(?:make|build|create|design|draft|set\s+up|embed|publish|unpublish|pause|resume)"
-    r"(?:\s+[\w'\u2019-]+){0,4}?\s+(?:web\s?)?forms?\b"
+    r"(?i)\b(?:make|build|create|design|draft|set\s+up|add|need|want|embed)\s+(?:me\s+|us\s+)?"
+    r"(?:a|an|another|one|new|my|our)(?:\s+[\w'\u2019-]+){0,3}?\s+(?:web\s?)?forms?\b"
 )
 _FORM_LINK = re.compile(r"/crm\?(?:[^\s()\[\]]*&)?form=[^\s&()\[\]]+")
 
@@ -2437,6 +2442,7 @@ PACKS: dict[str, Pack] = {
         ),
         delegation_refusal=_CRM_DELEGATION_REFUSED,
         surface="crm-forms",
+        quiet_on=("studio",),
         handoff_swap=(_CRM_NO_AGENT_LINE, _CRM_RECORDS_ROUTE_LINE),
         loader_route=_CRM_RECORDS_LOAD_LINE,
     ),
@@ -4523,6 +4529,8 @@ def _asked_now(turn: PackTurn, slug: str) -> str | None:
     where = clean_surface(turn.surface)
     if found is not None and where and where in found.surface_slugs:
         return "surface"
+    if found is not None and where and where in found.quiet_on:
+        return None
     # STU-CF-R2, dark by STU-LAND: a code-first pack has the surface of its parent
     # only for an org on STUDIO_CODE_FIRST_ORGS (:data:`CODE_FIRST_FOLLOWS`).
     parent = CODE_FIRST_FOLLOWS.get(slug)
