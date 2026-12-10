@@ -444,6 +444,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-OPS OPM-1: OPS_APPS_ORGS opens the Operations listings for an org. A
     # tenant that set it could open them for every org on the box.
     "OPS_APPS_ORGS",
+    # FORGE-W4: AGENT_CHAT_START_ORGS lets the chat of an org start a coding
+    # agent on a machine of the member. A tenant that set it could open it for
+    # every org on the box, so only the operator writes it.
+    "AGENT_CHAT_START_ORGS",
     # SW-45: AGENT_CLAIM_SCOPE_MODES warns on or refuses an agent claim outside
     # the member's own apps. A tenant that set it would change the claims of
     # every org, so only the operator writes it.

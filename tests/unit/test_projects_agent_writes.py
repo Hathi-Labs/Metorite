@@ -47,6 +47,7 @@ from tests.unit._projects_agent_fakes import (
     fake_gateway,
     form_stub,
     writes,
+    open_agent_chat,
 )
 
 UUID = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -565,6 +566,26 @@ def _ea18d_answers(call: dict) -> Any:
     return None
 
 
+#: FORGE-W4: one open agent session of the member, on the task UUID.
+SESSION_RUN_ID = "e6f9fad5-d9cb-469f-a165-70867728950e"
+
+
+def _forgew4_answers(call: dict) -> Any:
+    """FORGE-W4: a task with no agent, the start, one session and its stop."""
+    path, method = call["path"], call["method"]
+    if path == f"/projects/tasks/{OTHER}/agent-runs" and method == "GET":
+        return {"rows": []}
+    if path.endswith("/agent-runs") and method == "POST":
+        return {"run": {"id": SESSION_RUN_ID, "status": "created"}, "created": True}
+    if path == f"/projects/agent-runs/{SESSION_RUN_ID}" and method == "GET":
+        return {"run": {"id": SESSION_RUN_ID, "task_id": UUID, "status": "in_progress",
+                        "state": "working", "member_email": "pm@fracktal.in",
+                        "client_name": "Claude Code", "box": "metorite-home"}}
+    if path == f"/projects/agent-runs/{SESSION_RUN_ID}/activities" and method == "POST":
+        return {"created": True, "run": {"id": SESSION_RUN_ID, "status": "stopping"}}
+    return None
+
+
 #: SW-121c. One record of the member: Priya answers for the member.
 STAND_IN_ID = "f6d9fad5-d9cb-469f-a165-70867728950e"
 
@@ -809,7 +830,7 @@ def responder(call: dict) -> Any:
     # `_op6c_answers` before `_s2b_answers`: its task answers a `/my/tasks/` read that
     # `_s2b_answers` also claims. WS-66 RM-3: `_reminder_answers` claims only the
     # member's zone and `/projects/my/reminders`, so it may lead.
-    answered = _answered(call, _sw18c_answers, _sw121c_answers, _sf5b_answers, _sf7a_answers, _ea18d_answers, _sw43c_answers, _reminder_answers, _op6d_answers, _op6c_answers, _op6b_answers, _aln4_answers, _lp1a_answers, _sp5a_answers, _sp8a_answers, _aln2a_answers, _refs_answers, _s5_answers, _s3_reads, _s3_writes,
+    answered = _answered(call, _sw18c_answers, _sw121c_answers, _sf5b_answers, _sf7a_answers, _forgew4_answers, _ea18d_answers, _sw43c_answers, _reminder_answers, _op6d_answers, _op6c_answers, _op6b_answers, _aln4_answers, _lp1a_answers, _sp5a_answers, _sp8a_answers, _aln2a_answers, _refs_answers, _s5_answers, _s3_reads, _s3_writes,
                          _s2b_answers, _subtree_answers, _area_answers)
     if answered is not None:
         return answered
@@ -1042,6 +1063,12 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
     "answer_decision": [{"decision_id": DECISION_ID, "answer_key": "yes"}],
     # WS-55 EA-18d: the run is the fake's one open run; the card then posts one prompt.
     "answer_agent_question": [{"run_id": ASK_RUN_ID, "answer": "Use the staging box"}],
+    # FORGE-W4: a start on a task, a start that makes the task, and a stop.
+    "start_agent": [
+        {"instruction": "Find the cause", "task": OTHER},
+        {"instruction": "Build it", "new_task_title": "Fix the extruder", "project": UUID},
+    ],
+    "stop_agent": [{"run_id": SESSION_RUN_ID}],
     # SW-121c: the member names one admin, and ends one record, one card each.
     "add_answer_stand_in": [{"stand_in": "Ravi"}],
     "remove_answer_stand_in": [{"record_id": STAND_IN_ID}],
@@ -1247,6 +1274,11 @@ def test_the_tools_are_annotated_as_writes_not_reads() -> None:
 
 
 # ── 1. No mutation before consent ───────────────────────────────────────────
+
+
+@pytest.fixture(autouse=True)
+def _the_own_chat(monkeypatch) -> None:
+    open_agent_chat(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

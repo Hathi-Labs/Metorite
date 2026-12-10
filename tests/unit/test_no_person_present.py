@@ -928,6 +928,9 @@ _READERS = frozenset({
     "apps/skills/skill-projects/skill_projects/guarded.py",
     # WS-55 EA-18d: `answer_agent_question` refuses a marked run before any call.
     "apps/skills/skill-projects/skill_projects/question_answers.py",
+    # FORGE-W4: the start and the stop of an agent refuse a marked run before any
+    # read. `test_start_agent_tool.py` holds it.
+    "apps/skills/skill-projects/skill_projects/agent_starts.py",
     # SW-121c (task 5039): the two stand-in writes refuse a marked run before
     # any read. `test_answer_stand_in_tools.py` holds it.
     "apps/skills/skill-projects/skill_projects/stand_ins.py",
@@ -1072,6 +1075,10 @@ _NAMED_TOOL_EXEMPTIONS: dict[str, frozenset[str]] = {
     # WS-55 EA-18d: one `prompt` on the activities route, after a card and after the
     # no-person refusal. `may_answer_run` decides on the server.
     "apps/skills/skill-projects/skill_projects/question_answers.py": frozenset(
+        {"/agent-runs/{}/activities"}),
+    # FORGE-W4: `stop_agent` posts one `prompt` with `signal: stop`, after a card
+    # and after the no-person refusal. A stop answers no question.
+    "apps/skills/skill-projects/skill_projects/agent_starts.py": frozenset(
         {"/agent-runs/{}/activities"}),
 }
 

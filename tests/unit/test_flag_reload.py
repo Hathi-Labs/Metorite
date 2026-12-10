@@ -268,6 +268,7 @@ _READERS = {
     "AGENT_BULK_RELEASE_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),
+    "AGENT_CHAT_START_ORGS": ("acb_common.agent_chat_start_flag", "agent_chat_start_on"),
     "AGENT_PERSON_REVIEW_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_person_review_allowed",
     ),

@@ -290,6 +290,13 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # SW-18c: the review of agent work. The authority pack is full after SW-121c.
     "approve_agent_work": ("approve the agent's work on the extruder task",
                            "send the work back to the agent: add the unit tests"),
+    # FORGE-W4: the member's own coding agents.
+    "agent_places": ("where can an agent work for me?",),
+    "start_agent": ("start an agent on the extruder task",
+                    "ask an agent to fix the login bug",
+                    "have an agent write the price page"),
+    "agent_sessions": ("what are my agents doing?", "show the agent sessions"),
+    "stop_agent": ("stop the agent on the extruder task",),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),

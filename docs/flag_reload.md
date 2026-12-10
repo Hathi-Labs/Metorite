@@ -67,6 +67,15 @@ and the view shows no button. The route also needs `AGENTS_VIEW_ORGS` and
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after the
 owner preview.
 
+`AGENT_CHAT_START_ORGS` lets a member start, see and stop a coding agent from
+the chat (`metorite_forge.md` §11.5, FORGE-W4). For each listed org, the chat
+tools `agent_places`, `start_agent`, `agent_sessions` and `stop_agent` work in
+the member's own chat. Each start and each stop shows one card first. `*` lists
+every org, and the default is empty. Empty means that each tool answers one
+sentence and reads nothing. Its one reader is
+`acb_common.agent_chat_start_flag.agent_chat_start_on`. Only the gateway reads
+it. A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_CLAIM_SCOPE_MODES` sets the scope of an agent claim for each org
 (`agent_coordination.md` SW-45). A mode is `off`, `warn` or `refuse`, and the
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.

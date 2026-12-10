@@ -69,6 +69,8 @@ PROJECT_PACKS = ("projects", "projects-plan", "projects-structure", "projects-bu
 #: ``promote_reminder`` is the one class C entry: the member's own private
 #: record, by the owner's words.
 KEPT_PROJECTS = frozenset({
+    # FORGE-W4: a start shows the whole instruction on its one card. See C2.
+    "start_agent", "stop_agent",
     "answer_agent_question", "add_subtasks", "add_task_ref", "assign", "capture_intake", "comment", "complete",
     "create_area", "create_field", "create_personal_task", "create_project",
     "create_status", "create_tag", "create_tags", "create_task", "create_tasks",

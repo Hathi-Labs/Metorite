@@ -178,6 +178,10 @@ EXPECTED_OPEN_WORLD = frozenset({
     "crm_close_form", "crm_new_form_link", "crm_delete_form",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
+    # projects-assistant, FORGE-W4 (metorite_forge.md §11.5): the instruction of
+    # a start leaves Metorite for a machine that holds a shell. A covered run
+    # never holds it.
+    "start_agent",
 })
 
 #: Registry entries that live in another repo. CI cannot read their tools,
@@ -930,7 +934,10 @@ def test_a_scope_change_during_the_run_does_not_clear_the_flag(
 #: 2026-12-09 (WS-MCP SW-121c): answer_stand_ins (a read), add_answer_stand_in and
 #: remove_answer_stand_in (one card each) joined. Each is a gateway call as the member,
 #: the stand-in is an admin of the same org, and each says open_world=False.
+#: 2026-12-10 (FORGE-W4): agent_places, agent_sessions (two reads) and stop_agent (one card)
+#: joined. Each says open_world=False. start_agent says open_world=True, so it never joins.
 COVERED_PROJECTS_TOOLS = frozenset({
+    "agent_places", "agent_sessions", "stop_agent",
     "analyze_image",
     "add_subtasks", "add_task_ref", "remove_task_ref", "analytics_finished", "analytics_load", "analytics_outlook",
     "analytics_stuck", "analytics_throughput", "archive_project", "archive_task",

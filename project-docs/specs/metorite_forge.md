@@ -627,6 +627,18 @@ The name of the machine shows in the line only when the person has two or more.
 
 The flag is `AGENT_CHAT_START_ORGS`. It closes the start, the read and the stop of EA-12e.
 
+**FORGE-W4 is BUILT 2026-12-10 and not merged (branch `forgew4-mt-670e1016`, task 5993). It ships dark.** The tools are in `skill_projects/agent_starts.py`, in the pack `projects-waiting`. The reader of the flag is `acb_common.agent_chat_start_flag.agent_chat_start_on`. Off, each tool answers one sentence and reads nothing.
+
+As built:
+
+- **C1 has two walls.** `_tool_injection` takes the four tools out of each run but the top chat run. The tools also refuse a batch run, a delegated run, an assigned agent, a WhatsApp turn and a run with no card.
+- **C2 counts one person.** Only the press of the member who asked counts. A late press never stands for a new card.
+- **The agent gets only what the card showed.** The tool drops each character that the member cannot see. Text that does not fit on the card is refused.
+- **One agent for each task.** A task with an open session is refused before the card. Else the route puts the text on that session, which can be on another machine.
+- **The sessions** come from `GET /projects/agent-runs?sessions=true`: the open runs, and those of the last 24 hours.
+
+Fences: `tests/unit/test_start_agent_tool.py` and `tests/unit/test_start_agent_tool_r8.py` (R8).
+
 ### 11.6 The agent block of the task card (FORGE-W5)
 
 **Owner, 2026-12-10, in chat:** "I think the UI/UX for the asking an agent can also be better", and "ensure that the feedback from those agentic sessions are coming back to metorite appropriately, and artifacts attached to the task cards (like a PDF, PPT generation, PR link etc) and shows up properly on the tsk card with proper UI/UX".
@@ -954,6 +966,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 | One writer of the machine record | `test_one_channel_writes_the_machine_record` in `test_agent_box_health_r8.py` | Binds now |
 | A person starts a fix, and its agent reaches one project | `tests/unit/test_forge_fix_r8.py` | New, FORGE-12 |
 | No part of the Forge merges | `tests/unit/test_forge_fix_r8.py`, a structural case | New, FORGE-12 |
+| No start from the chat without the press of the member | `tests/unit/test_start_agent_tool.py` | Binds now (FORGE-W4) |
 | No new nav entry | `nav.test.ts` | Binds now |
 | The processes fit the database limit | `TestThePoolCeilingFitsThePoolerInFront` | Binds now |
 | The account check, the memory check and the checks on the machine | None | Advisory (R7, §5) |
@@ -994,3 +1007,4 @@ Run these for each slice, with the files that §14 names.
 ## Changelog
 
 - 2026-12-10. FORGE-0 (task 5931): the first text.
+- 2026-12-10. FORGE-W4 (task 5993) is built and dark: §11.5 holds what was built.

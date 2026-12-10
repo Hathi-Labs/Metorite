@@ -713,7 +713,7 @@ async def stop_agent(run_id: str) -> str:
     before the member presses Approve. The agent stops when it next looks."""
     if stop := _closed(press=True):
         return stop
-    rid = uuid_of(run_id, "run_id")
+    rid = uuid_of(run_id, "run_id of the session")
     run = ((await get(f"/projects/agent-runs/{rid}")) or {}).get("run") or {}
     if stop := _cannot_stop(run):
         return stop
