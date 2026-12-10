@@ -1395,6 +1395,21 @@ class FlagRegistry(BaseSettings):
     # section 9.3.
     focus_log_orgs: str = ""
 
+    # ── Metorite Forge: the start order (FORGE-3, task 5956,
+    #    metorite_forge.md §4 and §14.2) ─────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, a member orders a start of a coding agent at one of
+    # their own seats through `POST /projects/tasks/{task_id}/starts`, and
+    # reads the orders of a task through the GET of the same path. Off, both
+    # routes answer 404 before any read. Later Forge slices (FORGE-4 to
+    # FORGE-10) read the same flag. The one reader is
+    # `gateway.routes.projects.forge_checks.forge_allowed`. A SIGHUP reload
+    # applies a change. On, a machine of a member starts a process, so the
+    # flip is owner-only (FORGE-11, `enforcement-flip`).
+    # Fence: tests/unit/test_forge_starts_r8.py.
+    forge_orgs: str = ""
+
     # ── The App for each organization (WS-MCP SW-53, agent_coordination.md) ─
     #
     # A comma list of organization ids, or `*` for each one. The master
@@ -2830,6 +2845,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     fleet_playbook_orgs
+    forge_orgs
     github_app_orgs
     github_writeback_orgs
     headless_turn_orgs

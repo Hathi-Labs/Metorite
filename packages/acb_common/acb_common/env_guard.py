@@ -578,6 +578,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
     "AGENT_BOX_HEALTH_ORGS",
+    # FORGE-3: FORGE_ORGS lets a member of an org order a start of a coding
+    # agent on a machine. A tenant must not open it for another org, so only
+    # the owner writes it.
+    "FORGE_ORGS",
     # EOS-5: AGENT_BLOCKER_NUDGE_ORGS sends an early bell to the members of an
     # org and changes its Needs attention list, so only the owner writes it.
     "AGENT_BLOCKER_NUDGE_ORGS",
