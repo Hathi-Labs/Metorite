@@ -70,6 +70,7 @@ __all__ = [
     "MAX_SPAWNS_PER_TURN",
     "FREE_SOURCES",
     "source_allowed",
+    "MEMBER_CHAT_TOOLS",
     "MEMBER_TOOLS",
     "SPAWN_TOOL",
     "TIERS",
@@ -159,6 +160,15 @@ _LABEL_CHARS = 60
 #: Tools that ask the member or show a card. They are marked read-only, but a
 #: child has no member to ask (§6.5: each card is the main assistant's).
 MEMBER_TOOLS = frozenset({"ask_questions", "ask_user", "request_confirmation", "share_artifact"})
+
+#: FORGE-W4 (``metorite_forge.md`` §11.5). Tools of the member's OWN chat: they
+#: start, show or stop a coding agent on a machine of the member. Text that a
+#: sub-agent read must not reach them. So a child holds none (:func:`child_may_hold`),
+#: and ``orchestrator._tool_injection`` takes them out of each run but the top
+#: chat run. The tools refuse such a call too (``skill_projects.agent_starts``).
+MEMBER_CHAT_TOOLS = frozenset({
+    "agent_places", "agent_sessions", "start_agent", "stop_agent",
+})
 
 #: Tools that draw a card, open a panel or move the member's page (OA-9c
 #: review). Several say read-only, because they change no data. But each one
@@ -393,7 +403,7 @@ def _refusal(
     if tools is None:
         return "its tools must be a list of tool names.", None
     for name in tools:
-        if name in MEMBER_TOOLS or name in DISPLAY_TOOLS:
+        if name in MEMBER_TOOLS or name in DISPLAY_TOOLS or name in MEMBER_CHAT_TOOLS:
             return (f"a sub-agent cannot ask the member or show a card, so it cannot "
                     f"hold '{_clip(name)}'."), None
         if name in handoff:
@@ -713,6 +723,8 @@ def child_may_hold(name: str, read_only: Callable[[str], bool] = annotated_read_
     """
     name = str(name or "")
     if not name or name in MEMBER_TOOLS or name in DISPLAY_TOOLS:
+        return False
+    if name in MEMBER_CHAT_TOOLS:
         return False
     if name in EXTRA_CALL_TOOLS:
         return False

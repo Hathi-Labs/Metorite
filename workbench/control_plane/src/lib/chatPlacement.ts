@@ -275,6 +275,9 @@ const WRITE: readonly string[] = [
   "watch",
   // WS-55 EA-18d: the member answers one agent question, one card.
   "answer_agent_question",
+  // FORGE-W4: the member starts or stops a coding agent, one card each.
+  "start_agent",
+  "stop_agent",
   // SW-121c (task 5039): the member names or ends a stand-in, one card each.
   "add_answer_stand_in",
   "remove_answer_stand_in",

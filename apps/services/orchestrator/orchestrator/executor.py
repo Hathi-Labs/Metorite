@@ -8861,6 +8861,8 @@ async def run_agent_stream(
                 # HRD-14b: only a top-level streamed run gets the paste frame.
                 # A delegated run's input is a task that a model wrote.
                 paste_frame=not _delegated_run,
+                # FORGE-W4: only the member's own chat starts a coding agent.
+                member_chat=not _delegated_run,
             )  # inject call_agent / call_agent_background
             _laps.lap("inject")
             # CRM-Q32-5: the CRM facts block, read as the member.

@@ -2310,6 +2310,13 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # The Projects core pack.
     "add_subtasks": _pin("task_id titles"),
     "answer_agent_question": _pin("run_id answer option_ids"),
+    # FORGE-W4 (metorite_forge.md §11.5). A start says ``open_world=True``: its
+    # instruction leaves Metorite for a machine that holds a shell. So a covered
+    # run never holds it. In a held chat the one card is the wall: it shows the
+    # whole instruction, it counts the press of the member who asked, and no
+    # late press stands for it (``skill_projects.agent_starts``).
+    "start_agent": _pin("instruction task new_task_title project place"),
+    "stop_agent": _pin("run_id"),
     "assign": _pin("task_id assignees"),
     "comment": _pin("task_id body reply_to"),
     "complete": _pin("task_id include_subtasks"),

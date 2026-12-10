@@ -824,8 +824,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "projects-waiting": {
         "label": "Projects waiting asks",
         "summary": (
-            "Ask a member a question about a task, withdraw the ask, and "
-            "approve the agent work that waits for review or send it back."
+            "Ask a member a question about a task, withdraw the ask, "
+            "approve the agent work that waits for review or send it back, "
+            "and start, see or stop a coding agent of the member."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools to ask one "
@@ -833,13 +834,19 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "for the main assistant to load when a turn says to wait for "
             "someone or to ask a person. It also holds the card that "
             "approves the agent work that waits for review or sends it "
-            "back. Each change asks the member first. "
+            "back, and the tools that start a coding agent on a machine of "
+            "the member, list the agent sessions and stop one. "
+            "Each change asks the member first. "
             "A run loads a pack only where tool packs are on, so until then "
             "this switch has no effect."
         ),
         "tools": (
+            "agent_places",
+            "agent_sessions",
             "approve_agent_work",
             "ask_person",
+            "start_agent",
+            "stop_agent",
             "withdraw_ask",
         ),
         "owner": "projects-assistant",

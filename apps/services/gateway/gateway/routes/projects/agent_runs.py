@@ -5552,6 +5552,16 @@ def _waiting_on_clause(user: UserContext, won: str) -> tuple[str, dict[str, Any]
     return waits_on_sql("r", me="won", rule=rule), binds
 
 
+#: FORGE-W4. How long an ended run stays on the list of sessions, in hours.
+SESSIONS_ENDED_H = 24
+#: FORGE-W4 (``metorite_forge.md`` §11.5). The sessions of the chat: the open
+#: runs, and the runs that ended in the last :data:`SESSIONS_ENDED_H` hours.
+_SESSIONS_SQL = (
+    "(r.status = ANY(:open_runs)"
+    f" OR r.ended_at > now() - interval '{SESSIONS_ENDED_H} hours')"
+)
+
+
 @router.get("/agent-runs", dependencies=_ENABLED)
 async def list_my_agent_runs(
     status: str | None = None,
@@ -5562,6 +5572,7 @@ async def list_my_agent_runs(
     cursor: str | None = None,
     order: str = Query("newest", pattern="^(newest|oldest)$"),
     with_task: bool = False,
+    sessions: bool = False,
     waiting_on: str | None = Query(None, max_length=320),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -5571,6 +5582,9 @@ async def list_my_agent_runs(
     session calls this with ``needs_agent=true`` first. ``order=oldest`` lists
     the oldest run first (the "Waiting for you" list). ``with_task=true`` adds
     ``task: {number, title, project_name}`` to each row, from one more query.
+    ``sessions=true`` (FORGE-W4) keeps the open runs, and the runs that ended
+    in the last :data:`SESSIONS_ENDED_H` hours. The chat tool ``agent_sessions``
+    sends it.
 
     SW-122. ``waiting_on`` names a person. Then the rows are the runs that For
     me of that person lists (:func:`waits_on_sql`), from each member, and not
@@ -5617,6 +5631,9 @@ async def list_my_agent_runs(
             params["status"] = status
         if needs_agent:
             clauses.append(_NEEDS_AGENT_SQL)
+        if sessions:
+            clauses.append(_SESSIONS_SQL)
+            params["open_runs"] = list(AGENT_RUN_OPEN_STATUSES)
         if task_id:
             clauses.append("r.task_id = CAST(:tid AS uuid)")
             params["tid"] = _parse_uuid(task_id, "Task")

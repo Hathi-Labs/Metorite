@@ -112,9 +112,10 @@ PLANNED: dict[str, str] = {
     # intake, notifications, grants (`inbox.py`). Every other tool the
     # manifest names is built.
     # WS-55 EA-12a (2026-10-14) added the agent-run routes for an outside
-    # agent. The in-product chat gets their tools in EA-12e (EA12-9).
+    # agent. The in-product chat gets their tools in EA-12e (EA12-9). FORGE-W4
+    # (task 5993) built the start: `start_agent` has that route, and the read
+    # and the stop are the composites `agent_sessions` and `stop_agent`.
     "agent_runs": "WS-55 EA-12e, in-product chat parity",
-    "start_agent_run": "WS-55 EA-12e, in-product chat parity",
     "post_agent_activity": "WS-55 EA-12e, in-product chat parity",
     "finish_agent_run": "WS-55 EA-12e, in-product chat parity",
     # WS-55 EA-14a. A person releases a run from the card. The chat gets the
@@ -199,6 +200,15 @@ COMPOSITE: dict[str, frozenset[str]] = {
     # which stays the route of `post_agent_activity` (PLANNED for EA-12e). The
     # server decides who may answer (`may_answer_run`).
     "answer_agent_question": frozenset({"post_agent_activity"}),
+    # FORGE-W4 (task 5993, metorite_forge.md §11.5). The start reads the task, its
+    # project, its open session and the member's last machine, and it may make
+    # the task under the same card. The stop is ONE `prompt` with `signal:
+    # stop`, the write of the Stop button. The two reads list the member's own
+    # runs through the route of `waiting_agent_requests`.
+    "start_agent": frozenset({"create_task", "agent_runs", "waiting_agent_requests"}),
+    "stop_agent": frozenset({"post_agent_activity", "agent_runs"}),
+    "agent_places": frozenset({"waiting_agent_requests"}),
+    "agent_sessions": frozenset({"waiting_agent_requests"}),
     # The create route's INSERT has no `required` column; the flag is a
     # PATCH under the same card (S2b verifier).
     "create_field": frozenset({"update_field"}),
@@ -343,8 +353,18 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     # ── agent runs (WS-64 OP-6e) ─────────────────────────────────────────
     ("GET", "/projects/agent-runs"): {
         "status": "waiting_agent_requests",
-        "limit": "waiting_agent_requests",
+        "limit": ("waiting_agent_requests", "agent_places", "agent_sessions"),
         "order": "waiting_agent_requests",
+        # FORGE-W4: the open sessions of the member, and those of 24 hours.
+        "sessions": "agent_sessions",
+        "with_task": "agent_sessions",
+        "cursor": "agent_sessions.offset",
+    },
+    # ── the start of an agent (FORGE-W4, metorite_forge.md §11.5) ────────
+    ("POST", "/projects/tasks/{task_id}/agent-runs"): {
+        "connection_id": "start_agent",
+        "body": "start_agent.instruction",
+        "idempotency_key": "start_agent",
     },
     # ── Questions for me (WS-55 EA-18d, spec §12.8) ──────────────────────
     ("GET", "/projects/agent-questions"): {
@@ -1212,7 +1232,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
             "chat has no claim tool, and no screen sends it."
         ),
     },
-    # SW-7b. The start route keeps its other fields in FIELD_PLANNED (G23).
+    # SW-7b. `start_agent` sends the other fields, but `external_link` (G23).
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
         "agent_label": _AGENT_LABEL_REASON,
         "host": _AGENT_SESSION_REASON,
@@ -1515,10 +1535,7 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
     # `status` and `limit` are sent by `waiting_agent_requests` (OP-6e, SENDS).
     ("GET", "/projects/agent-runs"): {
         "needs_agent": "G23", "task_id": "G23",
-        "client_via": "G23", "cursor": "G23",
-        # CIV-14k: the Approvals page asks for the task facts. The chat reads
-        # each task itself.
-        "with_task": "G23",
+        "client_via": "G23",
         # SW-122: the runs that wait on a named person, by the rule of For
         # me. The MCP edge tool `list_agent_runs` sends it.
         "waiting_on": "G23",
@@ -1529,8 +1546,7 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         "after": "G23", "wait_s": "G23", "order": "G23",
     },
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
-        "external_link": "G23", "idempotency_key": "G23",
-        "connection_id": "G23", "body": "G23",
+        "external_link": "G23",
     },
     ("POST", "/projects/agent-runs/{run_id}/activities"): {
         "type": "G23", "idempotency_key": "G23", "body": "G23", "options": "G23",
@@ -1702,7 +1718,7 @@ UI_ACTIONS: dict[str, str] = {
     "agentRunsApi.get": "agent_runs",
     "agentRunsApi.post": "post_agent_activity",
     # EA-12d: "Ask an agent", a member starts a run for their own agent.
-    "agentRunsApi.start": "start_agent_run",
+    "agentRunsApi.start": "start_agent",
     "agentRunsApi.enabled": "waiting_agent_requests",
     # CIV-14k: the Approvals list reads the same rows as the chat tool.
     "agentRunsApi.waiting": "waiting_agent_requests",

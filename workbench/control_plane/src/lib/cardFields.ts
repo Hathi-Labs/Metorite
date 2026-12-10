@@ -157,6 +157,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "important": { label: "Important", kind: "flag" },
   // WS-CRM P-3e (task 3955): the answer in use that a change replaces.
   "in use now": { label: "In use now" },
+  // FORGE-W4: what the agent is told, on the card of `start_agent`. The card shows it whole.
+  "instruction": { label: "What the agent does" },
   "into": { label: "Into", kind: "tag" },
   "is_default": { label: "Default", kind: "flag" },
   "is_epic": { label: "Epic", kind: "flag" },
@@ -174,6 +176,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "link_type": { label: "Link type", kind: "words" },
   "links": { label: "Links" },
   "lost_reason_id": { label: "Lost reason" },
+  // FORGE-W4: the machine where an agent starts or stops.
+  "machine": { label: "Machine" },
   "mailbox": { label: "Mailbox" },
   "marks read": { label: "Marks read" },
   "mode": { label: "Mode", kind: "words" },
@@ -184,6 +188,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "new check N": { label: "New check", plural: "New checks" },
   // WS-CRM P-3e (task 3955): the answer that a change of an answer in use writes.
   "new answer": { label: "New answer" },
+  // FORGE-W4: the task that the card of `start_agent` makes.
+  "new task": { label: "New task", kind: "task" },
   "next copy": { label: "Next copy" },
   "next_action": { label: "Next action" },
   "no longer the default": { label: "No longer the default" },
@@ -246,6 +252,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "seen by": { label: "Seen by" },
   "sent as": { label: "Sent as" },
   "sent to": { label: "Sent to" },
+  // FORGE-W4: the agent session that the card of `stop_agent` stops.
+  "session": { label: "Session" },
   "size": { label: "Size" },
   "source": { label: "Source", kind: "words" },
   "source N": { label: "Source", kind: "task" },

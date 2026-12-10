@@ -2899,6 +2899,22 @@ def _drop_spawn_tool(agents: list[Any]) -> None:
     _drop_own_tools(agents, names)
 
 
+def _drop_member_chat_tools(agents: list[Any]) -> None:
+    """Take the tools of the member's own chat out of every agent of a run that
+    is not one (FORGE-W4, ``metorite_forge.md`` §11.5).
+
+    ``subagent_contract.MEMBER_CHAT_TOOLS`` names them: they start, show and stop
+    a coding agent on a machine of the member. A delegated run, a workflow
+    step, an assigned agent and a webhook run hold none. The tools refuse such
+    a call too, so this is the second wall. It fails closed on a fault.
+    """
+    try:
+        from acb_skills.subagent_contract import MEMBER_CHAT_TOOLS as names
+    except Exception:
+        names = frozenset({"agent_places", "agent_sessions", "start_agent", "stop_agent"})
+    _drop_own_tools(agents, names)
+
+
 def _own_tool_pools(agent: Any) -> list[tuple[str, list[Any]]]:
     """The tool lists of ONE agent, each list once, with a label for the log.
 
@@ -3256,8 +3272,13 @@ def _inject_agent_tools(
     agent_config: dict[str, Any] | None = None,
     no_egress: bool = False,
     paste_frame: bool = False,
+    member_chat: bool = False,
 ) -> frozenset[str]:
     """Inject cross-agent delegation tools into every loaded agent.
+
+    ``member_chat`` (FORGE-W4) is True only for a top-level streamed run, the
+    member's own chat. Each other run loses the tools of
+    :func:`_drop_member_chat_tools`.
 
     ``paste_frame`` (HRD-14b) is True only for a top-level streamed run, which
     the chat route can bind. A delegated run, a sub-agent and a batch run
@@ -3322,6 +3343,8 @@ def _inject_agent_tools(
     """
     _apply_voice(agents, is_sub_agent=is_sub_agent, agent_name=agent_name)
     _drop_spawn_tool(agents)
+    if not member_chat:
+        _drop_member_chat_tools(agents)
     # D85 (the interim block) and D129: an agent gets no shell tool until the
     # sandbox broker covers it, a personal agent too. The withheld names leave
     # the SCOPE, so the addendum below never describes a tool this agent does
