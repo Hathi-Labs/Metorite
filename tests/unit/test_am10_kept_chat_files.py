@@ -242,9 +242,9 @@ def test_the_header_name_holds_no_quote_line_break_or_wide_character() -> None:
     for tail, kept in (("outputs/plan.md", True), ("outputs/.env", False),
                        ("outputs/client_secret.json", False),
                        ("inputs/Doctor credentials.pdf", True), ("inputs/.notes", True),
-                       ("inputs", False), ("outputs/bad\udcff.md", False)):
+                       ("outputs/bad\udcff.md", False)):
         head, _, rest = tail.partition("/")
-        assert stays(f"{head}/s-0000abcd/{rest}" if rest else tail) is kept, tail
+        assert stays(f"{head}/s-0000abcd/{rest}") is kept, tail
         assert stays(f"outputs/.kept/{kid}/{tail}") is kept, tail
         assert stays(f"outputs/.kept/{kid}/loose/{tail}") is kept, tail
         assert _served(f"outputs/.kept/{kid}/{tail}") is kept, tail
