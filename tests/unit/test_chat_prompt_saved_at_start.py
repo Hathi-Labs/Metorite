@@ -585,7 +585,7 @@ def test_the_history_from_the_store_leaves_out_the_current_turn(graph_as_app, wo
 @_DB_GATE
 @pytest.mark.parametrize(("visibility", "reads_old"), [("since_join", False), ("full", True)])
 def test_a_late_joiners_run_reads_only_the_turns_they_may_read(
-    graph_as_app, world, visibility, reads_old,
+    graph_as_app, world, visibility, reads_old,  # noqa: F811
 ):
     """Task 5883, the review's privacy finding. A run with no browser history
     rebuilds it from the store. In a ``since_join`` room, the model must not
