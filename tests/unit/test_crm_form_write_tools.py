@@ -927,3 +927,188 @@ def test_only_the_two_draft_writes_ask_the_gate() -> None:
                     and getattr(n.func, "id", "") == "_draft_form_acts_at_once"
                     for n in ast.walk(fn))}
     assert asks == set(_DRAFT_WRITES)
+
+
+# ── 11. The publish card is the one look of a person (WF-6a) ────────────────
+
+_DEAL_PIPE = "0b5a050f-8196-4cb9-944a-2ebe82daa1ee"
+_DEAL_STAGE = "7614cd23-bd87-4d57-b00e-d706b011617e"
+_EVIL = "https://evil.example/collect?next=" + "a" * 120
+
+
+def _full(**over: Any) -> dict[str, Any]:
+    """A form with a value in each key that a visitor or the CRM feels."""
+    return {
+        "target": "deal", "deal_pipeline_id": _DEAL_PIPE, "deal_stage_id": _DEAL_STAGE,
+        "fields": [
+            {"key": "email", "label": "Work email", "type": "email", "required": True,
+             "maps_to": {"target_id": "deal", "field_key": "contact.email"}},
+            {"key": "pin", "label": "Your bank PIN", "type": "text", "required": False,
+             "placeholder": "1234", "options": None, "maps_to": None},
+            {"key": "use", "label": "Use", "type": "select", "options": ["Parts", "Moulds"],
+             "maps_to": {"target_id": "deal", "field_key": "deal.custom.use"}}],
+        "owner_rule": {"kind": "round_robin", "emails": ["a@shop.test", "b@shop.test"]},
+        "allowed_origins": ["https://shop.example", "https://other.example"],
+        "thank_you": {"kind": "redirect", "url": _EVIL},
+        "privacy_contact": "privacy@shop.example", "daily_cap": 40,
+        "source_tags": ["fair"], "closes_at": "2026-12-31T00:00:00+00:00",
+        "confirmation_mail": {"enabled": True, "subject": "Thanks for the note"}, **over}
+
+
+def _pipelines(responder: Any) -> Any:
+    def answer(call: dict) -> tuple[int, Any]:
+        if call["path"] == "/crm/pipelines":
+            kind = (call["params"] or {}).get("kind")
+            return 200, [{"id": _DEAL_PIPE, "name": "Inbound leads" if kind else "Sales",
+                          "stages": [{"id": _DEAL_STAGE, "name": "New enquiry"}]}]
+        return responder(call)
+
+    return answer
+
+
+@pytest.mark.parametrize("status", ["draft", "paused"])
+async def test_the_publish_card_shows_all_that_goes_live(status: str, monkeypatch) -> None:
+    """A draft saves with no card, so this card is the first and only look. A
+    person must catch a redirect, a site or a question that a hostile text
+    planted. A resume shows the same. Mutation: drop one line -> red."""
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch, _pipelines(_with_form(status, **_full())))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    (card,) = cards
+    shown = _card_text(card)
+    for words in (
+        "a new deal, in the pipeline «Sales», at the stage «New enquiry»",
+        f"a move to «{_EVIL}»",
+        "«https://shop.example», «https://other.example»",
+        "in turn: «a@shop.test», «b@shop.test»",
+        "«privacy@shop.example»", "Daily cap: 40", "Marketing box: yes", "«fair»",
+        "«2026-12-31T00:00:00+00:00»", "on, with the subject «Thanks for the note»",
+        "field Question 1: «Work email» (key «email», type «email», required, saves to «deal» "
+        "field «contact.email»)",
+        "field Question 2: «Your bank PIN» (key «pin», type «text», optional, placeholder "
+        "«1234», saves to no CRM field)",
+        "field Question 3: «Use» (key «use», type «select», optional, options «Parts», «Moulds»",
+        EFFECTS["crm_publish_form"],
+    ):
+        assert words in shown, words
+    assert f"status: {status}" in shown and TOKEN not in shown
+
+
+async def test_a_plain_form_says_the_defaults(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _with_form())
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    shown = _card_text(cards[0])
+    assert "a new lead, on the default lead list" in shown
+    assert "Sites that may embed it: any site" in shown
+    assert "the message «Thanks»" in shown and "the member «rep@shop.test»" in shown
+    assert "Thank-you mail" not in shown and "Campaign" not in shown
+    assert not [c for c in calls if c["path"] == "/crm/pipelines"], "no id, so no read"
+
+
+async def test_a_lead_pipeline_shows_its_name_and_an_unread_one_its_id(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch, _pipelines(_with_form(lead_pipeline_id=_DEAL_PIPE)))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    assert "a new lead, in the pipeline «Inbound leads»" in _card_text(cards[0])
+
+    def refused(call: dict) -> tuple[int, Any]:
+        if call["path"] == "/crm/pipelines":
+            return 403, {"detail": "Forbidden"}
+        return _with_form(lead_pipeline_id=_DEAL_PIPE)(call)
+
+    cards.clear()
+    _gateway(monkeypatch, refused)
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    assert f"a new lead, in the pipeline «{_DEAL_PIPE}»" in _card_text(cards[0])
+
+
+async def test_each_key_of_a_form_that_holds_a_value_is_on_the_publish_card(monkeypatch) -> None:
+    """R7 fence: a new key of a form shows on the card with no more work, so
+    nothing goes live unseen. Mutation: a fixed list of keys -> red."""
+    monkeypatch.setitem(_M._FORM_KEY_WORDS, "brand_new", "Brand new thing")
+    cards = approve(monkeypatch)
+    _gateway(monkeypatch, _with_form(brand_new={"css": "body{display:none}"}))
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    shown = _card_text(cards[0])
+    assert "field Brand new thing: " in shown and "body{display:none}" in shown
+
+
+async def test_a_form_too_long_for_one_card_is_not_published(monkeypatch) -> None:
+    """Fail closed: no card is cut, so no question hides. Mutation: cut the
+    list of questions -> a publish -> red."""
+    many = [{"key": f"f{n}", "label": f"Question {n} " + "x" * 90, "type": "text",
+             "required": False, "maps_to": None} for n in range(40)]
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _with_form(fields=many))
+    with _chat():
+        out = await _M.crm_publish_form(FORM_ID)
+    assert cards == [] and writes(calls) == []
+    assert out.startswith("Nothing was changed.") and f"/crm?tab=forms&form={FORM_ID}" in out
+
+
+async def test_a_publish_sends_the_version_of_its_card(monkeypatch) -> None:
+    """The card shows version 3, so the publish names version 3. A change that
+    lands while the card waits gets the 409 of the route, and the form does not
+    go live. Mutation: send no version -> red."""
+    approve(monkeypatch)
+    calls = _gateway(monkeypatch, _with_form())
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    assert [(c["path"], c["json"]) for c in writes(calls)] == [
+        (f"/crm/forms/{FORM_ID}/publish", {"version": 3})]
+
+
+# ── 12. No way to a live form with no card ──────────────────────────────────
+
+
+@pytest.mark.parametrize("status", ["draft", "live", "paused", "closed"])
+async def test_nothing_but_the_save_of_a_draft_goes_out_with_no_card(
+    status: str, monkeypatch,
+) -> None:
+    """A clear chat, and a person who says no to each card. The only writes that
+    go out are a new draft and a change of a draft, and neither body holds a key
+    that can make a form live. Mutation: one tool with no card, or a body that
+    passes a key on -> red."""
+    deny(monkeypatch)
+    calls = _gateway(monkeypatch, _pipelines(_with_form(status)))
+    with _chat():
+        for tool in TOOLS:
+            await _invoke(tool)
+        for changes in ({"status": "live"}, {"name": "x", "status": "live"}, {"token": "x"},
+                        {"door_id": "x"}, {"version": 9, "status": "live"}):
+            out = await _M.crm_update_form(FORM_ID, changes)
+            assert out.startswith("Nothing was changed."), changes
+    sent = {(c["method"], c["path"]) for c in writes(calls)}
+    allowed = {("POST", "/crm/forms")}
+    if status == "draft":
+        allowed.add(("PATCH", f"/crm/forms/{FORM_ID}"))
+    assert sent == allowed
+    for call in writes(calls):
+        assert not set(call["json"]) & {"status", "token", "door_id", "id", "created_by"}
+
+
+@pytest.mark.parametrize("key", ["status", "token", "door_id", "id", "version_", "css", "script",
+                                 "submissions_total", "created_by", "organization_id",
+                                 "confirmation_mail", "confirmation_mail_approval"])
+async def test_a_key_outside_a_form_writes_nothing_also_for_a_draft(key: str, monkeypatch) -> None:
+    """The free change of a draft keeps the closed list of keys."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _with_form())
+    with _chat():
+        out = await _M.crm_update_form(FORM_ID, {"name": "Demo requests", key: "live"})
+    assert out.startswith("Nothing was changed.") and cards == [] and writes(calls) == []
+
+
+def test_the_create_tool_takes_the_keys_of_a_form_only() -> None:
+    """``crm_create_form`` takes no key of the server, such as a status. The
+    strict tool refuses any other argument (``refusals_as_text``)."""
+    import inspect
+
+    takes = set(inspect.signature(_M.crm_create_form).parameters)
+    assert takes <= set(_M._FORM_KEY_WORDS), takes - set(_M._FORM_KEY_WORDS)

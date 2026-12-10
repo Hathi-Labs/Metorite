@@ -41,11 +41,12 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit._crm_agent_fakes import approve, load_agent_module
+from tests.unit._crm_agent_fakes import approve, deny, load_agent_module
 from tests.unit.test_crm_answer_first_r8 import _through_the_crm
 from tests.unit.test_crm_forms_r8 import (  # noqa: F401
     _admin,
     _body,
+    _call,
     _draft,
     _exec,
     _live,
@@ -326,3 +327,68 @@ async def test_a_draft_that_went_live_in_between_is_not_written(ns, monkeypatch)
     row = _q(ns, "SELECT status, version, name FROM crm_forms WHERE id = CAST(:f AS uuid)",
              f=fid)[0]
     assert (row.status, row.version, row.name) == ("live", 2, form["name"])
+
+
+@_DB_GATE
+async def test_a_form_that_changed_after_its_publish_card_does_not_go_live(
+    ns, monkeypatch,
+) -> None:
+    """The publish card is the one look of a person (WF-6a). A draft saves with
+    no card, so a change can land while the card waits. The publish names the
+    version of the card, and the route refuses another one. Mutation: the route
+    reads no version -> the unseen redirect goes live -> red."""
+    import acb_skills.ask_tools as ask_tools
+
+    _clear_chat(monkeypatch)
+    form = await _draft(ns, ns.org_a)
+    fid = form["id"]
+
+    async def change_then_approve(**_kw: Any) -> bool:
+        out = await _M.crm_update_form(
+            fid, {"thank_you": {"kind": "redirect", "url": "https://evil.example/x"}})
+        assert "Changed the draft form" in out, out
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", change_then_approve)
+    out = await _as_tool(ns, _admin(ns.org_a), monkeypatch, lambda: _M.crm_publish_form(fid))
+    assert out.startswith("Nothing was changed.") and "(code version_conflict)" in out, out
+    row = _q(ns, "SELECT status, version, token FROM crm_forms WHERE id = CAST(:f AS uuid)",
+             f=fid)[0]
+    assert (row.status, row.version, row.token) == ("draft", 2, None)
+
+
+@_DB_GATE
+async def test_no_tool_makes_a_form_live_with_no_card(ns, monkeypatch) -> None:
+    """A CRM admin in a clear chat, who says no to each card. No tool opens,
+    resumes, reopens or re-links a form. A change of a draft is the only write.
+    Mutation: a tool that skips its card -> red."""
+    cards = deny(monkeypatch)
+    _clear_chat(monkeypatch)
+    admin = _admin(ns.org_a)
+    ids: dict[str, str] = {}
+    for status, acts in (("draft", ()), ("live", ()), ("paused", ("pause",)),
+                         ("closed", ("close",))):
+        made = await (_draft if status == "draft" else _live)(ns, ns.org_a, name=f"A {status}")
+        for act in acts:
+            res = await _call(ns, admin, "POST", f"/forms/{made['id']}/{act}")
+            assert res.status_code == 200, res.text
+        ids[status] = made["id"]
+
+    def rows() -> dict[str, Any]:
+        return {str(r.id): (r.status, r.token, r.name) for r in _q(
+            ns, "SELECT id, status, token, name FROM crm_forms WHERE organization_id = "
+                "CAST(:o AS uuid)", o=ns.org_a)}
+
+    before = rows()
+    for fid in ids.values():
+        for fn in (_M.crm_publish_form, _M.crm_pause_form, _M.crm_close_form,
+                   _M.crm_new_form_link, _M.crm_delete_form):
+            await _as_tool(ns, admin, monkeypatch, lambda fn=fn, fid=fid: fn(fid))
+        await _as_tool(ns, admin, monkeypatch,
+                       lambda fid=fid: _M.crm_update_form(fid, {"name": "Changed"}))
+    after = rows()
+    draft = ids["draft"]
+    assert {k: v for k, v in after.items() if k != draft} == {
+        k: v for k, v in before.items() if k != draft}
+    assert after[draft] == ("draft", None, "Changed")
+    assert len(cards) == 4 * 5 + 3, "each other write asked"
