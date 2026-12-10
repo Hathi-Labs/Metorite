@@ -1181,6 +1181,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_module_reread.py.
     crm_module_reread_orgs: str = ""
 
+    # `crm_modules_orgs` (CRX-1a, task 2734, 2026-12-10) lists the
+    # organization ids that may make CRM modules of their own, each one a
+    # Studio object of the system package `crm` (`crm_conversational.md`
+    # CRM-M10). The grammar is the one of `crm_orgs`. Default empty means NO
+    # organization (fail closed): `POST /crm/modules` and each path of a
+    # module of the org answer 404. The stored modules stay. The one reader
+    # is `gateway.routes.crm.flags.modules_allowed`. A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_own_modules_r8.py.
+    crm_modules_orgs: str = ""
+
     # `crm_note_search_orgs` (WS-53 CRM-Q27, 2026-10-16) lists the
     # organization ids that get search of CRM note text by meaning
     # (`crm_platform.md` §18.11.2), in the grammar of `crm_orgs`. Default

@@ -37,6 +37,14 @@ gateway reads them.
   is the one check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fences: ``tests/unit/test_crm_product_owner.py``,
   ``tests/unit/test_crm_product_r8.py``.
+* ``CRM_MODULES_ORGS`` — the organization ids that may make CRM modules of
+  their own (CRX-1a, task 2734, ``crm_conversational.md`` CRM-M10). The
+  grammar is the one of ``CRM_ORGS``. An empty list allows no organization:
+  ``POST /crm/modules`` and each path of a module of the org answer 404, and
+  ``GET /crm/modules`` lists the mirrored modules only. The stored modules
+  stay. :func:`modules_allowed` is the one check. A name in the list spends
+  nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_own_modules_r8.py``.
 * ``CRM_FILL_RANK_ORGS`` — the organization ids that get the fill rank and
   the source labels of the mirror (WS-53 CRM-Q17a-1, ``crm_platform.md``
   §18.9.3). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -370,6 +378,25 @@ def products_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_products_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_modules_orgs() -> frozenset[str]:
+    """The organization ids that may make CRM modules (CRX-1a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_modules_orgs or ""))
+
+
+def modules_allowed(organization_id: str | None) -> bool:
+    """True when this org may make CRM modules of its own (CRX-1a, task 2734).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_MODULES_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, and no module reads it at import, so a SIGHUP reload
+    applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_modules_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -710,6 +737,20 @@ async def require_crm_products(
     reads ``user.organization_id`` and nothing else from the request.
     """
     if not products_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_modules(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization may make CRM modules (CRX-1a).
+
+    It is a dependency of each POST, so it runs before the admin check (403)
+    and before the handler reads the body. A dark org gets 404 for any
+    request. It reads ``user.organization_id`` and nothing else from the
+    request.
+    """
+    if not modules_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

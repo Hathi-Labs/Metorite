@@ -769,6 +769,16 @@ Its one reader is `gateway.routes.crm.flags.mirror_age_allowed`.
 `crm_tools.mirror_age_on`. A reload applies a change. A name in the list
 spends nothing, so the flip is `enforcement-flip`.
 
+`CRM_MODULES_ORGS` lets a CRM admin make a module of the company
+(`crm_conversational.md` CRM-M10, CRX-1a). For each listed org,
+`POST /crm/modules` makes a module, and each CRM member reads and writes its
+records. `*` lists every org, and the default is empty. Empty answers 404 on
+those paths, and the stored modules stay.
+
+Its one reader is `gateway.routes.crm.flags.modules_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing,
+so the flip is `enforcement-flip`.
+
 `CRM_MODULE_FIND_ORGS` turns on `q` across a module of the CRM
 (`crm_platform.md` §18.17, CRM-Q34-7). For each listed org, `q` works on a
 module list and on a module total. It finds each word in the record name, a
