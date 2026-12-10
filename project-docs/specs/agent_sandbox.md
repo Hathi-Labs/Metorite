@@ -3957,8 +3957,9 @@ below, and the last bullet states the limit of the fence of rule 5.
   - It checks each text constant that the answer functions of `build_tool` name.
   - It checks each literal `why` of the three templates that carry one.
 - **The limit of the fence.** It does not read a text that a function puts
-  in a local name and then returns. That is the one form that it does not
-  cover. Some functions on the path return no answer to the model, such as a
+  in a local name and then returns. It also does not read a `%` format, a
+  `.join`, a `str(...)` call or a subscript. No refusal uses these forms
+  today. Some functions on the path return no answer to the model, such as a
   card. The test lists each of them with its reason.
 
 #### Files (re-verify at dispatch)
