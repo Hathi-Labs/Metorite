@@ -764,11 +764,11 @@ CRM_TOOLS = tuple(sf.SKILL_FAMILIES["crm-records"]["tools"])
 async def test_crm_parity_the_write_is_recorded_and_the_pack_refusal_keeps_its_text(
     store, agents, monkeypatch,
 ) -> None:
-    """``crm-records`` is the only CRM pack, so a run that holds it refuses
-    the hand-off already. A write is recorded, and the older refusal keeps its
-    text. A read records nothing. Mutation: put the OA-8i answer before the
-    pack refusal in ``PackRun.refusal`` -> red."""
-    _owner_stub(monkeypatch, CRM, CRM_TOOLS)
+    """A run that holds both CRM packs (``crm-records`` and, since WF-6a, task
+    5905, ``crm-forms``) refuses the hand-off already. A write is recorded, and
+    the older refusal keeps its text. A read records nothing. Mutation: put the
+    OA-8i answer before the pack refusal in ``PackRun.refusal`` -> red."""
+    _owner_stub(monkeypatch, CRM, (*CRM_TOOLS, *tp.PACKS["crm-forms"].tools))
     monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _name: frozenset())
 
     async def native() -> str:
@@ -777,8 +777,10 @@ async def test_crm_parity_the_write_is_recorded_and_the_pack_refusal_keeps_its_t
     monkeypatch.setattr("acb_skills.crm_tools.crm_mode", native)
     monkeypatch.setitem(ta.TOOL_ANNOTATIONS, "get_pipeline", dict(_READ_ONLY))
     monkeypatch.setitem(ta.TOOL_ANNOTATIONS, "log_activity", dict(_WRITE))
-    applied = await _apply_on(agents, "log a call on the deal", "crm", frozenset({"crm-records"}))
-    assert applied is not None and applied.record.slugs == ("crm-records",), "non-vacuity"
+    applied = await _apply_on(agents, "log a call on the deal", "crm-forms",
+                              frozenset({"crm-records", "crm-forms"}))
+    assert applied is not None
+    assert applied.record.slugs == ("crm-records", "crm-forms"), "non-vacuity"
     with L._in_run(applied):
         await _tool(agents, "get_pipeline")()
         assert applied.record.wrote == {}

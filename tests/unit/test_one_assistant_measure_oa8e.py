@@ -536,8 +536,9 @@ def test_the_pack_flag_turns_on_every_pack_of_each_owner() -> None:
 
 @pytest.mark.parametrize(("sid", "via", "gone", "stays"), [
     # CRM page: the loader reaches the email and Projects packs, so both
-    # specialists leave. The CRM assistant has one pack, and it is loaded.
-    ("crm_pipeline", {EA, PROJECTS}, {EA, CRM, PROJECTS}, set()),
+    # specialists leave. One CRM pack is loaded. The loader reaches the other one,
+    # crm-forms (WF-6a, task 5905), so the CRM assistant is reached too.
+    ("crm_pipeline", {CRM, EA, PROJECTS}, {EA, CRM, PROJECTS}, set()),
     # Tasks page: the core Projects pack stands in the request. With the exact
     # count of OA-8f the harness base is 55 (the 3 CRM facts tools are not
     # counted for an org off the CRM list, and the count was 58 before). The

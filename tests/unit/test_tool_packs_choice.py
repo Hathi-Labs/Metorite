@@ -1716,10 +1716,9 @@ async def test_a_crm_turn_holds_the_crm_pack_and_no_crm_assistant_tool(
     persona = orchestrator[0].default_options["instructions"]
     assert "CRM TOOLS." in persona and _agents_mod().EMAIL_DELEGATION_BULLETS in persona
     assert applied.record.replaced == {CRM}
-    # WF-6a (task 5905): the loader reaches the other CRM pack, so a hand-off is refused.
-    assert applied.record.via_loader == {CRM}
-    assert applied.record.refusal(CRM) == tp.LOADER_HANDOFF_REFUSED.format(
-        owner=CRM, packs="crm-forms")
+    # WF-6a (task 5905): this turn holds one of the two CRM packs and no loader, so a
+    # hand-off stays open for the web forms (test_loader_replaces_handoff.py has the loader).
+    assert applied.record.refusals == {} and applied.record.refusal(CRM) is None
     assert "email_assistant" in names, "the email specialist is not touched"
 
 
