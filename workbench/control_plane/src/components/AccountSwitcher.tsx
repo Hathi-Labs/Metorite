@@ -312,7 +312,7 @@ function Avatar({
 }) {
   const box =
     size === "lg"
-      ? "h-10 w-10 text-base"
+      ? "h-11 w-11 text-base"
       : size === "sm"
         ? "h-7 w-7 text-xs"
         : size === "xs"
@@ -783,8 +783,8 @@ export function AccountFoot({
   const active = accounts.active;
   const block = head
     ? collapsed
-      ? "flex shrink-0 flex-col px-2 pb-1"
-      : "shrink-0 px-3 pb-1"
+      ? "flex shrink-0 flex-col px-2 pb-2"
+      : "shrink-0 px-3 pb-3"
     : `border-t border-sidebar-border ${collapsed ? "flex flex-col p-2" : "px-2 py-2"}`;
   // The row's place, held while nobody is known yet, so nothing moves.
   if (!active) {
@@ -834,10 +834,9 @@ export function AccountFoot({
           onClick={toggle}
           aria-haspopup="dialog"
           aria-expanded={open}
-          aria-label={`Account and settings: ${active.email}`}
           // The Aroh member row shows the name and "Online". Its accessible
           // name starts with that text (WCAG 2.5.3), and it names no settings.
-          {...(head ? { "aria-label": `${name ?? active.email}, Online. Account menu` } : {})}
+          aria-label={head ? `${name ?? active.email}, Online. Account menu` : `Account and settings: ${active.email}`}
           data-rail-row={collapsed ? "" : undefined}
           title={tip}
           className={`cc-link group flex items-center ${

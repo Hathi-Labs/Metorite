@@ -30,7 +30,10 @@ import { describe, expect, it } from "vitest";
 import { headBox } from "@/components/AccountSwitcher";
 import { AROH_ICON_STROKE, NavLink, NavSectionBlock, arohIconTone, arohRowTone } from "@/components/Sidebar";
 import { arohLook, brandFor } from "@/lib/brand";
-import type { NavPane, NavSection } from "@/lib/nav";
+import { PANES, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
+import { settingsAreaGroups } from "@/lib/shell/settingsArea";
+import { AGENTS_LINK, ASSISTANT_LINK, arohAccountMenu } from "@/lib/shell/shellNav";
+import { settingsAreaLinks } from "@/lib/shell/useSettingsArea";
 
 import { ArohBarRow } from "./ShellBar";
 import { BellButton } from "./ShellBell";
@@ -104,7 +107,8 @@ describe("the Aroh row (§8.1)", () => {
   it("the open app: a soft fill of the accent, a 3 px bar and an icon in the accent", () => {
     const html = row({ aroh: true, pathname: "/projects" });
     expect(html).toContain('aria-current="page"');
-    expect(html).toContain("bg-primary/15");
+    // The fill is a gradient of the accent token, strong at the bar.
+    expect(html).toContain("bg-gradient-to-r from-primary/25 to-primary/10");
     expect(html).toContain("before:w-[3px]");
     expect(html).toContain("before:bg-primary");
     expect(html).toMatch(/<svg[^>]*class="[^"]*\btext-primary\b/);
@@ -115,7 +119,7 @@ describe("the Aroh row (§8.1)", () => {
   it("every other app: no fill, no bar, and an icon in the row's own ink", () => {
     const html = row({ aroh: true, pathname: "/crm" });
     expect(html).not.toContain("aria-current");
-    expect(html).not.toContain("bg-primary/15");
+    expect(html).not.toContain("from-primary/25");
     expect(html).not.toContain("before:w-[3px]");
     expect(html).toMatch(/<svg[^>]*class="[^"]*\btext-sidebar-foreground\/80/);
   });
@@ -340,9 +344,12 @@ describe("the frame", () => {
     expect(APP_SHELL).not.toMatch(/useState\(\(\) => shellChatOn\(\)\)/);
   });
 
-  it("the needs counts read the masked nav flag on the desktop and on the phone", () => {
-    expect(SIDEBAR).toMatch(/useNavNeeds\(navOn && canPoll, heldHrefs\)/);
-    expect(APP_SHELL).toMatch(/const \[shellNav\] = useState\(\(\) => shellNavOn\(\) && !arohLook\(\)\);/);
+  // `navNeeds.test.ts` pins the two calls. This case pins that both read the
+  // flag itself, so an Aroh desktop and an Aroh phone show the same counts.
+  it("the needs counts read the same nav flag on the desktop and on the phone", () => {
+    expect(SIDEBAR).toMatch(/const navOn = shellNav && !aroh;/);
+    expect(APP_SHELL).toMatch(/const \[shellNav\] = useState\(\(\) => shellNavOn\(\)\);\s*const navOn = shellNav && !aroh;/);
+    expect(APP_SHELL).toMatch(/useShellPending\(navOn && shell\.loading\)/);
   });
 
   // The Aroh header is 64px high. The `end` panels hang under it.
@@ -407,7 +414,7 @@ describe("the member row (§8.1)", () => {
   });
 
   it("its name starts with the text that the member sees", () => {
-    expect(SWITCHER).toMatch(/\{\.\.\.\(head \? \{ "aria-label": `\$\{name \?\? active\.email\}, Online\. Account menu` \} : \{\}\)\}/);
+    expect(SWITCHER).toMatch(/aria-label=\{head \? `\$\{name \?\? active\.email\}, Online\. Account menu` : `Account and settings: \$\{active\.email\}`\}/);
   });
 });
 
@@ -418,6 +425,22 @@ describe("Settings in the foot (§8.1, §8.4)", () => {
     expect(foot).toMatch(/aria-current=\{active \? "page" : undefined\}/);
     expect(SIDEBAR).toMatch(/active=\{inSettingsArea\(pathname\)\}/);
     expect(SIDEBAR).toContain('import { SETTINGS_AREA_HREF, SETTINGS_AREA_LABEL, inSettingsArea } from "@/lib/shell/settingsArea";');
+  });
+
+  // Review of AROH-10d. The Aroh member menu holds My Profile, the mode and
+  // Sign Out only. "Agents" is under an admin-only page, so a member who is
+  // not an admin needs its door in the area (AROH-10g, the More group).
+  it("gives a member who is not an admin a door to each page that left the member menu", () => {
+    const held = PANES.map((p) => p.feature).filter((f): f is string => !!f);
+    const member = visibleSections(held, false);
+    const menu = arohAccountMenu(member, { switcher: false, others: 0 });
+    const inMenu = menu.flatMap((g) => g.items.map((i) => (i.kind === "link" ? i.href : null)));
+    const area = settingsAreaGroups(member, settingsAreaLinks({ assistant: true, agents: true }));
+    const inArea = area.flatMap((g) => g.rows.map((r) => r.href));
+    for (const link of [ASSISTANT_LINK, AGENTS_LINK]) {
+      expect(inMenu).not.toContain(link.href);
+      expect(inArea).toContain(link.href);
+    }
   });
 
   it("sits above the hill of the brand layer, and draws no account", () => {

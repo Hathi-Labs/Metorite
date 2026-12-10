@@ -234,7 +234,7 @@ export default function Sidebar() {
   // an app the sidebar does not show, and a chat run that waits, counts on
   // My Day, the one surface. The 2026-10-11 rule put it on Add apps.
   const heldHrefs = sections.flatMap((s) => s.items.map((p) => p.href));
-  const navNeeds = useNavNeeds(navOn && canPoll, heldHrefs);
+  const navNeeds = useNavNeeds(shellNav && canPoll, heldHrefs);
   const appNeeds = navNeeds.counts;
 
   // Per-category fold state, kept per ACCOUNT (owner, 2026-10-11), so a
@@ -758,7 +758,7 @@ export const AROH_ICON_STROKE = 1.75;
  */
 export function arohRowTone(active: boolean): string {
   return active
-    ? "relative bg-primary/15 text-sidebar-foreground before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary before:content-['']"
+    ? "relative bg-gradient-to-r from-primary/25 to-primary/10 text-sidebar-foreground before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-primary before:content-['']"
     : "text-sidebar-foreground hover:bg-sidebar-accent";
 }
 

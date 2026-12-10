@@ -611,8 +611,11 @@ function MobileBottomNavInner({
   // The shell nav (NS-2): the drawer takes the sidebar's shape (§9).
   // AROH-10d: the Aroh drawer takes the Aroh sidebar's groups, and none of
   // the shell nav's rows, as the desktop sidebar does.
+  // `navOn` is the nav flag less the look, as in `Sidebar.tsx`. The needs
+  // counts read the flag itself in both files.
   const aroh = arohLook();
-  const [shellNav] = useState(() => shellNavOn() && !arohLook());
+  const [shellNav] = useState(() => shellNavOn());
+  const navOn = shellNav && !aroh;
   // WS-63 PZ-25: the "Assistant settings" account row, only with the profile on for this org.
   const assistant = useAssistantProfileEnabled();
   const agents = useAgentGuidanceEnabled();
@@ -649,11 +652,11 @@ function MobileBottomNavInner({
         ? shellSidebar(navSections, shell.loading ? undefined : shell.layout)
         : navSections,
     access.features,
-    shellNav ? { held: navSections, layout: shell.loading ? undefined : shell.layout } : undefined,
+    navOn ? { held: navSections, layout: shell.loading ? undefined : shell.layout } : undefined,
   );
   // The skeleton holds the place while the first layout read is out, as on
   // the desktop sidebar (`useShellPending`).
-  const shellPending = useShellPending(shellNav && shell.loading);
+  const shellPending = useShellPending(navOn && shell.loading);
   const navWaiting = accessLoading || shellPending;
   // The run badge (WS-51 S1), from the one shared poller. Each drawer link
   // shows its app's count. The bottom bar shows the total on every page: on
