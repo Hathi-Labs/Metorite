@@ -178,8 +178,8 @@ vm_metadata() {  # SQL_IP [REF]
 
 # pin_ref REF: the commit SHA of REF. Production never follows a branch:
 # startup.sh deploys aroh-ref at EACH boot, with its migrations, so a branch
-# name would put the newest commit on production at any restart, outside the
-# release slot and the backup rule. A SHA stays where it was put.
+# name would put the newest commit on production at any restart, with no backup
+# first. A SHA stays where it was put. An Aroh release needs no slot (D269).
 pin_ref() {
   local ref="$1" sha
   if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then printf '%s' "$ref"; return 0; fi
