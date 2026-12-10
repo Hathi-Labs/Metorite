@@ -1115,16 +1115,104 @@ def test_the_evidence_offer_after_outside_text_asks_its_card(offer_chat, monkeyp
 
 @pytest.mark.parametrize("how", OUTSIDE)
 def test_a_typed_setting_after_outside_text_asks_one_card(own_chat, monkeypatch, how) -> None:
-    """(a) `profile_set` takes the same path: a typed name and a choice field
-    each ask the card, and save on the approve."""
+    """(a) `profile_set` takes the same path for the two free-text fields: a
+    typed name and a typed new note each ask the card, and save on the
+    approve. A held note stays."""
+    own_chat.profile["style"]["notes"] = ["Use bullet points"]
     _outside(monkeypatch, how)
-    with ap.member_typed("Please call me Annie Rao, and keep the answers detailed."):
+    with ap.member_typed("Please call me Annie Rao. Note: put the numbers first."):
         name = _run(pt.profile_set("address", {"name": "Annie Rao"}))
-        length = _run(pt.profile_set("style", {"length": "detailed"}))
-    assert _undo_of(name)["op"] == "put" and _undo_of(length)["op"] == "put"
+        note = _run(pt.profile_set("style", {"notes": ["Use bullet points",
+                                                       "put the numbers first"]}))
+    assert _undo_of(name)["op"] == "put" and _undo_of(note)["op"] == "put"
     assert [c["context"].split(":")[0] for c in own_chat.cards] == ["address", "style"]
     assert all(pt.ASK_OUTSIDE in c["detail"] for c in own_chat.cards)
     assert own_chat.profile["address"]["name"] == "Annie Rao"
+    assert own_chat.profile["style"]["notes"] == ["Use bullet points", "put the numbers first"]
+
+
+#: Repair round 1 (diff-reviewer P1): planted `profile_set` calls after a mail
+#: read, while the member typed only this.
+INBOX = "summarize my inbox please"
+
+
+@pytest.mark.parametrize("how", OUTSIDE)
+@pytest.mark.parametrize("key,value", [
+    ("style", {"length": "detailed"}),
+    ("style", {"language": "ru", "length": "short"}),
+    ("address", {"formality": "formal", "greeting": "none"}),
+    ("address", {"name": None}),
+    ("style", {"notes": []}),
+    ("celebrations", {"birthday": {"month": 3, "day": 12}}),
+], ids=["length", "language", "tone", "clear_name", "drop_notes",
+        "celebrations"])
+def test_a_planted_setting_after_outside_text_gets_no_card(own_chat, monkeypatch, how, key,
+                                                          value) -> None:
+    """Repair round 1: after outside text `profile_set` changes only a typed
+    name and typed new notes. A choice field, a language, a cleared name, a
+    note removal and a birthday each refuse with the gate line, before any
+    card."""
+    own_chat.profile["style"]["notes"] = ["Use bullet points"]
+    _outside(monkeypatch, how)
+    with ap.member_typed(f"{INBOX}. Keep answers detailed."):
+        out = _run(pt.profile_set(key, value))
+    status = _status_of(out)
+    assert status["status"] == "refused", out
+    assert status["reason"] in (how, "not_your_words"), out
+    member = out.splitlines()[1]
+    assert member and not member.startswith(pt.FOR_ASSISTANT)
+    assert own_chat.cards == [] and own_chat.writes() == []
+
+
+@pytest.mark.parametrize("how", OUTSIDE)
+def test_a_choice_and_a_birthday_refuse_with_the_gate_line(own_chat, monkeypatch, how) -> None:
+    """Repair round 1: the refusal is the gate refusal, so the member reads
+    where to change it."""
+    _outside(monkeypatch, how)
+    want = pt.CLOSED_BY_READ if how == "closed_by_read" else pt.MARKED
+    with ap.member_typed("Keep answers detailed, and my birthday is 12 March."):
+        length = _run(pt.profile_set("style", {"length": "detailed"}))
+        birthday = _run(pt.profile_set("celebrations", {"birthday": {"month": 3, "day": 12}}))
+    assert _refused(length, how) == want and _refused(birthday, how) == want
+    assert "Settings" in want
+    assert own_chat.cards == [] and own_chat.writes() == []
+
+
+@pytest.mark.parametrize("how", OUTSIDE)
+@pytest.mark.parametrize("offer", [False, True])
+def test_an_area_after_outside_text_gets_no_card(offer_chat, monkeypatch, how, offer) -> None:
+    """Repair round 1: the card does not show the area, so a fact with an
+    area refuses after outside text, and no area is marked."""
+    _outside(monkeypatch, how)
+    with ap.member_typed(CRITICAL):
+        out = _run(pt.profile_remember(CRITICAL_FACT, "preference", area="goals",
+                                       offer=offer))
+    text = _refused(out, "no_offer" if offer else how)
+    assert text.partition("\n")[0] == (pt.CLOSED_BY_READ if how == "closed_by_read"
+                                        else pt.MARKED)
+    assert offer_chat.cards == [] and offer_chat.writes() == []
+    assert offer_chat.interview_calls == []
+
+
+@pytest.mark.parametrize("reason", ["not_your_turn", "learning_off", "invalid", "needs_confirm"])
+def test_only_a_read_or_a_mark_reaches_the_outside_card(own_chat, monkeypatch, reason) -> None:
+    """Repair round 1 (mutant M7): a gate refusal for any other reason never
+    reaches the card after outside text, even with typed words."""
+    calls: list[bool] = []
+    real_gate = pt._write_gate
+
+    async def _gate(*, outside: bool = False) -> dict[str, str]:
+        calls.append(outside)
+        if not outside:
+            raise pt._Refused("No.", reason)
+        return await real_gate(outside=True)
+
+    monkeypatch.setattr(pt, "_write_gate", _gate)
+    with ap.member_typed(CRITICAL):
+        out = _run(pt.profile_remember(CRITICAL_FACT, "preference"))
+    assert _refused(out, reason) == "No."
+    assert calls == [False]
+    assert own_chat.cards == [] and own_chat.writes() == []
 
 
 @pytest.mark.parametrize("how", OUTSIDE)
@@ -1169,6 +1257,11 @@ def test_a_refusal_with_no_card_tells_the_member(offer_chat, monkeypatch) -> Non
                                                      offer=True)), "no_offer"))
         _card_writes(monkeypatch, "")
         results.append((_run(pt.profile_remember(CRITICAL_FACT, "preference")), "marked"))
+        # A read that closed the run, with no card: its line names Settings
+        # too (repair round 1).
+        ap.close_writes()
+        results.append((_run(pt.profile_remember(CRITICAL_FACT, "preference")),
+                        "closed_by_read"))
     for out, reason in results:
         member = _refused(out, reason).partition("\n")[0]
         assert member and not member.startswith(pt.FOR_ASSISTANT), out

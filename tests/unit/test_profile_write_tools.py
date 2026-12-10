@@ -715,6 +715,30 @@ def test_the_batch_run_closes_writes_for_no_egress_or_no_member(
     assert ap.writes_open() is False
 
 
+@pytest.mark.parametrize("no_egress,verified", [(True, True), (False, False)])
+def test_the_batch_close_of_a_run_is_no_read(ex, monkeypatch, no_egress, verified) -> None:
+    """Task 6026 repair round 1: the batch path closes the writes of a run
+    with no_egress or with no verified member, and that close is no read.
+    So when the first tool runs, `writes_closed_by_read` is False, and the
+    card after outside text can never open for such a run."""
+    seen: list[tuple[bool, bool]] = []
+
+    def _record(*args: Any, **kwargs: Any) -> None:
+        seen.append((ap.writes_open(), ap.writes_closed_by_read()))
+        raise _Stop
+
+    async def _no_sandbox() -> None:
+        return None
+
+    monkeypatch.setattr(ex, "record", _record)
+    monkeypatch.setattr(ex, "_end_sandbox_run", _no_sandbox)
+    monkeypatch.setattr(ex, "_run_no_egress", lambda *a, **k: no_egress)
+    monkeypatch.setattr(ex, "_run_member", lambda *a, **k: (MEMBER, verified))
+    with pytest.raises(_Stop):
+        asyncio.run(ex.run_agent("orchestrator", {"user_email": MEMBER}, solo_room=True))
+    assert seen == [(False, False)]
+
+
 def _source(fn: str) -> str:
     text = (ROOT / "apps/services/orchestrator/orchestrator/executor.py").read_text(
         encoding="utf-8")

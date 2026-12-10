@@ -111,7 +111,9 @@ session, refused each write before, and an offer refused in silence. Now
 member's typed words of this turn ground the value (``card=False``), so a
 text that only a mail holds never reaches the card. Only an approve writes
 (owner rule of 2026-12-07, ``agent_architecture.md`` §12.2 WS-8c items 34
-and 35). Where no card can show, the refusal tells the member in one line,
+and 35). On that path :func:`profile_set` changes only a name and new style
+notes (:data:`OUTSIDE_SET_FIELDS`), and a fact takes no area. Each other
+change refuses with the gate refusal. Where no card can show, the refusal tells the member in one line,
 and each text of these tools tells the model to pass that line on.
 
 ADVISORY, not fenced (R7): a member who types the sentence of an attacker
@@ -447,7 +449,8 @@ NOT_OWN_CHAT = "I can only change your profile in your own chat."
 #: page, memory). The member says it again in a new message (final verify
 #: P2-2: the persona asks for remember() first, and it closes writes).
 CLOSED_BY_READ = ("I read other content in this turn, so I cannot change your profile "
-                  "now. Say it again in a new message and I will save it.")
+                  "now. Say it again in a new message and I will save it. You can change "
+                  "it in Settings → Assistant.")
 #: A WhatsApp run of an org with its WhatsApp writes off.
 WHATSAPP_OFF = "I cannot change your profile from WhatsApp. Change it in Settings."
 #: The session read the answer of an agent that reads stranger text.
@@ -818,7 +821,20 @@ def _outside_card() -> bool:
     return bool(_member_words().strip()) and not _confirming() and _card_channel()
 
 
-async def _outside_gate() -> tuple[dict[str, str], bool]:
+#: The refusals of :func:`_write_gate` that the card after outside text may
+#: replace (task 6026). No other refusal ever reaches that card.
+OUTSIDE_REASONS: tuple[str, ...] = ("closed_by_read", "marked")
+
+
+def _outside_refusal(reason: str) -> _Refused:
+    """The gate refusal of an outside path that may not take the card, with
+    its member line (task 6026 repair round 1)."""
+    if reason == "closed_by_read":
+        return _Refused(CLOSED_BY_READ, "closed_by_read")
+    return _Refused(MARKED, "marked")
+
+
+async def _outside_gate() -> tuple[dict[str, str], str]:
     """:func:`_write_gate`, or the gate of the card after outside text.
 
     Task 6026 (owner rule of 2026-12-07, ``agent_architecture.md`` §12.2
@@ -826,16 +842,18 @@ async def _outside_gate() -> tuple[dict[str, str], bool]:
     card). A run that a read closed, or a marked session, refused each
     write before. Now a write of the member's typed words of this turn asks
     the ONE card, where :func:`_outside_card` holds. The second value is
-    True on that path. The caller must then ground each value on the typed
+    the gate reason on that path (:data:`OUTSIDE_REASONS`), and ``""``
+    on the plain path. The caller must then ground each value on the typed
     words alone (``_ground(card=False)``) and name :data:`ASK_OUTSIDE`. So
     a text that only a mail holds never reaches the card. Where no card can
     show, the refusal of the gate stands, and its line tells the member."""
     try:
-        return await _write_gate(), False
+        return await _write_gate(), ""
     except _Refused as refused:
-        if refused.reason not in ("closed_by_read", "marked") or not _outside_card():
+        if refused.reason not in OUTSIDE_REASONS or not _outside_card():
             raise
-    return await _write_gate(outside=True), True
+        reason = refused.reason
+    return await _write_gate(outside=True), reason
 
 
 async def _send(headers: dict[str, str], method: str, path: str = "",
@@ -1173,6 +1191,10 @@ async def _plan_fact(text: Any, kind: Any, replaces: Any, sensitive: Any, area: 
     area_id = _area_of(area)
     headers, outside = await _outside_gate()
     if outside:
+        if area_id:
+            # Repair round 1: the card does not show the area, so a planted
+            # call could mark an interview area answered.
+            raise _outside_refusal(outside)
         # Task 6026: after outside text only the typed words ground a fact,
         # never a card, and the card always asks.
         _ground(said, card=False)
@@ -1192,7 +1214,8 @@ async def _plan_fact(text: Any, kind: Any, replaces: Any, sensitive: Any, area: 
         raise _Refused("Already saved.", "duplicate")
     reasons = [*typed, *_reasons([said], sensitive),
                *([ASK_REPLACES] if old is not None else [])]
-    return _FactPlan(headers, said, kind, rid, old, area_id, facts, reasons, outside)
+    return _FactPlan(headers, said, kind, rid, old, area_id, facts, reasons,
+                     bool(outside))
 
 
 def _offer_refusal(refused: _Refused) -> _Refused:
@@ -1480,6 +1503,46 @@ def _drop_unordered_mark(prior: dict[str, Any], merged: dict[str, Any]) -> None:
     merged.pop("language_fixed", None)
 
 
+#: The only fields that :func:`profile_set` may change after outside text
+#: (task 6026 repair round 1). Each one is free text that the typed words
+#: ground: a name, and a NEW style note. A choice field (a language, a
+#: length, a tone) is no typed word, so the card could not show where it
+#: came from.
+OUTSIDE_SET_FIELDS: dict[str, frozenset[str]] = {
+    "address": frozenset({"name"}),
+    "style": frozenset({"notes"}),
+}
+
+
+def _outside_set_allowed(key: str, prior: dict[str, Any], merged: dict[str, Any]) -> bool:
+    """True when a ``profile_set`` after outside text changes only the
+    fields of :data:`OUTSIDE_SET_FIELDS`. The name stays text, and the notes
+    only grow: a note that the profile holds never goes. The caller grounded
+    the new name and each new note on the typed words already."""
+    allowed = OUTSIDE_SET_FIELDS.get(key, frozenset())
+    changed = {f for f in set(prior) | set(merged) if prior.get(f) != merged.get(f)}
+    if not changed <= allowed:
+        return False
+    if "name" in changed and not isinstance(merged.get("name"), str):
+        return False
+    if "notes" in changed:
+        held = prior.get("notes") if isinstance(prior.get("notes"), list) else []
+        notes = merged.get("notes")
+        if not isinstance(notes, list) or any(n not in notes for n in held):
+            return False
+    return True
+
+
+def _check_outside_set(outside: str, key: str, prior: dict[str, Any],
+                       merged: dict[str, Any]) -> None:
+    """On the outside path (*outside* is its gate reason), refuse a change
+    that :func:`_outside_set_allowed` does not allow, with the gate refusal
+    and its member line. A key outside :data:`OUTSIDE_SET_FIELDS`, such as
+    ``celebrations``, allows no field. On the plain path it does nothing."""
+    if outside and not _outside_set_allowed(key, prior, merged):
+        raise _outside_refusal(outside)
+
+
 @_write_tool
 async def profile_set(key: Literal["address", "style", "celebrations", "voice_language"],
                       value: dict[str, Any], sensitive: bool = False) -> str:
@@ -1552,6 +1615,7 @@ async def profile_set(key: Literal["address", "style", "celebrations", "voice_la
         _drop_unordered_mark(prior, merged)
     if merged == prior:
         raise _Refused("Already set.", "duplicate")
+    _check_outside_set(outside, key, prior, merged)
     reasons = [*typed, *_reasons(free, sensitive)]
     if key == "celebrations":
         from acb_common.celebrations import celebrations_for, is_clear
@@ -1567,7 +1631,7 @@ async def profile_set(key: Literal["address", "style", "celebrations", "voice_la
             reasons.append(ASK_CELEBRATIONS)
     if reasons or _confirming():
         await _cards(f"{key}: {json.dumps(merged, ensure_ascii=False, sort_keys=True)}",
-                     reasons, second=ASK_NOT_TYPED in reasons, outside=outside)
+                     reasons, second=ASK_NOT_TYPED in reasons, outside=bool(outside))
     status, data = await _send(headers, "PUT", "", {"key": key, "value": merged})
     if status >= 400:
         raise _Refused(f"The profile refused that value: {_detail(data)}. Nothing saved.")

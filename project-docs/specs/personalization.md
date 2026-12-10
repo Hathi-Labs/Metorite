@@ -1119,7 +1119,19 @@ content, each write keeps the card.
   `card=False`. So the card exception "You did not type it" never applies.
   A text that only a mail holds refuses with `not_your_words`, and no card
   shows. A tap, a Continue and a paste have no typed words, so they get no
-  such card.
+  such card. Only `closed_by_read` and `marked` can lead to this card
+  (`OUTSIDE_REASONS`). A refusal for any other reason stands.
+- **What `profile_set` may change on this path** (repair round 1, the
+  narrow choice). It may change only `address.name` and `style.notes`
+  (`OUTSIDE_SET_FIELDS`). The typed words ground the name and each new
+  note. The notes only grow, so the profile keeps each of its notes. A name cannot be
+  cleared. Each other change refuses with the gate refusal and its member
+  line, before any card. This covers a length, a tone, a greeting, a
+  language and a birthday or a festival (`celebrations`). A choice value
+  is no typed word, so the card cannot show where it came from.
+- **No area on this path** (repair round 1). The card does not show the
+  area. So a fact or an offer with an area refuses with the gate refusal,
+  and the tool marks no interview area.
 - **What still refuses.** A shared room, a run that is not the member's own
   chat, a WhatsApp run with writes off and learning off refuse as before.
   `profile_alias`, `profile_forget`, `profile_undo`, `profile_interview` and
@@ -1132,7 +1144,7 @@ content, each write keeps the card.
   read or a mark pass, and it refuses a run that closed for another reason.
 - **Where no card can show.** The gate refusal stands, and its first line
   tells the member where to change it: WhatsApp, the flag off, no card
-  channel. The offer texts `OFFER_USED`, `OFFER_NO_CARD` and
+  channel. `CLOSED_BY_READ` and `MARKED` both name Settings. The offer texts `OFFER_USED`, `OFFER_NO_CARD` and
   `OFFER_NOT_TYPED` start with a member line that names Settings → Assistant.
   `_offer_refusal` replaces `_silent_offer`. It keeps the line of the old
   refusal, or `OFFER_NOT_KEPT` for a fault of the call. The model reads
@@ -1150,6 +1162,8 @@ content, each write keeps the card.
   gets the member line and no card.
 - **Fences.** `tests/unit/test_profile_pz32.py` section J, and
   `test_no_profile_tool_text_tells_the_model_to_keep_quiet`.
+  `tests/unit/test_profile_write_tools.py`
+  `test_the_batch_close_of_a_run_is_no_read` drives `run_agent`.
   `src/components/profile/ProfileToolCards.test.ts` and
   `src/lib/toolSteps.test.ts` hold the receipt and the step label.
 
