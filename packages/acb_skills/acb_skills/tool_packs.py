@@ -3200,8 +3200,11 @@ def owner_packs(owner: str) -> tuple[str, ...]:
     is a hand-off to the owner refused (fix round 1, P1-A). The flag does not
     narrow this list: with ``TOOL_PACKS=email`` the run never holds
     ``email-setup``, so the hand-off for setup work stays open."""
+    # CRX-1b: the dark ``crm-modules`` pack is no part of the owner's set. An org off the
+    # flag never holds it, so counting it would keep the CRM owner from being reached.
     return tuple(slug for slug in PACKS
-                 if is_pack(slug) and str(SKILL_FAMILIES[slug].get("owner")) == str(owner))
+                 if is_pack(slug) and slug != MODULES_PACK
+                 and str(SKILL_FAMILIES[slug].get("owner")) == str(owner))
 
 
 def _pack_owners() -> frozenset[str]:
