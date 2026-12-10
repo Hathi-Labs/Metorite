@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * The Embed tab of a saved form (CRM-M10, tasks 4934, 4942 and 4939).
+ * The Share tab (the url key stays `embed`, so old links work) of a saved form (CRM-M10, tasks 4934, 4942 and 4939).
  *
  * Slice S6 (task 4939) restored it from commit aa0021d995, when the gateway
  * began to serve the codes.
@@ -22,8 +22,10 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { formsErrorMessage } from "../../lib/forms/formsErrors";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
-import type { Form, FormEmbed, FormStatus } from "../../lib/forms/types";
+import type { Form, FormEmbed, FormStatus, FormsLists } from "../../lib/forms/types";
 import { Card } from "../SettingsCards";
+import SharePicker from "./SharePicker";
+import TestDialog from "./TestDialog";
 
 const COPIED_MS = 2000;
 
@@ -46,7 +48,7 @@ export async function copyText(text: string): Promise<string | null> {
   }
 }
 
-export function CopyButton({ text, label }: { text: string; label: string }) {
+export function CopyButton({ text, label, caption = "Copy" }: { text: string; label: string; caption?: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
@@ -61,7 +63,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   return (
     <div className="flex items-center gap-2">
       <Button variant="secondary" size="sm" icon={state === "copied" ? "Check" : "Copy"} onClick={() => void click()} aria-label={`Copy ${label}`}>
-        {state === "copied" ? "Copied" : "Copy"}
+        {state === "copied" ? "Copied" : caption}
       </Button>
       <span className="text-xs text-muted-foreground" role="status" aria-live="polite">
         {state === "copied" ? "Copied" : state === "failed" ? "Could not copy. Select the text and copy it by hand." : ""}
@@ -70,7 +72,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
-function CodeBox({ text, label }: { text: string; label: string }) {
+export function CodeBox({ text, label }: { text: string; label: string }) {
   return (
     <Textarea
       readOnly
@@ -137,12 +139,13 @@ export function EmbedCodes({ formId, name, embed }: { formId: string; name: stri
   );
 }
 
-export default function EmbedTab({ form, dirty, onRotate }: { form: Form; dirty: boolean; onRotate: () => Promise<void> }) {
+export default function EmbedTab({ form, dirty, onRotate, lists }: { form: Form; dirty: boolean; onRotate: () => Promise<void>; lists?: FormsLists }) {
   const hasCode = form.status === "live" || form.status === "paused";
   const [attempt, setAttempt] = useState(0);
   const key = `${form.id}:${form.version}:${form.token ?? ""}:${attempt}`;
   const [loaded, setLoaded] = useState<{ key: string; embed: FormEmbed | null; error: string | null } | null>(null);
   const [asking, setAsking] = useState(false);
+  const [testing, setTesting] = useState(false);
   useEffect(() => {
     if (!hasCode) return;
     let live = true;
@@ -165,6 +168,17 @@ export default function EmbedTab({ form, dirty, onRotate }: { form: Form; dirty:
       </p>
       {dirty ? <p className="text-xs font-medium text-warning" role="status">You have changes that are not saved. The code is for the saved form.</p> : null}
 
+      {form.status !== "closed" ? (
+        <Card title="Send a test" note="See what a real answer would do. Nothing is saved.">
+          <div className="space-y-2 p-4">
+            <Button variant="secondary" size="sm" icon="FlaskConical" disabled={dirty} onClick={() => setTesting(true)}>
+              Send a test
+            </Button>
+            {dirty ? <p className="text-xs text-muted-foreground">Save or discard your changes first. The test uses the saved form.</p> : null}
+          </div>
+        </Card>
+      ) : null}
+
       {!hasCode ? null : current?.error ? (
         <div className="space-y-2" role="alert">
           <p className="text-sm text-destructive">{current.error}</p>
@@ -179,6 +193,8 @@ export default function EmbedTab({ form, dirty, onRotate }: { form: Form; dirty:
         </div>
       ) : (
         <>
+          <SharePicker formName={form.name} embed={current.embed} />
+          <h3 className="pt-2 text-sm font-semibold text-foreground">Other ways</h3>
           <EmbedCodes formId={form.id} name={form.name} embed={current.embed} />
           <Card title="Replace the code" note="Use this when the form gets spam through an old link.">
             <div className="p-4">
@@ -191,6 +207,7 @@ export default function EmbedTab({ form, dirty, onRotate }: { form: Form; dirty:
         </>
       )}
 
+      {testing ? <TestDialog open onClose={() => setTesting(false)} form={form} lists={lists} /> : null}
       <ConfirmDialog
         open={asking}
         title="Make new code?"
