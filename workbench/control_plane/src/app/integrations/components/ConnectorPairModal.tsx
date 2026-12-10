@@ -44,6 +44,7 @@ import {
   connectTitle,
   countdown,
   defaultForm,
+  reconnectForm,
   downloadUrl,
   editForm,
   formatCode,
@@ -488,6 +489,7 @@ export default function ConnectorPairModal({
   intro = null,
   outro = null,
   codeFocus = false,
+  reconnectName = null,
   doneLine,
   onClose,
   onPaired,
@@ -504,6 +506,11 @@ export default function ConnectorPairModal({
   outro?: React.ReactNode;
   /** LCJ-5: the code box takes the focus when the dialog opens. */
   codeFocus?: boolean;
+  /**
+   * LCJ-5: "Connect again" pairs this link row again. The form starts on its name and label, so
+   * the approval replaces the row (with the replace confirmation) and never adds a second one.
+   */
+  reconnectName?: string | null;
   /** LCJ-1: the line after the approval, from the approved name and machine. */
   doneLine?: (done: { machine: string; name: string; priorStamp: string | null }) => React.ReactNode;
   onClose: () => void;
@@ -558,7 +565,7 @@ export default function ConnectorPairModal({
       setNowMs(Date.now());
       setEnded(false);
       setNoticeStale(false);
-      setForm(defaultForm(who.email ?? "", found.machine, access, found.kind));
+      setForm(reconnectForm(defaultForm(who.email ?? "", found.machine, access, found.kind), rows, reconnectName));
     } catch (err) {
       if (err instanceof PairError && err.failure.kind === "off") setOff(true);
       setError(err instanceof Error ? err.message : "The request failed.");

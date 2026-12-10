@@ -25,6 +25,7 @@ import {
   approveBody,
   approveFailure,
   defaultForm,
+  reconnectForm,
   formatCode,
   lookupFailure,
   nameProblem,
@@ -398,5 +399,27 @@ describe("a connection list that could not be read", () => {
     const form = { ...defaultForm("d@a.in", "PC", "on"), name: "tally-pc", accepted: true };
     expect(approveBlock(form, LOOKUP, "on", { rowsUnknown: true })).toBe("rows_unknown");
     expect(approveBlock(form, LOOKUP, "on", {})).toBeNull();
+  });
+});
+
+describe("LCJ-5: the form of Connect again", () => {
+  const base = defaultForm("dana@acme.in", "NEW-PC", "on", "tally");
+  const linkRow = row({
+    id: "mcp:tally-main",
+    kind: "mcp",
+    provider: "mcp:tally-main",
+    label: "Tally main office",
+    detail: { name: "tally-main" },
+  });
+  it("starts on the name and label of the row that pairs again, so no second row is made", () => {
+    const f = reconnectForm(base, [linkRow], "tally-main");
+    expect(f.name).toBe("tally-main");
+    expect(f.label).toBe("Tally main office");
+    expect(nameClash(f.name, [linkRow]).kind).not.toBe("none");
+  });
+  it("keeps the suggested form for a new link, or a name that no row holds", () => {
+    expect(reconnectForm(base, [linkRow], null)).toEqual(base);
+    expect(reconnectForm(base, [linkRow], "other")).toEqual(base);
+    expect(reconnectForm(base, null, "tally-main")).toEqual(base);
   });
 });

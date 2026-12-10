@@ -436,7 +436,9 @@ describe("connect again on a link row", () => {
   });
 
   it("opens the dialog on the code step from the row and from the deep link", () => {
-    expect(PAGE_TSX).toMatch(/codeFocus=\{guideAgain\}/);
+    expect(PAGE_TSX).toMatch(/codeFocus=\{guideAgain !== null\}/);
+    // The approval keeps the name of the row, so Connect again never makes a second row.
+    expect(PAGE_TSX).toMatch(/reconnectName=\{guideAgain\}/);
     expect(PAGE_TSX).toMatch(/reconnectTarget\(searchParams, list\.data\)/);
     const modal = readFileSync(join(__dirname, "../components/ConnectorPairModal.tsx"), "utf-8");
     expect(modal).toMatch(/autoFocus=\{codeFocus\}/);

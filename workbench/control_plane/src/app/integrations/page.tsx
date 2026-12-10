@@ -121,8 +121,9 @@ function IntegrationsPageInner() {
   // LCJ-1: "Connect Tally" and "Connect Business Central", while CONNECT_GUIDE_ORGS holds the org.
   const guides = guideEntries(linkOn, api.connectGuideOn(list.data));
   const [guide, setGuide] = useState<GuideKind | null>(null);
-  // LCJ-5: the dialog opened from "Connect again" or from the bell. Its code box takes the focus.
-  const [guideAgain, setGuideAgain] = useState(false);
+  // LCJ-5: the dialog opened from "Connect again" or from the bell: the name of the link row that
+  // pairs again. Its code box takes the focus, and the approval keeps that name. Null: a new link.
+  const [guideAgain, setGuideAgain] = useState<string | null>(null);
   const guideOn = guides.length > 0;
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
@@ -134,7 +135,7 @@ function IntegrationsPageInner() {
   if (target && reconnectKey !== null && reconnectKey !== seenReconnect) {
     setSeenReconnect(reconnectKey);
     setGuide(guideKindOf(target));
-    setGuideAgain(true);
+    setGuideAgain(target.detail?.name ?? null);
   }
   // The address drops the link once the dialog holds it, or once the reads show that nothing opens.
   const asksReconnect = searchParams.get(RECONNECT_PARAM) !== null;
@@ -257,7 +258,7 @@ function IntegrationsPageInner() {
                 guideOn={guideOn}
                 onLinkReconnect={(row) => {
                   setGuide(guideKindOf(row));
-                  setGuideAgain(true);
+                  setGuideAgain(row.detail?.name ?? null);
                 }}
               />
             ) : (
@@ -297,7 +298,7 @@ function IntegrationsPageInner() {
               label: g.label,
               onSelect: () => {
                 setGuide(g.kind);
-                setGuideAgain(false);
+                setGuideAgain(null);
               },
             })),
             {
@@ -333,7 +334,8 @@ function IntegrationsPageInner() {
           kind={guide}
           rows={list.data ?? null}
           download={linkOn && downloadFlag.data === true}
-          codeFocus={guideAgain}
+          codeFocus={guideAgain !== null}
+          reconnectName={guideAgain}
           onClose={() => setGuide(null)}
           onPoll={refreshConnectionsList}
           onPaired={() => {

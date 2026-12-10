@@ -377,6 +377,21 @@ export interface ApproveForm {
 }
 
 /** The first state of the approval: Only these people, with the admin chosen. */
+/**
+ * LCJ-5: "Connect again" pairs a link row again. The form starts on that row's name and label, so
+ * the approval replaces the row (behind the replace confirmation) and never adds a second one.
+ * A name that no row holds keeps the suggested form.
+ */
+export function reconnectForm(
+  base: ApproveForm,
+  rows: readonly Connection[] | null | undefined,
+  name: string | null | undefined,
+): ApproveForm {
+  if (!name) return base;
+  const row = (rows ?? []).find((r) => r.detail?.name === name);
+  return row ? { ...base, name, label: row.label ?? "" } : base;
+}
+
 export function defaultForm(
   adminEmail: string,
   machine: string,
