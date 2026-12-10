@@ -62,6 +62,7 @@ def test_the_run_after_a_late_build_it_goes_on(store, monkeypatch) -> None:  # n
     # Only the Studio tools speak to the stand-in gateway. The run keeps its own ``httpx``.
     monkeypatch.setattr(st, "httpx", types.SimpleNamespace(
         AsyncClient=lambda **_kw: base._Client(gw), HTTPError=httpx.HTTPError))
+    monkeypatch.setattr(st, "_current_user_email", lambda: ts.MEMBER)
     plans, late = base.Redis(), _Store()
     monkeypatch.setattr(st, "_plan_redis", lambda: plans)
     monkeypatch.setattr(st, "_UNWITHDRAWN", {})
