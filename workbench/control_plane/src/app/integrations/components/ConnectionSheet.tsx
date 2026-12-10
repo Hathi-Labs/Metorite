@@ -65,6 +65,7 @@ import { ASK_ADMIN_LINE, RECONNECT_LABEL, SALESFORCE_PROVIDER, reconnectOffer, u
 import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type ConnectionUsers, type UsersStatus } from "../lib/usedBy";
 
 import { linkStateLine } from "../lib/connectorLink";
+import { COMPANIES_NOTE } from "../lib/connectorPairing";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
 import { UsedBySection } from "./ApiConnect";
 import { ConnectionState } from "./ConnectionList";
@@ -171,6 +172,8 @@ export interface SheetBodyProps {
    * member or another kind of row: the panel draws no chat part.
    */
   chat?: { brief: PanelRead<McpBrief>; use: PanelRead<McpUse> } | null;
+  /** LCJ-6: the admin adds another office. Set only while the link flag is on. */
+  onAddOffice?: () => void;
 }
 
 export function SheetBody({
@@ -195,7 +198,9 @@ export function SheetBody({
   onApiReconnect,
   reconnecting,
   chat,
+  onAddOffice,
 }: SheetBodyProps) {
+  const [companiesOpen, setCompaniesOpen] = useState(false);
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
@@ -298,7 +303,29 @@ export function SheetBody({
       {offer === "ask" ? (
         <p className="text-xs text-muted-foreground" data-api-reconnect="ask">{ASK_ADMIN_LINE}</p>
       ) : null}
+      {plan.link && canManage && onAddOffice && companiesOpen ? (
+        <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground" data-companies-note="">
+          {COMPANIES_NOTE}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
+        {plan.link && canManage && onAddOffice ? (
+          <>
+            <Button variant="secondary" size="sm" icon="Plus" onClick={onAddOffice} data-add-office="">
+              Add another office
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="Building2"
+              aria-expanded={companiesOpen}
+              onClick={() => setCompaniesOpen((v) => !v)}
+              data-change-companies=""
+            >
+              Change the companies
+            </Button>
+          </>
+        ) : null}
         {offer === "button" ? (
           <Button variant="primary" size="sm" icon="LogIn" loading={reconnecting} disabled={reconnecting}
             onClick={onApiReconnect} data-api-reconnect="button">
