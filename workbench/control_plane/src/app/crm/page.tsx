@@ -1653,13 +1653,13 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           saving={moduleSaving}
           onClose={() => setMakingRecord(false)}
           onCreate={async (body) => {
-            const module = view.module!;
+            const target = view.module!;
             setModuleSaving(true);
             try {
-              const made = await api.createModuleRecord(module, body);
+              const made = await api.createModuleRecord(target, body);
               setMakingRecord(false);
               setModuleReload((n) => n + 1);
-              openAlone(openModuleRecord(view, module, made.record.id));
+              openAlone(openModuleRecord(view, target, made.record.id));
               return null;
             } catch (err) {
               return err instanceof api.CrmError
