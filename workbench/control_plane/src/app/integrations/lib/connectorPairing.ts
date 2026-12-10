@@ -139,7 +139,7 @@ function shared(status: number, code: string | null, retryAfter: number | null):
   if (status === 422 && code === "wrong_code") {
     return {
       kind: "wrong",
-      text: "Check the code. It is wrong, used or expired. Ask for a new code in the program on the machine.",
+      text: `Check the code. It is wrong, used or expired. Ask for a new code in the ${programName()} on that computer.`,
     };
   }
   if (status === 422 && code === "malformed_code") {
@@ -190,7 +190,7 @@ export function approveFailure(
     const org = detail?.org_domain ? ` Your organization is ${detail.org_domain}.` : "";
     return {
       kind: "domain_mismatch",
-      text: `The program named another company domain.${org} Tick the second confirm to go on.`,
+      text: `The ${programName()} named another company domain.${org} Tick the second confirm to go on.`,
       domain: detail?.domain,
       orgDomain: detail?.org_domain ?? undefined,
     };
@@ -215,7 +215,7 @@ export function approveFailure(
         "An admin who holds it can open it for you. Or pick another choice.",
     };
   }
-  return { kind: "other", text: `${productName()} could not approve this connector (${status}). Try again.` };
+  return { kind: "other", text: `${productName()} could not approve this connection (${status}). Try again.` };
 }
 
 // ── The name ───────────────────────────────────────────────────────────────
@@ -433,9 +433,18 @@ export function nameClash(name: string, rows: readonly Connection[]): NameClash 
   return { kind: "url" };
 }
 
+/**
+ * The name of the program that runs on the customer's computer, in the brand
+ * of this build ("Aroh Connector"). LCJ-2c (task 5869): every link screen says
+ * this name, never "the program", "the connector" or "the machine".
+ */
+export function programName(): string {
+  return `${productName()} Connector`;
+}
+
 export function replaceWarning(clash: { kind: "link"; machine: string }, name: string): string {
   return (
-    `This replaces the connector on ${clash.machine || name}. The program there stops until you connect it again. ` +
+    `This replaces the ${programName()} on ${clash.machine || name}. It stops until you connect it again. ` +
     "This form sets who may use it again."
   );
 }
@@ -536,5 +545,5 @@ export function approveBody(code: string, form: ApproveForm): ApproveBody {
 }
 
 export function successLine(machine: string): string {
-  return `Waiting for ${machine}. The customer confirms there.`;
+  return `Waiting for ${machine}. Confirm the connection on that computer.`;
 }

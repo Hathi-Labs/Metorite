@@ -107,6 +107,9 @@ function describeSubmit(payload: unknown): string {
   return String(payload);
 }
 
+/** The most icons in the map of a screen frame: each name of the screen, then each name of the kit. */
+export const SCREEN_ICON_CAP = 80;
+
 export default function SandboxedHtml({
   html,
   height,
@@ -141,7 +144,10 @@ export default function SandboxedHtml({
   // One pack, in the bundle, resolved synchronously — so this no longer waits
   // on an Iconify collection or re-runs when one arrives (the theming engine
   // was retired 2026-08-31).
-  const icons = useMemo(() => buildIconMap(iconNames, 18, 40), [iconNames]);
+  // A screen gets a larger map: the kit draws 41 icons by itself (`KIT_ICON_NAMES`), and the names of the
+  // screen come first. At 40, a screen with its own icons lost the Download icon of the kit FileView
+  // (STU-FILE slice 8, task 5776). Each other frame keeps 40.
+  const icons = useMemo(() => buildIconMap(iconNames, 18, kind === "screen" ? SCREEN_ICON_CAP : 40), [iconNames, kind]);
 
   // `mode` and `icons` are deliberately absent: both change when somebody
   // switches colour mode, and rebuilding srcDoc remounts the document — a

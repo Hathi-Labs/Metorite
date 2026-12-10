@@ -672,7 +672,8 @@ def test_the_real_store_puts_the_event_on_the_thank_you() -> None:
     import inspect
 
     src = inspect.getsource(public_form._store)
-    assert src.count("return with_event(_thanks(form), org, form, made, tag)") == 1
+    # WF-2a: the row under the lock, so the event names the target of the record.
+    assert src.count("return with_event(_thanks(form), org, locked, made, tag)") == 1
     assert src.count("return _thanks(form)") == 0
 
 

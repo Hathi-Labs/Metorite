@@ -492,6 +492,9 @@ def wanted(runs: Iterable[dict[str, Any]], now: float) -> list[dict[str, Any]]:
     a ``stranded`` one (a nudge, not an answer), one with a bad id, and one
     with activity in the last :data:`QUIET_S` seconds. A queued run that no
     agent has written on has no quiet time (:func:`untouched_queued`).
+    SW-121e2: it also drops a run with ``needs_agent`` ``addressee_gone``.
+    Nobody answered it, and the agent itself finishes it and asks again
+    (``GONE_RULE``).
     """
     out = []
     for run in runs:
@@ -501,6 +504,8 @@ def wanted(runs: Iterable[dict[str, Any]], now: float) -> list[dict[str, Any]]:
         if run.get("status") == "stopping" or run.get("state") == "stopping":
             continue
         if run.get("stranded"):
+            continue
+        if run.get("needs_agent") == "addressee_gone":
             continue
         if _age_s(run, now) < QUIET_S and not untouched_queued(run):
             continue
