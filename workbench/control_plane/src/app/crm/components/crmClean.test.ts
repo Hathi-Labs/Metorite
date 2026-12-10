@@ -209,6 +209,23 @@ describe("1c · the Ask bar never covers a page end", () => {
   });
 });
 
+describe("1c · the Dashboard tiles wrap on a phone", () => {
+  const frame = readFileSync(
+    join(fileURLToPath(new URL("../../../components/appHome/", import.meta.url)), "AppHomeFrame.tsx"),
+    "utf8",
+  );
+
+  it("asks the frame for the wrapping form", () => {
+    expect(source("components/CrmHome.tsx")).toMatch(/numbers: \{\s*(\/\/[^\n]*\n\s*)*wrap: true/);
+  });
+
+  it("draws two columns that wrap, and keeps the scrolling row for the other apps", () => {
+    expect(frame).toContain('const NUMBERS_WRAP = "grid min-w-0 grid-cols-2 gap-3 @2xl:grid-cols-4"');
+    expect(frame).toContain("wrap = false");
+    expect(frame).not.toMatch(/NUMBERS_WRAP[^;]*overflow-x-auto/);
+  });
+});
+
 describe("1c · the phone opens on the first open stage", () => {
   const lane = (id: string, type: "open" | "lost" | "won" | "ongoing", count = 1) => ({
     count,
