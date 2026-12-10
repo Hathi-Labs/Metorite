@@ -670,7 +670,10 @@ class TestTheCountRunsOnce:
         assert gates < source.index("_raise_spend_refusal(") < count
         # Before the stream opens and before the buffered walk runs.
         assert count < source.index("_open_stream_or_release(")
-        assert count < source.index("asyncio.run(")
+        # Task 5675: the buffered walk runs through `_call_chain`, on the
+        # serving loop, and never through `asyncio.run`.
+        assert count < source.index("_call_chain(")
+        assert "asyncio.run(" not in source
 
     def test_only_the_completion_request_carries_a_schema(self) -> None:
         """A new door with ``tools`` or an object ``response_format`` must
