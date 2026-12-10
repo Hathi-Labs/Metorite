@@ -344,6 +344,37 @@ async def test_2_a_chat_that_read_mail_is_shared_as_before(db) -> None:  # noqa:
         assert resolve_room_access(sid, _BOB, organization_id=db.org_a).can_read is True
 
 
+async def test_2_the_share_asks_no_redis(db, monkeypatch) -> None:  # noqa: F811
+    """Redis is down. A chat that read a team chat still refuses, and each
+    other chat is shared as before (item 4)."""
+    from acb_skills import egress
+
+    team, plain = (_chat(db, org=db.org_a, owner=_ALICE) for _ in range(2))
+    _used(db, team)
+
+    def _down() -> Any:
+        raise ConnectionError("no Redis")
+
+    monkeypatch.setattr(egress, "get_tenant_redis", _down)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _refused(_share(db, team))
+        assert (await _share(db, plain))["ok"] is True
+    assert _state(db, plain)[2] == [_ALICE, _BOB]
+
+
+async def test_2_a_chat_with_no_row_of_its_people(db) -> None:  # noqa: F811
+    """A chat from before the people table, or from the browser: only its
+    creator reads it, so it takes the mark. The refusal comes before the owner
+    row that a first share writes."""
+    sid = _chat(db, org=db.org_a, owner=_ALICE)
+    with db.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM chat_session_participant WHERE session_id = :s"), {"s": sid})
+    async with tenant_engine_scope(_app_dsn(db)):
+        assert await _read_team_chat(db, sid) is True
+        await _refused(_share(db, sid))
+    assert _state(db, sid) == (True, "private", [])
+
+
 async def test_2_org_b_learns_nothing_from_the_refusal(db) -> None:  # noqa: F811
     sid = _chat(db, org=db.org_a, owner=_ALICE)
     _used(db, sid)

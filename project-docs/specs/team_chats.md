@@ -193,6 +193,8 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 
 **What stays open.** A member can copy a message by hand. A task, a mail or a file that the member asks for can hold a message, behind its card. Those are acts of the member, and D271 lets the member read the group.
 
+**Two limits.** The run-end extraction and the five `STORE_WRITES` tools still read the Redis mark, and a crash of Redis can lose it. And a chat that the member deletes in the middle of a run comes back with no mark, when that run saves its answer.
+
 ---
 
 ## 7. The slices
