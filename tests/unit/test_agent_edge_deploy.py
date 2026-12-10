@@ -516,8 +516,14 @@ def _site(host: str) -> list[str]:
 
 def test_the_mcp_site_holds_the_pinned_lines() -> None:
     # CIV-14b: 6MiB, the cap of one `upload_task_image` call at the edge.
+    # FORGE-W6: 10MiB on the one path of the file door, and 6MiB on the rest.
     assert _site("mcp.metorite.com") == [
-        "request_body {",
+        "@file path /files/upload",
+        "request_body @file {",
+        "max_size 10MiB",
+        "}",
+        "@notfile not path /files/upload",
+        "request_body @notfile {",
         "max_size 6MiB",
         "}",
         f"reverse_proxy 127.0.0.1:{PORT} {{",
@@ -540,12 +546,34 @@ def test_the_body_cap_equals_the_cap_of_the_edge() -> None:
     """Caddy's cap must not refuse a body that the edge accepts, so the edge
     answers its own 413 with a JSON-RPC body (spec §9.6). CIV-14b: the edge
     reads up to 6 MiB for one call of ``upload_task_image``, and keeps 1 MiB
-    for every other call, so Caddy holds the larger cap."""
-    from agent_edge import mcp
+    for every other call, so Caddy holds the larger cap. FORGE-W6: the file
+    door takes 10 MiB, on its one path only."""
+    from acb_auth import agent_oauth
+    from agent_edge import file_upload, mcp
 
-    (line,) = [ln for ln in _site("mcp.metorite.com") if ln.startswith("max_size ")]
-    assert _caddy_bytes(line.split()[1]) == mcp.MAX_UPLOAD_BODY_BYTES == 6 * 1024 * 1024
+    site = _site("mcp.metorite.com")
+    caps = {site[i - 1].split()[1]: _caddy_bytes(ln.split()[1])
+            for i, ln in enumerate(site) if ln.startswith("max_size ")}
+    assert caps == {"@file": agent_oauth.AGENT_FILE_MAX_BYTES,
+                    "@notfile": mcp.MAX_UPLOAD_BODY_BYTES}
+    assert (mcp.MAX_UPLOAD_BODY_BYTES, agent_oauth.AGENT_FILE_MAX_BYTES) == (
+        6 * 1024 * 1024, 10 * 1024 * 1024)
     assert mcp.MAX_BODY_BYTES == 1024 * 1024
+    # One path, and each other path is in the other matcher.
+    assert f"@file path {file_upload.PATH}" in site
+    assert f"@notfile not path {file_upload.PATH}" in site
+
+
+def test_the_gcp_template_holds_the_same_caps() -> None:
+    """The Caddyfile of the next production (AROH-7b) is line for line this
+    one in its MCP site."""
+    template = _read(CADDYFILE.parents[2] / "gcp" / "caddy" / "Caddyfile.template")
+    start = template.index("mcp.{{BASE}} {")
+    block = [" ".join(ln.split()) for ln in template[start:].splitlines()]
+    block = [ln for ln in block[1:block.index("reverse_proxy 127.0.0.1:8091 {")]
+             if ln and not ln.startswith(("#", "{{"))]
+    live = _site("mcp.metorite.com")
+    assert block == live[:live.index(f"reverse_proxy 127.0.0.1:{PORT} {{")]
 
 
 def test_the_caddy_upstream_is_the_port_of_the_unit() -> None:

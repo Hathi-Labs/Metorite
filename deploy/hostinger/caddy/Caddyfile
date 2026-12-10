@@ -111,7 +111,16 @@ forms.metorite.com {
 # Every other call keeps the edge's cap of 1 MiB. Caddy reads "6MB" as
 # 6000000 bytes.
 mcp.metorite.com {
-	request_body {
+	# The file door of attach_task_file takes one file of 10 MiB at most
+	# (FORGE-W6, acb_auth.agent_oauth.AGENT_FILE_MAX_BYTES). Every other path
+	# keeps the cap above. The link of that door is in the Authorization
+	# header, which Caddy writes as REDACTED in a log.
+	@file path /files/upload
+	request_body @file {
+		max_size 10MiB
+	}
+	@notfile not path /files/upload
+	request_body @notfile {
 		max_size 6MiB
 	}
 	reverse_proxy 127.0.0.1:8091 {
