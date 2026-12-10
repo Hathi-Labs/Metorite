@@ -36,6 +36,7 @@ import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import Icon from "@/components/Icon";
+import { phoneBarTop } from "@/components/ui/AnchoredPanel";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import ThemeToggle, { ThemeToggleMenuItem } from "@/components/ThemeToggle";
@@ -312,7 +313,7 @@ function Avatar({
 }) {
   const box =
     size === "lg"
-      ? "h-11 w-11 text-base"
+      ? "h-10 w-10 text-base"
       : size === "sm"
         ? "h-7 w-7 text-xs"
         : size === "xs"
@@ -326,7 +327,9 @@ function Avatar({
       <span
         aria-hidden
         data-avatar-fill="primary"
-        className={`flex shrink-0 items-center justify-center rounded-full bg-primary font-semibold text-primary-foreground ${box}`}
+        // 44px in the open member row, as the mockups draw it. The `lg` box
+        // stays 40px: the Metorite account panel and menu use it.
+        className={`flex shrink-0 items-center justify-center rounded-full bg-primary font-semibold text-primary-foreground ${size === "lg" ? "h-11 w-11 text-base" : box}`}
       >
         {initial(name, email)}
       </span>
@@ -663,13 +666,13 @@ export function footBox(rect: { left: number; top: number }, innerHeight: number
 export type HeadBox = { left: number; top: number; maxHeight: number };
 
 /**
- * The height that a menu under the member row may use. On a phone the bottom
- * bar paints above the Menu drawer, so the room ends at the bar's top edge.
- * On the desktop no bar is there, and the room is the window.
+ * The lowest edge that a menu under the member row may reach. On a phone the
+ * bottom bar paints above the Menu drawer, so the room ends at the bar's top
+ * edge (`phoneBarTop`, the one read of the bar). On the desktop no bar is
+ * there, and the room is the window.
  */
 function roomBelow(): number {
-  const bar = document.querySelector("[data-phone-nav-bar]");
-  return window.innerHeight - (bar ? bar.getBoundingClientRect().height : 0);
+  return phoneBarTop() ?? window.innerHeight;
 }
 
 export function headBox(rect: { left: number; bottom: number }, innerHeight: number): HeadBox {

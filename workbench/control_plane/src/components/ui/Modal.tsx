@@ -109,7 +109,6 @@ import { useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
-import { arohLook } from "@/lib/brand";
 import { useFloor } from "@/lib/floorContext";
 import { useModalContainer } from "@/lib/modalContainer";
 
@@ -158,11 +157,18 @@ const PLACEMENT: Record<ModalPlacement, string> = {
 };
 
 /**
- * `end` under the Aroh header (AROH-10d, `aroh_look.md` §8.1). That header is
- * 64px high and the shell bar is 44px, so the panel hangs 16px lower. Fence:
- * `src/lib/shell/arohShell.test.ts`.
+ * `end` under a 64px page header (AROH-10d, `aroh_look.md` §8.1). The shell
+ * bar is 44px high, and `end` hangs under it. A header that is 64px high sets
+ * {@link END_LOW_ATTRIBUTE} on `<html>` while it is mounted, and `end` then
+ * hangs 16px lower. This file reads no brand and no shell flag: a page with
+ * no such header keeps `pt-12`. Fence: `src/lib/shell/arohShell.test.ts`.
  */
-const AROH_END = "items-start justify-end p-2 pt-16";
+export const END_LOW_ATTRIBUTE = "data-modal-end-low";
+const END_LOW = "items-start justify-end p-2 pt-16";
+
+function endLow(): boolean {
+  return typeof document !== "undefined" && document.documentElement.hasAttribute(END_LOW_ATTRIBUTE);
+}
 
 /**
  * Which layer the dialog paints on.
@@ -443,7 +449,7 @@ export default function Modal({
         {/* `Dialog.Viewport`, not a hand-written positioning div: it is
             `role="presentation"`, hidden while unmounted, and drops its own
             pointer events when closed. A raw div does none of that. */}
-        <Dialog.Viewport className={`fixed inset-0 ${LAYERS[layer]} flex ${placement === "end" && arohLook() ? AROH_END : PLACEMENT[placement]}`}>
+        <Dialog.Viewport className={`fixed inset-0 ${LAYERS[layer]} flex ${placement === "end" && endLow() ? END_LOW : PLACEMENT[placement]}`}>
           <Dialog.Popup
             aria-label={title ? undefined : label}
             // Base UI does not set this. It is a hint for assistive tech that

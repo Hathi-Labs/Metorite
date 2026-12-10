@@ -73,6 +73,7 @@ import { useAccess } from "@/components/AccessProvider";
 import { visibleSections } from "@/lib/nav";
 import { ActivityControl } from "./ActivityControl";
 import Button from "@/components/ui/Button";
+import { END_LOW_ATTRIBUTE } from "@/components/ui/Modal";
 import {
   ASSISTANT_NAME,
   assistantState,
@@ -446,6 +447,14 @@ export function ArohBarRow({
   phone?: boolean;
 }) {
   const shortcut = useShortcutLabel();
+  // The desktop row is 64px high. It tells the `end` panels (the bell's and
+  // the run panel's) to hang under it, and not 16px inside it.
+  useEffect(() => {
+    if (phone) return;
+    const root = document.documentElement;
+    root.setAttribute(END_LOW_ATTRIBUTE, "");
+    return () => root.removeAttribute(END_LOW_ATTRIBUTE);
+  }, [phone]);
   // "⌘ + K" on a Mac, "Ctrl + K" elsewhere, as the spec prints it.
   const keys = shortcut.replace("⌘K", "⌘ + K").replace("Ctrl K", "Ctrl + K");
   if (phone) {

@@ -352,13 +352,19 @@ describe("the frame", () => {
     expect(APP_SHELL).toMatch(/useShellPending\(navOn && shell\.loading\)/);
   });
 
-  // The Aroh header is 64px high. The `end` panels hang under it.
+  // The Aroh header is 64px high. The `end` panels hang under it. The Modal
+  // reads a mark that the header sets, and no brand and no shell flag.
   it("a panel at the end placement hangs under the Aroh header, and under the shell bar elsewhere", () => {
     const modal = code(read("components/ui/Modal.tsx"));
     expect(SHELL_BAR).toMatch(/data-shell-bar-look="aroh" className="flex h-16 /);
-    expect(modal).toMatch(/const AROH_END = "items-start justify-end p-2 pt-16";/);
+    expect(modal).toMatch(/const END_LOW = "items-start justify-end p-2 pt-16";/);
     expect(modal).toMatch(/end: "items-start justify-end p-2 pt-12",/);
-    expect(modal).toMatch(/placement === "end" && arohLook\(\) \? AROH_END : PLACEMENT\[placement\]/);
+    expect(modal).toMatch(/placement === "end" && endLow\(\) \? END_LOW : PLACEMENT\[placement\]/);
+    expect(modal).not.toMatch(/arohLook|shellBarOn/);
+    // Only the desktop row of the Aroh header sets the mark, while it is mounted.
+    const row = SHELL_BAR.slice(SHELL_BAR.indexOf("export function ArohBarRow("));
+    expect(row).toMatch(/if \(phone\) return;\s*const root = document\.documentElement;\s*root\.setAttribute\(END_LOW_ATTRIBUTE, ""\);\s*return \(\) => root\.removeAttribute\(END_LOW_ATTRIBUTE\);/);
+    expect(SHELL_BAR.match(/END_LOW_ATTRIBUTE/g) ?? []).toHaveLength(3);
   });
 
   it("the mode switch holds its size before it mounts, so the bell does not move", () => {
@@ -399,8 +405,9 @@ describe("the member row (§8.1)", () => {
   // Review of AROH-10d. The phone's bottom bar paints above the Menu drawer.
   it("on a phone the room below ends at the bottom bar, so Sign Out stays in reach", () => {
     const room = SWITCHER.slice(SWITCHER.indexOf("function roomBelow()"), SWITCHER.indexOf("export function headBox"));
-    expect(room).toMatch(/document\.querySelector\("\[data-phone-nav-bar\]"\)/);
-    expect(room).toMatch(/window\.innerHeight - \(bar \? bar\.getBoundingClientRect\(\)\.height : 0\)/);
+    // The one read of the bar, `phoneBarTop` of `ui/AnchoredPanel.tsx`.
+    expect(room).toMatch(/return phoneBarTop\(\) \?\? window\.innerHeight;/);
+    expect(SWITCHER).not.toMatch(/data-phone-nav-bar/);
     expect(APP_SHELL).toMatch(/<div data-phone-nav-bar=""/);
   });
 
@@ -410,6 +417,10 @@ describe("the member row (§8.1)", () => {
     const avatar = SWITCHER.slice(SWITCHER.indexOf("function Avatar("), SWITCHER.indexOf("{...(DESIGN_REFRESH ?"));
     const brandForm = avatar.slice(avatar.indexOf("if (brand) {"));
     expect(brandForm).toMatch(/bg-primary font-semibold text-primary-foreground/);
+    // The second verifier: the 44px size is the brand form's own. The `lg`
+    // box of the Metorite account panel and menu stays 40px.
+    expect(avatar).toMatch(/size === "lg"\s*\? "h-10 w-10 text-base"/);
+    expect(brandForm).toMatch(/\$\{size === "lg" \? "h-11 w-11 text-base" : box\}/);
     expect(brandForm.slice(0, brandForm.indexOf("return (", brandForm.indexOf("return (") + 1))).not.toMatch(/data-account-avatar/);
   });
 
