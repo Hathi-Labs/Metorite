@@ -26,9 +26,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import acb_skills.crm_tools as _T
 import pytest
 
-import acb_skills.crm_tools as _T
 from tests.unit._crm_agent_fakes import (
     FakeClient,
     FakeResponse,
