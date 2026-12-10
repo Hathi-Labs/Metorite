@@ -1586,7 +1586,7 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - HOUSE PATTERN FIRST. A multi-page app uses AppShell, the left sidebar of pages.
   Work that moves through stages is a KanbanBoard. A record opens in a
   RecordPanel. Table, Board and Calendar views switch with ViewSwitcher and
-  FilterBar. KPIs are StatTile. Lists are DataTable with a search. Charts are
+  FilterBar. KPIs are StatTile. Lists are DataTable. Charts are
   BarChartCard, LineChartCard, AreaChartCard or DonutChartCard; for another
   chart, import recharts and take colours from chartTheme(). Dates use
   CalendarMonth. Empty states use EmptyState. StudioTable, StudioBoard, StudioForm and StudioDetail stay for quick
@@ -1606,9 +1606,11 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - SAVES. A files based_on comes from studio_files or your last file save, never
   the manifest hash. A refusal holds the fresh based_on: retry with it, and never
   ask the member to refresh.
-- ONE TITLE. Inside AppShell the shell names the page, so add no PageHeader with
-  the same words and no repeated section title. Each view has one primary action,
-  placed in the AppShell actions.
+- ONE TITLE. AppShell title is the app name, never a page label. The header shows
+  the page label once, so add no PageHeader or section title with the same words.
+  One search box per view: the FilterBar search, and no filterable DataTable. The
+  check fails on a repeated heading and on two search boxes. Each view has one
+  primary action, placed in the AppShell actions.
 - FIGURES. A computed figure agrees with the data: the on-time rate, totals and
   counts. Show money with formatMoney and numbers with formatNumber from
   @cc/ui/blocks, never by hand. Wrap text that may be cut in OverflowTip.

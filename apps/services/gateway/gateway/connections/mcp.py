@@ -1577,6 +1577,37 @@ def _link_live(row: store.Connection, health: Any, now: float) -> bool:
     return row.status == store.STATUS_CONNECTED and health is not None and health.fresh(now)
 
 
+async def settle_link_row(org: str, srv: StoredServer) -> store.Connection | None:
+    """The row write of the run read (:func:`_write_link_state`, D9) for ONE
+    ``link`` row that waits for its first poll (task 5860). The console Test
+    calls it, so a fresh poll makes the row ``connected`` before any run.
+
+    It reads the health once. It writes only when :func:`_link_write_wanted`
+    says so, with the one rule of :func:`_link_target`. It returns the row as
+    it stands after, or ``None`` for a Redis fault, a gated kind, a missing
+    row or a fault of the read. A fault never raises. The org comes from the
+    session, never from a request input (R5)."""
+    if (not srv.connection_id or srv.transport != LINK_TRANSPORT
+            or _kind_gated_off(org, srv.connector)):
+        return None
+    try:
+        async with tenant_session(org) as db:
+            conn = await store.get_by_id(db, org, srv.connection_id)
+        if conn is None or not _is_link(conn):
+            return None
+        health = await _link_health(org, conn)
+        if health is _HEALTH_FAULT:
+            return None
+        now = time.time()
+        if not _link_write_wanted(conn, health, now):
+            return conn
+        written = await _write_link_state(org, conn, health, now)
+    except Exception as exc:  # the class only: a message can echo a value
+        _log.warning("mcp.link_settle_failed", name=srv.name, error=type(exc).__name__)
+        return None
+    return written if written is not None else conn
+
+
 async def _link_pass(org: str, conns: list[store.Connection]) -> list[store.Connection]:
     """The ``link`` rows of a run read (§3.8.3, §3.8.6, D9). Every other row
     passes as it is.

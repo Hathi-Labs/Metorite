@@ -12,7 +12,7 @@
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChatSession } from "@/lib/sessions";
 
@@ -26,7 +26,16 @@ import { readFileSync } from "node:fs";
 import { BRIEFS_GROUP, RECENT_GROUP } from "./chatHistory";
 import { SessionPicker } from "./SessionPicker";
 
-const NOW = Date.now();
+// Task 5876: one fixed instant, local noon, so the test and the picker read the same
+// clock. A run that crosses midnight must not move a chat to another day group.
+const NOW = new Date(2026, 11, 10, 12, 0, 0).getTime();
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 const iso = (ms: number) => new Date(NOW - ms).toISOString();
 
 function chat(id: string, ageMs: number, over: Partial<ChatSession> = {}): ChatSession {

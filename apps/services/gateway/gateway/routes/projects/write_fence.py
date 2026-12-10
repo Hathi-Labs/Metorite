@@ -160,7 +160,9 @@ async def outside_of(db: Any, user: Any, task_ids: Any) -> set[str]:
 async def check_task(db: Any, user: Any, *task_ids: Any) -> None:
     """Refuse with 403 when one of *task_ids* is outside the fence of the
     caller's session. The route loaded each task through the visibility seam
-    first. A caller that the fence does not hold passes with no query."""
+    first. A person, an org off the flag and a session with no MCP stamp pass
+    with no query. A flag-on MCP session that holds no task runs the one
+    held-task query, and passes."""
     binds = _binds(user)
     if binds is None:
         return

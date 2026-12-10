@@ -742,7 +742,7 @@ class TestTargetHermetic:
         order = [source.index(s) for s in (
             "agent_notices_allowed(", "NOTICE_AGENT_REFUSAL", "_target_id(",
             "notice_body(", "_tenant_session()", "resolve_visibility(",
-            "_candidates_sql(", "_LOCK_MANY_SQL", "_clock(", "_REPLAY_MANY_SQL",
+            "_candidates_sql(", "_REPLAY_MANY_SQL", "_LOCK_MANY_SQL", "_clock(",
             "_RECENT_MANY_SQL", "_INSERT_MANY_SQL")]
         assert order == sorted(order)
 
@@ -773,7 +773,8 @@ class TestTargetHermetic:
                 "idempotency_key": "k"})
 
     def test_the_lock_is_in_the_order_of_the_id(self) -> None:
-        assert "ORDER BY id FOR UPDATE" in agent_notices._LOCK_MANY_SQL
+        # EOS-3b: NO KEY UPDATE, so a claim's KEY SHARE on another run never waits.
+        assert "ORDER BY id FOR NO KEY UPDATE" in agent_notices._LOCK_MANY_SQL
         assert "status = ANY(:open)" in agent_notices._LOCK_MANY_SQL
 
 
@@ -789,7 +790,7 @@ class TestTargetDoneWhen:
         assert got.status_code == 201, got.text
         out = got.json()
         assert out["written"] == 3 and out["replayed"] == 0
-        assert out["skipped"] == {"not_steerable": 0, "capped": 0, "key_reused": 0}
+        assert out["skipped"] == {"not_steerable": 0, "capped": 0, "key_reused": 0, "over_limit": 0}
         by_run = {x["run_id"]: x["id"] for x in out["notices"]}
         assert set(by_run) == set(runs)
         assert all(x["created"] is True for x in out["notices"])
@@ -823,7 +824,7 @@ class TestTargetDoneWhen:
             mine = await _fan(call, n.named_admin, "mine")
         assert got.status_code == 201, got.text
         assert got.json()["written"] == 1
-        assert got.json()["skipped"] == {"not_steerable": 0, "capped": 0, "key_reused": 0}
+        assert got.json()["skipped"] == {"not_steerable": 0, "capped": 0, "key_reused": 0, "over_limit": 0}
         assert [x["run_id"] for x in got.json()["notices"]] == [run]
         assert _of_run(n, hidden) == 0
         assert mine.status_code == 200, mine.text
@@ -852,7 +853,7 @@ class TestTargetDoneWhen:
             run = await _fan(call, n.b_admin, "run", runs[0])
         assert mine.status_code == 200, mine.text
         assert mine.json() == {"written": 0, "replayed": 0, "skipped": {
-            "not_steerable": 0, "capped": 0, "key_reused": 0}, "notices": []}
+            "not_steerable": 0, "capped": 0, "key_reused": 0, "over_limit": 0}, "notices": []}
         assert project.status_code == 404, project.text
         assert run.status_code == 404, run.text
         assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 0
@@ -950,7 +951,7 @@ class TestTargetDoneWhen:
             got = await _fan(call, n.manager, "project", n.proj["id"])
         assert got.status_code == 200, got.text
         assert got.json() == {"written": 0, "replayed": 0, "skipped": {
-            "not_steerable": 3, "capped": 0, "key_reused": 0}, "notices": []}
+            "not_steerable": 3, "capped": 0, "key_reused": 0, "over_limit": 0}, "notices": []}
         assert _count(n, "SELECT count(*) FROM pm_agent_run_notices") == 0
 
 
@@ -1034,6 +1035,114 @@ class TestTargetKinds:
         assert fan.json()["written"] + fan.json()["replayed"] == 3
         for run in runs:
             assert _of_run(n, run) == 1, run
+
+
+
+class TestNoticeLocks:
+    """EOS-3b (task 5756): the cap of a call, the lock of a many-run call, the
+    replay of an ended run, and the visibility rule of the private task."""
+
+    async def test_a_call_handles_the_cap_and_a_retry_reaches_the_rest(
+            self, t3, monkeypatch) -> None:
+        """Item 1. With the cap at two, three open runs take two notices in
+        the first call and the third in the retry with the same key."""
+        n = t3
+        monkeypatch.setattr(agent_notices, "NOTICE_RUNS_MAX", 2)
+        async with _session(n.p) as call:
+            runs = [await _open_on(n, call, t) for t in (n.task, n.task2, n.task3)]
+            key = _key()
+            first = await _fan(call, n.member, "project", n.proj["id"], key=key)
+            again = await _fan(call, n.member, "project", n.proj["id"], key=key)
+        assert first.status_code == 201, first.text
+        assert first.json()["written"] == 2
+        assert first.json()["skipped"]["over_limit"] == 1
+        assert again.status_code == 201, again.text
+        assert again.json()["written"] == 1 and again.json()["replayed"] == 1
+        assert again.json()["skipped"]["over_limit"] == 1
+        assert all(_of_run(n, r) <= 1 for r in runs)
+        assert sum(_of_run(n, r) for r in runs) == 3
+
+    async def test_a_retry_returns_the_notice_of_a_run_that_ended(self, t3) -> None:
+        """Item 3. The first call writes. The run ends. The retry returns the
+        notice with ``created`` false, and writes nothing."""
+        n = t3
+        async with _session(n.p) as call:
+            run = await _open_on(n, call, n.task)
+            key = _key()
+            first = await _fan(call, n.member, "project", n.proj["id"], key=key)
+            _set_status(n, run, "completed")
+            again = await _fan(call, n.member, "project", n.proj["id"], key=key)
+            other = await _fan(call, n.member, "project", n.proj["id"], key=_key())
+        assert first.status_code == 201, first.text
+        assert again.status_code == 200, again.text
+        assert again.json()["written"] == 0 and again.json()["replayed"] == 1
+        assert [x["run_id"] for x in again.json()["notices"]] == [run]
+        assert again.json()["notices"][0]["created"] is False
+        # Another key on the same ended run is no target: nothing comes back.
+        assert other.json()["written"] == 0 and other.json()["replayed"] == 0
+
+    async def test_the_lock_of_many_runs_never_deadlocks_a_claim(self, t3) -> None:
+        """Item 2. A claim holds its own run and then takes ``FOR KEY SHARE`` on
+        the run that dispatched it. A many-run call holds the first run by id
+        and then waits for the second. With ``FOR UPDATE`` the two wait on each
+        other (40P01). With ``FOR NO KEY UPDATE`` the claim goes through."""
+        import threading
+
+        n = t3
+        a, b2 = sorted([b.run(n.p, n.org, n.task, EOS3_OTHER, "in_progress"),
+                        b.run(n.p, n.org, n.task2, EOS3_OTHER, "in_progress")])
+        open_ = sorted(agent_notices.NOTICE_STATUSES)
+        errors: list[BaseException] = []
+        claim = n.p.admin_engine.connect()
+        many = n.p.admin_engine.connect()
+        trx_claim = claim.begin()
+        claim.execute(text("SELECT id FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+                           " FOR UPDATE"), {"r": b2})
+
+        def lock_many() -> None:
+            try:
+                with many.begin():
+                    many.execute(text(agent_notices._LOCK_MANY_SQL),
+                                 {"ids": [a, b2], "open": open_})
+            except BaseException as exc:  # noqa: BLE001 - the test reports it
+                errors.append(exc)
+
+        worker = threading.Thread(target=lock_many)
+        worker.start()
+        try:
+            for _ in range(100):  # wait until the many-run call holds A and waits for B
+                waiting = claim.execute(text(
+                    "SELECT count(*) FROM pg_stat_activity"
+                    " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                    )).scalar_one()
+                if waiting:
+                    break
+                worker.join(0.05)
+            claim.execute(text("SET LOCAL lock_timeout = '5s'"))
+            claim.execute(text("SELECT 1 FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+                               " FOR KEY SHARE"), {"r": a})
+            trx_claim.commit()
+        finally:
+            if trx_claim.is_active:
+                trx_claim.rollback()
+            worker.join(15)
+            claim.close()
+            many.close()
+        assert not worker.is_alive()
+        assert errors == [], errors
+
+    async def test_a_private_task_of_the_senders_own_run_is_never_written(self, t3) -> None:
+        """Item 4. An admin has an OPEN run of their own on the member's
+        private task. ``mine`` must not write or count it: the visibility
+        clause is the only thing that leaves it out."""
+        n = t3
+        lost = b.run(n.p, n.org, n.task_hidden, n.named_admin.email, "in_progress")
+        async with _session(n.p) as call:
+            got = await _fan(call, n.named_admin, "mine")
+        assert got.status_code == 200, got.text
+        assert got.json()["written"] == 0
+        assert sum(got.json()["skipped"].values()) == 0
+        assert _of_run(n, lost) == 0
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1459,12 +1568,13 @@ class TestTheEditWords:
         assert shown[0]["body"] == {"untrusted_text": agent_notices.task_changed_words(["title"])}
 
     def test_each_write_path_calls_the_one_writer_after_its_commit(self) -> None:
-        """The seam. Five paths write the three fields, and each calls the one
+        """The seam. Six paths write the three fields, and each calls the one
         function. None writes the table itself. The call stands after the
         ``async with`` block of the session, so it runs after the commit."""
-        from gateway.routes.projects import activities, bulk, epic_contract, merge, tasks
+        from gateway.routes.projects import activities, batch, bulk, epic_contract, merge, tasks
 
         for module, name in ((tasks, "patch_task"), (bulk, "bulk_edit"),
+                             (batch, "batch_edit"),
                              (epic_contract, "put_epic_contract"),
                              (activities, "revert_change"), (merge, "merge_tasks")):
             source = inspect.getsource(getattr(module, name))
@@ -1501,6 +1611,18 @@ async def _edit(call: Any, who: Any, task: str, **body: Any) -> Any:
     got = await call(who, "PATCH", f"/projects/tasks/{task}", body)
     assert got.status_code == 200, got.text
     return got
+
+
+def _item(task: str, if_match: str | None = None, **fields: Any) -> dict[str, Any]:
+    """One item of the batch path (MCP-G28b)."""
+    return {"task_id": task, "if_match": if_match, "fields": fields}
+
+
+async def _batch(call: Any, who: Any, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """POST /projects/tasks/batch, the path of ``update_tasks``."""
+    got = await call(who, "POST", "/projects/tasks/batch", {"items": items})
+    assert got.status_code == 200, got.text
+    return got.json()
 
 
 def _edits(n: Any, run: str | None = None) -> list[Any]:
@@ -1588,6 +1710,74 @@ class TestEditNotice:
             await _edit(call, n.s2, n.task, title=f"Other session {uuid.uuid4()}")
             got = await _thought(call, n.s1, run)
         assert [x["body"] for x in got["notices"]] == [_words("title")]
+
+    async def test_an_update_tasks_edit_by_another_session_writes_one_notice(self, n) -> None:
+        """Task 5872. ``update_tasks`` of the MCP edge writes through the batch
+        path, so the batch path tells the run as the PATCH does."""
+        async with _session(n.p) as call:
+            run = await _open(n, call, agent=n.s1)
+            got = await call(n.s2, "POST", "/projects/tasks/batch", {"items": [
+                {"task_id": n.task, "fields": {"title": f"Batch {uuid.uuid4()}"}}]})
+            assert got.status_code == 200, got.text
+            assert got.json()["changed"] == 1, got.text
+            read = await _thought(call, n.s1, run)
+        assert [x["body"] for x in read["notices"]] == [_words("title")]
+        assert len(_edits(n, run)) == 1
+
+    async def test_a_batch_that_sets_the_same_value_writes_nothing(self, n) -> None:
+        """Task 5872. The batch path sends only the fields that moved."""
+        value = f"Batch same {uuid.uuid4()}"
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            await _batch(call, n.member, [_item(n.task, title=value)])
+            [first] = _edits(n, run)
+            await _thought(call, n.agent, run, f"Read {first.id}.")
+            got = await _batch(call, n.member, [_item(n.task, title=value)])
+        assert got["changed"] == 1, got
+        assert len(_edits(n, run)) == 1
+
+    async def test_a_batch_edit_of_two_fields_names_both(self, n) -> None:
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            await _batch(call, n.member, [_item(
+                n.task, title=f"Two {uuid.uuid4()}", description=f"Two {uuid.uuid4()}")])
+            got = await _thought(call, n.agent, run)
+        assert [x["body"] for x in got["notices"]] == [_words("title", "description")]
+
+    async def test_a_refused_batch_item_writes_nothing_and_the_changed_one_writes(
+            self, t3) -> None:
+        """A stale item is refused, as a hidden or an archived item is. Only
+        the item that changed tells its run."""
+        n = t3
+        async with _session(n.p) as call:
+            run = await _open_on(n, call, n.task)
+            run2 = await _open_on(n, call, n.task2)
+            got = await _batch(call, n.member, [
+                _item(n.task, description=f"Real {uuid.uuid4()}"),
+                _item(n.task2, if_match="2000-01-01T00:00:00+00:00",
+                      title=f"Stale {uuid.uuid4()}")])
+            read = await _thought(call, n.agent, run)
+            read2 = await _thought(call, n.agent, run2)
+        assert [r["ok"] for r in got["results"]] == [True, False], got
+        assert got["results"][1]["error"] == "stale", got
+        assert [x["body"] for x in read["notices"]] == [_words("description")]
+        assert read2["notices"] == []
+        assert _edits(n, run2) == []
+
+    async def test_a_failed_batch_item_writes_nothing(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            run = await _open_on(n, call, n.task)
+            run2 = await _open_on(n, call, n.task2)
+            got = await _batch(call, n.member, [
+                _item(n.task, title=f"Real {uuid.uuid4()}"),
+                _item(n.task2, title=f"Bad {uuid.uuid4()}", importance=2**20)])
+            read2 = await _thought(call, n.agent, run2)
+        assert [r["ok"] for r in got["results"]] == [True, False], got
+        assert got["results"][1]["error"] == "invalid", got
+        assert [x.body for x in _edits(n, run)] == [_words("title")]
+        assert read2["notices"] == []
+        assert _edits(n, run2) == []
 
     async def test_an_edit_of_a_task_with_no_open_run_writes_nothing(self, n) -> None:
         async with _session(n.p) as call:
