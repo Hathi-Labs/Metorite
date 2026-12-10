@@ -1259,3 +1259,29 @@ async def test_gone_a_stronger_reason_keeps_its_place_on_the_single_read(gone) -
             single = (await _run(w, call, run))["run"]
     assert single["status"] == "in_progress"
     assert _gone_of(single) == ("stranded", True)
+
+
+@_DB_GATE
+async def test_gone_a_poll_read_with_no_new_activity_still_reads_gone(gone) -> None:
+    """R2. The single read runs once, on the read that ends the long poll.
+    A poll after the cursor with no new activity ends by its deadline, so it
+    still runs the test "can open the task". The route takes ``wait_s`` (the
+    edge sends ``wait_seconds`` as ``wait_s``). Mutation R2a: ``_read_run``
+    runs the test only when it found activities."""
+    w = gone
+    async with _session(w.p) as call:
+        with _hidden_grant(w, NAMED_ADMIN) as grants:
+            run, _q = await _asked(w, call, NAMED_ADMIN, task=w.task_hidden)
+            _drop_grants(w, list(grants.values()))
+            first = await _run(w, call, run)
+            cursor = first["cursor"]
+            polls = []
+            for wait in (0, 1):
+                got = await call(w.agent, "GET",
+                                 f"/projects/agent-runs/{run}?after={cursor}&wait_s={wait}")
+                assert got.status_code == 200, got.text
+                polls.append(got.json())
+    assert _gone_of(first["run"]) == ("addressee_gone", True)
+    for body in polls:
+        assert body["activities"] == [], body["activities"]
+        assert _gone_of(body["run"]) == ("addressee_gone", True)
