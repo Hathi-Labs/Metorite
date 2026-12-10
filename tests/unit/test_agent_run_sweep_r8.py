@@ -96,6 +96,31 @@ The last round (2026-10-25):
 * W33. ``S`` ``_stranded_sql``: the skip hides an ``answer_unread`` miss too.
   ``test_an_unread_answer_of_a_paused_run_still_gets_its_strand``.
 
+SW-62, the digest of a backlog (task 5789). ``M`` is the migration
+``*_pm_agent_run_strands_digest.sql``:
+
+* D1. ``S`` ``split_new``: no threshold (every new strand goes to the
+  digest). ``test_split_new_keeps_five_or_fewer_on_the_old_path`` and
+  ``test_d3_five_new_strands_keep_the_nudge_of_each_run``.
+* D2. ``S`` ``run_org``: no digest step (each run gets its first miss).
+  ``test_d1_36_candidates_give_one_digest_and_no_nudge``.
+* D3. ``S`` ``_stranded_sql``: no ``NOT in_open_digest_sql`` (the second
+  pass writes a strand for each run).
+  ``test_d2_a_second_pass_writes_nothing_and_one_lease_later_rolls_up``.
+* D4. ``S`` ``_digest_write_sql``: no ``stranded_clause`` (a working run is
+  counted). ``test_d1_36_candidates_give_one_digest_and_no_nudge`` reads the
+  write directly with a working run in the ids.
+* D5. ``S`` ``_DIGEST_PRUNE_SQL``: prune nothing (a digest never closes).
+  ``test_d4_runs_that_move_leave_and_the_digest_closes``.
+* D6. ``S`` ``_digest_write_sql``: ``DO NOTHING`` on the conflict (a second
+  write loses its runs). ``test_d5_two_writes_make_one_digest_with_each_run_once``.
+* D7. ``S`` ``run_org``: no lock of the org.
+  ``test_d6_a_held_lock_of_the_org_writes_nothing``.
+* D8. ``S`` ``_DIGEST_ROLL_UP_SQL``: no window (it rolls up at once).
+  ``test_d2_a_second_pass_writes_nothing_and_one_lease_later_rolls_up``.
+* D9. ``M``: 'digest' is not in the CHECK of ``reason``.
+  ``test_the_strand_kinds_are_the_last_check_of_the_ladder``.
+
 Two guards hold twice on purpose: the read of the open strand and the
 unique index (W6, W7), and ``_one_run`` and the guarded ``UPDATE`` (W8). The
 arbiter tests call one step twice, as two processes would, so each layer has
@@ -314,6 +339,79 @@ class TestTheRules:
         assert "pm_agent_run_strands_open_recovery" in sql
         assert "DROP TABLE" not in sql and "RENAME" not in sql
 
+    def test_the_strand_kinds_are_the_last_check_of_the_ladder(self) -> None:
+        """SW-62. The last CHECK of ``reason`` in the ladder lists the three
+        kinds of ``filters.STRAND_KINDS``. The digest is not a reason of a
+        run, so the edge never sends it."""
+        sql = _digest_migration().read_text(encoding="utf-8")
+        assert "CHECK (reason IN ('agent_quiet', 'answer_unread', 'digest'))" in sql
+        assert filters.STRAND_KINDS == ("agent_quiet", "answer_unread", "digest")
+        assert filters.DIGEST_REASON not in filters.STRAND_REASONS
+        assert filters.DIGEST_REASON not in tools.STRANDED_NOTES
+        def number(p: Path) -> int:
+            head = p.name.split("_", 1)[0]
+            return int(head) if head.isdigit() else -1
+
+        mine = number(_digest_migration())
+        later = [p.name for p in _MIGRATIONS.glob("*.sql")
+                 if number(p) > mine
+                 and "pm_agent_run_strands_reason_check" in p.read_text(encoding="utf-8")]
+        assert later == []
+
+    def test_the_digest_migration_only_widens(self) -> None:
+        """R6. NOT VALID, then VALIDATE. No drop of a table or a column, no
+        rename, and no NOT NULL that a row of old code could miss."""
+        sql = _digest_migration().read_text(encoding="utf-8")
+        assert "NOT VALID" in sql
+        assert "VALIDATE CONSTRAINT pm_agent_run_strands_reason_check" in sql
+        assert "VALIDATE CONSTRAINT pm_agent_run_strands_digest_shape" in sql
+        for bad in ("DROP TABLE", "DROP COLUMN", "RENAME", "SET NOT NULL", "ADD COLUMN"):
+            assert bad not in sql, bad
+        assert ("CREATE UNIQUE INDEX IF NOT EXISTS pm_agent_run_strands_open_digest\n"
+                "    ON pm_agent_run_strands (organization_id)\n"
+                "    WHERE reason = 'digest' AND cleared_at IS NULL") in sql
+
+    def test_split_new_keeps_five_or_fewer_on_the_old_path(self) -> None:
+        """SW-62 item 1. More than five NEW strands go to the digest. Five or
+        fewer keep the first miss of each run, exactly as before. A row with
+        an open strand always keeps its own path."""
+        def rows(new: int, old: int) -> list[Any]:
+            return ([SimpleNamespace(id=f"n{i}", strand_id=None) for i in range(new)]
+                    + [SimpleNamespace(id=f"o{i}", strand_id=f"s{i}") for i in range(old)])
+
+        assert sweep.DIGEST_AFTER == 5
+        five = rows(5, 2)
+        assert sweep.split_new(five) == ([], five)
+        digest, rest = sweep.split_new(rows(6, 2))
+        assert [r.id for r in digest] == [f"n{i}" for i in range(6)]
+        assert [r.id for r in rest] == ["o0", "o1"]
+        assert sweep.split_new([]) == ([], [])
+
+    def test_the_sweep_and_the_list_read_the_one_digest_rule(self) -> None:
+        """SW-62. No second copy of the rule of a run in a digest."""
+        from gateway.routes.projects import needs_attention
+
+        held = filters.in_open_digest_sql("r")
+        assert held in sweep._stranded_sql()
+        assert held in sweep._digest_write_sql()
+        assert filters.stranded_clause() in sweep._digest_write_sql()
+        vis = SimpleNamespace(unrestricted=True, agent=None, params={})
+        assert held in needs_attention.quiet_blocking_sql("TRUE", vis, skip_paused=False)
+        fits = filters.digest_entry_fits_sql("e", "r")
+        assert fits in sweep._DIGEST_PRUNE_SQL
+        assert fits in needs_attention.digest_sql("TRUE", vis)
+        assert agent_runs.person_may_end_sql("r") in needs_attention.digest_sql("TRUE", vis)
+
+
+def _digest_migration() -> Path:
+    """The migration that widens ``pm_agent_run_strands`` for SW-62, by
+    content (R1)."""
+    found = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
+             if "ADD CONSTRAINT pm_agent_run_strands_digest_shape"
+             in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
 
 def _migration() -> Path:
     """The migration that creates ``pm_agent_run_strands``, by content (R1)."""
@@ -415,6 +513,8 @@ def w(world, monkeypatch):
     sweep._stopping.clear()
     with world.p.admin_engine.begin() as c:
         c.execute(text("DELETE FROM pm_agent_runs"))
+        # SW-62. A digest names no run, so no run delete cascades to it.
+        c.execute(text("DELETE FROM pm_agent_run_strands"))
         c.execute(text("DELETE FROM pm_notifications"))
         c.execute(text("DELETE FROM pm_activities WHERE created_by = :a"),
                   {"a": sweep.SWEEP_ACTOR})
@@ -1512,3 +1612,221 @@ class TestTheEarlyNudge:
         assert (result.early, result.nudged) == (0, 0)
         assert _nudges(w, task) == [] and _markers(w, task) == []
         assert _strands(w, rid) == []
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-62 items 1 to 3: the digest of a backlog (task 5789)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _digests(w: Any, org: str | None = None) -> list[Any]:
+    return _rows(w.p, "SELECT * FROM pm_agent_run_strands WHERE reason = 'digest'"
+                      " AND organization_id = CAST(:o AS uuid) ORDER BY nudged_at",
+                 o=org or w.a)
+
+
+def _org_strands(w: Any, org: str | None = None) -> list[Any]:
+    return _rows(w.p, "SELECT * FROM pm_agent_run_strands"
+                      " WHERE organization_id = CAST(:o AS uuid)", o=org or w.a)
+
+
+def _digest_runs(row: Any) -> list[str]:
+    return [e["run_id"] for e in row.evidence["runs"]]
+
+
+def _age_digest(w: Any, seconds: int) -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE pm_agent_run_strands SET nudged_at = nudged_at"
+                       " - make_interval(secs => :s) WHERE reason = 'digest'"), {"s": seconds})
+
+
+def _backlog(w: Any, n: int, org: str | None = None, member: str = ALICE) -> list[str]:
+    """*n* stranded runs of *member* in *org*, each on its own task."""
+    return [_insert_run(w, _fresh(w, org, member), org=org, member=member)
+            for _ in range(n)]
+
+
+@_DB_GATE
+class TestTheDigest:
+    """SW-62 items 1 to 3. The R8 cases of the done-when line."""
+
+    async def test_d1_36_candidates_give_one_digest_and_no_nudge(self, w):
+        runs = _backlog(w, 36)
+        # A working run and a run whose lease still holds: never counted.
+        working = _insert_run(w, _fresh(w), idle_s=10)
+        leased = _insert_run(w, _fresh(w), idle_s=600)
+        result = await _sweep_org(w)
+        assert (result.digested, result.nudged, result.recovered) == (36, 0, 0)
+        [digest] = _org_strands(w)
+        assert digest.reason == "digest" and digest.run_id is None
+        assert digest.task_id is None and digest.member_email is None
+        assert digest.recovered_at is None and digest.cleared_at is None
+        assert sorted(_digest_runs(digest)) == sorted(runs)
+        assert working not in _digest_runs(digest) and leased not in _digest_runs(digest)
+        assert {e["reason"] for e in digest.evidence["runs"]} == {"agent_quiet"}
+        assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 0
+        assert all(_run_lines(w, r) == [] for r in runs)
+        assert _count(w.p, "SELECT count(*) FROM pm_activities WHERE created_by = :a",
+                      a=sweep.SWEEP_ACTOR) == 0
+        # The write reads each run again: a working run in the ids is never
+        # counted, even when the read before it named the run.
+        async with (tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)),
+                    sweep.tenant_session(w.a) as db):
+            added = await sweep._write_digest(db, [SimpleNamespace(id=working),
+                                                   SimpleNamespace(id=leased)])
+        assert added == 0
+        assert sorted(_digest_runs(_digests(w)[0])) == sorted(runs)
+
+    async def test_d2_a_second_pass_writes_nothing_and_one_lease_later_rolls_up(self, w):
+        runs = _backlog(w, 36)
+        await _sweep_org(w)
+        [before] = _digests(w)
+        second = await _sweep_org(w)
+        assert (second.digested, second.nudged, second.recovered, second.rolled_up) == (
+            0, 0, 0, 0)
+        [still] = _org_strands(w)
+        assert still.id == before.id and still.evidence == before.evidence
+        assert still.recovered_at is None
+        # One lease later: the digest rolls up, and no run gets a row.
+        _age_digest(w, LEASE + 60)
+        third = await _sweep_org(w)
+        assert (third.rolled_up, third.recovered, third.nudged, third.digested) == (1, 0, 0, 0)
+        [rolled] = _org_strands(w)
+        assert rolled.id == before.id and rolled.recovered_at is not None
+        assert sorted(_digest_runs(rolled)) == sorted(runs)
+        assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 0
+        assert all(_run_lines(w, r) == [] for r in runs)
+        assert _count(w.p, "SELECT count(*) FROM pm_activities WHERE created_by = :a",
+                      a=sweep.SWEEP_ACTOR) == 0
+        fourth = await _sweep_org(w)
+        assert (fourth.rolled_up, fourth.recovered, fourth.nudged) == (0, 0, 0)
+        assert len(_org_strands(w)) == 1
+
+    async def test_d3_five_new_strands_keep_the_nudge_of_each_run(self, w):
+        """Five or fewer: today's path exactly. Six: one digest."""
+        five = _backlog(w, 5)
+        result = await _sweep_org(w)
+        assert (result.nudged, result.digested) == (5, 0)
+        assert _digests(w) == []
+        assert all(len(_strands(w, r)) == 1 for r in five)
+        assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 5
+        # Six new strands now: the five above keep their own strands, and the
+        # six go to one digest with no bell.
+        six = _backlog(w, 6)
+        again = await _sweep_org(w)
+        assert (again.nudged, again.digested) == (0, 6)
+        [digest] = _digests(w)
+        assert sorted(_digest_runs(digest)) == sorted(six)
+        assert _count(w.p, "SELECT count(*) FROM pm_notifications") == 5
+
+    async def test_d4_runs_that_move_leave_and_the_digest_closes(self, w):
+        runs = _backlog(w, 7)
+        await _sweep_org(w)
+        [digest] = _digests(w)
+        # A session acts on one run, and one run ends.
+        _age_run(w, runs[0], 30)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET status = 'stopped', ended_at = now()"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": runs[1]})
+        result = await _sweep_org(w)
+        assert result.digests_closed == 0 and result.nudged == 0
+        [pruned] = _digests(w)
+        assert pruned.id == digest.id
+        assert sorted(_digest_runs(pruned)) == sorted(runs[2:])
+        # Every other run comes back to life: the digest closes.
+        for rid in runs[2:]:
+            _age_run(w, rid, 30)
+        closed = await _sweep_org(w)
+        assert closed.digests_closed == 1
+        [done] = _digests(w)
+        assert done.cleared_at is not None and done.cleared_reason == "run_moved"
+        # The five runs go quiet again. Each counts once, as a new strand.
+        # Five is the old path, so each gets its own first miss.
+        for rid in runs[2:]:
+            _age_run(w, rid, 3 * 3600)
+        later = await _sweep_org(w)
+        assert (later.nudged, later.digested) == (5, 0)
+        assert len(_digests(w)) == 1
+        assert all(len(_strands(w, r)) == 1 for r in runs[2:])
+        # A later backlog opens a new digest, with only the new runs.
+        more = _backlog(w, 6)
+        await _sweep_org(w)
+        digests = _digests(w)
+        assert len(digests) == 2 and digests[1].cleared_at is None
+        assert sorted(_digest_runs(digests[1])) == sorted(more)
+
+    async def test_d5_two_writes_make_one_digest_with_each_run_once(self, w):
+        """Two processes, one digest. The index of one open digest for each
+        org is the arbiter: a second write adds only the runs that the
+        digest does not hold yet."""
+        _backlog(w, 36)
+        rows = await _stranded_rows(w)
+        assert len(rows) == 36
+        first = await _in_session(w, sweep._write_digest, rows[:20])
+        second = await _in_session(w, sweep._write_digest, rows)
+        third = await _in_session(w, sweep._write_digest, rows)
+        assert (first, second, third) == (20, 16, 0)
+        [digest] = _digests(w)
+        held = _digest_runs(digest)
+        assert len(held) == 36 and len(set(held)) == 36
+
+    async def test_d6_a_held_lock_of_the_org_writes_nothing(self, w):
+        _backlog(w, 7)
+        with w.p.admin_engine.connect() as c:
+            c.execute(text("BEGIN"))
+            c.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                      {"k": f"agent_run_strands:{w.a}"})
+            held = await _sweep_org(w)
+            c.execute(text("ROLLBACK"))
+        assert (held.digested, held.nudged) == (0, 0)
+        assert _org_strands(w) == []
+        free = await _sweep_org(w)
+        assert free.digested == 7 and len(_digests(w)) == 1
+
+    async def test_d7_each_org_gets_its_own_digest(self, w):
+        runs_a = _backlog(w, 6, w.a, ALICE)
+        runs_b = _backlog(w, 6, w.b, BOB)
+        result = await _sweep_org(w, w.a)
+        assert result.digested == 6
+        [digest_a] = _digests(w, w.a)
+        assert sorted(_digest_runs(digest_a)) == sorted(runs_a)
+        assert _org_strands(w, w.b) == []
+        await _sweep_org(w, w.b)
+        [digest_b] = _digests(w, w.b)
+        assert sorted(_digest_runs(digest_b)) == sorted(runs_b)
+        assert str(digest_b.organization_id) == w.b
+
+    async def test_d8_the_shape_check_holds_and_the_migration_runs_again(self, w):
+        """R6. The shape CHECK refuses a digest that names a run and a run
+        strand that names none. The migration runs again over old rows and
+        a digest, and VALIDATE passes."""
+        _backlog(w, 6)
+        task = _fresh(w)
+        rid = _insert_run(w, task)
+        await _sweep_org(w)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO pm_agent_run_strands (organization_id, run_id, task_id,"
+                " member_email, reason, seen_activity_at) VALUES (CAST(:o AS uuid),"
+                " CAST(:r AS uuid), CAST(:t AS uuid), :m, 'agent_quiet', now())"),
+                {"o": w.a, "r": rid, "t": task, "m": ALICE})
+        for bad in (
+            "INSERT INTO pm_agent_run_strands (organization_id, run_id, reason,"
+            " seen_activity_at, evidence) VALUES (CAST(:o AS uuid), CAST(:r AS uuid),"
+            " 'digest', now(), '{\"runs\": []}')",
+            "INSERT INTO pm_agent_run_strands (organization_id, reason, seen_activity_at)"
+            " VALUES (CAST(:o AS uuid), 'agent_quiet', now())",
+            "INSERT INTO pm_agent_run_strands (organization_id, reason, seen_activity_at)"
+            " VALUES (CAST(:o AS uuid), 'digest', now())",
+        ):
+            with pytest.raises(Exception, match="check"), w.p.admin_engine.begin() as c:
+                c.execute(text(bad), {"o": w.a, "r": rid})
+        sql = _digest_migration().read_text(encoding="utf-8")
+        # The raw driver with no parameters, so the `%` of a LIKE in the
+        # file is text and not a placeholder, as the migration runner reads it.
+        with w.p.admin_engine.connect() as c:
+            raw = c.connection.driver_connection
+            raw.autocommit = True
+            raw.execute(sql)
+        assert len(_digests(w)) == 1
+        assert len(_org_strands(w)) == 2
