@@ -17,6 +17,9 @@ a status change is the pipeline's semantics, not a field write: it produces
 calls it whenever a body moves ``status_id``. The three effects are
 non-negotiable — a transition that writes only the new ``status_id`` silently
 empties the funnel report the whole model exists to make free.
+
+:func:`record_entry` writes the birth of a lead or a deal in the same log (CRX
+4a). These two functions are the only writers of ``crm_status_changes``.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from gateway.routes.crm.core import (
     CONTACTS,
     DEALS,
     EFFECTIVE_STATUS_COLUMNS,
+    EVENT_ENTERED,
     LEADS,
     MAX_PAGE_SIZE,
     NEXT_ACTIVITY_SQL,
@@ -60,6 +64,7 @@ from gateway.routes.crm.core import (
     extra_filters,
     has_column,
     insert_row,
+    is_mirror_mode,
     link_deal_contact,
     load_pipeline_start_status,
     load_row,
@@ -86,6 +91,7 @@ from gateway.routes.crm.currency import (
     ordered_currencies,
 )
 from gateway.routes.crm.field_studio import custom_for_create
+from gateway.routes.crm.flags import journey_log_allowed
 from gateway.routes.crm.reports import MoneyTotals
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -93,6 +99,119 @@ from sqlalchemy import text
 #: Entity slug → the ``crm_status_changes.entity_type`` vocabulary. Two rows,
 #: written out, because the CHECK constraint only accepts these two.
 ENTITY_TYPES: dict[str, str] = {"leads": "lead", "deals": "deal"}
+
+
+# ── The journey log (CRX rung 4a, task 6058) ────────────────────────────────
+#
+# Spec: ``project-docs/specs/crm_complete.md`` §7, "4a. H1, the journey log".
+# Migration 692 gave ``crm_status_changes`` its ids. This module stays the one
+# writer of that table. Dark behind ``CRM_JOURNEY_LOG_ORGS``: off, a move
+# writes the seven columns of before, and a create writes no row.
+
+#: ``crm_status_changes.origin``: a person, a form or the mail step did it now.
+ORIGIN_LIVE = "live"
+#: The entry row of a record that the log did not see come in (H1b).
+ORIGIN_BACKFILL = "backfill_current"
+#: A move that Zoho recorded before the import (task 5884).
+ORIGIN_ZOHO = "zoho_history"
+ORIGINS: frozenset[str] = frozenset({ORIGIN_LIVE, ORIGIN_BACKFILL, ORIGIN_ZOHO})
+
+#: ``changed_by`` of an entry row with no member behind it. The column is NOT
+#: NULL, and a visitor of a form is nobody's account.
+SYSTEM_ACTOR = "system"
+
+#: The one entry row of a record. The conflict arm names no target, so a
+#: second entry of one record does nothing, whatever key refuses it.
+_ENTRY_SQL = (
+    "INSERT INTO crm_status_changes (entity_type, entity_id, from_status, "
+    "to_status, changed_by, changed_at, dwell_seconds, event, pipeline_id, "
+    "from_status_id, to_status_id, to_kind, origin) "
+    "VALUES (:entity_type, :entity_id, :from_status, :to_status, :changed_by, "
+    ":changed_at, :dwell_seconds, :event, :pipeline_id, :from_status_id, "
+    ":to_status_id, :to_kind, :origin) ON CONFLICT DO NOTHING RETURNING id"
+)
+
+
+def _id_or_none(value: Any) -> str | None:
+    return str(value) if value else None
+
+
+async def record_entry(
+    db: Any, entity: Entity, row: Any, *, actor: str | None, at: Any = None,
+    origin: str,
+) -> bool:
+    """Write the ``entered`` row of a new lead or deal. True when it wrote one.
+
+    Call it right after the INSERT of the record, with the row that the INSERT
+    returned, in the same session. So the record and its entry commit or go
+    together. Every path that makes a lead or a deal calls it. Fence:
+    ``tests/unit/test_crm_entry_row_fence.py``.
+
+    An entry row is the birth of the record in its first stage: no
+    ``from_status``, no dwell, and the ids of the pipeline and of the stage.
+    It is never a move, so no reader of moves shows it. A second call for the
+    same record does nothing.
+
+    It writes nothing, and sends no SQL, for an org off
+    ``CRM_JOURNEY_LOG_ORGS``. It writes nothing for a Mirror org, because Zoho
+    owns those records. The Zoho import and the mirror sync never call it.
+
+    ``at`` is when the record came in. None takes the ``created_at`` of the
+    row, so the first dwell of a lead reads the same clock as before
+    (:func:`_dwell_since`).
+    """
+    if origin not in ORIGINS:
+        raise ValueError(f"record_entry: {origin!r} is not an origin")
+    entity_type = ENTITY_TYPES[entity.slug]
+    org = current_tenant()
+    if not journey_log_allowed(org):
+        return False
+    status_id = getattr(row, "status_id", None)
+    if not status_id or not entity.status_table or await is_mirror_mode(db, org):
+        return False
+    status = await load_row(db, entity.status_table, str(status_id))
+    if status is None:
+        return False
+    written = (await db.execute(text(_ENTRY_SQL), {
+        "entity_type": entity_type,
+        "entity_id": str(row.id),
+        "from_status": None,
+        "to_status": status.name,
+        "changed_by": (actor or "").strip() or SYSTEM_ACTOR,
+        "changed_at": at or getattr(row, "created_at", None) or now(),
+        "dwell_seconds": None,
+        "event": EVENT_ENTERED,
+        # The raw column of the INSERT: the models of a lead name no pipeline.
+        # NULL is the default list of the leads.
+        "pipeline_id": _id_or_none(getattr(row, "pipeline_id", None)),
+        "from_status_id": None,
+        "to_status_id": str(status.id),
+        "to_kind": getattr(status, "type", None),
+        "origin": origin,
+    })).fetchone()
+    return written is not None
+
+
+def _move_ids(
+    record: Any, patch: dict[str, Any], previous_id: Any, status: Any,
+) -> dict[str, Any]:
+    """The journey columns of a move, or ``{}`` for an org off the flag. Then
+    the INSERT of the move holds the seven columns of before.
+
+    The pipeline is the one the write LEAVES: a PATCH may move the pipeline
+    and the stage at once.
+    """
+    if not journey_log_allowed(current_tenant()):
+        return {}
+    return {
+        "pipeline_id": _id_or_none(
+            patch.get("pipeline_id", getattr(record, "pipeline_id", None)),
+        ),
+        "from_status_id": _id_or_none(previous_id),
+        "to_status_id": str(status.id),
+        "to_kind": getattr(status, "type", None),
+        "origin": ORIGIN_LIVE,
+    }
 
 
 # ── Status transitions ──────────────────────────────────────────────────────
@@ -105,6 +224,9 @@ async def _dwell_since(db: Any, entity: Entity, record: Any) -> Any:
     from the change log itself, falling back to ``created_at`` for the very
     first transition. Both paths mean the same thing: dwell is time-in-status,
     not time-since-creation.
+
+    The entry row of a lead counts here, on purpose (CRX 4a): it is the newest
+    row until the first move, and it holds the time the lead came in.
     """
     stamped = getattr(record, "status_changed_at", None)
     if stamped is not None:
@@ -134,7 +256,9 @@ async def apply_status_transition(
     Three effects, always, in this order:
 
     1. a ``crm_status_changes`` row carrying ``from``/``to``/``changed_by`` and
-       the ``dwell_seconds`` the record spent in the status it is leaving;
+       the ``dwell_seconds`` the record spent in the status it is leaving. An
+       org on ``CRM_JOURNEY_LOG_ORGS`` also gets the pipeline, both stage ids
+       and the kind of the new stage (:func:`_move_ids`);
     2. a ``status_change`` activity, so the move shows up in the timeline
        alongside the notes and calls that explain it;
     3. the record's own ``status_changed_at`` re-stamped (deals only — leads
@@ -181,6 +305,7 @@ async def apply_status_transition(
         "changed_by": actor_email,
         "changed_at": changed_at,
         "dwell_seconds": _dwell_seconds(since, changed_at),
+        **_move_ids(record, patch, previous_id, status),
     })
     await record_activity(
         db,
@@ -954,6 +1079,7 @@ async def _create_deal(
         ),
         "source": getattr(lead, "source", "manual"),
     }))
+    await record_entry(db, DEALS, deal, actor=who, origin=ORIGIN_LIVE)
     if contact is not None:
         # Through the shared seam, not a bare INSERT: "at most one primary per
         # deal" (§3.5) is enforced in code, and code with two writers is a

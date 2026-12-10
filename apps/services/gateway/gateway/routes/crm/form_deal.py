@@ -72,6 +72,7 @@ from acb_common import get_logger
 from gateway.form_targets import Made, SubmitContext
 from gateway.routes.crm.core import (
     CLOSING_TYPES,
+    DEALS,
     default_pipeline_id,
     entry_probability,
     insert_row,
@@ -83,6 +84,7 @@ from gateway.routes.crm.currency import DEFAULT_CURRENCY
 from gateway.routes.crm.field_studio import custom_for_create
 from gateway.routes.crm.form_lead import (
     DESCRIPTION_MAX,
+    FORM_ACTOR,
     add_activity,
     lock_key,
     minimal_twin,
@@ -90,6 +92,7 @@ from gateway.routes.crm.form_lead import (
     task_subject,
     today_utc,
 )
+from gateway.routes.crm.pipeline import ORIGIN_LIVE, record_entry
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_deal")
@@ -326,7 +329,10 @@ async def _new_deal(ctx: SubmitContext, place: Place, values: dict[str, Any],
         checked = await custom_for_create(ctx.db, "deals", custom, system=True)
         if checked:
             row["custom"] = checked
-    return str((await insert_row(ctx.db, "crm_deals", row)).id)
+    made = await insert_row(ctx.db, "crm_deals", row)
+    # CRX 4a: the entry row, in the savepoint of the deal. A twin makes none.
+    await record_entry(ctx.db, DEALS, made, actor=FORM_ACTOR, origin=ORIGIN_LIVE)
+    return str(made.id)
 
 
 async def _task(ctx: SubmitContext, deal_id: str, owner: str | None, *lines: str | None) -> None:
