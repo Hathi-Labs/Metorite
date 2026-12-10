@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { productName } from "@/lib/brand";
 
+import ConnectionList from "../components/ConnectionList";
 import { GuideSteps, GuideTrouble } from "../components/ConnectGuideModal";
 import {
   LIVE_POLL_DEADLINE_MS,
@@ -18,12 +19,17 @@ import {
   connectGuideOf,
   copyText,
   guideEntries,
+  guideKindOf,
   lineWaits,
+  linkReconnectHref,
+  linkReconnectOffer,
   liveLine,
+  reconnectTarget,
   startLivePoll,
   tallySteps,
   troubleItems,
   waitingLine,
+  withoutReconnect,
 } from "./connectGuide";
 import { acceptedStampOf } from "./connectorLink";
 import type { Connection } from "./connections";
@@ -359,5 +365,82 @@ describe("the live poll of the done step", () => {
     expect(PAGE_TSX).toMatch(/<ConnectGuideModal[\s\S]*?onPoll=\{refreshConnectionsList\}/);
     const src = readFileSync(join(__dirname, "../components/ConnectGuideModal.tsx"), "utf-8");
     expect(src).not.toMatch(/fetch\(|api\./);
+  });
+});
+
+// LCJ-5 (task 5879): "Connect again" on a link row that needs an admin, and the deep link of the bell.
+describe("connect again on a link row", () => {
+  const NEEDS_PY = readFileSync(join(REPO, "apps/services/gateway/gateway/routes/shell/needs.py"), "utf-8");
+  const link = (extra: Partial<Connection> = {}, detail: Record<string, string> = {}): Connection =>
+    ({
+      id: "mcp:tally-office",
+      kind: "mcp",
+      provider: "mcp:tally-office",
+      app: "mcp",
+      label: "tally-office",
+      status: "needs_reconnect",
+      last_error: "link_revoked",
+      last_sync_at: null,
+      link_attention: "needs_pairing",
+      detail: { name: "tally-office", transport: "link", machine: "OFFICE-PC", ...detail },
+      ...extra,
+    }) as unknown as Connection;
+  const list = (rows: Connection[], canManage: boolean, guideOn: boolean) =>
+    renderToStaticMarkup(
+      createElement(ConnectionList, { rows, total: rows.length, loading: false, onOpen: noop, canManage, guideOn }),
+    );
+
+  it("offers the button to an admin while the guide is on, and the ask line to each other member", () => {
+    expect(linkReconnectOffer(link(), true, true)).toBe("button");
+    expect(linkReconnectOffer(link(), false, true)).toBe("ask");
+    expect(linkReconnectOffer(link(), false, false)).toBe("ask");
+    expect(linkReconnectOffer(link(), true, false)).toBeNull();
+    expect(linkReconnectOffer(link({ link_attention: null }), true, true)).toBeNull();
+    const url = link({ detail: { name: "web", transport: "http" } } as Partial<Connection>);
+    expect(linkReconnectOffer(url, true, true)).toBeNull();
+  });
+
+  it("draws one Connect again on the row for an admin, and no button for a member", () => {
+    const admin = list([link()], true, true);
+    expect(admin).toContain('data-link-reconnect="button"');
+    expect(admin).not.toContain("data-api-reconnect");
+    expect(admin.match(/Connect again<\//g)).toHaveLength(1);
+    const member = list([link()], false, true);
+    expect(member).toContain('data-link-reconnect="ask"');
+    expect(member).toContain("Ask an admin to connect it again.");
+    expect(member).not.toMatch(/Connect again<\//);
+    expect(list([link({ link_attention: null, status: "connected", last_error: null })], true, true)).not.toContain(
+      "data-link-reconnect",
+    );
+  });
+
+  it("opens the guide of the row's kind", () => {
+    expect(guideKindOf(link())).toBe("tally");
+    expect(guideKindOf(link({}, { connector_kind: "business-central" }))).toBe("business-central");
+  });
+
+  it("builds the same deep link as the bell item of the gateway", () => {
+    expect(linkReconnectHref("tally-office")).toBe("/integrations?view=connections&reconnect=tally-office");
+    expect(NEEDS_PY).toContain('return f"/integrations?view=connections&reconnect={name}"');
+  });
+
+  it("opens only a named link row that needs an admin, and the address drops the link", () => {
+    const params = new URLSearchParams("view=connections&reconnect=tally-office");
+    expect(reconnectTarget(params, [link()])?.id).toBe("mcp:tally-office");
+    expect(reconnectTarget(params, [link({ link_attention: null })])).toBeNull();
+    expect(reconnectTarget(new URLSearchParams("reconnect=other"), [link()])).toBeNull();
+    expect(reconnectTarget(new URLSearchParams("view=connections"), [link()])).toBeNull();
+    expect(reconnectTarget(params, null)).toBeNull();
+    expect(withoutReconnect("/integrations", params)).toBe("/integrations?view=connections");
+    expect(withoutReconnect("/integrations", new URLSearchParams("reconnect=x"))).toBe("/integrations");
+  });
+
+  it("opens the dialog on the code step from the row and from the deep link", () => {
+    expect(PAGE_TSX).toMatch(/codeFocus=\{guideAgain !== null\}/);
+    // The approval keeps the name of the row, so Connect again never makes a second row.
+    expect(PAGE_TSX).toMatch(/reconnectName=\{guideAgain\}/);
+    expect(PAGE_TSX).toMatch(/reconnectTarget\(searchParams, list\.data\)/);
+    const modal = readFileSync(join(__dirname, "../components/ConnectorPairModal.tsx"), "utf-8");
+    expect(modal).toMatch(/autoFocus=\{codeFocus\}/);
   });
 });

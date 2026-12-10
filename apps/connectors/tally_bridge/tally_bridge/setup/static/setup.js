@@ -153,8 +153,8 @@
     line.classList.remove("ok", "bad");
     if (s.tally.up) {
       var n = s.tally.companies.length;
-      line.textContent = "TallyPrime found on this computer" +
-        (n ? "" : ", but no company is open");
+      line.textContent = n ? "TallyPrime found on this computer"
+        : "TallyPrime is open, but no company is open in it. Open one in TallyPrime.";
       line.classList.add(n ? "ok" : "bad");
       $("tally-help").hidden = true;
     } else {
@@ -188,7 +188,7 @@
       if (bc) {
         p.textContent = open ? "Business Central has no company for this user." : "Press Test connection first.";
       } else {
-        p.textContent = open ? "TallyPrime has no company open. Open one, then go back." : "Find TallyPrime first.";
+        p.textContent = open ? "No company is open in TallyPrime. Open one in TallyPrime. Then press Back and Continue." : "Find TallyPrime first.";
       }
       box.appendChild(p);
       checkCompanies();
@@ -294,9 +294,12 @@
   function showMachine(m) {
     $("machine").hidden = !m;
     if (!m) { return; }
-    $("machine-start").checked = !!m.start_tally_at_signin;
-    $("machine-exe").textContent = m.tally_exe || "not set";
-    $("machine-awake").checked = !!m.keep_awake;
+    // LCJ-2b: both switches start ON until a person saves. The connector says
+    // so with "saved". A saved choice, even OFF and OFF, always wins.
+    var chosen = !!m.saved;
+    $("machine-start").checked = chosen ? !!m.start_tally_at_signin : true;
+    $("machine-exe").textContent = m.tally_exe || "not found yet. Ask your administrator for help.";
+    $("machine-awake").checked = chosen ? !!m.keep_awake : true;
     if (m.problem) { $("machine-line").textContent = m.problem; }
   }
 
@@ -475,6 +478,13 @@
         banner("");
       }
 
+      // The admin ended the link: the welcome card offers a new pairing.
+      var again = m === "disconnected";
+      $("welcome-lead").hidden = again;
+      $("welcome-ended").hidden = !again;
+      $("welcome-start").hidden = again;
+      $("welcome-again").hidden = !again;
+
       show(cardFor(s));
 
       if (m === "waiting_approval" && linkTimer === null) {
@@ -509,12 +519,14 @@
     b.addEventListener("click", function () { banner(""); show(before(view)); });
   });
 
-  $("welcome-start").addEventListener("click", function () {
+  function startFromWelcome() {
     banner("");
     if (isBc()) { paintBc(last); }
     show(after("welcome"));
     load();
-  });
+  }
+  $("welcome-start").addEventListener("click", startFromWelcome);
+  $("welcome-again").addEventListener("click", startFromWelcome);
 
   $("kind-next").addEventListener("click", function () {
     var picked = chosenRadio();
