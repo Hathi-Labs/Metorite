@@ -34,6 +34,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_common import get_settings
 from acb_common.db import tenant_session
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -357,10 +358,11 @@ class TestAFailedWrite:
         "UPDATE no_such_table SET x = :seen WHERE id = :id AND o = :org",
     ])
     async def test_the_page_shows_and_the_transaction_is_good(self, ns, monkeypatch, sql) -> None:  # noqa: F811
-        """Mutation: take the savepoint away -> the commit fails -> red."""
+        """``raise`` turns an aborted transaction into the 404 page (H-249).
+        Mutation: take the savepoint away -> red."""
         from gateway.routes.crm import form_seen
 
-        monkeypatch.setenv("TENANT_SESSION_ABORT_MODE", "raise")
+        monkeypatch.setattr(get_settings(), "tenant_session_abort_mode", "raise", raising=False)
         form = await _form(ns, ns.org_a)
         good = await _load(ns, form, "?embed=1")
         monkeypatch.setattr(form_seen, "_WRITE_SQL", sql)
