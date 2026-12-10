@@ -173,7 +173,7 @@ describe("2. the list of a module of the company", () => {
   it("draws the stage and the added date as plain text columns", () => {
     const row = ownListRow(record("r1", "In progress"));
     expect(row.stage_name).toBe("In progress");
-    expect(String(row.added)).toMatch(/2026/);
+    expect(String(row.added)).toMatch(/Dec/);
     expect(OWN_COLUMNS.map((c) => c.key)).toContain("stage_name");
   });
 
@@ -204,14 +204,14 @@ describe("2b. add a record", () => {
     expect(recordProblem(DEFS, emptyRecordDraft(DEFS))).toEqual({ where: "name", message: "Give the record a name." });
     const bad = { ...emptyRecordDraft(DEFS), name: "Asha", values: { stage: "New", company_size: "ten" } };
     expect(recordProblem(DEFS, bad)?.where).toBe("company_size");
-    const ok = { ...bad, values: { stage: "New", company_size: 10, contact: { id: "c1", name: "Asha K" } } };
+    const ok = { ...bad, values: { stage: "New", company_size: 10, contact: { id: "0b6f6f7e-5c1a-4d6e-9d0e-3a1f6a2b9c11", name: "Asha K" } } };
     expect(recordProblem(DEFS, ok)).toBeNull();
   });
 
   it("sends the name, the owner, and only the fields that hold a value", () => {
-    const d = { name: " Asha ", owner: "vj@example.com", values: { stage: "New", company_size: 10, contact: { id: "c1", name: "Asha K" }, city: "" } };
+    const d = { name: " Asha ", owner: "vj@example.com", values: { stage: "New", company_size: 10, contact: { id: "0b6f6f7e-5c1a-4d6e-9d0e-3a1f6a2b9c11", name: "Asha K" }, city: "" } };
     expect(recordBody(DEFS, d)).toEqual({
-      name: "Asha", owner_email: "vj@example.com", fields: { stage: "New", contact: { id: "c1", name: "Asha K" }, company_size: 10 },
+      name: "Asha", owner_email: "vj@example.com", fields: { stage: "New", contact: { id: "0b6f6f7e-5c1a-4d6e-9d0e-3a1f6a2b9c11", name: "Asha K" }, company_size: 10 },
     });
     expect(recordBody(DEFS, { name: "A", owner: null, values: {} })).toEqual({ name: "A", fields: {} });
   });

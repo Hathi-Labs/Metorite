@@ -5,8 +5,8 @@
  *
  * A CRM admin of a Native CRM makes a list of the company's own: a name, the
  * stages as chips, and the fields as rows (a name and a type in plain words).
- * Before Create, the dialog says that stages and fields cannot be taken away
- * later (`NO_TAKING_AWAY`). The rules and the words live in `lib/ownModules.ts`.
+ * Before Create, the dialog says what stays for good, with the one sentence
+ * of `NO_TAKING_AWAY`. The rules and the words live in `lib/ownModules.ts`.
  * A refusal of the server shows beside the part that it names.
  */
 
