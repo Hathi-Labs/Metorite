@@ -669,9 +669,11 @@ async def fresh_token(kwargs: Mapping[str, Any]) -> None:
     🔴 **Why it exists (review P1).** litellm keeps ONE
     ``vertex_chat_completion`` for the process. Its async token path takes an
     ``asyncio.Lock`` for each key when the cached token is not usable. The
-    Console calls from many event loops: ``asyncio.run`` in worker threads,
-    and the serving loop for a stream. A lock that one loop holds raises in a
-    second loop, and a waiter can hang with its credit hold.
+    Console once called from many event loops: ``asyncio.run`` in worker
+    threads, and the serving loop for a stream. Since task 5675 every route
+    uses the serving loop (``main._call_chain``), but a caller outside a route
+    can still make its own loop. A lock that one loop holds raises in a second
+    loop, and a waiter can hang with its credit hold.
 
     The SYNC ``get_access_token`` holds a ``threading.RLock``. It refreshes
     when ``.expired`` is True, which is 3 min 45 s before the expiry, the

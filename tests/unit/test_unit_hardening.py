@@ -1001,9 +1001,11 @@ def test_the_console_has_a_memory_cap() -> None:
     and this goes red."""
     high = _bytes(_last_value(CONSOLE_UNIT, "MemoryHigh"))
     cap = _bytes(_last_value(CONSOLE_UNIT, "MemoryMax"))
-    assert high == 1536 * 1024 ** 2, _last_value(CONSOLE_UNIT, "MemoryHigh")
     assert cap == 2 * 1024 ** 3, _last_value(CONSOLE_UNIT, "MemoryMax")
-    assert high < cap
+    # Review P2 (task 5675): no swap, so MemoryHigh sits close under the wall.
+    # A low MemoryHigh throttles a leak for hours before the clean restart.
+    assert high == 1900 * 1024 ** 2, _last_value(CONSOLE_UNIT, "MemoryHigh")
+    assert cap * 9 // 10 <= high < cap
     assert _last_value(CONSOLE_UNIT, "MemoryAccounting") == "yes"
     # The wall stops the unit, and systemd starts it again.
     assert _last_value(CONSOLE_UNIT, "Restart") == "always"

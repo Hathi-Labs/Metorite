@@ -70,8 +70,9 @@ box's `uv sync` updates the venv but does not restart this unit — run
 ### The memory cap (task 5675)
 
 The drop-in `acb-customer-console.service.d/60-memory.conf` sets
-`MemoryHigh=1536M` and `MemoryMax=2G`. At `MemoryMax` the kernel stops the
-Console inside its own cgroup, and `Restart=always` starts it again. The
+`MemoryHigh=1900M` and `MemoryMax=2G`. The box has no swap, so `MemoryHigh`
+sits close under the wall. At `MemoryMax` the kernel stops the Console inside
+its own cgroup, and `Restart=always` starts it again. The
 deploy (`install_dropins` in `scripts/vps_apply.sh`) installs the drop-in and
 runs `daemon-reload`. Then the deploy restarts the Console.
 
@@ -82,14 +83,17 @@ systemctl show acb-customer-console -p MemoryCurrent -p MemoryHigh -p MemoryMax
 journalctl -t acb-mem-alert --since today
 ```
 
-`health-watchdog.sh` writes a line with the tag `acb-mem-alert` when an
-`acb-*` unit holds 60 % of RAM or more. When the box has less than 10 % of RAM
+`health-watchdog.sh` writes a line with the tag `acb-mem-alert` in three
+cases. An `acb-*` unit holds 60 % of RAM or more. A unit with a `MemoryMax`
+holds 80 % of that limit or more. The last stop of a unit was an OOM kill
+(`Result=oom-kill`). An alert never restarts a unit. When the box has less than 10 % of RAM
 available, it restarts the `acb-*` unit with the largest `MemoryCurrent`. It
 writes the unit and its `MemoryCurrent` in the same line.
 
 A buffered route calls the vendor through `main._call_chain`, on the serving
 loop. Do not use `asyncio.run` in a route. A new loop for each call made
-litellm keep each call in its logging queue, and the unit grew to 5.8 GB.
+litellm keep each call in its logging queue, and the unit grew to 5.8 GB. The
+litellm client cache also grew, but it stops at 200 clients.
 Fence: `tests/unit/test_console_provider_loop.py`.
 
 ## 4 — Wire the gateway to the Console

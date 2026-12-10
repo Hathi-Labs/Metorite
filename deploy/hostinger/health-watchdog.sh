@@ -93,9 +93,16 @@ starting_up() {
 # the GATEWAY (986 MB). The unit that held the memory ran on. So this block
 # runs FIRST, and it acts on the unit that holds the memory.
 #
-# 1. ALERT. Each acb-* unit that holds MEM_ALERT_PCT % of RAM or more gets one
-#    line with the tag MEM_ALERT_TAG, in this log and in journald:
+# 1. ALERT. A line with the tag MEM_ALERT_TAG, in this log and in journald:
 #      journalctl -t acb-mem-alert
+#    It goes out for each acb-* unit that:
+#    a. holds MEM_ALERT_PCT % of RAM or more;
+#    b. holds MEM_LIMIT_ALERT_PCT % or more of its own finite MemoryMax. The
+#       capped Console (2G, about 25 % of RAM) can never reach (a);
+#    c. was last stopped by an OOM kill: Result=oom-kill, or the line
+#       "Failed with result 'oom-kill'" in its journal since the last tick
+#       (MEM_OOM_WINDOW). Restart=always resets Result at the next start, so
+#       the journal line is what sees a kill that systemd already repaired.
 #    The alert never restarts anything.
 # 2. RESTART. Only under pressure: MemAvailable is under MEM_PRESSURE_PCT % of
 #    MemTotal. Then the acb-* unit with the largest MemoryCurrent restarts, and
@@ -111,6 +118,9 @@ MEMINFO="${WATCHDOG_MEMINFO:-/proc/meminfo}"
 MEM_PRESSURE_PCT="${WATCHDOG_MEM_PRESSURE_PCT:-10}"
 MEM_ALERT_PCT="${WATCHDOG_MEM_ALERT_PCT:-60}"
 MEM_RESTART_MIN_PCT="${WATCHDOG_MEM_RESTART_MIN_PCT:-20}"
+MEM_LIMIT_ALERT_PCT="${WATCHDOG_MEM_LIMIT_ALERT_PCT:-80}"
+# The timer runs every 10 min. One more minute, so no kill falls in a gap.
+MEM_OOM_WINDOW="${WATCHDOG_MEM_OOM_WINDOW:-11min}"
 MEM_ALERT_TAG="acb-mem-alert"
 
 # One field of /proc/meminfo, in kB. Empty when the file or the field is not
@@ -119,10 +129,12 @@ meminfo_kb() {
   awk -v k="$1:" '$1 == k { print $2; exit }' "$MEMINFO" 2>/dev/null
 }
 
-# The acb-* service units that run now. The watchdog itself is not a
-# candidate.
-acb_running_units() {
-  systemctl list-units --type=service --state=running --plain --no-legend 'acb-*' 2>/dev/null \
+# The acb-* service units that systemd knows, in any state, so that a unit
+# that an OOM kill stopped is on the list too. A unit that does not run has no
+# MemoryCurrent, so it is never a restart candidate. The watchdog itself is
+# not on the list.
+acb_units() {
+  systemctl list-units --type=service --all --plain --no-legend 'acb-*' 2>/dev/null \
     | awk '$1 ~ /^acb-.*\.service$/ && $1 != "acb-health-watchdog.service" { print $1 }'
 }
 
@@ -137,6 +149,26 @@ unit_memory_bytes() {
   esac
 }
 
+# MemoryMax of a unit in bytes. 0 when there is no finite limit: "infinity",
+# an empty value, or the max uint64.
+unit_memory_max_bytes() {
+  local v
+  v="$(systemctl show "$1" -p MemoryMax --value 2>/dev/null || true)"
+  case "$v" in
+    ''|*[!0-9]*|18446744073709551615) echo 0 ;;
+    *) echo "$v" ;;
+  esac
+}
+
+# True when the last stop of the unit was an OOM kill.
+unit_was_oom_killed() {
+  local result
+  result="$(systemctl show "$1" -p Result --value 2>/dev/null || true)"
+  [ "$result" = "oom-kill" ] && return 0
+  journalctl -u "$1" --since "-$MEM_OOM_WINDOW" --no-pager -o cat 2>/dev/null \
+    | grep -q "Failed with result 'oom-kill'"
+}
+
 # A line in this log, and the same line in journald under MEM_ALERT_TAG.
 mem_log() {
   log "$*"
@@ -144,18 +176,25 @@ mem_log() {
 }
 
 memory_watch() {
-  local total avail unit bytes pct top="" top_bytes=0 top_pct avail_pct
+  local total avail unit bytes pct max top="" top_bytes=0 top_pct avail_pct
   total="$(meminfo_kb MemTotal)"
   avail="$(meminfo_kb MemAvailable)"
   case "$total" in
     ''|*[!0-9]*|0) log "WARN    memory: no MemTotal in $MEMINFO, so no memory check"; return 0 ;;
   esac
-  for unit in $(acb_running_units); do
+  for unit in $(acb_units); do
+    if unit_was_oom_killed "$unit"; then
+      mem_log "MEMALERT unit=$unit was stopped by an OOM kill (in the last $MEM_OOM_WINDOW, or Result=oom-kill)"
+    fi
     bytes="$(unit_memory_bytes "$unit")"
     [ "$bytes" -gt 0 ] || continue
     pct=$(( bytes / 1024 * 100 / total ))
     if [ "$pct" -ge "$MEM_ALERT_PCT" ]; then
       mem_log "MEMALERT unit=$unit MemoryCurrent=$bytes ($(( bytes / 1048576 )) MiB) is ${pct}% of RAM, limit ${MEM_ALERT_PCT}%"
+    fi
+    max="$(unit_memory_max_bytes "$unit")"
+    if [ "$max" -gt 0 ] && [ $(( bytes * 100 / max )) -ge "$MEM_LIMIT_ALERT_PCT" ]; then
+      mem_log "MEMALERT unit=$unit MemoryCurrent=$bytes ($(( bytes / 1048576 )) MiB) is $(( bytes * 100 / max ))% of its MemoryMax=$max, limit ${MEM_LIMIT_ALERT_PCT}%"
     fi
     if [ "$bytes" -gt "$top_bytes" ]; then
       top="$unit"

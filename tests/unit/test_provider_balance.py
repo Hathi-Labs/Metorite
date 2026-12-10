@@ -540,9 +540,17 @@ def _is_watch(node: ast.AST) -> bool:
 
 def test_every_chain_walk_in_main_passes_the_watch():
     """🔴 A serving route that walks a chain without the hooks is a vendor that
-    can run dry unseen. Every ``call_chain`` passes ``*_chain_watch(...)`` as
-    its fourth argument, and the stream opener takes ``watch=_chain_watch(...)``."""
+    can run dry unseen. Every route walks the chain through ``_call_chain``
+    (task 5675), and passes ``*_chain_watch(...)`` as its fourth argument. The
+    stream opener takes ``watch=_chain_watch(...)``. ``router_mod.call_chain``
+    appears only inside ``_call_chain``, and the two hooks there have no
+    default, so a route cannot leave them out."""
     tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+    helper = next(n for n in tree.body
+                  if isinstance(n, ast.FunctionDef) and n.name == "_call_chain")
+    params = [a.arg for a in helper.args.args]
+    assert params == ["attempts", "kwargs_for", "on_failover", "on_refusal", "on_success"]
+    assert helper.args.defaults == [] and helper.args.kw_defaults == [], ast.unparse(helper.args)
     walks, streams = 0, 0
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -550,15 +558,18 @@ def test_every_chain_walk_in_main_passes_the_watch():
         name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(
             node.func, "id", None)
         if name == "call_chain":
+            # The one direct walk is the body of the helper.
+            assert helper.lineno <= node.lineno <= helper.end_lineno, ast.unparse(node)
+        if name == "_call_chain":
             walks += 1
-            assert len(node.args) == 4, ast.unparse(node)
+            assert len(node.args) == 4 and not node.keywords, ast.unparse(node)
             last = node.args[3]
             assert isinstance(last, ast.Starred) and _is_watch(last.value), ast.unparse(node)
         if name == "_open_stream_or_release":
             streams += 1
             kw = {k.arg: k.value for k in node.keywords}
             assert "watch" in kw and _is_watch(kw["watch"]), ast.unparse(node)
-    assert walks >= 6 and streams >= 1, (walks, streams)
+    assert walks >= 9 and streams >= 1, (walks, streams)
 
 
 def test_one_billing_400_shows_the_vendor_out_with_cause_payment():

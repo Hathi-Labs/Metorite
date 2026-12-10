@@ -10318,9 +10318,9 @@ def _open_stream_chain(
 def _call_chain(
     attempts: list[ResolvedTier],
     kwargs_for: Callable[[ResolvedTier], dict[str, Any]],
-    on_failover: Any = None,
-    on_refusal: Any = None,
-    on_success: Any = None,
+    on_failover: Any,
+    on_refusal: Callable[[ResolvedTier, int | None], None],
+    on_success: Callable[[ResolvedTier], None],
 ) -> tuple[Any, ResolvedTier]:
     """Walk the chain for a BUFFERED call ON THE SERVING LOOP. Every ``def``
     route that calls a vendor and waits for the whole answer goes through here.
@@ -10336,11 +10336,17 @@ def _call_chain(
       embedding). The queue caps at 50 000 items. On production the Console
       grew from 335 MB to 5.8 GB in under 3 hours.
     - ``in_memory_llm_clients_cache`` keys each client by loop id. So each call
-      made a new client and a new TLS connection, and never closed them.
+      made a new client and a new TLS connection. litellm caps that cache at
+      200 and closes an evicted client later, so this part is bounded. The
+      logging queue is the part with no useful bound.
 
     On the serving loop the worker drains the queue, and the clients are made
     once and used again. ``_open_stream_chain`` uses the same loop for a stream.
-    Fence: ``tests/unit/test_console_provider_loop.py``.
+
+    🔴 **The two watch hooks have no default.** Each route passes
+    ``*_chain_watch(credentials)``, so no walk can skip the provider watch.
+    Fences: ``tests/unit/test_console_provider_loop.py`` and
+    ``tests/unit/test_provider_balance.py``.
     """
     return anyio.from_thread.run(
         router_mod.call_chain, attempts, kwargs_for, on_failover, on_refusal, on_success

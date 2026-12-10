@@ -152,7 +152,11 @@ def _route(i: int, base: str) -> None:
                        messages=[{"role": "user", "content": f"q{i}"}])
         return out
 
-    response, resolved = cc_main._call_chain([step], kwargs_for)
+    # The hooks are required (task 5675, review P1). No credential here, so
+    # the watch counts nothing.
+    response, resolved = cc_main._call_chain(
+        [step], kwargs_for, None, *cc_main._chain_watch({})
+    )
     assert resolved is step
     assert response is not None
 
@@ -207,18 +211,28 @@ def test_the_buffered_walk_leaves_no_logging_backlog_and_one_client_set(vendor: 
 
 
 def test_no_console_route_makes_its_own_event_loop() -> None:
-    """R7 fence. A ``def`` route that calls ``asyncio.run`` (or makes a loop
-    by hand) brings the defect back, so main.py holds no such call. The one
-    way into the chain from a route is ``_call_chain``."""
+    """R7 fence. A ``def`` route that calls ``asyncio.run``, ``anyio.run`` or
+    ``asyncio.Runner`` (or makes a loop by hand) brings the defect back. So
+    main.py holds no such call. The one way into the chain from a route is
+    ``_call_chain``."""
     tree = ast.parse(MAIN.read_text(encoding="utf-8"))
-    banned = {"run", "new_event_loop", "run_until_complete"}
+    # Each way to start a private loop: asyncio.run, asyncio.Runner,
+    # anyio.run, a new loop, and run_until_complete on any loop.
+    banned = {"asyncio.run", "asyncio.Runner", "asyncio.new_event_loop", "anyio.run"}
     found = [
         f"line {node.lineno}: {ast.unparse(node.func)}"
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr in banned
-        and ast.unparse(node.func.value) in {"asyncio", "loop", "asyncio.get_event_loop()"}
+        and (ast.unparse(node.func) in banned
+             or (isinstance(node.func, ast.Attribute)
+                 and node.func.attr == "run_until_complete"))
+    ]
+    # A bare name imported from asyncio or anyio is the same call.
+    found += [
+        f"line {node.lineno}: from {node.module} import {a.name}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module in {"asyncio", "anyio"}
+        for a in node.names if a.name in {"run", "Runner", "new_event_loop"}
     ]
     assert not found, found
     callers = [
