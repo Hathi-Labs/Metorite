@@ -168,6 +168,7 @@ describe("2 · the setup check proposes and never writes", () => {
   it("keeps a postponed proposal away for a week", () => {
     const m: Record<string, string> = {};
     const store = { getItem: (k: string) => m[k] ?? null, setItem: (k: string, v: string) => void (m[k] = v) };
+    expect(TIDY_LATER_MS).toBe(7 * 24 * 60 * 60 * 1000);
     writeLater("a@x.io|o", "lost:lead:rej", 1_000, store);
     expect([...readLater("a@x.io|o", 2_000, store)]).toEqual(["lost:lead:rej"]);
     expect(readLater("a@x.io|o", 1_000 + TIDY_LATER_MS + 1, store).size).toBe(0);
