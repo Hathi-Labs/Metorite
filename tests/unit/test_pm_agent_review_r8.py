@@ -2575,3 +2575,34 @@ class TestAnArchivedTaskAsksNoReview:
         approved = await _approve(live, LEAD, task)
         assert approved.status_code == 200, approved.text
         assert str(_row(live, task).status_id) == src.done
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestOneRequestEndsAWaitAndStartsOne:
+    """SW-18e item 4. One PATCH of an agent's done both ends an old wait
+    (``core.apply_status_transition``) and starts a new one
+    (``agent_review.record_request``), in one transaction. The old bell is
+    read, and the new bell stays unread.
+
+    The state is a task that holds a wait but sits OUTSIDE the review lane.
+    After item 2 no route makes it (a move or a remap out of the lane ends the
+    wait), so the admin plants it with direct SQL. The mutations:
+
+    * I1. ``G/core.py``: ``apply_status_transition`` drops its call of
+      ``close_review_bells`` -> two unread rows -> red.
+    * I2. ``G/agent_review.py``: ``record_request`` calls
+      ``close_review_bells`` after ``_bell_reviewer`` (a close that runs after
+      the new bell) -> no unread row -> red.
+    """
+
+    pytestmark = _DB_GATE
+
+    async def test_the_new_bell_stays_unread_and_the_old_one_is_read(self, live):
+        task = _waiting_with_bell(live, live.team, live.s.doing, "sw18e one request")
+        old = _row(live, task).agent_review_requested_at
+        await _agent_done(live, task, live.s.done)
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.review
+        assert row.agent_review_requested_at is not None
+        assert row.agent_review_requested_at != old
+        assert _bell_states(live, task) == [(REVIEWER, False), (REVIEWER, True)]
