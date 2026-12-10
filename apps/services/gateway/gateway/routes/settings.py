@@ -2120,8 +2120,7 @@ async def get_number_system(
     and the member's own settings need it."""
     from gateway.db import tenant_session
 
-    if not current_tenant():
-        raise HTTPException(status_code=503, detail="no organization is bound")
+    # No tenant raises inside the block, so `gateway.main` knows the cause.
     try:
         async with tenant_session() as db:
             return await _number_system(db, user.email or "")
