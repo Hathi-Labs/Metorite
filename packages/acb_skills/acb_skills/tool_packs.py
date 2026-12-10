@@ -6701,7 +6701,7 @@ def mail_joins_connected(org: object, ctx: Mapping[str, Any] | None = None) -> b
     * a verified member started the run and a person watches it
       (``egress.member_watches_run`` on *ctx*, or on this frame).
 
-    It holds back no write. A mail tool of the pack marks the chat before it
+    It opens no write. A mail tool of the pack marks the chat before it
     runs (``_tool_injection._pack_call``), however late the pack joined. From
     then on each write of a connected system asks the member's card
     (``permission_policy.decide``, step 3a). A fault reads as False. Fence:

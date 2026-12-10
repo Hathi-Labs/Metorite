@@ -1716,8 +1716,8 @@ def _in_pack_call(ctx: Mapping[str, Any] | None = None) -> bool:
 EGRESS_HOLD_READS_NOTE = (
     "The read tools of a connected system that you hold still work in this "
     "chat. Use them when the member asks for data from that system. A tool "
-    "that can change or send data through that system asks the member's "
-    "approval first, and this chat can hold none."
+    "of that system that can change or send data, if you hold one, asks the "
+    "member's approval first."
 )
 
 
