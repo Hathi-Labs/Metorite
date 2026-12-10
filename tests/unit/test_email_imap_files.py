@@ -223,9 +223,10 @@ async def test_each_file_comes_back_byte_for_byte(monkeypatch, name) -> None:
 
 
 async def test_the_text_route_reads_the_pdf_of_an_imap_mail(monkeypatch) -> None:
-    box = _Mailbox(monkeypatch, _add(_mail(), "quote.pdf", _pdf(["Price 4,200 EUR"])))
+    box = _Mailbox(monkeypatch, _add(_mail(), "Preis – 東京.pdf", _pdf(["Price 4,200 EUR"])))
     [box.h.row] = await box.rows()
     got = await _text()
+    assert got.filename == "Preis – 東京.pdf"
     assert (got.kind, got.text, got.reason) == ("pdf", "[Page 1]\nPrice 4,200 EUR", None)
 
 

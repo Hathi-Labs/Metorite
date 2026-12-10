@@ -14,7 +14,8 @@ R7 fences named here, each a test class:
   original, and the original HTML is kept. A mail of another member is 404
   before any fetch. A named file of another mail is 404. A named mailbox that
   does not hold the mail is 404. The size cap holds before the fetch and after
-  it. A file with no bytes stops the forward. An IMAP mailbox forwards no file.
+  it. A file with no bytes stops the forward. An IMAP mailbox forwards its
+  files too (task 6029).
 * ``email-forward-subject`` (:class:`TestTheSubject`). ``Fwd:``, once.
 * ``email-forward-tool`` (:class:`TestTheForwardTool`). ``forward_email`` is
   registered and in ``own_tool_scope``, shows a card that names each file and
@@ -33,9 +34,11 @@ Run::
 """
 from __future__ import annotations
 
+import imaplib
 import importlib.util
 import json
 import re
+import smtplib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -79,6 +82,7 @@ class _Harness:
         body_html: str | None = "<html><body><p>The <b>BQ</b> quote.</p></body></html>",
         body_text: str = "The BQ quote.", signature: str = "",
         native: bool = False, send_error: BaseException | None = None,
+        send_class: str = "_SendProvider",
         settings: Any = None,
         refused: tuple[str, ...] = (),
     ) -> None:
@@ -172,6 +176,9 @@ class _Harness:
                 h.body_reads += 1
                 return SimpleNamespace(body_text="Body from the provider.",
                                        body_html="<p>HTML from the provider.</p>")
+
+        #: ``send._mail_server_refused`` reads the name of the class.
+        _SendProvider.__name__ = send_class
 
         @asynccontextmanager
         async def _send_session(db: Any, user_email: str, account_id: str):
@@ -389,14 +396,43 @@ class TestTheForwardRoute:
         assert "quote.pdf" in exc.value.detail
         assert h.sent == []
 
-    async def test_an_imap_mailbox_forwards_no_file(self, monkeypatch) -> None:
+    async def test_an_imap_mailbox_forwards_its_files(self, monkeypatch) -> None:
+        """Task 6029: the IMAP fetch gives the right bytes, and its SMTP send
+        has carried files since task 4965."""
         h = _Harness(monkeypatch, provider="imap")
+        await _forward()
+        [call] = h.sent
+        assert [(a["filename"], a["content"]) for a in call["attachments"]] == [
+            ("quote.pdf", b"%PDF-1.7 quote"), ("rates.xlsx", b"PK sheet"),
+        ]
+
+    @pytest.mark.parametrize("fault", [
+        TimeoutError("read timed out"), imaplib.IMAP4.abort("socket error: EOF"),
+    ], ids=["timeout", "dropped"])
+    async def test_an_imap_fetch_that_fails_sends_nothing(self, monkeypatch, fault) -> None:
+        h = _Harness(monkeypatch, provider="imap")
+
+        @asynccontextmanager
+        async def _down(*_a: Any, **_k: Any):
+            raise fault
+            yield
+
+        monkeypatch.setattr(att_mod, "provider_session", _down)
         with pytest.raises(HTTPException) as exc:
             await _forward()
-        assert exc.value.status_code == 422
-        assert h.fetched == [] and h.sent == []
-        await _forward(include_attachments=False)
-        assert len(h.sent) == 1
+        assert (exc.value.status_code, h.sent) == (502, [])
+        assert "nothing was sent" in exc.value.detail
+
+    async def test_an_smtp_refusal_of_an_imap_mailbox_is_502_with_words(
+        self, monkeypatch,
+    ) -> None:
+        h = _Harness(monkeypatch, provider="imap",
+                     send_error=smtplib.SMTPDataError(552, b"message too large"),
+                     send_class="IMAPProvider")
+        with pytest.raises(HTTPException) as exc:
+            await _forward()
+        assert (exc.value.status_code, h.sent) == (502, [])
+        assert "did not send this mail" in exc.value.detail
 
     async def test_a_cold_mail_takes_its_html_from_the_provider(self, monkeypatch) -> None:
         h = _Harness(monkeypatch, body_html=None)

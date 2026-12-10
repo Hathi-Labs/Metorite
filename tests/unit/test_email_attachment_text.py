@@ -10,8 +10,8 @@ R7 fences named here, each a test class:
   the text of a PDF, a DOCX, a CSV, a ``.txt`` and a ``.md`` file. A row of
   another member is 404. A file over 15 MB is 413, before the fetch and after
   it, also after a cache hit. Long text comes back cut at 48,000 characters
-  with ``truncated``. An unknown type, an image, an attached mail and an IMAP
-  mailbox answer with no text and no fetch. A PDF with a password answers its
+  with ``truncated``. An unknown type, an image and an attached mail answer
+  with no text and no fetch. A PDF with a password answers its
   reason, not ``no_text``. Empty provider bytes answer ``unsupported`` and are
   never cached. A binary file with the name ``.txt`` is refused.
   Review round 1: a suffix wins over an image type, a PDF whose every page

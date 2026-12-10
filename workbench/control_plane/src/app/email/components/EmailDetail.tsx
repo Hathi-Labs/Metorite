@@ -159,7 +159,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
   // The files of now, for a send in the same click that changed them.
   const forwardFilesRef = useRef<ForwardFile[]>([]);
   forwardFilesRef.current = forwardFiles;
-  // A refused forward that a forward without files can fix (413, Outlook, IMAP).
+  // A refused forward that a forward without files can fix (413, Outlook).
   const [offerNoFiles, setOfferNoFiles] = useState(false);
   // The pane got no answer about a forward, so the mail can still go out
   // (review round 1, P2). The pane offers "Open Sent", never a retry.
@@ -2014,7 +2014,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 {sendErr ?? saveFailure}
               </p>
             )}
-            {/* A forward that its files stopped (413, Outlook, IMAP). */}
+            {/* A forward that its files stopped (413, Outlook). */}
             {replyMode === "forward" && offerNoFiles && sendErr && (
               <div className="px-4 pb-1.5" data-forward-offer="">
                 <Button variant="secondary" size="sm" onClick={() => forwardWithoutFiles(true)} disabled={sending}>
