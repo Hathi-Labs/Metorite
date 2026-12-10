@@ -186,7 +186,9 @@ export function BellButton({
       aria-haspopup="dialog"
       aria-expanded={open}
       onClick={onOpen}
-      className={`relative glass:glass-chrome glass:glass-press glass:rounded-full ${className}`}
+      // The Aroh form is a plain ring, as the mode switch beside it is. The
+      // glass chrome gave the bell a fill and a shadow that the switch has not.
+      className={dot ? `relative ${className}` : `relative glass:glass-chrome glass:glass-press glass:rounded-full ${className}`}
     >
       {dot ? <Icon name="Bell" size={20} strokeWidth={1.75} aria-hidden /> : null}
       {text && dot ? (

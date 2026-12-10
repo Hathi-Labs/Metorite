@@ -522,7 +522,7 @@ export default function Sidebar() {
             <div data-head-brand="" className="min-w-0 flex-1">
               {/* The customer's mark when they have uploaded one, ours when
                   they have not. One line, as the bar drew it. */}
-              <OrgBrandLockup fallbackCaption="Control Plane" height={24} maxWidth={176} compact />
+              <OrgBrandLockup fallbackCaption="Control Plane" height={aroh ? 28 : 24} maxWidth={176} compact />
             </div>
             {/* WS-51 S3: with the shell bar off, this head is the top of the
                 page, so the activity control sits here, beside the fold. The
@@ -793,7 +793,9 @@ export function ArohSettingsFoot({
   return (
     <div
       data-aroh-foot=""
-      className={`aroh-sidebar-hill shrink-0 border-t border-sidebar-border ${collapsed ? "flex flex-col p-2 pb-12" : "px-3 pt-3 pb-14"}`}
+      // The folded rail is 56px wide. The hill would squeeze into a spike
+      // there, so only the open sidebar draws it.
+      className={`shrink-0 border-t border-sidebar-border ${collapsed ? "flex flex-col p-2" : "aroh-sidebar-hill px-3 pt-3 pb-14"}`}
     >
       <Link
         href={SETTINGS_AREA_HREF}
