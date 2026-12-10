@@ -35,7 +35,7 @@ CALL_COST = 16
 ANCHOR_FROM = 1_000
 
 
-class TooFar(Exception):  # noqa: N818 - a signal, not an error
+class TooFar(Exception):
     """The budget is spent. The caller gives a plain diff."""
 
 
