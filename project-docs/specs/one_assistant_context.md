@@ -1116,6 +1116,46 @@ these three, and build none of them:
 Fence: `tests/unit/test_attachment_ocr.py`. Its Linux class
 `TestTheConfinement` runs on the Linux CI.
 
+#### 4.1a · The three conditions: slices, done-whens and the trace (2026-12-11, task 6040)
+
+**Status.** C2 (the texts) is built in the pull request of slice 2. C1 (the share) is built in its own pull request, slice 1. C3 (the allow list) is not built. `ATTACHMENT_OCR` stays OFF by default. This section changes no code.
+
+**The slices.** Gate labels: AGENT-SAFE means an agent may build and merge it, dark. OWNER-GATE means only Vijay decides.
+
+| Slice | What | Done when | Verify | Gate |
+|---|---|---|---|---|
+| 0 | This section (docs) | Section 4.1a is on main and passes the STE lint | `node .claude/hooks/ste-lint.mjs` on this file | AGENT-SAFE |
+| 1 | C1: a share of the OCR child slot for each organization (task 6040, HIGH, dark) | Two reads by two organizations run two children. A second read by one organization answers busy at once. A read with no bound tenant starts no child. `ocr_bounded` takes no organization parameter. | `uv run pytest tests/unit/test_attachment_ocr.py -n 2 -q` | AGENT-SAFE, dark |
+| 2 | C2: the "reads no image" texts (STANDARD, live) | No tool text says "reads no image". Each text is true with the flag on and off. | `uv run pytest tests/unit/test_attachment_ocr_texts.py tests/unit/test_email_save_attachment.py tests/unit/test_chat_upload_every_agent.py -n 2 -q` | AGENT-SAFE |
+| 3b | C3: an allow list in `child_confine.py` (HIGH, dark, later) | OCR reads a PDF, a .png and a .jpg inside the allow list. A confined probe gets EPERM for `keyctl`, `bpf`, `userfaultfd`, `perf_event_open` and `unshare`. `seccomp_program()` with no argument is byte-identical to today. | `test_attachment_ocr.py`, `test_web_reader_confine.py` | AGENT-SAFE, dark |
+| 4 | A PDF with too many fonts reads through OCR (HIGH, dark, after C1 to C3) | The PDF that `attachment_text.py` refuses for fonts returns text through OCR. | A new test, named in its own audit | AGENT-SAFE, dark |
+| 5 | An attached .eml and the inline files of IMAP mail | Each reads as text. Build it after PR 4303 (task 6029) merges. | Named in its own audit | AGENT-SAFE |
+| 6 | Old Office files (.doc, .xls, .ppt) | Needs a design decision first. `attachment_text.py` refuses them today. | None yet | Decision, then AGENT-SAFE |
+| Flip | `ATTACHMENT_OCR` on | Vijay approves with the capacity note below. | A real scan read on production | **OWNER-GATE.** It is one global flag, and it reaches every customer. |
+
+**Capacity note for the flip.** The box has 2 cores and no swap. After slice 1, two children may run at once. Each can take a core for up to 28 seconds. Each peaks near 874 MB, and a cap holds each at 1.5 GB. Vijay reads this note before he flips the flag.
+
+**The trace of C3 (slice 3a, 2026-12-11).** The trace ran on `aroh-dev-1`. The files are in `/tmp/ocr-trace-6040/` (`trace2.txt` for a PNG, `trace3.txt` for a PDF, `allow_union.txt` for the union). The command, run in `/tmp`:
+
+`strace -f -qq -o trace.txt env -i OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MALLOC_ARENA_MAX=2 .venv/bin/python -I attachment_ocr_worker.py '<spec>' < file | cat > out.txt`
+
+- **Trap.** Stdout must be a pipe. `RLIMIT_FSIZE` is 0, so a file on stdout fails. Both reads answered "Total 1200 INR".
+- **The union after `PR_SET_SECCOMP` is 45 calls.** They are: access, brk, clone3, close, dup2, epoll_create1, execve, exit, exit_group, fcntl, fstat, futex, getdents64, getpid, getrandom, getrusage, gettid, getuid, ioctl, lseek, lstat, madvise, mbind, mmap, mprotect, mremap, munmap, newfstatat, openat, pipe2, prctl, pread64, prlimit64, read, rseq, rt_sigaction, rt_sigprocmask, sched_getaffinity, set_robust_list, socket, stat, statx, sysinfo, uname, wait4 and write.
+- **Arguments.** `ioctl` is TCGETS and FIOCLEX. `prctl` is PR_CAPBSET_READ. `prlimit64` acts on pid 0.
+- **Two refused calls.** The deny list refused one call, `socket(AF_INET6)`, with EPERM. OCR still worked. During `_preload`, a library forks `/bin/sh` with `-c "echo \`blkid; hostname\`"`. Landlock refuses it with EACCES. The library then opens an IPv6 socket, and seccomp refuses it. The library is probably onnxruntime. This is not proven. The allow list must leave out `socket` and `execve`.
+- **Dangerous calls that neither list refuses.** This comes from reasoning. Prove it with a probe in slice 3b. The calls are `keyctl`, `add_key`, `request_key`, `bpf`, `perf_event_open`, `userfaultfd`, `unshare`, `setns`, `mount`, `move_pages`, `migrate_pages`, `kcmp`, `process_madvise`, `shmget`, `shmat`, `msgget`, `semget`, `personality` and `modify_ldt`. `mbind` is in the trace, so the allow list keeps it.
+- **`clone3`.** Seccomp cannot read the flags of `clone3`. One known fix is ENOSYS for `clone3`, then a flag check on `clone`.
+- **Kernel caveat.** The trace ran on 7.0.0-1018-gcp. This spec says 6.8. Re-run the trace on 6.8 before the flip.
+- **Seam.** The filter lives in the shared `child_confine.py` (WEB-2b). Five other children use it. The allow list must be an opt-in parameter, such as `seccomp_program(allow=...)`. No second filter.
+
+**Corrections of the status above, 2026-12-11.** Section 4.1 keeps its history. These lines replace what it gets wrong.
+
+- Correction 2026-12-11: the confinement and the deny list live in the shared `child_confine.py` (WEB-2b). The worker does not hold them.
+- Correction 2026-12-11: condition 2 is wrong about `ATTACHMENT_FAILURE_RULE`. That rule has no image words, and it is true with the flag on and off. The false texts were these four. The two docstrings of `read_email_attachment` and of the consolidated `read_email` tool in `agents.py`. The line in `instructions.md` ("such as an image"). The silent docstring of `read_attachment` in `attachment_tools.py`. Slice 2 changes all four, and the new fence is `tests/unit/test_attachment_ocr_texts.py`. The `addendum.py` sections name only the kinds of `_ATTACHMENT_KINDS`. They are true both ways, so slice 2 leaves them.
+- Correction 2026-12-11: section 4.1 does not know `analyze_image` (VOX-3). `IMAGE_CALL_RULE` sends "to read its text" to the paid `analyze_image`. With OCR on, that routes a scan to a paid tool when `read_attachment` could read it. This is a routing conflict, not a false statement. Settle it in the flip task.
+- Correction 2026-12-11: the box runs kernel 7.0.0-1018-gcp, not 6.8.
+- Correction 2026-12-11: while confined, the preload forks `/bin/sh` and tries an IPv6 socket. The kernel refuses both, and OCR still works.
+
 ### 4.2 OA-7: the email tool pack, and the pack mechanism
 
 **Status.** The design is from 2026-10-26. The owner decided OA-6 on 2026-10-26: D117 is on main (PR #1353, `e089f39d1`). Each anchor below is a line at `e089f39d1`.
