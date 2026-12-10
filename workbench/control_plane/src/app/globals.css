@@ -793,7 +793,10 @@ html[data-brand="aroh"] .aroh-card-wave::before {
   background: var(--aroh-banner-waves);
   -webkit-mask: var(--aroh-mask-waves) right center / 100% 100% no-repeat;
   mask: var(--aroh-mask-waves) right center / 100% 100% no-repeat;
-  transform-origin: 100% 60%;
+  /* The drift scales from the LEFT edge. The layer then grows past the right
+     edge of its box by more than the drift moves it left, so no strip with no
+     wave opens there. The left side of the mask is clear, so it shows nothing. */
+  transform-origin: 0% 60%;
 }
 /* The soft wave on the right half of an AI Studio card. */
 html[data-brand="aroh"] .aroh-card-wave {
@@ -860,10 +863,13 @@ html[data-brand="aroh"] .rf-frame {
 }
 /* The design refresh shell (AROH-8 stage 8b). `html[data-refresh]`, below
    the layer, maps the `--rf-*` palette to the shared tokens, so the shell
-   takes the look with no second palette. One value differs: the second text
-   of the shell is the second text of the look, and nothing lighter. */
+   takes the look with no second palette. Two values differ. The second text
+   of the shell is the second text of the look, and nothing lighter. A shell
+   card draws its own 1 px line, so its shadow is the soft shadow only: the
+   line ring of `--card-shadow` there made a 2 px line. */
 html[data-refresh][data-brand="aroh"] {
   --rf-ink-3: var(--muted-foreground);
+  --rf-card-shadow: var(--aroh-shadow-card);
 }
 /* The mode tiles of "Light or dark?" (THEME-1c, task 5164). Each tile draws a
    small picture of the app in its own mode, so the surface tokens of the
