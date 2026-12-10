@@ -178,6 +178,7 @@
       "tests/unit/test_r8_replay_as_owners.py",
       "tests/unit/test_r8_roles_nonsuper.py",
       "tests/unit/test_r8_shared_base_replay.py",
+      "tests/unit/test_read_hold_sites.py",
       "tests/unit/test_release_freeze.py",
       "tests/unit/test_sandbox_broker_seam.py",
       "tests/unit/test_sandbox_capability.py",
