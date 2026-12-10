@@ -7268,6 +7268,14 @@ Owning spec: **`specs/crm_conversational.md`** CRM-M10 and CRM-M11.
 
 Fence: none. A flag value is production state. `tests/unit/test_decision_ids.py` fails when two D266 entries merge. **Re-check this number at merge.**
 
+### D269 — Aroh production may go live at once, with no release slot (DECIDED, owner, 2026-12-10)
+
+D269 (2026-12-10, owner, in chat: "change the runbook to allow aroh.si to go live immidiately as well"). A release of Aroh production (`aroh.si`) needs no release slot, no date and no new approval. The three slots of D194 bind `metorite.com` only.
+
+What stays, because a migration cannot roll back (R6): a Cloud SQL backup first, a commit that passed the full suite, and the evidence after. Owning doc: **`deploy/gcp/README.md`** §12a. Task 5942.
+
+Fence: advisory. No check can see when a person releases. `tests/unit/test_decision_ids.py` fails when two D269 entries merge. D267 and D268 sit in open PRs 4239 and 4245 on 2026-12-10. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
