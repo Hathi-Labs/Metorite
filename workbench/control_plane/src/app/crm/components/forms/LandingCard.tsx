@@ -11,7 +11,7 @@
  * `lib/forms/landing.ts`. It uses container queries only, for the narrow pane.
  */
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { Input, Textarea } from "@/components/ui/Input";
@@ -35,11 +35,14 @@ import {
   QUESTIONS_MAX,
   QUOTE_MAX,
   removePart,
-  restorePart,
   startLanding,
   TEXT_MAX,
   TITLE_MAX,
   type Part,
+  type Undo,
+  undoAfterPlain,
+  undoAfterRemove,
+  undoShown,
   type PartKind,
 } from "../../lib/forms/landing";
 import type { Landing } from "../../lib/forms/types";
@@ -48,7 +51,7 @@ import { Card } from "../SettingsCards";
 export const LANDING_OFF_LINE = "Make this a landing page";
 export const LANDING_NOTE = "Put your words around the form. The preview shows each change.";
 export const FULL_LINE = "The page has the most parts that it can hold.";
-export const PLAIN_NOTE = "You can make it a plain form again. Discard brings the parts back until you save.";
+export const PLAIN_NOTE = "The parts go. Undo brings the whole page back.";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const rowsOf = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
@@ -165,6 +168,9 @@ function glance(p: Part): string {
   return first.length > 60 ? `${first.slice(0, 57)}...` : first;
 }
 
+let counter = 0;
+const freshId = () => `p${(counter += 1)}`;
+
 export default function LandingCard({
   landing,
   onChange,
@@ -176,75 +182,124 @@ export default function LandingCard({
   children?: React.ReactNode;
 }) {
   const uid = useId();
-  const [editing, setEditing] = useState<number | null>(null);
-  // The part that the member took out last, so one tap puts it back.
-  const [undo, setUndo] = useState<{ part: Part; index: number } | null>(null);
-  // The undo line goes when the page changes in another way.
+  const root = useRef<HTMLDivElement>(null);
   const parts = partsOf(landing);
+  // A part keeps one id while it lives, so a row keeps its place and its focus when the list changes.
+  const known = useRef<{ landing: Landing | null; ids: string[] }>({ landing: null, ids: [] });
+  if (known.current.landing !== landing) {
+    // A change that this card did not make (the chat, Discard, a save): new ids for each part.
+    known.current = { landing, ids: parts.map(freshId) };
+  }
+  const ids = known.current.ids;
+  const emit = (next: Landing | null, nextIds: string[]) => {
+    known.current = { landing: next, ids: nextIds };
+    onChange(next);
+  };
+  const [editing, setEditing] = useState<string | null>(null);
+  const [undo, setUndo] = useState<Undo | null>(null);
+  // Focus follows the part after a move, and goes to Undo after a remove.
+  const [focus, setFocus] = useState<{ id: string; dir: "up" | "down" } | "undo" | null>(null);
   useEffect(() => {
-    if (!undo) return;
-    const t = setTimeout(() => setUndo(null), 15000);
-    return () => clearTimeout(t);
-  }, [undo]);
+    if (!focus) return;
+    const el = root.current;
+    if (focus === "undo") el?.querySelector<HTMLElement>("[data-landing-undo] button")?.focus();
+    else {
+      const row = el?.querySelector(`[data-part-id="${focus.id}"]`);
+      const want = row?.querySelector<HTMLButtonElement>(`[data-move="${focus.dir}"]`);
+      const other = row?.querySelector<HTMLButtonElement>(`[data-move="${focus.dir === "up" ? "down" : "up"}"]`);
+      (want && !want.disabled ? want : other)?.focus();
+    }
+    setFocus(null);
+  }, [focus]);
+  // Undo shows only while the page is the one that the change made.
+  const undoNow = undoShown(undo, landing);
+
+  const back = () => {
+    if (!undoNow) return;
+    emit(undoNow.before, undoNow.beforeIds);
+    setEditing(null);
+    setUndo(null);
+  };
+  const undoLine = undoNow ? (
+    <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status" data-landing-undo="">
+      <span>{undoNow.what}</span>
+      <Button variant="ghost" size="sm" onClick={back}>Undo</Button>
+    </p>
+  ) : null;
 
   if (!landing) {
     return (
       <Card title="Page" note="A page with your words around the form.">
-        <div className="flex flex-wrap items-center justify-between gap-3 p-4" data-forms-landing="off">
-          <p className="min-w-0 text-sm text-muted-foreground">{LANDING_OFF_LINE}</p>
-          <Button variant="secondary" size="sm" icon="Plus" onClick={() => { setEditing(null); setUndo(null); onChange(startLanding()); }}>
-            Make a landing page
-          </Button>
+        <div ref={root} className="space-y-2 p-4" data-forms-landing="off">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="min-w-0 text-sm text-muted-foreground">{LANDING_OFF_LINE}</p>
+            <Button variant="secondary" size="sm" icon="Plus" onClick={() => { setEditing(null); setUndo(null); const next = startLanding(); emit(next, next.parts.map(freshId)); }}>
+              Make a landing page
+            </Button>
+          </div>
+          {undoLine}
         </div>
       </Card>
     );
   }
 
   const offer = addable(landing);
-  const change = (next: Landing) => { setUndo(null); onChange(next); };
+  const change = (next: Landing, nextIds: string[] = ids) => { setUndo(null); emit(next, nextIds); };
   const move = (i: number, by: -1 | 1) => {
-    change(movePart(landing, i, by));
-    if (editing === i) setEditing(i + by);
-    else if (editing === i + by) setEditing(i);
+    const nextIds = [...ids];
+    [nextIds[i], nextIds[i + by]] = [nextIds[i + by], nextIds[i]];
+    change(movePart(landing, i, by), nextIds);
+    setFocus({ id: ids[i], dir: by === -1 ? "up" : "down" });
   };
   const remove = (i: number) => {
     const part = parts[i];
     if (part.kind === "form") return;
-    onChange(removePart(landing, i));
-    setUndo({ part, index: i });
+    const next = removePart(landing, i);
+    setUndo(undoAfterRemove(undoNow, landing, ids, next, part));
+    emit(next, ids.filter((_, n) => n !== i));
     setEditing(null);
+    setFocus("undo");
+  };
+  const plain = () => {
+    setEditing(null);
+    setUndo(undoAfterPlain(landing, ids));
+    emit(null, []);
+    setFocus("undo");
   };
   const add = (kind: PartKind) => {
-    change(addPart(landing, kind));
-    setEditing(landing.parts.length);
+    const next = addPart(landing, kind);
+    const id = freshId();
+    change(next, [...ids, id]);
+    setEditing(id);
   };
   return (
     <Card
       title="Page"
       note={LANDING_NOTE}
       action={
-        <Button variant="ghost" size="sm" onClick={() => { setEditing(null); setUndo(null); onChange(null); }} title={PLAIN_NOTE}>
+        <Button variant="ghost" size="sm" onClick={plain} title={PLAIN_NOTE}>
           Make it a plain form
         </Button>
       }
     >
-      <div className="space-y-3 p-4" data-forms-landing="on">
+      <div ref={root} className="space-y-3 p-4" data-forms-landing="on">
         <ol className="space-y-2" aria-label="The parts of the page, in order">
           {parts.map((p, i) => {
+            const id = ids[i];
             const name = nameOf(p);
-            const open = editing === i;
+            const open = editing === id;
             const isForm = p.kind === "form";
             return (
-              <li key={i} className="rounded-lg border border-border bg-card" data-landing-part={p.kind}>
+              <li key={id} data-part-id={id} className="rounded-lg border border-border bg-card" data-landing-part={p.kind}>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
                   <div className="min-w-0 flex-1 basis-40">
                     <p className="text-sm font-medium text-foreground">{name}</p>
                     <p className="truncate text-xs text-muted-foreground">{glance(p) || KIND_NOTES[p.kind]}</p>
                   </div>
                   <div className="flex items-center gap-0.5">
-                    <Button variant="ghost" size="icon-sm" icon="ArrowUp" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => move(i, -1)} />
-                    <Button variant="ghost" size="icon-sm" icon="ArrowDown" aria-label={`Move ${name} down`} disabled={i === parts.length - 1} onClick={() => move(i, 1)} />
-                    <Button variant="ghost" size="sm" icon="Pencil" aria-expanded={open} aria-label={`Edit ${name}`} onClick={() => setEditing(open ? null : i)}>
+                    <Button variant="ghost" size="icon-sm" icon="ArrowUp" data-move="up" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => move(i, -1)} />
+                    <Button variant="ghost" size="icon-sm" icon="ArrowDown" data-move="down" aria-label={`Move ${name} down`} disabled={i === parts.length - 1} onClick={() => move(i, 1)} />
+                    <Button variant="ghost" size="sm" icon="Pencil" aria-expanded={open} aria-label={`Edit ${name}`} onClick={() => setEditing(open ? null : id)}>
                       {open ? "Done" : "Edit"}
                     </Button>
                     {isForm ? null : <Button variant="ghost" size="icon-sm" icon="Trash2" aria-label={`Remove ${name}`} onClick={() => remove(i)} />}
@@ -252,7 +307,7 @@ export default function LandingCard({
                 </div>
                 {open ? (
                   <div className="border-t border-border p-3">
-                    <PartFields part={p} uid={`${uid}-${i}`} onPatch={(patch) => change(patchPart(landing, i, patch))} />
+                    <PartFields part={p} uid={`${uid}-${id}`} onPatch={(patch) => change(patchPart(landing, i, patch))} />
                   </div>
                 ) : null}
               </li>
@@ -260,14 +315,7 @@ export default function LandingCard({
           })}
         </ol>
 
-        {undo ? (
-          <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status" data-landing-undo="">
-            <span>Removed {nameOf(undo.part).toLowerCase()}.</span>
-            <Button variant="ghost" size="sm" onClick={() => { onChange(restorePart(landing, undo.part, undo.index)); setEditing(null); setUndo(null); }}>
-              Undo
-            </Button>
-          </p>
-        ) : null}
+        {undoLine}
 
         {offer.length > 0 ? (
           <div className="space-y-1.5" role="group" aria-label="Add a part">

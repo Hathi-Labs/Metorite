@@ -102,8 +102,8 @@ function liveAcked(): boolean {
 function IssueLines({ issues }: { issues: Issue[] }) {
   return (
     <>
-      {issues.map((i) => (
-        <p key={i.message} className="text-xs text-destructive" role="alert">
+      {issues.map((i, n) => (
+        <p key={`${n}-${i.message}`} className="text-xs text-destructive" role="alert">
           {i.message}
         </p>
       ))}

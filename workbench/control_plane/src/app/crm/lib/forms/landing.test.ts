@@ -16,6 +16,11 @@ import {
   removePart,
   restorePart,
   startLanding,
+  pageSize,
+  TOO_LONG,
+  undoAfterPlain,
+  undoAfterRemove,
+  undoShown,
 } from "./landing";
 import { publishWords } from "./publishWords";
 import { createFormsStub, seedForms } from "./__fixtures__/formsStub";
@@ -82,5 +87,47 @@ describe("the parts of a landing page", () => {
     expect(words).toContain("This is a landing page with 2 parts: Key points (Why us), The form. Read it in the preview first.");
     expect(publishWords(form as never)).toContain("with 2 parts. Read it");
     expect(publishWords({ ...form, landing: null } as never)).not.toContain("landing page");
+  });
+});
+
+describe("Undo, ids, length and numbers (review of LP-2)", () => {
+  const three = (): Landing => ({ parts: [blankPart("text"), blankPart("quote"), { kind: "form" }] });
+  const ids = ["a", "b", "c"];
+  it("brings back both parts of a double remove with one Undo", () => {
+    const l = three();
+    const one = removePart(l, 0);
+    const u1 = undoAfterRemove(null, l, ids, one, l.parts[0]);
+    const two = removePart(one, 0);
+    const u2 = undoAfterRemove(undoShown(u1, one), one, ["b", "c"], two, one.parts[0]);
+    expect(u2.before).toBe(l);
+    expect(u2.beforeIds).toEqual(ids);
+    expect(u2.what).toBe("Removed 2 parts.");
+    expect(u2.before?.parts).toHaveLength(3);
+  });
+  it("shows Undo only while the page is the object that the change made", () => {
+    const l = three();
+    const next = removePart(l, 0);
+    const u = undoAfterRemove(null, l, ids, next, l.parts[0]);
+    expect(undoShown(u, next)).toBe(u);
+    expect(undoShown(u, l)).toBeNull();
+    expect(undoShown(u, { parts: [...next.parts] })).toBeNull();
+  });
+  it("holds the whole page for the plain form", () => {
+    const l = three();
+    const u = undoAfterPlain(l, ids);
+    expect(undoShown(u, null)).toBe(u);
+    expect(u.before).toBe(l);
+    expect(undoShown(u, l)).toBeNull();
+  });
+  it("says one plain line before a save when the page is too long", () => {
+    const long = (n: number) => ({ kind: "questions", title: "", items: Array.from({ length: 8 }, () => ({ question: "q".repeat(120), answer: "a".repeat(n) })) });
+    const l = { parts: [long(600), long(600), long(600), { kind: "form" }] } as Landing;
+    expect(pageSize(l)).toBeGreaterThan(16000);
+    expect(landingProblems(l)).toEqual([TOO_LONG]);
+    expect(landingProblems({ parts: [long(10), { kind: "form" }] } as Landing)).toEqual([]);
+  });
+  it("numbers a kind that the page holds twice", () => {
+    const l = { parts: [blankPart("text"), blankPart("text"), { kind: "form" }] } as Landing;
+    expect(landingProblems(l)).toEqual(["Text 1: write the text.", "Text 2: write the text."]);
   });
 });

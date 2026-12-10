@@ -20,6 +20,8 @@ export const ANSWER_MAX = 600;
 export const POINTS_MIN = 2;
 export const POINTS_MAX = 6;
 export const QUESTIONS_MAX = 8;
+/** The most letters of the whole page as the server stores it (`form_landing.LANDING_MAX`). */
+export const LANDING_MAX = 16000;
 
 /** The kinds that LP-2 offers. LP-3 adds `picture`. */
 export const KINDS = ["form", "points", "text", "quote", "questions"] as const;
@@ -122,8 +124,8 @@ export const nearLimit = (length: number, limit: number): boolean => length >= M
 // ── What is ready ───────────────────────────────────────────────────────────
 
 /** The things that stop a part from saving, in plain words. An empty list: the part is ready. */
-export function partProblems(p: { kind: string } & Record<string, unknown>): string[] {
-  const name = nameOf(p);
+export function partProblems(p: { kind: string } & Record<string, unknown>, label?: string): string[] {
+  const name = label ?? nameOf(p);
   const out: string[] = [];
   const need = (value: unknown, what: string) => {
     if (!str(value).trim()) out.push(`${name}: write ${what}.`);
@@ -154,11 +156,36 @@ export function partProblems(p: { kind: string } & Record<string, unknown>): str
   return out;
 }
 
-/** The problems of the whole page. */
+/**
+ * The letters of the page as the server writes it: an empty text is no key, and a
+ * separator is ", " or ": " (`form_landing._size`). A little high, never low.
+ */
+export function pageSize(value: unknown): number {
+  const write = (v: unknown): string => {
+    if (typeof v === "string") return JSON.stringify(v.trim());
+    if (Array.isArray(v)) return `[${v.map(write).join(", ")}]`;
+    if (v && typeof v === "object") {
+      return `{${Object.entries(v).filter(([, x]) => x !== "" && x !== null && x !== undefined).map(([k, x]) => `${JSON.stringify(k)}: ${write(x)}`).join(", ")}}`;
+    }
+    return JSON.stringify(v);
+  };
+  return write(value).length;
+}
+
+export const TOO_LONG = "The page is too long. Make a text shorter or take a part out.";
+
+/** The problems of the whole page. A kind that the page holds twice gets a number, so two lines never read the same. */
 export function landingProblems(landing: Landing | null | undefined): string[] {
   if (!landing) return [];
-  const out = landing.parts.flatMap((p) => partProblems(p));
+  const seen: Record<string, number> = {};
+  const total: Record<string, number> = {};
+  for (const p of landing.parts) total[p.kind] = (total[p.kind] ?? 0) + 1;
+  const out = landing.parts.flatMap((p) => {
+    seen[p.kind] = (seen[p.kind] ?? 0) + 1;
+    return partProblems(p, total[p.kind] > 1 ? `${nameOf(p)} ${seen[p.kind]}` : undefined);
+  });
   if (landing.parts.length > PARTS_MAX) out.push(`A page has ${PARTS_MAX} parts at most.`);
+  if (pageSize(landing) > LANDING_MAX) out.push(TOO_LONG);
   return out;
 }
 
@@ -170,3 +197,32 @@ export function readyLanding(landing: Landing | null | undefined): Landing | nul
 
 /** The plain name of each part in page order, for the publish confirm. */
 export const partNames = (landing: Landing | null | undefined): string[] => partsOf(landing).map(nameOf);
+
+// ── Undo (the Page card) ────────────────────────────────────────────────────
+
+/** What Undo holds: the whole page before the first change, the page that the change made, and what to say. */
+export type Undo = { before: Landing | null; beforeIds: string[]; after: Landing | null; what: string; removed: number };
+
+/** The Undo after a remove. A second remove keeps the page before the FIRST one, so one Undo brings back both. */
+export function undoAfterRemove(prev: Undo | null, landing: Landing, ids: string[], next: Landing, part: { kind: string }): Undo {
+  const first = prev && prev.removed > 0 && prev.after === landing ? prev : { before: landing as Landing | null, beforeIds: ids, removed: 0 };
+  const removed = first.removed + 1;
+  return {
+    before: first.before,
+    beforeIds: first.beforeIds,
+    after: next,
+    removed,
+    what: removed === 1 ? `Removed ${nameOf(part).toLowerCase()}.` : `Removed ${removed} parts.`,
+  };
+}
+
+/** The Undo after "Make it a plain form": it holds the whole page. */
+export const undoAfterPlain = (landing: Landing, ids: string[]): Undo => ({
+  before: landing, beforeIds: ids, after: null, what: "The page is a plain form now.", removed: 0,
+});
+
+/**
+ * The Undo to show. It shows only while the page is the very object that the change made.
+ * After a Discard, a save or a change of the chat the page is another object, so an old part never returns.
+ */
+export const undoShown = (undo: Undo | null, landing: Landing | null): Undo | null => (undo && undo.after === landing ? undo : null);

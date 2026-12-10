@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -38,5 +39,18 @@ describe("the Page card in the editor", () => {
     const form = seedForms()[0];
     expect(html(createElement(FormEditor, { ...props, form }))).not.toContain("data-forms-landing");
     expect(html(createElement(FormEditor, { ...props, form, landingOn: true }))).toContain("data-forms-landing");
+  });
+});
+
+describe("the Page card keeps focus and keys (review of LP-2)", () => {
+  const src = readFileSync(new URL("./LandingCard.tsx", import.meta.url), "utf-8");
+  it("keys a row by a stable id, never by its place", () => {
+    expect(src).toContain("<li key={id}");
+    expect(src).not.toMatch(/<li key=\{i\}/);
+  });
+  it("moves the focus with the part, and to Undo after a remove", () => {
+    expect(src).toContain('data-move="up"');
+    expect(src).toContain('setFocus({ id: ids[i], dir: by === -1 ? "up" : "down" })');
+    expect(src.match(/setFocus\("undo"\)/g)?.length).toBe(2);
   });
 });
