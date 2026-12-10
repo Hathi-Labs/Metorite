@@ -155,7 +155,7 @@ from acb_common.studio_fields import validate_field_spec
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_consent, form_design, form_mail
+from gateway.routes.crm import change_log, flags, form_consent, form_design, form_mail
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -466,7 +466,7 @@ HISTORY_KEYS: tuple[str, ...] = (
     "name", "status", "target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id",
     "fields", "owner_rule", "allowed_origins", "thank_you", "show_marketing_box",
     "source_tags", "daily_cap", "privacy_contact", "campaign_id", "closes_at",
-    "confirmation_mail",
+    "confirmation_mail", "design",
 )
 #: The keys of one field in a history row.
 HISTORY_FIELD_KEYS: tuple[str, ...] = (
