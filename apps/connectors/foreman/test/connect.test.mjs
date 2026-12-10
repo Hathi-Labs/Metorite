@@ -80,9 +80,11 @@ world('a machine with no name, or a token that may not work, is not saved', asyn
 
 world('the token comes from a hidden prompt of a terminal only', async (f) => {
   const none = (r) => { assert.equal(r.code, 1); assert.ok(!(r.out + r.err).includes('mbt_')); noFile(); };
-  none(f.run(['connect', f.token]));
-  none(f.run(['connect', '--token', f.token]));
-  none(f.run(['connect', `--token=${f.token}`]));
+  for (const args of [[f.token], ['--token', f.token], [`--token=${f.token}`]]) {
+    const r = f.run(['connect', ...args]);
+    none(r);
+    assert.match(r.err, /^Give nothing after "foreman connect"/);
+  }
   const pipe = f.run(['connect'], { input: `${f.token}\n` });
   none(pipe);
   assert.match(pipe.err, /hidden prompt only\. Run this command in a terminal/);
@@ -190,7 +192,7 @@ world('redact hides a token of any length', async () => {
 
 // ---- The header helper and the MCP file ----
 
-const helper = (args, env = {}) => spawnSync(process.execPath, [HEADERS, ...args], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 30000, windowsHide: true });
+const helper = (args, env = {}) => spawnSync(process.execPath, [HEADERS, ...args], { cwd: process.env.FOREMAN_HOME, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 30000, windowsHide: true });
 
 world('the helper gives the token to Metorite only, and a refusal is no token', async (f) => {
   saveConnection({ token: f.token, email: ME, machine: MACHINE });
@@ -208,14 +210,14 @@ world('the helper gives the token to Metorite only, and a refusal is no token', 
   refuse(helper([file], { CLAUDE_CODE_MCP_SERVER_URL: metoriteUrl() }));
 });
 
-world('only a test can name another address, and only on this computer', async () => {
+world('only a test can name another address, only on this computer, and a test never gets the real one', async () => {
   const keep = { ...process.env };
   const at = (url, testing = '1') => { process.env.FOREMAN_METORITE_URL = url; process.env.FOREMAN_TEST = testing; return metoriteUrl(); };
   try {
     assert.equal(at('http://127.0.0.1:80/mcp'), 'http://127.0.0.1:80/mcp');
-    for (const [url, testing] of [['http://127.0.0.1:80/mcp', ''], ['https://evil.invalid/mcp', '1'], ['http://127.0.0.1:80@evil.invalid/mcp', '1'], ['http://127.0.0.1.evil.invalid:80/mcp', '1'], ['http://127.0.0.1:80/mcp\nx', '1']]) {
-      assert.equal(at(url, testing), 'https://mcp.metorite.com/mcp', url);
-    }
+    for (const url of ['http://127.0.0.1:80/mcp', 'https://evil.invalid/mcp', '']) assert.equal(at(url, ''), 'https://mcp.metorite.com/mcp', url);
+    // A test that names no good address reaches nothing, and never the real server.
+    for (const url of ['', 'https://mcp.metorite.com/mcp', 'https://evil.invalid/mcp', 'http://127.0.0.1:80@evil.invalid/mcp', 'http://127.0.0.1.evil.invalid:80/mcp', 'http://127.0.0.1:80/mcp\nx']) assert.equal(at(url), 'http://127.0.0.1:9/none', url);
   } finally { Object.assign(process.env, keep); }
 });
 

@@ -28,11 +28,11 @@ export const REFUSED_BEARER = 'box-token-helper-refused';
 export const redact = (text) => String(text).replace(/mbt_[A-Za-z0-9_-]+/gi, 'mbt_[redacted]');
 
 const METORITE_URL = 'https://mcp.metorite.com/mcp';
-/** The one address of Metorite. Only a test can name another, and only on this computer. */
+/** The one address of Metorite. A test never gets it: it can name an address on this computer only, or none. */
 export function metoriteUrl() {
-  const other = process.env.FOREMAN_METORITE_URL;
-  if (testOn() && other && /^http:\/\/127\.0\.0\.1:\d{1,5}\/[a-z]*$/.test(other)) return other;
-  return METORITE_URL;
+  if (!testOn()) return METORITE_URL;
+  const other = process.env.FOREMAN_METORITE_URL || '';
+  return /^http:\/\/127\.0\.0\.1:\d{1,5}\/[a-z]*$/.test(other) ? other : 'http://127.0.0.1:9/none';
 }
 
 export const NOT_CONNECTED = 'This machine is not connected to Metorite. Run: foreman connect';

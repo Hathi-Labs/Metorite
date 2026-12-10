@@ -344,12 +344,9 @@ async function startOne(w, c, n, now) {
   for (const a of attemptsOf(c.id)) {
     if (a.file !== mine && await canAct(a, c.id, w, now)) { dropAttempt(mine); return null; }
   }
+  let job;
   try {
-    const job = startJob({ agent: w.agent, folder: w.folder, job: promptFor(c), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig() });
-    writeFileAtomic(mine, JSON.stringify({ job: job.id }));
-    w.notBefore.delete(c.id);
-    w.say(`Started job ${job.id} for run ${c.id}.`);
-    return job;
+    job = startJob({ agent: w.agent, folder: w.folder, job: promptFor(c), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig() });
   } catch (e) {
     dropAttempt(mine); // the job did not start, so the press is still free
     const wait = Math.min(600000, (w.notBefore.get(c.id)?.wait ?? 30000) * 2);
@@ -357,6 +354,11 @@ async function startOne(w, c, n, now) {
     w.say(`Run ${c.id} did not start. ${String(e && e.message).split('\n')[0]}`);
     return null;
   }
+  // The job runs. A failed write here changes nothing: its name tells which attempt it is.
+  try { writeFileAtomic(mine, JSON.stringify({ job: job.id })); } catch { /* disk */ }
+  w.notBefore.delete(c.id);
+  w.say(`Started job ${job.id} for run ${c.id}.`);
+  return job;
 }
 
 // ---- The command ----
