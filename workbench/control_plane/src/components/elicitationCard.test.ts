@@ -339,6 +339,8 @@ describe("ASK-2 (task 5888): one tap answers, Something else opens a line, the c
   it("a card of one question with one choice draws no Submit", () => {
     expect(oneTapCard(ONE)).toBe(true);
     expect(render({ questions: ONE, tapToAnswer: true })).not.toContain("data-elicitation-submit");
+    // No Submit, so no "Answer the question to submit".
+    expect(render({ questions: ONE, tapToAnswer: true })).not.toContain("to submit");
     // Only the chat opts in: the task panel keeps Submit.
     expect(render({ questions: ONE })).toContain("data-elicitation-submit");
   });

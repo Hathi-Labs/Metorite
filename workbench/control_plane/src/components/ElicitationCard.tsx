@@ -485,7 +485,8 @@ export default function ElicitationCard({
                 data-elicitation-blocked=""
                 className="text-[10px] font-medium text-foreground empty:hidden"
               >
-                {blockedReason ?? ""}
+                {/* ASK-2: a one-tap card has no Submit, so it names no reason. */}
+                {oneTap && !otherOpen[questions[0].header] ? "" : (blockedReason ?? "")}
               </span>
               {hint && <span className="text-[10px] text-muted-foreground">{hint}</span>}
             </div>
