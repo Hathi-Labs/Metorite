@@ -58,7 +58,7 @@ under `project-docs/specs/`.
     - Fences: `test_customer_console_aroh_app.py` (R8), `test_customer_console_apps.py`. Spec: `customer_console.md` §6 "CP-APP".
   - **The app release catalog (PUB-2a-4, task 5601).** Migration 041 adds `app_release_source`, `app_release_slug` and `app_release_version`. They are operator data, with no `organization_id`. `customer_console/app_releases.py` is the one writer, and no route reaches it yet.
     - It calls the checks of `acb_common.app_release` and holds no copy of one. It verifies Ed25519 over the exact bytes of `release.json` that it parsed.
-    - One advisory lock holds each source, and one savepoint holds each release. A refusal writes one `control_audit` row and no version.
+    - One session advisory lock holds each source, and each release commits in its own short transaction. No transaction stays open while it reads GitHub. A refusal writes one `control_audit` row and no version.
     - The GitHub reader is a later slice: it implements `ReleaseReader`. Fences: `test_app_release_ingest_r8.py` (R8), `test_app_release_ingest.py`. Spec: `app_store.md` §6.
   - **The member doors.** `POST /registry/members` is create-or-reinstate and mints no role (D12). `store.activate_invited_member` guards with `AND status = 'invited'` in its own WHERE, never an `if`. `POST /registry/members/remove` hands the last owner on through `store.make_owner`.
   - **The rename door (CP-8).** `POST /registry/orgs/rename` uses `member_admin` and `_MEMBER_ADMIN_ROLES`, and adds no capability. `store.rename_org` writes `organization.name` and never the slug. It refuses an empty name or a name over 80 characters with 422. Fence: `test_customer_console_org_rename.py` (R8).

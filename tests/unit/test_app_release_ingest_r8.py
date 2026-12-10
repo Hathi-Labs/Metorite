@@ -5,7 +5,7 @@ Spec: ``project-docs/specs/app_store.md`` §6.1, §6.2, §6.2a and §6.3. Code:
 ``infra/customer_console/041_app_release_catalog.sql``.
 
 ⚠️ **R8, and a fake would agree with anything.** The subjects are a
-savepoint that rolls back, an advisory lock that two connections share, a
+transaction that rolls back, an advisory lock that two connections share, a
 primary key that decides a race and a JSON audit query. So this suite skips
 LOUDLY without a server, and ``tests/fences.json`` names it in ``must_run``.
 
@@ -564,10 +564,43 @@ def test_a_reader_error_writes_nothing_and_the_next_release_enters(db: Engine) -
     assert [r.action for r in _audit(db, sid)] == [cr.ACTION_STAGED]
 
 
+def test_an_error_on_a_lower_version_holds_back_the_higher_one(db: Engine) -> None:
+    """Review of 08781497e2, P2: an error on x@1.0.0 must not let x@1.1.0
+    stage first, or the next sync refuses 1.0.0 as not higher."""
+    slug = _slug()
+    sid, rid = _source(db)
+    low, high = _build(slug, "1.0.0"), _build(slug, "1.1.0")
+    reader = _reader(rid, low, high)
+    real_tree = reader.tree
+    fail = {"on": True}
+
+    def tree(repository_id: int, commit: str) -> Mapping[str, str]:
+        if fail["on"] and commit == low.commit:
+            raise TimeoutError("GitHub did not answer")
+        return real_tree(repository_id, commit)
+
+    reader.tree = tree  # type: ignore[method-assign]
+    first = _sync(db, sid, reader)
+    assert {o.tag: (o.outcome, o.reason) for o in first.releases} == {
+        low.tag: ("error", "TimeoutError"), high.tag: ("error", "slug_waits")}
+    assert _versions(db, slug) == []
+    fail["on"] = False
+    second = _sync(db, sid, reader)
+    assert [o.outcome for o in second.releases] == ["staged", "staged"]
+    assert len(_versions(db, slug)) == 2
+
+
+def test_a_lock_wait_below_one_is_refused(db: Engine) -> None:
+    """Review of 08781497e2, P2: a ``lock_timeout`` of 0 waits for ever."""
+    sid, rid = _source(db)
+    with pytest.raises(ValueError):
+        cr.sync_source(db, sid, _reader(rid), today=_TODAY, lock_wait_ms=0)
+
+
 def test_an_error_after_the_version_write_leaves_no_part_of_it(db: Engine,
                                                               monkeypatch: Any) -> None:
     """The staged audit row fails after the slug row and the version row.
-    The savepoint takes all three back."""
+    The write transaction takes all three back."""
     slug = _slug()
     sid, rid = _source(db)
     real = cr._audit

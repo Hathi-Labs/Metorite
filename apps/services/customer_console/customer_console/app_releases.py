@@ -335,7 +335,8 @@ class ReleaseOutcome:
     ``outcome`` is ``staged`` (a new version row), ``unchanged`` (the slug
     holds this version with this SHA-256), ``refused`` (``reason`` is a code
     of ``app_release.REASONS``) or ``error`` (``reason`` is the class name of
-    the exception). For a refusal, ``audit`` is ``written``, ``seen`` (a row
+    the exception, or ``slug_waits`` when an error on a lower version of the
+    slug came first in the same sync). For a refusal, ``audit`` is ``written``, ``seen`` (a row
     was there), ``capped`` (the cap of the sync stopped it) or ``failed``."""
 
     release_id: int
@@ -762,10 +763,26 @@ def _sync_locked(engine: Engine, source_id: int, reader: ReleaseReader, *, today
         log.warning("app release sync error: source %s, %s", source_id, type(exc).__name__)
         return SyncResult(source_id, "error", reason=type(exc).__name__)
     chosen, skipped = _order(refs, max_releases)
-    outcomes = tuple(
-        _ingest(engine, budget, source_id=source_id, source=source, ref=ref, reader=reader,
-                today=today, verify=verify)
-        for ref in chosen)
+    # A slug whose release ended in an error stages no higher version in this
+    # sync. Else the next sync refuses the lower one as `version_not_higher`,
+    # and the error loses it for good (§6.2, "loses no lower version").
+    waiting: set[str] = set()
+    outcomes_list: list[ReleaseOutcome] = []
+    for ref in chosen:
+        try:
+            slug: str | None = ar.parse_tag(ref.tag)[0]
+        except ReleaseRefused:
+            slug = None
+        if slug is not None and slug in waiting:
+            outcomes_list.append(
+                ReleaseOutcome(ref.release_id, ref.tag, "error", reason="slug_waits"))
+            continue
+        outcome = _ingest(engine, budget, source_id=source_id, source=source, ref=ref,
+                          reader=reader, today=today, verify=verify)
+        if outcome.outcome == "error" and slug is not None:
+            waiting.add(slug)
+        outcomes_list.append(outcome)
+    outcomes = tuple(outcomes_list)
     _record_capped(engine, budget, source_id)
     return SyncResult(source_id, "synced", releases=outcomes, skipped=skipped)
 
@@ -781,7 +798,11 @@ def sync_source(engine: Engine, source_id: int, reader: ReleaseReader, *,
 
     *today* is the date of the kit check, by default the date in UTC.
     *verify* is the Ed25519 check, :func:`ed25519_verify` by default. A run
-    that waits more than *lock_wait_ms* for the source answers ``busy``."""
+    that waits more than *lock_wait_ms* for the source answers ``busy``.
+    *lock_wait_ms* must be 1 or more, because a ``lock_timeout`` of 0 waits
+    for ever."""
+    if isinstance(lock_wait_ms, bool) or int(lock_wait_ms) < 1:
+        raise ValueError("lock_wait_ms must be 1 or more")
     day = today or datetime.now(UTC).date()
     key = {"key": lock_key(source_id)}
     lock_conn = engine.connect()
