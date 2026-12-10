@@ -7,6 +7,7 @@
  * to `hiddenCalendars` and stays in this browser. Stopping a calendar for good
  * is the job of Calendar settings, which the link at the foot opens.
  */
+import { productName } from "@/lib/brand";
 import Checkbox from "@/components/ui/Checkbox";
 import { categoricalAccent } from "@/lib/categorical";
 
@@ -80,8 +81,8 @@ export function CalendarsTab({
       {accounts.length === 0 && (
         <p className="px-1 pb-3 text-xs text-muted-foreground">No calendar is connected yet. Connect one in Calendar settings.</p>
       )}
-      <section aria-label="Metorite" className="mb-3">
-        <h3 className="px-1 pb-0.5 text-xs text-muted-foreground">Metorite</h3>
+      <section aria-label={productName()} className="mb-3">
+        <h3 className="px-1 pb-0.5 text-xs text-muted-foreground">{productName()}</h3>
         <ul className="flex flex-col">
           <Row name="My tasks" colour="bg-primary" checked={!hidden.has(TASKS_KEY)} onChange={() => onToggle(TASKS_KEY)} />
           <li>
