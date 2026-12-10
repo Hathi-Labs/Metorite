@@ -46,7 +46,7 @@ Verified against `origin/main` `186a9faa64` on 2026-12-02. **Owner decisions:** 
 6. **The sum and the check.** A new `store.build_spend(conn, *, org_id, build_id)` returns `COALESCE(SUM(billed_credits), 0)` `WHERE organization_id = :org AND build_id = :build`. `org_id` is the org that the credential resolved (`Caller.organization_id`), never a header. A new `credits.BuildCap` holds `max_credits = Decimal(500)`. `credits.decide_build_cap(spent, cap)` refuses when `spent >= max_credits`. `_spend_refusal` asks in this order: the balance, then the run ceiling, then the build cap. At the cap it answers 403 with `{"reason": "build_cap_exceeded", "build_id", "spent_credits", "cap_credits"}`. `_REFUSAL_REASONS` gets the new slug. No header can raise or lower the build cap in this slice.
 7. **Each call writes one row.** `Caller` gets `build_id`. `organization_from_key` and the deployment arm of `organization_from_key_or_deployment` read `x_cc_build`. The three writers of `store.record_usage` pass it: the served call, `_record_refusal` and `POST /usage/record` (`UsageRequest.build_id`). A refused call writes its row with the build id. The Console refuses a value that does not match `b-[0-9a-f]{32}` with 400 `build_id_invalid`. It parses the header at the point where `_run_ceiling_of` parses `X-CC-Run`, after the credential checks. The 400 holds with the gate off. It never drops a bad value, because the call would then pass with no cap.
 8. **Gate off: record only.** With `CUSTOMER_CONSOLE_SPEND_GATE` off, the Console refuses nothing except a malformed header. It writes `build_id` on each row. This slice adds no flag. The owner flips the cap with the spend gate, and that flip is gate `enforcement-flip`. ⚠️ The flip also turns on the balance gate and the run ceiling. The build cap cannot go live alone.
-9. **The message (J3b-2b).** `RUN_ERROR_CODES` gets `credit_cap` (append only). `run_errors._code_of` reads the body of a 403 (`exc.body`, then `detail.reason`). The code is `credit_cap` when the reason is `build_cap_exceeded` or `run_ceiling_exceeded`. Each other 403 stays `permission`. `workbench/control_plane/src/lib/runErrors.ts` gets the words, with `retry: false`. Proposed copy, for the design review: title "Credit cap reached". Body: "This build used its 500 credits, so Mira stopped. Your draft is saved. An admin can see the spend in Settings, Billing." A Copilot SDK call that gives no body stays `permission`.
+9. **The message (J3b-2b).** `RUN_ERROR_CODES` gets `credit_cap` (append only). `run_errors._code_of` reads the body of a 403 (`exc.body`, then `detail.reason`). The code is `credit_cap` when the reason is `build_cap_exceeded`. RUN-CEIL-1 (task 4718) gave `run_ceiling_exceeded` the code `answer_cap`. Each other 403 stays `permission`. `workbench/control_plane/src/lib/runErrors.ts` gets the words, with `retry: false`. Proposed copy, for the design review: title "Credit cap reached". Body: "This build used its 500 credits, so Mira stopped. Your draft is saved. An admin can see the spend in Settings, Billing." A Copilot SDK call that gives no body stays `permission`.
 
 ### Non-goals
 
@@ -103,7 +103,7 @@ Verified against `origin/main` `186a9faa64` on 2026-12-02. **Owner decisions:** 
   - Org B, with the same build id, sees none of the spend of org A.
   - A bad `X-CC-Build` gets 400 `build_id_invalid` and writes no row.
   - The migration applies two times with no error. The run ceiling and its tests do not change.
-- **J3b-2b.** At the build cap, the Studio chat shows the `credit_cap` card, and a retry does not start. A run ceiling refusal shows the same card. Each other 403 still shows `permission`.
+- **J3b-2b.** At the build cap, the Studio chat shows the `credit_cap` card, and a retry does not start. Since RUN-CEIL-1 (task 4718), a run ceiling refusal shows the `answer_cap` notice (`chat_failure_modes.md` §4.8b). Each other 403 still shows `permission`.
 
 ### Fences (R7)
 
@@ -120,7 +120,7 @@ Verified against `origin/main` `186a9faa64` on 2026-12-02. **Owner decisions:** 
   - The CHECK admits `build_cap_exceeded` and refuses a slug that it does not know.
 - **R8, real Postgres: `tests/unit/test_customer_console_router.py::TestTheBuildCap`.** The HTTP cases of "Done when".
 - **Hermetic: `tests/unit/test_customer_console_credits.py::TestTheBuildCap`.** `decide_build_cap` at 499.9999, 500 and 500.0001. `parse_build_id` refuses an empty value, a value in upper case, a value that is too long and a full-width digit.
-- **J3b-2b: `tests/unit/test_run_errors.py`.** The two lists agree. A 403 with each of the two reasons gives `credit_cap`. A 403 with no body gives `permission`.
+- **J3b-2b: `tests/unit/test_run_errors.py`.** The two lists agree. A 403 of the build cap gives `credit_cap`, and one of the run ceiling gives `answer_cap`. A 403 with no body gives `permission`.
 - **Stay green with no edit:** `tests/unit/test_studio_model_calls_metered.py`, `tests/unit/test_run_ceiling_header.py`, `tests/unit/test_usage_attribution.py`.
 
 **Mutations (verify red first, R8: money and tenancy).** Run each one by hand, and record it in the docstring of the fence:

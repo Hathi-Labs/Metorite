@@ -171,6 +171,7 @@ import json
 import secrets
 import unicodedata
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Any, NamedTuple
 from uuid import UUID
 
@@ -188,7 +189,7 @@ from acb_common.tenant_redis import OUTAGE_ERRORS, get_tenant_redis, key, organi
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from gateway import outbound_guard
+from gateway import agent_places, outbound_guard
 from gateway.db import current_tenant
 from gateway.routes.integrations import MANAGE_PERMISSION
 from pydantic import (
@@ -878,6 +879,17 @@ async def approve_authorize(
 REVOKE_ACTION = "agent_connection.revoke"
 
 
+class AgentPlaceOut(BaseModel):
+    """FORGE-W3 (spec §11.4). Made by :func:`gateway.agent_places.make_places`."""
+
+    name: str
+    detail: str | None
+    starts: str
+    starts_text: str
+    offer: bool
+    order: int
+
+
 class AgentConnectionOut(BaseModel):
     """One live connection, as the AI agents view shows it.
 
@@ -911,6 +923,11 @@ class AgentConnectionOut(BaseModel):
     #: new-address mark. ``None`` for an OAuth connection.
     last_seen_addr: str | None
     addr_changed_at: str | None
+    #: FORGE-W3 (spec §11.4): the name, the kind and the start of the place
+    #: where this sign-in starts a run. ``None`` on a route that does not
+    #: read the runs (the admin list). A name is display data: no route picks
+    #: a connection by it.
+    place: AgentPlaceOut | None = None
 
 
 class AgentConnectionsOut(BaseModel):
@@ -921,8 +938,11 @@ class AgentConnectionsOut(BaseModel):
     change_access: bool = False
 
 
-def connection_out(row: agent_tokens.ConnectionRow) -> AgentConnectionOut:
-    """The answer shape of one row. The admin routes use it too."""
+def connection_out(
+    row: agent_tokens.ConnectionRow, place: dict[str, Any] | None = None,
+) -> AgentConnectionOut:
+    """The answer shape of one row. The admin routes use it too, with no
+    *place* (FORGE-W3)."""
     return AgentConnectionOut(
         id=row.id,
         member_email=row.member_email,
@@ -941,6 +961,7 @@ def connection_out(row: agent_tokens.ConnectionRow) -> AgentConnectionOut:
         credential=row.credential,
         last_seen_addr=row.last_seen_addr,
         addr_changed_at=row.addr_changed_at.isoformat() if row.addr_changed_at else None,
+        place=AgentPlaceOut(**place) if place is not None else None,
     )
 
 
@@ -1015,6 +1036,31 @@ def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="No such agent connection.")
 
 
+async def _places_of(
+    rows: list[agent_tokens.ConnectionRow], email: str, now: datetime,
+) -> dict[str, dict[str, Any]]:
+    """FORGE-W3. The ``place`` of each row, with ONE read of the runs of all
+    the editor rows. The read lives in ``agent_runs.place_uses``, the module
+    that owns the ``pm_agent_runs`` reads and the tenant session. A read that
+    fails leaves the rows with no run, so the list still answers with names
+    from the rows alone."""
+    from gateway.routes.projects import agent_runs
+
+    uses: dict[str, list[agent_places.RunUse]] = {}
+    editors = [r.id for r in rows if r.credential != "box"]
+    if editors:
+        try:
+            found = await agent_runs.place_uses(email, editors, now - agent_places.RUN_WINDOW)
+        except Exception as exc:
+            _log.warning("agent_access.places_read_failed", error=type(exc).__name__)
+            found = []
+        for r in found:
+            uses.setdefault(str(r.connection_id), []).append(agent_places.RunUse(
+                host=agent_oauth.host_shown(r.agent_host), kind=r.agent_host_kind,
+                newest=r.newest))
+    return agent_places.make_places(rows, uses, now)
+
+
 @router.get("/connections", response_model=AgentConnectionsOut)
 async def list_my_connections(
     user: UserContext = Depends(get_current_user),
@@ -1024,8 +1070,9 @@ async def list_my_connections(
     org = str(current_tenant())
     rows = await agent_tokens.list_connections(org, member_email=email)
     await audit_new_addresses(org, rows)
+    places = await _places_of(rows, email, datetime.now(UTC))
     body = AgentConnectionsOut(
-        connections=[connection_out(r) for r in rows],
+        connections=[connection_out(r, places.get(r.id)) for r in rows],
         change_access=agent_oauth.change_access_allowed(current_tenant()),
     )
     return JSONResponse(body.model_dump(), headers=_NO_STORE)
@@ -1265,7 +1312,13 @@ async def change_my_connection(
             include_personal=row.include_personal,
         )
         audit_change(email, str(current_tenant()), result)
-    return JSONResponse(connection_out(row).model_dump(), headers=_NO_STORE)
+    # FORGE-W3: the answer carries the same place as the list. A place depends
+    # on the other rows of the member (a twin name hides), so it is read from
+    # the whole list.
+    org = str(current_tenant())
+    mine = await agent_tokens.list_connections(org, member_email=email)
+    places = await _places_of(mine, email, datetime.now(UTC))
+    return JSONResponse(connection_out(row, places.get(row.id)).model_dump(), headers=_NO_STORE)
 
 
 # ── Box tokens (rule 15, EA-19c, D-EA-5, spec §10.9) ────────────────────────
