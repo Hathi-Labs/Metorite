@@ -961,8 +961,9 @@ export function LayoutFields({
                   statuses={statuses}
                   saving={saving}
                   refusal={refusal}
-                  // An imported stamp reads only here (CRM clean-up 1c).
-                  locked={locked || isImportedSystemField(def)}
+                  locked={locked}
+                  // An imported stamp reads only, with no pencil and no Zoho tip (Native).
+                  readOnly={isImportedSystemField(def)}
                   onPatch={onPatch}
                 />
               );
@@ -1019,6 +1020,7 @@ function LayoutFieldRow({
   saving,
   refusal,
   locked,
+  readOnly = false,
   onPatch,
 }: {
   def: FieldDef;
@@ -1027,6 +1029,8 @@ function LayoutFieldRow({
   saving: boolean;
   refusal: CrmRefusal | null;
   locked: boolean;
+  /** A field that no person types: the value shows, with no pencil. */
+  readOnly?: boolean;
   onPatch: (body: Record<string, unknown>) => void | Promise<boolean>;
 }) {
   const id = useId();
@@ -1088,6 +1092,10 @@ function LayoutFieldRow({
           <LockedValue>
             <FieldValue value={shown} />
           </LockedValue>
+        ) : readOnly ? (
+          <span className="block break-words text-xs text-foreground">
+            <FieldValue value={shown} />
+          </span>
         ) : editing ? (
           <div
             className="flex items-start gap-1"

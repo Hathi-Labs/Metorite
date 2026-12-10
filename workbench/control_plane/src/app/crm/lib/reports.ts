@@ -15,7 +15,8 @@
 //
 // Spec: project-docs/specs/crm_app.md §5.1 system 2 (WS-26g).
 
-import { money, nameFromEmail } from "./format";
+import { ownerNameOf } from "./fields";
+import { money } from "./format";
 import type {
   CrmDigest,
   DigestNumbers,
@@ -105,7 +106,7 @@ export function percentLabel(value: number): string {
  * layer's job.
  */
 export function ownerLabel(email: string | null | undefined): string {
-  return (email || "").trim() ? nameFromEmail(email) : "Unassigned";
+  return (email || "").trim() ? ownerNameOf(email) : "Unassigned";
 }
 
 /**

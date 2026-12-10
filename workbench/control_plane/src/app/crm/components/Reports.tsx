@@ -415,7 +415,7 @@ function Leaderboard({ reports }: { reports: CrmReports }) {
           <tbody>
             {owners.owners.map((row) => (
               <tr key={row.owner_email ?? "__unassigned__"} className="border-t border-border">
-                <td className="max-w-[10rem] truncate py-1.5 text-foreground">
+                <td className="max-w-[10rem] truncate py-1.5 text-foreground" title={row.owner_email ?? undefined}>
                   {ownerLabel(row.owner_email)}
                 </td>
                 <td className="py-1.5 text-right tabular-nums text-muted-foreground">

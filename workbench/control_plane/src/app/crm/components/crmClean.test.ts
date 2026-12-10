@@ -12,11 +12,15 @@ import type { FieldLayout } from "../lib/fieldLayout";
 import {
   defaultColumns,
   isImportedSystemField,
+  isTargetlessLookup,
   layoutGroups,
+  OWNERS_KEY,
   ownerName,
   type FieldDef,
 } from "../lib/fields";
+import { clearAll, put } from "@/lib/dataCache";
 import { nameFromEmail } from "../lib/format";
+import { moduleFacts } from "../lib/modules";
 import { nextActivityChip } from "../lib/nextActivity";
 import { laneChoices, shownChoice } from "../lib/phoneLane";
 import { createGroups } from "../lib/recordForm";
@@ -68,24 +72,35 @@ describe("1c · a field that an import brought and no person types", () => {
     expect(FIELDS.filter((d) => isImportedSystemField(d)).map((d) => d.key)).toEqual(STAMPS);
   });
 
-  it("reads the Zoho name, never the label", () => {
-    // A renamed label still hides, and a label that sounds like a stamp does not.
+  it("reads the Zoho api name, never the label", () => {
     expect(isImportedSystemField(def("Created_Time", { label: "Made on" }))).toBe(true);
-    expect(isImportedSystemField(def("made_by", { label: "Created By" }))).toBe(false);
+    expect(isImportedSystemField(def("made_by", { label: "Created By", api_name: null }))).toBe(false);
   });
 
-  it("reads the Zoho name, whatever the case or the separator", () => {
-    expect(isImportedSystemField(def("created time", { api_name: null }))).toBe(true);
-    expect(isImportedSystemField(def("Record_Status__s"))).toBe(true);
+  it("never reads our own key: a field that an admin adds stays typeable", () => {
+    // The studio writes no api name, so "Record status" and "Full name" are the member's own.
+    expect(isImportedSystemField(def("full_name", { api_name: null }))).toBe(false);
+    expect(isImportedSystemField(def("record_status", { api_name: null }))).toBe(false);
+    expect(isImportedSystemField(def("Created_Time", { api_name: null }))).toBe(false);
   });
 
   it("does not read `source`, which the switch to Native turns to metorite", () => {
     expect(isImportedSystemField(def("Created_By", { source: "native" }))).toBe(true);
   });
 
-  it("hides a lookup with no target, and keeps one that has a target", () => {
-    expect(isImportedSystemField(def("Referrer", { type: "lookup", lookup_target: null }))).toBe(true);
-    expect(isImportedSystemField(def("Referrer", { type: "lookup", lookup_target: "contacts" }))).toBe(false);
+  it("hides a lookup with no target in the New form only", () => {
+    const lookup = def("Parent_Account", { type: "lookup", lookup_target: null });
+    expect(isTargetlessLookup(lookup)).toBe(true);
+    expect(isTargetlessLookup(def("Referrer", { type: "lookup", lookup_target: "contacts" }))).toBe(false);
+    expect(isImportedSystemField(lookup)).toBe(false);
+    const keys = (fields: FieldDef[], on: "create" | "overview") =>
+      on === "create"
+        ? createGroups(layout(fields)).flatMap((g) => g.fields.map((d) => d.key))
+        : overviewEntries("leads", { id: "1", custom: { Parent_Account: "x" } }, layout(fields))
+            .filter((e) => e.kind === "custom")
+            .map((e) => (e.kind === "custom" ? e.row.key : ""));
+    expect(keys([lookup], "create")).toEqual([]);
+    expect(keys([lookup], "overview")).toEqual(["Parent_Account"]);
   });
 
   it("never hides a system column, a required field or a plain field", () => {
@@ -119,7 +134,10 @@ describe("1c · a field that an import brought and no person types", () => {
 
   it("draws the stamps read only on the Fields tab, never as an input", () => {
     const panel = source("components/FieldsPanel.tsx");
-    expect(panel).toContain("locked={locked || isImportedSystemField(def)}");
+    expect(panel).toContain("readOnly={isImportedSystemField(def)}");
+    expect(panel).not.toContain("locked || isImportedSystemField");
+    // Native shows no pencil and no Zoho tip for a stamp: it reads only.
+    expect(panel).toMatch(/readOnly \? \(\s*<span/);
   });
 });
 
@@ -129,6 +147,22 @@ describe("1c · one person has one name", () => {
     expect(nameFromEmail("Sneha.Rao@fracktal.in")).toBe("Sneha Rao");
     expect(nameFromEmail("vj@x.in")).toBe("Vj");
     expect(nameFromEmail(null)).toBe("—");
+  });
+
+  it("uses the name of GET /crm/owners, as the owner filter does, and the address as a tooltip", () => {
+    clearAll();
+    put(OWNERS_KEY, [{ email: "sneha.rao@fracktal.in", name: "Sneha R.", member: true }]);
+    try {
+      expect(ownerName({ owner_email: "Sneha.Rao@fracktal.in" })).toBe("Sneha R.");
+      expect(ownerLabel("sneha.rao@fracktal.in")).toBe("Sneha R.");
+      expect(moduleFacts({ owner_email: "sneha.rao@fracktal.in" } as never)[0].value).toEqual({ kind: "text", text: "Sneha R." });
+      expect(ownerName({ owner_email: "vj@x.in" })).toBe("Vj");
+    } finally {
+      clearAll();
+    }
+    expect(source("components/RecordList.tsx")).toContain("title={typeof r.owner_email");
+    expect(source("components/Reports.tsx")).toContain("title={row.owner_email");
+    expect(source("lib/modules.ts")).toContain("ownerNameOf(record.owner_email)");
   });
 
   it("gives the same text for the list, the board, the record and the report", () => {
@@ -148,7 +182,7 @@ describe("1c · one person has one name", () => {
     expect(source("components/KanbanBoard.tsx")).toContain("ownerName(");
     expect(source("components/RecordList.tsx")).toContain("ownerName(r)");
     expect(source("components/FieldsPanel.tsx")).toContain("ownerName(row)");
-    expect(source("lib/reports.ts")).toContain("nameFromEmail(email)");
+    expect(source("lib/reports.ts")).toContain("ownerNameOf(email)");
     for (const file of ["components/KanbanBoard.tsx", "components/RecordList.tsx"]) {
       expect(source(file)).not.toContain("shortEmail");
     }
@@ -252,18 +286,29 @@ describe("1c · the phone opens on the first open stage", () => {
 });
 
 describe("3b · colour follows the kind of a stage", () => {
-  it("draws Discovery Meeting Done as open, not green", () => {
-    const open = stageAccent({ color: null as never, type: "open", name: "Discovery Meeting Done" }, "native");
-    const won = stageAccent({ color: null as never, type: "won", name: "PO Received" }, "native");
-    expect(open).toEqual(accentForHue("gray"));
-    expect(open).not.toEqual(won);
+  // The wire always sends a colour: `gray` by default (144_crm.sql), and the
+  // hue of the words after a switch from Zoho (cutover.py).
+  const stage = (color: string, type: "open" | "won" | "lost", name: string) => ({ color, type, name });
+
+  it("draws Discovery Meeting Done as open, not green, whatever colour is stored", () => {
+    expect(stageAccent(stage("green", "open", "Discovery Meeting Done"), "native")).toBe(accentForHue("gray"));
+    expect(stageAccent(stage("gray", "open", "Discovery Meeting Done"), "native")).toBe(accentForHue("gray"));
   });
 
-  it("draws won green and lost red by the kind, whatever the words", () => {
-    const lost = stageAccent({ color: null as never, type: "lost", name: "Re-Evaluate" }, "native");
-    const won = stageAccent({ color: null as never, type: "won", name: "In progress" }, "native");
-    expect(lost).toEqual(accentForHue("red"));
-    expect(won).toEqual(accentForHue("green"));
+  it("lets the stored default gray of a won or a lost stage give way to the kind", () => {
+    expect(stageAccent(stage("gray", "lost", "Re-Evaluate"), "native")).toBe(accentForHue("red"));
+    expect(stageAccent(stage("gray", "won", "PO Received"), "native")).toBe(accentForHue("green"));
+  });
+
+  it("keeps a colour that a person chose, because it differs from the words", () => {
+    expect(stageAccent(stage("violet", "open", "Discovery Meeting Done"), "native")).toBe(accentForHue("violet"));
+    expect(stageAccent(stage("gray", "open", "Done"), "native")).toBe(accentForHue("gray"));
+    expect(stageAccent(stage("amber", "won", "PO Received"), "native")).toBe(accentForHue("amber"));
+  });
+
+  it("gives the Home bar, which holds no stored colour, the same answer as the board", () => {
+    const home = stageAccent({ color: "", type: "open", name: "Discovery Meeting Done" }, "native");
+    expect(home).toEqual(stageAccent(stage("green", "open", "Discovery Meeting Done"), "native"));
   });
 
   it("draws the bars of a report on a neutral ramp, never the accent", () => {
