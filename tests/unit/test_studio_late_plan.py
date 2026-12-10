@@ -154,7 +154,7 @@ async def test_a_plan_that_the_member_approved_is_forgotten(gw, card, redis) -> 
     m = _visit()
     act = await _park(card, m)
     assert (await _late(card, act, m))["decision"] == "approved"
-    redis.data.clear()  # the two hours of the approval are over
+    await st._delete_record(m)  # the two hours of the approval are over
     again = await _park(card, m)
     assert again is not None and act is not None and again.digest != act.digest
 
