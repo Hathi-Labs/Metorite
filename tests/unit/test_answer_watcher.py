@@ -1415,6 +1415,7 @@ def test_exactly_one_machine_takes_each_run(tmp_path):
         R1: queued(R1, box=None),                             # OAuth sign-in: home
         R2: queued(R2, box={"untrusted_text": HOME}),         # the home box token: home
         R3: queued(R3, box={"untrusted_text": pc}),           # the PC box token: the PC
+        R4: run(R4, box={"untrusted_text": pc}),              # an ANSWERED run of the PC: the PC
     }
     home = set(go_box(list(cases.values()), tmp_path, Starter(), HOME))
     for rid, r in cases.items():
@@ -1424,3 +1425,17 @@ def test_exactly_one_machine_takes_each_run(tmp_path):
         else:
             assert len(takers) == 1, (rid, takers)
     assert home == {R1, R2}
+
+
+def test_the_memory_floor_is_read_again_before_each_start(tmp_path):
+    reads = []
+
+    def free():
+        reads.append(1)
+        return 20000 if len(reads) == 1 else aw.MIN_FREE_MB - 1  # memory falls after the first start
+
+    s = Starter()
+    runs = [queued(R1), queued(R2), queued(R3)]
+    assert aw.tick(runs, state_dir=tmp_path, start=s, now=NOW, free_mb=free,
+                   live_units=lambda: []) == [R1]
+    assert len(reads) == 3  # one read before each start

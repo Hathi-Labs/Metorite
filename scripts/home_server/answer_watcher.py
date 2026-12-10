@@ -653,7 +653,7 @@ def _emit_once(
 class _Slots:
     """The live cap of one tick: MAX_LIVE answered sessions, and apart from them
     PRESS_SLOTS press sessions (FORGE-W1). It reads the live units once, and the
-    free memory once."""
+    free memory before each start."""
 
     def __init__(self, live: Callable[[], int], live_units: Callable[[], list[str] | None] | None,
                  free_mb: Callable[[], int]) -> None:
@@ -681,8 +681,7 @@ class _Slots:
         """True when a session may start for *run* now."""
         if self.counts is None:
             self.counts = self._load()
-        if self.low is None:
-            self.low = self._free() < MIN_FREE_MB
+        self.low = self._free() < MIN_FREE_MB  # read again before each start
         if self.low:
             self._say("mem", f"less than {MIN_FREE_MB} MB free. No session starts this tick.")
             return False
