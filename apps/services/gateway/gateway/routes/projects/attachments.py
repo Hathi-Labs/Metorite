@@ -256,12 +256,15 @@ async def _agent_day_refusal(user: UserContext, size: int) -> None:
 
     The caller runs it right before it writes the file, so the count is of
     bytes on the disk. Past the cap it is 429, and a store that does not answer
-    is 503, so nothing lands that nothing counted. A person is never counted.
+    is 503, so nothing lands that nothing counted. A person is never counted,
+    and neither is an organization off ``mcp_file_upload_orgs``: with the image
+    flag alone, an image lands as it did before FORGE-W6.
     """
-    if getattr(user, "agent", None) is None:
+    org = getattr(user, "organization_id", None)
+    if getattr(user, "agent", None) is None or not agent_oauth.file_upload_allowed(org):
         return
     try:
-        fits = await agent_upload_link.spend_bytes(str(user.organization_id), size)
+        fits = await agent_upload_link.spend_bytes(str(org), size)
     except agent_upload_link.StoreUnavailable:
         raise HTTPException(status_code=503, detail=UPLOADS_NOT_COUNTED,
                             headers={"Retry-After": "2"}) from None

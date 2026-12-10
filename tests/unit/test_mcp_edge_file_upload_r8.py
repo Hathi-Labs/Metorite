@@ -112,7 +112,7 @@ def world():
     todo, other_todo = a.status(team, "To do", "todo", 0), a.status(other, "To do", "todo", 0)
     t = {key: a.task(team, todo, key)
          for key in ("mine", "twice", "race", "keys", "full", "gone", "narrow", "plain",
-                     "flag", "direct", "day")}
+                     "flag", "direct", "day", "image")}
     t["other"] = a.task(other, other_todo, "other")
     b = w._Seeder(eng, org_b)
     b.number = 800_000
@@ -471,6 +471,20 @@ class TestTheBudgetAndTheFlag:
         monkeypatch.setattr(links, "spend_bytes", down)
         assert _error(await _send(live, link)) == (503, tools.TEXT_BUSY)
         assert _files(live, "flag") == []
+
+    async def test_p3_the_image_flag_alone_meets_no_daily_limit(self, live, monkeypatch):
+        """The image flag on, the file flag off and no store for the count:
+        the image lands as before FORGE-W6."""
+        from acb_auth import agent_upload_link as links
+
+        async def down(*_a: Any) -> bool:
+            raise links.StoreUnavailable()
+        monkeypatch.setattr(links, "spend_bytes", down)
+        monkeypatch.setattr(get_settings(), "mcp_image_upload_orgs", "*")
+        monkeypatch.setattr(get_settings(), "mcp_file_upload_orgs", "")
+        result = await tenant._upload(live, "image", tenant.TINY_PNG)
+        assert result["isError"] is False, result
+        assert len(_files(live, "image")) == 1
 
     async def test_the_gateway_reads_the_flag_itself(self, live, monkeypatch):
         """The edge believes that the flag is on, and the gateway does not."""

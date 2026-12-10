@@ -988,10 +988,11 @@ class TestTheWrite:
         monkeypatch.setattr(gateway_client, "REQUEST_TIMEOUT_S", 0.05)
         world.gateway.hold = asyncio.Event()
         asyncio.get_running_loop().call_later(0.3, world.gateway.hold.set)
-        assert (await _send(link)).status_code == 200
+        assert (await asyncio.wait_for(_send(link), 5)).status_code == 200
         world.gateway.hold.clear()
         monkeypatch.setattr(tools, "FILE_WRITE_TIMEOUT_S", 0.05)
-        assert (await _send(late)).status_code == 503
+        # The gateway never answers, so a wrong limit fails here and never hangs.
+        assert (await asyncio.wait_for(_send(late), 5)).status_code == 503
 
     async def test_p5_no_log_line_holds_the_name_of_the_file(self, world):
         with structlog.testing.capture_logs() as lines:
@@ -1312,6 +1313,22 @@ class TestTheGatewayHalf:
         person = SimpleNamespace(agent=None, organization_id=ORG_B)
         attachments._agent_upload_refusal(person)
         assert attachments._agent_type(person, "x.html", "text/html", b"<html>") == "text/html"
+
+    async def test_p3_the_image_flag_alone_meets_no_daily_limit(self, monkeypatch):
+        """With the file flag off, an image of an agent lands as before
+        FORGE-W6: no count, and no 503 when the count has no store."""
+        from fastapi import HTTPException
+        from gateway.routes.projects import attachments
+
+        async def down(*_a: Any) -> bool:
+            raise links.StoreUnavailable()
+        monkeypatch.setattr(links, "spend_bytes", down)
+        monkeypatch.setattr(get_settings(), "mcp_image_upload_orgs", "*")
+        await attachments._agent_day_refusal(_agent_user(ORG_B), 10)
+        # The flag names ORG, so the same outage refuses its file.
+        with pytest.raises(HTTPException) as e:
+            await attachments._agent_day_refusal(_agent_user(ORG), 10)
+        assert e.value.status_code == 503
 
     @pytest.mark.parametrize("flag,limit", [
         ("", agent_oauth.AGENT_IMAGE_MAX_BYTES), (ORG, 10 * 1024 * 1024)])
