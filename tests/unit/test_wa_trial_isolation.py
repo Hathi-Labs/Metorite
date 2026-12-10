@@ -240,8 +240,9 @@ def test_the_schema_refuses_a_wrong_batch(change: dict) -> None:
 def test_pr_check_runs_the_go_tests() -> None:
     jobs = yaml.safe_load(_read(ROOT / ".github/workflows/pr-check.yml"))["jobs"]
     job = jobs["wa-group-trial"]
-    assert job["defaults"]["run"]["working-directory"] == "apps/services/wa_group_trial"
-    assert "go vet ./... && go test ./..." in [s.get("run") for s in job["steps"]]
+    run = job["steps"][-1]["run"]
+    assert '-v "$PWD/apps/services/wa_group_trial:/src:ro" -w /src golang:1.26' in run
+    assert "go vet ./... && go test ./..." in run
     changes = jobs["changes"]["steps"][-1]["run"]
     assert "hit '^apps/services/wa_group_trial/'" in changes
     # A diff that cannot be read must run this job too.
