@@ -54,7 +54,7 @@
 > `link_first_poll_at` when the program polled with its source up and no agent run has
 > saved the row yet. The connect guide reads it. `mcp.link_display_state` derives it with
 > `_link_write_wanted` and `_link_target`, and it writes no row (§3.8.6).
-> 🔨 **LCJ-1e is BUILT** (2026-12-10, task 5838) and dark behind `CONNECT_GUIDE_ORGS`.
+> 🔨 **LCJ-1e is PART BUILT** (2026-12-10, task 5838) and dark behind `CONNECT_GUIDE_ORGS`.
 > The guide `integrations.connect-tally` opens the Connect Tally dialog through the
 > job `?do=connect-tally`. The page mounts the job on the gate of the Add-menu entry.
 > The admin offer for a question about Tally books is NOT built. It waits on a design answer.
