@@ -27,6 +27,20 @@ One case for each line of "done when" of §17.2, and the brief of task 5410:
 7. the READ ONLY transaction refuses a write: a ``DELETE`` put in through the
    compiler fails with SQLSTATE 25006, and every row stays.
 
+DATA-3b-1 (task 5416, ``datasets.md`` §9) adds two cases of a spawn worker.
+The worker step is the real ``_tool_injection._inject_job_api_tools``, and
+the query is the real ``data_query`` that it attaches:
+
+11. a worker of a member of org A, given a handle of a set of org B, gets the
+    one "not found". The control: the worker of the maker in org B reads the
+    totals of the set. Both members have the same email;
+12. a worker whose folded check lacks the grant of the connection (the room
+    of case 5) gets "not found". The control: the solo check reads the set.
+
+Mutation of DATA-3b-1, red here: the worker gives the tool a check that
+always allows, and not the folded one (case 12). Case 11 rests on FORCE RLS
+and the org of the run binding.
+
 Without the database the suite SKIPS, and the run reads green. A skip is not
 a pass.
 
@@ -754,3 +768,96 @@ async def test_10_a_small_limit_shows_every_age_group_with_a_filter_and_an_avera
                    ("no date", 1, Decimal(70))]
     assert out.body["other"] is None and out.body["matched"] == 7
     assert out.body["query"]["limit"] == 6
+
+
+# ── 11. and 12. A spawn worker reads as its parent (DATA-3b-1, task 5416) ──
+
+
+def _run_authz(has: Any) -> Any:
+    """A grant check of the shape of ``executor._integration_authorizer``,
+    with the folded check *has*."""
+
+    def _authorized(_service: str) -> bool:
+        return True
+
+    _authorized.has_permission = has  # type: ignore[attr-defined]
+    return _authorized
+
+
+async def _worker_query(ns: Any, org: str, member: str, has: Any, handle: str) -> Any:
+    """The worker step of a job that names ``data_query``, in a run of
+    *member* in *org*, then one query of *handle* through the tool that the
+    step attached. Returns what the step held and the answer."""
+    from types import SimpleNamespace
+
+    from acb_common import bind_run_context, clear_run_context
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills import subagent_contract as sc
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+    from orchestrator._tool_injection import _inject_job_api_tools
+
+    from tests.unit._maf_mcp_fakes import native_agent
+
+    token = bind_tenant(org)
+    bind_run_context(user=member, member_verified=True)
+    try:
+        async with tenant_engine_scope(_dsn(ns)):
+            with artifact_context_scope():
+                bind_artifact_context(run_id=f"run-w-{uuid.uuid4().hex[:8]}",
+                                      agent_name=sc.WORKER_NAME)
+                sc.bind_job(sc.Job(number=1, job="Sum the balance.", tools=("data_query",),
+                                   tier="fast"))
+                agent = native_agent()
+                held = await _inject_job_api_tools(
+                    [agent], sc.WORKER_NAME, frozenset(), organization_id=org,
+                    is_authorized=_run_authz(has), batch_thread=False, no_egress=False)
+            tools = {getattr(t, "name", ""): t for t in agent.default_options.get("tools") or []}
+            answer = await tools["data_query"].func(dataset=handle, query={
+                "group_by": {"field": "customer_name"},
+                "measures": [{"op": "sum", "field": "balance"}]})
+    finally:
+        clear_run_context()
+        release_tenant(token)
+    return SimpleNamespace(held=held, names=set(tools), answer=str(answer))
+
+
+@pytest.fixture
+def spawn_flags(db, monkeypatch):
+    """The API flags, the brief block and ``SUBAGENT_DATA_TOOLS_ORGS`` for
+    each org. ``DATASETS_ORGS`` comes from :func:`db`."""
+    from acb_common import get_settings
+
+    for name in ("api_connections_orgs", "api_chat_orgs", "connected_systems_orgs",
+                 "subagent_data_tools_orgs"):
+        monkeypatch.setattr(get_settings(), name, "*", raising=False)
+    return db
+
+
+async def test_11_a_worker_of_org_a_gets_not_found_for_a_set_of_org_b(spawn_flags) -> None:
+    pytest.importorskip("orchestrator")
+    from gateway.datasets import store
+
+    db = spawn_flags
+    member = "alice@dq.test"
+    handle = await _invoices_set(db, _Caller(db.org_b, member))
+    a = await _worker_query(db, db.org_a, member, lambda _p: True, handle)
+    assert a.held == {"data_query"} and "data_fetch" not in a.names
+    assert a.answer == store.NOT_FOUND
+    # The control: the worker of the maker in org B reads the totals.
+    b = await _worker_query(db, db.org_b, member, lambda _p: True, handle)
+    assert b.held == {"data_query"}
+    assert "TOOL DATA" in b.answer and '"matched": 1000' in b.answer, b.answer
+
+
+async def test_12_a_worker_whose_folded_check_lacks_the_grant_gets_not_found(
+        spawn_flags, room) -> None:
+    pytest.importorskip("orchestrator")
+    from gateway.datasets import store
+
+    db = spawn_flags
+    handle = await _invoices_set(db, _Caller(db.org_a, ALICE))
+    solo = await _worker_query(db, db.org_a, ALICE, await _run_check(db, None), handle)
+    assert "TOOL DATA" in solo.answer and '"matched": 1000' in solo.answer, "the control"
+    folded = await _worker_query(db, db.org_a, ALICE, await _run_check(db, room), handle)
+    assert folded.held == {"data_query"}
+    assert folded.answer == store.NOT_FOUND

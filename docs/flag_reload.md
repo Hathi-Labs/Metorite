@@ -1586,6 +1586,21 @@ org, and the default is empty. Its one reader is
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
+Studio record (`ai_studio_rows/STU-FILE.md`). For each listed org, a member who
+may write the object sends the bytes to
+`POST /studio/packages/{id}/objects/{name}/files`. `*` lists every org, and the
+default is empty. Empty means the route answers 404 with no session and no read
+of the body. Its one reader is
+`gateway.routes.studio.flags.file_upload_allowed`, and each request asks it.
+
+The route also needs `STUDIO_ORGS` and the object store. With
+`OBJECT_STORE_ENABLED` off, it answers 503 `files_off`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`). Do not flip it
+before the bucket of MT-1g-2 exists and the sweep of removed files runs. The
+switch of that sweep is `STUDIO_FILE_SWEEP_ENABLED` (task 5773). It does not
+reload, and only a restart changes it.
+
 `STUDIO_FOLDER_ORGS` opens the draft of a Studio app as a folder
 (`ai_studio.md` §6.5, ONE-3). For each listed org, the owner of a draft reads it
 with `GET /studio/packages/{id}/tree` and saves it with `PUT` on the same path.
@@ -1781,6 +1796,16 @@ reads `absent` and sends no SQL. Its one reader is
 `gateway.routes.studio.flags.timer_bell_allowed`, and it also needs
 `STUDIO_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`), after the owner preview.
+
+`SUBAGENT_DATA_TOOLS_ORGS` lets a spawn job of each listed org name
+`data_query` (`datasets.md` §9, DATA-3b-1). The worker attaches the tool
+with the parent's org, member and folded check. `*` lists every org, and
+the default is empty. Empty means that no job names a data tool.
+
+The flag also needs `DATASETS_ORGS` and `SPAWN_SUBAGENTS_ORGS`. No value opens
+`data_fetch` to a sub-agent. Its one reader is
+`gateway.datasets.store.subagent_data_tools_allowed`. A reload applies a
+change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `TASK_VECTORS_ORGS` turns on the task vectors of each listed org
 (`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task
