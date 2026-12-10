@@ -9325,7 +9325,10 @@ def _submission_line(item: dict[str, Any]) -> str:
     if item.get("page_url"):
         bits.append(f"page {data(item.get('page_url'))}")
     rec = item.get("record") if isinstance(item.get("record"), dict) else None
-    if rec and rec.get("id"):
+    if rec and rec.get("id") and _form_is_module(rec.get("kind")):
+        bits.append(f"made a record of the module {data(rec.get('kind'))} id={data(rec.get('id'))}, "
+                    "read it with crm_get_module_record")
+    elif rec and rec.get("id"):
         bits.append(f"made {data(rec.get('kind'))} id={data(rec.get('id'))}")
     else:
         bits.append("made no record")
@@ -10669,6 +10672,28 @@ def _form_test_place(place: dict[str, Any], kind: str) -> str:
     return out
 
 
+def _form_test_module(got: dict[str, Any], outcome: str) -> str:
+    """What a real post does in a module of the company (WF-2c), or in the place
+    of a form whose module is gone. The ``pipeline`` of the place is the name of
+    the module."""
+    if not _form_is_module(got.get("record_kind")):
+        return ("The module that this form sends its answers to is gone. A real post keeps "
+                "its answers in the Results of the form, marked to fix"
+                + (", and makes the contact of the person." if got.get("record_kind") else ".")
+                + " An admin must pick another place.")
+    if outcome not in ("created", "linked", "needs_fix"):
+        return _FORM_TEST_OUTCOMES.get(outcome, f"The outcome is {data(outcome)}.")
+    place = got.get("place") if isinstance(got.get("place"), dict) else {}
+    out = f"A real post with these answers makes a new record in the module {data(place.get('pipeline'))}"
+    out += f", at {data(place.get('stage'))}." if place.get("stage") else "."
+    if outcome == "linked":
+        out += " It links to a contact whom the CRM has already."
+    if outcome == "needs_fix":
+        out += (" The CRM marks the submission to fix, because a field of the form saves to no "
+                "field of the module now, or the full write failed. Every answer is on the record.")
+    return out
+
+
 def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
     """The answer of a test as lines. Each value of a record is fenced."""
     outcome = str(got.get("outcome") or "")
@@ -10680,9 +10705,13 @@ def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
         out.append(f"A real post to this form NOW gets no record, because {why}. "
                    "The lines below say what a post does when the form takes posts.")
     out.append(f"Test of the form (id={record}). {_FORM_TEST_KEPT_NOTHING} {_FORMS_DATA_NOTE}")
+    module = _form_is_module(kind)
     if outcome == "linked" and kind == "deal":
         out.append("A real post with these answers makes a new deal for a contact whom the "
                    "CRM has already.")
+    elif module or (outcome == "needs_fix" and kind in ("contact", "record")):
+        out.append(_form_test_module(got, outcome))
+        kind = "record"
     else:
         out.append(_FORM_TEST_OUTCOMES.get(outcome, f"The outcome is {data(outcome)}.")
                    .format(kind=kind))
@@ -10694,7 +10723,7 @@ def _form_test_lines(got: dict[str, Any], record: str) -> list[str]:
         owner = rec.get("owner_email")
         out.append(f"Its owner would be {data(owner)}." if owner else "It would have no owner.")
     place = got.get("place") if isinstance(got.get("place"), dict) else None
-    if place is not None:
+    if place is not None and not module:
         out.append(_form_test_place(place, kind))
     task_to = got.get("task_to")
     if task_to == "match_owner":
