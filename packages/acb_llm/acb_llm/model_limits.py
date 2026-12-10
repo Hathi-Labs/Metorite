@@ -296,6 +296,10 @@ ROUTER_REFRESH_SECONDS = 300.0
 ROUTER_WARM_TIMEOUT_SECONDS = 3.0
 #: The timeout of each read on the refresh thread.
 ROUTER_FETCH_TIMEOUT_SECONDS = 10.0
+#: Seconds between two reads while no good table exists. A release restarts
+#: the gateway and the Console together, so the first read may fail, and five
+#: minutes on the old limits would be a long time.
+ROUTER_COLD_RETRY_SECONDS = 30.0
 
 #: The last good table, by tier slug. ``None`` until the first good read.
 #: Replaced whole on each good read, so a reader never sees half a table.
@@ -370,10 +374,14 @@ def refresh_router_tiers(timeout: float = ROUTER_FETCH_TIMEOUT_SECONDS) -> bool:
 
 
 def _refresh_loop(interval: float) -> None:
-    """The refresh thread: read now, then every *interval* seconds."""
+    """The refresh thread: read now, then every *interval* seconds.
+
+    While no good table exists, it reads every ``ROUTER_COLD_RETRY_SECONDS``.
+    """
     while not _refresh_stop.is_set():
         refresh_router_tiers()
-        _refresh_stop.wait(interval)
+        wait = interval if _router_tiers is not None else min(interval, ROUTER_COLD_RETRY_SECONDS)
+        _refresh_stop.wait(wait)
 
 
 def start_router_tier_refresh(interval: float = ROUTER_REFRESH_SECONDS) -> bool:

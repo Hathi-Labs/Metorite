@@ -451,9 +451,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Task 5883: the window of each chat tier comes from the Router's live
     # chain, not from the stale tier map of this box. One warm read with a
     # short timeout, on a worker thread so the loop never waits on the
-    # network, then the daemon refresh thread (every 5 minutes). Both do
-    # nothing with routing off. A failure keeps the start going, and the
-    # limits then take the old path until a read succeeds.
+    # network, then the daemon refresh thread (every 5 minutes, and every 30
+    # seconds until the first good read). Both do nothing with routing off.
+    # TWO try blocks on purpose: a warm that times out must not stop the
+    # thread, or the box would keep the old limits until the next restart.
+    # Fence: tests/unit/test_router_tier_limits.py.
     try:
         from acb_llm import model_limits as _model_limits
 
@@ -461,7 +463,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             _asyncio.to_thread(_model_limits.warm_router_tiers),
             timeout=_model_limits.ROUTER_WARM_TIMEOUT_SECONDS + 2.0,
         )
-        _model_limits.start_router_tier_refresh()
+    except Exception as exc:
+        _log.warning("gateway.router_tiers_warm_skipped", error=type(exc).__name__)
+    try:
+        from acb_llm.model_limits import start_router_tier_refresh
+
+        start_router_tier_refresh()
     except Exception as exc:
         _log.warning("gateway.router_tiers_skipped", error=type(exc).__name__)
 

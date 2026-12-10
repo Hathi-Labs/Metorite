@@ -249,3 +249,50 @@ class TestTheDoor:
         r = client.post("/v1/tiers/windows", headers={"Authorization": f"Bearer {token}"})
 
         assert r.status_code == 403, r.text
+
+
+class TestTheBoxReadsTheRealDoor:
+    """The tenant client against the real Console app and the real database.
+
+    The unit tests stub each half, so only this test proves that the box's
+    client, the path, the credential and the body agree.
+    """
+
+    def test_refresh_then_get_limits_answers_the_router(self, monkeypatch, db):
+        from types import SimpleNamespace
+
+        import httpx
+        from acb_auth import console_resolve as cr
+        from acb_llm import model_limits as ml
+        from acb_llm import routed
+        from customer_console.main import app
+
+        tier, big, small = _tier(), _model(), _model()
+        _profile(db, big, 1_000_000, 128_000)
+        _profile(db, small, 400_000, 393_216)
+        _bind(db, tier, [big, small])
+
+        settings = SimpleNamespace(
+            customer_console_url="http://console.test",
+            customer_console_org_key=TestTheDoor()._org_key(db),
+            customer_console_deployment_key="",
+            customer_console_router_uses_deployment_key=False,
+        )
+        monkeypatch.setattr(cr, "get_settings", lambda: settings)
+        monkeypatch.setattr(
+            cr, "_new_http_client",
+            lambda timeout=cr._HTTP_TIMEOUT_SECONDS: httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), timeout=timeout,
+            ),
+        )
+        monkeypatch.setattr(routed, "routing_is_on", lambda: True)
+        ml.reset_router_tiers()
+        try:
+            assert ml.refresh_router_tiers(timeout=5.0) is True
+            limits = ml.get_limits(tier)
+        finally:
+            ml.reset_router_tiers()
+
+        assert limits.context_source == "router"
+        assert limits.context_window == 400_000
+        assert limits.max_output == 128_000

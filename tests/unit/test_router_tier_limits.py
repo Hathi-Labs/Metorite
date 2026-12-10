@@ -209,6 +209,61 @@ class TestTheRefresh:
             threading.Event().wait(0.02)
         assert ml.router_tier_table()["tier-balanced"].context_window == _ONE_M
 
+    def test_the_thread_retries_soon_while_no_table_exists(self, monkeypatch):
+        """A release restarts the gateway and the Console together, so the
+        first read may fail. The next one comes soon, not after 5 minutes."""
+        import threading
+
+        _routing(monkeypatch, True)
+        calls: list[int] = []
+        loaded = threading.Event()
+
+        def _fetch(_timeout: float) -> dict:
+            calls.append(1)
+            if len(calls) < 3:
+                raise ConnectionError("console restarting")
+            loaded.set()
+            return _PROD_TABLE
+
+        monkeypatch.setattr(ml, "_router_fetch", _fetch)
+        monkeypatch.setattr(ml, "ROUTER_COLD_RETRY_SECONDS", 0.01)
+
+        assert ml.start_router_tier_refresh(interval=3600) is True
+        assert loaded.wait(5)
+        ml.stop_router_tier_refresh()
+        assert len(calls) == 3
+
+    def test_the_lifespan_starts_the_thread_even_when_the_warm_fails(self):
+        """Fence (R7): the gateway lifespan warms the table and starts the
+        refresh thread, in two separate ``try`` blocks. In one block, a warm
+        that times out would skip the thread, and the box would keep the old
+        limits until the next restart."""
+        import ast
+        from pathlib import Path
+
+        import gateway.main as main_mod
+
+        tree = ast.parse(Path(main_mod.__file__).read_text(encoding="utf-8"))
+        lifespan = next(
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"
+        )
+        yields = [n.lineno for n in ast.walk(lifespan) if isinstance(n, ast.Yield)]
+
+        def _tries(name: str) -> list[ast.Try]:
+            return [
+                t for t in ast.walk(lifespan)
+                if isinstance(t, ast.Try) and t.lineno < min(yields)
+                and any(isinstance(x, (ast.Name, ast.Attribute)) and
+                        (getattr(x, "id", None) or getattr(x, "attr", None)) == name
+                        for x in ast.walk(t))
+            ]
+
+        warm, start = _tries("warm_router_tiers"), _tries("start_router_tier_refresh")
+        assert warm, "the lifespan must warm the Router table"
+        assert start, "the lifespan must start the refresh thread"
+        assert not (set(map(id, warm)) & set(map(id, start)))
+
     def test_the_chat_floor_is_the_least_window(self, monkeypatch):
         _routing(monkeypatch, True)
         table = dict(_PROD_TABLE)
