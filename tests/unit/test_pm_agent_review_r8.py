@@ -2198,3 +2198,111 @@ class TestAHandMoveClosesTheBell:
         assert _bell_states(live, task) == [(REVIEWER, True)]
         assert _bell_states(live, task, "comment") == [(REVIEWER, True)]
         assert _bell_states(live, other) == [(REVIEWER, True)]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-18e: the index of the bell read, the move and the remap, the archive
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: The index of SW-18e item 1. The tests find its file by this name, never by
+#: number (R1).
+BELL_INDEX = "idx_pm_notifications_unread_task"
+
+
+def _bell_index_file() -> str:
+    found = [p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+             if f"CONCURRENTLY IF NOT EXISTS {BELL_INDEX}" in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, found
+    return found[0].read_text(encoding="utf-8")
+
+
+def _sql_only(body: str) -> str:
+    """The SQL of a migration with each ``--`` comment line dropped."""
+    return "\n".join(line for line in body.splitlines()
+                     if not line.lstrip().startswith("--"))
+
+
+class TestTheBellIndexFile:
+    """SW-18e item 1, the file (R6, R7). Expand only, and lock safe."""
+
+    def test_the_file_is_expand_only(self):
+        """Mutation: add a ``DROP TABLE``, an ``ALTER TYPE`` or a ``SET NOT
+        NULL`` to the file -> red. The one ``DROP INDEX`` is the leftover of a
+        failed CONCURRENTLY build, inside the DO block, as 674 does."""
+        import re
+
+        sql = _sql_only(_bell_index_file())
+        for banned in (r"\bDROP\s+(TABLE|COLUMN|CONSTRAINT)\b", r"\bALTER\s+TYPE\b",
+                       r"\bSET\s+NOT\s+NULL\b", r"\bALTER\s+COLUMN\b", r"\bRENAME\b"):
+            assert not re.search(banned, sql, re.I), banned
+        assert sql.count("DROP INDEX") == 1 and "NOT i.indisvalid" in sql
+        assert not re.search(r"^\s*BEGIN\s*;", sql, re.M | re.I)
+        assert "SET lock_timeout = '10min'" in sql and "RESET lock_timeout" in sql
+
+    def test_the_index_keys_on_the_task_of_an_unread_row(self):
+        """Mutation: key the index on ``recipient`` or drop its ``WHERE`` -> red."""
+        import re
+
+        sql = " ".join(_sql_only(_bell_index_file()).split())
+        assert re.search(
+            rf"CREATE INDEX CONCURRENTLY IF NOT EXISTS {BELL_INDEX}"
+            r" ON pm_notifications \(task_id\) WHERE read_at IS NULL;", sql), sql
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestTheBellIndexOnARealDatabase:
+    """SW-18e item 1 (R8). The plan of the real bell read, as the app role.
+
+    The role is NOBYPASSRLS, so FORCE RLS binds the read, and the tenant is
+    bound with ``set_config``. The seed is 10 000 rows over 2 000 tasks, and
+    nine rows in ten are read. Mutation: ``_REVIEW_BELLS_SQL`` drops its task
+    arm -> the plan scans ``idx_pm_notifications_unread`` -> red (run
+    2026-12-10). The measured numbers on 50 000 rows, with the index and
+    without it, are in the spec row of SW-18e.
+    """
+
+    pytestmark = _DB_GATE
+
+    def _seed(self, live) -> str:
+        """A fresh project with 2 000 tasks and 10 000 bell rows. Returns a task."""
+        project = live.seeder.project(_fresh_title("sw18e index"), in_space=True)
+        status = live.seeder.status(project, "Doing", "in_progress", 1)
+        root = live.seeder.root(project)
+        with live.admin.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": live.org})
+            c.execute(text(
+                "INSERT INTO pm_tasks (title, project_id, root_project_id, status_id,"
+                " created_by, organization_id, task_number)"
+                " SELECT 'sw18e index ' || g, CAST(:p AS uuid), CAST(:r AS uuid),"
+                " CAST(:s AS uuid), 'owner@mcpwrites.test', CAST(:o AS uuid), 500000 + g"
+                " FROM generate_series(1, 2000) g"),
+                {"p": project, "r": root, "s": status, "o": live.org})
+            c.execute(text(
+                "INSERT INTO pm_notifications (recipient, kind, task_id, actor, excerpt,"
+                " read_at)"
+                " SELECT 'r' || (g % 7) || '@mcpwrites.test',"
+                "  (ARRAY['comment','mention','assigned','agent_review'])[1 + g % 4],"
+                "  t.id, 'agent:seed', 'seed',"
+                "  CASE WHEN (g * 7 + t.task_number) % 10 = 0 THEN NULL ELSE now() END"
+                " FROM pm_tasks t CROSS JOIN generate_series(1, 5) g"
+                " WHERE t.project_id = CAST(:p AS uuid)"), {"p": project})
+            c.execute(text("ANALYZE pm_notifications"))
+            return str(c.execute(text(
+                "SELECT id FROM pm_tasks WHERE project_id = CAST(:p AS uuid)"
+                " ORDER BY task_number LIMIT 1 OFFSET 7"), {"p": project}).scalar())
+
+    def test_the_review_bell_read_uses_the_index(self, live):
+        from gateway.routes.projects.agent_review import _REVIEW_BELLS_SQL
+
+        task = self._seed(live)
+        app = create_engine(live.app_dsn, future=True)
+        try:
+            with app.begin() as c:
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": live.org})
+                plan = "\n".join(r[0] for r in c.execute(
+                    text("EXPLAIN " + _REVIEW_BELLS_SQL), {"tid": task}).fetchall())
+        finally:
+            app.dispose()
+        # An Index Scan or a Bitmap Index Scan, each on the task arm.
+        assert BELL_INDEX in plan, plan
+        assert "Cond: (task_id = " in plan, plan
