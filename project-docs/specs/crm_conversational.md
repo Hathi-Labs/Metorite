@@ -1324,7 +1324,7 @@ A held chat does not change. The tools say no `card_write`, so the run assembly 
 1. **The docked chat of Mira has no form tool.** No pack holds the 13 form tools. Where the loader offers `crm-records`, the run drops the `crm_assistant` tool and refuses a hand-off to `crm-assistant`. So only a chat with the CRM Assistant itself reaches the form tools. A `crm-forms` pack closes the gap. A pack call runs in the chat of the member, so the gate above needs no change.
 2. **The publish card names no value of the form.** Before this slice, a card showed each value of a draft. Now the first card is the publish card, and it shows the name, the status and the effect only.
 
-**Fences.** Sections 9 and 10 of `tests/unit/test_crm_form_write_tools.py`, the race case in `tests/unit/test_crm_form_tools_r8.py`, and `src/app/crm/lib/forms/followServer.test.ts`.
+**Fences.** Sections 9 and 10 of `tests/unit/test_crm_form_write_tools.py`, the race case in `tests/unit/test_crm_form_tools_r8.py`, and `src/app/crm/lib/forms/followServer.test.ts`. A browser walk on the local stack passed on 2026-12-10. It covered the open editor, the two choices, the open of a new form and the page facts. No model ran in it.
 
 #### The builder (UI), tasks 4934 and 4942
 
