@@ -107,7 +107,7 @@ def test_a_name_with_an_emoji_or_a_joiner_is_one(name: str) -> None:
 
 @pytest.mark.parametrize("other", [
     "event sign-up", "Event  sign-up", "Event\u200d sign-up", "Event \u200c sign-up",
-    "Event sign-up\ufe0f", "Ｅvent sign-up"])
+    "Event sign-up\ufe0f", "\uff25vent sign-up"])
 def test_a_name_that_reads_the_same_is_the_same_name(other: str) -> None:
     assert store.org_label_key(other) == store.org_label_key("Event sign-up")
     with pytest.raises(store.OrgObjectTaken):
