@@ -32,8 +32,12 @@ Rules that must stay true:
 * The scope that :func:`channel_read_scope` gives is data. Its methods make
   no read, so a tool can ask it about each row. :func:`reads_record` reads
   the record again, for the send check (D-CHT-3).
+* :func:`asker_opens_record` is the asker check of the hand-off (FO-43c,
+  rule 3b). It reads ONLY the asker's own read, with no policy cut and no
+  group cut. It never calls ``resolve_session_access`` either.
 
-Fence: ``tests/unit/test_team_channel_read_scope_r8.py`` (R8 and hermetic).
+Fences: ``tests/unit/test_team_channel_read_scope_r8.py`` (R8 and hermetic)
+and ``tests/unit/test_team_channel_private_part_r8.py`` (the asker check).
 """
 
 from __future__ import annotations
@@ -76,6 +80,9 @@ SELECT project_id::text AS project_id
  WHERE id = CAST(:rid AS uuid)
    AND organization_id = {_BOUND_ORG}
 """
+
+#: The org that the session binds, as text, or NULL.
+_BOUND_ORG_SQL = f"SELECT {_BOUND_ORG}::text AS org"
 
 #: One CRM record in the bound org. The table name comes from
 #: ``routes/crm/core.ENTITIES``, never from caller text.
@@ -245,3 +252,43 @@ async def reads_record(db: Any, scope: ChannelReadScope, kind: str, record_id: A
             return False
         return scope.task_row({"id": rid, "project_id": row._mapping["project_id"]}) is not None
     return False
+
+
+async def asker_opens_record(db: Any, asker: str, kind: str, record_id: Any) -> bool:
+    """True when *asker* can open the record *record_id* of *kind* alone.
+
+    It is the asker check of the hand-off (``front_office_apps.md`` §2.7 rule
+    3b, D-CHT-5). It reads only the asker's own read: ``resolve_visibility_for``
+    for the project of a task, and ``crm_access_for`` for a CRM kind. It uses
+    no policy cut and no group cut. It never calls ``resolve_session_access``
+    (D-CHT-2).
+
+    The record must be in the bound org, and the asker must be an active
+    member of it. A kind that it does not know fails. The caller takes
+    *asker* from the bound identity of the run, never from a model (R5).
+    """
+    from gateway.routes.crm.access import crm_access_for
+    from gateway.routes.projects.core import resolve_visibility_for
+
+    who = (asker or "").strip().lower()
+    rid = _channel_uuid(record_id)
+    if not who or rid is None or (kind not in CRM_KINDS and kind != TASK_KIND):
+        return False
+    org = (await db.execute(text(_BOUND_ORG_SQL))).scalar()
+    if not org:
+        return False
+    if kind in CRM_KINDS:
+        if not await crm_access_for(db, who, str(org)):
+            return False
+        from gateway.routes.crm.core import ENTITIES
+
+        sql = _CRM_RECORD_SQL.format(table=ENTITIES[kind].table, bound=_BOUND_ORG)
+        return (await db.execute(text(sql), {"rid": rid})).first() is not None
+    mine = await resolve_visibility_for(db, who)
+    if mine.organization_id != str(org):
+        return False
+    row = (await db.execute(text(_TASK_PROJECT_SQL), {"rid": rid})).first()
+    if row is None:
+        return False
+    project = _channel_uuid(row._mapping["project_id"])
+    return project is not None and project in await _readable(db, mine, [project])
