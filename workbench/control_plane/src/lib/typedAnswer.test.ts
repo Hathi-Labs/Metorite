@@ -139,6 +139,9 @@ describe("answeringCaption (ASK-2, task 5888)", () => {
     expect(chat).toContain("? ANSWER_PLACEHOLDER");
     expect(chat).toContain(": answering ? ANSWER_SEND_LABEL : undefined");
     expect(chat).toContain("data-answer-caption");
+    // Typing hands the row to the steer caption ("Answers the question above").
+    expect(chat).toContain(": answering && !input.trim() ? (");
+    expect(chat.match(/tapToAnswer\n/g)?.length).toBe(2);
     expect(chat).toContain("cardPickRef.current?.(Number(e.key))");
   });
 });

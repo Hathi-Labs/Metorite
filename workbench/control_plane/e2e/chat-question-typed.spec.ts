@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { CONTEXTS } from "./visual/harness";
 
 /**
  * ASK-1 (task 5887), owner report of 2026-12-10, in a real browser. A card
@@ -200,7 +201,7 @@ test.describe("words typed while a question card waits never sit unread", () => 
     await card.getByRole("button", { name: "Office" }).click();
 
     await box.fill("Not sure about the time yet, ask me later");
-    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByRole("button", { name: "Answer", exact: true }).click(); // ASK-2: Send reads Answer while a card waits
 
     // The card folds with no click on it, and the run writes on.
     await expect(page.locator('[data-elicitation-card="open"]')).toHaveCount(0);
@@ -219,7 +220,7 @@ test.describe("words typed while a question card waits never sit unread", () => 
     const card = page.locator('[data-elicitation-card="open"]');
     await expect(card).toContainText("Which address do I use?", { timeout: 15_000 });
     await box.fill("The office on the 4th floor");
-    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByRole("button", { name: "Answer", exact: true }).click(); // ASK-2: Send reads Answer while a card waits
 
     await expect.poll(async () => (await respondBodies(page)).length).toBe(1);
     expect((await respondBodies(page))[0]).toMatchObject({
@@ -337,6 +338,28 @@ test.describe("words typed while a question card waits never sit unread", () => 
       await expect(card.getByRole("button", { name: "Submit", exact: true })).toHaveCount(0);
       // The bar shows only for a card out of view.
       await expect(page.locator("[data-ask-pin]")).toHaveCount(0);
+      // CAPTURE_5888=<dir> writes the owner's preview: the waiting card and
+      // the box in each context, light and dark at 390 px too.
+      const out = process.env.CAPTURE_5888;
+      if (out) {
+        const light = CONTEXTS.find((c) => c.name === "light-1440")!;
+        const shots = [...CONTEXTS.filter((c) => ["dark-1440", "light-1440", "compact-1440", "accent-violet-1440", "mobile-390"].includes(c.name)),
+          { ...light, name: "light-390", width: 390, height: 844 }];
+        for (const ctx of shots) {
+          await page.setViewportSize({ width: ctx.width, height: ctx.height });
+          if (ctx.apply) await ctx.apply(page);
+          await page.waitForTimeout(500);
+          await page.screenshot({ path: `${out}/open-${ctx.name}.png` });
+          if (ctx.name === "light-1440") {
+            await card.getByRole("button", { name: "Something else…" }).click();
+            await page.waitForTimeout(300);
+            await page.screenshot({ path: `${out}/other-${ctx.name}.png` });
+            await card.getByRole("button", { name: "Something else…" }).click();
+          }
+          if (ctx.undo) await ctx.undo(page);
+        }
+        await page.setViewportSize({ width: 1440, height: 900 });
+      }
       await box.fill("x");
       await expect(page.locator('[data-chat-primary="send"]')).toHaveAttribute("aria-label", "Answer");
       await box.fill("");
@@ -345,6 +368,15 @@ test.describe("words typed while a question card waits never sit unread", () => 
       expect((await respondBodies(page))[0]).toMatchObject({ request_id: ROOM.rid, answer: "Green" });
       await expect(page.locator('[data-elicitation-card="answered"]')).toHaveCount(1);
       await expect(page.locator("[data-answer-caption]")).toHaveCount(0);
+      if (out) {
+        for (const name of ["light-1440", "dark-1440"]) {
+          const ctx = CONTEXTS.find((c) => c.name === name)!;
+          if (ctx.apply) await ctx.apply(page);
+          await page.waitForTimeout(400);
+          await page.screenshot({ path: `${out}/answered-${name}.png` });
+          if (ctx.undo) await ctx.undo(page);
+        }
+      }
     });
 
     test("a number key in the empty box picks the option, and the focus stays in the box", async ({ page }) => {

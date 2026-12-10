@@ -2884,6 +2884,8 @@ export default function AgentChat({
           postRespondInput(declineBody(card.requestId), () => setUserInput(card));
         }}
         onSubmit={answerUserInput}
+        pickRef={elicitation ? undefined : cardPickRef}
+        tapToAnswer
       />
     );
   // The approval cards that wait. AgentChat draws them after a turn, or (STU-CHAT, task 5842) the
@@ -3484,7 +3486,7 @@ export default function AgentChat({
             <span data-redraft-changing="" className="max-w-[60%] shrink-0 truncate text-[10px] text-primary">
               {changing}
             </span>
-          ) : answering ? (
+          ) : answering && !input.trim() ? (
             <span data-answer-caption="" className="max-w-[60%] shrink-0 truncate text-[10px] text-primary" title={answering}>
               {answering}
             </span>
