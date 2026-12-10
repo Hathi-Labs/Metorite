@@ -24,7 +24,7 @@ from acb_auth.permissions import CAPABILITIES
 from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
 from acb_common.guide_flags import guide_allowed
-from acb_common.studio_flags import code_first_on
+from acb_common.studio_flags import code_first_on, file_upload_on
 from fastapi import APIRouter, Body, Depends, HTTPException
 from gateway.agent_lenses_flag import agent_lenses_allowed
 from gateway.app_home_flag import app_home_allowed
@@ -638,7 +638,8 @@ _SET_BY_MODE = {
 #: PUT drops these before it validates, and never stores them.
 READ_ONLY_ANSWER_KEYS: tuple[str, ...] = (
     "guide", "module_runs", "skill_offer", "chat_pin", "chat_topics",
-    "agent_lenses", "integrations_catalog", "app_home", "studio_code_first")
+    "agent_lenses", "integrations_catalog", "app_home", "studio_code_first",
+    "studio_file_upload")
 
 
 def _server_stamp() -> str:
@@ -698,7 +699,7 @@ def stored_shell(raw: Any, installs: bool = False) -> dict[str, Any]:
 
 
 def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
-    """The layout, and eight facts of the server about the session's org.
+    """The layout, and ten facts of the server about the session's org.
 
     ``guide`` is true when ``GUIDE_ORGS`` holds it (WS-OB GD-5a).
     ``module_runs`` is true when ``MODULE_RUN_ORGS`` holds it (WS-STU
@@ -719,7 +720,9 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     ``studio_code_first`` is true when ``STUDIO_CODE_FIRST_ORGS`` holds it
     (STU-LAND, task 5554), and the Studio screens, the frame of a screen and
     the Studio cards take their code-first shape only then. Off, each is
-    main's. None of the nine is a fact of the layout, so ``ShellPrefs``
+    main's. ``studio_file_upload`` is true when ``STUDIO_FILE_UPLOAD_ORGS``
+    holds it too (STU-FILE), and the frame of a screen has its file methods
+    only then. None of the ten is a fact of the layout, so ``ShellPrefs``
     refuses each in a body."""
     org = getattr(user, "organization_id", None)
     bound = str(org) if org else None
@@ -734,6 +737,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
         "integrations_catalog": integrations_catalog_allowed(bound),
         "app_home": app_home_allowed(bound),
         "studio_code_first": code_first_on(bound),
+        "studio_file_upload": file_upload_on(bound),
     }
 
 

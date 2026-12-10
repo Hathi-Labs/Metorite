@@ -2226,6 +2226,17 @@ class FlagRegistry(BaseSettings):
     # not remove the purposes that installs wrote.
     studio_code_first_orgs: str = ""
 
+    # STU-FILE Q10 (tasks 5774 to 5777): STUDIO_FILE_UPLOAD_ORGS lists the
+    # org ids where a member may put a file into a file field of a Studio
+    # record from a screen. `*` opens every org. Empty opens none: the frame
+    # of a screen has no file method, and Mira has no FILES rule. It needs
+    # STUDIO_CODE_FIRST_ORGS too. ⚠️ Do not add an org before the upload
+    # route (slice 2) and the sweep (slice 5) are live. Reader:
+    # `acb_common.studio_flags.file_upload_on`. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/STU-FILE.md Q10.
+    studio_file_upload_orgs: str = ""
+
     # Task 5540, D258: STUDIO_CODE_OPEN_ORGS lists the org ids where each
     # member who holds feature:studio writes code in Studio, until an admin
     # restricts code to named people in Studio settings. The pause switch

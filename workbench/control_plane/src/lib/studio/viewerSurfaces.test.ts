@@ -93,7 +93,8 @@ function packagePaths(): Map<string, string[]> {
  * that `getPackage` keeps for an owner answer (LOOK-4c-2).
  */
 // `revisions` (G17, ONE-1c): the history of a draft is owner-only.
-const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|layout-report$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
+// STU-FILE Q2 (task 5774): the upload of a file (`objects/<name>/files?field=`) refuses a viewer with 403 `read_only`.
+const OWNER_ROUTES = /^\/(objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|files\/check$|layout-report$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the
@@ -108,6 +109,8 @@ const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|layout-report$|versions|v
  * `screen` (L1b D4) answers only the screen files of the APPROVED installed version that the caller
  * sees, behind `STUDIO_CODE_SCREENS_ORGS`. `screenFiles.ts` reads it only for a viewer answer, and
  * reads the owner route `files` for the owner.
+ * STU-FILE Q6 (task 5775): `fileRef.ts` builds the serve path of that file for `door.file` and `door.download` of a
+ * screen, after each part passed its grammar. It is the one module that builds it for the real door.
  */
 const VIEWER_ROUTES = /^\/(install\/run-as\/consent$|views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$|screen$)/;
 
@@ -130,7 +133,7 @@ describe("each workbench caller of a package path", () => {
   });
   it("only the views door, the file link of the recordPdf block, the run_as consent and the screen read send a route that a viewer reaches", () => {
     const users = [...packagePaths()].filter(([, tails]) => tails.some((t) => VIEWER_ROUTES.test(t))).map(([f]) => f);
-    expect(users.sort()).toEqual(["lib/studio/installConsent.ts", "lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts", "lib/studio/screenFiles.ts"]);
+    expect(users.sort()).toEqual(["lib/studio/fileRef.ts", "lib/studio/installConsent.ts", "lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts", "lib/studio/screenFiles.ts"]);
   });
   it("only the app page mounts the app delete, behind the owner guard", () => {
     const users = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("<DeletePackageButton"))

@@ -42,6 +42,11 @@
  * `door_refused` and opens no request. When the dispatcher stops, it aborts the open
  * ask, and the handler declines the request and spends nothing.
  *
+ * A file (STU-FILE Q6, task 5775). `cc.door.pickFile` of the screen opens the picker of THIS page: a hidden
+ * `<input type="file">` of the block (`lib/studio/filePick.ts`). The click in the frame lets the page open it
+ * at once. With no activation, the block shows its own button under the frame, with the name of the app and
+ * of the field (`pickWords`). After a cancel, no button shows until the next click in the frame.
+ *
  * The beat (L1b D6). The SDK posts `beat` every 2 s, and the block checks each
  * second. A frame with no `beat` for longer than `BEAT_LIMIT_MS` dies the same way,
  * so it goes within 10 s of its last `beat`. While the tab is hidden the browser
@@ -50,6 +55,7 @@
 import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import SandboxedHtml from "@/components/SandboxedHtml";
+import Button from "@/components/ui/Button";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import {
   BridgeCallError,
@@ -65,8 +71,9 @@ import {
   useCcBridge,
 } from "@/app/build/apps/lib/ccBridge";
 import { useAccess } from "@/components/AccessProvider";
-import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
+import { useStudioCodeFirstOn, useStudioFileUploadOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import { type PickOffer, type PickWords, createFramePicker, openPicker } from "@/lib/studio/filePick";
 import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
 import { BEAT_CHECK_MS, createFrameWatch } from "@/lib/studio/frameWatch";
@@ -102,6 +109,11 @@ export interface CustomScreenProps {
    * `door_refused` and opens no request. Only `CodeScreenCell` passes one.
    */
   onAsk?: ScreenAskHandler;
+  /**
+   * STU-FILE Q6. The words of the button "Choose a file for <field> in <app>": the name of the app and the
+   * label of a field, from the manifest that the page read. Never from the screen.
+   */
+  pickWords?: PickWords;
 }
 
 type ScreenState =
@@ -125,6 +137,8 @@ interface ScreenJob {
    * no CSS of the screen's own classes, main's icon list and a door with no `vet`. A flip starts a new compile.
    */
   codeFirst: boolean;
+  /** STU-FILE. The org may also upload files (`studio_file_upload`). Off, the SDK has no file method. */
+  uploads: boolean;
   attempt: number;
 }
 
@@ -204,7 +218,7 @@ export function withoutVet(door: StudioDataDoor): StudioDataDoor {
   return Object.defineProperty(Object.create(door) as StudioDataDoor, "vet", { value: undefined, enumerable: true });
 }
 
-export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk }: CustomScreenProps) {
+export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk, pickWords }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
   // STU-CF-R4: a preview door gives its sample member. The real door has none, so the member is the session.
@@ -219,8 +233,11 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   // STU-LAND review P2 of PR 4156: the viewer is in the job only on the fact, so a frame off it does not
   // reload when the access of the member resolves.
   const frameMe = codeFirst ? me : undefined;
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, attempt }),
-    [files, entry, screenId, nonce, frameMe, codeFirst, attempt]);
+  // STU-FILE: the file methods of the screen, for an org on STUDIO_FILE_UPLOAD_ORGS too.
+  const fileUpload = useStudioFileUploadOn();
+  const uploads = codeFirst && fileUpload;
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, attempt }),
+    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, attempt]);
   // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
   // main's path (the door answers it) and never the loud refusal of STU-CF-R3.
   const bridgeDoor = useMemo(() => (codeFirst ? door : withoutVet(door)), [codeFirst, door]);
@@ -247,9 +264,14 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   // STU-L1c: the latest ask handler. Only whether one exists makes a new dispatcher.
   const askRef = useRef(onAsk);
   const canAsk = !!onAsk;
+  // STU-FILE Q6: the hidden input of the picker, the fallback button, and the words of the button.
+  const pickInput = useRef<HTMLInputElement | null>(null);
+  const [offer, setOffer] = useState<PickOffer | null>(null);
+  const wordsRef = useRef(pickWords);
   useEffect(() => {
     navRef.current = onNavigate;
     askRef.current = onAsk;
+    wordsRef.current = pickWords;
   });
   const frameJob = state.phase === "ready" ? job : null;
   // A layout effect: the dispatcher exists before the srcdoc of the frame can run.
@@ -261,13 +283,23 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
           return handler ? handler(action, args, gone) : Promise.reject(new BridgeCallError("door_refused", NO_ASK_REASON));
         }
       : undefined;
-    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask });
+    // STU-FILE Q6: off STUDIO_FILE_UPLOAD_ORGS there is no picker, and the SDK of the frame has no file method.
+    const picker = uploads
+      ? createFramePicker({
+          input: () => pickInput.current,
+          open: openPicker,
+          offer: setOffer,
+          words: () => wordsRef.current,
+        })
+      : undefined;
+    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker });
     slot.set(d);
     return () => {
       d.dispose();
       slot.clear(d);
+      setOffer(null);
     };
-  }, [bridgeDoor, frameJob, slot, canAsk]);
+  }, [bridgeDoor, frameJob, slot, canAsk, uploads]);
   const die = () => {
     slot.dispose();
     setDeadJob(job);
@@ -382,7 +414,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       // STU-LAND (task 5554): the CSS of the screen's own classes is for a code-first org. Off, the frame holds the
       // kit CSS only, as on main, so a live screen with a class outside the kit draws as it did.
       const css = job.codeFirst && result.css ? `${runtime.css}\n${result.css}` : runtime.css;
-      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst })
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, uploads: job.uploads })
         + frameMarkup([runtime.js, ...vendorJs, result.js], css);
       setState({ phase: "ready", html, icons: screenIconNames(files, job.codeFirst) });
     })();
@@ -408,6 +440,16 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   return (
     <div data-screen-state="ready" data-screen-id={screenId}>
       <SandboxedHtml key={state.html} html={state.html} kind="screen" iconNames={state.icons} iframeRef={frameRef} onFrameLoad={onFrameLoad} />
+      {/* STU-FILE Q6: the picker of this page. The frame never holds it. */}
+      {uploads ? <input ref={pickInput} type="file" tabIndex={-1} aria-hidden="true" className="sr-only" data-screen-pick-input="" /> : null}
+      {uploads && offer ? (
+        <div data-screen-pick="" className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
+          <span className="text-xs text-muted-foreground">The screen asks for a file.</span>
+          <Button size="sm" variant="secondary" icon="Paperclip" onClick={() => offer.choose()}>
+            {offer.label}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

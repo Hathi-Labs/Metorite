@@ -101,6 +101,21 @@ def code_first_on(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+def file_upload_on(organization_id: str | None) -> bool:
+    """True when ``STUDIO_FILE_UPLOAD_ORGS`` holds the org, or holds ``*``
+    (STU-FILE Q10). Default OFF. The one reader of the setting. It also needs
+    :func:`code_first_on`, because only a code-first screen has the file
+    parts. The caller passes the bound tenant, never a value from request
+    input (R5). It fails closed, as :func:`code_first_on` does."""
+    if not code_first_on(organization_id):
+        return False
+    try:
+        listed = _parse_orgs(str(getattr(get_settings(), "studio_file_upload_orgs", "") or ""))
+    except Exception:  # never open the file parts after a fault
+        return False
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
 def install_words_on(organization_id: str | None) -> bool:
     """True when ``STUDIO_INSTALL_WORDS_ORGS`` holds the org, or holds ``*``
     (STU-UX-1, dark by STU-LAND). Default OFF. The one reader of the setting.

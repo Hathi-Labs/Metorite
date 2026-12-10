@@ -152,6 +152,16 @@ _HELD_SQL = (
     f"AND id = ANY(CAST(:fids AS uuid[])) AND {_PAIRS}"
 )
 
+#: STU-FILE Q3 (verifier P2-B). The names of the files that a record holds,
+#: for the card of a write that takes them out. It reads no bytes.
+_HELD_NAMES_SQL = (
+    "SELECT field_key, id::text, name FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = CAST(:rid AS uuid) "
+    "AND released_at IS NULL "
+    f"AND id = ANY(CAST(:fids AS uuid[])) AND {_PAIRS}"
+)
+
 #: D13c. The file of a render. ``source`` is the literal ``'render'``.
 _INSERT_SQL = (
     "INSERT INTO studio_record_files "
@@ -407,6 +417,19 @@ async def held_files(db: Any, *, package_id: str, object_id: str, record_id: str
         **_place(package_id, object_id), "rid": _id(record_id, "record_id"),
         **_pairs(wanted)})).all()
     return {(str(r[0]), str(r[1])) for r in rows}
+
+
+async def held_names(db: Any, *, package_id: str, object_id: str, record_id: str,
+                     wanted: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """STU-FILE Q3 (verifier P2-B). The name of each file of *wanted* that the
+    record *record_id* holds in that field, in the bound org: metadata only,
+    for the card of a write that takes it out. No pair runs no statement."""
+    if not wanted:
+        return {}
+    rows = (await db.execute(text(_HELD_NAMES_SQL), {
+        **_place(package_id, object_id), "rid": _id(record_id, "record_id"),
+        **_pairs(wanted)})).all()
+    return {(str(r[0]), str(r[1])): str(r[2]) for r in rows}
 
 
 async def put_file(db: Any, member: str, *, package_id: str, object_id: str,

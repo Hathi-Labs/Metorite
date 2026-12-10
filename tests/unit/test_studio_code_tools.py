@@ -1770,3 +1770,32 @@ def test_the_pack_rules_hold_the_build_flow_and_the_data_rules() -> None:
                    "relative to today", "board columns", "ONE TITLE", "placed in the AppShell actions",
                    "FIGURES", "formatMoney", "purchase_request", "plural label", "workspace is full"):
         assert needle in rules, needle
+
+
+def test_the_file_rule_is_only_for_an_org_on_the_upload_flag(card_mode: None, monkeypatch) -> None:
+    """STU-FILE Q10 (slice 8, task 5776), dark. A file field holds ``{id}``. Mira uses FileField to pick and FileView
+    to show, and never puts a File in ``door.run``. An org off ``STUDIO_FILE_UPLOAD_ORGS`` reads no name of a file part,
+    because the frame of its screens has none. Mutations (2026-12-10): drop ``_file_upload_on`` from ``pack_rules``, or
+    put the FILES rule into ``_STUDIO_CODE_FIRST_RULES`` -> red."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    found = tp.PACKS["studio-code"]
+    for text in (tp._STUDIO_CODE_FIRST_RULES, tp._STUDIO_CODE_RULES):
+        assert "FileField" not in text and "FileView" not in text and "FILES." not in text
+    token = bind_tenant(ORG)
+    try:
+        monkeypatch.setattr(get_settings(), "studio_file_upload_orgs", "*")
+        assert tp.pack_rules(found) == found.rules  # off the code-first flag: the rules of before
+        monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
+        rules = " ".join(tp.pack_rules(found).split())
+        assert rules.startswith(" ".join(tp._STUDIO_CODE_FIRST_RULES.split()))
+        assert "FILES. A file field holds {id}. Use FileField of @cc/ui/blocks" in rules
+        assert "Save that {id} with door.run create or update. Show a file with FileView." in rules
+        assert "Never put a File in door.run args. FileDrop only picks files that the screen reads." in rules
+        assert "FileField({door,object,field,value,onChange,accept,label})" in rules
+        assert "FileView({door,object,record,field,value})" in rules
+        assert tp.pack_rules(tp.PACKS["studio"]) == tp._STUDIO_FIRST_RULES
+        monkeypatch.setattr(get_settings(), "studio_file_upload_orgs", "")
+        assert tp.pack_rules(found) == tp._STUDIO_CODE_FIRST_RULES
+    finally:
+        release_tenant(token)
