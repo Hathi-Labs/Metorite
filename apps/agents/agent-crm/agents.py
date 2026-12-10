@@ -9150,6 +9150,24 @@ def _thank_words(thank: Any) -> str:
     return "the default message"
 
 
+#: What a member calls each key of the look of a form (WF-1a, task 5891).
+_FORM_LOOK_WORDS: dict[str, str] = {
+    "headline": "headline", "intro": "line under it", "button": "button words",
+    "look": "look", "columns": "columns", "corners": "corners", "color": "colour",
+    "background": "background", "logo": "logo",
+}
+
+
+def _look_words(design: Any) -> str:
+    """The look of a form in words. Each value is fenced, and a key that is
+    not a key of a look shows too, so a card hides nothing."""
+    if not isinstance(design, dict):
+        return _form_value(design)
+    bits = [f"{_FORM_LOOK_WORDS.get(k) or 'other key ' + data(k)} {_form_value(v)}"
+            for k, v in design.items()]
+    return ", ".join(bits) or "the plain look"
+
+
 def _form_lines(form: dict[str, Any]) -> list[str]:
     """One form as lines. It names each field that it prints, so the token
     of a live form never reaches the model."""
@@ -9172,6 +9190,7 @@ def _form_lines(form: dict[str, Any]) -> list[str]:
     out.append(f"New records go to {_owner_words(form.get('owner_rule'))}.")
     out.append(f"After a submit the visitor sees {_thank_words(form.get('thank_you'))}.")
     out.append("Marketing box: " + ("shown" if form.get("show_marketing_box") else "not shown") + ".")
+    out.append(f"Look: {_look_words(form.get('design') or {})}.")
     out.append("Privacy contact: "
                + (data(form.get("privacy_contact")) if form.get("privacy_contact") else "none")
                + ".")
@@ -9447,7 +9466,7 @@ _FORM_KEY_WORDS: dict[str, str] = {
     "allowed_origins": "Sites that may embed it", "thank_you": "After a submit",
     "show_marketing_box": "Marketing box", "source_tags": "Source tags",
     "daily_cap": "Daily cap", "privacy_contact": "Privacy contact",
-    "campaign_id": "Campaign", "closes_at": "Closes at",
+    "campaign_id": "Campaign", "closes_at": "Closes at", "design": "Look",
 }
 
 #: The keys of ``forms.FormIn`` that the chat never writes (CRM-FORMS S13b, S13
@@ -9567,6 +9586,8 @@ def _form_key_card(key: str, value: Any) -> str:
         return _owner_words(value)
     if key == "thank_you" and isinstance(value, dict):
         return _thank_words(value)
+    if key == "design":
+        return _look_words(value)
     if key in ("allowed_origins", "source_tags") and isinstance(value, list):
         return ", ".join(data(v) for v in value) or "none"
     return _form_value(value)
@@ -9643,6 +9664,7 @@ async def crm_create_form(
     daily_cap: int = 500,
     privacy_contact: str = "",
     closes_at: str = "",
+    design: dict[str, Any] | None = None,
 ) -> str:
     """Make a new web form of the CRM, as a draft. A draft takes no answer
     until a CRM admin publishes it (crm_publish_form). The person you act for
@@ -9661,8 +9683,11 @@ async def crm_create_form(
     ``thank_you`` is ``{"kind": "message", "text"}`` or ``{"kind":
     "redirect", "url"}``. ``source_tags`` are small letters, digits, - and _.
     A publish needs ``privacy_contact``, the email that takes privacy
-    requests. ``closes_at`` is an ISO time. The CRM checks each value and
-    names what it refuses."""
+    requests. ``closes_at`` is an ISO time. ``design`` is what visitors see:
+    headline (with none, they read ``name``), intro, button, look (clean,
+    soft, bold, quiet, night), columns (1, 2), corners (square, soft, round),
+    color (#rrggbb), background (auto, clear) and logo (true). The CRM checks
+    each value and names what it refuses."""
     refusal = await _forms_write_gate() or _form_required_refusal(fields)
     if refusal:
         return refusal
@@ -9674,9 +9699,9 @@ async def crm_create_form(
         "deal_stage_id": deal_stage_id, "owner_rule": owner_rule,
         "allowed_origins": allowed_origins, "thank_you": thank_you,
         "source_tags": source_tags, "privacy_contact": privacy_contact,
-        "closes_at": closes_at,
+        "closes_at": closes_at, "design": design,
     }
-    body.update({k: v for k, v in optional.items() if v not in (None, "", [])})
+    body.update({k: v for k, v in optional.items() if v not in (None, "", [], {})})
     card: dict[str, Any] = {"name": data(name)}
     for key in _FORM_KEY_WORDS:
         if key != "name" and key in body:
@@ -9713,8 +9738,9 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     the shape of crm_create_form: name, target, lead_pipeline_id,
     deal_pipeline_id, deal_stage_id, fields, owner_rule, allowed_origins,
     thank_you, show_marketing_box, source_tags, daily_cap, privacy_contact,
-    campaign_id or closes_at. ``fields`` is the whole new list of fields.
-    The CRM checks each value and names what it refuses."""
+    campaign_id, closes_at or design. ``fields`` is the whole new list of
+    fields. ``design`` holds only the look keys that change, and null clears
+    one. The CRM checks each value and names what it refuses."""
     row, record, refusal = await _form_for_write(form)
     if row is None:
         return refusal
@@ -9729,6 +9755,12 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     if not given or any(k not in _FORM_KEY_WORDS for k in given):
         return (f"Nothing was changed. Give only keys of a form to change the form "
                 f"{data(title)}: " + ", ".join(_FORM_KEY_WORDS) + ".")
+    look = given.get("design")
+    if isinstance(look, dict):
+        # The route replaces the whole look. So "make it bold" keeps the
+        # headline that the form has. A null key takes it away.
+        kept = row.get("design") if isinstance(row.get("design"), dict) else {}
+        given["design"] = {k: v for k, v in {**kept, **look}.items() if v is not None}
     asked = given
     sent = {k: v for k, v in asked.items() if k not in row or row.get(k) != v}
     if not sent:

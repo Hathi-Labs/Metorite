@@ -11,6 +11,7 @@ import type {
   Form,
   FormEmbed,
   FormIn,
+  FormPreviewIn,
   FormStatus,
   FormSummary,
   FormTargetDef,
@@ -141,6 +142,7 @@ const base: FormIn = {
   privacy_contact: null,
   campaign_id: null,
   closes_at: null,
+  design: {},
 };
 
 function seedForm(id: string, status: FormStatus, patch: Partial<FormIn>, total: number): Form {
@@ -293,7 +295,7 @@ export function createFormsStub(options: StubOptions = {}) {
     return {
       hosted_url: url,
       script_snippet: `<script src="${HOST}/f/embed.js" data-form="${esc(token)}" async></script>`,
-      iframe_snippet: `<iframe src="${url}" title="${esc(x.name)}" width="100%" height="640" style="border:0" loading="lazy"></iframe>`,
+      iframe_snippet: `<iframe src="${url}" title="${esc(x.design?.headline || x.name)}" width="100%" height="640" style="border:0" loading="lazy"></iframe>`,
       links: tags.map((tag) => ({ tag, url: withTag(tag) })),
       qr: tags.map((tag) => ({ tag, svg_url: `/crm/forms/${x.id}/qr.svg${tag ? `?tag=${tag}` : ""}` })),
     };
@@ -336,6 +338,11 @@ export function createFormsStub(options: StubOptions = {}) {
     }
     if (method === "GET" && p === "/owners") return json(200, { owners: OWNERS });
     if (method === "GET" && p === "/forms/targets") return json(200, { items: TARGETS });
+    if (method === "POST" && p === "/forms/preview") {
+      const input = body as FormPreviewIn;
+      const title = esc(input.design?.headline || input.name || "Untitled form");
+      return { status: 200, contentType: "text/html; charset=utf-8", body: `<!doctype html><title>${title}</title><h1>${title}</h1>` };
+    }
     if (options.mirror && method !== "GET") return refuse(409, "mirror_mode_create");
     if (p === "/forms") {
       if (method === "POST") {

@@ -44,6 +44,22 @@ export type ThankYou =
 
 export type FormStatus = "draft" | "live" | "paused" | "closed";
 
+export type FormLook = "clean" | "soft" | "bold" | "quiet" | "night";
+
+/** The words and the look of the public page (WF-1a). No key is the plain page. */
+export type FormDesign = {
+  headline?: string | null;
+  intro?: string | null;
+  button?: string | null;
+  look?: FormLook | null;
+  columns?: 1 | 2 | null;
+  corners?: "square" | "soft" | "round" | null;
+  /** `#rrggbb`. */
+  color?: string | null;
+  background?: "auto" | "clear" | null;
+  logo?: boolean | null;
+};
+
 /** The thank-you mail of a form: the keys a member sends (CRM-FORMS S13d, `ConfirmationMailIn`). */
 export type MailIn = {
   enabled: boolean;
@@ -75,12 +91,16 @@ export type FormIn = {
   privacy_contact: string | null;
   campaign_id: string | null;
   closes_at: string | null;
+  design?: FormDesign;
   /**
    * The thank-you mail. Leave it out to keep the stored block. A null clears it,
    * so the editor sends the key only when a block exists (S13b, `new_block`).
    */
   confirmation_mail?: MailIn | null;
 };
+
+/** The keys that the preview of unsaved edits reads. */
+export type FormPreviewIn = Pick<FormIn, "name" | "fields" | "show_marketing_box" | "privacy_contact" | "design">;
 
 /** The consent texts of a form, for members only (`form_consent.wording_out`). */
 export type ConsentWording = {
@@ -200,6 +220,8 @@ export interface FormsApi {
   approveMail(id: string, version: number): Promise<Form>;
   remove(id: string): Promise<void>;
   embed(id: string): Promise<FormEmbed>;
+  /** The page of unsaved edits, as HTML. Show it in a sandboxed frame only. */
+  preview(input: FormPreviewIn, signal?: AbortSignal): Promise<string>;
   /** One page of the answers, newest first, with the counts of the whole form. */
   submissions(id: string, cursor?: string | null): Promise<SubmissionPage>;
   /** Run the write of a real answer and keep nothing. A CRM admin only. */
