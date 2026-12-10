@@ -127,6 +127,12 @@ describe("only an Aroh build has the Settings area", () => {
     expect(page.indexOf("settingsAreaOn()")).toBeLessThan(page.indexOf("redirect("));
   });
 
+  it("the switch is arohLook, the one helper for a layout of the look", () => {
+    const model = code(read("lib/shell/settingsArea.ts"));
+    expect(model).toMatch(/return arohLook\(b\);/);
+    expect(model).not.toMatch(/\.key\b|NEXT_PUBLIC_BRAND|data-brand/);
+  });
+
   it("no file of the area reads the brand beside settingsAreaOn", () => {
     for (const rel of [
       "lib/shell/SettingsAreaFrame.tsx",

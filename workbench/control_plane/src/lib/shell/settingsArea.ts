@@ -16,8 +16,9 @@
  * 2. **The area adds no pane and removes none.** `SETTINGS_AREA_ORDER` only
  *    orders the panes. A held admin pane that the order does not name follows
  *    the named ones, in `nav.ts` order, so it never vanishes.
- * 3. **Only an Aroh build has the area.** `settingsAreaOn()` reads the brand
- *    from `brand()`, the one helper. A Metorite build draws its pages as before.
+ * 3. **Only an Aroh build has the area.** `settingsAreaOn()` reads
+ *    `arohLook()` of `lib/brand.ts`, the one helper for a layout of the look
+ *    (AROH-10b). A Metorite build draws its pages as before.
  * 4. **The pages that left the member menu have a door here.** The Aroh
  *    member menu holds My Profile, the colour mode and Sign Out only
  *    (AROH-10d, §8.1). So "Assistant settings" and "Agents" open from a second
@@ -27,7 +28,7 @@
  *
  * Fence: `src/lib/shell/settingsArea.test.ts`.
  */
-import { brand, type Brand } from "@/lib/brand";
+import { arohLook, brand, type Brand } from "@/lib/brand";
 import type { NavPane, NavSection } from "@/lib/nav";
 import { AGENTS_LINK, ASSISTANT_LINK, type AccountLink } from "@/lib/shell/shellNav";
 
@@ -69,7 +70,7 @@ export const SETTINGS_SUB_PAGES: Readonly<Record<string, string>> = {
 
 /** Whether this build has the Settings area: an Aroh build only. */
 export function settingsAreaOn(b: Brand = brand()): boolean {
-  return b.key === "aroh";
+  return arohLook(b);
 }
 
 function within(pathname: string, href: string): boolean {
