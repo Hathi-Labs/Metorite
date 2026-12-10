@@ -1504,6 +1504,18 @@ async def _edit(call: Any, who: Any, task: str, **body: Any) -> Any:
     return got
 
 
+def _item(task: str, if_match: str | None = None, **fields: Any) -> dict[str, Any]:
+    """One item of the batch path (MCP-G28b)."""
+    return {"task_id": task, "if_match": if_match, "fields": fields}
+
+
+async def _batch(call: Any, who: Any, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """POST /projects/tasks/batch, the path of ``update_tasks``."""
+    got = await call(who, "POST", "/projects/tasks/batch", {"items": items})
+    assert got.status_code == 200, got.text
+    return got.json()
+
+
 def _edits(n: Any, run: str | None = None) -> list[Any]:
     """The edit notices, oldest first, of one run or of all runs."""
     sql = "SELECT * FROM pm_agent_run_notices WHERE kind = 'task_changed'"
@@ -1602,6 +1614,61 @@ class TestEditNotice:
             read = await _thought(call, n.s1, run)
         assert [x["body"] for x in read["notices"]] == [_words("title")]
         assert len(_edits(n, run)) == 1
+
+    async def test_a_batch_that_sets_the_same_value_writes_nothing(self, n) -> None:
+        """Task 5872. The batch path sends only the fields that moved."""
+        value = f"Batch same {uuid.uuid4()}"
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            await _batch(call, n.member, [_item(n.task, title=value)])
+            [first] = _edits(n, run)
+            await _thought(call, n.agent, run, f"Read {first.id}.")
+            got = await _batch(call, n.member, [_item(n.task, title=value)])
+        assert got["changed"] == 1, got
+        assert len(_edits(n, run)) == 1
+
+    async def test_a_batch_edit_of_two_fields_names_both(self, n) -> None:
+        async with _session(n.p) as call:
+            run = await _open(n, call)
+            await _batch(call, n.member, [_item(
+                n.task, title=f"Two {uuid.uuid4()}", description=f"Two {uuid.uuid4()}")])
+            got = await _thought(call, n.agent, run)
+        assert [x["body"] for x in got["notices"]] == [_words("title", "description")]
+
+    async def test_a_refused_batch_item_writes_nothing_and_the_changed_one_writes(
+            self, t3) -> None:
+        """A stale item is refused, as a hidden or an archived item is. Only
+        the item that changed tells its run."""
+        n = t3
+        async with _session(n.p) as call:
+            run = await _open_on(n, call, n.task)
+            run2 = await _open_on(n, call, n.task2)
+            got = await _batch(call, n.member, [
+                _item(n.task, description=f"Real {uuid.uuid4()}"),
+                _item(n.task2, if_match="2000-01-01T00:00:00+00:00",
+                      title=f"Stale {uuid.uuid4()}")])
+            read = await _thought(call, n.agent, run)
+            read2 = await _thought(call, n.agent, run2)
+        assert [r["ok"] for r in got["results"]] == [True, False], got
+        assert got["results"][1]["error"] == "stale", got
+        assert [x["body"] for x in read["notices"]] == [_words("description")]
+        assert read2["notices"] == []
+        assert _edits(n, run2) == []
+
+    async def test_a_failed_batch_item_writes_nothing(self, t3) -> None:
+        n = t3
+        async with _session(n.p) as call:
+            run = await _open_on(n, call, n.task)
+            run2 = await _open_on(n, call, n.task2)
+            got = await _batch(call, n.member, [
+                _item(n.task, title=f"Real {uuid.uuid4()}"),
+                _item(n.task2, title=f"Bad {uuid.uuid4()}", importance=2**20)])
+            read2 = await _thought(call, n.agent, run2)
+        assert [r["ok"] for r in got["results"]] == [True, False], got
+        assert got["results"][1]["error"] == "invalid", got
+        assert [x.body for x in _edits(n, run)] == [_words("title")]
+        assert read2["notices"] == []
+        assert _edits(n, run2) == []
 
     async def test_an_edit_of_a_task_with_no_open_run_writes_nothing(self, n) -> None:
         async with _session(n.p) as call:
