@@ -41,7 +41,7 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Task 5896 (CRM-FORMS slice WF-2c) is built (2026-12-11, in review, no migration, dark behind `CRM_MODULES_ORGS`).** A web form can send its answers to a module of the company. See "WF-2c build notes" under CRM-M10.
 
-**Task 2734 (CRM-FORMS slice CRX-1a) is built (2026-12-10, in review, no migration, dark behind `CRM_MODULES_ORGS`).** A CRM admin makes a module of the company, and each CRM member reads and writes its records. It is server only. See "Modules, the build rows" and "CRX-1a build notes" under CRM-M10.
+**Task 2734 (CRM-FORMS slice CRX-1a) is merged (PR 4329, no migration, dark behind `CRM_MODULES_ORGS`).** A CRM admin makes a module of the company, and each CRM member reads and writes its records. It is server only. See "Modules, the build rows" and "CRX-1a build notes" under CRM-M10.
 
 **Tasks 5894 and 5895 (CRM-FORMS slices WF-2a and WF-2b) are merged (2026-12-10, PR 4272, migration 685). They follow `CRM_FORMS_ORGS`, which is on for each organization (D266).** A CRM admin changes where the answers of a live form go. One dropdown question of a form can pick the pipeline, the stage and the owner of each answer. See "WF-2a and WF-2b build notes" under CRM-M10.
 
@@ -1933,7 +1933,7 @@ A see-through page shows the website of the customer. The server cannot see that
 
 #### CRX-1a build notes (task 2734, 2026-12-10)
 
-**Status: BUILT 2026-12-10, in review, no migration, dark behind `CRM_MODULES_ORGS`.** It is server only. The code is `routes/crm/own_modules.py` and `packages_store.add_org_object`.
+**Status: MERGED (PR 4329), no migration, dark behind `CRM_MODULES_ORGS`.** It is server only. The code is `routes/crm/own_modules.py` and `packages_store.add_org_object`.
 
 | Route | Who | Answer |
 |---|---|---|
@@ -2498,7 +2498,7 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-6a | 5905 | 1 | HIGH | Build a form by talking: the open form follows the chat, and a draft needs no card |
 | WF-2a | 5894 | 2 | HIGH | A live form changes where answers go. MERGED 2026-12-10 (PR 4272) |
 | WF-2b | 5895 | 2 | HIGH | "Depends on an answer". MERGED 2026-12-10 (PR 4272) |
-| CRX-1a | 2734 | 2 | HIGH | The module store. BUILT 2026-12-10, in review. See "Modules, the build rows" |
+| CRX-1a | 2734 | 2 | HIGH | The module store. MERGED (PR 4329). See "Modules, the build rows" |
 | CRX-1b | 2734 | 2 | STANDARD | Modules on the screen and in the chat. See "Modules, the build rows" |
 | WF-2c | 5896 | 2 | HIGH | Every module is a destination. BUILT 2026-12-11, in review. See "WF-2c build notes" |
 | WF-2d | 5897 | 2 | HIGH | A new module from a form. See "Modules, the build rows" |
