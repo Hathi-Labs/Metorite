@@ -2001,6 +2001,7 @@ Fences: `test_crm_own_modules.py` and `test_crm_own_modules_r8.py` (R8).
 9. **The picker.** An org with no module sees the two buttons of before. With a module, it is one list: Lead, Deal, and then "Your modules". A pick maps each question that it can.
 10. **A module has no pipeline**, so the pipeline lists and "Depends on an answer" hide.
 11. **The link.** Results opens the record at `/crm?tab=module&module=<m>&mrec=<m>:<id>`.
+12. **The text of a visitor.** A visitor types the values of a record that a form makes. So the chat reads each value of a module of the company inside « », as data (FX-62).
 
 Fences: `test_crm_form_module.py`, `test_crm_form_module_r8.py` (R8), `test_crm_form_module_tools.py` and `components/forms/place.test.tsx`.
 
