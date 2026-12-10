@@ -772,14 +772,15 @@ def test_prod_seeds_nothing_and_names_only_the_decided_people():
     """Ishaan, answer 145bd028: no demo seed on production. Ishaan decided the
     first org in chat on 2026-12-02 (task 4927): Dewin (dewin.in), with
     ishaan.pilar@dewin.in as its owner and vijay.v@dewin.in as an admin. No
-    other address may appear in the production settings."""
+    other address may appear in the production settings, except the Gmail
+    test list: Ishaan named sharat@dewin.in on 2026-12-10 (task 5935)."""
     env = _prod_env()
     assert env["AROH_SEED"] == "none"
     assert env["AROH_DEMO_EMAIL"] == "ishaan.pilar@dewin.in"
     assert env["AROH_ORG_ADMINS"] == "vijay.v@dewin.in"
     assert env["AROH_ORG_NAME"] == "Dewin" and env["AROH_ORG_DOMAIN"] == "dewin.in"
     body = _read(GCP / "gcp.prod.conf").split("# Fence:")[1]
-    assert set(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", body)) == {"ishaan.pilar@dewin.in", "vijay.v@dewin.in"}
+    assert set(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", body)) == {"ishaan.pilar@dewin.in", "vijay.v@dewin.in", "sharat@dewin.in"}
     render = _read(GCP / "render_env.sh")
     # The dev_up.sh default applies to the demo seed only.
     assert 'if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi' in render
@@ -1283,11 +1284,15 @@ def test_gmail_connect_members_refuses_a_bad_address(value: str):
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
-@pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
-def test_gmail_connect_list_is_none_in_the_metadata_by_default(tmp_path: Path, conf: str):
-    """Neither settings file names a member, and an exported
-    AROH_GMAIL_CONNECT_MEMBERS never reaches the metadata. The key is always
-    written, so `none` clears an old list (add-metadata removes no key)."""
+@pytest.mark.parametrize(("conf", "key"), [
+    ("gcp.prod.conf", "aroh-gmail-connect-members=sharat@dewin.in"),
+    ("gcp.conf", "aroh-gmail-connect-members=none"),
+])
+def test_gmail_connect_list_reaches_the_metadata_only_from_the_conf(tmp_path: Path, conf: str, key: str):
+    """The test stack names no member, so its key is `none`. Production names
+    the list of task 5935. An exported AROH_GMAIL_CONNECT_MEMBERS never
+    reaches the metadata. The key is always written, so `none` clears an old
+    list (add-metadata removes no key)."""
     bin_dir = _fake_gcloud(tmp_path)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
            "AROH_GMAIL_CONNECT_MEMBERS": "someone@evil.example"}
@@ -1295,7 +1300,7 @@ def test_gmail_connect_list_is_none_in_the_metadata_by_default(tmp_path: Path, c
                        encoding="utf-8", env=env, timeout=60)
     assert r.returncode == 0, r.stderr
     out = r.stdout.replace("\\,", ",").replace(r"\;", ";")  # printf %q escapes both
-    assert "aroh-gmail-connect-members=none" in out
+    assert key in out
     assert "evil.example" not in out
 
 
