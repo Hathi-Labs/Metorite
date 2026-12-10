@@ -951,11 +951,11 @@ def test_a_chat_of_a_thousand_files_never_holds_a_connection_for_long(
     assert gone.status_code == 204, gone.text
     assert hashed_inside and not any(hashed_inside), "the hashes hold a connection"
     [move] = [said for _t, said in clock.done if any("DELETE FROM chat_session" in q for q in said)]
-    assert len(move) <= 40, f"the move runs {len(move)} statements"
-    # A batch is 50 files, with about eight statements each.
-    assert max(len(said) for _t, said in clock.done) <= 500
-    assert max(t for t, _said in clock.done) < 10, "one transaction held a connection too long"
-    assert took < 60, took
+    assert len(move) <= 25, f"the move runs {len(move)} statements"
+    # A batch is 50 files, with three statements each.
+    assert max(len(said) for _t, said in clock.done) <= 200
+    assert max(t for t, _said in clock.done) < 5, "one transaction held a connection too long"
+    assert took < 30, took
     assert not folder.exists()
     kept = _registry(graph_as_app, a, sid)
     assert len(kept) == 1000 and _orphans(graph_as_app, a, sid) == 0
