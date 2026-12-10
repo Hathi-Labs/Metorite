@@ -83,7 +83,9 @@ from tests.unit.test_mcp_edge_writes import (  # noqa: F401 — fixtures
     ISSUER,
     KEY,
     ORG,
+    S_DOING,
     TASK,
+    V1,
     VIA,
     _call,
     _rpc,
@@ -500,3 +502,146 @@ class TestTheMintOfAGivenKey:
     def test_a_given_key_of_another_shape_cannot_mint(self, bad):
         with pytest.raises(ValueError):
             agent_signing.mint_mcp_session_for(KEY, CONN, bad)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Task 2474 (spec §12.5b): the tool-list hint after a release
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# The mutations (R7), each red here. ``T`` is ``agent_edge/tools.py``.
+#
+# * H1. ``M`` ``_initialize``: leave the fingerprint out of the id.
+#   ``test_h1_initialize_carries_the_fingerprint_and_a_match_gets_no_hint``.
+# * H2. ``M`` ``_tools_changed``: return True for any id.
+#   ``test_h1_...`` and ``test_h3_an_id_with_no_fingerprint_gets_no_hint``.
+# * H3. ``T`` ``call``: add the hint to every tool.
+#   ``test_h2_an_older_fingerprint_gets_the_hint_in_my_work_and_whoami_only``.
+# * H4. ``M`` ``_tools_changed``: read no flag.
+#   ``test_h4_with_the_flag_off_no_hint_and_the_id_still_verifies``.
+# * H5. ``T`` ``tools_fingerprint``: hash the names only.
+#   ``test_h5_the_fingerprint_is_stable_and_follows_the_list``.
+
+#: A fingerprint that no release has: the list of an older release.
+OLD_FINGERPRINT = "0" * 12
+
+
+@pytest.fixture
+def hint_on(edge, monkeypatch):  # noqa: F811 — a fixture
+    """The sessions flag and the hint flag on, and the answers of
+    ``/auth/me`` and of the task list."""
+    monkeypatch.setattr(get_settings(), "agent_mcp_sessions_enabled", True)
+    monkeypatch.setattr(get_settings(), "agent_mcp_tools_hint_enabled", True)
+    edge.gateway.answers[("GET", tools.ME_ROUTE)] = (200, {"email": "m@x.test"})
+    # `my_work` reads the member's task list. Each other read of it fails
+    # soft on the 404 of the fake gateway.
+    edge.gateway.answers[("GET", tools.LIST_TASKS_ROUTE)] = (200, {"rows": []})
+    return edge
+
+
+def _hinted(result: dict[str, Any]) -> bool:
+    texts = [part.get("text") for part in result.get("content", [])]
+    marked = (result.get("_meta") or {}).get(tools.TOOLS_CHANGED_META_KEY) is True
+    assert (tools.TEXT_TOOLS_CHANGED in texts) == marked, result
+    return marked
+
+
+async def _result_of(name: str, arguments: dict[str, Any], sid: str | None) -> dict[str, Any]:
+    r = await _send(_call(name, arguments), session=sid)
+    assert r.status_code == 200, r.text
+    return r.json()["result"]
+
+
+class TestTheToolsHint:
+
+    def test_the_flag_defaults_off(self) -> None:
+        from acb_common.settings import Settings
+
+        assert Settings.model_fields["agent_mcp_tools_hint_enabled"].default is False
+        assert agent_oauth.mcp_tools_hint_enabled() is False
+
+    def test_the_capability_stays_list_changed_false(self) -> None:
+        """The edge cannot push ``notifications/tools/list_changed``."""
+        assert mcp.CAPABILITIES["tools"] == {"listChanged": False}
+
+    def test_h5_the_fingerprint_is_stable_and_follows_the_list(self) -> None:
+        import dataclasses
+
+        now = list(tools.TOOLS.values())
+        assert tools.tools_fingerprint(now) == tools.TOOLS_FINGERPRINT
+        assert tools.tools_fingerprint(reversed(now)) == tools.TOOLS_FINGERPRINT
+        assert len(tools.TOOLS_FINGERPRINT) == tools.TOOLS_FINGERPRINT_CHARS
+        added = [*now, dataclasses.replace(tools.WHOAMI, name="a_new_tool")]
+        assert tools.tools_fingerprint(added) != tools.TOOLS_FINGERPRINT
+        changed = [dataclasses.replace(t, input_schema={
+            **t.input_schema, "properties": {"x": {"type": "string"}}})
+            if t.name == "whoami" else t for t in now]
+        assert tools.tools_fingerprint(changed) != tools.TOOLS_FINGERPRINT
+        # A description is not in the fingerprint.
+        reworded = [dataclasses.replace(t, description="other") for t in now]
+        assert tools.tools_fingerprint(reworded) == tools.TOOLS_FINGERPRINT
+
+    async def test_h1_initialize_carries_the_fingerprint_and_a_match_gets_no_hint(
+            self, hint_on):
+        sid = await _initialize()
+        assert sid.endswith("." + tools.TOOLS_FINGERPRINT)
+        assert agent_signing.read_mcp_session(sid.rsplit(".", 1)[0], CONN, [KEY])
+        for name in ("whoami", "my_work"):
+            result = await _result_of(name, {}, sid)
+            assert result["isError"] is False, result
+            assert not _hinted(result)
+            assert "_meta" not in result and len(result["content"]) == 1
+
+    async def test_h2_an_older_fingerprint_gets_the_hint_in_my_work_and_whoami_only(
+            self, hint_on):
+        sid = f"{agent_signing.mint_mcp_session(KEY, CONN)}.{OLD_FINGERPRINT}"
+        for name in ("whoami", "my_work"):
+            result = await _result_of(name, {}, sid)
+            assert result["isError"] is False, result
+            assert _hinted(result)
+            # The JSON block and the structured result do not change.
+            assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+            assert result["content"][-1] == {"type": "text", "text": tools.TEXT_TOOLS_CHANGED}
+        other = await _result_of("set_task_status", {
+            "task_id": TASK, "status_id": S_DOING, "expected_version": V1}, sid)
+        assert other["isError"] is False, other
+        assert not _hinted(other) and "_meta" not in other
+        failed = await _result_of("get_task", {"task_id": TASK}, sid)
+        assert not _hinted(failed) and "_meta" not in failed
+        # The session key still reaches the gateway.
+        key = agent_signing.read_mcp_session(sid.rsplit(".", 1)[0], CONN, [KEY])
+        assert all(q.headers.get("x-agent-session") == key for q in hint_on.gateway.requests)
+
+    async def test_h3_an_id_with_no_fingerprint_gets_no_hint(self, hint_on):
+        """An id of before task 2474 still works, and reads as "unknown"."""
+        sid = agent_signing.mint_mcp_session(KEY, CONN)
+        for name in ("whoami", "my_work"):
+            result = await _result_of(name, {}, sid)
+            assert result["isError"] is False, result
+            assert not _hinted(result) and "_meta" not in result
+        assert hint_on.gateway.requests
+        assert all("x-agent-session" in q.headers for q in hint_on.gateway.requests)
+
+    async def test_no_session_id_gets_no_hint(self, hint_on):
+        result = await _result_of("whoami", {}, None)
+        assert result["isError"] is False and not _hinted(result)
+
+    async def test_h4_with_the_flag_off_no_hint_and_the_id_still_verifies(
+            self, hint_on, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_tools_hint_enabled", False)
+        sid = await _initialize()
+        assert sid.count(".") == 2, "off, the id is the id of before"
+        old = f"{agent_signing.mint_mcp_session(KEY, CONN)}.{OLD_FINGERPRINT}"
+        for name in ("whoami", "my_work"):
+            result = await _result_of(name, {}, old)
+            assert result["isError"] is False, result
+            assert not _hinted(result) and "_meta" not in result
+        assert all("x-agent-session" in q.headers for q in hint_on.gateway.requests)
+
+    async def test_the_fingerprint_part_never_makes_a_bad_id_good(self, hint_on):
+        for bad in (f"{agent_signing.mint_mcp_session(KEY, OTHER_CONN)}.{OLD_FINGERPRINT}",
+                    f"{agent_signing.mint_mcp_session(KEY, CONN)}.{'A' * 12}",
+                    f"{agent_signing.mint_mcp_session(KEY, CONN)}.{'0' * 11}",
+                    f"s1.x.{OLD_FINGERPRINT}"):
+            r = await _send(_call("whoami", {}), session=bad)
+            assert r.status_code == 404, (bad, r.text)
+        assert hint_on.gateway.requests == []

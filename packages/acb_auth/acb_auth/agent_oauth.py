@@ -621,6 +621,17 @@ def mcp_2026_enabled() -> bool:
     return bool(get_settings().agent_mcp_2026_enabled)
 
 
+def mcp_tools_hint_enabled() -> bool:
+    """True when ``agent_mcp_tools_hint_enabled`` is on (task 2474, spec
+    §12.5b).
+
+    The ONE reader of the flag of the tool-list hint. Only the edge reads
+    it. While it is false, ``initialize`` mints the ``Mcp-Session-Id`` of
+    before, with no fingerprint, and no tool result gets the hint.
+    """
+    return bool(get_settings().agent_mcp_tools_hint_enabled)
+
+
 def box_tokens_enabled() -> bool:
     """True when ``agent_box_tokens_enabled`` is on (EA-19b, spec §10.9).
 
@@ -2775,6 +2786,7 @@ __all__ = [
     "issuer",
     "mcp_2026_enabled",
     "mcp_sessions_enabled",
+    "mcp_tools_hint_enabled",
     "mint_scope",
     "name_kinds_open",
     "org_allowed",

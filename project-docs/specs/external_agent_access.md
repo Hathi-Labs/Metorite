@@ -4,6 +4,8 @@
 
 **Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). Updated 2026-12-04 (task 5120: the Claude Code command uses `--scope project` and a name for each organization, §17.1). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
 
+**Task 2474 is BUILT 2026-12-10 and not merged (branch `t2474-tools-list-changed`). It ships dark behind `agent_mcp_tools_hint_enabled`.** The edge cannot push `notifications/tools/list_changed`, so `my_work` and `whoami` tell an older session to reconnect (§12.5b).
+
 **PR 4142 (`fe25b5aad0`) merged MCP-G28b (task 2541) on 2026-12-09. It needs no flag.** The owner approved the six decisions of the batch path on 2026-12-09 (answer `1249b59e`). `update_tasks` now sends its whole call as one signed write to `POST /projects/tasks/batch`, and an item changes only the seven plain fields (§9.2). The fence is `tests/unit/test_mcp_batch_path_r8.py`. PR 4181 keeps the SW-16b write fence on this path, and task 5872 adds the EOS-4 edit notice.
 
 **MCP-G24c (task 2861) is BUILT 2026-12-09 and not merged (branch `mcp-g24c-one-manifest-mt-16bfad03`). It needs no flag.** The Projects chat manifest and the door table are one tuple in `acb_common/app_manifests/projects.py`, and the exception of D208.2 has ended (§19.16).
@@ -2533,6 +2535,28 @@ While the flag is off, `yours` is false in every row. Fences: `test_mcp_edge_con
 - `tests/unit/test_mcp_edge_session.py`, extended: both carriers, their order, the mismatch and no carrier.
 - `tests/unit/test_mcp_edge_signing.py`: the signed header holds the key of each carrier.
 - `tests/unit/test_agent_run_exclusive.py`, R8: two 2026-07-28 sessions of one connection keep their own runs.
+
+### 12.5b A new tool after a release (task 2474, 2026-12-10)
+
+**BUILT 2026-12-10 on branch `t2474-tools-list-changed`, not merged. It ships dark behind `agent_mcp_tools_hint_enabled` (default off).**
+
+**The problem (found 2026-11-09).** A Claude Code session that connected before the 2026-11-08 release could not see `add_task_link`, `get_plan` or `update_comment`. Production served them, and a new session saw them at once. So a client keeps the tool list that it read at connect.
+
+**The transport cannot push.** The MCP way is `notifications/tools/list_changed`. The edge answers each `POST /mcp` with one JSON body, and it serves no GET stream (§9.6). So no channel exists that can carry a notice to an open session. `initialize` keeps `tools: {listChanged: false}`, because a server that declares `true` promises a notice that it cannot send.
+
+**The hint replaces the notice.** One edge setting, `agent_mcp_tools_hint_enabled`, default off, gates it. It also needs `agent_mcp_sessions_enabled` (§12.5).
+
+- **The fingerprint.** `tools.TOOLS_FINGERPRINT` is 12 hex characters of the SHA-256 of each tool name and its static input schema, sorted by name. It reads the full list, never the view of one caller. So a scope or a flag does not change it, and a release that adds, removes or changes a tool does.
+- **The id.** With the flag on, `initialize` adds the fingerprint to the `Mcp-Session-Id` as one more part: `s1.<key>.<hex HMAC>.<fingerprint>`. The HMAC does not cover that part. The part only shows or hides the hint of its own session, so it is no authority. So `agent_signing` and the digest of branch 0 do not change.
+- **The read.** Check 7b verifies the id without the part, as before. An id with no part is "unknown" and gets no hint. So an id from before this slice keeps working. A part of another shape makes the id fail, with the 404 of §12.5.
+- **The result.** The part can differ from the fingerprint of the running edge. Then `my_work` and `whoami` add one text block after the JSON block, `tools.TEXT_TOOLS_CHANGED`. It tells the agent that the list changed, and to reconnect. The `_meta` of the result also gets `com.metorite/toolsChanged: true`. `structuredContent` does not change. No other tool changes, and an error result does not change.
+- **The first release.** An id carries a part only after the flag is on. So the hint first shows for a release after the flip, not for the release that flips it.
+
+**A client of 2026-07-28 needs no hint.** It reads no `Mcp-Session-Id`, so it gets no hint. The result of its `tools/list` carries `ttlMs` 60,000 (`mcp.LIST_TTL_MS`, §5.3a P6). A client that keeps that freshness hint reads the list again within one minute, and so sees a new tool.
+
+**The user step.** `docs/external_agents_connect.md`, "After a Metorite release", tells a user to reconnect after a release.
+
+**Fence.** `tests/unit/test_mcp_edge_session.py` `TestTheToolsHint`. A match gets no hint. An older fingerprint gets it in `my_work` and `whoami` only. An id with no part gets none, and the flag off gives none. A bad part is 404, and the fingerprint follows the list.
 
 ### 12.6 Stranded runs (SW-10a)
 
