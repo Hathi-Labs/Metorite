@@ -154,7 +154,10 @@ async def run_org(org: str, *, apply: bool, max_mails: int,
             got = await run_mailbox(org, aid, apply=apply, max_mails=left,
                                     fetch=fetch, keep=_keeper(backup))
         except Exception as exc:  # noqa: BLE001 - one mailbox, never the run
-            lines.append(f"{aid} org={org} error={type(exc).__name__} skipped=1")
+            # The cause goes on the line, and the run ends with code 3, so a
+            # skip is never read as a clean run (re-review P2, 2026-12-10).
+            lines.append(f"{aid} org={org} error={type(exc).__name__} "
+                         f"skipped=1 cause={str(exc)[:200]!r}")
             continue
         left = max(0, left - got["read"])
         lines.append(f"{aid} org={org} " + " ".join(
@@ -191,6 +194,10 @@ def main(argv: list[str] | None = None) -> int:
         print(line, flush=True)
     mode = "APPLY" if args.apply else "DRY RUN (nothing read or written, send --apply)"
     print(f"{mode}: mailboxes={got['mailboxes']}")
+    skipped = sum(" skipped=1 " in line for line in got["lines"])
+    if skipped:
+        print(f"SKIPPED: {skipped} mailbox(es), see their error lines; run again")
+        return 3
     return 0
 
 

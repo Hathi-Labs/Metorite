@@ -1336,8 +1336,10 @@ def _fetch_planned(
 _THREAD_ITEMS = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)])"
 
 
-#: SELECT response codes that mean "not now" (RFC 5530), not "gone".
-_TRANSIENT_SELECT = ("[UNAVAILABLE]", "[INUSE]", "[LIMIT]", "[SERVERBUG]", "[CONTACTADMIN]")
+#: SELECT response codes that mean "not now" (RFC 5530). Any other refusal,
+#: such as [LIMIT] or [CONTACTADMIN], can last, so the folder is skipped as
+#: before, and one folder never stops its mailbox for good (re-review P2).
+_TRANSIENT_SELECT = ("[UNAVAILABLE]", "[INUSE]")
 
 
 def _fetch_thread_headers(
@@ -1359,7 +1361,7 @@ def _fetch_thread_headers(
                 x.decode("ascii", "replace") if isinstance(x, bytes) else str(x)
                 for x in (answer or [])).upper()
             if any(code in said for code in _TRANSIENT_SELECT):
-                raise RuntimeError(f"IMAP SELECT of a folder answered {status}: {said[:80]}")
+                raise RuntimeError(f"IMAP SELECT of folder {box!r} answered {status}: {said[:80]}")
             continue
         typ, data = imap.uid("FETCH", ",".join(uids), _THREAD_ITEMS)
         if typ != "OK":

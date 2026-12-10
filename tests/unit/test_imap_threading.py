@@ -313,6 +313,11 @@ async def test_one_mailbox_that_fails_does_not_stop_the_others(
     monkeypatch.setattr(mod, "run_mailbox", _run_mailbox)
     out = await mod.run_org(ORG, apply=True, max_mails=10)
     assert seen == ["a1", "a2"]
-    assert "error=MailboxUnreachable skipped=1" in out["lines"][0]
+    assert "error=MailboxUnreachable skipped=1 cause='login refused'" in out["lines"][0]
     assert "read=3" in out["lines"][1]
+
+
+def test_a_lasting_refusal_code_skips_the_folder() -> None:
+    """[LIMIT] can last. Mutation: add it to ``_TRANSIENT_SELECT`` -> red."""
+    assert _fetch_thread_headers(_RefusingImap(b"[LIMIT] too many"), {"Shared": {"7": "7"}}) == {}
 
