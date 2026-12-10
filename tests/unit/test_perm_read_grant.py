@@ -487,7 +487,7 @@ def mail_run(monkeypatch):
                 ).install(monkeypatch)
     seen: dict[str, Any] = {}
 
-    def _briefs(servers, attached, tools, reasons=None, models=None):
+    def _briefs(servers, attached, tools, reasons=None, models=None, since=None):
         seen["briefs"] = {"attached": list(attached or []), "reasons": dict(reasons or {})}
 
     async def _count(org, reasons):
