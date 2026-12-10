@@ -4,8 +4,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { LOGO_FAILED, makeLogo, uploadLogo } from "@/lib/studio/logoApi";
-import LogoMenu, { LOGO_BUSY, logoAsk } from "./LogoMenu";
+import { LOGO_FAILED, LOGO_PENDING, LOGO_PENDING_CODE, makeLogo, uploadLogo } from "@/lib/studio/logoApi";
+import LogoMenu, { LOGO_BUSY, LOGO_PENDING_LIMIT_MS, logoAsk } from "./LogoMenu";
 
 // The bodies that `routes/studio/logo.py` really sends (PR 4187 review P1-1). The gateway test
 // `test_the_credit_words_are_the_words_that_the_menu_test_draws` holds these two sentences equal
@@ -115,5 +115,26 @@ describe("a replace asks first (PR 4187 review P1-2)", () => {
     expect(LOGO_BUSY).toEqual({ make: "Making the logo…", upload: "Uploading the logo…" });
     expect(src).toMatch(/role="status" data-logo-busy[^>]*>\s*<Icon name="Loader2"[^>]*animate-spin/);
     expect(src).toContain("{LOGO_BUSY[busy]}");
+  });
+});
+
+describe("a logo that is still on its way (PR 4187 re-review)", () => {
+  const src = readFileSync(new URL("./LogoMenu.tsx", import.meta.url), "utf8");
+
+  it("reads the logo_pending answer of the BFF as pending, never as a failure", async () => {
+    const out = await makeLogo(PKG, "", routeRefusal(504, LOGO_PENDING_CODE, "any text"));
+    expect(out).toEqual({ ok: false, pending: true, message: LOGO_PENDING });
+    expect(LOGO_PENDING).toBe("Still making the logo. It shows here when it is ready.");
+    expect(LOGO_PENDING).not.toContain("could not be made");
+  });
+
+  // Mutation: show result.message as a problem for a pending answer -> red.
+  it("waits for the draft poll to bring a new stamp, and then for no more than its limit", () => {
+    expect(src).toContain("else if (result.pending) setWaiting({ from: before });");
+    expect(src).toContain("const pending = waiting !== null && waiting.from === stamp;");
+    expect(src).toMatch(/role="status" data-logo-pending[\s\S]*?animate-spin[\s\S]*?\{LOGO_PENDING\}/);
+    expect(src).toContain("disabled={busy !== null || pending}");
+    // Longer than the gateway bound (750 s) and the abort of the BFF (780 s).
+    expect(LOGO_PENDING_LIMIT_MS).toBeGreaterThan(780_000);
   });
 });

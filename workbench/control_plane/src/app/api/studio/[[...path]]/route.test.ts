@@ -37,6 +37,7 @@ vi.mock("@/lib/gateway", async (importActual) => ({
 }));
 
 import { DELETE, GET, PATCH, POST, PUT } from "./route";
+import { LOGO_PENDING, LOGO_PENDING_CODE } from "@/lib/studio/logoApi";
 
 const ctx = (path?: string[]) => ({ params: Promise.resolve({ path }) });
 const req = (url: string, init?: ConstructorParameters<typeof NextRequest>[1]) => new NextRequest(url, init);
@@ -524,6 +525,22 @@ describe("the logo of an app (STU-LOGO)", () => {
     reply = () => new Response(new Uint8Array([1]), { status: 200, headers: { "Content-Type": "image/png" } });
     const res = await GET(req("http://x/api/studio/skills"), ctx(["skills"]));
     expect(res.headers.get("Content-Type")).toMatch(/json/);
+  });
+  // PR 4187 re-review: Node's fetch stops at 300 s with no headers, and the gateway still makes the logo.
+  it("answers logo_pending when the fetch of a logo POST gives up after it was sent", async () => {
+    reply = () => { throw new TypeError("fetch failed", { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } }); };
+    const res = await POST(req("http://x/api/studio/packages/p/logo", { method: "POST", body: "{}" }), ctx(["packages", "p", "logo"]));
+    expect(res.status).toBe(504);
+    expect(await res.json()).toEqual({ detail: { code: LOGO_PENDING_CODE, message: LOGO_PENDING } });
+  });
+  it("keeps the plain failure for a logo POST that never reached the gateway, and for any other call", async () => {
+    reply = () => { throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }); };
+    const refused = await POST(req("http://x/api/studio/packages/p/logo", { method: "POST", body: "{}" }), ctx(["packages", "p", "logo"]));
+    expect(refused.status).toBe(502);
+    expect(await refused.json()).not.toHaveProperty("detail");
+    reply = () => { throw new TypeError("fetch failed", { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } }); };
+    const other = await POST(req("http://x/api/studio/packages/p/draft", { method: "POST", body: "{}" }), ctx(["packages", "p", "draft"]));
+    expect(other.status).toBe(502);
   });
   it("waits longer for the picture of a logo than for any other call", () => {
     const src = readFileSync(new URL("./route.ts", import.meta.url), "utf8");

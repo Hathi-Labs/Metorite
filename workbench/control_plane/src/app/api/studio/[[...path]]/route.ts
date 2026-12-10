@@ -44,6 +44,7 @@ import {
   STUDIO_VIEW_HEADER,
 } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import { LOGO_PENDING, LOGO_PENDING_CODE } from "@/lib/studio/logoApi";
 
 export const dynamic = "force-dynamic";
 
@@ -62,6 +63,20 @@ function buildUpstreamUrl(path: string[], req: NextRequest): string {
  */
 function isLogoPath(path: string[]): boolean {
   return path.length === 3 && path[0] === "packages" && path[2] === "logo";
+}
+
+/** The codes of a fetch that never reached the gateway, so no picture can be on its way. */
+const NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+
+/**
+ * STU-LOGO (PR 4187 re-review). True when a failed logo POST can still run on the gateway. The
+ * fetch of Node stops at 300 s with no headers (undici), and the gateway goes on to make, bill and
+ * keep the logo. Only a fetch that never reached the gateway is a plain failure.
+ */
+function logoMayStillRun(err: unknown): boolean {
+  const cause = (err as { cause?: { code?: unknown } } | null)?.cause;
+  const code = cause?.code ?? (err as { code?: unknown } | null)?.code;
+  return !(typeof code === "string" && NOT_SENT.has(code));
 }
 
 /**
@@ -103,6 +118,7 @@ async function forward(
   const refused = refuseUnsafePath(path);
   if (refused) return refused;
   const upstream = buildUpstreamUrl(path, req);
+  let sent = false;
   try {
     const init: RequestInit = {
       method,
@@ -120,8 +136,9 @@ async function forward(
       // The picture of a logo can take up to 750 s: the gateway waits longer than the worst case of the
       // Console (`console_resolve.IMAGES_TIMEOUT_SECONDS`). A shorter abort here would show a failure for
       // a logo that the gateway then bills and keeps. `test_studio_logo.py` holds the order of the bounds.
-      // ⚠️ The fetch of Node also stops at 300 s with no headers (the undici default). Past that, the menu
-      // shows a failure, the gateway still keeps the logo, and its busy slot refuses a second generate.
+      // ⚠️ The fetch of Node also stops at 300 s with no headers (the undici default). Past that, the
+      // catch below answers `logo_pending`, the menu says that the logo is still on its way, and the
+      // draft poll shows it. The busy slot of the gateway refuses a second generate meanwhile.
       signal: AbortSignal.timeout(method === "POST" && isLogoPath(path) ? 780_000 : 60_000),
     };
     if (method === "PUT" && isLogoPath(path)) {
@@ -145,6 +162,7 @@ async function forward(
     // A refused connect and a stale keep-alive socket are retried inside
     // `gatewayFetch` (H-194). Do not add a second retry here: it would
     // double the wait and could replay a write.
+    sent = true;
     const res = await gatewayFetch(upstream, init);
     if (res.status === 204) {
       return new NextResponse(null, { status: 204 });
@@ -180,6 +198,9 @@ async function forward(
     if (wait) answer.headers.set("Retry-After", wait);
     return answer;
   } catch (err) {
+    if (sent && method === "POST" && isLogoPath(path) && logoMayStillRun(err)) {
+      return NextResponse.json({ detail: { code: LOGO_PENDING_CODE, message: LOGO_PENDING } }, { status: 504 });
+    }
     return NextResponse.json({ error: String(err) }, { status: 502 });
   }
 }
