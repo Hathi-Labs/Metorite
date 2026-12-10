@@ -522,5 +522,5 @@ export function approveBody(code: string, form: ApproveForm): ApproveBody {
 }
 
 export function successLine(machine: string): string {
-  return `Waiting for ${machine}. The customer confirms there.`;
+  return `Waiting for ${machine}. Confirm the connection on that computer.`;
 }

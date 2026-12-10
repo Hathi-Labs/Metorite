@@ -272,7 +272,7 @@ describe("the answers of the approve", () => {
     expect(approveBody("ABCD2345", form).notice_version).toBe(CONNECTOR_NOTICE_VERSION);
   });
   it("names the machine on success", () => {
-    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. The customer confirms there.");
+    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. Confirm the connection on that computer.");
   });
 });
 

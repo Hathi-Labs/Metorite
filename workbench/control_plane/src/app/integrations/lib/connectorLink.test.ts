@@ -25,22 +25,22 @@ describe("a link row", () => {
   });
   it("waits for the customer when it needs reconnect", () => {
     const line = linkStateLine(link({ status: "needs_reconnect" }), NOW);
-    expect(line).toBe("Waiting for this computer. The customer confirms there.");
+    expect(line).toBe("Waiting for this computer. Confirm the connection on that computer.");
   });
   it("still waits inside the 10 minutes", () => {
     const r = link({
       status: "needs_reconnect",
       detail: { name: "t", transport: "link", machine: "OFFICE-PC", notice_accepted_at: "2026-12-02T11:55:00+00:00" },
     });
-    expect(linkStateLine(r, NOW)).toBe("Waiting for OFFICE-PC. The customer confirms there.");
+    expect(linkStateLine(r, NOW)).toBe("Waiting for OFFICE-PC. Confirm the connection on that computer.");
   });
   it("does not use last_sync_at for the pair-again rule", () => {
     const r = link({ status: "needs_reconnect", last_sync_at: "2026-12-02T11:00:00Z" });
-    expect(linkStateLine(r, NOW)).toBe("Waiting for this computer. The customer confirms there.");
+    expect(linkStateLine(r, NOW)).toBe("Waiting for this computer. Confirm the connection on that computer.");
   });
   it("names the machine when the row carries it", () => {
     const r = link({ status: "needs_reconnect", detail: { name: "t", transport: "link", machine: "OFFICE-PC" } });
-    expect(linkStateLine(r, NOW)).toBe("Waiting for OFFICE-PC. The customer confirms there.");
+    expect(linkStateLine(r, NOW)).toBe("Waiting for OFFICE-PC. Confirm the connection on that computer.");
   });
   it("asks to pair again after 10 minutes with no call", () => {
     const r = link({
@@ -102,7 +102,7 @@ describe("a link row", () => {
 describe("Disconnect", () => {
   it("asks first, and says the computer must connect again", () => {
     const c = disconnectCopy(link());
-    expect(c.title).toBe("Disconnect this connector?");
+    expect(c.title).toBe("Disconnect this connection?");
     expect(c.body).toMatch(/connect the computer again/i);
     expect(c.confirmLabel).toBe("Disconnect");
   });

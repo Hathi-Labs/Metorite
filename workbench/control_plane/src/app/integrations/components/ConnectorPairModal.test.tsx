@@ -237,7 +237,7 @@ describe("the link state line of a list row", () => {
 describe("the done step", () => {
   it("says who waits for the customer", () => {
     const html = renderToStaticMarkup(createElement(DoneStep, { machine: "OFFICE-PC", onClose: noop }));
-    expect(html).toContain("Waiting for OFFICE-PC. The customer confirms there.");
+    expect(html).toContain("Waiting for OFFICE-PC. Confirm the connection on that computer.");
   });
 });
 

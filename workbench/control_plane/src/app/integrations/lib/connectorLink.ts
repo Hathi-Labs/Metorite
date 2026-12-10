@@ -61,7 +61,7 @@ export function linkStateLine(row: Connection, nowMs = Date.now()): string | nul
     const since = row.detail?.notice_accepted_at;
     const then = since ? new Date(since).getTime() : Number.NaN;
     if (!Number.isNaN(then) && nowMs - then > PAIR_AGAIN_MS) return "Connect this computer again.";
-    return `Waiting for ${machine}. The customer confirms there.`;
+    return `Waiting for ${machine}. Confirm the connection on that computer.`;
   }
   if (row.status === "error" && row.last_error === "link_source_down") {
     // BC-OP-4a (§3.8.15.6): the source of the kind. The poll sends the BC

@@ -467,7 +467,7 @@ export default function ConnectorPairModal({
   rows,
   download = false,
   title = "Connect a computer",
-  description = "Approve the program that runs on the computer.",
+  description = `Approve the ${programName()} that runs on the computer.`,
   size = "md",
   intro = null,
   outro = null,
