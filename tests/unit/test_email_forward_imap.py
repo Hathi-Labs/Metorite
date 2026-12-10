@@ -23,6 +23,7 @@ import smtplib
 import ssl
 import threading
 import uuid
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from email.generator import BytesGenerator
 from types import SimpleNamespace
@@ -196,14 +197,21 @@ class _Forward:
         return msg
 
 
+def _every(msg: Any) -> Iterator[Any]:
+    """The mail and each part in it."""
+    yield msg
+    for part in msg.iter_parts() if msg.is_multipart() else ():
+        yield from _every(part)
+
+
 def _parts(msg: Any) -> list[tuple[str | None, bytes]]:
-    return [(p.get_filename(), p.get_payload(decode=True)) for p in msg.walk()
+    return [(p.get_filename(), p.get_payload(decode=True)) for p in _every(msg)
             if p.get_content_disposition() == "attachment"]
 
 
 def _words(msg: Any) -> str:
     """Every word of the mail that a person can read."""
-    return "\n".join(str(p.get_content()) for p in msg.walk()
+    return "\n".join(str(p.get_content()) for p in _every(msg)
                      if p.get_content_maintype() == "text")
 
 
@@ -260,7 +268,7 @@ async def test_a_name_of_a_stranger_breaks_no_header(monkeypatch, name) -> None:
     row.filename, h.row.subject = name, "Offer\r\nX-Evil: 1"
     await h.send()
     msg = h.mail()
-    [part] = [p for p in msg.walk() if p.get_content_disposition() == "attachment"]
+    [part] = [p for p in _every(msg) if p.get_content_disposition() == "attachment"]
     assert part.get_payload(decode=True) == PDF
     assert set(part.keys()) == {"Content-Type", "MIME-Version", "Content-Transfer-Encoding",
                                 "Content-Disposition"}
