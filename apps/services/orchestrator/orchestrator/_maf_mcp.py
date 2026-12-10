@@ -166,7 +166,11 @@ The rules:
     stop after errors in a row sees no raise. :func:`server_tool_error`
     asks the map of ``failure_log.mcp_error_code`` first. So a timeout, a
     closed or lost session, an HTTP status and a connect fault still raise,
-    and the attach path (rule 9) does not change. The text marks no session,
+    and the attach path (rule 9) does not change. Task 6024 makes two
+    exceptions (:func:`_answer_no_answer`): a read that met a 429 is busy, and
+    a write with no answer may have been done. Both texts come from
+    ``acb_common.outside_failures``. The words of a server only CHOOSE one of
+    them. The text marks no session,
     as an answer marks none, except for a ``link`` row (rule 15). Fence:
     ``tests/unit/test_mcp_tool_error_text.py``.
 14. **A listed tool loads when the model calls it** (task 3924,
@@ -901,6 +905,8 @@ _INSTRUCTIONS_KEY = "_csy6_instructions"
 #: LNK-3c: the key that holds True for the tool of a ``link`` row (rule d of
 #: ``integrations_console.md`` §3.8.7). Only the attach writes it.
 _LINK_KEY = "_lnk3c_link"
+#: Task 6024: the key of the status codes of the server (:func:`_watch_status`).
+_CODES_KEY = "_t6024_codes"
 #: Task 6023: the key that holds True for the tool of a server that attached
 #: to a run that holds the email pack (``McpServer.after_mail``). Only the
 #: attach writes it.
@@ -1735,6 +1741,8 @@ async def _connect_server(
         tool.__dict__[_READ_ONLY_KEY_KEY] = server.read_only_key is True
         # LNK-3c, rule d: each answer of a ``link`` row marks the session.
         tool.__dict__[_LINK_KEY] = guard.is_link_server(server)
+        # Task 6024: a 429 in the middle of a call. The SDK drops its status.
+        tool.__dict__[_CODES_KEY] = out.codes
         # Task 6023: the run holds the email pack, so the gate asks the card as
         # in a chat that read mail. Set before the first load.
         if server.after_mail is True:
@@ -2431,6 +2439,28 @@ def gate_allowed_this_call() -> bool:
     return _SERVER_ANSWERED.get() is not None
 
 
+#: The true outcome of one gated call, when the tool answered with text and
+#: the call gave no data (task 6024). A dict, so a copy of the context still
+#: writes the same one. Keys of :func:`note_call` only.
+_CALL_NOTE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "_mcp_call_note", default=None)
+
+
+def note_call(outcome: str, *, failure: str = "", status: int | None = None) -> None:
+    """Give the ``mcp.call`` line of the call that the gate wraps now its true
+    *outcome* (task 6024).
+
+    ``api_read`` and ``data_fetch`` answer a failure with text, so the gate
+    sees no exception, and the line said ``ok`` for an API that refused
+    (production, 2026-12-09). *failure* is a kind of ``outside_failures.KINDS``
+    or empty. *status* is a number. Any other outcome, and a call outside the
+    gate, do nothing."""
+    note = _CALL_NOTE.get()
+    if note is not None and outcome in MCP_CALL_OUTCOMES:
+        note.clear()
+        note.update(outcome=outcome, failure=failure, status=status)
+
+
 def _noting_answer(call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
     """MAF's ``call_tool``, which then says that the server answered.
 
@@ -2675,6 +2705,8 @@ _ERROR_NEXT = (
 #: The kinds of a server-side error, for the log line.
 _KIND_TOOL_ERROR = "tool_error"
 _KIND_JSON_RPC = "json_rpc_error"
+_KIND_BUSY = "http_429"
+_KIND_LOST_WRITE = "lost_write"
 
 
 @dataclass(frozen=True)
@@ -2879,23 +2911,32 @@ def server_error_text(server: str, tool: str, error: ServerToolError, *,
     words in ONE block of ``acb_skills.untrusted``, then the ``Next:`` line
     after the END line. Only the block holds the server's words. With no
     words, or on a fault of the frame, the text has no block."""
+    from acb_common.outside_failures import OutsideFailure, kind_of_words, next_step, what_happened
     from acb_common.tool_refusals import REFUSED
 
     shown_server, shown_tool = _local_name(server), _local_name(tool)
     code = f" (JSON-RPC code {error.code})" if error.code is not None else ""
     head = f"{REFUSED} The MCP tool {shown_tool} returned an error{code}."
+    after = _ERROR_NEXT
+    # Task 6024: "too many requests" asks for a wait, and not for a new
+    # argument. The words of the server only choose one of our own texts.
+    limit = kind_of_words(error.message, error.code)
+    if limit is not None:
+        failure = OutsideFailure(limit)
+        head = f"{head} {what_happened(shown_server, failure)}"
+        after = next_step(shown_server, failure)
     try:
         from acb_skills.untrusted import UntrustedFrame
 
         words = redact_server_text(error.message, held=held)
         if not words:
-            return f"{head} The server sent no text.\n{_ERROR_NEXT}"
+            return f"{head} The server sent no text.\n{after}"
         frame = UntrustedFrame.new()
         note = frame.note(_ERROR_WHAT.format(server=shown_server, tool=shown_tool))
-        return f"{head}\n{note}\n{frame.wrap(ERROR_LABEL, words)}\n{_ERROR_NEXT}"
+        return f"{head}\n{note}\n{frame.wrap(ERROR_LABEL, words)}\n{after}"
     except Exception as exc:  # the class only: no text of the server
         _log.warning("mcp.error_frame_failed", tool=shown_tool, error=type(exc).__name__)
-        return f"{head} {product_name()} could not show the words of the server.\n{_ERROR_NEXT}"
+        return f"{head} {product_name()} could not show the words of the server.\n{after}"
 
 
 def error_stop_text(tool: str, count: int) -> str:
@@ -2940,6 +2981,69 @@ def _answer_server_error(context: Any, exc: BaseException, *, server: str, remot
     return True
 
 
+def _status_codes(owner: Any) -> list[int]:
+    """The status codes that the server *owner* gave in this run, or nothing."""
+    codes = getattr(owner, "__dict__", {}).get(_CODES_KEY)
+    return codes if isinstance(codes, list) else []
+
+
+def _call_only_reads(owner: Any, remote: str) -> bool:
+    """True when the tool *remote* of the server *owner* only reads: an admin
+    says so for the key of the server (:func:`server_read_only_key`), or the
+    hints of the tool say it. A tool with no hints can write.
+
+    Task 6024: it picks the TEXT of a call that got no answer. It holds no
+    tool and shows no card. The gate decided both before the call."""
+    from acb_skills.permission_policy import mcp_needs_confirmation
+
+    meta = tool_meta(owner, remote)
+    return server_read_only_key(owner) or not mcp_needs_confirmation(
+        meta.hints if meta is not None else None)
+
+
+def _answer_no_answer(context: Any, exc: BaseException, *, server: str, remote: str,
+                      shown: str, owner: Any, codes: list[int],
+                      errors: dict[tuple[str, str], int]) -> bool:
+    """Answer *exc* with text when the call got no answer of the server (task
+    6024). False when the fault raises as before.
+
+    **A read** (:func:`_call_only_reads`) that met a 429 is ``busy``. The MCP SDK
+    drops the status of an answer in the middle of a call, and MAF then raises
+    a timeout. So *codes* holds the statuses that the server gave since this
+    call started (:func:`_watch_status`). Each other fault of a read raises.
+
+    **A write** may have been done, so its text says so and never offers it
+    again. ⚠️ *codes* says nothing about a write: calls of one step share the
+    client, so the 429 can belong to another call. The status in the chain
+    says nothing either, because MAF sends a lost call one more time after a
+    reconnect, and the reconnect can meet the 429. A fault of our own, and a
+    refusal of the guard, raise as before: no request went out.
+
+    The error counts as each other error of the tool
+    (:data:`ERROR_RETRY_MAX`)."""
+    if owner is None or _maf_signal(exc):
+        return False
+    from acb_common import failure_log
+    from acb_common.outside_failures import OutsideFailure, failure_text
+
+    if _call_only_reads(owner, remote):
+        if 429 not in codes and _http_status(exc) != 429:
+            return False
+        failure, kind = OutsideFailure("busy", status=429), _KIND_BUSY
+    elif failure_log.mcp_error_code(exc) in ("mcp_refused", "mcp_exception"):
+        return False
+    else:
+        failure, kind = OutsideFailure("timed_out", may_have_run=True), _KIND_LOST_WRITE
+    key = (server, remote)
+    errors[key] = errors.get(key, 0) + 1
+    stop = errors[key] >= ERROR_RETRY_MAX and not failure.may_have_run
+    context.result = (error_stop_text(shown, errors[key]) if stop
+                      else failure_text(_local_name(server), failure))
+    _log.warning("mcp.call_error", server=server, tool=remote, error=type(exc).__name__,
+                 kind=kind, code=failure.status, reason_chars=0)
+    return True
+
+
 async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
                                 rec: dict[str, Any], *, what: str, shown: str, server: str,
                                 remote: str, owner: Any,
@@ -2948,24 +3052,38 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
 
     A server-side error answers as text (task 3896,
     :func:`_answer_server_error`), and the ``mcp.call`` line of the gate
-    keeps ``outcome=error``. Any other fault raises as before, and MAF then
-    shows the model only "Error: Function failed.". The capture site C5
+    keeps ``outcome=error``. A write with no answer, and a read that met a 429,
+    answer with text too (:func:`_answer_no_answer`). Any other fault raises
+    as before, and MAF then shows the model only "Error: Function failed.". The capture site C5
     wraps *call_next*, so it records the failure first.
 
     LNK-3c, rule d: for a tool of a ``link`` row (:func:`server_is_link`),
     an answer and a server-side error each mark the session
-    (:func:`_mark_link_answer`). A URL row marks none, as before."""
+    (:func:`_mark_link_answer`). A URL row marks none, as before.
+
+    Task 6024: a tool that answered a failure with text gives the line its
+    true outcome (:func:`note_call`)."""
     link = server_is_link(owner)
+    note: dict[str, Any] = {}
+    token = _CALL_NOTE.set(note)
+    codes = _status_codes(owner)
+    seen = len(codes)
     try:
         await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
                               tool=shown, link=link)
     except Exception as exc:
         if not _answer_server_error(context, exc, server=server, remote=remote,
-                                    shown=shown, owner=owner, errors=errors):
+                                    shown=shown, owner=owner, errors=errors) and (
+                not _answer_no_answer(context, exc, server=server, remote=remote, shown=shown,
+                                      owner=owner, codes=codes[seen:], errors=errors)):
             raise
-        rec["outcome"] = "error"
+        rec["outcome"] = "timeout" if isinstance(exc, TimeoutError) else "error"
         if link:
             await _mark_link_answer(context, shown)
+    finally:
+        _CALL_NOTE.reset(token)
+        rec.update(note)
+
 
 #: The value that takes the place of a sensitive argument on the card.
 REDACTED = "[redacted]"
@@ -3543,8 +3661,11 @@ MCP_CALL_KINDS = ("mcp", "api")
 
 
 def log_mcp_call(*, server: str, tool: str, outcome: str, read_only: bool, ms: int,
-                 kind: str = "mcp") -> None:
-    """Log the ``mcp.call`` line. An outcome outside the closed list is a bug."""
+                 kind: str = "mcp", failure: str = "", status: int | None = None) -> None:
+    """Log the ``mcp.call`` line. An outcome outside the closed list is a bug.
+
+    Task 6024: a call that gave no data also has its *failure* (a kind of
+    ``outside_failures.KINDS``) and its *status*, when it has them."""
     if outcome not in MCP_CALL_OUTCOMES:
         outcome = "error"
     if kind not in MCP_CALL_KINDS:
@@ -3555,8 +3676,11 @@ def log_mcp_call(*, server: str, tool: str, outcome: str, read_only: bool, ms: i
         org = current_organization() if organization_bound() else ""
     except Exception:
         org = ""
+    more: dict[str, Any] = {"failure": failure} if failure else {}
+    if status is not None:
+        more["status"] = status
     _log.info("mcp.call", server=server, tool=tool, outcome=outcome, ms=ms,
-              read_only=read_only, org=org, source=source, kind=kind)
+              read_only=read_only, org=org, source=source, kind=kind, **more)
 
 
 def _make_gate_class() -> type:
@@ -3624,7 +3748,9 @@ def _make_gate_class() -> type:
                     kind = str(rec.get("kind") or "mcp")
                     log_mcp_call(server=rec.get("server", ""), tool=rec.get("tool", ""),
                                  outcome=rec["outcome"], read_only=bool(rec.get("read_only")),
-                                 ms=int((time.monotonic() - started) * 1000), kind=kind)
+                                 ms=int((time.monotonic() - started) * 1000), kind=kind,
+                                 failure=str(rec.get("failure") or ""),
+                                 status=rec.get("status"))
                     # CSY-8: the count follows the line, after the call ran.
                     await count_mcp_call(rec.get("server", ""), kind)
 
