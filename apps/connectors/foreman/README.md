@@ -42,7 +42,9 @@ The supervisor starts the agent with an argument list and never with a shell. It
 - `out.log`: the readable text of the agent. It stops at `maxLogBytes`.
 - `result.json`: the short result, with the final text, the session id, an error, a limit and a question.
 
-`foreman stop` writes a stop request file for the current turn of the job, in every state that has no final status. The supervisor of that turn sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. A supervisor that wakes late still finds its request. Foreman never signals a pid that it reads from a job record.
+`foreman stop` writes a stop request file for the current turn of the job, in every state that has no final status. The supervisor of that turn sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. A supervisor that wakes late still finds its request.
+
+Foreman never signals a pid that it reads from a job record.
 The supervisor refreshes a `heartbeat.<turn>` file. A reader works out the state in memory and never writes it. The states are:
 
 - `running`: the heartbeat is fresh.
