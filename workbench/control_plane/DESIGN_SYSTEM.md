@@ -71,8 +71,9 @@ and accent tokens, Geist Sans, the corners, the shadows and the gradients. A
 Metorite build has no such attribute, so it matches no rule of the block. A
 member's accent and colour mode still win.
 
-A brand colour appears only between the `BRAND-LAYER` markers. The fence is
-`src/lib/brandLayer.test.ts`, and `brand/README.md` lists the slots.
+A brand colour appears only between the `BRAND-LAYER` markers, and in the
+`AROH_LOOK` mirror of `src/lib/theme/themes.ts` that only the tests read. The
+fence is `src/lib/brandLayer.test.ts`, and `brand/README.md` lists the slots.
 
 The browser keeps the mode, density and accent of a member for each signed-in
 account (`src/lib/theme/scope.ts`). An account switch does not carry them across.
