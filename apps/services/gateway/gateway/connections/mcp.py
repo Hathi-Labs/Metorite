@@ -1801,6 +1801,185 @@ async def link_stale_meta(org: str) -> list[tuple[StoredServer, datetime | None]
     return out
 
 
+# ── A local connector that needs an admin (LCJ-5, task 5879) ────────────────
+#
+# One rule for two surfaces: the "Connect again" act of the Connections row
+# (``routes/integrations_connections.py``) and the item of the bell
+# (``routes/shell/needs.py``). Each reads :func:`link_down_states`, so the two
+# never disagree. The state is ``None`` for a row that needs no admin.
+
+#: The row needs a new code from its computer: the program lost its credential
+#: (``link_revoked``), or no program took the approval in :data:`PAIR_AGAIN_S`.
+LINK_NEEDS_PAIRING = "needs_pairing"
+#: The row is ``connected``, and the program has not polled for more than
+#: :data:`LINK_QUIET_WORKING_MIN` minutes of the company's working week.
+LINK_NOT_POLLING = "not_polling"
+LINK_DOWN_STATES = frozenset({LINK_NEEDS_PAIRING, LINK_NOT_POLLING})
+#: The wait after an approval with no first poll. The console line "Connect
+#: this computer again." uses the same wait (``PAIR_AGAIN_MS`` in
+#: ``lib/connectorLink.ts``).
+PAIR_AGAIN_S = 10 * 60
+#: Two working hours (LCJ-5). Minutes of the org's working week
+#: (``work_schedule.working_minutes_between``), not clock minutes.
+LINK_QUIET_WORKING_MIN = 120
+
+
+@dataclass(frozen=True, slots=True)
+class LinkDown:
+    """One ``link`` row that needs an admin. ``at`` is a time that stays the
+    same across reads while the state stays: the last poll, or the last write
+    of the row. It is never the time of the read."""
+
+    name: str
+    connector_kind: str
+    state: str
+    at: datetime | None
+
+
+def _approved_at(srv: StoredServer) -> datetime | None:
+    """The approval time of a ``link`` row: ``notice_accepted_at``, which the
+    approval writes (§3.8.6). ``None`` when it does not parse."""
+    raw = str(srv.connector.get("notice_accepted_at") or "").strip()
+    if not raw:
+        return None
+    try:
+        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+
+
+def link_down_state(srv: StoredServer, *, polled_at: datetime | None, first_poll: bool,
+                    now: datetime,
+                    working_minutes: Callable[[datetime, datetime], float]) -> str | None:
+    """The state of one ``link`` row for the bell and the Connections row, or
+    ``None``. Pure. *polled_at* is the last poll of a ``connected`` row: the
+    health key, else the stored ``last_sync_at``. *first_poll* says that
+    :func:`link_display_state` found the first poll of a waiting row.
+
+    * ``needs_reconnect`` with ``link_revoked``: :data:`LINK_NEEDS_PAIRING`.
+    * ``needs_reconnect``, no first poll, and an approval older than
+      :data:`PAIR_AGAIN_S`: :data:`LINK_NEEDS_PAIRING`. A younger approval
+      waits for the customer, and that is no fault.
+    * ``connected``, and more than :data:`LINK_QUIET_WORKING_MIN` working
+      minutes since the last poll, or no poll known: :data:`LINK_NOT_POLLING`.
+    * Each other row: ``None``.
+    """
+    if srv.transport != LINK_TRANSPORT:
+        return None
+    if srv.status == store.STATUS_NEEDS_RECONNECT:
+        if first_poll:
+            return None
+        if (srv.last_error or None) == LINK_REVOKED:
+            return LINK_NEEDS_PAIRING
+        approved = _approved_at(srv)
+        if approved is not None and (now - approved).total_seconds() > PAIR_AGAIN_S:
+            return LINK_NEEDS_PAIRING
+        return None
+    if srv.status == store.STATUS_CONNECTED:
+        if polled_at is None:
+            return LINK_NOT_POLLING
+        if working_minutes(polled_at, now) > LINK_QUIET_WORKING_MIN:
+            return LINK_NOT_POLLING
+    return None
+
+
+async def _org_policy(org: str) -> dict[str, Any]:
+    """The working week of *org* (``work_schedule.load_policy``), in its own
+    ``tenant_session(org)``. A fault gives the default week, so a bad read
+    never hides a connection that is down."""
+    from gateway import work_schedule
+
+    try:
+        async with tenant_session(org) as db:
+            return await work_schedule.load_policy(db)
+    except Exception as exc:  # the class only: a message can echo a value
+        _log.warning("mcp.link_policy_unavailable", error=type(exc).__name__)
+        return work_schedule.normalise_policy(None)
+
+
+async def link_down_states(
+    org: str,
+    entries: Sequence[tuple[StoredServer, datetime | None, bool]],
+    now: datetime | None = None,
+) -> dict[str, LinkDown]:
+    """The :class:`LinkDown` of each row of *entries* that needs an admin, by
+    server name. Each entry is ``(server, polled_at, first_poll)``, as
+    :func:`link_down_state` reads them. The working week is read once, and
+    only when a ``connected`` row has not polled for more than
+    :data:`LINK_QUIET_WORKING_MIN` clock minutes: working minutes are never
+    more than clock minutes. An org off ``LINK_CONNECTOR_ORGS`` gets none, and
+    so does a kind that is gated off for the org (:func:`_kind_gated_off`).
+    The org comes from the session (R5)."""
+    from acb_auth import connector_pairing
+
+    from gateway import work_schedule
+
+    org = _org(org)
+    if not connector_pairing.link_connector_allowed(org):
+        return {}
+    entries = [e for e in entries if not _kind_gated_off(org, e[0].connector)]
+    when = now or datetime.now(UTC)
+    clock = timedelta(minutes=LINK_QUIET_WORKING_MIN)
+    policy: dict[str, Any] | None = None
+    if any(srv.status == store.STATUS_CONNECTED and (at is None or when - at > clock)
+           for srv, at, _first in entries):
+        policy = await _org_policy(org)
+
+    def working(start: datetime, end: datetime) -> float:
+        if end - start <= clock:
+            return (end - start).total_seconds() / 60
+        return work_schedule.working_minutes_between(policy, start, end,
+                                                     cap=LINK_QUIET_WORKING_MIN + 1)
+
+    out: dict[str, LinkDown] = {}
+    for srv, at, first in entries:
+        state = link_down_state(srv, polled_at=at, first_poll=first, now=when,
+                                working_minutes=working)
+        if state is None:
+            continue
+        stamp = at if state == LINK_NOT_POLLING else srv.updated_at
+        out[srv.name] = LinkDown(name=srv.name, connector_kind=_kind_of(srv.connector),
+                                 state=state, at=stamp)
+    return out
+
+
+async def link_down_rows(org: str) -> list[LinkDown]:
+    """The ``link`` rows of *org* that need an admin, for the bell (LCJ-5).
+
+    * An org off ``LINK_CONNECTOR_ORGS`` gets none, with no read.
+    * A ``business-central`` row of an org off ``BC_CONNECTOR_ORGS`` gets none.
+    * A ``connected`` row reads its health key once. A Redis fault leaves the
+      row out: its state is unknown, so no item is true.
+    * A ``needs_reconnect`` row asks :func:`link_display_state` whether its
+      first poll came.
+
+    It writes no row and sets no marker. The org comes from the session (R5)."""
+    from acb_auth import connector_pairing
+
+    org = _org(org)
+    if not connector_pairing.link_connector_allowed(org):
+        return []
+    async with tenant_session(org) as db:
+        conns = await store.list_by_prefix(db, org, PREFIX, OWNING_APP)
+    entries: list[tuple[StoredServer, datetime | None, bool]] = []
+    for conn in conns:
+        if not _is_link(conn) or _kind_dark(org, conn):
+            continue
+        srv = _server(conn, {}, with_headers=False)
+        if conn.status == store.STATUS_CONNECTED:
+            health = await _link_health(org, conn)
+            if health is _HEALTH_FAULT:
+                continue
+            at = _poll_time(health.at) if health is not None else srv.last_sync_at
+            entries.append((srv, at, False))
+        elif conn.status == store.STATUS_NEEDS_RECONNECT:
+            shown = await link_display_state(org, srv)
+            entries.append((srv, None, shown is not None))
+    found = await link_down_states(org, entries)
+    return [found[srv.name] for srv, _at, _first in entries if srv.name in found]
+
+
 async def list_servers(org: str) -> list[StoredServer]:
     """Every server of *org*, enabled and disabled. Header NAMES only."""
     return await _read(org, enabled_only=False, with_headers=False)
