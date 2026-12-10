@@ -48,6 +48,7 @@ import dataclasses
 import html
 import inspect
 import logging
+import os
 from collections.abc import Callable
 from importlib import resources
 from typing import Any
@@ -56,7 +57,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from tally_bridge import __version__, calllog
+from tally_bridge import __version__, calllog, diagnostics
 from tally_bridge.brand import product_name
 from tally_bridge.plugins import catalog
 from tally_bridge.reader import (
@@ -150,6 +151,8 @@ def build_setup_routes(
         Route("/setup/app.js", api.asset("setup.js", "text/javascript; charset=utf-8")),
         Route("/setup/app.css", api.asset("setup.css", "text/css; charset=utf-8")),
         Route("/setup/api/state", api.state, methods=["GET"]),
+        # LCJ-7a (task 5878): the block for a support call, plain text.
+        Route("/setup/api/diagnostics", api.diagnostics, methods=["GET"]),
         Route("/setup/api/companies", api.companies, methods=["POST"]),
         Route("/setup/api/token", api.token, methods=["POST"]),
         Route("/setup/api/link/state", api.link_state, methods=["GET"]),
@@ -319,6 +322,34 @@ class _SetupApi:
                 **({"bc": self.bc.block()} if self.bc is not None and s.bc_enabled else {}),
             }
         )
+
+    async def diagnostics(self, request: Request) -> Response:
+        """LCJ-7a: the diagnostics block, as plain text. It passes only plain
+        values to ``build_diagnostics``. The link credential never leaves
+        the link controller."""
+        if (no := self._refused_api(request, post=False)) is not None:
+            return no
+        s = self._live.current
+        link = self._link.state() if self._link is not None else {"mode": "off"}
+        release = None
+        if self._running_kind == TALLY:
+            try:
+                up = await asyncio.wait_for(self._reader.is_up(), s.tally_timeout_s)
+            except Exception:
+                up = False
+            if not up:
+                release = diagnostics.NOT_REACHED
+        names = [*s.allowed_companies, link.get("company") or ""]
+        block = diagnostics.build_diagnostics(
+            version=__version__,
+            tally_release=release,
+            link_mode=str(link.get("mode", "off")),
+            last_call=calllog.last_call_at(),
+            proxy_set=diagnostics.proxy_variable_set(os.environ),
+            log_lines=diagnostics.ring_lines(),
+            company_names=names,
+        )
+        return Response(block, media_type="text/plain; charset=utf-8", headers=SECURITY_HEADERS)
 
     async def companies(self, request: Request) -> Response:
         if (no := self._refused_api(request, post=True)) is not None:

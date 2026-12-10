@@ -214,7 +214,12 @@
     </div>
   </section>
 
-  <footer class="foot"><span id="version"></span></footer>
+  <footer class="foot">
+    <span id="version"></span>
+    <button type="button" class="quiet" id="copy-diagnostics">Copy diagnostics</button>
+    <span id="diagnostics-line" role="status"></span>
+    <textarea id="diagnostics-text" class="diagnostics" readonly hidden rows="10" aria-label="Diagnostics"></textarea>
+  </footer>
 </main>
 <script src="/setup/app.js?k=__KEY__"></script>
 </body>

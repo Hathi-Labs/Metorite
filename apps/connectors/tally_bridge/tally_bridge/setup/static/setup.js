@@ -632,6 +632,35 @@
     show("companies");
   });
 
+  // LCJ-7a: one plain text block for a support call. It copies at once, or
+  // shows the text selected, so the person can copy it by hand.
+  $("copy-diagnostics").addEventListener("click", function () {
+    var button = $("copy-diagnostics");
+    busy(button, true);
+    var init = { method: "GET", headers: { "X-Setup-Key": key }, cache: "no-store" };
+    fetch("/setup/api/diagnostics", init).then(function (r) {
+      if (r.status === 403) { endPage(); return null; }
+      return r.ok ? r.text() : null;
+    }).then(function (block) {
+      if (block === null) { text("diagnostics-line", "The diagnostics could not be read."); return null; }
+      var area = $("diagnostics-text");
+      var fallback = function () {
+        area.value = block;
+        area.hidden = false;
+        if (area.select) { area.select(); }
+        text("diagnostics-line", "Copy the text below.");
+      };
+      var clip = window.navigator && window.navigator.clipboard;
+      if (!clip || !clip.writeText) { fallback(); return null; }
+      return clip.writeText(block).then(function () {
+        area.hidden = true;
+        text("diagnostics-line", "Copied.");
+      }, fallback);
+    }).catch(function () {
+      text("diagnostics-line", "The diagnostics could not be read.");
+    }).then(function () { busy(button, false); });
+  });
+
   $("machine-save").addEventListener("click", function () {
     var button = $("machine-save");
     busy(button, true);
