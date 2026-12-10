@@ -121,7 +121,9 @@ export default function FormEditor({
   onRotate,
   onApproveMail,
   onBack,
+  onSeen,
   contactRefused = false,
+  startOn = "settings",
 }: {
   /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
@@ -139,8 +141,12 @@ export default function FormEditor({
   /** Approve the saved thank-you mail (S13d). It answers the form after it. */
   onApproveMail?: (version: number) => Promise<Form>;
   onBack: () => void;
+  /** The Share tab read which websites loaded the form (UX-5). */
+  onSeen?: (id: string, seen: NonNullable<Form["seen_on"]>) => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
+  /** The side of a narrow pane that the editor opens on. It is read once, so it never moves under a member who types. */
+  startOn?: "settings" | "preview";
 }) {
   const uid = useId();
   const branding = useOrgBranding();
@@ -153,7 +159,7 @@ export default function FormEditor({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
-  const [mobilePreview, setMobilePreview] = useState(false);
+  const [mobilePreview, setMobilePreview] = useState(startOn === "preview");
   const [leaving, setLeaving] = useState(false);
   // A publish holds the form that its question shows, so a newer save of the chat does not go live unseen (WF-6a).
   const [asking, setAsking] = useState<"close" | "move" | { publish: Form } | null>(null);
@@ -369,7 +375,7 @@ export default function FormEditor({
               />
             ) : null}
             {model.target === "deal" ? (
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 @md:grid-cols-2">
                 <div className="space-y-1">
                   <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
                   <SelectButton
@@ -470,7 +476,7 @@ export default function FormEditor({
                 value={model.owner_rule.email}
                 options={lists.owners.map((o) => ({ value: o.email, label: o.name ?? o.email }))}
                 onChange={(email) => set({ owner_rule: { kind: "member", email } })}
-                widthClass="w-full sm:w-72"
+                widthClass="w-full @md:w-72"
               />
             </div>
           ) : (
@@ -635,7 +641,7 @@ export default function FormEditor({
                 setContactAsk(0);
                 set({ privacy_contact: e.target.value || null });
               }}
-              className="w-full sm:w-72"
+              className="w-full @md:w-72"
             />
             {contactAsk ? (
               <p id={`${uid}-privacy-refused`} className="text-xs text-destructive" role="alert">
@@ -715,36 +721,49 @@ export default function FormEditor({
       </div>
 
       {tab === "embed" && saved ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} lists={lists} />
+            <EmbedTab
+              form={saved}
+              dirty={dirty}
+              onRotate={() => act(onRotate)}
+              lists={lists}
+              // Only what the server saw changes. The model and the version stay (UX-5).
+              onSeen={(seen_on) => {
+                setSaved((f) => (f ? { ...f, seen_on } : f));
+                onSeen?.(saved.id, seen_on);
+              }}
+            />
           </div>
         </div>
       ) : tab === "results" && saved ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
             <ResultsTab form={saved} onShare={() => onTab("embed")} />
           </div>
         </div>
       ) : (
         <>
-          <div className="flex items-center gap-2 border-b border-border px-4 py-2 lg:hidden">
-            <Tabs
-              tabs={[
-                { id: "settings", label: "Settings" },
-                { id: "preview", label: "Preview" },
-              ]}
-              activeTab={mobilePreview ? "preview" : "settings"}
-              onTabChange={(id) => setMobilePreview(id === "preview")}
-              variant="segmented"
-              chrome="inline"
-            />
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
-            <div className="mx-auto grid max-w-6xl items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,28rem)]">
-              <div className={mobilePreview ? "hidden lg:block" : ""}>{settings}</div>
-              <div className={`${mobilePreview ? "" : "hidden lg:block"} lg:sticky lg:top-0`}>
-                <FormPreview form={model} wording={previewWording} />
+          {/* The pane decides, not the window: the docked chat can leave the editor 500 px wide on a 1440 px screen. */}
+          <div data-forms-pane="" className="@container flex min-h-0 flex-1 flex-col">
+            <div className="flex items-center gap-2 border-b border-border px-4 py-2 @4xl:hidden">
+              <Tabs
+                tabs={[
+                  { id: "settings", label: "Settings" },
+                  { id: "preview", label: "Preview" },
+                ]}
+                activeTab={mobilePreview ? "preview" : "settings"}
+                onTabChange={(id) => setMobilePreview(id === "preview")}
+                variant="segmented"
+                chrome="inline"
+              />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-start gap-6 @4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]">
+                <div className={`@container ${mobilePreview ? "hidden @4xl:block" : ""}`}>{settings}</div>
+                <div className={`min-w-0 ${mobilePreview ? "" : "hidden @4xl:block"} @4xl:sticky @4xl:top-0`}>
+                  <FormPreview form={model} wording={previewWording} />
+                </div>
               </div>
             </div>
           </div>

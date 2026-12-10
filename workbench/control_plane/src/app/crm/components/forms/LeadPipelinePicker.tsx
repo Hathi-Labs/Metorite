@@ -50,7 +50,7 @@ export default function LeadPipelinePicker({
         options={[{ value: "", label: NO_PIPELINE }, ...sorted.map((p) => ({ value: p.id, label: p.name }))]}
         onChange={(v) => onChange(v || null)}
         disabled={locked}
-        widthClass="w-full sm:w-72"
+        widthClass="w-full @md:w-72"
       />
     </div>
   );

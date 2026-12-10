@@ -19,7 +19,7 @@ import { CodeBox, CopyButton } from "./EmbedTab";
 
 export const SHARE_QUESTION = "Where is your website made?";
 
-export default function SharePicker({ formName, embed, initial = "" }: { formName: string; embed: FormEmbed; initial?: string }) {
+export default function SharePicker({ formName, embed, initial = "", top }: { formName: string; embed: FormEmbed; initial?: string; /** The "Connected" mark of a live form (`ConnectedMark.tsx`). */ top?: React.ReactNode }) {
   const [choice, setChoice] = useState(initial);
   const platform = platformOf(choice);
   const unknown = choice === UNKNOWN_ID;
@@ -28,11 +28,12 @@ export default function SharePicker({ formName, embed, initial = "" }: { formNam
   return (
     <Card title="Put it on your website" note="Pick where your website is made. You get the code and the steps for it.">
       <div className="space-y-4 p-4" data-forms-share="">
+        {top}
         <div className="space-y-1">
           <label htmlFor="forms-share-platform" className="block text-xs font-medium text-foreground">
             {SHARE_QUESTION}
           </label>
-          <SelectButton id="forms-share-platform" label={SHARE_QUESTION} value={choice} options={CHOICES} onChange={setChoice} prompt="Choose one" widthClass="w-full sm:w-72" />
+          <SelectButton id="forms-share-platform" label={SHARE_QUESTION} value={choice} options={CHOICES} onChange={setChoice} prompt="Choose one" widthClass="w-full @md:w-72" />
         </div>
         {platform && code ? (
           <div className="space-y-2">
