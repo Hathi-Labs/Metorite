@@ -294,7 +294,7 @@ _THREAD_DRAFT_JOIN = """
                 AND d.thread_id = ts.thread_id
                 AND LOWER(COALESCE(d.folder, '')) IN ('drafts', 'draft')
                 AND d.received_at >= ts.last_message_at{tenant}
-              ORDER BY d.updated_at DESC NULLS LAST, d.received_at DESC
+              ORDER BY d.updated_at DESC NULLS LAST, d.received_at DESC NULLS LAST
               LIMIT 1
             ) dm ON true"""
 
