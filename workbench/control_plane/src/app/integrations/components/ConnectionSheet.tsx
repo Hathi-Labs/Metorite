@@ -69,6 +69,7 @@ import { COMPANIES_NOTE } from "../lib/connectorPairing";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
 import { UsedBySection } from "./ApiConnect";
 import { ConnectionState } from "./ConnectionList";
+import LinkTroublePanel from "./LinkTroublePanel";
 import SalesforceMirror from "./SalesforceMirror";
 
 /**
@@ -371,6 +372,7 @@ export function SheetBody({
           </Button>
         ) : null}
       </div>
+      <LinkTroublePanel row={row} canManage={canManage} linkOn={Boolean(onAddOffice)} />
       {row.provider === SALESFORCE_PROVIDER && canManage ? <SalesforceMirror now={now} /> : null}
     </div>
   );

@@ -139,12 +139,16 @@ describe("the Download button", () => {
 });
 
 describe("Having trouble?", () => {
-  it("lists the four top causes of Tally", () => {
+  it("lists the top causes of Tally", () => {
     expect(troubleItems("tally").map((t) => t.problem)).toEqual([
       "Windows warns about the program",
       "TallyPrime is not found",
       "The code ended",
       "No company shows",
+      "The computer is off",
+      "TallyPrime is closed, or its server setting is off",
+      "A proxy blocks the connection",
+      "The clock is wrong",
     ]);
     expect(renderToStaticMarkup(createElement(GuideTrouble, { kind: "tally" }))).toContain("Having trouble?");
   });

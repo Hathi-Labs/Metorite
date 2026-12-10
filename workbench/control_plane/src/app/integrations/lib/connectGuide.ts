@@ -211,6 +211,22 @@ const CODE_ENDED: TroubleItem = {
   fix: "A code works once, for 10 minutes. On the setup page, click Cancel, then Continue for a new code.",
 };
 
+/** The causes that fit both kinds. They also explain a link that went down (LCJ-7b). */
+const COMPUTER_OFF: TroubleItem = {
+  problem: "The computer is off",
+  fix: "Turn on the computer that runs the program. Keep it on during office hours.",
+};
+
+const PROXY_BLOCKS: TroubleItem = {
+  problem: "A proxy blocks the connection",
+  fix: `Ask your network admin to let the program reach ${productName()} through the proxy or the firewall.`,
+};
+
+const CLOCK_WRONG: TroubleItem = {
+  problem: "The clock is wrong",
+  fix: "Set the date, the time and the time zone of the computer to the right values. Turn on automatic time.",
+};
+
 /** The top causes of a failed connect, by kind. */
 export function troubleItems(kind: GuideKind): TroubleItem[] {
   if (kind === BC_KIND) {
@@ -225,6 +241,9 @@ export function troubleItems(kind: GuideKind): TroubleItem[] {
         problem: "No company shows",
         fix: "Check that the web service access key belongs to a user who can open the companies.",
       },
+      COMPUTER_OFF,
+      PROXY_BLOCKS,
+      CLOCK_WRONG,
     ];
   }
   return [
@@ -238,6 +257,13 @@ export function troubleItems(kind: GuideKind): TroubleItem[] {
       problem: "No company shows",
       fix: "Open a company in TallyPrime. Then click Look again on the setup page.",
     },
+    COMPUTER_OFF,
+    {
+      problem: "TallyPrime is closed, or its server setting is off",
+      fix: "Open TallyPrime and open the company. Check that Client/Server Configuration is Server or Both, with port 9000.",
+    },
+    PROXY_BLOCKS,
+    CLOCK_WRONG,
   ];
 }
 
