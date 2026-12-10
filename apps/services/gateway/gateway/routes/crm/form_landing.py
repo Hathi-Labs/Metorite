@@ -358,7 +358,7 @@ _STYLE = (
     ".l .intro{max-width:34em;margin:22px auto 0;font-size:clamp(18px,1.7vw,21px);line-height:1.5;"
     "color:var(--lhm)}"
     ".l-act{margin:34px 0 0}"
-    ".l-cta{display:inline-flex;align-items:center;justify-content:center;min-height:56px;"
+    ".l-cta{display:inline-flex;align-items:center;justify-content:center;text-align:center;min-height:56px;"
     "padding:12px 34px;border:var(--lcl);border-radius:var(--br);background:var(--lcb);"
     "color:var(--lcf);font-size:18px;font-weight:600;line-height:1.3;text-decoration:none}"
     ".l-cta:hover{filter:brightness(.93)}"
@@ -410,6 +410,9 @@ _STYLE = (
     "@media (max-width:519px){.l-top a{display:none}}"
     "@media (min-width:640px){.l-card{padding:44px 48px 36px}"
     ".l-points ul{grid-template-columns:repeat(2,minmax(0,1fr))}}"
+    # Two columns: the last point of an odd number takes the whole row.
+    "@media (min-width:640px) and (max-width:959px){"
+    ".l-points li:last-child:nth-child(odd){grid-column:1/-1}}"
     "@media (min-width:960px){.l-3 ul{grid-template-columns:repeat(3,minmax(0,1fr))}"
     ".l-4 ul{grid-template-columns:repeat(4,minmax(0,1fr))}"
     ".l-half .l-in{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.55fr);gap:72px}"
