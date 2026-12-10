@@ -80,6 +80,23 @@ export interface ScreenCoreWriteResult {
     record: Record<string, unknown> | null;
 }
 
+export interface ScreenFileResult {
+    ok: boolean;
+    file: {
+        id: string;
+        name: string;
+        mime: string;
+        size_bytes: number;
+    };
+}
+
+export interface ScreenFiles {
+    upload(object: string, id: string, field: string, file: Blob | {
+        name: string;
+        bytes: ArrayBuffer;
+    }): Promise<ScreenFileResult>;
+}
+
 export interface ScreenListQuery {
     where?: {
         field: string;
@@ -118,6 +135,7 @@ export interface ScreenSdk {
     me(): Promise<ScreenViewer>;
     data(object: string): ScreenObject;
     ai: ScreenAi;
+    files: ScreenFiles;
     records: {
         deals: ScreenCoreRecord;
         companies: ScreenCoreRecord;

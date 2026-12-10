@@ -255,8 +255,9 @@ function studioDirectKey(): string | null {
  * Four paths: an action call, `/studio/apps/<id>/actions/<action>`, the CSV
  * import of an object, `/studio/packages/<id>/objects/<name>/import` (STU-C11b),
  * the direct writes of a custom screen, `/studio/apps/<id>/screen/writes`
- * (STU-CF-R3 A2), and the AI call of a custom screen, `/studio/apps/<id>/screen/ai`
- * (STU-CF-R3 C). The parent page posts the two screen paths only after a click of the viewer.
+ * (STU-CF-R3 A2), the AI call of a custom screen, `/studio/apps/<id>/screen/ai`
+ * (STU-CF-R3 C), and the file upload of a custom screen, `/studio/apps/<id>/screen/files`
+ * (STU-CF-R3 D). The parent page posts the three screen paths only after a click of the viewer.
  * The preview of an import is no write, so it is not signed. The segments are
  * matched strictly, so the signed path is byte-for-byte the path that the
  * gateway receives.
@@ -271,6 +272,10 @@ export function studioActionPath(path: string[]): string | null {
     return `/studio/${path.join("/")}`;
   }
   if (path.length === 4 && path[0] === "apps" && path[2] === "screen" && path[3] === "ai") {
+    if (!STUDIO_APP_ID.test(path[1])) return null;
+    return `/studio/${path.join("/")}`;
+  }
+  if (path.length === 4 && path[0] === "apps" && path[2] === "screen" && path[3] === "files") {
     if (!STUDIO_APP_ID.test(path[1])) return null;
     return `/studio/${path.join("/")}`;
   }
@@ -306,8 +311,8 @@ export function isStudioViewId(value: unknown): value is string {
 
 /**
  * The proof header for a call, or an empty object. It signs a POST to the
- * action route, to the import route of an object, to the screen writes route (STU-CF-R3 A2) and to the screen AI
- * route (STU-CF-R3 C) only, for a member,
+ * action route, to the import route of an object, to the screen writes route (STU-CF-R3 A2), to the screen AI
+ * route (STU-CF-R3 C) and to the screen files route (STU-CF-R3 D) only, for a member,
  * and only with a usable key. With no key the
  * gateway refuses every direct write, so this slice stays dark.
  *

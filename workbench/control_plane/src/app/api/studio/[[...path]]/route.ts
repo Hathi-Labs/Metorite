@@ -31,6 +31,12 @@
  * same way. The gateway answers 404 while `STUDIO_SCREEN_AI_ORGS` or `STUDIO_SCREEN_SDK_ORGS` leaves
  * the org out.
  *
+ * STU-CF-R3 D: it signs a POST to `apps/<id>/screen/files`, the file upload of a custom screen, in the
+ * same way. That one path passes its body as BYTES, and every other path keeps the JSON parse. The
+ * BFF reads at most `SCREEN_FILE_MAX_BYTES` (`readCappedBody`): a `Content-Length` over the cap, or a
+ * stream past it, gets 413 `file_too_large`, and the gateway is never called. The gateway caps the
+ * size again and decides the type by the magic bytes.
+ *
  * STU-L1c D1: it signs NO call whose query holds the key `ask` or the key
  * `request_id`, with any value (`askedCall`). It still forwards the query. So the
  * gateway treats the call as delegated (a card, B2c-2a), or refuses it with
@@ -52,6 +58,12 @@ import {
   STUDIO_VIEW_HEADER,
 } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import {
+  FILE_TOO_LARGE_CODE,
+  FILE_TOO_LARGE_SENTENCE,
+  SCREEN_FILE_MAX_BYTES,
+  readCappedBody,
+} from "@/lib/studio/screenUpload";
 
 export const dynamic = "force-dynamic";
 
@@ -70,6 +82,14 @@ function buildUpstreamUrl(path: string[], req: NextRequest): string {
  */
 function isLogoPath(path: string[]): boolean {
   return path.length === 3 && path[0] === "packages" && path[2] === "logo";
+}
+
+/**
+ * STU-CF-R3 D (task 5549). True for `apps/<id>/screen/files`, the one POST path whose body is the
+ * bytes of a file and no JSON. The match is strict, as in `studioActionPath`.
+ */
+function isScreenFilePath(path: string[]): boolean {
+  return path.length === 4 && path[0] === "apps" && path[2] === "screen" && path[3] === "files";
 }
 
 /**
@@ -129,7 +149,18 @@ async function forward(
       // abort here would show a failure for a logo that the gateway then bills and keeps.
       signal: AbortSignal.timeout(method === "POST" && isLogoPath(path) ? 190_000 : 60_000),
     };
-    if (method === "PUT" && isLogoPath(path)) {
+    if (method === "POST" && isScreenFilePath(path)) {
+      // STU-CF-R3 D: the bytes of one file, read with a cap. Past the cap, the gateway is never called.
+      const bytes = await readCappedBody(req, SCREEN_FILE_MAX_BYTES);
+      if (bytes === null) {
+        return NextResponse.json(
+          { detail: { code: FILE_TOO_LARGE_CODE, message: FILE_TOO_LARGE_SENTENCE } },
+          { status: 413 }
+        );
+      }
+      init.body = bytes;
+      init.headers = { ...(init.headers as Record<string, string>), "Content-Type": "application/octet-stream" };
+    } else if (method === "PUT" && isLogoPath(path)) {
       // The bytes of an uploaded image go on whole. The gateway caps the size and decodes it.
       init.body = await req.arrayBuffer();
       init.headers = { ...(init.headers as Record<string, string>), "Content-Type": "application/octet-stream" };

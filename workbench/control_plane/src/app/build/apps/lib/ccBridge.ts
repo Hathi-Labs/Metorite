@@ -64,6 +64,7 @@ import {
 } from "@/lib/studio/dataDoor";
 import { BEAT_EVERY_MS } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
+import { FILE_TOO_LARGE_SENTENCE, SCREEN_FILE_MAX_BYTES, SCREEN_FILE_NAME_MAX } from "@/lib/studio/screenUpload";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
 
@@ -411,6 +412,11 @@ export function buildAppSrcDoc(
  * STU-CF-R3 C: `window.cc.ai.complete({prompt, data, max_tokens})` posts `screen.ai` with `act`, as a
  * write does. The parent refuses it with no click ({@link AI_CLICK_REASON}), because each call spends
  * credits. The frame names no model and no tier. The answer is `{text, usage}`: plain text, never code.
+ *
+ * STU-CF-R3 D: `window.cc.files.upload(object, id, field, file)` posts `files.upload` with `act`, as a
+ * write does. `file` is a `File`, a `Blob` or `{name, bytes}`, and the message carries it by structured
+ * clone. The parent refuses it with no click ({@link FILE_CLICK_REASON}). The frame names no type: the
+ * gateway reads the type from the bytes.
  */
 const SCREEN_SDK = `
 <script>
@@ -431,6 +437,7 @@ const SCREEN_SDK = `
     var APPROVAL_MS = __APPROVAL_TIMEOUT__;
     var ACT_MS = __ACT_MS__;
     var AI_MS = __AI_TIMEOUT__;
+    var FILE_MS = __FILE_TIMEOUT__;
     var seq = 0;
     var pending = Object.create(null);
     // STU-CF-R3 A2. The click guard, taken before any screen code runs: the reader of the
@@ -566,6 +573,9 @@ const SCREEN_SDK = `
       ai: Object.freeze({
         complete: function (request) { var a = clicked(); return call("screen.ai", [request], AI_MS, a); }
       }),
+      files: Object.freeze({
+        upload: function (object, id, field, file) { var a = clicked(); return call("files.upload", [object, id, field, file], FILE_MS, a); }
+      }),
       records: Object.freeze({
         deals: reader("deals", true, true, false),
         companies: reader("companies", true, true, false),
@@ -597,6 +607,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     .replace("__APPROVAL_TIMEOUT__", () => String(runSeconds(SCREEN_CALL_LIMITS) * 1000))
     .replace("__ACT_MS__", () => String(CLICK_WINDOW_MS))
     .replace("__AI_TIMEOUT__", () => String((AI_CALL_SECONDS + 5) * 1000))
+    .replace("__FILE_TIMEOUT__", () => String((FILE_CALL_SECONDS + 5) * 1000))
     .replace("__BEAT_MS__", () => String(BEAT_EVERY_MS))
     .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout));
 }
@@ -974,6 +985,80 @@ export function aiRequest(args: unknown[]): ScreenAiRequest {
   return { prompt, ...(data !== undefined ? { data } : {}), ...(max_tokens !== undefined ? { max_tokens } : {}) };
 }
 
+/**
+ * STU-CF-R3 D. The longest wait of `cc.files.upload` in the parent, in seconds: the 60 s of the BFF and
+ * a margin. The frame waits 5 s more, so the answer of the parent comes first.
+ */
+export const FILE_CALL_SECONDS = 65;
+/**
+ * STU-CF-R3 D. The most bytes of one file of `cc.files.upload`: `files_store.MAX_FILE_BYTES` of the
+ * gateway. It is more than `input_bytes` of {@link SCREEN_CALL_LIMITS}, so the file has its own cap.
+ */
+export const FILE_MAX_BYTES = SCREEN_FILE_MAX_BYTES;
+/** STU-CF-R3 D. The refusal of `cc.files.upload` with no click. Nothing is sent. */
+export const FILE_CLICK_REASON = "A screen uploads a file only in a click of the viewer.";
+/** STU-CF-R3 D. The refusal of an upload of the wrong shape. */
+export const FILE_ARGS_REASON =
+  "cc.files.upload takes the object, the record id, the file field and one file: a File, a Blob or {name, bytes}.";
+/** STU-CF-R3 D. The refusal of a bad name, as `screen_files.BAD_NAME_TEXT` of the gateway. */
+export const FILE_NAME_REASON =
+  "The name of a file holds 1 to 255 characters, with no slash and no control character.";
+/** STU-CF-R3 D. The refusal of a file over {@link FILE_MAX_BYTES}, as the BFF and the gateway say it. */
+export const FILE_SIZE_REASON = FILE_TOO_LARGE_SENTENCE;
+/** STU-CF-R3 D. The refusal of an empty file, as `screen_files.EMPTY_TEXT` of the gateway. */
+export const FILE_EMPTY_REASON = "The file is empty, so pick a file with content.";
+/** The characters that a file name never holds: a slash, a backslash, a control or format character, a break. */
+const FILE_NAME_BAD = /[/\\\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+
+/**
+ * STU-CF-R3 D. True for a name that the gateway keeps: 1 to 255 characters (code points), not blank,
+ * not `.` or `..`, with no slash and no control character. The gateway checks it again.
+ */
+export function fileNameOk(name: unknown): name is string {
+  if (typeof name !== "string") return false;
+  const n = [...name].length;
+  if (n < 1 || n > SCREEN_FILE_NAME_MAX || !name.trim() || name === "." || name === "..") return false;
+  return !FILE_NAME_BAD.test(name);
+}
+
+/** STU-CF-R3 D. One file of `cc.files.upload`, before the read of its bytes. */
+interface FileArg {
+  name: string;
+  size: number;
+  read: () => Promise<Uint8Array<ArrayBuffer>>;
+}
+
+/**
+ * STU-CF-R3 D. The file argument of `cc.files.upload`: a `File`, a `Blob` (its name is `file`) or
+ * `{name, bytes}` with an `ArrayBuffer` or a typed array. Each other value is {@link FILE_ARGS_REASON}.
+ * The size is read with no read of the bytes, so a file over the cap is refused before any copy.
+ */
+export function fileArg(raw: unknown): FileArg {
+  if (typeof Blob !== "undefined" && raw instanceof Blob) {
+    const named = (raw as Blob & { name?: unknown }).name;
+    return {
+      name: typeof named === "string" && named ? named : "file",
+      size: raw.size,
+      read: async () => new Uint8Array(await raw.arrayBuffer()),
+    };
+  }
+  if (isPlainObject(raw) && Object.keys(raw).every((k) => k === "name" || k === "bytes") && typeof raw.name === "string") {
+    const bytes = raw.bytes;
+    if (bytes instanceof ArrayBuffer) {
+      return { name: raw.name, size: bytes.byteLength, read: async () => new Uint8Array(bytes.slice(0)) };
+    }
+    if (ArrayBuffer.isView(bytes) && bytes.buffer instanceof ArrayBuffer) {
+      const view = bytes;
+      return {
+        name: raw.name,
+        size: view.byteLength,
+        read: async () => new Uint8Array((view.buffer as ArrayBuffer).slice(view.byteOffset, view.byteOffset + view.byteLength)),
+      };
+    }
+  }
+  throw new BridgeCallError("door_refused", FILE_ARGS_REASON);
+}
+
 /** STU-CF-R3 B1. The app of each kind of `cc.records`, and the path key of its `get`. */
 export const RECORD_KINDS: Readonly<Record<string, { app: string; idKey: string | null }>> = Object.freeze({
   deals: { app: "crm", idKey: "record_id" },
@@ -1118,6 +1203,13 @@ export type ScreenDispatcher = BridgeDispatcher & {
  * It waits at most {@link AI_CALL_SECONDS}. Each refusal is a
  * {@link BridgeCallError}.
  *
+ * STU-CF-R3 D: `files.upload` (`cc.files.upload`) is ONE call of `sdk.upload`, after a click only
+ * ({@link FILE_CLICK_REASON}). One upload runs at a time, and one more waits: a third gets
+ * `runtime_busy`. It waits at most {@link FILE_CALL_SECONDS}. ⚠️ The file BYPASSES `input_bytes` on
+ * purpose: a file may hold {@link FILE_MAX_BYTES}, which is more than `input_bytes`. So the size check
+ * of `run` measures only the first three args, and the file has its own cap of {@link FILE_MAX_BYTES},
+ * read from its size before any copy of its bytes. The BFF and the gateway cap the size again.
+ *
  * The rate check comes before the size check. So a stream of large posts costs
  * the parent a refusal, not a `JSON.stringify` each time.
  *
@@ -1141,6 +1233,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   const writes = readQueue(1, lim.reads_waiting);
   // STU-CF-R3 C. One AI call of the frame at a time, and at most 8 wait.
   const aiCalls = readQueue(1, lim.reads_waiting);
+  // STU-CF-R3 D. One upload of the frame at a time, and one more waits. A file can hold 10 MB.
+  const uploads = readQueue(1, 1);
   const activeParent = opts.activation ?? parentActivation;
   /** The viewer of the session, or the fixed refusal while the screen SDK is off. */
   const viewer = async (): Promise<ScreenViewer> => {
@@ -1420,6 +1514,35 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       const used = out?.usage ?? { tokens_in: 0, tokens_out: 0 };
       return sized({ text, usage: { tokens_in: used.tokens_in, tokens_out: used.tokens_out } }, gone);
     },
+    // STU-CF-R3 D. ONE file into a file field of a record of the app, as the viewer, in a click only.
+    "files.upload": async (args, gone, act) => {
+      if (args.length !== 4) throw new BridgeCallError("door_refused", FILE_ARGS_REASON);
+      const object = objectName(args[0]);
+      const id = recordId(args[1]);
+      const field = args[2];
+      if (typeof field !== "string" || !OBJECT_NAME.test(field)) throw new BridgeCallError("door_refused", FILE_ARGS_REASON);
+      const file = fileArg(args[3]);
+      if (!fileNameOk(file.name)) throw new BridgeCallError("door_refused", FILE_NAME_REASON);
+      if (file.size > FILE_MAX_BYTES) throw new BridgeCallError("door_refused", FILE_SIZE_REASON);
+      if (file.size === 0) throw new BridgeCallError("door_refused", FILE_EMPTY_REASON);
+      await viewer();
+      // `act` is the click guard that `run` read as the message arrived.
+      if (!act) throw new BridgeCallError("door_refused", FILE_CLICK_REASON);
+      const host = opts.sdk as ScreenSdkHost;
+      if (!host.upload) throw new BridgeCallError("door_refused", SDK_OFF_REASON);
+      const out = await uploads.run(async () => {
+        const bytes = await file.read();
+        if (gone.aborted) throw gone.reason;
+        if (bytes.byteLength > FILE_MAX_BYTES) throw new BridgeCallError("door_refused", FILE_SIZE_REASON);
+        try {
+          return await host.upload!({ object, id, field, name: file.name, bytes });
+        } catch (err) {
+          throw doorRefusal(err);
+        }
+      }, gone);
+      const f = out.file;
+      return sized({ ok: true, file: { id: f.id, name: f.name, mime: f.mime, size_bytes: f.size_bytes } }, gone);
+    },
     "nav.open": async (args) => {
       const href = args[0];
       if (typeof href !== "string" || !isInAppPath(href)) {
@@ -1437,14 +1560,17 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     const method = Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
     if (!method) throw new BridgeCallError("door_refused", "A screen has no such method.");
     if (!take()) throw new BridgeCallError("runtime_busy");
-    if (jsonBytes(call.args) > lim.input_bytes) throw new BridgeCallError("limit_exceeded");
+    // STU-CF-R3 D: the file of an upload has its own cap (FILE_MAX_BYTES), so only its first three args count here.
+    const measured = call.method === "files.upload" && Array.isArray(call.args) ? call.args.slice(0, 3) : call.args;
+    if (jsonBytes(measured) > lim.input_bytes) throw new BridgeCallError("limit_exceeded");
     const gone = new AbortController();
     live.add(gone);
     let timer: ReturnType<typeof setTimeout> | undefined;
     // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit. So does a
     // write of STU-CF-R3 A2 that can open the card.
     const seconds = CARD_METHODS.has(call.method) ? runSeconds(lim)
-      : call.method === "screen.ai" ? AI_CALL_SECONDS : lim.call_seconds;
+      : call.method === "screen.ai" ? AI_CALL_SECONDS
+      : call.method === "files.upload" ? FILE_CALL_SECONDS : lim.call_seconds;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const err = new BridgeCallError("timeout");
@@ -1468,6 +1594,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       reads.dispose();
       writes.dispose();
       aiCalls.dispose();
+      uploads.dispose();
     },
     stats: () => ({ ...reads.size(), disposed }),
   });

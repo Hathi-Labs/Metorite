@@ -1122,6 +1122,13 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "file-upload",
         "The member picks an image on the device as the app logo. A model cannot hold the bytes.",
     ),
+    # STU-CF-R3 D (task 5549): `cc.files.upload` of an approved screen. The viewer picks a file on
+    # the device, and the cc bridge sends its bytes after a click.
+    "POST /api/studio/apps/{}/screen/files": (
+        "file-upload",
+        "A screen sends a file that the member picks on the device, after a click. A model cannot "
+        "hold the bytes.",
+    ),
     # ── Notes ──
     "GET /api/notes/meetings/{}/audio": (
         "download",

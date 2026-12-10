@@ -499,6 +499,31 @@ def test_the_screen_ai_route_reads_the_proof_once_and_its_own_path() -> None:
     assert not _check(_signed(), path=ai)
 
 
+def test_the_screen_files_route_reads_the_proof_once_and_its_own_path() -> None:
+    """STU-CF-R3 D. ``cc.files.upload`` reads the proof through the door's
+    ``_is_direct``, once, after the flag and before the body. It writes the
+    field through ``invoke._do_object_write``, so ``apply_writes`` keeps its
+    two callers. The BFF signs its path on its own, and a proof of one path
+    never opens another."""
+    from gateway.routes.studio import screen_files
+
+    route = inspect.getsource(screen_files.screen_files)
+    assert route.count("_is_direct(") == 1
+    assert route.index("screen_sdk_allowed(") < route.index("_is_direct(") < route.index(
+        "_steps(")
+    whole = Path(screen_files.__file__).read_text(encoding="utf-8")
+    assert "is_direct_proof(" not in whole and "apply_writes(" not in whole
+    assert whole.count("_do_object_write(") == 1
+    gateway_ts = (ROOT / "workbench/control_plane/src/lib/gateway.ts").read_text(encoding="utf-8")
+    assert 'path[2] === "screen" && path[3] === "files"' in gateway_ts
+    files = PATH.replace("/actions/add", "/screen/files")
+    writes = PATH.replace("/actions/add", "/screen/writes")
+    assert _check(_signed(path=files), path=files)
+    assert not _check(_signed(path=writes), path=files)
+    assert not _check(_signed(path=files), path=writes)
+    assert not _check(_signed(), path=files)
+
+
 def test_the_audit_is_in_the_write_session() -> None:
     src = inspect.getsource(invoke._run_object_write)
     assert "record_app_audit_in(db," in src

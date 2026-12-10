@@ -20,6 +20,7 @@
  * STU-CF-R3 A2: `cc.data(o)` writes direct after a click of the viewer (`ScreenObject`).
  * STU-CF-R3 B2: `cc.records` changes a deal, a company, a contact or a task in a click only.
  * STU-CF-R3 C: `cc.ai.complete` makes one model call as the viewer, in a click only.
+ * STU-CF-R3 D: `cc.files.upload` puts one file into a file field of a record, in a click only.
  * This file runs only in the frame. No page of the app imports it.
  * Fence: `frameRuntime.test.ts` and `e2e/studio-custom-screen.spec.ts`.
  */
@@ -176,6 +177,30 @@ interface ScreenAi {
   complete(request: ScreenAiRequest): Promise<ScreenAiAnswer>;
 }
 
+/**
+ * STU-CF-R3 D. The file that the app kept. `mime` is the type that the app read from the bytes of the
+ * file, never from its name. The `file` field of the record now holds `{id}`.
+ */
+interface ScreenFileResult {
+  ok: boolean;
+  file: { id: string; name: string; mime: string; size_bytes: number };
+}
+
+/**
+ * STU-CF-R3 D. The files of the app. `upload(object, id, field, file)` puts ONE file into the `file`
+ * field `field` of the record `id` of the object `object`, as the viewer, and the file replaces the one
+ * that the field held. `file` is a `File` of an `<input type="file">`, a `Blob`, or
+ * `{name, bytes}` with an `ArrayBuffer`. Call it in a click handler of the viewer: with no click it is
+ * refused. A file is a PDF, a PNG or a JPEG of at most 10,000,000 bytes. The app reads the type from
+ * the bytes, so a file of another type is refused, whatever its name says. The name holds 1 to 255
+ * characters, with no slash. The app must declare a plain `object:<object>.update`. A viewer of a
+ * shared app cannot upload.
+ */
+interface ScreenFiles {
+  upload(object: string, id: string, field: string,
+    file: Blob | { name: string; bytes: ArrayBuffer }): Promise<ScreenFileResult>;
+}
+
 interface ScreenSdk {
   door: {
     read(source: StudioSource): Promise<unknown>;
@@ -184,6 +209,7 @@ interface ScreenSdk {
   me(): Promise<ScreenViewer>;
   data(object: string): ScreenObject;
   ai: ScreenAi;
+  files: ScreenFiles;
   records: {
     deals: ScreenCoreRecord;
     companies: ScreenCoreRecord;

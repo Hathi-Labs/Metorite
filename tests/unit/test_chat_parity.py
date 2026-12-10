@@ -626,6 +626,8 @@ UPLOAD_ROWS = {
     "POST /api/agent/workspace/{}/upload": "chat",
     # STU-LOGO (task 5588): the app logo that the member picks on the device.
     "PUT /api/studio/packages/{}/logo": "studio",
+    # STU-CF-R3 D (task 5549): the file that a screen sends after the member picks it.
+    "POST /api/studio/apps/{}/screen/files": "studio",
 }
 
 

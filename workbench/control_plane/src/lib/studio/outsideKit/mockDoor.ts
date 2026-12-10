@@ -73,6 +73,17 @@
  * `ai: "refused"`, and each call rejects with the sentence of an org with no credits, of a viewer at
  * the monthly cap, of a viewer with another call in flight, or of a call that the AI refused.
  *
+ * It also puts `cc.files.upload` of the screen SDK on `window.cc` (STU-CF-R3 D). The mock keeps the
+ * meta of each file (`mockFilesOf`) and never the bytes, and it sets the file field of the record to
+ * `{id}`, so the next read shows it:
+ *
+ *     await cc.files.upload("visit", "v1", "photo", file)   // {ok, file: {id, name, mime, size_bytes}}
+ *
+ * It refuses as Metorite does: a file over 10,000,000 bytes, an empty file, a bad name, and a file
+ * whose first bytes are not a PDF, a PNG or a JPEG, whatever its name says. With a manifest, the app
+ * must declare a plain `object:<o>.update`, and the field must be one `file` field. On Metorite a call
+ * runs only in a click of the viewer. The mock has no click, so it runs at once.
+ *
  * A write takes the shape of a bare row too, as the real door does (`writeBody.ts` beside it, STU-CF-R3).
  * This file imports only `./writeBody`, which the kit ships beside it.
  * Fence: `mockDoor.test.ts` beside it.
@@ -131,7 +142,7 @@ export const MOCK_NO_LINES =
 
 /** The parts of a manifest that the mock writes read: the plain write actions and the lines fields. */
 export interface MockManifest {
-  objects?: readonly { name: string; fields?: readonly { key: string; lines?: unknown }[] }[];
+  objects?: readonly { name: string; fields?: readonly { key: string; lines?: unknown; type?: string; many?: unknown }[] }[];
   actions?: readonly { id: string; uses?: string; set?: unknown }[];
 }
 
@@ -427,6 +438,120 @@ function mockAi(mode: MockSdkOptions["ai"]) {
   };
 }
 
+/** STU-CF-R3 D. The most bytes of one file, as on Metorite. */
+export const MOCK_FILE_MAX = 10_000_000;
+/** STU-CF-R3 D. The refusal of an upload of the wrong shape: `FILE_ARGS_REASON` of the bridge. */
+export const MOCK_FILE_ARGS =
+  "cc.files.upload takes the object, the record id, the file field and one file: a File, a Blob or {name, bytes}.";
+/** STU-CF-R3 D. The refusal of a bad name: `FILE_NAME_REASON` of the bridge. */
+export const MOCK_FILE_NAME = "The name of a file holds 1 to 255 characters, with no slash and no control character.";
+/** STU-CF-R3 D. The refusal of a file over {@link MOCK_FILE_MAX}: `FILE_SIZE_REASON` of the bridge. */
+export const MOCK_FILE_SIZE = "A file holds at most 10,000,000 bytes, so pick a smaller file.";
+/** STU-CF-R3 D. The refusal of an empty file: `FILE_EMPTY_REASON` of the bridge. */
+export const MOCK_FILE_EMPTY = "The file is empty, so pick a file with content.";
+/** STU-CF-R3 D. The refusal of a file of another type: `screen_files.TYPE_TEXT` of the gateway. */
+export const MOCK_FILE_TYPE = "A file is a PDF, a PNG or a JPEG, and the content of this file is not one of them.";
+/** STU-CF-R3 D. The refusal of a field that is not one file field: `screen_files.FIELD_TEXT`. */
+export const MOCK_FILE_FIELD = "That field is not one file field of this object, so name a file field.";
+/** STU-CF-R3 D. The refusal of an object with no plain update: `screen_files.NO_UPDATE_TEXT`. */
+export const MOCK_FILE_NO_UPDATE = "This app declares no update of that object, so a screen cannot put a file into it.";
+
+/** STU-CF-R3 D. The meta of one file that the mock keeps. The mock never keeps the bytes. */
+export interface MockFile {
+  id: string;
+  name: string;
+  mime: string;
+  size_bytes: number;
+  object: string;
+  record: string;
+  field: string;
+}
+
+/** STU-CF-R3 D. The files of each door. */
+const FILES = new WeakMap<MockDoor, MockFile[]>();
+
+/** STU-CF-R3 D. The meta of the files that the screen put through *door*, oldest first. */
+export function mockFilesOf(door: MockDoor): MockFile[] {
+  return (FILES.get(door) ?? []).map((f) => ({ ...f }));
+}
+
+const KEY = /^[a-z][a-z0-9_]{0,47}$/;
+const BAD_NAME = /[/\\\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+const MAGIC: readonly [readonly number[], string][] = [
+  [[0x25, 0x50, 0x44, 0x46, 0x2d], "application/pdf"],
+  [[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "image/png"],
+  [[0xff, 0xd8, 0xff], "image/jpeg"],
+];
+
+/** STU-CF-R3 D. The type of a file from its first bytes, or null, as the gateway reads it. */
+export function mockSniff(bytes: Uint8Array): string | null {
+  for (const [magic, mime] of MAGIC) {
+    if (bytes.length >= magic.length && magic.every((b, i) => bytes[i] === b)) return mime;
+  }
+  return null;
+}
+
+/** STU-CF-R3 D. The name, the size and a reader of the bytes of a file argument, or null. */
+function fileOf(raw: unknown): { name: string; size: number; read: () => Promise<Uint8Array> } | null {
+  if (typeof Blob !== "undefined" && raw instanceof Blob) {
+    const named = (raw as Blob & { name?: unknown }).name;
+    return { name: typeof named === "string" && named ? named : "file", size: raw.size,
+      read: async () => new Uint8Array(await raw.arrayBuffer()) };
+  }
+  if (isPlainObject(raw) && Object.keys(raw).every((k) => k === "name" || k === "bytes") && typeof raw.name === "string") {
+    const bytes = raw.bytes;
+    if (bytes instanceof ArrayBuffer) return { name: raw.name, size: bytes.byteLength, read: async () => new Uint8Array(bytes) };
+    if (ArrayBuffer.isView(bytes)) {
+      return { name: raw.name, size: bytes.byteLength,
+        read: async () => new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
+    }
+  }
+  return null;
+}
+
+/** STU-CF-R3 D. True for a name that Metorite keeps: 1 to 255 characters, not blank, no slash, no control. */
+function nameOk(name: string): boolean {
+  const n = [...name].length;
+  return n >= 1 && n <= 255 && !!name.trim() && name !== "." && name !== ".." && !BAD_NAME.test(name);
+}
+
+/**
+ * STU-CF-R3 D. `cc.files.upload` of the mock, on the rows of *door*. It keeps the meta of the file, and
+ * a later file of the same field replaces it, as on Metorite.
+ */
+function mockFiles(door: MockDoor, manifest: MockManifest | undefined) {
+  let next = 1;
+  return {
+    upload: async (...args: unknown[]) => {
+      const [object, id, field, raw] = args;
+      if (args.length !== 4 || typeof object !== "string" || !KEY.test(object) || !isId(id)
+        || typeof field !== "string" || !KEY.test(field)) throw refused(MOCK_FILE_ARGS);
+      const file = fileOf(raw);
+      if (!file) throw refused(MOCK_FILE_ARGS);
+      if (!nameOk(file.name)) throw refused(MOCK_FILE_NAME);
+      if (file.size > MOCK_FILE_MAX) throw refused(MOCK_FILE_SIZE);
+      if (file.size === 0) throw refused(MOCK_FILE_EMPTY);
+      if (manifest) {
+        const plain = (manifest.actions ?? []).some((a) => a.uses === `object:${object}.update` && isPlainAction(a));
+        if (!plain) throw refused(MOCK_FILE_NO_UPDATE);
+        const spec = (manifest.objects ?? []).find((o) => o.name === object)?.fields?.find((f) => f.key === field);
+        if (!spec || spec.type !== "file" || spec.many === true || (spec.lines !== undefined && spec.lines !== null)) {
+          throw refused(MOCK_FILE_FIELD);
+        }
+      }
+      const mime = mockSniff(await file.read());
+      if (!mime) throw refused(MOCK_FILE_TYPE);
+      const stores = STORES.get(door);
+      if (!stores?.get(object)?.rows.some((r) => r.id === id)) throw refused(GONE);
+      const made: MockFile = { id: `f${next++}`, name: file.name, mime, size_bytes: file.size, object, record: id, field };
+      applyWrite(stores, object, "update", id, { [field]: { id: made.id } });
+      const kept = (FILES.get(door) ?? []).filter((f) => !(f.object === object && f.record === id && f.field === field));
+      FILES.set(door, [...kept, made]);
+      return { ok: true, file: { id: made.id, name: made.name, mime: made.mime, size_bytes: made.size_bytes } };
+    },
+  };
+}
+
 /** The refusal of a cursor that the mock did not make. */
 export const MOCK_CURSOR_REASON = "That cursor belongs to another list. Start the list again with no cursor.";
 
@@ -564,6 +689,7 @@ function mockSdk(door: MockDoor, opts: MockSdkOptions) {
       ...mockWrites(door, object, opts.manifest),
     }),
     ai: mockAi(opts.ai),
+    files: mockFiles(door, opts.manifest),
     records,
   };
 }

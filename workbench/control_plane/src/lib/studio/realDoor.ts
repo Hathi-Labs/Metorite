@@ -44,9 +44,11 @@
 import { WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type CoreAnswer, type CoreWriteBody, type DoorAnswer, type Row, type RunOptions, type ScreenSdkHost,
-  type ScreenAiAnswer, type ScreenAiRequest, type ScreenViewer, type ScreenWriteAnswer, type ScreenWriteOp, type StudioDataDoor, type StudioSource,
+  type ScreenAiAnswer, type ScreenAiRequest, type ScreenFileAnswer, type ScreenUpload, type ScreenViewer, type ScreenWriteAnswer,
+  type ScreenWriteOp, type StudioDataDoor, type StudioSource,
   withMeta, withRecordMeta,
 } from "./dataDoor";
+import { FILE_TOO_LARGE_SENTENCE, SCREEN_FILE_MAX_BYTES } from "./screenUpload";
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
 import type { NavSection, PageDef, ViewDef } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -516,6 +518,28 @@ export function aiRefusal(status: number, body: unknown, retryAfter?: string | n
   return mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
 }
 
+/** STU-CF-R3 D. The route of `cc.files.upload` of a custom screen, through the BFF. */
+export function screenFilesUrl(packageId: string): string {
+  return `/api/studio/apps/${packageId}/screen/files`;
+}
+
+/**
+ * STU-CF-R3 D. The upload got no answer of the app: the network, the BFF or the gateway failed. The
+ * file may be kept, so the sentence asks the viewer to look before a second upload.
+ */
+export const FILE_UNKNOWN_SENTENCE = "The upload got no answer. Look at the record before you upload the file again.";
+
+/**
+ * STU-CF-R3 D. The sentence of a refused upload. Each one is a constant: a 413 is the size sentence of
+ * the BFF and the gateway, no answer is {@link FILE_UNKNOWN_SENTENCE}, and each other refusal keeps the
+ * sentence of `mapAnswer`, which is the fixed text of the gateway.
+ */
+export function fileRefusal(status: number, body: unknown, retryAfter?: string | null): string {
+  if (status === 413) return FILE_TOO_LARGE_SENTENCE;
+  if (status === 0 || status === 502 || status === 504) return FILE_UNKNOWN_SENTENCE;
+  return mapAnswer(status, body, retryAfter).message ?? ACTION_FAILED;
+}
+
 /** STU-CF-R3 A2. The most ops of one screen batch: `MAX_WRITES_PER_BATCH` of `studio_rules.py`. */
 export const SCREEN_BATCH_MAX = 50;
 /** STU-CF-R3 A2. The refusal of a batch of no op or of more than {@link SCREEN_BATCH_MAX} ops. */
@@ -616,6 +640,37 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
       const said = aiRefusal(res.status, parsed, res.headers?.get?.("Retry-After") ?? null);
       // A 503 of the AI is not a busy door: keep its sentence (`doorRefusal` turns a 503 into runtime_busy).
       throw new DoorReadError(said, res.status === 503 ? 502 : res.status);
+    },
+    // STU-CF-R3 D. ONE file into a file field, as the viewer. The body is the bytes, and the query names
+    // the object, the record, the field and the name. The BFF signs the proof and caps the size. The
+    // gateway decides the type by the magic bytes, so the page sends no type of the file.
+    async upload(req: ScreenUpload): Promise<ScreenFileAnswer> {
+      if (req.bytes.byteLength > SCREEN_FILE_MAX_BYTES) throw new DoorReadError(FILE_TOO_LARGE_SENTENCE, 413);
+      const query = new URLSearchParams({ object: req.object, id: req.id, field: req.field, name: req.name });
+      let res: Response;
+      try {
+        res = await fetchImpl(`${screenFilesUrl(opts.packageId)}?${query.toString()}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: req.bytes,
+        });
+      } catch {
+        throw new DoorReadError(FILE_UNKNOWN_SENTENCE, 0);
+      }
+      const parsed: unknown = await res.json().catch(() => ({}));
+      const file = isObject(parsed) && isObject(parsed.file) ? parsed.file : null;
+      if (res.status === 200 && file && typeof file.id === "string") {
+        return {
+          file: {
+            id: file.id,
+            name: typeof file.name === "string" ? file.name : req.name,
+            mime: typeof file.mime === "string" ? file.mime : "",
+            size_bytes: typeof file.size_bytes === "number" ? file.size_bytes : req.bytes.byteLength,
+          },
+        };
+      }
+      const status = res.status === 200 ? 502 : res.status;
+      throw new DoorReadError(fileRefusal(status, parsed, res.headers?.get?.("Retry-After") ?? null), status);
     },
     // STU-CF-R3 A2. The direct writes of a screen: ONE post of every op, all or none. Each op names a
     // verb of an object, and the door maps it to the declared plain action of the manifest, as `run`

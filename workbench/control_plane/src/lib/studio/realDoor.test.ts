@@ -52,12 +52,14 @@ import {
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
   CORE_ARGS_SENTENCE, CORE_REFUSED_SENTENCE, CORE_UNKNOWN_SENTENCE, coreMap, coreWriteRefusal,
   AI_BUDGET_SENTENCE, AI_BUSY_SENTENCE, AI_CREDITS_SENTENCE, AI_DOWN_SENTENCE, AI_OFF_SENTENCE, AI_REFUSED_SENTENCE, aiRefusal, screenAiUrl,
+  FILE_UNKNOWN_SENTENCE, fileRefusal, screenFilesUrl,
   type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
 import { canRetryRead, recordMeta, rowsMeta, sourceKey } from "./dataDoor";
 import { signedLine } from "./stepPlayerModel";
 import { readRefusal } from "./formModel";
+import { FILE_TOO_LARGE_SENTENCE, SCREEN_FILE_MAX_BYTES } from "./screenUpload";
 import { mapView } from "./viewBlocks";
 
 beforeEach(() => clearAll());
@@ -1379,6 +1381,73 @@ describe("the AI host (STU-CF-R3 C)", () => {
     const impl = (async () => { throw new TypeError("network"); }) as unknown as typeof fetch;
     const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
     await expect(door.sdk?.ai?.({ prompt: "x" })).rejects.toMatchObject({ status: 0, message: AI_DOWN_SENTENCE });
+  });
+});
+
+// STU-CF-R3 D. Mutation: send the bytes as JSON, or send a type of the file -> the first case turns red.
+describe("the upload host (STU-CF-R3 D)", () => {
+  const ID = "6f1d2c3b-4a59-4e7f-8a1b-2c3d4e5f6a7b";
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]);
+  function bytesFetch(status: number, body: unknown) {
+    const calls: { url: string; method?: string; headers: Record<string, string>; body: unknown }[] = [];
+    const impl = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method, headers: { ...(init?.headers as Record<string, string>) }, body: init?.body });
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    return { impl, calls };
+  }
+  const ask = (bytes: Uint8Array<ArrayBuffer> = PNG, name = "scan #1.png") =>
+    ({ object: "visit", id: ID, field: "photo", name, bytes });
+
+  it("posts the raw bytes, and the query names the object, the record, the field and the name", async () => {
+    const answer = { file: { id: "f-9", name: "scan #1.png", mime: "image/png", size_bytes: PNG.length } };
+    const { impl, calls } = bytesFetch(200, answer);
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    expect(await door.sdk?.upload?.(ask())).toEqual(answer);
+    expect(screenFilesUrl(PKG)).toBe(`/api/studio/apps/${PKG}/screen/files`);
+    expect(calls).toHaveLength(1);
+    const url = new URL(calls[0].url, "http://x");
+    expect(url.pathname).toBe(screenFilesUrl(PKG));
+    expect([...url.searchParams.entries()]).toEqual([
+      ["object", "visit"], ["id", ID], ["field", "photo"], ["name", "scan #1.png"]]);
+    expect(calls[0].method).toBe("POST");
+    expect(calls[0].headers).toEqual({ "Content-Type": "application/octet-stream" });
+    expect(calls[0].body).toBe(PNG);
+  });
+
+  it("a file over the cap is refused before the network", async () => {
+    const { impl, calls } = bytesFetch(200, {});
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await expect(door.sdk?.upload?.(ask(new Uint8Array(SCREEN_FILE_MAX_BYTES + 1))))
+      .rejects.toMatchObject({ name: "DoorReadError", status: 413, message: FILE_TOO_LARGE_SENTENCE });
+    expect(calls).toEqual([]);
+  });
+
+  it("each refusal is one fixed sentence", async () => {
+    const cases: [number, unknown, string][] = [
+      [413, { detail: { code: "file_too_large", message: "anything" } }, FILE_TOO_LARGE_SENTENCE],
+      [504, {}, FILE_UNKNOWN_SENTENCE],
+      [502, {}, FILE_UNKNOWN_SENTENCE],
+      [403, { detail: { code: "read_only", message: "x" } }, READ_ONLY_SENTENCE],
+      [403, { detail: { code: "approval_required", message: "x" } }, APPROVAL_SENTENCE],
+      [422, { detail: { code: "file_type", message: "A file is a PDF, a PNG or a JPEG, and the content of this file is not one of them." } },
+        "A file is a PDF, a PNG or a JPEG, and the content of this file is not one of them."],
+    ];
+    for (const [status, body, said] of cases) {
+      expect(fileRefusal(status, body)).toBe(said);
+      const { impl } = bytesFetch(status, body);
+      const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+      await expect(door.sdk?.upload?.(ask())).rejects.toMatchObject({ name: "DoorReadError", message: said, status });
+    }
+  });
+
+  it("a fetch that throws, or a 200 with no file, gives no false success", async () => {
+    const impl = (async () => { throw new TypeError("network"); }) as unknown as typeof fetch;
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await expect(door.sdk?.upload?.(ask())).rejects.toMatchObject({ status: 0, message: FILE_UNKNOWN_SENTENCE });
+    const { impl: empty } = bytesFetch(200, { ok: true });
+    const odd = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: empty });
+    await expect(odd.sdk?.upload?.(ask())).rejects.toMatchObject({ status: 502, message: FILE_UNKNOWN_SENTENCE });
   });
 });
 

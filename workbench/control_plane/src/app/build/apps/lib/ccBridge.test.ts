@@ -21,6 +21,13 @@ import {
   RECORD_WRITES,
   parentActivation,
   CURSOR_REASON,
+  FILE_ARGS_REASON,
+  FILE_CALL_SECONDS,
+  FILE_CLICK_REASON,
+  FILE_EMPTY_REASON,
+  FILE_MAX_BYTES,
+  FILE_NAME_REASON,
+  FILE_SIZE_REASON,
   SDK_OFF_REASON,
   makeCursor,
   NO_ASK_REASON,
@@ -1568,6 +1575,150 @@ describe("cc.ai.complete (STU-CF-R3 C)", () => {
     expect(posted.map((m) => [m.method, m.act])).toEqual([
       ["screen.ai", false], ["screen.ai", true], ["screen.ai", false], ["screen.ai", false]]);
     expect(posted[1].args).toEqual([ASK]);
+  });
+});
+
+// STU-CF-R3 D. Mutations, each turns a named case red:
+//   - drop the click check of `files.upload` -> "no click is refused and sends no byte".
+//   - drop the size check of `files.upload` -> "a file over 10 MB is refused before a read of its bytes".
+//   - drop the SDK check (`viewer()`) -> "with the org off, an upload gets the fixed refusal".
+//   - measure the file in `input_bytes` -> "a file over input_bytes still goes, with its own cap".
+describe("cc.files.upload (STU-CF-R3 D)", () => {
+  const VIEWER = { name: "Ana", email: "ana@acme.test", role: "employee", org_name: "Acme" };
+  const ID = "6f1d2c3b-4a59-4e7f-8a1b-2c3d4e5f6a7b";
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  function rig(opts: { on?: boolean; active?: boolean; fails?: unknown; noUpload?: boolean; hang?: boolean } = {}) {
+    const sent: { object: string; id: string; field: string; name: string; bytes: Uint8Array }[] = [];
+    const host: ScreenSdkHost = {
+      me: async () => (opts.on === false ? null : VIEWER),
+      core: async () => ({ result: null, truncated: false }),
+      ...(opts.noUpload ? {} : {
+        upload: async (req) => {
+          sent.push(req);
+          if (opts.fails) throw opts.fails;
+          if (opts.hang) return new Promise(() => undefined);
+          return { file: { id: "f-1", name: req.name, mime: "image/png", size_bytes: req.bytes.byteLength } };
+        },
+      }),
+    };
+    const d = screenDispatcher({
+      door: quickDoor(async () => []), navigate: () => undefined, sdk: host,
+      ask: async () => ({ ok: true }), activation: () => opts.active !== false,
+    });
+    return { d, sent };
+  }
+  const file = (bytes: Uint8Array = PNG, name = "scan.png") => ({ name, bytes: bytes.buffer.slice(0) });
+
+  it("a click uploads one file, as the viewer, and the answer is the file meta", async () => {
+    const r = rig();
+    const out = await r.d({ method: "files.upload", args: ["visit", ID, "photo", file()], act: true });
+    expect(out).toEqual({ ok: true, file: { id: "f-1", name: "scan.png", mime: "image/png", size_bytes: PNG.length } });
+    expect(r.sent.map((s) => [s.object, s.id, s.field, s.name, [...s.bytes]])).toEqual([
+      ["visit", ID, "photo", "scan.png", [...PNG]]]);
+    const blob = new Blob([PNG]);
+    await r.d({ method: "files.upload", args: ["visit", ID, "photo", blob], act: true });
+    expect(r.sent[1].name).toBe("file");
+  });
+
+  it("no click is refused and sends no byte", async () => {
+    const r = rig();
+    for (const call of [{ method: "files.upload", args: ["visit", ID, "photo", file()] },
+      { method: "files.upload", args: ["visit", ID, "photo", file()], act: false }]) {
+      await expect(r.d(call)).rejects.toMatchObject({ code: "door_refused", reason: FILE_CLICK_REASON });
+    }
+    const idle = rig({ active: false });
+    await expect(idle.d({ method: "files.upload", args: ["visit", ID, "photo", file()], act: true }))
+      .rejects.toMatchObject({ reason: FILE_CLICK_REASON });
+    expect(r.sent).toEqual([]);
+    expect(idle.sent).toEqual([]);
+  });
+
+  it("with the org off, an upload gets the fixed refusal and sends no byte", async () => {
+    const r = rig({ on: false });
+    await expect(r.d({ method: "files.upload", args: ["visit", ID, "photo", file()], act: true }))
+      .rejects.toMatchObject({ code: "door_refused", reason: SDK_OFF_REASON });
+    expect(r.sent).toEqual([]);
+    const none = rig({ noUpload: true });
+    await expect(none.d({ method: "files.upload", args: ["visit", ID, "photo", file()], act: true }))
+      .rejects.toMatchObject({ reason: SDK_OFF_REASON });
+  });
+
+  it("a file over 10 MB is refused before a read of its bytes", async () => {
+    let read = 0;
+    class Big extends Blob {
+      override get size() { return FILE_MAX_BYTES + 1; }
+      override async arrayBuffer(): Promise<ArrayBuffer> { read += 1; return new ArrayBuffer(0); }
+    }
+    const r = rig();
+    await expect(r.d({ method: "files.upload", args: ["visit", ID, "photo", new Big([PNG])], act: true }))
+      .rejects.toMatchObject({ code: "door_refused", reason: FILE_SIZE_REASON });
+    expect(read).toBe(0);
+    expect(r.sent).toEqual([]);
+  });
+
+  it("an empty file, a bad name and a bad shape are refused before the host", async () => {
+    const r = rig();
+    const cases: [unknown[], string][] = [
+      [["visit", ID, "photo", file(new Uint8Array(0))], FILE_EMPTY_REASON],
+      [["visit", ID, "photo", file(PNG, "a/b.png")], FILE_NAME_REASON],
+      [["visit", ID, "photo", file(PNG, "a\\b.png")], FILE_NAME_REASON],
+      [["visit", ID, "photo", file(PNG, "a\u0000.png")], FILE_NAME_REASON],
+      [["visit", ID, "photo", file(PNG, "x".repeat(256))], FILE_NAME_REASON],
+      [["visit", ID, "photo", file(PNG, "")], FILE_NAME_REASON],
+      [["visit", ID, "photo", "scan.png"], FILE_ARGS_REASON],
+      [["visit", ID, "photo", { name: "a.png", bytes: PNG.buffer, mime: "image/png" }], FILE_ARGS_REASON],
+      [["visit", ID, "Photo", file()], FILE_ARGS_REASON],
+      [["visit", ID, "photo"], FILE_ARGS_REASON],
+    ];
+    for (const [args, reason] of cases) {
+      await expect(r.d({ method: "files.upload", args, act: true })).rejects.toMatchObject({ reason });
+    }
+    expect(r.sent).toEqual([]);
+    await r.d({ method: "files.upload", args: ["visit", ID, "photo", file(PNG, "x".repeat(255))], act: true });
+    expect(r.sent).toHaveLength(1);
+  });
+
+  it("a file over input_bytes still goes, with its own cap", async () => {
+    const r = rig();
+    const big = new Uint8Array(SCREEN_CALL_LIMITS.input_bytes * 2);
+    big.set(PNG);
+    await r.d({ method: "files.upload", args: ["visit", ID, "photo", file(big)], act: true });
+    expect(r.sent[0].bytes.byteLength).toBe(big.byteLength);
+    await expect(r.d({ method: "files.upload", args: ["x".repeat(SCREEN_CALL_LIMITS.input_bytes), ID, "photo", file()], act: true }))
+      .rejects.toMatchObject({ code: "limit_exceeded" });
+  });
+
+  it("one upload runs, one waits, and a third gets runtime_busy", async () => {
+    const r = rig({ hang: true });
+    const call = () => r.d({ method: "files.upload", args: ["visit", ID, "photo", file()], act: true });
+    const one = call();
+    const two = call();
+    await expect(call()).rejects.toMatchObject({ code: "runtime_busy" });
+    expect(r.sent).toHaveLength(1);
+    one.catch(() => undefined);
+    two.catch(() => undefined);
+    r.d.dispose?.();
+  });
+
+  it("a 413 of the door reaches the screen as door_refused with the size sentence", async () => {
+    const r = rig({ fails: new DoorReadError(FILE_SIZE_REASON, 413) });
+    await expect(r.d({ method: "files.upload", args: ["visit", ID, "photo", file()], act: true }))
+      .rejects.toMatchObject({ code: "door_refused", reason: FILE_SIZE_REASON });
+  });
+
+  it("the frame marks an upload only in a click, and waits its own limit", () => {
+    expect(FILE_CALL_SECONDS).toBeGreaterThan(SCREEN_CALL_LIMITS.call_seconds);
+    let t = 1_000_000;
+    const { win, posted, listeners, timeouts } = runScreenSdk("n-files", { now: () => t });
+    const files = (win.cc as { files: { upload: (...a: unknown[]) => Promise<unknown> } }).files;
+    void files.upload("visit", ID, "photo", file());
+    expect(timeouts.at(-1)?.ms).toBe((FILE_CALL_SECONDS + 5) * 1000);
+    listeners.click?.forEach((fn) => fn({ isTrusted: true }));
+    void files.upload("visit", ID, "photo", file());
+    t += CLICK_WINDOW_MS + 1;
+    void files.upload("visit", ID, "photo", file());
+    expect(posted.map((m) => [m.method, m.act])).toEqual([
+      ["files.upload", false], ["files.upload", true], ["files.upload", false]]);
   });
 });
 

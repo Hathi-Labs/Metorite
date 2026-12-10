@@ -762,12 +762,30 @@ export interface ScreenAiRequest {
     max_tokens?: number;
 }
 
+export interface ScreenFileAnswer {
+    file: {
+        id: string;
+        name: string;
+        mime: string;
+        size_bytes: number;
+    };
+}
+
 export interface ScreenSdkHost {
     me(): Promise<ScreenViewer | null>;
     core(uses: string, args: Record<string, unknown>): Promise<CoreAnswer>;
     write?(ops: readonly ScreenWriteOp[]): Promise<ScreenWriteAnswer>;
     coreWrite?(uses: string, body: CoreWriteBody): Promise<CoreAnswer>;
     ai?(req: ScreenAiRequest): Promise<ScreenAiAnswer>;
+    upload?(req: ScreenUpload): Promise<ScreenFileAnswer>;
+}
+
+export interface ScreenUpload {
+    object: string;
+    id: string;
+    field: string;
+    name: string;
+    bytes: Uint8Array<ArrayBuffer>;
 }
 
 export interface ScreenViewer {

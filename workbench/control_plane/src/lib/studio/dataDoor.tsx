@@ -235,6 +235,27 @@ export interface ScreenSdkHost {
    * the model. It throws a `DoorReadError` with one fixed sentence, such as the credits sentence.
    */
   ai?(req: ScreenAiRequest): Promise<ScreenAiAnswer>;
+  /**
+   * STU-CF-R3 D. Put ONE file into a `file` field of one record of the app, as the viewer, to
+   * `POST /studio/apps/<id>/screen/files`. The BFF signs the proof and passes the bytes. Only the
+   * dispatcher calls it, and only after a click of the viewer. The gateway decides the type by the
+   * magic bytes. It throws a `DoorReadError` with one fixed sentence.
+   */
+  upload?(req: ScreenUpload): Promise<ScreenFileAnswer>;
+}
+
+/** STU-CF-R3 D. One file that a screen puts into a file field, after the bridge read its bytes. */
+export interface ScreenUpload {
+  object: string;
+  id: string;
+  field: string;
+  name: string;
+  bytes: Uint8Array<ArrayBuffer>;
+}
+
+/** STU-CF-R3 D. The file that the gateway kept: its id, its name, the type of its bytes and its size. */
+export interface ScreenFileAnswer {
+  file: { id: string; name: string; mime: string; size_bytes: number };
 }
 
 /** STU-CF-R3 C. What a screen asks the AI: the prompt, the data that it reads, and a cap on the answer. */

@@ -8,7 +8,8 @@ import { describe, expect, it } from "vitest";
 
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
 import { AI_BUDGET_SENTENCE, AI_BUSY_SENTENCE, AI_CREDITS_SENTENCE, AI_REFUSED_SENTENCE, CORE_ARGS_SENTENCE, NOT_DECLARED_SENTENCE } from "../realDoor";
-import { AI_ARGS_REASON, AI_MODEL_REASON, AI_PROMPT_MAX } from "@/app/build/apps/lib/ccBridge";
+import { AI_ARGS_REASON, AI_MODEL_REASON, AI_PROMPT_MAX, FILE_ARGS_REASON, FILE_EMPTY_REASON, FILE_NAME_REASON, FILE_SIZE_REASON } from "@/app/build/apps/lib/ccBridge";
+import { MOCK_FILE_ARGS, MOCK_FILE_EMPTY, MOCK_FILE_FIELD, MOCK_FILE_MAX, MOCK_FILE_NAME, MOCK_FILE_NO_UPDATE, MOCK_FILE_SIZE, MOCK_FILE_TYPE, mockFilesOf } from "./mockDoor";
 import { MOCK_AI_ARGS, MOCK_AI_BUDGET, MOCK_AI_BUSY, MOCK_AI_CREDITS, MOCK_AI_MODEL, MOCK_AI_PREFIX, MOCK_AI_PROMPT_MAX, MOCK_AI_REFUSED } from "./mockDoor";
 import { createMockDoor, installMockDoor, MOCK_CORE_ARGS, MOCK_CORE_FIELDS, MOCK_MAX_LINES, mockBadLines, mockLinesOverCap, mockNewRecordLines, MOCK_BATCH_MAX, MOCK_BATCH_OP_REASON, MOCK_NO_LINES, MOCK_NOT_DECLARED, MOCK_BATCH_REASON, MOCK_CURSOR_REASON, MOCK_KEPT, MOCK_PAGE_REASON, MOCK_RECORDS_PAGE, MOCK_REFUSAL, type MockRow } from "./mockDoor";
 
@@ -80,7 +81,7 @@ describe("the mock door", () => {
     const door = installMockDoor({ visit: VISITS }, target);
     const cc = target.cc as Record<string, unknown>;
     expect(cc.door).toBe(door);
-    expect(Object.keys(cc).sort()).toEqual(["ai", "data", "door", "me", "records"]);
+    expect(Object.keys(cc).sort()).toEqual(["ai", "data", "door", "files", "me", "records"]);
   });
 
   it("answers the reads of the screen SDK from the rows (STU-CF-R3)", async () => {
@@ -367,5 +368,70 @@ describe("the mock AI (STU-CF-R3 C)", () => {
     expect(MOCK_AI_BUDGET).toBe(AI_BUDGET_SENTENCE);
     expect(MOCK_AI_BUSY).toBe(AI_BUSY_SENTENCE);
     expect(MOCK_AI_REFUSED).toBe(AI_REFUSED_SENTENCE);
+  });
+});
+
+// STU-CF-R3 D. Mutation: drop `mockSniff` -> "an exe named png is refused by its first bytes" turns red.
+describe("the mock files (STU-CF-R3 D)", () => {
+  type Files = { upload: (...a: unknown[]) => Promise<{ ok: boolean; file: { id: string; name: string; mime: string; size_bytes: number } }> };
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+  const PDF = new TextEncoder().encode("%PDF-1.7 x");
+  const EXE = new Uint8Array([0x4d, 0x5a, 0x90, 0, 3]);
+  const install = (opts: Parameters<typeof installMockDoor>[2] = {}) => {
+    const target: { cc?: unknown } = {};
+    const door = installMockDoor({ visit: VISITS }, target, opts);
+    const cc = target.cc as { files: Files; data(o: string): { get(id: string): Promise<MockRow | null> } };
+    return { door, files: cc.files, visit: cc.data("visit") };
+  };
+
+  it("keeps the meta of a file, sets the field, and a second file replaces the first", async () => {
+    const { door, files, visit } = install();
+    const one = await files.upload("visit", "v1", "photo", { name: "a.png", bytes: PNG.buffer });
+    expect(one).toEqual({ ok: true, file: { id: "f1", name: "a.png", mime: "image/png", size_bytes: PNG.length } });
+    expect((await visit.get("v1"))?.photo).toEqual({ id: "f1" });
+    const two = await files.upload("visit", "v1", "photo", new Blob([PDF]));
+    expect(two.file).toEqual({ id: "f2", name: "file", mime: "application/pdf", size_bytes: PDF.length });
+    expect(mockFilesOf(door).map((f) => [f.id, f.record, f.field])).toEqual([["f2", "v1", "photo"]]);
+    expect(Object.keys(mockFilesOf(door)[0]).sort()).toEqual(["field", "id", "mime", "name", "object", "record", "size_bytes"]);
+  });
+
+  it("an exe named png is refused by its first bytes, and the record keeps its field", async () => {
+    const { door, files, visit } = install();
+    await expect(files.upload("visit", "v1", "photo", { name: "photo.png", bytes: EXE.buffer }))
+      .rejects.toMatchObject({ code: "door_refused", reason: MOCK_FILE_TYPE });
+    expect((await visit.get("v1"))?.photo).toBeUndefined();
+    expect(mockFilesOf(door)).toEqual([]);
+  });
+
+  it("refuses an empty file, a bad name, a large file, a bad shape and a gone record", async () => {
+    const { files } = install();
+    await expect(files.upload("visit", "v1", "photo", { name: "a.png", bytes: new ArrayBuffer(0) })).rejects.toMatchObject({ reason: MOCK_FILE_EMPTY });
+    await expect(files.upload("visit", "v1", "photo", { name: "a/b.png", bytes: PNG.buffer })).rejects.toMatchObject({ reason: MOCK_FILE_NAME });
+    await expect(files.upload("visit", "v1", "photo", { name: "x".repeat(256), bytes: PNG.buffer })).rejects.toMatchObject({ reason: MOCK_FILE_NAME });
+    await expect(files.upload("visit", "v1", "photo", { name: "a.png", bytes: new ArrayBuffer(MOCK_FILE_MAX + 1) })).rejects.toMatchObject({ reason: MOCK_FILE_SIZE });
+    await expect(files.upload("visit", "v1", "photo", "a.png")).rejects.toMatchObject({ reason: MOCK_FILE_ARGS });
+    await expect(files.upload("visit", "v1", "photo")).rejects.toMatchObject({ reason: MOCK_FILE_ARGS });
+    await expect(files.upload("visit", "nope", "photo", { name: "a.png", bytes: PNG.buffer })).rejects.toMatchObject({ reason: "That record is gone." });
+  });
+
+  it("with a manifest, a field that is not one file field and an undeclared update are refused", async () => {
+    const manifest = {
+      objects: [{ name: "visit", fields: [{ key: "photo", type: "file" }, { key: "title", type: "text" }, { key: "docs", type: "file", many: true }] }],
+      actions: [{ id: "edit_visit", uses: "object:visit.update" }],
+    };
+    const { files } = install({ manifest });
+    expect((await files.upload("visit", "v1", "photo", { name: "a.png", bytes: PNG.buffer })).ok).toBe(true);
+    for (const field of ["title", "docs", "nope"]) {
+      await expect(files.upload("visit", "v1", field, { name: "a.png", bytes: PNG.buffer })).rejects.toMatchObject({ reason: MOCK_FILE_FIELD });
+    }
+    const bare = install({ manifest: { ...manifest, actions: [{ id: "x", uses: "object:visit.update", set: { status: "Done" } }] } });
+    await expect(bare.files.upload("visit", "v1", "photo", { name: "a.png", bytes: PNG.buffer })).rejects.toMatchObject({ reason: MOCK_FILE_NO_UPDATE });
+  });
+
+  it("says the sentences of the bridge", () => {
+    expect(MOCK_FILE_ARGS).toBe(FILE_ARGS_REASON);
+    expect(MOCK_FILE_NAME).toBe(FILE_NAME_REASON);
+    expect(MOCK_FILE_SIZE).toBe(FILE_SIZE_REASON);
+    expect(MOCK_FILE_EMPTY).toBe(FILE_EMPTY_REASON);
   });
 });

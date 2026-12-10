@@ -37,6 +37,7 @@ vi.mock("@/lib/gateway", async (importActual) => ({
 }));
 
 import { DELETE, GET, PATCH, POST, PUT } from "./route";
+import { FILE_TOO_LARGE_CODE, FILE_TOO_LARGE_SENTENCE, SCREEN_FILE_MAX_BYTES, readCappedBody } from "@/lib/studio/screenUpload";
 
 const ctx = (path?: string[]) => ({ params: Promise.resolve({ path }) });
 const req = (url: string, init?: ConstructorParameters<typeof NextRequest>[1]) => new NextRequest(url, init);
@@ -528,5 +529,66 @@ describe("the logo of an app (STU-LOGO)", () => {
   it("waits longer for the picture of a logo than for any other call", () => {
     const src = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
     expect(src).toMatch(/method === "POST" && isLogoPath\(path\) \? 190_000 : 60_000/);
+  });
+});
+
+// STU-CF-R3 D (task 5549). Mutations, each turns a named case red:
+//   - read the whole body before the cap (`req.arrayBuffer()`) -> "stops the read of a stream past the cap".
+//   - drop the `Content-Length` check -> "refuses a Content-Length over the cap before any read".
+//   - keep the JSON parse on the files path -> "passes the bytes of a file as they are".
+describe("the file upload of a custom screen (STU-CF-R3 D)", () => {
+  const files = ["apps", APP, "screen", "files"];
+  const url = `http://x/api/studio/apps/${APP}/screen/files?object=visit&id=r1&field=photo&name=a.png`;
+  const post = (init: ConstructorParameters<typeof NextRequest>[1]) =>
+    new NextRequest(url, { method: "POST", ...init, headers: { ...SAME_ORIGIN, ...(init?.headers ?? {}) } });
+
+  it("passes the bytes of a file as they are, signs the path, and forwards the query", async () => {
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x7b]);
+    await POST(post({ body: bytes }), ctx(files));
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe(`http://gw.test/studio/apps/${APP}/screen/files?object=visit&id=r1&field=photo&name=a.png`);
+    expect(new Uint8Array(seen[0].init.body as Uint8Array)).toEqual(bytes);
+    const headers = seen[0].init.headers as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/octet-stream");
+    expect(headers["X-Studio-Direct"]).toMatch(/^v1\./);
+  });
+
+  it("refuses a Content-Length over the cap before any read, and calls no gateway", async () => {
+    const res = await POST(post({ body: new Uint8Array(4), headers: { "content-length": String(SCREEN_FILE_MAX_BYTES + 1) } }), ctx(files));
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ detail: { code: FILE_TOO_LARGE_CODE, message: FILE_TOO_LARGE_SENTENCE } });
+    expect(seen).toEqual([]);
+  });
+
+  it("stops the read of a stream past the cap, and calls no gateway", async () => {
+    let pulled = 0;
+    const chunk = new Uint8Array(1_000_000);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulled += 1;
+        if (pulled > 11) throw new Error("the BFF read past the cap");
+        c.enqueue(chunk);
+      },
+    });
+    const res = await readCappedBody(new Request("http://x/", { method: "POST", body: stream, duplex: "half" } as RequestInit), SCREEN_FILE_MAX_BYTES);
+    expect(res).toBeNull();
+    expect(pulled).toBeLessThanOrEqual(11);
+    const capped = await readCappedBody(new Request("http://x/", { method: "POST", body: new Uint8Array(SCREEN_FILE_MAX_BYTES) }), SCREEN_FILE_MAX_BYTES);
+    expect(capped?.byteLength).toBe(SCREEN_FILE_MAX_BYTES);
+  });
+
+  it("answers 413 for a body over the cap with no Content-Length", async () => {
+    const big = new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new Uint8Array(SCREEN_FILE_MAX_BYTES)); c.enqueue(new Uint8Array(1)); c.close(); },
+    });
+    const res = await POST(new NextRequest(url, { method: "POST", body: big, duplex: "half", headers: SAME_ORIGIN } as ConstructorParameters<typeof NextRequest>[1]), ctx(files));
+    expect(res.status).toBe(413);
+    expect(seen).toEqual([]);
+  });
+
+  it("keeps the JSON parse for every other POST path", async () => {
+    await POST(new NextRequest(`http://x/api/studio/apps/${APP}/screen/ai`, { method: "POST", body: "{\"prompt\":\"x\"}", headers: SAME_ORIGIN }),
+      ctx(["apps", APP, "screen", "ai"]));
+    expect(seen[0].init.body).toBe('{"prompt":"x"}');
   });
 });
