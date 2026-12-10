@@ -35,6 +35,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterator
 
@@ -61,6 +62,11 @@ from acb_skills.loader import (
     refuse_copilot_specialist,
 )
 from acb_common.brand import branded, product_name
+
+from orchestrator.answer_cap import CODE as _ANSWER_CAP
+from orchestrator.answer_cap import RunSteps as _RunSteps
+from orchestrator.answer_cap import stop_line as _stop_line
+
 
 def _is_internal_agent(agent_name: object) -> bool:
     """True for an internal agent (the spawn worker), by name."""
@@ -9561,6 +9567,10 @@ async def run_agent_stream(
                 # streamed any text, for a run that ends with no closing text.
                 _n_shapes: list[list[Any]] = []
                 _n_any_text = False
+                # RUN-CEIL-1 (task 4718): what a run that its credits stop
+                # did, for its last line and for the session.
+                _n_steps = _RunSteps()
+                _n_updates: list[Any] = []
                 # Idle watchdog: if the native stream yields no update for this
                 # many seconds, treat the agent as stalled and error out rather
                 # than hold the SSE open until the HTTP-level abort (~5 min).
@@ -9780,6 +9790,7 @@ async def run_agent_stream(
                                         )
                                     _next_task = None
                                     _held_routes.clear()
+                                    _n_updates.clear()
                                     _t_state = _TranslationState(run_id)
                                     think_mode, _final_model_early = _apply_parallel_tier(
                                         agents, _tier_run, think_mode, settings,
@@ -9815,6 +9826,7 @@ async def run_agent_stream(
                                 raise
                             _next_task = None
                             _keep_shape(_n_shapes, _update_shape(_u))
+                            _n_updates.append(_u)
                             # Agent advanced (e.g. the HITL answer arrived) — no
                             # longer parked on a question.
                             _hitl_pending = False
@@ -9863,6 +9875,10 @@ async def run_agent_stream(
                                 if _hidden:
                                     # STL-7: counted above, never sent.
                                     continue
+                                if _et == "TOOL_CALL_START":
+                                    _n_steps.started(_ev)
+                                elif _et == "TOOL_CALL_RESULT":
+                                    _n_steps.ended(_ev)
                                 # WS-45 S2: the step gave output, so the held
                                 # ai.route events describe a real step. They
                                 # go out first.
@@ -10021,6 +10037,12 @@ async def run_agent_stream(
                         # Close any open text message first so the UI bubble
                         # doesn't hang in "streaming" before the error lands.
                         for _ev in _close_text_message(_t_state):
+                            yield _sse(_ev)
+                        # RUN-CEIL-1 (task 4718): a run that its credits stop
+                        # keeps its work, and never ends on an empty reply.
+                        for _ev in await _answer_cap_end(
+                            _nexc, _n_steps, _session_turn, _n_updates,
+                        ):
                             yield _sse(_ev)
                         yield _sse(run_error_event(
                             _nexc, run_id=run_id, where="native_maf_stream",
@@ -11247,6 +11269,8 @@ async def run_agent_stream(
         # the class name and the member read the raw repr.
         for _push_ev in _push_note_events(_drop_agent_push(run_id, "the turn failed")):
             yield _sse(_push_ev)
+        for _ev in await _answer_cap_end(exc, _RunSteps()):
+            yield _sse(_ev)
         yield _sse(run_error_event(exc, run_id=run_id, where="run_agent_stream"))
         return
     except asyncio.CancelledError as exc:
@@ -12521,6 +12545,34 @@ async def _finish_native_session(turn: Any) -> None:
         )
     except Exception as exc:
         _log.warning("native_session.finish_failed", error=str(exc)[:200])
+
+
+async def _answer_cap_end(
+    exc: BaseException, steps: _RunSteps, turn: Any = None, updates: Sequence[Any] = (),
+) -> list[dict[str, Any]]:
+    """The last text of a run that used the credits of one answer, as events
+    (RUN-CEIL-1, task 4718). Empty for every other fault.
+
+    The caller sends them just before the ``RUN_ERROR``. So the saved reply
+    is never empty, and it says what the run did (``answer_cap.stop_line``).
+    First the session of *turn* keeps the tool results in *updates*, so the
+    next turn reads them as it does after a finished run. Never raises.
+    """
+    if classify_run_error(exc) != _ANSWER_CAP:
+        return []
+    line = _stop_line(steps)
+    if turn is not None and getattr(turn, "usable", False):
+        try:
+            from orchestrator import native_session_store
+
+            if native_session_store.keep_stopped_run(turn, updates, line):
+                await _finish_native_session(turn)
+        except Exception as keep_exc:
+            _log.warning("native_session.keep_stopped_failed",
+                         error=type(keep_exc).__name__)
+    from acb_skills.ask_tools import closed_card_text_events
+
+    return closed_card_text_events(line)
 
 
 def _native_session_history(turn: Any) -> Any:

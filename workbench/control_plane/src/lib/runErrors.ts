@@ -49,6 +49,7 @@ export type RunErrorCode =
   | "answered_by_you"
   | "credit_cap"
   | "forwarded_thread"
+  | "answer_cap"
   | "unknown";
 
 export interface RunErrorWords {
@@ -105,13 +106,26 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
       "reached a spending limit. Ask an admin of your organization.",
     retry: false,
   },
-  // STU-J3b-2b: a 403 `build_cap_exceeded` or `run_ceiling_exceeded`.
+  // STU-J3b-2b: a 403 `build_cap_exceeded`, the cap of a Studio build.
   credit_cap: {
     title: "Credit cap reached",
     body:
       `This build used its 500 credits, so ${productName()} stopped. Your draft is saved. ` +
       "An admin can see the spend in Settings, Billing.",
     retry: false,
+  },
+  // RUN-CEIL-1 (task 4718): a 403 `run_ceiling_exceeded`. One answer used its
+  // credits. Nothing is lost, so it is a notice: the reply stays in the chat
+  // (`settleFailedTurn`), and Continue goes on from it (`retryPlan`). The words
+  // hold no number, because an organization can have another limit.
+  answer_cap: {
+    title: "This answer reached its limit",
+    body:
+      "It used the credits that one answer may use, so it stopped. What it found so far is saved. " +
+      "Press Continue to carry on, or ask for a smaller part.",
+    retry: true,
+    tone: "notice",
+    action: "Continue",
   },
   cancelled: {
     title: "Stopped",

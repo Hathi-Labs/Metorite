@@ -85,6 +85,7 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - Call `run` on `_agent_for_run(agent, provider)`, never on the agent with the input alone. Never append a run's provider to the agent object itself. `agent_with_providers` is the one per-run copy.
    - `native_session_store.py` is the one module that reads or writes `maf_agent_session`, through `tenant_session(organization_id)`. A session loads and saves ONLY in the actor's own thread.
    - A failed load falls back to the text history and never fails the run. Fence: `test_native_session_persistence.py`.
+   - A run saves its session only when it finished. The one exception is a run that used the credits of one answer (`answer_cap`, `chat_failure_modes.md` §4.8b): `_answer_cap_end` saves what it read. Fence: `test_answer_cap.py`.
    - Each harness agent holds exactly one provider of history. Give it `native_session_store.SessionHistoryProvider`, the store's own, and the store then loads and saves its session. `agent_for_run` attaches no second provider with the same source id. Fence: `test_app_builder_engine.py`.
 14. **`sandbox_broker.py` is the one seam that runs `docker` for the coding sandbox** (D83, spec `maf_coding_engine.md` §7.1). A tool never calls `docker` itself.
    - It keys one container on the org, the agent and the thread, from the run binding, so `acquire()` takes no argument. It never falls back to the host.

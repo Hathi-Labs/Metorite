@@ -20,6 +20,10 @@ is `CHAT_RUN_PHASE_ORGS`. HRD-5 (a per-turn budget for each read tool, task
 once, and a steer seen twice counts once. A repeat answer gets the 409
 `answered_once`, and the browser sends nothing again (owner, 2026-11-23).**
 
+**RUN-CEIL-1 (task 4718, parts 1 and 2) is BUILT, 2026-12-11, with no flag
+(§4.8b). An answer that used its credits keeps its work, and the chat offers
+Continue. Part 3 (a long bulk job runs in the background) is open.**
+
 **Task 4036 (the HRD-16 follow-up) is BUILT, 2026-11-27, with no flag. The
 answered mark holds the responder, from the session and never from the body.
 A repeat of the same member gets `by_you` true and reads "You already answered
@@ -839,6 +843,50 @@ a later slice. Task 3692 (AO-3b) holds that marker-row slice.
 `evals/trajectories/test_chat_fold_trajectory.py`, and in the workbench
 `src/components/aiRestingCard.test.ts` and
 `src/lib/assistantCheckpoint.test.ts`.
+
+### 4.8b As built: an answer used its credits (RUN-CEIL-1, task 4718)
+
+Between 2026-12-01 and 2026-12-08, a customer lost four long reports. Each
+report made 22 to 50 tool calls. Then the Console refused the next model call
+with 403 `run_ceiling_exceeded`, the ceiling of one run. The saved reply held
+no text. The notice spoke of a build and a draft, and it had no button. The
+limit itself does not change here.
+
+**The code.** `acb_llm.run_errors` gives `run_ceiling_exceeded` its own code,
+`answer_cap`. A Studio build keeps `credit_cap`, and every other 403 keeps
+`permission`. A browser from before this slice draws the `unknown` words with
+Retry.
+
+**The reply.** `executor._answer_cap_end` sends one line just before the
+`RUN_ERROR`, with no model call (`orchestrator/answer_cap.py`). The line says
+that the answer reached its limit, how many steps it finished, and in which
+systems. It holds no argument, no result and no number of credits. The fold
+saves the line below the text so far, so the saved reply is never empty.
+
+**The next turn.** A run saves its native session only when it finished. This
+one stop is the exception (`native_session_store.keep_stopped_run`). The
+session gets the calls and the results of the run, as a finished run gives
+them. It drops a call that has no result, because a model API refuses one. In
+a shared room there is no session, so the next turn reads the text only.
+
+**The notice.** It is a notice with the button Continue. The reply stays in
+the chat (`settleFailedTurn`). Continue sends the member's word "Continue" and
+never the `resume` flag (`retryPlan`). That flag is for a reply that an app
+update cut, and its server note would make the stored session a miss.
+
+- Title: "This answer reached its limit"
+- Line: "It used the credits that one answer may use, so it stopped. What it
+  found so far is saved. Press Continue to carry on, or ask for a smaller
+  part."
+
+**Not built.** A reload removes the notice, as it does for every failure but
+`ai_unavailable`. The saved line then tells the member to ask for more. The
+model gets no warning before the limit: the Console sends the spend only with
+the refusal, and the gateway does not know the ceiling. A Studio build that
+meets both caps in one answer shows this notice first.
+
+**Fences.** `tests/unit/test_answer_cap.py`, `tests/unit/test_run_errors.py`,
+and in the workbench `src/lib/answerCap.test.ts`.
 
 ## 5. The ladder (D211)
 

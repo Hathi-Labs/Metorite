@@ -19,7 +19,7 @@ import {
   runErrorView,
   type RunErrorView,
 } from "@/lib/runErrors";
-import { nanoid } from "@/lib/chatStream";
+import { applyStreamEvent, nanoid } from "@/lib/chatStream";
 import { SAVED_FAILURE_CODES, failedMarker } from "@/lib/chatRunFailed";
 import { isSessionRefusal, isSessionRefusalText } from "@/lib/sessions";
 
@@ -118,11 +118,17 @@ export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error
     return "capped";
   }
   const cardId = SAVED_FAILURE_CODES.has(view.code) ? t.assistantId : nanoid();
+  // RUN-CEIL-1 (task 4718): an answer that used its credits keeps its reply,
+  // which the server saved too. Every other failure takes the reply away.
+  const settled = (m: ChatMessage): ChatMessage[] => {
+    if (m.id !== t.assistantId) return [m];
+    return view.code === "answer_cap" ? [applyStreamEvent(m, { type: "done" }, { foldedAnswerIdx: -1 })] : [];
+  };
   setSessionState(t.threadId, (prev) => ({
     ...prev,
     error: t.rawErr,
     messages: prev.messages
-      .filter((m) => m.id !== t.assistantId)
+      .flatMap(settled)
       .concat({
         // A failure that is saved (AO-3b) keeps the id of the saved reply, so
         // a poll that merges the saved row by id adds no second card.

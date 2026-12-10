@@ -170,13 +170,18 @@ def _forbidden(body: object) -> openai.APIStatusError:
     )
 
 
-@pytest.mark.parametrize("reason", ["build_cap_exceeded", "run_ceiling_exceeded"])
-def test_a_403_with_a_cap_reason_is_credit_cap(reason: str) -> None:
+# RUN-CEIL-1 (task 4718): the cap of a Studio build and the ceiling of one
+# answer are two codes. Only a build has a draft.
+@pytest.mark.parametrize(("reason", "code"), [
+    ("build_cap_exceeded", "credit_cap"),
+    ("run_ceiling_exceeded", "answer_cap"),
+])
+def test_a_403_with_a_cap_reason_names_that_cap(reason: str, code: str) -> None:
     # Mutation: drop the reason read, and both fall back to `permission`.
-    assert "credit_cap" in RUN_ERROR_CODES
-    assert classify_run_error(_forbidden({"detail": {"reason": reason}})) == "credit_cap"
-    assert classify_run_error(_forbidden({"reason": reason})) == "credit_cap"
-    assert classify_run_error(_wrapped(_forbidden({"detail": {"reason": reason}}))) == "credit_cap"
+    assert code in RUN_ERROR_CODES
+    assert classify_run_error(_forbidden({"detail": {"reason": reason}})) == code
+    assert classify_run_error(_forbidden({"reason": reason})) == code
+    assert classify_run_error(_wrapped(_forbidden({"detail": {"reason": reason}}))) == code
 
 
 def test_a_403_with_no_body_or_another_reason_is_permission() -> None:
