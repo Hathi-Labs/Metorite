@@ -83,7 +83,7 @@ export function CalendarsTab({
       <section aria-label="Metorite" className="mb-3">
         <h3 className="px-1 pb-0.5 text-xs text-muted-foreground">Metorite</h3>
         <ul className="flex flex-col">
-          <Row name="My tasks" colour={categoricalAccent(TASKS_KEY).dot} checked={!hidden.has(TASKS_KEY)} onChange={() => onToggle(TASKS_KEY)} />
+          <Row name="My tasks" colour="bg-primary" checked={!hidden.has(TASKS_KEY)} onChange={() => onToggle(TASKS_KEY)} />
           <li>
             <label className="flex cursor-pointer items-center gap-2.5 rounded-md px-1 py-1.5 text-xs text-foreground hover:bg-secondary/60">
               <Checkbox checked={showDeclined} onChange={() => onShowDeclined(!showDeclined)} aria-label="Show declined meetings" />

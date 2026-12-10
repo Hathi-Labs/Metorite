@@ -96,6 +96,17 @@ describe("the Calendars tab", () => {
     expect(html.lastIndexOf("Calendar settings")).toBeGreaterThan(html.indexOf("Show declined meetings"));
   });
 
+  it("paints the My tasks dot with the token that a task has on the grid", () => {
+    expect(html).toMatch(/<span[^>]*bg-primary[^>]*><\/span><span[^>]*>My tasks/);
+    expect(readFileSync(new URL("./TimeGrid.tsx", import.meta.url), "utf8")).toContain('base: { bar: "bg-primary"');
+  });
+
+  it("paints the stripe of an event on the grid with the dot of its calendar", () => {
+    for (const f of ["./TimeGrid.tsx", "./ExternalAllDayRow.tsx"]) {
+      expect(readFileSync(new URL(f, import.meta.url), "utf8")).toContain("categoricalAccent(");
+    }
+  });
+
   it("colours each calendar from the shared colour words, with no colour written here", () => {
     expect(html).toMatch(/bg-cat-\d+/);
     expect(read("./CalendarsTab.tsx")).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i);

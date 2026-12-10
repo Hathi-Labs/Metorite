@@ -59,6 +59,7 @@ import { STRIP_SHARE_DAY, STRIP_SHARE_WEEK, allDayRow, laneSegments, entryLabel,
 import { ExternalAllDayRow } from "./ExternalAllDayRow";
 import { externalLook } from "./externalLook";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { categoricalAccent } from "@/lib/categorical";
 
 
 // ── the card ─────────────────────────────────────────────────────────────────
@@ -725,6 +726,9 @@ export function TimeGrid({
                           width: `calc(${span / lanes}% - 4px)`,
                         }}
                       >
+                        {x.calendar && !x.declined && !x.cancelled && (
+                          <span aria-hidden data-calendar-colour="" className={`absolute inset-y-0 left-0 w-[3px] ${categoricalAccent(x.calendar).dot}`} />
+                        )}
                         <span className="line-clamp-2 break-words font-medium">{x.title}</span>
                       </button>
                     );

@@ -32,7 +32,7 @@ export function BarMenuList({
           role="menuitem"
           disabled={!!r.offReason}
           onClick={() => onPick(r.id)}
-          className="tech-transition flex w-full items-start gap-2 rounded-md px-2.5 py-2 text-left hover:bg-muted focus-visible:bg-muted focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
+          className="tech-transition flex w-full items-start gap-2 rounded-md px-2.5 py-2 text-left hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
         >
           {r.icon && (
             <Icon
