@@ -1114,6 +1114,18 @@ Its one reader is `orchestrator._maf_mcp.connect_retry_org_allowed`, which
 `attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`MCP_FILE_UPLOAD_ORGS` lets an outside agent attach a file to a task
+(`metorite_forge.md` §11.7, FORGE-W6): a PDF, an Office file, a ZIP, a text
+file or an image. Off, the MCP edge hides `attach_task_file`, the upload door
+`/files/upload` answers 404, and the gateway takes no such file of a signed
+agent. A person's upload in the app does not read it. Its one reader is
+`acb_auth.agent_oauth.file_upload_allowed`, and the gateway and the agent edge
+both ask it. The edge reads its flags at start. So set the same value in the
+env file of both units, reload `acb-gateway`, and restart `acb-agent-edge`.
+`scripts/flag_flip.py` does all of that. Flip it only after the release that
+installs the Caddyfile of this slice, because the old one refuses a file over
+6 MiB. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
 upload of a signed agent answers 404 and `attachment_ids` answers 422, and the
@@ -1290,8 +1302,8 @@ changes it.
 `PERM_READ_GRANT_ORGS` turns on one grant at connection (PERM-1, task 5527,
 `agent_architecture.md` §12.2 WS-8c item 34). For each listed org, a READ of a
 granted MCP server or API connection runs with no card in a member's chat, also
-after the chat read mail. A run that holds the email pack keeps the read tools
-of each granted server, and the answer names each call that did not run. "Always
+after the chat read mail. A run that holds the email pack keeps each granted
+server, and the answer names each call that did not run. "Always
 confirm" on a server revokes its grant. `*` lists every org, and the default is
 empty. Empty keeps each rule as it was.
 
@@ -1299,6 +1311,10 @@ PERM-1b (item 35) extends the flag across the app. A platform read runs with no
 card after the chat read outside content. A member's `no_egress` run that such
 content holds keeps its platform reads. A covered run keeps its whole hold, and
 each write and send keeps the card.
+
+Task 6023 (item 36) adds the other direction. The mail pack loads in a chat that
+holds a connected system. A chat that starts with mail keeps its systems whole.
+In both, a proven read shows no card, and each other tool asks the card after mail.
 
 Its one reader is `acb_skills.permission_policy.read_grant_on`. The MCP gate,
 the injection and the answer of a held tool ask it at each call, on the run's

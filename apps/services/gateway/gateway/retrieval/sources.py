@@ -25,6 +25,10 @@ and then calls the app's OWN search function with this request's member. So:
   ``KNOWLEDGE_EMBED`` names the org, so the assistant finds a paraphrase.
   The command bar calls ``find`` with no ``hybrid``, so a keystroke never
   costs an embed. Only the knowledge source has ``meaning=True``.
+* **The meaning half of company search is its own ask** (task 6027). With
+  ``CONTEXT_RECENCY`` on, the route asks each source for its word hits, and
+  apart from that asks ``Source.by_meaning`` of Email and Knowledge. So a
+  slow embed never holds the word hits of a source.
 
 A **hit** has one shape for every consumer: ``app``, ``kind``, ``id``,
 ``title``, ``hint``, ``snippet``, ``when`` and ``href``. Code builds the
@@ -78,7 +82,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -94,12 +97,6 @@ from fastapi import HTTPException
 SNIPPET_CHARS = 2000
 
 logger = logging.getLogger(__name__)
-
-#: Seconds kept back from the source timeout, so the vector half ends before
-#: the route's own deadline (KG-3b).
-VECTOR_MARGIN_S = 0.2
-#: The least time worth a vector half. Under it, the lexical answer goes at once.
-VECTOR_FLOOR_S = 0.15
 
 _MARK = re.compile(r"</?mark>", re.IGNORECASE)
 _SPACE = re.compile(r"\s+")
@@ -196,6 +193,16 @@ class Hit:
 #: ``hybrid=`` by name, one with ``dated=True`` takes ``after=`` and one with
 #: ``reviewed=True`` takes ``reviewed=``.
 Reader = Callable[..., Awaitable[list[Hit]]]
+
+#: The vector of some words, or ``None`` when it did not come in time. The
+#: caller of :meth:`Source.find` gives it.
+VectorOf = Callable[[str], Awaitable[list[float] | None]]
+
+#: ``by_meaning(user, q, k, vector=...)`` (task 6027): the hits nearest in
+#: meaning to *q*. It awaits *vector* with no session open, and it reads
+#: nothing more when *vector* gives ``None``. It also takes the options that
+#: the source declares, as :data:`Reader` does.
+MeaningReader = Callable[..., Awaitable[list[Hit]]]
 
 #: ``near(user, words, k)`` (HRD-18b, ``find_engine.md`` §4.3): for each word,
 #: at most *k* ``name_match.NearName`` from rows that the member can open. One
@@ -319,9 +326,10 @@ class Source:
     #: ``None``. A closed switch gives no hit. The route then does not name
     #: the app as searched (CX-1). The reader still checks it itself.
     gate: Callable[[UserContext], bool] | None = None
-    #: True when the app's reader takes ``vectors=``: it fuses a vector half
-    #: with its lexical half (KG-3b). The route sets it with ``CONTEXT_RECENCY``.
-    vectors: bool = False
+    #: The meaning half of ``GET /search/company`` (KG-3b, task 6027), or
+    #: ``None``. :meth:`find` calls it in place of :attr:`read` when the
+    #: consumer gives ``vector``. It checks its app's meaning flag itself.
+    by_meaning: MeaningReader | None = None
     #: The near ability of ``find_engine.md`` §4.3 (HRD-18b), or ``None``. The
     #: app's own function reads the names of rows that the member can open,
     #: and ``acb_common.name_match`` scores them. :meth:`near_names` calls it.
@@ -432,8 +440,8 @@ class Source:
     async def find(
         self, user: UserContext, q: str, k: int, *, hybrid: bool = False,
         after: datetime | None = None, reviewed: bool = False,
-        verified_only: bool = False, vectors: bool = False,
-        budget_s: float | None = None, sender: str | None = None,
+        verified_only: bool = False, vector: VectorOf | None = None,
+        sender: str | None = None,
         sender_words: str | None = None, current: str | None = None,
     ) -> list[Hit]:
         """At most *k* hits for *q*, as *user*. No feature, no call and no hit.
@@ -443,7 +451,9 @@ class Source:
         *after* asks a source with ``dated`` for records stamped on or after
         it. *reviewed* asks a source with ``reviewed`` for the review factor
         of §4.2. *verified_only* (KB-AI-4) asks such a source for pages with an
-        owner and a review date in the future. A source ignores each option it does not declare, and the
+        owner and a review date in the future. *vector* (task 6027) asks for
+        the meaning half alone: the hits of :attr:`by_meaning`, and nothing
+        from a source with none. A source ignores each option it does not declare, and the
         reader gets an option only when the consumer sets it. *sender*
         (HRD-18b) asks a source with ``senders`` for the mail from a near
         sender only. That source then reads *sender_words* in place of *q*:
@@ -462,18 +472,16 @@ class Source:
         if self.senders and sender:
             options["sender"] = sender
             q = sender_words or ""
-        if self.vectors and vectors:
-            options["vectors"] = True
-            # The time the route really left this source (KG-3b). Set only with
-            # the flag on, so the vector half never outlives the outer deadline.
-            if budget_s is not None:
-                options["budget_s"] = budget_s
         if self.reviewed and reviewed:
             options["reviewed"] = True
             if verified_only:
                 options["verified_only"] = True
         if self.current:
             options["current"] = current
+        if vector is not None:
+            if self.by_meaning is None:
+                return []
+            return (await self.by_meaning(user, q, k, vector=vector, **options))[:k]
         return (await self.read(user, q, k, **options))[:k]
 
 
@@ -568,8 +576,7 @@ def email_meaning_on() -> bool:
 
     It is the gate of Email's vector half, and ``email_embeddings.embed_query``
     reads the same setting. The route reads it before it starts the one embed
-    of a turn (KR-ZERO), and the email source reads it before it takes the
-    vector of that task.
+    of a turn (KR-ZERO), and :func:`_email_by_meaning` reads it again.
     """
     try:
         from acb_common.settings import get_settings
@@ -598,7 +605,7 @@ def _email_hit(m: Any, *, thread: bool = False) -> Hit:
 
 async def _email(
     user: UserContext, q: str, k: int, *, after: datetime | None = None,
-    vectors: bool = False, budget_s: float | None = None, sender: str | None = None,
+    sender: str | None = None,
 ) -> list[Hit]:
     """The member's mail. *sender* (HRD-18b) keeps the mail from a sender
     whose name or address holds it, through the route's own ``from_addr``
@@ -608,8 +615,6 @@ async def _email(
     never matches inside an address, so "neuropeek" finds the mail from
     ``neuropeek.com`` only this way."""
     from gateway.routes.email.transport.search import search_messages
-
-    started = time.monotonic()
 
     # ⚠️ Every parameter, by name. The route declares them with `Query(...)`
     # defaults, and a direct call that left one out would pass the `Query`
@@ -629,65 +634,27 @@ async def _email(
         # FS-2: no window read. A hit list of company search keeps the old read.
         newest_first_budget_ms=0,
     )
-    lexical = [_email_hit(m) for m in (answer.get("emails") or [])[:k]]
-    if not vectors:
-        return lexical
-    # The budget of the vector half is measured from the START of this source:
-    # what the route left (or SOURCE_TIMEOUT_S), less the time the lexical half
-    # took, less a margin. Too little left: the lexical answer, no embed call.
-    from gateway.kb_index.query import QUERY_EMBED_TIMEOUT_S
-    from gateway.retrieval.company import SOURCE_TIMEOUT_S
+    return [_email_hit(m) for m in (answer.get("emails") or [])[:k]]
 
-    total = SOURCE_TIMEOUT_S if budget_s is None else min(SOURCE_TIMEOUT_S, budget_s)
-    left = total - (time.monotonic() - started) - VECTOR_MARGIN_S
-    if left < VECTOR_FLOOR_S:
-        return lexical
-    vector_budget = min(QUERY_EMBED_TIMEOUT_S, left)
-    # KG-3b: the vector half, fused with the lexical one by reciprocal rank
-    # fusion. A failure of the vector half leaves the lexical answer.
-    try:
-        from gateway.kb_index.query import rrf_scores
-        from gateway.retrieval import turn_vector
-        from gateway.routes.email.transport.search import semantic_messages
 
-        async def embed(words: str) -> list[float] | None:
-            # KR-ZERO: the route started the one embed of this turn. The gate of
-            # Email still binds, and the wait_for below bounds the wait.
-            if turn_vector.started(user.organization_id, words):
-                if not email_meaning_on():
-                    return None
-                return await turn_vector.wait(user.organization_id, words)
-            kept = turn_vector.recall(user.organization_id, words)
-            if kept is not None:
-                return kept
-            from email_ingestion.email_embeddings import embed_query
+async def _email_by_meaning(
+    user: UserContext, q: str, k: int, *, vector: VectorOf, after: datetime | None = None,
+) -> list[Hit]:
+    """The member's mail nearest in meaning to *q* (KG-3b, task 6027).
 
-            vector = await embed_query(words, user.organization_id)
-            turn_vector.remember(user.organization_id, words, vector)
-            return vector
+    ``semantic_messages`` first asks whether the member's mail holds any
+    vector. With none it never awaits *vector*, so the answer does not wait
+    for the embed.
+    """
+    if not email_meaning_on():
+        return []
+    from gateway.routes.email.transport.search import semantic_messages
 
-        # The lexical hits are held above. The vector half has its own budget,
-        # below SOURCE_TIMEOUT_S, so a slow embed or read never drops them.
-        found = await asyncio.wait_for(
-            semantic_messages(
-                user=user, words=q, k=k, embed=embed,
-                received_after=after.isoformat() if after is not None else None,
-            ),
-            vector_budget,
-        )
-    except TimeoutError:
-        logger.info("search.company email vectors timed out")
-        return lexical
-    except Exception as exc:
-        logger.warning("search.company email vectors failed",
-                       extra={"error": type(exc).__name__})
-        return lexical
-    semantic = [_email_hit(m) for m in found[:k]]
-    if not semantic:
-        return lexical
-    scores, hits = rrf_scores((lexical, semantic), key=lambda h: h.id)
-    order = sorted(hits, key=lambda ident: -scores[ident])  # stable: first seen wins a tie
-    return [hits[ident] for ident in order][:k]
+    found = await semantic_messages(
+        user=user, words=q, k=k, embed=vector,
+        received_after=after.isoformat() if after is not None else None,
+    )
+    return [_email_hit(m) for m in found[:k]]
 
 
 # ── people ──────────────────────────────────────────────────────────────────
@@ -944,7 +911,8 @@ async def _knowledge(
     *hybrid* comes from the consumer (KB-3c). ``GET /search/company`` asks
     for it when ``KNOWLEDGE_EMBED`` names the org: the route then embeds the
     words once, with its 0.8 s limit, and answers the lexical half when the
-    door fails. The command bar never asks, so a keystroke costs no embed.
+    door fails. With ``CONTEXT_RECENCY`` on, only :func:`_knowledge_by_meaning`
+    asks for it. The command bar never asks, so a keystroke costs no embed.
 
     *reviewed* comes from ``GET /search/company`` with ``CONTEXT_RECENCY``
     on (CX-1, ``company_context.md`` §4.2). The source then calls
@@ -985,6 +953,23 @@ async def _knowledge(
             flag=flag, review_at=_when(row.get("review_at")) if flag else None,
         ))
     return out[:k]
+
+
+async def _knowledge_by_meaning(
+    user: UserContext, q: str, k: int, *, vector: VectorOf, hybrid: bool = False,
+    reviewed: bool = False, verified_only: bool = False,
+) -> list[Hit]:
+    """The pages of :func:`_knowledge` with the vector half fused in (KB-3c,
+    task 6027). It holds the word hits too, so its list replaces theirs.
+
+    The read opens its session after the embed of its words. So this waits
+    for *vector* first, and ``kb_query.embed_query`` then takes the vector
+    of the turn at once.
+    """
+    if not _knowledge_open(user) or await vector(q) is None:
+        return []
+    return await _knowledge(user, q, k, hybrid=hybrid, reviewed=reviewed,
+                            verified_only=verified_only)
 
 
 # ── studio ──────────────────────────────────────────────────────────────────
@@ -1488,8 +1473,8 @@ REGISTRY: dict[str, Source] = {
     s.key: s
     for s in (
         Source("tasks", "projects", "Tasks", _tasks, open=_tasks_opened, kinds=("task",)),
-        Source("email", "email", "Email", _email, dated=True, vectors=True,
-               near=_email_near, senders=True, related=_email_related,
+        Source("email", "email", "Email", _email, dated=True,
+               by_meaning=_email_by_meaning, near=_email_near, senders=True, related=_email_related,
                takes=("address", "domain"), open=_email_opened, kinds=("email",),
                names=("sender",), named=_email_named, names_word=True),
         Source("people", "people", "People", _people, near=_people_near,
@@ -1505,7 +1490,7 @@ REGISTRY: dict[str, Source] = {
         Source("whatsapp", "whatsapp", "WhatsApp", _whatsapp, dated=True,
                open=_whatsapp_opened, kinds=("whatsapp",)),
         Source("knowledge", "knowledge", "Knowledge", _knowledge, meaning=True,
-               reviewed=True, gate=_knowledge_open, open=_knowledge_opened,
+               by_meaning=_knowledge_by_meaning, reviewed=True, gate=_knowledge_open, open=_knowledge_opened,
                kinds=("page",)),
         Source("studio", "studio", "Studio apps", _studio, gate=_studio_open),
         # HRD-21: last, and never in the command bar (BAR_APPS). The route asks

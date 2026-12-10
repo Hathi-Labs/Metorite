@@ -127,7 +127,16 @@ export type ConsentWording = {
   box: string;
 };
 
+/**
+ * One website that loaded the form (CRM-M10-UX-5, `form_seen.py`). Outside data:
+ * anybody can claim a website. Draw it as text only. It never holds a page, because
+ * the address of a page can name a visitor.
+ */
+export type SeenOn = { host: string; via: "script" | "iframe"; first_at: string; last_at: string };
+
 export type Form = FormIn & {
+  /** The newest website first. Empty: no website loaded it yet. */
+  seen_on?: SeenOn[];
   consent_wording?: ConsentWording | null;
   /** Null while the form has no mail block. */
   confirmation_mail_approval?: MailApproval | null;
@@ -149,6 +158,9 @@ export type FormSummary = {
   target: string;
   status: FormStatus;
   submissions_7d: number;
+  submissions_total?: number;
+  /** The website that loaded the form last. Outside data. */
+  seen_host?: string | null;
   updated_at: string;
 };
 
