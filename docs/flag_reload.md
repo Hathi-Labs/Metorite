@@ -1065,6 +1065,22 @@ applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
 a restart. With either one empty, the job files nothing. The owner answers
 DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`MAIL_SEARCH_INDEX_ORGS` turns on the keyword index of mail (`FS-5b`, task
+5873, D264). For each listed org, a keyword read of `GET /email/messages` and
+of `GET /email/search` gets its candidates from the function
+`email_search_ids` of migration 670. That function reads the GIN index of
+migration 671 as its owner. The route then reads the page with its own SQL,
+as the app role, with one more clause on the ids. `*` lists every org, and
+the default is empty. Empty keeps the old read, with the same SQL text.
+
+Its one reader is `gateway.routes.email.transport.fts_index.index_allowed`. A
+list of 1000 ids or more, or a call that fails, takes the old read. A read
+with the ids takes no FS-2 window.
+
+Apply migrations 670 and 671 before a flip. The role of the gateway must hold
+EXECUTE on the function. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `MAIL_SEARCH_WINDOWS_ORGS` turns on the windowed full-text mail read of the
 chat (`FS-2`, task 5829). For each listed org, `query_inbox` with `query` reads
 mail in windows of `received_at`, newest first: 30 days, 90 days, 365 days,
@@ -1338,6 +1354,18 @@ records of a third party and spends the Salesforce API calls of the org.
 The chat read tools of MIR-4 need it too, beside `API_CONNECTIONS_ORGS`,
 `API_CHAT_ORGS` and `CONNECTED_SYSTEMS_ORGS`. Each call reads the four
 lists again, so a reload closes the tools at the next call.
+
+`SANDBOX_DOOR_API_ORGS` opens the one API read of the sandbox door,
+`POST /connections/api/{name}/read` (`agent_sandbox.md` §12.2, SBX-2d). When
+`SANDBOX_DOOR_ORGS` does not hold the org of the capability, the door answers
+401, as for every pair. When this list does not hold that org, the door
+answers 404 for the pair. `*` lists every org, and the default is empty.
+
+The flag has two readers in `acb_common.api_connections_flag`.
+`sandbox_door_api_allowed(org)` is the check of the door gate.
+`sandbox_door_api_on()` tells the body cap of `SandboxDoorLimits` that the
+list holds a value. A reload applies a change. The flip is OWNER-GATE
+(`enforcement-flip`).
 
 `SANDBOX_DOOR_ORGS` opens the sandbox door (`agent_sandbox.md` §12.2,
 SBX-2). Empty, each request with a capability gets 401 before any read. `*`

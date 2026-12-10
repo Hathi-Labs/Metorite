@@ -7202,6 +7202,16 @@ Why: PR 3885 and PR 3953 turned main red on 2026-12-08, because the Lint job onl
 
 Fence: `tests/unit/test_process_fence_ratchet.py`. `tests/unit/test_decision_ids.py` fails when two D260 entries merge. **Re-check this number at merge.**
 
+### D264 — One fenced SECURITY DEFINER function for the keyword search of mail (DECIDED, owner, 2026-12-09)
+
+D264 (2026-12-09, owner, task 5832 Q1 "Allow one fenced search function", answer `8a6c255a`). The gateway may call ONE SECURITY DEFINER function that applies the tenant predicate itself: `email_search_ids` (migration 670). It serves the keyword search of mail only. It is an exception to the rule of `docs/rls_and_indexes.md` against a second tenant seam (D15, R5). Another such function needs a new owner decision.
+
+The limits: the tenant comes only from `app.tenant_id`, and no parameter names an org. The function returns ids only. The route reads each row again as the app role, so FORCE RLS and `mailbox_predicate` check it a second time. The mailboxes come from the mailbox seam, never from request input. EXECUTE goes to `acb_app` only.
+
+Why: under FORCE RLS `@@` is not leakproof, so the app role gets no GIN index. On production a keyword search read each mail of the tenant (0.5 s on 56k mails). The function reads the GIN index `(account_id, fts)` of migration 671 as its owner. Owning doc: **`docs/rls_and_indexes.md`**, "The one exception". Task 5873 (FS-5b, epic 5827). It ships dark behind `MAIL_SEARCH_INDEX_ORGS`.
+
+Fences: `tests/unit/test_email_search_ids_source.py` and `tests/unit/test_email_search_ids_r8.py`. `tests/unit/test_decision_ids.py` fails when two D264 entries merge. D261, D262 and D263 sit in open PRs 4077, 4078 and 4103 on 2026-12-10. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 

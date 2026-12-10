@@ -75,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
             "unlink",
             "tray",
             "set-installer-sid",
+            "setup-pipe-check",
         ],
     )
     parser.add_argument("folder", nargs="?", help="record-requests: where to write the requests")
@@ -163,8 +164,12 @@ def main(argv: list[str] | None = None) -> int:
         return _link_command(args)
     if args.command == "tray":
         return _tray(args)
-    if args.command == "set-installer-sid":
-        return _set_installer_sid(args)
+    small = {
+        "set-installer-sid": lambda: _set_installer_sid(args),
+        "setup-pipe-check": _setup_pipe_check,
+    }
+    if args.command in small:
+        return small[args.command]()
 
     if args.command == "version":
         print(__version__)
@@ -605,6 +610,24 @@ def _tray(args: argparse.Namespace) -> int:  # pragma: no cover - Windows
         "WebView2 is not on this PC, so the setup page opens in the browser"
     )
     return run_tray(stores.status_path(), launch, getattr(args, "open_url", None))
+
+
+def _setup_pipe_check(request: Any = None) -> int:
+    """CONN-7i: ask the setup pipe of the installed service for a setup key,
+    the way the tray does, and say only whether it worked. The installer
+    smoke test runs it. It never prints the address or the key."""
+    try:
+        if request is None:
+            from tally_bridge.tray.app import request_setup_key as request
+        answer = request()
+    except Exception as exc:
+        print(f"The setup pipe check failed ({type(exc).__name__}).")
+        return 1
+    if answer is None:
+        print("The setup pipe check failed (NoAnswer).")
+        return 1
+    print("PIPE OK")
+    return 0
 
 
 #: CONN-7h: the words of ``set-installer-sid``.

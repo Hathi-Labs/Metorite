@@ -35,7 +35,9 @@ test of each row is cheap: 0.07 to 0.15 seconds for 20000 rows.
   (`scripts/backfill_email_fts.py`). Do not fill them in the migration.
 - Keep one expression. The trigger, the backfill and the search must agree.
 - Do not add a SECURITY DEFINER function that applies the tenant predicate
-  itself. That is a second tenant seam (D15, R5).
+  itself. That is a second tenant seam (D15, R5). The owner allowed ONE
+  exception, for the keyword search of mail (D264). See "The one exception"
+  below. Another one needs a new owner decision.
 
 **Probably affected, and not checked.** `/projects/search` uses `ILIKE` with
 the trigram indexes of `170_projects_search_trgm.sql`. `ILIKE` is not
@@ -84,6 +86,90 @@ transaction, and CONCURRENTLY cannot run inside one. Set `lock_timeout` to
 **The fence.** `tests/unit/test_email_messages_no_expression_gin.py` refuses a
 GIN index on `email_messages` in a numbered migration with no note. It also
 pins the statements of the drop file.
+
+## The one exception: the keyword index of mail (FS-5b, task 5873, D264)
+
+**Status.** Built behind `MAIL_SEARCH_INDEX_ORGS`, default off (2026-12-10).
+Migrations `670_email_search_ids.sql` and
+`671_email_messages_account_fts_gin.sql` hold it. No org has the flag yet.
+
+**The decision.** The owner allowed ONE SECURITY DEFINER function that applies
+the tenant predicate itself (task 5832 Q1, answer `8a6c255a`, 2026-12-09). It
+is `email_search_ids`, and it serves the keyword search of mail only. No other
+SECURITY DEFINER function may read tenant data without a new owner decision.
+
+**Why.** Under FORCE RLS the app role gets no index for `@@`. On production a
+keyword search read each mail of the tenant: 0.5 s on 56k mails, and more with
+each mailbox. The function runs as its owner, and on Supabase the owner
+bypasses RLS. So the planner reads the GIN index
+`idx_email_messages_account_fts (account_id, fts)`. `btree_gin` gives the
+operator class for `uuid`.
+
+**The limits.** Each limit has a fence.
+
+- The tenant comes only from `app.tenant_id`, in the NULLIF form. No parameter
+  names an org or a tenant. A session with no tenant gets no row.
+- Each row and its mailbox belong to the bound tenant. The function returns
+  ids only, with no order and no rank.
+- The gateway gives the mailboxes from the mailbox seam
+  (`_owned_accounts_sql`, level `read`), never from request input.
+- The route reads each row again with its own SQL, as the app role. So FORCE
+  RLS and `mailbox_predicate` check each row a second time.
+- EXECUTE goes to `acb_app` only. The migration revokes it from PUBLIC and
+  from the Supabase roles. The function sets a fixed search path, and it
+  qualifies each table name.
+- A row with a NULL `fts` matches through a second branch, with the expression
+  of the trigger. A small partial index holds those rows.
+
+**The caller.** `transport/fts_index.py` holds the one reader of the flag and
+the one call. A list of 1000 ids, or a failed call, takes the old read. A
+read with the ids takes no FS-2 window, because it reads at most 1000 rows by
+their key. The route orders the rows itself. So the function sorts nothing
+and ranks nothing, and its LIMIT stops the read at 1000 rows (fix round 1 of
+PR 4186).
+
+**The failure log.** A failed call writes `email.fts_index_failed` with the
+SQLSTATE of the driver error. 42501 means that the role of the gateway has no
+EXECUTE. 42883 means that 670 is not applied. 57014 means that a time limit
+stopped the call.
+
+**Measured on a scratch base.** The base was on the PC, with Postgres 16 and
+53k mails of one org, and a warm cache (2026-12-10). Each number is the best
+of 5 calls, and the range covers 3 runs. For a rare word, the old page took 22
+to 46 milliseconds. The call took 4 to 14, and the page with the ids took 2.
+
+**The cost of a cut list.** For a word in every mail, the call took 5 to 12
+milliseconds and gave 1000 ids. So the old page (27 to 52 milliseconds) ran
+after it. Before fix round 1, the call ranked and sorted each match, and it
+took 60 milliseconds. Measure production before a flip.
+
+**Where RLS binds the owner** (Cloud SQL). The rows stay correct, and the
+planner gets no index for `@@`. Do not move the function to `acb_definer`.
+That role has a `USING (true)` policy, and this function must see one tenant
+only.
+
+**Before a flip.** An operator does these steps on production, in this order.
+
+1. Apply 670 and 671.
+2. Read the grants of the function:
+   `SELECT proacl FROM pg_proc WHERE oid = 'public.email_search_ids(uuid[],tsquery,integer,timestamptz,timestamptz)'::regprocedure`.
+   PUBLIC (an entry that starts with `=`) and the roles `anon`,
+   `authenticated` and `service_role` must have no entry. The role of the
+   gateway must hold `X`. Nobody has checked that role on production.
+3. Measure a short PREFIX word across more than one mailbox. Use "5", for
+   example: `/email/search` sends it as `5:*`. The GIN index holds the mail of
+   every tenant. For a prefix, it collects the lists of each word with that
+   prefix in all tenants. The tenant filter comes after. Compare the
+   time of the call with the time of the old read.
+4. Measure a word in every mail too, because a cut list runs the old read
+   after the call.
+
+**The fences.** `tests/unit/test_email_search_ids_source.py` pins the text of
+the function and its callers. It also fails when a second SECURITY DEFINER
+function reads `email_messages`. `tests/unit/test_email_search_ids_r8.py`
+proves the tenant, the grant, the member, the answers and the plan on a real
+Postgres. `tests/unit/test_definer_lookups_r8.py` lists the function as
+tenant-bound.
 
 ## The form of a tenant policy (task 4420)
 

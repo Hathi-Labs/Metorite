@@ -1120,7 +1120,10 @@ async def _link_test(org: str, srv: Any) -> McpTestOut:
 
     It reads the row and its health key, through ``mcp_registry.link_view``.
     An org off ``LINK_CONNECTOR_ORGS`` answers ``link_off`` with no Redis
-    read. A row in ``needs_reconnect`` answers ``link_revoked``. A Redis fault
+    read. A row in ``needs_reconnect`` with ``link_revoked`` answers it. A
+    waiting row (no code) first takes the row write of the run read, for
+    that one row (task 5860), so a fresh poll makes it ``connected``. A row
+    that still waits answers ``link_no_poll``. A Redis fault
     answers ``link_no_poll``, because the run read also drops the row then and
     no fresh poll is proven. A fresh poll with the source up answers ok with
     no tool count."""
@@ -1130,7 +1133,11 @@ async def _link_test(org: str, srv: Any) -> McpTestOut:
     if not connector_pairing.link_connector_allowed(org):
         return McpTestOut(ok=False, error="link_off")
     if getattr(srv, "status", None) == store.STATUS_NEEDS_RECONNECT:
-        return McpTestOut(ok=False, error=mcp_registry.LINK_REVOKED)
+        if srv.last_error == mcp_registry.LINK_REVOKED:
+            return McpTestOut(ok=False, error=mcp_registry.LINK_REVOKED)
+        row = await mcp_registry.settle_link_row(org, srv)
+        if row is None or row.status == store.STATUS_NEEDS_RECONNECT:
+            return McpTestOut(ok=False, error=mcp_registry.LINK_NO_POLL)
     view = await mcp_registry.link_view(org, srv) if srv.connection_id else None
     if view is None:
         return McpTestOut(ok=False, error=mcp_registry.LINK_NO_POLL)
