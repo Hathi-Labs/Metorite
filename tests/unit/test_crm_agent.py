@@ -216,8 +216,8 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # of the web forms (CRM-M10 S10a, task 4943), and the seven writes of the
     # web forms (CRM-M10 S10b, task 5352), and the test submit of a form
     # (CRM-M10-UX-4, task 5014).
-    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 79.
-    assert len(tools) == len(_M._TOOLS) == 79 + len(_T.CRM_TOOLS)
+    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 = 81.
+    assert len(tools) == len(_M._TOOLS) == 81 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
