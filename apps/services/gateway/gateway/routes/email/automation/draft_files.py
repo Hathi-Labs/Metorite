@@ -40,9 +40,9 @@ _log = get_logger("gateway.email.draft_files")
 #: The most files of one mail that the drafter reads.
 MAX_FILES = 6
 #: The characters of one file that the drafter sees.
-MAX_FILE_CHARS = 10_000
+MAX_FILE_CHARS = 60_000
 #: The characters of all files together.
-MAX_TOTAL_CHARS = 30_000
+MAX_TOTAL_CHARS = 200_000
 #: The seconds that all reads of one draft may take. The reply card waits
 #: for them, then for the drafter, inside the 60 s of ``compose_reply``.
 READ_BUDGET_S = 10.0

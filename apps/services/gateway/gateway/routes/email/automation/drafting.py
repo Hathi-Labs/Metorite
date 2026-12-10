@@ -174,7 +174,7 @@ def _normalize_text(s: str) -> str:
 # came through" / "the communication appears to be truncated". These bounds are a
 # safety net against pathological multi-MB bodies, not the normal limiter.
 _DRAFT_BODY_MAX_CHARS = 100_000     # the message being replied to (~25k tokens)
-_DRAFT_THREAD_MAX_CHARS = 60_000    # the whole prior thread, joined (~15k tokens)
+_DRAFT_THREAD_MAX_CHARS = 240_000   # the whole prior thread, joined (~60k tokens)
 _THREAD_MSG_MAX_CHARS = 12_000      # per earlier message in the thread
 _THREAD_MSG_LIMIT = 20              # how many earlier messages to include
 
@@ -212,6 +212,20 @@ _CONSULT_DATA_WHAT = (
     "The marker block of the user message holds the email, as its sender "
     "wrote it."
 )
+
+
+def _thread_tail(thread: str, limit: int = _DRAFT_THREAD_MAX_CHARS) -> str:
+    """The NEWEST part of a thread that reads oldest to newest.
+
+    A cut drops the OLDEST messages, and starts at a message boundary when
+    one lies near the cut (task 5890). ``thread[:limit]`` kept the oldest.
+    """
+    if len(thread) <= limit:
+        return thread
+    tail = thread[len(thread) - limit:]
+    sep = "\n\n---\n\n"
+    i = tail.find(sep)
+    return tail[i + len(sep):] if 0 <= i < limit // 4 else tail
 
 
 async def _fetch_thread_context(
@@ -1282,7 +1296,7 @@ async def _llm_draft_reply(
         # of the one user message, where the latest mail sits.
         parts = DraftParts(
             latest=(email.get("body", "") or "")[:_DRAFT_BODY_MAX_CHARS],
-            thread=thread[:_DRAFT_THREAD_MAX_CHARS],
+            thread=_thread_tail(thread),
             files=list(files.texts) if isinstance(files, DraftFiles) else [],
             memories=memories[:2000], examples=examples[:2500], voice=voice[:2500])
         # The tier by the size of the mail (owner, 2026-10-22): a long thread
@@ -1629,7 +1643,7 @@ async def _llm_compose_assist(
         # ``parts`` holds the prompt pieces here, so the fitted parts have a
         # name of their own.
         fit_in = DraftParts(latest=reply_to_body[:_DRAFT_BODY_MAX_CHARS],
-                            thread=thread[:_DRAFT_THREAD_MAX_CHARS])
+                            thread=_thread_tail(thread))
         # The tier by the size of the mail (owner, 2026-10-22). The owner's
         # own text counts too: a long draft to improve needs a strong reader.
         sized = tier_for_size(model, len(fit_in.latest) + len(fit_in.thread)

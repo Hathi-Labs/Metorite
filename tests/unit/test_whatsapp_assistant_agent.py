@@ -143,3 +143,27 @@ async def test_read_chat_renders_voice_transcript(monkeypatch) -> None:
     out = await _M.read_whatsapp_chat("c1")
     assert "kal AWB bhej dunga" in out
     assert "🎙" in out
+
+
+async def test_read_chat_marks_a_cut_message(monkeypatch) -> None:
+    """Task 5890: a message shows 4,000 characters and a cut mark.
+
+    Mutation: cut ``body[:200]`` with no mark (the old read)."""
+    msgs = [{"direction": "in", "sender_name": "Ravi", "kind": "text",
+             "body_text": "z" * 9000}]
+    _patch(monkeypatch, get=msgs)
+    out = await _M.read_whatsapp_chat("c1")
+    assert "z" * 4000 in out and "z" * 4001 not in out
+    assert "[Cut at 4000 of 9000 characters of this message.]" in out
+
+
+async def test_read_chat_keeps_the_newest_within_the_total(monkeypatch) -> None:
+    """One result stays under 56,000 characters. The oldest messages drop,
+    and a line names the offset that reads them."""
+    msgs = [{"id": str(i), "direction": "in", "sender_name": f"P{i:02d}",
+             "kind": "text", "body_text": "q" * 4000} for i in range(1, 31)]
+    _patch(monkeypatch, get=msgs)
+    out = await _M.read_whatsapp_chat("c1", limit=30)
+    assert len(out) <= 56_500
+    assert "P30:" in out and "P01:" not in out
+    assert "oldest of these messages" in out and "offset=" in out

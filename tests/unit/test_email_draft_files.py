@@ -69,7 +69,7 @@ def _files(monkeypatch, rows: list[Any], texts: dict[str, Any] | None = None,
 
 async def test_a_pdf_reaches_the_drafter(monkeypatch) -> None:
     _files(monkeypatch, [_row("spec.pdf", "application/pdf", aid="a1")],
-           {"a1": SimpleNamespace(text="Payload 3 kg. Reach 600 mm." * 1000,
+           {"a1": SimpleNamespace(text="Payload 3 kg. Reach 600 mm." * 3000,
                                   kind="pdf", truncated=False)})
     got = await df.load_draft_files(object(), "m1", USER, vision=False)
     [(name, text, cut)] = got.texts

@@ -362,7 +362,7 @@ async def download_attachment(
 MAX_TEXT_INPUT_BYTES = 15 * 1024 * 1024
 #: The characters that the text route returns at most. ``truncated`` says when
 #: it cut. The shared reader's own caps bind first (``attachment_text``).
-MAX_TEXT_OUTPUT_CHARS = 20_000
+MAX_TEXT_OUTPUT_CHARS = 48_000
 
 #: The type of a file whose name has no suffix. A name WITH a suffix decides by
 #: the suffix alone, so a ``.exe`` that claims ``text/plain`` stays unread and a
@@ -721,8 +721,8 @@ _CACHED_FIELDS = ("kind", "text", "truncated", "chars", "reason")
 
 #: The most characters of one file that the cache holds and that an offset
 #: can reach (review of #1220, P2). A 2,000,000-character entry can take
-#: about 12 MB of Redis after JSON escapes. 200,000 is about 60 pages.
-MAX_CACHED_TEXT_CHARS = 200_000
+#: about 12 MB of Redis after JSON escapes. 1,000,000 is about 21 pages.
+MAX_CACHED_TEXT_CHARS = 1_000_000
 
 
 def _text_part(answer: AttachmentTextModel, offset: int) -> AttachmentTextModel:
