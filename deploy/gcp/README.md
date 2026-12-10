@@ -145,7 +145,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-sql-sslmode` | `verify-ca` | `require` if `verify-ca` fails on Cloud SQL |
 | `aroh-demo-email` | `dev@fracktal.in` | The seeded executive, as in `dev_up.sh` |
 | `aroh-email-otp` | `off` (always written) | `on` arms email sign-in, if `resend-api-key` exists. Set `AROH_EMAIL_OTP` in the conf file. The sender is `no-reply@<base host>`, so Resend must verify that domain first |
-| `aroh-gmail-connect-members` | `none` (always written) | The members who may connect Gmail, separated by `;`. Set `AROH_GMAIL_CONNECT_MEMBERS` in the conf file. A list renders `EMAIL_GMAIL_CONNECT=true`, `EMAIL_GMAIL_CONNECT_MEMBERS` and `EMAIL_SYNC_ENABLED=true`. `none` renders all three off. No value turns Gmail on for every member (task 5935) |
+| `aroh-gmail-connect-members` | `none` (always written) | The members who may connect Gmail, separated by `;`. Set `AROH_GMAIL_CONNECT_MEMBERS` in the conf file. A list renders `EMAIL_GMAIL_CONNECT=true`, `EMAIL_GMAIL_CONNECT_MEMBERS` and `EMAIL_SYNC_ENABLED=true`. `none` renders all three off. No value turns Gmail on for every member (task 5935). ⚠️ `EMAIL_SYNC_ENABLED` applies to the whole box: it starts the sync of every mailbox of every organization at gateway start. An empty list stops that start sweep for all of them |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.

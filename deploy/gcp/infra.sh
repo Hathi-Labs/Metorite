@@ -83,6 +83,11 @@ for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAI
          "$AROH_GMAIL_CONNECT_MEMBERS"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
+# Check each Gmail address here too, with the regex of lib.sh. Else a typo
+# passes `configure` and then stops the boot of the VM (task 5935 review).
+for e in ${AROH_GMAIL_CONNECT_MEMBERS//;/ }; do
+  [[ "$e" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "AROH_GMAIL_CONNECT_MEMBERS holds '$e', which is not an address"
+done
 
 cmd="${1:-plan}"
 shift || true

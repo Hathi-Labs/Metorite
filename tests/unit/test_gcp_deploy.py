@@ -1337,6 +1337,20 @@ def test_a_gmail_list_with_a_comma_is_refused(tmp_path: Path):
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("value", ["Name <a@x.in>", "a@x.in;not-an-address", "a@x.in;$(id)"])
+def test_a_gmail_list_with_a_bad_address_is_refused_before_configure(tmp_path: Path, value: str):
+    """A typo stops infra.sh on the operator's machine, before any gcloud call,
+    and never later at the boot of the VM (task 5935 review)."""
+    bin_dir = _fake_gcloud(tmp_path)
+    infra = _infra_copy(tmp_path, value)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    r = subprocess.run(["bash", str(infra), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0 and "which is not an address" in r.stderr
+    assert not (bin_dir / "calls").exists()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_a_gmail_list_reaches_the_metadata(tmp_path: Path):
     bin_dir = _fake_gcloud(tmp_path)
     infra = _infra_copy(tmp_path, "a@x.in;b@y.in")

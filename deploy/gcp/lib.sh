@@ -162,10 +162,13 @@ gmail_connect_members() {
   local a e out=""
   a="$(md_key instance/attributes/aroh-gmail-connect-members)" || exit 1
   [ "$a" != none ] || a=""
-  for e in ${a//;/ }; do
+  local IFS=$'; \t\n'
+  set -f
+  for e in $a; do
     [[ "$e" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-gmail-connect-members holds '$e', which is not an address"
     out="${out:+$out,}$e"
   done
+  set +f
   printf '%s' "$out"
 }
 
