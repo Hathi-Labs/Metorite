@@ -10,7 +10,15 @@ import { describe, expect, it, vi } from "vitest";
 
 import { buildLanes, parseBoard } from "@/lib/studio/boardModel";
 import { createMover } from "@/lib/studio/boardMove";
-import { MODULE_SORTS, moduleRailRows, type CrmModule, type ModuleRecord } from "../lib/modules";
+import {
+  MODULE_SORTS,
+  moduleFieldRows,
+  moduleRailRows,
+  type CrmModule,
+  type ModuleFieldDef,
+  type ModuleRecord,
+  type ModuleRecordPage,
+} from "../lib/modules";
 import {
   BASE_LABELS,
   DEFAULT_STAGES,
@@ -184,6 +192,11 @@ describe("2. the list of a module of the company", () => {
     expect(isOwn(null, OWN.api_name)).toBe(false);
   });
 
+  it("reads the list again when the module turns out to be the company's own", () => {
+    // The modules arrive after the first read. A key without `own` kept the rows of the first read, with no stage.
+    expect(src("./ModuleList.tsx")).toContain('${own ? "own" : "zoho"}');
+  });
+
   it("keeps the dates and the other filters out of the bar", () => {
     const bar = src("./ModuleList.tsx");
     expect(bar).toContain("dates={!own}");
@@ -228,6 +241,18 @@ describe("2b. add a record", () => {
     expect(sheet).toContain("ownerDef(");
     expect(sheet).toContain("moduleEditable(def)");
     expect(sheet).toContain("RECORD_GONE");
+  });
+
+  it("shows each field of a module of the company on the record, so an empty one can be filled", () => {
+    const page = (own: boolean): ModuleRecordPage => ({
+      module: { ...OWN, own },
+      record: record("r1", "New"),
+      field_defs: DEFS as ModuleFieldDef[],
+      links: {},
+    });
+    expect(moduleFieldRows(page(true)).map((r) => r.key)).toEqual(["stage", "contact", "company_size"]);
+    // An imported module still shows only the fields that its record carries.
+    expect(moduleFieldRows(page(false)).map((r) => r.key)).toEqual(["stage"]);
   });
 
   it("holds the place of Delete in the record menu, and draws no menu until it exists", () => {
