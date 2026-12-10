@@ -29,7 +29,7 @@ const item = (over: Partial<Submission> = {}): Submission => ({
   utm: null,
   record: { kind: "lead", id: "11111111-1111-1111-1111-111111111111" },
   page_url: "https://www.shop.example/contact",
-  answers: { f1: "Rohan Das", f2: "rohan@example.com", gone: "old answer" },
+  answers: { f1: "Rohan Das", f2: "rohan@example.com", f3: "", gone: "old answer" },
   ...over,
 });
 

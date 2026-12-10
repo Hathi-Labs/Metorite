@@ -82,7 +82,7 @@ export function ResultRow({ item, fields, defaultOpen = false }: { item: Submiss
         {item.tag ? <span className="text-xs text-muted-foreground">Source: {item.tag}</span> : null}
         {page ? <span className="min-w-0 break-all text-xs text-muted-foreground">Page: {page}</span> : null}
         {link ? (
-          <a href={link.href} className="text-xs font-medium text-primary hover:underline">
+          <a href={link.href} target="_blank" rel="noopener noreferrer" className="text-xs font-medium text-primary hover:underline">
             {link.label}
           </a>
         ) : null}

@@ -4,8 +4,8 @@
  * The lead pipeline of a form (task 5892). It shows when the form makes Leads.
  * "No pipeline" is a choice, and it saves `lead_pipeline_id: null`. An org with
  * no lead pipeline sees one muted line and a link to the CRM settings, where
- * pipelines are made. The server refuses a move once the form is live or has
- * answers (409 `form_live`), so the picker is off then, with the reason.
+ * pipelines are made. The route answers 409 `form_live` to a move once the form is live or has
+ * answers, so the picker is off then, with the reason.
  */
 
 import SelectButton from "@/components/ui/SelectButton";
@@ -32,7 +32,7 @@ export default function LeadPipelinePicker({
     return (
       <p className="text-xs text-muted-foreground">
         {NO_LEAD_PIPELINES}{" "}
-        <a href="/crm?tab=settings&section=lead-statuses" className="font-medium text-primary hover:underline">
+        <a href="/crm?tab=settings&section=lead-statuses" target="_blank" rel="noopener noreferrer" className="font-medium text-primary hover:underline">
           Make one in the CRM settings
         </a>
       </p>

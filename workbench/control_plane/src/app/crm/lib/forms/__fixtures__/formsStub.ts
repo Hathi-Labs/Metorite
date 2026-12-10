@@ -412,7 +412,7 @@ export function createFormsStub(options: StubOptions = {}) {
         input.deal_pipeline_id !== form.deal_pipeline_id ||
         input.deal_stage_id !== form.deal_stage_id ||
         input.lead_pipeline_id !== form.lead_pipeline_id;
-      // The server refuses a move once the form is not a draft or has an answer.
+      // The route answers 409 to a move once the form is not a draft or has an answer.
       if (moved && (form.status !== "draft" || (options.submissions?.[form.id]?.length ?? 0) > 0)) return refuse(409, "form_live");
       const bad = check(input);
       if (bad) return bad;

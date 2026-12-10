@@ -255,7 +255,7 @@ export default function FormEditor({
   const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
   const stages = openStages(pipelines.find((p) => p.id === model.deal_pipeline_id));
-  // The server refuses a move of the target or the pipeline once the form is not a draft or has answers.
+  // The route answers 409 `form_live` to a move of the target or the pipeline once the form is not a draft or has answers.
   const placeLocked = !!saved && (saved.status !== "draft" || saved.submissions_total > 0);
 
   const staleContact = (model.privacy_contact?.trim() || null) !== (saved?.privacy_contact ?? null);
