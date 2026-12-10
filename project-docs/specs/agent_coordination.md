@@ -4346,7 +4346,7 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 **Status.** Specified on 2026-12-04, task 4821. The anchors were read at `ed50587262`. Line numbers move, so find each symbol by name at dispatch.
 
-**SW-121 is BUILT and dark. It merged on 2026-12-04 as `e61bb395bf` (task 4825).** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a, SW-121b, SW-121c, SW-121d and SW-121g are merged. SW-121f and SW-121e1 are built and not merged. SW-121e2 is open.
+**SW-121 is BUILT and dark. It merged on 2026-12-04 as `e61bb395bf` (task 4825).** It builds the rule, the stamp, `steers` and the one answerer text behind `AGENT_ANSWER_ADDRESSEE_ORGS`. SW-121a, SW-121b, SW-121c, SW-121d and SW-121g are merged. SW-121f (PR 4157, `63fb98fc09`) and SW-121e1 (PR 4166, `4dd3975e18`) are merged. SW-121e2 is open.
 
 **Q24a to Q24h are ANSWERED, 2026-12-04 (answer `8e5baab5`, task 4821).** The owner chose "Approve the spec with every recommended answer". "The answers to Q24a to Q24h" below holds each answer, and one reading of the orchestrator.
 
@@ -4360,9 +4360,9 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 
 **SW-121d is BUILT, 2026-12-04 (task 5040), merged (PR 3633, `8572b1890e`).** It builds the edge keys, the agent text, the watcher vet, the lane lines and the flag-on mode of the matrix. `steers` stays dark behind the flag. The `stand_in` cells wait for SW-121a.
 
-**SW-121f is BUILT, dark, 2026-12-09 (task 5042), not merged.** It builds `also_for`, the second named person of Q24g choice (d). It amends D239.1, and D249 records the amendment. The key is live. Its answer right is dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`.
+**SW-121f is BUILT, dark, 2026-12-09 (task 5042), merged (PR 4157, `63fb98fc09`).** It builds `also_for`, the second named person of Q24g choice (d). It amends D239.1, and D249 records the amendment. The key is live. Its answer right is dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`.
 
-**SW-121e1 is BUILT, dark, 2026-12-09 (task 5041), not merged.** It builds the narrowed For me, Waiting on me, `can_answer` and bell of Q24d, and `why` `stand_in`. `agent_runs.answer_right_sql` is the reader twin of `answer_right`. With `AGENT_ANSWER_ADDRESSEE_ORGS` off, each reader text is the text of `main`. SW-121e2 (the gone addressee, task 5834) is open.
+**SW-121e1 is BUILT, dark, 2026-12-09 (task 5041), merged (PR 4166, `4dd3975e18`).** It builds the narrowed For me, Waiting on me, `can_answer` and bell of Q24d, and `why` `stand_in`. `agent_runs.answer_right_sql` is the reader twin of `answer_right`. With `AGENT_ANSWER_ADDRESSEE_ORGS` off, each reader text is the text of `main`. SW-121e2 (the gone addressee, task 5834) is open.
 
 **The decision.** The owner answered Q24 on 2026-12-01, answer `3ee46df4`. The option label was "No change". The text sets the rule, and this section follows the text:
 
@@ -4414,7 +4414,7 @@ The rule binds an answer only: a person's `prompt` on an `awaiting` run with an 
 1. **The addressee is the run's member.** When `for` names the run's member, that member answers as the addressee.
 2. **A stand-in passes four tests at the answer.** The record is active. The session holds a stand-in role. The stand-in can open the task (`_load_visible_run`). The stand-in is not the run's member (Q24h).
 3. **No chain.** A stand-in of a stand-in has no right. The record must name the addressee as its giver.
-4. **No fallback.** When the addressee left the organization or cannot open the task, nobody answers. This is the strict text of the answer, and SW-121 builds it. "The gone addressee" below holds the signal to the agent, which waits for Q24e.
+4. **No fallback.** When the addressee left the organization or cannot open the task, nobody answers. A stand-in who passes the four tests is the one exception. A record of a giver who left still counts (owner question on task 5834, pending). This is the strict text of the answer, and SW-121 builds it. "The gone addressee" below holds the signal to the agent, which waits for Q24e.
 5. **The refusal.** The 403 has a code, in the shape of `_refusal`: `{"error": "answer_addressee_only", "message": ...}`. The message names the addressee only: "Only <name> can answer this question, or an admin that <name> chose. Add a comment on the task." It never lists the stand-ins. The 403 of today has a text body, and this one has a dict body. Three readers must show `message`: the card (`AgentQuestionCard.tsx`), the chat tool `answer_agent_question` (`apps/skills/skill-projects/skill_projects/question_answers.py`) and My Day (`gateway/routes/shell/feed.py`, through `agent_questions.read_mine`).
 6. **The outside decision.** `record_outside_decision` closes a question as an agent act. On an addressed question whose addressee is not the run's member, it answers 409 `addressed_question`. The agent's chat is with its own member, and not with the addressee.
 7. **Withdraw and replace (FM 15).** The person who wrote the answer may withdraw it, inside the window of §3.9. The addressee may also withdraw the answer of a stand-in. The run's member has no such right on an addressed question. A replace writes a new answer, so `replace_agent_answer` runs `answer_right` again under the lock. A revoked record, an expired record or a lost role then gets the 403 of the rule table. The old answer stays.
@@ -4432,14 +4432,69 @@ The rule binds an answer only: a person's `prompt` on an `awaiting` run with an 
 - The Everyone tab still lists the question for an owner, admin or manager. It is read-only for each of them who is not a stand-in.
 - Analytics waiting names the addressee, as the roll-up does (FM 7).
 
-##### The gone addressee (SW-121e, after Q24e)
+##### The gone addressee (SW-121e2, after Q24e)
 
-The addressee is **gone** when they are no active member of the organization, or cannot open the task (`_member_who_sees`). `waiting_on_me.md` §6.5 has the same case for a person ask: the route refuses the answer, and the asker asks another person.
+Task 5834 fixed this section on 2026-12-10. The anchors were read at `2ecdb2e60d`. Line numbers move, so find each symbol by name.
 
-- **The read derives the signal.** No sweep and no write. The run's `open_question` carries `addressee_gone: true`.
-- **The agent.** The run reads `needs_agent: addressee_gone`, a new reason of `NEEDS_AGENT_REASONS`. So `my_work` lists the run, and the agent asks again with a new `for`. The new question is the newest open question, and the rule then reads it.
-- **The people.** The card says "<name> can no longer open this task. The agent must ask again." V9 of `waiting_on_me.md` still holds: the ladder still shows the wait to a person who can open the task. That person reads it, and does not answer it.
-- **Before SW-121e.** The run gets no signal. It stays `awaiting` until the stranded sweep finds it. The flag stays off until SW-121e merges.
+`waiting_on_me.md` §6.5 has the same case for a person ask: the route refuses the answer, and the asker asks another person. The signal here is dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`.
+
+**What "gone" means, and where each test runs.** The run list filters `needs_agent=true` in SQL, with LIMIT and OFFSET (`_NEEDS_AGENT_SQL` in `list_my_agent_runs`, `agent_runs.py:5556`). The test "can open the task" is `notifications.deliverable` (`notifications.py:168`). It runs one Python query for each person. Its docstring refuses an SQL copy of the grant closure. So the two tests cannot run in one place.
+
+1. **In SQL, the addressee is gone** when the organization has no active `app_user` for the addressee of the question. The addressee is the one of `filters.addressee_sql` (`filters.py:1681`). The newest `addressed` (take) row wins over `for` (task 5284). The test is `status = 'active' AND organization_id = BOUND_ORG_SQL`. The member arm of `_ASK_FOR_SQL` (`agent_runs.py:2312`) and `su` of `_active_stand_in_where` (`agent_runs.py:6490`) use the same text. `check_in_directory` (`report_scope.py:182`) is the same test in Python. The list, `needs_agent` and `my_work` read only this test.
+2. **On the single-run read, the addressee is also gone** when `notifications.deliverable` finds that they cannot open the task. `get_agent_run` (`agent_runs.py:5787`) and the run detail run it. The list never runs it.
+
+`needs_agent` is a SQL column. So with the flag on, the single-read path sets it to `addressee_gone` in Python. It does so after `deliverable` says the addressee cannot open the task. It sets it only when the SQL `needs_agent` is NULL. So `queued`, `stopping`, `answered` and `stranded` win.
+3. **The two reads can differ, by design.** Take an addressee who is active but lost the grant. The single-run read says gone, and the list says not gone. The list then does not show `needs_agent: addressee_gone`. The spec adds no SQL twin of the visibility closure. The closure keeps one implementation.
+
+**What keeps a question from being gone (Q24g, D249).**
+
+- A live `also_for` person. The question is gone only when the addressee and `also_for` are both gone.
+- A stand-in who passes the four tests of "The rule", item 2. The arm counts only with `AGENT_ANSWER_STAND_INS_ORGS` on (`filters.answer_stand_ins_on`), as `ReaderRule.stand_ins` does. So it is a second bind, `:stand_ins_on`.
+- `ranked_sql` (`agent_runs.py:2296`) takes the bind `:me`, and a list read has no `me` for the stand-in. So the arm has its own role test over `s.stand_in`. It writes `STAND_IN_ROLES` (`agent_runs.py:6118`, `owner` and `admin`) as a SQL literal, not a bind. The arm reuses `_active_stand_in_where(addressee_sql(...), None, alias)` (`agent_runs.py:6490`) for the record test. So one WHERE holds the record test of the write route, the readers and the gone arm. It also tests "not the run's member" and "no `giver_only` mark" (`_stand_in_test`). The single-run read adds the test "can open the task".
+- A stand-in follows `for` only (D249). So the stand-in of the `also_for` person does not count.
+- A question with no `for`. It is never gone.
+
+**The flag.** The signal sits behind `AGENT_ANSWER_ADDRESSEE_ORGS` (`filters.answer_addressee_only`). With the flag off, the member still answers, so the run has no signal. Then `open_question` carries no `addressee_gone`, and `needs_agent` keeps its value of `main`. `_NEEDS_AGENT_REASON_SQL` (`agent_runs.py:1345`) is a constant with no bind. 
+
+So it takes two binds: `:addr_gone_on` for this flag, and `:stand_ins_on` for the stand-in arm. Each executor of `_RUN_SELECT` (`agent_runs.py:1385`) passes both. None may omit them.
+
+A `text()` with an unbound name raises `StatementError`.
+
+The flag reader takes the organization from the session or the run's row, never from request input (R5). Two reads have no user. They are `_load_run` (`agent_runs.py:1669`) and the sweep's `load_run` (`agent_runs.py:7770`, called at `agent_run_sweep.py:564` and `569`). They read `acb_common.db.current_tenant()`, the idiom of `agent_notices.steer_unread_on` (`agent_notices.py:945`).
+
+In the sweep, `run_org` (`agent_run_sweep.py:544`) opens `tenant_session(org)` and never calls `bind_tenant`. So `current_tenant()` is None there, and both binds are false. The closers of the sweep do not read `needs_agent`, so this is safe.
+
+The executors at `2ecdb2e60d` are:
+
+- `list_my_agent_runs` (`agent_runs.py:5556`, select at `5629`), which also reads `_NEEDS_AGENT_SQL` for the filter.
+- `list_task_agent_runs` (`agent_runs.py:3126`, select at `3137`).
+- `_OPEN_RUN_SQL` (`agent_runs.py:3951`), run at `3433` and `3439`.
+- `_replay_start` (`agent_runs.py:3987`).
+- `_load_run` (`agent_runs.py:1669`), through `_LOAD_TASK_RUN_SQL` and `_LOAD_APP_RUN_SQL` (`1664` and `1666`).
+- `_parent_for_child` (`agent_runs.py:4605`), which runs `_LOAD_TASK_RUN_SQL` directly at `4637`.
+
+`app_requests.py` and `imports.py` do not use `_RUN_SELECT`. A fence lists each executor, so a new one cannot skip a bind.
+
+**The read derives the signal.** No sweep and no write. `_runs_out` (`agent_runs.py:1505`) builds the wire of the list and of each single read. It adds `addressee_gone: true` to `open_question`. The edge projects it (`_question`, `tools.py`).
+
+**The agent.**
+
+- **The needs_agent value.** The run reads `needs_agent: addressee_gone`, a new `THEN` arm of `_NEEDS_AGENT_REASON_SQL`. Its precondition is `r.status = 'in_progress'` and an open question (`open_question_sql`). It goes after `answered` and after `stranded`. So a run that has an answer keeps `answered`. A stranded run keeps `stranded`, because its holder must be found first. The edge adds `addressee_gone` to `NEEDS_AGENT_REASONS` (`tools.py:3480`). The test `test_the_needs_agent_reasons_match_the_gateway` (`test_edge_projection_fence.py:374`) holds the two lists together.
+- **The my_work reason.** `WAITING_REASONS` (`tools.py:6430`) does not list `stranded`, so a new value does not reach `my_work` by itself. The edge adds `"addressee_gone": "run_addressee_gone"`. `MY_WORK_REASONS` (`tools.py:6454`) takes the value from `WAITING_REASONS.values()`, so the schema enum follows. `_waiting_reason` (`tools.py:6805`) passes the gateway value through.
+- **The edge text.** The tool `MY_WORK` (`tools.py:7150`) gets the reason `run_addressee_gone`. Its text says: for that row, read the run with `get_agent_run`, and ask again with a new `for`. The text of the tool `list_agent_runs` (`tools.py:13737`) gets the value `addressee_gone` in its `needs_agent` line.
+- **The agent rule line.** "When open_question.addressee_gone is true, nobody can answer it. Ask again with a new for." It goes in `apps/services/agent_edge/agent_edge/prompts.py`, beside `STEERS_RULE`. `test_mcp_edge_prompts.py` fences it, in `TestTheAnswerRule`.
+- **The fences.** `tests/unit/test_edge_projection_fence.py` and `tests/unit/test_mcp_edge_context.py` hold the new reason and the new key.
+- **The new question.** The agent asks again with a new `for`. The new question is the newest open question, and the rule then reads it. It carries no `addressee_gone`, so the run leaves `needs_agent`.
+
+**The people.** The card says "<name> can no longer open this task. The agent must ask again." The text is a constant of `workbench/control_plane/src/app/projects/lib/agentQuestions.ts`, beside `readOnlyLine`. `AgentQuestionCard.tsx` takes a prop `addresseeGone`. It draws the text in place of the `readOnlyLine` sentence (`AgentQuestionCard.tsx:177`).
+
+`agentQuestions.test.ts` pins the text.
+
+The card has two hosts. `AgentRunPanel.tsx` (line 770) reads the run wire, and it is in scope. `QuestionsView.tsx` (line 606) reads the `agent_questions` list, which `_runs_out` does not build. That list and `agent_questions.py` are a NON-GOAL of SW-121e2. They are a later follow-up.
+
+The card decides no rule. It reads `addressee_gone` from the server. V9 of `waiting_on_me.md` still holds: the ladder still shows the wait to a person who can open the task. That person reads it, and does not answer it.
+
+**Before SW-121e2.** The run gets no signal. It stays `awaiting` until the stranded sweep finds it. The flag stays off until SW-121e2 merges.
 
 ##### The one answerer text
 
@@ -4655,7 +4710,7 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
   - **Done when.** With the flag on, the matrix reads `member × for_me`, `member × waiting_on_me` and `member × bell` as False. The same three cells of `stand_in` are True. R8: a gone addressee gives `addressee_gone` on the question and `needs_agent: addressee_gone` on the run. A new question with a new `for` clears both. With the flag off, each cell holds its value of `main`.
   - **Fence.** `tests/unit/test_signal_matrix_r8.py`, `tests/unit/test_question_bell_audience_r8.py`, `tests/unit/test_agent_questions_r8.py` and `tests/unit/test_answer_addressee_r8.py`.
   - **Risk.** HIGH: who gets the bell, and whom the lists show. **Gate.** AGENT-SAFE, dark. The owner answered Q24d and Q24e (answer `8e5baab5`). **Depends on.** SW-121a and SW-121d.
-- **SW-121e1 · The narrowed lists (task 5041). BUILT, dark, 2026-12-09, not merged.**
+- **SW-121e1 · The narrowed lists (task 5041). BUILT, dark, 2026-12-09, merged (PR 4166, `4dd3975e18`).**
   - **Scope.** The readers only: `answer_right_sql`, For me, Waiting on me, `can_answer`, the bell and `why` `stand_in`. `_answer_right_of` and the write route do not change.
   - **Done when.** The `stand_in` actor of the matrix, and the mode "on" sets both flags. Mode "on": `member × for_me`, `× waiting_on_me` and `× bell` are False. The same three cells of `stand_in` are True. `also_for × waiting_on_me` is True, and `also_for × bell` is False. `can_answer` is false for the admin and the member, and true for the addressee, the stand-in and `also_for`. Mode "off": each reader cell holds its value of `main`. A parity test holds `answer_right` and `answer_right_sql` together for each actor in both modes.
   - **Fence.** `tests/unit/test_signal_matrix_r8.py`, `tests/unit/test_question_bell_audience_r8.py`, `tests/unit/test_agent_questions_r8.py`, `tests/unit/test_answer_addressee_r8.py`, `tests/unit/test_waiting_on_r8.py` and `tests/unit/test_answerer_one_text.py`. Mutation: drop the flag guard of `answer_right_sql`, and the mode "off" cells `member × for_me` and `member × waiting_on_me` turn red.
@@ -4666,10 +4721,14 @@ One rung. Its demo on production: the owner names an admin in the chat. That adm
     - The stand-in arm holds the tests of `_stand_in_test`: an active record, the role, not the run's member, and no `giver_only` mark. The visibility of each reader holds the test "can open the task", and `notify` holds it for the bell. The write test and the reader test share one WHERE of an active record (`_active_stand_in_where`).
     - `can_answer`: with the flag on, the role test gives nothing on an addressed question, as `answer_right` gives no `role` right there.
     - The bell of the run's member: with the flag on, the member keeps the bell only when the rule names them, so as the addressee. A question with no `for` keeps the member, as on `main`.
-- **SW-121e2 · The gone addressee (task 5834). Open.**
-  - **Scope.** The section "The gone addressee": `addressee_gone` on the open question, and `needs_agent: addressee_gone` on the run.
-  - **Blockers.** The spec audit of task 5041 split this half out, and it named six blockers. Task 5834 holds them.
-- **SW-121f · A second named person (`also_for`) (task 5042). BUILT, dark, 2026-12-09, not merged.**
+- **SW-121e2 · The gone addressee (task 5834). Phase 1 (this spec) written 2026-12-10. The code is open.**
+  - **Scope.** The section "The gone addressee". `addressee_gone` on `open_question`, and `needs_agent: addressee_gone` on the run. The binds `:addr_gone_on` and `:stand_ins_on` of `_NEEDS_AGENT_REASON_SQL`, passed by each `_RUN_SELECT` executor. The edge reason `run_addressee_gone` in `WAITING_REASONS`. The edge text and the agent rule line. The card text. No migration, no write, no sweep.
+  - **Done when.** R8, with the flag on: a question whose addressee (`addressee_sql`) has no active `app_user` gives `open_question.addressee_gone` true and `needs_agent: addressee_gone`. `my_work` lists the run with `run_addressee_gone`. A new question with a new `for` clears both. A `take` by an active person clears `addressee_gone`, because `addressee_sql` then names that person. A live `also_for` person, or a stand-in who passes the four tests, keeps the question not gone. A question with no `for` is never gone. On the single-run read, an active addressee who cannot open the task reads gone, and `get_agent_run` sets `needs_agent: addressee_gone` in Python. The list does not. With the flag off: `needs_agent` keeps its value of `main`, and `open_question` has no `addressee_gone`. A client test pins the card text.
+  - **Files.** `apps/services/gateway/gateway/routes/projects/agent_runs.py`. `apps/services/agent_edge/agent_edge/tools.py` and `prompts.py`. `workbench/control_plane/src/app/projects/lib/agentQuestions.ts`, `components/AgentQuestionCard.tsx` and `components/AgentRunPanel.tsx`.
+  - **Fence.** `tests/unit/test_agent_questions_r8.py` and `tests/unit/test_answer_addressee_r8.py` (extend, R8). `tests/unit/test_edge_projection_fence.py`, `tests/unit/test_mcp_edge_context.py` and `tests/unit/test_mcp_edge_prompts.py`. `agentQuestions.test.ts`. A mutation: drop the flag bind, and the case of the flag off turns red.
+  - **Verify.** `bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"`, then `uv run pytest tests/unit/test_agent_questions_r8.py tests/unit/test_answer_addressee_r8.py tests/unit/test_edge_projection_fence.py tests/unit/test_mcp_edge_context.py tests/unit/test_mcp_edge_prompts.py -n 2`. Then in `workbench/control_plane`: `npx tsc --noEmit && npx vitest run src/app/projects/lib/agentQuestions.test.ts`.
+  - **Risk.** HIGH: who may answer, and what `my_work` offers. **Gate.** AGENT-SAFE, dark. **Depends on.** SW-121e1 (task 5041, merged) and SW-121f (task 5042, merged).
+- **SW-121f · A second named person (`also_for`) (task 5042). BUILT, dark, 2026-12-09, merged (PR 4157, `63fb98fc09`).**
   - **Scope.** Q24g choice (d). `ask_on_task` takes `also_for`, and `ask_for_of` checks it by the tests of `for`. `ask_for_is_sql` and `asked_you_sql` read both keys. The `addressee` arm of `answer_right` passes both people. The lane text of `scripts/home_server/lanes/lane-rules.md` and `.claude/commands/next-ticket.md`. The edge passes `also_for`. `for` stays one string (R6). No migration.
   - **Done when.** R8: a question names the owner in `for` and a second person in `also_for`. Each of the two answers with 201 and the stamp `addressee`, and `steers` is true. An `also_for` that is the run's member gets 422, and so does one that fails a test of `for`. An assignee who is not named still gets 403. For me lists the question for both people, with `why` `asked_you`. A question with no `also_for` reads as before. With the flag off, the answer set is as on `main`, plus the second person.
   - **Fence.** `tests/unit/test_agent_ask_for_r8.py` and `tests/unit/test_answer_addressee_r8.py` (extend both, R8), with a mutation for the 422 of the run's member. A new `also_for` row of `tests/unit/test_signal_matrix_r8.py`. `tests/unit/test_edge_projection_fence.py` holds the new key.
