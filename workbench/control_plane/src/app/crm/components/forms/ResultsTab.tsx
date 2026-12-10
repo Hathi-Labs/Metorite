@@ -75,7 +75,7 @@ export function ResultRow({ item, fields, defaultOpen = false }: { item: Submiss
           aria-label={`${open ? "Hide" : "Show"} the answers of ${whoOf(fields, item.answers)}`}
           onClick={() => setOpen((v) => !v)}
         >
-          {whoOf(fields, item.answers)}
+          <span className="font-medium text-foreground">{whoOf(fields, item.answers)}</span>
         </Button>
         <StatusChip accent={outcomeAccent(item.outcome)} label={outcomeLabel(item.outcome)} />
         <span className="text-xs text-muted-foreground">{whenText(item.created_at)}</span>
