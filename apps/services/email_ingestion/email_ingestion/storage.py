@@ -153,7 +153,7 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
 #: reads this tuple too, so a new column must go in one of the two lists.
 #: LOOP-19 (migration 496) added ``attachment_names``, a copy of the file names
 #: that ``email_attachments`` holds and the meter counts there already.
-#: Task 5648 (migration 677) added ``thread_refs``, a copy of the ids of the
+#: Task 5648 (migration 683) added ``thread_refs``, a copy of the ids of the
 #: References header. The re-thread job fills it for stored mail, so a count
 #: of it would grow a mailbox with no choice by the member.
 MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = ("fts", "attachment_names", "thread_refs")

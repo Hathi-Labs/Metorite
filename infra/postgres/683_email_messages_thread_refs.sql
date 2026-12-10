@@ -1,11 +1,11 @@
 -- ============================================================================
--- 677_email_messages_thread_refs.sql - the references of an IMAP mail, so a
+-- 683_email_messages_thread_refs.sql - the references of an IMAP mail, so a
 -- reply joins its conversation (WS-17, Metorite task 5648, Rung 0)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §25, D-EM-76 · R1 · R5 ·
 --   R6.
 --
--- R1: main held 669 on 2026-12-10, and the box ledger booked 677 (task 5648
+-- R1: main held 669 on 2026-12-10, and the box ledger booked 683 (was 677) (task 5648
 --   moved from 657 on the merge with main). Check
 --   the number again at merge (scripts/premerge.sh).
 --

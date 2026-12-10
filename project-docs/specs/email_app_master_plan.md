@@ -25409,11 +25409,11 @@ A skip in `test_mail_provider_fixtures.py` is a fail. The last command must list
 
 ## 25. IMAP threading: a reply joins its conversation (task 5648, Rung 0, 2026-12-08)
 
-**Status:** specified 2026-12-08. The spec-auditor gave GO-NARROWED, and its five edits are in this text. Built on the branch `imapthread-5648`, not merged, dark behind `EMAIL_IMAP_THREADING_ORGS`. Tier HIGH: the ingest path, migration 677, and a data repair on production.
+**Status:** specified 2026-12-08. The spec-auditor gave GO-NARROWED, and its five edits are in this text. Built on the branch `imapthread-5648`, not merged, dark behind `EMAIL_IMAP_THREADING_ORGS`. Tier HIGH: the ingest path, migration 683, and a data repair on production.
 
 | Slice | Gate | Rung | What |
 |---|---|---|---|
-| IMT-1 (task 5648) | AGENT-SAFE | Rung 0 | D-EM-76 rules 1 to 4, migration 677, the job script (a dry run by default), the fences. The flag stays empty |
+| IMT-1 (task 5648) | AGENT-SAFE | Rung 0 | D-EM-76 rules 1 to 4, migration 683, the job script (a dry run by default), the fences. The flag stays empty |
 | IMT-2 | OWNER-GATE (`enforcement-flip`, §6 D4) | Rung 0 demo | The flag flip and the production run of §25.6, by metorite-78 |
 
 **Non-goals.** Outlook and Gmail threads. A merge of threads by subject. A re-thread of mail with no Message-ID.
@@ -25440,7 +25440,7 @@ The effects for the member:
 
 5. **A reply names the mail it answers (review P1).** A thread key is the root id in lower case, so it is no Message-ID of the answered mail. When a reply names a UID, `IMAPProvider._reply_headers` reads that mail's `Message-ID` and `References` at the server (`BODY.PEEK`). `In-Reply-To` is that id, with its case, and `References` is its references with that id at the end. When the read fails, the rule of task 4965 applies. The send of a saved IMAP draft, and the new draft that replaces an edited IMAP draft, name the last reference of the old draft, which is its parent (`drafting.py`).
 
-`thread_refs` is stored in the new column `email_messages.thread_refs TEXT[]` (migration 677, nullable, expand-only). An empty array means "read, and no reference". NULL means "not read yet". The column is stored for each IMAP mail, with the flag on or off.
+`thread_refs` is stored in the new column `email_messages.thread_refs TEXT[]` (migration 683, nullable, expand-only). An empty array means "read, and no reference". NULL means "not read yet". The column is stored for each IMAP mail, with the flag on or off.
 
 **The flag.** `EMAIL_IMAP_THREADING_ORGS` is a reloadable `*_ORGS` list, and `*` lists each org. Its default is empty. Empty means that points 2 to 4 do not run, and `thread_id` is the id of before. The one reader is `imap_threads.imap_threading_on`. A flip is an enforcement-flip (`work_plan.md` §6 D4).
 
