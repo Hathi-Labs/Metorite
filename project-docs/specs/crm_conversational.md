@@ -37,7 +37,7 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Tasks 5891 and 5016 (CRM-FORMS slices WF-1a and CRM-M10-UX-6) are built in part (2026-12-10, in review, migration 679). It follows `CRM_FORMS_ORGS`, which is on for each organization (D266).** A form has a look and its own words for a visitor. The editor shows the page of the server for edits that are not saved. See "WF-1a and UX-6 build notes" under CRM-M10.
 
-**Tasks 5894 and 5895 (CRM-FORMS slices WF-2a and WF-2b) are built (2026-12-10, in review, migration 680). They follow `CRM_FORMS_ORGS`, which is on for each organization (D266).** A CRM admin changes where the answers of a live form go. One dropdown question of a form can pick the pipeline, the stage and the owner of each answer. See "WF-2a and WF-2b build notes" under CRM-M10.
+**Tasks 5894 and 5895 (CRM-FORMS slices WF-2a and WF-2b) are built (2026-12-10, in review, migration 682). They follow `CRM_FORMS_ORGS`, which is on for each organization (D266).** A CRM admin changes where the answers of a live form go. One dropdown question of a form can pick the pipeline, the stage and the owner of each answer. See "WF-2a and WF-2b build notes" under CRM-M10.
 
 **Task 5351 (CRM-FORMS slice S13d) is built (2026-12-10, in review, no migration, no route).** The form editor has the card "Thank-you mail": the switch, the mailbox, the text, the preview and the approval. The "No mail" note on a result row stays open. See "S13d build notes".
 
@@ -1843,7 +1843,7 @@ A see-through page shows the website of the customer. The server cannot see that
 
 **A known person.** FX-67 holds across a move and across rules. One person is one lead, and the form changes no field of it. So a known lead stays in its old pipeline, with a note and a task. A Deal form makes a new deal in the new pipeline. The same answers inside 10 minutes stay a duplicate.
 
-**The rules (WF-2b).** Migration 680 adds `crm_forms.routing`, a nullable JSONB column. `gateway/routes/crm/form_routing.py` reads it, checks it and picks with it. The shape is `{"field_key", "rules": [{"choice", "pipeline_id", "stage_id", "owner_rule"}]}`, with 1 to 20 rules. Null is one place.
+**The rules (WF-2b).** Migration 682 adds `crm_forms.routing`, a nullable JSONB column. `gateway/routes/crm/form_routing.py` reads it, checks it and picks with it. The shape is `{"field_key", "rules": [{"choice", "pipeline_id", "stage_id", "owner_rule"}]}`, with 1 to 20 rules. Null is one place.
 
 **"Anything else" is the form's own place.** It is the pipeline, the stage and the owner rule that the form has already. The column holds no second copy. So a form needs no new key to have it, and old code during a deploy sends each answer there.
 

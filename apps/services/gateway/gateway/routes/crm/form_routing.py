@@ -1,7 +1,7 @@
 """CRM · "Depends on an answer": one form, many pipelines (CRM-FORMS WF-2b, task 5895).
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-2a and WF-2b
-build notes". Column: ``crm_forms.routing`` (migration 680). Epic 4933.
+build notes". Column: ``crm_forms.routing`` (migration 682). Epic 4933.
 
 ``forms.py`` saves with this module. ``public_form._create`` is the one place
 that picks, so the door, the test of a member and the retry pick the same way.
@@ -306,7 +306,7 @@ async def check_places(db: Any, target: str, routing: Routing, *, publish: bool)
                 raise _refused("stage_not_in_pipeline",
                                f"The rule for '{rule.choice}' makes a lead, so it takes no stage.")
             if publish and not await _usable(db, target, rule.pipeline_id, None):
-                raise _refused("stage_closed", f"The pipeline for '{rule.choice}' has no open "
+                raise _refused("routing_choice", f"The pipeline for '{rule.choice}' has no open "
                                "status. Add one to it, or pick another pipeline.")
             continue
         if rule.stage_id is None:

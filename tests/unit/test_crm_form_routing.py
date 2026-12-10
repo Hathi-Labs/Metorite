@@ -10,7 +10,7 @@ real-database half is ``test_crm_form_routing_r8.py``.
 * Only the switch question takes a choice that it does not offer.
 * The checks of a save name the choice in plain words.
 * A save of the same place is no move.
-* Migration 680 (found by content) is expand only.
+* Migration 682 (found by content) is expand only.
 """
 
 from __future__ import annotations
