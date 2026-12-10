@@ -6,9 +6,10 @@
 import { TOKEN_RE, forgetConnection, redact, saveConnection } from './connection.mjs';
 import { createReader } from './metorite.mjs';
 
-/** The string of a field, from `{untrusted_text: s}` or a bare `s`, else null. @param {any} v */
+/** The string of a field, from its `untrusted_text` wrapper or a bare string, else null. @param {any} v */
 export function plain(v) {
-  const t = v && typeof v === 'object' ? v.untrusted_text : v;
+  let t = v;
+  if (v && typeof v === 'object') t = v.untrusted_text;
   return typeof t === 'string' ? t : null;
 }
 
