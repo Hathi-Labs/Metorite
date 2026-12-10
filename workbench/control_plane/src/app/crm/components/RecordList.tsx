@@ -130,9 +130,13 @@ const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode>
   amount: (r) => money(r.amount as number | null, (r.currency as string) || "INR"),
   expected_close_date: (r) => shortDate(r.expected_close_date as string | null),
   // CRM-Q17a-2 item 4: an owner who is not a member, by the Zoho name.
-  owner_email: (r) => (
-    <span title={typeof r.owner_email === "string" ? r.owner_email : undefined}>{ownerName(r)}</span>
-  ),
+  // The address is the tooltip, where two people could be confused.
+  owner_email: (r) =>
+    typeof r.owner_email === "string" && r.owner_email.trim() ? (
+      <span title={r.owner_email}>{ownerName(r)}</span>
+    ) : (
+      ownerName(r)
+    ),
   first_name: (r) => `${text(r, "first_name")} ${r.last_name ?? ""}`.trim(),
   // CRM-X1: the stage by name, with the dot of `stageAccent`, the one stage
   // colour of the CRM. A stage the vocabulary does not hold draws a muted dot.

@@ -160,7 +160,7 @@ describe("1c · one person has one name", () => {
     } finally {
       clearAll();
     }
-    expect(source("components/RecordList.tsx")).toContain("title={typeof r.owner_email");
+    expect(source("components/RecordList.tsx")).toContain("<span title={r.owner_email}>");
     expect(source("components/Reports.tsx")).toContain("title={row.owner_email");
     expect(source("lib/modules.ts")).toContain("ownerNameOf(record.owner_email)");
   });
