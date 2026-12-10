@@ -432,8 +432,8 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
     expect(viewer.props.size).toBe("6xl");
     expect(String(viewer.props.className)).toContain("max-w-[96vw]!");
     expect(String(viewer.props.className)).toContain("h-[92dvh]");
-    expect(String(viewer.props.className)).toContain("max-sm:h-dvh"); // full screen on a phone
-    expect(String(viewer.props.className)).toContain("max-sm:max-h-dvh"); // Modal caps the height unless the caller sets one
+    expect(String(viewer.props.className)).toContain("max-sm:h-full"); // fills the screen on a phone
+    expect(String(viewer.props.className)).toContain("max-sm:max-h-full"); // Modal caps the height unless the caller sets one
     // The strip hands the viewer the pictures of the question, and the open call to move.
     const tree = view({ opened: rows[0] });
     expect(viewerOf(tree)?.props.siblings).toEqual(rows);

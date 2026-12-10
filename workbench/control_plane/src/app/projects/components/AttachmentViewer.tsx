@@ -205,9 +205,8 @@ export function AttachmentViewer({ file, onClose, onRemove, busy, siblings, onNa
       title={file.name}
       icon={kind === "image" ? "Image" : kind === "document" ? "FileText" : "Paperclip"}
       size={wide ? "6xl" : "lg"}
-      // Nearly the whole window on a PC. On a phone the dialog fills the screen: the negative
-      // margin takes back the padding of the viewport.
-      className={wide ? "h-[92dvh] max-h-[92dvh] max-w-[96vw]! max-sm:-m-4 max-sm:h-dvh max-sm:max-h-dvh max-sm:w-screen max-sm:max-w-none! max-sm:rounded-none" : ""}
+      // Nearly the whole window on a PC. On a phone the dialog fills the viewport of the Modal.
+      className={wide ? "h-[92dvh] max-h-[92dvh] max-w-[96vw]! max-sm:h-full max-sm:max-h-full max-sm:max-w-full!" : ""}
       description={[total > 1 ? `Picture ${index + 1} of ${total}` : "", file.mime, size].filter(Boolean).join(" · ")}
     >
       {kind === "image" ? (
