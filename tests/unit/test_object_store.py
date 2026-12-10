@@ -285,6 +285,96 @@ async def test_a_cancel_during_a_slow_read_never_stops_the_event_loop(opened) ->
     assert len(closed_by) == 1 and closed_by[0] != on_loop
 
 
+class _Stall:
+    """A store that does not answer: each call waits until :meth:`free`."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self._go_on, self._lock, self.started = threading.Event(), threading.Lock(), 0
+
+    def __call__(self, *_args: Any) -> Any:
+        with self._lock:
+            self.started += 1
+        self._go_on.wait(10)
+        return b""
+
+    def free(self) -> None:
+        self._go_on.set()
+
+
+def _stalled_call(op: str, stall: _Stall, monkeypatch) -> Any:
+    """One coroutine of the seam that waits for a store that stalls."""
+    key = f"{ORG_A}/studio-files/{uuid.uuid4().hex}"
+    body = _Body()
+    body.read = stall  # type: ignore[method-assign]
+    if op == "close":
+        body.close = stall  # type: ignore[method-assign]
+    chunks = store.Chunks(body, 4)
+    for name in ("open", "put_bytes", "get", "head", "delete"):
+        monkeypatch.setattr(store, f"_sync_{name}", stall)
+    return {"open": lambda: store.iter_chunks(key), "read": chunks.__anext__,
+            "close": chunks.aclose, "put": lambda: store.put_bytes("studio-files", b"x"),
+            "get": lambda: store.get_bytes(key), "head": lambda: store.head(key),
+            "delete": lambda: store.delete(key)}[op]()
+
+
+@pytest.mark.parametrize("op", ["open", "read", "close", "put", "get", "head", "delete"])
+async def test_a_stalled_store_never_holds_the_default_thread_pool(
+        cfg, org_a, monkeypatch, op) -> None:
+    """STU-FILE slice 2, from the review of PR 4219. A store that does not
+    answer holds a thread for up to 60 s. In the default pool of asyncio (6
+    threads on the production box), a few such calls stop each other
+    ``to_thread`` call of the gateway. The default pool of this test holds 2
+    threads, and 3 calls stall. Mutation: run the calls of the seam in the
+    default pool again, and each case goes red."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    default = ThreadPoolExecutor(max_workers=2)
+    asyncio.get_running_loop().set_default_executor(default)
+    stall = _Stall()
+    calls = [asyncio.ensure_future(_stalled_call(op, stall, monkeypatch)) for _ in range(3)]
+    try:
+        while stall.started < 2:
+            await asyncio.sleep(0.01)
+        assert await asyncio.wait_for(asyncio.to_thread(len, "abc"), timeout=2) == 3
+        # The clients leave. Each close of a stream waits in a thread too.
+        for call in calls:
+            call.cancel()
+        await asyncio.sleep(0)
+        assert await asyncio.wait_for(asyncio.to_thread(len, "abcd"), timeout=2) == 4
+    finally:
+        stall.free()
+        await asyncio.gather(*calls, return_exceptions=True)
+        default.shutdown(wait=False)
+
+
+def test_the_seam_uses_its_own_thread_pool_only() -> None:
+    """Each thread of the seam comes from ``_POOL``, and that pool is bounded.
+    Mutation: one ``asyncio.to_thread`` in the seam, or ``run_in_executor``
+    with None, and this goes red."""
+    import ast
+
+    tree = ast.parse(_SEAM.read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute)]
+    assert [n for n in calls if n.func.attr == "to_thread"] == []
+    pools = [ast.unparse(n.args[0]) for n in calls if n.func.attr == "run_in_executor"]
+    assert pools == ["_POOL"]
+    assert store._POOL._max_workers == store.POOL_THREADS == 12
+
+
+async def test_a_call_of_the_seam_keeps_the_context_of_its_caller(cfg, org_a, monkeypatch) -> None:
+    """``run_in_executor`` copies no context, and ``asyncio.to_thread`` did. So
+    a log line of a store fault keeps the ids that the request bound."""
+    import contextvars
+
+    mark: contextvars.ContextVar[str] = contextvars.ContextVar("mark", default="")
+    mark.set("request 7")
+    monkeypatch.setattr(store, "_sync_head", lambda key: mark.get())
+    assert await store.head(store.new_key("studio-files")) == "request 7"
+
+
 async def test_the_chunks_close_the_body_when_dropped_unread(opened) -> None:
     import gc
 

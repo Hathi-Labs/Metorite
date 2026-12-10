@@ -16,6 +16,15 @@ gateway is a fake. The R8 fence of the routes is ``test_decisions.py``.
 * M1. ``guarded.answer_decision``: drop the ``no_person_present()`` check.
 * M2. ``guarded.answer_decision``: skip the ``_confirm`` card.
 * M3. ``guarded.answer_decision``: drop the 404 branch of the pre-card read.
+* M4. ``guarded.answer_decision``: drop ``reason`` from the posted body.
+* M5. ``guarded.answer_decision``: drop the refusal of a reply with no words.
+* M6. ``guarded.answer_decision``: send the words with every key.
+* M7. ``guarded._decision_refusal``: put the old guess back for a 422.
+
+WS-AP AP-9d: a person ask has the key ``reply``, and the route needs its
+words as ``reason`` (``decisions.answer_decision``, 422 with no words). The
+tool sends the words of ``reply`` only for that key. The card shows them as
+they go on the wire.
 """
 
 from __future__ import annotations
@@ -42,6 +51,11 @@ ROW = {
     "expires_at": "2026-11-09T00:00:00+00:00",
     "options": [{"key": "yes", "label": "Yes, go ahead"}, {"key": "no", "label": "No, stop"}],
 }
+ASK_ID = str(uuid.uuid4())
+ASK = {
+    **ROW, "id": ASK_ID, "source": "person", "question": "Is the drawing final?",
+    "options": [{"key": "reply", "label": "Reply"}, {"key": "not_me", "label": "Not me"}],
+}
 _WAIT = 30
 
 
@@ -55,10 +69,11 @@ def _gateway(monkeypatch, *, rows=None, off=False, post=None):
         if path == "/projects/decisions" and method == "GET":
             if off:
                 return FakeResponse({"detail": "Not Found"}, 404)
-            return {"decisions": [ROW] if rows is None else rows}
+            return {"decisions": [ROW, ASK] if rows is None else rows}
         if path == f"/projects/tasks/{TASK}" and method == "GET":
             return {"id": TASK, "title": "Fix the extruder"}
-        if path == f"/projects/decisions/{DID}/answer" and method == "POST":
+        if path in (f"/projects/decisions/{DID}/answer",
+                    f"/projects/decisions/{ASK_ID}/answer") and method == "POST":
             return post if post is not None else {"decision": {**ROW, "state": "answered"}}
         return {"rows": [], "total": 0}
 
@@ -128,6 +143,69 @@ def test_my_decisions_lists_the_options_and_fences_the_text(monkeypatch) -> None
     assert DID in out and "«Ship the extruder fix today?»" in out and "yes = «Yes, go ahead»" in out
     _gateway(monkeypatch, rows=[])
     assert "no decision waits for you" in _run(skill_projects.my_decisions())
+
+
+# ── AP-9d: the words of a reply to a person ask ─────────────────────────────
+
+
+def test_a_reply_with_words_reaches_the_route_as_the_reason(monkeypatch) -> None:
+    calls = _gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.answer_decision(
+        ASK_ID, "reply", "Yes,\n the «drawing» is final. "))
+    assert said.startswith("Answered") and len(asked) == 1
+    posted = writes(calls)
+    assert [(c["method"], c["path"]) for c in posted] == [
+        ("POST", f"/projects/decisions/{ASK_ID}/answer")]
+    # The words go as one fenced line, the same text that the card shows.
+    assert posted[0]["json"] == {"answer_key": "reply", "reason": "Yes, the drawing is final."}
+    assert "reply: «Yes, the drawing is final.»" in asked[0]["context"]
+
+
+@pytest.mark.parametrize("words", ["", "   ", "\n«»", "\u200b\u200b", "\u2060 \ufeff"])
+def test_a_reply_with_no_words_is_refused_before_any_card(monkeypatch, words) -> None:
+    calls = _gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.answer_decision(ASK_ID, "reply", words))
+    assert said == "A reply needs its words. Put them in reply. Nothing was done."
+    assert "not one of the options" not in said
+    assert asked == [] and writes(calls) == []
+
+
+def test_a_reply_longer_than_the_route_takes_is_refused_before_any_card(monkeypatch) -> None:
+    calls = _gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.answer_decision(ASK_ID, "reply", "x" * 501))
+    assert "at most 500 characters" in said
+    assert asked == [] and writes(calls) == []
+    _run(skill_projects.answer_decision(ASK_ID, "reply", "x" * 500))
+    assert writes(calls)[0]["json"]["reason"] == "x" * 500
+
+
+def test_another_key_sends_no_reason(monkeypatch) -> None:
+    calls = _gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    _run(skill_projects.answer_decision(ASK_ID, "not_me"))
+    _run(skill_projects.answer_decision(DID, "no"))
+    assert [c["json"] for c in writes(calls)] == [{"answer_key": "not_me"}, {"answer_key": "no"}]
+    assert all("reply:" not in card["context"] for card in asked)
+
+
+def test_words_with_another_key_are_refused_before_any_card(monkeypatch) -> None:
+    calls = _gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.answer_decision(DID, "yes", "Ship it."))
+    assert said == "reply holds words only for the answer_key reply. Nothing was done."
+    assert asked == [] and writes(calls) == []
+
+
+def test_a_422_shows_the_text_of_the_server(monkeypatch) -> None:
+    server = "A reply needs the words of the reply."
+    _gateway(monkeypatch, post=FakeResponse({"detail": server}, 422))
+    approve(monkeypatch)
+    said = _run(skill_projects.answer_decision(ASK_ID, "reply", "Done."))
+    assert server in said and "Nothing was changed" in said
+    assert "not one of the options" not in said
 
 
 @pytest.mark.parametrize("status,words", [

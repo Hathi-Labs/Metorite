@@ -213,6 +213,16 @@ def flag_on(org: str) -> bool:
     return bool(org) and datasets_allowed(org)
 
 
+def child_query_on(org: str) -> bool:
+    """True when ``SUBAGENT_DATA_TOOLS_ORGS`` holds *org*
+    (``datasets/store.subagent_data_tools_allowed``). DATA-3b-1 (task 5416):
+    then a spawn job may name :data:`QUERY_TOOL`. No flag opens
+    :data:`FETCH_TOOL` to a child."""
+    from gateway.datasets.store import subagent_data_tools_allowed
+
+    return bool(org) and subagent_data_tools_allowed(org)
+
+
 def _caller(binding: Binding) -> tuple[Any, str | None]:
     """The ``ChatCaller`` of a call, or None and the fixed refusal. It reads
     the flag and the run binding again, so a flag that turned off refuses
@@ -517,6 +527,7 @@ __all__ = [
     "attach",
     "build_fetch_tool",
     "build_tools",
+    "child_query_on",
     "fetch_answer_text",
     "fetch_refusal_text",
     "flag_on",

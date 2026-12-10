@@ -10,8 +10,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getAdapter, allAdapters, expand } from './adapters.mjs';
 import { findProgram, launchable, runShort } from './resolve.mjs';
-import { requireAllowed, requirePlainValue, validSessionId } from './safety.mjs';
-import { allowedFolders, jobDir, listJobIds, newJobId, readJson, resolveId, settings, staleMs, lostMs, stopWaitMs, testOn, withLock, writeJson, writeFileAtomic } from './store.mjs';
+import { requirePlainValue, validSessionId, withoutTokens } from './safety.mjs';
+import { commandsAllowed, jobDir, jobFolder, listJobIds, newJobId, readJson, resolveId, settings, staleMs, lostMs, stopWaitMs, testOn, withLock, writeJson, writeFileAtomic } from './store.mjs';
 
 const SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'supervisor.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -71,6 +71,15 @@ export function runningCount() {
 /** Spawn one supervisor for one turn. Returns at once. */
 function launchTurn(id, job, adapter, launch, vars) {
   const dir = jobDir(id);
+  // A job of `foreman watch` holds an MCP file, with no token. Each turn uses it.
+  const mcp = path.join(dir, 'mcp.json');
+  if (fs.existsSync(mcp)) {
+    if (!adapter.mcp) throw new Error(`The agent "${adapter.id}" cannot sign in to Metorite as this machine yet. Use: claude`);
+    vars = { ...vars, mcp };
+  }
+  // What the agent may do comes from the list of the person only, and again at each turn.
+  const commands = commandsAllowed(job.folder);
+  vars = { ...vars, commands, edits: !commands };
   const program = findProgram(adapter.programs.find((p) => findProgram(p)) || adapter.programs[0]);
   if (!program) throw new Error(`The program for "${adapter.id}" is not installed. Run: foreman agents`);
   const { command, prefix } = launchable(program);
@@ -78,9 +87,10 @@ function launchTurn(id, job, adapter, launch, vars) {
   const cfg = settings();
   writeFileAtomic(path.join(dir, 'spec.json'), JSON.stringify({
     agent: adapter.id, turn: job.turn, command, args, cwd: job.folder, stdin: launch.stdin ? vars.job : '', session: vars.session || null,
+    mode: (commands && adapter.commandsMode) || null,
     limits: { maxLogBytes: cfg.maxLogBytes, maxLineBytes: cfg.maxLineBytes },
   }));
-  const child = spawn(process.execPath, [SUPERVISOR, dir], { detached: true, stdio: 'ignore', windowsHide: true, shell: false, cwd: dir });
+  const child = spawn(process.execPath, [SUPERVISOR, dir], { detached: true, stdio: 'ignore', windowsHide: true, shell: false, cwd: dir, env: withoutTokens(process.env) });
   child.unref();
 }
 
@@ -95,7 +105,7 @@ function checkLimit() {
 
 /**
  * Start a job. Returns the job at once.
- * @param {{agent:string,folder:string,job:string,name?:string,model?:string,task?:string|number}} o
+ * @param {{agent:string,folder:string,job:string,name?:string,model?:string,task?:string|number,mcp?:any}} o
  */
 export function startJob(o) {
   const adapter = getAdapter(o.agent);
@@ -103,7 +113,7 @@ export function startJob(o) {
   requirePlainValue('model', o.model);
   requirePlainValue('name', o.name);
   if (!o.job || !String(o.job).trim()) throw new Error('The job text is empty. Give it with --job "text", or on stdin.');
-  const real = requireAllowed(o.folder, allowedFolders());
+  const real = jobFolder(o.folder);
   const session = adapter.newSessionId ? crypto.randomUUID() : undefined;
   // The count and the new record are one step. Two starts at once cannot both pass the limit.
   const { id, job } = withLock(() => {
@@ -114,6 +124,7 @@ export function startJob(o) {
       id, agent: adapter.id, name: o.name || null, model: o.model || null, task: o.task != null ? String(o.task) : null,
       folder: real, status: 'starting', turn: 1, sessionId: session || null, startedAt: new Date().toISOString(), turnStartedAt: new Date().toISOString(),
     };
+    if (o.mcp) writeJson(path.join(jobDir(id), 'mcp.json'), o.mcp);
     writeJson(path.join(jobDir(id), 'job.json'), job);
     return { id, job };
   });
@@ -142,7 +153,7 @@ export function tellJob(idText, text) {
     if (job.status === 'lost' || job.status === 'gone') fs.writeFileSync(path.join(jobDir(id), `stop.${job.turn || 1}.req`), String(Date.now()), { mode: 0o600 });
     if (!job.sessionId) throw new Error(`The job ${id} has no session id to resume. Start a new job instead.`);
     if (!validSessionId(job.sessionId)) throw new Error(`The job ${id} has a session id that is not a valid session id. Start a new job instead.`);
-    requireAllowed(job.folder, allowedFolders());
+    jobFolder(job.folder);
     checkLimit();
     const n = { ...job, status: 'starting', turn: (job.turn || 1) + 1, turnStartedAt: new Date().toISOString(), supervisorPid: undefined, childPid: undefined, endedAt: undefined };
     writeJson(path.join(jobDir(id), 'job.json'), n);
