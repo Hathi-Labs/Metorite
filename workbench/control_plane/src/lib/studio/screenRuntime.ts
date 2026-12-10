@@ -31,6 +31,7 @@ import { ToastProvider } from "@/components/ui/Toast";
 import { rootPainted } from "@/lib/studio/rootPainted";
 import { runLayoutLint } from "@/lib/studio/layoutLint";
 import { runViewWalk } from "@/lib/studio/viewWalk";
+import { codeFirstFrame } from "@/lib/studio/frameFact";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
 import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
@@ -50,20 +51,6 @@ interface ScreenSdk {
   rendered?: (painted: boolean, note?: string) => void;
 }
 
-/**
- * STU-LAND (task 5554). True when the parent built the SDK for an org on STUDIO_CODE_FIRST_ORGS: only that SDK holds
- * `cc.me`. Off, the runtime keeps main's contract: the rows as the door gave them, main's words of a refused change,
- * no `door.me`, no paint report and no layout lint.
- */
-function codeFirstFrame(): boolean {
-  try {
-    const cc = (window as unknown as { cc?: object }).cc;
-    return !!cc && Object.prototype.hasOwnProperty.call(cc, "me");
-  } catch {
-    return false;
-  }
-}
-
 /** Main's words of a refused change: the reason of the door, else the message of the SDK. */
 function mainRefusedWords(err: unknown): string {
   const e = err as { reason?: unknown; message?: unknown } | null;
@@ -71,6 +58,9 @@ function mainRefusedWords(err: unknown): string {
   if (e && typeof e.message === "string" && e.message) return e.message;
   return "The change did not run.";
 }
+
+/** True once the screen threw while it drew. A beat of the walk must not turn that report back into a paint. */
+let threw = false;
 
 /** Tell the page that the first paint held something (`painted`), or nothing or a crash. Never throws. */
 function reportRender(painted: boolean, note?: string): void {
@@ -105,7 +95,7 @@ function RenderBeacon(): null {
       // It waits a little, so rows that came after the first commit are drawn too. The draft check settles 2.5 s.
       if (painted) setTimeout(() => runLayoutLint(), LAYOUT_LINT_DELAY_MS);
       // Task 5761: the author check then opens each tab and view. The first view has its lint above, so the walk waits for it.
-      if (painted && (window as unknown as { cc?: ScreenSdk }).cc?.walk === true) setTimeout(() => void runViewWalk(() => reportRender(true)), LAYOUT_LINT_DELAY_MS + 200);
+      if (painted && (window as unknown as { cc?: ScreenSdk }).cc?.walk === true) setTimeout(() => void runViewWalk((n) => { if (!threw) reportRender(true, `walk ${n}`); }), LAYOUT_LINT_DELAY_MS + 200);
     };
     const id = requestAnimationFrame(report);
     const timer = setTimeout(report, BEACON_FALLBACK_MS);
@@ -195,6 +185,7 @@ class ScreenBoundary extends Component<{ children: ReactNode }, BoundaryState> {
   }
   componentDidCatch(err: unknown, info: ErrorInfo): void {
     console.error(err instanceof Error ? err : new Error(String(err)), info.componentStack ?? "");
+    threw = true;
     reportRender(false, "The screen threw while it drew.");
   }
   render(): ReactNode {

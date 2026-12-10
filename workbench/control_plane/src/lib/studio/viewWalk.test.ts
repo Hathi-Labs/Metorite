@@ -79,19 +79,25 @@ describe("the view walk of the end-of-build check (task 5761)", () => {
 
   it("stops at the time cap and names the views that it skipped", async () => {
     const f = fake({ groups: [["A", "B", "C", "D", "E"]], views: {}, tickMs: 6_000 });
+    const notes: string[] = [];
+    f.driver.note = (l) => notes.push(l);
     const opened = await walkViews(f.driver, f.now, WALK_CAP_MS);
     expect(opened).toEqual(["B", "C"]);
-    expect(f.lines).toEqual([skippedLine(["D", "E"], WALK_CAP_MS)]);
-    expect(f.lines[0]).toContain("time cap (10 s)");
-    expect(f.lines[0]).toContain("Views not checked: D, E.");
+    // A note and no error, so a big healthy app passes.
+    expect(f.lines).toEqual([]);
+    expect(notes).toEqual([skippedLine(["D", "E"], WALK_CAP_MS)]);
+    expect(notes[0]).toContain("time cap (8 s)");
+    expect(notes[0]).toContain("Views not checked: D, E.");
   });
 
   it("tells the page that it is alive before and after each view", async () => {
     const f = fake({ groups: [["A", "B", "C"]], views: {} });
-    let beats = 0;
-    f.driver.beat = () => { beats += 1; };
+    const beats: number[] = [];
+    f.driver.beat = (n) => { beats.push(n); };
     await walkViews(f.driver, f.now);
-    expect(beats).toBe(4);
+    // Each beat is new: the SDK drops a message that repeats the one before it (`lastConsoleKey` of ccBridge.ts).
+    expect(beats).toEqual([1, 2, 3, 4]);
+    expect(readFileSync(path.join(__dirname, "screenRuntime.ts"), "utf8")).toContain("runViewWalk((n) => { if (!threw) reportRender(true, `walk ${n}`); })");
   });
 
   it("reports nothing for a clean screen with one view", async () => {

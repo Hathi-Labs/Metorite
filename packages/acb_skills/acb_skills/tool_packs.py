@@ -1586,7 +1586,7 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - HOUSE PATTERN FIRST. A multi-page app uses AppShell, the left sidebar of pages.
   Work that moves through stages is a KanbanBoard. A record opens in a
   RecordPanel. Table, Board and Calendar views switch with ViewSwitcher and
-  FilterBar. KPIs are StatTile. Lists are DataTable with a search. Charts are
+  FilterBar. KPIs are StatTile. Lists are DataTable. Charts are
   BarChartCard, LineChartCard, AreaChartCard or DonutChartCard; for another
   chart, import recharts and take colours from chartTheme(). Dates use
   CalendarMonth. Empty states use EmptyState. StudioTable, StudioBoard, StudioForm and StudioDetail stay for quick

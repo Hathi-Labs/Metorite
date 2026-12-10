@@ -15,11 +15,20 @@
 import { collectLayoutFindings } from "@/lib/studio/layoutLint";
 import { rootPainted } from "@/lib/studio/rootPainted";
 
-/** The whole walk stops here. The views that are left are named in one error. */
-export const WALK_CAP_MS = 10_000;
+/**
+ * The whole walk stops here. The poll (3 s), the settle of the pair (3 s), the first paint, the walk and the quiet
+ * window (2.5 s) must fit in the 20 s that `studio_check_screen` waits.
+ */
+export const WALK_CAP_MS = 8_000;
 
 /** How long a view settles after the click, besides two animation frames. */
 export const WALK_SETTLE_MS = 350;
+
+/**
+ * The parts of a screen that stay while the view changes: the sidebar and the bar of an AppShell, a PageHeader, a
+ * FilterBar and the tab rows. Their words do not count as a painted view.
+ */
+export const VIEW_CHROME = '[data-cc-chrome], [role="tablist"]';
 
 /** The most views that one walk opens. A screen with more tabs than this is not a screen. */
 export const WALK_MAX_VIEWS = 40;
@@ -45,8 +54,13 @@ export interface WalkDriver {
   inspect(): { blank: boolean; findings: string[] };
   /** Write one error line. */
   report(line: string): void;
-  /** Tell the page that the walk is alive, so the quiet window of the check starts again. Called before each click. */
-  beat?(): void;
+  /** Write a line that is no fault of the screen. It does not fail the check. */
+  note?(line: string): void;
+  /**
+   * Tell the page that the walk is alive, so the quiet window of the check starts again. `n` grows with each call: the
+   * SDK drops a message that repeats the one before it, so two beats must never read the same.
+   */
+  beat?(n: number): void;
 }
 
 /** The error lines for one view. Pure. `known` holds the findings that an earlier view reported already. */
@@ -78,26 +92,45 @@ export async function walkViews(driver: WalkDriver, now: () => number, capMs: nu
   const opened: string[] = [];
   const known = new Set<string>(driver.inspect().findings);
   driver.takeErrors();
+  let beats = 0;
   for (;;) {
     const tabs = driver.tabs();
     for (const t of tabs) if (t.selected) seen.add(t.key);
     const todo = tabs.filter((t) => !seen.has(t.key) && !t.disabled);
     if (todo.length === 0) break;
     if (now() - start >= capMs || opened.length >= WALK_MAX_VIEWS) {
-      driver.report(skippedLine(todo.map((t) => t.name), capMs));
+      // Not an error: the author cannot repair a big app or a slow tab, so the cap must not fail a healthy screen.
+      driver.note?.(skippedLine(todo.map((t) => t.name), capMs));
       break;
     }
     const tab = todo[0];
-    driver.beat?.();
+    driver.beat?.((beats += 1));
     seen.add(tab.key);
     opened.push(tab.name);
     tab.open();
     await driver.settle();
     const got = driver.inspect();
-    driver.beat?.();
+    driver.beat?.((beats += 1));
     for (const line of viewLines(tab.name, { errors: driver.takeErrors(), blank: got.blank, findings: got.findings }, known)) driver.report(line);
   }
   return opened;
+}
+
+/** A field, or a drawing of this size, is a view with no words: a map, a chart on a canvas or an image. */
+const DRAWN_MIN_PX = 80;
+
+/** True when the open view shows nothing besides the parts that stay ({@link VIEW_CHROME}). */
+export function viewBlank(root: HTMLElement | null): boolean {
+  if (!root) return true;
+  const copy = root.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll(VIEW_CHROME).forEach((n) => n.remove());
+  if (rootPainted(copy)) return false;
+  return !Array.from(root.querySelectorAll("input, textarea, select, canvas, img, svg, video")).some((el) => {
+    if (el.closest(VIEW_CHROME)) return false;
+    if (/^(input|textarea|select)$/i.test(el.tagName)) return true;
+    const r = el.getBoundingClientRect();
+    return r.width >= DRAWN_MIN_PX && r.height >= DRAWN_MIN_PX;
+  });
 }
 
 /** The text of a tab for a report. */
@@ -107,7 +140,7 @@ function tabName(el: Element): string {
 }
 
 /** The driver of the real frame. It holds the console errors of a view, and `report` writes through the saved console. */
-export function domDriver(doc: Document, win: Window & typeof globalThis, beat?: () => void): WalkDriver {
+export function domDriver(doc: Document, win: Window & typeof globalThis, beat?: (n: number) => void): WalkDriver {
   const original = win.console.error;
   const held: string[] = [];
   // The walk holds the console errors of a view, so each one carries its view name. It writes them again after the view.
@@ -159,11 +192,10 @@ export function domDriver(doc: Document, win: Window & typeof globalThis, beat?:
       return held.splice(0, held.length);
     },
     inspect() {
-      const root = doc.getElementById("root");
-      // The tab rows stay on screen in every view, so they do not count as a painted view.
-      const copy = root ? (root.cloneNode(true) as HTMLElement) : null;
-      copy?.querySelectorAll('[role="tablist"]').forEach((n) => n.remove());
-      return { blank: !copy || !rootPainted(copy), findings: collectLayoutFindings(doc) };
+      return { blank: viewBlank(doc.getElementById("root")), findings: collectLayoutFindings(doc) };
+    },
+    note(line) {
+      win.console.warn(line);
     },
     report(line) {
       // The saved console of the frame. The SDK mirrors it to the page, so the check sees the line.
@@ -173,7 +205,7 @@ export function domDriver(doc: Document, win: Window & typeof globalThis, beat?:
 }
 
 /** Run the walk in the frame, then give the console back. Never throws. */
-export async function runViewWalk(beat?: () => void, doc: Document = document, win: Window & typeof globalThis = window): Promise<void> {
+export async function runViewWalk(beat?: (n: number) => void, doc: Document = document, win: Window & typeof globalThis = window): Promise<void> {
   const original = win.console.error;
   try {
     await walkViews(domDriver(doc, win, beat), () => Date.now());

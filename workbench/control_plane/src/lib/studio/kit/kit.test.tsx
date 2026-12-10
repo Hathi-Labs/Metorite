@@ -568,6 +568,23 @@ describe("DataTable scrolls inside its own box (task 5761)", () => {
     expect(off).not.toContain("Search visits");
   });
 
+  it("keeps main's filter box in a live frame of an org off the code-first fact", () => {
+    const g = globalThis as { window?: unknown };
+    const had = "window" in g;
+    const before = g.window;
+    const draw = (cc: object) => {
+      g.window = { cc };
+      return renderToStaticMarkup(<DataTable columns={[{ key: "a" }]} data={[{ a: 1 }]} />);
+    };
+    try {
+      expect(draw({ door: {} })).toContain('aria-label="Filter rows"');
+      expect(draw({ door: {}, me: { email: "", name: "" } })).not.toContain('aria-label="Filter rows"');
+    } finally {
+      if (had) g.window = before;
+      else delete g.window;
+    }
+  });
+
   it("every DataTable of the examples and the gallery either has a FilterBar or sets filterable", () => {
     const root = path.resolve(SRC, "../../..");
     const files = [
@@ -588,6 +605,11 @@ describe("AppShell draws the page label once (task 5761)", () => {
     expect(count(html, ">Priority queue<")).toBe(2);
     expect(html).not.toContain("font-semibold text-foreground\">Priority queue");
     expect(html).toMatch(/<h2[^>]*>Priority queue<\/h2>/);
+  });
+
+  it("leaves such a title out on EACH page, so the list does not move when the page changes", () => {
+    const html = renderToStaticMarkup(<AppShell title="Priority queue" nav={nav} active="b" onNavigate={() => undefined}>x</AppShell>);
+    expect(html).not.toContain("font-semibold text-foreground\">Priority queue");
   });
 
   it("marks each nav item with the page name, for the view walk, and marks the open page", () => {

@@ -15,6 +15,7 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import type { Row } from "@/lib/studio/dataDoor";
+import { mainFrame } from "@/lib/studio/frameFact";
 
 import { cx } from "./cx";
 import { kitItems, kitProps } from "./kitProps";
@@ -157,7 +158,8 @@ function useMoreRight(): [React.RefObject<HTMLDivElement | null>, boolean] {
 export function DataTable(raw: DataTableProps): ReactElement {
   const { columns: columnsIn, data: dataIn, pageSize = 10, filterable: filterableIn, searchPlaceholder: placeholderIn, emptyText = "No rows to show.", onRowClick, className } =
     kitProps("DataTable", raw, DATA_TABLE);
-  const filterable = filterableIn ?? placeholderIn !== undefined;
+  // The box is opt-in (task 5761). A live screen of an org off the code-first fact keeps main's default, a box on.
+  const filterable = filterableIn ?? (placeholderIn !== undefined || mainFrame());
   const searchPlaceholder = placeholderIn ?? "Filter rows";
   const columns = kitItems<DataTableColumn>("DataTable", columnsIn, COLUMN);
   const data = Array.isArray(dataIn) ? dataIn : [];
@@ -180,6 +182,7 @@ export function DataTable(raw: DataTableProps): ReactElement {
       {filterable ? (
         <Input
           icon="Search"
+          data-cc-search=""
           inputSize="sm"
           aria-label="Filter rows"
           placeholder={searchPlaceholder}

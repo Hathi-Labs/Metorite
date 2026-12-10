@@ -414,6 +414,9 @@ export const MAX_RUNTIME_LINES = 12;
  */
 export const RENDER_WAIT_MS = 8_000;
 
+/** A blank or crashed frame sends its result after this. The error that says why, and in which view, comes just after it. */
+export const BLANK_SETTLE_MS = 1_200;
+
 /** The words of a screen that never painted, for a member who reads the check lines. */
 export const NO_PAINT_LINE = "The screen did not paint within 8 seconds.";
 

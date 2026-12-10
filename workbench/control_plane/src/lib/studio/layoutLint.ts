@@ -10,8 +10,10 @@
  *  (a) the icon of a search field must not cover its text;
  *  (b) a button or tab must not cut its text with no title and no `truncate`;
  *  (c) the app sidebar must sit beside the page when the shell is wide enough;
- *  (d) one view must not draw the same heading text twice (task 5761);
- *  (e) one view must not draw two search boxes (task 5761).
+ *  (d) one view must not draw a kit title twice (task 5761). A kit title is the name or the page label of an AppShell,
+ *      or the title of a PageHeader. Two headings that come from data, or two "Total" headings, are no fault;
+ *  (e) one view must not draw two search boxes (task 5761): the box of a FilterBar or a DataTable, or an input of the
+ *      type search. The words of a plain field ("Find a customer by name") do not make it a search box.
  *
  * Fence: `layoutLint.test.ts`.
  */
@@ -47,13 +49,18 @@ export function sidebarStacked(s: { shellWidth: number; breakpointPx: number; na
   return `Layout: the app sidebar is stacked above the page at ${Math.round(s.shellWidth)} px. A screen class overrides the kit layout.`;
 }
 
-/** Rule (d). The texts of the visible headings of ONE view. Case and spaces do not count. */
-export function repeatedHeadings(texts: readonly string[]): string[] {
+/**
+ * Rule (d). `texts` holds the visible headings and kit titles of ONE view, and `titles` the kit titles among them. Only
+ * a kit title that shows twice is a fault. Case and spaces do not count.
+ */
+export function repeatedHeadings(texts: readonly string[], titles: readonly string[]): string[] {
+  const own = new Set(titles.map((t) => t.replace(/\s+/g, " ").trim().toLowerCase()));
   const seen = new Map<string, { text: string; n: number }>();
   for (const raw of texts) {
     const text = raw.replace(/\s+/g, " ").trim();
     if (!text) continue;
     const key = text.toLowerCase();
+    if (!own.has(key)) continue;
     const at = seen.get(key);
     if (at) at.n += 1;
     else seen.set(key, { text, n: 1 });
@@ -67,11 +74,8 @@ export function repeatedHeadings(texts: readonly string[]): string[] {
 export function twoSearchBoxes(names: readonly string[]): string | null {
   if (names.length < 2) return null;
   const list = names.slice(0, 3).map((n) => `"${n.slice(0, 30)}"`).join(", ");
-  return `Layout: the view has ${names.length} search boxes (${list}). Keep one. A DataTable has no filter box of its own, so use the FilterBar search.`;
+  return `Layout: the view has ${names.length} search boxes (${list}). Keep one: the FilterBar search, with no filterable or searchPlaceholder on the DataTable.`;
 }
-
-/** The pattern that makes an input a search box: its type, its label or its placeholder. */
-const SEARCH_WORDS = /\b(search|filter|find)\b/i;
 
 function visible(el: Element): boolean {
   const r = el.getBoundingClientRect();
@@ -102,6 +106,8 @@ export function collectLayoutFindings(doc: Document): string[] {
       }
       if (!abs) continue;
       const ir = svg.getBoundingClientRect();
+      // An icon of a neighbour, above or below the field, covers no text of it.
+      if (ir.bottom <= fr.top || ir.top >= fr.bottom) continue;
       const f = iconCoversText({ label: nameOf(field), fieldLeft: fr.left, fieldWidth: fr.width, paddingLeft: pad, iconLeft: ir.left, iconRight: ir.right });
       if (f) out.push(f);
     }
@@ -120,16 +126,12 @@ export function collectLayoutFindings(doc: Document): string[] {
     if (f) out.push(f);
   }
 
+  const words = (h: Element) => (h as HTMLElement).innerText || h.textContent || "";
   out.push(...repeatedHeadings(
-    Array.from(doc.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading]")).filter(visible).map((h) => (h as HTMLElement).innerText || h.textContent || ""),
+    Array.from(doc.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading], [data-cc-title]")).filter(visible).map(words),
+    Array.from(doc.querySelectorAll("[data-cc-title]")).filter(visible).map(words),
   ));
-  const searches = Array.from(doc.querySelectorAll("input, [role=searchbox]")).filter((f) => {
-    if (!visible(f)) return false;
-    const type = (f.getAttribute("type") ?? "text").toLowerCase();
-    if (type === "search" || f.getAttribute("role") === "searchbox") return true;
-    if (type !== "text") return false;
-    return SEARCH_WORDS.test(f.getAttribute("aria-label") ?? "") || SEARCH_WORDS.test(f.getAttribute("placeholder") ?? "");
-  });
+  const searches = Array.from(doc.querySelectorAll("[data-cc-search], input[type=search], [role=searchbox]")).filter(visible);
   const two = twoSearchBoxes(searches.map(nameOf));
   if (two) out.push(two);
 
