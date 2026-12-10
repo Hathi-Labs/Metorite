@@ -222,8 +222,8 @@ describe("an edit held during an app update is sent as a supersede (#797 + #795)
     expect(src).toMatch(/if \(before\.outage\) \{ holdEdit\(false\); return; \}/);
     expect(src).toMatch(/if \(opts\?\.fromHold\) holdEdit\(true\);/);
     // Task 5635: each check also reads the Retry-After of the answer.
-    expect(src).toMatch(/!accepted && isUpdateOutage\(\{ status: res\.status, gotResponse: true, retryAfter: resRetryAfter \}\)/);
-    expect(src).toMatch(/if \(isUpdateOutage\(\{ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter \}\)\) holdEdit\(!!opts\?\.fromHold\);/);
+    expect(src).toMatch(/!accepted && isUpdateOutage\(\{ status: res\.status, gotResponse: true, retryAfter: resRetryAfter \}\) && mayHold\(threadId\)/);
+    expect(src).toMatch(/if \(isUpdateOutage\(\{ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter \}\) && mayHold\(threadId\)\) holdEdit\(!!opts\?\.fromHold\);/);
     // An edit is never collapsed into a held plain send. A steer that
     // started a run (`adopt`) plans for itself too (lib/chatSteer.ts).
     expect(src).toMatch(/const plan = supersedes \|\| adopt\s*\?\s*"send"\s*:\s*followUp[\s\S]{0,120}?:\s*planSend\(before, text, held\?\.id\);/);

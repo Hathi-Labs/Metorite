@@ -74,9 +74,10 @@ function RouteGate({ children }: { children: React.ReactNode }) {
         <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-muted">
           <Icon name="ShieldOff" size={20} className="text-muted-foreground" />
         </div>
-        <h1 className="text-base font-semibold text-foreground">
+        {/* A second-level heading, because the app bar holds the first (`pageHeading.test.ts`). */}
+        <h2 className="text-base font-semibold text-foreground">
           {suspended ? "Your account is not active" : "You don't have access to this"}
-        </h1>
+        </h2>
         <p className="mt-2 text-sm text-muted-foreground">
           {suspended
             ? "Your membership is suspended or pending. An organization admin can reactivate it."

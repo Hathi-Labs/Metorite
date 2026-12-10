@@ -317,6 +317,12 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
             # THEME-1: last, in its own savepoint, so a fault here cannot
             # change any answer above it.
             joined_at = await _joined_at(db, user.email or "")
+    except HTTPException as exc:
+        # `get_org_id` answers 403 when the read worked and no account row of
+        # this person exists. That is the same state (task 6025).
+        organization = {}
+        no_membership = no_membership or (
+            exc.status_code == 403 and "@" in (user.email or ""))
     except Exception:  # noqa: BLE001
         # An unprovisioned org must not stop a member from loading the app —
         # the access set is authoritative either way. An unreachable catalog

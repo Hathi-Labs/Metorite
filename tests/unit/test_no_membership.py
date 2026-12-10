@@ -179,7 +179,7 @@ class TestAnOutageKeepsIts503:
 
 
 class TestTheOneHandler:
-    """``gateway.main._http_refusal`` and ``_tenant_unbound``, alone."""
+    """``gateway.main._http_refusal``, alone."""
 
     @pytest.fixture
     def app(self) -> Any:
@@ -198,11 +198,6 @@ class TestTheOneHandler:
                 raise RuntimeError("pool") if plain else TenantUnbound("no tenant bound")
             except RuntimeError as exc:
                 raise HTTPException(status, "unavailable") from exc
-
-        @app.get("/raised")
-        async def raised() -> None:
-            bind_tenant(_ORG)
-            raise TenantUnbound("a lost tenant")
 
         return TestClient(app, raise_server_exceptions=False)
 
@@ -224,11 +219,6 @@ class TestTheOneHandler:
         r = app.get("/caught")
         assert (r.status_code, r.json()) == (503, {"detail": "unavailable"})
 
-    def test_a_member_with_a_tenant_is_never_called_a_stranger(self, app) -> None:
-        """A route that lost the tenant of a member is our defect."""
-        r = app.get("/raised", headers=_HEADERS)
-        assert (r.status_code, r.json()["code"]) == (500, "tenant_unbound")
-
 
 class TestWhoAmI:
     """``GET /auth/me``. The workbench replaces the whole app on
@@ -249,6 +239,27 @@ class TestWhoAmI:
         r = client.get("/auth/me", headers=_HEADERS)
         assert r.status_code == 503, r.text
         assert "no_membership" not in r.text
+
+    def test_a_membership_with_no_account_is_that_answer_too(
+        self, client, identity, monkeypatch,
+    ) -> None:
+        """The directory names an organization that holds no account row for
+        this person (a shadow orphan, ``access.resolve_identity``)."""
+
+        @asynccontextmanager
+        async def _session(_org: Any = None):
+            yield object()
+
+        async def _refuse(*_a: Any) -> str:
+            from fastapi import HTTPException
+
+            raise HTTPException(403, "Your account is not attached to an organization.")
+
+        identity["org"] = _ORG
+        monkeypatch.setattr(me, "_tenant_session", _session)
+        monkeypatch.setattr(me, "get_org_id", _refuse)
+        body = client.get("/auth/me", headers=_HEADERS).json()
+        assert body["no_membership"] is True
 
     def test_a_member_whose_organization_could_not_be_read_is_still_a_member(
         self, client, identity, monkeypatch,

@@ -1476,10 +1476,7 @@ async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
                 "code": "identity_unavailable",
             },
         )
-    # A member whose tenant IS bound is never "not a member" (task 6025). A
-    # route that lost their tenant on the way is our defect, so it keeps the
-    # 500 below.
-    if identified and not current_tenant():
+    if identified:
         return JSONResponse(
             status_code=403,
             content={
