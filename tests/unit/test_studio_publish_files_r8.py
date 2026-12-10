@@ -635,6 +635,80 @@ def test_r8_a_publish_of_draft_files_needs_their_hash(world) -> None:
     assert _draft(world, built) == (APP, _sha(APP))
 
 
+# ── STU-IDE-PUB (task 5989). The body that the Studio editor posts ────────
+
+
+async def _editor_body(user: UserContext, pid: str, notes: str = "  v1  ") -> dict[str, Any]:
+    """The body of ``publishDraft`` in ``src/lib/studio/publish.ts``, built as the
+    editor builds it: the notes trimmed, ``based_on`` from the draft read, and
+    ``files_based_on`` from the files read, with no key for a draft with no files."""
+    pkg = await _call(user, packages.get_package, package_id=pid)
+    read = await _call(user, packages.get_draft_files, package_id=pid)
+    assert not isinstance(pkg, HTTPException) and not isinstance(read, HTTPException)
+    body: dict[str, Any] = {"notes": notes.strip(), "based_on": pkg["package"]["manifest_hash"]}
+    if read["draft_files_sha256"]:
+        body["files_based_on"] = read["draft_files_sha256"]
+    return body
+
+
+async def _post_publish(user: UserContext, pid: str, body: dict[str, Any]) -> Any:
+    return await _call(user, packages.publish, package_id=pid, request=_Request(body))
+
+
+def test_r8_the_editor_body_publishes_an_app_with_code(world) -> None:
+    """The fault: the editor sent {notes, based_on} only, so every app with code got 409."""
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        await _put(ana, pid, APP)
+        old = await _post_publish(ana, pid, {"notes": "", "based_on": (await _editor_body(ana, pid))["based_on"]})
+        body = await _editor_body(ana, pid)
+        return pid, old, body, await _post_publish(ana, pid, body)
+
+    pid, old, body, got = _run(world, go)
+    assert _is_http(old, 409, "draft_changed") and old.detail["reason"] == "files_unnamed", old
+    assert set(body) == {"notes", "based_on", "files_based_on"}
+    assert not isinstance(got, HTTPException), got.detail
+    assert _versions(world, pid) == [(1, APP, _sha(APP), "auto")]
+
+
+def test_r8_the_editor_body_with_a_stale_files_hash_is_409(world) -> None:
+    """The member saw one version of the files. Mira then wrote another. Nothing goes live."""
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        first = await _put(ana, pid, APP)
+        body = await _editor_body(ana, pid)
+        assert body["files_based_on"] == first["draft_files_sha256"]
+        await _put(ana, pid, APP_TWO, based_on=first["draft_files_sha256"])
+        return pid, await _post_publish(ana, pid, body)
+
+    pid, got = _run(world, go)
+    assert _is_http(got, 409, "draft_changed"), got
+    assert got.detail.get("reason") != "files_unnamed"
+    assert _versions(world, pid) == []
+
+
+def test_r8_the_editor_body_of_an_app_with_no_files_names_no_files_hash(world) -> None:
+    """A draft with no files reads ``draft_files_sha256`` null. The editor then sends no
+    ``files_based_on``. The hash of an empty map is NOT the answer: the store compares with null."""
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        body = await _editor_body(ana, pid)
+        empty = await _post_publish(ana, pid, {**body, "files_based_on": hashlib.sha256(b"{}").hexdigest()})
+        return pid, body, empty, await _post_publish(ana, pid, body)
+
+    pid, body, empty, got = _run(world, go)
+    assert "files_based_on" not in body
+    assert _is_http(empty, 409, "draft_changed"), empty
+    assert not isinstance(got, HTTPException), got.detail
+    assert _versions(world, pid) == [(1, None, None, "auto")]
+
+
 # ── G16b: a chat publishes the files that its plan card names ──────────────
 
 

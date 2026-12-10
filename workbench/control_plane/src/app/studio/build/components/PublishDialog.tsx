@@ -3,7 +3,7 @@
 /**
  * The Publish dialog of the Studio IDE (`ai_studio.md` §14, slice G5). It shows what changes in the
  * LIVE app before anything goes live: the diff of the live version against the stored draft, in plain
- * words. Publish sends the stored draft with its hash (`based_on`), so a draft that changed after the
+ * words. Publish sends the stored draft with its hash (`based_on`) and the hash of the code files that the member saw (`files_based_on`), so a draft that changed after the
  * dialog opened gets 409 and nothing is published. The honest line says what a publish makes.
  */
 import { useEffect, useState } from "react";
@@ -14,7 +14,7 @@ import type { Problem } from "@/lib/studio/draftProblems";
 import { cleanName, diffLines, diffManifests } from "@/lib/studio/manifestDiff";
 import { previewHref } from "@/lib/studio/packagePreview";
 import {
-  HONEST_LINE, MAX_NOTES, guardedClose, getVersionManifest, publishDraft, publishedWords, type PublishResult,
+  HONEST_LINE, MAX_NOTES, codeFilesLine, guardedClose, getVersionManifest, publishDraft, publishedWords, type FilesSeen, type PublishResult,
 } from "@/lib/studio/publish";
 import { StudioOff } from "@/lib/studio/realDoor";
 
@@ -24,6 +24,8 @@ export interface PublishDialogProps {
   name: string;
   manifest: unknown;
   hash: string | null;
+  /** The code files that the page shows now. The box freezes them when it opens. */
+  files: FilesSeen;
   liveVersion: number | null;
   onClose: () => void;
   /** A publish landed: the page reads the draft again, so the badge follows. */
@@ -43,7 +45,7 @@ export default function PublishDialog(p: PublishDialogProps) {
   const [all, setAll] = useState(false);
   // The draft the member saw when the box opened. A later poll never swaps it, so Publish sends THIS
   // hash and a draft that changed meanwhile gets 409.
-  const [snap, setSnap] = useState<{ hash: string | null; manifest: unknown; liveVersion: number | null } | null>(null);
+  const [snap, setSnap] = useState<{ hash: string | null; manifest: unknown; liveVersion: number | null; files: FilesSeen } | null>(null);
   const { open, pkg, liveVersion } = p;
 
   // Reading the live version again each time the box opens keeps the diff true.
@@ -51,7 +53,7 @@ export default function PublishDialog(p: PublishDialogProps) {
     if (!open) return;
     // `busy` is not reset here: the box cannot close while a publish runs, so a reopen never meets a stale one.
     setResult(null); setNotes(""); setAll(false);
-    setSnap({ hash: p.hash, manifest: p.manifest, liveVersion });
+    setSnap({ hash: p.hash, manifest: p.manifest, liveVersion, files: p.files });
     if (liveVersion === null) { setLive({ state: "ready", manifest: null }); return; }
     setLive({ state: "loading" });
     let stop = false;
@@ -67,20 +69,21 @@ export default function PublishDialog(p: PublishDialogProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, pkg]);
 
-  const seen = snap ?? { hash: p.hash, manifest: p.manifest, liveVersion };
+  const seen = snap ?? { hash: p.hash, manifest: p.manifest, liveVersion, files: p.files };
   const seenLive = seen.liveVersion;
   const done = result?.kind === "published" ? result : null;
   const next = done ? done.version : (seenLive ?? 0) + 1;
   const first = seenLive === null;
   const changes = live.state === "ready" ? diffManifests(live.manifest, seen.manifest) : [];
   const lines = diffLines(changes, all ? 100 : 12, first);
-  const nothing = live.state === "ready" && !first && changes.length === 0;
-  const canPublish = live.state === "ready" && !nothing && !!seen.hash && !busy && !done;
+  const codeLine = codeFilesLine(seen.files.paths);
+  const nothing = live.state === "ready" && !first && changes.length === 0 && !codeLine;
+  const canPublish = live.state === "ready" && !nothing && !!seen.hash && seen.files.known && !busy && !done;
 
   const send = () => {
-    if (!seen.hash || busy) return;
+    if (!seen.hash || !seen.files.known || busy) return;
     setBusy(true); setResult(null);
-    publishDraft(pkg, notes, seen.hash).then(
+    publishDraft(pkg, notes, seen.hash, seen.files.sha).then(
       (r) => {
         setBusy(false); setResult(r);
         if (r.kind === "published") p.onPublished();
@@ -102,8 +105,13 @@ export default function PublishDialog(p: PublishDialogProps) {
             {live.state === "loading" ? <p role="status" className="text-muted-foreground">Reading the live version…</p> : null}
             {live.state === "error" ? <p role="alert" className="text-destructive">{live.text}</p> : null}
             {nothing ? <p className="text-muted-foreground">Nothing would change. The draft equals live version {seenLive}.</p> : null}
-            {live.state === "ready" && !nothing && lines.length === 0 ? (
+            {live.state === "ready" && !nothing && lines.length === 0 && !codeLine ? (
               <p className="text-muted-foreground">The app has no record types, views or actions yet. Publish still makes version {next}.</p>
+            ) : null}
+            {live.state === "ready" && codeLine ? (
+              <p className="mb-2 break-words text-foreground" data-publish-code>
+                {changes.length === 0 ? "The record types, views and actions stay as they are. " : ""}{codeLine}
+              </p>
             ) : null}
             {lines.length > 0 ? (
               <>
