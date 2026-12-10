@@ -41,6 +41,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Task 5558 (CRM-FORMS slice CRM-M10-UX-1c) is built (2026-12-07, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A form lead or deal gets a fallback owner when the rule members and the maker left. A CRM admin sees a bell row for a failed submission and for a form that is full today. The banners are a UI gap. See "UX-1c build notes" under CRM-M10.
 
+**Task 5670 (CRM-FORMS slice CRM-M10-UX-7a, the server half) is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS`).** Each of the 8 form write routes writes one Change history row in the area `form`, and `GET /crm/change-history` takes `entity`. The History tab of the form is task 5671. See "UX-7 build notes" under CRM-M10.
+
 **Task 5569 is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS`).** When the full write of a form lead or deal fails, the minimal write now makes no second record for a twin. See "The twin of a minimal write" under the UX-1b build notes.
 
 **Task 5557 (CRM-FORMS slice CRM-M10-UX-1b) is built (2026-12-08, in review, migration 651, dark behind `CRM_FORMS_ORGS` and `JOB_QUEUE`).** A lead or deal write that fails at the door gets the outcome `retrying` and one `crm.form_retry` job on the shared queue. The job tries the write 5 times, then sets `failed`. The admin Retry is UX-1b2 (task 5568). See "UX-1b build notes" under CRM-M10.
@@ -1513,7 +1515,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-52 | Who sees submissions | Members with CRM access see the Submissions tab. Others see nothing | The CRM router holds three gates for each of its routes: the CRM switch, `feature:crm` and `require_crm_access` (`core.py`). So a member with no CRM access gets 403. No private lead exists until CRM-M6 | `tests/unit/test_crm_access.py` | BUILT (UX-2). CRM-M6 must add its scope to this read |
 | FX-53 | A person asks to delete their data (DPDP) | Owner finds the person, uses "Delete this person" | The delete removes the submission rows and the consent rows of that person. Writes an audit line | `test_crm_forms_erasure_r8.py` | GAP (CRM-M10-UX-7) |
 | FX-54 | An admin deletes one submission | "Delete this submission? The lead stays." | Deletes the row. Keeps the lead and the audit line | same file | GAP (CRM-M10-UX-7) |
-| FX-55 | The audit trail | A "History" list on the form: who published, paused, closed, changed the mapping | Writes a Change history row for each form write | `test_crm_forms_audit_r8.py` | GAP (CRM-M10-UX-7) |
+| FX-55 | The audit trail | A "History" list on the form: who published, paused, closed, changed the mapping | Writes a Change history row for each form write | `test_crm_forms_audit_r8.py` | Server BUILT 2026-12-08 (UX-7a, task 5670, in review). The History list waits (task 5671) |
 | FX-56 | A member is removed who made a form | The form stays. The owner rule of FX-10 applies | Keeps `created_by` as text | `test_crm_forms_r8.py` | BUILT (S2) |
 
 **A write to the CRM fails**
@@ -1576,7 +1578,7 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | CRM-M10-UX-4 (task 5014) | Test submit: an admin sends test answers from the editor. The server runs the write of a real post, answers what it did, and keeps nothing (see UX-4 build notes) | HIGH (it shares the write path of the public door) | Flow 1.7, FX-86 | Gateway and the chat tool. The editor button is UI (CRM-M10-UX-3). BUILT 2026-12-08, in review, no migration |
 | CRM-M10-UX-5 (task 5015) | Install steps for eight platforms, a load beacon, "Connected" state, diagnostics for CSP and ad blockers, "Seen on" list | HIGH (the beacon is a public-door write) for the beacon. STANDARD for the text | FX-30 to FX-34, FX-40, FX-41, Flow 2.2, 2.4, 2.5 | Both |
 | CRM-M10-UX-6 (task 5016) | Style panel (light, dark, auto, accent, corners, transparent, width), accessibility, 320 px, right-to-left, Back button | STANDARD | FX-24, FX-25, FX-28, FX-35, Flow 2.6 | Both (the hosted page is gateway) |
-| CRM-M10-UX-7 (task 5017) | Delete a submission, DPDP erasure of a person, form audit history | HIGH (personal data, deletes) | FX-53 to FX-55 | Both |
+| CRM-M10-UX-7 (task 5017) | Delete a submission, DPDP erasure of a person, form audit history (see UX-7 build notes) | HIGH (personal data, deletes) | FX-53 to FX-55 | Both. UX-7a server BUILT 2026-12-08 (task 5670, in review, no migration). The History tab is task 5671. UX-7b and UX-7c wait for the owner answers of task 5017 |
 | CRM-M10-UX-8 (task 5018) | Plan and suspended-org rules for forms, and the owner notice for a mail that waits | HIGH (plan, mail to real people) | FX-22, FX-47 notice | Gateway. BUILT 2026-12-08, in review, no migration: the FX-47 notice and the FX-22 fence. The suspended-org rule and the plan banner wait for WS-CM and WS-PLN (see UX-8 build notes) |
 
 #### UX-1a build notes (task 5011, 2026-12-07, after the Opus audit)
@@ -1893,6 +1895,51 @@ days (N2, N3).
 **The admin.** A suspended org's admin sees the billing banner of the
 Console. The forms list shows "Your forms are off until the account is
 active." No forms notice names an amount.
+
+#### UX-7 build notes (task 5017, audit of 2026-12-08)
+
+**Scope.** UX-7 has four parts. Each ships dark behind `CRM_FORMS_ORGS`. No part adds a migration.
+
+| Part | Builds | Rung | Gate | Status |
+|---|---|---|---|---|
+| UX-7a | FX-55: a Change history row for each form write. The server is task 5670. The History tab on the form is task 5671 | 3 | AGENT-SAFE | Server BUILT 2026-12-08 (task 5670), in review. The History tab waits (task 5671) |
+| UX-7b | FX-54: an admin deletes one submission | 3 | AGENT-SAFE. The owner took D1 and D5 | Cleared 2026-12-08 (task 5017). Not built |
+| UX-7c | FX-53, FX-70: an admin erases the form data of one person | 3 | AGENT-SAFE. The owner took D2 and D3 | Cleared 2026-12-08 (task 5017). Not built |
+| UX-7d | The delete in the Submissions tab, and the Erase dialog | 3 | Waits for UX-2 (task 5012) | Waits for UX-7b, UX-7c and UX-2 |
+
+**Non-goals.** UX-7 does not erase chat messages, chat summaries, Mira memory, a mail in a member's mailbox, workflow run output, proxy logs or backups. WS-37 owns erasure across the product. UX-7 adds no retention purge (FX-77).
+
+**UX-7a. The form history.**
+
+- Each of the 8 form write routes calls `change_log.log_change` in its own transaction. The area is `form`, and `entity_id` is the form id.
+- The 8 routes are the POST, the PATCH and the DELETE of a form, and its `publish`, `pause`, `close`, `rotate-token` and `confirmation-mail/approve` routes.
+- The area is not an admin area, because a member drafts a form. It has no Undo, so each row has `reversible: false`.
+- The action is `create` for the POST, `delete` for the DELETE, and `change` for each other route.
+- The ladder is `company` for create, PATCH and pause, and `always_ask` for publish, close, rotate, delete and approve.
+- `before` and `after` hold the keys of the form config only. These are `name`, `status`, `target`, the pipeline and stage ids, and `fields` (key, label, type, required, placeholder, options, maps_to).
+- They also hold `owner_rule`, `allowed_origins`, `thank_you`, `show_marketing_box`, `source_tags`, `daily_cap`, `privacy_contact`, `campaign_id`, `closes_at`, and `confirmation_mail` with no approval hash.
+- A PATCH stores the changed keys only. A create stores the config in `after`, and a delete stores it in `before`.
+- No row holds a token. A rotate stores `{"token": "old"}` and `{"token": "new"}`.
+- When `before` or `after` passes 60 KiB, both store `{"changed_keys": [...]}` (`change_log.bounded`). So the write never fails on the 64 KiB CHECK of migration 341.
+- A chat write logs `via='chat'`, and a UI write logs `via='ui'` (`change_log.via_of`).
+- A publish of a live form, a pause of a paused form and a PATCH that changes no value log nothing. A refused write (403, 404, 409, 422) logs nothing.
+- `GET /crm/change-history` takes the key `entity`. The History tab reads `area=form&entity=<id>`.
+- The reader rule of the route binds. An admin reads every row, a member reads only their own rows, and a second org reads none.
+- **Who can read a name.** The config can hold member addresses: the owner rule, the privacy contact and the approver of the mail. It holds no visitor value. The chat tool `crm_change_history` has the same readers as the route.
+
+**Done when (UX-7a).** Each point above has a test in `tests/unit/test_crm_forms_audit_r8.py` (R8, two orgs). `tests/unit/test_crm_change_history.py` lists the 8 routes as logged, and `form` in `NO_UNDO_AREAS`. The History tab and its `forms.test.tsx` case are task 5671.
+
+**UX-7b and UX-7c: the owner answers.** On 2026-12-08 the owner took all five defaults (the question on task 5017):
+
+- D1. A delete of one submission also deletes its consent rows and its mail row.
+- D2. An erasure always keeps the hash of the address on the do-not-mail list.
+- D3. An erasure lists the matching CRM records first. A record that a form made is ticked for delete. It never deletes a deal.
+- D4. Before the `CRM_FORMS_MAIL_ORGS` flip, the do-not-mail hash takes a secret key.
+- D5. The chat can delete one submission, with a card each time. An erasure is on screen only.
+
+Only a CRM admin does either act. A lawyer still reads D2, D4, the identity check of a request and the backup rule. The build notes of each part land with its pull request.
+
+**Fence.** `tests/unit/test_crm_forms_audit_r8.py` (UX-7a). UX-7b and UX-7c add `tests/unit/test_crm_forms_erasure_r8.py`. Both are R8, with two orgs, and both are in `tests/fences.json`.
 
 
 #### UX-2, UX-5 text half and WF-1b build notes (tasks 5012, 5015, 5892, 2026-12-10)
