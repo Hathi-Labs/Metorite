@@ -3,7 +3,7 @@
  * writes. The gateway holds the checks (`routes/studio/logo.py`): the owner,
  * the cooldown, the bill and the image rules. This module only sends.
  *
- * Pure of React. Fence: `logoApi.test.ts`.
+ * Pure of React. Fence: `LogoMenu.test.tsx` ("the logo writes"), with the bodies that the route sends.
  */
 
 /** The stamp that `manifest.logo` and the summary of a package carry. */
