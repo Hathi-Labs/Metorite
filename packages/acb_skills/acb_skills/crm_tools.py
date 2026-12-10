@@ -5299,13 +5299,11 @@ async def _catalogue_body() -> Any | None:
 
 @_read_tool
 async def crm_list_modules(page: int = 1) -> str:
-    """The modules of this CRM beyond its record types: the Zoho modules that
-    it mirrors (Products, Quotes, custom modules), and the modules that the
-    company made itself. A company's own module is named as its own, with its
-    id (m_ and 12 characters). A record count follows each. A Native CRM has
-    no Zoho module. crm_aggregate and crm_list_fields take a Zoho module as
-    entity 'module:<api_name>'. When the catalogue is on, it also says what
-    each entity and module is for, its key fields, and where the money is."""
+    """The other Zoho modules this CRM mirrors (Products, Quotes, custom
+    modules), with a record count. A Native CRM has none. crm_aggregate and
+    crm_list_fields take a module as entity 'module:<api_name>'. When the
+    catalogue is on, it also says what each entity and module is for, its
+    key fields, and where the money is."""
     body = await _catalogue_body()
     if body is None:
         return await _modules_answer(page)

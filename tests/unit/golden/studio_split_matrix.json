@@ -219,11 +219,12 @@
     "sync_account"
    ],
    "offered": [
+    "crm-records",
+    "crm-forms",
     "projects-cycles",
     "projects-waiting",
     "mail-tasks",
-    "calendar-day-state",
-    "studio"
+    "calendar-day-state"
    ],
    "packs": [
     "projects-reports",
@@ -233,7 +234,9 @@
    "skills_skipped": [],
    "skipped": [],
    "tools": 98,
-   "via_loader": []
+   "via_loader": [
+    "crm-assistant"
+   ]
   },
   "projects_plan_and_reports_sticky_the_follower_named|held=on": {
    "evicted": [
@@ -302,8 +305,7 @@
     "calendar-day",
     "mail-tasks",
     "calendar-day-state",
-    "studio",
-    "studio-more"
+    "studio"
    ],
    "packs": [
     "projects-reports",
@@ -314,6 +316,7 @@
    "skipped": [],
    "tools": 98,
    "via_loader": [
+    "crm-assistant",
     "projects-assistant"
    ]
   },
@@ -370,11 +373,12 @@
     "sync_account"
    ],
    "offered": [
+    "crm-records",
+    "crm-forms",
     "projects-cycles",
     "projects-waiting",
     "mail-tasks",
-    "calendar-day-state",
-    "studio"
+    "calendar-day-state"
    ],
    "packs": [
     "projects-reports",
@@ -384,7 +388,9 @@
    "skills_skipped": [],
    "skipped": [],
    "tools": 98,
-   "via_loader": []
+   "via_loader": [
+    "crm-assistant"
+   ]
   },
   "projects_plan_and_reports_sticky_with_email|held=on": {
    "evicted": [
@@ -453,8 +459,7 @@
     "calendar-day",
     "mail-tasks",
     "calendar-day-state",
-    "studio",
-    "studio-more"
+    "studio"
    ],
    "packs": [
     "projects-reports",
@@ -465,6 +470,7 @@
    "skipped": [],
    "tools": 98,
    "via_loader": [
+    "crm-assistant",
     "projects-assistant"
    ]
   },
@@ -2547,6 +2553,8 @@
     "sync_account"
    ],
    "offered": [
+    "crm-records",
+    "crm-forms",
     "projects-cycles",
     "projects-waiting",
     "mail-tasks",
@@ -2561,7 +2569,9 @@
    "skills_skipped": [],
    "skipped": [],
    "tools": 98,
-   "via_loader": []
+   "via_loader": [
+    "crm-assistant"
+   ]
   },
   "projects_plan_and_reports_sticky_the_follower_named|held=on": {
    "evicted": [
@@ -2642,6 +2652,7 @@
    "skipped": [],
    "tools": 98,
    "via_loader": [
+    "crm-assistant",
     "projects-assistant"
    ]
   },
@@ -2698,6 +2709,8 @@
     "sync_account"
    ],
    "offered": [
+    "crm-records",
+    "crm-forms",
     "projects-cycles",
     "projects-waiting",
     "mail-tasks",
@@ -2712,7 +2725,9 @@
    "skills_skipped": [],
    "skipped": [],
    "tools": 98,
-   "via_loader": []
+   "via_loader": [
+    "crm-assistant"
+   ]
   },
   "projects_plan_and_reports_sticky_with_email|held=on": {
    "evicted": [
@@ -2793,6 +2808,7 @@
    "skipped": [],
    "tools": 98,
    "via_loader": [
+    "crm-assistant",
     "projects-assistant"
    ]
   },

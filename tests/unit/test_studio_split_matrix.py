@@ -47,12 +47,6 @@ with the same owner, and task 3970 added the pack ``agent-registry`` of seven
 tools, with the same owner. :func:`_allowed` leaves each out, as it leaves out
 ``org-admin``, so no row of the golden file changed.
 
-CRX-1b (task 2734) added two tools to the pack ``crm-forms`` (13 to 15). In the
-four ``projects_plan_and_reports_sticky`` rows the run holds 98 tools, so the
-15 tools of that pack no longer fit the cap of 110, and the loader does not
-offer ``crm-records`` and ``crm-forms``. The fields ``offered`` and
-``via_loader`` changed in BOTH columns of those rows. No other field changed.
-
 P-1b (task 3922) added the pack ``mail-tasks`` of two tools. It follows
 ``projects``, so :func:`_allowed` holds it. Each row whose loader offer held
 the Projects packs gained ``mail-tasks`` in ``offered``, in BOTH columns. No
@@ -300,7 +294,7 @@ def _allowed(workflows: bool) -> frozenset[str]:
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",
                                           "studio-look", "studio-logo", "agent-registry",
-                                          "settings"}
+                                          "settings", "crm-modules"}
     if workflows:
         return every
     named = every - frozenset(tp.FOLLOWS) - {"studio-workflows"}

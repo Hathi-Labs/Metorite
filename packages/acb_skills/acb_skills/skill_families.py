@@ -487,17 +487,13 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "CRM, for the main assistant to load when a turn needs them. It holds "
             "the tools to list, read, make, change, test, publish, pause, close "
             "and delete a form, to give it a new link, and to read its "
-            "submissions and its embed state. It also holds the two tools of the "
-            "modules that a company makes: make a module, and add a record to "
-            "one. A draft form saves at once. Each "
+            "submissions and its embed state. A draft form saves at once. Each "
             "other write asks the member first. A run loads a pack only where "
             "tool packs are on, so until then this switch has no effect."
         ),
         "tools": (
-            "crm_add_module_record",
             "crm_close_form",
             "crm_create_form",
-            "crm_create_module",
             "crm_delete_form",
             "crm_form_embed",
             "crm_form_submissions",
@@ -509,6 +505,32 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "crm_publish_form",
             "crm_test_form",
             "crm_update_form",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CRX-1b (task 2734): the two tools of the modules that a company makes. A dark pack:
+    # no surface, not in FOLLOWS. ``tool_packs.packs_on`` adds it only for an org on
+    # CRM_MODULES_ORGS that already has ``crm-records``, so a company off the flag gets
+    # no tool, no pack and no words.
+    "crm-modules": {
+        "label": "CRM modules",
+        "summary": (
+            "The modules that a company makes in the CRM: make a module, and add "
+            "a record to one."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's two tools for the modules of the "
+            "company. One makes a module, with its stages and fields, and asks "
+            "the member first. The other adds a record to a module of the company, "
+            "and asks first too. The pack is on only for a company on the modules "
+            "switch."
+        ),
+        "tools": (
+            "crm_add_module_record",
+            "crm_create_module",
         ),
         "owner": "crm-assistant",
         "core": False,
