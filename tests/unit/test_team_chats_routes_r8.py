@@ -12,15 +12,47 @@ Two halves.
   ``test_h3_rls_promotion_rehearsal``, as its NOSUPERUSER NOBYPASSRLS role.
   Each request goes through the REAL gateway app: the internal bearer, the
   member from ``X-User-Email``, the access from the database, the app-wide
-  guard and the router. Org A holds an owner, an admin, two members and a
-  member with no chat. Org B holds an admin.
+  guard and the router. Org A holds an owner, an admin, two readers, a member
+  with no group and one with no chat feature. Org B holds an owner and a member.
 
 Each item of §7.2 has a test named ``test_dw<N>_...``.
 
 Mutation table (R7). Each row names a mutation and the test that it breaks.
 The build ran each one on 2026-12-11, and each one went red.
 
-MUTATIONS_GO_HERE
+| # | Mutation | Test that fails |
+|---|---|---|
+| M1 | the flag check lets each org pass | ``test_dw1_each_route_is_404_while_the_flag_leaves_the_org_out`` |
+| M2 | the feature check comes before the flag | ``test_the_flag_is_the_first_dependency_and_each_write_holds_the_right`` |
+| M3 | the PATCH loses the right | ``test_dw1_a_write_is_403_without_the_right`` |
+| M4 | ``core.readable`` looks in each group of the org | ``test_dw2_a_group_that_the_caller_does_not_read_is_an_unknown_id`` |
+| M5 | the search reads each group of the org | ``test_dw2_a_group_that_the_caller_does_not_read_is_an_unknown_id`` |
+| M6 | ``around`` skips the read rule | ``test_dw2_a_group_that_the_caller_does_not_read_is_an_unknown_id`` |
+| M7 | the look for a message drops the group | ``test_dw2_a_message_of_another_group_is_an_unknown_message`` |
+| M8 | the last time zone wins over the one of the form | ``test_dw4_each_import_gives_its_time_zone_and_the_last_one_is_the_default`` |
+| M9 | ``read_capped`` counts no byte | ``test_dw5_a_body_over_the_cap_reaches_no_parser`` |
+| M10 | ``read_capped`` ignores the declared size | ``test_dw5_a_body_over_the_cap_reaches_no_parser`` |
+| M11 | an unknown date order is no refusal | ``test_dw5_a_bad_upload_is_a_typed_error_and_no_row`` |
+| M12 | the import commits before its record | ``test_dw6_a_failure_in_the_middle_leaves_no_group_and_no_row`` |
+| M13 | the search sets no time limit | ``test_dw7_a_search_that_takes_too_long_is_a_typed_503`` |
+| M14 | ``like`` escapes nothing | ``test_the_escape_of_a_like_pattern`` |
+| M15 | ``read_back_to`` is always null | ``test_dw7_the_search_says_how_far_back_it_read`` |
+| M16 | a scan compares the group as text | ``test_dw7_the_statements_of_the_reads_use_the_index`` |
+| M17 | a repeat of ONE source shows once | ``test_the_same_message_from_two_sources_shows_once`` |
+| M18 | a message of two sources shows twice | ``test_the_same_message_from_two_sources_shows_once`` |
+| M19 | a cursor holds the time only | ``test_the_paging_is_stable_when_many_messages_share_one_time`` |
+| M20 | a read orders by ``id`` | ``test_the_messages_of_one_minute_keep_the_order_of_the_file`` |
+| M21 | the sweep stops after one batch | ``test_dw8_the_sweep_deletes_what_is_older_than_the_period`` |
+| M22 | a batch does not read the period again | ``test_dw8_a_batch_reads_the_period_again`` |
+| M23 | the audit row holds the title | ``test_dw9_each_write_leaves_an_audit_row_with_no_text`` |
+| M24 | a new group skips the title check | ``test_a_second_group_with_the_title_is_refused`` |
+| M25 | ``take_turn`` is always True | ``test_the_turn_of_the_org_is_in_the_database`` |
+| M26 | the check in memory is off | ``test_a_second_import_of_the_org_is_busy_and_reads_no_file`` |
+| M27 | ``answered`` raises inside the ``except`` | ``test_a_database_error_holds_no_value`` |
+| M28 | a new group names its readers first | ``test_the_readers_are_named_after_the_import`` |
+| M29 | a write sets no ``lock_timeout`` | ``test_a_write_that_an_import_holds_is_busy`` |
+| M30 | a member sees the readers of a group | ``test_the_list_shows_a_member_what_they_read_and_an_admin_all`` |
+| M31 | the import runs in the lane of members | ``test_the_import_runs_in_the_background_lane_and_gives_it_back`` |
 
 Run (real Postgres)::
 
