@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { FOREMAN, installFake, sandbox, until } from './helpers.mjs';
@@ -38,8 +38,11 @@ export const REFUSED = {
   'a run that stops (status)': () => run({ status: 'stopping' }),
   'a run that stops (needs_agent)': () => run({ needs_agent: 'stopping' }),
   'an answer on a run that stops': () => answered({ state: 'stopping' }),
-  'a stranded run': () => run({ stranded: { reason: 'answer_unread' } }),
-  'a stranded reason': () => run({ status: 'in_progress', needs_agent: 'stranded' }),
+  'a stranded press': () => run({ stranded: { reason: 'agent_quiet' } }),
+  'an answer on a run whose agent went quiet': () => answered({ stranded: { reason: 'agent_quiet' } }),
+  'a run whose agent went quiet': () => answered({ needs_agent: 'stranded', state: 'stale', stranded: { reason: 'agent_quiet', idle_minutes: 200, note: 'x' } }),
+  'a stranded run with no reason': () => answered({ needs_agent: 'stranded', stranded: null }),
+  'an unread answer that is one minute old': () => answered({ stranded: { reason: 'answer_unread' }, last_activity_at: new Date(Date.now() - 60000).toISOString() }),
   'a run that an agent wrote on': () => run({ status: 'in_progress', state: 'active' }),
   'a run that waits for nothing': () => run({ needs_agent: null }),
   'a run id that is a path': () => run({ id: '../../../evil' }),
@@ -104,6 +107,38 @@ export async function forge({ connected = true, extraEnv = {} } = {}) {
   }
   return f;
 }
+
+/** Git for a test: no settings of this machine, and no question. @param {string} cwd @param {string[]} args */
+export function git(cwd, ...args) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  return execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, env: { ...env, GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
+}
+
+/** A git project with an `origin`, allowed in this sandbox as its only folder. The person has work in it that is not saved. */
+export function project(f, { commands = false, origin = true } = {}) {
+  const code = path.join(f.root, 'code');
+  const repo = path.join(code, 'proj');
+  fs.mkdirSync(repo, { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-q', '-m', 'one');
+  if (origin) {
+    git(f.root, 'clone', '-q', '--bare', repo, path.join(f.root, 'origin.git'));
+    git(repo, 'remote', 'add', 'origin', path.join(f.root, 'origin.git'));
+    git(repo, 'fetch', '-q', 'origin'); git(repo, 'remote', 'set-head', 'origin', 'main');
+  }
+  const started = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'switch', '-q', '-c', 'mine');
+  fs.writeFileSync(path.join(repo, 'b.txt'), 'mine\n');
+  git(repo, 'add', '.'); git(repo, 'commit', '-q', '-m', 'mine');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'not saved\n');
+  f.run(['disallow', f.work]);
+  const r = f.run(['allow', repo, ...(commands ? ['--commands'] : [])], { env: PERSON });
+  if (r.code !== 0) throw new Error(r.out + r.err);
+  return { repo, started, copy: (run) => path.join(code, 'proj-agents', run.task_id.slice(0, 8)) };
+}
+/** The environment of a person's own terminal. */
+export const PERSON = { CLAUDECODE: '', CODEX_SANDBOX: '', CODEX_THREAD_ID: '', GEMINI_CLI: '' };
 
 /** Every file below a folder that holds `text`. */
 export function filesWith(root, text) {

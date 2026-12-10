@@ -74,6 +74,11 @@ world('the maximum of Foreman holds: the run waits, and it starts when there is 
 world('too little memory: the run waits', { extraEnv: { FOREMAN_TEST_FREE_MB: '100' } }, async (f) => {
   f.add(run());
   assert.deepEqual(once(f).json.started, []);
+  const w = f.start(['watch']);
+  await until(() => /Waits for memory\./.test(f.run(['watch', '--status']).out), 20000);
+  await until(() => /MB of memory is free\. The next job waits/.test(w.out));
+  w.child.kill();
+  await w.ended;
   assert.equal(once(f, { env: { FOREMAN_TEST_FREE_MB: '99999' } }).json.started.length, 1);
 });
 

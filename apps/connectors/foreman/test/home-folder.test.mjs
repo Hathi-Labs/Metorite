@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { sandbox, until, WIN } from './helpers.mjs';
 import { asks, once, run, world } from './forge-helpers.mjs';
 import { overlaps } from '../src/safety.mjs';
@@ -59,6 +60,25 @@ test('start refuses each of them too, when an older Foreman allowed it', () => w
   assert.equal(sb.run(['jobs', '--all', '--json']).json.jobs.length, 0);
 }));
 
+test('no agent works in the folder of the program: allow, start and the copies refuse it', () => withOutside((sb, outside) => {
+  const src = path.dirname(fileURLToPath(new URL('../src/watch.mjs', import.meta.url)));
+  const program = path.dirname(src);
+  const link = path.join(outside, 'to-program');
+  fs.symlinkSync(program, link, 'junction');
+  for (const folder of [program, src, path.dirname(program), path.dirname(path.dirname(program)), link]) {
+    const said = /^Choose a project folder that does not hold ".*" and is not inside it, because the program of Foreman runs from there\. Its README says how to install it in its own place\.$/;
+    assert.match(sb.run(['allow', folder, '--json']).json.error, said, folder);
+    allowedBefore(sb, fs.realpathSync.native(folder), path.parse(program).root);
+    assert.match(start(sb, folder).json.error, said, folder);
+    assert.match(sb.run(['config', 'agentsFolder', folder, '--json']).json.error, said, folder);
+  }
+  // A project below a folder that an older Foreman allowed, which holds the program.
+  const other = path.join(outside, 'other');
+  fs.mkdirSync(other);
+  allowedBefore(sb, path.parse(program).root);
+  if (path.parse(other).root === path.parse(program).root) assert.match(start(sb, other).json.error, /^Run foreman disallow/);
+}));
+
 test('a normal project folder works, also one whose name starts like the Foreman home', () => withOutside((sb) => {
   const twin = path.join(sb.root, 'home2');
   fs.mkdirSync(twin);
@@ -73,7 +93,7 @@ test('a project folder below a parent that an older Foreman allowed: start and t
     const { id } = start(sb, sb.work).json;
     await until(() => sb.run(['read', id, '--json']).json.job.status === 'done');
     allowedBefore(sb, sb.root);
-    const says = `Run foreman disallow "${sb.root}" and then foreman allow "${sb.work}", because "${sb.root}" holds the private files of Foreman.`;
+    const says = `Run foreman disallow "${sb.root}" and then foreman allow "${sb.work}", because "${sb.root}" holds the files of Foreman.`;
     assert.equal(start(sb, sb.work).json.error, says);
     assert.equal(sb.run(['tell', id, 'more', '--json']).json.error, says);
     allowedBefore(sb, sb.root, sb.work);

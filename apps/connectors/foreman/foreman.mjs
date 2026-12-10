@@ -10,11 +10,12 @@ import { parseArgs } from 'node:util';
 import { connectCommand } from './src/connect.mjs';
 import { redact } from './src/connection.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
-import { allowFolder, allowedFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
+import { allowFolder, allowedFolders, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
 import { watchCommand } from './src/watch.mjs';
 
 const HELP = `foreman agents                          Show each known coding agent and what it can do.
-foreman allow <folder> | --list         Allow agents to work in a folder, or list the folders.
+foreman allow <folder> [--commands] | --list
+                                        Allow agents to work in a folder, or list the folders. --commands lets them run commands too.
 foreman disallow <folder>               Remove a folder from the list.
 foreman start --agent <id> --folder <path> [--name n] [--model m] [--task n] (--job "text" | text on stdin)
 foreman jobs [--all]                    List running jobs, or all jobs.
@@ -22,7 +23,7 @@ foreman read <id> [--tail N]            Show the last lines and the result of a 
 foreman wait <id...> [--timeout s]      Wait until each job ends.
 foreman tell <id> <text>                Send a follow-up turn into the same conversation.
 foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
-foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes.
+foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder.
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
 foreman watch [--once] [--agent <id>] [--folder <path>]
                                         Start an agent here when you press "Ask an agent" in Metorite.
@@ -44,7 +45,7 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
-      once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' },
+      once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -59,9 +60,17 @@ export async function main(argv) {
       return 0;
     }
     case 'allow': case 'disallow': {
-      if (cmd === 'allow' && (values.list || !rest[0])) { const l = allowedFolders(); out({ allowed: l }, l.length ? l.join('\n') : 'No folder is allowed. Run: foreman allow <folder>'); return 0; }
+      if (cmd === 'allow' && (values.list || !rest[0])) { const l = allowedFolders(); const c = commandFolders(); out({ allowed: l, commands: l.filter((f) => c.includes(f)) }, l.length ? l.map((f) => `${f}${c.includes(f) ? '  (files and commands)' : '  (files only)'}`).join('\n') : 'No folder is allowed. Run: foreman allow <folder>'); return 0; }
       if (!rest[0]) throw new Error('Give the folder after the command.');
-      if (cmd === 'allow') { const f = allowFolder(rest[0]); out({ allowed: f }, `Allowed: ${f}`); }
+      if (cmd === 'allow') {
+        const commands = values.commands === true;
+        // Only a person gives this right. An agent that a CLI runs has one of these in its environment.
+        if (commands && ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID', 'GEMINI_CLI'].some((k) => process.env[k])) throw new Error('A person must allow commands. Run this command yourself, in your own terminal.');
+        const f = allowFolder(rest[0], { commands });
+        out({ allowed: f, commands }, `Allowed: ${f}\n${commands
+          ? `Agents may edit files and run commands there, and the agent program checks each command. For files only, run: foreman allow "${f}"`
+          : `Agents may edit files there, and they may not run commands. To let them, run: foreman allow "${f}" --commands`}`);
+      }
       else { const r = disallowFolder(rest[0]); out(r, r.removed ? `Removed: ${r.folder}` : `That folder was not in the list: ${r.folder}`); }
       return 0;
     }

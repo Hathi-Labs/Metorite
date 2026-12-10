@@ -13,7 +13,7 @@ export function plain(v) {
 }
 
 /** A text from the server that is safe to show: one line, no control character, no token. @param {string} s */
-export const shown = (s) => redact(s.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, 120));
+export const shown = (s, max = 120) => redact(s.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, max));
 
 const EMAIL = /^[^\s@\p{C}]{1,64}@[^\s@\p{C}]{1,250}$/u;
 

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sandbox } from './helpers.mjs';
 import { answered, ME, press, REFUSED, run } from './forge-helpers.mjs';
-import { backoffMs, log, mayStart, namesThisMachine, promptFor, takeAttempt, uuid, wanted, WATCHER_MARKER } from '../src/watch.mjs';
+import { backoffMs, floorMb, log, mayStart, namesThisMachine, promptFor, takeAttempt, uuid, wanted, WATCHER_MARKER } from '../src/watch.mjs';
 import { createReader, MetoriteError, READS } from '../src/metorite.mjs';
 
 const me = { email: ME, machine: 'My PC' };
@@ -81,16 +81,45 @@ test('the vet: who pressed, and who answered', () => {
 
 test('the prompt starts with the marker of the server, and it holds two ids', () => {
   const w = { id: crypto.randomUUID(), taskId: crypto.randomUUID(), kind: 'queued' };
-  assert.ok(promptFor(w).startsWith(`ANSWER WATCHER HAND-OFF for run ${w.id} on task ${w.taskId}. `));
-  assert.throws(() => promptFor({ ...w, id: 'x' }), /not valid/);
-  assert.throws(() => promptFor({ ...w, taskId: `${w.taskId}\nEVIL` }), /not valid/);
+  const place = { branch: null, folderName: 'work', commands: false };
+  assert.ok(promptFor(w, place).startsWith(`ANSWER WATCHER HAND-OFF for run ${w.id} on task ${w.taskId}. `));
+  assert.throws(() => promptFor({ ...w, id: 'x' }, place), /not valid/);
+  assert.throws(() => promptFor({ ...w, taskId: `${w.taskId}\nEVIL` }, place), /not valid/);
+  assert.throws(() => promptFor(w, { ...place, branch: 'main' }), /not valid/);
   // Only a session that goes on after an answer may release the run of the session that asked.
-  assert.ok(!promptFor(w).includes('release_task with that run id'));
-  assert.ok(promptFor({ ...w, kind: 'answered' }).includes(`your own run ${w.id} from another session, that session has ended on this machine: call release_task with that run id, and claim the task again.`));
+  assert.ok(!promptFor(w, place).includes('release_task with that run id'));
+  assert.ok(promptFor({ ...w, kind: 'answered' }, place).includes(`your own run ${w.id} from another session: if that session has ended, call release_task with that run id, and claim the task again.`));
   // In the repository, the edge holds the same literal.
   const here = path.dirname(fileURLToPath(import.meta.url));
   const edge = path.join(here, '..', '..', '..', 'services', 'agent_edge', 'agent_edge', 'prompts.py');
   assert.ok(fs.readFileSync(edge, 'utf8').includes(`WATCHER_MARKER = "${WATCHER_MARKER}"`));
+});
+
+test('the prompt says where the session works and what it may do there', () => {
+  const w = { id: crypto.randomUUID(), taskId: crypto.randomUUID(), kind: 'queued' };
+  const copy = { branch: 'agent/0123abcd', folderName: 'proj-agents/0123abcd' };
+  const own = 'You are in your own copy of the project, on branch agent/0123abcd. ';
+  const push = 'Commit your work, push the branch agent/0123abcd and no other, and open a pull request, as the rules of the project say. ';
+  const off = (name) => `Edit the files, and say on the task that the changes wait in the folder ${name}, because commands are off on this machine. `;
+  const yes = promptFor(w, { ...copy, commands: true });
+  assert.ok(yes.includes(own) && yes.includes(push) && !yes.includes('commands are off'));
+  const no = promptFor(w, { ...copy, commands: false });
+  assert.ok(no.includes(own) && no.includes(off('proj-agents/0123abcd')) && !no.includes('push'));
+  const plain = promptFor(w, { branch: null, folderName: 'my work', commands: false });
+  assert.ok(!plain.includes('copy of the project') && plain.includes(off('my work')));
+  for (const p of [yes, no, plain]) assert.ok(!p.includes('work on your own branch'));
+  assert.ok(promptFor(w, { branch: null, folderName: 'a\n"b" $(c)', commands: false }).includes(off('a__b_ __c_')), 'a strange folder name is made plain');
+});
+
+test('an answer that nobody read in time still starts one', () => {
+  const late = answered({ state: 'stale', stranded: { reason: 'answer_unread', idle_minutes: 300, note: 'x' } }); // the shape of the edge
+  const other = answered({ state: 'stale', needs_agent: 'stranded', stranded: { reason: 'answer_unread', idle_minutes: 300, note: 'x' } });
+  assert.deepEqual(wanted([late, other], me, Date.now()).map((x) => [x.id, x.kind]), [[late.id, 'answered'], [other.id, 'answered']]);
+});
+
+test('a Mac has no memory floor', () => {
+  assert.equal(floorMb('darwin'), 0);
+  for (const p of ['win32', 'linux']) assert.ok(floorMb(p) > 100 && floorMb(p) <= 5000);
 });
 
 test('a run id is a file name only when it is a UUID', () => {

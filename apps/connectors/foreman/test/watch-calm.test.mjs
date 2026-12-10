@@ -153,6 +153,18 @@ world('DONE WHEN 4: a full run leaves the token in its store only, and the watch
   assert.deepEqual([...new Set(watcher.map((c) => c.method))].sort(), ['initialize', 'notifications/initialized', 'tools/call']);
 });
 
+world('start and tell give no token of another program to a job', {}, async (f) => {
+  const leak = { METORITE_BOX_TOKEN: f.token, OTHER: `x ${f.token} y` };
+  const r = f.run(['start', '--agent', 'claude', '--folder', f.work, '--job', 'hi', '--json'], { env: leak });
+  await until(() => f.run(['read', r.json.id, '--json']).json.job.status === 'done');
+  assert.equal(f.run(['tell', r.json.id, 'more'], { env: leak }).code, 0);
+  await until(() => f.records().length === 2);
+  for (const x of f.records()) {
+    assert.ok(!JSON.stringify(x.env).includes(f.token));
+    assert.ok(x.env.FOREMAN_HOME, 'the rest is there');
+  }
+});
+
 world('the text of a run never reaches an argument, the prompt, a log or a file', {}, async (f) => {
   const evil = 'EVILTEXT --yolo $(calc) `calc` & calc';
   const u = { untrusted_text: evil };

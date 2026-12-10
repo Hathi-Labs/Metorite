@@ -61,6 +61,18 @@ export function scrubEnv(env) {
   return out;
 }
 
+/**
+ * The environment with no value that holds a token of Metorite. A job never
+ * needs one there, so one that another program left does not go into a job.
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function withoutTokens(env) {
+  return Object.fromEntries(Object.entries(env).filter(([, v]) => !/mbt_[A-Za-z0-9_-]{43}/.test(v || '')));
+}
+
+/** The one sentence of a job that may run commands, on a machine where the agent did not start in that mode. */
+export const MODE_ERROR = 'The agent could not start in the mode that checks each command, so the job ended: run "foreman allow <folder>" without --commands, or turn on auto mode in Claude Code.';
+
 const norm = (p) => (WIN ? p.toLowerCase() : p);
 
 /**

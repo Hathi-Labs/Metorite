@@ -16,7 +16,7 @@ let prompt = '';
 process.stdin.on('data', (d) => { prompt += d; });
 process.stdin.on('end', () => {
   const rec = { argv: a, env: process.env, prompt, cwd: process.cwd(), at: Date.now() };
-  out({ type: 'system', subtype: 'init', session_id: val('--resume') || val('--session-id') || 'sess' });
+  out({ type: 'system', subtype: 'init', session_id: val('--resume') || val('--session-id') || 'sess', ...(process.env.FAKE_INIT_MODE ? { permissionMode: process.env.FAKE_INIT_MODE } : {}) });
   const file = val('--mcp-config');
   const done = (status, refused) => {
     fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ ...rec, status, refused }) + '\n');

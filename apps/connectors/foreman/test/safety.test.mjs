@@ -128,6 +128,11 @@ test('rule 6: only src/metorite.mjs uses the network, and only through fetch', (
   for (const f of files) {
     const found = findNetwork(fs.readFileSync(f, 'utf8'));
     if (f === path.join(src, 'src', NETWORK_FILE)) assert.deepEqual(found, ['fetch'], `${f}: one fetch call and nothing else`);
+    else if (f === path.join(src, 'src', 'worktree.mjs')) {
+      // Git asks the `origin` of the project for news before a copy is made. That word is an argument of git.
+      assert.deepEqual(found, ['fetch'], f);
+      assert.ok(fs.readFileSync(f, 'utf8').includes("await git(repo, ['fetch', '--quiet', 'origin'], FETCH_MS);"), f);
+    }
     else assert.deepEqual(found, [], f);
   }
 });

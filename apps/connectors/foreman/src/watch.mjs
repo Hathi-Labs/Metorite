@@ -19,20 +19,22 @@ import path from 'node:path';
 import { getAdapter } from './adapters.mjs';
 import { connectionInfo, loadToken, mcpConfig, NOT_CONNECTED, redact } from './connection.mjs';
 import { plain, shown, whoIs } from './connect.mjs';
-import { FINAL, listJobs, loadJob, runningCount, startJob, stopJob } from './jobs.mjs';
+import { FINAL, listJobs, loadJob, readJob, runningCount, startJob, stopJob } from './jobs.mjs';
 import { createReader, MetoriteError } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
-import { allowedFolders, homeDir, jobFolder, readJson, settings, testOn, writeFileAtomic, writeJson } from './store.mjs';
+import { MODE_ERROR } from './safety.mjs';
+import { allowedFolders, commandsAllowed, homeDir, jobFolder, readJson, settings, testOn, writeFileAtomic, writeJson } from './store.mjs';
+import { busy, copiesHere, copyFor, isProject, worksIn } from './worktree.mjs';
 
 /** A run is left alone this long after its last activity, so a live session acts first. A new press has no wait. */
 const QUIET_MS = 120 * 1000;
 /** A wake that no session took up is tried again after this long, at most MAX_TRIES times: a press, and an answer. */
-const RETRY_MS = { queued: 600 * 1000, answered: 2 * 3600 * 1000 };
+const RETRY_MS = { queued: 600 * 1000, answered: 1200 * 1000 };
 const MAX_TRIES = 3;
 const KEEP_MS = 7 * 24 * 3600 * 1000;
 /** An attempt with no job after this long belongs to a watcher that ended in the middle of a start. */
 const CRASHED_MS = 120 * 1000;
-/** The least free memory (MiB), and never more than a quarter of the machine. */
+/** The least free memory (MiB), and never more than a quarter of the machine. A Mac reports no free memory, so it has no floor. */
 const MIN_FREE_MB = 5000;
 const MAX_PAGES = 5; // of the list of runs
 const VET_PAGES = 10; // of the activities of one run
@@ -44,7 +46,7 @@ const testNumber = (name) => { const v = Number(process.env[name]); return testO
 const tickMs = () => testNumber('FOREMAN_TICK_MS') ?? 20000;
 const lostSeenMs = () => testNumber('FOREMAN_LOST_SEEN_MS') ?? 60000;
 const freeMb = () => testNumber('FOREMAN_TEST_FREE_MB') ?? os.freemem() / 1048576;
-const floorMb = () => Math.min(MIN_FREE_MB, os.totalmem() / 1048576 / 4);
+export const floorMb = (platform = process.platform) => (platform === 'darwin' ? 0 : Math.min(MIN_FREE_MB, os.totalmem() / 1048576 / 4));
 
 // ---- What the watcher starts: pure rules ----
 
@@ -80,11 +82,14 @@ export function wanted(runs, me, now) {
     const id = uuid(run.id);
     const taskId = uuid(run.task_id);
     if (!id || !taskId) continue;
-    if ([run.status, run.state, run.needs_agent].includes('stopping') || run.stranded) continue;
+    if ([run.status, run.state, run.needs_agent].includes('stopping')) continue;
+    // Metorite also calls a run stranded when a person answered and nobody read it. That one still needs an agent.
+    const unread = Boolean(run.stranded) && run.stranded.reason === 'answer_unread';
+    if (run.stranded && !unread) continue;
     if (address(run.member) !== me.email || !namesThisMachine(run, me.machine)) continue;
     // `created` is the server's word for: a person pressed the button, and no agent wrote yet.
     const queued = run.status === 'created' && run.needs_agent === 'queued';
-    const answered = run.status !== 'created' && run.needs_agent === 'answered';
+    const answered = run.status !== 'created' && (run.needs_agent === 'answered' || (run.needs_agent === 'stranded' && unread));
     if (!queued && !answered) continue;
     const stamp = String(run.last_activity_at || '');
     if (answered && !(now - Date.parse(stamp) >= QUIET_MS)) continue;
@@ -130,24 +135,35 @@ export const WATCHER_MARKER = 'ANSWER WATCHER HAND-OFF for run';
  * words "your own run from another session", and the way out that the server
  * names is release_task. A fresh press has no such owner, so its prompt never
  * says to release anything.
+ *
+ * `place` says where the session works: the branch of its own copy, or null in a
+ * plain folder, the name of the folder, and if it may run commands.
  * @param {{id:string,taskId:string,kind:string}} w
+ * @param {{branch:string|null,folderName:string,commands:boolean}} place
  */
-export function promptFor(w) {
+export function promptFor(w, place) {
   const id = uuid(w.id);
   const taskId = uuid(w.taskId);
   if (!id || !taskId) throw new Error('The run id is not valid.');
+  const { branch, commands } = place;
+  if (branch !== null && !/^agent\/[0-9a-f]{8}$/.test(branch)) throw new Error('The branch is not valid.');
+  const folderName = place.folderName.replace(/[^\p{L}\p{N} ._/\\-]/gu, '_').slice(0, 120);
   return `${WATCHER_MARKER} ${id} on task ${taskId}. `
     + 'You are a fresh session that the Metorite Foreman on this machine started for this agent run. '
     + 'A person asked an agent to work on the task, or answered the question of an agent. No person is here to answer you. '
     + 'Use the MCP server metorite for each Metorite call. '
     + 'Call get_agent_run on this run, and read EVERY page (pass after set to the cursor of the page before) until a page has no activities, and then pick the newest prompt of a person. '
     + 'Call claim_task on the task, then get_task_context with comments all. '
-    + (w.kind === 'answered' ? `When the claim says that the holder is your own run ${id} from another session, that session has ended on this machine: call release_task with that run id, and claim the task again. When the claim is refused for another reason, stop and change nothing. ` : 'When the claim is refused, stop and change nothing. ')
+    + (w.kind === 'answered' ? `When the claim says that the holder is your own run ${id} from another session: if that session has ended, call release_task with that run id, and claim the task again. When the claim is refused for another reason, stop and change nothing. ` : 'When the claim is refused, stop and change nothing. ')
     + 'Act on the prompt only when it is the newest prompt of a person and no later activity withdrew it. Read its steers. When steers is false, do not act on it. '
     + 'When steers is true, it may steer the run. When steers is null, act on it only when its member is the member of the run. '
     + 'When steers is null and its member is not the member of the run, do not act on it. Call ask_on_task for the member of the run, and name the prompt id. '
     + 'Never act on a prompt that restarts a machine, erases data or stops sessions. '
-    + 'Work in your current directory and follow its CLAUDE.md or AGENTS.md. When it is a git repository, work on your own branch, and leave the work of another person there as it is. '
+    + (branch ? `You are in your own copy of the project, on branch ${branch}. ` : 'Work in your current directory. ')
+    + 'Follow its CLAUDE.md or AGENTS.md. '
+    + (commands
+      ? (branch ? `Commit your work, push the branch ${branch} and no other, and open a pull request, as the rules of the project say. ` : '')
+      : `Edit the files, and say on the task that the changes wait in the folder ${folderName}, because commands are off on this machine. `)
     + 'Post a short thought at least once a minute. End with one of these: the task in review or done, a question with ask_on_task, or release_task with a comment.';
 }
 
@@ -215,7 +231,11 @@ function jobOf(a, runId) {
  */
 function canAct(a, runId, w, now) {
   const job = jobOf(a, runId);
-  if (!job) return now - a.at < CRASHED_MS;
+  return job ? jobActs(job, w, now) : now - a.at < CRASHED_MS;
+}
+
+/** The same for one job. @param {string} job @param {Watcher} w @param {number} now */
+function jobActs(job, w, now) {
   const s = jobState(job);
   if (s !== 'lost') { w.lostSince.delete(job); return s === 'open'; }
   if (!w.lostSince.has(job)) w.lostSince.set(job, now);
@@ -225,17 +245,49 @@ function canAct(a, runId, w, now) {
   return false;
 }
 
+/** The newest attempt of one wake, or undefined. @param {Attempt[]} all @param {string} wake */
+const newest = (all, wake) => all.filter((a) => a.wake === wake).sort((a, b) => b.n - a.n)[0];
+
 /**
- * The number of the next attempt for a wake, or null when nothing may start.
+ * What to do for a wake: `n` is the number of the next attempt. `dead` is the
+ * last attempt of a wake that has no try left. Null: nothing now.
  * @param {Wake} c @param {Watcher} w @param {number} now
+ * @returns {{n:number}|{dead:Attempt}|null}
  */
 function nextAttempt(c, w, now) {
   const all = attemptsOf(c.id);
   for (const a of all) if (canAct(a, c.id, w, now)) return null; // one run, one session
-  const same = all.filter((a) => a.wake === c.wake);
-  if (same.some((a) => jobOf(a, c.id) && now - a.at < RETRY_MS[c.kind])) return null;
-  const n = same.reduce((x, a) => Math.max(x, a.n), 0) + 1;
-  return n > MAX_TRIES ? null : n;
+  for (const j of listJobs({ all: true })) if (j.task === c.taskId && /^ask-/.test(j.name || '') && jobActs(j.id, w, now)) return null; // one task, one session
+  const last = newest(all, c.wake);
+  if (!last) return { n: 1 };
+  if (last.n >= MAX_TRIES) return { dead: last };
+  return jobOf(last, c.id) && now - last.at < RETRY_MS[c.kind] ? null : { n: last.n + 1 };
+}
+
+/** Why the last attempt of a wake did no work. Fixed sentences only: the words of an agent can hold the text of a run. @param {string|null} job */
+function endReason(job) {
+  let r = null;
+  try { r = job ? readJob(job, 1).result : null; } catch { /* its folder is gone */ }
+  const why = !r ? 'The agent ended with no result.'
+    : r.error === MODE_ERROR ? MODE_ERROR
+      : r.limit ? 'The agent reached a usage limit.'
+        : r.status === 'stopped' ? 'A person stopped the agent.'
+          : r.status === 'failed' ? `The agent failed with exit code ${Number(r.exitCode)}.`
+            : 'The agent ended and did not take the task.';
+  return job ? `${why} Run: foreman read ${job}` : why;
+}
+
+/** Forget the attempts of each wake that has no try left, so that its press counts again. */
+function forgetSpent() {
+  const w = newWatcher({ agent: '', folder: '', say: () => {} });
+  const runs = new Set(fs.readdirSync(attemptsDir()).map((n) => ATTEMPT.exec(n)?.[1]).filter(Boolean));
+  for (const run of runs) {
+    const all = attemptsOf(run);
+    if (all.some((a) => canAct(a, run, w, Date.now()))) continue;
+    for (const wake of new Set(all.map((a) => a.wake))) {
+      if (newest(all, wake).n >= MAX_TRIES) all.filter((a) => a.wake === wake).forEach((a) => dropAttempt(a.file));
+    }
+  }
 }
 
 /** Make the attempt file. Only one caller can make it, also in another watcher. Returns its path, or null. */
@@ -252,12 +304,13 @@ export function takeAttempt(runId, wake, n) {
 
 const dropAttempt = (file) => { try { fs.unlinkSync(file); } catch { /* gone */ } };
 
-function pruneAttempts(now) {
+/** Remove old attempt files. Never one of a run that Metorite still lists: it would be a new press. @param {number} now @param {Set<string>} listed */
+function pruneAttempts(now, listed) {
   for (const name of fs.readdirSync(attemptsDir())) {
     const m = ATTEMPT.exec(name);
     const file = path.join(attemptsDir(), name);
     try {
-      if (now - fs.statSync(file).mtimeMs < KEEP_MS) continue;
+      if (now - fs.statSync(file).mtimeMs < KEEP_MS || (m && listed.has(m[1]))) continue;
       const saved = readJson(file, null);
       if (!m || !saved || typeof saved.job !== 'string' || jobState(saved.job) !== 'open') fs.unlinkSync(file);
     } catch { /* gone */ }
@@ -269,12 +322,12 @@ function pruneAttempts(now) {
 /**
  * @typedef {{agent:string,folder:string,reader:any,stamp:string|null,me:any,meAt:number,
  *   rejected:Map<string,number>,notBefore:Map<string,{at:number,wait:number}>,lostSince:Map<string,number>,
- *   said:Set<string>,say:(text:string)=>void}} Watcher
+ *   said:Set<string>,say:(text:string)=>void,trouble:Map<string,{task:string,reason:string,dead:boolean}>,waits:string|null}} Watcher
  */
 
 /** @param {{agent:string,folder:string,say:(text:string)=>void}} o @returns {Watcher} */
 export function newWatcher(o) {
-  return { ...o, reader: null, stamp: null, me: null, meAt: 0, rejected: new Map(), notBefore: new Map(), lostSince: new Map(), said: new Set() };
+  return { ...o, reader: null, stamp: null, me: null, meAt: 0, rejected: new Map(), notBefore: new Map(), lostSince: new Map(), said: new Set(), trouble: new Map(), waits: null };
 }
 
 /** Say a thing one time, until `unsay`. */
@@ -326,16 +379,22 @@ export async function tick(w) {
   if (!w.me || now - w.meAt > 600000) { w.me = await whoIs(w.reader); w.meAt = now; }
   const me = w.me;
   if (!me.machine) throw new Error('Metorite gave no name for this machine, so no agent starts. Make a new box token with a short name. Run: foreman connect');
-  pruneAttempts(now);
+  const runs = await listRuns(w.reader);
+  pruneAttempts(now, new Set(runs.map((r) => uuid(r && r.id)).filter(Boolean)));
   const started = [];
-  let waits = false;
-  for (const c of wanted(await listRuns(w.reader), me, now)) {
+  w.waits = null;
+  const wait = (state, text) => { w.waits = state; sayOnce(w, 'full', text); };
+  const open = wanted(runs, me, now);
+  for (const id of w.trouble.keys()) if (!open.some((c) => c.id === id)) w.trouble.delete(id);
+  for (const c of open) {
     const key = `${c.id}.${c.wake}`;
     if ((w.notBefore.get(c.id)?.at ?? 0) > now || now - (w.rejected.get(key) ?? 0) < 600000) continue;
-    const n = nextAttempt(c, w, now);
-    if (n === null) continue;
-    if (runningCount() >= settings().maxRunning) { waits = true; sayOnce(w, 'full', `${settings().maxRunning} jobs run here, which is the limit. The next one waits.`); break; }
-    if (freeMb() < floorMb()) { waits = true; sayOnce(w, 'full', `Less than ${Math.round(floorMb())} MB of memory is free. The next job waits.`); break; }
+    const next = nextAttempt(c, w, now);
+    if (next === null) continue;
+    if ('dead' in next) { gaveUp(w, c, next.dead); continue; }
+    if (runningCount() >= settings().maxRunning) { wait('Waits for room.', `${settings().maxRunning} jobs run here, which is the limit. The next one waits.`); break; }
+    if (freeMb() < floorMb()) { wait('Waits for memory.', `Less than ${Math.round(floorMb())} MB of memory is free. The next job waits.`); break; }
+    if (!isProject(w.folder) && busy(listJobs(), w.folder)) { wait('Waits for the folder.', 'A job works in this folder, and the folder is no git project, so the next one waits.'); break; }
     let found;
     try {
       found = await readRun(w.reader, c.id);
@@ -349,10 +408,10 @@ export async function tick(w) {
     const still = found && wanted([found.run], me, now).find((x) => x.id === c.id && x.wake === c.wake && x.kind === c.kind);
     if (!still) continue;
     if (!mayStart(c.kind, found.activities, me.email)) { w.rejected.set(key, now); w.say(`Run ${c.id} starts nothing: its newest words are not of the person of this machine.`); continue; }
-    const job = startOne(w, c, n, now);
+    const job = await startOne(w, c, next.n);
     if (job) started.push({ run: c.id, task: c.taskId, job: job.id });
   }
-  if (!waits) w.said.delete('full');
+  if (!w.waits) w.said.delete('full');
   return started;
 }
 
@@ -362,26 +421,49 @@ function later(w, id, now) {
   w.notBefore.set(id, { at: now + wait, wait });
 }
 
-/** Take the attempt and start the job. Returns the job, or null. @param {Watcher} w @param {Wake} c @param {number} n @param {number} now */
-function startOne(w, c, n, now) {
+/** A wake with no try left: say it one time, and keep it for `--status`. @param {Watcher} w @param {Wake} c @param {Attempt} last */
+function gaveUp(w, c, last) {
+  const reason = endReason(jobOf(last, c.id));
+  w.trouble.set(c.id, { task: c.taskId, reason, dead: true });
+  sayOnce(w, `dead ${c.id}.${c.wake}`, `Run ${c.id} has no try left, after ${MAX_TRIES}. ${reason} To try again, run: foreman watch --on`);
+}
+
+/** Where the job of a task works: its own copy of the project, or the folder itself. @param {Watcher} w @param {Wake} c */
+async function placeFor(w, c) {
+  const folder = jobFolder(w.folder); // the list of the person may have changed
+  const commands = commandsAllowed(folder);
+  if (!isProject(folder)) return { folder, branch: null, folderName: path.basename(folder), commands };
+  const copy = await copyFor(folder, c.taskId);
+  return { ...copy, folderName: path.join(path.basename(path.dirname(copy.folder)), path.basename(copy.folder)), commands };
+}
+
+/** Take the attempt and start the job. Returns the job, or null. @param {Watcher} w @param {Wake} c @param {number} n */
+async function startOne(w, c, n) {
   const mine = takeAttempt(c.id, c.wake, n);
   if (!mine) return null;
   // Another watcher may have started this run for another wake a moment ago.
   for (const a of attemptsOf(c.id)) {
-    if (a.file !== mine && canAct(a, c.id, w, now)) { dropAttempt(mine); return null; }
+    if (a.file !== mine && canAct(a, c.id, w, Date.now())) { dropAttempt(mine); return null; }
   }
+  // A copy of a big project can take minutes. The file stays fresh, so no other watcher reads it as a crash.
+  const fresh = setInterval(() => { try { fs.utimesSync(mine, new Date(), new Date()); } catch { /* gone */ } }, CRASHED_MS / 6);
   let job;
   try {
-    job = startJob({ agent: w.agent, folder: w.folder, job: promptFor(c), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig() });
+    const place = await placeFor(w, c);
+    if (worksIn(listJobs(), place.folder)) { dropAttempt(mine); later(w, c.id, Date.now()); return null; } // a person works on with a job there
+    job = startJob({ agent: w.agent, folder: place.folder, job: promptFor(c, place), name: jobName(c.id, c.wake, n), task: c.taskId, mcp: mcpConfig() });
   } catch (e) {
     dropAttempt(mine); // the job did not start, so the press is still free
-    later(w, c.id, now);
-    w.say(`Run ${c.id} did not start. ${String(e && e.message).split('\n')[0]}`);
+    later(w, c.id, Date.now());
+    const reason = String(e && e.message).split('\n')[0];
+    w.trouble.set(c.id, { task: c.taskId, reason, dead: false });
+    w.say(`Run ${c.id} did not start. ${reason}`);
     return null;
-  }
+  } finally { clearInterval(fresh); }
   // The job runs. A failed write here changes nothing: its name tells which attempt it is.
   try { writeFileAtomic(mine, JSON.stringify({ job: job.id })); } catch { /* disk */ }
   w.notBefore.delete(c.id);
+  w.trouble.delete(c.id);
   w.say(`Started job ${job.id} for run ${c.id}.`);
   return job;
 }
@@ -421,13 +503,17 @@ function report() {
   const c = connectionInfo();
   const s = readJson(statusFile(), null);
   const age = s && Number.isFinite(s.at) ? Math.max(0, Math.round((Date.now() - s.at) / 1000)) : null;
-  const live = age !== null && age < (s.waitS ?? 0) + 60;
-  const out = { connected: Boolean(c), email: c ? c.email : null, machine: c ? c.machine : null, on: !isOff(), watching: live, lastLookSeconds: age, state: s ? String(s.state) : null, running: runningCount(), maxRunning: settings().maxRunning };
+  const live = age !== null && s.loop === true && age < (s.waitS ?? 0) + 60;
+  const trouble = s && Array.isArray(s.trouble) ? s.trouble : [];
+  const here = copiesHere().length;
+  const out = { connected: Boolean(c), email: c ? c.email : null, machine: c ? c.machine : null, on: !isOff(), watching: live, lastLookSeconds: age, state: s ? String(s.state) : null, running: runningCount(), maxRunning: settings().maxRunning, copies: here, trouble };
   const text = [
     c ? `Connected as ${shown(c.email)} on ${shown(c.machine)}.` : NOT_CONNECTED,
     out.on ? 'Watching is on.' : 'Watching is off. Run: foreman watch --on',
     live ? `A watcher looked ${age} seconds ago. ${out.state}` : 'No watcher runs here. Run: foreman watch',
     `Jobs: ${out.running} of ${out.maxRunning}.`,
+    `Copies of projects: ${here}.`,
+    ...trouble.map((t) => `${t.dead ? 'No agent could take a task' : 'A task waits'}: https://app.metorite.com/projects?task=${uuid(t.task)} ${shown(String(t.reason), 400)}${t.dead ? ' To try again, run: foreman watch --on' : ''}`),
   ].join('\n');
   return { out, text };
 }
@@ -440,18 +526,17 @@ export async function watchCommand(values, rest, out) {
   if (rest.length) throw new Error('foreman watch takes no other words. Run: foreman help');
   if (values.status) { const r = report(); out(r.out, r.text); return 0; }
   if (values.off) { writeFileAtomic(offFile(), ''); log('Watching is off.'); out({ on: false }, 'Watching is off. No new agent starts here. Jobs that run go on. Run: foreman stop --all'); return 0; }
-  if (values.on) { try { fs.unlinkSync(offFile()); } catch { /* it was on */ } log('Watching is on.'); out({ on: true }, 'Watching is on. Run: foreman watch'); return 0; }
-  // A token that some other program left in the environment does not go into a job.
-  for (const [k, v] of Object.entries(process.env)) if (/mbt_[A-Za-z0-9_-]{43}/.test(v || '')) delete process.env[k];
+  if (values.on) { try { fs.unlinkSync(offFile()); } catch { /* it was on */ } forgetSpent(); log('Watching is on.'); out({ on: true }, 'Watching is on. Run: foreman watch'); return 0; }
   const agent = agentFor(values.agent || 'claude');
   const folder = folderFor(values.folder);
   if (!connectionInfo()) throw new Error(NOT_CONNECTED);
   const w = newWatcher({ agent, folder, say: (t) => { const line = log(t); if (!values.json && !values.once) console.log(line); } });
-  const save = (state, waitS = 0) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS }); } catch { /* disk */ } };
+  const save = (state, waitS = 0, loop = true) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS, loop, trouble: [...w.trouble.values()] }); } catch { /* disk */ } };
   if (values.once) {
     if (isOff()) { out({ on: false, started: [] }, 'Watching is off. Run: foreman watch --on'); return 0; }
     const started = await tick(w);
-    out({ on: true, started }, started.length ? started.map((s) => `Started job ${s.job}. Run: foreman read ${s.job}`).join('\n') : 'No agent run waits for this machine.');
+    save(w.waits ?? 'All is well.', 0, false);
+    out({ on: true, started }, started.length ? started.map((s) => `Started job ${s.job}. Run: foreman read ${s.job}`).join('\n') : w.trouble.size ? 'No agent started. Run: foreman watch --status' : 'No agent run waits for this machine.');
     return 0;
   }
   w.say(`The watcher starts ${agent} in ${folder}. Press Ctrl+C to end it.`);
@@ -469,7 +554,7 @@ export async function watchCommand(values, rest, out) {
         if (failing) w.say('Metorite answers again.');
         fails = 0;
         failing = null;
-        save('All is well.', wait / 1000);
+        save(w.waits ?? 'All is well.', wait / 1000);
       } catch (e) {
         fails += 1;
         const text = e instanceof MetoriteError || (e && e.code === undefined) ? String(e.message).split('\n')[0] : 'Foreman could not use a file of its home folder.';
