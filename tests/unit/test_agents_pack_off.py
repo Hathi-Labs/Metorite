@@ -22,6 +22,10 @@ change them. This file holds the rest.
   ``test_the_projects_agent_holds_none_of_the_tools_while_the_flag_is_off``.
 * N5. ``hidden_packs``: a fault reads as on.
   ``test_a_fault_in_the_flag_hides_the_pack``.
+* N7. ``skill_packs.CHAT_TOOL_LEFT_OUT``: drop the pack. ``tool_gap_path.categories``:
+  drop ``hidden_packs``. ``test_the_two_other_lists_of_tools_leave_the_agents_out``.
+* N8. ``_apply_tool_packs``: drop the ``read_only`` line.
+  ``test_a_read_only_turn_holds_no_pack_of_the_agents``.
 * N1 also turns ``test_the_request_of_a_turn_is_mains_while_the_flag_is_off`` red.
 """
 
@@ -250,6 +254,44 @@ async def test_the_request_of_a_turn_is_mains_while_the_flag_is_off(
         _on(monkeypatch, "*")
         on = await _request(monkeypatch, words)
         assert tp.AGENTS_PACK in on["packs"] and "start_agent" in dict(on["tools"])
+
+
+def test_the_two_other_lists_of_tools_leave_the_agents_out(monkeypatch) -> None:
+    """N7. The Studio actions never hold the tools, flag on or off: a Studio app
+    and a workflow must never start an agent (C1). The categories of a tool gap
+    hold the pack only for an organization on the flag."""
+    from acb_skills import skill_packs
+    from orchestrator import tool_gap_path
+
+    token = bind_tenant(ORG)
+    try:
+        assert tp.AGENTS_PACK not in tool_gap_path.categories()
+        assert not set(TOOLS) & set(skill_packs.chat_tools())
+        _on(monkeypatch)
+        assert tp.AGENTS_PACK in tool_gap_path.categories()
+        assert not set(TOOLS) & set(skill_packs.chat_tools())
+        assert "task_detail" in skill_packs.chat_tools(), "non-vacuity"
+    finally:
+        release_tenant(token)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+async def test_a_read_only_turn_holds_no_pack_of_the_agents(store, monkeypatch, read_only) -> None:
+    """N8. A WhatsApp turn and a batch run build the reads of each pack. Neither is
+    the member's own chat, so this pack never loads there. Mutation: drop the
+    ``read_only`` line of ``_apply_tool_packs`` -> ``agent_places`` joins -> red."""
+    from orchestrator import _tool_injection as ti
+
+    _on(monkeypatch, "*")
+    monkeypatch.setitem(ti._PACK_OWNER_MODULES, PA, SimpleNamespace(
+        _agent_tools=lambda: [getattr(skill_projects, n) for n in skill_projects.__all__]))
+    agents = rsa._agents()
+    applied = await rsa._apply(agents, "start a coding agent, and show my tasks",
+                               allowed=tp.packs_on(rsa.ORG), read_only=read_only)
+    names = {ti._tool_name(t) for t in agents[0].default_options["tools"]}
+    assert applied is not None and "calendar" in names, "non-vacuity: the turn holds a pack"
+    assert (tp.AGENTS_PACK in applied.record.slugs) is not read_only
+    assert bool(names & set(TOOLS)) is not read_only
 
 
 # ── The flag on ─────────────────────────────────────────────────────────────

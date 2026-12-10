@@ -631,7 +631,7 @@ The flag is `AGENT_CHAT_START_ORGS`. It closes the start, the read and the stop 
 
 As built:
 
-- **C1 has two walls.** `_tool_injection` takes the four tools out of each run but the top chat run. The tools also refuse a batch run, a delegated run, an assigned agent, a WhatsApp turn and a run with no card.
+- **C1 has two walls.** `_tool_injection` takes the four tools out of each run but the top chat run. The tools also refuse a batch run, a delegated run, an assigned agent, a WhatsApp turn and a run with no card. A covered run (H-236) holds none of the four, the two reads too, because a machine is a way out of the sandbox.
 - **C2 counts one person.** Only the press of the member who asked counts. Both tools stay out of the late approve and the stored call (`egress.PRESS_ONLY_TOOLS`), so a late press starts nothing.
 - **The card says who wrote the text.** Each start card has the line "The assistant wrote this. The agent runs it on metorite-home with your sign-ins."
 - **The agent gets only what the card showed, line by line.** The first line is fixed: "Started from the Metorite chat. The assistant wrote this text, and the member approved it." The tool drops each character that the member cannot see. Text that does not fit on the card is refused.

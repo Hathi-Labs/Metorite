@@ -165,7 +165,8 @@ def _own_chat(*, press: bool) -> bool:
     """True when the member's own chat makes this call. It fails closed.
 
     No run started this run: no chat that handed the work off, and no task that
-    was assigned to an agent. With *press* (a start or a stop), a VERIFIED
+    was assigned to an agent. The run is not covered (H-236): it reads member data
+    in a sandbox, and a machine of the member is a way out of it. With *press* (a start or a stop), a VERIFIED
     member opened this run and watches it (``egress.member_watches_run``, which
     refuses a batch run, a run with no person and a run with no card), and a
     card can reach them.
@@ -175,7 +176,7 @@ def _own_chat(*, press: bool) -> bool:
         from acb_skills import ask_tools, egress
         from acb_skills.org_admin_more_tools import _delegated
 
-        if _delegated() or RUN_AGENT.get():
+        if _delegated() or RUN_AGENT.get() or egress.covered_chain():
             return False
         return not press or (
             egress.member_watches_run() and ask_tools.confirmation_channel_open())

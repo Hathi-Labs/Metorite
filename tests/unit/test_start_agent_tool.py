@@ -60,6 +60,12 @@ this file holds one test for each way past the card.
   ``test_the_agent_gets_exactly_the_text_of_the_card``.
 * M24. ``_card``: drop the row that says who wrote the text.
   ``test_each_start_card_says_that_the_assistant_wrote_the_text``.
+* M25. ``_own_chat``: drop ``covered_chain()``.
+  ``test_a_covered_run_is_refused``.
+* M26. ``_changed``: drop the name of the machine.
+  ``test_a_machine_that_got_another_name_while_the_card_was_open_starts_nothing``.
+* M27. ``stop_agent``: drop the second ``_closed``.
+  ``test_a_flag_that_went_off_while_the_stop_card_was_open_stops_nothing``.
 """
 
 from __future__ import annotations
@@ -700,6 +706,17 @@ def test_the_tool_reads_the_machine_again_after_the_card(monkeypatch) -> None:
         assert "changed while the card was open" in said and writes(gw.calls) == []
 
 
+def test_a_machine_that_got_another_name_while_the_card_was_open_starts_nothing(
+        monkeypatch) -> None:
+    """M26. The id and the start are the same, and the card said another name."""
+    gw = Gateway(monkeypatch)
+    gw.places = [list(TWO), [_conn(HOME, "payroll-server")]]
+    asked = approve(monkeypatch)
+    said = _run(_start(place="metorite-home"))
+    assert len(asked) == 1 and writes(gw.calls) == []
+    assert "«metorite-home» changed while the card was open" in said
+
+
 @pytest.mark.parametrize("later", [
     {"title": "Delete the database"}, {"project_id": ROOT}, {"archived_at": "2026-12-11"},
     {"completed_at": "2026-12-11"}, {"refused": 404}])
@@ -927,6 +944,19 @@ def test_a_declined_stop_sends_nothing(monkeypatch) -> None:
     assert writes(gw.calls) == []
 
 
+def test_a_flag_that_went_off_while_the_stop_card_was_open_stops_nothing(monkeypatch) -> None:
+    """M27. The gate is asked again after the press."""
+    gw = Gateway(monkeypatch)
+
+    async def stub(**_kw: Any) -> bool:
+        monkeypatch.setattr(get_settings(), "agent_chat_start_orgs", "")
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", stub)
+    assert _run(skill_projects.stop_agent(RUN)) == st.AGENT_START_OFF
+    assert writes(gw.calls) == []
+
+
 def test_a_session_of_another_member_is_refused(monkeypatch) -> None:
     """M12. The route lets each member who sees the task stop a run."""
     gw = Gateway(monkeypatch, run=_session(member_email="someone@else.in"))
@@ -1071,6 +1101,16 @@ def test_a_sub_agent_of_the_chat_is_refused(monkeypatch, tool: str, shape: str) 
     else:
         said = _run(CALLS[tool](), sub_run=True)
     assert said == st.ONLY_IN_CHAT and gw.calls == [] and asked == []
+
+
+@pytest.mark.parametrize("tool", NAMES)
+def test_a_covered_run_is_refused(monkeypatch, tool: str) -> None:
+    """M25. A covered run reads member data in a sandbox (H-236). An agent on a
+    machine of the member is a way out of it."""
+    gw = Gateway(monkeypatch)
+    asked = approve(monkeypatch)
+    assert _run(CALLS[tool](), covered_chain=True) == st.ONLY_IN_CHAT
+    assert gw.calls == [] and asked == []
 
 
 @pytest.mark.parametrize("tool", NAMES)

@@ -2900,12 +2900,15 @@ def _drop_spawn_tool(agents: list[Any]) -> None:
 
 
 def _member_chat_tools_open() -> bool:
-    """True when the org of this run is on ``AGENT_CHAT_START_ORGS``. The org is
-    the run's own, never an argument (R5). It fails closed."""
+    """True when the org of this run is on ``AGENT_CHAT_START_ORGS`` and the run
+    is not covered (H-236, ``egress.covered_chain``). A covered run reads member
+    data in a sandbox, and an agent on a machine of the member is a way out of
+    it. The org is the run's own, never an argument (R5). It fails closed."""
     try:
         from acb_common.agent_chat_start_flag import agent_chat_start_on
+        from acb_skills.egress import covered_chain
 
-        return agent_chat_start_on(_run_org())
+        return agent_chat_start_on(_run_org()) and not covered_chain()
     except Exception:  # fail closed
         return False
 
@@ -2916,8 +2919,9 @@ def _drop_member_chat_tools(agents: list[Any]) -> None:
 
     ``subagent_contract.MEMBER_CHAT_TOOLS`` names them: they start, show and stop
     a coding agent on a machine of the member. A delegated run, a workflow
-    step, an assigned agent and a webhook run hold none. So does each run of an
-    organization off ``AGENT_CHAT_START_ORGS`` (:func:`_member_chat_tools_open`).
+    step, an assigned agent and a webhook run hold none. Neither does a covered
+    run, nor a run of an organization off ``AGENT_CHAT_START_ORGS``
+    (:func:`_member_chat_tools_open`).
     The tools refuse such a call too, so this is the second wall. It fails
     closed on a fault.
     """
