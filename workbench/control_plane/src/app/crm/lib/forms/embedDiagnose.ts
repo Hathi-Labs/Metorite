@@ -90,7 +90,7 @@ export function helpItems(embed: Pick<FormEmbed, "hosted_url">, allowed: readonl
       ? [
           {
             title: "Your website is not on the list.",
-            text: `Only ${allowed.join(", ")} may show this form. To add one, go to Edit, then "Where may the form show up?".`,
+            text: `Only ${allowed.join(", ")} may show this form. To add one, go to Edit, then "Where may the form show up?". www and the bare name are two websites.`,
           },
         ]
       : []),
