@@ -44,7 +44,11 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.routes.projects.agent_review import refuse_agent_move, refuse_agent_move_out
+from gateway.routes.projects.agent_review import (
+    end_waits_out_of_lane,
+    refuse_agent_move,
+    refuse_agent_move_out,
+)
 from gateway.routes.projects.authority import assert_may_move_task
 from gateway.routes.projects.bulk import MAX_BULK, dedupe_ids
 from gateway.routes.projects.cascade import (
@@ -969,6 +973,13 @@ async def move_tasks(
                 ),
             )
             moved.append(str(task.id))
+
+        # WS-MCP SW-18e (task 5932). The loop above writes `status_id` with no
+        # `apply_status_transition`, so a wait that a new status set leaves
+        # out of its review lane ends here, with its bells. The carried
+        # subtasks below go through `move_task_in`, which does the same. One
+        # read of the waits only, when no set is crossed: each lane holds.
+        await end_waits_out_of_lane(db, moved)
 
         # ── The subtree (D-PM-38 decision 4), in the SAME transaction ───────
         #

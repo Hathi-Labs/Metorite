@@ -32,7 +32,9 @@
 
 **SW-18a merged on 2026-11-30 as `e43b41b69a` (PR 2094), with migration 553. SW-18b (Request changes) merged on 2026-12-01 as `1ea9551706` (PR 3232), dark. It adds no migration. A repair of its row on 2026-11-30 closes the gaps of an audit that said NO-GO. The owner decided its wake rule on 2026-11-30: option A (task 349, answer f5d51cda).**
 
-**SW-18c (the chat tool, the card and the bell of the reviewer, task 4581) merged dark as `4e2a5d4aec` (PR 4139). It adds migration 668. SW-18d (task 5833) is built and dark, 2026-12-10, on branch `sw18d`, not merged. A decision or a move by hand closes the bell, My Day ranks it as "needs you", and the cue of `projects-waiting` names the review. It adds no migration.**
+**SW-18c (the chat tool, the card and the bell of the reviewer, task 4581) merged dark as `4e2a5d4aec` (PR 4139). It adds migration 668. SW-18d (task 5833) merged dark as `afdbb103ca` (PR 4237). A decision or a move by hand closes the bell, My Day ranks it as "needs you", and the cue of `projects-waiting` names the review. It adds no migration.**
+
+**SW-18e (task 5932) is built and dark, 2026-12-10, on branch `sw18e`, not merged. It adds migration 684 (an index), and it ends a wait that a direct status write leaves out of the review lane.**
 
 **SW-7b (a display label for each session) is built, 2026-11-11 (task 2858). migration 418.**
 
@@ -2726,7 +2728,7 @@ The note stays until the session that holds the task reads it with `get_task_con
   1. `PATCH /projects/tasks/{id}`, which serves `set_task_status` and `update_task`. `update_tasks` uses the batch path of MCP-G28b. Its items cannot set a status, so the redirect does not apply there.
   2. `POST /projects/tasks/{id}/check-result`. A pass of an agent then answers `not_closed: waiting_review`.
   3. `POST /projects/tasks/move` and its preview. A move of work OUT of a project where `review_required` holds is a person's act. A signed agent gets 403 for it, for the named tasks and for each carried subtask. It also gets 403 for a task that waits for review. And it gets 403 for a landing in done where `review_required` holds.
-- **The wait.** The redirect starts the wait and records the default reviewer. The write matches only a task that is still in the review lane with no wait. So an approve that commits while an agent's second done runs leaves the task done with no wait, and the answer then holds no `agent_review`. A second done keeps the first wait. Any other status move ends the wait in `core.apply_status_transition`, the one seam of a move. So Mark done, the bulk edit and a workflow end it too, and a person who moves the task by hand decides. A move of the task to a project with another status set does not end the wait. The next status move does. This gap is known and stays open while the flag is off.
+- **The wait.** The redirect starts the wait and records the default reviewer. The write matches only a task that is still in the review lane with no wait. So an approve that commits while an agent's second done runs leaves the task done with no wait, and the answer then holds no `agent_review`. A second done keeps the first wait. Any other status move ends the wait in `core.apply_status_transition`, the one seam of a move. So Mark done, the bulk edit and a workflow end it too, and a person who moves the task by hand decides. Some writes set the status directly: a move to another status set, a remap of the set, and the delete of a status. Such a write ends the wait when the task lands out of the review lane of its set (SW-18e). It keeps the wait when the task lands in that lane.
 - **Approve.** `POST /projects/tasks/{id}/agent-review` with `{decision: "approve"}` and an optional `If-Match`. The named reviewer, or a lead of the project or of an ancestor, may approve (`authority.may_approve_agent_work`). Every other caller of this route gets 403, and so does a signed agent or a run with no person present. The 403 guards the approve route only. A task of another tenant, or a hidden task, gets 404. A task of an archived project gets 409, as for the PATCH (ARC-2b, since 2026-11-27). The approve clears the wait, moves the task to the first done lane, and closes the open agent run in one transaction. A second approve gets 409 `not_waiting` and changes nothing.
 - **Who decides.** The approve route lets only the named reviewer or a lead decide. The code also lets any person who can write the task end the wait. That person moves the task by hand, for example by a PATCH of the status to done, and `core.apply_status_transition` clears the wait. So that person decides, also when that person is not the reviewer or a lead. An agent can end a wait without a person in two ways only: a move to another open lane, or `release_task`. Neither gives done, and the gateway redirects the next done of the agent again.
 - **Open choice of the owner (not built).** The owner must read "Who decides" before the `enforcement-flip` that names an org in `AGENT_POLICY_ORGS`. A later slice may make the PATCH refuse the done of a person who is not the reviewer or a lead on a waiting task. The owner has not chosen this, and SW-18a does not build it.
@@ -2779,7 +2781,7 @@ The note stays until the session that holds the task reads it with `get_task_con
   Approve makes the checks of steps 1 to 3 in the same order.
 - **A closed task.** The route uses the predicate of `filters.task_closed_sql`: the task is archived (`archived_at IS NOT NULL`), or its status category is `done` or `cancelled`. Such a task gets 409 `task_closed`, and nothing changes. So the move of request changes never leaves a closing category.
   - An archived task can hold a wait, because `archive_task_in` sets only `archived_at`. An approved archive request (`approve_task_archive`) archives the task too. The reviewer restores the task from the archive. The restore clears `archived_at`, and `merged_into_task_id` for a merged task, but it does not touch the wait. So the wait stays. Then the reviewer asks again.
-  - A task in a `done` or `cancelled` lane can hold a wait after a move across projects (SW-18a, "The wait"). Approve handles it: it moves only a task whose category is not closing. Request changes does not send this work back. The reviewer approves, or moves the task to another status by hand and writes a task comment for the agent. A status move ends the wait. A move to a project with another status set keeps the wait.
+  - A task in a `done` or `cancelled` lane held a wait after a move across projects until SW-18e. SW-18e ends such a wait at the move, because a done or cancelled lane is never the review lane. Approve still handles an old row: it moves only a task whose category is not closing. Request changes does not send this work back. The reviewer approves, or moves the task to another status by hand and writes a task comment for the agent. A status move ends the wait.
 - **The target lane (G3).** The route reads the task's own status set (`core.status_owner_id`). It keeps each status of category `in_progress` whose name fails the review rule of RA-3 (`analytics_waiting.review_lane_sql`). Of those, it takes the first in lane order (`core.status_order_sql`). So the task leaves the review lane for a work lane, and never for a second review lane.
   - A set with no such lane gets 409 `no_work_lane`, and nothing changes. The wait stays.
   - The route does not fall back to a To Do lane. A later `claim_task` moves a To Do task into the first `in_progress` lane, and on such a set that is the review lane.
@@ -2894,7 +2896,7 @@ The note stays until the session that holds the task reads it with `get_task_con
 
 #### SW-18d · A decision or a move by hand closes the bell of the reviewer
 
-- **Status.** Built and dark, 2026-12-10, on branch `sw18d`, not merged. No migration and no flag. `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark.
+- **Status.** Merged and dark, 2026-12-10, as `afdbb103ca` (PR 4237). SW-18e (task 5932) closes its gaps. No migration and no flag. `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark.
 - **Metorite task.** 5833. It follows SW-18c (task 4581, PR 4139).
 - **Scope.**
   1. The bell closes when the wait ends. `agent_review.close_review_bells` marks read each unread `agent_review` row of the task. It writes through `notifications.mark_rows_read`, the one writer of `read_at`. The rows of every recipient close, not only the rows of the person who decides.
@@ -2906,6 +2908,34 @@ The note stays until the session that holds the task reads it with `get_task_con
 - **Fence (R7).** `tests/unit/test_pm_agent_review_r8.py`: the classes `TestADecisionClosesTheBell` (R8, mutations D1 to D5) and `TestAHandMoveClosesTheBell` (R8, mutations H1 and H2), and `test_the_bell_asks_and_a_later_comment_never_hides_it`. `tests/unit/test_pack_cues.py` pins the cue. `tests/unit/test_specialists_retired.py` holds the golden.
 - **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_pack_cues.py tests/unit/test_specialists_retired.py tests/unit/test_decisions_my_day.py tests/unit/test_projects_notifications.py`, with a database.
 - **Risk.** HIGH (a write on the bell of other members). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18c.
+
+#### SW-18e · An index for the bell, and a wait that a direct write leaves out of the lane
+
+- **Status.** Built and dark, 2026-12-10, on branch `sw18e`, not merged. Migration 684 (`684_pm_notifications_task_idx.sql`, the number at build, R1). No flag. `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark.
+- **Metorite task.** 5932. It follows SW-18d (task 5833, PR 4237).
+- **Scope.**
+  1. **The index.** Migration 684 adds `idx_pm_notifications_unread_task`, a partial index. Its key is `pm_notifications (task_id) WHERE read_at IS NULL`. It builds with CONCURRENTLY and has no BEGIN, as 674. It is expand only. The read `agent_review._REVIEW_BELLS_SQL` uses it as the app role under FORCE RLS. The R8 clone held 50 000 rows in 5 orgs, and 5 000 rows were unread. A NOBYPASSRLS role ran `EXPLAIN (ANALYZE, BUFFERS)` with the tenant bound:
+     - Without the index: a bitmap scan of `idx_pm_notifications_unread` read all 5 000 unread rows of every org. It used 836 buffers and took 0.964 ms.
+     - With the index: an index scan on the task. It used 2 buffers and took 0.010 ms.
+  2. **A direct status write.** The rule: a wait is valid only while the task sits in the review lane of its own status set. `_REQUEST_SQL` requires that lane. `agent_review.end_waits_out_of_lane` ends each wait that a write leaves out of that lane, and closes its bells through `close_review_bells`. A wait that stays in the lane holds. Four writers skip `core.apply_status_transition` and call it after their write:
+     - `core.remap_task_statuses`: a switch of the status set, a copy, a move of a node.
+     - `admin.delete_status`, after the DELETE, so the review lane is the lane that stays.
+     - `move.move_tasks`, the bulk move.
+     - `tasks.move_task_in`, the narrow move, which also carries the subtasks of a bulk move.
+  3. **An archived task.** Nobody decides the review of an archived task. Request changes refused it (409 `task_closed`). Approve now refuses it too, with 409 `task_archived`, after the claim. Each task archive closes the review bells of the task: `tasks.archive_task_in`, `cascade.archive_subtree` and the bulk archive. The wait stays. A restore brings the question back, and the bell row stays read.
+  4. **One request.** A task holds a wait outside the review lane. Then an agent's done ends the old wait and starts a new one, in one transaction. The old bell is read and the new bell stays unread. After item 2 no route makes that state, so the test plants it with SQL.
+- **Open gaps (not built).**
+  - A project archive (`tree.py`) archives no task. Its waiting tasks keep an unread bell, and both decisions refuse them (ARC-2b). A fix needs a second write in the archive of a node.
+  - The intake decline and the intake duplicate archive a task without `close_review_bells`. Such a task normally sits in triage with no wait.
+- **Deferred.** Items 5 and 6 of task 5932: a note on the 40P01 deadlock, and the two fixed card texts of `approve_agent_work`.
+- **Fence (R7).** The classes of `tests/unit/test_pm_agent_review_r8.py`:
+  - `TestTheBellIndexFile`: expand only, and the key.
+  - `TestTheBellIndexOnARealDatabase`: the plan as the app role.
+  - `TestADirectStatusWriteEndsAWait`: mutations M1 to M6.
+  - `TestAnArchivedTaskAsksNoReview`: mutations A1 to A4.
+  - `TestOneRequestEndsAWaitAndStartsOne`: mutations I1 and I2.
+- **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_projects_notifications.py tests/unit/test_projects_move_routes.py`, with a database.
+- **Risk.** HIGH (a migration, and a write on the wait and the bell). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18d.
 
 #### SW-18g · The approve and request-changes cards claim no run effect that can be false
 

@@ -136,6 +136,17 @@ The job holds no answer, and no log line holds an answer or a key. A
 does any other failure of the last try outside the write.
 ``routes/crm/form_retry.py`` holds the handler.
 
+A form that moved while the row waited (WF-2a) gets the record in its NEW
+place, because the answer made no record yet, so it has no old place. Often the
+move is the repair of the place that failed. A required question of now that
+the stored answers lack gives ``needs_fix``.
+
+**The place** (WF-2a and WF-2b). :func:`_create` asks ``form_routing.place_for``
+where the record goes, so the door, the test and the retry pick alike. The door
+takes the target, the questions and the place from the row under the lock. When
+the questions changed since the first read, it checks the answers again, and a
+miss is 422 ``reload``.
+
 **The consent rows** (S4, task 1439). Each stored submission gets one
 ``enquiry_notice`` row. A ``marketing_email`` row goes in only when
 ``consent.marketing`` is the JSON ``true``, the box showed
@@ -200,7 +211,14 @@ from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from gateway import core_events, form_targets, public_door
 from gateway.jobs import queue, worker
-from gateway.routes.crm import flags, form_consent, form_design, form_mail, form_page
+from gateway.routes.crm import (
+    flags,
+    form_consent,
+    form_design,
+    form_mail,
+    form_page,
+    form_routing,
+)
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import is_mirror_mode
 from gateway.routes.crm.form_lead import phone_key
@@ -464,10 +482,16 @@ def check_value(field: dict[str, Any], raw: Any) -> tuple[Any, str | None]:
     return _check_text(kind, field, raw.strip())
 
 
-def check_values(fields: list[dict[str, Any]], given: Any) -> tuple[dict[str, Any], dict[str, str]]:
+def check_values(fields: list[dict[str, Any]], given: Any,
+                 switch: str | None = None) -> tuple[dict[str, Any], dict[str, str]]:
     """``(answers, errors)``. The answers hold each form field by key and at
     most :data:`UNKNOWN_MAX` other keys, each cut to :data:`VALUE_MAX`
-    letters (FX-16: a removed field stays on the submission only)."""
+    letters (FX-16: a removed field stays on the submission only).
+
+    *switch* is the key of the question that picks the pipeline (WF-2b). A
+    text answer to it that the question does not offer is no error, because
+    the page of a visitor can be older than the choices. It goes to "Anything
+    else", and no CRM field takes it (:func:`_create`)."""
     given = given if isinstance(given, dict) else {}
     answers: dict[str, Any] = {}
     errors: dict[str, str] = {}
@@ -476,6 +500,8 @@ def check_values(fields: list[dict[str, Any]], given: Any) -> tuple[dict[str, An
         key = str(field.get("key") or "")
         known.add(key)
         value, error = check_value(field, given.get(key))
+        if error == FIELD_TEXT["select"] and key == switch and isinstance(given.get(key), str):
+            value, error = given[key].strip(), None
         if error:
             errors[key] = error
         elif value is not None:
@@ -630,7 +656,7 @@ _FORM_COLUMNS = (
     "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, owner_rule, "
     "rr_cursor, allowed_origins, thank_you, show_marketing_box, source_tags, daily_cap, "
     "privacy_contact, closes_at, status, door_id, created_by, deleted_at, confirmation_mail, "
-    "design"
+    "design, routing"
 )
 _FORM_SQL = (
     f"SELECT {_FORM_COLUMNS} FROM crm_forms WHERE id = CAST(:id AS uuid) "
@@ -800,10 +826,12 @@ async def _first_admin(db: Any, org: str) -> str | None:
 
 
 class _Owner:
-    """The owner callbacks of one post (see the module docstring)."""
+    """The owner callbacks of one post (see the module docstring). *first* is
+    the owner of the rule that the post matched (WF-2b)."""
 
-    def __init__(self, db: Any, org: str, form: Any) -> None:
+    def __init__(self, db: Any, org: str, form: Any, first: str | None = None) -> None:
         self.db, self.org, self.form = db, org, form
+        self.first = str(first or "").strip().lower()
         rule = _json(form.owner_rule) or {}
         if rule.get("kind") == "round_robin":
             self.emails = [str(e).strip().lower() for e in rule.get("emails") or [] if e]
@@ -825,7 +853,9 @@ class _Owner:
 
     async def owner(self, advance: bool) -> str | None:
         fallback = str(self.form.created_by or "").strip().lower()
-        live = await self._active_set([*self.emails, fallback])
+        live = await self._active_set([self.first, *self.emails, fallback])
+        if self.first and self.first in live:
+            return self.first  # WF-2b: the rule names a member. The cursor stays.
         if self.round_robin and self.emails:
             n = len(self.emails)
             cursor = int((await self.db.execute(text(_CURSOR_SQL), {"f": str(self.form.id)})).scalar_one() or 0)
@@ -954,7 +984,7 @@ class FormSurface:
             _log.info("crm.public_form.refused", reason="stale_notice", form_id=str(form.id))
             return _error(422, "reload")
         fields = list(_json(form.fields) or [])
-        answers, errors = check_values(fields, body.get("fields"))
+        answers, errors = check_values(fields, body.get("fields"), form_routing.switch_key(form))
         if errors:
             return _error(400, "invalid", fields=errors)
         return await _store(req, form, fields, answers, body, wording)
@@ -1097,7 +1127,6 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
                  wording: form_consent.Rendered) -> Response:
     """Step 7 of the module docstring, in one savepoint."""
     db, org, fid = req.db, req.door.organization_id, str(form.id)
-    target = form_targets.target_for(str(form.target))
     page_url, referrer, utm = _context(body.get("context"))
     tag = _tag(body.get("tag"), form)
     idem = idem_key(body.get("idem"))
@@ -1121,8 +1150,19 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
             await outer.rollback()
             _log.info("crm.public_form.refused", reason="too_many", form_id=fid)
             return _error(429, "too_many")
+        # WF-2a: the form can change between the first read and the lock. The
+        # row under the lock decides the target, the questions and the place.
+        now_fields, switch = list(_json(locked.fields) or []), form_routing.switch_key(locked)
+        if now_fields != fields or switch != form_routing.switch_key(form):
+            fields = now_fields
+            answers, errors = check_values(fields, body.get("fields"), switch)
+            if errors:
+                await outer.rollback()
+                _log.info("crm.public_form.refused", reason="form_changed", form_id=fid)
+                return _error(422, "reload")
+        target = form_targets.target_for(str(locked.target))
         wrote = await write_post(
-            db, org, form, locked, target, fields, answers, tag,
+            db, org, locked, locked, target, fields, answers, tag,
             consent=body.get("consent"), wording=wording, idem=idem, utm=utm,
             page_url=page_url, referrer=referrer, address_hash=req.address[:128] or None)
         made = wrote.made
@@ -1139,7 +1179,7 @@ async def _store(req: public_door.DoorRequest, form: Any, fields: list[dict[str,
         _log.warning("crm.public_form.store_failed", form_id=fid, error_class=type(exc).__name__)
         return _error(503, "unavailable")
     _log.info("crm.public_form.stored", form_id=fid, outcome=stored, kind=made.record_kind)
-    return with_event(_thanks(form), org, form, made, tag)
+    return with_event(_thanks(form), org, locked, made, tag)
 
 
 async def _queue_retry(db: Any, org: str, submission_id: str, fid: str) -> str:
@@ -1266,12 +1306,19 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
     if target is None or target.create is None:
         _log.warning("crm.public_form.no_create", form_id=str(form.id), target=str(form.target))
         return form_targets.Made("failed")
-    owner = _Owner(db, org, form)
     try:
         by_key = {f.field_key: f for f in await target.fields(db)}
+        place = await form_routing.place_for(db, form, fields, answers)
+        owner = _Owner(db, org, form, place.owner)
+        switch = form_routing.switch_key(form)
         values: dict[str, Any] = {}
-        broken = False
+        # WF-2b: a place that is gone. The task says so (``place_note``).
+        broken = place.note is not None
         for field in fields:
+            # WF-2a: a retry after a move. An answer that the form needs now
+            # was no question of the page, so a member must look.
+            if twin_of is not None and field.get("required") and field.get("key") not in answers:
+                broken = True
             maps = field.get("maps_to") if isinstance(field.get("maps_to"), dict) else None
             key = str(field.get("key") or "")
             if not maps or key not in answers:
@@ -1282,7 +1329,8 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
             # FX-6: a choice may name a picklist option by its label. A choice
             # that now names two options stays on the submission only.
             target_field = by_key[maps["field_key"]]
-            if target_field.ambiguous(answers[key]):
+            if (target_field.ambiguous(answers[key])
+                    or form_routing.unknown_choice(switch, field, answers[key])):
                 broken = True
                 continue
             values[str(maps["field_key"])] = target_field.stored(answers[key])
@@ -1304,10 +1352,10 @@ async def _create(db: Any, org: str, form: Any, target: form_targets.FormTarget 
         ctx = form_targets.SubmitContext(
             db=db, org=org, form_id=str(form.id), form_name=str(form.name), values=values,
             summary=summary(fields, answers), tag=tag,
-            pipeline_id=str(form.lead_pipeline_id) if form.lead_pipeline_id else None,
+            pipeline_id=place.pipeline_id if target.target_id == "lead" else None,
             broken=broken, owner=owner.owner, active=owner.active, recent=recent,
-            deal_pipeline_id=str(form.deal_pipeline_id) if form.deal_pipeline_id else None,
-            deal_stage_id=str(form.deal_stage_id) if form.deal_stage_id else None,
+            deal_pipeline_id=place.pipeline_id if target.target_id == "deal" else None,
+            deal_stage_id=place.stage_id, place_note=place.note,
             window_since=twin_of[1] if twin_of is not None else None,
             twins=twins,
         )
