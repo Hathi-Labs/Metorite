@@ -61,7 +61,7 @@ PA = "projects-assistant"
 CRM = "crm-assistant"
 PROJECT_PACKS = ("projects", "projects-plan", "projects-structure", "projects-bulk",
                  "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
-                 "projects-waiting")
+                 "projects-waiting", "projects-agents")
 
 # ── 1. The table ────────────────────────────────────────────────────────────
 

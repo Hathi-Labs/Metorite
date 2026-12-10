@@ -99,12 +99,6 @@ of those rows lost ``projects-authority``. The rows are
 ``projects_plan_and_reports_sticky_with_email|held=off``, in BOTH columns. No
 other field of a row changed.
 
-FORGE-W4 (task 5993) added the four tools of a coding agent to
-``projects-waiting``, so the pack holds 7 tools. In one row the room left no
-longer holds it, so the loader offer of that row lost ``projects-waiting``. The
-row is ``calendar_projects_and_calendar_day_sticky_with_email|held=off``, in
-BOTH columns. No other field of a row changed.
-
 CRM-FORMS WF-6a (task 5905) added the pack ``crm-forms`` of 13 tools. It follows
 ``crm-records``, so :func:`_allowed` holds it. Its words load it in no case of the
 matrix, and on the Studio surface they never do (``Pack.quiet_on``). Each row whose
@@ -294,8 +288,10 @@ def _allowed(workflows: bool) -> frozenset[str]:
     3108, no surface) is out for the same reason. The dark ``studio-code`` (WS-STU
     G16a, task 4787, two tools, no surface, not in FOLLOWS) is out for the same
     reason. The dark ``studio-look`` (WS-STU LOOK-4c-1, task 5074, one tool, no
-    surface, not in FOLLOWS) is out for the same reason."""
+    surface, not in FOLLOWS) is out for the same reason. ``projects-agents``
+    (FORGE-W4) is out because ``AGENT_CHAT_START_ORGS`` is empty, which hides it."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
+                                          tp.AGENTS_PACK,
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",

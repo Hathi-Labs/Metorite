@@ -58,8 +58,9 @@ WHEN = {
     # WS-39 SP-5a: the cycles pack.
     "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
     # SW-18d: the waiting pack holds approve_agent_work, so its line names it.
-    # FORGE-W4: and the tools of the member's own coding agents.
-    "projects-waiting": "Load to ask a member about a task, withdraw an ask, approve or send back agent work, or start, see or stop a coding agent.",
+    "projects-waiting": "Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
+    # FORGE-W4: the coding agents of the member. Hidden off AGENT_CHAT_START_ORGS.
+    "projects-agents": "Load to start a coding agent on a machine of the member, to see the agents that work, or to stop one.",
     # CAL-1a: the day planner pack.
     "calendar-day": (
         "Load to rebuild the day, start or close it, block time, set the One Thing, roll over, or change calendar settings and day rules."),

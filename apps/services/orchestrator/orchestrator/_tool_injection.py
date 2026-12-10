@@ -2899,14 +2899,27 @@ def _drop_spawn_tool(agents: list[Any]) -> None:
     _drop_own_tools(agents, names)
 
 
+def _member_chat_tools_open() -> bool:
+    """True when the org of this run is on ``AGENT_CHAT_START_ORGS``. The org is
+    the run's own, never an argument (R5). It fails closed."""
+    try:
+        from acb_common.agent_chat_start_flag import agent_chat_start_on
+
+        return agent_chat_start_on(_run_org())
+    except Exception:  # fail closed
+        return False
+
+
 def _drop_member_chat_tools(agents: list[Any]) -> None:
     """Take the tools of the member's own chat out of every agent of a run that
     is not one (FORGE-W4, ``metorite_forge.md`` §11.5).
 
     ``subagent_contract.MEMBER_CHAT_TOOLS`` names them: they start, show and stop
     a coding agent on a machine of the member. A delegated run, a workflow
-    step, an assigned agent and a webhook run hold none. The tools refuse such
-    a call too, so this is the second wall. It fails closed on a fault.
+    step, an assigned agent and a webhook run hold none. So does each run of an
+    organization off ``AGENT_CHAT_START_ORGS`` (:func:`_member_chat_tools_open`).
+    The tools refuse such a call too, so this is the second wall. It fails
+    closed on a fault.
     """
     try:
         from acb_skills.subagent_contract import MEMBER_CHAT_TOOLS as names
@@ -3343,7 +3356,7 @@ def _inject_agent_tools(
     """
     _apply_voice(agents, is_sub_agent=is_sub_agent, agent_name=agent_name)
     _drop_spawn_tool(agents)
-    if not member_chat:
+    if not (member_chat and _member_chat_tools_open()):
         _drop_member_chat_tools(agents)
     # D85 (the interim block) and D129: an agent gets no shell tool until the
     # sandbox broker covers it, a personal agent too. The withheld names leave
@@ -6057,6 +6070,10 @@ async def _apply_tool_packs(
     allow = _without_closed_repair(allow)
     # STU-LAND: the logo pack is off for an org off STUDIO_LOGO_ORGS, as the repair pack is.
     allow = _without_closed_logo(allow)
+    # FORGE-W4: a read-only turn (WhatsApp, a batch run) is not the member's own
+    # chat, so it holds no pack of the member's coding agents.
+    if read_only:
+        allow -= {tool_packs.AGENTS_PACK}
     # WS-STU F3: the published skills that the words of this turn name. G2: a
     # WhatsApp turn loads none.
     # TOF-3a F12b: the facts of each skill that the turn reads, for the record

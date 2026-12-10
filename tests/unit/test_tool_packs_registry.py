@@ -106,6 +106,7 @@ def test_both_email_families_name_the_email_assistant_as_owner() -> None:
         "email", "email-setup", "crm-records", "crm-forms",
         "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-waiting",
+        "projects-agents",  # FORGE-W4
         "calendar-day", "mail-tasks", "calendar-day-state", "projects-cycles", "settings", "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
         "studio-views", "studio-code", "studio-look", "studio-logo", "studio-share", "org-admin", "people",
@@ -259,7 +260,8 @@ def test_packs_on_needs_the_org_on_the_list(_flag) -> None:
     """Mutation: the reader ignores ``TOOL_PACKS_ORGS``, or an empty org
     matches ``*``."""
     _flag("*", ORG_A)
-    every = frozenset(sf.pack_slugs())
+    # FORGE-W4: the pack of the coding agents is hidden, for AGENT_CHAT_START_ORGS is empty.
+    every = frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK}
     assert tp.packs_on(ORG_A) == every
     assert tp.packs_on(ORG_A.upper()) == every
     assert tp.packs_on(ORG_B) == frozenset()
@@ -317,7 +319,8 @@ def test_a_following_pack_is_off_without_its_parent(_flag) -> None:
         _flag(alone, ORG_A)
         assert tp.packs_on(ORG_A) == frozenset({alone})
     _flag("*", ORG_A)
-    assert tp.packs_on(ORG_A) == frozenset(sf.pack_slugs())
+    # FORGE-W4: AGENT_CHAT_START_ORGS is empty, so its pack stays hidden.
+    assert tp.packs_on(ORG_A) == frozenset(sf.pack_slugs()) - {tp.AGENTS_PACK}
 
 
 def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
@@ -572,7 +575,8 @@ async def test_the_catalog_route_prices_a_pack_from_its_owner(monkeypatch) -> No
     out = await sk.skills_catalog(
         user=UserContext(email="admin@acme.test", role=UserRole.EXECUTIVE))
     by_slug = {f["slug"]: f for f in out["families"]}
-    for slug in sf.pack_slugs():
+    assert tp.AGENTS_PACK not in by_slug, "FORGE-W4: hidden while the flag is off"
+    for slug in (s for s in sf.pack_slugs() if s != tp.AGENTS_PACK):
         # WS-STU J2d: studio-share holds one tool of about 360 characters, so it
         # has its own floor. The mutation (the rules block alone) prices 0 more.
         # TOF-3a F12c: studio-repair holds two short tools, so it has that floor too.

@@ -1291,10 +1291,15 @@ _RIGHT_NAMED = re.compile(r"\b[a-z][a-z_]*:[a-z_*][a-z_:*]*\b")
 
 
 def switchable_families() -> tuple[str, ...]:
-    """The families that a member can switch, in the order of the catalog."""
-    from acb_skills.skill_families import SKILL_FAMILIES
+    """The families that a member can switch, in the order of the catalog. A
+    pack that the bound tenant must not see is not in it (FORGE-W4)."""
+    from acb_common.db import current_tenant
 
-    return tuple(f for f in SKILL_FAMILIES if f not in NON_TOGGLEABLE)
+    from acb_skills.skill_families import SKILL_FAMILIES
+    from acb_skills.tool_packs import hidden_packs
+
+    hidden = hidden_packs(current_tenant())
+    return tuple(f for f in SKILL_FAMILIES if f not in NON_TOGGLEABLE and f not in hidden)
 
 
 async def _resolve(member: str, raw: Any) -> tuple[str, str, dict[str, Any] | None]:

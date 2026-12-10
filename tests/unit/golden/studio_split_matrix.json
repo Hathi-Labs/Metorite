@@ -62,6 +62,7 @@
     "sync_account"
    ],
    "offered": [
+    "projects-waiting",
     "mail-tasks",
     "calendar-day-state"
    ],
@@ -2394,6 +2395,7 @@
     "sync_account"
    ],
    "offered": [
+    "projects-waiting",
     "mail-tasks",
     "calendar-day-state"
    ],

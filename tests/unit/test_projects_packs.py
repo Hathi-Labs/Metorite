@@ -84,10 +84,9 @@ SLUGS = ("projects", "projects-plan", "projects-structure", "projects-bulk", "pr
 #: WS-MCP SW-121c added the three stand-in tools there, beside answer_agent_question.
 #: SW-18c added approve_agent_work to waiting, because plan is full, and authority at
 #: 17 tools has no room left beside plan (an 18th fails test_pack_requests.py).
-#: FORGE-W4 added the four tools of a coding agent to waiting, beside it.
 SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 23,
          "projects-reminders": 19, "projects-reports": 11, "projects-authority": 17,
-         "projects-cycles": 6, "projects-waiting": 7}
+         "projects-cycles": 6, "projects-waiting": 3}
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
 #: (its eight tools are not in ``skill_projects.__all__``), so ``SLUGS`` stays the seven.
 #: P-1b (task 3922): and the ``mail-tasks`` pack, two My Tasks tools.
@@ -144,7 +143,7 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     """The union is ``skill_projects.__all__`` and ``own_tool_scope``, and no
     tool is in two packs. Mutation: drop a tool from a family, add a name the
     owner lacks, or copy one tool into two families -> red."""
-    union = [name for slug in SLUGS for name in _family(slug)]
+    union = [name for slug in (*SLUGS, tp.AGENTS_PACK) for name in _family(slug)]
     # SP-12 added get_plan (127). WS-39 LP-1a added the three update tools (130),
     # WS-39 TPL-1a the three template tools (133), SP-8a set_epic_contract (134),
     # WS-39 SP-5a six cycle tools (140), SW-43c change_agent_answer (141), and EA-18d agent_questions with
@@ -152,7 +151,8 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     # ask_person with withdraw_ask (146), SF-7a set_project_github_repo (147),
     # SF-5b triage_verdict with check_known_bug (149), AGA-11 agents_list with
     # agent_recent_runs (151), SW-121c the three stand-in tools (154), and
-    # SW-18c approve_agent_work (155), and FORGE-W4 the four agent tools (159).
+    # SW-18c approve_agent_work (155). FORGE-W4 the four tools of the hidden
+    # pack of the coding agents (159).
     assert len(union) == 159 == len(set(union)), "no tool is in two packs"
     assert set(union) == set(skill_projects.__all__) == _own_tool_scope()
     for slug in SLUGS:
@@ -747,7 +747,7 @@ async def test_no_projects_tool_takes_an_organization_or_a_member_argument(store
             declared = set(tool.input_model.model_fields)
             assert not declared & identity, (_name(tool), sorted(declared & identity))
             seen += 1
-    assert seen == 159  # FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
+    assert seen == 155  # SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
     # AP-10a, SF-7a, SF-5b, AGA-11, SW-121c, SW-18c
 
 
@@ -1489,7 +1489,7 @@ def test_a_pack_too_small_for_work_does_not_reach_the_owner() -> None:
     # SF-5b: authority holds 12 tools, so REACH_NOT_WORK keeps it out of the count.
     assert "projects-authority" in tp.REACH_NOT_WORK
     assert len(_family("projects-cycles")) < tp.REACH_MIN_TOOLS  # SP-5a: 6 tools, no work pack
-    assert len(_family("projects-waiting")) < tp.REACH_MIN_TOOLS  # AP-10a, SW-18c, FORGE-W4: 7
+    assert len(_family("projects-waiting")) < tp.REACH_MIN_TOOLS  # AP-10a and SW-18c: 3 tools
     small = {"projects-authority", "projects-cycles", "projects-waiting"}
     work = min(len(_family(slug)) for slug in SLUGS if slug not in small)
     assert work >= tp.REACH_MIN_TOOLS

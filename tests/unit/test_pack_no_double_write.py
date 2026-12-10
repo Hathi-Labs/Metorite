@@ -577,7 +577,9 @@ def test_the_write_kinds_cover_each_projects_write() -> None:
              if sf.SKILL_FAMILIES[slug].get("owner") == PA and slug != "calendar-day"}
     # P-1b (task 3922): mail-tasks holds one write that makes a task.
     # CAL-6a (task 1680): calendar-day-state holds two reads and no write.
-    assert owner == PROJ | {"projects-reports", "mail-tasks", "calendar-day-state"}, "non-vacuity"
+    # FORGE-W4: projects-agents holds the start and the stop of a coding agent.
+    assert owner == PROJ | {"projects-reports", "mail-tasks", "calendar-day-state",
+                            tp.AGENTS_PACK}, "non-vacuity"
     writes = {name for slug in owner for name in sf.SKILL_FAMILIES[slug]["tools"]
               if not annotated_read_only(name) and name not in tp.CHAT_FILE_TOOLS}
     assert set(tp.WRITE_KINDS) == writes
