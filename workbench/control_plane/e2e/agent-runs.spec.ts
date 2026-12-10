@@ -509,8 +509,9 @@ test("Ask an agent: pick a machine, send, and the block reads Starting", async (
 
   const panel = page.locator("[data-agent-run-panel]");
   await expect(panel).toBeVisible({ timeout: 10_000 });
-  // A place that starts when the member opens it says so, with no clock.
-  await expect(panel.locator("[data-agent-starting]")).toHaveText(/Waits until you open Claude Code on VJ laptop/);
+  // The stubbed run names no connection, so the block names the agent. The
+  // session is `created`, so the block reads Starting.
+  await expect(panel.locator("[data-agent-starting]")).toHaveText(/Starting on Claude Code/);
   // The caller now has an open run, so the task offers no second ask.
   await expect(page.locator("[data-ask-agent]")).toHaveCount(0);
 
