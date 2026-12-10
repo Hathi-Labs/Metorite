@@ -8,7 +8,7 @@ and §14.2 FORGE-3.
     GET  /projects/tasks/{task_id}/starts   the start orders of one task
 
 This module is the ONE writer of ``pm_agent_run_starts`` (migration
-``686_pm_agent_run_starts.sql``, FORCE RLS). FORGE-3 writes the order in the
+``687_pm_agent_run_starts.sql``, FORCE RLS). FORGE-3 writes the order in the
 state ``waiting``. FORGE-4 adds the Foreman's call that takes it.
 
 The rules:
@@ -71,7 +71,7 @@ from sqlalchemy.exc import IntegrityError
 DEFAULT_WISH = "Work on this task"
 #: The age of an order that has not run, after which a read says ``cancelled``.
 ORDER_TTL_HOURS = 24
-#: The states of the table (migration 686). FORGE-3 writes ``waiting``.
+#: The states of the table (migration 687). FORGE-3 writes ``waiting``.
 START_STATES: tuple[str, ...] = (
     "waiting", "taken", "running", "stopping", "ended", "refused", "cancelled",
 )
@@ -82,7 +82,7 @@ NOT_RUN_STATES: tuple[str, ...] = ("waiting", "taken")
 #: ``ordered_by`` of an order from this route.
 ORDERED_BY_MEMBER = "member"
 #: The key of a CLI: ``claude``, ``codex``, ``custom:<name>``. The same shape
-#: as the CHECK of migration 686.
+#: as the CHECK of migration 687.
 AGENT_KEY_PATTERN = r"^[a-z0-9][a-z0-9:_.-]{0,63}$"
 #: The most orders of one task in one read, newest first.
 STARTS_READ_MAX = 50

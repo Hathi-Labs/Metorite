@@ -546,7 +546,7 @@ def test_the_notice_table_is_tenant_scoped() -> None:
 
 
 def test_the_start_order_table_is_tenant_scoped() -> None:
-    """FORGE-3 (task 5956, ``metorite_forge.md`` §4.4, migration 686).
+    """FORGE-3 (task 5956, ``metorite_forge.md`` §4.4, migration 687).
     ``pm_agent_run_starts`` holds the start orders of the agent runs of one
     organization. It must never be exempt, and the committed policy phase
     must carry it (R5). Mutation: remove the table from ``generated/04``, and

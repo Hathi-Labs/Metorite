@@ -1,5 +1,5 @@
 -- ============================================================================
--- 686_pm_agent_run_starts.sql — the start order of Metorite Forge (FORGE-3).
+-- 687_pm_agent_run_starts.sql — the start order of Metorite Forge (FORGE-3).
 --
 -- What: one new table, `pm_agent_run_starts`.
 --       * A row is one start order: "start agent X on task Z, at this seat".
