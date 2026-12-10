@@ -37,14 +37,22 @@ guesses. The caller then asks a person and calls again with
 ``date_order="dmy"`` or ``"mdy"``. One stray line never refuses a file: a
 header that is not a real date in the chosen order is body text.
 
-One header style: the first header sets it (brackets or dash, with or without
-seconds, 12 or 24 hour). A header-shaped line in another style is body text.
+One header style: the most common style among the first 200 header-shaped
+lines sets it (brackets or dash, with or without seconds, 12 or 24 hour). A tie
+goes to the style of the first of them. A header-shaped line in another style is body text.
 
-A paste: people copy messages and paste them in a group. A header-shaped line
-that is more than one hour before the newest time so far, when a later header
-within the next 50 header lines returns to that newest time, stays in the body
-of the message before it. ``ParsedExport.pasted_lines`` counts them. When
-nothing returns, the line is real. No text is lost by these rules.
+A paste: people copy messages and paste them in a group. A run of header-shaped
+lines is a paste only when ALL hold: the run is contiguous, it has at most 10
+lines, each line is more than one hour before the newest time so far, and the
+first header after the run is at the newest time or later, or at most 10
+minutes before it. The run then stays in the body of the message before it, and
+``ParsedExport.pasted_lines`` counts its lines. Otherwise every line is a real
+message. No text is lost by these rules.
+
+Text above the first header (and lines of another style above it) is DROPPED:
+it belongs to no message. ``ParsedExport.dropped_lines`` counts its non-blank
+lines, so that the caller can tell a person. It is 0 when ``date_order`` is
+"unknown", because nothing is read then.
 
 System lines: WhatsApp's own text (``Arun created group "Ops: Sales"``) has no
 sender. A short list of its phrases in the part before the first colon marks
@@ -170,6 +178,7 @@ class ParsedExport:
     platform: str  # android | ios | unknown
     messages: tuple[ParsedMessage, ...]
     pasted_lines: int = 0  # header-shaped lines kept as body text (a paste)
+    dropped_lines: int = 0  # non-blank lines above the first header (not read)
 
     @property
     def needs_date_order(self) -> bool:
@@ -275,6 +284,22 @@ def _match_header(text: str, start: int, end: int) -> _Header | None:
 
 def _style_of(h: _Header) -> tuple[str, bool, bool]:
     return (h.style, h.has_sec, bool(h.ampm))
+
+
+_STYLE_SAMPLE = 200
+
+
+def _common_style(headers: list[_Header]) -> tuple[str, bool, bool]:
+    """The most common style in the first 200 headers. A tie goes to the first seen."""
+    counts: dict[tuple[str, bool, bool], int] = {}
+    for h in headers[:_STYLE_SAMPLE]:
+        sig = _style_of(h)
+        counts[sig] = counts.get(sig, 0) + 1
+    best = _style_of(headers[0])
+    for sig, c in counts.items():
+        if c > counts[best]:
+            best = sig
+    return best
 
 
 def _date_in(h: _Header, order: str) -> date | None:
@@ -474,33 +499,49 @@ def _scan_headers(text: str) -> list[_Header]:
 
 
 _PASTE_BACK = timedelta(hours=1)
-_PASTE_LOOKAHEAD = 50
+_PASTE_RETURN = timedelta(minutes=10)
+_PASTE_MAX_RUN = 10
 
 
 def _drop_pastes(
     starts: list[tuple[_Header, int, datetime]],
 ) -> tuple[list[tuple[_Header, int, datetime]], int]:
-    """Keep a pasted header line in the body of the message before it.
+    """Keep a pasted run of header lines in the body of the message before it.
 
-    A line more than an hour before the newest time so far is a paste when a
-    later header, within the next 50 header lines, returns to that newest time.
-    When nothing returns, the line is real and it sets a new newest time. No
-    text is lost: a dropped line stays in the body of the message before it.
+    A run is a paste only when ALL of these hold: it is contiguous, it has at
+    most 10 header lines, each line is more than one hour before the newest
+    time so far, and the first header after the run is at the newest time or
+    later, or at most 10 minutes before it. Otherwise every line is real, and
+    the first line of the run sets a new newest time. The look-ahead is at
+    most 11 lines, so the work stays linear. No text is lost: a dropped line
+    stays in the body of the message before it.
     """
     kept: list[tuple[_Header, int, datetime]] = []
     pasted = 0
     newest: datetime | None = None
-    for i, item in enumerate(starts):
+    i, n = 0, len(starts)
+    while i < n:
+        item = starts[i]
         t = item[2]
-        if newest is not None and t < newest - _PASTE_BACK:
-            ahead = starts[i + 1 : i + 1 + _PASTE_LOOKAHEAD]
-            if kept and any(a[2] >= newest for a in ahead):
-                pasted += 1
+        if newest is not None and t < newest - _PASTE_BACK and kept:
+            run = 1
+            while (
+                run <= _PASTE_MAX_RUN and i + run < n and starts[i + run][2] < newest - _PASTE_BACK
+            ):
+                run += 1
+            if (
+                run <= _PASTE_MAX_RUN
+                and i + run < n
+                and starts[i + run][2] >= newest - _PASTE_RETURN
+            ):
+                pasted += run
+                i += run
                 continue
             newest = t
         elif newest is None or t > newest:
             newest = t
         kept.append(item)
+        i += 1
     return kept, pasted
 
 
@@ -520,10 +561,10 @@ def parse_chat_text(
     text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
 
     headers = _scan_headers(text)
-    # One header style for the file: the first header sets it. A header-shaped
+    # One header style for the file: the most common one in the first 200 headers. A header-shaped
     # line in another style is body text.
     if headers:
-        sig = _style_of(headers[0])
+        sig = _common_style(headers)
         headers = [h for h in headers if _style_of(h) == sig]
 
     order = date_order or _infer_order(headers)
@@ -540,6 +581,10 @@ def parse_chat_text(
         if utc is not None:
             starts.append((h, hour or 0, utc))
     starts, pasted = _drop_pastes(starts)
+    dropped = 0
+    if starts:
+        above = text[: starts[0][0].line_start]
+        dropped = sum(1 for ln in above.split("\n") if ln.strip(_MARKS + " \t"))
     raw: list[tuple[datetime, str]] = []
     for i, (h, _hour, utc) in enumerate(starts):
         stop = starts[i + 1][0].line_start - 1 if i + 1 < len(starts) else len(text)
@@ -596,7 +641,7 @@ def parse_chat_text(
                 media_name=msg.media_name,
             )
         out.append(msg)
-    return ParsedExport(order, platform, tuple(out), pasted)
+    return ParsedExport(order, platform, tuple(out), pasted, dropped)
 
 
 def _read_capped(fp: io.BufferedIOBase | zipfile.ZipExtFile) -> bytes:

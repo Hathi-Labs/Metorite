@@ -635,3 +635,67 @@ def test_person_named_ops_sales_stays_a_person():
     assert (m.kind, m.sender, m.body) == ("text", "Ops", "Sales: hello")
     n = parse("13/10/26, 9:00 am - Left Bank: hi\n").messages[0]
     assert (n.kind, n.sender) == ("text", "Left Bank")
+
+
+# ---- review round 2: common style, strict paste run, dropped lines ----
+
+
+def test_top_of_file_paste_does_not_set_the_style_ios():
+    text = (
+        "[13/10/26, 4:12 PM] Pasted: x\n"
+        "[13/10/26, 4:12:03 PM] Arun Rao: a\n"
+        "[13/10/26, 4:13:03 PM] Bala Iyer: b\n"
+    )
+    r = parse(text)
+    assert r.platform == "ios"
+    assert [m.body for m in r.messages] == ["a", "b"]
+    assert (r.dropped_lines, r.pasted_lines) == (1, 0)
+
+
+def test_top_of_file_paste_does_not_set_the_style_android():
+    text = "13/10/26, 4:12 pm - Pasted: x\n13/10/26, 16:12 - A: a\n13/10/26, 16:13 - B: b\n"
+    r = parse(text)
+    assert [m.body for m in r.messages] == ["a", "b"]
+    assert r.dropped_lines == 1
+
+
+def test_style_tie_goes_to_the_first_line():
+    r = parse("[13/10/26, 4:12:03 PM] A: a\n13/10/26, 16:13 - B: b\n")
+    assert r.platform == "ios"
+    assert [m.body for m in r.messages] == ["a\n13/10/26, 16:13 - B: b"]
+
+
+def _run(n, first="13/10/26, 10:00 - A: m1", day="01/10/26", after="13/10/26, 10:05 - B: m2"):
+    lines = [first] + [f"{day}, 09:{i:02d} - A: p{i}" for i in range(n)] + [after]
+    return parse("\n".join(lines) + "\n")
+
+
+def test_a_run_of_10_old_lines_that_returns_is_a_paste():
+    r = _run(10)
+    assert (len(r.messages), r.pasted_lines) == (2, 10)
+    assert r.messages[1].body == "m2"
+
+
+def test_a_run_of_11_old_lines_is_all_real():
+    r = _run(11)
+    assert (len(r.messages), r.pasted_lines) == (13, 0)
+
+
+def test_a_real_jump_back_of_two_hours_with_20_messages_is_all_real():
+    lines = ["13/10/26, 10:00 - A: m0"] + [f"13/10/26, 08:{i:02d} - B: n{i}" for i in range(20)]
+    r = parse("\n".join(lines) + "\n")
+    assert (len(r.messages), r.pasted_lines) == (21, 0)
+    assert [m.body for m in r.messages[1:4]] == ["n0", "n1", "n2"]
+
+
+def test_a_short_jump_back_that_does_not_return_is_real():
+    lines = ["13/10/26, 10:00 - A: m0"] + [f"13/10/26, 08:0{i} - B: n{i}" for i in range(6)]
+    r = parse("\n".join(lines) + "\n")
+    assert (len(r.messages), r.pasted_lines) == (7, 0)
+
+
+def test_dropped_lines_counts_text_above_the_first_header():
+    r = parse("hello\n\nworld\n13/10/26, 9:00 am - A: x\n")
+    assert (len(r.messages), r.dropped_lines) == (1, 2)
+    assert parse("13/10/26, 9:00 am - A: x\n").dropped_lines == 0
+    assert parse("hello\n05/01/26, 9:00 am - A: x\n").messages == ()
