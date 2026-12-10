@@ -7,12 +7,15 @@
  *       data={rows}
  *     />
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactElement, ReactNode } from "react";
+import type * as React from "react";
 
+import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import type { Row } from "@/lib/studio/dataDoor";
+import { mainFrame } from "@/lib/studio/frameFact";
 
 import { cx } from "./cx";
 import { kitItems, kitProps } from "./kitProps";
@@ -48,6 +51,8 @@ export interface DataTableColumn {
   minWidth?: number | string;
   /** One line with an ellipsis, and the whole text in a tooltip. The widest it grows is `width` (default 20rem). */
   truncate?: boolean;
+  /** `end` keeps the column at the right edge of a wide table. A column named `actions`, or headed "Action(s)", is pinned by itself. */
+  pin?: "end";
   /** No wrap. Ids, dates, numbers and money never wrap by themselves, so this is for the rest. */
   nowrap?: boolean;
 }
@@ -57,7 +62,11 @@ export interface DataTableProps {
   data: Row[];
   /** Rows on a page. Default 10. */
   pageSize?: number;
-  /** The filter box. On by default. */
+  /**
+   * The table's own filter box. OFF by default (task 5761). A screen has a FilterBar search in most views, and a
+   * second "Filter rows" box beside it confuses the member. Set `filterable` for a table with no FilterBar.
+   * A `searchPlaceholder` or `searchable` turns the box on too, so those props are never dead.
+   */
   filterable?: boolean;
   /** The words in the empty filter box. */
   searchPlaceholder?: string;
@@ -78,7 +87,7 @@ const DATA_TABLE: PartSpec = {
 };
 
 const COLUMN: ItemSpec = {
-  known: ["key", "accessorKey", "header", "label", "title", "field", "cell", "sortable", "align", "width", "minWidth", "truncate", "nowrap", "id"],
+  known: ["key", "accessorKey", "header", "label", "title", "field", "cell", "sortable", "align", "width", "minWidth", "truncate", "nowrap", "pin", "id"],
   aliases: { accessor: "key", dataKey: "key", Header: "header", Cell: "cell", render: "cell", enableSorting: "sortable", size: "width", minSize: "minWidth" },
   hint: "Use {key, header, cell?, align?, width?, minWidth?, truncate?}.",
 };
@@ -108,16 +117,56 @@ function label(value: object): string {
   return JSON.stringify(value);
 }
 
+/**
+ * The column that stays at the right edge. Only the LAST column, and only when it says it is the action column:
+ * `pin: "end"`, a key `actions`, or a header "Action" or "Actions". A leading column with no header (an avatar, a
+ * status dot) is never pinned.
+ */
+export function isActionColumn(c: DataTableColumn, index: number, count: number): boolean {
+  if (index !== count - 1) return false;
+  if (c.pin === "end") return true;
+  const head = (c.header ?? c.label ?? c.title)?.trim();
+  return /^actions?$/i.test(keyOf(c)) || /^actions?$/i.test(head ?? "");
+}
+// `group-hover` follows the tint of the row, so a hovered row has no pale patch at its pinned cell.
+const STICKY_ACTION = "sticky right-0 z-20 bg-background group-hover/row:bg-secondary";
+
 const px = (v: number | string | undefined): string | undefined => (typeof v === "number" ? `${v}px` : v);
 
+/** True while the box has columns past its right edge. The edge fade and the cue read it. */
+function useMoreRight(): [React.RefObject<HTMLDivElement | null>, boolean] {
+  const box = useRef<HTMLDivElement | null>(null);
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const el = box.current?.querySelector<HTMLElement>(".overflow-x-auto");
+    if (!el) return;
+    const read = () => setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    read();
+    el.addEventListener("scroll", read, { passive: true });
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(read);
+    ro?.observe(el);
+    const table = el.querySelector("table");
+    if (table) ro?.observe(table);
+    return () => {
+      el.removeEventListener("scroll", read);
+      ro?.disconnect();
+    };
+  });
+  return [box, more];
+}
+
 export function DataTable(raw: DataTableProps): ReactElement {
-  const { columns: columnsIn, data: dataIn, pageSize = 10, filterable = true, searchPlaceholder = "Filter rows", emptyText = "No rows to show.", onRowClick, className } =
+  const { columns: columnsIn, data: dataIn, pageSize = 10, filterable: filterableIn, searchPlaceholder: placeholderIn, emptyText = "No rows to show.", onRowClick, className } =
     kitProps("DataTable", raw, DATA_TABLE);
+  // The box is opt-in (task 5761). A live screen of an org off the code-first fact keeps main's default, a box on.
+  const filterable = filterableIn ?? (placeholderIn !== undefined || mainFrame());
+  const searchPlaceholder = placeholderIn ?? "Filter rows";
   const columns = kitItems<DataTableColumn>("DataTable", columnsIn, COLUMN);
   const data = Array.isArray(dataIn) ? dataIn : [];
   const [sort, setSort] = useState<SortState | null>(null);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
+  const [box, moreRight] = useMoreRight();
 
   const keys = columns.map(keyOf).filter(Boolean);
   const kinds = columns.map((c) => cellKind(data.map((r) => (keyOf(c) ? r[keyOf(c)] : undefined))));
@@ -129,10 +178,11 @@ export function DataTable(raw: DataTableProps): ReactElement {
   const from = rows.length === 0 ? 0 : at * pageSize + 1;
 
   return (
-    <div className={cx("flex flex-col gap-3", className)}>
+    <div className={cx("flex w-full min-w-0 max-w-full flex-col gap-3", className)}>
       {filterable ? (
         <Input
           icon="Search"
+          data-cc-search=""
           inputSize="sm"
           aria-label="Filter rows"
           placeholder={searchPlaceholder}
@@ -144,7 +194,13 @@ export function DataTable(raw: DataTableProps): ReactElement {
           className="w-full sm:w-64"
         />
       ) : null}
-      <div className="rounded-lg border border-border">
+      {/* The table scrolls inside this box, so a wide table never pushes the page or hides its last column. */}
+      <div ref={box} data-table-box="" className="relative min-w-0 max-w-full overflow-hidden rounded-lg border border-border">
+        {moreRight ? (
+          <div aria-hidden data-table-more="" className="pointer-events-none absolute inset-y-0 right-0 z-10 flex w-10 items-center justify-end bg-gradient-to-l from-background to-transparent pr-1 text-muted-foreground">
+            <Icon name="ChevronRight" size={14} />
+          </div>
+        ) : null}
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
@@ -159,7 +215,7 @@ export function DataTable(raw: DataTableProps): ReactElement {
                     key={key || label}
                     aria-sort={active === "asc" ? "ascending" : active === "desc" ? "descending" : undefined}
                     style={widthOf(c)}
-                    className={right ? "text-right" : undefined}
+                    className={cx(right && "text-right", isActionColumn(c, ci, columns.length) && STICKY_ACTION)}
                   >
                     {canSort ? (
                       <Button
@@ -193,7 +249,7 @@ export function DataTable(raw: DataTableProps): ReactElement {
                 <TableRow
                   key={i}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
-                  className={onRowClick ? "cursor-pointer" : undefined}
+                  className={cx("group/row", onRowClick && "cursor-pointer")}
                 >
                   {columns.map((c, ci) => {
                     const key = keyOf(c);
@@ -206,7 +262,7 @@ export function DataTable(raw: DataTableProps): ReactElement {
                       <TableCell
                         key={key || c.header || c.label}
                         style={c.truncate ? { ...widthOf(c), maxWidth: px(c.width) ?? "20rem" } : widthOf(c)}
-                        className={cx(right && "text-right tabular-nums", one && "whitespace-nowrap")}
+                        className={cx(right && "text-right tabular-nums", one && "whitespace-nowrap", isActionColumn(c, ci, columns.length) && STICKY_ACTION)}
                       >
                         {c.truncate ? <OverflowTip>{content}</OverflowTip> : content}
                       </TableCell>

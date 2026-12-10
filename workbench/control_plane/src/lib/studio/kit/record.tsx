@@ -249,10 +249,10 @@ export function FilterBar(raw: FilterBarProps): ReactElement {
   const { search, onSearchChange, searchPlaceholder = "Search", filters = [], onFilterToggle, sort, actions, children, className } = kitProps("FilterBar", raw, FILTER_BAR);
   const sortLabel = sort?.options.find((o) => o.id === sort.value)?.label;
   return (
-    <div className={cx("flex flex-wrap items-center gap-2", className)}>
+    <div data-cc-chrome="" className={cx("flex flex-wrap items-center gap-2", className)}>
       {onSearchChange ? (
         <div className="w-full sm:w-64">
-          <Input icon="Search" value={search ?? ""} placeholder={searchPlaceholder} aria-label={searchPlaceholder} onChange={(e) => onSearchChange(e.target.value)} />
+          <Input icon="Search" data-cc-search="" value={search ?? ""} placeholder={searchPlaceholder} aria-label={searchPlaceholder} onChange={(e) => onSearchChange(e.target.value)} />
         </div>
       ) : null}
       {filters.filter((f) => f.options).map((f) => (

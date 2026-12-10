@@ -58,7 +58,7 @@ import AgentsView from "./components/AgentsView";
 import ApiKeysView from "./components/ApiKeysView";
 import CatalogView from "./components/CatalogView";
 import * as api from "./lib/api";
-import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections } from "./components/ConnectionsView";
+import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections, refreshConnectionsList } from "./components/ConnectionsView";
 import IntegrationsRail from "./components/IntegrationsRail";
 import PluginsView from "./components/PluginsView";
 import SkillsView from "./components/SkillsView";
@@ -290,6 +290,7 @@ function IntegrationsPageInner() {
           rows={list.data ?? null}
           download={linkOn && downloadFlag.data === true}
           onClose={() => setGuide(null)}
+          onPoll={refreshConnectionsList}
           onPaired={() => {
             invalidateConnections();
             if (view !== "connections") router.push(viewHref("connections", {}, catalog));

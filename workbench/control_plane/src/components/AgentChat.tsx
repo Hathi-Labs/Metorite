@@ -177,7 +177,7 @@ import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
 import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, type PersistedMessage } from "@/lib/sessions";
 import { hydrateRows } from "@/lib/chatOrder";
-import { computeContextUsage, activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
+import { computeContextUsage, activeContextSlice, isCompactionCheckpoint, ringContextWindow } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
 import { useAgentEvents } from "@/lib/agentEvents";
 import { buildFrontendToolsAddendum, runFrontendToolEvent } from "@/hooks/useFrontendTool";
@@ -186,6 +186,8 @@ import { missingAgentIntegrations, missingIntegrationsText } from "@/lib/missing
 import { EMPTY_BOX, composerTyped, edited, filled, type ComposerMark } from "@/lib/typedMark";
 import { useSkillOfferOn } from "@/lib/shell/shellPrefs";
 import { offerSolo, promptBefore } from "@/lib/studio/skillOffer";
+import { confirmInTrail } from "@/lib/studio/codingTrail";
+import { CodingTrailContext, useCodingTrail } from "@/lib/studio/codingTrailContext";
 import type { AskOutcome } from "@/lib/shell/assistant";
 import {
   composerControls,
@@ -1142,7 +1144,11 @@ export default function AgentChat({
   );
   // Real per-model context window (dynamically loaded from the gateway via
   // /api/models/all).  Falls back to the static estimate when unknown.
-  const currentModelContextWindow = selectedModel?.contextWindow;
+  // Task 5883: a covered agent fetches no models, so its window comes from
+  // the agent list entry, which the gateway stamps from the AI Router.
+  const currentModelContextWindow = ringContextWindow(
+    modelPlan.covered, coverageEntry?.context_window, selectedModel?.contextWindow,
+  );
   // A covered agent has no chosen model, so the ring estimates on the
   // default window and names no model (WS-45 S3).
   const ringModel = modelPlan.covered ? "auto" : currentModel;
@@ -2806,10 +2812,26 @@ export default function AgentChat({
         onSubmit={answerUserInput}
       />
     );
+  // The approval cards that wait. AgentChat draws them after a turn, or (STU-CHAT, task 5842) the
+  // coding trail of a build turn holds them at its foot (`codingTrail.confirmInTrail`).
+  const confirmCard = (): React.ReactNode => (
+    <RollupCard id={HITL_TARGET} title="Waiting for you" pending>
+    <ConfirmationQueue
+      cards={confirmations.cards}
+      errors={confirmations.errors}
+      onAnswer={answerConfirmation}
+      onSuggest={suggestToComposer}
+      onDraftChange={onCardDraft}
+      carriesEdits={steerOpen}
+      savedEdits={savedFormEdits}
+      onEdits={onFormEdits}
+    />
+    </RollupCard>
+  );
   const renderCardsAt = (slot: string | null): React.ReactNode => {
     const askHere = !!elicitation && elicitationSlot === slot;
     const inputHere = !!userInput && userInputSlot === slot;
-    const confirmHere = hasConfirmations && confirmSlot === slot;
+    const confirmHere = hasConfirmations && confirmSlot === slot && !confirmTrail;
     if (!askHere && !inputHere && !confirmHere) return null;
     // Task 5535: one slot per message (`lib/cardSlots.ts`). A card that
     // waits draws after the newest message. An answered question card stays
@@ -2826,20 +2848,7 @@ export default function AgentChat({
         {askHere && questionCard()}
 
         {inputHere && inputCard()}
-        {confirmHere && (
-          <RollupCard id={HITL_TARGET} title="Waiting for you" pending>
-          <ConfirmationQueue
-            cards={confirmations.cards}
-            errors={confirmations.errors}
-            onAnswer={answerConfirmation}
-            onSuggest={suggestToComposer}
-            onDraftChange={onCardDraft}
-            carriesEdits={steerOpen}
-            savedEdits={savedFormEdits}
-            onEdits={onFormEdits}
-          />
-          </RollupCard>
-        )}
+        {confirmHere && confirmCard()}
 
       </div>
     );
@@ -3067,8 +3076,14 @@ export default function AgentChat({
   // above it (CO-0, owner 2026-11-02). Two equal spaces, one above the
   // greeting and one under the composer, hold it there.
   const emptyHero = !loadingHistory && messages.length === 0 && !compact && !phoneChrome;
+  // STU-CHAT (task 5842): a build thread of a Studio app draws the coding trail (`codingTrail.ts`).
+  const codingTrail = useCodingTrail(sessionId);
+  // Its last turn holds the approval cards that wait, at the foot of its trail. Off the gate, never.
+  const confirmTrail = confirmInTrail(
+    codingTrail, hasConfirmations, visibleMessages.find((m) => m.id === lastShownId) ?? null);
 
   return (
+    <CodingTrailContext.Provider value={codingTrail}>
     <div className="flex h-full bg-background glass:bg-card" {...(DESIGN_REFRESH ? { "data-chat-surface": "" } : {})}>
     <div className="flex flex-col h-full flex-1 min-w-0 bg-background glass:bg-card" {...(DESIGN_REFRESH ? { "data-chat-surface": "" } : {})}>
       {/* Agent header — VS Code-style minimal bar (hidden in compact embeds,
@@ -3270,6 +3285,9 @@ export default function AgentChat({
                   // Task 5553: the answered approval lines draw inside the turn.
                   receipts={msg.role === "assistant" ? receiptsByHome.get(msg.id) : undefined}
                   turnCards={turnCardsOf(msg.id)}
+                  trailWaiting={confirmTrail && msg.id === lastShownId
+                    ? { key: "confirm", node: <div data-chat-ask={HITL_TARGET} className="space-y-2">{confirmCard()}</div> }
+                    : undefined}
                   onUndo={undoReject}
                   onUndoArchive={undoArchive}
                   onRetryMessage={prevUserMsg ? handleRetryMessage : undefined} />}
@@ -3884,5 +3902,6 @@ export default function AgentChat({
       </>
     )}
     </div>
+    </CodingTrailContext.Provider>
   );
 }

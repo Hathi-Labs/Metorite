@@ -75,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
             "unlink",
             "tray",
             "set-installer-sid",
+            "setup-pipe-check",
         ],
     )
     parser.add_argument("folder", nargs="?", help="record-requests: where to write the requests")
@@ -163,8 +164,12 @@ def main(argv: list[str] | None = None) -> int:
         return _link_command(args)
     if args.command == "tray":
         return _tray(args)
-    if args.command == "set-installer-sid":
-        return _set_installer_sid(args)
+    small = {
+        "set-installer-sid": lambda: _set_installer_sid(args),
+        "setup-pipe-check": _setup_pipe_check,
+    }
+    if args.command in small:
+        return small[args.command]()
 
     if args.command == "version":
         print(__version__)
@@ -495,6 +500,10 @@ def _macos_as_root(euid: int | None) -> bool:
     return True
 
 
+#: The exit code of ``apply-macos`` when the person refuses the Keychain.
+MACOS_KEYCHAIN_REFUSED = 3
+
+
 def _apply_macos(
     args: argparse.Namespace, runner: Any = None, opener: Any = None, euid: int | None = None
 ) -> int:
@@ -506,16 +515,26 @@ def _apply_macos(
     line of this program, so no other process sees the setup key in ``ps``."""
     import webbrowser
 
-    from tally_bridge.macos import launchagent
+    from tally_bridge.macos import launchagent, macos_product_name
+    from tally_bridge.protected import ProtectError
 
     if _macos_as_root(euid):
         return 2
     args.macos = True
     # The stores and the setup secret go first: ``serve --macos`` exits when
     # it finds no secret, and the bootstrap starts it at once.
-    settings_store, secrets = _stores(args)
     key = new_token()
-    secrets.set_setup_secret_sha256(token_sha256(key))
+    try:
+        settings_store, secrets = _stores(args)
+        secrets.set_setup_secret_sha256(token_sha256(key))
+    except ProtectError:
+        # The person refused the Keychain prompt. One plain line, no secret.
+        print(
+            f"The Keychain refused the key. Run apply-macos again and allow the "
+            f"{macos_product_name()} Connector.",
+            file=sys.stderr,
+        )
+        return MACOS_KEYCHAIN_REFUSED
     port = settings_store.load().bind_port
     if launchagent.install(runner or launchagent.run) != 0:
         print("The LaunchAgent did not load. Run apply-macos again.", file=sys.stderr)
@@ -610,6 +629,24 @@ def _tray(args: argparse.Namespace) -> int:  # pragma: no cover - Windows
         "WebView2 is not on this PC, so the setup page opens in the browser"
     )
     return run_tray(stores.status_path(), launch, getattr(args, "open_url", None))
+
+
+def _setup_pipe_check(request: Any = None) -> int:
+    """CONN-7i: ask the setup pipe of the installed service for a setup key,
+    the way the tray does, and say only whether it worked. The installer
+    smoke test runs it. It never prints the address or the key."""
+    try:
+        if request is None:
+            from tally_bridge.tray.app import request_setup_key as request
+        answer = request()
+    except Exception as exc:
+        print(f"The setup pipe check failed ({type(exc).__name__}).")
+        return 1
+    if answer is None:
+        print("The setup pipe check failed (NoAnswer).")
+        return 1
+    print("PIPE OK")
+    return 0
 
 
 #: CONN-7h: the words of ``set-installer-sid``.

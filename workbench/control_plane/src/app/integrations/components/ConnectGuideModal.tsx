@@ -13,6 +13,8 @@
  * The words and the rules are in `lib/connectGuide.ts`.
  */
 
+import { useEffect, useRef, useState } from "react";
+
 import Button from "@/components/ui/Button";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
 import { useToast } from "@/components/ui/Toast";
@@ -24,7 +26,9 @@ import {
   guideDescription,
   guideSteps,
   guideTitle,
+  lineWaits,
   liveLine,
+  startLivePoll,
   stepLead,
   troubleItems,
   type GuideKind,
@@ -103,12 +107,52 @@ export function GuideTrouble({ kind }: { kind: GuideKind }) {
   );
 }
 
+/**
+ * The line of the done step. While it waits for the first poll, it re-reads the
+ * connection list on an interval (task 5868). The dialog draws it only on the
+ * done step, so it polls nowhere else. It stops when the line settles, at the
+ * deadline and on unmount, which a close of the dialog causes.
+ */
+function GuideLiveLine({
+  kind,
+  machine,
+  name,
+  priorStamp,
+  rows,
+  onPoll,
+}: {
+  kind: GuideKind;
+  machine: string;
+  name: string;
+  priorStamp: string | null;
+  rows: readonly Connection[] | null;
+  onPoll: () => void;
+}) {
+  // The clock moves with each poll, so the render stays pure.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const line = liveLine(kind, machine, name, rows, nowMs, priorStamp);
+  const waits = lineWaits(line, machine);
+  const poll = useRef(onPoll);
+  useEffect(() => {
+    poll.current = onPoll;
+  });
+  useEffect(() => {
+    if (!waits) return;
+    return startLivePoll(() => {
+      setNowMs(Date.now());
+      poll.current();
+    });
+  }, [waits]);
+  return <>{line}</>;
+}
+
 export default function ConnectGuideModal({
   kind,
   rows,
   download = false,
   onClose,
   onPaired,
+  onPoll,
 }: {
   kind: GuideKind;
   /** The connection rows. The live line after the approval reads them. Null: the read failed. */
@@ -117,6 +161,8 @@ export default function ConnectGuideModal({
   download?: boolean;
   onClose: () => void;
   onPaired: () => void;
+  /** Re-read the connection list: the page passes `invalidateConnections`. */
+  onPoll: () => void;
 }) {
   const toast = useToast();
   const downloadHref = download ? downloadUrl() : null;
@@ -136,7 +182,9 @@ export default function ConnectGuideModal({
       size="lg"
       intro={<GuideSteps kind={kind} downloadHref={downloadHref} onCopy={copy} />}
       outro={<GuideTrouble kind={kind} />}
-      doneLine={({ machine, name, approvedAtMs }) => liveLine(kind, machine, name, rows, Date.now(), approvedAtMs)}
+      doneLine={({ machine, name, priorStamp }) => (
+        <GuideLiveLine kind={kind} machine={machine} name={name} priorStamp={priorStamp} rows={rows} onPoll={onPoll} />
+      )}
       onClose={onClose}
       onPaired={onPaired}
     />

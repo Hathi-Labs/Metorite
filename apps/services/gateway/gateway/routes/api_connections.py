@@ -148,6 +148,11 @@ WRITES_OFF = "writes_off"
 #: The one answer of a name that the caller may not see.
 NOT_FOUND = "Not Found"
 
+#: SBX-2d (``agent_sandbox.md`` §12.2, decision 4): the refusal of a ``total``
+#: or a ``summary`` walk that a sandbox door call asks for. One door call
+#: could cost many upstream calls and up to ``WALK_SECONDS``.
+SANDBOX_NO_WALK = "sandbox_walk_refused"
+
 #: The most ops that one find answers. A find with no words lists each op, so
 #: the chat can see each op of a template. So this is above the op count of
 #: each T1 template, and above ``template.MAX_ORG_OPS`` (50) of an org
@@ -1248,8 +1253,21 @@ async def read_operation(
     request: Request,
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> dict[str, Any]:
-    """Run one class A op (§2.3). With ``total``, the gateway total."""
-    return await read_for(user, name, lambda: _body(request))
+    """Run one class A op (§2.3). With ``total``, the gateway total.
+
+    SBX-2d (decision 4): a sandbox door call (``user.sandbox``) gets 403
+    :data:`SANDBOX_NO_WALK` for ``total`` or ``summary``. The check runs
+    after the grant and the row, so a refused name stays the one 404, and
+    before the spend, so a refused walk costs no budget. A door call spends
+    the same member limiter and daily budget as chat (decision 7)."""
+
+    async def body_of() -> CallIn:
+        body = await _body(request)
+        if user.sandbox is not None and (body.total or body.summary is not None):
+            raise _refused(403, SANDBOX_NO_WALK)
+        return body
+
+    return await read_for(user, name, body_of)
 
 
 @router.post("/{name}/write")

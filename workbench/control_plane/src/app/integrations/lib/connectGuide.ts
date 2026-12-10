@@ -243,6 +243,43 @@ export function troubleItems(kind: GuideKind): TroubleItem[] {
 
 // ── The live line after the approval ───────────────────────────────────────
 
+/** The line while the program has not yet polled. */
+export function waitingLine(machine: string): string {
+  return `Waiting for ${machine || "the computer"} to confirm…`;
+}
+
+/** True when the line still waits. Connected and "Connect this computer again." do not. */
+export function lineWaits(line: string, machine: string): boolean {
+  return line === waitingLine(machine);
+}
+
+/** How often the done step re-reads the connection list while its line waits (task 5868). */
+export const LIVE_POLL_MS = 3_000;
+/** How long the done step re-reads. After it, the line stays as it is. */
+export const LIVE_POLL_DEADLINE_MS = 120_000;
+
+/**
+ * Re-read the list on an interval, and stop at the deadline (task 5868).
+ *
+ * The page reads the list at the approval, which is before the first poll of
+ * the program, and `useCachedResource` has no interval. The caller starts this
+ * while the line waits. It calls the returned function when the line settles,
+ * when the dialog closes or on unmount. It reads through the cache seam that
+ * the caller passes (`invalidateConnections`), so there is no second fetch path.
+ */
+export function startLivePoll(
+  reread: () => void,
+  everyMs = LIVE_POLL_MS,
+  deadlineMs = LIVE_POLL_DEADLINE_MS,
+): () => void {
+  const every = setInterval(reread, everyMs);
+  const deadline = setTimeout(() => clearInterval(every), deadlineMs);
+  return () => {
+    clearInterval(every);
+    clearTimeout(deadline);
+  };
+}
+
 /**
  * The line after the approval, from the row of the connections read.
  *
@@ -250,9 +287,12 @@ export function troubleItems(kind: GuideKind): TroubleItem[] {
  * waits for the customer, the line says so. A `connected` row with no error
  * and a poll time means that the program polled with its source up. So does a
  * `needs_reconnect` row with `link_first_poll_at` (LCJ-1b). The list chip of
- * that row still reads "Needs reconnect" until a run read saves it. A row
- * older than the approval (`approvedAtMs`) is a past pairing, so the line
- * waits. Any other state takes the line of the connection list
+ * that row still reads "Needs reconnect" until a run read saves it. A re-pair
+ * keeps the name, so the old row must not read Connected. `priorStamp` is the
+ * `notice_accepted_at` of the row of that name before the approval, or null for
+ * a first pair. The row is this pairing when its stamp is a valid date that
+ * differs from `priorStamp`. The server wrote that stamp, and no client clock
+ * is read (LCJ-1c). Leave `priorStamp` out to skip the check. Any other state takes the line of the connection list
  * (`linkStateLine`). With Tally closed at the first poll, the line waits.
  */
 export function liveLine(
@@ -261,15 +301,15 @@ export function liveLine(
   name: string,
   rows: readonly Connection[] | null,
   nowMs = Date.now(),
-  approvedAtMs?: number,
+  priorStamp?: string | null,
 ): string {
-  const waiting = `Waiting for ${machine || "the computer"} to confirm…`;
+  const waiting = waitingLine(machine);
   const row = (rows ?? []).find((r) => isLinkRow(r) && r.detail?.name === name);
   if (!row) return waiting;
-  // A re-pair keeps the name. A row older than this approval is the old pairing.
-  if (approvedAtMs !== undefined) {
-    const stamp = Date.parse(String(row.detail?.notice_accepted_at ?? ""));
-    if (Number.isNaN(stamp) || stamp < approvedAtMs) return waiting;
+  // A re-pair keeps the name. A row with the stamp of before the approval is the old pairing.
+  if (priorStamp !== undefined) {
+    const stamp = String(row.detail?.notice_accepted_at ?? "");
+    if (Number.isNaN(Date.parse(stamp)) || stamp === priorStamp) return waiting;
   }
   const connectedLine = kind === BC_KIND ? "Connected. Business Central answers." : "Connected. TallyPrime is open.";
   // LCJ-1b: a row that is still `needs_reconnect` in the store, with a first poll

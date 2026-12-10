@@ -4,7 +4,7 @@
 
 **Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). Updated 2026-12-04 (task 5120: the Claude Code command uses `--scope project` and a name for each organization, §17.1). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
 
-**MCP-G28b (task 2541) is BUILT 2026-12-09 and not merged (branch `mcp-g28b-batch`). It needs no flag.** The owner approved the six decisions of the batch path on 2026-12-09 (answer `1249b59e`). `update_tasks` now sends its whole call as one signed write to `POST /projects/tasks/batch`, and an item changes only the seven plain fields (§9.2). The fence is `tests/unit/test_mcp_batch_path_r8.py`.
+**PR 4142 (`fe25b5aad0`) merged MCP-G28b (task 2541) on 2026-12-09. It needs no flag.** The owner approved the six decisions of the batch path on 2026-12-09 (answer `1249b59e`). `update_tasks` now sends its whole call as one signed write to `POST /projects/tasks/batch`, and an item changes only the seven plain fields (§9.2). The fence is `tests/unit/test_mcp_batch_path_r8.py`. PR 4181 keeps the SW-16b write fence on this path, and task 5872 adds the EOS-4 edit notice.
 
 **MCP-G24c (task 2861) is BUILT 2026-12-09 and not merged (branch `mcp-g24c-one-manifest-mt-16bfad03`). It needs no flag.** The Projects chat manifest and the door table are one tuple in `acb_common/app_manifests/projects.py`, and the exception of D208.2 has ended (§19.16).
 
