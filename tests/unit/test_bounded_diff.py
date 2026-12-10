@@ -169,6 +169,9 @@ def _edit_pairs() -> list[tuple[list[str], list[str]]]:
     base = [x for i in range(300) for x in (f"def f{i}(x):", f"    return x + {i}", "")]
     out = [
         ([], ["a", "b"]),
+        ([], ["a"]),
+        (["a", "b"], []),
+        ([], base),
         (["a"], []),
         (["a", "b", "c"], ["a", "B", "c"]),
         (["a", "b"], ["x", "a", "b"]),

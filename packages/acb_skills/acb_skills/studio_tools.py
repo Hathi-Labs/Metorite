@@ -88,6 +88,13 @@ from urllib.parse import quote
 import httpx
 from acb_common import studio_expr, studio_fields, studio_rules
 from acb_common.app_manifests import door_op
+from acb_common.bounded_diff import (
+    Budget,
+    TooFar,
+    bounded_unified_diff,
+    count_words,
+    unified_or_summary,
+)
 from acb_common.card_body import (
     CARD_CLIP,
     CUT_MARK,
@@ -11459,8 +11466,6 @@ def _card_code(before: dict[str, str], after: dict[str, str],
     :data:`MAX_CARD_WRITE_LINES` lines of the new text, and for a delete
     nothing. At most :data:`MAX_FILE_DIFF_LINES` lines in all, with a last
     line that counts the rest. Each code row follows the row of its path."""
-    from acb_common.bounded_diff import Budget, TooFar, bounded_unified_diff, count_words
-
     out: list[tuple[str, str]] = []
     budget = Budget()  # task 5988: one ceiling for the whole card
     left = MAX_FILE_DIFF_LINES
@@ -11498,8 +11503,6 @@ def _file_diff(before: dict[str, str], after: dict[str, str],
     """The diff of the changed files, at most :data:`MAX_FILE_DIFF_LINES`
     lines with the last line that counts the rest. Each line is cut. It never
     holds a whole file of more than the room."""
-    from acb_common.bounded_diff import Budget, unified_or_summary
-
     lines: list[str] = []
     budget = Budget()  # task 5988: one ceiling for the whole save
     for row in rows:

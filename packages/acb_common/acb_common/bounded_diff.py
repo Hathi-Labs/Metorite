@@ -138,6 +138,19 @@ def bounded_unified_diff(
     The work of both tries is charged to *budget*."""
     if old == new:
         return []
+    if not old or not new:  # a new or an emptied file: no matching, so no budget
+        lines = new if not old else old
+        sign = "+" if not old else "-"
+        count = len(lines)
+        span = f"-0,0 +1,{count}" if not old else f"-1,{count} +0,0"
+        if count == 1:
+            span = span.replace(",1", "")
+        return [
+            f"--- {fromfile}",
+            f"+++ {tofile}",
+            f"@@ {span} @@",
+            *(sign + line for line in lines),
+        ]
     room = min(FULL_TRY, budget.limit - budget.spent)
     attempt = Budget(max(room, 0))
     try:
