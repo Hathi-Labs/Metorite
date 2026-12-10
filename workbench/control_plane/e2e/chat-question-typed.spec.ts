@@ -338,9 +338,9 @@ test.describe("words typed while a question card waits never sit unread", () => 
       await expect(card.getByRole("button", { name: "Submit", exact: true })).toHaveCount(0);
       // The bar shows only for a card out of view.
       await expect(page.locator("[data-ask-pin]")).toHaveCount(0);
-      // CAPTURE_5888=<dir> writes the owner's preview: the waiting card and
+      // CAPTURE_DIR=<dir> writes the owner's preview: the waiting card and
       // the box in each context, light and dark at 390 px too.
-      const out = process.env.CAPTURE_5888;
+      const out = process.env.CAPTURE_DIR;
       if (out) {
         const light = CONTEXTS.find((c) => c.name === "light-1440")!;
         const shots = [...CONTEXTS.filter((c) => ["dark-1440", "light-1440", "compact-1440", "accent-violet-1440", "mobile-390"].includes(c.name)),
