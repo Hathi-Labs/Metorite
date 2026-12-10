@@ -289,6 +289,8 @@ def test_studio_plan_imports_no_db_or_store_module() -> None:
     # approval record of a plan, which ``studio_plan`` calls after "approved".
     record = {"_plan_redis", "_record_plan", "_approved_plan", "_withdraw_plan",
               "_delete_record",
+              # The approval of a publish card (the code-first flow), through the same wrapper.
+              "_record_publish", "_approved_publish", "_drop_publish",
                   "_move_plan"}  # STU-FIX: moves the approval record
     top: list[ast.AST] = []
     for fn_node in [n for n in ast.walk(tree)

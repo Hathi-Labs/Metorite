@@ -2759,9 +2759,13 @@ async def test_the_plan_card_carries_its_sections_only_on_the_code_first_flag(gw
     assert off["decision"] == "approved"
     assert "plan" not in card.shown[-1], card.shown[-1]
     monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
-    on = await st.studio_plan(_visit(name="Install visits 2"))
+    # Another app: on the flag, a plan that the member approved already shows no second card.
+    on = await st.studio_plan(_visit("visits-2", name="Install visits 2"))
     assert on["decision"] == "approved"
     plan = card.shown[-1]["plan"]
     assert plan["name"] == "Install visits 2"
     assert plan["parts"] == st.parts_count(_visit()) and plan["tables"] == st.structure_line(_visit())
-    assert card.shown[-1]["context"] == card.shown[-2]["context"].replace("Install visits", "Install visits 2")
+    # The text is the text of before, but for its last line: on the flag the plan publishes nothing.
+    text = card.shown[-2]["context"].replace("Install visits", "Install visits 2")
+    assert card.shown[-1]["context"] == text.replace(st.PLAN_APPROVE_CLEAR, st.PLAN_APPROVE_FIRST)
+    assert plan["approve"] == "Approve starts the build. Nothing goes live: you approve the publish later, on its own card."

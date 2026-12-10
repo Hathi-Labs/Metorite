@@ -86,7 +86,7 @@ def test_the_card_call_builds_the_plan_only_on_the_code_first_flag() -> None:
     import inspect
 
     src = inspect.getsource(st.studio_plan)
-    assert "if _code_first():" in src and 'sections["plan"] = plan_card_data(' in src
+    assert "first = _code_first()" in src and "    if first:\n        sections[\"plan\"] = plan_card_data(" in src
     assert "**sections)" in src and "plan=plan" not in src
 
 

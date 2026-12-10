@@ -1200,9 +1200,67 @@ _STUDIO_CODE_FIRST_INTERVIEW = """  states. Ask at most five questions before th
   each. Never repeat that round. A later choice that the plan did not settle goes
   on one new question card with a recommended option.
 """
-if _STUDIO_RULES.count(_STUDIO_INTERVIEW_RULES) != 1:  # pragma: no cover - a guard on the text
-    raise RuntimeError("the interview of _STUDIO_RULES moved")
-_STUDIO_FIRST_RULES = _STUDIO_RULES.replace(_STUDIO_INTERVIEW_RULES, _STUDIO_CODE_FIRST_INTERVIEW)
+#: The plan and the publish of the core rules for an org on ``STUDIO_CODE_FIRST_ORGS``: the plan
+#: card shows once, for a new app, and each publish shows its own card (``studio_publish_card``).
+#: Each pair is the text of :data:`_STUDIO_RULES` and the text that takes its place.
+_STUDIO_CODE_FIRST_SWAPS: tuple[tuple[str, str], ...] = (
+    (_STUDIO_INTERVIEW_RULES, _STUDIO_CODE_FIRST_INTERVIEW),
+    ("""- THE PLAN CARD. When the manifest is valid, call studio_plan once. It shows
+  one card with the objects, views, workflows, skill, connections and actions.
+""", """- THE PLAN CARD, FOR A NEW APP ONLY. When the manifest of a new app is valid, call
+  studio_plan once, before the build. It shows one card with the objects, views,
+  workflows, skill, connections and actions. Approve starts the build and publishes
+  nothing. Never show it again, and never for an app that is live.
+"""),
+    ("""- studio_publish makes the stored draft live: its objects become tables. Call
+  it only after the member approved the plan card of this same manifest, and
+  after studio_save stored it. A manifest that changed after the plan card
+  needs a new plan card. In a clear chat, a save and a publish show no card,
+  because the plan card was the approval. In a chat that read outside mail,
+  each shows one card first.
+""", """- PUBLISH LAST, AND ASK ONCE. Finish ALL the edits, save them and check them. Then
+  call studio_publish once. It shows the member one card with what changed since the
+  live version, waits, and makes the draft live: its objects become tables. Do not
+  ask for the publish in words, and show no plan card before it. A change after the
+  card needs a new card, so make no edit between. A save shows no card. In a chat
+  that read outside mail, studio_save shows one card first.
+- For "approved", the app is live. For "revised", the member wrote in the chat: do
+  what the message asks, check it, then call studio_publish again. For "stopped",
+  nothing was published: say so, and publish only when the member asks.
+"""),
+    ("""  Fix the manifest with studio_patch, save it, show the plan card again with
+  studio_plan, then publish. When a save or a publish may have worked, call
+  the same tool once more with the same values.
+""", """  Fix the manifest with studio_patch, save it, then publish again. When a save or
+  a publish may have worked, call the same tool once more with the same values.
+"""),
+    ("""- ONE ID, ONE CARD. A draft that no one published keeps its manifest id. studio_save sets it, so
+  you need not copy it. Never change an id to fix an error. A save that kept the id keeps the
+  approved plan. Call studio_plan once for each app, and never plan again for an id change.
+""", """- ONE ID. A draft that no one published keeps its manifest id. studio_save sets it, so
+  you need not copy it. Never change an id to fix an error.
+"""),
+    ("""- When the member stops or revises a plan card, an older approval of that app
+  is gone. Show a new plan card before you publish. When a save or a publish
+  says that the draft changed, read the result of the other save, and save or
+  plan again.
+""", """- When a save or a publish says that the draft changed, read the result of the
+  other save. Then save, or publish, again.
+"""),
+)
+
+
+def _swapped(text: str, swaps: tuple[tuple[str, str], ...]) -> str:
+    """*text* with each pair of *swaps* in place. Each first text must occur once, so an edit of
+    the rules of before can never leave a rule of both flows in one block."""
+    for before, after in swaps:
+        if text.count(before) != 1:  # pragma: no cover - a guard on the text
+            raise RuntimeError(f"a rule of _STUDIO_RULES moved: {before[:60]}")
+        text = text.replace(before, after)
+    return text
+
+
+_STUDIO_FIRST_RULES = _swapped(_STUDIO_RULES, _STUDIO_CODE_FIRST_SWAPS)
 
 _STUDIO_MORE_RULES = """STUDIO SKILL, RECORD AND WORKFLOW TOOLS. You hold more tools of AI Studio. Use them yourself.
 - DELETE AN APP. studio_delete_package deletes an app for good: its tables,
@@ -1525,12 +1583,13 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - ORDER. 1 Keep the interview first: group 2 to 4 questions on one card, each
   with a recommended option (set its recommended flag; never write
   "(Recommended)" in a label). 2 Draft the manifest with the objects and the code
-  view, then save it: the draft gets its package id. 3 Show the plan card once,
-  with the package id and one piece {need, source "custom", kind "screen", gap}.
-  A manifest change after it needs a new card. 4 Save
+  view, then save it: the draft gets its package id. 3 For a NEW app, show the
+  plan card once, with the package id and one piece {need, source "custom", kind
+  "screen", gap}. An app that is live needs none. 4 Save
   the screen. 5 Check it, fix each error with a patch, and check again. Say done
   only when the answer is ok. Never say built, live or published before ok:
-  ok means the screen drew with data and threw no error.
+  ok means the screen drew with data and threw no error. 6 Publish last, once all
+  the edits are done. The publish shows the member its own card.
 - ASK, NEVER GUESS. When a build step needs a product choice that the plan did
   not settle (a field, a rule, who sees what, a calculation), ask it on a
   question card with a recommended option. Group open choices on one card. Never
@@ -1632,9 +1691,8 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   compiles and runs each saved screen. Never say that a screen works unless its
   answer is ok. For unchecked, ask the member to open the app in Studio. For
   errors, fix and check again. With 0 rounds left, tell the member the errors.
-- Before a publish of a draft with files, show the plan card again with the
-  package id. The card names each file. Publish only after the member approves
-  it.
+- ASK ONCE TO PUBLISH. Show no plan card before a publish, and none for an update.
+  The publish card says what changed, and it waits. Make no edit after it.
 - Never name a tool to the member. Say what it does in product words.
 """
 
