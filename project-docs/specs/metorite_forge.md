@@ -668,7 +668,34 @@ The drawing is `project-docs/research/forge_task_card_2026-12/index.html`. **One
 
 **`attach_task_file`** takes the task, the file name and the size. It gives back a link and one command that sends the file. The link is for ONE file, ONE task and ONE use, and it ends after 10 minutes. The server then runs the checks of a member's upload: the right to write the task, the type, the size and the budget of the task. The file becomes a normal attachment.
 
-The instructions for an agent say: attach each file that you made for a person, link each pull request, and finish with a summary in plain words. The flag is `MCP_FILE_UPLOAD_ORGS`.
+The instructions for an agent say: attach each file that you made for a person, link each pull request, and finish with a summary in plain words. They also say: do not attach a file that holds a password, a key or a token. The flag is `MCP_FILE_UPLOAD_ORGS`.
+
+**Status: BUILT (2026-12-10), not merged, dark behind `MCP_FILE_UPLOAD_ORGS` (task 5995, branch `forgew6-mt-21cbeca8`). No migration.**
+
+**The design.**
+
+1. **The tool.** `attach_task_file(task_id, filename, size_bytes, idempotency_key, sha256?)`. It reads the task, so a hidden task answers "Task not found." It sends no file. It returns the address, the end of the link, and one command for a POSIX shell and for PowerShell.
+2. **The link.** It is 112 characters after `mul_`: the organization, the connection, the end time, 256 random bits and a tag that the edge signs. So both ids come from the server. A forged link and a late link cost no slot and no Redis call.
+3. **The record.** One Redis key for each link, through the tenant wrapper, for 600 seconds. Its name holds the SHA-256 of the link. Its value holds the connection, the session, the task, the name, the size and the digest of the key. Module: `acb_auth/agent_upload_link.py`.
+4. **One use.** The spend is one `GETDEL`. A used, a late, an unknown and a forged link get one answer, byte for byte.
+5. **The door.** `POST /files/upload` on the edge (`agent_edge/file_upload.py`). The link is in the `Authorization` header, and the address holds no link. Caddy hides that header in a log. The door refuses a query.
+6. **The body.** It must declare its length, and the length must equal `size_bytes`. The first bytes come in 10 seconds. The read stops at that size and ends in 60 seconds. The edge holds 4 uploads at once, 2 of one organization and 1 of one connection.
+7. **No streaming.** The signature of the gateway call covers the hash of the whole body and goes out first. So the edge holds the file in memory, 10 MB at most.
+8. **The rights.** The door reads the connection again with `read_live_connection`, the read of branch 0. Then it sends one signed write to the one upload route. Branch 0 checks `projects:write`, the caps and the seat. The route checks the pins, the left-out projects, the write fence and the open project. The door copies no check.
+9. **The type.** One closed list, `acb_common/file_probe.py`, decides by the ending and the first bytes. The gateway decides, and the edge asks first. The list: pdf, pptx, ppt, docx, doc, xlsx, xls, csv, tsv, md, txt, json, zip, odt, ods, odp, png, jpg, gif, webp.
+10. **The key.** The door claims the slot of the `idempotency_key` when the file comes. So one key puts at most one file on the task. After the upload, the tool gives that file back with `created` false.
+11. **A thousand links.** A connection gets 30 links in 10 minutes. This caps the state, not the rate. The agents of one organization put at most 1 GB on the disk in one day (UTC). The upload route counts each file of an agent, an image too, right before it writes the file. A person is never counted, and neither is an organization off the flag. When Redis is down, no file of an agent lands.
+12. **Caddy.** The host `mcp.metorite.com` takes 10 MiB, and the edge caps each other path itself. A path matcher would change the sign-in hash of the Caddyfile (gate (a)), so the host has one cap.
+
+**The sentence in the instructions.** Claude Code cuts the instructions at 4,096 characters. The safety rules and the lane rule fill them, so the sentence comes after the cut there. Another client reads it whole. The description of the tool holds the same sentence, and no cut touches it.
+
+**Fences.** `tests/unit/test_mcp_edge_file_upload.py` and `tests/unit/test_mcp_edge_file_upload_r8.py` (R8). `test_agent_edge_deploy.py` pins the cap of Caddy.
+
+**To switch it on (OWNER-GATE, `enforcement-flip`).**
+
+1. Merge, and let a release deploy the code. The release installs the changed Caddyfile and restarts Caddy one time.
+2. Set `MCP_FILE_UPLOAD_ORGS` in the two env files of the box, `.env` and `apps/services/agent_edge/.env`. Reload the gateway and restart the agent edge. `scripts/flag_flip.py` does this step.
+3. Attach one small PDF to a test task from an MCP session, and open it on the task.
 
 ---
 
