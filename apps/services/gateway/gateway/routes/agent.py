@@ -3828,6 +3828,10 @@ async def run_agent_stream_endpoint(
     # a paste send none, so they never get that card (PZ-32 repair 1).
     _sent_text = (_sent_words
                   if _card_answer is None and not _resume and not _followup else "")
+    # Task 6012: no message of the member started this run. They pressed
+    # Continue, or Yes or No on a card. An answer of a question is a message.
+    _click = _resume or (isinstance(_card_answer, dict)
+                         and _card_answer.get("kind") == "confirmation")
     # §18.11 step 2: a steer of the web chat keeps the member's version of an
     # open new-mail card BEFORE the steer goes out, so the tool that the
     # steer wakes finds it. This door is the web chat's: no WhatsApp turn
@@ -4281,7 +4285,7 @@ async def run_agent_stream_endpoint(
         # A continuation has no app of the dock, so it binds no surface. Its
         # raw parts hold only the steers that ENGAGE replayed, which follow
         # the server's note: a bound run with no member words.
-        with member_typed(_typed, sent=_sent_text), surface_scope(None), \
+        with member_typed(_typed, sent=_sent_text, click=True), surface_scope(None), \
                 bind_raw_parts(_raw_parts):
             count_member_steers(_actor, _taken_steers)
             # Review, P2: `exclusive` refuses while ANY run is live on the
@@ -4360,7 +4364,7 @@ async def run_agent_stream_endpoint(
             # copies the context here, so the run reads them, and nothing
             # else does. D-PZ-37: `sent` is the sent words. They open only
             # the confirm card, and they feed the tool-pack chooser.
-            with member_typed(_typed, sent=_sent_text), surface_scope(_surface):
+            with member_typed(_typed, sent=_sent_text, click=_click), surface_scope(_surface):
                 # PZ-31: the session's member is the run member. Their own
                 # typed steers that ENGAGE took count now, and a tool result
                 # that reads one later adds it (`steer.take_steer_turns`).

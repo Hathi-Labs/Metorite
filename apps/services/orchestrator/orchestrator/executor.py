@@ -8308,6 +8308,8 @@ async def _resume_prologue(
             except Exception as exc:  # the tool's fault is its answer
                 ok = False
                 result = f"The tool failed ({type(exc).__name__})."
+        # Task 6012: the plan that the member approved goes to the model whole, apart from the result.
+        result, plan = _plan_of_result(name, result)
         text = "" if result is None else str(result)
         yield _sse({"type": "TOOL_CALL_RESULT", "toolCallId": call_id,
                     "content": text[:2000], "success": ok})
@@ -8317,8 +8319,18 @@ async def _resume_prologue(
                    "unknown": RESUMED_UNKNOWN}.get(state.outcome, RESUMED_APPROVED)
         _log.info("executor.resume_ran", agent=agent_name, tool=name[:60],
                   outcome=state.outcome or "no_card", ok=ok)
-        note = compose_resumed_call_note(title, text, outcome)
+        note = compose_resumed_call_note(title, text, outcome, plan=plan)
     _set_run_note(event_payload, note)
+
+
+def _plan_of_result(name: str, result: Any) -> tuple[Any, Any]:
+    """*result* with no plan, and the plan that the member approved, or None (task 6012). Only a tool of
+    ``late_approve.BUILD_TOOLS`` holds one, under ``manifest``."""
+    from acb_skills.late_approve import BUILD_TOOLS
+
+    if name not in BUILD_TOOLS or not isinstance(result, dict) or not isinstance(result.get("manifest"), dict):
+        return result, None
+    return {k: v for k, v in result.items() if k != "manifest"}, result["manifest"]
 
 
 def _set_run_note(event_payload: dict[str, Any], note: str) -> None:

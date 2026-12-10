@@ -7,10 +7,12 @@ twice with a scripted model (the harness of ``test_tool_search_off.py``), with p
 1. A Studio turn. The model calls ``studio_plan``, and its card waits. The gate wrapper of the run must give
    the card its act keys and the arguments of the call, or no late yes can ever find it.
 2. The continuation that a late "Build it" starts, with the call that the card stored, no words and no
-   surface. No card shows, the note tells Mira to go on, and the run holds the tools that save a file.
+   surface. No card shows, the note tells Mira to go on, and the run holds the tools that save a file. The
+   message of the model holds the WHOLE plan that the member approved, though no package was saved before, and
+   the model saves it (review of PR 4302, P1).
 
-R7: drop ``resume_packs`` for ``pack_of_tool`` in ``executor._start_pack_turn`` -> no file tool -> red. Put the
-note of a late yes back at the end of the result -> the quote of the note loses it -> red.
+R7: drop ``resume_packs`` for ``pack_of_tool`` in ``executor._start_pack_turn`` -> no file tool -> red. Drop
+``plan=plan`` from the note of ``_resume_prologue`` -> the model has no plan to save -> red.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from orchestrator import executor as ex
 
 from tests.unit import test_studio_package_tools as base
 from tests.unit import test_tool_search_off as ts
-from tests.unit._native_maf_harness import text_turn, tool_turn
+from tests.unit._native_maf_harness import ScriptedModel, text_turn, tool_turn
 from tests.unit.test_late_approve_grant import _Store
 from tests.unit.test_studio_publish_card import PublishGateway
 from tests.unit.test_tool_search_off import store  # noqa: F401 - the fixture
@@ -49,6 +51,17 @@ GAP = [{"need": "scan a code", "source": "custom", "kind": "screen", "gap": "No 
 FILE_TOOLS = {"studio_files", "studio_file_save", "studio_check_screen"}
 
 
+class Mira(ScriptedModel):
+    """A model that saves the plan that its message holds, whole, and then ends its reply."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if not self.bodies:
+            said = "\n".join(str(m.get("content")) for m in json.loads(request.content)["messages"])
+            plan = json.loads(said.split("<<<approved-plan>>>")[1].split("<<<end-approved-plan>>>")[0])
+            self.turns = [tool_turn("studio_save", json.dumps({"manifest": plan})), text_turn("I go on.")]
+        return super().__call__(request)
+
+
 def _cards(got: dict[str, Any]) -> list[str]:
     return [e["value"]["title"] for e in got["events"] if e.get("name") == "confirmation_requested"]
 
@@ -59,7 +72,6 @@ def test_the_run_after_a_late_build_it_goes_on(store, monkeypatch) -> None:  # n
     for flag in ("studio_code_first_orgs", "chat_resume_orgs", "chat_late_approve_orgs"):
         monkeypatch.setattr(get_settings(), flag, ts.ORG)
     gw = PublishGateway()
-    gw.seed({**PLAN}, ts.MEMBER)
     # Only the Studio tools speak to the stand-in gateway. The run keeps its own ``httpx``.
     monkeypatch.setattr(st, "httpx", types.SimpleNamespace(
         AsyncClient=lambda **_kw: base._Client(gw), HTTPError=httpx.HTTPError))
@@ -84,6 +96,7 @@ def test_the_run_after_a_late_build_it_goes_on(store, monkeypatch) -> None:  # n
         """The card waits here, in the frame of its call. It stores its call, and then the run ends."""
         card = ask_tools._WAITING_CARD.get()
         held["card"] = card[1] if card else None
+        held["plan"] = st.complete_record_actions(PLAN)[0]
         held["stored"] = stored_call.stored_call_of(held["card"], ask_tools._CARD_ARGS.get())
         raise TimeoutError
 
@@ -102,15 +115,19 @@ def test_the_run_after_a_late_build_it_goes_on(store, monkeypatch) -> None:  # n
     real_run = ex.run_agent_stream
     monkeypatch.setattr(ex, "run_agent_stream", functools.partial(
         real_run, resume_call={"stored": stored, "request_id": "card-1", "title": "Build «Visits»?"}))
-    then = ts.drive(monkeypatch, "late", words="", surface="", turns=[text_turn("I go on.")])
+    monkeypatch.setattr(ts, "ScriptedModel", Mira)
+    then = ts.drive(monkeypatch, "late", words="", surface="", turns=[text_turn("never")])
     assert _cards(then) == [], "no second card"
+    [saved] = gw.packages.values()
+    approved = held["plan"]
+    assert len(json.dumps(approved)) > 4_000 and saved["manifest"] == approved, "the approved plan, whole"
     asked = json.dumps(then["bodies"][0]["messages"], ensure_ascii=False)
     assert "Go on with the build now." in asked and "do not ask again" in asked
-    assert len(json.dumps(PLAN)) > 4_000, "non-vacuity: the quote of the result is cut"
     names = set(ts.tool_names(then["bodies"][0]))
     assert names >= FILE_TOOLS | {"studio_plan", "studio_save", "studio_publish"}, sorted(names)
     records = [json.loads(v) for k, v in plans.records().items() if f":{st.PLAN_NAMESPACE}:" in k]
     assert len(records) == 1 and records[0]["first"] is True and gw.posts() == []
+    assert records[0]["hash"] == st.manifest_hash(approved) and "late" not in records[0], "its save is done"
 
 
 def test_a_continuation_holds_the_code_pack_only_with_its_parent(monkeypatch) -> None:

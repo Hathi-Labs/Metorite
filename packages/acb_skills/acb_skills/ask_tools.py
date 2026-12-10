@@ -289,6 +289,16 @@ DECLINED_KEY = "declined"
 CRM_DEFAULT_KEY = "@default"
 
 
+def _answer_came(cleaned: list[dict], result: Any) -> None:
+    """The member answered a question card: the pick of a CRM card goes on record, and the run holds words
+    of the member now (``assistant_profile.only_a_click``, task 6012)."""
+    _record_crm_pick(cleaned, result)
+    if not is_declined(result):
+        from acb_common.assistant_profile import note_member_answer
+
+        note_member_answer()
+
+
 def is_declined(result: Any) -> bool:
     """True when a parked Future's *result* is the member's "Not now"."""
     return isinstance(result, dict) and result.get(DECLINED_KEY) is True
@@ -619,7 +629,7 @@ async def ask_questions(questions: str) -> str:
             _pending_user_input.pop(_request_id, None)
             return "User did not respond in time."
 
-        _record_crm_pick(cleaned, _result)
+        _answer_came(cleaned, _result)
         return answer_text(_result, cleaned)
 
     # ── Path B: Copilot SDK / standalone ──────────────────────────────
@@ -672,7 +682,7 @@ async def ask_questions(questions: str) -> str:
                     _result = await wait_user_future(_fut, 3600, park_after=_park_after)
                 except _asyncio.TimeoutError:
                     return "User did not respond in time."
-                _record_crm_pick(cleaned, _result)
+                _answer_came(cleaned, _result)
                 return answer_text(_result, cleaned)
     except Exception:  # noqa: BLE001
         pass
@@ -728,7 +738,7 @@ async def ask_questions(questions: str) -> str:
             finally:
                 _pending_user_input.pop(_request_id, None)
 
-            _record_crm_pick(cleaned, _result)
+            _answer_came(cleaned, _result)
             return answer_text(_result, cleaned)
     except Exception:  # noqa: BLE001
         pass

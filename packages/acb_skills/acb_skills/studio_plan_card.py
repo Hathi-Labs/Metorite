@@ -20,7 +20,9 @@ The TypeScript twin of the READER is ``src/lib/studio/planCard.ts``. Fence:
 
 from __future__ import annotations
 
+import json
 import re
+import unicodedata
 from collections.abc import Iterable
 from typing import Any
 
@@ -265,6 +267,46 @@ def _files(lines: list[str] | None) -> list[dict[str, Any]]:
         if m:
             rows.append({"path": _one(m.group(1), 120), "lines": int(m.group(2))})
     return rows[:MAX_FILES]
+
+
+#: The most characters of :func:`plan_json`. A manifest of the chat holds at most 24,000 (``studio_tools.
+#: MAX_MANIFEST_CHARS``), and the rest is room for the escapes.
+MAX_PLAN_JSON_CHARS = 32_000
+#: The characters that could close a fence, or pose as a mark or a platform tag.
+_MARKS = frozenset("<>[]«»")
+_FORGED_ANSWER = re.compile(r"(my\s+answer\s*):", re.IGNORECASE)
+
+
+def plan_json(manifest: Any) -> str | None:
+    """*manifest*, WHOLE, as one line of JSON for the run of a late yes (task 6012), or None when it is too
+    big or JSON cannot hold it. ``json.loads`` gives the same manifest back, so a save of it has the hash
+    that the member approved.
+
+    The names in it are the words of a member, so the text is inert: each character that could close a
+    fence, pose as a platform tag or hide is a ``\\u`` escape. Only a string can hold one."""
+    try:
+        text = _inert(manifest)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return text if len(text) <= MAX_PLAN_JSON_CHARS else None
+
+
+def _inert(value: Any) -> str:
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{_inert(str(k))}:{_inert(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_inert(v) for v in value) + "]"
+    if not isinstance(value, str):
+        return json.dumps(value, allow_nan=False)
+    text = json.dumps(value, ensure_ascii=False)
+    text = "".join(f"\\u{ord(c):04x}" if c in _MARKS else json.dumps(c)[1:-1] if ord(c) > 126 and _odd(c) else c
+                   for c in text)
+    return _FORGED_ANSWER.sub(lambda m: m.group(1) + "\\u003a", text)
+
+
+def _odd(char: str) -> bool:
+    """True for a character that no person sees, or that looks like another one."""
+    return unicodedata.category(char)[0] in "CZ" or unicodedata.normalize("NFKC", char) != char
 
 
 def since_card_lines(lines: list[str]) -> tuple[str, ...]:

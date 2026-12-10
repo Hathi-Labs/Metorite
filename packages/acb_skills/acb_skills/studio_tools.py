@@ -148,7 +148,7 @@ from acb_common.studio_runtime import RUNTIME_KINDS, SANDBOX_MODULES
 from acb_skills import studio_publish_card
 from acb_skills.hidden_text import body_hidden_problem, find_hidden, hidden_problem, strip_hidden
 from acb_skills.memory_tools import run_member_address
-from acb_skills.studio_plan_card import plan_card_data, since_card_lines
+from acb_skills.studio_plan_card import plan_card_data, plan_json, since_card_lines
 from acb_skills.tool_annotations import annotate
 
 #: The most characters of one serialized manifest in a tool call (G1 cap).
@@ -1316,7 +1316,7 @@ async def studio_plan(manifest: dict[str, Any],
     if lines and len(context) > CARD_CLIP:
         # G16b decision B: a card that the channel cuts could hide a file.
         return _refusal(_PLAN_FILES_WONT_FIT, package_id=pid)
-    from acb_skills import ask_tools, whatsapp_acts
+    from acb_skills import ask_tools, stored_call, whatsapp_acts
 
     # The run's own member may answer, and no other (PZ-32). The member is the
     # run's, never an input.
@@ -1338,11 +1338,16 @@ async def studio_plan(manifest: dict[str, Any],
     if decision == "approved":
         # STU-G1c: the proof that studio_publish reads. Only this branch writes it, so revised, stopped
         # and no_card leave no record.
-        kept = await _record_plan(doc, pid=pid, files=files_hash, custom=custom_kinds(pieces), first=first)
+        # Task 6012: the run of a late yes did not make this plan, so its first save must be this manifest.
+        resumed = first and stored_call.resuming_now()
+        bound = (resumed or ask_tools.last_card_was_late()) and not card.saved
+        kept = await _record_plan(doc, pid=pid, files=files_hash, custom=custom_kinds(pieces), first=first,
+                                  **({"late": True} if bound else {}))
         notes = [] if kept else [_PLAN_NOT_KEPT_FIRST if first else _PLAN_NOT_KEPT]
         if first:
             await _keep_card(doc, None)
     else:
+        resumed = bound = False
         # The member turned this plan down. An older approval of the same app
         # must not publish it (review round 1).
         notes = [await _withdrawn_note(doc, first)] if decision in ("revised", "stopped") else []
@@ -1351,15 +1356,17 @@ async def studio_plan(manifest: dict[str, Any],
     # The text of the card is for a chat that drew none. A late yes drew none, and says so itself.
     late = decision == "approved" and ask_tools.last_card_was_late()
     shown: dict[str, Any] = {} if late else {"detail": detail, "context": context}
-    notes = [_PLAN_LATE_YES, *notes] if late else notes
+    if late or resumed:
+        notes = [*([_PLAN_LATE_YES] if late else []), _PLAN_SAVE_FIRST if bound else _PLAN_IS_DRAFT, *notes]
     extra: dict[str, Any] = {"note": " ".join(notes)} if notes else {}
     if pid is not None:
         extra["package_id"] = pid
     # With added actions, the approval holds THIS manifest, so it comes back.
-    out = _result(True, [], [], doc if added or card.moved else None, title=title, **shown,
+    out = _result(True, [], [], doc if added or card.moved or resumed else None, title=title, **shown,
                   decision=decision, **extra, **_record_extra(added, skipped))
-    # The run of a late yes reads the first 4,000 characters, so what to do comes before the manifest.
-    return {"note": extra["note"], **out} if late else out
+    # The run of a late yes reads a cut of the result, so what to do comes first. It gets the manifest
+    # apart, and whole (``executor._plan_of_result``).
+    return {"note": extra["note"], **out} if late or resumed else out
 
 
 def _plan_decision(answer: Any) -> str:
@@ -3874,10 +3881,21 @@ _PLAN_CHANGED = "The plan of the app"
 _DRAFT_CHANGED_LINE = "The saved draft of the app"
 _PLAN_LATE_YES = ("The member approved this plan after the chat had stopped to wait. The approval counts. Go on "
                   "with the build now. Show no plan card again, and do not ask again.")
+_PLAN_SAVE_FIRST = ("First save the manifest that the member approved with studio_save, exactly as it is. Then "
+                    "save the files. Another manifest needs a new plan card.")
+_PLAN_IS_DRAFT = "The approved manifest is the saved draft already, so go on with the files."
+_SAVE_NOT_APPROVED = ("This is not the plan that the member approved, so nothing was saved. Save the manifest "
+                      "that the member approved, exactly as it is. To build this one, show it first with "
+                      "studio_plan.")
+_FILES_SAVE_PLAN_FIRST = ("The plan that the member approved is not saved yet, so no file was saved. Save its "
+                          "manifest with studio_save, exactly as it is. Then save the files.")
+_PLAN_TOO_BIG = "The last plan was too big to pick up after the pause"
 _PLAN_DRAFT_MOVED = ("The saved draft changed after the plan card, so the card showed the draft as it is now, and "
                      "manifest holds it. Go on from that draft.")
 _PLAN_CLOSED = ("The member said Not now to this plan, so no card was shown. Do not show the plan again. Show it "
                 "only when the member asks for the app in the chat.")
+_PLAN_CLOSED_ASK = ("The member said Not now to this plan before, so no card was shown. Read their last message. If "
+                    "it asks for this app, call studio_plan once more, and the card shows. If not, do not.")
 _PLAN_APP_STARTED = ("The build of this app started already, so no card was shown. Go on with the build. "
                      "At the end, call studio_publish once. It shows its own card.")
 _PLAN_NOT_KEPT_FIRST = "The approval could not be kept, so the first file save may ask for the plan again."
@@ -4036,7 +4054,10 @@ class _Plan:
     its custom pieces. A value from before G16b has none of the three, so it
     reads as "no files approved". ``first`` is True when the card said that
     nothing goes live (an org on ``STUDIO_CODE_FIRST_ORGS``). Such a plan opens
-    no publish, also after the org left the flag."""
+    no publish, also after the org left the flag. ``late`` is True when the run
+    of the approval did not make the plan (task 6012): until the approved
+    manifest is the draft, no other one is saved and no file is
+    (:func:`_late_plan`)."""
 
     hash: str
     at: float
@@ -4044,14 +4065,16 @@ class _Plan:
     files: str | None = None
     custom: tuple[str, ...] = ()
     first: bool = False
+    late: bool = False
 
     def value(self) -> str:
         return json.dumps({"hash": self.hash, "at": self.at, "pid": self.pid,
-                           "files": self.files, "custom": list(self.custom), "first": self.first})
+                           "files": self.files, "custom": list(self.custom), "first": self.first,
+                           **({"late": True} if self.late else {})})
 
 
 async def _record_plan(manifest: Any, *, pid: str | None = None, files: str | None = None,
-                       custom: tuple[str, ...] = (), first: bool = False) -> bool:
+                       custom: tuple[str, ...] = (), first: bool = False, late: bool = False) -> bool:
     """Write the approval record of the plan of *manifest*, for the member of
     the run, in the org of the run, for :data:`PLAN_TTL_SECONDS`.
 
@@ -4064,7 +4087,7 @@ async def _record_plan(manifest: Any, *, pid: str | None = None, files: str | No
     org, member, app = _run_org(), _member_part(), _app_part(manifest)
     if not (org and member and app):
         return False
-    value = _Plan(manifest_hash(manifest), _clock(), pid, files, tuple(custom), first).value()
+    value = _Plan(manifest_hash(manifest), _clock(), pid, files, tuple(custom), first, late).value()
     try:
         from acb_common.tenant_redis import key, organization_scope
 
@@ -4104,7 +4127,8 @@ def _approval(raw: Any) -> _Plan | None:
     kinds = found.get("custom")
     custom = tuple(k for k in kinds if k in PIECE_KINDS) if isinstance(kinds, list) else ()
     # A value of before has no ``first``. Any other value but false opens no publish.
-    return _Plan(digest, float(at), pid, files, custom, found.get("first", False) is not False)
+    return _Plan(digest, float(at), pid, files, custom, found.get("first", False) is not False,
+                 found.get("late", False) is not False)
 
 
 def _stamp(raw: Any) -> float | None:
@@ -4339,7 +4363,9 @@ async def _plan_not_needed(pid: str | None, doc: dict[str, Any]) -> tuple[dict[s
         plan = None if live else await _approved_plan(doc)
         # With no package known, the approval on record is the approval of the draft with this manifest id,
         # so no second card shows. A plan opens no publish, so that is safe.
-        held = plan is not None and (plan.pid is None or found is None or plan.pid == found)
+        # A late yes is for one plan alone (:func:`_late_plan`), so another plan shows its card.
+        held = plan is not None and (plan.pid is None or found is None or plan.pid == found) and (
+            not plan.late or plan.hash == manifest_hash(doc))
         started = not live and not held and same is not None and await _holds_files(same)
     except _Refused:
         return None, pid
@@ -4349,7 +4375,11 @@ async def _plan_not_needed(pid: str | None, doc: dict[str, Any]) -> tuple[dict[s
         return None, same
     extra = {"package_id": found} if found else {}
     note = _PLAN_APP_LIVE if live else _PLAN_HELD_ALREADY if held else _PLAN_APP_STARTED
-    return _result(True, [], [], note=note, **extra), same
+    from acb_skills.stored_call import resuming_now
+
+    # The run of a late yes holds no plan, so it gets the one that the member approved.
+    again = held and resuming_now() and plan is not None and plan.hash == manifest_hash(doc)
+    return _result(True, [], [], doc if again else None, note=note, **extra), same
 
 
 async def _app_of_plan(pid: str | None, doc: dict[str, Any]
@@ -4402,7 +4432,7 @@ class _LastCard:
     ``asked`` is the hash of the plan of the call, ``plan`` of the plan on the card and ``draft`` of the
     stored draft then. ``parts`` holds the name of each part of that plan and a short hash
     (``studio_publish_card.parts_of``). ``since`` is what the card said had changed, so an equal card has
-    the same text."""
+    the same text. ``big`` is True for a plan that does not fit the run of a late yes."""
 
     id: str
     asked: str
@@ -4410,10 +4440,11 @@ class _LastCard:
     draft: str
     parts: dict[str, str]
     since: tuple[str, ...] = ()
+    big: bool = False
 
     def value(self) -> str:
         out = {"id": self.id, "asked": self.asked, "plan": self.plan, "draft": self.draft,
-               "parts": self.parts, "since": list(self.since)}
+               "parts": self.parts, "since": list(self.since), "big": self.big}
         raw = json.dumps(out)
         return raw if len(raw) <= MAX_LAST_CARD_BYTES else json.dumps({**out, "parts": {}})
 
@@ -4433,13 +4464,14 @@ def _last_card_of(raw: Any) -> _LastCard | None:
     if not (all(isinstance(t, str) for t in texts) and isinstance(parts, dict) and isinstance(since, list)
             and all(isinstance(x, str) for x in (*parts, *parts.values(), *since))):
         return None
-    return _LastCard(*texts, parts=parts, since=tuple(since))
+    return _LastCard(*texts, parts=parts, since=tuple(since), big=found.get("big") is True)
 
 
 @dataclass(frozen=True)
 class _BuildCard:
     """What one plan card shows and binds. ``facts`` is None for a card that takes no late yes. ``moved`` is
-    True when the card shows the stored draft in place of the plan of the call."""
+    True when the card shows the stored draft in place of the plan of the call, and ``saved`` when the plan
+    of the card is the stored draft already."""
 
     doc: dict[str, Any]
     added: list[dict[str, str]]
@@ -4447,6 +4479,7 @@ class _BuildCard:
     since: tuple[str, ...] = ()
     facts: dict[str, Any] | None = None
     moved: bool = False
+    saved: bool = False
 
 
 async def _read_last_card(manifest: Any) -> tuple[_LastCard | None, bool] | None:
@@ -4514,14 +4547,31 @@ async def close_late_plan(org: str, member: str, stored: Any) -> bool:
     return True
 
 
-def _member_speaks() -> bool:
-    """True when the run holds words of the member, or runs a card that the member approved late. A run of a
-    late answer holds none, so Mira cannot show there the plan that the member turned down."""
-    from acb_common.assistant_profile import member_sent, typed_words
+#: The runs that asked once for a plan that the member turned down (:func:`_turned_down`). Process memory.
+_ASKED_AGAIN: dict[str, None] = {}
+
+
+def _turned_down(manifest: Any) -> str:
+    """The refusal of a plan that the member turned down late, or "" to show its card (task 6012).
+
+    A run that only a click started holds no word of the member, so it shows no card. In any other run the
+    FIRST call is refused too, and Mira reads the last message: "thanks" asks for nothing. A second call in
+    that run shows the card. The run of a late yes shows no card at all, so it passes."""
+    from acb_common.assistant_profile import only_a_click
 
     from acb_skills.stored_call import resuming_now
 
-    return member_sent() or bool(typed_words()) or resuming_now()
+    if resuming_now():
+        return ""
+    if only_a_click():
+        return _PLAN_CLOSED
+    run = _run_scope()
+    if not run or (asked := f"{run}|{_app_part(manifest)}") in _ASKED_AGAIN:
+        return ""
+    _ASKED_AGAIN[asked] = None
+    while len(_ASKED_AGAIN) > _RUN_PACKAGE_KEPT:
+        _ASKED_AGAIN.pop(next(iter(_ASKED_AGAIN)))
+    return _PLAN_CLOSED_ASK
 
 
 async def _build_card(at: str | None, doc: dict[str, Any], added: list[dict[str, str]], skipped: list[str],
@@ -4537,8 +4587,8 @@ async def _build_card(at: str | None, doc: dict[str, Any], added: list[dict[str,
     if read is None:
         return plain
     last, closed = read
-    if closed and not _member_speaks():
-        return _refusal(_PLAN_CLOSED, decision="stopped", **({"package_id": at} if at else {}))
+    if closed and (why := _turned_down(doc)):
+        return _refusal(why, decision="stopped", **({"package_id": at} if at else {}))
     draft: Any = None
     if at:
         try:
@@ -4558,26 +4608,73 @@ async def _build_card(at: str | None, doc: dict[str, Any], added: list[dict[str,
     same = mine is not None and mine.plan == plan and (now == mine.draft or (now == asked and not moved))
     if not same:
         mine = _LastCard(uuid.uuid4().hex, asked, plan, now, studio_publish_card.parts_of(doc, {}),
-                         _since_last(last, plan, now, doc))
+                         _since_last(last, plan, now, doc), not _fits_a_late_yes(doc))
     assert mine is not None
+    saved = bool(now) and now == plan
     if (closed or not same) and not await _keep_card(doc, mine):
-        return _BuildCard(doc, added, skipped, mine.since, None, moved)
+        return _BuildCard(doc, added, skipped, mine.since, None, moved, saved)
     from acb_skills.late_approve import BUILD_FACT
 
-    facts = None if held else {BUILD_FACT: True, "card": mine.id, "plan": plan, "package": at or "",
-                               "draft": mine.draft}
-    return _BuildCard(doc, added, skipped, mine.since, facts, moved)
+    facts = None if held or mine.big else {BUILD_FACT: True, "card": mine.id, "plan": plan,
+                                           "package": at or "", "draft": mine.draft}
+    return _BuildCard(doc, added, skipped, mine.since, facts, moved, saved)
+
+
+#: The most bytes of a plan that the run of a late yes can get. The row of a card holds a call of 64 KB
+#: (``pending_ask.bind_call``), with the card text and the pieces.
+MAX_LATE_PLAN_BYTES = 48 * 1024
+
+
+def _fits_a_late_yes(manifest: Any) -> bool:
+    """True when the run of a late yes can get the whole plan (``studio_plan_card.plan_json``)."""
+    text = plan_json(manifest)
+    return text is not None and len(text.encode("utf-8")) <= MAX_LATE_PLAN_BYTES
+
+
+async def _late_plan(manifest: Any) -> _Plan | None:
+    """The plan of the app of *manifest* that the member approved late, and that is not the draft yet, or
+    None. The run that goes on did not make that plan, so it may only save THAT manifest first. A live
+    approval needs no such rule: its run made the plan, and it holds it. A fault reads as none, because
+    :func:`_build_open` fails closed on the same read before any file is saved."""
+    try:
+        plan = await _approved_plan(manifest)
+    except _Refused:
+        return None
+    return plan if plan is not None and plan.late else None
+
+
+async def _late_plan_saved(manifest: Any) -> None:
+    """The draft is the plan that the member approved late, so the next saves are edits of it, as after a
+    live approval. The record keeps its time and its life. A fault keeps the rule."""
+    org, member, app = _run_org(), _member_part(), _app_part(manifest)
+    if not (org and member and app):
+        return
+    try:
+        from acb_common.tenant_redis import key, organization_scope
+
+        with organization_scope(org):
+            at = key(PLAN_NAMESPACE, member, app)
+            [raw], left = await _plan_redis().mget([at]), await _plan_redis().ttl(at)
+            plan = _approval(raw)
+            if plan is not None and plan.late and plan.hash == manifest_hash(manifest) and left > 0:
+                kept = _Plan(plan.hash, plan.at, plan.pid, plan.files, plan.custom, plan.first)
+                await _plan_redis().setex(at, min(int(left), PLAN_TTL_SECONDS), kept.value())
+    except Exception as exc:
+        _log_fault("studio.plan.late_saved_failed", exc)
 
 
 def _since_last(last: _LastCard | None, plan: str, draft: str, doc: dict[str, Any]) -> tuple[str, ...]:
     """What changed since the last plan card of the app, in plain words, for a card that differs from it."""
     if last is None:
         return ()
+    from acb_common.assistant_profile import only_a_click
+
+    paused = [_PLAN_TOO_BIG] if last.big and only_a_click() else []
     if plan != last.plan:
         lines = studio_publish_card.since_lines(last.parts, doc, {}) if last.parts else [_PLAN_CHANGED]
     else:
         lines = [_DRAFT_CHANGED_LINE] if draft and draft not in (last.draft, plan) else []
-    return since_card_lines(lines)
+    return since_card_lines([*paused, *lines])
 
 
 async def _delete_record(manifest: Any) -> bool:
@@ -4959,6 +5056,9 @@ async def studio_save(
     # The same completion as the plan, so a save and a plan hold one manifest.
     doc, added, skipped = complete_record_actions(doc)
     based = str(based_on or "").strip().lower()
+    waits = await _late_plan(doc) if _code_first() else None
+    if waits is not None and waits.hash != manifest_hash(doc):
+        return _refusal(_SAVE_NOT_APPROVED, code="not_the_approved_plan")
     try:
         if not pid and _code_first():
             pid, last, made = _bound_package()
@@ -4982,6 +5082,8 @@ async def studio_save(
     except _Refused as exc:
         return _refusal(str(exc))
     if out.get("ok"):
+        if waits is not None:
+            await _late_plan_saved(doc)
         out.update(_record_extra(added, skipped))
         # The id that the store kept (``_keep_draft_id`` of a "New app" draft) and the id that Mira sent.
         kept = {str(i) for i in (out.get("manifest_id"), doc.get("id")) if isinstance(i, str) and i}
@@ -11920,8 +12022,10 @@ async def _code_plan(pid: str) -> _CodeApp | dict[str, Any]:
     app = _CodeApp(line=_app_line(pid, found), live=bool(found.get("live_version")),
                    name=_title_name(found.get("name") or manifest.get("name") or "?"))
     if _code_first():
-        opened = await _build_open(pid, manifest, app.live)
-        return app if opened else _refusal(_FILES_NO_PLAN_FIRST, package_id=pid)
+        if await _build_open(pid, manifest, app.live):
+            return app
+        waits = await _late_plan(manifest)
+        return _refusal(_FILES_SAVE_PLAN_FIRST if waits is not None else _FILES_NO_PLAN_FIRST, package_id=pid)
     plan = await _plan_on_record(manifest, pid)
     if plan is None or not CODE_PIECE_KINDS.intersection(plan.custom):
         return _refusal(_FILES_NO_PLAN, package_id=pid)
@@ -11938,7 +12042,8 @@ async def _build_open(pid: str, manifest: dict[str, Any], live: Any) -> bool:
     if live:
         return True
     plan = await _approved_plan(manifest)
-    if plan is not None and (plan.pid is None or plan.pid == pid):
+    if plan is not None and (plan.pid is None or plan.pid == pid) and (
+            not plan.late or plan.hash == manifest_hash(manifest)):  # a late yes: the draft is the plan
         return True
     return await _holds_files(pid)
 

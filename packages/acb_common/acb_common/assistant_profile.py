@@ -1130,9 +1130,14 @@ class _Steers:
     ``.set()`` of a plain string in a tool call would reach no other call.
     """
 
-    __slots__ = ("member", "words")
+    __slots__ = ("answered", "click", "member", "words")
 
-    def __init__(self) -> None:
+    def __init__(self, click: bool = False) -> None:
+        #: Task 6012: True when only a click of the member started the run, and
+        #: True once the member answered a question of the run
+        #: (:func:`only_a_click`).
+        self.click = click
+        self.answered = False
         #: The run member, lower case. "" counts no steer.
         self.member = ""
         #: The text of each steer that counts, in the order the run read it.
@@ -1176,7 +1181,7 @@ def typed_text(text: Any) -> str:
 
 
 @contextlib.contextmanager
-def member_typed(text: Any, *, sent: Any = None) -> Iterator[None]:
+def member_typed(text: Any, *, sent: Any = None, click: bool = False) -> Iterator[None]:
     """Bind the member's typed text of one turn. Closing restores the value
     it found, and never raises.
 
@@ -1187,11 +1192,14 @@ def member_typed(text: Any, *, sent: Any = None) -> Iterator[None]:
     *sent* is :data:`MEMBER_SENT` (D-PZ-37): the words that the member sent
     in this turn, typed or tapped. ``None`` reads as *text*, so a binder whose
     member types each message, such as WhatsApp, passes nothing. Both values
-    go through :func:`typed_text`."""
+    go through :func:`typed_text`.
+
+    *click* (task 6012) is True when the member wrote no message for this
+    run: an answer of a Yes or No card started it (:func:`only_a_click`)."""
     typed = typed_text(text)
     token = MEMBER_TYPED.set(typed)
     sent_token = MEMBER_SENT.set(typed if sent is None else typed_text(sent))
-    steers = _STEERS.set(_Steers())
+    steers = _STEERS.set(_Steers(click))
     try:
         yield
     finally:
@@ -1212,9 +1220,24 @@ def member_typed(text: Any, *, sent: Any = None) -> Iterator[None]:
 def member_sent() -> bool:
     """True when the member sent words in this turn, typed or tapped
     (:data:`MEMBER_SENT`, D-PZ-37). It grounds nothing. It only lets a
-    profile write ask the confirm card, and (task 6012) lets a plan card that
-    the member turned down show again. Never raises."""
+    profile write ask the confirm card. Never raises."""
     return bool(MEMBER_SENT.get().strip())
+
+
+def only_a_click() -> bool:
+    """True when the member wrote nothing for this run (task 6012): an answer
+    of a Yes or No card started it, and no typed message and no answer of a
+    question came since. A message of any length counts as words, also a pasted
+    one, because this grounds no write. A frame with no run reads False."""
+    holder = _STEERS.get()
+    return holder is not None and holder.click and not holder.words and not holder.answered
+
+
+def note_member_answer() -> None:
+    """The member answered a question card of this run (:func:`only_a_click`)."""
+    holder = _STEERS.get()
+    if holder is not None:
+        holder.answered = True
 
 
 def _member_key(value: Any) -> str:

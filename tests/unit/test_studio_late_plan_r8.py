@@ -22,10 +22,12 @@ R7, each with the mutation that turns it red:
 Run (a PRIVATE ladder database and a PRIVATE Redis, one R8 suite at a time)::
 
     docker run -d --rm --name late-plan-r8 -p 127.0.0.1:16412:6379 redis:7-alpine
-    HELD_R8_REDIS_URL=redis://127.0.0.1:16412/0 TENANT_LADDER_DATABASE_URL=... \\
+    LINK_R8_REDIS_URL=redis://127.0.0.1:16412/0 TENANT_LADDER_DATABASE_URL=... \\
         uv run pytest tests/unit/test_studio_late_plan_r8.py -v -rs
 
-Without the database or the Redis, every test here SKIPS. A skip is not a pass.
+CI starts that Redis for the link suites (``LINK_R8_REDIS_URL``, database 0). This suite runs FLUSHDB, so it
+takes database 9 of it, which no other suite names. Without the database or the Redis, every test here SKIPS,
+and ``scripts/ci_unit_guard.py`` reads that skip as a disarmed gate.
 """
 # The fixtures imported by name below are redefined as test arguments (F811).
 # ruff: noqa: F811
@@ -34,6 +36,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import json
+import os
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -65,10 +69,19 @@ from tests.unit.test_resume_continuation_r8 import (  # noqa: F401 - the fixture
     liveness,
     no_persist,
     promoted,
-    pytestmark,
     scene,
     world,
 )
+
+#: The private Redis of this suite: the one of a person, or database 9 of the one that CI starts.
+_LINK = os.environ.get("LINK_R8_REDIS_URL", "").strip()
+REDIS_URL = os.environ.get("HELD_R8_REDIS_URL", "").strip() or (f"{_LINK.rsplit('/', 1)[0]}/9" if _LINK else "")
+
+pytestmark = [
+    resume._DB_GATE,
+    pytest.mark.skipif(not REDIS_URL, reason="LINK_R8_REDIS_URL unset, and no HELD_R8_REDIS_URL: R8 needs a "
+                       "real Redis. A skip is not a pass."),
+]
 
 ALICE, BOB, CAROL = resume._ALICE, resume._BOB, resume._CAROL
 GAP = [{"need": "scan a barcode", "source": "custom", "kind": "screen", "gap": "No block scans a barcode."}]
@@ -98,6 +111,7 @@ def stage(scene, monkeypatch):
     import acb_auth.access as access_mod
 
     w, r = scene
+    monkeypatch.setattr(resume, "REDIS_URL", REDIS_URL)
     monkeypatch.setenv("IDENTITY_CUTOVER", "1")
     monkeypatch.delenv("ACCESS_LEGACY_FALLBACK", raising=False)
     monkeypatch.setattr(access_mod, "_tables_missing", False)
@@ -159,7 +173,7 @@ async def _turn(stage: Any, fn: Any, words: str = "") -> Any:
     """One call of a tool in a run of Alice's chat that ends by itself. *words* are what she sent."""
     async def call() -> Any:
         resume._bind_run(stage.tid, stage.org, ALICE)
-        with member_typed(words, sent=words):
+        with member_typed(words, sent=words, click=not words):
             return await fn()
 
     return await asyncio.wait_for(asyncio.create_task(call()), 60)
@@ -275,6 +289,74 @@ def test_r8_a_late_build_it_with_no_stored_call_counts_too(stage) -> None:
         assert out["decision"] == "approved" and len(_titles(stage)) == 1, out
         found = await _plan_of(stage, m)
         assert found is not None and found.first is True
+
+    _run(stage, go)
+
+
+def _plan_for_the_model() -> dict[str, Any]:
+    """The plan that the note of the last continuation gives to the model."""
+    note = resume.NOTES[-1]
+    return json.loads(note.split("<<<approved-plan>>>")[1].split("<<<end-approved-plan>>>")[0])
+
+
+def test_r8_a_new_app_with_no_saved_draft_goes_on(stage) -> None:
+    """The normal order of a new app: plan, park, "Build it" one hour later, and only then the first save. The
+    model of the next run gets the WHOLE plan, over 4,000 characters. It saves it, saves the files, edits the
+    app, and the member sees one card. P1 of the review of PR 4302. Mutation: give the model the result alone
+    -> red."""
+    m = _manifest()
+    m["purpose"] = "Track each install visit — «site», crew & <cost>. " + "Each visit has a long story. " * 150
+    del m["actions"][3:]  # the check adds the record actions, so the plan is not the manifest of the call
+
+    async def go() -> None:
+        rid = await _park(stage, m, "")
+        assert (await resume._answer(stage.tid, rid, ALICE, stage.org))["resumed"] is True
+        await resume._settle()
+        assert len(resume.NOTES) == 1 and "Go on with the build now." in resume.NOTES[0]
+        plan = _plan_for_the_model()
+        found = await _plan_of(stage, m)
+        assert found is not None and found.hash == st.manifest_hash(plan) and found.late is True
+        assert plan["purpose"] == m["purpose"] and len(json.dumps(plan)) > 4_000
+
+        saved = await _turn(stage, lambda: st.studio_save(copy.deepcopy(plan)))
+        assert saved["ok"], saved
+        pid = saved["package_id"]
+        read = await _turn(stage, lambda: st.studio_files(pid))
+        files = await _turn(stage, lambda: st.studio_file_save(pid, read["based_on"], [
+            {"path": "screens/visits/index.tsx", "op": "write", "text": SCREEN}]))
+        assert files["ok"], files
+        edit = {**copy.deepcopy(plan), "purpose": "A shorter purpose."}
+        assert (await _turn(stage, lambda: st.studio_save(edit, pid, saved["based_on"])))["ok"], "an edit"
+        assert _titles(stage) == ["Build «Visits»?"], "the member saw ONE card"
+        assert _app_row(stage, pid)[0] is None and _app_row(stage, pid)[2] == 0, "nothing is live"
+
+    _run(stage, go)
+
+
+@pytest.mark.parametrize("what", ["the same id", "another id"])
+def test_r8_the_yes_is_for_one_plan(stage, what) -> None:
+    """The model of the next run makes another manifest. No save of it opens the files, and its own plan shows
+    a card."""
+    m = _manifest()
+
+    async def go() -> None:
+        rid = await _park(stage, m, "")
+        assert (await resume._answer(stage.tid, rid, ALICE, stage.org))["resumed"] is True
+        await resume._settle()
+        other = {**copy.deepcopy(m), "purpose": "Another app."}
+        pid = ""
+        if what == "another id":
+            other["id"] = f"other-{uuid.uuid4().hex[:8]}"
+            saved = await _turn(stage, lambda: st.studio_save(copy.deepcopy(other)))
+            pid = saved["package_id"]
+            out = await _turn(stage, lambda: st.studio_file_save(pid, st.EMPTY_DRAFT, [
+                {"path": "screens/visits/index.tsx", "op": "write", "text": SCREEN}]))
+            assert out["errors"][0]["message"] == st._FILES_NO_PLAN_FIRST, out
+        else:
+            out = await _turn(stage, lambda: st.studio_save(copy.deepcopy(other)))
+            assert out["ok"] is False and out["errors"][0]["message"] == st._SAVE_NOT_APPROVED, out
+        await _park(stage, other, pid)  # it asserts that the card shows
+        assert len(_titles(stage)) == 2
 
     _run(stage, go)
 
