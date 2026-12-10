@@ -12535,18 +12535,22 @@ def _close_native_session(turn: Any, line: str) -> None:
         _log.warning("native_session.closing_line_failed", error=str(exc)[:200])
 
 
-async def _finish_native_session(turn: Any) -> None:
-    """Save the session of a native run that finished. Never raises."""
+async def _finish_native_session(turn: Any) -> str:
+    """Save the session of a native run that finished. Never raises.
+
+    Returns the outcome of ``native_session_store.finish_turn``, ``saved`` for
+    a session that the next turn can load."""
     if turn is None or not getattr(turn, "usable", False):
-        return
+        return "skipped"
     try:
         from orchestrator import native_session_store
 
-        await native_session_store.finish_turn(
+        return await native_session_store.finish_turn(
             turn, token_budget=_native_history_cap(_active_run_model.get() or ""),
         )
     except Exception as exc:
         _log.warning("native_session.finish_failed", error=str(exc)[:200])
+        return "failed"
 
 
 async def _answer_cap_end(
@@ -12558,23 +12562,25 @@ async def _answer_cap_end(
     The caller sends them just before the ``RUN_ERROR``. So the saved reply
     is never empty, and it says what the run did (``answer_cap.stop_line``).
     First the session of *turn* keeps the tool results in *updates*, so the
-    next turn reads them as it does after a finished run. Never raises.
+    next turn reads them as it does after a finished run. With no session
+    saved, the line says so, because a new try starts again. Never raises.
     """
     if classify_run_error(exc) != _ANSWER_CAP:
         return []
-    line = _stop_line(steps)
+    line = _stop_line(steps, kept=True)
+    kept = False
     if turn is not None and getattr(turn, "usable", False):
         try:
             from orchestrator import native_session_store
 
-            if native_session_store.keep_stopped_run(turn, updates, line):
-                await _finish_native_session(turn)
+            kept = (native_session_store.keep_stopped_run(turn, updates, line)
+                    and await _finish_native_session(turn) == "saved")
         except Exception as keep_exc:
             _log.warning("native_session.keep_stopped_failed",
                          error=type(keep_exc).__name__)
     from acb_skills.ask_tools import closed_card_text_events
 
-    return closed_card_text_events(line)
+    return closed_card_text_events(line if kept else _stop_line(steps, kept=False))
 
 
 def _native_session_history(turn: Any) -> Any:

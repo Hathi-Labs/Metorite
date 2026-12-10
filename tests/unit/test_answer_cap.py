@@ -53,6 +53,7 @@ store = pytest.importorskip("orchestrator.native_session_store")
 _ORG = "org-answer-cap"
 _OWNER = "alice@f20.test"
 _ASK = "Write the report of each open invoice."
+_LOST = "This chat does not keep what I read, so a new try starts again."
 _STEPS = 10
 _REQ = httpx.Request("POST", "http://127.0.0.1:9/v1/chat/completions")
 
@@ -201,8 +202,35 @@ def test_with_no_native_session_the_stop_saves_nothing_and_still_says_the_line(
     does after a normal answer."""
     fake_db.chat("thread-cap")
     events = _run(monkeypatch, _CappedModel(_pages(3)))
-    assert "3 steps" in fold_run_events(events)["content"]
+    content = fold_run_events(events)["content"]
+    assert "3 steps" in content and _LOST in content
     assert fake_db.writes == []
+
+
+@pytest.mark.usefixtures("_a_tenant", "_flag_on")
+@pytest.mark.parametrize("case", ["saved", "shared", "too_large", "chat_gone", "failed"])
+def test_the_line_says_whether_the_chat_keeps_what_was_read(
+    case, monkeypatch, fake_db,  # noqa: F811
+) -> None:
+    """A chat that keeps nothing never invites a Continue: the new run starts
+    from zero, and it can use the credits of a whole answer again. Mutation:
+    read the line before the save, and the four cases go red."""
+    fake_db.chat("thread-cap", participants=[_OWNER, "bob@f20.test"] if case == "shared" else None)
+    if case == "too_large":
+        monkeypatch.setattr(store, "_max_bytes", lambda: 10)
+    elif case == "chat_gone":
+        monkeypatch.setattr(store, "write_row", lambda *_a, **_k: False)
+    elif case == "failed":
+        def _down(*_a: Any, **_k: Any) -> bool:
+            raise RuntimeError("the database is down")
+        monkeypatch.setattr(store, "write_row", _down)
+    events = _run(monkeypatch, _CappedModel(_pages(3)))
+
+    assert _error(events)["code"] == "answer_cap"
+    content = fold_run_events(events)["content"]
+    assert "3 steps" in content
+    assert (_LOST in content) is (case != "saved"), content
+    assert ("Ask me to continue" in content) is (case == "saved"), content
 
 
 # ── 4. The stored session is one that the model API takes ───────────────────
@@ -274,7 +302,7 @@ def test_the_line_names_the_steps_and_the_systems() -> None:
         steps.ended({"toolCallId": f"b{n}"})
     steps.started({"toolCallId": "p", "toolCallName": "search_tasks"})
     steps.ended({"toolCallId": "p"})
-    line = stop_line(steps)
+    line = stop_line(steps, kept=True)
     assert "13 steps" in line
     assert "Zoho Books" in line
     assert "books_list" not in line and "search_tasks" not in line
@@ -289,13 +317,13 @@ def test_a_failed_step_and_an_open_step_do_not_count() -> None:
     steps.started({"toolCallId": "b", "toolCallName": "x"})
     steps.started({"toolCallId": "c", "toolCallName": "x"})
     steps.ended({"toolCallId": "c", "success": True})
-    assert "1 step." in stop_line(steps)
+    assert "1 step." in stop_line(steps, kept=True)
 
 
 def test_the_line_of_a_run_with_no_step_is_still_a_sentence() -> None:
     from orchestrator.answer_cap import RunSteps, stop_line
 
-    line = stop_line(RunSteps())
+    line = stop_line(RunSteps(), kept=True)
     assert line.strip() and "0 steps" not in line
 
 

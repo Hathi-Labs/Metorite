@@ -157,6 +157,30 @@ export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error
   return "error";
 }
 
+/**
+ * A joined run that used the credits of one answer (RUN-CEIL-1, task 4718).
+ *
+ * The re-attach loop reads the failure as a replayed frame, and the live loop
+ * never sees it. So a member who reloaded, or who opened the chat on another
+ * device, gets the same notice with Continue here. The caller commits the
+ * replay first, because the reply stays above the notice. A second replay of
+ * the same run adds no second notice. False for every other failure.
+ */
+export function settleReplayedCap(
+  threadId: string,
+  assistantId: string,
+  evt: { code?: unknown; ref?: unknown; content?: unknown },
+): boolean {
+  if (evt.code !== "answer_cap") return false;
+  if (!getSessionState(threadId).messages.some((m) => m.turnReplyId === assistantId)) {
+    settleFailedTurn({
+      threadId, userMsgId: "", assistantId, content: "", rawErr: String(evt.content ?? ""),
+      status: null, code: evt.code, ref: typeof evt.ref === "string" ? evt.ref : null,
+    });
+  }
+  return true;
+}
+
 // ── Refused requests (task 5635, incident 2026-12-08) ──────────────────────
 //
 // A new chat's first run got 403, and the chat showed nothing. A member on a

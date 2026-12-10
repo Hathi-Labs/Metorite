@@ -867,7 +867,10 @@ saves the line below the text so far, so the saved reply is never empty.
 one stop is the exception (`native_session_store.keep_stopped_run`). The
 session gets the calls and the results of the run, as a finished run gives
 them. It drops a call that has no result, because a model API refuses one. In
-a shared room there is no session, so the next turn reads the text only.
+a shared room there is no session, so the next turn reads the text only. The
+same holds for a session that is too large, a save that failed, an agent that
+holds its own history, and a Copilot run. Then the line says that the chat
+does not keep what it read, and that a new try starts again.
 
 **The notice.** It is a notice with the button Continue. The reply stays in
 the chat (`settleFailedTurn`). Continue sends the member's word "Continue" and
@@ -875,12 +878,14 @@ never the `resume` flag (`retryPlan`). That flag is for a reply that an app
 update cut, and its server note would make the stored session a miss.
 
 - Title: "This answer reached its limit"
-- Line: "It used the credits that one answer may use, so it stopped. What it
-  found so far is saved. Press Continue to carry on, or ask for a smaller
-  part."
+- Line: "It used the credits that one answer may use, so it stopped. Press
+  Continue to carry on, or ask for a smaller part."
 
-**Not built.** A reload removes the notice, as it does for every failure but
-`ai_unavailable`. The saved line then tells the member to ask for more. The
+A member who joins the run while it works sees the notice too, after a reload
+or on another device (`settleReplayedCap`).
+
+**Not built.** A reload after the stop removes the notice, as it does for
+every failure but `ai_unavailable`. The saved line stays in the reply. The
 model gets no warning before the limit: the Console sends the spend only with
 the refusal, and the gateway does not know the ceiling. A Studio build that
 meets both caps in one answer shows this notice first.

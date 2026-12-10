@@ -115,13 +115,14 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
     retry: false,
   },
   // RUN-CEIL-1 (task 4718): a 403 `run_ceiling_exceeded`. One answer used its
-  // credits. Nothing is lost, so it is a notice: the reply stays in the chat
-  // (`settleFailedTurn`), and Continue goes on from it (`retryPlan`). The words
-  // hold no number, because an organization can have another limit.
+  // credits. The reply stays in the chat (`settleFailedTurn`), and Continue goes
+  // on from it (`retryPlan`). The last line of the reply says what the chat
+  // keeps, so the notice promises nothing. It holds no number, because an
+  // organization can have another limit.
   answer_cap: {
     title: "This answer reached its limit",
     body:
-      "It used the credits that one answer may use, so it stopped. What it found so far is saved. " +
+      "It used the credits that one answer may use, so it stopped. " +
       "Press Continue to carry on, or ask for a smaller part.",
     retry: true,
     tone: "notice",

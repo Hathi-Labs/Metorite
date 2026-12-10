@@ -82,12 +82,26 @@ def _names(systems: list[str]) -> str:
     return f"{', '.join(shown[:-1])} and {shown[-1]}"
 
 
-def stop_line(steps: RunSteps) -> str:
-    """What the stopped answer says to the member. Plain words, no model."""
+#: How to go on, when the next run reads what this one read.
+_NEXT_KEPT = "Ask me to continue, or ask for a smaller part."
+
+#: How to go on, when the next run reads nothing of it. A new try then uses the
+#: credits of a whole answer again, so the line never invites one.
+_NEXT_LOST = (
+    "This chat does not keep what I read, so a new try starts again. "
+    "Ask for a smaller part."
+)
+
+
+def stop_line(steps: RunSteps, *, kept: bool) -> str:
+    """What the stopped answer says to the member. Plain words, no model.
+
+    *kept* is True only when the native session of the run was saved. A shared
+    chat keeps none, and so does a run whose session is too large."""
     parts = ["I stopped here because this answer reached its limit."]
     if steps.done:
         count = "1 step" if steps.done == 1 else f"{steps.done} steps"
         where = f", in {_names(steps.systems)}" if steps.systems else ""
         parts.append(f"So far I finished {count}{where}.")
-    parts.append("Ask me to continue, or ask for a smaller part.")
+    parts.append(_NEXT_KEPT if kept else _NEXT_LOST)
     return " ".join(parts)

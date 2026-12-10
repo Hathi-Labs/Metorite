@@ -6,6 +6,7 @@
  * hold the browser's half. Each names the mutation it was run against. The
  * server's half is `tests/unit/test_answer_cap.py`.
  */
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -13,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import { ErrorCardView } from "@/components/ChatErrorCard";
 import { retryPlan } from "@/lib/chatRetry";
 import { getSessionState, setSessionState, type ChatMessage } from "@/lib/chatStore";
-import { settleFailedTurn } from "@/lib/chatTurnFailure";
+import { settleFailedTurn, settleReplayedCap } from "@/lib/chatTurnFailure";
 import { RUN_ERROR_WORDS, isInfoOnlyNotice, runErrorView } from "@/lib/runErrors";
 
 const RAW = "Error code: 403 - {'detail': {'reason': 'run_ceiling_exceeded', 'ceiling_credits': '500'}}";
@@ -52,7 +53,9 @@ describe("the notice", () => {
   // Mutation: drop `action`, and the button reads Retry.
   it("says what happened and what to do, with a Continue button", () => {
     expect(card).toContain("This answer reached its limit");
-    expect(card).toContain("What it found so far is saved. Press Continue to carry on, or ask for a smaller part.");
+    expect(card).toContain("so it stopped. Press Continue to carry on, or ask for a smaller part.");
+    // A shared chat keeps none of it, and the reply's own last line says so.
+    expect(card).not.toContain("saved");
     expect(card).toContain(">Continue<");
     expect(card).not.toContain(">Retry<");
     expect(isInfoOnlyNotice(RUN_ERROR_WORDS.answer_cap)).toBe(false);
@@ -132,5 +135,35 @@ describe("the reply stays, and Continue goes on from it", () => {
     const messages = getSessionState("cap-retry").messages;
     const card = messages[messages.length - 1];
     expect(retryPlan(messages, card.id)).toEqual({ resend: "Write the report.", drop: [card.id, "u1"] });
+  });
+});
+
+describe("a joined run (a reload, or another device)", () => {
+  const frame = { type: "error", code: "answer_cap", ref: "3f9c2a1b", content: RAW };
+
+  // Mutation: return before the settle, and this fails.
+  it("shows the same notice once, below the reply", () => {
+    thread("cap-join");
+    expect(settleReplayedCap("cap-join", "a1", frame)).toBe(true);
+    expect(settleReplayedCap("cap-join", "a1", frame)).toBe(true);
+    const messages = getSessionState("cap-join").messages;
+    expect(messages.map((m) => m.role)).toEqual(["user", "assistant", "system"]);
+    expect(messages[1].content).toBe(LINE);
+    expect(retryPlan(messages, messages[2].id)?.resend).toBe("Continue");
+  });
+
+  it("leaves every other failure to the loop", () => {
+    thread("cap-join-other");
+    expect(settleReplayedCap("cap-join-other", "a1", { ...frame, code: "timeout" })).toBe(false);
+    expect(getSessionState("cap-join-other").messages).toHaveLength(2);
+  });
+
+  // Mutation: settle before the commit, and the reply is the old one.
+  it("the re-attach loop commits the replay, then settles", () => {
+    const hook = readFileSync("src/hooks/useAgentChat.ts", "utf8").replace(/\r\n/g, "\n");
+    const at = hook.indexOf('if (evt.code === "answer_cap"');
+    const block = hook.slice(at, hook.indexOf("break;", at));
+    expect(block.indexOf("commit();")).toBeGreaterThan(0);
+    expect(block.indexOf("settleReplayedCap(threadId, lastId, evt)")).toBeGreaterThan(block.indexOf("commit();"));
   });
 });

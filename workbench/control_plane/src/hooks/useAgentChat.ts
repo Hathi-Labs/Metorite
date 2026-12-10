@@ -60,6 +60,7 @@ import {
   refusalViewOf,
   refusedTurnOf,
   settleFailedTurn,
+  settleReplayedCap,
   showSyncRefusal,
   type SessionRefusedHandler,
 } from "@/lib/chatTurnFailure";
@@ -1555,6 +1556,15 @@ export function useAgentChat({
                 updLast((m) => ({ ...m, streaming: true, isThinkingActive: true }));
                 break;
               case "error":
+                // RUN-CEIL-1 (task 4718): the one failure that a joined run
+                // shows with a notice. The replay commits first, so the reply
+                // that stays above the notice is whole.
+                if (evt.code === "answer_cap" && reconToken && ownsStream(threadId, lastId, reconToken)) {
+                  if (shadow && hasBody(shadow)) commit();
+                  shadow = null;
+                  settleReplayedCap(threadId, lastId, evt);
+                  break;
+                }
                 // The agent emitted an error during its run (e.g. Copilot
                 // SDK "Load failed" during model warmup).  Don't abort the
                 // entire reconnection — the agent may have recovered and
