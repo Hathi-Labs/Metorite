@@ -455,6 +455,7 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
     expect(src).toContain('"ArrowLeft"');
     expect(src).toContain('"ArrowRight"');
     expect(src).toContain("onTouchEnd");
+    expect(src).toContain('addEventListener("keydown", onKey, true)'); // capture: the dialog may stop the key
   });
 
   it("a picture that fails to load draws a Removed tile, and that button does nothing", () => {
