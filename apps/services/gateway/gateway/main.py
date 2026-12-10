@@ -8,7 +8,8 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from acb_auth import (UserContext, UserRole, get_current_user,
-                      identity_read_failed, require_authenticated,
+                      identity_has_no_org, identity_read_failed,
+                      require_authenticated,
                       require_role)
 from acb_auth.secret_check import check_startup_secrets
 from acb_common import configure_logging, get_logger, get_settings
@@ -16,11 +17,14 @@ from acb_common import db_busy
 from acb_common.brand import branded
 from acb_common.db import TenantUnbound, clear_tenant, release_tenant
 from fastapi import BackgroundTasks, Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from gateway.build_info import applied_marker, build_sha
+from gateway.membership import NO_MEMBERSHIP, caused_by_no_tenant
 from pydantic import BaseModel, field_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 _log = get_logger("gateway")
 
@@ -1443,10 +1447,26 @@ app = FastAPI(
 # A call with NO user header is the other case, and it keeps its 500: a job, a
 # consumer or a service call that reached a tenant-scoped route is our defect,
 # and 5xx is the honest class for it.
+#
+# ⚠️ **The 403 needs a POSITIVE fact (task 6025).** "No tenant is bound" does
+# not say why. A bug of ours that forgets to bind the tenant of a real member
+# looks the same here. So the 403 asks `identity_has_no_org`: this request read
+# the identity of this person, and it names no organization. Without that fact
+# the answer is a 503, and one error line names the route.
+def _log_lost_tenant(request: Request) -> None:
+    """A signed-in person's request reached a route with no tenant, and the
+    directory did not say that they have none. It is our bug."""
+    _log.error(
+        "tenant.lost_for_a_member",
+        extra={"tenant_path": request.url.path, "tenant_method": request.method},
+    )
+
+
 @app.exception_handler(TenantUnbound)
 async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
     # Present/absent only, never the address itself.
-    identified = bool(request.headers.get("x-user-email"))
+    email = request.headers.get("x-user-email")
+    identified = bool(email)
     # 🔴 Did the directory REFUSE the read, or did it answer "nobody"?
     # Until 2026-09-20 nothing here could tell, because `resolve_identity`
     # returned the same `(None, None)` for both — so a database that refused
@@ -1489,17 +1509,31 @@ async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
                 "code": "identity_unavailable",
             },
         )
+    if identified and not identity_has_no_org(email):
+        _log_lost_tenant(request)
+        return JSONResponse(
+            status_code=503,
+            headers={"Retry-After": "2"},
+            content={
+                "detail": (
+                    "We lost track of your organization for this request."
+                    " This is a fault on our side and your account is fine."
+                    " Try again in a moment."
+                ),
+                "code": "tenant_unbound",
+            },
+        )
     if identified:
         return JSONResponse(
             status_code=403,
             content={
                 "detail": (
                     "This account is not a member of any organization, so"
-                    " there is no workspace to read. If you were invited just"
-                    " now, reload the page. If not, an administrator has to"
-                    " add you to one."
+                    " there is no workspace to read. If an administrator"
+                    " invited you, sign out and sign in again. If not, an"
+                    " administrator has to add you to one."
                 ),
-                "code": "no_organization",
+                "code": NO_MEMBERSHIP,
             },
         )
     return JSONResponse(
@@ -1514,6 +1548,23 @@ async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
             "code": "tenant_unbound",
         },
     )
+
+
+# ── "No organization" stays the final 403 inside a caught error (task 6025) ─
+# Many routes read inside `try` and answer `503 unavailable` for every fault.
+# For a person in no organization that fault is `TenantUnbound`, so the 503
+# said "this passes", and it never passes. This handler looks at what caused
+# the 5xx and gives the one answer above, with the same positive fact. Every
+# other answer is FastAPI's own, a member's 503 included.
+# Fence: tests/unit/test_no_membership.py.
+@app.exception_handler(StarletteHTTPException)
+async def _http_refusal(request: Request, exc: StarletteHTTPException):
+    email = request.headers.get("x-user-email")
+    if exc.status_code >= 500 and email and caused_by_no_tenant(exc):
+        if identity_read_failed() or identity_has_no_org(email):
+            return await _tenant_unbound(request, TenantUnbound("no tenant bound"))
+        _log_lost_tenant(request)
+    return await http_exception_handler(request, exc)
 
 
 # ── A refused database connection is a 503, not a 500 (2026-10-06) ─────────
@@ -1873,6 +1924,17 @@ if _HAS_MAF:
             # tenant-spoofing hole (R11, user_management_contract.md §0.9.3). DARK:
             # consumed only when ``ACB_GRAPH_TENANT_BIND`` is ON.
             _organization_id = getattr(user, "organization_id", None)
+
+            # WB-45 (task 4733): a web door asks before it builds an agent. For
+            # an org of WHATSAPP_FORWARD_GUARD_ORGS, a thread that holds a
+            # forwarded WhatsApp turn gets 409 ``forwarded_thread``. The org is
+            # the session's (R5). With the flag off, it reads no row. Fence:
+            # tests/unit/test_wa_forward_path.py.
+            from gateway.routes.agent import _refuse_forward_thread
+
+            await _refuse_forward_thread(
+                input_data.get("thread_id") or input_data.get("threadId"),
+                _organization_id)
 
             # ── Set user context for memory tools (remember / save_memory / etc.) ──
             try:

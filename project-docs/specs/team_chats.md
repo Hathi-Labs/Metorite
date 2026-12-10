@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 689, fence `tests/unit/test_team_chats_r8.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. No chat tool and no page exist yet.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 689, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. No chat tool and no page exist yet.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -92,15 +92,19 @@ Three new tables. Each has FORCE ROW LEVEL SECURITY, on the pattern of migration
 | `kind` | `text NOT NULL` | `text`, `media`, `voice`, `system` or `deleted` |
 | `sender_label` | `text` | The name that the source shows. At most 200 characters |
 | `sender_address` | `text` | The digits of the phone, when the source gives them. The member is found at read time and never stored |
+| `sender_id` | `text` | The id of the sender at the provider, such as a WhatsApp LID or a Slack user id. At most 255 characters. A LID is never a phone, so it never goes in `sender_address` |
 | `body` | `text NOT NULL`, default `''` | At most 65,536 characters |
 | `media_name` | `text` | The name only. This store keeps no file |
 | `edited` | `boolean NOT NULL`, default false | |
 | `from_bot` | `boolean NOT NULL`, default false | For FO-74, later |
 | `reply_to_key` | `text` | For FO-74, later |
 | `import_id` | `uuid` | The import that brought the row |
+| `seq` | `bigint`, identity | The order in which the messages came in |
 | `created_at` | `timestamptz NOT NULL` | |
 
-The index is `(organization_id, channel_id, sent_at DESC, id)`.
+The index is `(organization_id, channel_id, sent_at DESC, seq DESC)`.
+
+**The order.** An Android export has no seconds, so the messages of one minute hold one `sent_at`. A source gives its messages in order, and `seq` keeps that order. Each read orders by `sent_at DESC, seq DESC` (`chat_read.NEWEST_FIRST`).
 
 **`team_channel_readers`**, one row for each named person: the org, the channel, `user_id` (references `app_user` `ON DELETE CASCADE`), `added_by` and `added_at`. The key is `(organization_id, channel_id, user_id)`. A member purge removes the row. `_PURGE_DELETES` of `members.py` lists it.
 
@@ -111,7 +115,8 @@ The index is `(organization_id, channel_id, sent_at DESC, id)`.
 **The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days`, `set_readers` and `archive_channel`. `ingest.record_import` writes the row of an import.
 
 - **No policy row.** This spec writes no `team_channel_policies` row. A policy rebinds a group for posts, and it must never open the history.
-- **Remove a group.** One transaction deletes its messages, its imports and its readers, and archives the channel.
+- **Remove a group.** One transaction deletes its messages, its imports and its readers, and archives the channel. The `provider_id` becomes `removed:<channel id>`, so an admin can add the same group again.
+- **The copy for a developer.** The nightly reduced copy of production (`infra/staging/minimise.sql`) deletes each row of the three tables.
 - **A member purge** keeps the messages, because a group's history belongs to the org. An UPDATE in the purge clears `imported_by` of that member.
 
 ---
@@ -196,8 +201,8 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed | STANDARD | TC-5 | at rung 2 |
 | **TC-7** | 2 | Groups in `search_company`, so a question about a customer finds them. Not in the graph, and not for an outside agent | HIGH | TC-3b | at rung 2 |
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
-| FO-70, FO-71 | 3 | The live SIM gives its messages to `ingest_messages` | HIGH | TC-2a | 4484, 4485 |
-| **TC-8** | 3 | Voice notes as text, a delete that follows WhatsApp, and a hole that shows | HIGH | FO-71 | at rung 3 |
+| FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10) | HIGH | TC-2a | 4484, 4485 |
+| **TC-8** | 3 | Voice notes as text, and a hole that shows on the page | HIGH | FO-71a | at rung 3 |
 | **Demo 3** | 3 | A message in a real group shows in Metorite within a minute | | TC-8 | at rung 3 |
 
 The tag, the answer in the group and the confirm stay on CH-TEAM and FO-76 (rung 4).
@@ -340,10 +345,10 @@ A SKIP is not a pass.
 - The company SIM for rung 3 (task 5112).
 - A lawyer reads the notice before a customer uses it.
 
-## 11. What this changes in other specs
+## 11. What this changed in other specs
 
-- `whatsapp_bots.md` WB-46 decision 2: a group message is a `team_channel_messages` row. Its Meta event writes `wa_event` only.
-- `front_office_apps.md` §2.7 and `whatsapp_assistant_channel.md` §19: "FO-46 adds no table" ends. FO-74 gets a reader of the new table before its flag flips, and its `chat_id` becomes the channel.
-- The answer `d3653868` ("only the members of the bound group read"): D-TCH-3 replaces it for a read. It stays for a post.
+Done on 2026-12-10, after PR 4288 merged:
 
-Those lines change in the pull request that follows PR 4288, because PR 4288 edits the same files.
+- `whatsapp_bots.md` WB-46 decision 2: a group message is a `team_channel_messages` row.
+- `front_office_apps.md` §2.7: the store, TR1, TR5 to TR7, TR9, TR10, and the rows FO-70a, FO-70d, FO-71a and FO-71b.
+- `whatsapp_assistant_channel.md` §19: the people who read a group, and the store.

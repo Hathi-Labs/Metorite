@@ -66,6 +66,8 @@ DEFAULT_KEEP_DAYS = 365
 #: The provider id of a group that comes from a file (D-TCH-5). The live
 #: source replaces it later.
 IMPORT_PREFIX = "import:"
+#: The provider id of a removed group: this and the id of the channel.
+REMOVED_PREFIX = "removed:"
 
 _MAX_TITLE = 120
 
@@ -355,9 +357,13 @@ UPDATE team_channels
 RETURNING {_COLUMNS}
 """
 
+#: One provider id binds one channel, in any state (migration 647). So a removed
+#: group gives its id back, and an admin can add the same group again.
 _ARCHIVE_SQL = f"""
 UPDATE team_channels
-   SET state = 'archived', archived_at = now(), updated_at = now()
+   SET state = 'archived', archived_at = now(), updated_at = now(),
+       provider_id = CASE WHEN provider_id IS NOT NULL
+                          THEN '{REMOVED_PREFIX}' || id::text END
  WHERE id = CAST(:cid AS uuid)
    AND organization_id = {_BOUND_ORG}
    AND state = 'active'
@@ -564,7 +570,8 @@ async def drop_reader(db: Any, user_id: str) -> int:
 
 async def archive_channel(db: Any, channel_id: Any) -> RemovedChannel | None:
     """Remove a group: its messages, its imports and its readers go, and the
-    channel reads ``archived``. All of it is in the caller's transaction.
+    channel reads ``archived``. All of it is in the caller's transaction. A new
+    channel can take the provider id of the group.
 
     The archive comes first, because it takes the row lock that an import
     holds (``ingest.ingest_messages``). So no message comes in after the

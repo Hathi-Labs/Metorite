@@ -27,9 +27,14 @@
 --     `gateway/team_channels/chat_read.py` joins the member in the bound org.
 --   * A message holds no member address and no link to a member. The member
 --     is found at read time.
---   * The index `idx_team_channel_messages_newest` gives the newest rows of
---     one channel in order, with no sort. `uuid` and `timestamptz` compare
---     with a leakproof function, so the app role gets it under FORCE RLS
+--   * `seq` is the order in which the messages came in. An Android export has
+--     no seconds, `id` is random, and `created_at` is one value for a whole
+--     import. So only `seq` keeps the order inside one minute, and each read
+--     orders by `sent_at DESC, seq DESC`. An identity column needs no grant
+--     on its sequence, as `pm_agent_runs.seq` (267).
+--   * The index `idx_team_channel_messages_newest` gives that order for one
+--     channel, with no sort. `uuid` and `timestamptz` compare with a leakproof
+--     function, so the app role gets it under FORCE RLS
 --     (docs/rls_and_indexes.md).
 --
 -- ── Expand only (R6) ───────────────────────────────────────────────────────
@@ -88,6 +93,8 @@ CREATE TABLE IF NOT EXISTS team_channel_messages (
     sender_label     TEXT NULL,
     -- The digits of the phone, when the source gives them.
     sender_address   TEXT NULL,
+    -- The id of the sender at the provider. The live source gives it.
+    sender_id        TEXT NULL,
     body             TEXT NOT NULL DEFAULT '',
     -- The name only. This store keeps no file.
     media_name       TEXT NULL,
@@ -97,6 +104,8 @@ CREATE TABLE IF NOT EXISTS team_channel_messages (
     -- The import that brought the row. It has no key, because the row of the
     -- import is written after its messages.
     import_id        UUID NULL,
+    -- The order in which the messages came in. A source gives them in order.
+    seq              BIGINT GENERATED ALWAYS AS IDENTITY,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT team_channel_messages_channel
         FOREIGN KEY (organization_id, channel_id)
@@ -111,6 +120,8 @@ CREATE TABLE IF NOT EXISTS team_channel_messages (
         CHECK (char_length(sender_label) <= 200),
     CONSTRAINT team_channel_messages_sender_address
         CHECK (sender_address ~ '^[0-9]{1,20}$'),
+    CONSTRAINT team_channel_messages_sender_id
+        CHECK (char_length(sender_id) BETWEEN 1 AND 255),
     CONSTRAINT team_channel_messages_body
         CHECK (char_length(body) <= 65536),
     CONSTRAINT team_channel_messages_media_name
@@ -125,7 +136,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_team_channel_messages_source_key
 
 -- The newest messages of one channel, in order (D-TCH-7).
 CREATE INDEX IF NOT EXISTS idx_team_channel_messages_newest
-    ON team_channel_messages (organization_id, channel_id, sent_at DESC, id);
+    ON team_channel_messages (organization_id, channel_id, sent_at DESC, seq DESC);
 
 DO $rls$
 BEGIN
@@ -149,6 +160,15 @@ COMMENT ON TABLE team_channel_messages IS
     'TC-2a (task 6036): one message of one team chat. Only '
     'gateway/team_channels/ingest.py adds a row. Only a named reader reads '
     'one (chat_read.py). team_chats.md §3.';
+
+COMMENT ON COLUMN team_channel_messages.sender_id IS
+    'TC-2a (task 6036): the id of the sender at the provider, such as a '
+    'WhatsApp LID or a Slack user id. A LID is never a phone, so its digits '
+    'never go to sender_address and they match no member.';
+
+COMMENT ON COLUMN team_channel_messages.seq IS
+    'TC-2a (task 6036): the order in which the messages came in. It orders '
+    'the messages of one minute. Each read uses sent_at DESC, seq DESC.';
 
 COMMIT;
 

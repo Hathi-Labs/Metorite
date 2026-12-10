@@ -65,6 +65,7 @@ MAX_BODY = 65_536
 MAX_LABEL = 200
 MAX_MEDIA_NAME = 255
 _MAX_KEY = 255
+_MAX_ID = 255
 _MAX_DIGITS = 20
 
 
@@ -83,6 +84,9 @@ class SourceMessage:
     sender_label: str | None = field(default=None, repr=False)
     #: A phone, in any form. The store keeps its digits.
     sender_address: str | None = field(default=None, repr=False)
+    #: The id of the sender at the provider, such as a WhatsApp LID or a Slack
+    #: user id. A LID is never a phone, so it never goes in ``sender_address``.
+    sender_id: str | None = field(default=None, repr=False)
     body: str = field(default="", repr=False)
     media_name: str | None = field(default=None, repr=False)
     edited: bool = False
@@ -134,23 +138,28 @@ SELECT keep_days, now() AS now
    FOR NO KEY UPDATE
 """
 
+#: The ORDER BY makes ``seq`` follow the order of the source, so the messages of
+#: one minute keep their order.
 _INSERT_SQL = f"""
 WITH added AS (
     INSERT INTO team_channel_messages
            (organization_id, channel_id, source, source_key, sent_at, kind,
-            sender_label, sender_address, body, media_name, edited, from_bot,
-            reply_to_key, import_id)
+            sender_label, sender_address, sender_id, body, media_name, edited,
+            from_bot, reply_to_key, import_id)
     SELECT {_BOUND_ORG}, CAST(:cid AS uuid), CAST(:source AS text),
            m.source_key, m.sent_at, m.kind, m.sender_label, m.sender_address,
-           m.body, m.media_name, m.edited, m.from_bot, m.reply_to_key,
-           CAST(:import_id AS uuid)
+           m.sender_id, m.body, m.media_name, m.edited, m.from_bot,
+           m.reply_to_key, CAST(:import_id AS uuid)
       FROM unnest(CAST(:source_key AS text[]), CAST(:sent_at AS timestamptz[]),
                   CAST(:kind AS text[]), CAST(:sender_label AS text[]),
-                  CAST(:sender_address AS text[]), CAST(:body AS text[]),
-                  CAST(:media_name AS text[]), CAST(:edited AS boolean[]),
-                  CAST(:from_bot AS boolean[]), CAST(:reply_to_key AS text[]))
-           AS m (source_key, sent_at, kind, sender_label, sender_address, body,
-                 media_name, edited, from_bot, reply_to_key)
+                  CAST(:sender_address AS text[]), CAST(:sender_id AS text[]),
+                  CAST(:body AS text[]), CAST(:media_name AS text[]),
+                  CAST(:edited AS boolean[]), CAST(:from_bot AS boolean[]),
+                  CAST(:reply_to_key AS text[]))
+           WITH ORDINALITY
+           AS m (source_key, sent_at, kind, sender_label, sender_address,
+                 sender_id, body, media_name, edited, from_bot, reply_to_key, n)
+     ORDER BY m.n
     ON CONFLICT (organization_id, channel_id, source, source_key) DO NOTHING
     RETURNING 1
 )
@@ -201,6 +210,9 @@ def _opt(value: str | None, limit: int) -> str | None:
 
 
 def _digits(address: str | None) -> str | None:
+    """The digits of a phone. A WhatsApp LID is no phone, so it gives None."""
+    if "@lid" in (address or "").lower():
+        return None
     digits = "".join(c for c in address or "" if c in "0123456789")
     return digits if 0 < len(digits) <= _MAX_DIGITS else None
 
@@ -221,6 +233,7 @@ def _row(m: SourceMessage) -> dict[str, Any]:
         "kind": m.kind,
         "sender_label": _opt(m.sender_label, MAX_LABEL),
         "sender_address": _digits(m.sender_address),
+        "sender_id": _opt(m.sender_id, _MAX_ID),
         "body": clean_text(m.body or "", MAX_BODY),
         "media_name": _opt(m.media_name, MAX_MEDIA_NAME),
         "edited": bool(m.edited),
@@ -231,8 +244,8 @@ def _row(m: SourceMessage) -> dict[str, Any]:
 
 
 _FIELDS: tuple[str, ...] = (
-    "source_key", "sent_at", "kind", "sender_label", "sender_address", "body",
-    "media_name", "edited", "from_bot", "reply_to_key",
+    "source_key", "sent_at", "kind", "sender_label", "sender_address", "sender_id",
+    "body", "media_name", "edited", "from_bot", "reply_to_key",
 )
 
 
@@ -310,7 +323,8 @@ async def ingest_messages(
     *,
     import_id: Any = None,
 ) -> IngestCounts:
-    """Add *messages* to the channel, each one once.
+    """Add *messages* to the channel, each one once. The caller gives them in
+    the order of the source, oldest first, and the store keeps that order.
 
     It runs in the caller's tenant session, in the caller's transaction, in
     batches of :data:`BATCH`. ``source`` is one of :data:`SOURCES`.
