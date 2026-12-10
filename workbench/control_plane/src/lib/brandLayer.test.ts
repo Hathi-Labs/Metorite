@@ -299,6 +299,15 @@ describe("the logo slot", () => {
       .filter((path) => /from "(@\/components|\.)\/(MetoriteMark|ArohMark)"/.test(read(path)));
     expect(hits).toEqual([]);
   });
+
+  it("draws the lockup only through OrgBrandLockup", () => {
+    // AROH-10c (task 6047): ArohLockup imports the mark path, so the rule
+    // above lets it through. This rule keeps its importers to one file.
+    const hits = sourceFiles(CP_SRC)
+      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("OrgBrandLockup.tsx") && !path.endsWith("ArohLockup.tsx"))
+      .filter((path) => /from "(@\/components|\.)\/ArohLockup"/.test(read(path)));
+    expect(hits).toEqual([]);
+  });
 });
 
 describe("3. the default brand renders no data-brand", () => {

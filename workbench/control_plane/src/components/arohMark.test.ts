@@ -22,7 +22,7 @@ const SRC = fileURLToPath(new URL("..", import.meta.url));
 const BRAND = fileURLToPath(new URL("../../../../brand/", import.meta.url));
 const master = (name: string) => readFileSync(join(BRAND, name), "utf8");
 
-const pathOf = (svg: string) => /<path\b[^>]*\sd="([^"]+)"/.exec(svg)?.[1] ?? "";
+const pathOf = (svg: string) => (/<path\b[^>]*\sd="([^"]+)"/.exec(svg)?.[1] ?? "").trim();
 const fillOf = (svg: string) => /<path\b[^>]*\sfill="([^"]+)"/.exec(svg)?.[1].toLowerCase() ?? "";
 const pathsOf = (out: string) => [...out.matchAll(/<path\b[^>]*>/g)].map((m) => m[0]);
 const classOf = (tag: string) => (/class="([^"]*)"/.exec(tag)?.[1] ?? "").replace(/&amp;/g, "&");

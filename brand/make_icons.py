@@ -129,8 +129,7 @@ def main() -> None:
 # The mark is nearly square, and `square()` pads the rest.
 #
 # Every Aroh icon sits on a Deep Forest tile with a white mark, so one file
-# reads on a light and a dark tab strip. White on Deep Forest `#087A50` (the light primary of aroh_look.md §3.1)
-# is 5.4 : 1. The vector icons follow the colour
+# reads on a light and a dark tab strip. White on Deep Forest `#087A50` is 5.4 : 1. The vector icons follow the colour
 # mode instead, the same as the Metorite `icon.svg`.
 #
 # It writes the files of `src/lib/brandIcons.ts` into
@@ -139,7 +138,7 @@ def main() -> None:
 AROH_MASTER = ROOT / "brand" / "aroh-logo.png"
 AROH_SVG = ROOT / "brand" / "aroh-logo.svg"
 AROH_OUT = APP / "public" / "brand" / "aroh"
-FOREST = (8, 122, 80, 255)  # #087A50, the light primary of aroh_look.md §3.1
+FOREST = (8, 122, 80, 255)  # #087A50, an emerald with 5.4 : 1 against white (AROH-10c)
 # The status dots. The raster icons sit on a Deep Forest tile, so "needs you" is
 # the fresh emerald and "reply" is Sky Blue. The vector icons sit
 # on the browser's own tab strip, light or dark, so their "needs you" dot is the

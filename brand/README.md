@@ -72,9 +72,8 @@ things through three slots. Each slot leaves a Metorite build unchanged.
 
 Rules for the slots:
 
-- A brand sets the accent, its surfaces, its ink and (AROH-9c) its type and
-  weights. It sets no layout, spacing or radius. The owner widened this rule
-  on 2026-12-10 (epic 4236, answer B).
+- A brand changes the accent and nothing else. It adds no surface colour, no
+  gradient and no font.
 - A brand colour appears only in the brand blocks.
   `workbench/control_plane/src/lib/brandLayer.test.ts` fails on any other copy.
 - A member's accent still wins over the brand accent.
@@ -104,7 +103,7 @@ colours.
   files into `workbench/control_plane/public/brand/aroh/`. Each raster icon is
   a white mark on a Deep Forest (`#087A50`) tile, so it reads on a light and
   a dark tab strip. The three SVG icons follow the colour mode.
-- The colours of the brand blocks belong to AROH-10b (task 6046) and
-  `project-docs/specs/aroh_look.md` §3. This slice changes no colour token.
+- The colours of the brand blocks belong to AROH-10b (task 6046). The logo
+  slice (AROH-10c, task 6047) changes no colour token.
 - The operator console draws the mark in its text colour in place of the
   letter tile (`operator_console/src/app/ProductMark.tsx`).
