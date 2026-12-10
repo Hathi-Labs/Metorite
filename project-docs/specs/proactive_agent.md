@@ -550,7 +550,7 @@ Each row points to its owner. This section builds none of them.
 
 Each rung ends in a demo that the owner uses on production (D211). The tasks of a later rung wait in Backlog until the rung before it passes its demo. Rungs 2 to 4 also grow the Company map (§13.10).
 
-1. **Rung 1.** A mail with no reply for 3 days shows a drafted follow-up in My Day. One tap opens it, and the person sends it. Demo task 5788.
+1. **Rung 1.** A mail with no reply for 3 business days shows a drafted follow-up in My Day. One tap opens it, and the person sends it. Demo task 5788.
 2. **Rung 2.** The admin asks Mira in chat for the debtors over 60 days. Mira drafts one reminder for each, and the admin sends each one. "Review all, one by one" (PW-2) opens the drafts in turn.
 3. **Rung 3.** An enquiry by mail gives the admin a draft quote, with the stock checked. The price comes from the catalog when it has one (PW-Q2). The admin edits the quote and sends it.
 4. **Rung 4.** Option (b) gives a salesperson the stock and price figures on their own cards. After the cost split is certified, the draft quote shows its margin (PW-3).
@@ -613,7 +613,7 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 
 **Option (a) holds on the map.** A stretch from the books shows its figures only to the admin who connected the books. Another admin sees that stretch with no figures, and one line names who can see them. A stretch from the CRM shows each member the deals that they may open.
 
-**The mockups.** `specs/mockups/prepared_work.html` pages 11 to 16 show the map, and pages 5 to 9 show the prepared work. `specs/mockups/aroh_product_direction.html` is the product brochure of 2026-12-09. Its page 9 shows the Flow view and the panel "Where to look first". Page 7 shows My Day with PW-2, and page 11 shows the quote. Where a mockup and this section differ, this section wins. Their company and figures are invented.
+**The mockups.** `specs/mockups/prepared_work.html` pages 11 to 15 show the map, page 16 shows it on a phone, and pages 5 to 9 show the prepared work. `specs/mockups/aroh_product_direction.html` is the product brochure of 2026-12-09. Its page 9 shows the Flow view and the panel "Where to look first". Page 7 shows My Day with PW-2, and page 11 shows the quote. Where a mockup and this section differ, this section wins. Their company and figures are invented.
 
 **Two views.**
 

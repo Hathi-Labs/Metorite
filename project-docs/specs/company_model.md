@@ -216,7 +216,7 @@ The first pack. The pilot is Fracktal Works. The data is a proposal that the adm
 
 **The cost split (FIN-3).**
 
-1. Mira reads the expense ledgers of the trial balance (Tally `trial_balance`).
+1. Mira reads the expense ledgers of the company. **No tool gives them with their totals today** (read on 2026-12-10). Tally `trial_balance` and `profit_and_loss` return one row for each group. `find_ledgers` lists 50 ledgers of one group at most, and it gives a closing balance for the first few only. So FIN-3 first adds a read that lists each expense ledger with its group and its total.
 2. For each ledger, she proposes fixed or variable. For a variable cost, she proposes a key that spreads it across product families: sales value, units or hours.
 3. The split is a proposal. The holder of the Finance area certifies it in the review (§4.6). A change makes a new version (§8). FIN-Q2 asks which part kind of §3.2 holds it.
 4. Zoho Books has no report of the organization yet. So a company on Zoho Books gets no split until that read exists.
@@ -483,7 +483,7 @@ FIN-2, FIN-4 and FIN-5 need the design section of rung 3 (ONT-3a) first. The row
 |---|---|---|---|---|
 | FIN-1 | 5820 | The Finance area of the Manufacturer pack: its types, its role questions and the six measure definitions, as data (§3.9) | STANDARD · AGENT-SAFE | ONT-1c |
 | FIN-2 | 5821 | Debtor, creditor and stock days, and customer concentration, in `compute_run` from the books, for the admin who connected them | HIGH (books access, money) · dark | FIN-1, ONT-3d |
-| FIN-3 | 5822 | The cost split: Mira proposes it from the trial balance, and the holder of the Finance area certifies it | HIGH (fact writes, money) · dark | FIN-1, ONT-1g |
+| FIN-3 | 5822 | The read that lists the expense ledgers (§3.9), then the cost split: Mira proposes it, and the holder of the Finance area certifies it | HIGH (fact writes, money) · dark | FIN-1, ONT-1g |
 | FIN-4 | 5823 | Margin by product family and by customer, from a certified split only | HIGH (money) · dark | FIN-2, FIN-3 |
 | FIN-5 | 5824 | Win rate, cycle time and deal size by channel, from the CRM | STANDARD · dark | FIN-1, ONT-3d |
 
