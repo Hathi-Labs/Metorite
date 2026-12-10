@@ -70,6 +70,10 @@ describe("the frame is the one sandboxed frame (S2)", () => {
     const metas = [...doc.matchAll(/http-equiv="Content-Security-Policy" content="([^"]*)"/g)].map((m) => m[1]);
     expect(metas).toEqual([FRAME_CSP]);
     expect(FRAME_CSP).toContain("connect-src 'none'");
+    // STU-FILE Q7 (task 5776): a thumbnail draws from a `blob:` URL of the frame. The frame still has no network.
+    // Mutation (2026-12-09): drop `blob:` from FRAME_CSP and this line turns red.
+    expect(FRAME_CSP).toContain("img-src data: blob:");
+    expect(FRAME_CSP).not.toMatch(/img-src[^;]*(?:https?:|\*|'self')/);
     expect(FRAME_CSP).toContain("default-src 'none'");
     expect(FRAME_CSP).toContain("form-action 'none'");
     expect(FRAME_CSP).not.toMatch(/https?:|\*|'self'/);
@@ -103,7 +107,7 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     // STU-LAND (task 5554): the door of the bridge is the door, or the door with no vet off the code-first fact.
     expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate/);
     // STU-LAND (task 5554): the SDK follows the code-first fact of the job. Off, it is main's script.
-    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk })");
+    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads })");
     expect(SCREEN).toContain("const css = job.codeFirst && result.css ? ");
     expect(SCREEN).toContain("icons: screenIconNames(files, job.codeFirst)");
     expect(SCREEN).not.toMatch(/buildAppSrcDoc|\/api\/apps|onToolConfirm/);
@@ -155,13 +159,21 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   // Mutation: draw the card inside CustomScreen or its frame -> the second half fails.
   it("takes an optional ask handler, and only CodeScreenCell passes one (STU-L1c D6a)", () => {
     expect(SCREEN).toMatch(/const ask: ScreenAskHandler \| undefined = canAsk/);
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask \}\)/);
+    // STU-FILE Q6: the dispatcher also gets the picker of this block, over its own hidden input.
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask, picker \}\)/);
+    expect(SCREEN).toMatch(/createFramePicker\(\{\s*input: \(\) => pickInput\.current,\s*open: openPicker,/);
+    // Dark: the picker, its input and the file methods of the SDK are only for an org on both flags.
+    // Mutation (2026-12-10): drop `codeFirst &&` or the `uploads ?` of the picker -> red.
+    expect(SCREEN).toContain("const uploads = codeFirst && fileUpload;");
+    expect(SCREEN).toMatch(/const picker = uploads\s*\? createFramePicker/);
+    expect(SCREEN).toMatch(/\{uploads \? <input ref=\{pickInput\}/);
+    expect(SCREEN).toContain("uploads: job.uploads })");
     expect(SCREEN).not.toMatch(/AppRequestCard|decideRequest|readRequest/);
     const preview = read("app/studio/screen-preview/page.tsx");
     expect(preview).toMatch(/<CustomScreen\b/);
     expect(preview).not.toMatch(/onAsk|useScreenAsk/);
     const cell = read("components/studio/CodeScreenCell.tsx");
-    expect(cell).toMatch(/<CustomScreen [\s\S]*?onAsk=\{ask\.onAsk\} \/>\s*\{ask\.card\}/);
+    expect(cell).toMatch(/<CustomScreen [\s\S]*?onAsk=\{ask\.onAsk\} pickWords=\{pickWords\} \/>\s*\{ask\.card\}/);
     // The card is the one card, drawn by the parent beside the frame.
     const card = read("components/studio/ScreenAskCard.tsx");
     expect(card).toMatch(/<AppRequestCard key=/);

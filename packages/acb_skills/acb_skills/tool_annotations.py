@@ -257,6 +257,12 @@ TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     "api_find_operations":   {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
     "api_describe_operation": {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
     "api_read":              {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": True},
+    # DATA-3b-1 (task 5416, `datasets.md` §9): `data_query`
+    # (`orchestrator/data_tools.py`) reads a dataset that Metorite keeps, and
+    # sends nothing off the platform. The values are its risk note. So a spawn
+    # job may name it when the parent holds it. `data_fetch` has no entry: it
+    # reaches outside and writes a set, so a child never holds it.
+    "data_query":            {"read_only": True,  "destructive": False, "idempotent": True,  "open_world": False},
 }
 
 #: Tools that only a sandboxed run holds (WS-43d). ``_inject_agent_tools`` never
@@ -380,6 +386,10 @@ _H236_UNLISTED: frozenset[str] = frozenset({
     "api_find_operations",
     "api_describe_operation",
     "api_read",
+    # DATA-3b-1 (task 5416): only a run of an org of DATASETS_ORGS with a
+    # verified member holds `data_query`, so every risk block stays
+    # byte-identical.
+    "data_query",
 })
 
 #: Every name that :func:`annotate` registered: an agent's OWN tool. They

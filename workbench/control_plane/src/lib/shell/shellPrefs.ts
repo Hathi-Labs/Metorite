@@ -107,6 +107,8 @@ onClear(() => {
   setStudioCodeFirst(false);
   // A new member: the Studio logo menu is off until their own read says so (STU-LOGO).
   setStudioLogo(false);
+  // A new member: the file upload of a Studio screen is off until their own read says so (STU-FILE).
+  setStudioFileUpload(false);
 });
 
 /** Tests only: start a new page. */
@@ -597,6 +599,51 @@ export function __setStudioLogoForTests(on: boolean): void {
   setStudioLogo(on);
 }
 
+// ── The file upload of a Studio screen (STU-FILE, `ai_studio_rows/STU-FILE.md` Q10) ──
+//
+// `studio_file_upload` is a fact of the server, as `studio_code_first` is:
+// `STUDIO_FILE_UPLOAD_ORGS` on the gateway holds the member's org. Off, the
+// frame of a screen has no file method. Before the read answers, after a
+// member change and after a FAILED read, it reads as off.
+
+let studioFileUploadHere = false;
+const studioFileUploadListeners = new Set<() => void>();
+
+function setStudioFileUpload(on: boolean): void {
+  if (studioFileUploadHere === on) return;
+  studioFileUploadHere = on;
+  studioFileUploadListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_file_upload: true`. A missing field is off. */
+export function studioFileUploadOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_file_upload?: unknown }).studio_file_upload === true;
+}
+
+/** What the last shell read of this page said about the file upload. */
+export function studioFileUploadAllowed(): boolean {
+  return studioFileUploadHere;
+}
+
+/** Live: whether a screen of a Studio app may take a file (STU-FILE). */
+export function useStudioFileUploadOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioFileUploadListeners.add(l);
+      return () => {
+        studioFileUploadListeners.delete(l);
+      };
+    },
+    studioFileUploadAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the file upload. */
+export function __setStudioFileUploadForTests(on: boolean): void {
+  setStudioFileUpload(on);
+}
+
 /**
  * "Open on" of one app in a layout (§4.6.5). Home is the default, so a
  * missing layout, a missing map and a missing app all read as Home.
@@ -644,6 +691,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setAppHome(false);
     setStudioCodeFirst(false);
     setStudioLogo(false);
+    setStudioFileUpload(false);
     throw new Error(`shell layout ${res.status}`);
   }
   const body: unknown = await res.json();
@@ -652,6 +700,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setAppHome(false);
     setStudioCodeFirst(false);
     setStudioLogo(false);
+    setStudioFileUpload(false);
     throw new Error("shell layout: not a layout");
   }
   confirmed = layout;
@@ -679,6 +728,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setStudioCodeFirst(studioCodeFirstOn(body));
   // And it tells the bar of the Studio IDE whether it shows the logo menu (STU-LOGO).
   setStudioLogo(studioLogoOn(body));
+  // And it tells the frame of a Studio screen whether it may take a file (STU-FILE).
+  setStudioFileUpload(studioFileUploadOn(body));
   return layout;
 }
 

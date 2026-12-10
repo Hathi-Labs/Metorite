@@ -218,6 +218,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # child spends model tokens at the org's cost, so only the owner writes it
     # (work_plan.md §6 D4).
     "SPAWN_SUBAGENTS_ORGS",
+    # WS-DATA DATA-3b-1 (task 5416): the orgs whose spawn job may name
+    # `data_query`. It moves which tools a sub-agent holds, so only the owner
+    # writes it (work_plan.md §6 D4).
+    "SUBAGENT_DATA_TOOLS_ORGS",
     # RSA-2 (one_assistant_context.md §10.8): the orgs whose chat runs with no
     # Email or Projects specialist. It moves what the chat can do, so only the
     # owner writes it (work_plan.md §6 D4). The name has no `TOOL_` prefix, so
@@ -660,6 +664,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "KIT_FRAME_SHOTS",
+    # G16 (the publish card): the capture rig of e2e/studio-publish-card.spec.ts.
+    # Only a local capture run sets it. It names the folder for the captures.
+    "PUBLISH_CARD_SHOTS",
     # STU-CF-R1 (task 5554): the rig of e2e/studio-kit-mount.visual.ts. Only a local capture run
     # sets them. They name the screen, the rows, the width, the name and the folder of a capture.
     "KIT_NAME", "KIT_ROWS", "KIT_SCREEN", "KIT_SHOTS", "KIT_WIDTH",

@@ -620,7 +620,22 @@ At publish, `sync_objects` refuses a published object or field that the manifest
 
 The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of files. They do not fit the manifest draft. G5 undo can reuse the 409 hash check and the `adopt` step of the draft watch.
 
-**Publish** is in the top bar of the IDE since G5. Its dialog lists what changes in the live app, in plain words, and then sends the stored draft with its hash. Mira still publishes from chat after the member approves the plan card. Both use the same route. A change bar above the tabs shows the newest change in the draft, with a one-step Undo through the G3c save. Undo is off when it would drop a live record type or field.
+**Publish** is in the top bar of the IDE since G5. Its dialog lists what changes in the live app, in plain words, and then sends the stored draft with its hash. Mira publishes from chat after the member approves a card. Both use the same route. A change bar above the tabs shows the newest change in the draft, with a one-step Undo through the G3c save. Undo is off when it would drop a live record type or field.
+
+**The cards of a chat build (owner report, 2026-12-10).** 🔨 BUILT for an org on `STUDIO_CODE_FIRST_ORGS`. The member saw the same plan card before each publish of a live app. Now each card has one job:
+
+| When | What the member sees |
+|---|---|
+| A new app starts | ONE plan card. Approve starts the build and publishes nothing |
+| Mira saves a draft | No card. A chat that read outside mail keeps the card of `studio_save` (D169). There, the first file save of a live app shows one card too |
+| An app that is live changes | No plan card |
+| Mira publishes, with the edits and the check done | ONE publish card, from `studio_publish` itself |
+
+The publish card asks "Publish version 3 of STL cost calculator?", with Publish and Not yet. It says what changed since the live version, in plain words. The rows are the screens with the lines that changed, the pages, the data, the actions, the new access and the new libraries. Then it says "This replaces version 2." It offers no way back, because no route puts an old version live. It shows no id and no hash.
+
+The approval binds the exact draft: the hash of the manifest and the hash of the files. A draft that changes after the card is not published. The next card then starts with "You approved an earlier version. Since then". The design and the fences are in `ai_studio_rows/G16.md`, "The publish card".
+
+**The open app page follows a publish.** The screen of a live app is keyed by the published version. A publish from the chat or the IDE reads it again, with no reload. A save of the draft does not, so a member who types in the app keeps the screen. But the page of the OWNER draws the draft files, on the real records, so the next read of that page runs the saved code. A viewer reads the published version. Fences: `AppFrame.test.ts`, `screenFiles.test.ts` and `assistantWrites.test.ts`.
 
 **Code in the IDE (D202.1).** The owner's goal of 2026-11-08 makes the IDE a full web IDE. Blocks stay first, and code files become a first-class part. The D193 route, layout and dock stay as they are.
 
@@ -1436,7 +1451,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D23b** | open | HIGH | OWNER-GATE | [row](ai_studio_rows/D23b.md) |
 | **D24a** | 🔨 BUILT, dark (2026-11-15, task 3343) | STD | AGENT-SAFE | [row](ai_studio_rows/D24a.md) |
 | **D24b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24b.md) |
-| **STU-FILE** | 🔨 PART BUILT, dark: slices 1, 3 and 4 (2026-12-10, tasks 5769, 5771, 5772) | HIGH | AGENT-SAFE, prereq OWNER-GATE | [row](ai_studio_rows/STU-FILE.md) |
+| **STU-FILE** | 🔨 PART BUILT, dark: slices 1 to 4 and 6 to 9 (2026-12-10, tasks 5769 to 5772 and 5774 to 5777) | HIGH | AGENT-SAFE, prereq OWNER-GATE | [row](ai_studio_rows/STU-FILE.md) |
 | **D24c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24c.md) |
 | **D24d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D24d.md) |
 | **D25** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D25.md) |
@@ -1742,6 +1757,8 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 ### Group LOGO — The logo of an app (task 5588)
 
 **STU-LOGO.** 🔨 **BUILT**, dark behind `STUDIO_ORGS` and `STUDIO_LOGO_ORGS` (task 5588, STU-LAND task 5554). An app gets a logo from the Console tier `tier-image`, which bills one picture.
+
+**STU-PLAN-CARD.** 🔨 **BUILT**, dark behind `STUDIO_CODE_FIRST_ORGS` (task 5554). The plan card of a code-first org reads in five seconds. It has one title, "Build <name>?", the purpose, and a row each for screens, data, connections and audience. Connections, workflows, a skill, server code and each warning stay in view, and `Details` holds the rest in plain words. The buttons read "Build it" and "Not now". Fence: `StudioPlanBody.test.tsx` and `test_studio_plan_card.py`.
 
 - **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. Migration 672 also adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
 - **Manifest.** The optional key `logo` holds a 12-digit stamp. It never holds a URL. `manifest_hash` leaves the key out, so a logo voids no plan card. A save of the manifest or of the folder that names no logo keeps the stamp. A revert and a rollback keep the stamp of the draft (`packages_store._keep_logo`), because the store holds only the logo of now.
@@ -2181,7 +2198,7 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 | **New data** | A typed object (D146.4). A member sees a new table. Each record is a row of shared tables under FORCE RLS. No tenant gets DDL, now or later | C1 built, no route (A5) |
 | **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Not built |
 | **An outside database** | An HTTP MCP server in front of it, after B1b, read-only by default. Metorite ships no direct Postgres or MySQL connector, and stdio MCP stays refused | Not built |
-| **A file** | A `file` field holds a `studio_record_files` id (migration 523). A member upload stages the bytes in the one object store, and the write claims them (`ai_studio_rows/STU-FILE.md`, task 5760) | Part built, dark: the store, the claim and the serve route (STU-FILE slices 1, 3 and 4). The upload route (slice 2) is not built |
+| **A file** | A `file` field holds a `studio_record_files` id (migration 523). A member upload stages the bytes in the one object store, and the write claims them (`ai_studio_rows/STU-FILE.md`, task 5760) | Part built, dark: the store, the upload route, the claim, the serve route, the picker and the card (STU-FILE slices 1 to 4 and 6 to 9) |
 
 **Search by meaning.** An object opts in:
 

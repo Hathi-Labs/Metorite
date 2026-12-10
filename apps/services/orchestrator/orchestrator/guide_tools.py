@@ -194,7 +194,8 @@ async def member_is_admin() -> bool:
 
 def _tally_guide_open(organization_id: object) -> bool:
     """The Add menu shows "Connect Tally" only when BOTH flags hold the org
-    (``connectGuide.ts`` ``guideEntries``): the guide says to pick it, so it needs both."""
+    (``connectGuide.ts`` ``guideEntries``). The page mounts the ``connect-tally``
+    job of the guide on the same gate (LCJ-1e), so the guide needs both."""
     from acb_auth.connector_pairing import link_connector_allowed
 
     return connect_guide_allowed(organization_id) and link_connector_allowed(organization_id)

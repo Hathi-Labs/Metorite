@@ -1349,6 +1349,9 @@ CALLERS: dict[tuple[str, str, str], tuple[bool, str]] = {
     ("apps/services/gateway/gateway/routes/email/automation/draft_files.py",
      "_read_text", "attachment_text"):
         (False, "the reply drafter: 8 to 20 s for all the files of a mail"),
+    ("apps/services/gateway/gateway/routes/email/automation/insights_job.py",
+     "_read_file", "parse_bounded"):
+        (False, "the Insights job: a background batch, text files only (task 5644)"),
     ("apps/services/gateway/gateway/table_preview.py", "text_response", "parse_bounded"):
         (False, "the viewer text preview of an OpenDocument text (FV-4): never a scan"),
 }

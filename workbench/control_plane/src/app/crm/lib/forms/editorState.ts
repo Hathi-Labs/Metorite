@@ -144,6 +144,7 @@ export function blankModel(lists: Pick<FormsLists, "owners">): FormModel {
     campaign_id: null,
     closes_at: null,
     design: {},
+    routing: null,
     confirmation_mail: null,
   };
 }
@@ -167,6 +168,7 @@ export function modelOf(form: Form | FormModel): FormModel {
     campaign_id: form.campaign_id ?? null,
     closes_at: form.closes_at ?? null,
     design: form.design ?? {},
+    routing: form.routing ?? null,
     confirmation_mail: form.confirmation_mail ?? null,
   };
   return JSON.parse(JSON.stringify(model)) as FormModel;
@@ -292,6 +294,7 @@ export function toInput(m: FormModel): FormIn {
     daily_cap: m.daily_cap ?? CAP_DEFAULT,
     privacy_contact: m.privacy_contact?.trim() || null,
     design: cleanDesign(m.design),
+    routing: m.routing ? { ...m.routing, rules: m.routing.rules.map((r) => ({ ...r, choice: r.choice.trim() })) } : null,
   };
 }
 
@@ -302,7 +305,7 @@ export function isDirty(model: FormModel, baseline: FormModel): boolean {
 
 // ── Validation ─────────────────────────────────────────────────────────────
 
-export type IssueSection = "look" | "name" | "target" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail";
+export type IssueSection = "look" | "name" | "target" | "routing" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail";
 export type Issue = { section: IssueSection; message: string; fieldKey?: string };
 
 const LEAD_IDENTITY = new Set(["first_name", "last_name", "email", "phone"]);

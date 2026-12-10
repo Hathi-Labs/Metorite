@@ -6,7 +6,7 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   not_crm_admin: "Only a CRM admin can publish, pause or close a form, or change one that is not a draft. Ask a CRM admin.",
   door_missing: "The public link of this form is gone. Make a new form.",
   version_conflict: "Someone else saved this form after you opened it.",
-  form_live: "This form is in use. Close a live form before you delete it. To send answers somewhere else, make a new form.",
+  form_live: "This form is in use. Close a live form before you delete it. A CRM admin can change where its answers go.",
   form_closed: "This form is closed. A closed form cannot open again.",
   form_not_live: "This form is a draft. Publish it first.",
   duplicate_mapping: "Two fields save to the same CRM field. Change one of them.",
@@ -20,6 +20,8 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   unknown_field_key: "A field saves to a CRM field that no longer exists. Pick another CRM field.",
   pipeline_not_found: "The pipeline of this form is gone. Pick another pipeline.",
   stage_not_in_pipeline: "The stage does not belong to the pipeline. Pick the stage again.",
+  routing_question: "The question that picks the pipeline is gone, or it is not a dropdown list. Pick another question.",
+  routing_choice: "A rule names a choice that the question does not offer. Change the rule or remove it.",
   stage_closed: "The stage is won or lost. Pick an open stage, then publish.",
   bad_origin: "A website address is not valid. Use an https:// address with no path and no *.",
   bad_redirect: "The web page after sending is not valid. Use an https:// address.",
@@ -52,7 +54,7 @@ function problemsOf(e: CrmError): string[] {
 }
 
 /** The codes whose server message says more than the map words (FX-6). */
-const NAMES_THE_CHOICE = new Set(["choice_not_in_list", "choice_ambiguous"]);
+const NAMES_THE_CHOICE = new Set(["choice_not_in_list", "choice_ambiguous", "routing_choice"]);
 
 export function formsErrorMessage(e: unknown, fallback: string = TRY_AGAIN): string {
   if (!(e instanceof CrmError)) return fallback;
