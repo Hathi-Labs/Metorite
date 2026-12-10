@@ -38,6 +38,7 @@ import {
   kindLabel,
   namePlaceholders,
   type Lookup,
+  programName,
 } from "./connectorPairing";
 
 const LOOKUP: Lookup = {
@@ -273,7 +274,7 @@ describe("the answers of the approve", () => {
     expect(approveBody("ABCD2345", form).notice_version).toBe(CONNECTOR_NOTICE_VERSION);
   });
   it("names the machine on success", () => {
-    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. The customer confirms there.");
+    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. Confirm the connection on that computer.");
   });
 });
 
@@ -306,7 +307,7 @@ describe("a name that exists already", () => {
   });
   it("says what a replace does", () => {
     expect(replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-office")).toBe(
-      "This replaces the connector on OFFICE-PC. The program there stops until you connect it again. " +
+      `This replaces the ${programName()} on OFFICE-PC. It stops until you connect it again. ` +
         "This form sets who may use it again.",
     );
     expect(replaceWarning({ kind: "link", machine: "" }, "tally-office")).toContain("on tally-office");

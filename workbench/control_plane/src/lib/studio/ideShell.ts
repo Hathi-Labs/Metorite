@@ -286,6 +286,8 @@ export interface FrameFacts {
   painted: boolean | null;
   /** The frame left its document, or its beat stopped. */
   dead: boolean;
+  /** When the first empty paint came (ms), or null. */
+  blankAt?: number | null;
 }
 
 export const NO_FRAME: FrameFacts = Object.freeze({ loaded: false, painted: null, dead: false });
@@ -297,6 +299,8 @@ export interface RunState {
   label: string;
   /** One plain sentence for a stopped app. */
   reason: string | null;
+  /** A quiet line for an app that runs and has drawn nothing for a while. It is no stop. */
+  note: string | null;
 }
 
 export const RUNNING_WORD = "Running";
@@ -304,13 +308,16 @@ export const UPDATING_WORD = "Updating…";
 export const STOPPED_WORD = "Stopped";
 export const STOPPED_COMPILE = "The app stopped because its code has a fault, so ask Mira to fix it.";
 export const STOPPED_DEAD = "The app stopped answering, so press Restart to start it again.";
-export const STOPPED_BLANK = "The app drew nothing on the screen, so press Restart or ask Mira to look.";
+/** How long a frame may stay empty before the bar says so. A canvas, a chart or a skeleton often draws a little late. */
+export const EMPTY_AFTER_MS = 6000;
+export const EMPTY_LINE = "The screen is empty. Ask Mira to look at it.";
 export const STOPPED_FILES = "The app could not start because its files did not load.";
 
 /**
  * The state of the app for the bar (task 6001). The page already knows the stage, the compile and the frame, so
- * nothing here asks the app. "Running" needs a live fact: an app that is blank or dead never reads "Running". A
- * console error alone is no stop, because the strip under the app already names it.
+ * nothing here asks the app. "Stopped" means only that the compile failed, the files did not load, or the frame died.
+ * A blank frame stays "Running" (a canvas, a map or a skeleton draws late), and blankLate adds the quiet line EMPTY_LINE.
+ * A console error alone is no stop, because the strip under the app already names it.
  *
  * `onScreen` is true when the stage draws a screen of code. The declared app frame draws kit parts on the page, so it has
  * no frame facts of its own, and it runs while the stage says "run". A code view inside it still reports its facts.
@@ -320,25 +327,35 @@ export function runState(input: {
   compile: CompileState["phase"];
   frame: FrameFacts;
   onScreen: boolean;
+  /** The frame has drawn nothing for `EMPTY_AFTER_MS` (see `blankLate`). */
+  blankLate?: boolean;
 }): RunState {
-  const { stage, compile, frame, onScreen } = input;
-  if (stage === "waiting") return { kind: null, label: "", reason: null };
-  if (stage === "failed") return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_FILES };
-  if (stage === "loading" || compile === "compiling") return { kind: "updating", label: UPDATING_WORD, reason: null };
-  if (compile === "failed") return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_COMPILE };
-  if (frame.dead) return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_DEAD };
-  if (frame.painted === false) return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_BLANK };
+  const { stage, compile, frame, onScreen, blankLate: late = false } = input;
+  if (stage === "waiting") return { kind: null, label: "", reason: null, note: null };
+  if (stage === "failed") return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_FILES, note: null };
+  if (stage === "loading" || compile === "compiling") return { kind: "updating", label: UPDATING_WORD, reason: null, note: null };
+  if (compile === "failed") return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_COMPILE, note: null };
+  if (frame.dead) return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_DEAD, note: null };
   // A screen of code runs once its frame has loaded. Until then the bar says that it starts.
-  if (onScreen && compile !== "off" && !frame.loaded) return { kind: "updating", label: UPDATING_WORD, reason: null };
-  return { kind: "running", label: RUNNING_WORD, reason: null };
+  if (onScreen && compile !== "off" && !frame.loaded) return { kind: "updating", label: UPDATING_WORD, reason: null, note: null };
+  return { kind: "running", label: RUNNING_WORD, reason: null, note: late && frame.painted === false ? EMPTY_LINE : null };
+}
+
+/** True when the frame has been empty for `EMPTY_AFTER_MS`. `since` is when the first empty report came, or null. */
+export function blankLate(painted: boolean | null, since: number | null, now: number): boolean {
+  return painted === false && since !== null && now - since >= EMPTY_AFTER_MS;
 }
 
 /** A frame fact joins the facts of the frame that is on the stage. */
 export function withFact(
   facts: FrameFacts, fact: { kind: "loaded" } | { kind: "painted"; painted: boolean } | { kind: "dead" },
+  now = 0,
 ): FrameFacts {
   if (fact.kind === "loaded") return { ...facts, loaded: true };
   if (fact.kind === "dead") return { ...facts, dead: true };
   // A paint that held text stays good. Only a blank first paint reads as blank.
-  return { ...facts, loaded: true, painted: facts.painted === true ? true : fact.painted };
+  // A later fact that says "drawn" ends the empty state at once. A first empty paint starts the clock.
+  if (fact.painted) return { ...facts, loaded: true, painted: true, blankAt: null };
+  if (facts.painted === true) return facts;
+  return { ...facts, loaded: true, painted: false, blankAt: facts.blankAt ?? now };
 }

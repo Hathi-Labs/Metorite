@@ -125,11 +125,20 @@ export function viewBlank(root: HTMLElement | null): boolean {
   const copy = root.cloneNode(true) as HTMLElement;
   copy.querySelectorAll(VIEW_CHROME).forEach((n) => n.remove());
   if (rootPainted(copy)) return false;
-  return !Array.from(root.querySelectorAll("input, textarea, select, canvas, img, svg, video")).some((el) => {
-    if (el.closest(VIEW_CHROME)) return false;
-    if (/^(input|textarea|select)$/i.test(el.tagName)) return true;
+  const drawn = (el: Element) => {
     const r = el.getBoundingClientRect();
     return r.width >= DRAWN_MIN_PX && r.height >= DRAWN_MIN_PX;
+  };
+  if (Array.from(root.querySelectorAll("input, textarea, select, canvas, img, svg, video")).some((el) => {
+    if (el.closest(VIEW_CHROME)) return false;
+    if (/^(input|textarea|select)$/i.test(el.tagName)) return true;
+    return drawn(el);
+  })) return false;
+  // Task 6001: a coloured box of a real size is a drawing too, such as a block of a chart or a placeholder.
+  return !Array.from(root.querySelectorAll<HTMLElement>("div, section, span, main")).some((el) => {
+    if (el.closest(VIEW_CHROME) || !drawn(el)) return false;
+    const bg = getComputedStyle(el).backgroundColor;
+    return bg !== "" && bg !== "transparent" && !/^rgba\(.*,\s*0\)$/.test(bg);
   });
 }
 

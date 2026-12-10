@@ -36,12 +36,11 @@ import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
 import { useStudioCodeFirstOn, useStudioLogoOn } from "@/lib/shell/shellPrefs";
 import { fileOutline, settingsNode, type OutlineNode } from "@/lib/studio/buildOutline";
 import {
-  FILES_FAILED, FILES_LOADING, FILES_WAITING, NO_FRAME, NO_TESTS, NO_TESTS_HINT, cleanAppName, compileWords, consoleLine, filesRead,
+  EMPTY_AFTER_MS, FILES_FAILED, FILES_LOADING, FILES_WAITING, NO_FRAME, blankLate, NO_TESTS, NO_TESTS_HINT, cleanAppName, compileWords, consoleLine, filesRead,
   hasTests, ideScreens, problemsWords, runState, selectDraft, stagePage, stagePages, stageState, stateLabel, treeLine, versionKey, withFact,
   APP_PAGE, type FrameFacts,
 } from "@/lib/studio/ideShell";
 import { accentForHue } from "@/lib/statusAccent";
-import { previewHref } from "@/lib/studio/packagePreview";
 import type { ScreenFact } from "@/components/studio/screenFact";
 import {
   APP_TAB, JSON_TAB, PHONE_APP_EVENT, PHONE_FILES_EVENT, tabFile, tabForm, tabList,
@@ -178,11 +177,21 @@ export default function OneShell(p: OneShellProps) {
   // Task 6001: what the frame on the stage told the page. A new screen, new files or a restart start it empty.
   const [facts, setFacts] = useState<{ key: string; list: FrameFacts }>({ key: "", list: NO_FRAME });
   const onFact = useCallback((fact: ScreenFact) => {
-    setFacts((cur) => ({ key: logKey, list: withFact(cur.key === logKey ? cur.list : NO_FRAME, fact) }));
+    setFacts((cur) => ({ key: logKey, list: withFact(cur.key === logKey ? cur.list : NO_FRAME, fact, Date.now()) }));
   }, [logKey]);
+  const frameNow = facts.key === logKey ? facts.list : NO_FRAME;
+  // Task 6001: a frame that drew nothing stays "Running". After a while, a quiet line says so. A later paint ends it.
+  const [clock, setClock] = useState(0);
+  const waitingBlank = frameNow.painted === false && frameNow.blankAt != null;
+  useEffect(() => {
+    if (!waitingBlank) return;
+    const t = setTimeout(() => setClock(Date.now()), EMPTY_AFTER_MS + 50);
+    return () => clearTimeout(t);
+  }, [waitingBlank, frameNow.blankAt]);
   const running = runState({
-    stage, compile: compile.phase, frame: facts.key === logKey ? facts.list : NO_FRAME,
+    stage, compile: compile.phase, frame: frameNow,
     onScreen: page !== null && page !== APP_PAGE && CODE_SCREENS_ON,
+    blankLate: blankLate(frameNow.painted, frameNow.blankAt ?? null, clock),
   });
   // Task 6001: the state of the app, with a dot in the colour of the state. The words say it too, so colour is no lone signal.
   const dot = running.kind ? accentForHue(running.kind === "running" ? "green" : running.kind === "updating" ? "amber" : "red").dot : "";
@@ -320,6 +329,9 @@ export default function OneShell(p: OneShellProps) {
           <Button variant="secondary" size="sm" icon="RotateCcw" onClick={restart}>Restart</Button>
         </div>
       ) : null}
+      {running.note && onApp ? (
+        <p role="status" data-run-empty className="shrink-0 border-b border-border px-3 py-1 text-xs text-muted-foreground">{running.note}</p>
+      ) : null}
       {/* The app stays mounted while a file is open, so its state is there on the way back. */}
       <div className={onApp ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         <Stage pkg={pkg} manifest={p.manifest} hash={p.hash} filesKey={files.state.loaded?.sha ?? null} live={p.live} object={p.object} onObject={p.onObject}
@@ -355,13 +367,10 @@ export default function OneShell(p: OneShellProps) {
     <span className="inline-flex items-center gap-2">
       {phone ? null : runBadge}
       <Badge tone={published ? "success" : "neutral"} size="xs">{stateLabel(draft.liveVersion)}</Badge>
-      {published && !phone ? (
-        <Button variant="ghost" size="sm" icon="ExternalLink" href={previewHref(pkg)} target="_blank" rel="noopener noreferrer"
-          title="Open the published app in a new tab">Open live app</Button>
-      ) : null}
     </span>
   );
-  const openLive = () => { window.open(previewHref(pkg), "_blank", "noopener,noreferrer"); };
+  // No "Open live app" link (task 6001): the owner's page of an app reads the DRAFT files and the draft manifest,
+  // so it would not show the published version. The badge names the version, as before.
   const historyWords = versionCount ? `History · ${versionCount}` : "History";
   const restartItem: CardMenuItem = { label: "Restart", icon: "RotateCcw", onSelect: restart };
   const items: CardMenuItem[] = phone
@@ -369,7 +378,6 @@ export default function OneShell(p: OneShellProps) {
       restartItem,
       { label: historyWords, icon: "History", onSelect: () => setSheet("history") },
       { label: "Share", icon: "Share2", onSelect: () => setSheet("share") },
-      ...(published ? [{ label: "Open live app", icon: "ExternalLink", onSelect: openLive }] : []),
       ...p.menu,
     ]
     : [restartItem, ...p.menu];

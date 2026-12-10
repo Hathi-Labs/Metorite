@@ -11,7 +11,7 @@ import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 import { autonumberText, validateRecord } from "./fieldCheck";
 import { unknownActionMessage } from "./doorVet";
-import { writeBody } from "./outsideKit/writeBody";
+import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import { SAMPLE_ME } from "./screenMe";
 
 export const SAMPLE_COUNT = 5;
@@ -157,7 +157,8 @@ function one(f: FieldSpec, i: number, count: number, today: Date, objects: Reado
       // A link to its own object points at the previous row, so a screen that walks parents ends at row 1.
       if (f.to && f.to === self) return i > 0 ? { id: `s${i}` } : f.required ? { id: "s2" } : null;
       return f.to && objects.has(f.to) ? { id: `s${(i % SAMPLE_COUNT) + 1}` } : { id: `sample-${f.to || "record"}-${n}` };
-    case "file": return { id: `00000000-0000-4000-8000-00000000000${n % 10}` };
+    // STU-FILE Q8 (task 5776): a sample row holds no file. A fake id would name no file, and a screen would show it.
+    case "file": return null;
     case "url": return `https://example.com/${f.key}/${n}`;
     case "email": return `${NAMES[i % NAMES.length].split(" ")[0].toLowerCase()}@example.in`;
     case "phone": return PHONES[i % PHONES.length];
@@ -250,7 +251,8 @@ export function sampleRowsFor(fields: readonly FieldSpec[], count: number = SAMP
     const row: Row = { id: `s${i + 1}` };
     for (const f of fields) {
       const v = one(f, i, total, today, objects, opts.self);
-      row[f.key] = f.many && f.type !== "multiSelect" ? [v] : v;
+      // A `many` file field holds an empty list: no sample row holds a file (STU-FILE Q8).
+      row[f.key] = f.many && f.type !== "multiSelect" ? (f.type === "file" ? [] : [v]) : v;
     }
     rows.push(row);
   }
@@ -326,7 +328,8 @@ export function gotObject(action: string): string | null {
  * not even in memory. It has no `fileAddress`, no `ask` and no `spend`, so no part of the frame
  * reaches a file, a request or any live data of the package. `sample` tells a relation picker to
  * offer sample names, so no picker reads the live CRM, Projects or People either. A file field
- * holds a plain sample name and not a sample id.
+ * holds no value on the code-first fact (STU-FILE Q8): the door has no `upload`, so `door.pickFile` of
+ * a screen keeps a picked file in memory only. Off the fact it holds a plain sample name, as on main.
  */
 export function makeRefusingDoor(
   scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>, doorOpts: SampleDoorOptions = {},
@@ -335,13 +338,16 @@ export function makeRefusingDoor(
   const rowsOf = (name: string): Row[] => {
     let r = rows.get(name);
     if (!r) {
-      // A file cell shows its value as text. A plain sample name reads better than a sample id.
-      const files = objects[name].filter((f) => f.type === "file" && !f.many).map((f) => f.key);
-      r = rowsFor(name, objects, doorOpts).map((row, i) => {
-        const out: Row = { ...row };
-        for (const k of files) out[k] = { id: `sample-${k}-${i + 1}.pdf` };
-        return out;
-      });
+      r = rowsFor(name, objects, doorOpts);
+      // Off the code-first fact the rows are main's: a file cell shows a plain sample name, not a sample id.
+      if (!doorOpts.codeFirst) {
+        const files = objects[name].filter((f) => f.type === "file" && !f.many).map((f) => f.key);
+        r = r.map((row, i) => {
+          const out: Row = { ...row };
+          for (const k of files) out[k] = { id: `sample-${k}-${i + 1}.pdf` };
+          return out;
+        });
+      }
       rows.set(name, r);
     }
     return r;
@@ -435,6 +441,8 @@ export function makeDraftDoor(
       const w = writtenObject(action);
       const fields = w ? objects[w.name] : undefined;
       if (!w || !fields) return { ok: false, message: SAMPLE_REFUSAL };
+      // STU-FILE Q6, on the code-first fact: a file never rides in a write, as on the real door.
+      if (doorOpts.codeFirst && holdsBytes(given)) return { ok: false, message: BYTES_REASON };
       // STU-CF-R3, on the code-first fact: the same body shape as the real door takes, whatever the screen passed.
       const args = doorOpts.codeFirst ? writeBody(action, given) : given;
       return writeOn(storeOf(w.name), fields, w.verb, args);

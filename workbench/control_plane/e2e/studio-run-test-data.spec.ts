@@ -12,9 +12,9 @@ import { stubApi } from "./visual/harness";
  * The API is stubbed (`e2e/visual/harness.ts`). Start the dev server with the flags of production, after `npm run build:screen`:
  *
  *     NEXT_PUBLIC_STUDIO_ONE_IDE=1 NEXT_PUBLIC_STUDIO_IDE_APP=1 NEXT_PUBLIC_STUDIO_CODE_SCREENS=1 \
- *     NEXT_PUBLIC_STUDIO_APP_FRAME=1 NEXT_PUBLIC_STUDIO_FILES=1 npx playwright test e2e/studio-run-test-data.spec.ts
+ *     NEXT_PUBLIC_STUDIO_APP_FRAME=1 NEXT_PUBLIC_STUDIO_FILES=1 NEXT_PUBLIC_SHELL_NAV=1 npx playwright test e2e/studio-run-test-data.spec.ts
  *
- * Without them the spec skips, so a default run stays green.
+ * NEXT_PUBLIC_SHELL_NAV makes the page read the shell fact, so the code-first cases are real. Without the Studio flags the spec skips, so a default run stays green.
  */
 const ON = process.env.NEXT_PUBLIC_STUDIO_ONE_IDE === "1" && process.env.NEXT_PUBLIC_STUDIO_IDE_APP === "1"
   && process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "1" && process.env.NEXT_PUBLIC_STUDIO_FILES === "1";
@@ -76,22 +76,23 @@ const FRAMED = {
  * `codeFirst` answers the shell read of an org on STUDIO_CODE_FIRST_ORGS. Then the dispatcher vets each action,
  * the door reshapes a write body, and the frame reports its first paint. Production holds that fact, so both run.
  */
-async function open(page: Page, manifest: object, liveVersion: number | null = null, codeFirst = false) {
+async function open(page: Page, manifest: object, liveVersion: number | null = null, codeFirst = false, screenCode = CATS) {
   const seen: { method: string; path: string }[] = [];
   page.on("request", (r: Request) => {
     const p = new URL(r.url()).pathname;
     if (p.startsWith("/api/")) seen.push({ method: r.method(), path: p.replace(/^\/api\//, "") });
   });
   await page.addInitScript(() => localStorage.setItem("cc-sidebar-fold-hints", "99"));
+  await stubApi(page, { "auth/me": ADMIN, health: { gateway: "up" } }, { arrayPaths: /^(notes|chat|agent|apps|agents)\b/ });
+  // After stubApi: the last route that matches wins in Playwright, so this one answers the shell read.
   await page.route("**/api/auth/me/shell", (r) =>
     r.fulfill({ json: { preset: null, answered: "skipped", pins: null, known: null, cardOrder: null, newOrder: null, studio_code_first: codeFirst } }));
-  await stubApi(page, { "auth/me": ADMIN, health: { gateway: "up" } }, { arrayPaths: /^(notes|chat|agent|apps|agents)\b/ });
   const detail = { package: { name: "Reminds me how", access: "owner", live_version: liveVersion, manifest_hash: "m1", manifest }, objects: [] };
   await page.route(`**/api/studio/packages/${PKG}`, (r) => r.fulfill({ json: detail }));
   await page.route(`**/api/studio/packages/${PKG}/connections*`, (r) => r.fulfill({ json: { connections: [] } }));
   await page.route(`**/api/studio/packages/${PKG}/revisions*`, (r) => r.fulfill({ json: { revisions: [], next_before: null } }));
   await page.route(`**/api/studio/packages/${PKG}/files*`, (r) =>
-    r.fulfill({ json: { files: { "screens/Cats.tsx": CATS }, draft_files_sha256: "f1", writable: true, refusal: null } }));
+    r.fulfill({ json: { files: { "screens/Cats.tsx": screenCode }, draft_files_sha256: "f1", writable: true, refusal: null } }));
   await page.goto(`/studio/build?pkg=${PKG}`);
   await page.locator("[data-one-ide]").waitFor({ timeout: 120_000 });
   return seen;
@@ -153,11 +154,42 @@ test.describe("the bar of a published app", () => {
   test.describe.configure({ timeout: 180_000 });
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test("shows Open live app beside the version", async ({ page }) => {
+  test("names the version, and has no Open live app link", async ({ page }) => {
     await open(page, SCREEN_ONLY, 1);
-    const link = page.getByRole("link", { name: "Open live app" });
-    await expect(link).toBeVisible();
-    await expect(link).toHaveAttribute("href", `/studio/package-preview?pkg=${PKG}`);
+    await expect(page.getByRole("link", { name: "Open live app" })).toHaveCount(0);
     await expect(page.getByText("Live v1")).toBeVisible();
+  });
+});
+
+/** The owner's STL viewer: the screen draws nothing until a library has loaded, then a canvas. */
+const LATE_CANVAS = `import { useEffect, useState } from "react";
+export default function Viewer() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setReady(true), 3000); return () => clearTimeout(t); }, []);
+  return <div>{ready ? <canvas width={400} height={300} data-canvas /> : null}</div>;
+}
+`;
+const EMPTY = "export default function Empty() { return <div />; }\n";
+
+test.describe("a screen that draws late, or never (task 6001)", () => {
+  test.skip(!ON, "Set the Studio flags of production (see the header of this file).");
+  test.describe.configure({ timeout: 180_000 });
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("a canvas that comes after 3 seconds keeps Running and shows no empty line", async ({ page }) => {
+    await open(page, SCREEN_ONLY, null, true, LATE_CANVAS);
+    await expect(page.locator("[data-run-state]")).toHaveAttribute("data-run-state", "running", { timeout: 60_000 });
+    await expect(screen(page).locator("[data-canvas]")).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(8_000);
+    await expect(page.locator("[data-run-empty]")).toHaveCount(0);
+    await expect(page.locator("[data-run-state]")).toHaveAttribute("data-run-state", "running");
+  });
+
+  test("a screen that draws nothing stays Running, and after about 6 seconds a quiet line says so", async ({ page }) => {
+    await open(page, SCREEN_ONLY, null, true, EMPTY);
+    await expect(page.locator("[data-run-state]")).toHaveAttribute("data-run-state", "running", { timeout: 60_000 });
+    await expect(page.locator("[data-run-empty]")).toHaveText("The screen is empty. Ask Mira to look at it.", { timeout: 30_000 });
+    await expect(page.locator("[data-run-state]")).toHaveAttribute("data-run-state", "running");
+    await expect(page.locator("[data-run-stopped]")).toHaveCount(0);
   });
 });

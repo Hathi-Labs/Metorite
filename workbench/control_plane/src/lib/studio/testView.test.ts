@@ -20,9 +20,10 @@ import { runTestAsk } from "@/components/studio/screenAskModel";
 
 import type { FieldSpec } from "./fieldCheck";
 import {
-  APP_PAGE, NO_FRAME, RUNNING_WORD, STOPPED_BLANK, STOPPED_COMPILE, STOPPED_DEAD, STOPPED_FILES, STOPPED_WORD, UPDATING_WORD,
-  hasTests, ideScreens, runState, stagePages, withFact,
+  APP_PAGE, NO_FRAME, RUNNING_WORD, EMPTY_AFTER_MS, EMPTY_LINE, STOPPED_COMPILE, STOPPED_DEAD, STOPPED_FILES, STOPPED_WORD, UPDATING_WORD,
+  blankLate, hasTests, ideScreens, runState, stagePages, withFact,
 } from "./ideShell";
+import { viewBlank } from "./viewWalk";
 import { OUTSIDE_REFUSAL, TEST_LINE, isTestDoor, makeRefusingDoor, makeTestDoor } from "./sampleRows";
 import { testDoorKey } from "./useTestDoor";
 
@@ -40,7 +41,7 @@ describe("the state of the app", () => {
   const ok = { stage: "run" as const, compile: "ok" as const, frame: { loaded: true, painted: true, dead: false }, onScreen: true };
 
   it("says Running for a frame that loaded and painted", () => {
-    expect(runState(ok)).toEqual({ kind: "running", label: RUNNING_WORD, reason: null });
+    expect(runState(ok)).toEqual({ kind: "running", label: RUNNING_WORD, reason: null, note: null });
     expect(RUNNING_WORD).toBe("Running");
   });
 
@@ -53,14 +54,49 @@ describe("the state of the app", () => {
 
   it("says Stopped with one plain sentence when the compile fails", () => {
     const s = runState({ ...ok, compile: "failed" });
-    expect(s).toEqual({ kind: "stopped", label: STOPPED_WORD, reason: STOPPED_COMPILE });
-    for (const w of [STOPPED_COMPILE, STOPPED_DEAD, STOPPED_BLANK, STOPPED_FILES]) expect(w.split(".").filter(Boolean)).toHaveLength(1);
+    expect(s).toEqual({ kind: "stopped", label: STOPPED_WORD, reason: STOPPED_COMPILE, note: null });
+    for (const w of [STOPPED_COMPILE, STOPPED_DEAD, STOPPED_FILES]) expect(w.split(".").filter(Boolean)).toHaveLength(1);
   });
 
-  it("never says Running when the frame is dead or blank, or the files failed", () => {
+  it("never says Running when the frame is dead or the files failed", () => {
     expect(runState({ ...ok, frame: { loaded: true, painted: true, dead: true } })).toMatchObject({ kind: "stopped", reason: STOPPED_DEAD });
-    expect(runState({ ...ok, frame: { loaded: true, painted: false, dead: false } })).toMatchObject({ kind: "stopped", reason: STOPPED_BLANK });
     expect(runState({ ...ok, stage: "failed" })).toMatchObject({ kind: "stopped", reason: STOPPED_FILES });
+  });
+
+  it("keeps Running for a blank frame, and adds the quiet line only after six seconds", () => {
+    const blank = { loaded: true, painted: false, dead: false };
+    expect(runState({ ...ok, frame: blank })).toMatchObject({ kind: "running", reason: null, note: null });
+    expect(runState({ ...ok, frame: blank, blankLate: true })).toMatchObject({ kind: "running", reason: null, note: EMPTY_LINE });
+    expect(EMPTY_LINE).toBe("The screen is empty. Ask Mira to look at it.");
+    expect(blankLate(false, 1000, 1000 + EMPTY_AFTER_MS - 1)).toBe(false);
+    expect(blankLate(false, 1000, 1000 + EMPTY_AFTER_MS)).toBe(true);
+    expect(blankLate(true, 1000, 99_000)).toBe(false);
+    expect(blankLate(null, null, 99_000)).toBe(false);
+  });
+
+  it("a skeleton that turns into text after 3 seconds never shows the line, and the line goes at once with a later paint", () => {
+    let f = withFact(NO_FRAME, { kind: "painted", painted: false }, 10_000);
+    expect(f).toMatchObject({ painted: false, blankAt: 10_000 });
+    expect(blankLate(f.painted, f.blankAt ?? null, 13_000)).toBe(false);
+    f = withFact(f, { kind: "painted", painted: true }, 13_000);
+    expect(f).toMatchObject({ painted: true, blankAt: null });
+    expect(blankLate(f.painted, f.blankAt ?? null, 30_000)).toBe(false);
+    expect(runState({ ...ok, frame: f, blankLate: true }).note).toBeNull();
+    // A line that already shows goes when a later fact says that the screen drew.
+    const empty = withFact(NO_FRAME, { kind: "painted", painted: false }, 0);
+    expect(runState({ ...ok, frame: empty, blankLate: true }).note).toBe(EMPTY_LINE);
+    expect(runState({ ...ok, frame: withFact(empty, { kind: "painted", painted: true }), blankLate: true }).note).toBeNull();
+  });
+
+  it("a screen that dies and is then fixed by a save runs again", () => {
+    const dead = withFact(withFact(NO_FRAME, { kind: "loaded" }), { kind: "dead" });
+    expect(runState({ ...ok, frame: dead })).toMatchObject({ kind: "stopped", reason: STOPPED_DEAD });
+    // A save moves the key of the frame, so the facts start empty: the bar says Updating, then Running.
+    expect(runState({ ...ok, compile: "compiling", frame: NO_FRAME }).kind).toBe("updating");
+    expect(runState({ ...ok, frame: NO_FRAME }).kind).toBe("updating");
+    expect(runState({ ...ok, frame: withFact(NO_FRAME, { kind: "painted", painted: true }) }).kind).toBe("running");
+    const shell = read("../../app/studio/build/components/OneShell.tsx");
+    expect(shell).toContain("facts.key === logKey ? facts.list : NO_FRAME");
   });
 
   it("says nothing when nothing is built, and runs the declared app with no frame fact", () => {
@@ -90,7 +126,9 @@ describe("the bar of the IDE", () => {
     expect(shell).not.toMatch(/>Run</);
     expect(shell).not.toContain('{ label: "Run"');
     expect(shell).toContain('{ label: "Restart", icon: "RotateCcw", onSelect: restart }');
-    expect(shell).toContain("Open live app");
+    // The owner's page of an app draws the draft, so a link that says "live" would be false.
+    expect(shell).not.toContain(">Open live app<");
+    expect(shell).not.toContain("previewHref");
   });
 
   it("hides the Screen select when one choice is real", () => {
@@ -252,5 +290,73 @@ describe("where each door sits", () => {
     for (const rel of ["../../app/studio/package-preview/page.tsx", "./realDoor.ts"]) {
       expect(read(rel)).not.toMatch(/makeTestDoor|useTestDoor/);
     }
+  });
+});
+
+/** A tiny element, enough for `viewBlank`: it has no DOM library in this suite. */
+interface Fake {
+  tagName: string;
+  text: string;
+  w: number;
+  h: number;
+  bg: string;
+  kids: Fake[];
+}
+const fake = (tagName: string, o: Partial<Fake> = {}): Fake => ({ tagName, text: "", w: 0, h: 0, bg: "rgba(0, 0, 0, 0)", kids: [], ...o });
+function rootOf(...kids: Fake[]) {
+  const all = (n: Fake): Fake[] => n.kids.flatMap((k) => [k, ...all(k)]);
+  const wrap = (n: Fake): unknown => ({
+    tagName: n.tagName,
+    get childElementCount() { return n.kids.length; },
+    get textContent() { return n.text + n.kids.map((k) => (wrap(k) as { textContent: string }).textContent).join(""); },
+    cloneNode: () => wrap(n),
+    closest: () => null,
+    getBoundingClientRect: () => ({ width: n.w, height: n.h }),
+    querySelectorAll: (sel: string) => {
+      const tags = sel.split(",").map((t) => t.trim().toUpperCase());
+      return all(n).filter((k) => tags.includes(k.tagName.toUpperCase())).map((k) => ({ ...(wrap(k) as object), __bg: k.bg }));
+    },
+  });
+  return wrap(fake("DIV", { kids }));
+}
+
+describe("what counts as drawn (one rule: viewBlank)", () => {
+  const blank = (root: unknown) => {
+    vi.stubGlobal("getComputedStyle", (el: { __bg?: string }) => ({ backgroundColor: el.__bg ?? "rgba(0, 0, 0, 0)" }));
+    return viewBlank(root as never);
+  };
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("a screen with only a canvas is drawn, and a canvas of no size is not", () => {
+    expect(blank(rootOf(fake("CANVAS", { w: 600, h: 400 })))).toBe(false);
+    expect(blank(rootOf(fake("CANVAS", { w: 0, h: 0 })))).toBe(true);
+  });
+
+  it("an image, an svg, a video and an input count too", () => {
+    for (const tag of ["IMG", "SVG", "VIDEO"]) expect(blank(rootOf(fake(tag, { w: 300, h: 200 }))), tag).toBe(false);
+    expect(blank(rootOf(fake("INPUT")))).toBe(false);
+  });
+
+  it("a coloured box counts, and a clear box does not", () => {
+    expect(blank(rootOf(fake("DIV", { w: 300, h: 200, bg: "rgb(30, 30, 40)" })))).toBe(false);
+    expect(blank(rootOf(fake("DIV", { w: 300, h: 200 })))).toBe(true);
+  });
+
+  it("the STL case: empty while the library loads, drawn when the canvas comes", () => {
+    const shell = fake("DIV", { w: 600, h: 400 });
+    expect(blank(rootOf(shell))).toBe(true);
+    shell.kids.push(fake("CANVAS", { w: 600, h: 400 }));
+    expect(blank(rootOf(shell))).toBe(false);
+    // The page: an empty first report keeps Running, and the later report of the frame clears the line.
+    let f = withFact(NO_FRAME, { kind: "painted", painted: false }, 0);
+    expect(runState({ stage: "run", compile: "ok", frame: f, onScreen: true, blankLate: blankLate(f.painted, f.blankAt ?? null, EMPTY_AFTER_MS + 1) }).note).toBe(EMPTY_LINE);
+    f = withFact(f, { kind: "painted", painted: true });
+    expect(runState({ stage: "run", compile: "ok", frame: f, onScreen: true, blankLate: false })).toMatchObject({ kind: "running", note: null });
+  });
+
+  it("the frame runtime asks the same rule, and reports again when a late paint comes", () => {
+    const rt = read("./screenRuntime.ts");
+    expect(rt).toContain("rootPainted(root) || !viewBlank(root)");
+    expect(rt).toContain("reportRender(true);");
   });
 });

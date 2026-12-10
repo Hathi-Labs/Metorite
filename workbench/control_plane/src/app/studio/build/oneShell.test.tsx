@@ -139,10 +139,9 @@ describe("the state of the app in the bar (task 6001)", () => {
     expect(html).not.toContain('<select');
   });
 
-  it("shows Open live app beside the version of a published app", () => {
+  it("names the version of a published app, and has no Open live app link", () => {
     const html = draw("ok", true, framed, 1);
     expect(html).toContain("Live v1");
-    expect(html).toContain("Open live app");
-    expect(html).toContain('/studio/package-preview?pkg=11111111-2222-3333-4444-555555555555');
+    expect(html).not.toContain("Open live app");
   });
 });

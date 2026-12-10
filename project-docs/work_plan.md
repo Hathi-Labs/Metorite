@@ -7202,6 +7202,20 @@ Why: PR 3885 and PR 3953 turned main red on 2026-12-08, because the Lint job onl
 
 Fence: `tests/unit/test_process_fence_ratchet.py`. `tests/unit/test_decision_ids.py` fails when two D260 entries merge. **Re-check this number at merge.**
 
+### D261 — Email Insights is ON by default for each mailbox, and it reads the imported history (DECIDED, owner, 2026-12-08)
+
+Owner words in the Claude Code chat, 2026-12-08, to the question "facts on history? on by default?", recorded on task 5644. Owning spec: **`specs/email_app_master_plan.md`** §13 (D-EM-76). Board: **WS-17**, task 5644.
+
+```text
+facts on history and on by default
+```
+
+1. **ON by default.** A mailbox with no settings row reads Insights ON. Only a member who chose OFF keeps it off. Migration 682 adds the stamp `insights_chosen_at`, because the old column stored false for each save of another field. A false with no stamp reads ON. `insights_store.opt_in_sql` is the one text of the rule. It amends D-EM-39 and D-EM-44.
+2. **History in.** The Insights job reads the imported history mail. Rules, cleanup, auto-archive and follow-ups still skip it (HIST-2b). It amends D-EM-74 and the rule "No rules and no Insights on the history" of §14.4.5b, for Insights only.
+3. **The dark gate stays.** `EMAIL_INSIGHTS` (default false) and the screen mode `email.insights_screen` gate the job. The flip stays an owner act (§6, row D4). `scripts/backfill_email_insights.py` (a second PR) reads the history with a hard `--max-calls`.
+
+Fence: `tests/unit/test_email_insights_job.py` (`email-insights-job-default-on`). `tests/unit/test_decision_ids.py` fails when two D261 entries merge. **Re-check this number at merge.** D260 is on main, and D262 and D263 sit in open PRs.
+
 ### D262 — Prepared work: Mira prepares the work that arrives, a person approves every act that leaves the company, and direction stays optional (DECIDED, owner in chat, 2026-12-09)
 
 Owner words in chat, 2026-12-09: "I agree that founders do not use it ... we should still help executionally. This should not become a requirement ..." Then: "Wherever necessary, a human in the loop should be there." Then, on the access choice: "go ahead with your recommendation". Then, on the Company map: "yes, go with your recommendation for decision 5".

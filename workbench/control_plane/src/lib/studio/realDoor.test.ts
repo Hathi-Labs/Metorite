@@ -779,13 +779,16 @@ describe("the tree read (STU-D18-2b)", () => {
 });
 
 describe("STU-D19a: the real door gives no file address", () => {
-  // No Studio route serves the bytes of a file yet (D24). So a live Gallery card draws its
-  // placeholder. D19b gives the real door an address, after the serve route, and edits this test.
-  // Mutation: give `createRealDoor` a `fileAddress`. Both tests turn red.
-  it("names no file address and no file route in its source", () => {
+  // The real door has no Gallery address, so a live Gallery card draws its placeholder. D19b gives it one
+  // and edits this test. STU-FILE Q6 (task 5774) gives the door `upload`, `file` and `fileUrl`, and each
+  // path of a file comes from `fileRef.ts`, which checks each part first. So this file still builds no file
+  // path by hand. Mutation: give `createRealDoor` a `fileAddress`. Both tests turn red.
+  it("names no file address, and builds no file path by hand", () => {
     const src = readFileSync(new URL("./realDoor.ts", import.meta.url), "utf8");
     expect(src).not.toMatch(/fileAddress|FileAddress/);
-    expect(src).not.toMatch(/\/files?\/|\/attachments\/|data:image/);
+    expect(src).not.toMatch(/\/files?\/|\/files\?|\/attachments\/|data:image/);
+    expect(src).toMatch(/servePath\(opts\.packageId, ref\)/);
+    expect(src).toMatch(/uploadPath\(opts\.packageId, object, field/);
   });
   it("builds a door with no fileAddress, the read door too", () => {
     const { impl } = fakeFetch();
@@ -1217,5 +1220,117 @@ describe("createLivePreviewDoor keeps the sample viewer (task 5554, round 4)", (
       read: async () => [], run: async () => ({ ok: false, message: "no" }) };
     const door = createLivePreviewDoor({ base, packageId: "00000000-0000-4000-8000-000000000001", actions: [] } as never);
     expect((door as { me?: unknown }).me).toEqual({ email: "meera@example.com", name: "Meera Iyer" });
+  });
+});
+
+
+describe("STU-FILE Q6: the file methods of the real door (slice 6, task 5774)", () => {
+  // Mutations, each run once (2026-12-09): post the upload with `JSON.stringify` and "posts the bytes"
+  // turns red. Drop the `Content-Disposition` check of `file` and "refuses an answer with no
+  // Content-Disposition" turns red. Build the upload URL without `uploadPath` and "refuses an object or a
+  // field outside its grammar" turns red.
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+  const REF = { object: "expense", record: RID, field: "receipt", id: FID };
+  function rawFetch(make: () => Response) {
+    const seen: { url: string; init?: RequestInit }[] = [];
+    const impl = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(url), init });
+      return make();
+    });
+    return { impl: impl as unknown as typeof fetch, seen, spy: impl };
+  }
+
+  it("posts the bytes to the exact upload path as application/octet-stream, with the name in the query", async () => {
+    const f = rawFetch(() => new Response(JSON.stringify({ id: FID, name: "a b.png", mime: "image/jpeg", size_bytes: 9 }), { status: 201 }));
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: f.impl });
+    const file = new File([new Uint8Array([1, 2, 3])], "a b&c=?.png", { type: "image/png" });
+    const out = await door.upload!("expense", "receipt", file);
+    expect(out).toEqual({ id: FID, name: "a b.png", mime: "image/jpeg", size: 9 });
+    expect(f.seen[0].url).toBe(`/api/studio/packages/${PKG}/objects/expense/files?field=receipt&name=a%20b%26c%3D%3F.png`);
+    expect(f.seen[0].init?.method).toBe("POST");
+    expect(f.seen[0].init?.headers).toEqual({ "Content-Type": "application/octet-stream" });
+    // The body is the file itself: no copy, and no JSON.
+    expect(f.seen[0].init?.body).toBe(file);
+  });
+
+  it("refuses an object or a field outside its grammar, and fetches nothing", async () => {
+    const f = rawFetch(() => new Response("{}", { status: 201 }));
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: f.impl });
+    const file = new File([new Uint8Array([1])], "x.png");
+    for (const [o, k] of [["..", "receipt"], ["%2e%2e", "receipt"], ["a/b", "receipt"], ["a\\b", "receipt"], ["expense", "x/../y"], ["Expense", "receipt"]]) {
+      await expect(door.upload!(o, k, file)).rejects.toThrow(/names an object, a field/);
+    }
+    expect(f.spy).not.toHaveBeenCalled();
+  });
+
+  it("names the refusal of the route, and keeps the door words for the rest", async () => {
+    const own = rawFetch(() => new Response(JSON.stringify({ detail: { code: "file_type", message: "A file is a PDF, a PNG or a JPEG." } }), { status: 415 }));
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: own.impl });
+    await expect(door.upload!("expense", "receipt", new File([new Uint8Array([1])], "x.svg"))).rejects.toThrow("A file is a PDF, a PNG or a JPEG.");
+    const busy = rawFetch(() => new Response(JSON.stringify({ detail: { code: "store_busy", message: "x" } }), { status: 503, headers: { "Retry-After": "2" } }));
+    const door2 = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: busy.impl });
+    await expect(door2.upload!("expense", "receipt", new File([new Uint8Array([1])], "x.png"))).rejects.toThrow(busySentence("2"));
+    const bad = rawFetch(() => new Response(JSON.stringify({ id: "not-a-uuid" }), { status: 201 }));
+    const door3 = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: bad.impl });
+    await expect(door3.upload!("expense", "receipt", new File([new Uint8Array([1])], "x.png"))).rejects.toThrow(DoorReadError);
+  });
+
+  it("reads a file of the serve route: the bytes, the name and the type", async () => {
+    const bytes = new Uint8Array([37, 80, 68, 70, 45]);
+    const f = rawFetch(() => new Response(bytes, { status: 200, headers: {
+      "Content-Type": "application/pdf", "Content-Length": "5",
+      "Content-Disposition": "attachment; filename=\"r_ceipt.pdf\"; filename*=UTF-8''r%C3%A9ceipt.pdf",
+    } }));
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: f.impl });
+    const out = await door.file!(REF);
+    expect(f.seen[0].url).toBe(`/api/studio/packages/${PKG}/objects/expense/records/${RID}/files/${FID}`);
+    expect(out.name).toBe("réceipt.pdf");
+    expect(out.mime).toBe("application/pdf");
+    expect(out.size).toBe(5);
+    expect(new Uint8Array(out.bytes)).toEqual(bytes);
+    expect(door.fileUrl!(REF)).toBe(f.seen[0].url);
+  });
+
+  it("refuses an answer with no Content-Disposition: it came from another route", async () => {
+    const f = rawFetch(() => new Response(JSON.stringify({ records: [] }), { status: 200, headers: { "Content-Type": "application/json", "Content-Length": "14" } }));
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: f.impl });
+    await expect(door.file!(REF)).rejects.toThrow("That answer is not a file of this app.");
+  });
+
+  it("refuses a file past 10 MB by its Content-Length, and a longer read than the cap", async () => {
+    const big = rawFetch(() => new Response(new Uint8Array(4), { status: 200, headers: {
+      "Content-Disposition": "attachment; filename=\"a.pdf\"", "Content-Length": "10000001", "Content-Type": "application/pdf" } }));
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: big.impl });
+    await expect(door.file!(REF)).rejects.toThrow(/too large to show/);
+    const liar = rawFetch(() => new Response(new Uint8Array(10_000_001), { status: 200, headers: {
+      "Content-Disposition": "attachment; filename=\"a.pdf\"", "Content-Type": "application/pdf" } }));
+    const door2 = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: liar.impl });
+    await expect(door2.file!(REF)).rejects.toThrow(/too large to show/);
+  });
+
+  it("refuses each ref part with .., %2e%2e, / or \\, and each id that is not a UUID, before any fetch", async () => {
+    const f = rawFetch(() => new Response("", { status: 200 }));
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: f.impl });
+    const bad = [
+      { ...REF, object: ".." }, { ...REF, object: "%2e%2e" }, { ...REF, object: "a/b" }, { ...REF, object: "a\\b" },
+      { ...REF, field: "../x" }, { ...REF, record: "../../email" }, { ...REF, id: `${FID}/..` }, { ...REF, id: FID.toUpperCase() },
+    ];
+    for (const ref of bad) {
+      await expect(door.file!(ref)).rejects.toThrow(/names an object, a field/);
+      expect(() => door.fileUrl!(ref)).toThrow(/names an object, a field/);
+    }
+    expect(f.spy).not.toHaveBeenCalled();
+  });
+
+  it("refuses a write that holds a file, and sends nothing (writeBody)", async () => {
+    const f = fakeFetch(200, {});
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: f.impl, codeFirst: true });
+    const blob = new Blob([new Uint8Array([1])]);
+    const out = await door.run("object:visit.create", { data: { site: "x", photo: blob } });
+    expect(out).toEqual({ ok: false, message: "Pick the file with door.pickFile first, then save its {id}." });
+    const asked = await door.ask!("object:visit.update", { id: "r1", data: { photo: new ArrayBuffer(2) } });
+    expect(asked).toMatchObject({ ok: false, message: "Pick the file with door.pickFile first, then save its {id}." });
+    expect(f.spy).not.toHaveBeenCalled();
   });
 });

@@ -44,6 +44,8 @@ FORM_PATH: tuple[str, ...] = (
     # WF-1a (task 5891): the look of the page, and the previews.
     "routes/crm/form_design.py",
     "routes/crm/form_preview.py",
+    # WF-2b (task 5895): the rules that pick the pipeline of an answer.
+    "routes/crm/form_routing.py",
     "routes/crm/form_embed.py",
     "routes/crm/form_lead.py",
     "routes/crm/form_deal.py",

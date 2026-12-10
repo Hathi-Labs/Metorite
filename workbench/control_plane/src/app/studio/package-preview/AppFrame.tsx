@@ -103,6 +103,7 @@ import {
   queueListNode, queuePane, queueReadFailed, queueSteps, takeFrameLink,
 } from "@/lib/studio/queueModel";
 import { useCachedResource } from "@/lib/useCachedResource";
+import { pickWordsOf } from "@/lib/studio/filePick";
 import { useNumberSystem } from "@/lib/numberSystem";
 
 export interface AppFrameProps {
@@ -696,7 +697,8 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
         if (!CODE_SCREENS_ON) return null;
         return (
           <div className={PANEL} data-code-view={view!.id}>
-            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} version={draft ? filesKey : null} />
+            <CodeScreenCell pkg={pkg} access={detail.access} screen={model.screen} door={door} version={draft ? filesKey : null}
+              pickWords={pickWordsOf(detail.name, detail.objects)} />
           </div>
         );
       case "recordPdf":

@@ -1,10 +1,13 @@
 /**
  * Publish from the Studio IDE (`ai_studio.md` §14, slice G5).
  *
- * `POST /api/studio/packages/{id}/versions` with `{notes, based_on}` is the same route that
+ * `POST /api/studio/packages/{id}/versions` with `{notes, based_on, files_based_on}` is the same route that
  * `studio_publish` uses, so a member and Mira share one rule and one lock. `based_on` is the
  * `manifest_hash` of the draft that the member READ, so a draft that changed meanwhile gets 409 and
- * nothing goes live. `getVersion` reads the live version with its manifest, so the dialog can show
+ * nothing goes live. `files_based_on` is the hash of the draft files that the member SAW. A draft that holds
+ * files and names no such hash gets 409 `files_unnamed`, so the client sends it. A draft with no files
+ * sends none: the store compares the hash with null for that draft, and the hash of `{}` would not match.
+ * The client never reads a newer hash at the click. `getVersion` reads the live version with its manifest, so the dialog can show
  * what a publish changes (`GET /api/studio/packages/{id}/versions/{n}`).
  *
  * Every answer carries words that say what happened and the next step.
@@ -22,6 +25,11 @@ export const PUBLISH_UNKNOWN =
 export const PUBLISH_FAILED = "Studio could not publish. Nothing was published. Press Publish again, or check the Problems panel.";
 /** 409 `sandbox_tool_publish_refused` (agent_sandbox.md §12.6 decision 12): a stored tool gets a new version from a build only. */
 export const PUBLISH_TOOL_REFUSED = "Nothing was published. To change this tool, ask the assistant in the chat to build it again.";
+/** 409 `files_unnamed`: the draft holds code, and this page did not name it. A reload cannot help. */
+export const PUBLISH_FILES_UNNAMED =
+  "This app holds code that this page cannot read. Nothing was published. Ask the assistant in the chat to publish it.";
+/** The page has no read of the code files, so it cannot name the files that it would publish. */
+export const PUBLISH_FILES_UNKNOWN = "The page has not read the code files of this app. Press Retry in the Files list, then try again.";
 export const LIVE_READ_FAILED = "The live version did not load, so the page cannot list what changes. Close this box, then press Publish again.";
 export const HONEST_LINE =
   "Each new record type becomes a table in your organization. No member can remove a published record type or field yet.";
@@ -50,28 +58,64 @@ export function syncProblems(body: unknown): Problem[] {
   });
 }
 
+/** The code files that the member saw when the box opened. `known` false means the page has no read. */
+export interface FilesSeen {
+  known: boolean;
+  /** The `draft_files_sha256` of the read, or null for a draft with no files. */
+  sha: string | null;
+  /** The paths that go live with the code, with no `listing.json`. Sorted. */
+  paths: string[];
+}
+
+/**
+ * The files that the page shows, as {@link FilesSeen}. With the Files branch off, or a read that gave 404,
+ * there is no code to name, so nothing is sent. A read still loading, or one that failed, is unknown.
+ */
+export function filesSeenFor(
+  enabled: boolean, load: "loading" | "ok" | "off" | "failed", loaded: { sha: string | null; files: Record<string, string> } | null,
+): FilesSeen {
+  if (!enabled || load === "off") return { known: true, sha: null, paths: [] };
+  if (!loaded) return { known: false, sha: null, paths: [] };
+  const paths = Object.keys(loaded.files).filter((x) => x !== "listing.json").sort();
+  return { known: true, sha: loaded.sha, paths };
+}
+
+/** The line that names the code files that go live, in plain words. At most 6 names. */
+export function codeFilesLine(paths: string[]): string | null {
+  if (paths.length === 0) return null;
+  const shown = paths.slice(0, 6).join(", ");
+  const more = paths.length > 6 ? ` and ${paths.length - 6} more` : "";
+  return `${paths.length === 1 ? "This code file goes" : `These ${paths.length} code files go`} live too: ${shown}${more}.`;
+}
+
 /** What the member sees when a block is the reason that Publish is off, or null. */
 export function publishBlock(s: {
   dirty: boolean; saving: boolean; fault: boolean; errors: number; undoing: boolean; hash: string | null;
+  /** The code files are not read yet (a Files branch that is on). */
+  filesUnknown?: boolean;
 }): string | null {
   if (s.fault) return "The Code tab holds JSON that does not parse. Fix it or press Revert, then save.";
   if (s.saving || s.undoing) return "A save is running. Wait for it to end.";
   if (s.dirty) return "Save your edits first. Publish sends the saved draft.";
   if (s.errors > 0) return `The Problems panel holds ${s.errors === 1 ? "an error" : `${s.errors} errors`}. Fix ${s.errors === 1 ? "it" : "them"} first.`;
   if (!s.hash) return "The page does not know which draft is stored. Press Reload, then try again.";
+  if (s.filesUnknown) return PUBLISH_FILES_UNKNOWN;
   return null;
 }
 
-/** Publish the stored draft. `notes` is trimmed. Never throws, except `StudioOff` for a 404. */
+/**
+ * Publish the stored draft. `notes` is trimmed. `filesBasedOn` is the files hash that the member saw, or
+ * null for a draft with no files. Never throws, except `StudioOff` for a 404.
+ */
 export async function publishDraft(
-  pkg: string, notes: string, basedOn: string, fetchImpl: typeof fetch = fetch,
+  pkg: string, notes: string, basedOn: string, filesBasedOn: string | null, fetchImpl: typeof fetch = fetch,
 ): Promise<PublishResult> {
   let res: Response;
   try {
     res = await fetchImpl(`/api/studio/packages/${pkg}/versions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ notes: notes.trim(), based_on: basedOn }),
+      body: JSON.stringify({ notes: notes.trim(), based_on: basedOn, ...(filesBasedOn ? { files_based_on: filesBasedOn } : {}) }),
     });
   } catch {
     return { kind: "unknown", message: PUBLISH_UNKNOWN };
@@ -81,6 +125,7 @@ export async function publishDraft(
   const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
   if (res.status === 409) {
     if (detail.code === "sandbox_tool_publish_refused") return { kind: "failed", message: PUBLISH_TOOL_REFUSED };
+    if (detail.reason === "files_unnamed") return { kind: "failed", message: PUBLISH_FILES_UNNAMED };
     if (detail.code === "objects_out_of_sync") {
       const problems = syncProblems(body);
       return { kind: "problems", problems, message: `The records of the live app do not fit this draft. Nothing was published. ${problems.length === 1 ? "The problem is" : "The problems are"} in the Problems panel.` };
