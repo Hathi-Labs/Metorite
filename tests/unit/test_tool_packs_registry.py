@@ -669,13 +669,15 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # CRM-FORMS WF-6a (task 5905): the 13 tools of the web forms are in crm-forms,
     # and not in crm-records. So 67 of the 80 are in no pack.
     forms = set(sf.SKILL_FAMILIES["crm-forms"]["tools"])
-    assert len(forms) == 13 and forms <= scope and not forms & set(family["tools"])
+    assert len(forms) == 15 and forms <= scope and not forms & set(family["tools"])
     assert forms == {
         "crm_list_forms", "crm_form_targets", "crm_get_form", "crm_form_submissions",
         "crm_form_embed", "crm_create_form", "crm_update_form", "crm_pause_form",
         "crm_publish_form", "crm_close_form", "crm_new_form_link", "crm_delete_form",
-        "crm_test_form"}
-    assert len(scope - set(family["tools"])) == 80
+        "crm_test_form",
+        # CRX-1b (task 2734): the two tools of the modules that a company makes.
+        "crm_create_module", "crm_add_module_record"}
+    assert len(scope - set(family["tools"])) == 82
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 

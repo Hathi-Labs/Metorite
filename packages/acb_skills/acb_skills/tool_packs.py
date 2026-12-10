@@ -484,6 +484,11 @@ _MODULE_ACT = re.compile(
     r"(?i)\b(?:make|build|create|set\s+up|add|need|want)\s+(?:me\s+|us\s+)?"
     r"(?:a|an|another|one|new|my|our)(?:\s+[\w'\u2019-]+){0,3}?\s+(?:crm\s+)?modules?\b"
 )
+#: "add Asha to the Event sign-ups module": a record in a module of the company.
+_MODULE_RECORD = re.compile(
+    r"(?i)\b(?:add|put|log|save|enter)\b[^.?!\n]{0,60}?\b(?:to|in|into)\s+(?:the\s+|my\s+|our\s+)?"
+    r"[\w'\u2019 -]{1,40}?\bmodule\b"
+)
 _FORM_LINK = re.compile(r"/crm\?(?:[^\s()\[\]]*&)?form=[^\s&()\[\]]+")
 #: A change of a part of a form that names no form ("make the work email question
 #: required", "add an email"). ``_MAIL_ASK`` is a request for mail at the start of
@@ -2555,7 +2560,7 @@ PACKS: dict[str, Pack] = {
         when=("Load to make, change, publish, embed or read a web form that captures leads, or its submissions. "
               "Also to make a module of the company's own and to add a record to one."),
         rules=_CRM_FORMS_RULES,
-        references=(_FORM_LINK, _FORM_ACT, _FORM_EDIT, _FORM_LIVE, _MODULE_ACT),
+        references=(_FORM_LINK, _FORM_ACT, _FORM_EDIT, _FORM_LIVE, _MODULE_ACT, _MODULE_RECORD),
         words=(
             "web form", "web forms", "webform", "webforms", "website form", "form on my website",
             "form on our website", "form for my website", "form for our website",

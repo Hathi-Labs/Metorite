@@ -99,7 +99,11 @@ def test_the_pack_holds_each_form_tool_of_the_crm_assistant() -> None:
 
     module = load_agent_module("apps/agents/agent-crm")
     built = {t.__name__ for t in module._TOOLS if re.search(r"_forms?(_|$)", t.__name__)}
-    assert len(built) == 13 and set(tp.PACKS[FORM].tools) == built
+    assert len(built) == 13
+    # CRX-1b (task 2734): the two tools of the modules that a company makes join the 13.
+    modules = {"crm_create_module", "crm_add_module_record"}
+    assert modules <= {t.__name__ for t in module._TOOLS}
+    assert set(tp.PACKS[FORM].tools) == built | modules
     assert tp.PACKS[FORM].owner == CRM
     assert sf.SKILL_FAMILIES[FORM]["scope_governed"] is True
 

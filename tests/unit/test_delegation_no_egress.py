@@ -176,6 +176,9 @@ EXPECTED_OPEN_WORLD = frozenset({
     # say open_world as each CRM write does. A publish opens a public door.
     "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
     "crm_close_form", "crm_new_form_link", "crm_delete_form",
+    # crm-assistant, CRX-1b (task 2734): a new module and a record of one say
+    # open_world as each CRM write does.
+    "crm_create_module", "crm_add_module_record",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
 })
