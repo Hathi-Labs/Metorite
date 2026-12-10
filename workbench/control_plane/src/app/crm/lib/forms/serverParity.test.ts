@@ -7,6 +7,7 @@ import { CONTACT_PATTERN, createFormsStub, seedForms, WORDING } from "./__fixtur
 import { BUTTON_MAX, cleanDesign, CORNERS, HEADLINE_MAX, INTRO_MAX, LOOKS } from "./design";
 import { COMMON_FIELDS, commonField, SOURCE_TAG_PATTERN } from "./editorState";
 import { FORM_ERROR_WORDS, PRIVACY_CODE } from "./formsErrors";
+import * as landing from "./landing";
 import { BODY_MAX, footerOf, MERGE_FIELDS, SUBJECT_MAX } from "./mailModel";
 
 const gateway = (name: string) =>
@@ -51,6 +52,24 @@ describe("the look and the server (WF-1a)", () => {
     expect(Object.keys(every)).toEqual(keys);
     const limit = (name: string) => Number(new RegExp(`^${name} = (\\d+)$`, "m").exec(source)?.[1]);
     expect([HEADLINE_MAX, INTRO_MAX, BUTTON_MAX]).toEqual(["HEADLINE_MAX", "INTRO_MAX", "BUTTON_MAX"].map(limit));
+  });
+});
+
+describe("the landing page and the server (WF-4)", () => {
+  const source = gateway("form_landing.py");
+  const limit = (name: string) => Number(new RegExp(`^${name} = (\\d+)$`, "m").exec(source)?.[1]);
+  it("holds each limit equal to form_landing.py", () => {
+    const pairs: [string, number][] = [
+      ["PARTS_MAX", landing.PARTS_MAX], ["TITLE_MAX", landing.TITLE_MAX], ["POINT_MAX", landing.POINT_MAX],
+      ["POINT_TEXT_MAX", landing.POINT_TEXT_MAX], ["TEXT_MAX", landing.TEXT_MAX], ["QUOTE_MAX", landing.QUOTE_MAX],
+      ["NAME_MAX", landing.NAME_MAX], ["QUESTION_MAX", landing.QUESTION_MAX], ["ANSWER_MAX", landing.ANSWER_MAX],
+      ["POINTS_MIN", landing.POINTS_MIN], ["POINTS_MAX", landing.POINTS_MAX], ["QUESTIONS_MAX", landing.QUESTIONS_MAX],
+    ];
+    for (const [name, here] of pairs) expect(here, name).toBe(limit(name));
+  });
+  it("offers the kinds of the server", () => {
+    const body = /^KINDS: tuple\[str, \.\.\.\] = \((.*)\)$/m.exec(source)?.[1] ?? "";
+    expect([...body.matchAll(/"([a-z]+)"/g)].map((m) => m[1])).toEqual([...landing.KINDS]);
   });
 });
 

@@ -63,11 +63,14 @@ function rowOf(form: Form, old?: FormSummary): FormSummary {
 
 export default function FormsSection({
   gate,
+  landing = false,
   view,
   onNavigate,
   reloadToken = 0,
 }: {
   gate: FormsGate;
+  /** `form_landing` of `GET /crm/mode`: the Page card shows (WF-4). */
+  landing?: boolean;
   view: CrmView;
   /** Push a view, or replace the address when `replace` is true. */
   onNavigate: (next: CrmView, replace?: boolean) => void;
@@ -335,6 +338,7 @@ export default function FormsSection({
         <FormEditor
           key={view.form}
           form={current}
+          landingOn={landing}
           lists={lists}
           tab={view.formTab ?? "edit"}
           onTab={(tab) => onNavigate(selectFormTab(view, tab), true)}

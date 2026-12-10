@@ -6,6 +6,7 @@
 // that the confirm showed. A form that changed since answers 409.
 
 import { withoutBidi } from "@/lib/bidi";
+import { nameOf, partsOf } from "./landing";
 import type { Form } from "./types";
 
 export const LIVE_WORDS = "Anyone with the link can send you a submission.";
@@ -30,6 +31,12 @@ export function publishWords(form: Form): string {
     const page = pageOf(form.thank_you.url);
     out.push("", "After they send it, visitors go to:", page.host, page.address);
   }
+  // A landing page goes live as a whole, so the confirm names each part in page order (WF-4).
+  const parts = partsOf(form.landing).map((p) => {
+    const title = plain(typeof p.title === "string" ? p.title : "");
+    return title ? `${nameOf(p)} (${title})` : nameOf(p);
+  });
+  if (parts.length > 0) out.push("", `This is a landing page. It shows: ${parts.join(", ")}.`);
   const rule = form.owner_rule;
   out.push("", `New records go to ${(rule.kind === "member" ? [rule.email] : rule.emails).map(plain).join(", ")}.`);
   // "Depends on an answer" can give the answers of one choice to another owner (WF-2b).

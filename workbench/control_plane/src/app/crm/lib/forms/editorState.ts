@@ -1,4 +1,5 @@
 import { cleanDesign, colorIssue } from "./design";
+import { landingProblems } from "./landing";
 import { mailIssues, tidy as tidyMail } from "./mailModel";
 import { normaliseOrigin } from "./origins";
 import type {
@@ -307,7 +308,7 @@ export function isDirty(model: FormModel, baseline: FormModel): boolean {
 
 // ── Validation ─────────────────────────────────────────────────────────────
 
-export type IssueSection = "look" | "name" | "target" | "routing" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail";
+export type IssueSection = "look" | "landing" | "name" | "target" | "routing" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail";
 export type Issue = { section: IssueSection; message: string; fieldKey?: string };
 
 const LEAD_IDENTITY = new Set(["first_name", "last_name", "email", "phone"]);
@@ -327,6 +328,7 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
   const out: Issue[] = [];
   const color = colorIssue(m.design);
   if (color) out.push({ section: "look", message: color });
+  for (const message of landingProblems(m.landing)) out.push({ section: "landing", message });
   const name = m.name.trim();
   if (!name) out.push({ section: "name", message: "Give the form a name." });
   else if (name.length > NAME_MAX) out.push({ section: "name", message: `The name has ${NAME_MAX} letters at most.` });

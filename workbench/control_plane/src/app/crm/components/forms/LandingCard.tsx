@@ -1,0 +1,290 @@
+"use client";
+
+/**
+ * The Page card of the form editor (CRM-FORMS WF-4, slice LP-2, task 5900).
+ *
+ * Off, it is one quiet line and one button. On, it lists the parts of a landing
+ * page in page order. A person moves a part up or down, edits it, or removes it
+ * and may undo that. The form is a part too: it moves, and it never goes. "Add a
+ * part" offers only the kinds that fit. The preview beside the card is the page of the
+ * server, so this card draws no page of its own. The rules are in
+ * `lib/forms/landing.ts`. It uses container queries only, for the narrow pane.
+ */
+
+import { useEffect, useId, useState } from "react";
+
+import Button from "@/components/ui/Button";
+import { Input, Textarea } from "@/components/ui/Input";
+import {
+  addable,
+  addPart,
+  ANSWER_MAX,
+  KIND_NAMES,
+  KIND_NOTES,
+  movePart,
+  nameOf,
+  NAME_MAX,
+  nearLimit,
+  partsOf,
+  patchPart,
+  POINT_MAX,
+  POINT_TEXT_MAX,
+  POINTS_MAX,
+  POINTS_MIN,
+  QUESTION_MAX,
+  QUESTIONS_MAX,
+  QUOTE_MAX,
+  removePart,
+  restorePart,
+  startLanding,
+  TEXT_MAX,
+  TITLE_MAX,
+  type Part,
+  type PartKind,
+} from "../../lib/forms/landing";
+import type { Landing } from "../../lib/forms/types";
+import { Card } from "../SettingsCards";
+
+export const LANDING_OFF_LINE = "Make this a landing page";
+export const LANDING_NOTE = "Put your words around the form. The preview shows each change.";
+export const FULL_LINE = "The page has the most parts that it can hold.";
+export const PLAIN_NOTE = "You can make it a plain form again. Discard brings the parts back until you save.";
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const rowsOf = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
+const label = "block text-xs font-medium text-foreground";
+
+/** A text box that shows its count only when the limit is close. */
+function Text({
+  id,
+  name,
+  value,
+  max,
+  area = false,
+  placeholder,
+  onChange,
+}: {
+  id: string;
+  name: string;
+  value: string;
+  max: number;
+  area?: boolean;
+  placeholder?: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <label htmlFor={id} className={label}>{name}</label>
+      {area ? (
+        <Textarea id={id} value={value} maxLength={max} rows={4} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+      ) : (
+        <Input id={id} value={value} maxLength={max} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+      )}
+      {nearLimit(value.length, max) ? (
+        <p className="text-xs text-muted-foreground" data-landing-count="">{value.length} of {max} letters</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** The boxes of one part. */
+function PartFields({ part, uid, onPatch }: { part: Part; uid: string; onPatch: (patch: Record<string, unknown>) => void }) {
+  const items = rowsOf(part.items);
+  const setItem = (i: number, patch: Record<string, unknown>) => onPatch({ items: items.map((it, n) => (n === i ? { ...it, ...patch } : it)) });
+  const dropItem = (i: number) => onPatch({ items: items.filter((_, n) => n !== i) });
+  const itemBar = (i: number, min: number, what: string) =>
+    items.length > min ? (
+      <Button variant="ghost" size="sm" icon="Trash2" aria-label={`Remove ${what} ${i + 1}`} onClick={() => dropItem(i)}>
+        Remove
+      </Button>
+    ) : null;
+  switch (part.kind) {
+    case "form":
+      return <Text id={`${uid}-title`} name="Heading above the form (optional)" value={str(part.title)} max={TITLE_MAX} onChange={(title) => onPatch({ title })} />;
+    case "points":
+      return (
+        <div className="space-y-3">
+          <Text id={`${uid}-title`} name="Heading (optional)" value={str(part.title)} max={TITLE_MAX} onChange={(title) => onPatch({ title })} />
+          {items.map((it, i) => (
+            <div key={i} className="space-y-2 rounded-lg border border-border p-3">
+              <Text id={`${uid}-p${i}t`} name={`Point ${i + 1}`} value={str(it.title)} max={POINT_MAX} onChange={(title) => setItem(i, { title })} />
+              <Text id={`${uid}-p${i}x`} name="A line about it (optional)" value={str(it.text)} max={POINT_TEXT_MAX} onChange={(text) => setItem(i, { text })} />
+              {itemBar(i, POINTS_MIN, "point")}
+            </div>
+          ))}
+          {items.length < POINTS_MAX ? (
+            <Button variant="secondary" size="sm" icon="Plus" onClick={() => onPatch({ items: [...items, { title: "", text: "" }] })}>
+              Add a point
+            </Button>
+          ) : null}
+        </div>
+      );
+    case "text":
+      return (
+        <div className="space-y-3">
+          <Text id={`${uid}-title`} name="Heading (optional)" value={str(part.title)} max={TITLE_MAX} onChange={(title) => onPatch({ title })} />
+          <Text id={`${uid}-text`} name="Text" area value={str(part.text)} max={TEXT_MAX} placeholder="A blank line starts a new paragraph." onChange={(text) => onPatch({ text })} />
+        </div>
+      );
+    case "quote":
+      return (
+        <div className="space-y-3">
+          <Text id={`${uid}-text`} name="What the customer says" area value={str(part.text)} max={QUOTE_MAX} onChange={(text) => onPatch({ text })} />
+          <div className="grid gap-3 @md:grid-cols-2">
+            <Text id={`${uid}-name`} name="Name" value={str(part.name)} max={NAME_MAX} onChange={(name) => onPatch({ name })} />
+            <Text id={`${uid}-role`} name="Job or company (optional)" value={str(part.role)} max={NAME_MAX} onChange={(role) => onPatch({ role })} />
+          </div>
+        </div>
+      );
+    case "questions":
+      return (
+        <div className="space-y-3">
+          <Text id={`${uid}-title`} name="Heading (optional)" value={str(part.title)} max={TITLE_MAX} onChange={(title) => onPatch({ title })} />
+          {items.map((it, i) => (
+            <div key={i} className="space-y-2 rounded-lg border border-border p-3">
+              <Text id={`${uid}-q${i}q`} name={`Question ${i + 1}`} value={str(it.question)} max={QUESTION_MAX} onChange={(question) => setItem(i, { question })} />
+              <Text id={`${uid}-q${i}a`} name="Answer" area value={str(it.answer)} max={ANSWER_MAX} onChange={(answer) => setItem(i, { answer })} />
+              {itemBar(i, 1, "question")}
+            </div>
+          ))}
+          {items.length < QUESTIONS_MAX ? (
+            <Button variant="secondary" size="sm" icon="Plus" onClick={() => onPatch({ items: [...items, { question: "", answer: "" }] })}>
+              Add a question
+            </Button>
+          ) : null}
+        </div>
+      );
+    default:
+      return null;
+  }
+}
+
+/** The first words of a part, so a row says more than its name. */
+function glance(p: Part): string {
+  const first = str(p.title) || str(p.text) || str(p.name) || str(rowsOf(p.items)[0]?.title) || str(rowsOf(p.items)[0]?.question);
+  return first.length > 60 ? `${first.slice(0, 57)}...` : first;
+}
+
+export default function LandingCard({
+  landing,
+  onChange,
+  children,
+}: {
+  landing: Landing | null;
+  onChange: (next: Landing | null) => void;
+  /** The issues of this card. */
+  children?: React.ReactNode;
+}) {
+  const uid = useId();
+  const [editing, setEditing] = useState<number | null>(null);
+  // The part that the member took out last, so one tap puts it back.
+  const [undo, setUndo] = useState<{ part: Part; index: number } | null>(null);
+  // The undo line goes when the page changes in another way.
+  const parts = partsOf(landing);
+  useEffect(() => {
+    if (!undo) return;
+    const t = setTimeout(() => setUndo(null), 15000);
+    return () => clearTimeout(t);
+  }, [undo]);
+
+  if (!landing) {
+    return (
+      <Card title="Page" note="A page with your words around the form.">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4" data-forms-landing="off">
+          <p className="min-w-0 text-sm text-muted-foreground">{LANDING_OFF_LINE}</p>
+          <Button variant="secondary" size="sm" icon="Plus" onClick={() => { setEditing(null); setUndo(null); onChange(startLanding()); }}>
+            Make a landing page
+          </Button>
+        </div>
+      </Card>
+    );
+  }
+
+  const offer = addable(landing);
+  const change = (next: Landing) => { setUndo(null); onChange(next); };
+  const move = (i: number, by: -1 | 1) => {
+    change(movePart(landing, i, by));
+    if (editing === i) setEditing(i + by);
+    else if (editing === i + by) setEditing(i);
+  };
+  const remove = (i: number) => {
+    const part = parts[i];
+    if (part.kind === "form") return;
+    onChange(removePart(landing, i));
+    setUndo({ part, index: i });
+    setEditing(null);
+  };
+  const add = (kind: PartKind) => {
+    change(addPart(landing, kind));
+    setEditing(landing.parts.length);
+  };
+  return (
+    <Card
+      title="Page"
+      note={LANDING_NOTE}
+      action={
+        <Button variant="ghost" size="sm" onClick={() => { setEditing(null); setUndo(null); onChange(null); }} title={PLAIN_NOTE}>
+          Make it a plain form
+        </Button>
+      }
+    >
+      <div className="space-y-3 p-4" data-forms-landing="on">
+        <ol className="space-y-2" aria-label="The parts of the page, in order">
+          {parts.map((p, i) => {
+            const name = nameOf(p);
+            const open = editing === i;
+            const isForm = p.kind === "form";
+            return (
+              <li key={i} className="rounded-lg border border-border bg-card" data-landing-part={p.kind}>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
+                  <div className="min-w-0 flex-1 basis-40">
+                    <p className="text-sm font-medium text-foreground">{name}</p>
+                    <p className="truncate text-xs text-muted-foreground">{glance(p) || KIND_NOTES[p.kind]}</p>
+                  </div>
+                  <div className="flex items-center gap-0.5">
+                    <Button variant="ghost" size="icon-sm" icon="ArrowUp" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => move(i, -1)} />
+                    <Button variant="ghost" size="icon-sm" icon="ArrowDown" aria-label={`Move ${name} down`} disabled={i === parts.length - 1} onClick={() => move(i, 1)} />
+                    <Button variant="ghost" size="sm" icon="Pencil" aria-expanded={open} aria-label={`Edit ${name}`} onClick={() => setEditing(open ? null : i)}>
+                      {open ? "Done" : "Edit"}
+                    </Button>
+                    {isForm ? null : <Button variant="ghost" size="icon-sm" icon="Trash2" aria-label={`Remove ${name}`} onClick={() => remove(i)} />}
+                  </div>
+                </div>
+                {open ? (
+                  <div className="border-t border-border p-3">
+                    <PartFields part={p} uid={`${uid}-${i}`} onPatch={(patch) => change(patchPart(landing, i, patch))} />
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ol>
+
+        {undo ? (
+          <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status" data-landing-undo="">
+            <span>Removed {nameOf(undo.part).toLowerCase()}.</span>
+            <Button variant="ghost" size="sm" onClick={() => { onChange(restorePart(landing, undo.part, undo.index)); setEditing(null); setUndo(null); }}>
+              Undo
+            </Button>
+          </p>
+        ) : null}
+
+        {offer.length > 0 ? (
+          <div className="space-y-1.5" role="group" aria-label="Add a part">
+            <span className={label}>Add a part</span>
+            <div className="flex flex-wrap gap-2">
+              {offer.map((k) => (
+                <Button key={k} variant="secondary" size="sm" icon="Plus" title={KIND_NOTES[k]} onClick={() => add(k)}>
+                  {KIND_NAMES[k]}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">{FULL_LINE}</p>
+        )}
+        {children}
+      </div>
+    </Card>
+  );
+}

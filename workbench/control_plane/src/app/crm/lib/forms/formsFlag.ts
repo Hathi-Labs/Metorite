@@ -25,6 +25,11 @@ export function formsOn(body: CrmModeBody | null | undefined): boolean {
   return !!body && (body as { forms?: unknown }).forms === true;
 }
 
+/** True only for an explicit `form_landing: true`: the Page card of the editor shows (WF-4). */
+export function landingOn(body: CrmModeBody | null | undefined): boolean {
+  return !!body && (body as { form_landing?: unknown }).form_landing === true;
+}
+
 /** The pure rule: mode and flag to the state of the section. */
 export function formsGate(mode: CrmMode, flagOn: boolean, loading = false): FormsGate {
   if (mode === "mirror") return "mirror";
@@ -38,8 +43,8 @@ export function showFormsRow(mode: CrmMode, flagOn: boolean): boolean {
   return mode === "native" && flagOn;
 }
 
-export function useFormsGate(mode: CrmMode): { gate: FormsGate; flagOn: boolean } {
+export function useFormsGate(mode: CrmMode): { gate: FormsGate; flagOn: boolean; landing: boolean } {
   const { body, loading } = useModeRead(mode === "native");
   const flagOn = formsOn(body);
-  return { gate: formsGate(mode, flagOn, loading), flagOn };
+  return { gate: formsGate(mode, flagOn, loading), flagOn, landing: flagOn && landingOn(body) };
 }
