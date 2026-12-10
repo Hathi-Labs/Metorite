@@ -22,6 +22,8 @@ import { FOLLOW_UP_OFFER_DAYS, offerBody, priorOf, undoBody } from "@/app/email/
 import {
   FOLLOW_UPS_SHOWN,
   type FeedCard,
+  columnView,
+  draftsFirst,
   drawnActs,
   foldFollowUps,
   followUpsMoreLabel,
@@ -72,6 +74,52 @@ describe("1. the drafted follow-up", () => {
     expect(read({ kind: "needs_reply", facts: { draft: "x" } }).draft).toBeUndefined();
     expect(read({ facts: { draft: "  " } }).draft).toBeUndefined();
     expect(read({}).draft).toBeUndefined();
+  });
+});
+
+describe("2a. drafts take the first follow-up slots (live review)", () => {
+  const card = (id: string, kind: string, draft?: string, group = "needs_you") =>
+    raw({ signal_id: `email:a-1:${id}`, kind, group, title: id, ...(draft ? { facts: { draft } } : {}) });
+
+  it("a group cut that keeps only the first 2 no_answer positions still shows the drafted cards", () => {
+    // The live case: the no_answer cards score 35 and sit at the tail, and
+    // the two drafted cards come last in the server's order.
+    const answer = readFeedAnswer({
+      cards: [
+        card("t1", "overdue"),
+        card("t2", "overdue"),
+        card("t3", "overdue"),
+        card("lighting", "no_answer"),
+        card("invoice", "no_answer"),
+        card("other", "no_answer"),
+        card("swatches", "no_answer", "Hello, the swatches?"),
+        card("estimate", "no_answer", "Hello, the estimate?"),
+      ],
+      groups: [{ id: "needs_you", count: 8 }],
+    });
+    const view = columnView(answer, null, { shown: 5, marked: new Set(), hidden: new Set() });
+    const ids = view.groups.flatMap((g) => g.cards.map((c) => c.signal_id));
+    expect(ids).toEqual(["email:a-1:t1", "email:a-1:t2", "email:a-1:t3", "email:a-1:swatches", "email:a-1:estimate"]);
+    expect(view.hidden).toBe(3);
+    // The visit holds the same order, so the next answer keeps it.
+    expect(view.visit?.place.get("email:a-1:swatches")?.index).toBe(3);
+  });
+
+  it("moves only no_answer cards, inside their own group, and keeps the server order of each set", () => {
+    const cards = readFeedAnswer({
+      cards: [
+        card("a", "no_answer"),
+        card("x", "overdue"),
+        card("b", "no_answer", "B"),
+        card("c", "no_answer", undefined, "later"),
+        card("d", "no_answer", "D"),
+        card("e", "no_answer", "E", "later"),
+      ],
+    }).cards;
+    expect(draftsFirst(cards).map((c) => c.title)).toEqual(["b", "x", "d", "e", "a", "c"]);
+    // Nothing to move: the same array.
+    const plain = readFeedAnswer({ cards: [card("a", "no_answer"), card("b", "no_answer")] }).cards;
+    expect(draftsFirst(plain)).toBe(plain);
   });
 });
 

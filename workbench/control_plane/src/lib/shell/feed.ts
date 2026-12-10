@@ -799,6 +799,9 @@ export function columnView(
   opts: { shown: number; marked: ReadonlySet<string>; hidden: ReadonlySet<string> },
 ): { visit: Visit | null; groups: ShownGroup[]; hidden: number; fresh: number } {
   if (!answer) return { visit: held, groups: [], hidden: 0, fresh: 0 };
+  // PW-1: drafted follow-ups take the first follow-up slots BEFORE the visit
+  // and the cut, so no cut hides a drafted card while an undrafted one shows.
+  answer = { ...answer, cards: draftsFirst(answer.cards) };
   const visit = held ?? startVisit(answer.cards);
   const live = (cards: readonly FeedCard[]) => cards.filter((c) => !opts.hidden.has(c.signal_id));
   const placed = visitCards(visit, answer.cards);
@@ -948,6 +951,34 @@ export function foldFollowUps<
     return { ...g, cards, total: g.total ?? g.cards.length };
   });
   return open ? { groups: [...groups], folded: 0, at: null } : { groups: out, folded, at };
+}
+
+/**
+ * PW-1 (live review of task 5787). Inside each group, the `no_answer` cards
+ * fill the places that `no_answer` cards hold, the drafted cards first, and
+ * each set in the server's order. Every other card keeps its place. So the
+ * first follow-up slot of a group holds a drafted card, and a cut that keeps
+ * only the first slots (`feedGroups`, `topGroups`, `foldFollowUps`) shows the
+ * drafts. The scores do not change (`feed_rank.py`). Pure: the same array
+ * comes back when nothing moves.
+ */
+export function draftsFirst<C extends { kind: string; group: string; draft?: string }>(cards: readonly C[]): C[] {
+  let out: C[] | null = null;
+  const groups = new Set(cards.filter((c) => c.kind === FOLLOW_UP_KIND).map((c) => c.group));
+  for (const group of groups) {
+    const slots: number[] = [];
+    cards.forEach((c, i) => {
+      if (c.kind === FOLLOW_UP_KIND && c.group === group) slots.push(i);
+    });
+    const now = slots.map((i) => cards[i]);
+    const ranked = [...now.filter((c) => !!c.draft), ...now.filter((c) => !c.draft)];
+    if (ranked.every((c, i) => c === now[i])) continue;
+    out ??= [...cards];
+    slots.forEach((slot, i) => {
+      out![slot] = ranked[i];
+    });
+  }
+  return out ?? (cards as C[]);
 }
 
 /** "Show more · 2 follow-ups": the words of the fold. */
