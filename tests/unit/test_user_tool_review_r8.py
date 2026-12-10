@@ -6,6 +6,12 @@ the done-when 8 to 13 of SBX-6b (task 4800). Code:
 ``tool_share_open``. No migration. The hermetic half (done-when 14 and 15,
 SBX-F13) is ``tests/unit/test_user_tool_review.py``.
 
+SBX-12c (task 4889, owner answer q1a, 2026-12-10) amends branch 2 of the
+read, and adds D4, D7 and D13 at the end of this file. A repair pin of a
+member runs only while another active install still reaches the member, and
+only above the version of the widest such install. The writer of the pin is
+``packages_store.persist_member_repair``. DAN is the author of the repair.
+
 SBX-6c (task 4801), decisions 7 and 11, the done-when 16 to 18: the group
 install and the share with people of a code package need an approved live
 version (``routes/studio/packages._approval_gate`` over
@@ -55,7 +61,7 @@ from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from fastapi import HTTPException, Response
-from gateway.package_host import promotion
+from gateway.package_host import promotion, resolve
 from gateway.package_host import store as host
 from gateway.routes.studio import packages as routes
 from gateway.studio import packages_store as store
@@ -492,7 +498,9 @@ def test_with_the_share_list_empty_only_the_owner_runs(world) -> None:
     star = out["star"]
     assert all(star[w] is not None and star[w].refusal is None
                for w in (OWEN, ANA, BEA, CAT, DAN))
-    assert star[DAN].via == store.VIA_PIN and star[ANA].via == store.VIA_INSTALL
+    # SBX-12c (q1a): the pin of DAN is at version 1, and the org install is at
+    # version 1 too. The pin runs only above the install, so the install runs.
+    assert star[DAN].via == store.VIA_INSTALL and star[ANA].via == store.VIA_INSTALL
 
 
 # ── SBX-6c: the approval at each scope (done-when 16 and 17) ──────────────
@@ -873,3 +881,258 @@ def test_a_holder_reads_no_pending_version_of_an_archived_package(routes_on) -> 
     assert out["before"] is not None, "the control reads"
     assert out["after"] is None
     assert out["route"][0] == 404
+
+
+# ── SBX-12c: the repair pin of a member (D4, D7 and D13) ───────────────────
+
+FILES_FIXED = {**FILES_ONE, "main.py": "print('fixed by dan')\n"}
+
+
+async def _repair_by(org: str, member: str, pid: str, *, base_version: int = 1,
+                     base_files: dict[str, str] = FILES_ONE,
+                     via: str = store.VIA_INSTALL,
+                     files: dict[str, str] = FILES_FIXED) -> Any:
+    """The repair of *member*: version N+1 in the package of the owner, and a
+    private pin of the member. ``persist_member_repair`` is the writer."""
+    async with tenant_session(org) as db:
+        return await store.persist_member_repair(
+            db, member, pid, base_version=base_version, base_sha256=_sha(base_files),
+            base_via=via, files=files, catalog=CATALOG, gates=lambda: True,
+            repair_of=str(uuid.uuid4()))
+
+
+async def _menu(org: str, member: str) -> list[tuple[str, int | None]]:
+    """The installs that the menu of *member* shows: one for each app, the
+    widest. Each row is the scope kind and the version."""
+    async with tenant_session(org) as db:
+        rows = await resolve.visible_installs(db, viewer=member)
+    return [(r.scope_kind, r.version) for r in rows]
+
+
+def test_version_n_plus_1_runs_for_its_author_only(world) -> None:
+    """SBX-12c D4 (SBX-F17, level (b), q1a). An org install pins the approved
+    version 1. DAN repairs it, and version 2 is his pin. DAN runs version 2 by
+    ``VIA_PIN``. The owner OWEN runs ``live_version`` (version 1). ANA, the
+    third member, runs the approved version 1 by ``VIA_INSTALL``. The menu of
+    DAN and the menu of ANA show the widest install: the org install at
+    version 1.
+
+    Mutations: let the pin of DAN move the org install, run version 2 for
+    ANA, or show the pin in the menu of DAN -> red."""
+    a = world.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _tool(a)
+        await approve_live(a, OWEN, pid, ABE)
+        await _install(a, pid, "org")
+        before = await _read(a, DAN, pid)
+        stored = await _repair_by(a, DAN, pid)
+        return {"before": before, "stored": stored,
+                "dan": await _read(a, DAN, pid), "owen": await _read(a, OWEN, pid),
+                "ana": await _read(a, ANA, pid), "cat": await _read(a, CAT, pid),
+                "menu_dan": await _menu(a, DAN), "menu_ana": await _menu(a, ANA)}
+
+    out = _go(world, go)
+    assert _ran(out["before"]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_INSTALL)
+    assert out["stored"].version == 2
+    assert _ran(out["dan"]) == (2, FILES_FIXED, _sha(FILES_FIXED), None, store.VIA_PIN)
+    assert _ran(out["owen"]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_OWNER)
+    for who in ("ana", "cat"):
+        assert _ran(out[who]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_INSTALL), who
+    assert out["menu_dan"] == [("org", 1)] and out["menu_ana"] == [("org", 1)]
+
+
+def test_a_pin_with_no_other_reach_does_not_run(world) -> None:
+    """SBX-12c D7 (q1a). The pin of DAN runs only while another active install
+    still reaches him. After an uninstall of the org install, DAN reads
+    ``not_found``. While the org install is paused, DAN reads ``paused`` with
+    no files, because a paused install gives its code to a member that it
+    reaches. After the resume the pin runs again. The owner is unaffected.
+
+    Mutations: run the pin with no other install, or answer None for a pause
+    -> red."""
+    a = world.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _tool(a)
+        await approve_live(a, OWEN, pid, ABE)
+        org = await _install(a, pid, "org")
+        assert (await _repair_by(a, DAN, pid)).version == 2
+        out: dict[str, Any] = {"pinned": await _read(a, DAN, pid)}
+        async with tenant_session(a) as db:
+            assert await host.pause_install(db, install_id=org)
+        out["paused"] = await _read(a, DAN, pid)
+        async with tenant_session(a) as db:
+            assert await host.resume_install(db, install_id=org)
+        out["resumed"] = await _read(a, DAN, pid)
+        async with tenant_session(a) as db:
+            assert await host.remove_install(db, install_id=org)
+        out["gone"] = await _read(a, DAN, pid)
+        out["owen"] = await _read(a, OWEN, pid)
+        return out
+
+    out = _go(world, go)
+    assert _ran(out["pinned"])[0] == 2 and out["pinned"].via == store.VIA_PIN
+    assert _ran(out["paused"]) == (None, None, None, store.TOOL_PAUSED, store.VIA_INSTALL)
+    assert _ran(out["resumed"])[0] == 2 and out["resumed"].via == store.VIA_PIN
+    assert out["gone"] is None, "no other active install reaches DAN, so the pin reads not_found"
+    assert out["owen"].via == store.VIA_OWNER and out["owen"].version == 1
+
+
+def test_a_newer_approved_install_wins_over_the_pin(world) -> None:
+    """SBX-12c D7 (q1a). The pin of DAN (version 2) runs while the org install
+    is at version 1. The owner publishes version 3 (the number after the
+    repair), another holder approves it, and the org install moves to it. Then
+    DAN and ANA both run version 3 by ``VIA_INSTALL``. The boundary: on a
+    second package, the org install moves to the version of the pin (an
+    approved version 2). The version of the pin is not above it, so the
+    install runs for DAN, with the same files.
+
+    Mutations: compare with ``<`` in place of ``<=``, or let the pin win
+    over a newer install -> red."""
+    a = world.a
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        pid = await _tool(a)
+        await approve_live(a, OWEN, pid, ABE)
+        org = await _install(a, pid, "org")
+        assert (await _repair_by(a, DAN, pid)).version == 2
+        out["pin"] = await _read(a, DAN, pid)
+        await _second(a, pid)
+        await approve_live(a, OWEN, pid, ABE)
+        async with tenant_session(a) as db:
+            assert await host.set_version(db, app_id=pid, version=3, scope_subject="org",
+                                          scope_kind="org", contributions=[]) is not None
+        out["dan"], out["ana"] = await _read(a, DAN, pid), await _read(a, ANA, pid)
+        out["org_id"] = org
+
+        eq = await _tool(a)
+        await approve_live(a, OWEN, eq, ABE)
+        eq_org = await _install(a, eq, "org")
+        assert (await _repair_by(a, DAN, eq)).version == 2
+        async with tenant_session(a) as db:
+            assert await store.request_org_approval(db, OWEN, eq, 2) is not None
+        async with tenant_session(a) as db:
+            assert await store.approve_version(db, ABE, eq, 2, can_publish=True)
+        async with tenant_session(a) as db:
+            assert await host.set_version(db, app_id=eq, version=2, scope_subject="org",
+                                          scope_kind="org", contributions=[]) is not None
+        out["equal"] = await _read(a, DAN, eq)
+        out["eq_org"] = eq_org
+        return out
+
+    out = _go(world, go)
+    assert _ran(out["pin"])[:1] == (2,) and out["pin"].via == store.VIA_PIN
+    want = (3, FILES_TWO, _sha(FILES_TWO), None, store.VIA_INSTALL)
+    assert _ran(out["dan"]) == want and _ran(out["ana"]) == want
+    assert _ran(out["equal"]) == (2, FILES_FIXED, _sha(FILES_FIXED), None, store.VIA_INSTALL)
+
+
+def test_an_unapproved_or_narrow_install_never_ends_the_pin_wrongly(world) -> None:
+    """SBX-12c P2-2 (q1a, as narrowed in the build notes). Only an APPROVED
+    install that reaches the member, at or above the version of the pin, ends
+    the pin, in any scope.
+
+    Case (a): OWEN shares his own private install (version 1, approved) with
+    DAN, and DAN repairs it (pin version 2). With no org or group install,
+    that private install is the widest install that reaches DAN. OWEN then
+    publishes version 3 (it stays ``auto``) and moves the install to it. An
+    install that is not approved never ends the pin, so DAN still runs
+    version 2 by his pin, and not ``not_approved``.
+
+    Case (b): BEA, who is in the group, repairs version 1 of the org install
+    (pin version 2). Then an APPROVED version 3 goes to the group install. The
+    widest install, by scope, is the org install at version 1, but the approved
+    install at version 3 is at or above the pin, so the pin ends, and BEA runs
+    what her installs give: version 1 by the install, never the pin.
+
+    Mutations: end the pin by the widest install by scope (the first form of
+    the reader), or end it by an install that is not approved -> red."""
+    a = world.a
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        one = await _tool(a)
+        await approve_live(a, OWEN, one, ABE)
+        private = await _install(a, one, OWEN)
+        await _share(a, private, [DAN])
+        assert (await _repair_by(a, DAN, one)).version == 2
+        await _second(a, one)
+        async with tenant_session(a) as db:
+            assert await host.set_version(db, app_id=one, version=3, scope_subject=OWEN,
+                                          scope_kind="private", contributions=[]) is not None
+        out["a"] = await _read(a, DAN, one)
+
+        two = await _tool(a)
+        await approve_live(a, OWEN, two, ABE)
+        await _install(a, two, "org")
+        assert (await _repair_by(a, BEA, two)).version == 2
+        out["b_pin"] = await _read(a, BEA, two)
+        await _second(a, two)
+        await approve_live(a, OWEN, two, ABE)
+        await _install(a, two, OPS, version=3)
+        out["b"] = await _read(a, BEA, two)
+        return out
+
+    out = _go(world, go)
+    assert _ran(out["a"]) == (2, FILES_FIXED, _sha(FILES_FIXED), None, store.VIA_PIN)
+    assert out["b_pin"].version == 2 and out["b_pin"].via == store.VIA_PIN
+    assert _ran(out["b"]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_INSTALL)
+
+
+def test_a_share_never_gives_version_n_plus_1(routes_on) -> None:
+    """SBX-12c D13 (SBX-F17). The share route of DAN, the author of a repair,
+    answers 404 and writes no ``app_grants`` row: the package is not his, so
+    ``lock_for_install`` gives None. A share row that the superuser writes
+    with ``granted_by`` = DAN names CAT. When an org install reaches CAT, CAT
+    runs version 1 by the install. When only the pin of DAN reaches CAT (the
+    owner shared a private install with DAN, and no org install exists), CAT
+    reads ``not_approved`` with no files. Version 2 never runs for CAT.
+
+    Mutations: let the share route find a package of another member, or run an
+    unapproved version of a pin that is not CAT's own -> red."""
+    w = routes_on
+    a = w.a
+
+    def grant(pid: str, person: str, by: str) -> None:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO app_grants (app_id, subject, role, granted_by, organization_id) "
+                "VALUES (CAST(:p AS uuid), :s, 'use', :b, CAST(:o AS uuid))"),
+                {"p": pid, "s": person, "b": by, "o": a})
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        pid = await _tool(a)
+        await approve_live(a, OWEN, pid, ABE)
+        await _install(a, pid, "org")
+        assert (await _repair_by(a, DAN, pid)).version == 2
+        out["route"] = await _route(a, routes.share_package, package_id=pid,
+                                    request=_Body({"people": [CAT]}), user=_user(a, DAN))
+        out["grants_after_route"] = _writes(w, pid)["grants"]
+        grant(pid, CAT, DAN)
+        out["cat_org"] = await _read(a, CAT, pid)
+
+        alone = await _tool(a)
+        await approve_live(a, OWEN, alone, ABE)
+        own = await _install(a, alone, OWEN)
+        await _share(a, own, [DAN])
+        assert (await _read(a, DAN, alone)).via == store.VIA_INSTALL
+        assert (await _repair_by(a, DAN, alone)).version == 2
+        out["dan_alone"] = await _read(a, DAN, alone)
+        out["cat_before"] = await _read(a, CAT, alone)
+        grant(alone, CAT, DAN)
+        out["cat_alone"] = await _read(a, CAT, alone)
+        out["ana_alone"] = await _read(a, ANA, alone)
+        return out
+
+    out = _go(w, go)
+    status, _detail = out["route"]
+    assert status == 404 and out["grants_after_route"] == 0
+    assert _ran(out["cat_org"]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_INSTALL)
+    assert _ran(out["dan_alone"])[:1] == (2,) and out["dan_alone"].via == store.VIA_PIN
+    assert out["cat_before"] is None, "CAT has no reach before the row"
+    assert _ran(out["cat_alone"]) == (2, None, None, store.TOOL_NOT_APPROVED,
+                                      store.VIA_INSTALL), "no files of version 2 for CAT"
+    assert out["ana_alone"] is None

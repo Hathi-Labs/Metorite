@@ -2,6 +2,10 @@
 
 Spec: ``project-docs/specs/agent_sandbox.md`` §12.12, done-when 7, 8, 15,
 15b and 15c (task 3427). The hermetic half is ``test_user_tool_repair.py``.
+SBX-12c (task 4889, level (b)) adds D2, D3, D5, D6 and D11 at the end: the
+repair of a tool of another member, ``persist_member_repair``, on a real
+database. Its members are the owner ANA, the author BEN, a third member CAL and
+the approver ABE of org A, and ANA of org B.
 
 Each claim, row and store write runs as the non-privileged app role of the
 ``promoted`` fixture (NOSUPERUSER, NOBYPASSRLS), so FORCE RLS binds. Only
@@ -34,12 +38,15 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_common import get_settings
 from acb_common.db import tenant_session
+from gateway.package_host import store as host
 from gateway.studio import packages_store as store
 from gateway.studio import user_tool_runs as runs_store
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._studio_approval import approve_live
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -50,6 +57,8 @@ from tests.unit.test_studio_packages_store import MANIFEST
 TAG = uuid.uuid4().hex[:8]
 ANA = f"ana.{TAG}@sbx12a.test"
 BEN = f"ben.{TAG}@sbx12a.test"
+CAL = f"cal.{TAG}@sbx12a.test"
+ABE = f"abe.{TAG}@sbx12a.test"
 _LIKE = f"%.{TAG}@sbx12a.test"
 CATALOG = {"crm.create_lead": "B"}
 RUN = f"run-{TAG}"
@@ -669,6 +678,529 @@ def test_a_write_repair_persist_follows_the_setting(
     assert out["stored"] is None and out["outcome"] == "repair_persist_refused"
     assert out["state"]["live"] == 1 and [v[0] for v in out["state"]["versions"]] == [1]
     assert out["v2"] == 1
+
+
+# ── SBX-12c: the repair of a tool of another member (level (b)) ────────────
+#
+# ANA owns the tool. An org install at the approved version 1 reaches BEN (the
+# author of the repair), CAL (the third member) and each other member of org A.
+# The share list holds org A, because the run read needs it (SBX-G7).
+
+FILES_REPAIRED = {**FILES_ONE, "main.py": "print('repaired by ben')\n"}
+FILES_REPAIRED_AGAIN = {**FILES_ONE, "main.py": "print('repaired twice')\n"}
+FILES_OWNER_TWO = {**FILES_ONE, "main.py": "print('two of the owner')\n"}
+
+
+@pytest.fixture
+def shared(world: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``world`` with ``user_tool_share_orgs`` = org A and signup off."""
+    monkeypatch.setattr(get_settings(), "user_tool_share_orgs", world.a)
+    monkeypatch.setattr(get_settings(), "self_serve_signup_enabled", "")
+    return world
+
+
+def _admin(w: Any, sql: str, **params: Any) -> list[Any]:
+    with w.p.admin_engine.connect() as c:
+        return list(c.execute(text(sql), params).all())
+
+
+def _doc(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str | bytes) else value
+
+
+def _snap(w: Any, pid: str) -> dict[str, Any]:
+    """The package as the superuser reads it: the pointer, the versions, each
+    install with its state, each contribution row and each audit row."""
+    app = _admin(w, "SELECT live_version, status, manifest, paused_at IS NOT NULL FROM apps "
+                    "WHERE id = CAST(:p AS uuid)", p=pid)[0]
+    return {
+        "live": app[0], "status": app[1], "manifest": _doc(app[2]), "paused": app[3],
+        "versions": [(int(r[0]), r[1], r[2], _doc(r[3]), _doc(r[4]), r[5]) for r in _admin(
+            w, "SELECT version, published_by, review_status, manifest, files, files_sha256 "
+               "FROM app_versions WHERE app_id = CAST(:p AS uuid) ORDER BY version", p=pid)],
+        "installs": [(r[0], r[1], r[2], r[3], r[4], r[5]) for r in _admin(
+            w, "SELECT scope_kind, scope_subject, version, state, installed_by, "
+               "CAST(id AS text) FROM package_install WHERE app_id = CAST(:p AS uuid) "
+               "ORDER BY scope_kind, scope_subject", p=pid)],
+        "claims": _admin(w, "SELECT count(*) FROM package_contribution c JOIN package_install i "
+                            "ON i.id = c.install_id WHERE i.app_id = CAST(:p AS uuid)",
+                         p=pid)[0][0],
+        "audits": [(r[0], r[1], r[2], _doc(r[3])) for r in _admin(
+            w, "SELECT user_email, app_version, kind, detail FROM app_audit "
+               "WHERE app_id = CAST(:p AS uuid) ORDER BY id", p=pid)],
+    }
+
+
+async def _org_tool(org: str, *, approved: bool = True) -> str:
+    """A tool of ANA at version 1 with an org install of version 1. With
+    *approved*, another holder (ABE) approved version 1 first."""
+    pid = await _tool(org)
+    if approved:
+        await approve_live(org, ANA, pid, ABE)
+    async with tenant_session(org) as db:
+        await host.install(db, app_id=pid, version=1, scope_subject="org", scope_kind="org",
+                           installed_by=ANA, ends_at=None, contributions=[])
+    return pid
+
+
+async def _read(org: str, member: str, pid: str) -> Any:
+    async with tenant_session(org) as db:
+        return await store.runnable_tool_files(db, member, pid)
+
+
+def _ran(got: Any) -> tuple[Any, ...]:
+    return (None,) if got is None else (got.version, got.files, got.files_sha256, got.refusal,
+                                        got.via)
+
+
+async def _mpersist(org: str, member: str, pid: str, *, base_version: int = 1,
+                    base_files: dict[str, str] = FILES_ONE, base_sha256: str | None = None,
+                    via: str = store.VIA_INSTALL, files: dict[str, str] = FILES_REPAIRED,
+                    gates: Any = None) -> Any:
+    """``persist_member_repair`` in its own tenant session. A refusal of the
+    store comes back as ``refused:<code>``."""
+    try:
+        async with tenant_session(org) as db:
+            return await store.persist_member_repair(
+                db, member, pid, base_version=base_version,
+                base_sha256=_sha(base_files) if base_sha256 is None else base_sha256,
+                base_via=via, files=files, catalog=CATALOG,
+                gates=(lambda: True) if gates is None else gates, repair_of=str(uuid.uuid4()))
+    except store.ToolPersistRefused as exc:
+        return f"refused:{exc}"
+    except store.PackageStoreError as exc:
+        return f"error:{exc}"
+
+
+@_DB_GATE
+def test_a_member_repair_moves_no_pin_of_another_member(shared: Any) -> None:
+    """SBX-12c D2, as the NOBYPASSRLS role. BEN runs version 1 by the org
+    install and repairs it. Version 2 holds ``published_by`` = BEN and
+    ``review_status`` = ``auto``, the manifest of version 1 and the repaired
+    files. The ``apps`` row keeps ``live_version``, ``manifest`` and
+    ``status``. Each other install keeps its version, its state and its id:
+    the org install, a paused private install of the owner and the private
+    install of CAL. The only new row of ``package_install`` is the pin of BEN.
+
+    Mutations: call ``_PUBLISH_POINT_SQL`` from ``persist_member_repair``, take
+    the manifest of ``apps``, write ``published_by`` = the owner, or move
+    each install of the package to version 2 -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _org_tool(a)
+        async with tenant_session(a) as db:
+            own = await host.install(db, app_id=pid, version=1, scope_subject=ANA,
+                                     scope_kind="private", installed_by=ANA, ends_at=None,
+                                     contributions=[])
+        async with tenant_session(a) as db:
+            assert await host.pause_install(db, install_id=own.id)
+        async with tenant_session(a) as db:
+            await host.install(db, app_id=pid, version=1, scope_subject=CAL,
+                               scope_kind="private", installed_by=CAL, ends_at=None,
+                               contributions=[])
+        before = _snap(w, pid)
+        stored = await _mpersist(a, BEN, pid)
+        return {"pid": pid, "before": before, "stored": stored, "after": _snap(w, pid),
+                "ben": await _read(a, BEN, pid), "cal": await _read(a, CAL, pid)}
+
+    out = _go(w, go)
+    before, after, stored = out["before"], out["after"], out["stored"]
+    assert getattr(stored, "version", None) == 2, stored
+    assert (after["live"], after["status"], after["manifest"], after["paused"]) == (
+        before["live"], before["status"], before["manifest"], before["paused"])
+    assert after["live"] == 1 and after["versions"][:1] == before["versions"]
+    (v2,) = after["versions"][1:]
+    assert (v2[0], v2[1], v2[2]) == (2, BEN, "auto")
+    assert v2[3] == before["versions"][0][3], "version 2 holds the manifest of version 1"
+    assert v2[4] == FILES_REPAIRED and v2[5] == _sha(FILES_REPAIRED)
+    new = [r for r in after["installs"] if r not in before["installs"]]
+    assert [r[:5] for r in new] == [("private", BEN, 2, "active", BEN)], new
+    assert [r for r in after["installs"] if r in before["installs"]] == before["installs"], \
+        "each other install keeps its version, its state and its id"
+    assert sorted(r[3] for r in before["installs"]) == ["active", "active", "paused"]
+    assert out["ben"].version == 2 and out["ben"].via == store.VIA_PIN
+    assert _ran(out["cal"]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_INSTALL)
+    new_audits = after["audits"][len(before["audits"]):]
+    assert [(row[0], row[1], row[2]) for row in new_audits] == [(BEN, 2, "publish")], new_audits
+
+
+@_DB_GATE
+def test_the_member_repair_pins_the_author_only(shared: Any) -> None:
+    """SBX-12c D3, as the NOBYPASSRLS role. The pin is ONE private install of
+    BEN: ``installed_by`` = BEN, version 2, state ``active``, no end date, and
+    no contribution row. A second repair of the pinned version (the base is
+    version 2 by ``VIA_PIN``) moves the same row to version 3, and no second
+    row exists. The version rows of both repairs belong to BEN. The owner and
+    CAL run version 1, each in their own way.
+
+    Mutations: insert a second install on a repair of a pin, make the pin
+    with scope ``org``, or write a contribution row -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _org_tool(a)
+        first = await _mpersist(a, BEN, pid)
+        one = _snap(w, pid)
+        second = await _mpersist(a, BEN, pid, base_version=2, base_files=FILES_REPAIRED,
+                                 via=store.VIA_PIN, files=FILES_REPAIRED_AGAIN)
+        return {"pid": pid, "first": first, "one": one, "second": second, "two": _snap(w, pid),
+                "owner": await _read(a, ANA, pid), "cal": await _read(a, CAL, pid),
+                "ben": await _read(a, BEN, pid)}
+
+    out = _go(w, go)
+    assert getattr(out["first"], "version", None) == 2 and out["second"].version == 3
+    pins = [r for r in out["one"]["installs"] if r[0] == "private"]
+    assert [(r[1], r[2], r[3], r[4]) for r in pins] == [(BEN, 2, "active", BEN)]
+    ends = _admin(w, "SELECT ends_at, scope_kind FROM package_install "
+                     "WHERE app_id = CAST(:p AS uuid) AND scope_subject = :m",
+                  p=out["pid"], m=BEN)
+    assert [(r[0], r[1]) for r in ends] == [(None, "private")]
+    assert out["one"]["claims"] == 0 and out["two"]["claims"] == 0
+    pins2 = [r for r in out["two"]["installs"] if r[0] == "private"]
+    assert [(r[1], r[2], r[3], r[4]) for r in pins2] == [(BEN, 3, "active", BEN)]
+    assert pins2[0][5] == pins[0][5], "the same row moved"
+    assert len(out["two"]["installs"]) == 2, "the org install and the pin"
+    assert [(v[0], v[1]) for v in out["two"]["versions"]] == [(1, ANA), (2, BEN), (3, BEN)]
+    assert out["two"]["live"] == 1
+    assert out["ben"].version == 3 and out["ben"].files == FILES_REPAIRED_AGAIN
+    assert _ran(out["owner"]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_OWNER)
+    assert _ran(out["cal"]) == (1, FILES_ONE, _sha(FILES_ONE), None, store.VIA_INSTALL)
+
+
+@_DB_GATE
+def test_persist_member_repair_refusals(shared: Any) -> None:
+    """SBX-12c D5, as the NOBYPASSRLS role. ``persist_member_repair`` refuses
+    each case of step 6, a package of org B, an unknown package and an owner
+    caller (``owner_path``). Each refusal writes no version, no install and no
+    audit row: the superuser reads the same package before and after. The
+    control at the end writes version 2.
+
+    A pin that is paused, archived or ended gives ``pin_not_active``. A bad
+    member gives ``bad_member``. Version N or the new files with a write scope
+    give ``not_owner_writes`` (the store check of q4a).
+
+    Mutations: drop the owner check, the hash check, the ``via`` check, the
+    pin check, the write check, the read of ``runnable_tool_files`` or the
+    ``gates`` call -> red. The pause check and the archive check of the locked row are a second
+    layer: ``runnable_tool_files`` gives the same refusal, so dropping them
+    alone stays green."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        pid = await _org_tool(a)
+        before = _snap(w, pid)
+        out["unknown"] = await _mpersist(a, BEN, str(uuid.uuid4()))
+        out["org_b"] = await _mpersist(w.b, BEN, pid)
+        out["owner"] = await _mpersist(a, ANA, pid)
+        out["hash"] = await _mpersist(a, BEN, pid, base_sha256="0" * 64)
+        out["via_pin"] = await _mpersist(a, BEN, pid, via=store.VIA_PIN)
+        out["via_owner"] = await _mpersist(a, BEN, pid, via=store.VIA_OWNER)
+        out["gates_false"] = await _mpersist(a, BEN, pid, gates=lambda: False)
+        out["gates_truthy"] = await _mpersist(a, BEN, pid, gates=lambda: 1)
+        out["base_two"] = await _mpersist(a, BEN, pid, base_version=2)
+        out["no_files"] = await _mpersist(a, BEN, pid, files=None)  # type: ignore[arg-type]
+        get_settings().user_tool_share_orgs = ""
+        out["share_off"] = await _mpersist(a, BEN, pid)
+        get_settings().user_tool_share_orgs = a
+        async with tenant_session(a) as db:
+            await store.pause_package(db, ANA, pid)
+        out["paused"] = await _mpersist(a, BEN, pid)
+        async with tenant_session(a) as db:
+            await store.resume_package(db, ANA, pid)
+        _admin_write(w, "UPDATE apps SET status = 'archived' WHERE id = CAST(:p AS uuid)", pid)
+        out["archived"] = await _mpersist(a, BEN, pid)
+        _admin_write(w, "UPDATE apps SET status = 'live' WHERE id = CAST(:p AS uuid)", pid)
+        out["after"], out["before"] = _snap(w, pid), before
+
+        moved = await _org_tool(a)
+        async with tenant_session(a) as db:
+            await store.publish_version(db, ANA, moved, "", catalog=CATALOG,
+                                        files=FILES_OWNER_TWO)
+        moved_before = _snap(w, moved)
+        out["moved"] = await _mpersist(a, BEN, moved, base_version=2, base_files=FILES_OWNER_TWO)
+        out["moved_ok"] = _snap(w, moved) == moved_before
+
+        raw = await _org_tool(a, approved=False)
+        raw_before = _snap(w, raw)
+        out["not_approved"] = await _mpersist(a, BEN, raw)
+        out["raw_ok"] = _snap(w, raw) == raw_before
+
+        pinned = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, pinned), "version", None) == 2
+        pin_id = _snap(w, pinned)["installs"][1][5]
+        async with tenant_session(a) as db:
+            assert await host.pause_install(db, install_id=pin_id)
+        pinned_before = _snap(w, pinned)
+        out["pin_paused"] = await _mpersist(a, BEN, pinned)
+        out["pinned_ok"] = _snap(w, pinned) == pinned_before
+        out["pin_read"] = await _read(a, BEN, pinned)
+
+        out["bad_member"] = await _mpersist(a, "not-an-address", pid)
+        out["bad_member_long"] = await _mpersist(a, "x" * 400 + "@sbx12a.test", pid)
+
+        for name, sql in (
+                ("pin_archived", "UPDATE package_install SET state = 'archived', "
+                                 "archived_at = now() WHERE app_id = CAST(:p AS uuid) "
+                                 "AND scope_subject = :m"),
+                ("pin_ended", "UPDATE package_install SET ends_at = now() - interval '1 hour' "
+                              "WHERE app_id = CAST(:p AS uuid) AND scope_subject = :m")):
+            dormant = await _org_tool(a)
+            assert getattr(await _mpersist(a, BEN, dormant), "version", None) == 2
+            with w.p.admin_engine.begin() as c:
+                c.execute(text(sql), {"p": dormant, "m": BEN})
+            dormant_before = _snap(w, dormant)
+            out[name] = await _mpersist(a, BEN, dormant)
+            out[name + "_ok"] = _snap(w, dormant) == dormant_before
+
+        one_w, fixed_w = _write_tool_files()
+        writer = await _tool(a, files=one_w)
+        await approve_live(a, ANA, writer, ABE)
+        async with tenant_session(a) as db:
+            await host.install(db, app_id=writer, version=1, scope_subject="org",
+                               scope_kind="org", installed_by=ANA, ends_at=None,
+                               contributions=[])
+        writer_before = _snap(w, writer)
+        out["writes_n"] = await _mpersist(a, BEN, writer, base_files=one_w, files=fixed_w)
+        out["writes_new"] = await _mpersist(a, BEN, pid, files={
+            **FILES_REPAIRED, "tool.json": json.dumps({
+                "name": "count", "scopes": ["crm.read"], "write_scopes": ["crm:write"]})})
+        out["writes_ok"] = _snap(w, writer) == writer_before
+
+        out["control"] = await _mpersist(a, BEN, pid)
+        out["control_after"] = _snap(w, pid)
+        return out
+
+    out = _go(w, go)
+    for case, code in (("unknown", "not_found"), ("org_b", "not_found"),
+                       ("owner", "owner_path"), ("hash", "files_hash_mismatch"),
+                       ("via_pin", "via_changed"), ("gates_false", "gates_off"),
+                       ("gates_truthy", "gates_off"), ("base_two", "not_found"),
+                       ("share_off", "not_found"), ("paused", store.TOOL_PAUSED),
+                       ("archived", store.TOOL_ARCHIVED), ("moved", "version_moved"),
+                       ("not_approved", store.TOOL_NOT_APPROVED),
+                       ("pin_paused", "pin_not_active"), ("bad_member", "bad_member"),
+                       ("bad_member_long", "bad_member"), ("pin_archived", "pin_not_active"),
+                       ("pin_ended", "pin_not_active"), ("writes_n", "not_owner_writes"),
+                       ("writes_new", "not_owner_writes")):
+        assert out[case] == f"refused:{code}", (case, out[case])
+    assert out["via_owner"].startswith("error:"), out["via_owner"]
+    assert out["no_files"].startswith("error:"), out["no_files"]
+    # The test itself paused and resumed the package, and each wrote its own
+    # audit row. No refusal wrote one.
+    after, before = dict(out["after"]), dict(out["before"])
+    extra = after.pop("audits")[len(before["audits"]):]
+    assert after == {k: v for k, v in before.items() if k != "audits"}, \
+        "no refusal wrote a version or an install"
+    assert [row[3]["op"] for row in extra] == [store.PAUSE_OP, store.RESUME_OP], \
+        "no refusal wrote an audit row"
+    assert out["moved_ok"] and out["raw_ok"] and out["pinned_ok"]
+    assert out["pin_archived_ok"] and out["pin_ended_ok"] and out["writes_ok"]
+    assert out["pin_read"].via == store.VIA_INSTALL, "a paused pin does not run"
+    assert getattr(out["control"], "version", None) == 2
+    assert [v[0] for v in out["control_after"]["versions"]] == [1, 2]
+
+
+@_DB_GATE
+def test_a_member_repairs_again_after_a_newer_install_retired_the_pin(shared: Any) -> None:
+    """SBX-12c P2-1 (q1a), as the NOBYPASSRLS role. BEN repairs version 1 and
+    runs his pin, version 2. The owner publishes version 3, another holder
+    approves it, and the org install moves to it. The approved install is at
+    or above the pin, so the pin is retired: BEN runs version 3 by the
+    install. Version 3 fails for BEN, and his repair must work: it writes
+    version 4, and it MOVES the same pin row to version 4. The org install
+    and ``live_version`` stay at version 3, and the other install rows stay.
+    Then BEN runs version 4 by his pin, and CAL still runs version 3.
+
+    Mutations: refuse a pin row that the read does not run
+    (``pin_not_active``) with no test of the pin state, or insert a second
+    pin row -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, pid), "version", None) == 2
+        pin_id = next(r[5] for r in _snap(w, pid)["installs"] if r[0] == "private")
+        async with tenant_session(a) as db:
+            await store.publish_version(db, ANA, pid, "", catalog=CATALOG,
+                                        files=FILES_OWNER_TWO)
+        await approve_live(a, ANA, pid, ABE)
+        async with tenant_session(a) as db:
+            assert await host.set_version(db, app_id=pid, version=3, scope_subject="org",
+                                          scope_kind="org", contributions=[]) is not None
+        out: dict[str, Any] = {"pid": pid, "pin_id": pin_id, "retired": await _read(a, BEN, pid)}
+        before = _snap(w, pid)
+        out["stored"] = await _mpersist(a, BEN, pid, base_version=3, base_files=FILES_OWNER_TWO,
+                                        via=store.VIA_INSTALL, files=FILES_REPAIRED_AGAIN)
+        out.update(before=before, after=_snap(w, pid), ben=await _read(a, BEN, pid),
+                   cal=await _read(a, CAL, pid), owner=await _read(a, ANA, pid))
+        return out
+
+    out = _go(w, go)
+    assert _ran(out["retired"]) == (3, FILES_OWNER_TWO, _sha(FILES_OWNER_TWO), None,
+                                    store.VIA_INSTALL)
+    assert getattr(out["stored"], "version", None) == 4, out["stored"]
+    before, after = out["before"], out["after"]
+    assert after["live"] == 3 and after["status"] == before["status"]
+    pins = [r for r in after["installs"] if r[0] == "private"]
+    assert [(r[1], r[2], r[3], r[4], r[5]) for r in pins] == [
+        (BEN, 4, "active", BEN, out["pin_id"])], "the same pin row moved to version 4"
+    assert [r for r in after["installs"] if r[0] != "private"] == [
+        r for r in before["installs"] if r[0] != "private"], "the org install stays at version 3"
+    assert [(v[0], v[1], v[2]) for v in after["versions"]][-1] == (4, BEN, "auto")
+    new_audits = after["audits"][len(before["audits"]):]
+    assert [(row[0], row[1], row[2]) for row in new_audits] == [(BEN, 4, "publish")]
+    assert _ran(out["ben"]) == (4, FILES_REPAIRED_AGAIN, _sha(FILES_REPAIRED_AGAIN), None,
+                                store.VIA_PIN)
+    assert _ran(out["cal"]) == (3, FILES_OWNER_TWO, _sha(FILES_OWNER_TWO), None,
+                                store.VIA_INSTALL)
+    assert out["owner"].version == 3 and out["owner"].via == store.VIA_OWNER
+
+
+def _admin_write(w: Any, sql: str, pid: str) -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(sql), {"p": pid})
+
+
+@_DB_GATE
+def test_a_revoke_during_the_repair_stops_the_persist(shared: Any) -> None:
+    """SBX-12c D6, as the NOBYPASSRLS role. Case 1: an uninstall of the install
+    that reached BEN commits before the persist. The persist refuses
+    (``not_found``) and writes nothing. Case 2: an uninstall that starts while
+    the persist holds its locks waits for them, and lands after the commit.
+    Case 3: the owner publishes (the ``apps`` row, then the org lock of the
+    install store, as the publish route does) while the persist waits for the
+    row. Both finish, with no deadlock. The persist takes the row first and
+    the org lock second, in the order of a publish.
+
+    Mutations: take the org lock before the ``apps`` row (call
+    ``install_at_scope`` before ``_MEMBER_REPAIR_BASE_SQL``), or read the
+    version before the org lock -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        pid = await _org_tool(a)
+        org_install = _snap(w, pid)["installs"][0][5]
+        async with tenant_session(a) as db:
+            assert await host.remove_install(db, install_id=org_install)
+        before = _snap(w, pid)
+        out["revoked"] = await _mpersist(a, BEN, pid)
+        out["revoked_same"] = _snap(w, pid) == before
+
+        held = await _org_tool(a)
+        held_install = _snap(w, held)["installs"][0][5]
+        locked = asyncio.Event()
+
+        async def slow_gates() -> bool:
+            locked.set()
+            await asyncio.sleep(0.6)
+            return True
+
+        async def revoke_later() -> float:
+            await asyncio.wait_for(locked.wait(), 10)
+            started = time.monotonic()
+            async with tenant_session(a) as db:
+                await host.remove_install(db, install_id=held_install)
+            return time.monotonic() - started
+
+        stored, waited = await asyncio.wait_for(asyncio.gather(
+            _mpersist(a, BEN, held, gates=slow_gates), revoke_later()), 30)
+        out["held"], out["waited"], out["held_snap"] = stored, waited, _snap(w, held)
+
+        race = await _org_tool(a)
+        async with tenant_session(a) as db:
+            await host.install(db, app_id=race, version=1, scope_subject=ANA,
+                               scope_kind="private", installed_by=ANA, ends_at=None,
+                               contributions=[])
+        row_locked = asyncio.Event()
+
+        async def owner_publish() -> tuple[int, bool]:
+            async with tenant_session(a) as db:
+                pub = await store.publish_version(db, ANA, race, "v2", catalog=CATALOG,
+                                                  files=FILES_OWNER_TWO)
+                assert pub is not None
+                row_locked.set()
+                await asyncio.sleep(0.5)
+                moved = await host.set_version(
+                    db, app_id=race, version=pub.version, scope_subject=ANA,
+                    scope_kind="private", contributions=[])
+            return pub.version, moved is not None
+
+        async def persist_after_row_lock() -> Any:
+            await asyncio.wait_for(row_locked.wait(), 10)
+            return await _mpersist(a, BEN, race)
+
+        out["race"] = await asyncio.wait_for(asyncio.gather(
+            owner_publish(), persist_after_row_lock()), 30)
+        out["race_snap"] = _snap(w, race)
+        return out
+
+    out = _go(w, go)
+    assert out["revoked"] == "refused:not_found" and out["revoked_same"]
+    assert getattr(out["held"], "version", None) == 2, out["held"]
+    assert out["waited"] >= 0.3, "the uninstall waited on the locks of the persist"
+    kinds = [(r[0], r[1]) for r in out["held_snap"]["installs"]]
+    assert kinds == [("private", BEN)], "the org install went after the commit"
+    (published, moved), persisted = out["race"]
+    assert (published, moved) == (2, True)
+    assert getattr(persisted, "version", None) == 3, persisted
+    snap = out["race_snap"]
+    assert snap["live"] == 2, "the live version is the publish of the owner"
+    assert [(v[0], v[1]) for v in snap["versions"]] == [(1, ANA), (2, ANA), (3, BEN)]
+    assert (("private", BEN, 3, "active") in [r[:4] for r in snap["installs"]])
+
+
+@_DB_GATE
+def test_one_claim_for_a_member_repair(shared: Any) -> None:
+    """SBX-12c D11, as the NOBYPASSRLS role. BEN runs a tool of ANA and the run
+    fails. Two repairs of that failed run race for the claim (``claim_repair``,
+    as ``_repair_build`` does before the build). One claim gets the row, and
+    only that flow persists. The lost claim writes no version and no pin. The
+    package holds one version of BEN, one pin and one audit row. A second
+    failed run of the same tool in the same agent run gets no claim.
+
+    Mutations: drop ``r.signal IS NULL`` and the ``NOT EXISTS`` from
+    ``_CLAIM_SQL`` (each one alone is covered by the other), or persist
+    before the claim -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _org_tool(a)
+        failed = await _failed_run(a, BEN, w.chat_ben, pid)
+        flows: list[str] = []
+
+        async def flow(name: str) -> Any:
+            if not await _claim(a, BEN, failed, pid):
+                return None
+            flows.append(name)
+            return await _mpersist(a, BEN, pid)
+
+        pair = await asyncio.wait_for(asyncio.gather(flow("one"), flow("two")), 30)
+        second = await _failed_run(a, BEN, w.chat_ben, pid)
+        again = await _claim(a, BEN, second, pid)
+        async with tenant_session(a) as db:
+            claimed = await runs_store.repair_claimed(db, run_id=RUN, app_id=pid)
+        return {"pair": pair, "flows": flows, "again": again, "claimed": claimed,
+                "snap": _snap(w, pid)}
+
+    out = _go(w, go)
+    won = [p for p in out["pair"] if p is not None]
+    assert len(won) == 1 and len(out["flows"]) == 1, out
+    assert getattr(won[0], "version", None) == 2
+    assert out["again"] is False and out["claimed"] is True
+    snap = out["snap"]
+    assert [(v[0], v[1]) for v in snap["versions"]] == [(1, ANA), (2, BEN)]
+    assert [r[:4] for r in snap["installs"] if r[0] == "private"] == [
+        ("private", BEN, 2, "active")]
+    assert [row[2] for row in snap["audits"]].count("publish") == 2, "version 1 and the repair"
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
