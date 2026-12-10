@@ -492,12 +492,35 @@ def dataclass_dict(signal) -> dict:
 DRAFTER = f"mail-drafter-{TAG}@md3d.test"
 
 
+def _draft(c, *, org: str, box: str, thread: str, body: str, at: datetime) -> str:
+    """One row in the Drafts folder of ``box``, on ``thread``, of ``org``."""
+    return str(c.execute(text(
+        "INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
+        "folder, from_address, to_addresses, subject, body_text, received_at, "
+        "updated_at, is_read, organization_id) VALUES (CAST(:a AS uuid), :p, :t, "
+        "'drafts', CAST(:frm AS jsonb), CAST(:to AS jsonb), 'Re: a quote', "
+        ":b, :r, :r, true, CAST(:o AS uuid)) RETURNING id"),
+        {"a": box, "p": f"pm-{uuid.uuid4().hex[:10]}", "t": thread,
+         "frm": json.dumps({"name": "Me", "email": _address(c, box)}),
+         "to": json.dumps([{"name": "Dana", "email": DANA}]), "b": body,
+         "r": at, "o": org}).scalar_one())
+
+
 @pytest.fixture(scope="module")
 def drafted(promoted):  # noqa: F811
-    """DRAFTER owns one mailbox with drafts ON. One thread waits 6 days, and
-    it holds two drafts: an older one, and a newer one with a quoted chain.
-    A second waiting thread holds no draft. Its own member, so no other
-    class of this file sees these rows."""
+    """DRAFTER owns two mailboxes with drafts ON, BOX and BOX2. In BOX:
+
+    * ``wait`` waits 6 days. It holds two drafts: an older one, and a newer
+      one with a quoted chain.
+    * ``bare`` waits 7 days and holds no draft.
+    * ``late`` waits 6 days. Its one draft is 9 days old, older than the
+      last sent mail, so it is no follow-up (PW-1 review).
+    * ``elsewhere`` waits 6 days. The one draft with its thread id is in
+      BOX2, another mailbox.
+    * ``foreign`` waits 6 days. The one draft with its mailbox and thread id
+      is a row of org A.
+
+    Its own member, so no other class of this file sees these rows."""
     p = promoted
     org = p.org_b
     s: dict[str, str] = {}
@@ -512,6 +535,18 @@ def drafted(promoted):  # noqa: F811
                                at=NOW - timedelta(days=6))
         s["bare"], _ = _thread(c, org=org, box=box, subject="No draft here",
                                at=NOW - timedelta(days=7))
+        s["box2"] = box2 = _account(c, org=org, owner=DRAFTER, wait_days=3)
+        for key, subject in (("late", "Old draft only"), ("elsewhere", "Draft in box 2"),
+                             ("foreign", "Draft of org A")):
+            s[key], _ = _thread(c, org=org, box=box, subject=subject,
+                                at=NOW - timedelta(days=6))
+        s["late_draft"] = _draft(c, org=org, box=box, thread=s["late"],
+                                 body="Written before the sent mail.",
+                                 at=NOW - timedelta(days=9))
+        s["box2_draft"] = _draft(c, org=org, box=box2, thread=s["elsewhere"],
+                                 body="A draft of another mailbox.", at=NOW - timedelta(days=1))
+        s["foreign_draft"] = _draft(c, org=p.org_a, box=box, thread=s["foreign"],
+                                    body="A draft row of org A.", at=NOW - timedelta(days=1))
         for key, body, age in (
             ("old_draft", "An older draft.", 2),
             ("draft", "Hi Dana, a gentle nudge on the quote.\n\nOn Mon, Me wrote:\n> Quote", 1),
@@ -535,11 +570,16 @@ class TestTheDraftOnARealDatabase:
             view = await digest.followup_threads(_member(DRAFTER), drafted["box"], 16,
                                                  after=NOW - timedelta(days=30))
         by_id = {t["thread_id"]: t for t in view["threads"]}
-        assert set(by_id) == {drafted["wait"], drafted["bare"]}
+        assert set(by_id) == {drafted[k] for k in ("wait", "bare", "late", "elsewhere", "foreign")}
+        # A thread with a draft reads first.
+        assert view["threads"][0]["thread_id"] == drafted["wait"]
         assert by_id[drafted["wait"]]["draft_id"] == drafted["draft"]
         assert by_id[drafted["wait"]]["draft_text"] == "Hi Dana, a gentle nudge on the quote."
-        assert (by_id[drafted["bare"]]["draft_id"], by_id[drafted["bare"]]["draft_text"]) == (
-            None, None)
+        # No draft: none at all, one older than the sent mail, one of another
+        # mailbox, and (RLS) one of another tenant.
+        for key in ("bare", "late", "elsewhere", "foreign"):
+            assert (by_id[drafted[key]]["draft_id"], by_id[drafted[key]]["draft_text"]) == (
+                None, None), key
         # Drafts on: no offer.
         assert (view["auto_draft"], view["offer"]) == (True, None)
 
@@ -552,6 +592,37 @@ class TestTheDraftOnARealDatabase:
                               "way": "open",
                               "href": f"/email?email={drafted['draft']}&account={drafted['box']}"}]
         assert not _by_kind(answer, "followup_offer")
+
+    async def test_the_limit_never_cuts_a_drafted_thread(self, promoted, drafted):  # noqa: F811
+        """PW-1 review: ``bare`` is older, so oldest first would read it.
+        A read of one row still gives the drafted thread."""
+        async with _as_member(promoted, promoted.org_b):
+            view = await digest.followup_threads(_member(DRAFTER), drafted["box"], 1,
+                                                 after=NOW - timedelta(days=30))
+        assert [t["thread_id"] for t in view["threads"]] == [drafted["wait"]]
+
+    async def test_a_draft_of_another_tenant_never_counts_past_rls(
+        self, promoted, drafted,  # noqa: F811
+    ):
+        """As a role that bypasses RLS, only the join's own tenant predicate
+        keeps org A's draft row off org B's card (R5, defence in depth)."""
+        from acb_common.db import tenant_session
+
+        async with _as_owner(promoted, promoted.org_b), tenant_session() as db:
+            # Non-vacuity: with no tenant predicate the row of org A counts.
+            loose = await digest._digest_thread_list(db, drafted["box"], "AWAITING", 16,
+                                                     drafts=True)
+            bound = await digest._digest_thread_list(db, drafted["box"], "AWAITING", 16,
+                                                     this_tenant=True, drafts=True)
+        loose_by = {r["thread_id"]: r for r in loose}
+        bound_by = {r["thread_id"]: r for r in bound}
+        assert loose_by[drafted["foreign"]]["draft_id"] == drafted["foreign_draft"]
+        assert bound_by[drafted["foreign"]]["draft_id"] is None
+        # The other mailbox and the older draft never count, bound or not.
+        for rows in (loose_by, bound_by):
+            assert rows[drafted["elsewhere"]]["draft_id"] is None
+            assert rows[drafted["late"]]["draft_id"] is None
+        assert bound_by[drafted["wait"]]["draft_id"] == drafted["draft"]
 
     async def test_another_member_reads_no_draft(self, promoted, drafted):  # noqa: F811
         async with _as_member(promoted, promoted.org_b):

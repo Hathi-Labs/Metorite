@@ -923,33 +923,29 @@ export const FOLLOW_UP_KIND = "no_answer";
 export const FOLLOW_UPS_SHOWN = 5;
 
 /**
- * Keep the first `FOLLOW_UPS_SHOWN` `no_answer` cards, in the order of the
- * groups and of the server (by weight), and fold the rest. `open` keeps
+ * Keep `FOLLOW_UPS_SHOWN` `no_answer` cards, and fold the rest. A card with a
+ * draft is kept first, so the fold never hides a drafted card while one with
+ * no draft shows (PW-1 review). Then the order of the groups and of the
+ * server (by weight) picks. The kept cards keep their places. `open` keeps
  * them all. A group that loses cards keeps its full count in `total`, so its
  * header says the truth. `at` names the group that draws "Show more". Pure,
  * so `feedFollowUps.test.ts` fences it.
  */
-export function foldFollowUps<C extends { kind: string }, G extends { id: string; cards: C[]; total?: number }>(
-  groups: readonly G[],
-  open: boolean,
-  shown: number = FOLLOW_UPS_SHOWN,
-): { groups: G[]; folded: number; at: string | null } {
-  let left = Math.max(0, shown);
+export function foldFollowUps<
+  C extends { kind: string; draft?: string },
+  G extends { id: string; cards: C[]; total?: number },
+>(groups: readonly G[], open: boolean, shown: number = FOLLOW_UPS_SHOWN): { groups: G[]; folded: number; at: string | null } {
+  const all = groups.flatMap((g) => g.cards.filter((c) => c.kind === FOLLOW_UP_KIND));
+  const drafted = all.filter((c) => !!c.draft);
+  const kept = new Set([...drafted, ...all.filter((c) => !c.draft)].slice(0, Math.max(0, shown)));
   let folded = 0;
   let at: string | null = null;
   const out = groups.map((g) => {
-    const kept = g.cards.filter((c) => {
-      if (c.kind !== FOLLOW_UP_KIND) return true;
-      if (left > 0) {
-        left -= 1;
-        return true;
-      }
-      folded += 1;
-      return false;
-    });
-    if (kept.length === g.cards.length) return g;
+    const cards = g.cards.filter((c) => c.kind !== FOLLOW_UP_KIND || kept.has(c));
+    if (cards.length === g.cards.length) return g;
+    folded += g.cards.length - cards.length;
     at ??= g.id;
-    return { ...g, cards: kept, total: g.total ?? g.cards.length };
+    return { ...g, cards, total: g.total ?? g.cards.length };
   });
   return open ? { groups: [...groups], folded: 0, at: null } : { groups: out, folded, at };
 }

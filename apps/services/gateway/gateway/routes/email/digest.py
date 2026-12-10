@@ -223,6 +223,9 @@ async def _digest_thread_list(
         bounds += f" AND ts.organization_id = {_bound_org()}"
     draft_cols = draft_join = ""
     if drafts:
+        # PW-1: a thread with a draft reads first, so the LIMIT never cuts a
+        # drafted thread for an older one with no draft.
+        order = f"(dm.id IS NULL) ASC, {order}"
         draft_cols = (",\n                   dm.id AS draft_id, dm.body_text AS draft_body,"
                       "\n                   dm.snippet AS draft_snippet")
         draft_join = _THREAD_DRAFT_JOIN.format(
@@ -274,15 +277,23 @@ async def _digest_thread_list(
     return out
 
 
-#: The newest draft of the thread in the mailbox (PW-1). The same rule as the
-#: Reply Zero list's "View draft" (``replyzero``). ``{tenant}`` names the
-#: bound tenant beside RLS, or is empty.
+#: The newest draft of the thread in the mailbox (PW-1). It is the rule of the
+#: Reply Zero list's "View draft" (``replyzero``), with one more test: the
+#: draft is not older than the last mail of the thread. A draft from before my
+#: last sent mail is no follow-up of it, so the card shows no draft. A draft's
+#: ``received_at`` is its own time: Outlook's ``lastModifiedDateTime`` and
+#: Gmail's ``internalDate`` (``providers/outlook.py``). A draft with no time
+#: does not count. Only the same mailbox counts, because a thread id is
+#: unique only in its mailbox. ``{tenant}`` names the bound tenant beside RLS,
+#: or is empty. Fence: ``test_feed_mail_kinds_r8.py``
+#: (``TestTheDraftOnARealDatabase``).
 _THREAD_DRAFT_JOIN = """
             LEFT JOIN LATERAL (
               SELECT d.id, d.body_text, d.snippet FROM email_messages d
               WHERE d.account_id = ts.account_id
                 AND d.thread_id = ts.thread_id
-                AND LOWER(COALESCE(d.folder, '')) IN ('drafts', 'draft'){tenant}
+                AND LOWER(COALESCE(d.folder, '')) IN ('drafts', 'draft')
+                AND d.received_at >= ts.last_message_at{tenant}
               ORDER BY d.updated_at DESC NULLS LAST, d.received_at DESC
               LIMIT 1
             ) dm ON true"""

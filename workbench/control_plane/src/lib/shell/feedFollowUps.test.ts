@@ -77,7 +77,7 @@ describe("1. the drafted follow-up", () => {
 
 describe("2. the fold", () => {
   const card = (n: number, kind = "no_answer") => ({ kind, signal_id: `email:a:${n}` });
-  type Group = { id: string; cards: ReturnType<typeof card>[]; total?: number };
+  type Group = { id: string; cards: (ReturnType<typeof card> & { draft?: string })[]; total?: number };
 
   it("keeps five no_answer cards and folds the rest, in order", () => {
     const groups: Group[] = [
@@ -94,6 +94,22 @@ describe("2. the fold", () => {
     expect(out.groups[0]).toBe(groups[0]);
     expect(followUpsMoreLabel(out.folded)).toBe("Show more · 2 follow-ups");
     expect(followUpsMoreLabel(1)).toBe("Show more · 1 follow-up");
+  });
+
+  it("keeps a drafted card first, so the fold never hides it (PW-1 review)", () => {
+    const drafted = (n: number) => ({ ...card(n), draft: "Hello" });
+    const groups: Group[] = [
+      { id: "needs_you", cards: [1, 2, 3, 4, 5, 6].map((n) => card(n)).concat([drafted(7), drafted(8)]) },
+    ];
+    const out = foldFollowUps(groups, false);
+    // Both drafted cards stay, and the three oldest cards with no draft.
+    expect(out.groups[0].cards.map((c) => c.signal_id)).toEqual(["email:a:1", "email:a:2", "email:a:3", "email:a:7", "email:a:8"]);
+    expect(out.folded).toBe(3);
+    // Seven drafted cards: five show, and every card with no draft folds.
+    const many: Group[] = [{ id: "needs_you", cards: [card(0), ...[1, 2, 3, 4, 5, 6, 7].map(drafted)] }];
+    const kept = foldFollowUps(many, false).groups[0].cards;
+    expect(kept).toHaveLength(5);
+    expect(kept.every((c) => "draft" in c)).toBe(true);
   });
 
   it("open keeps every card, and five or fewer fold nothing", () => {

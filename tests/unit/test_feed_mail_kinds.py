@@ -528,6 +528,21 @@ class TestTheDraftedFollowUp:
         assert "draft" not in c["facts"]
         assert [a["id"] for a in c["acts"]] == ["follow-up"]
 
+    def test_the_cap_of_the_source_keeps_a_drafted_card_first(self, mail, monkeypatch):
+        """PW-1 review: 15 older threads with no draft and one newer thread
+        with a draft, the 16 rows of one read. The source cap (``PER_APP``)
+        keeps the drafted card, and it leads the no_answer cards. The read's
+        own order (a drafted thread first) is ``TestFollowupThreads``."""
+        _list(monkeypatch, "email_followups")
+        old = [_thread(f"th-{n:02d}", f"m-{n:02d}", f"T {n}", mail.now - timedelta(days=5 + n))
+               for n in range(15)]
+        mail.threads["a-mine"] = [*old, _drafted(mail)]
+        found = _bound(lambda: feed._email_followups(member(*FULL)))
+        signals = found.signals()
+        assert len(signals) == shell.PER_APP and found.capped is True
+        assert signals[0].signal_id == "email:a-mine:th-wait"
+        assert signals[0].facts["draft"] == DRAFT_TEXT
+
     def test_a_draft_with_no_text_keeps_follow_up(self, mail, monkeypatch):
         _list(monkeypatch, "email_followups")
         mail.threads["a-mine"] = [_drafted(mail, text="")]
@@ -776,6 +791,11 @@ class TestFollowupThreads:
         [(sql, _p)] = [x for x in s.sql if x[0].startswith("SELECT ts.thread_id")]
         assert "LEFT JOIN LATERAL" in sql
         assert "LOWER(COALESCE(d.folder, '')) IN ('drafts', 'draft')" in sql
+        # PW-1 review: a draft older than the last mail is no follow-up, and
+        # a thread with a draft reads first, so the LIMIT never cuts it.
+        assert "AND d.received_at >= ts.last_message_at" in sql
+        assert "WHERE d.account_id = ts.account_id" in sql
+        assert "ORDER BY (dm.id IS NULL) ASC, ts.last_message_at ASC LIMIT :lim" in sql
         assert f"AND d.{TENANT}" in sql and f"AND ts.{TENANT}" in sql
         [(settings_sql, _q)] = [x for x in s.sql if "email_assistant_settings" in x[0]]
         assert settings_sql.startswith(

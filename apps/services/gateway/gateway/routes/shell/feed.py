@@ -498,11 +498,13 @@ async def _my_days_away(user: UserContext, today: date) -> set[date]:
     return days
 
 
-def _followup_order(signal: Signal) -> tuple[int, float, str]:
-    """By ``BASE``, then by age: the oldest time first (§5.9 item 11)."""
+def _followup_order(signal: Signal) -> tuple[int, int, float, str]:
+    """By ``BASE``, then a card with a draft first (PW-1), then by age: the
+    oldest time first (§5.9 item 11). So the cap of the source never cuts a
+    drafted ``no_answer`` card for one with no draft."""
     at = _instant(signal.at)
-    return (-feed_rank.base(signal.kind), at.timestamp() if at is not None else float("inf"),
-            signal.signal_id)
+    return (-feed_rank.base(signal.kind), 0 if signal.facts.get("draft") else 1,
+            at.timestamp() if at is not None else float("inf"), signal.signal_id)
 
 
 async def _tasks_followups(user: UserContext) -> Found:
