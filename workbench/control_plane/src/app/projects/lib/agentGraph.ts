@@ -345,7 +345,7 @@ export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 12
  * AMR-23: the gap after the person is 48 (it was 16), so the lines that leave
  * the person card have room for their own turns, and no line bundles in it.
  */
-export const TREE_X_BY_MACHINE = { root: 0, person: 166, machine: 420, orch: 644, session: 952, sub: 1248, rail: 1600 } as const;
+export const TREE_X_BY_MACHINE = { root: 0, person: 166, machine: 436, orch: 706, session: 1014, sub: 1342, rail: 1694 } as const;
 /** How far the card columns move left when the machine column is gone. */
 const MACHINE_STEP = TREE_X_BY_MACHINE.orch - TREE_X_BY_MACHINE.machine;
 /**
@@ -403,7 +403,7 @@ export const GRAPH_H = {
 } as const;
 export const ROOT_ID = "root";
 /** The space between the agents and the next column. */
-export const COLUMN_GAP = 32;
+export const COLUMN_GAP = 64;
 /** How far below the top of what it holds a node may sit, so the first view holds it. */
 const ROOT_LOWEST = 140;
 const GAP = 10;
