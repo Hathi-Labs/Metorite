@@ -120,6 +120,12 @@ class ChannelPin:
     def allows(self, tool: str) -> bool:
         return tool in CHANNEL_RUN_TOOLS
 
+    def reads_crm(self, kind: str) -> bool:
+        return self.scope.reads_crm(kind)
+
+    def reads_tasks(self) -> bool:
+        return self.scope.reason is None and bool(self.scope.projects)
+
     def crm_row(self, kind: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
         out = self.scope.crm_row(kind, row)
         if out is not None:

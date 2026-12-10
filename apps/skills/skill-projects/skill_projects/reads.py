@@ -612,9 +612,12 @@ async def list_tasks(  # noqa: C901 - one branch per filter, and one for a chann
             return _short_query(term)
         params["q"] = term
 
+    pin = _channel_pin()
+    if pin is not None and not pin.reads_tasks():
+        # A channel run that reads no task reads nothing (CH-TEAM-1b).
+        return f"No task that this team channel shares matches those filters on page {params['page']}."
     payload = await get("/projects/tasks", params)
     rows = (payload or {}).get("rows") or []
-    pin = _channel_pin()
     if pin is not None:
         return await _channel_tasks(pin, rows, params["page"])
     total = int((payload or {}).get("total") or 0)
@@ -640,7 +643,8 @@ async def _channel_tasks(pin: Any, rows: list[Any], page: int) -> str:
 
     The pin of ``acb_skills.team_channel`` cuts each row. The answer prints
     no total and no paging line, because each one counts the rows that the
-    pin removed (D-CHT-4).
+    pin removed (D-CHT-4). The caller asks ``pin.reads_tasks()`` before the
+    read, so a run that reads no task sends no request.
     """
     kept = [t for t in (pin.task_row(r) for r in rows if isinstance(r, dict)) if t is not None]
     if not kept:

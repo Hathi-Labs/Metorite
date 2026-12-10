@@ -61,6 +61,7 @@ sentence.
 holds a pin, :func:`_read_tool` answers the channel error for each tool that
 is not on the named list, so ``crm_aggregate`` and ``crm_search_notes`` give
 no data. ``crm_list_records``, ``crm_get_record`` and ``crm_deal_contacts``
+ask the pin first, so a kind that the pin does not read is never read. They
 read the core route only, pass each row through the pin, and print no total
 and no short-read note (D-CHT-4). A module or an overlay gives the channel
 error.
@@ -1532,8 +1533,11 @@ async def _channel_list(pin: ChannelRunPin, slug: str, params: dict[str, Any],
 
     It reads the core route as the member, and the pin cuts each row. It
     prints no total, no paging line and no short-read note, because each
-    one counts the rows that the pin removed (D-CHT-4).
+    one counts the rows that the pin removed (D-CHT-4). A kind that the pin
+    does not read gives the channel error, and the tool reads nothing.
     """
+    if not pin.reads_crm(slug):
+        return channel_refusal("crm_list_records")
     params["status_id"] = await _resolve_status(slug, params)
     data = await _get_rows(f"/crm/{slug}", params, number, size)
     kept = _channel_rows(pin, slug, (data or {}).get("rows") or [])
@@ -1654,8 +1658,11 @@ async def _channel_record(pin: ChannelRunPin, slug: str, record: str) -> str:
 
     A record that the route does not give and a record that the pin refuses
     get the same answer, so the model cannot tell the two apart. It reads no
-    custom field and no field list.
+    custom field and no field list. A kind that the pin does not read is
+    never read.
     """
+    if not pin.reads_crm(slug):
+        return channel_refusal("crm_get_record")
     try:
         row = await _get(f"/crm/{slug}/{record}")
     except _GatewayError as exc:
@@ -2011,8 +2018,11 @@ async def _channel_deal_contacts(pin: ChannelRunPin, record: str, page: int) -> 
 
     The deal must pass the pin first, because its contacts tell about it.
     Then each contact passes the pin as a row of ``contacts``. The role on
-    the deal is no field of a contact, so it does not print.
+    the deal is no field of a contact, so it does not print. When the pin
+    reads no deal, the tool reads nothing.
     """
+    if not pin.reads_crm("deals"):
+        return channel_refusal("crm_deal_contacts")
     try:
         deal = await _get(f"/crm/deals/{record}")
         data = await _get(f"/crm/deals/{record}/contacts")

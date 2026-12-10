@@ -26,15 +26,15 @@ Done-when of the CH-TEAM-1 list → test (the CH-TEAM-1b items):
 |---|---|
 | 1 | ``test_dw1_a_policy_that_leaves_out_atlas_never_reads_or_sends_it`` |
 | 2 | ``test_dw2_a_channel_with_an_outsider_reads_no_record`` |
-| 3 | ``test_dw3_the_guard_withholds_and_refuses_each_mail_tool``, ``test_dw3_a_mail_thread_never_reaches_a_channel`` |
+| 3 | ``test_dw3_the_guard_withholds_and_refuses_each_mail_tool``, ``test_dw3_dw10_the_guard_withholds_each_family_tool_off_the_list``, ``test_dw3_a_mail_thread_never_reaches_a_channel`` |
 | 4 | ``test_dw4_a_record_outside_the_policy_never_passes``, ``test_dw4_a_record_that_the_group_cannot_read_never_passes``, ``test_dw4_a_record_that_the_reader_cannot_open_never_passes``, ``test_dw4_each_crm_tool_result_holds_only_rows_that_pass``, ``test_dw4_list_tasks_holds_only_rows_that_pass`` |
 | 6 | ``test_dw6_a_fake_adapter_sends_only_through_the_send_check``, ``test_dw6_only_the_send_check_makes_a_checked_message``, ``test_dw6_no_code_calls_deliver_but_send_to_channel`` |
 | 7 | ``test_dw7_aggregate_and_note_search_return_the_channel_error``, ``test_dw7_the_guard_refuses_aggregate_and_note_search`` |
 | 8 | ``test_dw8_each_listed_tool_has_a_filter_and_a_filter_test`` and the five ``test_filter_*`` tests that ``TESTED_FILTERS`` names |
 | 9 | ``test_dw9_a_new_outsider_during_the_run_pauses_the_post``, ``test_dw9_a_new_member_during_the_run_is_seen_and_the_post_goes`` |
-| 10 | ``test_dw10_a_channel_run_holds_no_line_of_the_askers_one_to_one_thread`` |
+| 10 | ``test_dw10_a_channel_run_holds_no_line_of_the_askers_one_to_one_thread``, ``test_dw10_the_run_module_reads_no_thread_memory_or_mail``, ``test_dw3_dw10_the_guard_withholds_each_family_tool_off_the_list`` |
 | 11 | ``test_dw11_crm_list_records_prints_no_total``, ``test_dw11_list_tasks_prints_no_total`` |
-| 12 | ``test_dw12_a_channel_with_no_policy_reads_no_record`` |
+| 12 | ``test_dw12_a_channel_with_no_policy_reads_no_record``, ``test_dw12_a_run_with_no_policy_sends_no_tool_read`` |
 | 13 | ``test_dw13_the_package_never_names_resolve_session_access``, ``test_dw13_the_read_runs_with_resolve_session_access_broken`` |
 | 14 | ``test_dw14_data_org_read_does_not_widen_the_read_of_the_group`` |
 
@@ -185,6 +185,36 @@ async def test_dw3_the_guard_withholds_and_refuses_each_mail_tool() -> None:
         await refuse.process(call, _next)
         assert call.result.startswith(CHANNEL_REFUSAL)
     assert nexts == ["next"]  # only the request went on, no refused call ran
+
+
+async def test_dw3_dw10_the_guard_withholds_each_family_tool_off_the_list() -> None:
+    """Done-when 3 and 10 (read side): the guard takes out each tool of each
+    family of ``skill_families.SKILL_FAMILIES`` that is not on the list. That
+    holds the mail packs, memory, history and the chat threads. The names
+    come from the registry, so a new mail or memory tool is in this test."""
+    from acb_skills.skill_families import SKILL_FAMILIES
+
+    every = sorted({str(t) for fam in SKILL_FAMILIES.values() for t in fam.get("tools") or ()})
+    for family in ("email", "email-setup", "memory", "history", "chat-threads"):
+        assert SKILL_FAMILIES[family]["tools"], family
+    off = [n for n in every if n not in CHANNEL_RUN_TOOLS]
+    assert {"read_thread", "read_email", "query_inbox"} <= set(off)
+    withhold, refuse = channel_tool_guard()
+    ctx = SimpleNamespace(options={"tools": [_tool(n) for n in every]})
+
+    async def _next() -> None:
+        return None
+
+    await withhold.process(ctx, _next)
+    assert {t.name for t in ctx.options["tools"]} <= set(CHANNEL_RUN_TOOLS)
+
+    async def _never() -> None:
+        raise AssertionError("a refused tool ran")
+
+    for name in off:
+        call = SimpleNamespace(function=_tool(name), result=None)
+        await refuse.process(call, _never)
+        assert call.result == f"{CHANNEL_REFUSAL} Tool: {name}.", name
 
 
 async def test_dw7_the_guard_refuses_aggregate_and_note_search() -> None:
@@ -634,6 +664,31 @@ async def test_dw12_a_channel_with_no_policy_reads_no_record(ns) -> None:
 
 
 @_DB_GATE
+async def test_dw12_a_run_with_no_policy_sends_no_tool_read(ns, monkeypatch) -> None:
+    """Done-when 12 (the tools): in a run of a channel with no policy row,
+    each listed tool answers with no row and sends no request."""
+    from skill_projects import reads
+
+    calls = _fake_crm(monkeypatch, {})
+
+    async def _no_get(path: str, params: Any = None) -> Any:
+        raise AssertionError(f"list_tasks read {path}")
+
+    monkeypatch.setattr(reads, "get", _no_get)
+    run = await _run(ns, ns.ch_nopolicy, "asha")
+    with run.pinned():
+        tasks = await reads.list_tasks()
+        deals = await crm_tools.crm_list_records("deals")
+        atlas = await crm_tools.crm_get_record("deals", ns.atlas)
+        contacts = await crm_tools.crm_deal_contacts(ns.atlas)
+    assert tasks.startswith("No task that this team channel shares")
+    for answer, tool in ((deals, "crm_list_records"), (atlas, "crm_get_record"),
+                         (contacts, "crm_deal_contacts")):
+        assert answer == f"{CHANNEL_REFUSAL} Tool: {tool}."
+    assert calls == [] and run.pin.returned == {}
+
+
+@_DB_GATE
 async def test_dw4_a_record_outside_the_policy_never_passes(ns) -> None:
     """Done-when 4: a task of a project that the policy does not name, a
     kind that it does not name, and a field that it does not name."""
@@ -885,7 +940,7 @@ async def test_dw1_a_policy_that_leaves_out_atlas_never_reads_or_sends_it(ns, mo
     """Done-when 1: the channel's policy leaves out deals, so Atlas. Asha's
     run names Atlas. The run never reads Atlas, and the message goes out
     without the line that names it."""
-    _fake_crm(monkeypatch, {
+    calls = _fake_crm(monkeypatch, {
         "/crm/deals": {"rows": [_deal_row(ns.atlas, "Atlas")], "total": 1},
         f"/crm/deals/{ns.atlas}": _deal_row(ns.atlas, "Atlas"),
         "/crm/contacts": {"rows": [{"id": ns.cora, "first_name": "Cora",
@@ -900,6 +955,8 @@ async def test_dw1_a_policy_that_leaves_out_atlas_never_reads_or_sends_it(ns, mo
     assert "Atlas" not in opened and ns.atlas not in opened
     assert "Cora Doe" in contacts
     assert ns.atlas not in run.pin.returned
+    assert listed == f"{CHANNEL_REFUSAL} Tool: crm_list_records."
+    assert calls == ["/crm/contacts"]  # the tools never read a deal
     body = (f"Atlas is close: /crm?tab=deals&deal={ns.atlas}\n"
             f"Cora Doe is the contact (id={ns.cora}).\n"
             "That is all for today.")
