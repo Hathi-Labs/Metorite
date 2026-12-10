@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/agent_coordination.md`` §5.13.4 and §5.13.6 (the
 FMEA of task 4823). This file is the fence of the family (R7).
 
 **The shape.** One agent run asks one question, addressed (``for``) to
-:data:`ADDRESSEE`. Five actors then meet each read:
+:data:`ADDRESSEE`. Six actors then meet each read:
 
 * ``member``: the run's member.
 * ``addressee``: the person that the question names in ``for``.
@@ -12,12 +12,27 @@ FMEA of task 4823). This file is the fence of the family (R7).
 * ``admin``: a member with the role ``admin``. Not named, not in the circle.
 * ``server``: a line that the server writes on a working run
   (``write_strand_line``, the line of the sweep). It answers no question.
+* ``also_for`` (SW-121f, task 5042): a second person that the question names
+  in ``also_for``, beside :data:`ADDRESSEE` in ``for``. A watcher with no
+  role. Only the question of this actor names them. With the flag off,
+  ``also_for`` gives no right (the dark rule of SW-121f), so the route
+  refuses them as it refuses the viewer. With the flag on, they answer as
+  ``addressee``. For me lists the question for them in both modes. With the
+  flag on, Waiting on me lists it too (SW-121e). The bell never reaches them
+  (D249: the bell follows ``for``).
+* ``stand_in`` (SW-121e, task 5041): an admin whom :data:`ADDRESSEE` chose as
+  a stand-in (an active record of ``pm_answer_stand_ins``). With the flag
+  off the record gives nothing, and the admin reads as ``admin``. With the
+  flag on, the stand-in answers for the addressee, and For me, Waiting on me
+  and the bell reach them (Q24d).
 
 Two halves.
 
 1. **Reader cells.** The question is open. Each read answers "does it reach
    this person": For me, Waiting on me, the bell, analytics waiting "on whom",
-   and the roll-up ``person``. The server line reads nothing, so it has no
+   and the roll-up ``person``. SW-121e adds ``can_answer`` of the list: the
+   value on the row that the person reads (For me, or Everyone for a role
+   holder), False with no row. The server line reads nothing, so it has no
    reader cells.
 2. **Answerer cells.** The actor answers the question (a ``prompt``). For the
    server, the agent works (a thought), and the server writes its line. Then
@@ -51,19 +66,22 @@ This file adds one epic over the task, for the roll-up. No second fixture set.
 
 **Two modes (SW-121d, task 5040, spec §5.13.8).** ``off`` is ``main``:
 ``AGENT_ANSWER_ADDRESSEE_ORGS`` names no org. ``on`` names the org in it and
-in ``AGENT_QUESTIONS_ORGS``. With the flag on, only the addressee answers an
+in ``AGENT_QUESTIONS_ORGS``. SW-121e: ``on`` also names the org in
+``AGENT_ANSWER_STAND_INS_ORGS``, so the ``stand_in`` cells can be True. With the flag on, only the addressee answers an
 addressed question (Q24, D249). The route refuses the member and the admin
 (403 ``answer_addressee_only``), so the run stays ``awaiting``, and neither has
 an ``author`` cell. Analytics waiting names the addressee (FM 7). With the
 flag off it names the run's member, as on ``main``, and the two cells hold
-that value with no gap mark: the flip changes them, not a slice. The reader
-cells For me, Waiting on me and the bell do not change with the flag here
-(SW-121e, Q24d). ``addressee x wake`` is True in both modes: the vet reads
-``steers`` (true with the flag on), else the person in ``for`` (SW-120).
+that value with no gap mark: the flip changes them, not a slice.
+``addressee x wake`` is True in both modes: the vet reads ``steers`` (true
+with the flag on), else the person in ``for`` (SW-120).
 
-**Deferred.** The actor ``stand_in`` and its cells wait for SW-121a (the
-stand-in record, Q24a, Q24b, Q24c and Q24h). SW-121e adds the narrowed reader
-cells of ``member`` and ``stand_in`` (Q24d, Q24e).
+**SW-121e (task 5041, Q24d).** With the flag on, For me, Waiting on me and the
+bell read ``agent_runs.answer_right_sql``, the reader twin of
+``answer_right``. So ``member`` reads False in the three, and ``stand_in``
+reads True. ``test_the_reader_twin_agrees_with_answer_right`` holds the
+parity of the two texts for each actor in both modes. The gone addressee
+(SW-121e2, task 5834) is not here.
 
 **Open points that the cells record, with today's value.**
 
@@ -112,10 +130,14 @@ from tests.unit.test_agent_ask_for_r8 import (  # noqa: F401 — fixtures
     LEAD,
     MEMBER,
     NAMED_ADMIN,
+    SECOND,
     WATCHER,
     _ask_for,
     _bells,
     _mine,
+    _person,
+    _role,
+    watch,
     world,
 )
 from tests.unit.test_agent_ask_for_r8 import w as ask_for_w  # noqa: F401 — a fixture
@@ -130,13 +152,15 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 #: the circle, and holds no role.
 ADDRESSEE = LEAD
 
-#: The five actors. ``server`` is a line of the server, not a person.
+#: The six actors. ``server`` is a line of the server, not a person.
 ACTORS: dict[str, str | None] = {
     "member": MEMBER,
     "addressee": ADDRESSEE,
     "viewer": WATCHER,
     "admin": NAMED_ADMIN,
     "server": None,
+    "also_for": SECOND,
+    "stand_in": "sw121e-stand-in@askfor.test",
 }
 
 _WATCHER_PATH = (pathlib.Path(__file__).resolve().parents[2]
@@ -208,11 +232,20 @@ READER_CELLS = [
     _cell("addressee", "for_me", True),
     _cell("viewer", "for_me", False),
     _cell("admin", "for_me", False),
+    # SW-121f: `why` of For me reads the second named person.
+    _cell("also_for", "for_me", True),
+    # SW-121e: with the flag off, the record gives nothing. An admin reads
+    # Everyone, not For me.
+    _cell("stand_in", "for_me", False),
     # Waiting on me (filters.agent_focus_clause("waiting"), the strip count).
     _cell("member", "waiting_on_me", True),
     _cell("addressee", "waiting_on_me", True),
     _cell("viewer", "waiting_on_me", False),
     _cell("admin", "waiting_on_me", False),
+    # SW-121f: Waiting on me reads the answer set, which leaves also_for out
+    # with the flag off. SW-121e moves it onto answer_right.
+    _cell("also_for", "waiting_on_me", False),
+    _cell("stand_in", "waiting_on_me", False),
     # The bell (agent_runs._comment). Expected: the answer set (SW-126).
     _cell("member", "bell", True),
     _cell("addressee", "bell", True),
@@ -220,6 +253,9 @@ READER_CELLS = [
     # For me, so a watcher gets none, and a role holder gets none unless named.
     _cell("viewer", "bell", False),
     _cell("admin", "bell", False),
+    # SW-121f: the bell does not add the second named person (narrowed out).
+    _cell("also_for", "bell", False),
+    _cell("stand_in", "bell", False),
     # Analytics waiting "on whom" (analytics_waiting.questions_sql). SW-121
     # fixed FM 7 behind AGENT_ANSWER_ADDRESSEE_ORGS, so mode "on" holds the
     # fix (_ON_READERS). With the flag off the row names the run's member, as
@@ -229,19 +265,48 @@ READER_CELLS = [
     _cell("addressee", "analytics_on_whom", False),
     _cell("viewer", "analytics_on_whom", False),
     _cell("admin", "analytics_on_whom", False),
+    _cell("also_for", "analytics_on_whom", False),
+    _cell("stand_in", "analytics_on_whom", False),
     # The roll-up `person` (rollup._waits).
     _cell("member", "rollup_person", False),
     _cell("addressee", "rollup_person", True),
     _cell("viewer", "rollup_person", False),
     _cell("admin", "rollup_person", False),
+    _cell("also_for", "rollup_person", False),
+    _cell("stand_in", "rollup_person", False),
+    # SW-121e: `can_answer` of the list. With the flag off it is the answer
+    # set of D-EA-14 plus the role test: the member, the addressee, and each
+    # role holder on Everyone. The second named person reads False (the
+    # known gap of SW-121f), and the viewer has no row.
+    _cell("member", "can_answer", True),
+    _cell("addressee", "can_answer", True),
+    _cell("viewer", "can_answer", False),
+    _cell("admin", "can_answer", True),
+    _cell("also_for", "can_answer", False),
+    _cell("stand_in", "can_answer", True),
 ]
 
-#: SW-121d. The reader cells with the flag on. For me, Waiting on me and the
-#: bell read as in mode "off" until SW-121e (Q24d). Analytics waiting names the
+#: SW-121d. The reader cells with the flag on. Analytics waiting names the
 #: addressee, as the roll-up does (FM 7), so its two marks are gone.
+#: SW-121e (Q24d). For me, Waiting on me and the bell read the reader twin of
+#: ``answer_right``: the addressee, the second named person (not the bell,
+#: D249) and the stand-in. The run's member reads none of the three, and
+#: ``can_answer`` follows the rule, so the role test gives nothing here.
 _ON_READERS: dict[tuple[str, str], Any] = {
     ("member", "analytics_on_whom"): False,
     ("addressee", "analytics_on_whom"): True,
+    ("member", "for_me"): False,
+    ("member", "waiting_on_me"): False,
+    ("member", "bell"): False,
+    ("also_for", "waiting_on_me"): True,
+    ("also_for", "bell"): False,
+    ("stand_in", "for_me"): True,
+    ("stand_in", "waiting_on_me"): True,
+    ("stand_in", "bell"): True,
+    ("member", "can_answer"): False,
+    ("admin", "can_answer"): False,
+    ("also_for", "can_answer"): True,
+    ("stand_in", "can_answer"): True,
 }
 READER_CELLS += [
     _cell(p.values[1], p.values[2],
@@ -293,6 +358,21 @@ ANSWER_CELLS = [
     # SW-123 (task 4826, PR 3355) fixed FM 9. It merged nine minutes after
     # this matrix, so the strict xfail turned main red. The cell passes now.
     _cell("server", "author", "system"),
+
+    # SW-121f: the dark rule. With the flag off, also_for gives no right, so
+    # the route refuses the watcher that it names, as on main.
+    _cell("also_for", "answer", False),
+    _cell("also_for", "state", "awaiting"),
+    _cell("also_for", "needs_agent", None),
+    _cell("also_for", "wake", False),
+
+    # SW-121e: with the flag off, the record gives nothing. The route takes
+    # the prompt of the admin by the role test, as for `admin`.
+    _cell("stand_in", "answer", False),
+    _cell("stand_in", "state", "answered"),
+    _cell("stand_in", "needs_agent", "answered"),
+    _cell("stand_in", "wake", False),
+    _cell("stand_in", "author", "person"),
 ]
 
 #: SW-121d. The answerer cells with the flag on (Q24, D249). The route refuses
@@ -325,11 +405,27 @@ ANSWER_CELLS += [
     _cell("server", "needs_agent", None, mode="on"),
     _cell("server", "wake", False, mode="on"),
     _cell("server", "author", "system", mode="on"),
+
+    # SW-121f (Q24g choice (d)): the second named person answers as the
+    # addressee, so the answer steers and wakes the watcher.
+    _cell("also_for", "answer", True, mode="on"),
+    _cell("also_for", "state", "answered", mode="on"),
+    _cell("also_for", "needs_agent", "answered", mode="on"),
+    _cell("also_for", "wake", True, mode="on"),
+    _cell("also_for", "author", "person", mode="on"),
+
+    # SW-121a (the cells deferred to SW-121e): the stand-in answers for the
+    # addressee with the stamp `stand_in`, so the answer steers and wakes.
+    _cell("stand_in", "answer", True, mode="on"),
+    _cell("stand_in", "state", "answered", mode="on"),
+    _cell("stand_in", "needs_agent", "answered", mode="on"),
+    _cell("stand_in", "wake", True, mode="on"),
+    _cell("stand_in", "author", "person", mode="on"),
 ]
 
 #: SW-121d. The actors that the route refuses (403), by mode.
 REFUSED: dict[str, frozenset[str]] = {
-    "off": frozenset({"viewer"}),
+    "off": frozenset({"viewer", "also_for"}),
     "on": frozenset({"member", "viewer", "admin"}),
 }
 
@@ -344,6 +440,18 @@ def m(ask_for_w):  # noqa: F811 — a fixture
     """The world of ``test_agent_ask_for_r8.py``, with the answer field on and
     the task under an epic. The epic is made once for the module."""
     w = ask_for_w
+    if getattr(w, "stand_in", None) is None:
+        stand_in = ACTORS["stand_in"]
+        b.member(w.p, w.org, stand_in)
+        _role(w.p, w.org, stand_in, "admin")
+        w.stand_in = _person(stand_in, w.org, roles=("admin",))
+    with w.p.admin_engine.begin() as c:
+        # SW-121e. One active record: the addressee lets the stand-in answer.
+        c.execute(text("DELETE FROM pm_answer_stand_ins"))
+        c.execute(text(
+            "INSERT INTO pm_answer_stand_ins (organization_id, giver, stand_in)"
+            " VALUES (CAST(:o AS uuid), :g, :s)"),
+            {"o": w.org, "g": ADDRESSEE, "s": ACTORS["stand_in"]})
     if getattr(w, "epic", None) is None:
         with w.p.admin_engine.begin() as c:
             kind = c.execute(text(
@@ -379,22 +487,31 @@ def _mode(w: Any, monkeypatch: Any, mode: str) -> None:
     if mode == "on":
         monkeypatch.setattr(settings, "agent_questions_orgs", str(w.org))
         monkeypatch.setattr(settings, "agent_answer_addressee_orgs", str(w.org))
+        monkeypatch.setattr(settings, "agent_answer_stand_ins_orgs", str(w.org))
     else:
         monkeypatch.setattr(settings, "agent_answer_addressee_orgs", "")
+        monkeypatch.setattr(settings, "agent_answer_stand_ins_orgs", "")
     _need(filters.answer_addressee_only(str(w.org)) is (mode == "on"), mode)
+    _need(filters.answer_stand_ins_on(str(w.org)) is (mode == "on"), mode)
 
 
 def _user(w: Any, actor: str) -> Any:
     return {"member": w.member, "addressee": w.lead, "viewer": w.watcher,
-            "admin": w.named_admin}[actor]
+            "admin": w.named_admin, "also_for": w.second, "stand_in": w.stand_in}[actor]
 
 
-async def _ask(w: Any, call: Any) -> tuple[str, dict[str, Any]]:
+async def _ask(w: Any, call: Any, actor: str | None = None) -> tuple[str, dict[str, Any]]:
+    """Ask the one question. SW-121f: for the actor ``also_for`` only, the
+    question names :data:`SECOND` in ``also_for``, who then watches the task."""
+    also = ACTORS["also_for"] if actor == "also_for" else None
     with _setup_step():
-        run, asked = await _ask_for(w, call, ADDRESSEE)
+        if also is not None:
+            watch(w, also)
+        run, asked = await _ask_for(w, call, ADDRESSEE, also=also)
     _need(asked.status_code == 201, asked.text)
     question = asked.json()["activity"]
     _need(question["content"].get("for") == ADDRESSEE, question)
+    _need(question["content"].get("also_for") == also, question)
     return run, question
 
 
@@ -449,12 +566,28 @@ async def _rollup_person(w: Any, call: Any, actor: str, run: str) -> bool:
     return items[0]["person"] == ACTORS[actor]
 
 
+async def _can_answer(w: Any, call: Any, actor: str, run: str) -> bool:
+    """SW-121e. ``can_answer`` of the row that the actor reads: For me, or
+    Everyone for a role holder. False when no list gives the actor the row."""
+    user = _user(w, actor)
+    with _setup_step():
+        rows = await _mine(call, user)
+    if agent_runs.holds_answer_role(user):
+        got = await call(user, "GET", "/projects/agent-questions?scope=everyone")
+        _need(got.status_code == 200, got.text)
+        rows = [*rows, *got.json()["rows"]]
+    found = {bool(r["can_answer"]) for r in rows if r["run_id"] == run}
+    _need(len(found) <= 1, found)
+    return found.pop() if found else False
+
+
 READERS = {
     "for_me": _for_me,
     "waiting_on_me": _waiting_on_me,
     "bell": _bell,
     "analytics_on_whom": _analytics_on_whom,
     "rollup_person": _rollup_person,
+    "can_answer": _can_answer,
 }
 
 
@@ -523,7 +656,7 @@ async def test_reader_cell(m, monkeypatch, mode: str, actor: str, read: str,
                            expected: Any) -> None:
     _mode(m, monkeypatch, mode)
     async with _session(m.p) as call:
-        run, _question = await _ask(m, call)
+        run, _question = await _ask(m, call, actor)
         got = await READERS[read](m, call, actor, run)
     assert got == expected, f"{actor} x {read}: got {got!r}, want {expected!r}"
 
@@ -538,7 +671,7 @@ async def test_answer_cell(m, monkeypatch, mode: str, actor: str, read: str,
             run = await _server_line(m, call)
             mine = None
         else:
-            run, _question = await _ask(m, call)
+            run, _question = await _ask(m, call, actor)
             sent = await _act(call, _user(m, actor), run, type="prompt", selected=["pg"])
             refused = actor in REFUSED[mode]
             _need(sent.status_code == (403 if refused else 201), sent.text)
@@ -573,6 +706,58 @@ async def test_answer_cell(m, monkeypatch, mode: str, actor: str, read: str,
     assert got == expected, f"{actor} x {read}: got {got!r}, want {expected!r}"
 
 
+@_DB_GATE
+@pytest.mark.parametrize("mode", MODES)
+async def test_the_reader_twin_agrees_with_answer_right(m, monkeypatch, mode: str) -> None:
+    """SW-121e. ``answer_right`` (the write side) and ``answer_right_sql`` (its
+    reader twin, through ``person_may_answer_sql``) agree for each actor, in
+    both modes. The role test is the one arm that the SQL never holds, so
+    ``role`` reads as no reason. The bell reads the role of a stand-in from
+    the database, and it must agree with the session. Only ``also_for``
+    differs there, by D249."""
+    _mode(m, monkeypatch, mode)
+    people = [a for a in ACTORS if ACTORS[a] is not None]
+    async with _session(m.p) as call:
+        run, _question = await _ask(m, call, "also_for")
+    got: dict[str, tuple[Any, Any, Any]] = {}
+    async with (tenant_engine_scope(m.p.app_url.render_as_string(hide_password=False)),
+                tenant_session(m.org) as db):
+        row = (await db.execute(text("SELECT * FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"),
+                                {"r": run})).fetchone()
+        question = await agent_runs._newest_open_question(db, run)
+        _need(row is not None and question is not None, run)
+        for actor in people:
+            user = _user(m, actor)
+            right = await agent_runs.answer_right(db, row, question, user)
+            rule = agent_runs.session_reader_rule(user)
+            reason = (await db.execute(text(
+                f"SELECT {agent_runs.answer_right_sql('r', rule=rule)}"
+                " FROM pm_agent_runs r WHERE r.id = CAST(:rid AS uuid)"),
+                {"rid": run, "me": ACTORS[actor]})).scalar()
+            bell_rule = agent_runs._bell_rule(row, "me")
+            binds = {"rid": run, "me": ACTORS[actor]}
+            if bell_rule.stand_ins:
+                binds["stand_in_ranks"] = sorted(agent_runs.STAND_IN_ROLES)
+            bell = (await db.execute(text(
+                f"SELECT {agent_runs.person_may_answer_sql('r', rule=bell_rule)}"
+                " FROM pm_agent_runs r WHERE r.id = CAST(:rid AS uuid)"), binds)).scalar()
+            got[actor] = (right, reason, bell)
+    for actor, (right, reason, bell) in got.items():
+        named = None if right in (None, "role") else right
+        twin = None if reason is None else agent_runs.ANSWER_RIGHT_OF_REASON.get(reason, reason)
+        assert twin == named, (mode, actor, right, reason)
+        if not (mode == "on" and actor == "also_for"):
+            assert bool(bell) == (named is not None), (mode, actor, right, bell)
+    # The rule of the mode, read through the twin.
+    if mode == "on":
+        assert {a: got[a][0] for a in people} == {
+            "member": None, "addressee": "addressee", "viewer": None, "admin": None,
+            "also_for": "addressee", "stand_in": "stand_in"}
+        assert got["also_for"][2] is False
+    else:
+        assert got["member"][0] == "member" and got["stand_in"][0] == "role"
+
+
 def test_every_actor_has_a_row_for_every_read() -> None:
     """A new actor or a new read must get its cells, in each mode. The server
     line reads nothing, so it has no reader cells. An actor that the route
@@ -600,7 +785,9 @@ def test_the_flag_on_mode_holds_the_rule_of_q24() -> None:
     want = {("member", "answer"): False, ("member", "state"): "awaiting",
             ("member", "wake"): False, ("admin", "state"): "awaiting",
             ("addressee", "wake"): True, ("member", "analytics_on_whom"): False,
-            ("addressee", "analytics_on_whom"): True}
+            ("addressee", "analytics_on_whom"): True,
+            # SW-121f: the second named person answers with the flag on.
+            ("also_for", "answer"): True, ("also_for", "wake"): True}
     for key, value in want.items():
         assert on[key].values[3] == value, key
     assert not [k for k, p in on.items() if p.marks], "mode on holds no gap"
@@ -611,12 +798,26 @@ def test_the_flag_on_mode_holds_the_rule_of_q24() -> None:
     for actor in ("member", "addressee"):
         assert not off[(actor, "analytics_on_whom")].marks
     assert off[("member", "analytics_on_whom")].values[3] is True
-    # SW-121e: For me, Waiting on me and the bell read as in mode "off".
-    readers_off = {(p.values[1], p.values[2]): p.values[3] for p in READER_CELLS
-                   if p.values[0] == "off"}
-    for key, value in readers_off.items():
-        if key[1] in ("for_me", "waiting_on_me", "bell"):
-            assert on[key].values[3] == value, key
+    # SW-121e (Q24d): the narrowed For me, Waiting on me and bell, and the
+    # stand-in cells of SW-121a.
+    want = {("member", "for_me"): False, ("member", "waiting_on_me"): False,
+            ("member", "bell"): False, ("stand_in", "for_me"): True,
+            ("stand_in", "waiting_on_me"): True, ("stand_in", "bell"): True,
+            ("also_for", "waiting_on_me"): True, ("also_for", "bell"): False,
+            ("stand_in", "answer"): True, ("stand_in", "wake"): True,
+            ("admin", "can_answer"): False, ("member", "can_answer"): False,
+            ("addressee", "can_answer"): True, ("stand_in", "can_answer"): True,
+            ("also_for", "can_answer"): True}
+    for key, value in want.items():
+        assert on[key].values[3] == value, key
+    # Mode "off" keeps the value of main for each changed cell.
+    main = {("member", "for_me"): True, ("member", "waiting_on_me"): True,
+            ("member", "bell"): True, ("also_for", "waiting_on_me"): False,
+            ("also_for", "bell"): False, ("stand_in", "for_me"): False,
+            ("stand_in", "waiting_on_me"): False, ("stand_in", "bell"): False,
+            ("admin", "can_answer"): True, ("member", "can_answer"): True}
+    for key, value in main.items():
+        assert off[key].values[3] == value, key
 
 
 def test_every_gap_names_a_slice_and_a_task() -> None:

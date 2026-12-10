@@ -180,6 +180,9 @@ def world(promoted, monkeypatch):  # noqa: F811
     p = promoted
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "package_host_orgs", p.org_a)
+    # STU-LAND (task 5554): org A is on STUDIO_CODE_FIRST_ORGS, so its nav claim carries the purpose
+    # (STORE-1). test_r8_off_the_code_first_flag_the_nav_claim_is_mains holds the other arm.
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", p.org_a)
     yield SimpleNamespace(p=p, a=p.org_a, b=p.org_b)
     with p.admin_engine.begin() as c:
         ids = [str(r[0]) for r in c.execute(text(
@@ -258,7 +261,9 @@ def _view(world: Any, who: str, org: str,
 
 def _expected_payload(pid: str, label: str = "Field visits") -> dict[str, Any]:
     href = f"/apps/{pid}"
-    return {"href": href, "label": label, "icon": "Boxes", "feature": "studio"}
+    # STORE-1 (task 5573): the purpose of the manifest goes in the claim as ``description``.
+    return {"href": href, "label": label, "icon": "Boxes", "feature": "studio",
+            "description": "Track install visits."}
 
 
 # ── 1. One private install, and nothing with the switch off ───────────────
@@ -293,6 +298,45 @@ def test_r8_a_publish_writes_one_private_install_and_one_nav_claim(world) -> Non
         "org": world.a, "version": 1, "kind": "private", "subject": ANA_LOW, "by": ANA_LOW,
         "ends_at": None, "state": "active"}
     assert _claims(world, row["id"]) == [("nav", f"/apps/{pid}", _expected_payload(pid), 0)]
+
+
+def test_r8_off_the_code_first_flag_the_nav_claim_is_mains(world, monkeypatch) -> None:
+    """STU-LAND (task 5554), item 2 of the verifier: org A off STUDIO_CODE_FIRST_ORGS writes main's nav
+    payload, with no description, on the real store."""
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
+
+    async def go() -> tuple[str, tuple[int, Any]]:
+        pid = await _new(world.a, ANA, _manifest(_mid()))
+        return pid, await _publish(world.a, ANA, pid)
+
+    pid, (status, got) = _run(world, go)
+    assert status == 200, got
+    [row] = _installs(world, pid)
+    payload = {k: v for k, v in _expected_payload(pid).items() if k != "description"}
+    assert _claims(world, row["id"]) == [("nav", f"/apps/{pid}", payload, 0)]
+
+
+def test_r8_off_code_first_a_save_may_not_add_samples(world, monkeypatch) -> None:
+    """STU-LAND (task 5554), item 7 of the verifier, on the real store: off STUDIO_CODE_FIRST_ORGS a create that
+    adds ``samples`` gets main's refusal of an unknown key and writes nothing. On the flag it passes."""
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
+    plain = _manifest(_mid())
+    samples = {**plain, "id": _mid(),
+               "objects": [{**plain["objects"][0], "samples": [{"site": "North gate"}]}]}
+
+    async def off() -> Any:
+        return await _call("create_package", world.a, ANA, payload=samples)
+
+    a = _run(world, off)
+    assert a[0] == 422 and a[1]["errors"] == [
+        {"path": "$.objects[0].samples", "message": "`samples` is not a v1 manifest key. Remove it."}], a
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a)
+
+    async def on() -> Any:
+        return await _call("create_package", world.a, ANA, payload={**samples, "id": _mid()})
+
+    status, got = _run(world, on)
+    assert status == 200, got
 
 
 # ── 2. A later publish moves the same install ──────────────────────────────
@@ -380,7 +424,7 @@ def test_r8_a_taken_key_is_409_with_the_detail_for_the_member_and_no_version(wor
 
 
 def test_r8_a_refused_claim_is_422_with_the_detail_and_no_version(world, monkeypatch) -> None:
-    def too_long(app_id: str, manifest: Any) -> list[store.Contribution]:
+    def too_long(app_id: str, manifest: Any, **kw: Any) -> list[store.Contribution]:
         return [store.Contribution(point="nav", key="k" * (store.MAX_KEY_BYTES + 1))]
 
     monkeypatch.setattr(studio_app, "claims_of", too_long)

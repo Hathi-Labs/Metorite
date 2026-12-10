@@ -1724,6 +1724,7 @@ def _parse_imap_raw_message(
                     mime_type=amime,
                     size_bytes=size,
                     provider_attachment_id=att_id,
+                    provider_part_id=att_id,
                 ))
             elif content_type == "text/plain" and "attachment" not in disposition:
                 payload = part.get_payload(decode=True)

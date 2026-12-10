@@ -43,22 +43,32 @@ def relay_world(monkeypatch):
         state["holder_orgs"].append(organization_id)
         return None
 
+    # B9 (MT-1e slice 2b-2b): each run-key fake asserts the run's org, so a
+    # WRONG org turns a test red, not only a missing one.
     async def _get_run_actor(_tid: str, *, organization_id) -> str | None:
+        assert organization_id == _ORG, organization_id
         return state["owner"]
 
     async def _is_active(_tid: str, *, organization_id) -> bool:
+        assert organization_id == _ORG, organization_id
         return bool(state["active"])
 
     async def _mark_active(tid: str, **kw: Any) -> None:
+        assert kw.get("organization_id") == _ORG, kw
         if kw.get("reset"):
             state["resets"].append(tid)
         state["marked"].append(kw)
 
     async def _mark_inactive(_tid: str, *, organization_id) -> None:
+        assert organization_id == _ORG, organization_id
         return None
 
     async def _subscribe(_tid: str, since_id: str = "0", *, organization_id):
+        assert organization_id == _ORG, organization_id
         yield {"type": "RUN_FINISHED"}
+
+    def _listener(_tid: str, *, organization_id: str) -> None:
+        assert organization_id == _ORG, organization_id
 
     monkeypatch.setattr(run_liveness, "_dead_run_snapshot", _no_holder)
     monkeypatch.setattr(stream_relay, "get_run_actor", _get_run_actor)
@@ -66,7 +76,7 @@ def relay_world(monkeypatch):
     monkeypatch.setattr(stream_relay, "mark_active", _mark_active)
     monkeypatch.setattr(stream_relay, "mark_inactive", _mark_inactive)
     monkeypatch.setattr(stream_relay, "subscribe_events", _subscribe)
-    monkeypatch.setattr(stream_relay, "_start_control_listener", lambda _t: None)
+    monkeypatch.setattr(stream_relay, "_start_control_listener", _listener)
     stream_relay._DETACHED_TASKS.clear()
     stream_relay._LOCAL_CONTROL_HANDLERS.clear()
     yield state

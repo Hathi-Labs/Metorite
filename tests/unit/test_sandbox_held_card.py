@@ -837,6 +837,43 @@ async def test_no_card_from_an_ask_that_ends_after_the_stop(door, monkeypatch) -
     assert door.ran == []
 
 
+async def test_watch_held_checks_the_stop_again_after_the_next_card(monkeypatch) -> None:
+    """SBX-5c2b (P3 of the review of SBX-5c1, §12.6 decision 9). A hermetic
+    pin of the check of *stop* after ``_next_card``. The ask for the next
+    card gives back a card, and *stop* is set while that ask is in flight.
+    The watcher must not show it, and it must not count its deadline: the run
+    step caps its wait on the deadlines of the cards that the watcher showed.
+    The test beside it, ``test_no_card_from_an_ask_that_ends_after_the_stop``,
+    runs the same case through the real door.
+
+    Mutation: drop ``or stop.is_set()`` after ``_next_card`` in
+    ``watch_held`` -> ``_show`` runs and this test is red."""
+    stop = asyncio.Event()
+    shown: list[str] = []
+    asks: list[str] = []
+
+    async def next_card(run_id: str, member: str) -> Any:
+        asks.append(run_id)
+        stop.set()
+        return {"card_id": "card-1", "seconds_left": 120}
+
+    async def show(card: dict[str, Any], thread_id: str, member: str, report: Any) -> bool:
+        shown.append(str(card["card_id"]))
+        return True
+
+    async def no_results(run_id: str, member: str, report: Any) -> None:
+        return None
+
+    monkeypatch.setattr(sandbox_held, "_member", lambda: "member@a.example")
+    monkeypatch.setattr(sandbox_held, "_next_card", next_card)
+    monkeypatch.setattr(sandbox_held, "_show", show)
+    monkeypatch.setattr(sandbox_held, "_deliver_results", no_results)
+    report = await asyncio.wait_for(
+        sandbox_held.watch_held(RUN, THREAD, stop=stop, poll_s=0.01), timeout=10)
+    assert asks == [RUN], "the watcher asked for the card"
+    assert shown == [] and report.shown == 0 and report.last_deadline == 0.0
+
+
 # ── 22. A late answer runs nothing ──────────────────────────────────────────
 
 

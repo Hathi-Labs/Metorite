@@ -18,6 +18,19 @@ mail goes out.
   ``test_r8_a_strangers_invite_is_stored_as_new_and_stays_off_the_grid``.
 * M4. ``entries.py``: drop the organizer from ``_invite_of``.
   ``test_r8_a_strangers_copy_neither_hides_nor_cancels_a_real_invite``.
+* M5. ``entries.py``: drop ``_NOT_TWIN_INVITE`` from the read (CE-16k).
+  ``test_r8_the_organizer_and_a_known_colleague_give_one_row``.
+* M6. ``entries.py``: drop ``trusted_invite`` from ``_twin_of``.
+  ``test_r8_a_waiting_or_untrusted_row_never_hides_a_row_on_the_grid``.
+* M7. ``entries.py``: let a waiting row of "New invites" hide a twin.
+  ``test_r8_a_waiting_or_untrusted_row_never_hides_a_row_on_the_grid``.
+* M8. ``entries.py``: drop the ``pass`` key of ``_twin_rank``.
+  ``test_r8_a_checked_sender_and_a_higher_sequence_rank_first``.
+* M9. ``invite_reply.py``: drop ``_NOT_TWIN_INVITE`` from ``_ANSWERABLE_SQL``.
+  ``test_r8_a_hidden_twin_is_not_answerable_and_takes_the_answer``.
+* M10. ``entries.py``: drop the organizer from ``_twin_of``, or
+  ``invite_reply.py``: drop it from ``_STORE_SQL``.
+  ``test_r8_a_meeting_of_another_organizer_with_the_uid_hides_nothing``.
 """
 # ruff: noqa: F811 - pytest takes the imported fixtures by name.
 from __future__ import annotations
@@ -356,7 +369,7 @@ async def test_r8_a_series_cancel_takes_a_date_with_a_higher_number(mail) -> Non
 @_DB_GATE
 async def test_r8_a_cancel_with_no_time_strikes_the_entry(mail) -> None:
     bare = ics(method="CANCEL", seq=1, start="", end="")
-    assert await _apply(mail, bare) == "skipped"
+    assert await _apply(mail, bare) == "unmatched"
     await _apply(mail, ics())
     assert await _apply(mail, bare) == "cancelled"
     assert [r.status for r in _stored(mail)] == ["cancelled"]
@@ -581,3 +594,189 @@ async def test_r8_another_org_sees_nothing(mail) -> None:
     assert await _read(mail, ANA) == []
     assert await _read(mail, ZED) == []
     assert len(await _read(mail, ZED, org=mail.other)) == 1
+
+
+# ── CE-16k: one meeting from two senders (task 5806) ───────────────────────
+
+
+def _age_cancel(w: Any, sender: str) -> None:
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET cancelled_at = now() - interval '25 hours' "
+                       "WHERE owner_email = :m AND invite_sender = :s AND status = 'cancelled'"),
+                  {"m": ANA, "s": sender})
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+@pytest.mark.parametrize("organizer_first", [True, False])
+async def test_r8_the_organizer_and_a_known_colleague_give_one_row(mail, organizer_first) -> None:
+    order = [HOST, BOB] if organizer_first else [BOB, HOST]
+    for sender in order:
+        assert await _apply(mail, ics(), sender=sender) == "added"
+    rows = _stored(mail)
+    assert sorted(r.invite_sender for r in rows) == sorted([HOST, BOB])
+    assert {r.invite_list for r in rows} == {"grid"}
+    organizer = next(r for r in rows if r.invite_sender == HOST)
+    [seen] = await _read(mail, ANA)
+    assert seen["id"] == str(organizer.id)
+    # A cancel from the organizer strikes the row that shows. After its day,
+    # the live copy of the colleague does not come back.
+    assert await _apply(mail, ics(method="CANCEL", seq=1)) == "cancelled"
+    assert [r["status"] for r in await _read(mail, ANA)] == ["cancelled"]
+    _age_cancel(mail, HOST)
+    assert await _read(mail, ANA) == []
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_stranger_or_a_failed_sender_never_hides_a_twin(mail) -> None:
+    # The stranger mails first, with the highest SEQUENCE, and names the host.
+    fake = ics(seq=2**31 - 1, title="Fake")
+    assert await _apply(mail, fake, sender=STRANGER) == "added"
+    with mail.p.admin_engine.begin() as c:  # Ana adds it from "New invites"
+        c.execute(text("UPDATE calendar_entries SET member_choice = 'added' "
+                       "WHERE owner_email = :m AND invite_sender = :s"),
+                  {"m": ANA, "s": STRANGER})
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Fake"]
+    await _apply(mail, ics(title="Colleague"), sender=BOB)
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Colleague"]
+    await _apply(mail, ics(title="Real"))
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Real"]
+    # The organizer's mail failed its sender check: it hides nothing, and the
+    # colleague's copy shows.
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET sender_auth = 'fail' "
+                       "WHERE owner_email = :m AND invite_sender = :s"), {"m": ANA, "s": HOST})
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Colleague"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_checked_sender_and_a_higher_sequence_rank_first(mail) -> None:
+    await _apply(mail, ics(title="Bob"), sender=BOB)
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO email_contacts (account_id, email, source, organization_id) "
+            "VALUES (CAST(:a AS uuid), 'pa@example.test', 'user', CAST(:o AS uuid))"),
+            {"a": mail.boxes["ana"], "o": mail.org})
+    await _apply(mail, ics(title="Assistant", seq=0), sender="pa@example.test")
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET sender_auth = 'pass' "
+                       "WHERE owner_email = :m AND invite_sender = 'pa@example.test'"),
+                  {"m": ANA})
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Assistant"]
+    await _apply(mail, ics(title="Bob v2", seq=4), sender=BOB)
+    # A checked sender ranks before a higher SEQUENCE.
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Assistant"]
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET sender_auth = 'pass' "
+                       "WHERE owner_email = :m AND invite_sender = :b"), {"m": ANA, "b": BOB})
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Bob v2"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_two_members_each_see_their_own_twin_free_row(mail) -> None:
+    with mail.p.admin_engine.begin() as c:
+        mail.boxes["bob"] = str(c.execute(text(
+            "INSERT INTO email_accounts (user_id, provider, email_address, "
+            "credentials_encrypted, organization_id) VALUES (:u, 'gmail', :u, 'x', "
+            "CAST(:o AS uuid)) RETURNING id"), {"u": BOB, "o": mail.org}).scalar_one())
+        c.execute(text(
+            "INSERT INTO email_contacts (account_id, email, source, organization_id) "
+            "VALUES (CAST(:a AS uuid), :e, 'user', CAST(:o AS uuid))"),
+            {"a": mail.boxes["bob"], "e": HOST, "o": mail.org})
+    await _apply(mail, ics(extra=f"ATTENDEE:mailto:{BOB}"))
+    await _apply(mail, ics(extra=f"ATTENDEE:mailto:{BOB}"), sender=BOB)
+    await _apply(mail, ics(to=BOB, extra=f"ATTENDEE:mailto:{ANA}"), box="bob")
+    [ana] = await _read(mail, ANA)
+    [bob] = await _read(mail, BOB)
+    assert ana["id"] != bob["id"] and ana["is_mine"] and bob["is_mine"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_hidden_twin_is_not_answerable_and_takes_the_answer(mail) -> None:
+    from acb_common.db import tenant_session
+    from gateway.routes.tasks import invite_reply
+
+    await _apply(mail, ics())
+    await _apply(mail, ics(), sender=BOB)
+    rows = _stored(mail)
+    shown = next(r for r in rows if r.invite_sender == HOST)
+    twin = next(r for r in rows if r.invite_sender == BOB)
+    who = {"org": mail.org, "me": ANA}
+    async with tenant_engine_scope(_dsn(mail.p)), tenant_session(mail.org) as db:
+        assert (await db.execute(text(invite_reply._ANSWERABLE_SQL),
+                                 who | {"entry": str(twin.id)})).first() is None
+        assert (await db.execute(text(invite_reply._ANSWERABLE_SQL),
+                                 who | {"entry": str(shown.id)})).first() is not None
+        await db.execute(text(invite_reply._STORE_SQL), who | {
+            "entry": str(shown.id), "answer": "accepted", "sequence": 0})
+    with mail.p.admin_engine.connect() as c:
+        got = dict(c.execute(text(
+            "SELECT entry_id::text, rsvp FROM calendar_entry_attendees "
+            "WHERE member_email = :m"), {"m": ANA}).fetchall())
+    assert got == {str(shown.id): "accepted", str(twin.id): "accepted"}
+    # The organizer row goes; the twin shows again with the answer.
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM calendar_entries WHERE id = :i"), {"i": shown.id})
+    [seen] = await _read(mail, ANA)
+    assert (seen["id"], seen["my_rsvp"]) == (str(twin.id), "accepted")
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_waiting_or_untrusted_row_never_hides_a_row_on_the_grid(mail) -> None:
+    def add(sender: str, uid: str) -> None:
+        with mail.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE calendar_entries SET member_choice = 'added' "
+                           "WHERE owner_email = :m AND invite_sender = :s AND ical_uid = :u"),
+                      {"m": ANA, "s": sender, "u": uid})
+
+    # A stranger organizes. Their own mail waits in "New invites", and Ana adds
+    # the forward of her colleague. The waiting mail of the organizer ranks
+    # first, and it still hides nothing.
+    meet = ics(uid="s@x.test", host=STRANGER, title="Colleague")
+    assert await _apply(mail, meet, sender=STRANGER) == "added"
+    assert await _apply(mail, meet, sender=BOB) == "added"
+    assert {r.invite_list for r in _stored(mail)} == {"new"}
+    add(BOB, "s@x.test")
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Colleague"]
+    # Two strangers mail one meeting, and Ana adds both. Neither is trusted,
+    # so neither hides the other, whatever its SEQUENCE.
+    await _apply(mail, ics(uid="t@x.test", seq=9, title="One"), sender=STRANGER)
+    await _apply(mail, ics(uid="t@x.test", title="Two"), sender="other@spam.test")
+    add(STRANGER, "t@x.test")
+    add("other@spam.test", "t@x.test")
+    assert sorted(r["title"] for r in await _read(mail, ANA)) == ["Colleague", "One", "Two"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_meeting_of_another_organizer_with_the_uid_hides_nothing(mail) -> None:
+    """Review P1: a known person who learned the UID mails their own meeting
+    with it, a higher SEQUENCE and a checked sender. It is another meeting."""
+    from acb_common.db import tenant_session
+    from gateway.routes.tasks import invite_reply
+
+    await _apply(mail, ics(title="Real"))
+    other = ics(seq=9, host=BOB, title="Other", start="DTSTART:20261120T150000Z",
+                end="DTEND:20261120T160000Z")
+    assert await _apply(mail, other, sender=BOB) == "added"
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET sender_auth = 'pass' "
+                       "WHERE owner_email = :m AND invite_sender = :b"), {"m": ANA, "b": BOB})
+    assert sorted(r["title"] for r in await _read(mail, ANA)) == ["Other", "Real"]
+    rows = {r.title: r for r in _stored(mail)}
+    who = {"org": mail.org, "me": ANA}
+    async with tenant_engine_scope(_dsn(mail.p)), tenant_session(mail.org) as db:
+        assert (await db.execute(text(invite_reply._ANSWERABLE_SQL),
+                                 who | {"entry": str(rows["Real"].id)})).first() is not None
+        await db.execute(text(invite_reply._STORE_SQL), who | {
+            "entry": str(rows["Other"].id), "answer": "declined", "sequence": 9})
+    with mail.p.admin_engine.connect() as c:
+        got = dict(c.execute(text(
+            "SELECT entry_id::text, rsvp FROM calendar_entry_attendees "
+            "WHERE member_email = :m"), {"m": ANA}).fetchall())
+    assert got == {str(rows["Real"].id): "needs_action", str(rows["Other"].id): "declined"}

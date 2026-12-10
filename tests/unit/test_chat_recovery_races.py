@@ -40,6 +40,8 @@ run_liveness = pytest.importorskip("orchestrator.run_liveness")
 
 #: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
 #: It is the org of ``_record``, so the sweep and a route name the same org.
+#: Since slice 2b-2b (task 4923) the keys are ``cc:<org>:active`` and
+#: ``cc:<org>:recover``, so the TTL rule of the fake keys on that org.
 _KEY_ORG = _ORG
 
 
@@ -64,7 +66,7 @@ class _TtlRedis(_FakeRedis):
 
     async def set(self, key, value, ex=None, xx=False, nx=False, **kw):
         ok = await super().set(key, value, ex=ex, xx=xx, nx=nx, **kw)
-        if ok and ex is not None and key.startswith("cc:recover:"):
+        if ok and ex is not None and key.startswith(f"cc:{_KEY_ORG}:recover:"):
             self.deadline[key] = time.monotonic() + ex
         elif ok:
             self.deadline.pop(key, None)
@@ -72,7 +74,7 @@ class _TtlRedis(_FakeRedis):
 
     async def expire(self, key, seconds, *_a, **_kw):
         self._purge()
-        if key in self.store and key.startswith("cc:recover:"):
+        if key in self.store and key.startswith(f"cc:{_KEY_ORG}:recover:"):
             self.deadline[key] = time.monotonic() + seconds
         return key in self.store
 
@@ -147,9 +149,9 @@ def test_a_late_claimant_never_closes_the_new_run(liveness, no_persist, monkeypa
     won, late = _run(_go())
     assert won.route is Route.ENGAGE and won.reason == "dead_run_recovered"
     assert late.route is Route.STEER, "the late claimant joins the new run"
-    assert liveness.store.get(f"cc:active:{tid}") == "1", "the new run is still live"
+    assert liveness.store.get(f"cc:{_KEY_ORG}:active:{tid}") == "1", "the new run is still live"
     assert no_persist == [f"asst-{tid}"], "the dead run was closed once"
-    assert f"cc:recover:{tid}" not in liveness.store, "the late claim was released"
+    assert f"cc:{_KEY_ORG}:recover:{tid}" not in liveness.store, "the late claim was released"
 
 
 def test_the_sweep_never_closes_a_run_a_request_just_started(
@@ -174,7 +176,7 @@ def test_the_sweep_never_closes_a_run_a_request_just_started(
 
     closed = _run(_go())
     assert closed == []
-    assert liveness.store.get(f"cc:active:{tid}") == "1"
+    assert liveness.store.get(f"cc:{_KEY_ORG}:active:{tid}") == "1"
     assert no_persist == [f"asst-{tid}"]
 
 
@@ -219,7 +221,7 @@ def test_a_slow_fold_keeps_its_claim(liveness, monkeypatch):
     rec = _run(_go())
     assert rec is not None and rec["messageId"] == f"asst-{tid}"
     assert rival_got == [], "a second claimant got in while the fold ran"
-    assert f"cc:recover:{tid}" not in liveness.store
+    assert f"cc:{_KEY_ORG}:recover:{tid}" not in liveness.store
     assert run_liveness._KEEPERS == {}
 
 

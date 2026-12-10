@@ -1661,6 +1661,10 @@ def answer_changeable_sql(r: str, p: str) -> str:
 #: the person the question is for, in lower case. ``agent_runs.ASK_FOR_KEY``
 #: is this name, and only ``agent_runs.ask_for_of`` fills it.
 ASK_FOR_KEY = "for"
+#: SW-121f (task 5042, Q24g choice (d), amends D239.1). The key of ``content``
+#: of an elicitation that holds a second named person, in lower case, beside
+#: ``for``. Only ``agent_runs.also_for_of`` fills it, and only with ``for``.
+ALSO_FOR_KEY = "also_for"
 
 #: Task 5284 (migration 640). The type of the activity that a person writes
 #: when they take a question that names nobody ("Send to me"). Its
@@ -1697,7 +1701,7 @@ def addressee_sql(question: str) -> str:
     )
 
 
-def ask_for_is_sql(question: str, who: str) -> str:
+def ask_for_is_sql(question: str, who: str, *, also_for: bool = False) -> str:
     """SW-120. The ONE text of "the question alias *question* is for *who*".
     *who* is an SQL expression of an address in lower case. ``ask_for_of``
     writes the address in lower case, and the test folds it again.
@@ -1706,8 +1710,20 @@ def ask_for_is_sql(question: str, who: str) -> str:
     :func:`live_answer_sql` (whose answer is the run's answer) both read it,
     so the two rules cannot drift. Task 5284: it reads
     :func:`addressee_sql`, so a person who took the question counts.
+
+    SW-121f (task 5042). With *also_for* true, the second named person
+    (``content.also_for``) counts too. Only ``why`` of For me passes it
+    (``agent_runs.question_reason_sql``). The answer set, the bell and the
+    live answer keep the default, so with ``AGENT_ANSWER_ADDRESSEE_ORGS`` off
+    nobody gets a right from ``also_for``. With the flag on,
+    ``agent_runs.answer_right`` gives that right, and the stamp ``addressee``
+    makes the answer live (:func:`answerer_sql`).
     """
-    return f"{addressee_sql(question)} = {who}"
+    named = f"{addressee_sql(question)} = {who}"
+    if not also_for:
+        return named
+    second = f"lower(nullif({question}.content ->> '{ALSO_FOR_KEY}', '')) = {who}"
+    return f"({named} OR {second})"
 
 
 #: SW-121 (``agent_coordination.md`` §5.13.8, item 2 of "The one answerer
@@ -1975,7 +1991,7 @@ def agent_notices_allowed(organization_id: str | None) -> bool:
     Default OFF (WS-MCP SW-64, ``agent_coordination.md`` §3.11.1).
 
     The one reader of the flag. Off, ``POST /projects/agent-runs/{id}/notices``
-    answers 404, and no answer carries ``notices`` or ``unread_notices``
+    and ``POST /projects/agent-notices`` (EOS-3) answer 404, and no answer carries ``notices`` or ``unread_notices``
     (``agent_notices.py``). The org comes from the session, never from request
     input (R5). It reads ``get_settings()`` on each call, so a flag reload
     applies a change with no restart.
@@ -2257,7 +2273,7 @@ def _pull_request_exists(condition: str) -> str:
     )
 
 
-def agent_focus_clause(focus: str) -> str:
+def agent_focus_clause(focus: str, *, stand_in_role: bool = False) -> str:
     """The WHERE predicate of one agent-strip focus, over the task alias ``t``.
 
     ⚠️ **ONE text for the strip and the list.** ``agent_summary`` counts the
@@ -2287,6 +2303,11 @@ def agent_focus_clause(focus: str) -> str:
     While ``agent_runs_enabled`` is off the three run foci keep nothing, as
     the cards show no pill. The two pull request foci do not read the flag.
     An unknown focus is a ``ValueError``: the route turns it into a 422.
+
+    SW-121e (Q24d). ``waiting`` reads ``person_may_answer_sql`` under the
+    ``agent_runs.ReaderRule`` of the bound tenant. *stand_in_role* is the
+    answer of ``agent_runs.holds_stand_in_role`` for the caller's session.
+    With ``AGENT_ANSWER_ADDRESSEE_ORGS`` off, the text is the one of ``main``.
     """
     if focus == "free":
         return unheld_clause()
@@ -2308,15 +2329,18 @@ def agent_focus_clause(focus: str) -> str:
             from gateway.routes.projects.agent_runs import (
                 listed_question_sql,
                 person_may_answer_sql,
+                reader_rule,
             )
 
             # The pill row names its run `run_id`. A task has one open run at
             # most (`pm_agent_runs_one_open_per_task`), so the awaiting run of
             # the task is the run of the pill. AP-16 reads the run id for the
             # person that the open question is for.
+            rule = reader_rule(current_tenant(),
+                               stand_in_role="TRUE" if stand_in_role else "FALSE")
             return _state_exists(
                 "s.state = 'awaiting' AND "
-                f"{person_may_answer_sql('s', me=AGENT_FOCUS_ME, run_id='s.run_id')}"
+                f"{person_may_answer_sql('s', me=AGENT_FOCUS_ME, run_id='s.run_id', rule=rule)}"
                 " AND EXISTS (SELECT 1 FROM pm_agent_runs qr"
                 " WHERE qr.task_id = s.task_id AND qr.task_id IS NOT NULL"
                 f" AND qr.status = 'awaiting'"
@@ -2341,7 +2365,7 @@ def agent_focus_clause(focus: str) -> str:
 
 
 def agent_filter_clauses(
-    agent_focus: str | None, agent_worked: bool, me: str,
+    agent_focus: str | None, agent_worked: bool, me: str, *, stand_in_role: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
     """The WHERE pieces and bind params of the two agent filters (task #986).
 
@@ -2349,6 +2373,8 @@ def agent_filter_clauses(
     the rows that the board shows. An unknown focus is a **422** that lists the
     allowed values. *me* is the SESSION's member (``actor(user)``), never a
     name from the request (R11). Neither filter is in a saved view.
+    *stand_in_role* is ``agent_runs.holds_stand_in_role`` of the same session
+    (SW-121e).
     """
     clauses: list[str] = []
     params: dict[str, Any] = {}
@@ -2359,7 +2385,7 @@ def agent_filter_clauses(
                 detail=(f"Unknown agent focus '{agent_focus}'."
                         f" One of: {list(AGENT_FOCI + HOLD_FOCI)}."),
             )
-        clauses.append(agent_focus_clause(agent_focus))
+        clauses.append(agent_focus_clause(agent_focus, stand_in_role=stand_in_role))
         params[AGENT_FOCUS_ME] = me.strip().lower()
     if agent_worked:
         from gateway.routes.projects.agent_worked import agent_worked_sql

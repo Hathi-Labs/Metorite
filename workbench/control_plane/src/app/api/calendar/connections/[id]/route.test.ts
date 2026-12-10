@@ -83,10 +83,23 @@ describe("PATCH /api/calendar/connections/[id]", () => {
     for (const bad of [
       '{"push_tasks":true,"x":1}', '{"push_tasks":"true"}', '{"push_tasks":1}', '{"push_tasks":null}',
       "{}", "[]", "null", "not json", "", `{"push_tasks":true,"pad":"${"a".repeat(300)}"}`,
+      `{"calendars":[{"id":"${"a".repeat(17000)}","on":true}]}`,
+      '{"calendars":[]}', '{"calendars":{}}', '{"calendars":[{"id":"a"}]}', '{"calendars":[{"id":"a","on":"no"}]}',
+      '{"calendars":[{"id":"","on":true}]}', '{"calendars":[{"id":"a","on":true,"x":1}]}', '{"calendars":["a"]}',
+      `{"calendars":[{"id":"${"a".repeat(1025)}","on":true}]}`,
     ]) {
       expect((await patch(ID, bad)).status, bad.slice(0, 40)).toBe(400);
     }
     expect(seam.calls).toEqual([]);
+  });
+
+  it("CE-10e: forwards the tick list, alone or with the switch", async () => {
+    const ticks = '{"calendars":[{"id":"team1@group.calendar.google.com","on":false}]}';
+    expect((await patch(ID, ticks)).status).toBe(200);
+    expect(seam.calls.at(-1)?.init?.body).toBe(ticks);
+    const both = '{"push_tasks":true,"calendars":[{"id":"AAMkAD=","on":true}]}';
+    expect((await patch(ID, both)).status).toBe(200);
+    expect(seam.calls.at(-1)?.init?.body).toBe(both);
   });
 
   it("refuses a bad id and a request from another site", async () => {

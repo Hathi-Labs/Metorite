@@ -3,10 +3,10 @@
  *
  * Interaction: the member opens an app. The Files pane is on the left, the middle shows the App, and
  * Mira is in the shell's dock on the right. A click on a file opens it as a tab after App. Close on a
- * file tab gives the App back. A click on the Files branch opens the Files tab, with Add file and
- * Clear all, so a draft with no files can get its first one. The tabs follow the file actions: a new
- * file opens its tab, a rename keeps the tab in its place, and a delete closes it. Ctrl+B (Cmd+B on a Mac) or the rail button folds the Files pane, and
- * the browser keeps that fold for this member. A Problems line shows only when a problem exists.
+ * file tab gives the App back. "Add file" in the Files pane opens the Files tab, so a draft with no
+ * files can get its first one. The tabs follow the file actions: a new file opens its tab, a rename
+ * keeps the tab in its place, and a delete closes it. Ctrl+B (Cmd+B on a Mac) or the rail button
+ * folds the Files pane, and the browser keeps that fold for this member.
  *
  * Pure, with the storage and the key passed in, so a test reads each rule with no DOM. The page and
  * `useIdeFoldKey.ts` are the two callers.
@@ -20,6 +20,8 @@ export const APP_TAB = "app";
 /** The id of the Files tab: the file actions with no file open. No file tab can take this id. */
 export const FILES_VIEW = "files";
 const FILE_PREFIX = "file:";
+/** STU-CF-R2: the id of the app.json tab, the manifest of the draft as JSON. */
+export const JSON_TAB = "json";
 /** ONE-4: a form tab id is `form:<kind>:<name>`, such as `form:object:stations`. */
 const FORM_PREFIX = "form:";
 
@@ -33,6 +35,8 @@ export interface IdeTabs {
   filesView?: boolean;
   forms?: string[];
   code?: string[];
+  /** STU-CF-R2: the app.json tab is open. */
+  json?: boolean;
 }
 
 export interface IdeTabDef {
@@ -76,8 +80,9 @@ export function setFormSide(s: IdeTabs, p: FormPart, side: FormSide): IdeTabs {
 
 /** The tabs with no Files branch: the file tabs and the Files tab go, and the form tabs stay. */
 export function dropFiles(s: IdeTabs): IdeTabs {
-  if (s.files.length === 0 && !s.filesView && (s.active === APP_TAB || tabForm(s.active) !== null)) return s;
-  return { ...s, files: [], filesView: false, active: tabForm(s.active) !== null ? s.active : APP_TAB };
+  const stays = s.active === APP_TAB || s.active === JSON_TAB || tabForm(s.active) !== null;
+  if (s.files.length === 0 && !s.filesView && stays) return s;
+  return { ...s, files: [], filesView: false, active: stays ? s.active : APP_TAB };
 }
 
 /** Close the form tabs of the parts that the draft no longer holds, such as after a delete or a reload. */
@@ -95,6 +100,11 @@ export function openFile(s: IdeTabs, path: string): IdeTabs {
   return { ...s, files, active: fileTabId(path) };
 }
 
+/** Open the app.json tab, or bring it to the front. */
+export function openJson(s: IdeTabs): IdeTabs {
+  return { ...s, json: true, active: JSON_TAB };
+}
+
 /** Open the Files tab, or bring it to the front. */
 export function openFilesView(s: IdeTabs): IdeTabs {
   return { ...s, filesView: true, active: FILES_VIEW };
@@ -103,6 +113,7 @@ export function openFilesView(s: IdeTabs): IdeTabs {
 /** Close a tab: the Files tab or a file tab. The App comes to the front when the closed tab was in front. */
 export function closeTab(s: IdeTabs, id: string): IdeTabs {
   if (id === FILES_VIEW) return { ...s, filesView: false, active: s.active === FILES_VIEW ? APP_TAB : s.active };
+  if (id === JSON_TAB) return { ...s, json: false, active: s.active === JSON_TAB ? APP_TAB : s.active };
   const part = tabForm(id);
   if (part !== null) {
     const key = partKey(part);
@@ -122,7 +133,8 @@ export function closeFile(s: IdeTabs, path: string): IdeTabs {
 export function showTab(s: IdeTabs, id: string): IdeTabs {
   const f = tabFile(id);
   const part = tabForm(id);
-  const known = id === APP_TAB || (id === FILES_VIEW && s.filesView === true) || (f !== null && s.files.includes(f))
+  const known = id === APP_TAB || (id === FILES_VIEW && s.filesView === true) || (id === JSON_TAB && s.json === true)
+    || (f !== null && s.files.includes(f))
     || (part !== null && (s.forms ?? []).includes(partKey(part)));
   return { ...s, active: known ? id : APP_TAB };
 }
@@ -162,6 +174,7 @@ export function tabList(s: IdeTabs): IdeTabDef[] {
   return [
     { id: APP_TAB, label: "App", icon: "Eye" },
     ...(s.filesView ? [{ id: FILES_VIEW, label: "Files", icon: "FolderOpen" }] : []),
+    ...(s.json ? [{ id: JSON_TAB, label: "app.json", icon: "Braces" }] : []),
     ...(s.forms ?? []).flatMap((k) => {
       const p = partOfKey(k);
       return p ? [{ id: formTabId(p), label: p.name, icon: FORM_ICON[p.kind] }] : [];
@@ -170,60 +183,16 @@ export function tabList(s: IdeTabs): IdeTabDef[] {
   ];
 }
 
-/** The Problems line shows only when a problem exists. */
-export const problemsLineShown = (count: number): boolean => count > 0;
-
-/** The Problems line words. */
-export const problemsLineText = (count: number): string => (count === 1 ? "1 problem" : `${count} problems`);
-
-// ── The phone: a two-view switch, Chat and App (ONE-1b) ──
-
-/** The two views of the phone IDE. Chat is the shell's full sheet, and the IDE mounts no panel for it. */
-export type PhoneView = "chat" | "app";
-
-/** The switch. `sheetSeen` is true once the sheet was on screen, so a sheet that is not open yet is not a close. */
-export interface PhoneIde {
-  view: PhoneView;
-  sheetSeen: boolean;
-}
-
-/** The first view is Chat, as in the Workshop. */
-export const initialPhone = (): PhoneIde => ({ view: "chat", sheetSeen: false });
+// ── The phone: two views, App and Files (STU-CF-R2) ──
 
 /**
- * The first view from the sheet of that moment. A sheet on the strip gives the App. A closed sheet
- * opens in full, so it gives Chat, and so does a sheet that is full already.
+ * The two views of the phone IDE. The tabs are in the phone bar of the shell (`lib/shell/phoneBar.ts`),
+ * and Mira is the shell's own tab of that bar, so the IDE mounts no chat and no second bar.
  */
-export const phoneStart = (sheet: { open: boolean; mode: string }): PhoneIde =>
-  sheet.open && sheet.mode !== "full" ? { view: "app", sheetSeen: false } : initialPhone();
+export type PhoneView = "app" | "files";
 
-export const PHONE_VIEWS = [
-  { id: "chat", label: "Chat", icon: "MessageSquare" },
-  { id: "app", label: "App", icon: "PanelsTopLeft" },
-];
-
-/** The switch to one view. An unknown id keeps the state. */
-export function setPhoneView(s: PhoneIde, id: string): PhoneIde {
-  return id === "chat" || id === "app" ? { ...s, view: id } : s;
-}
-
-/** A file pick or an Explorer pick shows the App. */
-export const phonePick = (s: PhoneIde): PhoneIde => (s.view === "app" ? s : { ...s, view: "app" });
-
-/**
- * Follow the shell sheet. `shown` is true while the sheet is open in its full form. A sheet that
- * the member closed or dropped to the strip, with Chat in front, gives the App back.
- */
-export function followSheet(s: PhoneIde, shown: boolean): PhoneIde {
-  if (shown) return s.sheetSeen ? s : { ...s, sheetSeen: true };
-  if (!s.sheetSeen) return s;
-  return { view: s.view === "chat" ? "app" : s.view, sheetSeen: false };
-}
-
-/** The sub-tabs of the App view: the Explorer and the editor always, Problems only with a problem. */
-export function phoneAppTabs<T extends { id: string }>(tabs: readonly T[], problemCount: number): T[] {
-  return tabs.filter((t) => t.id !== "problems" || problemsLineShown(problemCount));
-}
+// The phone bar owns the two events. The listener of `OneShell.tsx` answers them.
+export { STUDIO_IDE_APP_EVENT as PHONE_APP_EVENT, STUDIO_IDE_FILES_EVENT as PHONE_FILES_EVENT } from "@/lib/shell/phoneBar";
 
 // ── The Files fold, kept per member ──
 

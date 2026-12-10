@@ -30,7 +30,8 @@ const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.met
 /** The gated sites of each mark, per file. A dropped site goes red. */
 const SITES: Record<string, Record<string, number>> = {
   "./page.tsx": { "data-design-refresh": 1 },
-  "./CalendarView.tsx": { "data-rf-cal-date": 1, "data-rf-cal-modes": 1, "data-rf-cal-mode": 1 },
+  "./CalendarView.tsx": { "data-rf-cal-date": 1, "data-rf-cal-modes": 1, "data-rf-cal-mode": 1, "data-rf-cal-warn": 2 },
+  "./components/StartupRitual.tsx": { "data-rf-cal-warn": 1 },
   "./components/TimeGrid.tsx": {
     "data-rf-cal-day": 1,
     "data-rf-cal-hours": 1,
@@ -161,5 +162,12 @@ describe("the Calendar page refresh (AROH-8 stage 8c)", () => {
     // A dropped rule goes red. Each one drew under 12 px at compact density.
     const css = calendarBlock();
     expect(css).toContain(`[role="button"] .text-\\[10px\\] {\n  font-size: max(12px, 0.75rem);`);
+  });
+
+  it("puts the warning buttons in the heading ink and floors the ritual one (task 5452)", () => {
+    // `text-warning` on `bg-warning/20` read 3.59 to 3.94 : 1 in light.
+    const css = calendarBlock();
+    expect(css).toContain(`[data-design-refresh="calendar"] [data-rf-cal-warn] {\n  color: var(--rf-ink);`);
+    expect(css).toContain(`[data-rf-cal-warn="sheet"] {\n  font-size: max(12px, 0.75rem);`);
   });
 });

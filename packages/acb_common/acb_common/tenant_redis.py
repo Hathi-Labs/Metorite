@@ -91,7 +91,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any
@@ -749,9 +749,19 @@ class TenantRedis:
         return await self._client.publish(self._raw(channel), message)
 
     async def subscribe(self, *channels: TenantKey) -> Any:
-        """Return a redis-py pubsub already subscribed to tenant-scoped channels."""
+        """Return a redis-py pubsub already subscribed to tenant-scoped channels.
+
+        When the subscribe raises, the pubsub is closed before the error goes
+        on, so the connection that it took goes back to the pool (MT-1e slice
+        2b-2b: the caller never gets a handle to close)."""
         pubsub = self._client.pubsub()
-        await pubsub.subscribe(*(self._raw(c) for c in channels))
+        try:
+            await pubsub.subscribe(*(self._raw(c) for c in channels))
+        except BaseException:
+            # The first error is the one to raise.
+            with suppress(Exception):
+                await pubsub.aclose()
+            raise
         return pubsub
 
     # -- scan ---------------------------------------------------------------
@@ -819,6 +829,13 @@ class TenantPipeline:
 
     def incr(self, k: TenantKey, amount: int = 1) -> TenantPipeline:
         self._pipe.incr(TenantRedis._raw(k), amount)
+        return self
+
+    def xadd(self, k: TenantKey, fields: Mapping[str, Any], **kwargs: Any) -> TenantPipeline:
+        """``XADD`` in the pipeline (MT-1e slice 2b-2b). ``stream_relay.push_event``
+        sends the XADD, the stream EXPIRE and the ACTIVE SET of a run in one
+        round trip."""
+        self._pipe.xadd(TenantRedis._raw(k), fields, **kwargs)
         return self
 
     def expireat(self, k: TenantKey, when: int) -> TenantPipeline:

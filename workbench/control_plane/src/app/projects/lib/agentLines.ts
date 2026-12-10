@@ -271,6 +271,21 @@ export function closeRuns(
   return n;
 }
 
+/** AMR-26: the places where a level run of one group crosses an upright run of another group. */
+export function crossingCount(runs: readonly Run[]): number {
+  const level = runs.filter((r) => Math.abs(r.a.y - r.b.y) < 0.01);
+  const upright = runs.filter((r) => Math.abs(r.a.x - r.b.x) < 0.01 && Math.abs(r.a.y - r.b.y) >= 0.01);
+  const at = new Set<string>();
+  for (const p of level) {
+    const [x0, x1] = [Math.min(p.a.x, p.b.x), Math.max(p.a.x, p.b.x)];
+    for (const q of upright) {
+      if (p.group === q.group || q.a.x <= x0 + EPS || q.a.x >= x1 - EPS) continue;
+      if (p.a.y > Math.min(q.a.y, q.b.y) + EPS && p.a.y < Math.max(q.a.y, q.b.y) - EPS) at.add(`${q.a.x},${p.a.y}`);
+    }
+  }
+  return at.size;
+}
+
 /** The boxes, by id, that a route comes closer to than `clear` (or crosses). The check of the vitest. */
 export function nearBoxes<B extends Box & { id: string }>(
   points: readonly Pt[],

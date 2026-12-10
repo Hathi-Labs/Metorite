@@ -553,7 +553,9 @@ _VERB = {"assigned": "assigned you", "mention": "mentioned you on",
          # WS-ALN ALN-2a. A decision is not in KIND_ORDER: that registry is
          # for the needs kinds. ALN-2b gives it to My Day as a feed-only kind
          # (`_decisions` below), and the bell shows this verb for its row.
-         "decision": "asked you to decide on"}
+         "decision": "asked you to decide on",
+         # SW-18c. The reviewer of agent work hears that a wait started.
+         "agent_review": "asked you to review its work on"}
 
 
 def _who(actor: Any) -> str:

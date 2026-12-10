@@ -16,8 +16,10 @@ export const MODULES_DIR = "modules";
 /** CE-3a. The five files of one module, as `MODULE_FILES` of the store holds them. */
 export const MODULE_FILES = ["SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json"] as const;
 const MODULE_NAME = /^[a-z][a-z0-9_]{0,39}$/;
-/** ONE-3. The one file of the draft that is not code, at the top level in this exact case. */
+/** ONE-3. The rules for a coding agent, at the top level in this exact case. The code right counts it as code. */
 export const AGENTS_FILE = "AGENTS.md";
+/** PUB-2a. The facts of a release, at the top level in this exact case. It runs nothing, so it is not code. */
+export const LISTING_FILE = "listing.json";
 /** CE-3a. The sentence for a path under `modules/` that is not a module file. */
 export const MODULE_PATH_TEXT =
   "Each path under modules/ is a module file, modules/<name>/<file>. The name " +
@@ -81,7 +83,7 @@ function onePathRefusal(path: string): string | null {
   }
   const name = segments[segments.length - 1];
   const ext = FILE_EXTENSIONS.find((e) => name.endsWith(e));
-  if ((!ext || name.length === ext.length) && !isModulePath(path) && path !== AGENTS_FILE) {
+  if ((!ext || name.length === ext.length) && !isModulePath(path) && path !== AGENTS_FILE && path !== LISTING_FILE) {
     return "Each file is a .ts or a .tsx file with a name.";
   }
   return null;
@@ -89,13 +91,13 @@ function onePathRefusal(path: string): string | null {
 
 /**
  * True when `path` alone passes each path rule of a draft file, and it is a `.ts` or `.tsx` file
- * outside `modules/` in any case (L1b-2 D9). A module file and `AGENTS.md` are not. The twin of
+ * outside `modules/` in any case (L1b-2 D9). A module file, `AGENTS.md` and `listing.json` are not. The twin of
  * `is_source_file` in the store, which the approve reads. `isScreenSource` of `draftScreens.ts`
  * narrows it for a compile map. `tests/fixtures/studio_screen_source_cases.json` pins both twins.
  */
 export function isSourceFile(path: unknown): boolean {
   if (typeof path !== "string" || onePathRefusal(path) !== null) return false;
-  return path.split("/")[0].toLowerCase() !== MODULES_DIR && path !== AGENTS_FILE;
+  return path.split("/")[0].toLowerCase() !== MODULES_DIR && path !== AGENTS_FILE && path !== LISTING_FILE;
 }
 
 /**

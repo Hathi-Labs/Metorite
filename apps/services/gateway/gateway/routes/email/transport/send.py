@@ -339,9 +339,21 @@ async def send_email(
 
             # Resolve any workspace-artifact attachments (agent-created files)
             # to bytes and merge them in alongside base64 attachments.
-            artifact_atts = load_artifact_attachments(req.artifacts, user.email)
+            # Task 5785: an `email-attachment:<id>` entry is a pasted reference to
+            # an attachment of the member's own mail. It reads through the owned
+            # fetch of the download route, and never as a workspace path.
+            from gateway.routes.email.transport.attachments import (
+                owned_attachment_files,
+                split_email_attachment_refs,
+            )
+
+            mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
+            artifact_atts = load_artifact_attachments(workspace_refs, user.email)
             if artifact_atts:
                 attachments = (attachments or []) + artifact_atts
+            if mail_ids:
+                attachments = (attachments or []) + await owned_attachment_files(
+                    db, user, mail_ids)
             # H-392: each Metorite file resolves again as the member, and it
             # goes only while its bytes are the bytes that the card named.
             if req.metorite_files:

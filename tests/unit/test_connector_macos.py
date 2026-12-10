@@ -69,9 +69,14 @@ class FakeKeyring:
 class FakeRunner:
     def __init__(self, code: int = 0) -> None:
         self.calls: list[list[str]] = []
+        self.prints: list[list[str]] = []
         self.code = code
 
     def __call__(self, argv) -> int:
+        if list(argv)[1:2] == ["print"]:
+            # The agent is already gone, so a reinstall does not wait.
+            self.prints.append(list(argv))
+            return 113
         self.calls.append(list(argv))
         return self.code
 
@@ -298,7 +303,7 @@ def test_a_settings_load_in_a_run_does_not_move_the_names(mac_home, monkeypatch,
     assert [p.name for p in before[0].parent.iterdir()] == [before[0].name]
     off = FakeRunner()
     assert entry._uninstall_macos(_args(), runner=off) == 0
-    assert off.calls[0][-1].endswith(f"/{before[2]}")
+    assert off.calls[-1][-1].endswith(f"/{before[2]}")
     assert not made_plist.exists()
     assert not before[0].exists()
     assert ring.items == {}
@@ -403,6 +408,58 @@ def test_install_writes_the_plist_and_bootstraps_it(tmp_path):
     ]
 
 
+def test_install_waits_until_the_old_agent_is_gone_then_bootstraps(tmp_path, monkeypatch):
+    naps: list[float] = []
+    monkeypatch.setattr(launchagent, "sleep", naps.append)
+    seen: list[str] = []
+    still_loaded = [0, 0, 113]  # print finds the agent twice, then no more
+
+    def run(argv) -> int:
+        seen.append(argv[1])
+        return still_loaded.pop(0) if argv[1] == "print" else 0
+
+    assert launchagent.install(run, uid=501, home=tmp_path, arguments=["/c"]) == 0
+    assert seen == ["bootout", "print", "print", "print", "bootstrap"]
+    assert naps == [launchagent.UNLOAD_POLL_S] * 2
+
+
+def test_install_retries_a_refused_bootstrap_once_after_the_same_wait(tmp_path, monkeypatch):
+    monkeypatch.setattr(launchagent, "sleep", lambda s: None)
+    seen: list[str] = []
+    boots = [5, 0]
+
+    def run(argv) -> int:
+        seen.append(argv[1])
+        if argv[1] == "bootstrap":
+            return boots.pop(0)
+        return 113 if argv[1] == "print" else 0
+
+    assert launchagent.install(run, uid=501, home=tmp_path, arguments=["/c"]) == 0
+    assert seen == ["bootout", "print", "bootstrap", "print", "bootstrap"]
+    assert boots == []
+    # A second refusal ends the install with that code, and there is no third try.
+    seen.clear()
+    assert (
+        launchagent.install(
+            lambda a: (seen.append(a[1]), 5 if a[1] == "bootstrap" else 113)[1],
+            uid=501,
+            home=tmp_path,
+            arguments=["/c"],
+        )
+        == 5
+    )
+    assert seen.count("bootstrap") == 2
+
+
+def test_install_gives_up_the_wait_after_the_timeout(tmp_path, monkeypatch):
+    naps: list[float] = []
+    monkeypatch.setattr(launchagent, "sleep", naps.append)
+    run = lambda argv: 0  # noqa: E731 - the agent never goes, and bootstrap works
+    assert launchagent.install(run, uid=501, home=tmp_path, arguments=["/c"]) == 0
+    assert len(naps) == launchagent.UNLOAD_POLLS
+    assert sum(naps) == 10
+
+
 def test_uninstall_removes_the_plist_the_keychain_item_and_the_data_folder(tmp_path):
     ring = FakeKeyring()
     p = _protector(ring)
@@ -411,7 +468,10 @@ def test_uninstall_removes_the_plist_the_keychain_item_and_the_data_folder(tmp_p
     assert ring.items
     run = FakeRunner(code=3)  # launchctl: the agent is not loaded
     launchagent.uninstall(run, uid=501, home=tmp_path, protector=_protector(ring))
-    assert run.calls == [["/bin/launchctl", "bootout", "gui/501/com.metorite.connector"]]
+    assert run.calls == [
+        ["/bin/launchctl", "bootout", "gui/501/com.metorite.connector.menubar"],
+        ["/bin/launchctl", "bootout", "gui/501/com.metorite.connector"],
+    ]
     assert not launchagent.plist_path(tmp_path).exists()
     assert not stores.data_path(tmp_path).exists()
     assert ring.items == {}
@@ -594,8 +654,8 @@ def test_apply_macos_loads_the_agent_and_opens_the_setup_page_once(mac_home, mon
     assert entry._apply_macos(_args(macos=False), runner=run, opener=opened.append) == 0
     plist = launchagent.plist_path(home)
     assert plist.is_file()
-    assert [c[1] for c in run.calls] == ["bootout", "bootstrap"]
-    assert run.calls[-1][-1] == str(plist)
+    assert [c[1] for c in run.calls] == ["bootout", "bootstrap", "bootout", "bootstrap"]
+    assert run.calls[1][-1] == str(plist)
     assert plistlib.loads(plist.read_bytes())["ProgramArguments"][-2:] == ["serve", "--macos"]
     [url] = opened
     assert url.startswith("http://127.0.0.1:") and "/setup?k=" in url
@@ -619,11 +679,11 @@ def test_apply_macos_writes_the_setup_secret_before_the_bootstrap(mac_home, monk
 
     def runner(argv) -> int:
         seen.append((argv[1], stores.secret_store(home).setup_secret_sha256()))
-        return 0
+        return 113 if argv[1] == "print" else 0
 
     assert entry._apply_macos(_args(), runner=runner, opener=lambda url: None) == 0
-    assert [word for word, _ in seen] == ["bootout", "bootstrap"]
-    assert seen[-1][1] is not None
+    assert [word for word, _ in seen][:3] == ["bootout", "print", "bootstrap"]
+    assert seen[2][1] is not None
 
 
 def test_apply_macos_stops_when_the_agent_does_not_load(mac_home, monkeypatch):
@@ -633,6 +693,28 @@ def test_apply_macos_stops_when_the_agent_does_not_load(mac_home, monkeypatch):
     monkeypatch.setattr(entry, "_wait_up", lambda url: True)
     assert entry._apply_macos(_args(), runner=FakeRunner(code=5), opener=opened.append) == 1
     assert opened == []
+
+
+def test_apply_macos_exits_3_with_one_plain_line_when_the_keychain_is_refused(
+    mac_home, monkeypatch, capsys
+):
+    from tally_bridge import __main__ as entry
+
+    _home, ring = mac_home
+
+    def refused(service_name, username):
+        raise RuntimeError("the person pressed Deny")
+
+    monkeypatch.setattr(ring, "get_password", refused)
+    monkeypatch.setattr(ring, "set_password", refused)
+    run = FakeRunner()
+    opened: list[str] = []
+    code = entry._apply_macos(_args(), runner=run, opener=opened.append)
+    assert code == entry.MACOS_KEYCHAIN_REFUSED == 3
+    assert run.calls == [] and opened == []
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "Keychain refused" in err
+    assert "Traceback" not in err and "Deny" not in err
 
 
 def test_uninstall_macos_undoes_every_change(mac_home, monkeypatch, tmp_path):
@@ -650,7 +732,10 @@ def test_uninstall_macos_undoes_every_change(mac_home, monkeypatch, tmp_path):
     run = FakeRunner(code=3)
     assert entry._uninstall_macos(_args(), runner=run) == 0
     uid = os.getuid()
-    assert run.calls == [["/bin/launchctl", "bootout", f"gui/{uid}/com.metorite.connector"]]
+    assert run.calls == [
+        ["/bin/launchctl", "bootout", f"gui/{uid}/com.metorite.connector.menubar"],
+        ["/bin/launchctl", "bootout", f"gui/{uid}/com.metorite.connector"],
+    ]
     assert not launchagent.plist_path(home).exists()
     assert not stores.data_path(home).exists()
     assert ring.items == {}
@@ -827,3 +912,115 @@ def test_serve_macos_lets_another_error_through(monkeypatch):
     monkeypatch.setattr(entry, "_serve", broken)
     with pytest.raises(RuntimeError):
         entry.main(["serve", "--macos"])
+
+
+# --- CONN-3c: the menu-bar agent -----------------------------------------------------
+
+
+def test_the_menubar_plist_parses_and_holds_tray_macos_and_no_secret(tmp_path):
+    path = launchagent.write_menubar_plist(["/c", "tray", "--macos"], home=tmp_path)
+    assert path.name == "com.metorite.connector.menubar.plist"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    data = plistlib.loads(path.read_bytes())
+    assert data["Label"] == "com.metorite.connector.menubar"
+    assert data["ProgramArguments"] == ["/c", "tray", "--macos"]
+    assert data["LimitLoadToSessionType"] == "Aqua"
+    assert data["RunAtLoad"] is True
+    assert data["KeepAlive"] == {"SuccessfulExit": False}
+    assert data["StandardOutPath"].endswith("menubar.log")
+    assert str(stores.data_dir(tmp_path)) in data["StandardOutPath"]
+    text = path.read_text(encoding="utf-8").lower()
+    for word in ("secret", "token", "password"):
+        assert word not in text
+
+
+def test_the_menubar_arguments_of_a_packed_app_and_of_a_dev_run():
+    assert launchagent.menubar_arguments("/A/c", True) == ["/A/c", "tray", "--macos"]
+    assert launchagent.menubar_arguments("/py", False) == [
+        "/py",
+        "-m",
+        "tally_bridge",
+        "tray",
+        "--macos",
+    ]
+
+
+def test_the_menubar_label_takes_the_build_brand(monkeypatch):
+    _build_brand(monkeypatch, "aroh")
+    assert launchagent.menubar_label() == "com.aroh.connector.menubar"
+
+
+def test_install_menubar_boots_out_then_bootstraps(tmp_path):
+    run = FakeRunner()
+    assert launchagent.install_menubar(run, uid=501, home=tmp_path, arguments=["/c"]) == 0
+    path = launchagent.menubar_plist_path(tmp_path)
+    assert run.calls == [
+        ["/bin/launchctl", "bootout", "gui/501/com.metorite.connector.menubar"],
+        ["/bin/launchctl", "bootstrap", "gui/501", str(path)],
+    ]
+
+
+def test_apply_macos_bootstraps_the_main_agent_then_the_menubar_agent(mac_home, monkeypatch):
+    from tally_bridge import __main__ as entry
+
+    home, _ring = mac_home
+    monkeypatch.setattr(entry, "_wait_up", lambda url: True)
+    run = FakeRunner()
+    assert entry._apply_macos(_args(), runner=run, opener=lambda url: None) == 0
+    boots = [c for c in run.calls if c[1] == "bootstrap"]
+    assert [Path(c[-1]).name for c in boots] == [
+        "com.metorite.connector.plist",
+        "com.metorite.connector.menubar.plist",
+    ]
+    assert launchagent.menubar_plist_path(home).is_file()
+
+
+def test_a_failed_menubar_bootstrap_keeps_apply_at_exit_zero(mac_home, monkeypatch, capsys):
+    from tally_bridge import __main__ as entry
+
+    monkeypatch.setattr(entry, "_wait_up", lambda url: True)
+    opened: list[str] = []
+
+    def runner(argv) -> int:
+        return 5 if Path(argv[-1]).name.endswith("menubar.plist") and argv[1] == "bootstrap" else 0
+
+    assert entry._apply_macos(_args(), runner=runner, opener=opened.append) == 0
+    err = capsys.readouterr().err.strip().splitlines()
+    assert err == ["The menu-bar icon did not load. The connector runs without it."]
+    assert len(opened) == 1
+
+
+def test_uninstall_macos_removes_both_plists_before_the_folder(mac_home, monkeypatch):
+    from tally_bridge import __main__ as entry
+
+    home, _ring = mac_home
+    monkeypatch.setattr(entry, "_wait_up", lambda url: True)
+    entry._apply_macos(_args(), runner=FakeRunner(), opener=lambda url: None)
+    assert launchagent.menubar_plist_path(home).is_file()
+    assert entry._uninstall_macos(_args(), runner=FakeRunner()) == 0
+    assert not launchagent.menubar_plist_path(home).exists()
+    assert not launchagent.plist_path(home).exists()
+
+
+def test_run_timed_uses_the_limited_env_no_shell_and_a_timeout(monkeypatch):
+    import subprocess
+
+    seen = {}
+
+    def fake(argv, **kw):
+        seen.update(kw, argv=argv)
+        return subprocess.CompletedProcess(argv, 7)
+
+    monkeypatch.setenv("SECRET_TOKEN", "x")
+    monkeypatch.setattr(subprocess, "run", fake)
+    assert launchagent.run_timed(["/c", "a"], 9) == 7
+    assert seen["timeout"] == 9 and not seen.get("shell")
+    assert "SECRET_TOKEN" not in seen["env"]
+    assert set(seen["env"]) <= set(launchagent.CHILD_ENV_NAMES)
+
+    def slow(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, 9)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(TimeoutError):
+        launchagent.run_timed(["/c"], 9)
