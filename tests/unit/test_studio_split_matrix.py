@@ -99,6 +99,12 @@ of those rows lost ``projects-authority``. The rows are
 ``projects_plan_and_reports_sticky_with_email|held=off``, in BOTH columns. No
 other field of a row changed.
 
+FORGE-W4 (task 5993) added the four tools of a coding agent to
+``projects-waiting``, so the pack holds 7 tools. In one row the room left no
+longer holds it, so the loader offer of that row lost ``projects-waiting``. The
+row is ``calendar_projects_and_calendar_day_sticky_with_email|held=off``, in
+BOTH columns. No other field of a row changed.
+
 The sticky state of a chat from before the split has its own tests at the end.
 
 The test is pure: no database, no Redis and no model. Run this file as a
