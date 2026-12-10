@@ -103,8 +103,9 @@ cases below the SW-18b banner hold one case for each row of G2.
 * C5. ``G/agent_review.py``: ``attach_review_wait`` ignores ``review_on()``.
   ``test_the_task_read_shows_the_wait_only_under_the_flag``.
 
-**SW-18d, a decision closes the bell** (task 5833). The mutations D1 to D5
-are in the docstring of ``TestADecisionClosesTheBell``.
+**SW-18d, a decision or a move by hand closes the bell** (task 5833). The
+mutations D1 to D5 are in the docstring of ``TestADecisionClosesTheBell``, and
+H1 and H2 in the docstring of ``TestAHandMoveClosesTheBell``.
 """
 from __future__ import annotations
 
@@ -2121,3 +2122,79 @@ class TestADecisionClosesTheBell:
         assert approved.status_code == 200, approved.text
         assert (REVIEWER, True) in _bell_states(live, live.b_task)
         assert _bells_as_tenant(live, live.b_task, live.org) == 0
+
+    async def test_a_lead_asks_for_changes_and_the_reviewers_row_closes(self, live, bumped):
+        """The bell went to the reviewer, and a lead asks for changes. The
+        reviewer's row closes, and the reviewer's My Day moves. Mutation D2
+        -> red."""
+        task = live.task(live.team, live.s.doing, _fresh_title("sw18d lead changes"))
+        await _agent_done(live, task, live.s.done)
+        bumped.clear()  # count the decision only
+        sent = await _changes(live, LEAD, task)
+        assert sent.status_code == 200, sent.text
+        assert _bell_states(live, task) == [(REVIEWER, False)]
+        assert REVIEWER in bumped
+
+
+async def _hand_move(live, email: str, task: str, status: str) -> None:
+    """A person's PATCH of the status, through the real route."""
+    moved = await _person(live, email, "PATCH", f"/projects/tasks/{task}",
+                          body={"status_id": status},
+                          headers={"If-Match": _version(live, task)})
+    assert moved.status_code == 200, moved.text
+
+
+@pytest.mark.usefixtures("review_on", "seeded")
+class TestAHandMoveClosesTheBell:
+    """SW-18d. A move by hand ends a wait in ``core.apply_status_transition``,
+    the one seam of every move, and the bell of the wait closes there. The
+    mutations:
+
+    * H1. ``G/core.py``: ``apply_status_transition`` drops the call of
+      ``close_review_bells``. ``test_a_lead_moves_the_task_to_done_and_the_bell_closes``
+      and ``test_a_move_back_then_a_new_done_leaves_one_unread``.
+    * H2. ``G/core.py``: the call moves out of the ``if`` of the wait, so each
+      move closes the review rows of the task.
+      ``test_a_move_with_no_wait_touches_no_bell``.
+    """
+
+    pytestmark = _DB_GATE
+
+    async def test_a_lead_moves_the_task_to_done_and_the_bell_closes(self, live):
+        """(1) An agent's done starts a wait and a bell. A lead moves the
+        task to done by hand, so the wait ends and the bell row is read.
+        Mutation H1 -> the row stays unread -> red."""
+        task = live.task(live.team, live.s.doing, _fresh_title("sw18d hand done"))
+        await _agent_done(live, task, live.s.done)
+        assert _bell_states(live, task) == [(REVIEWER, True)]
+        await _hand_move(live, LEAD, task, live.s.done)
+        row = _row(live, task)
+        assert str(row.status_id) == live.s.done and row.agent_review_requested_at is None
+        assert _bell_states(live, task) == [(REVIEWER, False)]
+
+    async def test_a_move_back_then_a_new_done_leaves_one_unread(self, live):
+        """(2) A move by hand back to the work lane ends the wait. The next
+        done of the agent starts a new wait, so exactly the new row is
+        unread. Mutation H1 -> two unread rows -> red."""
+        task = live.task(live.team, live.s.doing, _fresh_title("sw18d hand back"))
+        await _agent_done(live, task, live.s.done)
+        await _hand_move(live, REVIEWER, task, live.s.doing)
+        assert _bell_states(live, task) == [(REVIEWER, False)]
+        await _agent_done(live, task, live.s.done)
+        assert _bell_states(live, task) == [(REVIEWER, False), (REVIEWER, True)]
+
+    async def test_a_move_with_no_wait_touches_no_bell(self, live):
+        """(3) A move of a task with no wait closes no bell: not a review row
+        of the task itself, not a ``comment`` row of it, and not a review row
+        of another task. Mutation H2 -> the review row of the task closes ->
+        red."""
+        task = live.task(live.team, live.s.doing, _fresh_title("sw18d no wait"))
+        other = live.task(live.team, live.s.doing, _fresh_title("sw18d no wait other"))
+        _plant_bell(live, task, REVIEWER)
+        _plant_bell(live, task, REVIEWER, kind="comment")
+        _plant_bell(live, other, REVIEWER)
+        assert _row(live, task).agent_review_requested_at is None
+        await _hand_move(live, LEAD, task, live.s.done)
+        assert _bell_states(live, task) == [(REVIEWER, True)]
+        assert _bell_states(live, task, "comment") == [(REVIEWER, True)]
+        assert _bell_states(live, other) == [(REVIEWER, True)]

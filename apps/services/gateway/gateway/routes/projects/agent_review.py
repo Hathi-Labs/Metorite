@@ -600,15 +600,19 @@ async def close_review_bells(db: Any, task_id: str) -> list[str]:
     caller's transaction (SW-18d, task 5833). The sorted recipients it marked.
 
     A decision ends the wait, so no bell of the task asks any more. The bell
-    goes to the named reviewer or the nearest lead, but the person who decides
-    may be another member who may approve (a lead, or the reviewer when the
-    bell went to a lead). So the rows of EVERY recipient close, not only the
-    decider's: the first decision closes the wait for all, as the close of an
-    agent question does (``agent_runs._close_question_bells``). A row of
-    another task or of another kind stays as it is. The write goes through the
-    ONE writer of ``read_at``, ``notifications.mark_rows_read``. The caller
-    adds the recipients to its ``cleared`` list, so ``bump_cleared`` moves
-    their My Day after the commit. Fence (R8): ``tests/unit/test_pm_agent_review_r8.py``.
+    goes to the named reviewer, or to the nearest lead when no reviewer is
+    named. The person who decides can be someone else: a lead decides on the
+    reviewer's bell, or another lead (of an ancestor) decides on the nearest
+    lead's bell. So the rows of EVERY recipient close, not only the decider's:
+    the first decision closes the wait for all, as the close of an agent
+    question does (``agent_runs._close_question_bells``). A row of another
+    task or of another kind stays as it is. The write goes through the ONE
+    writer of ``read_at``, ``notifications.mark_rows_read``.
+
+    Three callers. The approve and the request for changes add the recipients
+    to their ``cleared`` list, so ``bump_cleared`` moves their My Day after the
+    commit. ``core.apply_status_transition`` calls it when a move by hand ends
+    a wait, and drops the list. Fence (R8): ``tests/unit/test_pm_agent_review_r8.py``.
     """
     # Imported here for the reason of `_bell_reviewer`.
     from gateway.routes.projects.notifications import mark_rows_read
