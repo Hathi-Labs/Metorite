@@ -472,6 +472,45 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # CRM-FORMS WF-6a (task 5905): the web forms of the CRM, all 13 tools of the
+    # CRM assistant. A pack of the same owner, after crm-records. It follows that
+    # pack (tool_packs.FOLLOWS), so the pack list of a box needs no new line. Fence:
+    # test_crm_forms_pack.py.
+    "crm-forms": {
+        "label": "CRM web forms",
+        "summary": (
+            "The web forms of the CRM: make a form, change it, publish, pause or "
+            "close it, embed it on a website, and read its submissions."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's own tools for the web forms of the "
+            "CRM, for the main assistant to load when a turn needs them. It holds "
+            "the tools to list, read, make, change, test, publish, pause, close "
+            "and delete a form, to give it a new link, and to read its "
+            "submissions and its embed state. A draft form saves at once. Each "
+            "other write asks the member first. A run loads a pack only where "
+            "tool packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "crm_close_form",
+            "crm_create_form",
+            "crm_delete_form",
+            "crm_form_embed",
+            "crm_form_submissions",
+            "crm_form_targets",
+            "crm_get_form",
+            "crm_list_forms",
+            "crm_new_form_link",
+            "crm_pause_form",
+            "crm_publish_form",
+            "crm_test_form",
+            "crm_update_form",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-67 OA-8b (one_assistant_context.md §4.3.3): the Projects assistant's
     # 120 own tools in four packs. Each holds 35 tools or fewer. The core pack
     # holds 23, so that it fits beside the 31 email tools and the measured
