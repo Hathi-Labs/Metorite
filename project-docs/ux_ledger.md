@@ -36,6 +36,9 @@ named rule on that fixture.
 | 2026-12-09 | The approval dialog of a connector read "Pair a local connector" (LCJ-2, task 5679). It now reads "Connect a computer", then "Connect Tally from <computer>" | U2 | `e2e/visual/ux-fixtures/connector-words.html` |
 | 2026-12-09 | The name field of that dialog said "The registry name". It now says the name fills itself and shows in Connections (LCJ-2) | U2 | `e2e/visual/ux-fixtures/connector-words.html` |
 | 2026-12-09 | The refusals and row lines said "Local connectors are not on", "pair again" and "not paired". They now say "connect" and "computer" (LCJ-2). "MCP" and "port" are banned in the connector screens only, fenced by the dialog test | U2 | `e2e/visual/ux-fixtures/connector-words.html` |
+| 2026-12-10 | The row of a linked computer in Connections read "MCP · Integrations · Org". It now reads "Aroh Connector · Integrations · Org" (LCJ-2c, task 5869). A real MCP server keeps "MCP" | U2 | `e2e/visual/ux-fixtures/connector-words.html` |
+| 2026-12-10 | The approval dialog and the code step said "the program", "the connector" and "the customer's machine", and the replace warning said "This replaces the connector on <computer>". They now say "the Aroh Connector", "that computer" and "connection". The fact label "Machine" now reads "Computer" (LCJ-2c) | U2 | `e2e/visual/ux-fixtures/connector-words.html` |
+| 2026-12-10 | The data notice showed the admin "Draft text, waits on the owner". It now reads "Draft text, not final yet". The notice paragraphs stay draft text until the owner words them (LNK-Q2, LCJ-2c) | U2 | `e2e/visual/ux-fixtures/connector-words.html` |
 
 The install card fixture also breaks U1, U2, U3 and U8. Its fixed version,
 `e2e/visual/ux-fixtures/install-card-fixed.html`, passes every rule.

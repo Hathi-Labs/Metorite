@@ -328,7 +328,7 @@ function notice() {
 // `programName()`. No screen says "the program", "the connector" or "the
 // machine" in lower case. The notice paragraphs are DRAFT text that waits on the
 // owner's wording (LNK-Q2), so this fence leaves them out.
-const SOFT = /\bprogram\b|\bconnector\b|\bmachine\b|\bcustomer's\b|waits on the owner/;
+const SOFT = /\b[Pp]rogram\b|\bconnector\b|\b[Mm]achine\b|\bcustomer's\b|waits on the owner/;
 describe("plain words on the link screens (LCJ-2c)", () => {
   it("names the program with one brand name", () => {
     expect(programName()).toMatch(/ Connector$/);
