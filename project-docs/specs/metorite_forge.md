@@ -539,7 +539,7 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 
 | # | Rule | Fence |
 |---|---|---|
-| UX-1 | **No second way.** No new nav entry, no new route of a page, and no other start button. The label of the start is "Ask an agent" (`ASK_COPY.open`, and the menu of a card), also on a bug | `nav.test.ts`, and a vitest that scans `src/app/projects` for a second start (new, FORGE-9) |
+| UX-1 | **No second way on a screen.** No new nav entry, no new route of a page, and no other start button. The chat is the one other door (§11.5). The label of the start is "Ask an agent" (`ASK_COPY.open`, and the menu of a card), also on a bug | `nav.test.ts`, and a vitest that scans `src/app/projects` for a second start (new, FORGE-9) |
 | UX-2 | **Two presses.** "Ask an agent", then "Start". The instruction is optional, and Metorite fills in the agent and the machine: the last choice of the person on this project, else the one with the most room. "Change" opens the choice | The vitest of FORGE-9 |
 | UX-3 | **A choice shows only when there are two.** With one agent and one machine, the dialog shows no list. "Change" is absent | The same vitest |
 | UX-4 | **One line for the state.** The task shows one of the sentences of §11.3, with at most two buttons. A person never has to open the map or the machines to know the state | The same vitest, one case for each sentence |
@@ -581,6 +581,105 @@ The name of the machine shows in the line only when the person has two or more.
 **The chat twin.** Each act gets a chat twin or a named row in the parity list (`test_chat_parity.py`). The MCP gets `start_job`, `stop_job` and `move_job`.
 
 **The one look.** No new colour and no new control. `statusAccent.ts` gives each tone.
+
+### 11.4 Names (FORGE-W3)
+
+**Owner, 2026-12-10, in chat:** "Ensure that the agents and agent sessions are properly named descriptively so that it's easier to understand which agent session, box, or VPS we are starting a session on."
+
+**The fault today.** "Ask an agent" lists each sign-in of the member. The owner sees 17 rows, and 13 say "Claude Code (claude.ai)" with a date. A press on one of those 13 starts on metorite-home, and no row says so.
+
+**One function on the server makes each name.** `GET /agent-access/connections` gives each row a `place`. The dialog, the agent block and the chat print it, and none of them makes a name of its own.
+
+| Field of `place` | Value |
+|---|---|
+| `name` | At most 60 characters. A box token: the name that the member gave it. An editor sign-in: "Claude Code on Ingenuity", when its runs of the last 30 days name one machine. Else "Claude Code, signed in 21 Nov 2026" |
+| `detail` | "Server", "Computer" or "Cloud", then the agent: "Server, Claude Code". Null when nothing is known |
+| `starts` | `now`, `when_open` or `offline` |
+| `starts_text` | "Starts right away", "Starts when you open it", or "Not connected since 8 Dec" |
+| `offer` | False hides the row from a start. The row stays in Integrations |
+| `order` | The place in the list: `now` first, then `when_open`, then `offline`. Inside each, the newest use first |
+
+- `now` is a box token with a call in the last 3 minutes. `offline` is each other box token. `when_open` is an editor sign-in.
+- `offer` is false for a sign-in that may not write to Projects, for a box that never called, for an editor sign-in with no use for 14 days, and for the older one of two rows with the same name.
+- **A name opens nothing.** The route picks by `connection_id` only, because a machine name is the claim of an agent.
+- **A press starts only where its row says.** A press on an editor sign-in waits for that editor. The watcher of metorite-home leaves it alone, and it keeps its rule for an answered run.
+- **A session has the name of its task.** A start by a member stores `#5990 Fix the invoice total` as the label of the run, cut to 40 characters. A claim with no label keeps it. A label that the agent sends replaces it. The prompts of the two watchers say to send none.
+
+### 11.5 The chat (FORGE-W4)
+
+**Owner, 2026-12-10, in chat:** "I should be able to also start agentic sessions from the AI chat interface on Metorite itself, without needing to necessarily go into the task card and start an agent session over there." It amends UX-1: the chat is a second door to the one route.
+
+| Tool | Class | What |
+|---|---|---|
+| `agent_places` | A | The places of §11.4 where an agent can start |
+| `start_agent` | B, one card | Starts one agent on one task. The task is found, or the same card makes it |
+| `agent_sessions` | A | The open sessions of the member, and those that ended in 24 hours: name, machine, state, link |
+| `stop_agent` | B, one card | Stops one session of the member |
+
+| # | Rule |
+|---|---|
+| C1 | **A person is in the chat.** An agent, a timer, a workflow and an event never start one. The tool refuses before any read |
+| C2 | **One card, and all of the text.** It shows the task, the machine with its `starts_text`, and the full instruction, never cut. The chat can write an instruction after it read a mail, so the card is the wall |
+| C3 | **One task for each card.** No list, no bulk |
+| C4 | **No guess between two.** A machine name or a task that fits two gives a question |
+| C5 | **No machine named:** the last one that the member used, if it starts now. Else the first that starts now. Else the chat says that none does, and how to connect one |
+| C6 | **The one route.** `POST /projects/tasks/{id}/agent-runs`, as the member. A refusal comes back as one sentence |
+
+The flag is `AGENT_CHAT_START_ORGS`. It closes the start, the read and the stop of EA-12e.
+
+### 11.6 The agent block of the task card (FORGE-W5)
+
+**Owner, 2026-12-10, in chat:** "I think the UI/UX for the asking an agent can also be better", and "ensure that the feedback from those agentic sessions are coming back to metorite appropriately, and artifacts attached to the task cards (like a PDF, PPT generation, PR link etc) and shows up properly on the tsk card with proper UI/UX".
+
+The drawing is `project-docs/research/forge_task_card_2026-12/index.html`. **One block, at the top of the card, with five states:**
+
+| State | What it shows |
+|---|---|
+| Ask | One line: "Ask an agent to do this task…" and Start. Under it, the machine, its `starts_text`, and Change. A click in the line opens a text box, and the chips "Do this task", "Plan it first" and "Review it". No text means "Work on this task" |
+| Starting | "Starting on metorite-home", with Cancel. After 90 seconds: "metorite-home did not start it", with Try again and Change |
+| Works | Who, how long, on which machine, the newest line, the steps of the plan, Stop, and a box to tell it something |
+| Asks | The question, its answers as buttons, and a box to type one |
+| Finished | The summary, then one tile for each result, then "Looks good, close the task" and "Ask for a change". Earlier sessions are one folded line |
+
+- **A result** is a file or a link that somebody added to the task while the session ran. The read of one run gives them as `results`, so an agent has nothing more to do. A tile of a pull request shows its state and its tests, from the GitHub App. A tile of a file opens the app viewer, also for a deck and a sheet.
+- **"Wait on someone" moves** into the Add row, as a button. The empty box goes.
+- **The board.** A card with an ended session that nobody looked at says "Ready".
+- The dialog stays for the menu of a card and for the bulk bar. It uses the same list of places.
+
+### 11.7 A file from an agent (FORGE-W6)
+
+**The fault today.** The MCP has `upload_task_image` only: an image, at most 3.75 MB, as base64 inside the call. A model cannot write a PDF of 2 MB as text.
+
+**`attach_task_file`** takes the task, the file name and the size. It gives back a link and one command that sends the file. The link is for ONE file, ONE task and ONE use, and it ends after 10 minutes. The server then runs the checks of a member's upload: the right to write the task, the type, the size and the budget of the task. The file becomes a normal attachment.
+
+The instructions for an agent say: attach each file that you made for a person, link each pull request, and finish with a summary in plain words. They also say: do not attach a file that holds a password, a key or a token. The flag is `MCP_FILE_UPLOAD_ORGS`.
+
+**Status: BUILT (2026-12-10), not merged, dark behind `MCP_FILE_UPLOAD_ORGS` (task 5995, branch `forgew6-mt-21cbeca8`). No migration.**
+
+**The design.**
+
+1. **The tool.** `attach_task_file(task_id, filename, size_bytes, idempotency_key, sha256?)`. It reads the task, so a hidden task answers "Task not found." It sends no file. It returns the address, the end of the link, and one command for a POSIX shell and for PowerShell.
+2. **The link.** It is 112 characters after `mul_`: the organization, the connection, the end time, 256 random bits and a tag that the edge signs. So both ids come from the server. A forged link and a late link cost no slot and no Redis call.
+3. **The record.** One Redis key for each link, through the tenant wrapper, for 600 seconds. Its name holds the SHA-256 of the link. Its value holds the connection, the session, the task, the name, the size and the digest of the key. Module: `acb_auth/agent_upload_link.py`.
+4. **One use.** The spend is one `GETDEL`. A used, a late, an unknown and a forged link get one answer, byte for byte.
+5. **The door.** `POST /files/upload` on the edge (`agent_edge/file_upload.py`). The link is in the `Authorization` header, and the address holds no link. Caddy hides that header in a log. The door refuses a query.
+6. **The body.** It must declare its length, and the length must equal `size_bytes`. The first bytes come in 10 seconds. The read stops at that size and ends in 60 seconds. The edge holds 4 uploads at once, 2 of one organization and 1 of one connection.
+7. **No streaming.** The signature of the gateway call covers the hash of the whole body and goes out first. So the edge holds the file in memory, 10 MB at most.
+8. **The rights.** The door reads the connection again with `read_live_connection`, the read of branch 0. Then it sends one signed write to the one upload route. Branch 0 checks `projects:write`, the caps and the seat. The route checks the pins, the left-out projects, the write fence and the open project. The door copies no check.
+9. **The type.** One closed list, `acb_common/file_probe.py`, decides by the ending and the first bytes. The gateway decides, and the edge asks first. The list: pdf, pptx, ppt, docx, doc, xlsx, xls, csv, tsv, md, txt, json, zip, odt, ods, odp, png, jpg, gif, webp.
+10. **The key.** The door claims the slot of the `idempotency_key` when the file comes. So one key puts at most one file on the task. After the upload, the tool gives that file back with `created` false.
+11. **A thousand links.** A connection gets 30 links in 10 minutes. This caps the state, not the rate. The agents of one organization put at most 1 GB on the disk in one day (UTC). The upload route counts each file of an agent, an image too, right before it writes the file. A person is never counted, and neither is an organization off the flag. When Redis is down, no file of an agent lands.
+12. **Caddy.** The host `mcp.metorite.com` takes 10 MiB, and the edge caps each other path itself. A path matcher would change the sign-in hash of the Caddyfile (gate (a)), so the host has one cap.
+
+**The sentence in the instructions.** Claude Code cuts the instructions at 4,096 characters. The safety rules and the lane rule fill them, so the sentence comes after the cut there. Another client reads it whole. The description of the tool holds the same sentence, and no cut touches it.
+
+**Fences.** `tests/unit/test_mcp_edge_file_upload.py` and `tests/unit/test_mcp_edge_file_upload_r8.py` (R8). `test_agent_edge_deploy.py` pins the cap of Caddy.
+
+**To switch it on (OWNER-GATE, `enforcement-flip`).**
+
+1. Merge, and let a release deploy the code. The release installs the changed Caddyfile and restarts Caddy one time.
+2. Set `MCP_FILE_UPLOAD_ORGS` in the two env files of the box, `.env` and `apps/services/agent_edge/.env`. Reload the gateway and restart the agent edge. `scripts/flag_flip.py` does this step.
+3. Attach one small PDF to a test task from an MCP session, and open it on the task.
 
 ---
 
@@ -700,6 +799,10 @@ The name of the machine shows in the line only when the person has two or more.
 | FORGE-D1 (5954) | Flip `FORGE_PLAYBOOK_ORGS` for HathiLabs, then the demo of rung 1 | 1 | LOW | OWNER-GATE for the flip | `FORGE_PLAYBOOK_ORGS` | FORGE-2 | none |
 | FORGE-W1 (5944) | "Ask an agent" starts in seconds on the home box, and on the machine that the member picked | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to install | none | none | none |
 | FORGE-W2 (5945) | The same on a PC, for any CLI: `foreman watch`, with the box token of EA-19 | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to install | none | FORGE-1, FORGE-W1 | none |
+| FORGE-W3 (5992) | Clear names for places and sessions (§11.4) | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to install the watcher | none | FORGE-W1 | none |
+| FORGE-W4 (5993) | Start, see and stop an agent from the chat (§11.5) | 2 | HIGH | AGENT-SAFE, OWNER-GATE for the flip | `AGENT_CHAT_START_ORGS` | FORGE-W3 | EA-12e, the start, the read and the stop |
+| FORGE-W5 (5994) | The agent block of the task card, and its results (§11.6) | 2 | STANDARD | AGENT-SAFE | none | FORGE-W3 | The screen part of FORGE-9 |
+| FORGE-W6 (5995) | An agent attaches any file to a task (§11.7) | 2 | HIGH | AGENT-SAFE, OWNER-GATE for the flip | `MCP_FILE_UPLOAD_ORGS` | none | The outside-agent half of task 168 |
 | FORGE-3 (5956) | The start order: the store, its routes, the person check and the project check | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-0 | none |
 | FORGE-4 (5957) | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-5 (5958) | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
@@ -755,6 +858,8 @@ The name of the machine shows in the line only when the person has two or more.
 - **W1, done when.** The task 5944 holds the five checks. Fence: `tests/unit/test_answer_watcher.py`.
 - **W2, scope.** A command of the Foreman, on Windows and Linux. With the box token of EA-19, it reads the queued and the answered runs of its member that name this machine. An answered run keeps a quiet time of 120 seconds. It starts each one through the Foreman of FORGE-1. It sends ids only, never the text of a run. It is the one module of the Foreman that uses the network. It reads, and it never writes to Metorite: the session that it starts does that.
 - **W2, done when.** With no editor open, a press of "Ask an agent" on the own PC starts an agent there inside 60 seconds. One press starts one session, also with two watchers. A run that names another machine starts nothing. The token never shows in a log, an argument or an environment of a session. Fence: a test of the Foreman for each of the four (new).
+
+**FORGE-W3 to FORGE-W6 · Names, the chat, the card and the files (owner, 2026-12-10).** Each task holds its acceptance (5992 to 5995), and §11.4 to §11.7 hold the contract between them. Fences, all new: `test_agent_place.py` (W3), `test_start_agent_tool.py` (W4), `agentBlock.test.ts` (W5) and `test_mcp_edge_file_upload.py` (W6). W1 changes in one point: a press with no machine is left alone (§11.4).
 
 **FORGE-3 · The start order.**
 - **Scope.** The migration of `pm_agent_run_starts` (§4.4), and one module, `routes/projects/agent_run_starts.py`. The routes are `POST` and `GET /projects/tasks/{id}/starts`, and `POST /projects/agent-run-starts/{id}/cancel`. A start opens the run in `created`, by the existing path of a member start. One function, `forge_checks`, holds the check of the person and the check of the project.

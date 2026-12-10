@@ -41,6 +41,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Tasks 5894 and 5895 (CRM-FORMS slices WF-2a and WF-2b) are built (2026-12-10, in review, migration 685). They follow `CRM_FORMS_ORGS`, which is on for each organization (D266).** A CRM admin changes where the answers of a live form go. One dropdown question of a form can pick the pipeline, the stage and the owner of each answer. See "WF-2a and WF-2b build notes" under CRM-M10.
 
+**Task 5015 (CRM-FORMS slice CRM-M10-UX-5, the "Connected" mark) is built (2026-12-10, in review, migration 686). It follows `CRM_FORMS_ORGS`, which is on for each organization (D266).** The Share tab says which website loaded a live form, with no new route and no beacon. It also says why a form does not show. See "UX-5 build notes" under CRM-M10.
+
 **Task 5351 (CRM-FORMS slice S13d) is built (2026-12-10, in review, no migration, no route).** The form editor has the card "Thank-you mail": the switch, the mailbox, the text, the preview and the approval. The "No mail" note on a result row stays open. See "S13d build notes".
 
 **Task 5014 (CRM-FORMS slice CRM-M10-UX-4) is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A CRM admin tests a saved form with `POST /crm/forms/{id}/test`, and the chat tool `crm_test_form` reaches it. The route runs the one write of a post in a savepoint, answers what it did, and rolls it back, so nothing stays. The door has no test mode. The editor button waits for CRM-M10-UX-3. See "UX-4 build notes" under CRM-M10.
@@ -740,7 +742,7 @@ A `form` value needs a migration on the `source` CHECK of four tables (`crm_comp
 | `POST /crm/forms/preview` (`FormIn` fields) | `text/html`, the same page for edits that are not saved. It stores nothing (WF-1a) |
 | `GET /crm/forms/{id}/submissions?cursor=` | 200 `{items:[{id,created_at,outcome,tag,utm,record:{kind,id}}], next_cursor}` |
 
-`FormSummary` is `{id, name, target, status, submissions_7d, updated_at}`. `status` is `draft`, `live`, `paused` or `closed` (Forms UX, Decision 4).
+`FormSummary` is `{id, name, target, status, submissions_7d, updated_at}`, with `submissions_total` and `seen_host` (UX-5). `status` is `draft`, `live`, `paused` or `closed` (Forms UX, Decision 4).
 
 `FormIn` holds these keys:
 
@@ -1484,8 +1486,8 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 | 2.1 | Opens the Embed tab. It shows script, iframe, link and QR | BUILT (S6) | `EmbedTab.tsx` reads `GET /crm/forms/{id}/embed` and `GET /crm/forms/{id}/qr.svg` |
 | 2.2 | Reads install steps for the site builder | BUILT (text) 2026-12-10, dark, in review | CRM-M10-UX-5. `SharePicker.tsx` and `lib/forms/platforms.ts`. The "Test it" button is "Send a test" |
 | 2.3 | Sets the allowed websites | BUILT (UI) | `ChipsInput.tsx`. The save check is BUILT (S2). The check at the public door is PLANNED (S3) |
-| 2.4 | Sees "Connected" after the first load on a real site | GAP | CRM-M10-UX-5. It needs a load beacon in the hosted page |
-| 2.5 | Sees why the form does not load | GAP | CRM-M10-UX-5. The cases are FX-30 to FX-34 |
+| 2.4 | Sees "Connected" after the first load on a real site | BUILT 2026-12-10, in review | CRM-M10-UX-5. `ConnectedMark.tsx` and `form_seen.py`. The page load is the signal, so there is no beacon |
+| 2.5 | Sees why the form does not load | BUILT 2026-12-10, in review | CRM-M10-UX-5. "It does not show up?" holds FX-30 to FX-34 and FX-41 |
 | 2.6 | Sets style: light, dark, auto, accent, corners, transparent background, width, auto height | BUILT in part 2026-12-10, in review: five looks, accent, corners, columns and a transparent background. Auto dark is a GAP | `LookCard.tsx`, `form_design.py`, `public/embed/form.js` `form:resize` |
 | 2.7 | Copies the code | BUILT (S6) | `EmbedTab.tsx`, the Copy button of each code |
 
@@ -1583,13 +1585,13 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-30 | The site is not on the allowed list | The form shows "This website may not show this form." Embed tab: "Add {site} to Where the form may show up." | The page sets `frame-ancestors` to exactly the list, and `*` for an empty list. The submit route gives 403. The page posts no height to a parent that is not on the list | `test_crm_form_embed.py` | PLANNED (S3, S6). The Embed tab hint is a GAP |
-| FX-31 | The site's CSP blocks the frame | Embed tab: "Your site blocks frames. Add this to `frame-src`: `{form host}`" | The install check sees no load. The tab shows the exact line for `frame-src` | `forms/embedDiagnose.test.ts` | GAP (CRM-M10-UX-5) |
-| FX-32 | The site's CSP blocks the script | Embed tab: "Your site blocks scripts. Add `{form host}` to `script-src`, or use the iframe." | Same check. The tab shows the line for `script-src` | same file | GAP (CRM-M10-UX-5) |
-| FX-33 | An ad blocker blocks the script | Visitor sees nothing from the script | The iframe code still works. The Embed tab says: "Use the iframe if visitors use ad blockers." | none | GAP (CRM-M10-UX-5) |
-| FX-34 | The page builder shows a preview mode | The Embed tab says: "The preview may stay blank. Publish the page." | The form host does not count a load from a builder preview host as "Connected" | `forms/embedDiagnose.test.ts` | GAP (CRM-M10-UX-5) |
-| FX-40 | The form shows on two sites | Embed tab lists "Seen on: a.example, b.example" | Stores `page_url` (the origin and the path) on each submission (S6). The load beacon keeps a host list. The install check moved from S6 to CRM-M10-UX-5 | `test_crm_form_embed.py` | GAP (CRM-M10-UX-5) |
-| FX-41 | A cookie-consent banner hides the form or blocks it until accepted | Embed tab: "Your cookie banner may hide the form." | The forms host sets no cookie and needs no consent. The doc says so | none | GAP (CRM-M10-UX-5) |
+| FX-30 | The site is not on the allowed list | The form shows "This website may not show this form." Embed tab: "Add {site} to Where the form may show up." | The page sets `frame-ancestors` to exactly the list, and `*` for an empty list. The submit route gives 403. The page posts no height to a parent that is not on the list | `test_crm_form_embed.py` | BUILT (S3, S6). The hint names the allowed list, and never the refused site (UX-5) |
+| FX-31 | The site's CSP blocks the frame | Embed tab: "Your site blocks frames. Add this to `frame-src`: `{form host}`" | The install check sees no load. The tab shows the exact line for `frame-src` | `forms/embedDiagnose.test.ts` | BUILT (UX-5) |
+| FX-32 | The site's CSP blocks the script | Embed tab: "Your site blocks scripts. Add `{form host}` to `script-src`, or use the iframe." | Same check. The tab shows the line for `script-src` | same file | BUILT (UX-5) |
+| FX-33 | An ad blocker blocks the script | Visitor sees nothing from the script | The iframe code still works. The Embed tab says: "Use the iframe if visitors use ad blockers." | `forms/embedDiagnose.test.ts` | BUILT (UX-5) |
+| FX-34 | The page builder shows a preview mode | The Embed tab says: "The preview may stay blank. Publish the page." | The form host does not count a load from a builder preview host as "Connected" | `test_crm_form_seen.py` | BUILT (UX-5) |
+| FX-40 | The form shows on two sites | Embed tab lists "Seen on: a.example, b.example" | Stores `page_url` (the origin and the path) on each submission (S6). The form row keeps a list of 10 websites (`seen_on`) | `test_crm_form_seen.py` | BUILT (UX-5) |
+| FX-41 | A cookie-consent banner hides the form or blocks it until accepted | Embed tab: "Your cookie banner may hide the form." | The forms host sets no cookie and needs no consent. The tab says so | `forms/embedDiagnose.test.ts` | BUILT (UX-5) |
 | FX-42 | The embed token rotates | Embed tab: "Old snippets stopped. Paste the new code." | The old token gives FX-20 at once | `test_crm_forms.py` | BUILT (S2) |
 | FX-43 | The same snippet is pasted twice on one page | One form shows | The script skips a second frame for the same token | `forms/embedScript.test.ts` | BUILT (`public/embed/form.js`) |
 | FX-44 | The parent page is not on the list and asks for a resize | Nothing | The script accepts a message only from the form host and the frame | `forms/embedScript.test.ts` | BUILT |
@@ -1633,7 +1635,7 @@ An Opus reviewer added these. Nobody has decided them. "Must" marks a case to se
 
 | ID | Trigger | Proposed behaviour | Weight |
 |---|---|---|---|
-| FX-64 | The embedded page posts from the forms host | The `Origin` header never names the customer site. Use `frame-ancestors` or a signed parent origin. The "Seen on" beacon has the same limit | must |
+| FX-64 | The embedded page posts from the forms host | The `Origin` header never names the customer site. `frame-ancestors` is the one control. The website of "Seen on" is a claim that a member reads, and nothing trusts it | settled by UX-5 |
 | FX-65 | The spec body and Decision 2 differ on a fast fill | Repaired in this change | done |
 | FX-66 | An attacker types the address of a stranger | Cap thank-you mails for each address. An unconfirmed address is never marketing consent | must |
 | FX-67 | A post uses the email of a real contact | A public post never overwrites a contact, company or deal field. It adds a note | must |
@@ -1642,8 +1644,8 @@ An Opus reviewer added these. Nobody has decided them. "Must" marks a case to se
 | FX-70 | A DPDP erasure removes the suppression row | Keep a hashed suppression entry. Erase notes, activities, Mira memory and the search index too | must |
 | FX-71 | A bot fills the daily cap just after the reset | Add a challenge step before the cap. Name the reset time zone | must |
 | FX-72 | The submission store itself fails | Answer 503 and keep the typed answers. Never show the thank-you | must |
-| FX-73 | A site builder wraps the embed in its own frame | `frame-ancestors` sees the builder domain. Name those domains, or tell the person | should |
-| FX-74 | The site uses `www.` or `http://` | Say if `www.` is allowed with the bare domain. Explain the refusal of `http` | should |
+| FX-73 | A site builder wraps the embed in its own frame | `frame-ancestors` sees the builder domain. "Seen on" shows that domain (UX-5). Name those domains, or tell the person | should |
+| FX-74 | The site uses `www.` or `http://` | "It does not show up?" says both (UX-5) | done by UX-5 |
 | FX-75 | A single-page site re-renders or changes route | Give a mount call, and remove old message listeners | should |
 | FX-76 | `page_url` holds personal data in its query | Keep only `utm_*` from the query. Drop the fragment | should |
 | FX-77 | Old submissions stay for ever | Set a retention period and purge after it | should |
@@ -1674,7 +1676,7 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | CRM-M10-UX-2 (task 5012) | Submissions tab, status for each row, counts for each source tag, removed-field display, who may see | STANDARD (UI over the route of S2) | FX-14, FX-52, Flow 3.2, 3.5 | UI |
 | CRM-M10-UX-3 (task 5013) | Templates, clone, test mode switch in the editor, "closes on" date, "changes go live" warning | STANDARD | FX-13, Flow 1.1, 1.7 (UI half), 1.10, 1.11 | UI |
 | CRM-M10-UX-4 (task 5014) | Test submit: an admin sends test answers from the editor. The server runs the write of a real post, answers what it did, and keeps nothing (see UX-4 build notes) | HIGH (it shares the write path of the public door) | Flow 1.7, FX-86 | Gateway and the chat tool. The editor button is UI (CRM-M10-UX-3). BUILT 2026-12-08, in review, no migration |
-| CRM-M10-UX-5 (task 5015) | Install steps for eight platforms, a load beacon, "Connected" state, diagnostics for CSP and ad blockers, "Seen on" list | HIGH (the beacon is a public-door write) for the beacon. STANDARD for the text | FX-30 to FX-34, FX-40, FX-41, Flow 2.2, 2.4, 2.5 | Both |
+| CRM-M10-UX-5 (task 5015) | Install steps for eight platforms, "Connected" state, diagnostics for CSP and ad blockers, "Seen on" list | HIGH (a public-door write) for the state. STANDARD for the text | FX-30 to FX-34, FX-40, FX-41, FX-64, Flow 2.2, 2.4, 2.5 | Both. BUILT 2026-12-10, in review, migration 686 (see "UX-5 build notes") |
 | CRM-M10-UX-6 (task 5016) | Style panel (light, dark, auto, accent, corners, transparent, width), accessibility, 320 px, right-to-left, Back button | STANDARD | FX-24, FX-25, FX-28, FX-35, Flow 2.6 | Both (the hosted page is gateway). BUILT in part 2026-12-10, in review, migration 679 (see "WF-1a and UX-6 build notes") |
 | CRM-M10-UX-7 (task 5017) | Delete a submission, DPDP erasure of a person, form audit history (see UX-7 build notes) | HIGH (personal data, deletes) | FX-53 to FX-55 | Both. UX-7a server BUILT 2026-12-08 (task 5670, in review, no migration). The History tab is task 5671. UX-7b and UX-7c wait for the owner answers of task 5017 |
 | CRM-M10-UX-8 (task 5018) | Plan and suspended-org rules for forms, and the owner notice for a mail that waits | HIGH (plan, mail to real people) | FX-22, FX-47 notice | Gateway. BUILT 2026-12-08, in review, no migration: the FX-47 notice and the FX-22 fence. The suspended-org rule and the plan banner wait for WS-CM and WS-PLN (see UX-8 build notes) |
@@ -2165,7 +2167,45 @@ Only a CRM admin does either act. A lawyer still reads D2, D4, the identity chec
 
 **Lead pipeline.** When the form makes Leads, "Where do submissions go?" shows the lead pipelines of the org and "No pipeline". It saves `lead_pipeline_id`. An org with no lead pipeline sees one muted line and a link to the lead statuses in the CRM settings. A closed form has the Lead and Deal switch and the pickers off, with the reason (WF-2a).
 
-**Not built.** The load beacon, the "Connected" state and the CSP and ad blocker diagnostics of UX-5 (HIGH, a public-door write). The "Blocked as spam" row. A clone button.
+**Not built.** The "Blocked as spam" row. A clone button. UX-5 built the "Connected" state and the diagnostics (see "UX-5 build notes").
+
+#### UX-5 build notes (task 5015, 2026-12-10)
+
+**Status: BUILT 2026-12-10, in review, migration 686.** It follows `CRM_FORMS_ORGS`.
+
+**No beacon and no route.** The load of the page already says which website shows the form. The forms host passes three requests only, so a beacon would need an owner approval. `FormSurface.view` calls `form_seen.record` as its last act, for a live form only.
+
+**The two signals.** The script code sends `origin` and `page_url`. The iframe code sends neither, so the `Referer` names the website.
+
+**What counts.** The load is in a frame. The website is `https`, with a public host name and no port. Our own hosts and the hosts of site editors do not count (FX-34). A form with allowed sites counts only those. A link that a person opens never counts.
+
+**FX-64 is settled.** Anybody can send any `origin`, so a website on the list is a claim. The claim adds a line for a member, and nothing trusts it. No screen makes a link of it. `frame-ancestors` stays the one control.
+
+**The column.** `crm_forms.seen_on` is a JSONB list of 10 websites at most, newest first. One entry is `{host, via, first_at, last_at}`.
+
+**The host only.** The list never holds a path, a query or a fragment. A form can sit in the footer of each page, and a path can hold the secret of a visitor. Members and the chat read the list.
+
+**The rule of 10 minutes.** The form writes a host at most once in 10 minutes. A full list gives up only a host that is older than that. So a flood of false sites makes at most 10 writes in 10 minutes. It takes no place of a site that the last minutes saw.
+
+**It never hurts the page.** A fresh host costs no statement. A write takes the form row with `SKIP LOCKED`, so no visitor waits for a save. It changes no `version` and no `updated_at`, so an editor gets no conflict. A failure rolls back its own savepoint and leaves a log line.
+
+**The answers.** Each `Form` answer carries `seen_on`. It is no key of `FormIn`, and it is not in the history. A list row carries `seen_host`. Both leave out a website that is not an allowed site now. A new link clears the list, because the old code stops at once.
+
+**The Share tab.** "Waiting for your website" reads again every 15 seconds while the tab is in view. "Connected" shows the website and the time, and it reads once a minute. After 10 minutes in view the reads end, and "Check again" shows. The reads never touch unsaved edits.
+
+**The other two states.** After 14 days with no load, the tab says "Not seen for a while". A read that fails says "We could not check".
+
+**The help.** "It does not show up?" gives the likely reasons. It holds the exact policy line for a web person, with the real forms host. It names the allowed sites, and never the refused site, because the server keeps no record of it. It also says that a preview can count, and that the form loads at the scroll.
+
+**The list of forms.** A live form shows its website. A live form with no website and no answer shows "Not connected yet".
+
+**The chat.** `crm_get_form` says where the form was seen, in one line. The website is fenced as outside data.
+
+**Known limits.** A website with `http://` never counts. A site that hides its address never counts. A builder that puts the code in a `srcdoc` frame does not count.
+
+**A false green.** A preview on the host of the website itself looks like the website. So it can turn the mark green before the person publishes. The help says so.
+
+**Fence.** `tests/unit/test_crm_form_seen.py`, `tests/unit/test_crm_form_seen_r8.py` (R8, two orgs), `lib/forms/embedDiagnose.test.ts` and `components/forms/connected.test.tsx`.
 
 #### UX-4 build notes (task 5014)
 
