@@ -14,8 +14,10 @@ R7 fences named here:
   * ``on-by-default``: with the key unset or blank, an Anthropic step is marked (task 4961).
   * ``marks``: an Anthropic step gets the mark on the stable system block and the last tool, and the
     memory block after the break has none.
-  * ``last-message``: it also gets one on the last message that can hold it (task 4962), so a step of
-    a tool loop reads the steps before it. It is never more than three marks, and no content changes.
+  * ``last-message``: with tools, it also gets one on the last message that can hold it (task 4962),
+    so a step of a tool loop reads the steps before it. It is never more than three marks, and no
+    content changes.
+  * ``no-tools``: with no tools, the last message gets no mark. Nothing reads that write again.
   * ``byte-stable``: two steps of one turn send the same tools, the same system text, and messages of
     which the first step is a prefix. Only then does the second step read the cache of the first.
   * ``strips``: any other step loses the sentinel and gets no mark.
@@ -31,6 +33,7 @@ Mutation 4: remove the call from ``_kwargs_for``. ``wired-once-per-step`` turns 
 Mutation 5: mark a tool result as a block list. ``byte-stable`` turns red.
 Mutation 6: put the mark of a tool call on its message. ``last-message`` turns red.
 Mutation 7: mark an empty tool result. ``last-message`` turns red.
+Mutation 8: mark the last message of a request with no tools. ``no-tools`` turns red.
 The door test for a mixed chain is ``test_customer_console_router.py::TestPromptCachePerStep`` (R8).
 """
 from __future__ import annotations
@@ -275,13 +278,12 @@ def test_openrouter_claude_is_not_an_anthropic_step():
 
 
 def test_nothing_to_change_gives_the_same_dict():
-    # Task 4962: an Anthropic request with a message that can hold a mark always changes.
-    empty = _body([{"role": "user", "content": "  "}, {"role": "system", "content": " "}])
-    assert prompt_cache_for_step(empty, CLAUDE) is empty
-    own = _body([{"role": "user", "content": "hi", "cache_control": {"type": "ephemeral"}}])
-    assert prompt_cache_for_step(own, CLAUDE) is own
+    body = _body(MESSAGE_SETS["no_system"])
+    assert prompt_cache_for_step(body, CLAUDE) is body
     block = _body(MESSAGE_SETS["block_system"])
-    assert prompt_cache_for_step(block, "deepseek/deepseek-chat") is block
+    assert prompt_cache_for_step(block, CLAUDE) is block
+    own = _body([{"role": "user", "content": "hi", "cache_control": {"type": "ephemeral"}}], [TOOL_A])
+    assert prompt_cache_for_step(own, CLAUDE) is own
     plain = _body(MESSAGE_SETS["no_sentinel"])
     assert prompt_cache_for_step(plain, "deepseek/deepseek-chat") is plain
 
@@ -452,10 +454,10 @@ def test_an_empty_last_message_gives_the_mark_to_the_one_before(blank):
     """MAF sends ``""`` for an empty tool result. Anthropic refuses a mark on an empty block."""
     tool = {"role": "tool", "tool_call_id": "c1", "content": blank}
     out = prompt_cache_for_step(
-        _body([*HEAD, {"role": "assistant", "content": None, "tool_calls": [CALL_1]}, tool]), CLAUDE)
+        _body([*HEAD, {"role": "assistant", "content": None, "tool_calls": [CALL_1]}, tool], [TOOL_A]), CLAUDE)
     assert out["messages"][-1] == tool
     assert out["messages"][-2]["tool_calls"] == [{**CALL_1, "cache_control": EPH}]
-    out = prompt_cache_for_step(_body([*STEP_2[:-1], {**tool, "tool_call_id": "c2"}]), CLAUDE)
+    out = prompt_cache_for_step(_body([*STEP_2[:-1], {**tool, "tool_call_id": "c2"}], [TOOL_A]), CLAUDE)
     assert out["messages"][-1]["content"] == blank and "cache_control" not in out["messages"][-1]
     assert out["messages"][-2] == {**STEP_2[-2], "cache_control": EPH}
 
@@ -465,7 +467,8 @@ def test_an_empty_last_message_gives_the_mark_to_the_one_before(blank):
     {"id": "c9", "type": "custom", "custom": {"name": "f", "input": "x"}},
 ], ids=["server-tool", "custom-tool"])
 def test_a_call_that_litellm_drops_the_mark_of_gets_none(call):
-    out = prompt_cache_for_step(_body([*HEAD, {"role": "assistant", "content": None, "tool_calls": [call]}]), CLAUDE)
+    out = prompt_cache_for_step(
+        _body([*HEAD, {"role": "assistant", "content": None, "tool_calls": [call]}], [TOOL_A]), CLAUDE)
     assert out["messages"][-1]["tool_calls"] == [call]
     assert out["messages"][-2] == {"role": "user", "content": "hi", "cache_control": EPH}
 
@@ -477,12 +480,30 @@ def test_never_more_than_three_marks_and_the_content_stays(mset, tset):
     body = _body(MESSAGE_SETS[mset], TOOL_SETS[tset])
     out = prompt_cache_for_step(body, CLAUDE)
     assert _marks(out) <= 3
-    assert _marks(out["messages"]) >= 1  # each of these sets ends in, or holds, a message that can
+    # Each of these sets holds a message that can carry the mark, and only tools ask for it.
+    assert _marks([m for m in out["messages"] if m["role"] != "system"]) == (1 if body.get("tools") else 0)
     assert len(out["messages"]) == len(body["messages"])
     for was, now in zip(body["messages"], out["messages"], strict=True):
         if was["role"] != "system":
             assert json.dumps(_unmarked(now)) == json.dumps(was)
     assert json.dumps(_unmarked(out.get("tools"))) == json.dumps(body.get("tools"))
+
+
+@pytest.mark.parametrize("tools", [None, []], ids=["none", "empty"])
+@pytest.mark.parametrize("kind", sorted(LAST))
+def test_a_request_with_no_tools_gets_no_mark_on_the_last_message(kind, tools):
+    """A one-step call (a sort, a decision, a summary, a draft) has no later step. A cache write costs
+    1.25 times the input price, so a mark there costs money and saves none. The system mark stays."""
+    messages = LAST[kind][0]
+    out = prompt_cache_for_step(_body(messages, tools), CLAUDE)
+    sides = [out["messages"], gateway_side.apply_prompt_caching(
+        model=CLAUDE, messages=copy.deepcopy(messages), tools=copy.deepcopy(tools))[0]]
+    for got in sides:
+        assert got[1:] == messages[1:]
+        assert got[0]["content"][0] == {"type": "text", "text": STABLE, "cache_control": EPH}
+        assert _marks(got) == 1
+    # The same request with a tool does get it, so the rule above is the tools and not the message.
+    assert _marks(prompt_cache_for_step(_body(messages, [TOOL_A]), CLAUDE)["messages"][1:]) == 1
 
 
 @pytest.mark.parametrize("model", [m for m in MODELS if not router_side.is_anthropic_model(m)])

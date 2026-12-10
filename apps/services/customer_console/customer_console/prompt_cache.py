@@ -13,13 +13,18 @@ that really runs, so the marks go here, once per step, like ``reasoning.messages
 **What it does, per step, when the flag is on.** For an Anthropic model it puts ``cache_control`` on
 the stable part of the first system message (split at the ``CACHE_BREAK`` sentinel that the executor
 writes between the persona and the member's memory block) and on the last tool, so the whole tool
-array is cached. It also puts one on the LAST message (task 4962), so a step of a tool loop reads the
-steps before it from the cache. That is three marks, and Anthropic refuses more than four. For every
-other model it takes the sentinel out of the system messages, so the text never reaches the model. It
-leaves alone: a system message that holds block lists, the text of a message of any other role (a user
-turn that quotes the sentinel keeps it), and a request that ALREADY carries a ``cache_control`` (the
-caller owns its marks). A system text whose stable part is blank gets no mark, because Anthropic
-refuses an empty text block.
+array is cached. When the request carries tools, it also puts one on the LAST message (task 4962), so
+a step of a tool loop reads the steps before it from the cache. That is three marks, and Anthropic
+refuses more than four. For every other model it takes the sentinel out of the system messages, so the
+text never reaches the model. It leaves alone: a system message that holds block lists, the text of a
+message of any other role (a user turn that quotes the sentinel keeps it), and a request that ALREADY
+carries a ``cache_control`` (the caller owns its marks). A system text whose stable part is blank gets
+no mark, because Anthropic refuses an empty text block. Nothing marks a request with no system text
+and no tools.
+
+**Why a request with no tools gets no mark on its last message.** A cache write costs 1.25 times the
+input price. A call with no tools has one step (a sort, a decision, a summary, a draft), so nothing
+reads that write again.
 
 **The mark on the last message moves, and that is the pattern that Anthropic asks for.** A mark
 writes one cache entry: the prefix that ends at its block. On the next step the mark sits further
@@ -266,7 +271,8 @@ def _apply(kwargs: dict[str, Any], model: str) -> dict[str, Any]:
             changed = True
         else:
             out_messages.append(m)
-    if anthropic:
+    # Task 4962: only a request with tools has a later step that reads this mark.
+    if anthropic and isinstance(tools, list) and tools:
         with_tail = _mark_last_message(out_messages)
         if with_tail is not out_messages:
             out_messages = with_tail

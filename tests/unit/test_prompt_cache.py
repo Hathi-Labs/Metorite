@@ -203,6 +203,16 @@ def test_anthropic_marks_the_last_message_so_the_next_step_reads_it() -> None:
     assert messages == _tool_turn()  # the input does not change
 
 
+def test_no_mark_on_the_last_message_with_no_tools() -> None:
+    """A call with no tools has no later step, so nothing reads that cache write."""
+    for tools in (None, []):
+        msgs, _t, _e = apply_prompt_caching(
+            model="anthropic/claude-sonnet-4-5", messages=_tool_turn(), tools=tools,
+        )
+        assert msgs[1:] == _tool_turn()[1:]
+        assert msgs[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
 def test_no_mark_on_the_last_message_for_another_vendor() -> None:
     for model in ("deepseek/deepseek-chat", "openai/gpt-4o", "openrouter/anthropic/claude-sonnet-4-5"):
         msgs, tools, _e = apply_prompt_caching(model=model, messages=_tool_turn(), tools=_tools())

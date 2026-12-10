@@ -21,8 +21,10 @@ OpenAI-shaped request and lets litellm do the provider translation.
 Provider behaviour:
   * **Anthropic / Claude** — explicit ``cache_control: {"type": "ephemeral"}`` on
     the stable system block (split at the ``CACHE_BREAK`` sentinel), on the
-    last tool schema, and on the last message (task 4962), so a step of a tool
-    loop reads the steps before it from the cache. Order Anthropic caches in is
+    last tool schema, and on the last message of a request with tools (task
+    4962), so a step of a tool loop reads the steps before it from the cache.
+    A call with no tools has no later step, and a cache write costs 1.25 times
+    the input price, so it gets no such mark. Order Anthropic caches in is
     tools → system → messages, so a stable ``tools`` array is the highest-value
     block for function-tool agents. ``customer_console/prompt_cache.py`` holds
     the same rule for a call that the Router serves, and says why the mark on
@@ -309,9 +311,10 @@ def apply_prompt_caching(
             new_messages.append(m)
 
     # ── Last message (task 4962) ──────────────────────────────────────
+    # Only with tools: a call with no tools has no later step to read the mark.
     # Not in a request whose caller put its own marks in it: Anthropic refuses
     # more than four, and the caller chose where they go.
-    if anthropic and not _carries_marks(messages, tools):
+    if anthropic and isinstance(tools, list) and tools and not _carries_marks(messages, tools):
         new_messages = _mark_last_message(new_messages)
 
     # ── Tools ─────────────────────────────────────────────────────────
