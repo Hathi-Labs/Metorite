@@ -588,7 +588,7 @@ Two tests run by hand in chat, on the admin's own data, before rung 3. Test A as
 
 ### 13.8 What D262 withdrew
 
-D262 withdraws the Compass plan of 2026-12-08 (WS-DIR, never merged): `specs/company_direction.md`, its mockup and the slices DIR-1 to DIR-16. Founders do not open an app to set direction. **Direction stays optional.** Mira may say what might be possible when a member asks. Nothing waits on a direction that a person sets. The research stays in `project-docs/research/founder_direction_2026-12.md`.
+D262 withdraws the Compass plan of 2026-12-08 (WS-DIR, never merged): its spec, its mockup and the slices DIR-1 to DIR-16. Founders do not open an app to set direction. **Direction stays optional.** Mira may say what might be possible when a member asks. Nothing waits on a direction that a person sets. The research stays in `project-docs/research/founder_direction_2026-12.md`.
 
 The value flow of that plan stays, as the read-only Company map (§13.10). It needs no setup and no direction.
 
