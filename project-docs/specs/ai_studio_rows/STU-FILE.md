@@ -6,7 +6,7 @@ Gate: AGENT-SAFE. Prerequisite MT-1g-2 holds the OWNER-GATE step OD-9. Each flag
 
 Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5760. Rounds 2 and 3 apply the findings of an independent review and its re-review.
 
-**Status (2026-12-10).** Slices 1, 3 and 4 are built and dark: tasks 5769, 5771 and 5772. Their migrations are 673 and 674. An independent verifier passed them at `fe2f306909`. Slices 2 and 5 wait on the owner questions Q1 to Q3, so no route stages a file.
+**Status (2026-12-10).** Slices 1 to 4 are built and dark: tasks 5769 to 5772. Their migrations are 673 and 674. Slices 1, 3 and 4 merged in PR 4219. Slice 5, the sweep, is task 5773. The owner answered the questions Q1 to Q3 on 2026-12-09, and each answer is the recommendation.
 
 ## What
 
@@ -67,7 +67,7 @@ The route names no record. A staged row has `record_id` NULL until a create or a
 **The order.** Each check runs before the next one. It follows `invoke._check` and the serve route.
 
 1. The switch `STUDIO_ORGS`, then `STUDIO_FILE_UPLOAD_ORGS`. A dark org gets 404 with no session and no body read.
-2. The ids. A package id that is not a UUID gets 404. An object name outside `NAME_PATTERN` and a field key outside its grammar get 404 too. A name of 0 or more than 255 characters gets 422 `file_invalid`. So does a name with a control character or an invisible character (`acb_skills.untrusted.is_invisible`). The card must show the whole name (Q3).
+2. The ids. A package id that is not a UUID gets 404. An object name outside `NAME_PATTERN` and a field key outside its grammar get 404 too. A name of 0 or more than 255 characters gets 422 `file_invalid`. So does a name with a control character or an invisible character (`acb_skills.untrusted.is_invisible`). So does a name that is blank to the eye. The two joiners of `app_requests.JOINERS` stay legal after an Indian letter, because Hindi and Tamil need them. The card must show the whole name (Q3).
 3. The size. No `Content-Length`, or one over `MAX_UPLOAD_BYTES`, gets 413 `file_too_large` before the body read.
 4. The store. `object_store.enabled()` false gets 503 `files_off` with "File uploads are not ready for this workspace yet." before any session.
 5. The residency. For an org on `STUDIO_RESIDENCY_ORGS`, `studio_residency.require_path(org, "object_store")` runs. The registry holds the region of the store as `unknown` until MT-1g-2 lands the Mumbai bucket. So such an org gets 409 `residency_refused` with the sentence of the guard.
@@ -84,7 +84,7 @@ The route names no record. A staged row has `record_id` NULL until a create or a
    - The session closes.
 8. The body read, with no session open. The read stops past `MAX_UPLOAD_BYTES` with 413, as `invoke._read_body` does.
 9. The sniff and the encode, with no session (Q5). The type of the bytes decides, never the name or the client.
-10. The put, with no session. A store fault gives 503 `store_unavailable`.
+10. The limits of Q5 with the real size, in a short session of their own. A refusal here leaves no object. Then the put, with no session. A store fault gives 503 `store_unavailable`.
 11. Session B. It runs the checks of step 7 again on a fresh read, as the door runs `_check` twice. It takes the writer slot of the org (`invoke._writer_slot`, 503 `store_busy`).
     - It locks in the one order of `objects_store.lock_record` and the package delete: the `apps` row `FOR KEY SHARE` first, then `objects_store.lock_org`. The foreign key of the INSERT then needs no new lock class.
     - Under the lock it checks the limits of Q5 again, then writes the staged row and the audit row.
@@ -177,15 +177,19 @@ So a later publish that hides the field hides the file too. With a version compa
 | Uploads in flight | 2 for each member, 3 for each org and 6 in all, in the process | Upload slots in the shape of `invoke._slot`, before session A. The BFF has its own bound (Q6) |
 | Encodes at one time | 1 for Studio, of the 2 children of `signature_image.MAX_CHILDREN` | A Studio semaphore around `encode_capture` |
 | Rate | 30 uploads for each member in each minute, and 500 in each day, in one package | The upload rows of `app_audit`, in session B |
-| Org total | The pooled quota of D108 item 5. Owner question Q1 | One SUM of `size_bytes` of the org, under the org lock |
+| Org total | The pooled quota of D108 item 5: 5 GB for each org until PLN-15 (owner, 2026-12-09) | One SUM of `size_bytes` of the org, under the org lock |
 
 A refusal names the limit and the next step. The org total answers 429 `storage_quota_exhausted`, the code of `routes/apps/runtime.py`, with "This workspace is at its storage limit. Remove old files, then try again."
 
 **Slots across processes.** The upload slots and the writer slot count in the memory of the process, as `invoke._slot` does. The gateway runs one uvicorn worker (the note of `WRITERS_PER_ORG` in `invoke.py`), so the count of the process is the count of the box. A deploy with N processes allows N times each bound in flight. The checks of session B run in Postgres under the org lock: the staged count, the rate and the org total. So they stay exact for any number of processes.
 
-**The encoder.** `signature_image._SLOT` holds 2 children for each process, and avatars and email signatures share it. A Studio upload first takes its own semaphore of 1, then the shared slot. So at most one Studio encode runs, and one child slot always stays for the other callers. A Studio upload that waits past `SLOT_WAIT_S` gets 503 `busy`.
+**The encoder.** `signature_image._SLOT` holds 2 children for each process, and avatars and email signatures share it. A Studio upload first takes its own semaphore of 1, then the shared slot. So at most one Studio encode runs, and one child slot always stays for the other callers.
 
-**The rate.** The rate counts the upload rows of `app_audit` of this member in this package: `detail->>'op' = 'upload'` and the outcome `ok`. It does not count live file rows. A loop that claims and replaces a file deletes live rows, but its audit rows stay. A member can spread uploads over many packages, and the org total bounds that.
+**The wait.** A Studio upload waits longer than one photo can hold the encoder (`files._encode_wait`, from the times of `signature_image`), and then it gets 503 `busy`. Each member has one place in that queue, and the member that encoded last lets each other member go first. So one member never holds the encoder of every tenant.
+
+**The rate.** The rate counts the upload rows of `app_audit` of this member in this package: `detail->>'op' = 'upload'` and the outcome `ok`. It also counts a photo that used the encoder and was refused there or at a limit after it (`detail->>'encoder' = 'ran'`). A fault of the server never counts.
+
+The rate does not count live file rows. A loop that claims and replaces a file deletes live rows, but its audit rows stay. A member can spread uploads over many packages, and the org total bounds that.
 
 **The index of the rate.** The partial index `studio_upload_rate_idx` serves the count. Its conditions are on `app_id`, `user_email` and `at`, and those comparisons are leakproof. `->>` is not leakproof (`docs/rls_and_indexes.md`). So the R8 test reads the plan as the app role with `EXPLAIN`. The slice keeps the partial index only when that plan uses it.
 
@@ -308,10 +312,10 @@ A refusal names the limit and the next step. The org total answers 429 `storage_
 
 **The audit.** Each upload that reaches session A writes ONE `app_audit` row with `record_app_audit_in`.
 
-- The detail is `{op: "upload", object, field, file_id, size_bytes, mime, sha256, outcome, reason}`.
+- The detail is `{op: "upload", object, field, file_id, size_bytes, mime, sha256, key, outcome, reason}`. `key` is the random part of the object key, and the sweep reads it.
 - A refusal in session A writes the row in session A.
 - A success or a refusal in session B writes the row in session B, in the transaction of the file row.
-- The row holds no file name, no bytes and no object key.
+- The row holds no file name and no bytes.
 - A refusal before the package read writes no row, as at the door. Examples are the switch and a bad id.
 - The audit row of the write that claims a file adds `files_claimed` and `files_released` as counts.
 - The rate of Q5 reads these rows.
@@ -437,6 +441,14 @@ Gate: AGENT-SAFE. A migration, so the full loop of a HIGH slice binds.
 ### Slice 2: the upload route (HIGH), task 5770
 
 Gate: AGENT-SAFE. The flag ships empty. Its flip is `enforcement-flip`, after MT-1g-2 and slice 5.
+
+🔨 **BUILT, dark (2026-12-10, task 5770).** No migration. Read these notes before you change it:
+
+- **The pool of the store.** The review of PR 4219 found that the store shared the default thread pool of the gateway. A slow store could then stop each other `to_thread` call. Now each call of `acb_common/object_store.py` runs in one pool of 12 threads of its own. Fence: `test_object_store.py::test_a_stalled_store_never_holds_the_default_thread_pool`.
+- **A PNG named `x.pdf`.** Q5 says that the route reads no name, and its list refuses this file. So the magic bytes decide the type, and the name can only refuse. A PDF name on image bytes gets 415, and an image name on PDF bytes too. No other name changes the answer.
+- **The codes of the limits.** The row names no code for two of them. The staged cap answers 429 `too_many_staged`. The rate answers 429 `upload_rate`, and the rate of a minute adds `Retry-After: 60`.
+- **A refusal between the two sessions** writes its audit row with `record_app_audit_bound`, because no session is open then.
+- **The two locks of session B** are `objects_store.lock_package`, the first two locks of `lock_record`.
 
 - **Files.** `routes/studio/files.py` (the POST, the order of Q2, the upload slots and the Studio encode semaphore), `routes/studio/flags.py`, `flag_registry.py`, `docs/flag_reload.md`, `apps/services/gateway/AGENTS.md`.
 - **Done when.**
@@ -611,7 +623,13 @@ Gate: AGENT-SAFE.
 - **Rung 2, one line.** A `many` photo set in the kit, a `FileField` in the block Form of the parent, and the answers of the owner questions.
 - **Rung 3, one line.** Larger files with PLN-14, restricted files with C9 and FO-10, and uploads by viewers when the door opens writes to viewers.
 
-## Owner questions
+## Owner questions: answered
+
+The owner answered on 2026-12-09: "Approve all three recommendations". So option A of each question binds. The options stay here as the record.
+
+- **Q1:** the pooled quota of D108. It is 5 GB for each org until PLN-15.
+- **Q2:** only the 2048 px copy of a photo, with no metadata.
+- **Q3:** a removed file goes at the next daily sweep.
 
 **Q1. Which storage limit holds Studio upload files?**
 

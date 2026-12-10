@@ -552,6 +552,11 @@ _SAMPLE: dict[str, Any] = {
 _ROW_SAMPLE: dict[str, Any] = {"name": "Spike", "is_epic": "yes"}
 #: The whole call, where the base call takes another branch of the tool.
 _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
+    # WS-AP AP-9d: the words of a reply to a person ask go as the reason.
+    ("POST", "/projects/decisions/{decision_id}/answer", "reason"): {
+        "decision_id": tw.REPLY_ASK_ID, "answer_key": "reply",
+        "reply": "Yes, the drawing is final.",
+    },
     # WS-AP AP-10a: the choices and the due date of a person ask.
     ("POST", "/projects/tasks/{task_id}/asks", "choices"): {
         "task_id": tw.LIVE, "addressee": "priya@x.io", "question": "Which one?",

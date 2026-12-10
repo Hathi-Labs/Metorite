@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { realFolder } from './safety.mjs';
+import { fileURLToPath } from 'node:url';
+import { isInside, overlaps, realFolder, requireAllowed } from './safety.mjs';
 
 export const DEFAULTS = { maxRunning: 4, maxLogBytes: 2 * 1024 * 1024, maxLineBytes: 256 * 1024 };
 
@@ -53,10 +54,10 @@ export function readJson(file, fallback = null) {
 
 export const writeJson = (file, value) => writeFileAtomic(file, JSON.stringify(value, null, 2) + '\n');
 
-/** @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number}} */
+/** `agentsFolder` is where the copies of a project go, or null: beside the project. @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null}} */
 export function settings() {
   const saved = readJson(path.join(homeDir(), 'settings.json'), {}) || {};
-  const out = { ...DEFAULTS };
+  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null };
   for (const k of Object.keys(DEFAULTS)) {
     if (Number.isInteger(saved[k]) && saved[k] > 0) out[k] = saved[k];
   }
@@ -65,7 +66,12 @@ export function settings() {
 
 /** @param {string} key @param {string} value */
 export function setSetting(key, value) {
-  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${Object.keys(DEFAULTS).join(', ')}.`);
+  if (key === 'agentsFolder') {
+    const at = path.join(homeDir(), 'settings.json');
+    writeJson(at, { ...(readJson(at, {}) || {}), agentsFolder: value === 'default' ? null : clearOfForeman(realFolder(value)) });
+    return;
+  }
+  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder'].join(', ')}.`);
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) throw new Error(`The value for ${key} must be a whole number above 0.`);
   const file = path.join(homeDir(), 'settings.json');
@@ -78,11 +84,106 @@ export function allowedFolders() {
   return Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
 }
 
-/** @param {string} folder */
-export function allowFolder(folder) {
-  const real = realFolder(folder);
+const realHome = () => fs.realpathSync.native(homeDir());
+/** The folder of this program. */
+const PROGRAM = fs.realpathSync.native(path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
+
+/**
+ * An agent may not work in a folder that holds the files of Foreman, or that lies
+ * inside them. They are the list of allowed folders, the jobs, the sign-in, and
+ * the program itself, which an agent could change.
+ * @param {string} real a real path @returns {string}
+ */
+export function clearOfForeman(real) {
+  const home = realHome();
+  if (overlaps(real, home)) throw new Error(`Choose a project folder that does not hold "${home}" and is not inside it, because Foreman keeps its private files there.`);
+  if (overlaps(real, PROGRAM)) throw new Error(`Choose a project folder that does not hold "${PROGRAM}" and is not inside it, because the program of Foreman runs from there. Its README says how to install it in its own place.`);
+  return real;
+}
+const ofForeman = (folder) => overlaps(folder, realHome()) || overlaps(folder, PROGRAM);
+
+/**
+ * The copies of a project that Foreman made, by path. Only Foreman writes this file.
+ * @returns {Record<string, {repo:string,task:string,branch:string,ready:boolean}>}
+ */
+export function copies() {
+  const c = readJson(path.join(homeDir(), 'copies.json'), {});
+  return c && typeof c === 'object' && !Array.isArray(c) ? c : {};
+}
+
+/** Save or remove the record of one copy. @param {string} folder @param {any} record */
+export function saveCopy(folder, record) {
+  withLock(() => {
+    const all = copies();
+    if (record) all[folder] = record; else delete all[folder];
+    writeJson(path.join(homeDir(), 'copies.json'), all);
+  });
+}
+
+/** The record of a finished copy at this real path, or null. @param {string} real */
+export function copyAt(real) {
+  const c = copies()[real];
+  return c && c.ready === true && typeof c.repo === 'string' ? c : null;
+}
+
+/**
+ * The folder of a job: inside an allowed folder, and clear of the files of Foreman.
+ * An allowed folder that holds those files, from before this rule, counts for nothing.
+ * One folder outside the list may hold a job: a copy that Foreman itself made of
+ * an allowed project. The path is real, so a link in its place is another folder.
+ * @param {string} folder @returns {string} the real path to run in
+ */
+export function jobFolder(folder) {
+  const real = clearOfForeman(realFolder(folder));
+  const copy = copyAt(real);
+  if (copy && copy.repo !== real) { jobFolder(copy.repo); return real; }
+  const allowed = allowedFolders();
+  const good = allowed.filter((a) => !ofForeman(a));
+  const old = allowed.find((a) => isInside(a, real));
+  if (old && !good.some((a) => isInside(a, real))) {
+    throw new Error(`Run foreman disallow "${old}" and then foreman allow "${real}", because "${old}" holds the files of Foreman.`);
+  }
+  return clearOfForeman(requireAllowed(real, good));
+}
+
+/** The allowed folders where an agent may also run commands. An older Foreman saved none, so it means no. */
+export function commandFolders() {
+  const list = readJson(path.join(homeDir(), 'commands.json'), []);
+  return Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
+}
+
+/**
+ * May an agent run commands in this folder? The nearest allowed folder decides,
+ * and a copy has the answer of its project. Nothing else does: no option of a
+ * job, no run and no order.
+ * @param {string} real @returns {boolean}
+ */
+export function commandsAllowed(real) {
+  const at = copyAt(real)?.repo ?? real;
+  const nearest = allowedFolders().filter((a) => isInside(a, at)).sort((a, b) => b.length - a.length)[0];
+  return nearest !== undefined && commandFolders().includes(nearest);
+}
+
+/**
+ * A folder below a git project is not a project of its own: an agent there would
+ * work in the files of the person, and not in a copy. Names the folder to use.
+ * @param {string} real @returns {string}
+ */
+export function ownProject(real) {
+  if (fs.existsSync(path.join(real, '.git'))) return real;
+  for (let at = path.dirname(real); at !== path.dirname(at); at = path.dirname(at)) {
+    if (fs.existsSync(path.join(at, '.git'))) throw new Error(`Run foreman allow "${at}", because "${real}" is a part of that git project.`);
+  }
+  return real;
+}
+
+/** Allow a folder. The choice on commands is always the one of this call. @param {string} folder @param {{commands?:boolean}} [o] */
+export function allowFolder(folder, { commands = false } = {}) {
+  const real = ownProject(clearOfForeman(realFolder(folder)));
   const list = allowedFolders();
   if (!list.includes(real)) list.push(real);
+  const rest = commandFolders().filter((x) => x !== real);
+  writeJson(path.join(homeDir(), 'commands.json'), commands === true ? [...rest, real] : rest);
   writeJson(path.join(homeDir(), 'allowed.json'), list);
   return real;
 }
@@ -94,6 +195,7 @@ export function disallowFolder(folder) {
   const list = allowedFolders();
   const next = list.filter((x) => x !== real && x !== path.resolve(folder));
   writeJson(path.join(homeDir(), 'allowed.json'), next);
+  writeJson(path.join(homeDir(), 'commands.json'), commandFolders().filter((x) => x !== real && x !== path.resolve(folder)));
   return { removed: next.length !== list.length, folder: real };
 }
 
