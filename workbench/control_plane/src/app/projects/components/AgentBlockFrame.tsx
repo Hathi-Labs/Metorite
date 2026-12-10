@@ -42,7 +42,7 @@ export function AgentBlockFrame({
     >
       <div className="space-y-2 p-3">{children}</div>
       {foot ? (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        <div className="flex min-h-11 flex-wrap items-center gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground">
           {foot}
         </div>
       ) : null}

@@ -14,6 +14,8 @@ import { describe, expect, it } from "vitest";
 import type { AgentConnection } from "@/app/integrations/lib/agents";
 import { isKnownIcon } from "@/lib/icons";
 
+import ElicitationCard from "@/components/ElicitationCard";
+
 import { AgentAskLine } from "../components/AgentAskLine";
 import { AgentFinished } from "../components/AgentFinished";
 import { AgentResultTiles } from "../components/AgentResultTiles";
@@ -457,5 +459,49 @@ describe("the wiring", () => {
 
   it("the file viewer takes a task file to the app viewer", () => {
     expect(source("components", "AttachmentViewer.tsx")).toContain("ArtifactViewerModal");
+  });
+});
+
+describe("the plain question (Asks state)", () => {
+  const q = {
+    header: "Question",
+    question: "Which colour goes on the Send button?",
+    options: [
+      { label: "Blue, as in the logo", recommended: true },
+      { label: "Green" },
+    ],
+  };
+  const draw = (over: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(createElement(ElicitationCard, { questions: [q], onSubmit: () => undefined, plain: true, ...over }));
+
+  // Mutation caught: the plain card keeps its own box or its title.
+  it("draws the question and its answers with no box, no title and no Submit", () => {
+    const html = draw();
+    expect(html).toContain("data-elicitation-plain");
+    expect(html).toContain("Which colour goes on the Send button?");
+    expect(html).toContain("Blue, as in the logo");
+    expect(html).not.toContain("data-elicitation-card=\"open\" class");
+    expect(html).not.toContain(">Question<");
+    expect(html).not.toContain(">Submit<");
+    expect(html).toContain("Or type your answer");
+  });
+
+  it("keeps the old look for every other user of the card", () => {
+    const html = renderToStaticMarkup(createElement(ElicitationCard, { questions: [q], onSubmit: () => undefined }));
+    expect(html).not.toContain("data-elicitation-plain");
+    expect(html).toContain(">Submit<");
+  });
+
+  it("keeps Submit for a many-choice question", () => {
+    expect(draw({ questions: [{ ...q, multiSelect: true, allowFreeformInput: false }] })).toContain(">Submit<");
+  });
+
+  it("the panel asks for the plain card, the plan waits in Details, the archive card keeps Submit", () => {
+    const panel = source("components", "AgentRunPanel.tsx");
+    expect(panel).toMatch(/plain\s+canAnswer/);
+    expect(panel).toContain("{asking ? <AgentRunPlan plan={live.plan} /> : null}");
+    const card = source("components", "AgentQuestionCard.tsx");
+    expect(card).toContain("plain={plain}");
+    expect(card.match(/plain=\{plain\}/g)).toHaveLength(1);
   });
 });
