@@ -427,7 +427,8 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
 
   it("the viewer opens near full window, fits the picture, and moves between the pictures", () => {
     const viewer = AttachmentViewer({ file: rows[0], onClose: noop, siblings: rows, onNavigate: noop }) as unknown as Node;
-    expect(viewer.props.size).toBe("full");
+    expect(viewer.props.size).toBe("6xl");
+    expect(String(viewer.props.className)).toContain("max-w-[96vw]!");
     expect(String(viewer.props.className)).toContain("h-[92dvh]");
     expect(String(viewer.props.className)).toContain("max-sm:h-dvh"); // full screen on a phone
     // The strip hands the viewer the pictures of the question, and the open call to move.
