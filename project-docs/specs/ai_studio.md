@@ -626,7 +626,7 @@ The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of fil
 
 | When | What the member sees |
 |---|---|
-| A new app starts | ONE plan card. Approve starts the build and publishes nothing |
+| A new app starts | ONE plan card. Approve starts the build and publishes nothing. An Approve hours later counts too (task 6012) |
 | Mira saves a draft | No card. A chat that read outside mail keeps the card of `studio_save` (D169). There, the first file save of a live app shows one card too |
 | An app that is live changes | No plan card |
 | Mira publishes, with the edits and the check done | ONE publish card, from `studio_publish` itself |
