@@ -508,6 +508,39 @@ class TestTheScreen:
     def test_each_no_answer_reason_has_one_outcome(self, reason, outcome):
         assert job._screen_outcome(reason) == outcome
 
+    @pytest.mark.parametrize(("exc", "transient"), [
+        (TimeoutError("t"), True),
+        (ConnectionError("c"), True),
+        (ValueError("Attachment not found"), False),
+        (RuntimeError("x"), False),
+        (KeyError("k"), False),
+    ])
+    def test_which_errors_pass_with_time(self, exc, transient):
+        assert job._transient(exc) is transient
+
+    @pytest.mark.parametrize(("status", "transient"), [
+        (400, False), (404, False), (422, False), (401, True), (403, True),
+        (408, True), (429, True), (500, True), (503, True),
+    ])
+    def test_each_status_has_one_class(self, status, transient):
+        from acb_llm.routed import RoutedRefusal
+
+        assert job._transient(RoutedRefusal(status, "x")) is transient
+        http = Exception("http")
+        http.response = SimpleNamespace(status_code=status)  # type: ignore[attr-defined]
+        assert job._transient(http) is transient
+        wrapped = RuntimeError("wrapped")
+        wrapped.__cause__ = RoutedRefusal(status, "x")
+        assert job._transient(wrapped) is transient
+
+    def test_a_name_that_passes_with_time(self):
+        class RefreshError(Exception):
+            pass
+
+        class ConsoleRouterUnavailable(Exception):
+            pass
+        assert job._transient(RefreshError()) and job._transient(ConsoleRouterUnavailable())
+
     @pytest.mark.parametrize(("reason", "counted"), [("cooldown", 0), ("timeout", 1)])
     async def test_a_router_that_gave_no_answer_counts_no_try(
         self, promoted, app_engine, ready, monkeypatch, reason, counted,  # noqa: F811
@@ -553,7 +586,7 @@ class TestTheScreen:
 
         async def _down(model_name, messages, *, max_tokens, feature=None, **_kw):
             model.calls.append(messages)
-            raise RuntimeError("router down")
+            raise TimeoutError("router down")
         monkeypatch.setattr(email_core, "_llm_json", _down)
         mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
         try:
@@ -564,6 +597,68 @@ class TestTheScreen:
             assert (row.insights_at, row.insights_tries) == (None, 0)
             # The screen and the failed stage 2 call both stay counted.
             assert stats.busy == 1 and stats.calls == 2
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_stage_2_refusal_of_the_request_counts_a_try(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of 6c2eee28e9, P1: a 400 is the fault of the request. It
+        must leave the queue after MAX_TRIES, and never loop for ever."""
+        from acb_llm.routed import RoutedRefusal
+
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+
+        async def _bad(model_name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            raise RoutedRefusal(400, "the request is wrong")
+        monkeypatch.setattr(email_core, "_llm_json", _bad)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                for _ in range(job.MAX_TRIES + 2):
+                    await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert row.insights_tries == job.MAX_TRIES
+            assert row.insights_at is not None
+            assert len(model.calls) == job.MAX_TRIES
+            assert _facts(p.admin_engine, box.aid) == []
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_wait_that_never_ends_leaves_the_queue(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of 6c2eee28e9, P1: each BUSY_LIMIT counted waits in a row
+        add one try, so a mail that is busy for ever leaves the queue."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        monkeypatch.setattr(job, "BUSY_LIMIT", 2)
+        monkeypatch.setattr(job, "_busy_streak", {})
+
+        async def _down(model_name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            raise TimeoutError("router down")
+        monkeypatch.setattr(email_core, "_llm_json", _down)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+                assert _row(p.admin_engine, mid).insights_tries == 0
+                await job.extract_insights(box.aid)
+                assert _row(p.admin_engine, mid).insights_tries == 1
+                for _ in range(2 * (job.MAX_TRIES - 1)):
+                    await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert row.insights_tries == job.MAX_TRIES and row.insights_at is not None
+            assert len(model.calls) == 2 * job.MAX_TRIES
+            # The mail is read now: one more cycle makes no call.
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert len(model.calls) == 2 * job.MAX_TRIES
         finally:
             _purge(p.admin_engine, tag)
 
@@ -878,7 +973,7 @@ class TestTheFiles:
         self._file(p.admin_engine, org=p.org_a, mid=mid)
 
         async def _down(*_a, **_k):
-            raise RuntimeError("provider down")
+            raise TimeoutError("provider down")
         monkeypatch.setattr(att_mod, "_bytes_of_row", _down)
         try:
             async with _as_app(p, p.org_a):
@@ -889,6 +984,31 @@ class TestTheFiles:
             assert stats.busy == 1 and stats.calls == 0
             assert model.screens == [] and model.calls == []
             assert stats.busy_ids == {mid}
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_file_that_the_provider_no_longer_has_is_skipped(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of 6c2eee28e9, P1: a permanent fetch error (IMAP "not
+        found") skips that file only. The mail is screened and read, and it
+        never waits for ever at the head of the queue."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        self._file(p.admin_engine, org=p.org_a, mid=mid)
+
+        async def _gone(*_a, **_k):
+            raise ValueError("Attachment not found")
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _gone)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert stats.busy == 0 and stats.busy_ids == set()
+            assert len(model.screens) == 1
+            assert row.insights_at is not None and row.insights_tries == 0
         finally:
             _purge(p.admin_engine, tag)
 
