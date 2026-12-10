@@ -87,9 +87,12 @@ describe("deleteWords", () => {
     expect(deleteWords({ stay: 1, go: 0 })).toBe("Its 1 file stays in Files.");
     expect(deleteWords({ stay: 200, go: 0 })).toBe("Its 200+ files stay in Files.");
   });
-  it("gives no number with no count, and for a chat the registry knows no file of", () => {
+  it("gives no number with no answer of the registry", () => {
     expect(deleteWords(null)).toBe("Its files stay in Files.");
-    expect(deleteWords({ stay: 0, go: 0 })).toBe("Its files stay in Files.");
+  });
+  // Mutation: say that the files stay for a chat that has none.
+  it("says nothing more for a chat with no file", () => {
+    expect(deleteWords({ stay: 0, go: 0 })).toBe("");
   });
   // Mutation: count a file that goes as one that stays.
   it("names a loss", () => {
@@ -97,5 +100,6 @@ describe("deleteWords", () => {
       "Its 2 files stay in Files. 1 file goes, because its name is hidden or secret.");
     expect(deleteWords({ stay: 1, go: 2 })).toBe(
       "Its 1 file stays in Files. 2 files go, because their names are hidden or secret.");
+    expect(deleteWords({ stay: 0, go: 1 })).toBe("1 file goes, because its name is hidden or secret.");
   });
 });

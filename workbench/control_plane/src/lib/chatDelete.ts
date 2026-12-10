@@ -91,16 +91,15 @@ export async function chatFiles(chatId: string): Promise<ChatFiles | null> {
   }
 }
 
-/** The words under "Delete this chat?". With no count they give no number: the
- *  delete also keeps a file that the registry does not know yet. */
+/** The words under "Delete this chat?": nothing for a chat with no file. With
+ *  no answer of the registry they give no number. */
 export function deleteWords(files: ChatFiles | null): string {
   if (!files) return "Its files stay in Files.";
   const full = files.stay + files.go >= PAGE;
-  const kept =
-    files.stay === 0 ? "Its files stay in Files."
-    : files.stay === 1 && !full ? "Its 1 file stays in Files."
-    : `Its ${files.stay}${full ? "+" : ""} files stay in Files.`;
-  if (files.go === 0) return kept;
-  const gone = files.go === 1 ? "1 file goes, because its name is" : `${files.go} files go, because their names are`;
-  return `${kept} ${gone} hidden or secret.`;
+  const said: string[] = [];
+  if (files.stay === 1 && !full) said.push("Its 1 file stays in Files.");
+  else if (files.stay > 0) said.push(`Its ${files.stay}${full ? "+" : ""} files stay in Files.`);
+  if (files.go === 1) said.push("1 file goes, because its name is hidden or secret.");
+  else if (files.go > 0) said.push(`${files.go} files go, because their names are hidden or secret.`);
+  return said.join(" ");
 }

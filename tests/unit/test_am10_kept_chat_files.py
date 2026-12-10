@@ -36,20 +36,26 @@ Mutations this suite catches (R7). Each one was run, and each turned a test red:
 
 * ``is_other_thread_rel`` drops the kept rule;
 * the purge's session clause, or the rehydrate's list, drops ``_NOT_KEPT``;
+* ``purge_in_session`` drops its kept guard, for a prefix or for a path;
 * ``list_artifacts`` drops ``source_deleted_at IS NULL``;
 * ``_sync_purge`` drops ``purge_in_session``;
 * ``_free_kept_path`` always answers the first name: a late file replaces one;
-* ``chat_keep.clear`` removes a file that is not in ``safe``, or prunes nothing;
-* ``_register_kept`` does not run, or leaves a row with other bytes or in trash;
-* ``_keep_disk_bytes`` does not run, or the size cap goes;
-* a secret name, or a shadowed older row, is kept;
+* ``chat_keep.clear`` removes a file that is not in ``safe``, or one that changed
+  since the scan, or prunes nothing;
+* ``_register`` does not run, or leaves a row with other bytes or in the trash;
+* ``unstored`` finds nothing, the move stores nothing, or the size cap goes;
+* ``chat_keep.prepare`` has no batches, or registers nothing;
+* a hash runs inside a transaction, or a connection waits for the lock;
+* a secret name, or a shadowed older row, is kept, or a member's upload goes;
 * the late pass does not run, or ignores a new chat with the id;
 * the delete drops the lock, or deletes the chat row in its own transaction;
 * the new-chat door drops ``chat_keep.rescue``;
 * ``_began_loose`` calls another session's bytes its own;
 * a kept row keeps its old owner, or no row names the deleted chat;
+* a new file on a trashed row keeps the deleted chat of it;
 * the flag is off and the delete still keeps;
-* the content route drops ``can_read``, the room check or the loose rule.
+* the content route drops ``can_read``, the room check or the loose rule, or
+  trusts an older key, or runs a page, or drops ``nosniff``.
 
 Run::
 
@@ -1252,6 +1258,35 @@ def test_a_kept_file_never_comes_back_to_a_working_dir(
     assert not (ws / "outputs" / ".kept").exists()
     for row in _registry(graph_as_app, a, sid):
         assert not asyncio.run(workspace._faultin_from_store(ws, row["path"], a)), row
+
+
+@_DB_GATE
+@pytest.mark.parametrize("by", ["prefix", "path"])
+def test_no_purge_reaches_a_kept_file_by_any_path(
+    graph_as_app, disk, registry_on, by,  # noqa: F811
+) -> None:
+    """The guard in the purge itself: its blob, its history and its registry
+    row. A purge whose scope holds the kept folder, by a prefix or by the very
+    path of a kept file, removes nothing of it."""
+    from acb_memory import purge_files
+    from acb_skills.agent_paths import tenant_instance
+
+    a = graph_as_app.org_a
+    sid = _sid()
+    alice = _chat_and_files(_user(_ALICE, a))
+    files = _chat_with_files(graph_as_app, disk, alice, a, _ALICE, sid, "Guard")
+    assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
+    kept = _registry(graph_as_app, a, sid)
+    scope: dict[str, Any] = (
+        {"prefixes": (kept[0]["path"].rsplit("/", 2)[0] + "/",)} if by == "prefix"
+        else {"paths": tuple((_S, r["path"]) for r in kept)}
+    )
+    gone = asyncio.run(purge_files(
+        instance=tenant_instance(a), organization_id=a, session_id=sid, **scope))
+    assert gone == 0, "the purge removed a kept row"
+    assert _registry(graph_as_app, a, sid) == kept
+    assert all(_history_rows(graph_as_app, r["path"]) for r in kept)
+    assert _read_all(graph_as_app, _ALICE, a, sid) == _tails(files)
 
 
 @_DB_GATE

@@ -29,7 +29,8 @@ export default function ChatDeleteDialog() {
     <ConfirmDialog
       open={asked !== null}
       title="Delete this chat?"
-      body={deleteWords(count !== null && count.chatId === chatId ? count.files : null)}
+      // Until the count comes, only the question: a chat may have no file.
+      body={count !== null && count.chatId === chatId ? deleteWords(count.files) : ""}
       confirmLabel="Delete"
       onConfirm={() => answerDeleteChat(true)}
       onCancel={() => answerDeleteChat(false)}
