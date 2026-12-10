@@ -171,6 +171,7 @@ import json
 import secrets
 import unicodedata
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Any, NamedTuple
 from uuid import UUID
 
@@ -188,9 +189,10 @@ from acb_common.tenant_redis import OUTAGE_ERRORS, get_tenant_redis, key, organi
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from gateway import outbound_guard
+from gateway import agent_places, outbound_guard
 from gateway.db import current_tenant
 from gateway.routes.integrations import MANAGE_PERMISSION
+from gateway.routes.projects.filters import BOUND_ORG_SQL
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -200,6 +202,7 @@ from pydantic import (
     ValidationError,
     field_validator,
 )
+from sqlalchemy import text
 
 _log = get_logger("gateway.agent_access")
 
@@ -878,6 +881,17 @@ async def approve_authorize(
 REVOKE_ACTION = "agent_connection.revoke"
 
 
+class AgentPlaceOut(BaseModel):
+    """FORGE-W3 (spec §11.4). Made by :func:`gateway.agent_places.make_places`."""
+
+    name: str
+    detail: str | None
+    starts: str
+    starts_text: str
+    offer: bool
+    order: int
+
+
 class AgentConnectionOut(BaseModel):
     """One live connection, as the AI agents view shows it.
 
@@ -911,6 +925,11 @@ class AgentConnectionOut(BaseModel):
     #: new-address mark. ``None`` for an OAuth connection.
     last_seen_addr: str | None
     addr_changed_at: str | None
+    #: FORGE-W3 (spec §11.4): the name, the kind and the start of the place
+    #: where this sign-in starts a run. ``None`` on a route that does not
+    #: read the runs (the admin list). A name is display data: no route picks
+    #: a connection by it.
+    place: AgentPlaceOut | None = None
 
 
 class AgentConnectionsOut(BaseModel):
@@ -921,8 +940,11 @@ class AgentConnectionsOut(BaseModel):
     change_access: bool = False
 
 
-def connection_out(row: agent_tokens.ConnectionRow) -> AgentConnectionOut:
-    """The answer shape of one row. The admin routes use it too."""
+def connection_out(
+    row: agent_tokens.ConnectionRow, place: dict[str, Any] | None = None,
+) -> AgentConnectionOut:
+    """The answer shape of one row. The admin routes use it too, with no
+    *place* (FORGE-W3)."""
     return AgentConnectionOut(
         id=row.id,
         member_email=row.member_email,
@@ -941,6 +963,7 @@ def connection_out(row: agent_tokens.ConnectionRow) -> AgentConnectionOut:
         credential=row.credential,
         last_seen_addr=row.last_seen_addr,
         addr_changed_at=row.addr_changed_at.isoformat() if row.addr_changed_at else None,
+        place=AgentPlaceOut(**place) if place is not None else None,
     )
 
 
@@ -1015,6 +1038,49 @@ def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="No such agent connection.")
 
 
+#: FORGE-W3. The runs of the member's connections in the run window, one row
+#: for each connection and machine. ``pm_agent_runs_member`` (organization,
+#: member, created_at) serves it, and RLS keeps it in the bound tenant.
+#: A press that no agent wrote on is no use, so it is left out.
+_PLACE_USES_SQL = (
+    "SELECT r.connection_id, r.agent_host, r.agent_host_kind,"
+    "       max(r.last_agent_activity_at) AS newest"
+    "  FROM pm_agent_runs r"
+    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.member_email = :me AND r.created_at >= :since"
+    "   AND r.connection_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND r.last_agent_activity_at IS NOT NULL"
+    " GROUP BY r.connection_id, r.agent_host, r.agent_host_kind"
+)
+
+
+async def _places_of(
+    rows: list[agent_tokens.ConnectionRow], email: str, now: datetime,
+) -> dict[str, dict[str, Any]]:
+    """FORGE-W3. The ``place`` of each row, with ONE read of the runs of all
+    the rows, in the tenant session. A read that fails leaves the rows with
+    no run, so the list still answers with names from the rows alone."""
+    uses: dict[str, list[agent_places.RunUse]] = {}
+    editors = [r.id for r in rows if r.credential != "box"]
+    if editors:
+        from gateway.routes.projects.core import _tenant_session
+
+        try:
+            async with _tenant_session() as db:
+                found = (await db.execute(text(_PLACE_USES_SQL), {
+                    "me": email.lower(), "ids": editors,
+                    "since": now - agent_places.RUN_WINDOW,
+                })).fetchall()
+        except Exception as exc:
+            _log.warning("agent_access.places_read_failed", error=type(exc).__name__)
+            found = []
+        for r in found:
+            uses.setdefault(str(r.connection_id), []).append(agent_places.RunUse(
+                host=agent_oauth.host_shown(r.agent_host), kind=r.agent_host_kind,
+                newest=r.newest))
+    return agent_places.make_places(rows, uses, now)
+
+
 @router.get("/connections", response_model=AgentConnectionsOut)
 async def list_my_connections(
     user: UserContext = Depends(get_current_user),
@@ -1024,8 +1090,9 @@ async def list_my_connections(
     org = str(current_tenant())
     rows = await agent_tokens.list_connections(org, member_email=email)
     await audit_new_addresses(org, rows)
+    places = await _places_of(rows, email, datetime.now(UTC))
     body = AgentConnectionsOut(
-        connections=[connection_out(r) for r in rows],
+        connections=[connection_out(r, places.get(r.id)) for r in rows],
         change_access=agent_oauth.change_access_allowed(current_tenant()),
     )
     return JSONResponse(body.model_dump(), headers=_NO_STORE)

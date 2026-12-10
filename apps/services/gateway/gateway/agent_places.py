@@ -1,0 +1,211 @@
+"""The names of the places where an agent can start (FORGE-W3, task 5992).
+
+Spec: ``project-docs/specs/metorite_forge.md`` §11.4.
+
+``GET /agent-access/connections`` gives each row a ``place``. This module is
+the ONE function that makes it, so the dialog, the agent block and the chat
+print the same name and none of them makes a name of its own.
+
+**Pure.** It reads no database and no clock. The caller passes the rows, the
+uses of each editor sign-in (from ``pm_agent_runs``) and *now*, so a test is
+exact. ``fence: tests/unit/test_agent_place.py``.
+
+**A name is display data.** It is the claim of an agent, so no route may pick
+a connection, a run or a machine by it. A start names ``connection_id`` only.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
+
+#: The longest ``place.name``.
+NAME_MAX = 60
+
+#: A box token that called in this window starts a run right away.
+NOW_WINDOW = timedelta(minutes=3)
+
+#: An editor sign-in with no use for this long is not offered. The server
+#: stamps the use of a box at most once a minute (``_TOUCH_BOX_SQL``), so the
+#: stamp lags the last call by less than 60 seconds. :data:`NOW_WINDOW` is
+#: three times that lag.
+EDITOR_IDLE = timedelta(days=14)
+
+#: The runs of an editor sign-in count for its name in this window.
+RUN_WINDOW = timedelta(days=30)
+
+#: The scope that a start needs. A read-only agent cannot move a run.
+WRITE_SCOPE = "projects:write"
+
+NOW, WHEN_OPEN, OFFLINE = "now", "when_open", "offline"
+_RANK = {NOW: 0, WHEN_OPEN: 1, OFFLINE: 2}
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_KINDS = {"server": "Server", "computer": "Computer", "cloud": "Cloud"}
+_SPACE = re.compile(r"\s+")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f​-‏‪-‮⁦-⁩﻿]")
+_SUFFIX = re.compile(r"\s*\([^)]*\)\s*$")
+
+
+class ConnectionLike(Protocol):
+    """The fields of ``agent_tokens.ConnectionRow`` that a place reads."""
+
+    id: str
+    client_name: str
+    credential: str
+    scopes: Sequence[str]
+    created_at: datetime
+    last_used_at: datetime | None
+
+
+@dataclass(frozen=True)
+class RunUse:
+    """The runs of one connection that name one machine, in the run window.
+
+    *host* and *kind* are ``None`` for runs that named none. *newest* is the
+    newest activity of those runs.
+    """
+
+    host: str | None
+    kind: str | None
+    newest: datetime
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _plain(value: Any) -> str:
+    """One line of display text: no control, no format character, one space."""
+    return _SPACE.sub(" ", _CONTROL.sub("", str(value or ""))).strip()
+
+
+def _cut(text: str, cap: int) -> str:
+    """*text* cut to *cap* characters, at a word when one fits."""
+    if len(text) <= cap:
+        return text
+    head = text[:cap]
+    if text[cap] != " " and " " in head:
+        head = head[: head.rindex(" ")]
+    return head.rstrip(" ,.:;-") or text[:cap]
+
+
+def day_text(moment: datetime, *, year: bool = False) -> str:
+    """``8 Dec``, or ``21 Nov 2026`` with *year*. Not locale or platform bound."""
+    moment = _utc(moment)
+    base = f"{moment.day} {_MONTHS[moment.month - 1]}"
+    return f"{base} {moment.year}" if year else base
+
+
+def agent_name_of(client_name: str) -> str:
+    """The agent of a sign-in: its claimed name without a ``(host)`` suffix."""
+    cleaned = _plain(client_name)
+    return _plain(_SUFFIX.sub("", cleaned)) or cleaned
+
+
+def _editor_name(agent: str, hosts: set[str], signed_in: datetime) -> str:
+    if len(hosts) == 1:
+        host = next(iter(hosts))
+        room = NAME_MAX - len(" on ") - len(host)
+        if room >= 3:
+            return f"{_cut(agent, room)} on {host}"
+        return _cut(f"{agent} on {host}", NAME_MAX)
+    tail = f", signed in {day_text(signed_in, year=True)}"
+    return f"{_cut(agent, NAME_MAX - len(tail))}{tail}"
+
+
+def _hosts_of(uses: Sequence[RunUse]) -> tuple[set[str], str | None]:
+    """The distinct machine names of *uses* (one by lower-case text), and the
+    kind of the newest run that gave one."""
+    hosts: dict[str, str] = {}
+    kind: str | None = None
+    newest: datetime | None = None
+    for use in uses:
+        host = _plain(use.host)
+        if not host:
+            continue
+        hosts.setdefault(host.lower(), host)
+        if use.kind in _KINDS and (newest is None or _utc(use.newest) > newest):
+            kind, newest = use.kind, _utc(use.newest)
+    return set(hosts.values()), kind
+
+
+def _detail(kind: str | None, agent: str | None) -> str | None:
+    parts = [p for p in (_KINDS.get(kind or ""), agent) if p]
+    return ", ".join(parts) or None
+
+
+def _starts_text(starts: str, last_use: datetime | None) -> str:
+    if starts == NOW:
+        return "Starts right away"
+    if starts == WHEN_OPEN:
+        return "Starts when you open it"
+    if last_use is None:
+        return "Not connected yet"
+    return f"Not connected since {day_text(last_use)}"
+
+
+def make_places(
+    rows: Sequence[ConnectionLike],
+    uses: Mapping[str, Sequence[RunUse]],
+    now: datetime,
+) -> dict[str, dict[str, Any]]:
+    """The ``place`` of each row, by connection id (spec §11.4).
+
+    *uses* holds, for each connection id, the runs of the last
+    :data:`RUN_WINDOW` grouped by machine. A connection with no entry has no
+    run. *now* is the clock, a parameter so a test is exact.
+    """
+    now = _utc(now)
+    drafts: list[dict[str, Any]] = []
+    for row in rows:
+        is_box = row.credential == "box"
+        runs = list(uses.get(row.id, ()))
+        created = _utc(row.created_at)
+        stamped = _utc(row.last_used_at) if row.last_used_at else None
+        newest_run = max((_utc(u.newest) for u in runs), default=None)
+        writes = WRITE_SCOPE in (row.scopes or ())
+        if is_box:
+            last_use = stamped
+            starts = NOW if stamped and now - stamped <= NOW_WINDOW else OFFLINE
+            name = _cut(_plain(row.client_name), NAME_MAX) or "Box"
+            offer = writes and stamped is not None
+            detail = _detail("server", None)
+        else:
+            # The stamp of an editor is its last token refresh, so its
+            # newest run counts as a use too.
+            last_use = max([m for m in (stamped or created, newest_run) if m])
+            starts = WHEN_OPEN
+            agent = agent_name_of(row.client_name) or "Agent"
+            hosts, kind = _hosts_of(runs)
+            name = _editor_name(agent, hosts, created)
+            offer = writes and now - last_use <= EDITOR_IDLE
+            detail = _detail(kind, agent)
+        drafts.append({
+            "id": row.id, "name": name, "detail": detail, "starts": starts,
+            "starts_text": _starts_text(starts, last_use), "offer": offer,
+            "_use": last_use or created, "_created": created,
+        })
+    # Two rows with one name: only the newer one is offered.
+    seen: dict[str, dict[str, Any]] = {}
+    for d in sorted(drafts, key=lambda d: (d["_use"], d["_created"], d["id"]), reverse=True):
+        if not d["offer"]:
+            continue
+        key = d["name"].lower()
+        if key in seen:
+            d["offer"] = False
+        else:
+            seen[key] = d
+    drafts.sort(key=lambda d: (not d["offer"], _RANK[d["starts"]],
+                               -d["_use"].timestamp(), d["id"]))
+    return {
+        d["id"]: {
+            "name": d["name"], "detail": d["detail"], "starts": d["starts"],
+            "starts_text": d["starts_text"], "offer": d["offer"], "order": i,
+        }
+        for i, d in enumerate(drafts)
+    }
