@@ -565,7 +565,7 @@ export default function ConnectorPairModal({
       setNowMs(Date.now());
       setEnded(false);
       setNoticeStale(false);
-      setForm(reconnectForm(defaultForm(who.email ?? "", found.machine, access, found.kind), rows, reconnectName));
+      setForm(reconnectForm(defaultForm(who.email ?? "", found.machine, access, found.kind), rows, reconnectName, found.kind));
     } catch (err) {
       if (err instanceof PairError && err.failure.kind === "off") setOff(true);
       setError(err instanceof Error ? err.message : "The request failed.");

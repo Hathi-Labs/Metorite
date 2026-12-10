@@ -26,6 +26,7 @@ import {
   approveFailure,
   defaultForm,
   reconnectForm,
+  BC_KIND,
   formatCode,
   lookupFailure,
   nameProblem,
@@ -409,17 +410,27 @@ describe("LCJ-5: the form of Connect again", () => {
     kind: "mcp",
     provider: "mcp:tally-main",
     label: "Tally main office",
-    detail: { name: "tally-main" },
+    detail: { name: "tally-main", transport: "link", connector_kind: "tally", machine: "OLD-PC" },
   });
   it("starts on the name and label of the row that pairs again, so no second row is made", () => {
-    const f = reconnectForm(base, [linkRow], "tally-main");
+    const f = reconnectForm(base, [linkRow], "tally-main", "tally");
     expect(f.name).toBe("tally-main");
     expect(f.label).toBe("Tally main office");
-    expect(nameClash(f.name, [linkRow]).kind).not.toBe("none");
+    // The approval replaces that row only after the admin ticks the replace confirmation.
+    expect(nameClash(f.name, [linkRow]).kind).toBe("link");
+    expect(f.confirmReplace).toBe(false);
+    expect({ ...f, name: base.name, label: base.label }).toEqual(base);
   });
   it("keeps the suggested form for a new link, or a name that no row holds", () => {
-    expect(reconnectForm(base, [linkRow], null)).toEqual(base);
-    expect(reconnectForm(base, [linkRow], "other")).toEqual(base);
-    expect(reconnectForm(base, null, "tally-main")).toEqual(base);
+    expect(reconnectForm(base, [linkRow], null, "tally")).toEqual(base);
+    expect(reconnectForm(base, [linkRow], "other", "tally")).toEqual(base);
+    expect(reconnectForm(base, null, "tally-main", "tally")).toEqual(base);
+  });
+  it("keeps the suggested form for a URL row of that name", () => {
+    const urlRow = { ...linkRow, detail: { name: "tally-main", transport: "http" } };
+    expect(reconnectForm(base, [urlRow], "tally-main", "tally")).toEqual(base);
+  });
+  it("keeps the suggested form when the code is of the other product", () => {
+    expect(reconnectForm(base, [linkRow], "tally-main", BC_KIND)).toEqual(base);
   });
 });
