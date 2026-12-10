@@ -485,13 +485,13 @@ async def merge_tasks(
         # here too, before the first row write, so that one lock order holds.
         await lock_block_graph(db)
         bumped: list[str] = []
-        bells: list[str] = []
+        # SW-18h (task 6006). Each source is archived below, so it asks for no
+        # more review. An unread bell would move to the survivor, which may not
+        # wait: a card whose approve is refused. So the bells of ALL sources
+        # close ONCE, before the first move, in one lock order (SW-18f). The
+        # survivor keeps its own bell.
+        bells = await close_review_bells_many(db, [str(s.id) for s in sources])
         for source in sources:
-            # SW-18h (task 6006). The source is archived below, so it asks for
-            # no more review. Its unread bell would move to the survivor, which
-            # may not wait: a card whose approve is refused. So it closes
-            # BEFORE `_move_satellites`. The survivor keeps its own bell.
-            bells += await close_review_bells_many(db, [str(source.id)])
             await _move_links(db, str(source.id), task_id)
             bumped += await _reparent_children(db, str(source.id), target)
             await _move_satellites(db, str(source.id), task_id)
