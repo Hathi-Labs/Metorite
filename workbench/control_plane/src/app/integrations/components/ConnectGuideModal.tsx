@@ -150,11 +150,14 @@ export default function ConnectGuideModal({
   kind,
   rows,
   download = false,
+  codeFocus = false,
   onClose,
   onPaired,
   onPoll,
 }: {
   kind: GuideKind;
+  /** LCJ-5: "Connect again" opened the dialog. The code box takes the focus. */
+  codeFocus?: boolean;
   /** The connection rows. The live line after the approval reads them. Null: the read failed. */
   rows: readonly Connection[] | null;
   /** `LINK_DOWNLOAD_ON` is on, as the page read it (`link_download`). */
@@ -180,6 +183,7 @@ export default function ConnectGuideModal({
       title={guideTitle(kind)}
       description={guideDescription(kind)}
       size="lg"
+      codeFocus={codeFocus}
       intro={<GuideSteps kind={kind} downloadHref={downloadHref} onCopy={copy} />}
       outro={<GuideTrouble kind={kind} />}
       doneLine={({ machine, name, priorStamp }) => (

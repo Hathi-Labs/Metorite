@@ -113,12 +113,15 @@ export function CodeStep({
   downloadHref = null,
   intro = null,
   outro = null,
+  codeFocus = false,
   onRetry,
   onCode,
   onLookup,
   onCancel,
 }: {
   code: string;
+  /** LCJ-5: the code box takes the focus when the dialog opens ("Connect again"). */
+  codeFocus?: boolean;
   error: string | null;
   busy: boolean;
   disabled?: boolean;
@@ -152,6 +155,8 @@ export function CodeStep({
                 value={code}
                 onChange={(e) => onCode(formatCode(e.target.value))}
                 placeholder="XXXX-XXXX"
+                autoFocus={codeFocus}
+                data-code-input=""
                 autoComplete="off"
                 autoCapitalize="characters"
                 spellCheck={false}
@@ -470,6 +475,7 @@ export default function ConnectorPairModal({
   size = "md",
   intro = null,
   outro = null,
+  codeFocus = false,
   doneLine,
   onClose,
   onPaired,
@@ -484,6 +490,8 @@ export default function ConnectorPairModal({
   size?: ModalSize;
   intro?: React.ReactNode;
   outro?: React.ReactNode;
+  /** LCJ-5: the code box takes the focus when the dialog opens. */
+  codeFocus?: boolean;
   /** LCJ-1: the line after the approval, from the approved name and machine. */
   doneLine?: (done: { machine: string; name: string; priorStamp: string | null }) => React.ReactNode;
   onClose: () => void;
@@ -656,6 +664,7 @@ export default function ConnectorPairModal({
           downloadHref={downloadHref}
           intro={intro}
           outro={outro}
+          codeFocus={codeFocus}
           onRetry={rules.refresh}
           onCode={setCode}
           onLookup={runLookup}
