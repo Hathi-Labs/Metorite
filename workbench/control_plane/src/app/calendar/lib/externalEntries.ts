@@ -494,7 +494,7 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
     joinUrl: v.cancelled ? null : safeHttps(v.conferenceUrl),
     joinHost: v.source === "email" && !v.cancelled ? hostOf(safeHttps(v.conferenceUrl)) : null,
     note: v.cancelled
-      ? "The organizer cancelled this."
+      ? v.source === "metorite" ? "You cancelled this." : "The organizer cancelled this."
       : v.declined
       ? "You declined this."
       : v.pending

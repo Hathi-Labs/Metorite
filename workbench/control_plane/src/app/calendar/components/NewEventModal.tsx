@@ -502,7 +502,10 @@ export function NewEventModal({ zone, at, busy, onSave, onClose, edit = null, on
   const provider = account?.provider ?? null;
   const live: EventForm = { ...form, accountId };
   const [errors, setErrors] = useState<EventErrors>({});
-  const [known, setKnown] = useState<ReadonlySet<string>>(() => new Set());
+  const [known, setKnown] = useState<ReadonlySet<string>>(
+    // A guest of a sent meeting already has the invite, so the window never marks one as new.
+    () => new Set((edit?.meeting?.guests ?? []).map((g) => g.toLowerCase())),
+  );
   const titleRef = useRef<HTMLInputElement>(null);
   const { connecting, error: connectError, connect } = useConnect();
   const rememberKnown = useCallback((emails: string[]) => {
@@ -513,7 +516,7 @@ export function NewEventModal({ zone, at, busy, onSave, onClose, edit = null, on
     });
   }, []);
   const times = whenOf(live, zone);
-  const clash = times ? clashLine(busy, times.startMs, times.endMs, zone) : null;
+  const clash = times ? clashLine(edit ? busy.filter((v) => v.id !== edit.id) : busy, times.startMs, times.endMs, zone) : null;
   const connectable = (["google", "outlook"] as const).filter((p) => list?.providers[p]?.available);
 
   const submit = () => {
