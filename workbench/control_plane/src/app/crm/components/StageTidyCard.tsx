@@ -53,14 +53,23 @@ export default function StageTidyCard({
   scope: string | null;
   saving: boolean;
 }) {
+  // The arrays of the caller are new on each render, so the memo reads their words.
+  const kindsKey = kinds.join(",");
+  const readsKey = reads.join(",");
   const all = useMemo(
-    () => allProposals({ deal: dealStatuses, lead: leadStatuses, kinds, reads }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [dealStatuses, leadStatuses, kinds.join(","), reads.join(",")]
+    () =>
+      allProposals({
+        deal: dealStatuses,
+        lead: leadStatuses,
+        kinds: kindsKey.split(",").filter(Boolean) as StatusKind[],
+        reads: readsKey.split(",").filter(Boolean) as StatusKind[],
+      }),
+    [dealStatuses, leadStatuses, kindsKey, readsKey]
   );
-  const [later, setLater] = useState<Set<string>>(() => new Set());
-  // Read after the first paint, so the server and the browser draw the same markup.
-  useEffect(() => setLater(readLater(scope)), [scope]);
+  // The postponed proposals of this member. A change of member reads the store again.
+  const [laterOf, setLaterOf] = useState(() => ({ scope, ids: readLater(scope) }));
+  const later = laterOf.scope === scope ? laterOf.ids : readLater(scope);
+  const setLater = (ids: Set<string>) => setLaterOf({ scope, ids });
   const open = shownProposals(all, later);
   const shown = open.slice(0, MAX_PROPOSALS);
 
@@ -116,10 +125,7 @@ export default function StageTidyCard({
             busy={saving}
             onKeep={() => setApplied((a) => ({ ...a, [tidy.id]: tidy }))}
             onDrop={() =>
-              setApplied((a) => {
-                const { [tidy.id]: _gone, ...rest } = a;
-                return rest;
-              })
+              setApplied((a) => Object.fromEntries(Object.entries(a).filter(([id]) => id !== tidy.id)))
             }
             onLater={() => {
               writeLater(scope, tidy.id);
@@ -208,50 +214,60 @@ function RenameDialog({
   onKeep: () => void;
   onDrop: () => void;
 }) {
-  const [name, setName] = useState("");
-  useEffect(() => setName(tidy?.status.name ?? ""), [tidy]);
-  const next = name.trim();
-  const ok = tidy !== null && next.length > 0 && next !== tidy.status.name;
   return (
     <Modal open={tidy !== null} onClose={onClose} title="Rename the stage" size="md">
       {tidy ? (
-        <div className="space-y-3">
-          <Input
-            aria-label="Stage name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            autoFocus
-          />
-          <p className="text-xs text-muted-foreground">
-            Give it a name that differs from “{tidy.other.name}”.
-          </p>
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              disabled={!ok || save.phase === "running"}
-              onClick={async () => {
-                onKeep();
-                const done = await save.run(
-                  renameStageSpec({
-                    kind: tidy.entity,
-                    id: tidy.status.id,
-                    before: tidy.status.name,
-                    after: next,
-                    write: settingsWrite,
-                  })
-                );
-                if (done.status === "done") onClose();
-                else if (done.status === "failed") onDrop();
-              }}
-            >
-              Save name
-            </Button>
-            <Button variant="ghost" size="sm" onClick={onClose}>
-              Cancel
-            </Button>
-          </div>
-        </div>
+        <RenameForm key={tidy.id} tidy={tidy} save={save} onClose={onClose} onKeep={onKeep} onDrop={onDrop} />
       ) : null}
     </Modal>
+  );
+}
+
+function RenameForm({
+  tidy,
+  save,
+  onClose,
+  onKeep,
+  onDrop,
+}: {
+  tidy: Extract<Tidy, { kind: "alike" }>;
+  save: ReturnType<typeof useAction>;
+  onClose: () => void;
+  onKeep: () => void;
+  onDrop: () => void;
+}) {
+  const [name, setName] = useState(tidy.status.name);
+  const next = name.trim();
+  const ok = next.length > 0 && next !== tidy.status.name;
+  return (
+    <div className="space-y-3">
+      <Input aria-label="Stage name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+      <p className="text-xs text-muted-foreground">Give it a name that differs from “{tidy.other.name}”.</p>
+      <div className="flex items-center gap-2">
+        <Button
+          size="sm"
+          disabled={!ok || save.phase === "running"}
+          onClick={async () => {
+            onKeep();
+            const done = await save.run(
+              renameStageSpec({
+                kind: tidy.entity,
+                id: tidy.status.id,
+                before: tidy.status.name,
+                after: next,
+                write: settingsWrite,
+              })
+            );
+            if (done.status === "done") onClose();
+            else if (done.status === "failed") onDrop();
+          }}
+        >
+          Save name
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </div>
   );
 }
