@@ -107,7 +107,9 @@ across processes.
 act and no CRM ask and opens no quick view. Its run holds no write, binds
 ``no_egress`` and reads the forward as one ``FORWARDED MESSAGE`` block of an
 ``UntrustedFrame``. A past forward in the history is a block of the same
-frame. With the flag off, nothing changes.
+frame. With the flag off, a forward is still no answer to anything (task
+4715). It voids the act that waits, or drops the CRM ask that waits, and then
+runs as a normal message.
 
 Fences: ``tests/unit/test_wac_bot_run.py`` (database-free) and
 ``tests/unit/test_wac_bot_run_r8.py`` (R8, FORCE RLS as a non-privileged role).
@@ -1811,14 +1813,17 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
         from acb_skills.whatsapp_ui import VIEW_MARK, thread_record
         from gateway.routes.whatsapp_channel import acts
 
-        # WB-45: with the guard on, the forward mark is read FIRST, so a
-        # forward settles no act and no CRM ask, opens no quick view and
-        # runs with writes off. With the guard off, nothing here changes:
-        # the mark is read where it was, just before the model runs.
+        # WB-45, task 4715: the forward mark is read FIRST, and once, with the
+        # guard on or off. Another person wrote a forward, so it is never the
+        # member's Confirm, Cancel, YES, NO or pick. With the guard on, a
+        # forward settles no act and no CRM ask, opens no quick view and runs
+        # with writes off. With the guard off, it USES UP the act or the ask
+        # that waits. A plain skip would leave it live, and a later typed
+        # word would then answer that stale one.
         guard = flags.forward_guard_on(req.organization_id)
-        forwarded = guard and await _turn_forwarded(
-            req.chat_session_id, turn_id(req.wamid))
-        if forwarded:
+        forwarded = await _turn_forwarded(req.chat_session_id, turn_id(req.wamid))
+        guarded = guard and forwarded
+        if guarded:
             writes = False
 
         # WAC-4: a pending act is settled BEFORE any run. "Confirm" runs the
@@ -1831,7 +1836,7 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
         # "yes" must never void the act AND save a CRM rule, so the CRM's
         # pending ask waits while an act is pending.
         act_pending = writes and not shared and await acts.has_pending(req)
-        outcome = (await acts.settle(req, message)
+        outcome = (await acts.settle(req, message, forwarded=forwarded)
                    if writes and not shared else None)
         # WAC-P4: the Confirm of one egress call runs the model again, and
         # only that call gets the yes. Anything else that settle gives is
@@ -1841,21 +1846,23 @@ async def _answer(req: RunRequest, attempt: _Attempt) -> None:
         # WS-53 CRM-Q33 part 2: the member's reply to the CRM's one question
         # ("2", a label, or YES to save a rule), matched by code and never by
         # the model. A reply that matches nothing runs as a normal message.
-        if outcome is None and not shared and not act_pending and not forwarded:
-            settled = await _crm_text_answer(req, message)
+        # Task 4715: a forward drops the question in place of an answer to it.
+        if outcome is None and not shared and not act_pending and not guarded:
+            if forwarded:
+                await _drop_crm_ask(req)
+            else:
+                settled = await _crm_text_answer(req, message)
         # WAC-10c: a quick command ("today", "calendar", a menu tap) is
         # answered by code, with no AI call. A view that fails falls back
         # to the assistant, so it never costs the member an answer.
         view = (await _quick_answer(req, message, history)
                 if native and settled is None and approved is None
-                and not forwarded else None)
+                and not guarded else None)
         if settled is not None:
             reply = settled
         elif view is not None:
             reply, ui = view.text, list(view.ui)
         else:
-            if not guard:
-                forwarded = await _turn_forwarded(req.chat_session_id, turn_id(req.wamid))
             answered = await _model_answer(req, message, history, attempt, run_id,
                                            native=native, writes=writes,
                                            approved=approved, shared=shared,
@@ -1900,6 +1907,24 @@ async def _crm_text_answer(req: RunRequest, message: str) -> str | None:
         _log.warning("whatsapp_channel.crm_ask.settle_failed", message_id=req.message_id,
                      error_type=type(exc).__name__)
         return None
+
+
+async def _drop_crm_ask(req: RunRequest) -> None:
+    """Drop the CRM question that waits for the member, with no answer to it
+    (task 4715). A forward calls it in place of :func:`_crm_text_answer`, so
+    a later "2" or "yes" never picks in that old question. As there, the org
+    and the member are the link's, an org off ``CRM_ANSWER_FIRST_ORGS``
+    reaches no Redis key, and a fault never costs the member the answer."""
+    try:
+        from gateway.routes.crm import text_asks
+        from gateway.routes.crm.flags import answer_first_allowed
+
+        if answer_first_allowed(req.organization_id):
+            await text_asks.drop(req.organization_id, req.member_email,
+                                 text_asks.CHANNEL_WHATSAPP)
+    except Exception as exc:  # the record names the class only
+        _log.warning("whatsapp_channel.crm_ask.drop_failed", message_id=req.message_id,
+                     error_type=type(exc).__name__)
 
 
 def _open_crm_asks(org: str) -> Any:

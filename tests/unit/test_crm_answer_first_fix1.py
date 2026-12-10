@@ -183,9 +183,13 @@ async def test_with_an_act_and_a_crm_ask_both_pending_yes_never_saves_a_rule(
     async def has_pending(req):
         return True
 
-    async def settle(req, message):
+    async def settle(req, message, *, forwarded):
+        assert forwarded is False
         voided.append(message)
         return None  # "yes" is no Confirm: the act closes, and the message runs
+
+    async def typed(session_id, message_id):
+        return False  # task 4715: the mark is read first, and a fault reads True
 
     async def crm_text_answer(req, message):
         crm.append(message)
@@ -206,6 +210,7 @@ async def test_with_an_act_and_a_crm_ask_both_pending_yes_never_saves_a_rule(
     monkeypatch.setattr(acts, "has_pending", has_pending)
     monkeypatch.setattr(acts, "settle", settle)
     monkeypatch.setattr(bot_run, "_crm_text_answer", crm_text_answer)
+    monkeypatch.setattr(bot_run, "_turn_forwarded", typed)
     monkeypatch.setattr(bot_run, "_thread_turns", thread_turns)
     monkeypatch.setattr(bot_run, "_stored_reply", nothing)
     monkeypatch.setattr(bot_run, "_thread_shared", not_shared)

@@ -505,6 +505,30 @@ async def test_cancel_and_any_other_message_close_the_row(writes_bot) -> None:
     assert not [c for c in w.gateway if c["method"] == "POST" and c["path"] == "/projects/tasks"]
 
 
+async def test_a_forwarded_confirm_voids_the_row_and_no_later_one_writes(writes_bot) -> None:
+    """Task 4715 (WB-45), with the flag off: the REAL read of the forward
+    mark comes before the REAL settle. The forward runs as a normal message,
+    and the member's own Confirm after it finds no act."""
+    w = writes_bot
+    p = w.bot.p
+    email, phone = _email(), _phone()
+    _seed_member(p.admin_engine, org=p.org_a, email=email)
+    _seed_link(p.admin_engine, org=p.org_a, email=email, phone=phone)
+
+    w.agent.script = [True, False, False, False]
+    await _webhook(w.bot, (_change(phone, "Add a task"),))
+    forwarded = _change(phone, "Confirm")
+    forwarded["value"]["messages"][0]["context"] = {"forwarded": True}
+    await _webhook(w.bot, (forwarded,))
+    await _webhook(w.bot, (_tap(phone, "Confirm", w.buttons[-1]),))
+    await _webhook(w.bot, (_change(phone, "Confirm"),))
+
+    rows = _admin_rows(w.bot, f"SELECT state, close_code FROM {_TABLE} WHERE wa_id = :w", w=phone)
+    assert [tuple(r) for r in rows] == [("void", "forwarded")]
+    assert not [c for c in w.gateway if c["method"] == "POST" and c["path"] == "/projects/tasks"]
+    assert w.agent.calls == 4, "each later message is a normal one"
+
+
 # ── WS-47 WAC-P4: an egress act on the real table ───────────────────────────
 
 

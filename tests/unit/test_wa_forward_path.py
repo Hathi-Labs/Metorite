@@ -18,6 +18,10 @@ R7 fences named here:
 * ``wb45-flag-off-same`` (A2): with the flag off, the turn record, the
   payload and the ``run_agent`` arguments are as before, and no artifact
   context is bound.
+* ``wb45-flag-off-no-answer`` (task 4715): with the flag off, a forward is
+  never the member's Confirm, Cancel, YES, NO or pick. It voids the act that
+  waits, or drops the CRM ask that waits. So no later word runs a stale one.
+  With nothing pending, the run is as before.
 * ``wb45-framed`` (A3, A9): a forward is one ``FORWARDED MESSAGE`` block with
   a new token for each run, and the note holds the same token.
 * ``wb45-no-act`` (A4, A5): a forwarded "create a task and send a mail"
@@ -47,6 +51,7 @@ model never says that it acted. No unit test can prove a model's words.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -249,16 +254,17 @@ async def test_with_the_flag_off_the_payload_and_the_arguments_are_as_before(
         assert all(bot_run.HISTORY_FORWARDED not in m for m in call["payload"]["messages"])
 
 
-async def test_with_the_flag_off_the_forward_mark_is_read_where_it_was(
+async def test_the_forward_mark_is_read_first_and_once(
     env: _Env, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Today the mark is read after the settle, the CRM ask and the view."""
+    """Task 4715: the mark is read before the settle and the CRM ask, with
+    the flag off too. A forward drops the CRM ask, and it never settles it."""
     order: list[str] = []
     real_settle, real_fwd = acts.settle, bot_run._turn_forwarded
 
-    async def settle(req, message):
-        order.append("settle")
-        return await real_settle(req, message)
+    async def settle(req, message, *, forwarded=False):
+        order.append(f"settle:{forwarded}")
+        return await real_settle(req, message, forwarded=forwarded)
 
     async def turn_forwarded(sid, mid):
         order.append("forwarded")
@@ -268,12 +274,20 @@ async def test_with_the_flag_off_the_forward_mark_is_read_where_it_was(
         order.append("crm")
         return None
 
+    async def drop(req):
+        order.append("drop")
+
     monkeypatch.setattr(acts, "settle", settle)
     monkeypatch.setattr(bot_run, "_turn_forwarded", turn_forwarded)
     monkeypatch.setattr(bot_run, "_crm_text_answer", crm)
+    monkeypatch.setattr(bot_run, "_drop_crm_ask", drop, raising=False)
     env.world.agent = _CtxAgent()
     await _post_and_run(_forwarded())
-    assert order == ["settle", "crm", "forwarded"]
+    assert order == ["forwarded", "settle:True", "drop"]
+
+    order.clear()
+    await _post_and_run(_message("Typed by me"))
+    assert order == ["forwarded", "settle:False", "crm"]
 
     order.clear()
     _guard(monkeypatch, ORG_A)
@@ -453,8 +467,9 @@ def test_the_frame_of_build_payload_names_each_past_forward() -> None:
 
 
 def test_with_the_flag_off_the_payload_names_no_foreign_turn() -> None:
-    """A2 holds for the new key: no frame, no ``FOREIGN_TURNS``. Today's
-    flag-off reading of a forward as the member's words is task 4715."""
+    """A2 holds for the new key: no frame, no ``FOREIGN_TURNS``. The flag-off
+    reading of a past forward as the member's words is a known gap
+    (``whatsapp_bots.md`` §14.3). Task 4715 does not close it."""
     from acb_skills.handoff import FOREIGN_TURNS
 
     history = [{"role": "user", "content": ASK, bot_run.HISTORY_FORWARDED: True}]
@@ -953,6 +968,186 @@ async def test_a_forwarded_pick_settles_no_crm_ask(
     await _post_and_run(_message(text_))
     assert picks == [text_]
     assert marks.sent[-1] == (PHONE, "Saved the rule.")
+
+
+# ── Task 4715: with the flag off, a forward is no answer ──────────────────
+#
+# The act, or the CRM ask, is CONSUMED and not only skipped. A skip would
+# leave it live, and a later typed word would then answer a stale one.
+
+
+async def _wait_on_an_act(env: _Env) -> dict[str, Any]:
+    from tests.unit.test_wac_writes import _ActAgent
+
+    env.world.agent = _ActAgent(dict(CREATE))
+    await _post_and_run(_message("Add a task: pay the invoice"))
+    row = env.acts.only()
+    assert row["state"] == "pending" and row["offered_seq"] is not None
+    env.world.agent = _CtxAgent()
+    return row
+
+
+def _said(env: _Env) -> list[str]:
+    return [call["payload"]["message"] for call in env.world.agent.calls]
+
+
+@pytest.mark.parametrize("word", ["Confirm", "Cancel"])
+async def test_with_the_flag_off_a_forward_voids_the_act_and_never_answers_it(
+    env: _Env, word: str,
+) -> None:
+    row = await _wait_on_an_act(env)
+    await _post_and_run(_forwarded(word))
+    assert _creates(env) == [], "a forwarded Confirm ran the act"
+    assert (row["state"], row["code"]) == ("void", "forwarded")
+    assert _said(env) == [word], "the forward runs as a normal message"
+    assert acts.REPLY_CANCELLED not in [text_ for _to, text_ in env.world.sent]
+
+    # The stale Confirm: a typed one, and a tap on the old card, run nothing.
+    await _post_and_run(_message("Confirm"))
+    await _post_and_run(_tap("Confirm", of=env.prov.button_wamids[-1]))
+    assert _creates(env) == [], "a later Confirm ran the voided act"
+    assert row["state"] == "void" and _said(env) == [word, "Confirm", "Confirm"]
+
+
+async def test_a_fault_of_the_mark_read_voids_a_real_confirm(
+    env: _Env, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The known cost: ``_turn_forwarded`` reads a fault as forwarded. The
+    member's own Confirm then writes nothing, which is the safe side."""
+    async def unread(_sid: str, _mid: str) -> bool:
+        return True
+
+    row = await _wait_on_an_act(env)
+    monkeypatch.setattr(bot_run, "_turn_forwarded", unread)
+    await _post_and_run(_tap("Confirm", of=env.prov.button_wamids[-1]))
+    assert _creates(env) == [] and row["state"] == "void"
+
+
+@pytest.mark.parametrize("word", ["YES", "NO", "no."])
+async def test_with_the_flag_off_a_forward_voids_an_email_act(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, word: str,
+) -> None:
+    monkeypatch.setattr(get_settings(), "gateway_session_secret", "test-code-key-4715")
+    row = await _wait_on_an_act(env)
+    row["confirm_code_hash"] = acts.code_hash("7K3Q")
+    await _post_and_run(_forwarded(word))
+    assert (row["state"], row["code"]) == ("void", "forwarded")
+    assert _said(env) == [word]
+    await _post_and_run(_message("YES 7K3Q"))
+    assert env.world.sent[-1] == (PHONE, acts.REPLY_NO_ACT)
+    assert row["state"] == "void" and _creates(env) == []
+
+
+async def test_with_the_flag_off_a_forward_with_the_code_keeps_its_replies(
+    env: _Env, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The two replies of before stay: a forwarded summary that holds the
+    code is not plain, and a forwarded "YES <code>" gets the H-391 reply.
+    Both leave the act, and only the member's own code can approve it."""
+    monkeypatch.setattr(get_settings(), "gateway_session_secret", "test-code-key-4715")
+    row = await _wait_on_an_act(env)
+    row["confirm_code_hash"] = acts.code_hash("7K3Q")
+    await _post_and_run(_forwarded("*Create this task?* Reply YES 7K3Q to approve this"))
+    assert env.world.sent[-1] == (PHONE, acts.REPLY_NOT_PLAIN)
+    await _post_and_run(_forwarded("YES 7K3Q"))
+    assert env.world.sent[-1] == (PHONE, inbound.REPLY_FORWARDED)
+    assert row["state"] == "pending" and _said(env) == []
+
+
+class _CrmAsk(SimpleNamespace):
+    """The CRM's pending ask of MEMBER, and each pick that reached a door."""
+
+    def wait(self, kind: str) -> None:
+        self.raw.store[self.name] = (86400, json.dumps({
+            "kind": kind, "id": "0123456789abcdef",
+            "options": [["IP", "IP"], ["Rent", "Rent"]] if kind == "question" else []}))
+
+    @property
+    def waits(self) -> bool:
+        return self.name in self.raw.store
+
+
+@pytest.fixture()
+def crm_ask(monkeypatch: pytest.MonkeyPatch) -> _CrmAsk:
+    """The REAL ``text_asks`` over a fake Redis, with the two doors faked."""
+    import acb_auth.deps as deps
+    from gateway.routes.crm import flags as crm_flags
+    from gateway.routes.crm import questions, rules, text_asks
+
+    from tests.unit._crm_redis_fake import RawRedis, tenant_client
+
+    raw, on = RawRedis(), {ORG_A}
+    ask = _CrmAsk(raw=raw, on=on, picks=[],
+                  name=f"cc:{ORG_A}:{text_asks.NAMESPACE}:{MEMBER}:whatsapp")
+
+    async def reply_as(_user, _id, choice):
+        ask.picks.append(choice)
+        return SimpleNamespace(result="proposal", line="Saved.")
+
+    async def confirm(_org, _user, _id, choice, _origin):
+        ask.picks.append(choice)
+        return SimpleNamespace(line="Saved.")
+
+    async def member_context(email):
+        return SimpleNamespace(email=email, organization_id=ORG_A)
+
+    async def admits(_user):
+        return True
+
+    monkeypatch.setattr(text_asks, "_redis", lambda: tenant_client(raw))
+    monkeypatch.setattr(crm_flags, "answer_first_allowed", lambda org: org in on)
+    monkeypatch.setattr(questions, "reply_as", reply_as)
+    monkeypatch.setattr(questions, "chat_admits", admits)
+    monkeypatch.setattr(rules, "confirm", confirm)
+    monkeypatch.setattr(deps, "member_context", member_context)
+    return ask
+
+
+@pytest.mark.parametrize(("kind", "word", "pick"), [
+    ("question", "2", "Rent"), ("question", "Rent", "Rent"),
+    ("rule", "YES", "save"), ("rule", "NO", "skip"),
+])
+async def test_with_the_flag_off_a_forward_drops_the_crm_ask_and_picks_nothing(
+    marks: _World, crm_ask: _CrmAsk, kind: str, word: str, pick: str,
+) -> None:
+    marks.agent = agent = _CtxAgent()
+    crm_ask.wait(kind)
+    await _post_and_run(_forwarded(word))
+    assert crm_ask.picks == [], "a forward settled the CRM ask"
+    assert not crm_ask.waits, "the ask waits for 24 hours for a later word"
+    assert [c["payload"]["message"] for c in agent.calls] == [word]
+
+    # The stale word: the member's own one picks nothing of that old question.
+    await _post_and_run(_message(word))
+    assert crm_ask.picks == [] and len(agent.calls) == 2
+    # The control: the member's own word settles an ask that waits.
+    crm_ask.wait(kind)
+    await _post_and_run(_message(word))
+    assert crm_ask.picks == [pick] and len(agent.calls) == 2
+
+
+async def test_with_the_flag_off_a_forward_of_a_dark_crm_org_touches_no_ask(
+    marks: _World, crm_ask: _CrmAsk,
+) -> None:
+    """An org off ``CRM_ANSWER_FIRST_ORGS`` reaches no Redis key, as before."""
+    crm_ask.on.clear()
+    crm_ask.wait("question")
+    marks.agent = _CtxAgent()
+    await _post_and_run(_forwarded("2"))
+    assert crm_ask.waits and crm_ask.picks == []
+
+
+@pytest.mark.parametrize("word", ["Confirm", "Cancel", "YES", "NO", "2"])
+async def test_with_the_flag_off_and_nothing_pending_the_word_reaches_the_model(
+    env: _Env, crm_ask: _CrmAsk, word: str,
+) -> None:
+    env.world.agent = agent = _CtxAgent()
+    await _post_and_run(_forwarded(word))
+    (call,) = agent.calls
+    expected = bot_run.build_payload(word, [], MEMBER, native=True, writes=True, org=ORG_A)
+    assert _without_loader(call["payload"]) == _without_loader(expected)
+    assert call["writes"] is True and call["ctx"] == {}
+    assert env.acts.rows == {} and crm_ask.picks == []
 
 
 async def test_a_guarded_forward_offers_no_crm_question(
