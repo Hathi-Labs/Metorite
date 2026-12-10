@@ -926,14 +926,16 @@ def test_a_hostile_file_stops_no_other_tenant(name: str) -> None:
     """P1-1. A thread shares the interpreter with every other tenant, so the card of a file at the cap must
     cost little. On the head of the review, "import" and 30 KB of spaces took 12 s, and "difflib" 24 s for
     16 KB. The time is of this thread alone, so a busy machine does not change it."""
-    old, new = HOSTILE[name]
-    before = time.thread_time()
-    data = pc.publish_card_data({"name": "x"}, {"name": "x"}, {"screens/a.tsx": old}, {"screens/a.tsx": new},
-                                version=2, replaces=1)
-    assert pc.fit_card(data, 4_000, manifest_hash="a" * 64, files_hash=None) is not None
-    assert pc.since_lines({}, {"name": "x"}, {"screens/a.tsx": new})
-    spent = time.thread_time() - before
-    assert spent < 3.0, f"{name}: {spent:.1f} s"
+    # A 16th of the cap first, so work that is not linear fails there in seconds and never hangs the run.
+    for part, bound in ((16, 1.0), (1, 3.0)):
+        old, new = (text[:len(text) // part] for text in HOSTILE[name])
+        before = time.thread_time()
+        data = pc.publish_card_data({"name": "x"}, {"name": "x"}, {"screens/a.tsx": old}, {"screens/a.tsx": new},
+                                    version=2, replaces=1)
+        assert pc.fit_card(data, 4_000, manifest_hash="a" * 64, files_hash=None) is not None
+        assert pc.since_lines({}, {"name": "x"}, {"screens/a.tsx": new})
+        spent = time.thread_time() - before
+        assert spent < bound, f"{name}, 1/{part} of the cap: {spent:.1f} s"
 
 
 def test_a_hostile_manifest_stops_no_other_tenant() -> None:
