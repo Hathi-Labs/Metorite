@@ -376,6 +376,29 @@ export interface ApproveForm {
   confirmReplace: boolean;
 }
 
+/**
+ * LCJ-5: "Connect again" pairs a link row again. The form starts on that row's name and label, so
+ * the approval replaces the row (behind the replace confirmation) and never adds a second one.
+ * A name that no row holds, or a code of the other product (Tally against BC), keeps the
+ * suggested form.
+ */
+export function reconnectForm(
+  base: ApproveForm,
+  rows: readonly Connection[] | null | undefined,
+  name: string | null | undefined,
+  kind: string | null | undefined,
+): ApproveForm {
+  if (!name) return base;
+  const row = (rows ?? []).find(
+    (r) =>
+      r.kind === "mcp" &&
+      r.detail?.transport === "link" &&
+      r.detail?.name === name &&
+      isBcKind(r.detail?.connector_kind) === isBcKind(kind),
+  );
+  return row ? { ...base, name, label: row.label ?? "" } : base;
+}
+
 /** The first state of the approval: Only these people, with the admin chosen. */
 export function defaultForm(
   adminEmail: string,

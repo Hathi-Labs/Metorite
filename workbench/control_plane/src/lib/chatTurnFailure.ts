@@ -11,8 +11,14 @@
  *
  * Fence: `railSessions.test.ts`, which runs this against the real chat store.
  */
-import { setSessionState } from "@/lib/chatStore";
-import { runErrorView } from "@/lib/runErrors";
+import { getSessionState, setSessionState, type ChatMessage } from "@/lib/chatStore";
+import {
+  syncRefusalHidesRow,
+  parseStoredRunError,
+  retryAfterMs,
+  runErrorView,
+  type RunErrorView,
+} from "@/lib/runErrors";
 import { nanoid } from "@/lib/chatStream";
 import { SAVED_FAILURE_CODES, failedMarker } from "@/lib/chatRunFailed";
 import { isSessionRefusal, isSessionRefusalText } from "@/lib/sessions";
@@ -62,6 +68,10 @@ export interface FailedTurn {
   ref?: string | null;
   onSessionRefused?: SessionRefusedHandler;
   onRunCapped?: RunCappedHandler;
+  /** The `Retry-After` header of a refused request (task 5635). */
+  retryAfter?: string | null;
+  /** Sends the refused turn again, for the one automatic retry of a 503. */
+  autoRetry?: (cardId: string) => void;
 }
 
 export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error" {
@@ -77,7 +87,15 @@ export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error
   }
   // The words come from the server's code. Nothing here reads the raw text,
   // which goes into the card's fold only (owner report, 2026-10-08).
-  const view = runErrorView({ raw: t.rawErr, code: t.code, ref: t.ref, status: t.status });
+  const base = runErrorView({ raw: t.rawErr, code: t.code, ref: t.ref, status: t.status });
+  // Task 5635: a refused request names its turn, so Retry sends that same
+  // turn again. A 503 with a Retry-After goes again once, by itself.
+  const wait = t.autoRetry ? autoRetryWait(t.status, t.retryAfter, `turn:${t.userMsgId}`) : null;
+  const view: RunErrorView = {
+    ...base,
+    ...(t.status !== null ? { turnId: t.userMsgId } : {}),
+    ...(wait !== null ? { retryAt: Date.now() + wait } : {}),
+  };
   // ── The run cap (WS-51 D-3) ───────────────────────────────────────────────
   // Nothing was sent: the gateway refused before it saved or started
   // anything. So the turn leaves the thread, the words go back to the
@@ -99,6 +117,7 @@ export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error
     t.onRunCapped?.(t.content);
     return "capped";
   }
+  const cardId = SAVED_FAILURE_CODES.has(view.code) ? t.assistantId : nanoid();
   setSessionState(t.threadId, (prev) => ({
     ...prev,
     error: t.rawErr,
@@ -107,7 +126,7 @@ export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error
       .concat({
         // A failure that is saved (AO-3b) keeps the id of the saved reply, so
         // a poll that merges the saved row by id adds no second card.
-        id: SAVED_FAILURE_CODES.has(view.code) ? t.assistantId : nanoid(),
+        id: cardId,
         role: "system",
         content: `__ERROR__${JSON.stringify(view)}`,
         timestamp: Date.now(),
@@ -118,5 +137,118 @@ export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error
         ...(SAVED_FAILURE_CODES.has(view.code) ? { customEvents: [failedMarker(view.code, view.ref)] } : {}),
       }),
   }));
+  if (wait !== null && t.autoRetry) {
+    const retry = t.autoRetry;
+    setTimeout(() => {
+      // The member pressed Retry, or the card went: nothing to do.
+      if (getSessionState(t.threadId).messages.some((m) => m.id === cardId)) retry(cardId);
+    }, wait);
+  }
   return "error";
+}
+
+// ── Refused requests (task 5635, incident 2026-12-08) ──────────────────────
+//
+// A new chat's first run got 403, and the chat showed nothing. A member on a
+// chat of another organization sent seven saves in one second, each refused,
+// and saw nothing. The rules now:
+//
+// 1. Each refusal shows ONE row, in the thread, at once: a 403, a 503 or a
+//    5xx of `/api/agent/chat` or of `/api/chat/sessions/{id}/messages`.
+// 2. Nothing goes again by itself after a 403. Only the member's Retry.
+// 3. A 503 with a Retry-After goes again ONCE, after that wait. The row
+//    shows while it waits.
+//
+// Fence: `chatRefusal.test.ts`.
+
+/** The id of the one row for a refused load or save of the thread. */
+export const CHAT_SYNC_REFUSAL_ID = "chat-sync-refusal";
+
+const _autoRetried = new Set<string>();
+
+/** Tests only: forget which refusals already went again. */
+export function resetAutoRetries(): void {
+  _autoRetried.clear();
+}
+
+/**
+ * The wait before the one automatic retry of a refusal, or null for none.
+ * Only a 503 that names a Retry-After gets one, once for each `key`. A 403
+ * never does.
+ */
+export function autoRetryWait(status: number | null, retryAfter: string | null | undefined, key: string): number | null {
+  if (status !== 503) return null;
+  const ms = retryAfterMs(retryAfter);
+  if (ms === null || _autoRetried.has(key)) return null;
+  _autoRetried.add(key);
+  return ms;
+}
+
+/** The stored view of a refusal row, or null for any other message. */
+export function refusalViewOf(m: Pick<ChatMessage, "role" | "content">): RunErrorView | null {
+  if (m.role !== "system" || !m.content.startsWith("__ERROR__")) return null;
+  const view = parseStoredRunError(m.content.slice(9));
+  return typeof view.status === "number" ? view : null;
+}
+
+/**
+ * Show the row of a refused load or save (`/messages`), in place of any
+ * earlier one. A 403 that names the member's role in a room they can read
+ * shows nothing: the chat is open to them. Returns the row's view, or null
+ * when it shows none.
+ */
+export function showSyncRefusal(
+  threadId: string,
+  r: { status: number; text: string; retryAfter?: string | null },
+  opts: { autoRetry?: boolean } = {},
+): RunErrorView | null {
+  if (syncRefusalHidesRow(r.status, r.text)) return null;
+  const wait = opts.autoRetry ? autoRetryWait(r.status, r.retryAfter, `sync:${threadId}`) : null;
+  const view: RunErrorView = {
+    ...runErrorView({ raw: r.text, status: r.status }),
+    ...(wait !== null ? { retryAt: Date.now() + wait } : {}),
+  };
+  const content = `__ERROR__${JSON.stringify(view)}`;
+  setSessionState(threadId, (prev) => {
+    const old = prev.messages.find((m) => m.id === CHAT_SYNC_REFUSAL_ID);
+    // The same row again changes nothing, so no effect runs again.
+    if (old && old.content === content) return prev;
+    if (old && wait === null) {
+      const was = refusalViewOf(old);
+      if (was && was.status === view.status && was.raw === view.raw && !was.retryAt) return prev;
+    }
+    return {
+      ...prev,
+      messages: prev.messages
+        .filter((m) => m.id !== CHAT_SYNC_REFUSAL_ID)
+        .concat({ id: CHAT_SYNC_REFUSAL_ID, role: "system", content, timestamp: Date.now() }),
+    };
+  });
+  return view;
+}
+
+/** The load or the save worked: the row goes, and a later 503 may go again once. */
+export function clearSyncRefusal(threadId: string): void {
+  _autoRetried.delete(`sync:${threadId}`);
+  if (!getSessionState(threadId).messages.some((m) => m.id === CHAT_SYNC_REFUSAL_ID)) return;
+  setSessionState(threadId, (prev) => ({
+    ...prev,
+    messages: prev.messages.filter((m) => m.id !== CHAT_SYNC_REFUSAL_ID),
+  }));
+}
+
+/**
+ * What the Retry of a refused turn sends: the member's own turn, by its id,
+ * so the server saves no second row. Null when the card names no turn, or
+ * the turn is gone.
+ */
+export function refusedTurnOf(
+  messages: ReadonlyArray<Pick<ChatMessage, "id" | "role" | "content">>,
+  cardId: string,
+): { turnId: string; content: string } | null {
+  const card = messages.find((m) => m.id === cardId);
+  const view = card ? refusalViewOf(card) : null;
+  if (!view?.turnId) return null;
+  const turn = messages.find((m) => m.id === view.turnId && m.role === "user");
+  return turn ? { turnId: turn.id, content: turn.content } : null;
 }

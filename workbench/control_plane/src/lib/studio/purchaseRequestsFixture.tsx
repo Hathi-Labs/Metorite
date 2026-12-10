@@ -98,7 +98,7 @@ export default function PurchaseRequests() {
   const pageOf = (active: string) =>
         active === "pipeline" ? (
           <div className="flex flex-col gap-4">
-            <PageHeader title="Pipeline" description="Drag a request to the next stage, or lift it with Space." />
+            <PageHeader title="Where requests stand" description="Drag a request to the next stage, or lift it with Space." />
             <KanbanBoard
               columns={STAGES}
               items={rows.map((r) => ({ ...r, assignee: r.requester, chips: [rupees(r.amount), ...r.chips] }))}
@@ -109,7 +109,7 @@ export default function PurchaseRequests() {
           </div>
         ) : active === "requests" ? (
           <div className="flex flex-col gap-4">
-            <PageHeader title="Requests" description={`${shown.length} of ${rows.length} requests`} />
+            <PageHeader title="All requests" description={`${shown.length} of ${rows.length} requests`} />
             <ViewSwitcher value={view} onValueChange={setView} actions={<Button size="sm" icon="Plus">New</Button>} />
             <FilterBar
               search={q}
@@ -142,7 +142,7 @@ export default function PurchaseRequests() {
           </div>
         ) : (
           <div className="flex flex-col gap-4">
-            <PageHeader title="Overview" description="Spend, stages and the deliveries of December." />
+            <PageHeader title="Spend at a glance" description="Spend, stages and the deliveries of December." />
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <StatTile label="Open requests" value={rows.filter((r) => r.stage !== "received").length} delta="+2" deltaLabel="this week" icon="Inbox" />
               <StatTile label="Awaiting approval" value={rows.filter((r) => r.stage === "pending").length} icon="Clock" />

@@ -44,6 +44,7 @@ import {
   STUDIO_VIEW_HEADER,
 } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import { LOGO_PENDING, LOGO_PENDING_CODE } from "@/lib/studio/logoApi";
 
 export const dynamic = "force-dynamic";
 
@@ -54,6 +55,28 @@ function buildUpstreamUrl(path: string[], req: NextRequest): string {
       : `${GATEWAY_URL}/studio`;
   const qs = req.nextUrl.searchParams.toString();
   return qs ? `${base}?${qs}` : base;
+}
+
+/**
+ * STU-LOGO (task 5588). True for `packages/<id>/logo`, the one path whose PUT
+ * body is the bytes of an image and no JSON, and whose GET answer is a PNG.
+ */
+function isLogoPath(path: string[]): boolean {
+  return path.length === 3 && path[0] === "packages" && path[2] === "logo";
+}
+
+/** The codes of a fetch that never reached the gateway, so no picture can be on its way. */
+const NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+
+/**
+ * STU-LOGO (PR 4187 re-review). True when a failed logo POST can still run on the gateway. The
+ * fetch of Node stops at 300 s with no headers (undici), and the gateway goes on to make, bill and
+ * keep the logo. Only a fetch that never reached the gateway is a plain failure.
+ */
+function logoMayStillRun(err: unknown): boolean {
+  const cause = (err as { cause?: { code?: unknown } } | null)?.cause;
+  const code = cause?.code ?? (err as { code?: unknown } | null)?.code;
+  return !(typeof code === "string" && NOT_SENT.has(code));
 }
 
 /**
@@ -95,6 +118,7 @@ async function forward(
   const refused = refuseUnsafePath(path);
   if (refused) return refused;
   const upstream = buildUpstreamUrl(path, req);
+  let sent = false;
   try {
     const init: RequestInit = {
       method,
@@ -109,9 +133,19 @@ async function forward(
           : {}),
         ...ifMatchOf(method, path, req),
       },
-      signal: AbortSignal.timeout(60_000),
+      // The picture of a logo can take up to 750 s: the gateway waits longer than the worst case of the
+      // Console (`console_resolve.IMAGES_TIMEOUT_SECONDS`). A shorter abort here would show a failure for
+      // a logo that the gateway then bills and keeps. `test_studio_logo.py` holds the order of the bounds.
+      // ⚠️ The fetch of Node also stops at 300 s with no headers (the undici default). Past that, the
+      // catch below answers `logo_pending`, the menu says that the logo is still on its way, and the
+      // draft poll shows it. The busy slot of the gateway refuses a second generate meanwhile.
+      signal: AbortSignal.timeout(method === "POST" && isLogoPath(path) ? 780_000 : 60_000),
     };
-    if (method !== "GET" && method !== "DELETE") {
+    if (method === "PUT" && isLogoPath(path)) {
+      // The bytes of an uploaded image go on whole. The gateway caps the size and decodes it.
+      init.body = await req.arrayBuffer();
+      init.headers = { ...(init.headers as Record<string, string>), "Content-Type": "application/octet-stream" };
+    } else if (method !== "GET" && method !== "DELETE") {
       const body = await req.json().catch(() => ({}));
       init.body = JSON.stringify(body);
     } else if (method === "DELETE") {
@@ -128,24 +162,37 @@ async function forward(
     // A refused connect and a stale keep-alive socket are retried inside
     // `gatewayFetch` (H-194). Do not add a second retry here: it would
     // double the wait and could replay a write.
+    sent = true;
     const res = await gatewayFetch(upstream, init);
     if (res.status === 204) {
       return new NextResponse(null, { status: 204 });
     }
     // STU-D13d: the file of a record (`routes/studio/files.py`) answers bytes, such as a PDF, with a
     // Content-Disposition. A JSON parse would turn them into `{}`. So a file answer that is not JSON
-    // passes through as bytes, with five headers only: its type, its disposition, its length, nosniff
-    // and its cache rule (`private, no-store`). No other upstream header passes, and no cookie. Each
-    // other answer keeps the JSON path below.
+    // passes through as bytes, with six headers only: its type, its disposition, its length, nosniff,
+    // its cache rule (`private, no-store`) and its Content-Security-Policy. STU-FILE Q5: an upload
+    // answers `Content-Security-Policy: sandbox`, so the browser never runs it. No other upstream
+    // header passes, and no cookie. Each other answer keeps the JSON path below.
     const type = res.headers.get("Content-Type");
     const disposition = res.headers.get("Content-Disposition");
     if (type && disposition && !/json/i.test(type)) {
       const headers = new Headers({ "Content-Type": type, "Content-Disposition": disposition });
-      for (const name of ["Content-Length", "X-Content-Type-Options", "Cache-Control"]) {
+      for (const name of ["Content-Length", "X-Content-Type-Options", "Cache-Control",
+                          "Content-Security-Policy"]) {
         const value = res.headers.get(name);
         if (value) headers.set(name, value);
       }
       return new NextResponse(res.body, { status: res.status, headers });
+    }
+    // STU-LOGO: the logo of an app is a PNG with no disposition. It passes as bytes, with its type, its
+    // length, nosniff and one short private cache rule. The stamp in the URL busts the cache.
+    if (type && /^image\/png(?:;|$)/i.test(type) && res.ok && isLogoPath(path)) {
+      const headers = new Headers({ "Content-Type": type, "Cache-Control": "private, max-age=300" });
+      for (const name of ["Content-Length", "X-Content-Type-Options"]) {
+        const value = res.headers.get(name);
+        if (value) headers.set(name, value);
+      }
+      return new NextResponse(res.body, { status: 200, headers });
     }
     const resBody = await res.json().catch(() => ({}));
     const answer = NextResponse.json(resBody, { status: res.status });
@@ -153,6 +200,9 @@ async function forward(
     if (wait) answer.headers.set("Retry-After", wait);
     return answer;
   } catch (err) {
+    if (sent && method === "POST" && isLogoPath(path) && logoMayStillRun(err)) {
+      return NextResponse.json({ detail: { code: LOGO_PENDING_CODE, message: LOGO_PENDING } }, { status: 504 });
+    }
     return NextResponse.json({ error: String(err) }, { status: 502 });
   }
 }

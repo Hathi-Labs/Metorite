@@ -97,6 +97,8 @@ export interface CustomScreenProps {
    * blank frame or a screen that threw while it drew. The line of the console never reaches `onConsoleEvent`.
    */
   onRendered?: (painted: boolean, note: string) => void;
+  /** Task 5761. The frame opens each view (each tab) once and writes the faults it finds with `console.error`. For the author check only. */
+  walkViews?: boolean;
   /**
    * STU-L1c D6a. The ask handler of the cell, for `cc.door.run`. With none, `door.run` gets
    * `door_refused` and opens no request. Only `CodeScreenCell` passes one.
@@ -126,6 +128,8 @@ interface ScreenJob {
    */
   codeFirst: boolean;
   attempt: number;
+  /** Task 5761. The author check walks each view of the screen. */
+  walk: boolean;
 }
 
 /** The words of a failed screen. The code and its sentence come from `codeErrors.ts`. */
@@ -204,7 +208,7 @@ export function withoutVet(door: StudioDataDoor): StudioDataDoor {
   return Object.defineProperty(Object.create(door) as StudioDataDoor, "vet", { value: undefined, enumerable: true });
 }
 
-export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk }: CustomScreenProps) {
+export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk, walkViews = false }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
   // STU-CF-R4: a preview door gives its sample member. The real door has none, so the member is the session.
@@ -219,8 +223,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   // STU-LAND review P2 of PR 4156: the viewer is in the job only on the fact, so a frame off it does not
   // reload when the access of the member resolves.
   const frameMe = codeFirst ? me : undefined;
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, attempt }),
-    [files, entry, screenId, nonce, frameMe, codeFirst, attempt]);
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, attempt, walk: walkViews }),
+    [files, entry, screenId, nonce, frameMe, codeFirst, attempt, walkViews]);
   // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
   // main's path (the door answers it) and never the loud refusal of STU-CF-R3.
   const bridgeDoor = useMemo(() => (codeFirst ? door : withoutVet(door)), [codeFirst, door]);
@@ -382,7 +386,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       // STU-LAND (task 5554): the CSS of the screen's own classes is for a code-first org. Off, the frame holds the
       // kit CSS only, as on main, so a live screen with a class outside the kit draws as it did.
       const css = job.codeFirst && result.css ? `${runtime.css}\n${result.css}` : runtime.css;
-      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst })
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk })
         + frameMarkup([runtime.js, ...vendorJs, result.js], css);
       setState({ phase: "ready", html, icons: screenIconNames(files, job.codeFirst) });
     })();

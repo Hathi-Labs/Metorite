@@ -103,7 +103,7 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     // STU-LAND (task 5554): the door of the bridge is the door, or the door with no vet off the code-first fact.
     expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate/);
     // STU-LAND (task 5554): the SDK follows the code-first fact of the job. Off, it is main's script.
-    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst })");
+    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk })");
     expect(SCREEN).toContain("const css = job.codeFirst && result.css ? ");
     expect(SCREEN).toContain("icons: screenIconNames(files, job.codeFirst)");
     expect(SCREEN).not.toMatch(/buildAppSrcDoc|\/api\/apps|onToolConfirm/);

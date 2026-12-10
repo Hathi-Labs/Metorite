@@ -34,7 +34,7 @@ export interface AppShellProps {
   items?: AppNavItem[];
   /** The label of the top bar. Default: the label of the active page. */
   pageTitle?: string;
-  /** The name of the app, above the list. */
+  /** The NAME OF THE APP, above the list. Never the page label: the header draws the page label once. */
   title?: string;
   /** Buttons at the right of the top bar. */
   actions?: ReactNode;
@@ -77,13 +77,20 @@ export function AppShell(raw: AppShellProps): ReactElement {
   });
   const [current, setCurrent] = useControllable<string>(active, nav[0]?.id ?? "", onNavigate);
   const page = nav.find((n) => n.id === current);
+  const headerText = pageTitle ?? page?.label ?? title;
+  // `title` is the NAME OF THE APP and the header holds the page label, once. A `title` that repeats the label of ANY
+  // page would draw the same words twice on that page, so the sidebar leaves it out on each page (task 5761). Leaving
+  // it out on that page only would move the list under the pointer of the member.
+  const sameWords = (a?: string, b?: ReactNode) => typeof a === "string" && typeof b === "string" && a.trim().toLowerCase() === b.trim().toLowerCase();
+  const repeats = sameWords(title, headerText) || nav.some((n) => sameWords(title, n.label));
+  const appName = title !== undefined && !repeats ? title : undefined;
   return (
     // The shell answers the width of its own box, not of the screen: a container query. The Studio
     // frame, a phone and a split pane all give the box a width of their own. Side by side from 40rem.
     <div className={cx("@container w-full", className)}>
       <div className="flex min-h-dvh w-full flex-col bg-background text-foreground @[40rem]:flex-row">
-      <nav aria-label={title ?? "Pages"} className="flex shrink-0 flex-col gap-1 border-b border-border bg-card/50 p-2 @[40rem]:w-56 @[40rem]:border-b-0 @[40rem]:border-r">
-        {title ? <div className="truncate px-2 py-1.5 text-sm font-semibold text-foreground">{title}</div> : null}
+      <nav data-cc-chrome="" aria-label={title ?? "Pages"} className="flex shrink-0 flex-col gap-1 border-b border-border bg-card/50 p-2 @[40rem]:w-56 @[40rem]:border-b-0 @[40rem]:border-r">
+        {appName ? <div data-cc-title="" className="truncate px-2 py-1.5 text-sm font-semibold text-foreground">{appName}</div> : null}
         <div className="flex gap-0.5 overflow-x-auto @[40rem]:flex-col @[40rem]:overflow-visible">
           {nav.map((n) => (
             <div key={n.id} className="shrink-0 @[40rem]:shrink">
@@ -93,14 +100,16 @@ export function AppShell(raw: AppShellProps): ReactElement {
                 meta={n.meta}
                 selected={n.id === current}
                 onSelect={() => setCurrent(n.id)}
+                // The author check opens each page by this mark (task 5761). A nav item only switches the page.
+                buttonProps={{ ["data-cc-view" as string]: n.label, ["data-cc-selected" as string]: String(n.id === current) } as never}
               />
             </div>
           ))}
         </div>
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex min-h-12 items-center justify-between gap-2 border-b border-border px-4 py-2">
-          <span className="truncate text-sm font-medium text-foreground">{pageTitle ?? page?.label ?? title}</span>
+        <header data-cc-chrome="" className="flex min-h-12 items-center justify-between gap-2 border-b border-border px-4 py-2">
+          <h2 data-cc-title="" className="truncate text-sm font-medium text-foreground">{headerText}</h2>
           <div className="flex shrink-0 items-center gap-2">{actions}</div>
         </header>
         <main className="min-w-0 flex-1 p-4 @[40rem]:p-6">{typeof children === "function" ? children(current) : children}</main>
@@ -128,10 +137,10 @@ const PAGE_HEADER: PartSpec = {
 export function PageHeader(raw: PageHeaderProps): ReactElement {
   const { title, description, actions, className } = kitProps("PageHeader", raw, PAGE_HEADER);
   return (
-    <div className={cx("mb-4 flex flex-wrap items-start justify-between gap-3", className)}>
+    <div data-cc-chrome="" className={cx("mb-4 flex flex-wrap items-start justify-between gap-3", className)}>
       <div className="min-w-0">
         {/* An h2, as each page heading of the app: the screen sits under the bar of the app (pageHeading.test.ts). */}
-        <h2 className="text-xl font-semibold text-foreground">{title}</h2>
+        <h2 data-cc-title="" className="text-xl font-semibold text-foreground">{title}</h2>
         {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
       </div>
       {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
