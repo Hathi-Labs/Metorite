@@ -1,0 +1,352 @@
+# The Aroh look — the design bible for the Aroh app
+
+**Status: ACTIVE, 2026-12-11.** Ishaan set it in chat on 2026-12-11, and he
+answered 16 design questions the same day (§2). Board: **AROH-10**, Metorite
+task **6045**, under AROH-9 (task 5938).
+
+**Every lane that designs or restyles an Aroh screen reads this file first.**
+A screen that breaks a rule here is a defect. The reference pictures are the
+source when this text says nothing:
+
+| Picture | Mode |
+|---|---|
+| `mockups/aroh_look/home-dark.jpg` | Dark: atmospheric, a little technical |
+| `mockups/aroh_look/home-light.jpg` | Light: clean, editorial, professional |
+
+Ishaan's brief, in his words, is Appendix A. Light mode is clean, editorial
+and professional. Dark mode is atmospheric and a little more technical. Both
+must feel like **Aroh**.
+
+⚠️ **The pictures show the word "Devin" in the corner. That word is NOT our
+brand.** The brand is **aroh**. The logo is the new aroh.si mark (§5). Never
+copy the word from the pictures.
+
+---
+
+## 1. Scope and the seams
+
+- **Aroh builds first.** Everything here renders only in a build with
+  `BRAND=aroh` (`data-brand="aroh"` on `<html>`). A Metorite build stays as it
+  is: the glass look of `glass_look.md` (D143, D149). After Aroh goes live,
+  Ishaan offers the look to Vijay for Metorite. Vijay decides that.
+- **This widens the brand layer of AROH-3d.** Before this spec, a brand
+  changed only the accent, the logo and the icons (`brand/README.md`). Now an
+  Aroh build may also change the surface tokens, the gradients, the font and
+  the layout of the first-wave screens (§8). Ishaan set the AROH-3d rule, and
+  Ishaan widened it on 2026-12-11.
+- **Keep the seams.** The colours live only in the brand blocks of
+  `globals.css` (between the `BRAND-LAYER` markers) and in the `themes.ts`
+  mirror. A layout difference reads the brand from one helper, never from a
+  second check. Icons come from the app's icon seam. Navigation stays one
+  shell (`navigation_shell.md`).
+- **Both modes share one layout.** Dark and light use the same layout,
+  component sizes, type and spacing. Only the colour tokens, the shadows and
+  the surface treatment change. A mode switch must never feel like a switch
+  of application.
+
+## 2. Ishaan's decisions (2026-12-11)
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Who gets the look | Aroh builds first. Metorite later, if Vijay agrees |
+| 2 | Font | **Geist Sans** |
+| 3 | What Home is for | **Work first, apps below** |
+| 4 | Where Admin lives | **A Settings area**, out of the sidebar and out of Home |
+| 5 | Sidebar | **Groups, fewer rows.** My Profile and Sign Out go into the menu under the name |
+| 6 | The welcome banner | **Full banner, like the mockup** |
+| 7 | First colour mode | **Light first** (a member may switch) |
+| 8 | Approvals | **On Home and in the bell.** The full list stays in the Settings area |
+| 9 | Gradients | **Strong in the banner and onboarding, soft on cards, none on inner pages** |
+| 10 | Icon colour | **All icons emerald** |
+| 11 | Onboarding | **The same as aroh.si:** its photographs, glass cards and pill buttons |
+| 12 | Logo | **Lockup: the mark + "aroh"** in the open sidebar. The mark alone in the folded rail and the tab |
+| 13 | First wave | **Shell, Home, onboarding, Settings area** |
+| 14 | Review | **Captures on the task, and the Aroh test stack** |
+| 15 | Motion | **Calm** |
+| 16 | Phone | **A full mobile layout** |
+
+## 3. Colour
+
+### 3.1 The tokens
+
+| Role | Dark | Light |
+|---|---|---|
+| Background (the page behind everything) | `#080E0C` | `#F7F9F7` warm off-white, never pure white |
+| Sidebar | `#080E0C` (the background) | `#F0F4F1`, with a clear divider |
+| Surface (cards) | `#111B17` | `#FFFFFF` |
+| Elevated (a raised card, a menu, a hover) | `#1B2A22` | `#FFFFFF` plus a soft shadow |
+| Primary text | `#F1F5F2` | `#17211C` |
+| Secondary text | `#A3B3AA` | `#59665F` |
+| Border | `#263B30` | `#DFE7E1` |
+| Primary (active state, main button) | `#35D68A` emerald | `#087A50` deep forest |
+| Text on primary | `#080E0C` | `#FFFFFF` |
+| Fresh accent (sparingly: a dot, a ring, a gradient stop) | `#35D68A` | `#20B879` |
+
+`#A3B3AA` is our choice. The brief gave no dark secondary text colour.
+
+### 3.2 Contrast (measured 2026-12-11, WCAG 2)
+
+| Pair | Ratio |
+|---|---|
+| `#F1F5F2` on `#080E0C` / `#111B17` / `#1B2A22` | 17.7 / 16.0 / 13.6 |
+| `#A3B3AA` on `#111B17` / `#1B2A22` | 8.0 / 6.8 |
+| `#35D68A` on `#111B17` | 9.3 |
+| `#080E0C` on `#35D68A` (dark button) | 10.3 |
+| `#17211C` on `#F7F9F7` | 15.6 |
+| `#59665F` on `#FFFFFF` / `#F7F9F7` / `#F0F4F1` | 6.0 / 5.7 / 5.4 |
+| `#087A50` on `#FFFFFF` / `#F7F9F7` | 5.4 / 5.1 |
+| `#FFFFFF` on `#087A50` (light button) | 5.4 |
+
+Three rules follow from the numbers:
+
+1. **Do not put white text on `#35D68A`.** It measures 1.9. Use `#080E0C`.
+2. **Do not use `#20B879` for text.** It measures 2.6 on white. It is a fill
+   and a decoration only.
+3. **Never use a low-contrast grey for essential information.** Secondary
+   text is the secondary token above, and nothing lighter. A border colour is
+   never a text colour.
+
+### 3.3 Where emerald goes
+
+Emerald marks the **active state and the important action**, and nothing
+else: the active sidebar row, the main button, a focus ring, a live dot, the
+small rule under the banner text and the bar before a section title. **All
+icons are emerald** (decision 10). The icon sits on a small tinted tile
+(emerald at about 12% on the surface), like the mockups.
+
+**No green outlines.** A card has a thin neutral border, never a green one
+and never a glow. Use dark neutral surfaces with restrained emerald.
+
+## 4. Type
+
+- **Geist Sans** for all app text, through `next/font` (OFL licence). Geist
+  Mono for code. aroh.si keeps its own font. The app does not take it.
+- The welcome heading: **30 to 36 px**. In the full banner the name line may
+  go larger (the mockups show the name at about 56 px, weight 700).
+- Card titles: **15 to 16 px**, weight 600.
+- Descriptions: **13 to 14 px**, in the secondary text colour.
+- Section titles: 18 to 20 px, weight 600, with a 3 px emerald bar before them.
+- Section caps in the sidebar: 11 px, uppercase, wide letter spacing.
+- The 12 px floor of `glass_look.md` still binds.
+
+## 5. Logo
+
+- **The source is aroh.si**: `Dewin-Solutions/aroh-web`,
+  `brand/figure/`, from AROH-9a (2026-12-10). `aroh-mark.svg` is the gradient
+  mark. `aroh-lockup.svg` is the mark with the word. `aroh-mark-white.svg` and
+  `aroh-lockup-white.svg` are the solid white forms.
+- These files replace the old figure in `brand/aroh-logo*.svg`.
+- The open sidebar shows the lockup. The folded rail, the tab icon and the
+  home-screen icons show the mark alone.
+- ⚠️ The mark has a fixed gradient id (`aroh-g`). Two inline copies on one
+  page collide. `ArohMark.tsx` must make the id unique for each copy
+  (`useId`).
+- Check the gradient mark on `#080E0C`. If it is weak there, use the white
+  mark in dark mode.
+
+## 6. Shape, space, depth and icons
+
+- **Corner radius:** 12 px for a row, a button and a small tile. 16 px for a
+  card, the banner and the page.
+- **Spacing:** an 8 px system (4 for the tightest gap, then 8, 16, 24, 32,
+  48). There is clearly more space between sections than inside them (the
+  mockups use about 32 px between sections).
+- **Borders:** 1 px, thin and subtle. No glowing outline.
+- **Shadows:** dark mode uses almost none. It uses a lighter surface step for
+  depth. Light mode uses very soft shadows, for example
+  `0 1px 2px rgb(23 33 28 / .04), 0 8px 24px -12px rgb(23 33 28 / .10)`.
+- **Icons:** Lucide, through the app's icon seam. One stroke weight
+  everywhere (1.75). 20 px in the sidebar, 22 to 24 px on a card tile.
+
+## 7. Gradients and motion
+
+### 7.1 Gradients (decision 9)
+
+| Place | Treatment |
+|---|---|
+| Home banner | Strong. Flowing emerald waves from the right, fading to the surface on the left, where the text sits. Dark: deep emerald on `#080E0C`. Light: mint to forest on white |
+| Onboarding | The aroh.si photographs and glass (§9) |
+| Cards on Home | Soft. A faint emerald glow in one corner, and a slight top-to-bottom sheen. The text area stays calm |
+| The AI Studio cards | A soft decorative wave or shape on the right half, as in the mockups |
+| Sidebar foot | A low emerald hill or mountain shape, very faint |
+| Inner pages (tables, forms, lists, settings) | **No gradient.** Flat, for reading |
+
+A gradient never sits behind body text at less than the contrast of §3.2.
+
+### 7.2 Motion (decision 15: calm)
+
+- The banner wave drifts slowly (a loop of 20 s or more).
+- A card lifts 1 to 2 px on hover, and its border brightens a little.
+- Pages fade in, about 150 to 200 ms.
+- `prefers-reduced-motion` turns every one of these off.
+- Use transform and opacity only. Never animate layout.
+
+## 8. The screens of the first wave
+
+### 8.1 The shell: sidebar and header
+
+**Sidebar** (decision 5):
+
+- The top: the lockup and the fold control.
+- Below it: the member's avatar, name and an Online dot. Its menu holds **My
+  Profile** and **Sign Out**, plus the colour mode.
+- Three groups with caps, and clear space between them:
+  - **Personal:** Home, My Email, Calendar, Artifacts
+  - **Apps:** Projects, CRM, People, Knowledge
+  - **AI Studio:** Chat, Studio
+- The foot: **Settings** (it opens the Settings area of §8.4), above a faint
+  hill shape.
+- The active row has a soft emerald fill, an emerald icon and a 3 px emerald
+  bar on the left (as in the light mockup).
+- The live set of apps still comes from `launch_surface.md` §2 and `nav.ts`.
+  This list orders and groups them. It does not add or remove an app. When
+  the live set and this list differ, say so on the task.
+
+**Header** (the header must not waste space):
+
+- A wide search field with the hint "Search anything… (⌘ + K)". It opens the
+  one palette of the shell. No second handler.
+- At the right: the notification bell (with a live emerald dot) and the colour
+  mode switch. Nothing else.
+
+### 8.2 Home (decisions 3, 6, 8)
+
+Top to bottom:
+
+1. **The full welcome banner.** "Welcome back," on one line, the first name
+   large and bold below it, then "Your personal apps, your team's work, and
+   the agents doing it." A short emerald rule sits under the text. The
+   gradient waves fill the right side.
+2. **Needs you.** The work first: waiting approvals, today's tasks and
+   meetings, and what the agents did. Approvals show here and in the bell.
+3. **The app launcher.** The cards of Personal Center, Apps and AI Studio, as
+   in the mockups. Each card has an emerald icon tile, a title, a one-line
+   description and a round arrow button.
+
+Home holds **no Admin section** (decision 4). The sidebar is for navigation,
+and Home is for discovery. A card on Home describes. A sidebar row only names.
+
+### 8.3 Onboarding (decision 11)
+
+Sign-in, the first-run welcome and the organisation set-up take the look of
+aroh.si:
+
+- **Photographs** from `aroh-web/brand/backgrounds/` (meadow, sky, night
+  field, green aura), as the full-bleed ground.
+- **Glass cards:** `linear-gradient(160deg, rgba(252,250,244,.86),
+  rgba(252,250,244,.66))`, `backdrop-filter: blur(22px) saturate(170%)`,
+  with the edge `inset 0 1px 0 rgba(255,255,255,.75), inset 0 0 0 1px
+  rgba(255,255,255,.45)`.
+- **Buttons:** `aroh-web/brand/components/buttons.css`. The primary is the
+  evergreen pill with the round lime "seed" that holds the arrow. One primary
+  per view. `.btn-ghost` is the second choice. `.btn-glass` sits on a photo.
+- Copy the values into the brand layer. Do not link the aroh.si files at run
+  time.
+
+### 8.4 The Settings area (decision 4)
+
+- The Settings row in the sidebar foot opens one area with its own left list:
+  **Organisation** (members and roles, seat assignments, branding),
+  **Appearance** (colour mode, density, accent), **Integrations** (AI agents,
+  connections, API keys) and **Approvals** (the full list).
+- It looks like a utility, not like an app: flat, dense lists and forms, no
+  gradient, the rows of the Admin section of the light mockup.
+- An item shows only to a member who may use it. Hiding is never a
+  permission (`CLAUDE.md` §2).
+
+### 8.5 Phone (decision 16)
+
+Below tablet width, the sidebar becomes a drawer, the cards stack in one
+column, the banner gets shorter, and the search becomes an icon that opens
+the palette.
+
+## 9. The problems this look fixes
+
+| Area | Problem | Fix |
+|---|---|---|
+| Sidebar | Too crowded, with repeated descriptions | Compact navigation with clear groups |
+| Type | Small, low-contrast text | Strong hierarchy and readable secondary text |
+| Cards | Every card looks the same | More depth, soft gradients and differentiated icons: each app has its own Lucide glyph on an emerald tile (decision 10 keeps every icon emerald) |
+| Green | Too much green outline | Dark neutral surfaces with restrained emerald |
+| Spacing | Dense and tiring | More space between sections |
+| Navigation | The sidebar and Home repeat everything | The sidebar navigates, and Home is for discovery |
+| Admin | It looks like another app group | A separate Settings area, like a utility |
+| Header | It wastes space | Search, notifications and profile controls (the profile menu sits at the top of the sidebar, §8.1) |
+
+## 10. How a lane works on this look
+
+1. Read this file, `DESIGN_SYSTEM.md` and `glass_look.md` §GL-11.
+2. Build behind `BRAND=aroh`. A Metorite build must not change by one pixel.
+3. Capture **before and after**, in light and dark, at compact density,
+   under a changed accent, at phone width, and beside the neighbouring screen.
+4. Post the captures on the task and deploy to the Aroh test stack. Ask
+   Ishaan "Approve" or "Change it" (decision 14). UI changes need his
+   approval (fleet rule, 2026-12-09).
+5. A verifier who did not build it checks it against this file.
+
+## 11. Slices
+
+| Slice | What | Depends on | Task |
+|---|---|---|---|
+| AROH-10a | This spec and the pictures | — | 6045 |
+| AROH-10b | Tokens and font: §3, §4, §6 in the brand blocks and `themes.ts`, contrast fences, light first | 10a | 6046 |
+| AROH-10c | Logo: the new mark and lockup, `useId`, the icon set | 10a | 6047 |
+| AROH-10d | Shell: §8.1 | 10b, 10c | 6048 |
+| AROH-10e | Home: §8.2 | 10b | 6049 |
+| AROH-10f | Onboarding: §8.3 | 10b, 10c | 6050 |
+| AROH-10g | Settings area: §8.4 | 10b, 10d | 6051 |
+
+## Appendix A. Ishaan's brief, verbatim (2026-12-11)
+
+Kept word for word, so no detail is lost. The one change: the brief said
+"Devin", from the picture. The brand is **Aroh**.
+
+> **Colour palette (dark).** Background `#080E0C`. Surface `#111B17`.
+> Elevated `#1B2A22`. Accent `#35D68A`.
+>
+> **Typography.** Inter or Geist Sans. 30–36px welcome heading. 15–16px card
+> titles. 13–14px descriptions. Never use low-contrast grey for essential
+> information.
+>
+> **Visual language.** 12–16px corner radii. Thin, subtle borders instead of
+> glowing outlines. Emerald reserved for active states and important
+> actions. Consistent 8px spacing system. Lucide icons with consistent stroke
+> weights.
+>
+> **What I'd do differently in light mode.** Background: warm off-white
+> (`#F7F9F7`), rather than pure white. Sidebar: slightly tinted surface
+> (`#F0F4F1`) with a clear divider. Cards: white surfaces, subtle grey-green
+> borders and very soft shadows. Primary green: deep forest green
+> (`#087A50`). Accent: fresh emerald (`#20B879`), used sparingly. Text:
+> almost-black (`#17211C`) with readable secondary grey (`#59665F`).
+>
+> | Element | Dark mode | Light mode |
+> |---|---|---|
+> | Background | `#080E0C` | `#F7F9F7` |
+> | Surface | `#111B17` | `#FFFFFF` |
+> | Primary text | `#F1F5F2` | `#17211C` |
+> | Accent | `#35D68A` | `#087A50` |
+> | Borders | `#263B30` | `#DFE7E1` |
+>
+> **One important UX decision.** Make both themes use exactly the same
+> layout, component dimensions, typography and spacing. Only the colour
+> tokens, shadows and surface treatments should change. That way, switching
+> themes doesn't feel like switching applications. Keep the light mode
+> clean, editorial and professional. Keep the dark mode atmospheric and
+> slightly more technical. Both should feel like Aroh.
+>
+> **Build with** gradients, good-quality icons and good-quality text
+> accessibility. Everything should look very good. Use the two pictures as
+> the bible. Take the new logo from aroh.si. Onboarding takes the gradients
+> and button layouts from aroh.si.
+>
+> | Area | Current problem | Proposed improvement |
+> |---|---|---|
+> | Sidebar | Too crowded, repetitive descriptions | Compact navigation with clear grouping |
+> | Typography | Small, low-contrast text | Strong hierarchy, readable secondary text |
+> | Cards | Every card looks identical | More depth, subtle gradients and differentiated icons |
+> | Green theme | Too much green outlining | Dark neutral surfaces with restrained emerald accents |
+> | Spacing | Dense and visually exhausting | More breathing room between sections |
+> | Navigation | Sidebar and dashboard repeat everything | Keep sidebar for navigation, dashboard for discovery |
+> | Admin | Looks like another app category | Separate utility-style settings section |
+> | Header | Wastes visual space | Search, notifications and profile controls |

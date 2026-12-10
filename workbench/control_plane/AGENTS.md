@@ -16,6 +16,11 @@ member may still change **colour mode, density and accent** — those adjust the
 one look rather than replacing it, and every rule below still binds because of
 them. `DESIGN_SYSTEM.md` §0 is the detail.
 
+⚠️ **An Aroh screen has its own design bible** (AROH-10, 2026-12-11). Before
+you design or restyle anything that an Aroh build (`BRAND=aroh`) shows, read
+`project-docs/specs/aroh_look.md`. It holds the exact palette, type, spacing,
+gradients and the reference pictures.
+
 1. **Never write a colour.** `bg-primary`, `text-muted-foreground`,
    `var(--success)` — never `#0ea5e9`, `hsl(…)`, or `bg-[#1a1b1e]`. On a
    coloured fill use the `-foreground` partner, not `text-white`.
