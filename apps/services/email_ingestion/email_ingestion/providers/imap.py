@@ -1737,12 +1737,16 @@ def _one_file(
     return part.get_payload(decode=True) or b""
 
 
-#: How an attached mail is written. The first policy writes each header as it
-#: came in. A header that it cannot write, the second one can.
-_MAIL_POLICIES = (
-    email_lib.policy.SMTP.clone(refold_source="none", cte_type="8bit"),
-    email_lib.policy.compat32.clone(linesep="\r\n"),
-)
+class _AsItCame(email_lib.policy.Compat32):
+    """How an attached mail is written: each header as it came in. The other
+    policies parse and fold a header again, which is slow for a long one."""
+
+    def fold_binary(self, name: str, value: Any) -> bytes:
+        lines = re.split(r"\r\n|\r|\n", f"{name}: {value}")
+        return (self.linesep.join(lines) + self.linesep).encode("utf-8", "surrogateescape")
+
+
+_AS_IT_CAME = _AsItCame(linesep="\r\n", cte_type="8bit", mangle_from_=False)
 
 
 def _mail_bytes(part: Any) -> bytes:
@@ -1753,9 +1757,8 @@ def _mail_bytes(part: Any) -> bytes:
     if str(part.get("Content-Transfer-Encoding", "")).strip().lower() == "base64":
         with contextlib.suppress(ValueError):
             return base64.b64decode("".join(str(mail.get_payload()).split()))
-    for policy in _MAIL_POLICIES:
-        with contextlib.suppress(Exception):
-            return mail.as_bytes(policy=policy)
+    with contextlib.suppress(Exception):  # no bytes answers 422 with words
+        return mail.as_bytes(policy=_AS_IT_CAME)
     return b""
 
 

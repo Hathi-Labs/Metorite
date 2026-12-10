@@ -406,6 +406,19 @@ async def test_the_chat_reads_the_text_of_an_attached_mail(
     assert "From: ravi@contoso.test" in got.text and got.text.endswith("Ten nozzles.")
 
 
+def test_an_attached_mail_keeps_each_header_as_it_came() -> None:
+    """A long header with bytes outside ASCII is never parsed and folded again:
+    the fold of the standard library takes minutes for one of megabytes."""
+    inner = (b"From: ravi@contoso.test\r\nX-Long: \xfc" + b"a, <" * 200_000
+             + b"\r\n\tfolded\r\nSubject: s\r\n\r\nFrom the body.\r\n")
+    raw = (b'Content-Type: multipart/mixed; boundary="B"\r\n\r\n--B\r\n'
+           b"Content-Type: message/rfc822\r\nContent-Disposition: attachment\r\n\r\n"
+           + inner + b"\r\n--B--\r\n")
+    want = imap_mod.FileWanted("1", "attachment-0", 0)
+    [got] = imap_mod._files_of_mail(raw, imap_mod._parse_as_import(raw), [want])
+    assert got == inner
+
+
 @pytest.mark.parametrize("name", list(MAILS))
 def test_an_inline_file_moves_no_stored_ordinal(name) -> None:
     """The stored id is the dedupe key of migration 660. Mutation caught: an
