@@ -959,7 +959,7 @@ async def test_r8_a_refusal_that_is_no_size_is_never_no_room(ns, app_engine, mon
 
     monkeypatch.setattr(store, "_manifest_text", broken)
     r = await _call(ns, _admin(ns.org_a), "POST", MODULES, {"name": "Beta"})
-    assert r.json()["detail"]["code"] != "module_no_room", r.text
+    assert (r.status_code, r.json()["detail"]["code"]) == (503, "module_not_ready"), r.text
 
 
 async def test_r8_a_count_that_stops_says_so(ns, app_engine, monkeypatch) -> None:
