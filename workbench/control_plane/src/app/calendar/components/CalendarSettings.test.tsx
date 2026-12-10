@@ -152,7 +152,7 @@ describe("every setting of today still saves, with the same key", () => {
     expect(d.last()).toEqual({ maxFocusRunMins: 60 });
     d.type("Break length", "15");
     expect(d.last()).toEqual({ breakMins: 15 });
-    d.type("Gap between blocks", "5");
+    d.type("Gap between tasks", "5");
     expect(d.last()).toEqual({ bufferMins: 5 });
     d.find("Energy").onChange("low");
     expect(d.last()).toEqual({ energyWindows: [{ start_hour: 9, end_hour: 12, energy: "low" }] });
@@ -206,5 +206,18 @@ describe("every setting of today still saves, with the same key", () => {
       const html = renderToStaticMarkup(tab({ settings: SETTINGS, onChange: () => undefined }) as ReactElement);
       expect(html.length).toBeGreaterThan(200);
     }
+  });
+});
+
+describe("the words of the Focus and breaks tab", () => {
+  it("uses the plain headings, and draws no None yet line for an empty list", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const html = renderToStaticMarkup(
+      createElement(FocusTab, { settings: { energyWindows: [], dayTemplates: [] } as never, onChange: () => undefined }),
+    );
+    for (const w of ["When you are sharp", "The planner puts hard work here.", "Time kept for one kind of work", "Calls, deep work or meetings.", "Gap between tasks"])
+      expect(html).toContain(w);
+    for (const w of ["Energy windows", "Focus windows", "Gap between blocks", "None yet"]) expect(html).not.toContain(w);
   });
 });

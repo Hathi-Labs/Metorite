@@ -32,12 +32,14 @@ export interface CardMenuProps {
   note?: string;
   busy?: boolean;
   className?: string;
+  /** A words button (secondary, with a plus) in place of the round "…" button. */
+  label?: string;
 }
 
 /** The width that `ContextMenu` takes at the least. The menu hangs by its right edge. */
 const MENU_WIDTH = 196;
 
-export default function CardMenu({ name, items, note, busy = false, className }: CardMenuProps) {
+export default function CardMenu({ name, items, note, busy = false, className, label }: CardMenuProps) {
   const trigger = useRef<HTMLSpanElement>(null);
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
 
@@ -53,8 +55,15 @@ export default function CardMenu({ name, items, note, busy = false, className }:
 
   return (
     <span ref={trigger} className={`inline-flex shrink-0 ${className ?? ""}`}>
-      <Button type="button" variant="ghost" size="icon-sm" icon="MoreHorizontal" loading={busy}
-        aria-label={`More for ${name}`} aria-haspopup="menu" aria-expanded={at !== null} onClick={toggle} />
+      {label ? (
+        <Button type="button" variant="secondary" size="sm" icon="Plus" loading={busy} disabled={busy}
+          aria-haspopup="menu" aria-expanded={at !== null} onClick={toggle}>
+          {label}
+        </Button>
+      ) : (
+        <Button type="button" variant="ghost" size="icon-sm" icon="MoreHorizontal" loading={busy}
+          aria-label={`More for ${name}`} aria-haspopup="menu" aria-expanded={at !== null} onClick={toggle} />
+      )}
       {at
         ? createPortal(
           <div onKeyDown={(e) => { if (e.key === "Tab") { e.preventDefault(); close(); } }}>
