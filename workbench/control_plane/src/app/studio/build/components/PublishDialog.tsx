@@ -109,7 +109,7 @@ export default function PublishDialog(p: PublishDialogProps) {
               <p className="text-muted-foreground">The app has no record types, views or actions yet. Publish still makes version {next}.</p>
             ) : null}
             {live.state === "ready" && codeLine ? (
-              <p className="mt-1 break-words text-foreground" data-publish-code>
+              <p className="mb-2 break-words text-foreground" data-publish-code>
                 {changes.length === 0 ? "The record types, views and actions stay as they are. " : ""}{codeLine}
               </p>
             ) : null}
