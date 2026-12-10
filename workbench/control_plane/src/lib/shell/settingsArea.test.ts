@@ -28,7 +28,12 @@ const view = vi.hoisted(() => ({
   isMobile: false,
   access: null as unknown,
   loading: false,
+  assistant: false,
+  agents: false,
 }));
+
+vi.mock("@/lib/useAssistantProfileEnabled", () => ({ useAssistantProfileEnabled: () => view.assistant }));
+vi.mock("@/lib/useAgentGuidanceEnabled", () => ({ useAgentGuidanceEnabled: () => view.agents }));
 
 vi.mock("@/components/AccessProvider", () => ({
   useAccess: () => ({ access: view.access, loading: view.loading, stale: false, refresh: async () => {} }),
@@ -45,6 +50,9 @@ vi.mock("@/components/ViewModeProvider", () => ({
 
 import { brandFor } from "@/lib/brand";
 import { LIVE_PANES, PANES, visibleSections } from "@/lib/nav";
+import { accountLinks } from "@/lib/shell/shellNav";
+
+import CardTile from "@/components/ui/CardTile";
 
 import SettingsAreaFrame from "./SettingsAreaFrame";
 import SettingsAreaHome from "./SettingsAreaHome";
@@ -55,9 +63,11 @@ import {
   SETTINGS_SUB_PAGES,
   inSettingsArea,
   isSettingsAreaHome,
-  settingsAreaItemFor,
+  settingsAreaGroups,
   settingsAreaItems,
+  settingsAreaMore,
   settingsAreaOn,
+  settingsAreaRowFor,
 } from "./settingsArea";
 
 const SRC = fileURLToPath(new URL("../..", import.meta.url));
@@ -84,6 +94,8 @@ function as(access: Access, pathname: string, isMobile = false): void {
   view.pathname = pathname;
   view.isMobile = isMobile;
   view.loading = false;
+  view.assistant = false;
+  view.agents = false;
 }
 
 const PAGE = createElement("p", { "data-page": "" }, "the page");
@@ -184,19 +196,67 @@ describe("the items are the held admin panes, in the order of §8.4", () => {
   });
 });
 
+describe("the second group holds the pages that left the member menu", () => {
+  const sections = visibleSections(ALL, true);
+  const more = (opts: { assistant?: boolean; agents?: boolean }) => settingsAreaMore(sections, opts).map((r) => r.href);
+
+  it("holds Assistant settings and Agents, each under its own condition", () => {
+    expect(more({})).toEqual([]);
+    expect(more({ assistant: true })).toEqual(["/settings/assistant"]);
+    expect(more({ agents: true })).toEqual(["/settings/agents"]);
+    expect(more({ assistant: true, agents: true })).toEqual(["/settings/assistant", "/settings/agents"]);
+  });
+
+  it("each row is a link of the account menu, with the same name and glyph, and a line", () => {
+    const menu = accountLinks(sections, { assistant: true, agents: true });
+    for (const row of settingsAreaMore(sections, { assistant: true, agents: true })) {
+      const link = menu.find((l) => l.href === row.href);
+      expect(link, row.href).toBeDefined();
+      expect([row.label, row.icon]).toEqual([link?.label, link?.icon]);
+      expect(row.line.length, row.href).toBeGreaterThan(0);
+      expect(inSettingsArea(row.href), row.href).toBe(true);
+    }
+  });
+
+  it("an unresolved member gets no row, and a member with no grant gets the same rows", () => {
+    expect(settingsAreaMore(visibleSections(null, false), { assistant: true, agents: true })).toEqual([]);
+    expect(settingsAreaMore(visibleSections([], false), { assistant: true }).map((r) => r.href)).toEqual([
+      "/settings/assistant",
+    ]);
+  });
+
+  it("the groups are the items and then More, and an empty group is dropped", () => {
+    expect(settingsAreaGroups(sections).map((g) => g.id)).toEqual(["settings"]);
+    const both = settingsAreaGroups(sections, { agents: true });
+    expect(both.map((g) => [g.id, g.label])).toEqual([
+      ["settings", "Settings"],
+      ["more", "More"],
+    ]);
+    expect(both[0].rows.map((r) => r.href)).toEqual([...SETTINGS_AREA_ORDER]);
+    expect(settingsAreaGroups(visibleSections(null, false), { agents: true })).toEqual([]);
+  });
+
+  it("a shown row marks itself, and not the owner of its sub-page", () => {
+    const rows = settingsAreaGroups(sections, { assistant: true, agents: true }).flatMap((g) => g.rows);
+    expect(settingsAreaRowFor("/settings/assistant", rows)?.href).toBe("/settings/assistant");
+    expect(settingsAreaRowFor("/settings/agents", rows)?.href).toBe("/settings/agents");
+    expect(settingsAreaRowFor("/settings/roles", rows)?.href).toBe("/settings/organization");
+  });
+});
+
 describe("where a path is in the area", () => {
   const items = settingsAreaItems(visibleSections(ALL, true));
 
   it("marks the item whose route holds the path", () => {
-    expect(settingsAreaItemFor("/settings/organization", items)?.href).toBe("/settings/organization");
-    expect(settingsAreaItemFor("/integrations/anything", items)?.href).toBe("/integrations");
-    expect(settingsAreaItemFor("/approvals", items)?.href).toBe("/approvals");
+    expect(settingsAreaRowFor("/settings/organization", items)?.href).toBe("/settings/organization");
+    expect(settingsAreaRowFor("/integrations/anything", items)?.href).toBe("/integrations");
+    expect(settingsAreaRowFor("/approvals", items)?.href).toBe("/approvals");
   });
 
   it("marks the owner of a sub-page", () => {
-    expect(settingsAreaItemFor("/settings/groups", items)?.href).toBe("/settings/organization");
-    expect(settingsAreaItemFor("/settings/members/asha@example.com", items)?.href).toBe("/settings/organization");
-    expect(settingsAreaItemFor("/settings/assistant", items)?.href).toBe("/settings/appearance");
+    expect(settingsAreaRowFor("/settings/groups", items)?.href).toBe("/settings/organization");
+    expect(settingsAreaRowFor("/settings/members/asha@example.com", items)?.href).toBe("/settings/organization");
+    expect(settingsAreaRowFor("/settings/assistant", items)?.href).toBe("/settings/appearance");
   });
 
   it("each sub-page names an item of the order, and is a real route", () => {
@@ -207,12 +267,12 @@ describe("where a path is in the area", () => {
   });
 
   it("marks nothing on the area page, on another app, or for an item the member lacks", () => {
-    expect(settingsAreaItemFor(SETTINGS_AREA_HREF, items)).toBeNull();
-    expect(settingsAreaItemFor("/projects", items)).toBeNull();
-    expect(settingsAreaItemFor(null, items)).toBeNull();
+    expect(settingsAreaRowFor(SETTINGS_AREA_HREF, items)).toBeNull();
+    expect(settingsAreaRowFor("/projects", items)).toBeNull();
+    expect(settingsAreaRowFor(null, items)).toBeNull();
     const plain = settingsAreaItems(visibleSections([], false));
-    expect(settingsAreaItemFor("/settings/agents", plain)).toBeNull();
-    expect(settingsAreaItemFor("/settings/organization", plain)).toBeNull();
+    expect(settingsAreaRowFor("/settings/agents", plain)).toBeNull();
+    expect(settingsAreaRowFor("/settings/organization", plain)).toBeNull();
   });
 
   it("inSettingsArea holds the area page, each sub-page and each item, and no look-alike", () => {
@@ -248,6 +308,20 @@ describe("the frame of an Aroh build", () => {
     aroh();
     as(member([], false), "/settings/appearance");
     expect(labels(frame())).toEqual(["Appearance", "Integrations"]);
+  });
+
+  it("draws the second group under its caption, and marks its open row", () => {
+    aroh();
+    as(member(ALL, true), "/settings/agents");
+    view.assistant = true;
+    view.agents = true;
+    const html = frame();
+    expect(labels(html)).toEqual(["Organisation", "Appearance", "Integrations", "Approvals", "Assistant settings", "Agents"]);
+    expect(html.match(/role="group"/g)).toHaveLength(2);
+    expect(html).toContain('aria-label="More"');
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+    const open = html.split("<button").find((part) => part.includes('aria-current="page"')) ?? "";
+    expect(labels(`<button${open}`)).toEqual(["Agents"]);
   });
 
   it("marks no item on the area page", () => {
@@ -298,6 +372,46 @@ describe("the area page", () => {
     as(member([], false), "/settings");
     expect(tiles(home())).toEqual(["/settings/appearance", "/integrations"]);
   });
+
+  it("lists the second group under its own caption, after the items", () => {
+    as(member([], false), "/settings");
+    view.assistant = true;
+    const html = home();
+    expect(tiles(html)).toEqual(["/settings/appearance", "/integrations", "/settings/assistant"]);
+    expect(html).toMatch(/<h2[^>]*>More<\/h2>/);
+    expect(html.match(/<h1[\s>]/g)).toHaveLength(1);
+    expect(html.indexOf("<h2")).toBeGreaterThan(html.indexOf('href="/integrations"'));
+  });
+
+  it("draws each item as a row: a tinted glyph, the name over its line, and a chevron", () => {
+    as(member(ALL, true), "/settings");
+    const html = home();
+    expect(html.match(/data-card-tile="row"/g)).toHaveLength(4);
+    expect(html.match(/bg-primary\/10 text-primary/g)).toHaveLength(4);
+    expect(html).toContain("Members &amp; roles · seat assignments · branding");
+  });
+});
+
+describe("the row shape leaves the one place tile as it was", () => {
+  const tile = (props: Record<string, unknown>) =>
+    renderToStaticMarkup(createElement(CardTile, { href: "/x", title: "Name", line: "One line", icon: "Plug", ...props }));
+
+  it("a tile with no shape keeps its markup, class for class", () => {
+    const html = tile({});
+    expect(html).toContain('data-card-tile=""');
+    expect(html).toContain(
+      'class="cc-link flex min-w-0 flex-col gap-1.5 rounded-xl border border-border bg-card p-3 hover:border-primary/40 hover:bg-muted/40 tech-transition glass:rounded-[10px] glass:border-transparent glass:bg-secondary"',
+    );
+    expect(html).not.toContain("bg-primary/10");
+    expect(tile({ shape: "stack" })).toBe(html);
+  });
+
+  it("the row is still one link, on the same surface", () => {
+    const html = tile({ shape: "row" });
+    expect(html.match(/<a /g)).toHaveLength(1);
+    expect(html).toContain("glass:rounded-[10px] glass:border-transparent glass:bg-secondary");
+    expect(read("components/ui/CardTile.tsx").match(/glass:rounded-\[10px\]/g)).toHaveLength(1);
+  });
 });
 
 describe("the area is a utility, on the shared seams", () => {
@@ -320,9 +434,12 @@ describe("the area is a utility, on the shared seams", () => {
     expect(homeSrc).not.toMatch(/<Link\b|<a\b/);
   });
 
-  it("both read the items from visibleSections, through settingsAreaItems", () => {
+  it("both read the rows from visibleSections, through settingsAreaGroups", () => {
     for (const rel of FILES) {
-      expect(code(read(rel)), rel).toMatch(/settingsAreaItems\(visibleSections\(loading \? null : access\.features, access\.is_admin\)\)/);
+      expect(code(read(rel)), rel).toMatch(
+        /settingsAreaGroups\(visibleSections\(loading \? null : access\.features, access\.is_admin\), \{/,
+      );
+      expect(code(read(rel)), rel).not.toMatch(/\bPANES\b|NAV_SECTIONS|accountLinks/);
     }
   });
 

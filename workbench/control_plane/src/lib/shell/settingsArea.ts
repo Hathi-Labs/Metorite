@@ -7,7 +7,7 @@
  * Appearance, Integrations and Approvals. This file is the model of that
  * area. It draws nothing.
  *
- * Three rules:
+ * Four rules:
  *
  * 1. **The items are the held panes of team `admin`.** The one input is
  *    `visibleSections()`, as for the sidebar (`shellNav.ts`). So an item shows
@@ -18,11 +18,18 @@
  *    the named ones, in `nav.ts` order, so it never vanishes.
  * 3. **Only an Aroh build has the area.** `settingsAreaOn()` reads the brand
  *    from `brand()`, the one helper. A Metorite build draws its pages as before.
+ * 4. **The pages that left the member menu have a door here.** The Aroh
+ *    member menu holds My Profile, the colour mode and Sign Out only
+ *    (AROH-10d, §8.1). So "Assistant settings" and "Agents" open from a second
+ *    group, "More". Each row is the link of `shellNav.ts`, under the condition
+ *    that the account menu of a Metorite build has for it. No row is written
+ *    twice. "My access" needs no row: it is a tab of My Profile.
  *
  * Fence: `src/lib/shell/settingsArea.test.ts`.
  */
 import { brand, type Brand } from "@/lib/brand";
 import type { NavPane, NavSection } from "@/lib/nav";
+import { AGENTS_LINK, ASSISTANT_LINK, type AccountLink } from "@/lib/shell/shellNav";
 
 /** The route of the area page. The sidebar's Settings row opens it (AROH-10d). */
 export const SETTINGS_AREA_HREF = "/settings";
@@ -84,20 +91,83 @@ export function settingsAreaItems(sections: readonly NavSection[]): NavPane[] {
   return [...held].sort((a, b) => rank(a) - rank(b));
 }
 
+/** One row of the area: where it goes, its name, its glyph and its one line. */
+export interface SettingsAreaRow {
+  href: string;
+  label: string;
+  icon: string;
+  /** What the row is for. The area page prints it, and the left list does not. */
+  line: string;
+}
+
+/** One group of the area: the items, or the pages that left the member menu. */
+export interface SettingsAreaGroup {
+  id: "settings" | "more";
+  label: string;
+  rows: SettingsAreaRow[];
+}
+
+/** The caption of the second group. */
+export const SETTINGS_MORE_LABEL = "More";
+
+/** The one line of each row of the second group, by its route. */
+const MORE_LINES: Readonly<Record<string, string>> = {
+  [ASSISTANT_LINK.href]: "What the assistant remembers about you and how it talks to you",
+  [AGENTS_LINK.href]: "The written rules that your agents follow",
+};
+
 /**
- * The item that owns `pathname`, or null: the item whose route holds it, or
- * the item of its sub-page. Only a held item answers, so a member who opens a
- * sub-page without its item gets no mark. The longest route wins.
+ * The rows of the second group, in the order of the account menu: Assistant
+ * settings when `opts.assistant` is true, then Agents when `opts.agents` is
+ * true. The conditions are the ones `accountLinks` has. An unresolved member
+ * (no section) gets none. Each row is a page inside the area.
  */
-export function settingsAreaItemFor(pathname: string | null, items: readonly NavPane[]): NavPane | null {
+export function settingsAreaMore(
+  sections: readonly NavSection[],
+  opts: { assistant?: boolean; agents?: boolean } = {},
+): SettingsAreaRow[] {
+  if (sections.length === 0) return [];
+  const links: AccountLink[] = [
+    ...(opts.assistant === true ? [ASSISTANT_LINK] : []),
+    ...(opts.agents === true ? [AGENTS_LINK] : []),
+  ];
+  return links.map((l) => ({ ...l, line: MORE_LINES[l.href] ?? "" }));
+}
+
+/**
+ * The area for one member, in its groups. The first group is the items, and
+ * the second is the pages that left the member menu. A group with no row is dropped.
+ * The left list and the area page both draw this one answer.
+ */
+export function settingsAreaGroups(
+  sections: readonly NavSection[],
+  opts: { assistant?: boolean; agents?: boolean } = {},
+): SettingsAreaGroup[] {
+  const items = settingsAreaItems(sections).map(
+    (p): SettingsAreaRow => ({ href: p.href, label: p.label, icon: p.icon, line: p.note }),
+  );
+  const groups: SettingsAreaGroup[] = [
+    { id: "settings", label: SETTINGS_AREA_LABEL, rows: items },
+    { id: "more", label: SETTINGS_MORE_LABEL, rows: settingsAreaMore(sections, opts) },
+  ];
+  return groups.filter((g) => g.rows.length > 0);
+}
+
+/**
+ * The row that owns `pathname`, or null. A row whose route holds the path
+ * wins, and the longest route wins among them. Next comes the owner of a
+ * sub-page. Only a row of `rows` answers, so a member who opens a sub-page
+ * without its owner gets no mark.
+ */
+export function settingsAreaRowFor<T extends { href: string }>(pathname: string | null, rows: readonly T[]): T | null {
   if (!pathname) return null;
-  let best: NavPane | null = null;
-  for (const item of items) {
-    if (within(pathname, item.href) && (!best || item.href.length > best.href.length)) best = item;
+  let best: T | null = null;
+  for (const row of rows) {
+    if (within(pathname, row.href) && (!best || row.href.length > best.href.length)) best = row;
   }
   if (best) return best;
   for (const [sub, owner] of Object.entries(SETTINGS_SUB_PAGES)) {
-    if (within(pathname, sub)) return items.find((p) => p.href === owner) ?? null;
+    if (within(pathname, sub)) return rows.find((p) => p.href === owner) ?? null;
   }
   return null;
 }

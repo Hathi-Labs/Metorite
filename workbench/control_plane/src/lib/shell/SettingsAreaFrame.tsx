@@ -11,8 +11,10 @@
  * - **A Metorite build draws the page alone.** `SettingsAreaFrame` returns its
  *   children and nothing else, so the markup of a Metorite page is the same
  *   with the frame as without it. It runs no hook there.
- * - **The items come from `settingsAreaItems`,** which reads
- *   `visibleSections()`. The list holds no gate of its own.
+ * - **The rows come from `settingsAreaGroups`,** which reads
+ *   `visibleSections()`. The list holds no gate of its own. The second
+ *   group, "More", holds Assistant settings and Agents, under the
+ *   conditions of the account menu.
  * - **A phone has no left list** (§8.5). The area page is the list there, and
  *   each other page gets one row back to it.
  * - **The page keeps its own title bar.** The frame draws no heading, and it
@@ -37,10 +39,12 @@ import {
   SETTINGS_AREA_HREF,
   SETTINGS_AREA_LABEL,
   isSettingsAreaHome,
-  settingsAreaItemFor,
-  settingsAreaItems,
+  settingsAreaGroups,
   settingsAreaOn,
+  settingsAreaRowFor,
 } from "@/lib/shell/settingsArea";
+import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
+import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 
 export default function SettingsAreaFrame({ children }: { children: ReactNode }) {
   if (!settingsAreaOn()) return <>{children}</>;
@@ -52,8 +56,16 @@ function SettingsArea({ children }: { children: ReactNode }) {
   const router = useRouter();
   const { isMobile } = useViewMode();
   const { access, loading } = useAccess();
-  const items = settingsAreaItems(visibleSections(loading ? null : access.features, access.is_admin));
-  const here = settingsAreaItemFor(pathname, items);
+  const assistant = useAssistantProfileEnabled();
+  const agents = useAgentGuidanceEnabled();
+  const groups = settingsAreaGroups(visibleSections(loading ? null : access.features, access.is_admin), {
+    assistant,
+    agents,
+  });
+  const here = settingsAreaRowFor(
+    pathname,
+    groups.flatMap((g) => g.rows),
+  );
 
   if (isMobile) {
     return (
@@ -77,21 +89,25 @@ function SettingsArea({ children }: { children: ReactNode }) {
     <div data-settings-area="desktop" className="flex h-full min-h-0">
       <nav
         aria-label={SETTINGS_AREA_LABEL}
-        className="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border bg-card p-2"
+        className="flex w-56 shrink-0 flex-col overflow-y-auto border-r border-border bg-card p-2"
         onKeyDown={moveRailFocus}
       >
-        <p className="px-2 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-          {SETTINGS_AREA_LABEL}
-        </p>
-        {items.map((item) => (
-          <RailRow
-            key={item.href}
-            label={item.label}
-            selected={here?.href === item.href}
-            icon={<Icon name={item.icon} className="h-4 w-4 shrink-0" />}
-            buttonProps={{ "aria-current": here?.href === item.href ? "page" : undefined }}
-            onSelect={() => router.push(item.href)}
-          />
+        {groups.map((group) => (
+          <div key={group.id} role="group" aria-label={group.label} className="flex flex-col gap-0.5 pb-2">
+            <p className="px-2 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              {group.label}
+            </p>
+            {group.rows.map((row) => (
+              <RailRow
+                key={row.href}
+                label={row.label}
+                selected={here?.href === row.href}
+                icon={<Icon name={row.icon} className="h-4 w-4 shrink-0" />}
+                buttonProps={{ "aria-current": here?.href === row.href ? "page" : undefined }}
+                onSelect={() => router.push(row.href)}
+              />
+            ))}
+          </div>
         ))}
       </nav>
       <div className="h-full min-w-0 flex-1 overflow-auto">{children}</div>
