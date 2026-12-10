@@ -1,5 +1,5 @@
 -- ============================================================================
--- 663_studio_record_files_upload.sql — a member upload in the file store of a
+-- 673_studio_record_files_upload.sql — a member upload in the file store of a
 -- Studio record (WS-STU STU-FILE, slice 1, task 5769).
 --
 -- What: expand-only changes to the file store of 523. No new table.
@@ -58,10 +58,9 @@
 -- generated phases cover the new columns. The CHECK on the key holds that a
 -- row names a key of its own org only.
 --
--- The number is taken at build time (R1): 660 on 2026-12-09, when main held
--- up to 656 and the landing tip held 659. Main then took 660 and 661, and
--- another branch took 662, so it moved to 663 the same day. Check it again
--- at merge (scripts/premerge.sh). Pinned by
+-- The number is taken at build time (R1). It was 660 and then 663 on
+-- 2026-12-09. On 2026-12-10 main held up to 671 and PR 4187 held 672, so it
+-- moved to 673. Check it again at merge (scripts/premerge.sh). Pinned by
 -- tests/unit/test_studio_record_files.py and
 -- tests/unit/test_studio_file_upload_r8.py, which find this file by CONTENT,
 -- never by number (R1).
@@ -130,7 +129,7 @@ CREATE INDEX IF NOT EXISTS studio_upload_released_idx
     WHERE released_at IS NOT NULL;
 
 COMMENT ON COLUMN studio_record_files.source IS
-    'render or upload (STU-FILE). NULL: a render row from before migration 663.';
+    'render or upload (STU-FILE). NULL: a render row from before migration 673.';
 COMMENT ON COLUMN studio_record_files.object_key IS
     'The object store key of the bytes of an upload (D108). NULL for a row with content.';
 COMMENT ON COLUMN studio_record_files.sha256 IS

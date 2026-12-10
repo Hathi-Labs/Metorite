@@ -6,7 +6,7 @@ Gate: AGENT-SAFE. Prerequisite MT-1g-2 holds the OWNER-GATE step OD-9. Each flag
 
 Verified against code at `9e9466147b` (`origin/stu-landing`), 2026-12-09. Task 5760. Rounds 2 and 3 apply the findings of an independent review and its re-review.
 
-**Status (2026-12-09).** Slices 1, 3 and 4 are built and dark, on branch `stu-file`, and not merged: tasks 5769, 5771 and 5772. An independent verifier passed them at `fe2f306909`. Slices 2 and 5 to 10 are not built.
+**Status (2026-12-10).** Slices 1, 3 and 4 are built and dark: tasks 5769, 5771 and 5772. Their migrations are 673 and 674. An independent verifier passed them at `fe2f306909`. Slices 2 and 5 wait on the owner questions Q1 to Q3, so no route stages a file.
 
 ## What
 
@@ -155,7 +155,7 @@ So a later publish that hides the field hides the file too. With a version compa
   - `released_at IS NULL OR source IS NOT DISTINCT FROM 'upload'`: only an upload row is released.
   - `(source IS NOT DISTINCT FROM 'upload') = (object_key IS NOT NULL)` (`studio_record_files_upload_key`): an upload holds a key, and no other row holds one. So an upload never keeps its bytes in Postgres.
   - `sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'`.
-- **Why `IS NOT DISTINCT FROM`.** A CHECK passes when its test gives NULL. A NULL `source` makes `source = 'upload'` NULL, so a staged or released render from before migration 663 would pass. `IS NOT DISTINCT FROM` gives false for NULL, so such a row fails. The R8 case `test_r8_the_checks_refuse_each_bad_row` showed the gap of the `=` text, and it now holds the fix (slice 1, migration 663).
+- **Why `IS NOT DISTINCT FROM`.** A CHECK passes when its test gives NULL. A NULL `source` makes `source = 'upload'` NULL, so a staged or released render from before migration 673 would pass. `IS NOT DISTINCT FROM` gives false for NULL, so such a row fails. The R8 case `test_r8_the_checks_refuse_each_bad_row` showed the gap of the `=` text, and it now holds the fix (slice 1, migration 673).
 - `CREATE UNIQUE INDEX IF NOT EXISTS studio_upload_key_idx ON studio_record_files (object_key) WHERE object_key IS NOT NULL`.
 - `CREATE INDEX IF NOT EXISTS studio_upload_staged_idx ON studio_record_files (organization_id, created_by, created_at) WHERE record_id IS NULL`.
 - `CREATE INDEX IF NOT EXISTS studio_upload_released_idx ON studio_record_files (organization_id, released_at) WHERE released_at IS NOT NULL`.
@@ -460,7 +460,7 @@ Gate: AGENT-SAFE. The flag ships empty. Its flip is `enforcement-flip`, after MT
   - `test_studio_file_upload_r8.py`: the caps under the org lock, where two uploads past the total give one refusal. The rate from `app_audit`. Also `test_r8_an_upload_and_a_package_delete_never_deadlock`.
   - `test_flag_reload.py`, and `test_studio_capture_image.py` unchanged.
 - **A note from slice 1: the rate SQL.** Write `'upload'` as a SQL literal, never as a bind. Then a generic plan can still use the partial index `studio_upload_rate_idx`. Slice 1 holds the text in `files_store.UPLOAD_RATE_SQL`, and the R8 EXPLAIN reads the plan of that exact text. Use it, and do not copy it.
-- **A note from slice 1: the member of the rate.** The upload route writes the audit `user_email` lower-cased and trimmed. `files_store.upload_rate` binds the member the same way, and `UPLOAD_RATE_SQL` compares `user_email = :me` as plain text. Do not compare `lower(user_email)`. `lower()` is not leakproof, so the app role gets no index condition from it under FORCE RLS. An index with the key `lower(user_email)` does not change that: `test_r8_lower_of_the_column_gives_the_app_role_no_index_condition` measured it. So 664 keeps the key `(app_id, user_email, at)`. Slice 2 adds a fence that the audit row of an upload holds `user_email` lower-cased and trimmed.
+- **A note from slice 1: the member of the rate.** The upload route writes the audit `user_email` lower-cased and trimmed. `files_store.upload_rate` binds the member the same way, and `UPLOAD_RATE_SQL` compares `user_email = :me` as plain text. Do not compare `lower(user_email)`. `lower()` is not leakproof, so the app role gets no index condition from it under FORCE RLS. An index with the key `lower(user_email)` does not change that: `test_r8_lower_of_the_column_gives_the_app_role_no_index_condition` measured it. So 674 keeps the key `(app_id, user_email, at)`. Slice 2 adds a fence that the audit row of an upload holds `user_email` lower-cased and trimmed.
 
 ### Slice 3: the claim and the release (HIGH), task 5771
 

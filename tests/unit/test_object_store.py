@@ -517,7 +517,7 @@ class TestRoundTrip:
 
     async def test_a_studio_upload_round_trips_with_its_digest(self, org_a) -> None:
         """STU-FILE Q1 and Q7. An upload puts under the slug ``studio-files``,
-        with the key shape that the CHECK of migration 663 holds, and the serve
+        with the key shape that the CHECK of migration 673 holds, and the serve
         route streams it back in chunks, byte for byte."""
         data = os.urandom(300 * 1024)
         put = await store.put_bytes("studio-files", data, content_type="image/png")

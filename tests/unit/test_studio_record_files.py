@@ -700,7 +700,7 @@ def test_the_upload_migration_is_expand_only() -> None:
                   "(source IS NOT DISTINCT FROM 'upload') = (object_key IS NOT NULL)",
                   "sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'"):
         assert check in body, check
-    # A NULL source is a render from before 663. A rule on the source that
+    # A NULL source is a render from before 673. A rule on the source that
     # compares with `=` gives NULL for it, and a CHECK passes on NULL.
     assert re.search(r"OR source = 'upload'", body) is None
     assert "FROM pg_constraint" in body and "conname = c.name" in body
@@ -901,7 +901,7 @@ def test_the_read_takes_the_bytes_of_a_render_row_only() -> None:
 def test_the_key_of_the_seam_fits_the_check_of_the_table() -> None:
     """STU-FILE Q1. A key that the seam makes for :data:`files_store.UPLOAD_SLUG`
     passes the key rule of the store, and that rule is the text of the CHECK
-    of 663. So the put of slice 2 and the row never disagree on a key."""
+    of 673. So the put of slice 2 and the row never disagree on a key."""
     from acb_common import object_store
 
     key = object_store.new_key(files_store.UPLOAD_SLUG, organization_id=ORG)
@@ -1272,7 +1272,7 @@ def test_the_store_off_tells_nothing_before_the_door_passes(world, store) -> Non
 
 def test_an_upload_row_has_no_version_compare_and_a_render_keeps_it(world, store) -> None:
     """STU-FILE Q4. The version rule of D13c-3 binds each row whose ``source``
-    is not ``'upload'``: a render, and a render from before 663 (NULL). An
+    is not ``'upload'``: a render, and a render from before 673 (NULL). An
     upload with no version serves a viewer. Mutation: compare the version of
     each row again, and the upload case goes red. Key the rule on
     ``object_key`` in place of ``source``, and the render-with-a-key case goes

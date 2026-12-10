@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/ai_studio.md`` §14 D13b, and the row
 ``ai_studio_rows/STU-FILE.md`` for an upload. Migrations: the file that adds
 ``studio_record_files`` (442 at build, 523 at merge), the file that adds
 ``app_version`` (595 at merge, D13c-3), and the file that adds the upload
-columns (663 at build, STU-FILE slice 1). The serve route is
+columns (673 at build, STU-FILE slice 1). The serve route is
 ``routes/studio/files.py``. ``tests/unit/test_studio_record_files_r8.py`` and
 ``tests/unit/test_studio_file_upload_r8.py`` run this SQL on a real Postgres.
 
@@ -19,7 +19,7 @@ tenant, and each other statement filters on ``_BOUND_ORG`` too. Fence:
 ``test_each_upload_statement_names_the_bound_org``.
 
 **Two kinds of row (STU-FILE Q1).** A render (D13c) keeps its PDF in
-``content``, and ``source`` is ``'render'`` (NULL for a row from before 663).
+``content``, and ``source`` is ``'render'`` (NULL for a row from before 673).
 An upload keeps its bytes in the one object store
 (``acb_common/object_store.py``, slug :data:`UPLOAD_SLUG`), and the row holds
 the key, the digest and ``source = 'upload'``. A CHECK holds that each row has
@@ -103,7 +103,7 @@ MAX_NAME = 255
 #: holds the same text. Only the upload route puts with it (slice 2), so the
 #: sweep of Q9 never deletes a key of another writer.
 UPLOAD_SLUG = "studio-files"
-#: The two values of ``source`` (STU-FILE Q4). NULL is a render from before 663.
+#: The two values of ``source`` (STU-FILE Q4). NULL is a render from before 673.
 SOURCE_RENDER = "render"
 SOURCE_UPLOAD = "upload"
 #: STU-FILE Q5. A staged row lives this long. The cap of the staged rows of a
@@ -270,7 +270,7 @@ _DROP_SQL = (
 
 #: STU-FILE Q5. The upload rows of one member in one package in the last day
 #: and in the last minute, from ``app_audit`` (slice 2 writes them), in ONE
-#: statement. The partial index ``studio_upload_rate_idx`` of 664 serves it.
+#: statement. The partial index ``studio_upload_rate_idx`` of 674 serves it.
 #: ⚠️ ``'upload'`` is a SQL literal, never a bind: ``->>`` is not leakproof,
 #: so the planner can use the partial index only when it proves the predicate
 #: of the index from this text, and a generic plan has no value of a bind.
@@ -450,7 +450,7 @@ async def stage_file(db: Any, member: str, *, package_id: str, object_id: str,
     *object_key*, which the caller put with :data:`UPLOAD_SLUG`.
 
     The package must be of the bound org: the composite foreign key refuses
-    any other. The CHECK of 663 refuses a key of another org. The caps repeat
+    any other. The CHECK of 673 refuses a key of another org. The caps repeat
     the CHECKs, so a refusal here is a sentence and never a database error."""
     who = _member(member)
     if mime not in ALLOWED_MIMES:
