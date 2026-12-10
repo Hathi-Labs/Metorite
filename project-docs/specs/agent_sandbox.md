@@ -7026,7 +7026,7 @@ option (a): the narrowing of signal 3. Decisions 2 to 10 merged with PR 3436
 | SBX-12a | 3427 | Level (a) for a read-only tool: the signals, the cap, the contract check and version N+1 of the owner | SBX-5 (merged) | HIGH | Merged. Demo: done-when 18 on task 3427 |
 | SBX-12b | 4888 | Level (a) for a tool that writes. The repair card and the repair answer name the writes of the failed run that landed (§6.7). SBX-12b1 below holds the narrowed spec. 12b1 is merged dark (PR 4251) | SBX-12a and SBX-5c2 (both merged). The owner answered Q1 and Q4 (q1a, q4a) on 2026-12-10 | HIGH | Merged. Demo: a write tool repair on the dev stack, on task 4888 |
 | SBX-12c | 4889 | Level (b): a repair version of a member who is not the owner, and its private pin (§8.2) | SBX-12a, SBX-12b1 and SBX-6b (all merged). The owner answer to Q1 to Q5 | HIGH | The rung of the share demo of SBX-6. The planner names the number. Demo: D12 of SBX-12c |
-| SBX-12d | 6010 | A member removes their own repair pin and runs the version of their installs again | SBX-12c (merged). The owner answer to Q1 and Q2 | HIGH | The rung of the share demo of SBX-6. Demo: D10 of SBX-12d |
+| SBX-12d | 6010 | A member removes their own repair pin and runs the version of their installs again | SBX-12c (merged). The owner answer to Q1 and Q2 (done, `58b1795d`) | HIGH | The rung of the share demo of SBX-6. Demo: D10 of SBX-12d |
 
 SBX-12 does not need SBX-9 or BH-3. Each slice ships dark. Each slice
 gets its own spec audit before code. SBX-12b1 merged after its audit. The
@@ -8246,22 +8246,22 @@ code, and a test names it.
 
 #### SBX-12d (task 6010): use the shared version again
 
-**Audit (Opus, 2026-12-10): NO-GO for code.**
+**Audit (Opus, 2026-12-10): NO-GO for code until this section and the owner answer. The docs PR and the owner answer (`58b1795d`) open the build.**
 
-Code waits for this section. Code also waits for the owner answer to Q1 and Q2.
+Code waits for this section to merge. The owner answered Q1 and Q2 (answer `58b1795d`).
 
 The audit read the anchors at `main` `de5c88c9b1`. SBX-12c merged dark in PR 4280 (`de5c88c9b1`). A builder re-reads each line number first.
 
 | Slice | Task | Work | Depends on | Tier | Rung and demo |
 |---|---|---|---|---|---|
-| SBX-12d | 6010 | A member removes their own repair pin and runs the version of their installs again | SBX-12c (merged). The owner answer to Q1 and Q2 | HIGH | The rung of the share demo of SBX-6. Demo: D10 |
+| SBX-12d | 6010 | A member removes their own repair pin and runs the version of their installs again | SBX-12c (merged). The owner answer to Q1 and Q2 (done, `58b1795d`) | HIGH | The rung of the share demo of SBX-6. Demo: D10 |
 
-**Questions (to Vijay on task 6010). Recommended: q1a and q2b, pending the owner answer.**
+**Questions (to Vijay on task 6010). Owner answer q1a and q2b, 2026-12-10, answer `58b1795d`. The owner chose the recommended option for each question.**
 
 | # | Question | Option a | Option b |
 |---|---|---|---|
-| Q1 | Where does a member remove the pin? | q1a (recommended, pending the owner answer): the route `DELETE /studio/packages/{id}/pin`. The Studio router needs `feature:studio`, so a member without it gets 403 (`Forbidden: missing permission 'feature:studio'`). A member who runs a shared tool but lacks `feature:studio` cannot remove the pin until a chat entry exists. A later task adds a chat entry | q1b: a new chat tool beside `run_tool`. Each member in chat reaches it. It adds a chat tool, which decision 1 of SBX-12a avoided |
-| Q2 | Does the removal need `user_tool_repair_others`? | q2a: yes. The route answers 404 while the setting is off | q2b (recommended, pending the owner answer): no. A pin keeps running after the setting goes off. A member must always be able to drop their own pin. No pin exists before the first flip, so the route stays dark |
+| Q1 | Where does a member remove the pin? | q1a (final: owner answer, 2026-12-10, answer `58b1795d`): the route `DELETE /studio/packages/{id}/pin`. The Studio router needs `feature:studio`, so a member without it gets 403 (`Forbidden: missing permission 'feature:studio'`). A member who runs a shared tool but lacks `feature:studio` cannot remove the pin until a chat entry exists. A later task adds a chat entry | q1b: a new chat tool beside `run_tool`. Each member in chat reaches it. It adds a chat tool, which decision 1 of SBX-12a avoided |
+| Q2 | Does the removal need `user_tool_repair_others`? | q2a: yes. The route answers 404 while the setting is off | q2b (final: owner answer, 2026-12-10, answer `58b1795d`): no. A pin keeps running after the setting goes off. A member must always be able to drop their own pin. No pin exists before the first flip, so the route stays dark |
 
 **What the code does today (the failure modes).**
 
@@ -8304,7 +8304,7 @@ Each refusal raises `ToolPersistRefused` and writes nothing.
 
 1. It reads `STUDIO_ORGS` (404).
 2. It reads `PACKAGE_HOST_ORGS` (404).
-3. Under q2a only, it reads `user_tool_repair_others` (404).
+3. It does not read `user_tool_repair_others` (owner answer q2b). A member must always be able to drop their own pin.
 4. It checks the id.
 5. It opens one `_tenant_session()` and calls the store.
 6. It answers 404 `Not found` for `not_found` and 409 `owner_path` for the owner.
@@ -8322,7 +8322,7 @@ D3 (R8). A session of org B gets `not_found` for a package of org A, and writes 
 
 D4 (R8). The author removes a pin that a newer approved install retired. The author also removes a pin that a superuser statement set to paused. After that removal, `persist_member_repair` makes a new pin at N+2. Test: `test_user_tool_repair_r8.py::test_a_member_repairs_again_after_the_pin_is_removed` (new).
 
-D5 (R8). Case A: the run used the active pin at N+1, and the removal commits first. The persist gives `version_moved` and writes nothing. A persist that commits first leaves the removal to remove the pin at N+1.
+D5 (R8). Case A: the run used the active pin at N+1, and the removal commits first. The persist gives `version_moved` and writes nothing. A persist that commits first moves the pin to N+2, and the removal then removes the pin at N+2.
 
 D5 case B: the run used the install because a newer approved install retired the pin. The version and the `via` do not change, so the persist succeeds and makes a new pin.
 
@@ -8332,7 +8332,7 @@ D6 (R8). The menus of the author show the same install before and after the remo
 
 D7 (R8). A removal writes exactly one `app_audit` row with op `package.repair_pin_remove`, and the author is `user_email`. `ACTS` gets the act `pin_remove`. Test: `test_user_tool_audit.py::test_each_act_on_a_tool_package_writes_exactly_one_audit_row`.
 
-D8. The route reads the switch first. A key such as `organization_id` or `email` in the body or the query changes nothing. The route follows the answer to Q2. Tests: `test_studio_package_routes.py::test_each_handler_checks_the_switch_first` and `test_the_pin_removal_route_takes_the_member_from_the_session` (new).
+D8. The route reads the switch first. A key such as `organization_id` or `email` in the body or the query changes nothing. The route does not read `user_tool_repair_others` (answer q2b). Tests: `test_studio_package_routes.py::test_each_handler_checks_the_switch_first` and `test_the_pin_removal_route_takes_the_member_from_the_session` (new).
 
 D9. The pair `("DELETE", "/studio/packages/{package_id}/pin")` is in `NEVER_ON_THE_EDGE`. Only the route calls `remove_member_pin`. Tests: `test_mcp_edge_coverage.py::test_the_plain_delete_and_the_switch_write_stay_off_the_edge` and `test_studio_packages_store.py::test_only_the_pin_route_calls_remove_member_pin` (new).
 
@@ -8424,7 +8424,7 @@ here, and each needs its own check before anyone acts on it.
 ## 16. Changelog
 
 - 2026-12-10: SBX-12d (task 6010) specified, with no code. The Opus audit gave
-  NO-GO until the owner answers Q1 and Q2 (recommended q1a and q2b). A member
+  NO-GO until the owner answered Q1 and Q2 (answer `58b1795d`: q1a and q2b). A member
   removes their own repair pin with `DELETE /studio/packages/{id}/pin`. The
   store function `remove_member_pin` holds the path. SBX-12c is merged dark
   (PR 4280, `de5c88c9b1`). §12.12 SBX-12d holds the rows D1 to D10.
