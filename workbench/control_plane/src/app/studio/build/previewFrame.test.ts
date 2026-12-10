@@ -20,6 +20,7 @@
  * Mutation 7: drop the `live` gate in `AppPreview`. "with live false, an mcp read sends nothing" turns red.
  * Mutation 8: drop `?preview=1` from the live door. "with live true, the only POST is the preview read"
  * turns red.
+ * Mutation 9: drop `|| testDoor` in `AppPreview`. "on the test door of the one IDE" turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
@@ -123,7 +124,7 @@ import { draftDetail, draftObjectRows, frameControls, frameDoorFields } from "@/
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { fieldSpecs } from "@/lib/studio/packagePreview";
 import { pickTarget, pickerOf } from "@/lib/studio/relationPick";
-import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_REFUSAL, liveLine, makeDraftDoor, makeRefusingDoor } from "@/lib/studio/sampleRows";
+import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_REFUSAL, liveLine, makeDraftDoor, makeRefusingDoor, makeTestDoor } from "@/lib/studio/sampleRows";
 
 import AppFrame from "../package-preview/AppFrame";
 import AppPreview, { clearLive } from "./components/AppPreview";
@@ -455,6 +456,16 @@ describe("the live preview read of the app pane (STU-I11b)", () => {
     const posts = calls.filter((c) => c.method !== "GET");
     expect(posts).toEqual([{ url: `/api/studio/apps/${PKG}/actions/issues?preview=1`, method: "POST" }]);
     expect(calls.filter((c) => c.method === "GET").every((c) => c.url.includes(`/api/studio/packages/${PKG}/files`))).toBe(true);
+  });
+
+  it("on the test door of the one IDE, an mcp read sends nothing, also with live true (STU-RUN-2)", async () => {
+    // Task 6019: the Draft view is always on test data, so no read of a draft reaches a connection.
+    const testDoor = makeTestDoor("p:h1", frameDoorFields(LIVE_MANIFEST), {});
+    renderToStaticMarkup(createElement(AppPreview, { manifest: LIVE_MANIFEST, hash: "h1", pkg: PKG, live: true, testDoor }));
+    expect(liveDoors.made).toBe(0);
+    expect(paneDoor()).toBe(testDoor);
+    expect(await paneDoor().read({ action: "mcp:github.list_issues" })).toEqual([]);
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
   });
 
   it("with live true and no mcp action, the pane still sends only the draft reads", async () => {

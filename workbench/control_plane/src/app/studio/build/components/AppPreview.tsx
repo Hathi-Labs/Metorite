@@ -13,6 +13,8 @@
  * door. It sends ONE kind of call, a read of `mcp:<server>.<tool>` that the draft declares, with
  * `?preview=1`. A live answer adds the line "Live data from <server>. Nothing is sent." The line clears when a later live read of the server on the line is empty or fails. Its status node is always mounted, empty when no live answer stands. The gateway
  * resolves the STORED draft, so `live` is true only while the working copy has no unsaved edit.
+ * ⚠️ Not in the one IDE: with `testDoor` (the Draft view of STU-RUN-2) no read leaves the page, so a draft
+ * is always on test data.
  *
  * The switch sets the frame to the desktop width or to 390 px (`DeviceFrame.tsx`). The frame keeps its
  * sheet of pages inside itself (`contained`), so the shell's drawer never opens. A table stacks its rows by its
@@ -89,7 +91,8 @@ export default function AppPreview({ manifest, hash, filesKey = null, pkg, live 
     const base = testDoor ?? makeRefusingDoor(key, frameDoorFields(manifest), {
       samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest), codeFirst,
     });
-    if (!live) return base;
+    // STU-RUN-2 (task 6019): the Draft view is always on test data, so it reads no connection.
+    if (!live || testDoor) return base;
     return createLivePreviewDoor({
       packageId: pkg, actions: draftActions(manifest), base, onLive: (server) => setLiveFrom({ key, server }),
       onNotLive: (server) => setLiveFrom((cur) => clearLive(cur, key, server)),

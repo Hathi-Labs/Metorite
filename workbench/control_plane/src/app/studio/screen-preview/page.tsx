@@ -247,9 +247,11 @@ function DraftPreview({ pkg }: { pkg: string }) {
   const read = useCachedResource(mayReadDraftFiles(pkgRead) ? `studio:screen-preview:files:${pkg}` : null, () => loadFiles(pkg).then((r) => keptRead(lastRead.current, r)));
   // STU-RUN-2: the preview door of the draft. It makes no call to the gateway.
   const found = detail.data;
+  const hasDraft = found !== undefined;
+  const draftHash = found?.draftHash;
   const door = useMemo(() => (found ? draftDoorFor(pkg, found, codeFirst) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the hash stands for the manifest, so a focus read keeps the door.
-    [pkg, found?.draftHash, found === undefined, codeFirst]);
+    [pkg, draftHash, hasDraft, codeFirst]);
   const navigate = useCallback((href: string) => router.push(href), [router]);
   const state = draftPageState(pkgRead, read.data, codeFirst);
   const loaded = read.data?.kind === "ok" ? read.data.loaded : null;
