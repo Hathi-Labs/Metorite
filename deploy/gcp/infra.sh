@@ -67,11 +67,14 @@ AROH_DEMO_EMAIL="${AROH_DEMO_EMAIL:-}"
 AROH_SEED="${AROH_SEED:-}"
 AROH_DEPLOYMENT_LABEL="${AROH_DEPLOYMENT_LABEL:-}"
 AROH_EMAIL_OTP="${AROH_EMAIL_OTP:-}"
+# The AI Router hop (task 5952): `on` renders ROUTER_SERVING_ENABLED=true.
+AROH_ROUTER_SERVING="${AROH_ROUTER_SERVING:-}"
 # The members who may connect Gmail (task 5935), separated by ";".
 AROH_GMAIL_CONNECT_MEMBERS="${AROH_GMAIL_CONNECT_MEMBERS:-}"
 [[ "$AROH_SQL_ADDRESS_PREFIX" =~ ^10\.[0-9]{1,3}\.$ ]] || fail "AROH_SQL_ADDRESS_PREFIX must look like 10.41."
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
 case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or off" ;; esac
+case "$AROH_ROUTER_SERVING" in ""|on|off) ;; *) fail "AROH_ROUTER_SERVING must be on or off" ;; esac
 AROH_ACB_ENV="${AROH_ACB_ENV:-}"
 AROH_ORG_NAME="${AROH_ORG_NAME:-}"
 AROH_ORG_DOMAIN="${AROH_ORG_DOMAIN:-}"
@@ -180,6 +183,9 @@ vm_metadata() {  # SQL_IP [REF]
   # The Gmail connect list (task 5935). Always written, for the same reason:
   # `none` clears an old list, and the render then turns Gmail off.
   m="$m,aroh-gmail-connect-members=${AROH_GMAIL_CONNECT_MEMBERS:-none}"
+  # The AI Router hop (task 5952). Always written, for the same reason:
+  # `off` clears an old `on`, and the render then turns the hop off.
+  m="$m,aroh-router-serving=${AROH_ROUTER_SERVING:-off}"
   [ -z "$AROH_ACB_ENV" ] || m="$m,aroh-acb-env=$AROH_ACB_ENV"
   [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"
   [ -z "$AROH_ORG_DOMAIN" ] || m="$m,aroh-org-domain=$AROH_ORG_DOMAIN"
@@ -410,6 +416,7 @@ SECRETS=(
   "operator-google-secret:operator"
   "gmail-oauth-id:operator"
   "gmail-oauth-secret:operator"
+  "cc-org-key:operator"
 )
 
 secrets() {

@@ -1360,3 +1360,50 @@ def test_a_gmail_list_reaches_the_metadata(tmp_path: Path):
     assert r.returncode == 0, r.stderr
     out = r.stdout.replace("\\,", ",").replace(r"\;", ";")
     assert "aroh-gmail-connect-members=a@x.in;b@y.in" in out
+
+
+# ── Task 5952: the AI Router hop ─────────────────────────────────────────────
+# A box that is not ACB_ENV=dev has no direct model arm (acb_llm.routed), so
+# chat on Aroh needs ROUTER_SERVING_ENABLED and an org key. The metadata key
+# aroh-router-serving arms the hop. Only the conf file sets it.
+
+
+def test_router_hop_template_lines():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    assert app["CUSTOMER_CONSOLE_ORG_KEY"] == "{{secret?:cc-org-key}}"
+    assert app["ROUTER_SERVING_ENABLED"] == "{{var:ROUTER_SERVING_ENABLED}}"
+    assert app["CUSTOMER_CONSOLE_URL"] == "http://127.0.0.1:8090"
+    assert '"cc-org-key:operator"' in _read(GCP / "infra.sh"), "the org key is an operator secret, never generated"
+    readme = _read(GCP / "README.md")
+    assert "| `cc-org-key` | operator, optional |" in readme
+    assert "| `aroh-router-serving` | `off` (always written) |" in readme
+
+
+def test_router_hop_is_on_only_when_the_metadata_says_on():
+    render = _read(GCP / "render_env.sh")
+    assert 'router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1' in render
+    assert ('case "${router_serving:-off}" in on) router_serving=true ;; '
+            'off) router_serving=false ;; *) fail') in render
+    assert '[ROUTER_SERVING_ENABLED]="$router_serving"' in render
+    assert render.index("router_serving=") < render.index("\ndeclare -A var=(")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("conf", "key"), [
+    ("gcp.prod.conf", "aroh-router-serving=on"),
+    ("gcp.conf", "aroh-router-serving=off"),
+])
+def test_router_hop_reaches_the_metadata_only_from_the_conf(tmp_path: Path, conf: str, key: str):
+    """Production arms the hop. The test stack does not. An exported
+    AROH_ROUTER_SERVING never reaches the metadata, and the key is always
+    written, so `off` clears an old `on` (add-metadata removes no key)."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_ROUTER_SERVING": "on" if conf == "gcp.conf" else "off"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",")
+    assert key in out
+    other = "aroh-router-serving=off" if key.endswith("=on") else "aroh-router-serving=on"
+    assert other not in out
