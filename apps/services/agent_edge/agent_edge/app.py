@@ -21,6 +21,9 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
 * ``GET /connectors/download/manifest``, ``/manifest.sig`` and ``/installer`` — the
   download door of the program (WS-LNK LNK-5), :mod:`agent_edge.connector_download`.
   Public, GET only, and each answers 404 while ``LINK_DOWNLOAD_ON`` is off.
+* ``POST /files/upload`` — the file of an ``attach_task_file`` link (FORGE-W6),
+  :mod:`agent_edge.file_upload`. The link is the bearer, and the route answers
+  404 while ``MCP_FILE_UPLOAD_ORGS`` is empty.
 
 ⚠️ **The flag.** While ``agent_access_enabled`` is false, EVERY request
 answers 404 and does nothing else: every path, every method, ``OPTIONS`` and
@@ -52,6 +55,7 @@ from agent_edge import (
     connector_download,
     connector_link,
     connector_pairing,
+    file_upload,
     mcp,
     metadata,
     token_endpoint,
@@ -164,6 +168,9 @@ def create_app() -> FastAPI:
     app.add_api_route(connector_download.MANIFEST_PATH, connector_download.manifest, methods=["GET"])
     app.add_api_route(connector_download.SIGNATURE_PATH, connector_download.signature, methods=["GET"])
     app.add_api_route(connector_download.INSTALLER_PATH, connector_download.installer, methods=["GET"])
+    # FORGE-W6: the file of an attach_task_file link. The bearer is the link.
+    # Fences: tests/unit/test_mcp_edge_file_upload.py and its R8 half.
+    app.add_api_route(file_upload.PATH, file_upload.upload, methods=["POST"])
     return app
 
 
