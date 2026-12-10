@@ -85,14 +85,24 @@ def test_the_words_load_nothing_with_the_flag_off(box, monkeypatch) -> None:
     assert tp.MODULES_PACK in on.slugs
 
 
-def test_a_run_of_an_org_off_the_flag_loses_both_tools(monkeypatch) -> None:
+async def test_a_run_of_an_org_off_the_flag_loses_both_tools(monkeypatch) -> None:
     from orchestrator import _tool_injection as ti
 
     assert ti.MODULE_WRITES == frozenset(TOOLS)
+
+    def tool(name: str):
+        def fn() -> None: ...
+        fn.__name__ = name
+        return fn
+
+    pool = [tool("crm_list_records"), *(tool(n) for n in TOOLS)]
     monkeypatch.setattr(ti, "_crm_modules_open", lambda: False)
-    src = __import__("inspect").getsource(ti._drop_mirror_record_writes)
-    assert "MODULE_WRITES" in src and "_crm_modules_open()" in src
-    assert "MODULE_WRITES" in __import__("inspect").getsource(ti._drop_pack_mirror_writes)
+    kept, dropped = await ti._drop_pack_mirror_writes(list(pool), [], held=False)
+    assert [t.__name__ for t in kept] == ["crm_list_records"]
+    assert set(TOOLS) <= set(dropped)
+    monkeypatch.setattr(ti, "_crm_modules_open", lambda: True)
+    kept, dropped = await ti._drop_pack_mirror_writes(list(pool), [], held=False)
+    assert {t.__name__ for t in kept} >= set(TOOLS) and not set(TOOLS) & set(dropped)
 
 
 def test_a_run_that_holds_only_the_module_pack_closes_the_hand_off() -> None:

@@ -14,7 +14,7 @@ from typing import Any
 #: What :func:`module_answer` gives for a call that is not one of these.
 NOT_MINE = object()
 
-MODULE_ID = "m_0123456789ab"
+MODULE_ID = "m_event_sign_ups"
 
 OWN_MODULE: dict[str, Any] = {
     "api_name": MODULE_ID, "label": "Event sign-ups", "singular_label": "Event sign-ups",

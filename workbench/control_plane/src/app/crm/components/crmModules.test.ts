@@ -56,7 +56,7 @@ import { NewModuleForm } from "./NewModuleDialog";
 const noop = () => undefined;
 const src = (file: string) => readFileSync(new URL(file, import.meta.url), "utf-8");
 
-const OWN: CrmModule = { api_name: "m_0123456789ab", label: "Event sign-ups", singular_label: "Event sign-ups", count: 0, own: true };
+const OWN: CrmModule = { api_name: "m_event_sign_ups", label: "Event sign-ups", singular_label: "Event sign-ups", count: 0, own: true };
 const ZOHO: CrmModule = { api_name: "Products", label: "Products", singular_label: "Product", count: 3 };
 
 const DEFS: FieldDef[] = [
@@ -269,7 +269,7 @@ describe("2b. add a record", () => {
 
 describe("3. the board by stage", () => {
   const stages = stageOptions(stageDef(DEFS));
-  const parsed = parseBoard(boardData(stages, "?mrec=m_0123456789ab:"));
+  const parsed = parseBoard(boardData(stages, "?mrec=m_event_sign_ups:"));
   it("makes one lane for each stage, and puts each card in its lane", () => {
     expect(stages).toEqual(["New", "In progress", "Done"]);
     expect(parsed.ok).toBe(true);

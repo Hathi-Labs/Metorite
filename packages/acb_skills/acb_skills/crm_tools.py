@@ -5325,7 +5325,10 @@ OWN_MODULES_HINT = (
 
 async def _own_module_rows() -> list[dict[str, Any]]:
     """The modules that the company made, from ``GET /crm/modules``."""
-    rows = await _get("/crm/modules")
+    try:
+        rows = await _get("/crm/modules")
+    except Exception:  # advice only: the answer of the catalogue stands without it
+        return []
     return [m for m in rows or [] if isinstance(m, dict) and m.get("own") is True]
 
 

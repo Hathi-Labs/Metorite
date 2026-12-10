@@ -42,7 +42,7 @@ from tests.unit._crm_agent_fakes import (
 _M = load_agent_module("crm_assistant_own_module_tools")
 _USER = "admin@fracktal.in"
 _CONTACT = "c1000000-0000-4000-8000-000000000003"
-_MID = "m_0123456789ab"
+_MID = "m_event_sign_ups"
 
 OWN = {"api_name": _MID, "label": "Event sign-ups", "singular_label": "Event sign-ups",
        "count": 2, "own": True}
@@ -255,3 +255,19 @@ async def test_a_type_that_the_screen_cannot_edit_is_refused_before_a_card(monke
     out = await _M.crm_create_module("Deals of May", fields=[{"label": "Price", "type": "money"}])
     assert "has the type «money»" in out and "Nothing was changed." in out
     assert cards == [] and writes(calls) == []
+
+
+async def test_a_failed_read_of_the_modules_keeps_the_catalogue_answer(monkeypatch) -> None:
+    class _Fails(FakeClient):
+        async def request(self, method: str, url: str, **kwargs: Any):
+            if url.endswith("/crm/modules"):
+                self._calls.append({"method": method, "url": url})
+                return FakeResponse({"detail": "boom"}, 500)
+            return await super().request(method, url, **kwargs)
+
+    def responder(call: dict) -> Any:
+        return {"entries": [{"kind": "module", "name": "Products", "label": "Products", "records": 3}]}
+
+    fake_gateway(_T, monkeypatch, responder, client_class=_Fails)
+    out = await _T.crm_list_modules()
+    assert "CRM catalogue" in out and _T.OWN_MODULES_HEAD not in out
