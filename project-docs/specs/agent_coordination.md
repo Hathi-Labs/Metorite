@@ -38,6 +38,8 @@
 
 **SW-18f (task 5946) is built and dark, 2026-12-10, on branch `sw18f`, not merged. It stacks on SW-18e. It adds no migration. An Undo of an archive sends the review bell again.**
 
+**SW-18h (task 6006) is built and dark, 2026-12-10. It adds no migration. The archive of an area and a merge close the review bell of the tasks that no longer ask.**
+
 **SW-7b (a display label for each session) is built, 2026-11-11 (task 2858). migration 418.**
 
 **AMR-1 to AMR-3 (the lenses and the phone view of the Agents view, §3.12.8) are built and dark, 2026-11-26, behind `AGENT_LENSES_ORGS`.** **AMR-4 (the Agents view at scale, §3.12.9) is built and dark behind the same flag, 2026-11-26.** **AMR-5a (task 4098, only the cards that draw count toward the overview) is built, 2026-11-27, and AMR-5 replaces it.** **AMR-5 (one Agents map, owner 2026-11-27) replaces the three lenses and the overview.** **AMR-5b (task 4111, §3.12.8) is merged, 2026-11-28 (PR 2971), with its owner preview open, and SW-107c P8 amends it.**
@@ -2953,6 +2955,19 @@ The note stays until the session that holds the task reads it with `get_task_con
 - **Fence (R7).** `tests/unit/test_pm_agent_review_r8.py`: `TestAnUndoSendsTheBellAgain` (mutations U1 to U5), `TestAProjectArchiveAndAnIntakeRuling` (P1, P2, I1, I2) and `TestACloseOfManyTasksLocksInOneOrder` (L1). `tests/unit/test_subtasks_s5.py` pins one close for each archive.
 - **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_subtasks_s5.py`, with a database.
 - **Risk.** HIGH (a write on the bell of other members, and R8 on the wait). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18e.
+
+#### SW-18h · The area archive and a merge keep the review bell true
+
+- **Status.** Built and dark, 2026-12-10, task 6006. No migration. The flag `AGENT_REVIEW_ENABLED` is unchanged and keeps it dark.
+- **Why (D265).** A bell that says "needs you" must be true, or a person learns to ignore the bell.
+- **Fix 1, the area archive.** `personal.remove_my_area` archives an area that holds tasks. It stamps ONLY the area row, as `tree.archive_node` does for a node. Both decisions refuse a task in an archived project, so the area now closes the bells of the waiting tasks that sit directly in it. It runs `close_review_bells_many` in the same transaction, and only when the UPDATE stamped the area. The My Day of each recipient moves after the commit. The wait stays.
+- **The restore.** An area is a `pm_projects` row with `archived_root_id` equal to its id. So the generic `tree.unarchive_node` restores it, and it already sends one new bell for each waiting task. No change was needed there. The R8 case proves the round trip.
+- **Fix 2, the merge.** `_MOVE` in `merge.py` moves the `pm_notifications` rows of a merged source to the survivor. A source that waits kept an unread bell, and it moved to a survivor that may not wait. That is a false card, and its approve is refused.
+- **Decided (lead).** The merged source is archived, so it asks no more. `merge_tasks` closes the bells of each source with `close_review_bells_many`, BEFORE `_move_satellites`. The survivor keeps its own bell if it waits. A merge has no undo, so nothing sends the bell again. The close sits in the transaction of the merge, and the bump runs after the commit. The read rows still move to the survivor with the rest of the history.
+- **Flag.** `close_review_bells_many` has no flag gate, as in SW-18f. It closes nothing when no bell is unread, so it does nothing with the flag off.
+- **Fence (R7).** `tests/unit/test_pm_agent_review_r8.py`: `TestAnAreaArchiveAndAMergeKeepTheBellTrue` (mutations A1, M1, F1). The hermetic area tests in `tests/unit/test_projects_areas.py` stay green.
+- **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_projects_areas.py tests/unit/test_projects_merge.py`, with a database.
+- **Risk.** HIGH (a write on the bell of other members). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18f.
 
 #### SW-18g · The approve and request-changes cards claim no run effect that can be false
 
