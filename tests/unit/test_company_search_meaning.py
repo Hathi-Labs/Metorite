@@ -340,6 +340,20 @@ class TestTheWaitHoldsNothing:
 
         assert asyncio.run(storm()) == (company.FIND_SESSIONS, company.MEANING_SESSIONS)
 
+    def test_a_cancel_in_the_queue_for_a_slot_gives_the_place_back(self):
+        async def go() -> tuple[int, int]:
+            places = company._meaning_slots()
+            for _ in range(company.FIND_SESSIONS):
+                await company._slots().acquire()
+            waiter = asyncio.create_task(company._Slot().take())
+            await asyncio.sleep(0.01)
+            queued = places._value
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+            return queued, places._value
+
+        assert asyncio.run(go()) == (company.MEANING_SESSIONS - 1, company.MEANING_SESSIONS)
+
     def test_an_org_with_no_mail_vector_waits_for_no_embed(self, world, monkeypatch):
         from acb_common import get_settings
 
