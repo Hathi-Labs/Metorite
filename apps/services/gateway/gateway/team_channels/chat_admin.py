@@ -1,0 +1,175 @@
+"""What the routes of Team chats ask about the groups (TC-2b, task 6043).
+
+Spec: ``project-docs/specs/team_chats.md`` §4 and §7.2. The routes are in
+``routes/team_chats``. ``store`` writes the groups, and ``chat_read`` says who
+reads one. This module holds the rest: the list that an admin sees, the one
+title of a group, the turn of an import, and the time zone of the first one.
+
+Rules that must stay true:
+
+* It gives no text, no sender and no phone of a message. The list holds a
+  count and two times (§4).
+* Each function runs in the caller's tenant session, and each statement names
+  the bound org (R5). It commits nothing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import text
+
+from gateway.team_channels.store import _BOUND_ORG, TeamChannelError, _channel_uuid, _title
+
+
+@dataclass(frozen=True)
+class OrgChannel:
+    """One active group of the org, as an admin sees it."""
+
+    id: str
+    title: str
+    kind: str
+    keep_days: int | None
+
+
+@dataclass(frozen=True)
+class Reader:
+    """A named person of one group. ``active`` is False for a member whose
+    status is not ``active``, who reads nothing."""
+
+    email: str
+    name: str
+    active: bool
+
+
+@dataclass(frozen=True)
+class Extent:
+    """How many messages the store holds of one group, and from when to when."""
+
+    message_count: int = 0
+    first_at: datetime | None = None
+    last_at: datetime | None = None
+
+
+#: The turn of the org: ``pg_try_advisory_xact_lock`` never waits, and the end
+#: of the transaction gives it back. The transaction form is the one that a
+#: pooler in transaction mode allows.
+_TURN_SQL = (
+    "SELECT pg_try_advisory_xact_lock(hashtextextended("
+    "'team_chats:' || current_setting('app.tenant_id', true), 0))"
+)
+
+_TITLE_SQL = f"""
+SELECT 1
+  FROM team_channels
+ WHERE organization_id = {_BOUND_ORG}
+   AND state = 'active'
+   AND lower(btrim(title)) = lower(:title)
+   AND id IS DISTINCT FROM CAST(:cid AS uuid)
+ LIMIT 1
+"""
+
+_CHANNELS_SQL = f"""
+SELECT id::text AS id, title, kind, keep_days
+  FROM team_channels
+ WHERE organization_id = {_BOUND_ORG}
+   AND state = 'active'
+ ORDER BY lower(title), id
+"""
+
+_READERS_SQL = f"""
+SELECT r.channel_id::text AS channel_id, u.email,
+       COALESCE(NULLIF(btrim(u.display_name), ''), u.email) AS name,
+       u.status = 'active' AS active
+  FROM team_channel_readers r
+  JOIN app_user u
+    ON u.id = r.user_id
+   AND u.organization_id = r.organization_id
+ WHERE r.organization_id = {_BOUND_ORG}
+   AND r.channel_id = ANY (CAST(:ids AS uuid[]))
+ ORDER BY lower(u.email)
+"""
+
+_EXTENT_SQL = f"""
+SELECT g.id::text AS id, s.n, s.first_at, s.last_at
+  FROM unnest(CAST(:ids AS uuid[])) AS g (id)
+ CROSS JOIN LATERAL (
+       SELECT count(*) AS n, min(m.sent_at) AS first_at, max(m.sent_at) AS last_at
+         FROM team_channel_messages m
+        WHERE m.organization_id = {_BOUND_ORG}
+          AND m.channel_id = g.id) s
+"""
+
+#: The first import of an active group. Each later one uses its time zone, so
+#: each message keeps its key (§5). ``tz`` is NULL for a group with no import.
+_FIRST_IMPORT_SQL = f"""
+SELECT (SELECT i.tz
+          FROM team_channel_imports i
+         WHERE i.organization_id = c.organization_id
+           AND i.channel_id = c.id
+         ORDER BY i.created_at, i.id
+         LIMIT 1) AS tz
+  FROM team_channels c
+ WHERE c.organization_id = {_BOUND_ORG}
+   AND c.id = CAST(:cid AS uuid)
+   AND c.state = 'active'
+"""
+
+
+async def take_turn(db: Any) -> bool:
+    """Take the one turn of the org until this transaction ends. False when
+    another transaction holds it. An import and a new title need it: so one
+    import runs at a time, and two requests cannot make one title twice."""
+    return bool((await db.execute(text(_TURN_SQL))).scalar_one())
+
+
+async def title_taken(db: Any, title: str, *, but: str | None = None) -> bool:
+    """True when an active group of the org, other than *but*, has the title.
+
+    It compares without case and without outer spaces. Call :func:`take_turn`
+    first. Raises ``bad_title``.
+    """
+    row = (await db.execute(text(_TITLE_SQL), {"title": _title(title), "cid": but})).first()
+    return row is not None
+
+
+async def org_channels(db: Any) -> tuple[OrgChannel, ...]:
+    """Each active group of the org, for an admin. It opens no message."""
+    rows = (await db.execute(text(_CHANNELS_SQL))).all()
+    return tuple(OrgChannel(m["id"], m["title"], m["kind"], m["keep_days"])
+                 for m in (r._mapping for r in rows))
+
+
+async def readers_of(db: Any, ids: Sequence[str]) -> dict[str, list[Reader]]:
+    """The named people of each group, by email."""
+    out: dict[str, list[Reader]] = {i: [] for i in ids}
+    if out:
+        for row in (await db.execute(text(_READERS_SQL), {"ids": list(ids)})).all():
+            m = row._mapping
+            out[m["channel_id"]].append(Reader(m["email"], m["name"], bool(m["active"])))
+    return out
+
+
+async def extents(db: Any, ids: Iterable[str]) -> dict[str, Extent]:
+    """The count and the dates of each group."""
+    asked = list(ids)
+    if not asked:
+        return {}
+    rows = (await db.execute(text(_EXTENT_SQL), {"ids": asked})).all()
+    return {m["id"]: Extent(int(m["n"]), m["first_at"], m["last_at"])
+            for m in (r._mapping for r in rows)}
+
+
+async def first_import_tz(db: Any, channel_id: str) -> str | None:
+    """The time zone of the first import of an active group, or None when it
+    has no import. Raises ``no_channel``."""
+    cid = _channel_uuid(channel_id)
+    row = None
+    if cid is not None:
+        row = (await db.execute(text(_FIRST_IMPORT_SQL), {"cid": cid})).first()
+    if row is None:
+        raise TeamChannelError("no_channel", "the org holds no such active channel")
+    return row._mapping["tz"]

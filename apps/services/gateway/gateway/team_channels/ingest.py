@@ -19,6 +19,9 @@ Rules that must stay true:
   message older than ``keep_days`` goes nowhere and counts as ``too_old``.
 * A long body and a long name are cut, and never refused. A NUL character
   goes, because Postgres cannot store it.
+* **The messages of one minute keep the order of the source.** A read orders
+  by ``sent_at DESC, id``, and an Android file holds minutes only. So the id
+  of a row falls with each message (:func:`_falling_ids`).
 * **No text, name or phone reaches a log.** A log line holds counts and ids.
   The text of a database error holds the values of the statement. So a
   failure raises :class:`IngestError`, which carries none of them, and no
@@ -29,10 +32,12 @@ Fence: ``tests/unit/test_team_chats_r8.py``.
 
 from __future__ import annotations
 
+import secrets
+import uuid
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from itertools import batched
+from itertools import batched, count
 from typing import TYPE_CHECKING, Any
 
 from acb_common import get_logger
@@ -130,19 +135,20 @@ SELECT keep_days, now() AS now
 _INSERT_SQL = f"""
 WITH added AS (
     INSERT INTO team_channel_messages
-           (organization_id, channel_id, source, source_key, sent_at, kind,
+           (id, organization_id, channel_id, source, source_key, sent_at, kind,
             sender_label, sender_address, body, media_name, edited, from_bot,
             reply_to_key, import_id)
-    SELECT {_BOUND_ORG}, CAST(:cid AS uuid), CAST(:source AS text),
+    SELECT m.id, {_BOUND_ORG}, CAST(:cid AS uuid), CAST(:source AS text),
            m.source_key, m.sent_at, m.kind, m.sender_label, m.sender_address,
            m.body, m.media_name, m.edited, m.from_bot, m.reply_to_key,
            CAST(:import_id AS uuid)
-      FROM unnest(CAST(:source_key AS text[]), CAST(:sent_at AS timestamptz[]),
+      FROM unnest(CAST(:id AS uuid[]),
+                  CAST(:source_key AS text[]), CAST(:sent_at AS timestamptz[]),
                   CAST(:kind AS text[]), CAST(:sender_label AS text[]),
                   CAST(:sender_address AS text[]), CAST(:body AS text[]),
                   CAST(:media_name AS text[]), CAST(:edited AS boolean[]),
                   CAST(:from_bot AS boolean[]), CAST(:reply_to_key AS text[]))
-           AS m (source_key, sent_at, kind, sender_label, sender_address, body,
+           AS m (id, source_key, sent_at, kind, sender_label, sender_address, body,
                  media_name, edited, from_bot, reply_to_key)
     ON CONFLICT (organization_id, channel_id, source, source_key) DO NOTHING
     RETURNING 1
@@ -210,6 +216,23 @@ _FIELDS: tuple[str, ...] = (
     "source_key", "sent_at", "kind", "sender_label", "sender_address", "body",
     "media_name", "edited", "from_bot", "reply_to_key",
 )
+
+
+def _falling_ids(now: datetime) -> Iterator[str]:
+    """Row ids, each one less than the one before it, and less than the ids of
+    an earlier call.
+
+    A read orders by ``sent_at DESC, id``, as the index does. Messages that
+    share one ``sent_at`` then show in the order of the source, because the
+    last one has the least id. Each id is a version 8 uuid: the time of the
+    call, the place in it, and 54 random bits.
+    """
+    time = (1 << 48) - 1 - int(now.timestamp() * 1000)
+    for n in count():
+        place = max((1 << 20) - 1 - n, 0)
+        yield str(uuid.UUID(int=(
+            time << 80 | 8 << 76 | (place >> 8) << 64
+            | 2 << 62 | (place & 0xFF) << 54 | secrets.randbits(54))))
 
 
 class _Tally:
@@ -283,12 +306,13 @@ async def ingest_messages(
     keep, now = opened._mapping["keep_days"], opened._mapping["now"]
     cutoff = None if keep is None else now - timedelta(days=int(keep))
 
-    tally = _Tally()
+    tally, ids = _Tally(), _falling_ids(now)
     failed: str | None = None
     try:
         for chunk in batched(tally.kept(messages, cutoff), BATCH):
             values: dict[str, Any] = {f: [row[f] for row in chunk] for f in _FIELDS}
-            values.update(cid=cid, source=source, import_id=iid)
+            values.update(cid=cid, source=source, import_id=iid,
+                          id=[next(ids) for _ in chunk])
             tally.added += int((await db.execute(text(_INSERT_SQL), values)).scalar_one())
     except SQLAlchemyError as exc:
         failed = _failure(exc)

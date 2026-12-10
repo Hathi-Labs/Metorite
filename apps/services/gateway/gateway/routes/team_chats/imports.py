@@ -1,0 +1,179 @@
+"""The import of an export file (TC-2b, task 6043).
+
+Spec: ``project-docs/specs/team_chats.md`` §5 and §7.2.
+
+* ``POST /team-chats`` makes a group from a file.
+* ``POST /team-chats/{id}/import`` adds a later file to a group.
+
+The work runs in the request, in this order: the flag and the right, the
+capped read of the body, the parse in a thread, then ONE transaction. A
+failure in the transaction leaves no group and no row.
+
+**One import for each org at a time.** A second one gets 409 ``busy``. Two
+checks hold it. :data:`_RUNNING` refuses it before it reads the file, because
+the gateway is one process. ``chat_admin.take_turn`` refuses it in the
+transaction, and that one is the truth. The same turn guards the title, so
+two requests at the same time cannot make one title twice.
+
+No connection is open while the body comes in and while the parse runs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from acb_auth import UserContext, get_current_user
+from acb_common.db import mark_background, release_background
+from fastapi import Depends, Request
+from gateway.db import tenant_session
+from gateway.routes.admin._common import record_admin_change
+from gateway.routes.team_chats.core import (
+    MANAGE,
+    answered,
+    busy,
+    chat_row,
+    refuse,
+    router,
+    title_free,
+    write_session,
+)
+from gateway.routes.team_chats.upload import UploadForm, read_form
+from gateway.team_channels import chat_admin, store
+from gateway.team_channels.ingest import IngestCounts, from_export, ingest_messages, record_import
+from gateway.team_channels.store import TeamChannelError
+from gateway.team_channels.whatsapp_export import ExportError, ParsedExport, parse_export
+
+#: The orgs with an import that runs now, in this process.
+_RUNNING: set[str] = set()
+
+#: The value of the form field ``keep_days`` for "until I remove the group".
+NO_END = "none"
+#: ``team_channel_imports.tz`` holds 64 characters.
+_MAX_TZ = 64
+
+
+@contextmanager
+def _one_import(user: UserContext) -> Iterator[None]:
+    org = str(user.organization_id)
+    if org in _RUNNING:
+        raise busy()
+    _RUNNING.add(org)
+    try:
+        yield
+    finally:
+        _RUNNING.discard(org)
+
+
+def _keep_days(raw: str | None) -> int | None:
+    """The period of the form. No field gives the default, and :data:`NO_END`
+    gives no end. Raises ``bad_keep_days``."""
+    if raw is None:
+        return store.DEFAULT_KEEP_DAYS
+    if raw.lower() == NO_END:
+        return None
+    for days in store.KEEP_DAYS:
+        if raw == str(days):
+            return days
+    raise TeamChannelError("bad_keep_days", "not one of the periods")
+
+
+async def _parse(form: UploadForm, tz: str | None) -> ParsedExport:
+    """The messages of the file, or a typed refusal.
+
+    A file with no line of a chat is not an export, whatever its date order.
+    A file that does not say its date order gives 409, and the page asks a
+    person.
+    """
+    if not tz or len(tz) > _MAX_TZ:
+        raise ExportError(ExportError.E_BAD_TIMEZONE)
+    parsed = await asyncio.to_thread(
+        parse_export, form.file, tz=tz, date_order=form.one("date_order"))
+    if parsed.platform == "unknown" or not (parsed.messages or parsed.needs_date_order):
+        raise refuse(422, "no_messages",
+                     "This file holds no WhatsApp messages. Export the chat and try again.")
+    if parsed.needs_date_order:
+        raise refuse(409, "date_order_unknown",
+                     "The file does not say if 4/5 is the 4th of May or the 5th of April.")
+    return parsed
+
+
+async def _store(
+    db: Any, chat_id: str, parsed: ParsedExport, *, tz: str, by: str,
+) -> IngestCounts:
+    """The messages of the file and the record of the import."""
+    import_id = uuid.uuid4()
+    counts = await ingest_messages(
+        db, chat_id, "export", (from_export(m) for m in parsed.messages), import_id=import_id)
+    await record_import(db, chat_id, import_id=import_id, imported_by=by, tz=tz, counts=counts)
+    return counts
+
+
+def _counts(counts: IngestCounts, parsed: ParsedExport) -> dict[str, Any]:
+    return {
+        "read": counts.read, "added": counts.added, "skipped": counts.skipped,
+        "too_old": counts.too_old, "first_at": counts.first_sent_at,
+        "last_at": counts.last_sent_at, "pasted_lines": parsed.pasted_lines,
+        "dropped_lines": parsed.dropped_lines,
+    }
+
+
+async def _add(request: Request, user: UserContext) -> dict[str, Any]:
+    by = user.email or ""
+    form = await read_form(request)
+    keep_days = _keep_days(form.one("keep_days"))
+    title, readers, tz = form.one("title") or "", form.every("readers"), form.one("tz")
+    parsed = await _parse(form, tz)
+    token = mark_background()
+    try:
+        async with write_session(turn=True) as db:
+            await title_free(db, title)
+            made = await store.create_channel(
+                db, title=title, created_by=by, readers=readers, keep_days=keep_days)
+            counts = await _store(db, made.id, parsed, tz=str(tz), by=by)
+            chat = await chat_row(db, user, made.id)
+    finally:
+        release_background(token)
+    record_admin_change(
+        by, "org.team_chat_added", f"team_chat:{made.id}", keep_days=keep_days,
+        readers=[r["email"] for r in chat["readers"]], added=counts.added,
+        too_old=counts.too_old)
+    return {"chat": chat, "counts": _counts(counts, parsed)}
+
+
+async def _add_file(chat_id: str, request: Request, user: UserContext) -> dict[str, Any]:
+    by = user.email or ""
+    async with tenant_session() as db:
+        stored_tz = await chat_admin.first_import_tz(db, chat_id)
+    form = await read_form(request)
+    tz = stored_tz or form.one("tz")
+    parsed = await _parse(form, tz)
+    token = mark_background()
+    try:
+        async with write_session(turn=True) as db:
+            counts = await _store(db, chat_id, parsed, tz=str(tz), by=by)
+    finally:
+        release_background(token)
+    record_admin_change(
+        by, "org.team_chat_imported", f"team_chat:{uuid.UUID(chat_id)}", added=counts.added,
+        skipped=counts.skipped, too_old=counts.too_old)
+    return {"counts": _counts(counts, parsed)}
+
+
+@router.post("", status_code=201, dependencies=[MANAGE], summary="Add a group from a file")
+async def add_team_chat(
+    request: Request, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    with _one_import(user):
+        return await answered(_add(request, user))
+
+
+@router.post("/{chat_id}/import", dependencies=[MANAGE], summary="Add a later file to a group")
+async def import_team_chat(
+    chat_id: str, request: Request, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    with _one_import(user):
+        return await answered(_add_file(chat_id, request, user))
