@@ -1,11 +1,13 @@
 -- ============================================================================
--- 647_email_messages_not_empty_shell_check.sql - the database refuses an
+-- 678_email_messages_not_empty_shell_check.sql - the database refuses an
 -- empty mail row (DIG-7a, Metorite task 5258, epic 5250)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §24.4 (DIG-7), §24.9c
 --   and §24.14. R1 · R5 · R6 · R8.
 --
--- R1: booked 647 for task 5258 on 2026-12-06 (641, then 645; both clashed). Check the
+-- R1: booked 647 for task 5258 on 2026-12-06 (641, then 645; both clashed). Main took
+--   647 for team_channels, so lane-finish-a moved it to 678 on 2026-12-10, above
+--   main's highest (674), from the box ledger. Check the
 --   number again at merge (scripts/premerge.sh).
 --
 -- What: one CHECK constraint on `email_messages`,
@@ -196,7 +198,7 @@ BEGIN
         EXECUTE kept INTO left_rows;
     END IF;
 
-    RAISE NOTICE '647: deleted % empty shell row(s) outside E with no link; % such row(s) with a link stay',
+    RAISE NOTICE '678: deleted % empty shell row(s) outside E with no link; % such row(s) with a link stay',
         total, left_rows;
 END $dig7a_repair$;
 

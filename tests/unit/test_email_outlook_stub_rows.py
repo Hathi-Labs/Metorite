@@ -389,7 +389,7 @@ class TestRepairMigration:
         _add_row(db, t, other_folder, folder="sent")
         _stub(db, t, _ews(other_folder))              # twin in another folder: stays
         draft = _pid()
-        # DIG-7a (task 5258): one To recipient, so the CHECK of migration 647
+        # DIG-7a (task 5258): one To recipient, so the CHECK of migration 678
         # keeps the row. 634 does not read recipients, so the REST id still
         # tests its condition 7.
         _add_row(db, t, draft, folder="drafts", received=False,
