@@ -19,6 +19,7 @@ import {
   addable,
   addPart,
   ANSWER_MAX,
+  firstPart,
   KIND_NAMES,
   KIND_NOTES,
   movePart,
@@ -47,6 +48,7 @@ import {
 } from "../../lib/forms/landing";
 import type { Landing } from "../../lib/forms/types";
 import { Card } from "../SettingsCards";
+import PictureFields from "./PictureFields";
 
 export const LANDING_OFF_LINE = "Make this a landing page";
 export const LANDING_NOTE = "Put your words around the form. The preview shows each change.";
@@ -91,7 +93,20 @@ function Text({
 }
 
 /** The boxes of one part. */
-function PartFields({ part, uid, onPatch }: { part: Part; uid: string; onPatch: (patch: Record<string, unknown>) => void }) {
+function PartFields({
+  part,
+  uid,
+  first,
+  onPatch,
+  onFirst,
+}: {
+  part: Part;
+  uid: string;
+  /** The part is the first one of the page. */
+  first: boolean;
+  onPatch: (patch: Record<string, unknown>) => void;
+  onFirst: () => void;
+}) {
   const items = rowsOf(part.items);
   const setItem = (i: number, patch: Record<string, unknown>) => onPatch({ items: items.map((it, n) => (n === i ? { ...it, ...patch } : it)) });
   const dropItem = (i: number) => onPatch({ items: items.filter((_, n) => n !== i) });
@@ -157,6 +172,8 @@ function PartFields({ part, uid, onPatch }: { part: Part; uid: string; onPatch: 
           ) : null}
         </div>
       );
+    case "picture":
+      return <PictureFields part={part} uid={uid} first={first} onPatch={onPatch} onFirst={onFirst} />;
     default:
       return null;
   }
@@ -164,7 +181,7 @@ function PartFields({ part, uid, onPatch }: { part: Part; uid: string; onPatch: 
 
 /** The first words of a part, so a row says more than its name. */
 function glance(p: Part): string {
-  const first = str(p.title) || str(p.text) || str(p.name) || str(rowsOf(p.items)[0]?.title) || str(rowsOf(p.items)[0]?.question);
+  const first = str(p.title) || str(p.text) || str(p.name) || str(p.alt) || str(rowsOf(p.items)[0]?.title) || str(rowsOf(p.items)[0]?.question);
   return first.length > 60 ? `${first.slice(0, 57)}...` : first;
 }
 
@@ -266,6 +283,16 @@ export default function LandingCard({
     emit(null, []);
     setFocus("undo");
   };
+  // By the id and not by the place: a picture can land after the part moved or the words changed.
+  const patchById = (id: string, patch: Record<string, unknown>) => {
+    const { landing: now, ids: nowIds } = known.current;
+    const at = nowIds.indexOf(id);
+    if (now && at >= 0) change(patchPart(now, at, patch), nowIds);
+  };
+  const toFirst = (i: number) => {
+    change(firstPart(landing, i), [ids[i], ...ids.filter((_, n) => n !== i)]);
+    setFocus({ id: ids[i], dir: "down" });
+  };
   const add = (kind: PartKind) => {
     const next = addPart(landing, kind);
     const id = freshId();
@@ -307,7 +334,7 @@ export default function LandingCard({
                 </div>
                 {open ? (
                   <div className="border-t border-border p-3">
-                    <PartFields part={p} uid={`${uid}-${id}`} onPatch={(patch) => change(patchPart(landing, i, patch))} />
+                    <PartFields part={p} uid={`${uid}-${id}`} first={i === 0} onPatch={(patch) => patchById(id, patch)} onFirst={() => toFirst(i)} />
                   </div>
                 ) : null}
               </li>

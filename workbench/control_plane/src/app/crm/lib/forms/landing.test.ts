@@ -6,12 +6,17 @@ import {
   addable,
   addPart,
   blankPart,
+  firstPart,
   KIND_NAMES,
   landingProblems,
   movePart,
   nearLimit,
+  NO_WORDS_YET,
   partNames,
   PARTS_MAX,
+  patchPart,
+  PICTURE_BYTES,
+  pictureIssue,
   readyLanding,
   removePart,
   restorePart,
@@ -34,7 +39,7 @@ const full = (): Landing => ({
 describe("the parts of a landing page", () => {
   it("starts with the form alone, and offers each other kind", () => {
     expect(startLanding()).toEqual({ parts: [{ kind: "form" }] });
-    expect(addable(startLanding())).toEqual(["points", "text", "quote", "questions"]);
+    expect(addable(startLanding())).toEqual(["points", "text", "quote", "questions", "picture"]);
   });
   it("offers no second form, and nothing at 8 parts", () => {
     expect(addable(full())).toEqual([]);
@@ -87,6 +92,53 @@ describe("the parts of a landing page", () => {
     expect(words).toContain("This is a landing page with 2 parts: Key points (Why us), The form. Read it in the preview first.");
     expect(publishWords(form as never)).toContain("with 2 parts. Read it");
     expect(publishWords({ ...form, landing: null } as never)).not.toContain("landing page");
+    const shown = publishWords({ ...form, landing: { parts: [{ kind: "picture", id: "x", alt: "The NL-1200" }, { kind: "form" }] } } as never, true);
+    expect(shown).toContain("with 2 parts: A picture (The NL-1200), The form.");
+  });
+});
+
+describe("a picture of a landing page (LP-3)", () => {
+  const picture = (over = {}) => ({ ...blankPart("picture"), id: "p-1", alt: "The printer", ...over });
+  const page = (...parts: unknown[]) => ({ parts: [...parts, { kind: "form" }] }) as Landing;
+  it("offers three pictures and no fourth", () => {
+    expect(addable(page(picture(), picture()))).toContain("picture");
+    const three = page(picture(), picture(), picture());
+    expect(addable(three)).not.toContain("picture");
+    expect(addPart(three, "picture")).toBe(three);
+  });
+  it("needs a picture, then the words of it", () => {
+    expect(landingProblems(page(blankPart("picture")))).toEqual(["A picture: choose a picture."]);
+    expect(landingProblems(page(picture({ alt: " " })))).toEqual(["A picture: write what it shows."]);
+    expect(landingProblems(page(picture()))).toEqual([]);
+  });
+  it("shows in the preview before the words are written, and a save still needs them", () => {
+    const l = page(picture({ alt: "" }));
+    expect(readyLanding(l)?.parts[0]).toMatchObject({ kind: "picture", id: "p-1", alt: NO_WORDS_YET });
+    expect(l.parts[0].alt).toBe("");
+    expect(readyLanding(page(blankPart("picture")))).toEqual(startLanding());
+    expect(landingProblems(l)).not.toEqual([]);
+  });
+  it("moves to the top, beside the headline", () => {
+    const l = page(blankPart("text"), picture());
+    expect(firstPart(l, 1).parts.map((p) => p.kind)).toEqual(["picture", "text", "form"]);
+    expect(firstPart(l, 0)).toBe(l);
+    expect(firstPart(l, 9)).toBe(l);
+  });
+  it("comes back whole with Undo", () => {
+    const l = page(picture());
+    const gone = removePart(l, 0);
+    expect(undoAfterRemove(null, l, ["a", "b"], gone, l.parts[0]).before).toBe(l);
+    expect(patchPart(l, 0, { id: "p-2" }).parts[0]).toEqual(picture({ id: "p-2" }));
+  });
+  it("refuses a file in words before it is sent", () => {
+    const file = (over = {}) => ({ name: "a.jpg", type: "image/jpeg", size: 10, ...over });
+    expect(pictureIssue(file())).toBeNull();
+    expect(pictureIssue(file({ type: "", name: "A.PNG" }))).toBeNull();
+    expect(pictureIssue(file({ size: PICTURE_BYTES }))).toBeNull();
+    expect(pictureIssue(file({ size: PICTURE_BYTES + 1 }))).toContain("larger than 5 MB");
+    for (const bad of [{ type: "image/heic" }, { type: "image/svg+xml" }, { type: "application/pdf" }, { type: "", name: "a.webp" }]) {
+      expect(pictureIssue(file(bad))).toBe("Use a PNG or a JPEG picture.");
+    }
   });
 });
 

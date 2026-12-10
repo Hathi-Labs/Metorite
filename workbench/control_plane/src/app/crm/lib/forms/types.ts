@@ -247,6 +247,9 @@ export type FormsLists = {
   targets: FormTargetDef[];
 };
 
+/** A picture of a landing page, from `POST /crm/forms/pictures` (WF-4 LP-3). The page shows it, and it has no address. */
+export type PictureMade = { id: string; width: number; height: number; bytes: number };
+
 /** The API the UI uses. The gateway client implements it. */
 export interface FormsApi {
   list(cursor?: string | null): Promise<FormPage>;
@@ -264,6 +267,8 @@ export interface FormsApi {
   embed(id: string): Promise<FormEmbed>;
   /** The page of unsaved edits, as HTML. Show it in a sandboxed frame only. */
   preview(input: FormPreviewIn, signal?: AbortSignal): Promise<string>;
+  /** Keep one picture for a landing page. `data` is the file as base64. */
+  picture(data: string): Promise<PictureMade>;
   /** One page of the answers, newest first, with the counts of the whole form. */
   submissions(id: string, cursor?: string | null): Promise<SubmissionPage>;
   /** Run the write of a real answer and keep nothing. A CRM admin only. */

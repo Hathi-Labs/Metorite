@@ -8,6 +8,7 @@ import type { Landing } from "../../lib/forms/types";
 import { OWNERS, PIPELINES, seedForms, TARGETS } from "../../lib/forms/__fixtures__/formsStub";
 import FormEditor from "./FormEditor";
 import LandingCard, { FULL_LINE, LANDING_OFF_LINE } from "./LandingCard";
+import PictureFields, { ALT_NAME, BESIDE, BESIDE_BUTTON, PICTURE_HINT, PICTURE_ON } from "./PictureFields";
 
 const html = (el: React.ReactElement) => renderToStaticMarkup(el);
 const noop = () => {};
@@ -52,5 +53,37 @@ describe("the Page card keeps focus and keys (review of LP-2)", () => {
     expect(src).toContain('data-move="up"');
     expect(src).toContain('setFocus({ id: ids[i], dir: by === -1 ? "up" : "down" })');
     expect(src.match(/setFocus\("undo"\)/g)?.length).toBe(2);
+  });
+});
+
+describe("a picture in the Page card (LP-3)", () => {
+  const fields = (part: Record<string, unknown>, first = false) =>
+    html(createElement(PictureFields, { part: { ...blankPart("picture"), ...part }, uid: "u", first, onPatch: noop, onFirst: noop }));
+  const src = readFileSync(new URL("./PictureFields.tsx", import.meta.url), "utf-8");
+  it("offers a picture, and shows its words in the row", () => {
+    expect(card(startLanding())).toContain("A picture");
+    const out = card({ parts: [{ ...blankPart("picture"), id: "x", alt: "The NL-1200" }, { kind: "form" }] } as Landing);
+    for (const w of ["The NL-1200", "Move A picture down", "Edit A picture", "Remove A picture"]) expect(out).toContain(w);
+  });
+  it("takes a file by a button or a drop, and says what it takes", () => {
+    const out = fields({});
+    for (const w of ["Choose a picture", PICTURE_HINT, ALT_NAME, "data-picture-drop", 'accept="image/png,image/jpeg"']) expect(out).toContain(w);
+    expect(fields({ id: "x" })).toContain(PICTURE_ON);
+    expect(fields({ id: "x" })).toContain("Choose another picture");
+    expect(out).toContain('maxLength="160"');
+  });
+  it("goes beside the headline in one press", () => {
+    expect(fields({})).toContain(BESIDE_BUTTON);
+    expect(fields({}, true)).toContain(BESIDE);
+    expect(fields({}, true)).not.toContain(BESIDE_BUTTON);
+  });
+  it("checks a file before it is sent, and draws no picture itself", () => {
+    expect(src.indexOf("pictureIssue(file)")).toBeLessThan(src.indexOf("getFormsApi().picture("));
+    expect(src).not.toMatch(/<img|createObjectURL/);
+  });
+  it("puts a picture that arrives late into its own part, by the id of the row", () => {
+    const list = readFileSync(new URL("./LandingCard.tsx", import.meta.url), "utf-8");
+    expect(list).toContain("onPatch={(patch) => patchById(id, patch)}");
+    expect(list).toContain("nowIds.indexOf(id)");
   });
 });
