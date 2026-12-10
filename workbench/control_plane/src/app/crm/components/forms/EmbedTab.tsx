@@ -22,7 +22,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { formsErrorMessage } from "../../lib/forms/formsErrors";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
-import type { Form, FormEmbed, FormStatus, FormsLists } from "../../lib/forms/types";
+import type { Form, FormEmbed, FormStatus, FormsLists, SeenOn } from "../../lib/forms/types";
 import { Card } from "../SettingsCards";
 import ConnectedMark from "./ConnectedMark";
 import SharePicker from "./SharePicker";
@@ -140,7 +140,7 @@ export function EmbedCodes({ formId, name, embed }: { formId: string; name: stri
   );
 }
 
-export default function EmbedTab({ form, dirty, onRotate, lists }: { form: Form; dirty: boolean; onRotate: () => Promise<void>; lists?: FormsLists }) {
+export default function EmbedTab({ form, dirty, onRotate, lists, onSeen }: { form: Form; dirty: boolean; onRotate: () => Promise<void>; lists?: FormsLists; onSeen?: (seen: SeenOn[]) => void }) {
   const hasCode = form.status === "live" || form.status === "paused";
   const [attempt, setAttempt] = useState(0);
   const key = `${form.id}:${form.version}:${form.token ?? ""}:${attempt}`;
@@ -198,7 +198,7 @@ export default function EmbedTab({ form, dirty, onRotate, lists }: { form: Form;
             formName={form.name}
             embed={current.embed}
             // A new code starts the wait again, so the key holds the token.
-            top={form.status === "live" ? <ConnectedMark key={`${form.id}:${form.token ?? ""}`} form={form} embed={current.embed} /> : null}
+            top={form.status === "live" ? <ConnectedMark key={`${form.id}:${form.token ?? ""}`} form={form} embed={current.embed} onSeen={onSeen} /> : null}
           />
           <h3 className="pt-2 text-sm font-semibold text-foreground">Other ways</h3>
           <EmbedCodes formId={form.id} name={form.name} embed={current.embed} />

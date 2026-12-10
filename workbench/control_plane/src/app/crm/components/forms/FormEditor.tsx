@@ -62,7 +62,7 @@ import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, 
 import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
-import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
+import type { Form, FormIn, FormsLists, SeenOn } from "../../lib/forms/types";
 import type { FormTab } from "../../lib/urlState";
 import { Card } from "../SettingsCards";
 import ConsentWordingView from "./ConsentWordingView";
@@ -119,6 +119,7 @@ export default function FormEditor({
   onRotate,
   onApproveMail,
   onBack,
+  onSeen,
   contactRefused = false,
 }: {
   /** Null makes a new form. */
@@ -136,6 +137,8 @@ export default function FormEditor({
   /** Approve the saved thank-you mail (S13d). It answers the form after it. */
   onApproveMail?: (version: number) => Promise<Form>;
   onBack: () => void;
+  /** The Share tab read which websites loaded the form (UX-5). */
+  onSeen?: (id: string, seen: SeenOn[]) => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
 }) {
@@ -695,7 +698,17 @@ export default function FormEditor({
       {tab === "embed" && saved ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} lists={lists} />
+            <EmbedTab
+              form={saved}
+              dirty={dirty}
+              onRotate={() => act(onRotate)}
+              lists={lists}
+              // Only what the server saw changes. The model and the version stay (UX-5).
+              onSeen={(seen_on) => {
+                setSaved((f) => (f ? { ...f, seen_on } : f));
+                onSeen?.(saved.id, seen_on);
+              }}
+            />
           </div>
         </div>
       ) : tab === "results" && saved ? (

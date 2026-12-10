@@ -5,11 +5,11 @@
  * (CRM-M10-UX-5, task 5015). It waits for the website, then turns green with no
  * reload. The rules and the words are in `lib/forms/embedDiagnose.ts`.
  *
- * It keeps its reads to itself. A read never touches the form of the editor, so
- * edits that are not saved stay.
+ * A read tells the section which websites it saw, and nothing else. It never
+ * touches what the editor edits, so edits that are not saved stay.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { StatusChip } from "@/components/StatusChip";
 import Button from "@/components/ui/Button";
@@ -99,19 +99,35 @@ export function EmbedHelp({ embed, allowed, defaultOpen = false }: { embed: Form
   );
 }
 
-export default function ConnectedMark({ form, embed }: { form: Form; embed: FormEmbed }) {
+export default function ConnectedMark({
+  form,
+  embed,
+  onSeen,
+}: {
+  form: Form;
+  embed: FormEmbed;
+  /** A read found these pages. */
+  onSeen?: (seen: SeenOn[]) => void;
+}) {
   // What the last read of this tab said, and when. Null before the first one.
   const [read, setRead] = useState<{ seen: SeenOn[]; at: number } | null>(null);
   const [openedAt] = useState(() => Date.now());
   const [round, setRound] = useState(0);
   const [endedRound, setEndedRound] = useState(-1);
+  const tell = useRef(onSeen);
+  useEffect(() => {
+    tell.current = onSeen;
+  });
   useEffect(() => {
     let live = true;
     const stop = watchSeen(
       async () => {
         const seen = (await getFormsApi().get(form.id)).seen_on ?? [];
         const at = Date.now();
-        if (live) setRead({ seen, at });
+        if (live) {
+          setRead({ seen, at });
+          if (seen.length > 0) tell.current?.(seen);
+        }
         return connectionOf(seen, at).state === "connected";
       },
       () => setEndedRound(round),

@@ -283,6 +283,9 @@ export default function FormsSection({
             setDetail(null);
             onNavigate(closeForm(view));
           }}
+          onSeen={(id, seen) =>
+            setRows((all) => all?.map((r) => (r.id === id ? { ...r, seen_host: seen[0]?.host ?? null } : r)) ?? all)
+          }
           onSave={async (input: FormIn, version: number | null) => {
             const api = getFormsApi();
             if (!current || version === null) {
