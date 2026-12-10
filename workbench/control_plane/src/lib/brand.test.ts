@@ -14,7 +14,7 @@ import { brandFor, brandKey } from "./brand";
 // Next build. The test needs its metadata, not its fonts.
 vi.mock("next/font/google", () => {
   const font = () => ({ variable: "", className: "" });
-  return { Geist: font, Geist_Mono: font, Inter: font };
+  return { Geist: font, Geist_Mono: font, Inter: font, Source_Serif_4: font, DM_Sans: font };
 });
 
 async function words(raw: string | undefined) {
