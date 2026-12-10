@@ -29,7 +29,7 @@
 import { APP_REQUESTS_KEY } from "@/app/integrations/lib/appRequests";
 import { placementOf } from "@/lib/chatPlacement";
 import { invalidate } from "@/lib/dataCache";
-import { isLiveDoorKey } from "@/lib/studio/liveKey";
+import { APP_PAGE_KEY_PREFIX, isLiveDoorKey } from "@/lib/studio/liveKey";
 import { bareToolName } from "@/lib/toolSteps";
 
 /** The window event name. */
@@ -219,6 +219,9 @@ export function announceAssistantWrite(toolName: string): LiveApp[] {
   // STU-I8d: a save changes the connections that the draft names. Drop the reads of the connections of
   // every package, so a Connect card in the chat and the IDE read them again.
   if (CONNECT_WRITES.has(bareToolName(toolName))) invalidate(CONNECTIONS_KEY_PREFIX);
+  // A publish of Mira makes a new version. Drop the package read of each app page, so an open page
+  // reads the live version again and draws its new screen. The tool end names no package, so all go.
+  if (bareToolName(toolName) === "studio_publish") invalidate(APP_PAGE_KEY_PREFIX);
   try {
     window.dispatchEvent(new CustomEvent(ASSISTANT_WROTE_EVENT, { detail: { apps, tool: bareToolName(toolName) } }));
   } catch {

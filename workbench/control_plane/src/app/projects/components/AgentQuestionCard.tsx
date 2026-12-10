@@ -19,7 +19,9 @@
  * - a read-only question with the line "Only <name>, the creator of the
  *   task, its assignees, or an owner, admin or manager can answer this"
  *   (`readOnlyLine`), for a reader the server says may not answer
- *   (`canAnswer` false);
+ *   (`canAnswer` false). SW-121e2: when the server says nobody can answer
+ *   (`addresseeGone`), the line is "<name> can no longer open this task. The
+ *   agent must ask again." (`addresseeGoneLine`) in place of that sentence;
  * - after the answer, one line: "Answered by <name>: <labels>".
  *
  * CIV-14b (`external_agent_access.md` §12.9). An open question draws the
@@ -59,7 +61,7 @@ import {
   firstName,
 } from "../lib/agentRuns";
 import { STAND_INS_COPY } from "../lib/answerStandIns";
-import { readOnlyLine } from "../lib/agentQuestions";
+import { addresseeGoneLine, readOnlyLine } from "../lib/agentQuestions";
 import { MarkdownBody } from "@/components/MarkdownMessage";
 import { AgentImageStrip } from "./AgentImageStrip";
 
@@ -106,6 +108,13 @@ export interface AgentQuestionCardProps {
    * The host opens the panel with `via` `card`.
    */
   onStandIn?: () => void;
+  /**
+   * SW-121e2. The name of the person that the question is for, when the
+   * server says nobody can answer it (`open_elicitation.addressee_gone`).
+   * The card then draws the question read-only, with `addresseeGoneLine` in
+   * place of `readOnlyLine`. Absent or null: as before.
+   */
+  addresseeGone?: string | null;
 }
 
 export function AgentQuestionCard({ onStandIn, ...props }: AgentQuestionCardProps) {
@@ -140,6 +149,7 @@ function AgentQuestionCardBody({
   personLabels,
   onAnswer,
   onDecision,
+  addresseeGone = null,
 }: AgentQuestionCardProps) {
   const request = archiveRequestOf(elicitation);
   const archive = kind ? kind === "archive_request" : request !== null;
@@ -162,7 +172,8 @@ function AgentQuestionCardBody({
 
   if (!archive) {
     const images = activityImages(elicitation);
-    if (!canAnswer) {
+    const gone = addresseeGone !== null;
+    if (!canAnswer || gone) {
       const who = firstName(run.member_email, personLabels) || "The member of this run";
       return (
         <div
@@ -173,8 +184,12 @@ function AgentQuestionCardBody({
             <MarkdownBody content={elicitation.content.body?.trim() || "The agent asks a question."} inline />
           </div>
           <AgentImageStrip images={images} agentLabel={clientLabel} />
-          <p className="text-muted-foreground" data-agent-question-readonly="">
-            {readOnlyLine(who)}
+          <p
+            className="text-muted-foreground"
+            data-agent-question-readonly=""
+            data-agent-question-gone={gone ? "" : undefined}
+          >
+            {gone ? addresseeGoneLine(addresseeGone) : readOnlyLine(who)}
           </p>
         </div>
       );

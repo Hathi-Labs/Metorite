@@ -1493,6 +1493,8 @@ change, and the flip stays OWNER-GATE (`enforcement-flip`).
 `studio-code` pack follows `studio` and has the Studio surface. So each Studio
 turn of a code writer holds the code tools. A file save of a draft shows no
 card there. The code right still decides who may save. `*` lists every org.
+Each publish of Mira shows its own card with what changed, and an approved plan
+card opens no publish there.
 
 The default is empty. Empty means that the pack has no surface and follows no
 pack. Only a `TOOL_PACKS` line turns it on, and each file save shows its card.
@@ -1794,6 +1796,16 @@ reads `absent` and sends no SQL. Its one reader is
 `gateway.routes.studio.flags.timer_bell_allowed`, and it also needs
 `STUDIO_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`), after the owner preview.
+
+`SUBAGENT_DATA_TOOLS_ORGS` lets a spawn job of each listed org name
+`data_query` (`datasets.md` §9, DATA-3b-1). The worker attaches the tool
+with the parent's org, member and folded check. `*` lists every org, and
+the default is empty. Empty means that no job names a data tool.
+
+The flag also needs `DATASETS_ORGS` and `SPAWN_SUBAGENTS_ORGS`. No value opens
+`data_fetch` to a sub-agent. Its one reader is
+`gateway.datasets.store.subagent_data_tools_allowed`. A reload applies a
+change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `TASK_VECTORS_ORGS` turns on the task vectors of each listed org
 (`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task

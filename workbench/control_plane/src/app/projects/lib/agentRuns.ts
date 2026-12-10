@@ -147,6 +147,10 @@ export interface AgentActivity {
     } | null;
     /** CIV-14b. The images of the task that the agent put on this activity. */
     attachments?: AgentImage[] | null;
+    /** AP-16. A question: the person it is for. An `addressed` row: the person who took it. */
+    for?: string | null;
+    /** Task 5284. An `addressed` row: the id of the question that a person took. */
+    question?: string | null;
   };
   /**
    * The server's own facts. EA-6g: an archive request carries `request`.
@@ -165,6 +169,11 @@ export interface AgentActivity {
   /** The elicitation that a prompt answers. The server sets it. */
   in_reply_to?: string | null;
   created_at?: string | null;
+  /**
+   * SW-121e2. Only on `open_elicitation` of a run, and only with
+   * `AGENT_ANSWER_ADDRESSEE_ORGS` on: nobody can answer the question.
+   */
+  addressee_gone?: boolean;
 }
 
 /**

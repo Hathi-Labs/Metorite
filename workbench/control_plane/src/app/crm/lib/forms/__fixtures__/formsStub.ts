@@ -452,9 +452,13 @@ export function createFormsStub(options: StubOptions = {}) {
         input.target !== form.target ||
         input.deal_pipeline_id !== form.deal_pipeline_id ||
         input.deal_stage_id !== form.deal_stage_id ||
-        input.lead_pipeline_id !== form.lead_pipeline_id;
-      // The route answers 409 to a move once the form is not a draft or has an answer.
-      if (moved && (form.status !== "draft" || (options.submissions?.[form.id]?.length ?? 0) > 0)) return refuse(409, "form_live");
+        input.lead_pipeline_id !== form.lead_pipeline_id ||
+        JSON.stringify(input.routing ?? null) !== JSON.stringify(form.routing ?? null);
+      // WF-2a: a form that is not a draft takes a change from a CRM admin only, and a closed form moves no more.
+      const answered = (options.submissions?.[form.id]?.length ?? 0) > 0;
+      if (form.status !== "draft" && !admin) return refuse(403, "not_crm_admin");
+      if (moved && form.status === "closed") return refuse(409, "form_closed");
+      if (moved && answered && !admin) return refuse(409, "form_live");
       const bad = check(input);
       if (bad) return bad;
       // A live or paused form takes the checks of a publish.

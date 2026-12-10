@@ -39,8 +39,8 @@ and no phone has no check, because the full write never calls it a twin.
 of the bound org), ``core.compute_lead_name`` and
 ``field_studio.custom_for_create(system=True)``. A post with a phone and no
 name, company or email takes the phone as the lead name. The lead takes the
-pipeline of the form and its first open status by position from
-``crm_lead_pipeline_stages``. A deleted or empty pipeline gives no pipeline
+pipeline of the post (``form_routing.place_for``) and its first open status by
+position from ``crm_lead_pipeline_stages``. A deleted or empty pipeline gives no pipeline
 and the default status (``core.load_default_status``). ``create_record`` is
 not used: it opens its own session and takes a member.
 
@@ -241,11 +241,13 @@ async def _insert_lead(ctx: SubmitContext, values: dict[str, Any], custom: dict[
     return str(row.id)
 
 
-async def _first_task(ctx: SubmitContext, record_kind: str, record_id: str, owner: str | None) -> None:
+async def _first_task(ctx: SubmitContext, record_kind: str, record_id: str, owner: str | None,
+                      note: str | None = None) -> None:
     if not owner:
         return
     await add_activity(ctx.db, ctx.org, kind="task", record_kind=record_kind, record_id=record_id,
-                       subject=task_subject(ctx.form_name), body=ctx.summary,
+                       subject=task_subject(ctx.form_name),
+                       body="\n\n".join(x for x in (ctx.summary, note) if x),
                        created_by=owner, due_at=today_utc(), form_id=ctx.form_id)
 
 
@@ -288,7 +290,7 @@ async def _full(ctx: SubmitContext) -> Made:
         return Made("linked", kind, record_id)
     owner = await ctx.owner(True)
     lead_id = await _insert_lead(ctx, columns, custom, owner)
-    await _first_task(ctx, "lead", lead_id, owner)
+    await _first_task(ctx, "lead", lead_id, owner, ctx.place_note)
     return Made("needs_fix" if ctx.broken else "created", "lead", lead_id)
 
 
@@ -329,7 +331,7 @@ async def _minimal(ctx: SubmitContext) -> Made:
     keep["description"] = ctx.summary[:DESCRIPTION_MAX]
     owner = await ctx.owner(True)
     lead_id = await _insert_lead(ctx, keep, None, owner)
-    await _first_task(ctx, "lead", lead_id, owner)
+    await _first_task(ctx, "lead", lead_id, owner, ctx.place_note)
     return Made("needs_fix", "lead", lead_id)
 
 

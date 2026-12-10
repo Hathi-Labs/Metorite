@@ -63,6 +63,12 @@ import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberW
 import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
+import {
+  BYTES_REASON, MAX_FILE_BYTES, fileRef, holdsBytes, pickRequest,
+  type FileBytes, type FileRef, type PickRequest, type PickedFile, type UploadedFile,
+} from "@/lib/studio/fileRef";
+import { makeThumbnail } from "@/lib/studio/fileThumb";
+import { acceptsFile } from "@/lib/studio/kit/fileDropModel";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
 
@@ -424,7 +430,9 @@ export function buildAppSrcDoc(
  * (`a.click()` or `dispatchEvent`) is not trusted, so the listener stops it and
  * posts nothing. Only a click of the viewer on a link moves the viewer.
  *
- * STU-L1c D2: `window.cc.door` holds `read` and `run`, and no other method.
+ * STU-L1c D2: `window.cc.door` holds `read` and `run`. STU-FILE Q6 (task 5775) adds `pickFile`, `file` and
+ * `download`, only for an org on STUDIO_FILE_UPLOAD_ORGS ({@link FILE_SDK}). Each of the three posts only the named keys of its argument, so no method takes bytes from the
+ * frame: the PARENT opens the picker, reads the file and uploads it. `pickFile` waits for `pick_seconds`.
  * `run(action, args)` posts `door.run` with those two values only. The parent adds
  * `ask=1` and draws a card (D4), so the frame cannot name a `request_id`, a view or
  * a query key. A `door.run` waits for at most `runSeconds` (300 s plus two calls), and
@@ -447,7 +455,7 @@ const SCREEN_SDK = `
     var NONCE = __NONCE__;
 __CF_VIEWER__    var TIMEOUT_MS = __TIMEOUT__;
     var APPROVAL_MS = __APPROVAL_TIMEOUT__;
-    var seq = 0;
+__SF_PICK__    var seq = 0;
     var pending = Object.create(null);
 __CF_WORDS__    function fail(code, message, reason) {
 __CF_FAIL__      e.code = code;
@@ -538,7 +546,7 @@ __CF_FAIL__      e.code = code;
     window.cc = Object.freeze({
       door: Object.freeze({
         read: function (source) { return call("door.read", [source]); },
-        run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }
+        run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }__SF_FILES__
       })__CF_CC__
     });
   })();
@@ -554,6 +562,20 @@ const CODE_FIRST_SDK: Readonly<Record<"CF_VIEWER" | "CF_WORDS" | "CF_FAIL" | "CF
   CF_WORDS: { on: "    var MEMBER_WORDS = __MEMBER_WORDS__;\n    var DEV_REASON = new RegExp(__DEV_REASON__, \"i\");\n    // STU-CF-R3: a screen shows err.message to a member. The sentence of the code is a note for the author and for Mira,\n    // so it moves to err.hint. The message is the plain reason of the door, or the member sentence of the code.\n", off: "" },
   CF_FAIL: { on: "      var r = reason ? String(reason).trim() : \"\";\n      var plain = code === \"door_refused\" && r && r.length <= 200 && !DEV_REASON.test(r);\n      var e = new Error(plain ? r : (Object.prototype.hasOwnProperty.call(MEMBER_WORDS, code) ? MEMBER_WORDS[code] : MEMBER_WORDS.door_refused));\n      e.hint = String(message);\n", off: "      var e = new Error(String(message));\n" },
   CF_CC: { on: ",\n      // STU-CF-R4: the member who views the screen. A value, not a call: the parent puts it in at build time.\n      me: VIEWER,\n      // Task 5761: true only in the frame of the author check. The runtime then opens each tab and view once.\n      walk: __WALK__,\n      // STU-CF-R3: the runtime tells the page once what the first paint held. The page of the author check reads it.\n      rendered: function (painted, note) { postConsole(\"render\", (painted ? \"painted\" : \"blank\") + (note ? \": \" + String(note) : \"\"), null); }", off: "" },
+};
+
+/**
+ * STU-FILE Q6 (tasks 5774 to 5777). The file methods of the SDK: `pickFile`, `file` and `download`. They are in the
+ * script only for an org on STUDIO_CODE_FIRST_ORGS and on STUDIO_FILE_UPLOAD_ORGS. Else each marker is empty, so
+ * `cc.door` has no file method, and the kit `FileField` says that the page takes no file.
+ */
+const FILE_SDK: Readonly<Record<"SF_PICK" | "SF_FILES", string>> = {
+  SF_PICK: "    var PICK_MS = __PICK_TIMEOUT__;\n",
+  SF_FILES: `,
+        // STU-FILE Q6: the parent opens its picker for one field, reads the file and uploads it. Only the names go up.
+        pickFile: function (o) { o = o || {}; return call("door.pickFile", [{ object: o.object, field: o.field, accept: o.accept }], PICK_MS); },
+        file: function (r) { r = r || {}; return call("door.file", [{ object: r.object, record: r.record, field: r.field, id: r.id }]); },
+        download: function (r) { r = r || {}; return call("door.download", [{ object: r.object, record: r.record, field: r.field, id: r.id }]); }`,
 };
 
 export interface BuildScreenSdkOpts {
@@ -573,6 +595,11 @@ export interface BuildScreenSdkOpts {
   codeFirst?: boolean;
   /** Task 5761. The author check sets it. The runtime then opens each view of a ViewSwitcher or Tabs. */
   walk?: boolean;
+  /**
+   * STU-FILE. True when the org may also upload files (STUDIO_FILE_UPLOAD_ORGS, the `studio_file_upload` fact).
+   * It does nothing without `codeFirst`. Absent or false: the script has no file method.
+   */
+  uploads?: boolean;
 }
 
 /**
@@ -582,13 +609,17 @@ export interface BuildScreenSdkOpts {
  */
 export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
   const on = opts.codeFirst === true;
-  const template = SCREEN_SDK.replace(/__(CF_VIEWER|CF_WORDS|CF_FAIL|CF_CC)__/g,
-    (_m, k: keyof typeof CODE_FIRST_SDK) => (on ? CODE_FIRST_SDK[k].on : CODE_FIRST_SDK[k].off));
+  const uploads = on && opts.uploads === true;
+  const template = SCREEN_SDK
+    .replace(/__(CF_VIEWER|CF_WORDS|CF_FAIL|CF_CC)__/g,
+      (_m, k: keyof typeof CODE_FIRST_SDK) => (on ? CODE_FIRST_SDK[k].on : CODE_FIRST_SDK[k].off))
+    .replace(/__(SF_PICK|SF_FILES)__/g, (_m, k: keyof typeof FILE_SDK) => (uploads ? FILE_SDK[k] : ""));
   const values: Record<string, string> = {
     SLUG: safeScriptJson(opts.slug),
     NONCE: safeScriptJson(opts.nonce),
     TIMEOUT: String(SCREEN_CALL_LIMITS.call_seconds * 1000),
     APPROVAL_TIMEOUT: String(runSeconds(SCREEN_CALL_LIMITS) * 1000),
+    PICK_TIMEOUT: String(SCREEN_CALL_LIMITS.pick_seconds * 1000),
     BEAT_MS: String(BEAT_EVERY_MS),
     TIMEOUT_TEXT: safeScriptJson(STUDIO_CODE_ERRORS.timeout),
     MEMBER_WORDS: safeScriptJson(memberWordsByCode()),
@@ -596,7 +627,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     ME: safeScriptJson(cleanMe(opts.me)),
     WALK: opts.walk === true ? "true" : "false",
   };
-  return template.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME|WALK)__/g, (_m, k: string) => values[k]);
+  return template.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|PICK_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME|WALK)__/g, (_m, k: string) => values[k]);
 }
 
 // SandboxedHtml's `icons` prop pre-resolves Lucide icons into inline SVG
@@ -731,6 +762,14 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
   reads_at_once: 2,
   /** At most 8 reads wait for a slot. The next one gets `runtime_busy` at once. */
   reads_waiting: 8,
+  /** STU-FILE Q6. The parent refuses a picked file past this size before any read, with `limit_exceeded`. */
+  upload_bytes: STUDIO_LIMITS.browser.upload_bytes,
+  /** STU-FILE Q6. One `door.pickFile` waits this long for the member and the upload. */
+  pick_seconds: STUDIO_LIMITS.browser.pick_seconds,
+  /** STU-FILE Q6. A frame runs at most this many picks for each mount. The next one gets `runtime_busy`. */
+  uploads_per_mount: STUDIO_LIMITS.browser.uploads_per_mount,
+  /** STU-FILE Q6. `door.file` refuses more bytes than one stored file holds (`files_store.MAX_FILE_BYTES`). */
+  file_bytes: MAX_FILE_BYTES,
 });
 
 /**
@@ -742,10 +781,28 @@ export function runSeconds(lim: { approval_seconds: number; call_seconds: number
   return lim.approval_seconds + 2 * lim.call_seconds;
 }
 
-/** The bytes of the JSON of `value`, in UTF-8. */
-export function jsonBytes(value: unknown): number {
-  const text = JSON.stringify(value === undefined ? null : value);
-  return new TextEncoder().encode(text ?? "null").length;
+/**
+ * The bytes of the JSON of `value`, in UTF-8. With a `cap`, it stops as soon as the JSON must be longer than the cap,
+ * and gives Infinity. A frame can post a small object whose JSON is huge: each level names one child twice, so 32
+ * levels give 4 billion copies. The structured clone keeps the shared child, so only the JSON grows.
+ */
+export function jsonBytes(value: unknown, cap: number = Infinity): number {
+  let least = 0;
+  const over = {};
+  try {
+    // `least` never passes the real length: a key counts its characters and `"":`, and each value counts 1 or more.
+    const text = JSON.stringify(value === undefined ? null : value, cap === Infinity ? undefined : function (this: unknown, key, v) {
+      if (v !== undefined && typeof v !== "function" && typeof v !== "symbol") {
+        least += (Array.isArray(this) || key === "" ? 0 : key.length + 3) + (typeof v === "string" ? v.length + 2 : 1);
+        if (least > cap) throw over;
+      }
+      return v;
+    });
+    return new TextEncoder().encode(text ?? "null").length;
+  } catch (err) {
+    if (err === over) return Infinity;
+    throw err;
+  }
 }
 
 /** A token bucket of `rate` calls a second, full at the start. */
@@ -878,6 +935,83 @@ export type ScreenAskHandler = (action: string, args: Record<string, unknown>, g
 
 /** STU-L1c D6a. The reason of a `door.run` in a host with no ask handler. */
 export const NO_ASK_REASON = "This screen cannot ask for a change here.";
+/** STU-FILE Q6. The reason of a `door.pickFile` in a host with no picker. */
+export const NO_PICKER_REASON = "This screen cannot pick a file here.";
+/** STU-FILE Q6. The reason of a `door.file` or a `door.download` on a door that reads no file. */
+export const NO_FILE_REASON = "This screen cannot open a file here.";
+/** STU-FILE Q6. The reason of a picked file that the `accept` of the pick does not take. */
+export const ACCEPT_REASON = "This field does not take that type of file.";
+
+/**
+ * STU-FILE Q6. The picker of the parent page, for one screen frame. `CustomScreen` owns it: a hidden
+ * `<input type="file">` of the parent, and the fallback button "Choose a file for <field> in <app>".
+ */
+export interface ScreenFilePicker {
+  /**
+   * Open the native picker for one field AT ONCE, before any wait: the click in the frame gave the parent
+   * transient activation for a short time. Resolve with the file, or null for a cancel. When `gone` aborts,
+   * drop the pick and its button.
+   */
+  pick(req: PickRequest, gone: AbortSignal): Promise<File | null>;
+}
+
+/**
+ * STU-FILE Q6. An answer that MOVES its buffers to the frame: the listener posts it with a transfer list,
+ * so the parent keeps no copy. Only the file methods of a screen give one.
+ */
+export class TransferAnswer {
+  constructor(readonly value: unknown, readonly transfer: Transferable[]) {}
+}
+
+/**
+ * STU-FILE Q6. Save the bytes of a file to the disk of the member: a hidden link of the parent with a
+ * `blob:` URL of this origin and the `download` attribute. The frame has `allow-scripts` only, so it
+ * cannot start a download itself. The Blob is `application/octet-stream`, never the type of the file:
+ * a `blob:` URL of this origin carries no `Content-Security-Policy: sandbox` and no `nosniff`, so the
+ * browser must never render it. The name of the download keeps the extension.
+ */
+export function saveBytes(file: FileBytes): () => void {
+  const url = URL.createObjectURL(new Blob([file.bytes], { type: "application/octet-stream" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name || "file";
+  a.rel = "noopener";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  let live = true;
+  const revoke = () => {
+    if (!live) return;
+    live = false;
+    URL.revokeObjectURL(url);
+  };
+  setTimeout(revoke, 60_000);
+  return revoke;
+}
+
+/** STU-FILE Q6 (verifier P2-2). The most `blob:` URLs of downloads that one frame keeps alive. */
+export const LIVE_DOWNLOADS = 2;
+/** STU-FILE Q6. The reason of a download that no click of the member started. */
+export const DOWNLOAD_CLICK_REASON = "A download starts only from a click in the screen.";
+
+/**
+ * True while the page has the transient activation of a click. A click in the frame gives it to the parent too.
+ * A browser with no `navigator.userActivation` cannot tell, so it allows the download.
+ */
+export function hasActivation(): boolean {
+  const ua = typeof navigator !== "undefined" ? (navigator as { userActivation?: { isActive: boolean } }).userActivation : undefined;
+  return ua ? ua.isActive : true;
+}
+
+/** The ref of a file call, or `door_refused` with the sentence of the path rule. */
+function refOf(raw: unknown): FileRef {
+  try {
+    return fileRef(raw);
+  } catch (err) {
+    throw new BridgeCallError("door_refused", err instanceof Error ? err.message : undefined);
+  }
+}
 
 export interface ScreenDispatcherOptions {
   /** The door of the viewer: `createRealDoor` on a page of an app, `makeSampleDoor` in a preview. */
@@ -889,6 +1023,17 @@ export interface ScreenDispatcherOptions {
   ask?: ScreenAskHandler;
   /** Opens an in-app href in the parent, such as `router.push`. */
   navigate: (href: string) => void;
+  /** STU-FILE Q6. The picker of the parent. With none, `door.pickFile`, `door.file` and `door.download` get `door_refused`. */
+  picker?: ScreenFilePicker;
+  /** STU-FILE Q6. The thumbnail of a picked file. Default: `makeThumbnail` (a Worker of the parent). */
+  thumbnail?: (file: Blob) => Promise<ArrayBuffer | null>;
+  /**
+   * STU-FILE Q6. Save the bytes of a file to the disk. Default: {@link saveBytes}. It may give back a function that
+   * frees the `blob:` URL. The dispatcher keeps at most {@link LIVE_DOWNLOADS} alive, and frees each one at dispose.
+   */
+  save?: (file: FileBytes) => (() => void) | void;
+  /** STU-FILE Q6. True while the page has the activation of a click. Default: {@link hasActivation}. */
+  activation?: () => boolean;
   /** For a test. Default: `Date.now`. */
   now?: () => number;
   /** For a test. Default: {@link SCREEN_CALL_LIMITS}. */
@@ -931,6 +1076,12 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   // STU-L1c D5. One open ask at a time, and at most `asks_per_mount` for this frame.
   let asking = false;
   let asks = 0;
+  // STU-FILE Q6. One pick at a time, and at most `uploads_per_mount` for this frame.
+  let picking = false;
+  let picks = 0;
+  // STU-FILE Q6 (verifier P2-2). One download at a time, and the live `blob:` URLs of the downloads.
+  let downloading = false;
+  const liveSaves: (() => void)[] = [];
   const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
     "door.read": (args, gone) => {
       const source = readSource(args[0]);
@@ -968,6 +1119,105 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
         asking = false;
       }
     },
+    // STU-FILE Q6. The rate passed in `run`. The args come next, then the picker opens with NO wait before
+    // it, so the activation of the click in the frame still holds. Then the size, the accept, the thumbnail
+    // and the upload. A door with no `upload` (the preview) sends no byte and answers `id: null`.
+    "door.pickFile": (args, gone) => {
+      let req: PickRequest;
+      try {
+        req = pickRequest(args[0]);
+      } catch (err) {
+        throw new BridgeCallError("door_refused", err instanceof Error ? err.message : undefined);
+      }
+      const picker = opts.picker;
+      if (!picker) throw new BridgeCallError("door_refused", NO_PICKER_REASON);
+      if (picking || picks >= lim.uploads_per_mount) throw new BridgeCallError("runtime_busy");
+      picking = true;
+      picks += 1;
+      let opened: Promise<File | null>;
+      try {
+        opened = picker.pick(req, gone);
+      } catch (err) {
+        picking = false;
+        throw err;
+      }
+      return (async (): Promise<TransferAnswer | null> => {
+        try {
+          const file = await opened;
+          if (gone.aborted) throw gone.reason;
+          if (!file) return null;
+          if (file.size > lim.upload_bytes) throw new BridgeCallError("limit_exceeded");
+          if (req.accept && !acceptsFile(file, req.accept)) throw new BridgeCallError("door_refused", ACCEPT_REASON);
+          const preview = await (opts.thumbnail ?? makeThumbnail)(file).catch(() => null);
+          if (gone.aborted) throw gone.reason;
+          const moves = preview ? [preview] : [];
+          const upload = opts.door.upload;
+          if (!upload) {
+            const local: PickedFile = { id: null, name: file.name, mime: file.type || "application/octet-stream", size: file.size, preview };
+            return new TransferAnswer(local, moves);
+          }
+          let up: UploadedFile;
+          try {
+            up = await upload.call(opts.door, req.object, req.field, file);
+          } catch (err) {
+            throw doorRefusal(err);
+          }
+          if (gone.aborted) throw gone.reason;
+          const saved: PickedFile = { id: up.id, name: up.name, mime: up.mime, size: up.size, preview };
+          return new TransferAnswer(saved, moves);
+        } finally {
+          picking = false;
+        }
+      })();
+    },
+    // STU-FILE Q6. The bytes of one file, in a slot of the read queue, moved to the frame.
+    "door.file": (args, gone) => {
+      const ref = refOf(args[0]);
+      // A host with no picker has no file method (STUDIO_FILE_UPLOAD_ORGS, review P3-2).
+      const read = opts.picker ? opts.door.file : undefined;
+      if (!read) throw new BridgeCallError("door_refused", NO_FILE_REASON);
+      return reads.run(async () => {
+        let got: FileBytes;
+        try {
+          got = await read.call(opts.door, ref);
+        } catch (err) {
+          throw doorRefusal(err);
+        }
+        if (gone.aborted) throw gone.reason;
+        if (!(got.bytes instanceof ArrayBuffer) || got.bytes.byteLength > lim.file_bytes) throw new BridgeCallError("limit_exceeded");
+        return new TransferAnswer({ name: got.name, mime: got.mime, size: got.bytes.byteLength, bytes: got.bytes }, [got.bytes]);
+      }, gone);
+    },
+    // STU-FILE Q6. The parent reads the file through the same checks as `door.file`, then saves it with a
+    // hidden link of its own. The frame gets `true`, and no byte. A download needs the activation of a click in
+    // the frame, and one runs at a time, so a screen cannot fill the disk of the member.
+    "door.download": (args, gone) => {
+      const ref = refOf(args[0]);
+      if (!opts.picker) throw new BridgeCallError("door_refused", NO_FILE_REASON);
+      if (!(opts.activation ?? hasActivation)()) throw new BridgeCallError("door_refused", DOWNLOAD_CLICK_REASON);
+      const read = opts.door.file;
+      if (!read) throw new BridgeCallError("door_refused", NO_FILE_REASON);
+      if (downloading) throw new BridgeCallError("runtime_busy");
+      downloading = true;
+      return reads.run(async () => {
+        let got: FileBytes;
+        try {
+          got = await read.call(opts.door, ref);
+        } catch (err) {
+          throw doorRefusal(err);
+        }
+        if (gone.aborted) throw gone.reason;
+        if (!(got.bytes instanceof ArrayBuffer) || got.bytes.byteLength > lim.file_bytes) throw new BridgeCallError("limit_exceeded");
+        const free = (opts.save ?? saveBytes)(got);
+        if (typeof free === "function") {
+          liveSaves.push(free);
+          while (liveSaves.length > LIVE_DOWNLOADS) (liveSaves.shift() as () => void)();
+        }
+        return true;
+      }, gone).finally(() => {
+        downloading = false;
+      });
+    },
     "nav.open": async (args) => {
       const href = args[0];
       if (typeof href !== "string" || !isInAppPath(href)) {
@@ -982,12 +1232,17 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     const method = Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
     if (!method) throw new BridgeCallError("door_refused", "A screen has no such method.");
     if (!take()) throw new BridgeCallError("runtime_busy");
-    if (jsonBytes(call.args) > lim.input_bytes) throw new BridgeCallError("limit_exceeded");
+    // STU-FILE Q6: no call carries bytes from the frame. A file goes up through `door.pickFile` only. A host with
+    // no picker has no file method (STUDIO_FILE_UPLOAD_ORGS), so there the call goes on as before.
+    // The size comes first (review P3-3), so a call over the cap costs no walk of its arguments.
+    if (jsonBytes(call.args, lim.input_bytes) > lim.input_bytes) throw new BridgeCallError("limit_exceeded");
+    if (opts.picker && holdsBytes(call.args)) throw new BridgeCallError("door_refused", BYTES_REASON);
     const gone = new AbortController();
     live.add(gone);
     let timer: ReturnType<typeof setTimeout> | undefined;
     // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit.
-    const seconds = call.method === "door.run" ? runSeconds(lim) : lim.call_seconds;
+    // STU-FILE Q6: a pick waits for the member and the upload, so it has its own limit too.
+    const seconds = call.method === "door.run" ? runSeconds(lim) : call.method === "door.pickFile" ? lim.pick_seconds : lim.call_seconds;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const err = new BridgeCallError("timeout");
@@ -1009,6 +1264,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       for (const g of [...live]) g.abort(new BridgeCallError("runtime_busy"));
       live.clear();
       reads.dispose();
+      for (const free of liveSaves.splice(0)) free();
     },
     stats: () => ({ ...reads.size(), disposed }),
   });
@@ -1346,9 +1602,11 @@ export function createBridgeListener(opts: BridgeListenerOptions): { onMessage: 
     // sandboxed srcDoc WITHOUT allow-same-origin, so it has an opaque origin
     // ("null") that cannot be named as a targetOrigin. The reply still goes
     // only to that specific window (ev.source), which we captured above.
-    const reply = (payload: { result?: unknown; error?: string; code?: string; reason?: string }) => {
+    const reply = (payload: { result?: unknown; error?: string; code?: string; reason?: string }, transfer?: Transferable[]) => {
       try {
-        (source as Window).postMessage({ __ccsdk: true, id: data.id, ...payload }, "*");
+        // STU-FILE Q6: the buffers of a file answer move to the frame, so the parent keeps no copy.
+        if (transfer && transfer.length) (source as Window).postMessage({ __ccsdk: true, id: data.id, ...payload }, "*", transfer);
+        else (source as Window).postMessage({ __ccsdk: true, id: data.id, ...payload }, "*");
       } catch {
         // Frame may have been torn down — nothing to do.
       }
@@ -1361,7 +1619,9 @@ export function createBridgeListener(opts: BridgeListenerOptions): { onMessage: 
     const stillOurs = () => !disposed && (getFrame()?.contentWindow ?? null) === source;
     run
       .then((result) => {
-        if (stillOurs()) reply({ result: result ?? null });
+        if (!stillOurs()) return;
+        if (result instanceof TransferAnswer) reply({ result: result.value ?? null }, result.transfer);
+        else reply({ result: result ?? null });
       })
       .catch((err: unknown) => {
         if (stillOurs()) reply(bridgeErrorReply(err));
