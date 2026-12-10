@@ -42,7 +42,7 @@ Done-when 5 stays with CH-TEAM-1a (``test_a1_a_channel_of_another_org_never_reso
 This file adds ``test_r8_a_channel_and_a_record_of_org_b_never_pass``.
 
 Mutation table (R7). Each row names a mutation and a test that it breaks.
-The column "Run" says if the build ran the mutation on 2026-12-07.
+The column "Run" says if the build ran the mutation (2026-12-07, or the date in the row).
 
 | # | Mutation | Test that fails | Run |
 |---|---|---|---|
@@ -52,6 +52,8 @@ The column "Run" says if the build ran the mutation on 2026-12-07.
 | M4 | ``ChannelReadScope.crm_row`` keeps every field | ``test_dw4_each_crm_tool_result_holds_only_rows_that_pass`` | yes |
 | M5 | ``_channel_list`` prints the total of the route | ``test_dw11_crm_list_records_prints_no_total`` | yes |
 | M6 | ``send_check`` keeps a line with a uuid of no known kind | ``test_dw3_a_mail_thread_never_reaches_a_channel`` | yes |
+| M7 | ``_channel_list`` reads a kind that the pin does not read | ``test_dw1_a_policy_that_leaves_out_atlas_never_reads_or_sends_it``, ``test_dw12_a_run_with_no_policy_sends_no_tool_read`` | yes, 2026-12-10 |
+| M8 | ``channel_read_scope`` cuts the projects by the reader only | ``test_dw4_a_record_that_the_group_cannot_read_never_passes`` | yes, 2026-12-10 |
 
 Run (real Postgres)::
 
