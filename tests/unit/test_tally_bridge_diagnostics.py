@@ -193,7 +193,7 @@ def test_the_block_function_takes_no_credential():
 
 def test_the_ring_keeps_the_message_and_no_traceback():
     ring = diagnostics.RingHandler(size=2)
-    log = logging.getLogger("lcj7a.ring")
+    log = logging.getLogger("tally_bridge.link.ringtest")
     log.setLevel(logging.INFO)
     log.addHandler(ring)
     try:
@@ -206,7 +206,10 @@ def test_the_ring_keeps_the_message_and_no_traceback():
     finally:
         log.removeHandler(ring)
     assert len(ring.lines) == 2
-    assert ring.lines[-1].endswith("lcj7a.ring failed") and "Traceback" not in ring.lines[-1]
+    assert (
+        ring.lines[-1].endswith("tally_bridge.link.ringtest failed")
+        and "Traceback" not in ring.lines[-1]
+    )
 
 
 def test_tail_lines(tmp_path):
