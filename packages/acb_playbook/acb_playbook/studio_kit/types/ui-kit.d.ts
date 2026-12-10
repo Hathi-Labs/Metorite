@@ -464,6 +464,7 @@ export interface FileFieldProps {
     door: StudioDataDoor;
     object: string;
     field: string;
+    record?: string;
     value?: {
         id: string;
     } | null;

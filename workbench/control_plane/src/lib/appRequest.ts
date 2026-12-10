@@ -47,6 +47,9 @@ export interface AppRequestFile {
   field: string;
   change: "add" | "keep" | "remove" | "unknown";
   name?: string;
+  /** The key of the lines field and the place of the line from 1, for a file of a line of the save (review P2-2). */
+  list?: string;
+  line?: number;
 }
 
 /** STU-FILE Q3 (D8 rule 1). The server words of each change of a file that is not an added file. */
@@ -172,6 +175,9 @@ export function cardFiles(files: unknown): AppRequestFile[] {
     if (!f || typeof f !== "object") return false;
     const e = f as AppRequestFile;
     if (typeof e.field !== "string") return false;
+    // A file of a line names both parts, or the entry has no place to show.
+    if ((e.list === undefined) !== (e.line === undefined)) return false;
+    if (e.list !== undefined && (typeof e.list !== "string" || !Number.isInteger(e.line) || (e.line as number) < 1)) return false;
     if (e.change === "add") return typeof e.name === "string";
     return e.change === "keep" || e.change === "remove" || e.change === "unknown";
   });
@@ -201,6 +207,37 @@ function without(data: Record<string, unknown>, drop: ReadonlySet<string>): Reco
   return Object.fromEntries(Object.entries(data).filter(([k]) => !drop.has(k)));
 }
 
+/** STU-FILE Q3 (review P2-2). `data` with no file value of the lines that `named` holds: each shows as a row of its own. */
+function withoutLineFiles(data: Record<string, unknown>, named: readonly AppRequestFile[]): Record<string, unknown> {
+  const out = { ...data };
+  for (const f of named) {
+    if (f.list === undefined || f.line === undefined || !Object.hasOwn(out, f.list)) continue;
+    const list = out[f.list];
+    if (!Array.isArray(list)) continue;
+    out[f.list] = list.map((line: unknown, i: number): unknown => {
+      const inner = line && typeof line === "object" ? (line as { data?: unknown }).data : undefined;
+      if (i !== (f.line as number) - 1 || !inner || typeof inner !== "object" || Array.isArray(inner)) return line;
+      return { ...(line as object), data: without(inner as Record<string, unknown>, new Set([f.field])) };
+    });
+  }
+  return out;
+}
+
+/** The files of a card by their row: one row for each field of the record, and one for each field of a line. */
+function fileRows(named: readonly AppRequestFile[]): PayloadRow[] {
+  const groups = new Map<string, AppRequestFile[]>();
+  for (const f of named) {
+    const key = f.list === undefined ? `file:${withoutBidi(f.field)}` : `file:${withoutBidi(f.list)}:${f.line}:${withoutBidi(f.field)}`;
+    groups.set(key, [...(groups.get(key) ?? []), f]);
+  }
+  return [...groups].map(([key, files]) => {
+    const { field, list, line } = files[0];
+    const items = fileItems(files);
+    const label = list === undefined ? fieldLabel(field) : `${fieldLabel(list)}, line ${line}: ${fieldLabel(field)}`;
+    return { key, label, value: itemsText(items), items };
+  });
+}
+
 /**
  * The rows of the call, in a fixed order: the target, each query pair, the
  * version, then each field of the body. Every value shows, whole.
@@ -213,13 +250,14 @@ function without(data: Record<string, unknown>, drop: ReadonlySet<string>): Reco
  * `file:<field>`, with the label of the field. Its value has one line for each file: the name of an added
  * file, "A file that the record holds", "Removes a file", or the words of a file that the claim refuses. So the
  * member sees each change, and never a file id. The value of the field leaves the `data` row. A `data` row that
- * holds nothing else goes.
+ * holds nothing else goes. A file of a line of the save (C13, review P2-2) has the row
+ * `file:<list>:<place>:<field>`, and its value leaves that line of the `data` row.
  */
 export function payloadRows(
   call: AppRequestCall, files?: readonly AppRequestFile[] | null, opts: { version?: boolean } = {},
 ): PayloadRow[] {
   const named = cardFiles(files);
-  const fileFields = new Set(named.map((f) => f.field));
+  const fileFields = new Set(named.filter((f) => f.list === undefined).map((f) => f.field));
   const rows: PayloadRow[] = [];
   if (call.path) {
     rows.push({ key: "target", label: "Target", value: valueText(`${call.method ?? ""} ${call.path}`.trim()) });
@@ -234,8 +272,8 @@ export function payloadRows(
   if (body && typeof body === "object" && !Array.isArray(body)) {
     for (const [key, raw] of Object.entries(body as Record<string, unknown>)) {
       let value = raw;
-      if (key === "data" && fileFields.size && raw && typeof raw === "object" && !Array.isArray(raw)) {
-        value = without(raw as Record<string, unknown>, fileFields);
+      if (key === "data" && named.length && raw && typeof raw === "object" && !Array.isArray(raw)) {
+        value = withoutLineFiles(without(raw as Record<string, unknown>, fileFields), named);
         if (Object.keys(value as Record<string, unknown>).length === 0) continue;
       }
       rows.push({ key: `body:${withoutBidi(key)}`, label: fieldLabel(key), value: valueText(value) });
@@ -243,12 +281,7 @@ export function payloadRows(
   } else if (body !== undefined && body !== null) {
     rows.push({ key: "body", label: "Body", value: valueText(body) });
   }
-  for (const field of fileFields) {
-    const key = withoutBidi(field);
-    const items = fileItems(named.filter((f) => f.field === field));
-    rows.push({ key: `file:${key}`, label: fieldLabel(field), value: itemsText(items), items });
-  }
-  return rows;
+  return [...rows, ...fileRows(named)];
 }
 
 /** The host of a client stamp, `mcp:claude.ai:claude-code` → `claude.ai`.

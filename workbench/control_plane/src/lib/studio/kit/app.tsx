@@ -21,7 +21,7 @@ import { cx, useControllable } from "./cx";
 import "./utilities";
 import { filesFrom } from "./fileDropModel";
 import {
-  NO_PICK_LINE, NO_READ_LINE, PREVIEW_FILE_LINE, canPick, pickInto, refOf, sizeText, typeText, viewKind,
+  NO_PICK_LINE, NO_READ_LINE, PREVIEW_FILE_LINE, canPick, pickInto, placeOf, refOf, sizeText, stateAfter, typeText, viewKind,
   type FileFieldState,
 } from "./fileFieldModel";
 import { linkId } from "./links";
@@ -363,6 +363,8 @@ export interface FileFieldProps {
   object: string;
   /** The key of the file field, as `receipt`. */
   field: string;
+  /** The id of the record that the form edits. Another record clears the file that the member picked. */
+  record?: string;
   /** The value of the field: `{ id }`, or null. */
   value?: { id: string } | null;
   /** Gets `{ id }` of the uploaded file, or null when the member clears it. Save it with door.run. */
@@ -375,9 +377,9 @@ export interface FileFieldProps {
 }
 
 const FILE_FIELD: PartSpec = {
-  known: ["door", "object", "field", "value", "onChange", "accept", "label", "disabled", "className"],
-  aliases: { fieldKey: "field", name: "field", objectName: "object", title: "label", onValueChange: "onChange" },
-  hint: "Use door, object, field, value ({id}), onChange({id}), accept and label.",
+  known: ["door", "object", "field", "record", "value", "onChange", "accept", "label", "disabled", "className"],
+  aliases: { fieldKey: "field", name: "field", objectName: "object", recordId: "record", title: "label", onValueChange: "onChange" },
+  hint: "Use door, object, field, record (the record id), value ({id}), onChange({id}), accept and label.",
 };
 
 /**
@@ -386,8 +388,22 @@ const FILE_FIELD: PartSpec = {
  * saves that value with door.run. In the draft preview the file stays in memory only, and the part says so.
  */
 export function FileField(raw: FileFieldProps): ReactElement {
-  const { door, object, field, value, onChange, accept, label, disabled, className } = kitProps("FileField", raw, FILE_FIELD);
+  const { door, object, field, record, value, onChange, accept, label, disabled, className } = kitProps("FileField", raw, FILE_FIELD);
   const [state, setState] = useState<FileFieldState>({ kind: "idle" });
+  // Review P2-3: the picked file belongs to one place and one value. The part resets in the render that gets the new
+  // props, so the old file never shows for the new record.
+  const now = placeOf(object, field, record, linkId(value));
+  const [was, setWas] = useState(now);
+  if (was.at !== now.at || was.given !== now.given) {
+    setWas(now);
+    setState(stateAfter(state, was, now));
+  }
+  // The place that shows now, or null once the part is gone. A pick that ends later for another place gives nothing.
+  const showing = useRef<string | null>(now.at);
+  useEffect(() => {
+    showing.current = now.at;
+    return () => { showing.current = null; };
+  }, [now.at]);
   const picked = state.kind === "picked" ? state.file : null;
   const thumb = useBlobUrl(picked?.preview ?? null, "image/jpeg");
   const can = canPick(door);
@@ -396,8 +412,10 @@ export function FileField(raw: FileFieldProps): ReactElement {
   const choose = () => {
     if (!can || busy || disabled) return;
     setState({ kind: "busy" });
+    const at = now.at;
     // No wait before the door call: the click of the member must reach the parent at once.
     void pickInto(door, { object, field, ...(accept ? { accept } : {}) }).then((next) => {
+      if (showing.current !== at) return;
       setState(next);
       if (next.kind === "picked" && next.file.id) onChange?.({ id: next.file.id });
     });

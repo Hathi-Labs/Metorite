@@ -3000,7 +3000,8 @@ _STUDIO_FILE_RULES = """
 - FILES. A file field holds {id}. Use FileField of @cc/ui/blocks: the member picks the file, and it gives {id}.
   Save that {id} with door.run create or update. Show a file with FileView. Never put a File
   in door.run args. FileDrop only picks files that the screen reads.
-  FileField({door,object,field,value,onChange,accept,label}). FileView({door,object,record,field,value}).
+  FileField({door,object,field,record,value,onChange,accept,label}). FileView({door,object,record,field,value}).
+  Give FileField the id of the record that the form edits, so another record starts with no picked file.
 """
 
 

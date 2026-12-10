@@ -17,6 +17,8 @@ import {
   BridgeCallError,
   NO_ASK_REASON,
   NO_PICKER_REASON,
+  NO_FILE_REASON,
+  jsonBytes,
   TransferAnswer,
   DOWNLOAD_CLICK_REASON,
   LIVE_DOWNLOADS,
@@ -1480,7 +1482,7 @@ describe("the file methods of a screen (STU-FILE Q6)", () => {
   it("door.file and door.download refuse an answer with no Content-Disposition", async () => {
     const { door, urls } = realOver(() => new Response(JSON.stringify({ records: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
     const saved: FileBytes[] = [];
-    const d = screenDispatcher({ door, navigate: () => undefined, save: (f) => { saved.push(f); } });
+    const d = screenDispatcher({ door, navigate: () => undefined, picker: fakePicker().picker, save: (f) => { saved.push(f); } });
     await expect(d({ method: "door.file", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: NOT_A_FILE });
     await expect(d({ method: "door.download", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: NOT_A_FILE });
     expect(saved).toEqual([]);
@@ -1491,7 +1493,7 @@ describe("the file methods of a screen (STU-FILE Q6)", () => {
     const bytes = new Uint8Array([37, 80, 68, 70]).buffer;
     const { door } = realOver(() => new Response(bytes.slice(0), { status: 200, headers: {
       "Content-Type": "application/pdf", "Content-Length": "4", "Content-Disposition": "attachment; filename=\"a.pdf\"" } }));
-    const d = screenDispatcher({ door, navigate: () => undefined });
+    const d = screenDispatcher({ door, navigate: () => undefined, picker: fakePicker().picker });
     const out = await d({ method: "door.file", args: [REF] });
     expect(out).toBeInstanceOf(TransferAnswer);
     const t = out as TransferAnswer;
@@ -1499,7 +1501,7 @@ describe("the file methods of a screen (STU-FILE Q6)", () => {
     expect(t.transfer).toEqual([(t.value as { bytes: ArrayBuffer }).bytes]);
     const big: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
       file: async () => ({ name: "a", mime: "x", size: 1, bytes: new ArrayBuffer(10_000_001) }) };
-    const d2 = screenDispatcher({ door: big, navigate: () => undefined });
+    const d2 = screenDispatcher({ door: big, navigate: () => undefined, picker: fakePicker().picker });
     expect(await codeOf(d2({ method: "door.file", args: [REF] }))).toBe("limit_exceeded");
   });
 
@@ -1509,7 +1511,7 @@ describe("the file methods of a screen (STU-FILE Q6)", () => {
     const gates: (() => void)[] = [];
     const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
       file: () => { running += 1; peak = Math.max(peak, running); return new Promise<FileBytes>((r) => gates.push(() => { running -= 1; r({ name: "a", mime: "x", size: 1, bytes: new ArrayBuffer(1) }); })); } };
-    const d = screenDispatcher({ door, navigate: () => undefined });
+    const d = screenDispatcher({ door, navigate: () => undefined, picker: fakePicker().picker });
     const all = [1, 2, 3].map(() => d({ method: "door.file", args: [REF] }));
     await new Promise((r) => setTimeout(r, 1));
     expect(peak).toBe(2);
@@ -1521,7 +1523,7 @@ describe("the file methods of a screen (STU-FILE Q6)", () => {
     const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
       file: async () => ({ name: "proof.pdf", mime: "application/pdf", size: 3, bytes: new Uint8Array([1, 2, 3]).buffer }) };
     const saved: FileBytes[] = [];
-    const d = screenDispatcher({ door, navigate: () => undefined, save: (f) => { saved.push(f); } });
+    const d = screenDispatcher({ door, navigate: () => undefined, picker: fakePicker().picker, save: (f) => { saved.push(f); } });
     await expect(d({ method: "door.download", args: [REF] })).resolves.toBe(true);
     expect(saved.map((f) => [f.name, f.mime, f.bytes.byteLength])).toEqual([["proof.pdf", "application/pdf", 3]]);
   });
@@ -1608,6 +1610,40 @@ describe("the file methods of a screen (STU-FILE Q6)", () => {
     expect(SCREEN_CALL_LIMITS.uploads_per_mount).toBe(20);
   });
 
+  // Review P3-2 of PR 4227. Mutation (2026-12-10): read `opts.door.file` with no picker -> red.
+  it("with no picker, door.file and door.download get door_refused, and no file is read", async () => {
+    let reads = 0;
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      file: async () => { reads += 1; return { name: "a", mime: "x", size: 1, bytes: new ArrayBuffer(1) }; } };
+    const d = screenDispatcher({ door, navigate: () => undefined, activation: () => true, save: () => undefined });
+    for (const method of ["door.file", "door.download"]) {
+      await expect(d({ method, args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: NO_FILE_REASON });
+    }
+    expect(reads).toBe(0);
+  });
+
+  // Review P3-3 of PR 4227. Each level names one child twice, so the JSON of 40 levels holds a million million copies.
+  // Mutations (2026-12-10): drop the cap of `jsonBytes` -> red, after a long freeze. Run `holdsBytes` first -> "comes first" red.
+  it("refuses a small object with a huge JSON at once, and the size check comes first", async () => {
+    let deep: unknown = { x: 1 };
+    for (let i = 0; i < 40; i += 1) deep = { a: deep, b: deep };
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, ask: async () => ({}), picker: fakePicker().picker });
+    const start = performance.now();
+    expect(await codeOf(d({ method: "door.run", args: ["object:expense.create", { data: deep }] }))).toBe("limit_exceeded");
+    expect(performance.now() - start).toBeLessThan(5_000);
+    const both = { note: "x".repeat(2 * 1024 * 1024), photo: PNG };
+    expect(await codeOf(d({ method: "door.run", args: ["object:expense.create", { data: both }] }))).toBe("limit_exceeded");
+  });
+
+  it("jsonBytes with a cap counts what it does with none, below the cap", () => {
+    const rows = { list: Array.from({ length: 3000 }, (_, i) => i % 10), name: "Ünï\"", none: undefined, on: true, at: new Date(0) };
+    expect(jsonBytes(rows, 1024 * 1024)).toBe(jsonBytes(rows));
+    // The places of a list are no part of its JSON, so a long list of short values passes at its real length.
+    const long = Array.from({ length: 300_000 }, () => 1);
+    expect(jsonBytes(long, 1024 * 1024)).toBe(600_001);
+    expect(jsonBytes(long, 600_000)).toBeGreaterThan(600_000);
+  });
+
   it("with no picker, a pick gets door_refused", async () => {
     const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined });
     await expect(d(pick({ object: "expense", field: "receipt" }))).rejects.toMatchObject({ code: "door_refused", reason: NO_PICKER_REASON });
@@ -1682,11 +1718,12 @@ describe("door.download is bounded (STU-FILE Q6)", () => {
   const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
   const REF = { object: "expense", record: RID, field: "receipt", id: FID };
   const file = { name: "a.pdf", mime: "application/pdf", size: 1, bytes: new ArrayBuffer(1) };
+  const picker: ScreenFilePicker = { pick: async () => null };
 
   it("refuses a download with no click, and reads nothing", async () => {
     let reads = 0;
     const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }), file: async () => { reads += 1; return file; } };
-    const d = screenDispatcher({ door, navigate: () => undefined, activation: () => false, save: () => undefined });
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, activation: () => false, save: () => undefined });
     await expect(d({ method: "door.download", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: DOWNLOAD_CLICK_REASON });
     expect(reads).toBe(0);
   });
@@ -1695,7 +1732,7 @@ describe("door.download is bounded (STU-FILE Q6)", () => {
     let open: () => void = () => undefined;
     const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
       file: () => new Promise((r) => { open = () => r(file); }) };
-    const d = screenDispatcher({ door, navigate: () => undefined, activation: () => true, save: () => undefined, limits: { calls_per_second: 1000 } });
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, activation: () => true, save: () => undefined, limits: { calls_per_second: 1000 } });
     const first = d({ method: "door.download", args: [REF] });
     expect(await codeOf(d({ method: "door.download", args: [REF] }))).toBe("runtime_busy");
     open();
@@ -1710,7 +1747,7 @@ describe("door.download is bounded (STU-FILE Q6)", () => {
     const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }), file: async () => file };
     const freed: number[] = [];
     let n = 0;
-    const d = screenDispatcher({ door, navigate: () => undefined, activation: () => true, limits: { calls_per_second: 1000 },
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, activation: () => true, limits: { calls_per_second: 1000 },
       save: () => { const k = (n += 1); return () => freed.push(k); } });
     for (let i = 0; i < 3; i += 1) await d({ method: "door.download", args: [REF] });
     expect(LIVE_DOWNLOADS).toBe(2);

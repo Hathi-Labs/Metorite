@@ -1807,7 +1807,7 @@ def test_the_file_rule_is_only_for_an_org_on_the_upload_flag(card_mode: None, mo
         assert "FILES. A file field holds {id}. Use FileField of @cc/ui/blocks" in rules
         assert "Save that {id} with door.run create or update. Show a file with FileView." in rules
         assert "Never put a File in door.run args. FileDrop only picks files that the screen reads." in rules
-        assert "FileField({door,object,field,value,onChange,accept,label})" in rules
+        assert "FileField({door,object,field,record,value,onChange,accept,label})" in rules
         assert "FileView({door,object,record,field,value})" in rules
         assert tp.pack_rules(tp.PACKS["studio"]) == tp._STUDIO_FIRST_RULES
         monkeypatch.setitem(get_settings().__dict__, "studio_file_upload_orgs", "")

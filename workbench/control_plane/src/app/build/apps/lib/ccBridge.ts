@@ -781,10 +781,28 @@ export function runSeconds(lim: { approval_seconds: number; call_seconds: number
   return lim.approval_seconds + 2 * lim.call_seconds;
 }
 
-/** The bytes of the JSON of `value`, in UTF-8. */
-export function jsonBytes(value: unknown): number {
-  const text = JSON.stringify(value === undefined ? null : value);
-  return new TextEncoder().encode(text ?? "null").length;
+/**
+ * The bytes of the JSON of `value`, in UTF-8. With a `cap`, it stops as soon as the JSON must be longer than the cap,
+ * and gives Infinity. A frame can post a small object whose JSON is huge: each level names one child twice, so 32
+ * levels give 4 billion copies. The structured clone keeps the shared child, so only the JSON grows.
+ */
+export function jsonBytes(value: unknown, cap: number = Infinity): number {
+  let least = 0;
+  const over = {};
+  try {
+    // `least` never passes the real length: a key counts its characters and `"":`, and each value counts 1 or more.
+    const text = JSON.stringify(value === undefined ? null : value, cap === Infinity ? undefined : function (this: unknown, key, v) {
+      if (v !== undefined && typeof v !== "function" && typeof v !== "symbol") {
+        least += (Array.isArray(this) || key === "" ? 0 : key.length + 3) + (typeof v === "string" ? v.length + 2 : 1);
+        if (least > cap) throw over;
+      }
+      return v;
+    });
+    return new TextEncoder().encode(text ?? "null").length;
+  } catch (err) {
+    if (err === over) return Infinity;
+    throw err;
+  }
 }
 
 /** A token bucket of `rate` calls a second, full at the start. */
@@ -1005,7 +1023,7 @@ export interface ScreenDispatcherOptions {
   ask?: ScreenAskHandler;
   /** Opens an in-app href in the parent, such as `router.push`. */
   navigate: (href: string) => void;
-  /** STU-FILE Q6. The picker of the parent. With none, `door.pickFile` gets `door_refused`. */
+  /** STU-FILE Q6. The picker of the parent. With none, `door.pickFile`, `door.file` and `door.download` get `door_refused`. */
   picker?: ScreenFilePicker;
   /** STU-FILE Q6. The thumbnail of a picked file. Default: `makeThumbnail` (a Worker of the parent). */
   thumbnail?: (file: Blob) => Promise<ArrayBuffer | null>;
@@ -1155,7 +1173,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     // STU-FILE Q6. The bytes of one file, in a slot of the read queue, moved to the frame.
     "door.file": (args, gone) => {
       const ref = refOf(args[0]);
-      const read = opts.door.file;
+      // A host with no picker has no file method (STUDIO_FILE_UPLOAD_ORGS, review P3-2).
+      const read = opts.picker ? opts.door.file : undefined;
       if (!read) throw new BridgeCallError("door_refused", NO_FILE_REASON);
       return reads.run(async () => {
         let got: FileBytes;
@@ -1174,6 +1193,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     // the frame, and one runs at a time, so a screen cannot fill the disk of the member.
     "door.download": (args, gone) => {
       const ref = refOf(args[0]);
+      if (!opts.picker) throw new BridgeCallError("door_refused", NO_FILE_REASON);
       if (!(opts.activation ?? hasActivation)()) throw new BridgeCallError("door_refused", DOWNLOAD_CLICK_REASON);
       const read = opts.door.file;
       if (!read) throw new BridgeCallError("door_refused", NO_FILE_REASON);
@@ -1214,8 +1234,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     if (!take()) throw new BridgeCallError("runtime_busy");
     // STU-FILE Q6: no call carries bytes from the frame. A file goes up through `door.pickFile` only. A host with
     // no picker has no file method (STUDIO_FILE_UPLOAD_ORGS), so there the call goes on as before.
+    // The size comes first (review P3-3), so a call over the cap costs no walk of its arguments.
+    if (jsonBytes(call.args, lim.input_bytes) > lim.input_bytes) throw new BridgeCallError("limit_exceeded");
     if (opts.picker && holdsBytes(call.args)) throw new BridgeCallError("door_refused", BYTES_REASON);
-    if (jsonBytes(call.args) > lim.input_bytes) throw new BridgeCallError("limit_exceeded");
     const gone = new AbortController();
     live.add(gone);
     let timer: ReturnType<typeof setTimeout> | undefined;

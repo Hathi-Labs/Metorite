@@ -86,6 +86,25 @@ const LATER = {
   ].join("\n"),
 };
 
+/** A form with a FileField. Clear empties the value, and Next opens another record. */
+const FORM = {
+  "index.tsx": [
+    'import { useState } from "react";',
+    'import { FileField, type StudioDataDoor } from "@cc/ui/blocks";',
+    "export default function Form({ door }: { door: StudioDataDoor }) {",
+    '  const [record, setRecord] = useState("r1");',
+    "  const [value, setValue] = useState<{ id: string } | null>(null);",
+    '  return <div className="flex flex-col gap-2 p-3">',
+    '    <div data-field="held"><FileField door={door} object="expense" field="receipt" record={record} value={value} onChange={setValue} label="Receipt" /></div>',
+    '    <div data-field="loose"><FileField door={door} object="expense" field="receipt" record={record} label="Photo" /></div>',
+    '    <button data-clear="" onClick={() => setValue(null)}>Clear</button>',
+    '    <button data-next="" onClick={() => { setRecord((r) => r + "x"); setValue(null); }}>Next</button>',
+    "  </div>;",
+    "}",
+    "",
+  ].join("\n"),
+};
+
 /** door.file and door.download of one file of a record. */
 const READ = {
   "index.tsx": [
@@ -326,4 +345,28 @@ test("door.file moves the bytes to the frame, door.download saves the file, and 
   await frame.locator("[data-bad]").click();
   await expect(frame.locator("[data-out]")).toHaveAttribute("data-out", /^refused A file call names an object/);
   expect(seen.slice(before).filter((p) => p.startsWith("/api/"))).toEqual([]);
+});
+
+// Review P2-3 of PR 4227. Mutation (2026-12-10): drop the reset of `FileField` -> red at "Clear".
+test("FileField shows no old file after its value is cleared, or for another record", async ({ page }) => {
+  await open(page, [["c-form", FORM]]);
+  const frame = await frameOf(page, "c-form");
+  const pick = async (which: string) => {
+    const field = frame.locator(`[data-field="${which}"]`);
+    const chooserEvent = page.waitForEvent("filechooser", { timeout: 10_000 });
+    await field.getByRole("button", { name: /Choose a file|Replace/ }).click();
+    await (await chooserEvent).setFiles({ name: "delivery.pdf", mimeType: "application/pdf", buffer: PDF });
+    await expect(field.getByText("delivery.pdf")).toBeVisible({ timeout: 20_000 });
+    return field;
+  };
+  await expect(frame.locator("[data-clear]")).toBeVisible({ timeout: 60_000 });
+  const held = await pick("held");
+  await frame.locator("[data-clear]").click();
+  await expect(held.getByText("No file yet.")).toBeVisible();
+  await pick("held");
+  const loose = await pick("loose");
+  await expect(held.getByText("delivery.pdf")).toBeVisible();
+  await frame.locator("[data-next]").click();
+  await expect(held.getByText("No file yet.")).toBeVisible();
+  await expect(loose.getByText("No file yet.")).toBeVisible();
 });

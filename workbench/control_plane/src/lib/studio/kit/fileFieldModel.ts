@@ -24,6 +24,30 @@ export type FileFieldState =
   | { kind: "picked"; file: PickedFile }
   | { kind: "error"; message: string };
 
+/** Where a `FileField` sits: the object, the field and the record, and the id that the screen gives it. */
+export interface FieldPlace {
+  at: string;
+  given: string | null;
+}
+
+/** The place of a `FileField`, from its props. */
+export function placeOf(object: string, field: string, record: string | null | undefined, given: string | null): FieldPlace {
+  return { at: JSON.stringify([object, field, record ?? null]), given };
+}
+
+/**
+ * The state of a `FileField` after its props went from `was` to `now` (review P2-3). A file that the member picked
+ * belongs to one place and one value. So another object, field or record clears it. A new value clears it too, unless
+ * the new value IS the picked file: that is the screen that keeps what `onChange` gave it. A pick that still runs goes
+ * on when only the value changed.
+ */
+export function stateAfter(state: FileFieldState, was: FieldPlace, now: FieldPlace): FileFieldState {
+  if (was.at !== now.at) return { kind: "idle" };
+  if (was.given === now.given || state.kind === "busy") return state;
+  if (state.kind === "picked" && state.file.id !== null && state.file.id === now.given) return state;
+  return { kind: "idle" };
+}
+
 /**
  * The size as a member reads it: "512 B", "48 KB", "2.1 MB". A KB is 1,000 bytes and a MB is 1,000,000, as
  * the card of the gateway counts them (`app_requests._files_line`).

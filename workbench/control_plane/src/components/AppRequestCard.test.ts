@@ -377,6 +377,34 @@ describe("the card names the file (STU-FILE Q3)", () => {
     expect(JSON.stringify(rows)).not.toContain(FID);
   });
 
+  // Review P2-2 of PR 4227: the files of the lines of a save (C13). Mutations (2026-12-10): group by the field alone
+  // -> red. Drop `withoutLineFiles` -> the id shows, and this turns red.
+  it("shows the files of each line in a row of its own, with the place of the line and no id", () => {
+    const call = { method: "POST", path: "/studio/apps/p/actions/change", body: { id: RID, data: {
+      receipt: { id: HELD }, items: [{ data: { what: "Cab", receipt: { id: FID } } }, { id: RID, data: { photos: [{ id: HELD }] } }] } } };
+    const files = [
+      { field: "receipt", change: "keep" as const },
+      { field: "receipt", change: "add" as const, name: "taxi.pdf", list: "items", line: 1 },
+      { field: "photos", change: "add" as const, name: "new.jpg", list: "items", line: 2 },
+      { field: "photos", change: "remove" as const, name: "old.jpg", list: "items", line: 2 },
+    ];
+    const rows = payloadRows(call, files);
+    expect(rows.map((r) => r.key)).toEqual(["target", "body:id", "body:data", "file:receipt", "file:items:1:receipt", "file:items:2:photos"]);
+    // The other values of each line stay, so the member still reads them.
+    expect(JSON.parse(rows.find((r) => r.key === "body:data")?.value ?? "")).toEqual({ items: [{ data: { what: "Cab" } }, { id: RID, data: {} }] });
+    const line = rows.find((r) => r.key === "file:items:2:photos");
+    expect(line?.label).toMatch(/, line 2: /);
+    expect(line?.items).toEqual([{ name: "new.jpg" }, { words: REMOVES_WORD, name: "old.jpg" }]);
+    const out = html({ request: request({ source: "studio", app: "studio", client_via: "studio:door",
+      card: { app_name: "Claims", title: "Change a record of claim.", client: "Studio", files }, call }) });
+    expect(out).toContain("taxi.pdf");
+    expect(out).not.toContain(FID);
+    expect(out).not.toContain(HELD);
+    // The call itself does not change, and an entry with half a place is dropped.
+    expect(call.body.data.items[0].data).toEqual({ what: "Cab", receipt: { id: FID } });
+    expect(payloadRows(call, [{ field: "receipt", change: "keep", list: "items" }]).some((r) => r.key.startsWith("file:"))).toBe(false);
+  });
+
   // Verifier P2-B. One bullet for each line. The server words are muted, and only a name has the style of a value.
   // A card that names a refused file says so before the press, and Approve is not its main button.
   // Mutations (2026-12-09): draw the words as a value -> "draws one bullet" turns red. Keep Approve primary with an

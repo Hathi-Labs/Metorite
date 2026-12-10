@@ -401,7 +401,7 @@ DELETE FROM studio_record_files
 **The kit** (`src/lib/studio/kit/app.tsx`, the `@cc/ui/blocks` exports).
 
 - `FileDrop` stays a picker of files that the screen reads, for example a CSV. Its doc names `FileField` for a record file.
-- A new `FileField({door, object, field, value, onChange, accept, label})` calls `door.pickFile` from the click of its button. It shows the thumbnail and the name, then calls `onChange({id})`. The screen saves that value with `door.run`.
+- A new `FileField({door, object, field, record, value, onChange, accept, label})` calls `door.pickFile` from the click of its button. It shows the thumbnail and the name, then calls `onChange({id})`. The screen saves that value with `door.run`.
 - A new `FileView({door, object, record, field, value})` reads `door.file`. It draws an image from a `blob:` URL. It shows a PDF as its name and a Download button that calls `door.download`.
 - Both take the door as a prop, as `StudioForm` does. A screen passes its own `door`.
 

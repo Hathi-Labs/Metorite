@@ -71,5 +71,11 @@ describe("writeBody refuses a file (STU-FILE Q6, task 5774)", () => {
   it("takes a file id, which is plain JSON", () => {
     expect(writeBody("object:expense.update", { id: "r1", receipt: { id: "f1" } })).toEqual({ id: "r1", data: { receipt: { id: "f1" } } });
     expect(holdsBytes({ receipt: { id: "f1" }, tags: ["a"], n: 1, none: null })).toBe(false);
+    // Review P3-3 of PR 4227: an object that names one child twice, 30 levels deep, is read once at each level.
+    // Mutation (2026-12-10): drop the `seen` set -> a billion reads, and this test never ends in its time.
+    let deep: unknown = { x: 1 };
+    for (let i = 0; i < 30; i += 1) deep = { a: deep, b: deep };
+    expect(holdsBytes(deep)).toBe(false);
+    expect(holdsBytes({ ok: deep, photo: new Blob([]) })).toBe(true);
   });
 });

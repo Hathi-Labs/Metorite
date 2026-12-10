@@ -37,16 +37,19 @@ export class BytesInWriteError extends Error {
 
 /**
  * True when `value` holds a `Blob`, a `File`, an `ArrayBuffer` or a view of one, at any depth of an object
- * or an array. A value deeper than a write can hold counts as bytes, so the check fails closed.
+ * or an array. A value deeper than a write can hold counts as bytes, so the check fails closed. It reads each object
+ * once (`seen`), so an object that names one child many times costs no more than its parts.
  */
-export function holdsBytes(value: unknown, depth = 0): boolean {
+export function holdsBytes(value: unknown, depth = 0, seen: WeakSet<object> = new WeakSet()): boolean {
   if (value === null || typeof value !== "object") return false;
   if (typeof Blob !== "undefined" && value instanceof Blob) return true;
   if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return true;
   if (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer) return true;
   if (depth > 32) return true;
+  if (seen.has(value)) return false;
+  seen.add(value);
   const items = Array.isArray(value) ? value : Object.values(value as Record<string, unknown>);
-  return items.some((v) => holdsBytes(v, depth + 1));
+  return items.some((v) => holdsBytes(v, depth + 1, seen));
 }
 
 /** The verb of `object:<o>.create|update|delete`, or null for any other action. */

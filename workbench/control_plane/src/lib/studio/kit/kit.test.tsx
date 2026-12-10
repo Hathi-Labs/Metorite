@@ -19,7 +19,7 @@ import { acceptsFile, filesFrom } from "./fileDropModel";
 import { KIT_PART_NAMES } from "./partNames";
 import { collectOptions, SelectContent, SelectGroup, SelectItem, SelectLabel } from "./select";
 import { FileFieldView, FileViewBody, deltaSign } from "./app";
-import { NO_PICK_LINE, PREVIEW_FILE_LINE, pickInto, sizeText, typeText, viewKind } from "./fileFieldModel";
+import { NO_PICK_LINE, PREVIEW_FILE_LINE, pickInto, placeOf, sizeText, stateAfter, typeText, viewKind, type FileFieldState } from "./fileFieldModel";
 import { eventsOn, monthGrid, shiftMonth, toDay } from "./calendarModel";
 import { niceScale } from "./chartModel";
 import { columnIds, holdKey, indexAt } from "./kanbanModel";
@@ -853,6 +853,37 @@ describe("FileField and FileView (STU-FILE Q10)", () => {
     const src = readFileSync(path.join(DIR, "app.tsx"), "utf8");
     expect(src).toMatch(/if \(next\.kind === "picked" && next\.file\.id\) onChange\?\.\(\{ id: next\.file\.id \}\);/);
     expect(typeof FileField).toBe("function");
+  });
+
+  // Review P2-3 of PR 4227. A file that the member picked belongs to one place and one value. The real browser case is
+  // in e2e/studio-pick-file.spec.ts. Mutations (2026-12-10): give `state` back for each change -> red. Drop the
+  // `stateAfter` line of `FileField` -> red.
+  it("another record, field, object or value clears the picked file, and the value of the pick keeps it", () => {
+    const picked: FileFieldState = { kind: "picked", file: { id: FID, name: "r.jpg", mime: "image/jpeg", size: 9, preview: null } };
+    const local: FileFieldState = { kind: "picked", file: { ...picked.file, id: null } };
+    const idle = { kind: "idle" };
+    const at = (record: string | undefined, given: string | null, field = "receipt", object = "expense") => placeOf(object, field, record, given);
+    // The screen keeps what onChange gave it, then clears it.
+    expect(stateAfter(picked, at("r1", null), at("r1", FID))).toBe(picked);
+    expect(stateAfter(picked, at("r1", FID), at("r1", null))).toEqual(idle);
+    expect(stateAfter(picked, at("r1", FID), at("r1", "another"))).toEqual(idle);
+    // Another record, with the same empty value. Then another field, and another object.
+    expect(stateAfter(picked, at("r1", null), at("r2", null))).toEqual(idle);
+    expect(stateAfter(picked, at("r1", FID), at("r2", FID))).toEqual(idle);
+    expect(stateAfter(picked, at("r1", null), at("r1", null, "photo"))).toEqual(idle);
+    expect(stateAfter(picked, at("r1", null), at("r1", null, "receipt", "visit"))).toEqual(idle);
+    // A preview pick has no id, so a new value clears it. A refusal goes too.
+    expect(stateAfter(local, at("r1", "old"), at("r1", null))).toEqual(idle);
+    expect(stateAfter({ kind: "error", message: "No." }, at("r1", null), at("r1", "x"))).toEqual(idle);
+    // A pick that runs goes on for a new value, and stops for another record. No change keeps the state.
+    expect(stateAfter({ kind: "busy" }, at("r1", null), at("r1", "x"))).toEqual({ kind: "busy" });
+    expect(stateAfter({ kind: "busy" }, at("r1", null), at("r2", null))).toEqual(idle);
+    expect(stateAfter(picked, at(undefined, null), at(undefined, null))).toBe(picked);
+    const src = readFileSync(path.join(DIR, "app.tsx"), "utf8");
+    expect(src).toContain("const now = placeOf(object, field, record, linkId(value));");
+    expect(src).toContain("setState(stateAfter(state, was, now));");
+    // A pick that ends for a place that went gives no state and no onChange.
+    expect(src).toMatch(/if \(showing\.current !== at\) return;\s*setState\(next\);/);
   });
 
   it("draws the field: a button with the label, and a door with no pick says so", () => {
