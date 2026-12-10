@@ -1,0 +1,92 @@
+{
+ "clear": {
+  "bytes": 10024,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "4089b67ebc5f59196991934459f55a0756d8160aea19fd20f5ee06e95b80b1b0"
+ },
+ "closed": {
+  "bytes": 2934,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; frame-ancestors *",
+  "sha256": "9c1c645429932a40340b176640685edbae8618374068288ba6ef1d9f040bf787"
+ },
+ "closed-embed": {
+  "bytes": 2860,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; frame-ancestors *",
+  "sha256": "23ef83d5971b516d56520921dabc23c6d339321005357645ee04b8952911259e"
+ },
+ "draft": {
+  "bytes": 4344,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox",
+  "sha256": "45f6b0677bbd1edb1bcedcb99cc704c4dcbc5a4d7747fa34e9beaa93459706c5"
+ },
+ "embed": {
+  "bytes": 10212,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "5538fe9fa0273ea4cbe1ac75240df2b4b7a2dc519d0c5d8b8eaf8dcb5cea884d"
+ },
+ "embed-listed": {
+  "bytes": 10082,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors https://shop.test",
+  "sha256": "87c6b18a886d15a52173d686c743cd82545db6f5625879f0fce2d06d390ab972"
+ },
+ "logo": {
+  "bytes": 10193,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; img-src data:; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "eef39f5d420211849377f5aea7c7a69d6562e820fa263757248bc87fc23599c5"
+ },
+ "look-bold": {
+  "bytes": 10261,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "6072770457d3acb9c5adfa9c05858e832644318a43217c4ed3b19b0c8b607082"
+ },
+ "look-clean": {
+  "bytes": 10207,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "714fc00bf60abe1553db65380b06c98b8b2b842d65d9d6bd2b0775b4f652676d"
+ },
+ "look-night": {
+  "bytes": 10259,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "bbfd519717ae8390ce7f97a6f030116d0b651b5483f79adf73930c9100727745"
+ },
+ "look-quiet": {
+  "bytes": 10309,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "cf5577c0a90dac460833f9c5d6cc58fefa31ea0768d036f77f862a4a8fbe474e"
+ },
+ "look-soft": {
+  "bytes": 10203,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "dbb1b511f2a2f630e19c8d8f3f902d965140b9af3bc8917df07c434d8ce0fc3f"
+ },
+ "no-contact": {
+  "bytes": 2892,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; frame-ancestors *",
+  "sha256": "587c4056b2cd1092a6e01f3af03199c7a5659edae7a27f5be3679d4c60164580"
+ },
+ "past": {
+  "bytes": 2870,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; frame-ancestors *",
+  "sha256": "1e80779a958aca9202a1f58b60819683a45e52abcadf695782c8a291251f2f2b"
+ },
+ "paused": {
+  "bytes": 2892,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; frame-ancestors *",
+  "sha256": "587c4056b2cd1092a6e01f3af03199c7a5659edae7a27f5be3679d4c60164580"
+ },
+ "plain": {
+  "bytes": 10077,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "a00d17456bea90b06f8bc9b577c61b5485658ff7e080cb1db27d1dafde3b8f80"
+ },
+ "tag": {
+  "bytes": 10113,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "5cfe9a674a636e8813cb005430a96de2d4ea9156d1676804f92a1a16bd2568ea"
+ },
+ "two-columns": {
+  "bytes": 10421,
+  "csp": "default-src 'none'; style-src 'nonce-N'; base-uri 'none'; form-action 'none'; script-src 'nonce-N'; connect-src 'self'; frame-ancestors *",
+  "sha256": "248b04e232ddf04e2c4aa297e00375d2200112ed874e60be24854935f0168a41"
+ }
+}
