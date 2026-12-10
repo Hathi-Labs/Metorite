@@ -179,8 +179,9 @@ function oklchToTriple(l: number, c: number, hueDeg: number): number[] {
 /** Each `hsl()` and `oklch()` colour of `text`, as an 8-bit triple with its source text. */
 function functionalColours(text: string): { source: string; triple: number[] }[] {
   const out: { source: string; triple: number[] }[] = [];
-  for (const m of text.matchAll(/hsla?\(\s*[\d.]+(?:deg)?\s*[, ]\s*[\d.]+%\s*[, ]\s*[\d.]+%/gi)) {
-    const rgb = parseColor(`${m[0]})`);
+  for (const m of text.matchAll(/hsla?\(\s*([\d.]+)(?:deg)?\s*[, ]\s*([\d.]+)%?\s*[, ]\s*([\d.]+)%?/gi)) {
+    // CSS also takes the two parts with no percent sign.
+    const rgb = parseColor(`hsl(${m[1]} ${m[2]}% ${m[3]}%)`);
     if (rgb) out.push({ source: m[0], triple: [rgb.r, rgb.g, rgb.b].map((c) => Math.round(c * 255)) });
   }
   for (const m of text.matchAll(/oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([\d.]+)/gi)) {
@@ -190,8 +191,16 @@ function functionalColours(text: string): { source: string; triple: number[] }[]
   return out;
 }
 
-/** True when `triple` is a brand colour, within the rounding of another notation. */
-const isBrandTriple = (triple: number[]) => BRAND_TRIPLES.some((b) => b.every((c, i) => Math.abs(c - triple[i]) <= 2));
+/**
+ * True when `triple` is a brand colour, within the rounding of another
+ * notation. A brand colour that is almost a grey matches only exactly: a
+ * plain grey of Metorite, such as `hsl(0 0% 97%)`, is not a brand colour.
+ */
+const isBrandTriple = (triple: number[]) =>
+  BRAND_TRIPLES.some((b) => {
+    const slack = Math.max(...b) - Math.min(...b) < 12 ? 0 : 2;
+    return b.every((c, i) => Math.abs(c - triple[i]) <= slack);
+  });
 
 /** `themes.ts` with the span between the two mirror markers taken out. */
 function mirrorRest(text: string): string {
@@ -334,7 +343,10 @@ describe("the brand layer holds the brand colours", () => {
       expect(hit(text), text).toBe(true);
     }
     // A colour of Metorite and a longer hex that only starts like a brand colour are not hits.
-    for (const text of ["#0a84ff", "hsl(210 100% 52%)", "oklch(0.62 0.19 255)", "#087a501"]) expect(hit(text), text).toBe(false);
+    expect(hit("hsl(158 88 25)"), "hsl with no percent sign").toBe(true);
+    for (const text of ["#0a84ff", "hsl(210 100% 52%)", "oklch(0.62 0.19 255)", "#087a501", "hsl(0 0% 97%)", "oklch(0.98 0 0)"]) {
+      expect(hit(text), text).toBe(false);
+    }
   });
 
   it("1b. no brand colour appears as hsl() or oklch() outside the two brand blocks", () => {
@@ -360,7 +372,9 @@ describe("the brand layer holds the brand colours", () => {
     // `brandAttributes()` is the one writer, and each layout spreads it. A
     // `setAttribute("data-brand", …)` or a `dataset.brand` in another file
     // would give a Metorite page the whole look at run time.
-    const names = new RegExp(`${BRAND_ATTRIBUTE}(?![\\w-])|dataset\\.brand\\b|\\bBRAND_ATTRIBUTE\\b`);
+    // No file outside brand.ts writes a computed key into `dataset` today, so
+    // `dataset[…]` is refused whole: `dataset["brand"]` hides the name.
+    const names = new RegExp(`${BRAND_ATTRIBUTE}(?![\\w-])|dataset\\s*(\\.brand\\b|\\[)|\\bBRAND_ATTRIBUTE\\b`);
     const allowed = ["lib/brand.ts"];
     const hits = scanned()
       // A test file may read the constant. It renders no page.
@@ -580,14 +594,29 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     // of every build. So the console layout loads no font at all.
     const layout = read(join(OC_SRC, "app", "layout.tsx"));
     expect(layout).not.toMatch(/next\/font|className=/);
-    // One face, from a file of the console, and only in the layer.
+    // One face, from a static file of the console, and only in the layer. The
+    // path starts at the root: a relative path makes the bundler emit a font
+    // asset, and Next then adds a preconnect tag to each page of every build.
     const rules = topRules(rulesOf(OC.layer));
     const faces = rules.filter((r) => r.head === "@font-face");
     expect(faces).toHaveLength(1);
+    // The face is not scoped by the brand. So it holds one family name that no
+    // other rule of a Metorite page uses, and no `local()` source.
+    const decls = faces[0].body.split(";").map((d) => d.trim()).filter(Boolean).map((d) => d.slice(0, d.indexOf(":")).trim());
+    expect(decls.sort()).toEqual(["font-display", "font-family", "font-style", "font-weight", "src"]);
+    expect(faces[0].body).not.toMatch(/local\(/);
     expect(faces[0].body).toMatch(/font-family:\s*"Aroh Geist";/);
-    expect(faces[0].body).toMatch(/src:\s*url\("\.\/fonts\/Geist-Variable\.woff2"\) format\("woff2"\);/);
-    expect(statSync(join(OC_SRC, "app", "fonts", "Geist-Variable.woff2")).size).toBeGreaterThan(20_000);
-    expect(read(join(OC_SRC, "app", "fonts", "OFL.txt"))).toContain("SIL Open Font License");
+    expect(faces[0].body).toMatch(/src:\s*url\("\/fonts\/Geist-Variable\.woff2"\) format\("woff2"\);/);
+    const fonts = join(OC_SRC, "..", "public", "fonts");
+    expect(statSync(join(fonts, "Geist-Variable.woff2")).size).toBeGreaterThan(20_000);
+    expect(read(join(fonts, "OFL.txt"))).toContain("SIL Open Font License");
+    // No font file under `src`, in either app: the bundler would emit it.
+    const fontFiles = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? fontFiles(join(dir, e.name)) : /\.(woff2?|ttf|otf)$/i.test(e.name) ? [join(dir, e.name)] : [],
+      );
+    expect([...fontFiles(OC_SRC), ...fontFiles(CP_SRC)]).toEqual([]);
+    expect(bare(OC.layer).match(/url\(/g)).toHaveLength(1);
     expect(bare(OC.rest)).not.toMatch(/@font-face|Aroh Geist/);
     // A browser gets the file only for a rule that names the family. One rule
     // does, and it needs the brand.

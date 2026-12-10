@@ -92,9 +92,10 @@ Rules for the slots:
   reads the `AROH_LOOK` mirror. The same test fails on both.
 - The classes of the look (`aroh-banner`, `aroh-card` and the others) sit in
   the `components` cascade layer. A Tailwind utility on the same element wins.
-- The operator console hosts Geist itself
-  (`workbench/operator_console/src/app/fonts/`). Its layout loads no font, so
-  a Metorite console page has the markup of before.
+- The operator console hosts Geist itself, as a static file
+  (`workbench/operator_console/public/fonts/`). Its layout loads no font, and
+  no font file sits under `src`. So a Metorite console page has the markup of
+  before.
 - A missing brand icon file is not an error. The Metorite file serves in its
   place.
 - A change to the icon files or to `BRAND` needs a new `next build`.

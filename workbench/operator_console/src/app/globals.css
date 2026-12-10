@@ -206,15 +206,16 @@
   --shadow-2: 0 8px 24px -12px rgba(23, 33, 28, 0.1);
   --lift: 0 8px 24px -12px rgba(23, 33, 28, 0.16), 0 0 0 1px var(--border-strong);
 }
-/* Type (§4): Geist Sans. The console hosts the file itself
-   (`fonts/Geist-Variable.woff2`, SIL Open Font License, `fonts/OFL.txt`).
-   A browser gets a font file only when a rule that matches an element names
-   its family. Only the rule below names it, and that rule needs the brand.
-   So a Metorite page never gets the file, and its markup is the markup of
-   main: `layout.tsx` loads no font (next/font adds two tags to each page). */
+/* Type (§4): Geist Sans. The console hosts the file itself, as a static file
+   (`public/fonts/Geist-Variable.woff2`, SIL Open Font License, `OFL.txt`
+   beside it). The path starts at the root, so the bundler emits no asset
+   and adds no font tag to a page. A browser gets a font file only when a
+   rule that matches an element names its family. Only the rule below names
+   it, and that rule needs the brand. So a Metorite page never gets the
+   file, and its markup is the markup of main: `layout.tsx` loads no font. */
 @font-face {
   font-family: "Aroh Geist";
-  src: url("./fonts/Geist-Variable.woff2") format("woff2");
+  src: url("/fonts/Geist-Variable.woff2") format("woff2");
   font-weight: 100 900;
   font-style: normal;
   font-display: swap;
