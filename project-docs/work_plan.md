@@ -7294,6 +7294,7 @@ D268 (2026-12-10, owner, in chat: "ok, i like the shape, go ahead with the built
 7. **The load follows the machines.** No customer gets it before 1,000 pretend Foremen pass on a test stack.
 8. **"Ask an agent" starts the agent right away** (owner, 2026-12-10, in chat: "yes, let Ask an agent start it right away"). It amends D237.5 and "Metorite starts no session" in one point. The press of a person, or the session of a person that acts as that person, may start an agent. It starts one only on a machine that the person may use. Advice and a timer still start nothing.
 9. **The screens stay simple** (owner, 2026-12-10). "Ask an agent" is the one start. No new screen, and no new button on a task (`specs/metorite_forge.md` §11).
+10. **The chat starts an agent too, each place and session has a clear name, and the results come back to the task card** (owner, 2026-12-10, in chat). `specs/metorite_forge.md` §11.4 to §11.7 hold it. The chat uses the one route, with one card and a person present.
 
 **What it amends.** Each amendment waits for its slice, and until then the older rule binds. `specs/metorite_forge.md` §13 lists all of them. The owner decided the first one, D237.5 (point 8), and it starts with FORGE-W1. The others wait: D252.1, the owner decision on task 1731, and the thought each minute of D135. The owner approved the shape, and not that list.
 
