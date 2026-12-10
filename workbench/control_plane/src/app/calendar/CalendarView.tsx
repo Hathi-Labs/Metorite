@@ -73,6 +73,9 @@ import { MonthGrid } from "@/components/calendar/MonthGrid";
 import { monthEventsForDay, openMonthEvent } from "./lib/gridAdapter";
 import { UnscheduledRail } from "./components/UnscheduledRail";
 import { SidePanel, type SideTab } from "./components/SidePanel";
+import { BarMenu } from "./components/BarMenu";
+import { DateMenu } from "./components/DateMenu";
+import { dayKeyOf, newRows, planRows } from "./lib/calendarBar";
 import { CalendarsTab, TASKS_KEY } from "./components/CalendarsTab";
 import { useHiddenCalendars } from "./lib/hiddenCalendars";
 import { CalendarDeepLink } from "./components/CalendarDeepLink";
@@ -139,6 +142,9 @@ export function CalendarView() {
   // "replan" reorganizes the rest of today's flexible blocks from now. null = shut.
   const [planMode, setPlanMode] = useState<null | "plan" | "replan">(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  // "New > Task" asks the side panel for its To schedule tab.
+  const [sideAsk, setSideAsk] = useState<SideTab | null>(null);
+  const [sideAskKey, setSideAskKey] = useState(0);
   // Mobile / tap-to-schedule sheet. `at` set ⇒ a tapped slot (schedule at that
   // exact time); absent ⇒ opened from the FAB (auto-place into the first free
   // slot of `day`). The rail is desktop-only, so this is the phone path.
@@ -600,6 +606,13 @@ export function CalendarView() {
     );
   };
 
+  // The days of the small month that hold something.
+  const markedDays = useMemo(() => {
+    const out = new Set<string>();
+    for (const i of items) if (i.scheduledStart) out.add(dayKeyOf(new Date(i.scheduledStart)));
+    return out;
+  }, [items]);
+
   const step = (dir: 1 | -1) =>
     pickAnchor(
       mode === "month"
@@ -642,98 +655,42 @@ export function CalendarView() {
     </div>
   );
 
-  // The day's tools: due soon, the rituals, the planner, the settings and
-  // the mode switch. The settings popover anchors to the box that holds them.
-  // Due soon, Start day, Review and "Fit what's left" show their words from
-  // 2xl only, so the common 1280 to 1440 case stays one clean row with every
-  // tool up. Each keeps its icon, its aria-label and its title. Narrower than
-  // that, the app bar wraps its tools to a second line (`AppTopBar`).
+  // The bar's right side (CAL-UX-2): "Plan my day" and "New" are menus, then
+  // the Day, Week and Month switch and the settings. Each tool has words. The
+  // "due soon" count stands in the side panel. The settings popover anchors to
+  // the box that holds them.
+  const pickPlan = (id: string) => {
+    if (id === "start") setStartupOpen(true);
+    else if (id === "rebuild") setPlanMode("plan");
+    else if (id === "fit") setPlanMode("replan");
+    else if (id === "review") setReviewOpen(true);
+  };
+  const pickNew = (id: string) => {
+    if (id === "reminder") setRemForm({ mode: "new" });
+    else if (id === "task") {
+      if (isMobile) setSheet({ day: mode === "week" ? startOfWeek(anchor) : anchor });
+      else {
+        setSideAsk("schedule");
+        setSideAskKey((n) => n + 1);
+      }
+    }
+  };
   const dayTools = (
     <>
-      {dueSoon.length > 0 && (
-        <span
-          title={`${dueSoon.length} unscheduled task(s) due within 2 weeks`}
-          className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning"
-        >
-          <Icon name="AlertTriangle" className="h-3 w-3" />
-          {dueSoon.length}
-          <span className="sr-only 2xl:not-sr-only">due soon</span>
-        </span>
-      )}
-      {/* (Re)start the day — the ritual is never locked out: skipped the
-          morning banner, or want to re-pick the One Thing? Run it again. */}
-      {!dayClosed && (
-        <button
-          type="button"
-          onClick={() => setStartupOpen(true)}
-          title="Start (or restart) your day — breathe · review · commit the One Thing"
-          aria-label="Start day"
-          className="tech-transition inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-        >
-          <Icon name="Sun" className="h-3.5 w-3.5" />
-          <span className="hidden 2xl:inline">Start day</span>
-        </button>
-      )}
-      {hasTodayActivity && (
-        <button
-          type="button"
-          onClick={() => setReviewOpen(true)}
-          title="End-of-day review — what got done, what carries forward, estimate accuracy"
-          aria-label="Review"
-          className="tech-transition inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-        >
-          <Icon name="ClipboardCheck" className="h-3.5 w-3.5" />
-          <span className="hidden 2xl:inline">Review</span>
-        </button>
-      )}
-      {canReplan && (
-        <button
-          type="button"
-          onClick={() => setPlanMode("replan")}
-          title="Fit what's left: reshuffle today's not-done tasks into the time you have left, and move anything that no longer fits back to your list. Adds no new tasks."
-          aria-label="Fit what's left"
-          className="tech-transition inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-        >
-          <Icon name="CalendarClock" className="h-3.5 w-3.5" />
-          <span className="hidden 2xl:inline">Fit what&apos;s left</span>
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={() => setPlanMode("plan")}
-        title="Rebuild my day: reshuffle what's on your calendar into the time left, trim the overflow back to your list, and fill any remaining room from My tasks."
-        className="tech-transition inline-flex items-center gap-1.5 rounded-md bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/20"
-      >
-        <Icon name="Wand2" className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">Rebuild my day</span>
-      </button>
-      {remShown && !isMobile && (
-        <button
-          type="button"
-          onClick={() => setRemForm({ mode: "new" })}
-          title="New reminder: set a time and a title"
-          aria-label="New reminder"
-          className="tech-transition inline-flex items-center gap-1.5 rounded-md bg-secondary px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary/70 hover:text-foreground"
-        >
-          <Icon name="BellPlus" className="h-3.5 w-3.5" />
-          <span className="hidden 2xl:inline">New reminder</span>
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={() => setSettingsOpen((v) => !v)}
-        aria-label="Calendar settings"
-        title="Day window, capacity, energy windows"
-        className={[
-          "tech-transition rounded-md p-1.5",
-          settingsOpen
-            ? "bg-secondary text-foreground"
-            : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-        ].join(" ")}
-      >
-        <Icon name="Settings2" className="h-4 w-4" />
-      </button>
-      <div className="ml-auto flex rounded-lg bg-secondary p-0.5 text-xs sm:ml-0" {...(DESIGN_REFRESH ? { "data-rf-cal-modes": "" } : {})}>
+      <BarMenu
+        label="Plan my day"
+        icon="Sparkles"
+        rows={planRows({ dayClosed, canFit: canReplan, hasTodayActivity })}
+        onPick={pickPlan}
+      />
+      <BarMenu
+        label="New"
+        icon="Plus"
+        primary
+        rows={newRows({ canPlaceTask: mode !== "month", remindersOn: remShown })}
+        onPick={pickNew}
+      />
+      <div className="flex rounded-lg bg-secondary p-0.5 text-xs" {...(DESIGN_REFRESH ? { "data-rf-cal-modes": "" } : {})}>
         {(["day", "week", "month"] as Mode[]).map((m) => (
           <button
             key={m}
@@ -751,6 +708,21 @@ export function CalendarView() {
           </button>
         ))}
       </div>
+      <button
+        type="button"
+        onClick={() => setSettingsOpen((v) => !v)}
+        aria-label="Calendar settings"
+        title="Day window, capacity, energy windows"
+        className={[
+          "tech-transition inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium",
+          settingsOpen
+            ? "bg-secondary text-foreground"
+            : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+        ].join(" ")}
+      >
+        <Icon name="Settings2" className="h-3.5 w-3.5" />
+        Settings
+      </button>
       {settingsOpen && (
         <CalendarSettings
           settings={settings}
@@ -841,7 +813,9 @@ export function CalendarView() {
           actions={
             <>
               {dayNav}
-              <span className="whitespace-nowrap text-xs font-medium text-foreground" {...(DESIGN_REFRESH ? { "data-rf-cal-date": "" } : {})}>{title}</span>
+              <span {...(DESIGN_REFRESH ? { "data-rf-cal-date": "" } : {})}>
+                <DateMenu title={title} anchor={anchor} marked={markedDays} onPick={(d) => pickAnchor(startOfDay(d))} />
+              </span>
             </>
           }
           tools={<div className="relative flex flex-wrap items-center justify-end gap-2">{dayTools}</div>}
@@ -941,7 +915,8 @@ export function CalendarView() {
             bottom bar opens the sheets instead. */}
         <SidePanel
           tabs={[...(mode !== "month" ? ["schedule" as SideTab] : []), ...(remShown ? ["reminders" as SideTab] : []), "calendars" as SideTab]}
-          openTab={markReminder && remShown ? "reminders" : null}
+          openTab={sideAsk ?? (markReminder && remShown ? "reminders" : null)}
+          askKey={sideAskKey}
         >
           {{
             schedule: (

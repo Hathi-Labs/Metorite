@@ -48,10 +48,13 @@ const LABELS: Record<SideTab, string> = { schedule: "To schedule", reminders: "R
 export function SidePanel({
   tabs,
   openTab = null,
+  askKey = 0,
   children,
 }: {
   /** A tab to open now, such as Reminders for a link to one reminder. */
   openTab?: SideTab | null;
+  /** A new number asks for `openTab` again, though it is the same tab. */
+  askKey?: number;
   /** The tabs to draw, in order. */
   tabs: SideTab[];
   children: Partial<Record<SideTab, ReactNode>>;
@@ -65,7 +68,7 @@ export function SidePanel({
     setFolded(false);
     /* eslint-enable react-hooks/set-state-in-effect */
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `setFolded` is rebuilt each render
-  }, [openTab]);
+  }, [openTab, askKey]);
   const tab = tabs.includes(picked) ? picked : tabs[0];
   const defs: TabDef[] = tabs.map((id) => ({
     id,
