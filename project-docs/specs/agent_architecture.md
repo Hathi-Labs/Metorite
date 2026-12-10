@@ -1467,6 +1467,9 @@ Those kinds of restrictions should not be there across the app."
       of a mail in such a run, with no mark on the chat. So a proven read shows no card.
       Each other tool asks the card. A server set to "always confirm" asks for each call.
       The note `EGRESS_HOLD_READS_NOTE` says that such a tool asks the card.
+    - **Accepted risk of this direction.** A hostile connected system can make the model load
+      the mail pack and pass mail text into an argument of a read. On main before this item,
+      it could already do that through the email specialist.
     - **The reads at the start of a run.** A run that holds the mail pack gets the Salesforce
       mirror tools and `data_query` too, because each one only reads.
     - **Reads that stay held.** The email agent's own run. A child run of a chat that read

@@ -31,7 +31,10 @@ REPO = Path(__file__).resolve().parents[2]
 NAMES = frozenset({
     "UNTRUSTED_INPUT_AGENTS", "_from_mcp", "_holds_untrusted_pack", "_beside_mcp",
     "session_is_marked", "session_mark_state", "read_untrusted_answer", "run_holds_mail",
-    "marked_sessions", "no_egress_for_this_run",
+    "marked_sessions", "no_egress_for_this_run", "chat_marked_now",
+    "session_is_known_marked", "hold_is_for_mail", "write_must_show_card",
+    "run_read_outside_text", "_run_holds_mail_here", "_reads_strangers",
+    "_builds_read_mail", "no_egress",
 })
 #: The ends of the log events that say that a run held tools back.
 EVENTS = ("untrusted_pack_skipped", "egress_tools_withheld")
@@ -63,7 +66,22 @@ SITES: dict[str, str] = {
     _EGRESS + "is_egress_tool": "open: is_held_egress takes each platform read out",
     _PACKS + "permission_policy.py::guard_shared_agent_shell":
         "open: a platform read passes. A URL or a shell cannot prove a read",
+    _PACKS + "tool_packs.py::catalog": "open: the note of a mail pack goes (6023)",
+    _PACKS + "tool_packs.py::plan_loader": "open: the reach follows _beside_mcp",
+    _EGRESS + "held_reads_open": "open: a held run keeps platform reads (PERM-1b)",
     # ── Reads that stay held, and why ──────────────────────────────────────
+    _PACKS + "tool_packs.py::_server_named": "held: CSY-4 takes a sticky mail pack out",
+    _PACKS + "tool_packs.py::batch_allowed": "held: a WhatsApp turn loads no mail pack",
+    _PACKS + "agent_tools.py::_session_marked":
+        "held: a hand-off from a chat that read mail gets no connected system",
+    _PACKS + "agent_tools.py::_reads_any": "held: a child that reads mail, no chat",
+    _ORCH + "executor.py::_assemble_batch_agents": "held: a child or a batch run, no chat",
+    _ORCH + "executor.py::_self_anneal": "held: a child or a batch run, no chat",
+    _ORCH + "executor.py::_EarlyReads.start": "held: a delegated or a covered run, no chat",
+    _ORCH + "executor.py::_batch_packs_for_run": "held: a WhatsApp turn",
+    _INJECT + "_add_crm_facts_block": "held: a delegated or a covered run, no chat",
+    _INJECT + "_skill_mcp_map": "held: a skill with a server tool, which can write",
+    _INJECT + "_keep_skill_packs": "held: a skill with a server tool, which can write",
     _INJECT + "_inject_agent_tools": "write: the memory stores, in the email agent",
     _INJECT + "_delegated_no_egress":
         "held: a child run of a chat that read mail gets no connected system",
@@ -86,6 +104,15 @@ SITES: dict[str, str] = {
     _GW + "routes/agent.py::run_agent_stream_endpoint": "write: the memory stores",
     _INJECT + "_drop_mirror_record_writes": "write: the CRM record writes",
     _INJECT + "_run_holds_mail_here": "write: the memory stores",
+    _INJECT + "_covered_hold": "write: the card writes of a held chat",
+    _INJECT + "_store_write_refusal": "write: the memory stores",
+    _EGRESS + "ChatHoldProvider._off": "write: the card writes of a held chat",
+    _PACKS + "chat_pin_tools.py::_must_ask": "write: a write shows its card",
+    _PACKS + "home_tools.py::_must_ask": "write: a write shows its card",
+    _PACKS + "studio_tools.py::_must_ask": "write: a write shows its card",
+    "apps/agents/agent-crm/agents.py::_draft_form_acts_at_once": "write: a write shows its card",
+    "apps/skills/skill-projects/skill_projects/writes.py::_reminder_acts_at_once":
+        "write: a write shows its card",
     _PACKS + "chat_room_tools.py::_target_marked": "write: a post in a room",
     _PACKS + "chat_room_tools.py::_write_held": "write: a post in a room",
     _PACKS + "profile_tools.py::_still_open": "write: the member's profile",
@@ -107,6 +134,11 @@ SITES: dict[str, str] = {
     _ORCH + "tool_gap_path.py::_first_party_in": "none: the search for a missing tool",
     _ORCH + "tool_gap_path.py::nearest_tools": "none: the search for a missing tool",
     _PACKS + "agent_tools.py::_answer_of": "none: marks the chat",
+    _PACKS + "agent_tools.py::_mark_before_children": "none: marks the chat",
+    _PACKS + "agent_tools.py::_reads_strangers": "none: a fact for the spawn",
+    _PACKS + "permission_policy.py::_egress_withheld_result": "none: words",
+    _EGRESS + "egress_held_answer": "none: words",
+    _EGRESS + "egress_hold_note": "none: words",
     _PACKS + "decide_tools.py::_decide_route": "none: which engine answers",
     _PACKS + "narrowing.py::_pick": "none: which engine answers",
     _EGRESS + "_owner_reads_mail": "none: words",
