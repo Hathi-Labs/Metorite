@@ -746,7 +746,7 @@ async def test_no_projects_tool_takes_an_organization_or_a_member_argument(store
             declared = set(tool.input_model.model_fields)
             assert not declared & identity, (_name(tool), sorted(declared & identity))
             seen += 1
-    assert seen == 155  # SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
+    assert seen == 159  # FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
     # AP-10a, SF-7a, SF-5b, AGA-11, SW-121c, SW-18c
 
 

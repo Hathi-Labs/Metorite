@@ -428,10 +428,12 @@ def test_no_pack_tool_of_a_listed_owner_comes_from_mcp(projects_tools, crm_tools
 #: P-1b (task 3922): ``_mail_card`` is the card door of the task from a mail.
 #: P-4g (task 4727): ``_approve`` is the card door of the notes question, and
 #: ``_send`` is its one request.
+#: FORGE-W4: ``_post_start`` is the one start of ``start_agent``, and
+#: ``_post_new_task`` is the create that a start may make first.
 _DOORS = {"_confirm", "_ask_batch", "_ask_reminder", "update_task", "update_project",
           "request_confirmation", "_mail_card", "_approve"}
 _WRITES = {"post", "patch", "put", "delete", "post_file", "_post", "_patch", "_put", "_delete",
-           "_send"}
+           "_send", "_post_start", "_post_new_task"}
 
 
 def _functions(path: Path) -> dict[str, ast.AsyncFunctionDef]:
@@ -441,7 +443,8 @@ def _functions(path: Path) -> dict[str, ast.AsyncFunctionDef]:
 
 def _skill_functions() -> dict[str, ast.AsyncFunctionDef]:
     found: dict[str, ast.AsyncFunctionDef] = {}
-    for name in ("writes.py", "guarded.py", "forms.py", "inbox.py", "cycles.py", "question_answers.py"):
+    for name in ("writes.py", "guarded.py", "forms.py", "inbox.py", "cycles.py", "question_answers.py",
+                 "agent_starts.py"):
         found.update(_functions(SKILL_DIR / name))
     return found
 

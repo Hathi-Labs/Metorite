@@ -139,6 +139,9 @@ const EVIDENCE: readonly string[] = [
   "agent_questions",
   // SW-121c (task 5039): who answers for the member, a read.
   "answer_stand_ins",
+  // FORGE-W4: the machines and the sessions of the member's own agents.
+  "agent_places",
+  "agent_sessions",
   "report_render",
   "open_in_app",
   "show_view",

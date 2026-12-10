@@ -97,7 +97,12 @@ CONNECT_LINK = "/integrations?view=agents"
 HOW_TO_CONNECT = f"The member connects one in Integrations, AI agents: {CONNECT_LINK}"
 NO_PLACE = f"No machine is connected, so no agent can start. {HOW_TO_CONNECT}"
 SESSIONS_OFF = "Agents are switched off in this organization, so there is no agent session."
-STARTS_UNKNOWN = "it is not known when it starts"
+STARTS_UNKNOWN = "It is not known when it starts"
+#: The answer of a start whose connection broke.
+START_UNKNOWN = (
+    "The connection broke, so it is not known if the agent started. Look at the agent "
+    "sessions before another try."
+)
 #: The words of the Stop button of the app (``agentRuns.ts`` ``STOP_BODY``).
 STOP_BODY = "Stop requested."
 #: The statuses of a session that works, waits or stops
@@ -107,7 +112,7 @@ OPEN_STATUSES = frozenset({"created", "in_progress", "awaiting", "stopping"})
 SESSIONS_PAGE = 25
 #: The most hits that a question lists. The route gives one more as "there are more".
 _HITS = 6
-#: The least characters of a task title that the search route takes.
+#: How many of the newest sessions say which machine the member used last.
 _RUNS_READ = 50
 #: The right that a connection needs (``agent_oauth.PROJECTS_WRITE``).
 _WRITE_SCOPE = "projects:write"
@@ -496,18 +501,17 @@ def _input_refusal(text: str, task: str, title: str, project: str) -> str:
 
 
 async def _post_start(tid: str, place: _Place, text: str) -> tuple[Any, str]:
-    """``(the answer of the route, "")``, or ``(None, why)``. A broken
-    connection gives a *why* that says that nobody knows."""
+    """``(the answer of the route, "")``, or ``(None, why)``. The route says why
+    in one sentence. A broken connection gives :data:`START_UNKNOWN`."""
     body = {"connection_id": place.id, "body": text,
             "idempotency_key": f"chat-start-{uuid.uuid4().hex}"}
     try:
         return await post(f"/projects/tasks/{tid}/agent-runs", body), ""
     except GatewayRefusal as exc:
-        said = str(getattr(exc, "detail", "") or "").strip() or "The server refused it."
-        return None, f"{said.rstrip('.')}. The agent did not start."
+        said = str(getattr(exc, "detail", "") or "").strip() or "The server refused it"
+        return None, f"{said.rstrip('.')}."
     except httpx.TransportError:
-        return None, ("The connection broke, so it is not known if the agent started. Look at "
-                      "the agent sessions before another try.")
+        return None, START_UNKNOWN
 
 
 def _started(written: Any, place: _Place, shown: str, tid: str) -> str:
@@ -579,10 +583,12 @@ async def start_agent(instruction: str, task: str = "", new_task_title: str = ""
         task_row = await _post_new_task(target.new)
         tid, shown = uuid_of(task_row.get("id"), "task_id"), _ref(task_row)
     written, why = await _post_start(tid, chosen, text)
-    if why and target.new is not None:
-        return f"{why} The task exists: {shown}\n  link: /projects?task={tid}"
     if why:
-        return f"{REFUSED} {why} Nothing was started." if "not known" not in why else why
+        known = why != START_UNKNOWN
+        if target.new is not None:
+            return (f"{f'The agent did not start: {why}' if known else why} The task exists: "
+                    f"{shown}\n  link: /projects?task={tid}")
+        return f"{REFUSED} {why} Nothing was started." if known else why
     _act_ran()
     return _started(written, chosen, shown, tid)
 
