@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from acb_auth import UserContext, get_current_user
+from acb_auth import UserContext, get_current_user, identity_read_failed
 from acb_auth.permissions import CAPABILITIES
 from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
@@ -31,6 +31,7 @@ from gateway.app_home_flag import app_home_allowed
 from gateway.chat_session_member import pin_allowed
 from gateway.chat_topic import topics_allowed
 from gateway.integrations_catalog_flag import integrations_catalog_allowed
+from gateway.membership import lacks_membership
 from gateway.module_runs import module_runs_allowed
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.admin._common import _tenant_session, get_org_id
@@ -267,6 +268,15 @@ async def _registry_projection(db, org_id: str) -> dict[str, str | None]:
 async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     access = user.access
 
+    # Task 6025: the workbench shows "not a member of any company" on
+    # `no_membership` below, and that screen replaces the whole app. So an
+    # unread directory must never look like it. 503 means "keep what you have".
+    no_membership = lacks_membership(user)
+    if no_membership and identity_read_failed():
+        raise HTTPException(
+            status_code=503, detail="unavailable", headers={"Retry-After": "2"},
+        )
+
     # `str | None` since CP-2j: `registry_status` and `trial_ends_at` are
     # legitimately absent on a box whose resolve flag has never been on.
     organization: dict[str, str | None] = {}
@@ -324,6 +334,9 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
         "user_id": user.user_id or "",
         "authenticated": bool(user.email),
         "is_active": access.is_active,
+        # Task 6025: True only for a person who the directory says is in no
+        # organization. An empty `organization` can also be a failed read.
+        "no_membership": no_membership,
         "organization": organization,
         "roles": sorted(access.roles),
         # Legacy coarse role, still consumed by pre-migration UI checks.

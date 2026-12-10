@@ -1185,7 +1185,7 @@ class TestTheSessionFaultsReachTheHandlers:
         h.on_enter = TenantUnbound("no tenant bound")
         res = _get(handlers_client, route)
         assert res.status_code == 403, res.text
-        assert res.json()["code"] == "no_organization"
+        assert res.json()["code"] == "no_membership"
         assert h.provider_calls == 0
 
     @pytest.mark.parametrize("route", ["download", "text"])

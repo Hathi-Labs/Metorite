@@ -1,0 +1,117 @@
+/**
+ * One screen for a signed-in person who is a member of no company here
+ * (task 6025).
+ *
+ * Production, 2026-12-10. `AccessGate` drew its card, and the shell around it
+ * stayed: the command bar, the assistant, the phone's Ask tab and the polls.
+ * So the person could chat, and each run was refused. These tests render the
+ * REAL `AppShell`, on a desktop and on a phone. Each fails on the code before
+ * the fix.
+ */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { NO_ACCESS, type Access } from "@/lib/access";
+
+const h = vi.hoisted(() => ({
+  access: {} as Record<string, unknown>,
+  isMobile: false,
+  pathname: "/",
+}));
+
+vi.mock("@/components/AccessProvider", () => ({
+  useAccess: () => ({ access: h.access, loading: false, stale: false, refresh: async () => {} }),
+}));
+vi.mock("@/components/ViewModeProvider", () => ({
+  useViewMode: () => ({ isMobile: h.isMobile, isNarrow: h.isMobile, forceDesktop: false, toggleView: () => {} }),
+}));
+vi.mock("next/navigation", () => ({
+  usePathname: () => h.pathname,
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({ data: { user: { email: "someone@example.com" } }, status: "authenticated" }),
+  signOut: vi.fn(async () => undefined),
+}));
+// The rest of the shell draws its name, so a test can see that it is absent.
+vi.mock("@/components/Sidebar", () => ({ default: () => "SIDEBAR", NeedsCount: () => null }));
+vi.mock("@/lib/shell/ShellBar", () => ({ ShellFrame: ({ children }: { children?: unknown }) => ["COMMAND-BAR", children] }));
+vi.mock("@/lib/shell/ChatBar", () => ({ AssistantWorkArea: ({ children }: { children?: unknown }) => ["ASSISTANT", children] }));
+vi.mock("@/lib/shell/chatFlag", async (real) => ({ ...(await real<Record<string, unknown>>()), shellChatOn: () => true }));
+
+import AppShell from "@/components/AppShell";
+import { NO_MEMBERSHIP_TITLE, adminMessage } from "./NoMembership";
+
+const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+
+function member(over: Partial<Access>): void {
+  h.access = { ...NO_ACCESS, email: "someone@example.com", authenticated: true, ...over };
+}
+
+const shell = () => renderToStaticMarkup(createElement(AppShell, null, "THE-PAGE"));
+
+beforeEach(() => {
+  h.isMobile = false;
+  h.pathname = "/";
+  member({ no_membership: true, organization: {} });
+});
+
+describe("a person who is a member of no company", () => {
+  // Mutation: drop the `isOrgless` branch of `AppShell`, and each case fails.
+  it.each([
+    ["a desktop", false, "/"],
+    ["a desktop on the chat", false, "/chat"],
+    ["a phone", true, "/"],
+    ["a phone on the chat", true, "/chat"],
+  ])("gets one screen and no app around it, on %s", (_name, isMobile, pathname) => {
+    h.isMobile = isMobile;
+    h.pathname = pathname;
+    const html = shell();
+    expect(text(html)).toContain(NO_MEMBERSHIP_TITLE);
+    expect(html).not.toMatch(/THE-PAGE|SIDEBAR|COMMAND-BAR|ASSISTANT/);
+    expect(html).not.toMatch(/data-app-shell|data-phone-nav-bar/);
+    // One heading: the app bar, which holds the first one, is not there.
+    expect(html.match(/<h1/g)).toHaveLength(1);
+  });
+
+  it("reads the address and three acts, and no other address or company", () => {
+    const html = shell();
+    expect(text(html)).toContain("You signed in as someone@example.com .");
+    const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1]));
+    expect(buttons).toEqual([
+      "Sign in with another address",
+      "Ask an admin",
+      "Sign out",
+      "I was invited. Check again",
+    ]);
+    expect(html.match(/[\w.+-]+@[\w-]+\.[\w.]+/g)).toEqual(["someone@example.com"]);
+    // The self-serve signup stays (D51), as a quiet link.
+    expect(html).toMatch(/<a [^>]*href="\/signup"/);
+  });
+
+  it("copies a message that names only the person's own address", () => {
+    const words = adminMessage("someone@example.com");
+    expect(words).toContain("someone@example.com");
+    expect(words).toContain("Please invite it");
+    expect(words.match(/[\w.+-]+@[\w-]+\.[\w.]+/g)).toEqual(["someone@example.com"]);
+  });
+});
+
+describe("a member", () => {
+  it("gets the app", () => {
+    member({ no_membership: false, organization: { id: "org-a", slug: "a", display_name: "A" }, features: ["chat"] });
+    const html = shell();
+    expect(text(html)).not.toContain(NO_MEMBERSHIP_TITLE);
+    expect(html).toContain("THE-PAGE");
+  });
+
+  // The read of the organization failed, and the directory named one. The
+  // screen replaces the whole app, so it must not show.
+  // Mutation: let `isOrgless` read the slug alone, and this fails.
+  it("keeps the app when only the read of the organization failed", () => {
+    member({ no_membership: false, organization: {}, features: ["chat"] });
+    expect(text(shell())).not.toContain(NO_MEMBERSHIP_TITLE);
+  });
+});

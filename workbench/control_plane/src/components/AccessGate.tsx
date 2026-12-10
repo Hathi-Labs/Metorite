@@ -18,10 +18,8 @@ import Link from "next/link";
 import { useAccess } from "@/components/AccessProvider";
 import { canSeePath, isOrgless } from "@/lib/access";
 import OrgLinkGate from "@/components/OrgLinkGate";
-import { OrglessAccounts } from "@/components/AccountSwitcher";
 import { productName } from "@/lib/brand";
-import { OrglessWelcome } from "@/components/onboarding/OrglessWelcome";
-import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { NoMembership } from "@/components/onboarding/NoMembership";
 
 /**
  * An org-aware link (`?org=`) is settled FIRST, before the org-less arm and
@@ -63,72 +61,7 @@ function RouteGate({ children }: { children: React.ReactNode }) {
   // like. (An INVITED colleague never lands here — their first admitted
   // sign-in activates them on both planes, D50.3.)
   if (isOrgless(access)) {
-    // AROH-8 (task 4947): the design refresh, stage 8a. Off, the card below.
-    if (DESIGN_REFRESH) {
-      return <OrglessWelcome email={access.email ?? ""} onCheckAgain={() => void refresh()} />;
-    }
-    return (
-      <div className="flex h-full items-center justify-center p-8">
-        <div className="max-w-lg rounded-xl border border-border bg-card p-8">
-          <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-muted">
-            <Icon name="Building2" size={20} className="text-muted-foreground" />
-          </div>
-          {/* Lead with the FACT, not the session state (owner feedback
-              2026-08-24): the reader's question is "why am I not in my
-              company's workspace?", and the answer is that no organization has
-              this address as a member. Saying it post-authentication is what
-              keeps it from being an enumeration oracle — only someone who
-              PROVED the mailbox gets told what it is linked to. */}
-          <h1 className="text-center text-base font-semibold text-foreground">
-            No organization is linked to this email
-          </h1>
-          <p className="mt-2 text-center text-sm text-muted-foreground">
-            You&apos;re signed in as{" "}
-            <span className="font-medium text-foreground">{access.email}</span>,
-            but that address isn&apos;t a member of any organization on{" "}
-            {productName()} yet.
-          </p>
-          <div className="mt-6 space-y-3">
-            <div className="rounded-lg border border-border bg-secondary p-4">
-              <p className="text-sm font-medium text-foreground">
-                My company already uses {productName()}
-              </p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Don&apos;t create a duplicate — ask your organization&apos;s
-                admin to invite{" "}
-                <span className="font-medium">{access.email}</span>. The moment
-                they have, sign-in just works.
-              </p>
-              <button
-                type="button"
-                onClick={() => void refresh()}
-                className="mt-3 inline-flex items-center rounded-lg border border-border px-3 py-1.5 text-sm text-foreground tech-transition hover:bg-muted"
-              >
-                I&apos;ve been invited — check again
-              </button>
-            </div>
-            <div className="rounded-lg border border-border bg-secondary p-4">
-              <p className="text-sm font-medium text-foreground">
-                Set up {productName()} for my company
-              </p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Creates a brand-new organization with you as its owner.
-              </p>
-              <Link
-                href="/signup"
-                className="mt-3 inline-flex items-center rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground tech-transition hover:bg-primary-hover"
-              >
-                Create a new organization
-              </Link>
-            </div>
-          </div>
-          {/* The account acts: switch back to a held account, add one, or
-              sign out (review of 2026-10-14). No sidebar mounts here, so
-              this card is the one place for them. */}
-          <OrglessAccounts />
-        </div>
-      </div>
-    );
+    return <NoMembership email={access.email ?? ""} onCheckAgain={refresh} />;
   }
 
   if (canSeePath(access, pathname)) return <>{children}</>;

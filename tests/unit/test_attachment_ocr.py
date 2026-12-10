@@ -1702,7 +1702,7 @@ class TestTheSessionFaultsWithOcr:
         h.on_enter = TenantUnbound("no tenant bound")
         res = _get(handlers_client, "text")
         assert res.status_code == 403, res.text
-        assert res.json()["code"] == "no_organization"
+        assert res.json()["code"] == "no_membership"
         assert h.provider_calls == 0
 
     def test_an_unreachable_directory_is_the_503_of_main(

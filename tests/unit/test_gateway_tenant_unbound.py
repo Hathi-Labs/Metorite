@@ -21,7 +21,7 @@ a person whose organization did not exist yet. The membership was created at
 **So the real defect is the ordinary onboarding state**: a signed-in person who
 resolves to NO organization got a 500 on every tenant-scoped route, telling them
 it was our fault and to reload. `gateway.main._tenant_unbound` now answers that
-case with **403 `no_organization`**, and keeps the 500 for a call with no user
+case with **403 `no_membership`**, and keeps the 500 for a call with no user
 header, which really is a job or a service reaching somewhere it should not.
 
 What this file pins is the SYMPTOM being survivable: a client gets a readable
@@ -83,7 +83,7 @@ class TestTheBodyIsReadable:
 
     @pytest.mark.parametrize(
         "headers,code",
-        [({}, "tenant_unbound"), (WHO, "no_organization")],
+        [({}, "tenant_unbound"), (WHO, "no_membership")],
         ids=["service", "person"],
     )
     def test_it_carries_a_machine_readable_code(self, client, headers, code):

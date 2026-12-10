@@ -304,6 +304,14 @@ the slice. "Dark" means that the code exists behind a flag that is off.
 | G2 | The phone sleeps during a stream | Live: detached runs, replay by `lastEventId`, durable asks on | No change | none |
 | G3 and G4 | Two devices, a send while offline, a send while the history loads | Designed in §4.7a (2026-11-16). Not built | An outbox sends once. A send waits for the load. The server's copy wins the fold | HRD-17a to HRD-17f |
 
+**As built, task 6025 (2026-12-10): no refused run goes out without end.**
+
+- A held send goes out by itself three times at the most. The waits are 0, 5 and 15 seconds (`RESEND_WAITS_MS`). Then the chat shows its error card, and only the member's Retry sends again.
+- A 401 or a 403 never goes out by itself.
+- The follow-up of a steer asks an app that is down three times (`followUpAfterOutage`).
+- The poll of the live runs stops after a 401 or a 403, until the next ask.
+- Verify: `npx vitest run src/lib/chatRetryLimit.test.ts src/lib/liveRuns.test.ts`.
+
 ### 4.7a The design of G3 and G4 (HRD-17, PROPOSED 2026-11-16)
 
 **What the code does today** (read on `origin/main`, 2026-11-16):

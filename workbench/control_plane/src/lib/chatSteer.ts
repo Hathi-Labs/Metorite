@@ -336,6 +336,22 @@ export function scheduleFollowUpRetry(threadId: string): "scheduled" | "exhauste
   return "scheduled";
 }
 
+/** How many times a follow-up that an app outage refused asks again. */
+export const FOLLOW_UP_OUTAGE_TRIES = 3;
+
+/**
+ * The app did not take the follow-up (a 502, a 503, or no answer). It asked
+ * again at once, with no wait and no end (task 6025). Now it asks
+ * `FOLLOW_UP_OUTAGE_TRIES` times, each after a longer wait. Then the steer's
+ * words wait for the next reply, which replays them.
+ */
+export function followUpAfterOutage(threadId: string): "scheduled" | "exhausted" {
+  if ((_retries.get(threadId)?.tries ?? 0) < FOLLOW_UP_OUTAGE_TRIES) return scheduleFollowUpRetry(threadId);
+  cancelFollowUp(threadId);
+  markSteerWaiting(threadId);
+  return "exhausted";
+}
+
 /** The follow-up's own 202: wait and ask again, stop, or settle. */
 export function settleFollowUpAnswer(threadId: string, reason: string | undefined): void {
   if (reason === "run_in_flight") {

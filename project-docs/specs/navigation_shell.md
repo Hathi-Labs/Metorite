@@ -779,13 +779,24 @@ sidebar's foot (`MetoriteFoot.tsx`). This change deletes both.
      measures again. The menu scrolls inside itself. The header is not
      sticky, because in a short window it would take the room that the rows
      need. The menu opens at its top, so the header shows first.
-   - **A member with no organization keeps the account acts** (review of
-     2026-10-14). The sidebar does not mount for that member, so the
-     org-less card in `AccessGate.tsx` draws `OrglessAccounts`. It holds the
+   - **A member with no organization gets one screen and no app around it**
+     (task 6025, BUILT 2026-12-10). `AppShell` draws `AccessGate` alone, and
+     `onboarding/NoMembership.tsx` draws the screen. So there is no sidebar,
+     no command bar, no assistant, no bottom bar and no poll.
+     It shows the address that the person signed in with, and it names no
+     other address, member or company. It has three acts: "Sign in with
+     another address", "Ask an admin", which copies a short message, and
+     "Sign out". "Check again" and the self-serve signup (D51) stay below.
+     The gateway decides the state: `no_membership` of `GET /auth/me`.
+     Fences: `noMembership.test.tsx`, and "no organization" in
+     `e2e/shell-account.spec.ts`.
+   - **That person keeps the account acts** (review of 2026-10-14). When this
+     browser holds another account, "Sign in with another address" opens
+     `OrglessAccounts` on that screen. It holds the
      current account, the other accounts, "Add another account" and
      sign-out, with no You and no Settings, because those pages need an
      organization. The same rules of sign-out and the cover hold there. The
-     card is the same on the desktop and on the phone.
+     list is the same on the desktop and on the phone.
 5. **No build version shows.** The browser can reach no version that a
    member can read. `/api/health` carries the Next build id, a random name,
    and the gateway's `/version` has no proxy. A version line waits on a

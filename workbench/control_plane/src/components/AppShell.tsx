@@ -87,7 +87,7 @@ import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
 import { rowMeta, rowName } from "@/lib/shell/navNeeds";
 import { useNavNeeds } from "@/lib/shell/useNavNeeds";
-import { canUseFeature, hasCapability, shouldPollWorkspace } from "@/lib/access";
+import { canUseFeature, hasCapability, isOrgless, shouldPollWorkspace } from "@/lib/access";
 import { useSaveZone } from "@/lib/shell/saveZone";
 import { useShellPending, useShellPrefs } from "@/lib/shell/shellPrefs";
 import OrgBrandLockup from "@/components/OrgBrandLockup";
@@ -300,6 +300,20 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           Loading your workspace…
         </p>
       </div>
+    );
+  }
+
+  // ── No organization: one page, and no app around it (task 6025) ──────────
+  // `AccessGate` draws that page, and it keeps the org-aware link. Before, only
+  // the page went. The command bar, the assistant, the phone's Ask tab and the
+  // polls stayed, so such a person could chat, and each run was refused: 269
+  // runs in 15 minutes (production, 2026-12-10).
+  // Fence: `src/components/onboarding/noMembership.test.tsx`.
+  if (isOrgless(access)) {
+    return (
+      <main className="h-dvh overflow-auto bg-background">
+        <AccessGate>{children}</AccessGate>
+      </main>
     );
   }
 

@@ -1085,7 +1085,8 @@ export function AccountFootMenu({
 
 /**
  * The account acts for a member with NO organization (review of 2026-10-14,
- * P1). `AccessGate` shows them in its org-less card, on every frame.
+ * P1). `onboarding/NoMembership.tsx` shows them after "Sign in with another
+ * address", when this browser holds another account (task 6025).
  *
  * The sidebar does not mount for an org-less member (`Sidebar.tsx`, the
  * `canPoll` gate), so the foot cannot carry them. Before 2026-10-14 the bar's

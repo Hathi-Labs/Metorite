@@ -48,6 +48,7 @@ from fastapi import (APIRouter, BackgroundTasks, Depends, Header,
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from gateway.connections import github as github_connection
 from gateway.db import TenantUnbound, current_tenant
+from gateway.membership import refuse_no_membership
 from gateway.room_stream import publish_room_event
 from pydantic import BaseModel, StrictBool, model_validator
 
@@ -1705,6 +1706,7 @@ async def _guard_run_thread(
         _resolve_room, thread_id, getattr(user, "email", "") or "", org,
     )
     if room is not None and not room.can_send:
+        refuse_no_membership(user)  # final (task 6025)
         raise HTTPException(
             status_code=room.refusal_status, detail=room.denied("send messages"),
             headers=room.refusal_headers,
@@ -3542,6 +3544,9 @@ async def run_agent_stream_endpoint(
         _resolve_room, req.thread_id or "", actor_email, _room_org,
     )
     if room is not None and not room.can_send:
+        # Task 6025: a person in no organization gets the final 403
+        # `no_membership`. The room check cannot tell that from an outage.
+        refuse_no_membership(user)
         raise HTTPException(
             status_code=room.refusal_status, detail=room.denied("send messages"),
             headers=room.refusal_headers,

@@ -14,13 +14,16 @@ from acb_auth.secret_check import check_startup_secrets
 from acb_common import configure_logging, get_logger, get_settings
 from acb_common import db_busy
 from acb_common.brand import branded
-from acb_common.db import TenantUnbound, clear_tenant, release_tenant
+from acb_common.db import TenantUnbound, clear_tenant, current_tenant, release_tenant
 from fastapi import BackgroundTasks, Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from gateway.build_info import applied_marker, build_sha
+from gateway.membership import NO_MEMBERSHIP, caused_by_no_tenant
 from pydantic import BaseModel, field_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 _log = get_logger("gateway")
 
@@ -1473,7 +1476,10 @@ async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
                 "code": "identity_unavailable",
             },
         )
-    if identified:
+    # A member whose tenant IS bound is never "not a member" (task 6025). A
+    # route that lost their tenant on the way is our defect, so it keeps the
+    # 500 below.
+    if identified and not current_tenant():
         return JSONResponse(
             status_code=403,
             content={
@@ -1483,7 +1489,7 @@ async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
                     " now, reload the page. If not, an administrator has to"
                     " add you to one."
                 ),
-                "code": "no_organization",
+                "code": NO_MEMBERSHIP,
             },
         )
     return JSONResponse(
@@ -1498,6 +1504,24 @@ async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
             "code": "tenant_unbound",
         },
     )
+
+
+# ── "No organization" stays the final 403 inside a caught error (task 6025) ─
+# Many routes read inside `try` and answer `503 unavailable` for every fault.
+# For a person in no organization that fault is `TenantUnbound`, so the 503
+# said "this passes", and it never passes. This handler looks at what caused
+# the 5xx and gives the one answer above. Every other answer is FastAPI's own.
+# Fence: tests/unit/test_no_membership.py.
+@app.exception_handler(StarletteHTTPException)
+async def _http_refusal(request: Request, exc: StarletteHTTPException):
+    if (
+        exc.status_code >= 500
+        and request.headers.get("x-user-email")
+        and not current_tenant()
+        and caused_by_no_tenant(exc)
+    ):
+        return await _tenant_unbound(request, TenantUnbound("no tenant bound"))
+    return await http_exception_handler(request, exc)
 
 
 # ── A refused database connection is a 503, not a 500 (2026-10-06) ─────────
