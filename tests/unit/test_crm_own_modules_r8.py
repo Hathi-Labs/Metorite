@@ -764,3 +764,214 @@ async def test_r8_the_anchor_row_of_products_is_the_one_of_the_modules(ns, app_e
     pid = _anchor_id(ns, ns.org_a)
     await _call(ns, _member(ns.org_a), "GET", "/crm/products")
     assert _anchor_id(ns, ns.org_a) == pid and _anchor_rows(ns, ns.org_a) == 1
+
+
+# ── 7. The stages (review of CRX-1a, P2-1) ──────────────────────────────────
+
+
+def _stage_options(ns: Any, org: str, module: str) -> tuple[list[str], list[str]]:
+    """The stages of *module* in the stored field, and in the stored manifest."""
+    stored = _scalar(ns, "SELECT f.spec->>'options' FROM studio_object_fields f "
+                         "JOIN studio_objects o ON o.id = f.object_id JOIN apps a "
+                         "ON a.id = o.package_id WHERE a.organization_id = CAST(:o AS uuid) "
+                         "AND o.name = :m AND f.key = 'stage'", o=org, m=module)
+    kept = next(o for o in _manifest(ns, org)["objects"] if o["name"] == module)
+    return json.loads(stored), next(f for f in kept["fields"] if f["key"] == "stage")["options"]
+
+
+async def test_r8_an_admin_adds_a_stage_and_changes_the_order(ns, app_engine, monkeypatch) -> None:
+    from gateway.studio import packages_store as store
+
+    module = (await _make(ns, ns.org_a, "Repairs", stages=["New", "Done"]))["api_name"]
+    other = (await _make(ns, ns.org_a, "Other", stages=["New", "Done"]))["api_name"]
+    old = await _add(ns, ns.org_a, module, "old", fields={"stage": "Done"})
+    wanted = ["Asked", "New", "Waiting", "Done"]
+    r = await _call(ns, _admin(ns.org_a), "PATCH", f"{MODULES}/{module}", {"stages": wanted})
+    assert r.status_code == 200, r.text
+    assert r.json()["stages"] == wanted and r.json()["label"] == "Repairs"
+    assert _stage_options(ns, ns.org_a, module) == (wanted, wanted), "the two agree"
+    assert _stage_options(ns, ns.org_a, other) == (["New", "Done"], ["New", "Done"])
+
+    fresh = await _add(ns, ns.org_a, module, "fresh")
+    assert fresh["fields"]["stage"] == "Asked", "the first stage is the one of a new record"
+    path = f"{MODULES}/{module}/records"
+    moved = await _call(ns, _member(ns.org_a), "PATCH", f"{path}/{old['id']}",
+                        {"fields": {"stage": "Waiting"}})
+    assert moved.status_code == 200, moved.text
+    # The sync of a later module and of a later release still fits.
+    await _make(ns, ns.org_a, "Third")
+    monkeypatch.setattr(store, "SYSTEM_MANIFESTS", {"crm": _next_release()})
+    assert (await _call(ns, _member(ns.org_a), "GET", "/crm/products")).status_code == 200
+    assert _stage_options(ns, ns.org_a, module) == (wanted, wanted)
+    with ns.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT action, before->'stages', after->'stages' FROM crm_change_log "
+            "WHERE organization_id = CAST(:o AS uuid) AND area = 'module' AND entity_id = :e "
+            "AND action = 'change'"), {"o": ns.org_a, "e": module}).all()
+    assert [tuple(x) for x in rows] == [("change", ["New", "Done"], wanted)]
+    same = await _call(ns, _admin(ns.org_a), "PATCH", f"{MODULES}/{module}", {"stages": wanted})
+    assert same.status_code == 200, "no change is no error, and no second row"
+
+
+@pytest.mark.parametrize(("stages", "status", "code"), [
+    (["New"], 422, "stage_in_use"), (["New", "Finished"], 422, "stage_in_use"),
+    (["New", "Done", " new "], 422, "stage_invalid"), ([], 422, "stage_invalid"),
+    (["New", "Done", "x" * 41], 422, "stage_invalid"),
+    (["New", "Done", *(f"s{i}" for i in range(19))], 422, "stage_invalid"),
+])
+async def test_r8_a_stage_never_goes_and_a_bad_one_never_comes(
+        ns, app_engine, stages: list[str], status: int, code: str) -> None:
+    module = (await _make(ns, ns.org_a, "Repairs", stages=["New", "Done"]))["api_name"]
+    r = await _call(ns, _admin(ns.org_a), "PATCH", f"{MODULES}/{module}", {"stages": stages})
+    assert (r.status_code, r.json()["detail"]["code"]) == (status, code), r.text
+    assert _stage_options(ns, ns.org_a, module) == (["New", "Done"], ["New", "Done"])
+
+
+async def test_r8_two_admins_who_add_a_stage_lose_neither(ns, app_engine) -> None:
+    """The second list was made before the first one landed, so it leaves a
+    stage out. The store refuses it under its own lock, and nothing changes."""
+    from gateway.studio import objects_store
+    from gateway.studio import packages_store as store
+
+    module = (await _make(ns, ns.org_a, "Repairs", stages=["New", "Done"]))["api_name"]
+
+    async def put(stages: list[str]) -> None:
+        await _in_org(ns, ns.org_a, lambda db: store.set_org_object_options(
+            db, "crm", module, "stage", stages))
+
+    await put(["New", "Done", "Waiting"])
+    with pytest.raises(objects_store.OptionGone):
+        await put(["New", "Done", "Paid"])
+    assert _stage_options(ns, ns.org_a, module)[0] == ["New", "Done", "Waiting"]
+    for name, key in (("product", "gst_rate"), (module, "name"), (module, "gone"), ("m_x", "stage")):
+        with pytest.raises(store.PackageStoreError):
+            await _in_org(ns, ns.org_a, lambda db, n=name, k=key: store.set_org_object_options(
+                db, "crm", n, k, ["New", "Done", "Waiting", "More"]))
+    with pytest.raises(store.PackageStoreError):
+        await _in_org(ns, ns.org_b, lambda db: store.set_org_object_options(
+            db, "crm", module, "stage", ["New", "Done", "Waiting", "More"]))
+    assert _stage_options(ns, ns.org_a, module)[0] == ["New", "Done", "Waiting"]
+
+
+async def test_r8_the_stages_have_the_gates_of_a_new_module(ns, app_engine, monkeypatch) -> None:
+    module = (await _make(ns, ns.org_a, "Repairs", stages=["New", "Done"]))["api_name"]
+    body = {"stages": ["New", "Done", "More"]}
+    path = f"{MODULES}/{module}"
+    assert (await _call(ns, _member(ns.org_a), "PATCH", path, body)).status_code == 403
+    assert (await _call(ns, _admin(ns.org_b), "PATCH", path, body)).status_code == 404
+    assert (await _call(ns, _admin(ns.org_a), "PATCH", f"{MODULES}/Products", body)).status_code == 404
+    _set_mode(ns, ns.org_a, "mirror")
+    mirror = await _call(ns, _admin(ns.org_a), "PATCH", path, body)
+    assert (mirror.status_code, mirror.json()["detail"]["code"]) == (409, "mirror_mode_module")
+    _set_mode(ns, ns.org_a, "native")
+    monkeypatch.setattr(get_settings(), "crm_modules_orgs", "", raising=False)
+    assert (await _call(ns, _admin(ns.org_a), "PATCH", path, body)).status_code == 404
+    assert _stage_options(ns, ns.org_a, module)[0] == ["New", "Done"]
+
+
+# ── 8. A delete (review of CRX-1a, P2-2) ────────────────────────────────────
+
+
+async def test_r8_a_member_deletes_a_record_and_the_history_keeps_it(ns, app_engine) -> None:
+    module = (await _make(ns, ns.org_a, "Repairs"))["api_name"]
+    gone = await _add(ns, ns.org_a, module, "gone")
+    await _add(ns, ns.org_a, module, "kept")
+    path = f"{MODULES}/{module}/records/{gone['id']}"
+    r = await _call(ns, _member(ns.org_a), "DELETE", path)
+    assert (r.status_code, r.content) == (204, b"")
+    assert await _names(ns, ns.org_a, f"{MODULES}/{module}/records") == ["kept"]
+    for method in ("DELETE", "GET"):
+        assert (await _call(ns, _member(ns.org_a), method, path)).status_code == 404
+    with ns.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT op, actor, changes->'name'->>'old' FROM studio_record_changes "
+            "WHERE record_id = CAST(:r AS uuid) ORDER BY id"), {"r": gone["id"]}).all()
+    assert [tuple(x) for x in rows] == [
+        ("create", _member(ns.org_a).email, None), ("delete", _member(ns.org_a).email, "gone")]
+
+
+async def test_r8_a_delete_has_the_gates_of_each_other_write(ns, app_engine, monkeypatch) -> None:
+    module = (await _make(ns, ns.org_a, "Repairs"))["api_name"]
+    other = (await _make(ns, ns.org_a, "Other"))["api_name"]
+    theirs = (await _make(ns, ns.org_b, "Theirs"))["api_name"]
+    record = await _add(ns, ns.org_a, module, "kept")
+    path = f"{MODULES}/{module}/records/{record['id']}"
+    for org, target in ((ns.org_b, path), (ns.org_b, path.replace(module, theirs)),
+                        (ns.org_a, path.replace(module, other)),
+                        (ns.org_a, path.replace(module, "Products"))):
+        assert (await _call(ns, _admin(org), "DELETE", target)).status_code == 404, target
+    bad = await _call(ns, _member(ns.org_a), "DELETE", f"{MODULES}/{module}/records/not-an-id")
+    assert bad.status_code == 422
+    _set_mode(ns, ns.org_a, "mirror")
+    mirror = await _call(ns, _member(ns.org_a), "DELETE", path)
+    assert (mirror.status_code, mirror.json()["detail"]["code"]) == (409, "mirror_mode_module")
+    _set_mode(ns, ns.org_a, "native")
+    monkeypatch.setattr(get_settings(), "crm_modules_orgs", "", raising=False)
+    assert (await _call(ns, _member(ns.org_a), "DELETE", path)).status_code == 404
+    monkeypatch.setattr(get_settings(), "crm_modules_orgs", "*", raising=False)
+    assert await _names(ns, ns.org_a, f"{MODULES}/{module}/records") == ["kept"]
+
+
+# ── 9. A stricter rule of a later release, and a long list (review, P3) ─────
+
+
+async def test_r8_a_stricter_rule_never_takes_the_products_away(ns, app_engine, monkeypatch) -> None:
+    """A later release refuses a text and a field type that a stored module
+    holds. The next change of the code must still sync."""
+    from acb_common.studio_fields import FieldError
+    from acb_common.studio_manifest import ManifestError
+    from gateway.studio import objects_store
+    from gateway.studio import packages_store as store
+
+    module = (await _make(ns, ns.org_a, "Old name", fields=[{"label": "Size", "type": "rating"}]
+                          ))["api_name"]
+    kept = await _add(ns, ns.org_a, module, "kept", fields={"size": 4})
+    real_manifest, real_spec = store.validate_manifest, objects_store.parse_field_spec
+
+    def stricter(doc: Any, **kw: Any) -> Any:
+        bad = [o for o in doc.get("objects", []) if o.get("label") == "Old name"]
+        return [*real_manifest(doc, **kw), *([ManifestError(path="$", message="no")] if bad else [])]
+
+    def spec(raw: Any, **kw: Any) -> Any:
+        if raw.get("type") == "rating":
+            raise FieldError("size", "no rating any more")
+        return real_spec(raw, **kw)
+
+    monkeypatch.setattr(store, "validate_manifest", stricter)
+    monkeypatch.setattr(objects_store, "parse_field_spec", spec)
+    monkeypatch.setattr(store, "SYSTEM_MANIFESTS", {"crm": _next_release()})
+    r = await _call(ns, _member(ns.org_a), "GET", "/crm/products")
+    assert r.status_code == 200, r.text
+    assert _object_names(ns, ns.org_a) == ["product", "price_list", module]
+    await _make(ns, ns.org_a, "New name")
+    path = f"{MODULES}/{module}/records/{kept['id']}"
+    again = await _call(ns, _member(ns.org_a), "PATCH", path, {"fields": {"stage": "Done"}})
+    assert again.status_code == 200 and again.json()["record"]["fields"]["size"] == 4
+
+
+async def test_r8_a_refusal_that_is_no_size_is_never_no_room(ns, app_engine, monkeypatch) -> None:
+    from gateway.studio import packages_store as store
+
+    await _make(ns, ns.org_a, "Alpha")
+
+    def broken(_doc: Any) -> str:
+        raise store.PackageStoreError("The manifest is not valid.")
+
+    monkeypatch.setattr(store, "_manifest_text", broken)
+    r = await _call(ns, _admin(ns.org_a), "POST", MODULES, {"name": "Beta"})
+    assert r.json()["detail"]["code"] != "module_no_room", r.text
+
+
+async def test_r8_a_count_that_stops_says_so(ns, app_engine, monkeypatch) -> None:
+    from acb_common import studio_query
+
+    module = (await _make(ns, ns.org_a, "Long"))["api_name"]
+    for i in range(3):
+        await _add(ns, ns.org_a, module, f"r{i}")
+    path = f"{MODULES}/{module}/records"
+    body = (await _call(ns, _member(ns.org_a), "GET", path)).json()
+    assert (body["total"], body["own"], body["label"]) == (3, True, "Long")
+    assert "total_at_least" not in body, "an exact total says nothing more"
+    monkeypatch.setattr(studio_query, "TOTAL_CAP", 2)
+    body = (await _call(ns, _member(ns.org_a), "GET", path)).json()
+    assert (body["total"], body["total_at_least"]) == (2, True)
