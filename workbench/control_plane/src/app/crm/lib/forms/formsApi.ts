@@ -41,10 +41,26 @@ export function createFormsApi(): FormsApi {
     pause: (id) => post<Form>(`${at(id)}/pause`),
     close: (id) => post<Form>(`${at(id)}/close`),
     rotateToken: (id) => post<{ token: string }>(`${at(id)}/rotate-token`),
+    approveMail: (id, version) =>
+      call<Form>(`${at(id)}/confirmation-mail/approve`, { method: "POST", body: JSON.stringify({ version }) }),
     remove: async (id) => {
       await call<void>(at(id), { method: "DELETE" });
     },
     embed: (id) => call<FormEmbed>(`${at(id)}/embed`),
+    // Not `call`: the answer is a page and not JSON, and a preview changes
+    // nothing, so it must not drop the counts of the saved views.
+    preview: async (input, signal) => {
+      const res = await fetch("/api/crm/forms/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+        signal,
+      });
+      // A lapsed sign-in answers with the page of another route.
+      const html = res.headers.get("content-type")?.startsWith("text/html");
+      if (!res.ok || res.redirected || !html) throw new Error("The preview did not load.");
+      return res.text();
+    },
     submissions: (id, cursor) =>
       call<SubmissionPage>(`${at(id)}/submissions?detail=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
     test: (id, body) => call<FormTestResult>(`${at(id)}/test`, { method: "POST", body: JSON.stringify(body) }),

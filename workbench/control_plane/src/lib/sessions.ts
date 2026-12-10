@@ -17,6 +17,7 @@ import { clearComposerHeights } from "@/app/email/lib/composerSize";
 import { clearMapLayouts } from "@/app/projects/lib/agentMapLayout";
 import { serializeReasoning, parseReasoning } from "@/lib/chatStream";
 import { foldFailedTurns } from "@/lib/chatRunFailed";
+import { refusalShowsRow, retryAfterMs, roomCheckRetryAfter, syncRefusalHidesRow } from "@/lib/runErrors";
 
 export interface ChatSession {
   id: string;
@@ -1476,26 +1477,113 @@ export async function postMessagesWithRetry(
   body: string,
   delaysMs: readonly number[] = SAVE_RETRY_DELAYS_MS,
 ): Promise<number | null> {
+  return (await postMessagesAnswer(sessionId, body, delaysMs)).status;
+}
+
+/** The last answer to a save: its status, and the text of a 403 or a 5xx. */
+interface SaveAnswer {
+  status: number | null;
+  text: string;
+  retryAfter: string | null;
+}
+
+/** `postMessagesWithRetry`, with the text of the last answer kept. */
+async function postMessagesAnswer(
+  sessionId: string,
+  body: string,
+  delaysMs: readonly number[],
+): Promise<SaveAnswer> {
   const send = () =>
     fetch(`/api/chat/sessions/${sessionId}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body,
     });
-  let last: number | null = null;
+  let last: SaveAnswer = { status: null, text: "", retryAfter: null };
   for (let attempt = 0; attempt <= delaysMs.length; attempt += 1) {
     if (attempt > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt - 1]));
+      // A 503 that names a Retry-After is the gateway's room check (task
+      // 5635). It goes again ONCE, after that wait, and then the line stops.
+      const named = last.status === 503 ? retryAfterMs(last.retryAfter) : null;
+      if (named !== null && attempt > 1) return last;
+      await new Promise((resolve) => setTimeout(resolve, named ?? delaysMs[attempt - 1]));
     }
     try {
-      last = (await send()).status;
-      if (last < 500) return last;
+      const res = await send();
+      const status = res.status;
+      const keep = status === 403 || status >= 500;
+      last = {
+        status,
+        text: keep ? await res.text().catch(() => "") : "",
+        // Only the room-check 503 keeps its wait (task 5635). The deploy
+        // page and `db_busy` also send one, and they are an app update.
+        retryAfter: roomCheckRetryAfter(res.headers),
+      };
+      if (status < 500) return last;
     } catch {
       // A network failure is retried the same way as a 5xx.
-      last = null;
+      last = { status: null, text: "", retryAfter: null };
     }
   }
   return last;
+}
+
+/**
+ * A save or a load that the server refused (task 5635): a 403, a 503 with a
+ * Retry-After, or another 5xx after every retry. The chat shows the row of
+ * `chatTurnFailure.ts`. A status below 300 says a later save worked, and the
+ * row goes. `load` marks a refused history load, which may go again once.
+ */
+export interface SaveRefusal {
+  sessionId: string;
+  status: number;
+  text: string;
+  retryAfter: string | null;
+  load?: boolean;
+}
+
+const _saveRefusalListeners = new Set<(r: SaveRefusal) => void>();
+
+/** Hear each save refusal. Returns the function that stops it. */
+export function onSaveRefused(fn: (r: SaveRefusal) => void): () => void {
+  _saveRefusalListeners.add(fn);
+  return () => {
+    _saveRefusalListeners.delete(fn);
+  };
+}
+
+function emitSaveRefusal(r: SaveRefusal): void {
+  for (const fn of _saveRefusalListeners) {
+    try {
+      fn(r);
+    } catch {
+      /* one listener never stops the others */
+    }
+  }
+}
+
+/** True when a 403 stopped every save of this session (task 5635). */
+export function isSaveBlocked(sessionId: string): boolean {
+  return !!_saveLines.get(sessionId)?.blocked;
+}
+
+/** The refusal that blocks this session's saves, or null (task 5635). */
+export function saveBlockedBy(sessionId: string): SaveRefusal | null {
+  const line = _saveLines.get(sessionId);
+  return line?.blocked ? line.blockedBy ?? null : null;
+}
+
+/**
+ * The member pressed Retry: the line sends again. It forgets the refused
+ * body, so the same body goes once more.
+ */
+export function unblockSave(sessionId: string): void {
+  const line = _saveLines.get(sessionId);
+  if (!line) return;
+  line.blocked = false;
+  line.blockedBy = undefined;
+  line.refused = undefined;
+  line.pausedUntil = 0;
 }
 
 /** One session's save line: one request at a time, and the latest body next. */
@@ -1513,6 +1601,20 @@ interface SaveLine {
   next?: string;
   /** No save leaves before this time (epoch ms). */
   pausedUntil: number;
+  /**
+   * A 403 answered (task 5635). No save leaves until the member presses
+   * Retry (`unblockSave`). Each new body of a live run was sent before, and
+   * each one met the same 403: seven in one second in production.
+   */
+  blocked?: boolean;
+  /**
+   * The refusal that blocked the line. A chat that mounts after the emit
+   * (the member was on another chat) shows its row from this copy, so the
+   * line never stays blocked with no row and no Retry (task 5635 review).
+   */
+  blockedBy?: SaveRefusal;
+  /** The chat shows a row for a refused save, so a later save clears it. */
+  told?: boolean;
 }
 
 const _saveLines = new Map<string, SaveLine>();
@@ -1532,6 +1634,8 @@ export function resetSaveLines(): void {
  *
  * - a body equal to the one the server stored, or to the one it refused
  *   with a 4xx, is not sent;
+ * - a 403 stops the line for the session until the member presses Retry
+ *   (task 5635). Before, each new body of a live run met the same 403;
  * - one request is on the way at a time, and a body that comes meanwhile
  *   replaces any body that waits, so a burst sends at most one more;
  * - when every retry fails, the line pauses for `SAVE_PAUSE_MS`, and then
@@ -1551,6 +1655,7 @@ export async function queueSave(
     _saveLines.set(sessionId, line);
   }
   if (body === line.saved || body === line.refused) return;
+  if (line.blocked) return;
   if (line.busy) {
     line.next = body;
     return;
@@ -1566,19 +1671,51 @@ export async function queueSave(
         current = line.next;
         line.next = undefined;
       }
-      if (current === line.saved || current === line.refused) break;
-      const status = await postMessagesWithRetry(sessionId, current, delaysMs);
+      if (current === line.saved || current === line.refused || line.blocked) break;
+      const answer = await postMessagesAnswer(sessionId, current, delaysMs);
+      const status = answer.status;
       if (status !== null && status < 300) {
         line.saved = current;
+        if (line.told) {
+          // A save worked after a refusal row: the row goes (task 5635).
+          line.told = false;
+          emitSaveRefusal({ sessionId, status, text: "", retryAfter: null });
+        }
+      } else if (status === 503 && retryAfterMs(answer.retryAfter) !== null) {
+        // The room check could not answer, and its one retry failed too
+        // (task 5635). The line stops until the member presses Retry, so a
+        // live run does not send each new body into the same 503.
+        line.blocked = true;
+        line.next = undefined;
+        line.told = true;
+        line.blockedBy = { sessionId, status, text: answer.text, retryAfter: answer.retryAfter };
+        emitSaveRefusal(line.blockedBy);
       } else if (status === null || status >= 500) {
         line.pausedUntil = Date.now() + pauseMs;
+        // An app update (502, 504, a bare 503) shows the shell's own notice,
+        // and the save goes again after the pause. Any other 5xx shows a row.
+        if (status !== null && refusalShowsRow(status, answer.retryAfter)) {
+          line.told = true;
+          emitSaveRefusal({ sessionId, status, text: answer.text, retryAfter: answer.retryAfter });
+        }
       } else {
         // A 4xx is an answer: do not pause, and do not resend this body.
         line.refused = current;
+        // A 403 is an answer for the whole session, not for this body
+        // (task 5635). The line stops, and the chat says so. A 403 that
+        // shows no row (the member's role) does not stop it: no row means
+        // no Retry, and the line must open again when the role changes.
+        if (status === 403 && !syncRefusalHidesRow(status, answer.text)) {
+          line.blocked = true;
+          line.next = undefined;
+          line.told = true;
+          line.blockedBy = { sessionId, status, text: answer.text, retryAfter: answer.retryAfter };
+          emitSaveRefusal(line.blockedBy);
+        }
       }
       current = line.next;
       line.next = undefined;
-      if (current === line.saved || current === line.refused) current = undefined;
+      if (current === line.saved || current === line.refused || line.blocked) current = undefined;
     }
   } finally {
     line.busy = false;
@@ -1612,7 +1749,18 @@ export async function fetchMessagesFromDb(
     const res = await fetch(`/api/chat/sessions/${sessionId}/messages${suffix}`, {
       signal: AbortSignal.timeout(8_000),
     });
-    if (!res.ok) return paginated ? [] : getMessages(sessionId);
+    if (!res.ok) {
+      // A refused load shows its row (task 5635). The local copy stays: a
+      // 503 of the room check is no answer about the thread, so it must not
+      // wipe the transcript. An app update (502, 504, a bare 503) shows the
+      // shell's own notice. A paginated load of older rows shows no row.
+      const retryAfter = roomCheckRetryAfter(res.headers);
+      if (!paginated && refusalShowsRow(res.status, retryAfter)) {
+        const text = await res.text().catch(() => "");
+        emitSaveRefusal({ sessionId, status: res.status, text, retryAfter, load: true });
+      }
+      return paginated ? [] : getMessages(sessionId);
+    }
     const remote = (await res.json()) as Array<{
       id: string;
       role: "user" | "assistant" | "system";
