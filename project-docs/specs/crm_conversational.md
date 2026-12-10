@@ -1838,6 +1838,41 @@ A see-through page shows the website of the customer. The server cannot see that
 
 **Out of these slices.** A rename or a delete of a module, the delete of a field, the association table, tags, segments, totals and the export stay out. An imported Zoho module is not a destination, because its records come from Zoho.
 
+#### CRX-1a build notes (task 2734, 2026-12-10)
+
+**Status: BUILT 2026-12-10, in review, no migration, dark behind `CRM_MODULES_ORGS`.** It is server only. The code is `routes/crm/own_modules.py` and `packages_store.add_org_object`.
+
+| Route | Who | Answer |
+|---|---|---|
+| `POST /crm/modules` (`name`, `fields` as a list of `{label, type}`, `stages`) | A CRM admin | 201, the module. `api_name` is its id |
+| `POST /crm/modules/{m}/records` (`name`, `owner_email`, `fields`) | Each CRM member | 201, the record page |
+| `GET /crm/modules` | Each CRM member | The imported modules, and then the modules of the company with `own: true` |
+| `GET /crm/modules/{m}/records`, `GET .../{id}`, `GET .../{id}/timeline` | Each CRM member | The shapes of an imported module. The timeline is empty |
+| `PATCH /crm/modules/{m}/records/{id}` (`name`, `owner_email`, `fields`) | Each CRM member | 200, the record page |
+
+| Refusal | Answer |
+|---|---|
+| The flag is off, or the module is of another company | 404 |
+| A member who is not a CRM admin makes a module | 403 |
+| A Mirror org writes | 409 `mirror_mode_module` |
+| The CRM has a list with this name | 409 `module_name_taken` |
+| The company has 20 modules, or a cap of the Studio store is full | 409 `module_no_room` |
+| A bad name, stage or field | 422 `name_invalid`, `stage_invalid` or `field_invalid` |
+| A bad record | 422 `field_unknown`, `field_invalid`, `contact_not_found` or `owner_not_member` |
+
+1. **The repair.** `ensure_system_package` gives the sync the objects of the code and then the objects of the company. Its fast path hashes the part of the code only. So a new release keeps each module, and `/crm/products` still answers.
+2. **The lock order** is the one of a publish: the `apps` row, and then the org lock. The cap and the name are read under the row lock.
+3. **The id.** The server makes `m_` and 12 hex digits. An object of the code never starts with `m_`.
+4. **A name is used once.** Two modules cannot have one name, in any case. Nothing deletes a module yet, so a copy would stay.
+5. **Six fields.** Each module has `name`, `stage`, `added_at`, `owner`, `contact` and `answers`. The first three are hot. A field of the company is never hot.
+6. **The field types** are `text`, `longText`, `number`, `money`, `date`, `datetime`, `checkbox`, `email`, `phone`, `url`, `person` and `rating`. A dropdown is refused, because its choices cannot change later.
+7. **The server checks the owner and the contact.** The Studio store checks only their shape. `added_at` is the time of the server.
+8. **The order** is `added_at`, the newest first. The list also sorts by `name` and `stage`, and it filters by text, email, person and stage.
+9. **No Undo.** The Change history keeps one row of each new module, in the area `module`.
+10. **No way back.** A release from before CRX-1a answers 503 on `/crm/products` for a company with a module. So do not flip the flag before that release is final.
+
+Fences: `test_crm_own_modules.py` and `test_crm_own_modules_r8.py` (R8).
+
 #### WF-2a and WF-2b build notes (tasks 5894 and 5895, 2026-12-10)
 
 **The move (WF-2a).** A CRM admin changes the target, the pipeline, the stage or the rules of a form in each state but closed. The token stays, and each old record stays as it is. The next answer goes to the new place.

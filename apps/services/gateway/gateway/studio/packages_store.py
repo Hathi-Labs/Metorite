@@ -1283,7 +1283,8 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
 # need an ``apps`` row, because ``studio_objects.package_id`` names one
 # (``323_studio_objects.sql``). So the package gets ONE row in each org: the
 # owner and the slug are both ``system:<id>``, ``format = 'manifest'``, and
-# the manifest is the system manifest of the objects. A member reads it only
+# the manifest is the system manifest of the objects, and then the objects
+# that the org made for itself (CRX-1a). A member reads it only
 # through the route of its app (the CRM product routes), and every member
 # statement of this store names ``owner_email = :m``, so no member route
 # reaches it. Guard 1 keeps it out of the admin paths.

@@ -89,7 +89,7 @@ An app ships one manifest. `package_host.md` §3.1 owns the envelope. Each secti
 
 | Manifest section | What the app declares | The block that reads it | State |
 |---|---|---|---|
-| `objects` | Its record kinds and fields | Records and objects | V (Studio), P 2734 (CRM) |
+| `objects` | Its record kinds and fields | Records and objects | V (Studio). V, dark, for a CRM module that a company makes (`packages_store.add_org_object`, 2734) |
 | `actions` | Its door ops, each with a class | Actions and the door | V `app_manifests/knowledge.py`, `crm.py` |
 | `views` | Its screens, as blocks | The Studio renderer | V (Studio blocks D2, D3) |
 | `workflows` | Its triggers and steps | The workflow engine | V engine, P Studio E3 |
