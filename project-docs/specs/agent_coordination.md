@@ -6,6 +6,8 @@
 
 **SW-64 (a steer reaches a running agent, task 5462) is merged and dark behind `AGENT_NOTICES_ORGS`, 2026-12-08 (PR 4047, `0ac34706e3`). Migration 655 adds `pm_agent_run_notices`. EOS-3 (one message to many runs, task 5463) is built and dark behind the same flag, with no migration, 2026-12-08, not merged. SW-64b (task 5620) is merged in PR 4069 (`49a78acc67`), and dark behind the same flag. It adds the card line "Steer not read" and one bell to the sender.**
 
+**FORGE-W1 (the answer watcher starts a queued run at the next tick, task 5944, §5.8 CIV-14f) is built, 2026-12-10, not merged. The timer ticks every 30 seconds. It adds no migration.**
+
 **AMR-25 (one origin for the lines of a dispatcher, task 5125, §3.12.17 rule 9) is built, 2026-12-04, not merged.**
 
 **AMR-26 (one origin for the tree lines of a card, task 5703, §3.12.17 rule 10) is built, 2026-12-08, not merged.**

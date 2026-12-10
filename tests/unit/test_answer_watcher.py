@@ -898,7 +898,7 @@ def test_systemd_run_that_times_out_raises_the_unknown_outcome(tmp_path, monkeyp
 
 def test_the_unit_name_of_a_wake_is_fixed_by_its_key():
     a = aw.wake_key(queued())
-    assert a == aw.wake_key(queued()) and a != aw.wake_key(queued(ago=9))
+    assert a == aw.wake_key(queued()) and aw.wake_key(run(ago=5)) != aw.wake_key(run(ago=9))
 
 
 def test_the_timer_ticks_every_30_seconds_and_the_service_cannot_overlap():
@@ -1016,9 +1016,30 @@ def test_main_skips_the_other_box_and_starts_with_no_name(monkeypatch, tmp_path,
     assert out.count("whoami gave no box name") == 1
 
 
-def test_main_starts_nothing_when_whoami_fails(monkeypatch, tmp_path):
+def test_main_logs_the_name_of_the_box_on_every_tick(monkeypatch, tmp_path, capsys):
+    _main_with(monkeypatch, tmp_path, lambda t, s: HOME)
+    assert aw.main() == 0
+    assert f"this box is {HOME}." in capsys.readouterr().out
+
+
+def test_a_failed_whoami_skips_only_the_runs_that_name_a_box(monkeypatch, tmp_path, capsys):
     def boom(t, s):
         raise RuntimeError("tool call failed")
 
-    calls = _main_with(monkeypatch, tmp_path, boom)
-    assert aw.main() == 1 and calls == []
+    calls = _main_with(monkeypatch, tmp_path, boom)  # its one run names vj-pc
+    assert aw.main() == 0 and calls == []
+    assert "whoami failed (RuntimeError)" in capsys.readouterr().out
+    # A run with no box, or with an empty one, still starts: it needs no name.
+    monkeypatch.setattr(aw, "fetch_runs", lambda t, s: [queued(R2), queued(R3, box=None)])
+    assert aw.main() == 0 and calls == [R2, R3]
+
+
+def test_one_press_is_one_wake_whatever_its_stamp_does(tmp_path):
+    s = Starter()
+    assert go([queued(ago=5)], tmp_path, s) == [R1]
+    # The stamp moved while the run was still created: the same press, no second start.
+    assert go([queued(ago=1)], tmp_path, s, now=NOW + 30) == []
+    assert s.calls == [R1]
+    assert aw.wake_key(queued(ago=5)) == aw.wake_key(queued(ago=1))
+    # An answer after an agent worked is a new wake.
+    assert aw.wake_key(queued(ago=5)) != aw.wake_key(run(ago=5))

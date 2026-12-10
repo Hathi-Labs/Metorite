@@ -352,10 +352,14 @@ def _safe_id(run_id: str) -> str | None:
 
 
 def wake_key(run: dict[str, Any]) -> str:
-    """A run id plus a hash of its last activity: one new answer, one new wake."""
+    """A run id plus a hash of its last activity: one new answer, one new wake.
+
+    FORGE-W1. An untouched queued run has one wake, whatever its stamp does, so
+    a write on ``last_activity_at`` can never make a second session for one press.
+    """
     import hashlib
 
-    stamp = str(run.get("last_activity_at") or "")
+    stamp = "queued" if untouched_queued(run) else str(run.get("last_activity_at") or "")
     return f"{run['id']}.{hashlib.sha256(stamp.encode()).hexdigest()[:10]}"
 
 
@@ -469,14 +473,16 @@ def press_age_s(run: dict[str, Any], now: float) -> int | None:
     return max(0, int(age))
 
 
-def other_box(run: dict[str, Any], own_box: str | None) -> str | None:
+def other_box(run: dict[str, Any], own_box: str | None, box_known: bool = True) -> str | None:
     """FORGE-W1. The box name of *run* when it names a machine that is not this
     one, else None. The two names are compared as exact text.
 
     *own_box* is the ``connection_name`` that ``whoami`` gave. With none, no run
-    is another machine. A run with no ``box`` names no machine.
+    is another machine. A run with no ``box`` names no machine. With
+    *box_known* false (the ``whoami`` call failed), a run that names any box
+    reads as another machine, because the watcher cannot tell.
     """
-    if own_box is None:
+    if own_box is None and box_known:
         return None
     named = _plain(run.get("box"))
     if named is None or not named.strip() or named == own_box:
@@ -577,6 +583,7 @@ def tick(
     route: Callable[[dict[str, Any]], str | None] = lambda _r: None,
     emit: Callable[[dict[str, Any], str], bool] | None = None,
     own_box: str | None = None,
+    box_known: bool = True,
 ) -> list[str]:
     """One pass. Returns the ids of the runs that got a fresh session.
 
@@ -599,7 +606,7 @@ def tick(
         except Exception as exc:
             log(f"route failed for {run['id']} ({type(exc).__name__}). Skipped.")
             continue
-        if lane is None and (named := other_box(run, own_box)) is not None:
+        if lane is None and (named := other_box(run, own_box, box_known)) is not None:
             elsewhere[run["id"]] = named
             continue
         if lane is None and not held:
@@ -627,7 +634,7 @@ def tick(
     if elsewhere:
         names = ", ".join(sorted({_clean(n) for n in elsewhere.values()}))
         log(f"left {len(elsewhere)} run(s) alone: they name another box ({names}). "
-            f"This box is {_clean(own_box or '')}.")
+            f"This box is {_clean(own_box) if own_box else 'not known'}.")
     return started
 
 
@@ -984,7 +991,6 @@ def main() -> int:
     try:
         sid = open_session(token)
         runs = fetch_runs(token, sid)
-        own_box = fetch_own_box(token, sid)
         vet = make_vet(token, sid)
     except urllib.error.HTTPError as exc:
         log(f"the MCP answered HTTP {exc.code}. No session starts.")
@@ -992,13 +998,25 @@ def main() -> int:
     except Exception as exc:
         log(f"the MCP read failed ({type(exc).__name__}). No session starts.")
         return 1
-    if own_box is None:
-        log("whoami gave no box name. A run that names another machine is not skipped.")
+    own_box: str | None = None
+    box_known = True
+    try:
+        own_box = fetch_own_box(token, sid)
+    except Exception as exc:
+        # A run that names a box then reads as another machine. A lane run and a
+        # run with no box go on, because they need no name.
+        box_known = False
+        log(f"whoami failed ({type(exc).__name__}). A run that names a box starts nothing.")
+    else:
+        if own_box is None:
+            log("whoami gave no box name. A run that names another machine is not skipped.")
+        else:
+            log(f"this box is {_clean(own_box)}.")
     now = time.time()
     tick(
         runs, state_dir=STATE_DIR, start=start_session, now=now, vet=vet,
         route=make_route(keeper_lanes()), emit=make_emit(LANES_DIR / "orch-events.log", now),
-        own_box=own_box,
+        own_box=own_box, box_known=box_known,
     )
     try:
         notify_unread(
