@@ -132,6 +132,8 @@ def test_the_rules_say_how_to_build_a_form() -> None:
     "add a question to the form", "Add an optional phone question to this form",
     "open [Demo request](/crm?tab=forms&form=3f2b8c1e-5d4a-4b7e-9c11-0a1b2c3d4e5f) and add a field",
     "how many leads from the form this week?", "pause the contact form",
+    "publish the form", "rename the second question of this form", "embed this form on our site",
+    "remove the phone field from the contact form", "Put a dropdown on my form",
 ])
 def test_a_plain_request_loads_the_pack(words: str, production) -> None:
     choice = _choose(words, production)
@@ -143,6 +145,8 @@ def test_a_plain_request_loads_the_pack(words: str, production) -> None:
     "create a task to send the form", "what is the best form of payment", "make the form blue",
     "how is the pipeline looking?", "remind me to call Rajendra", "in the form of a table",
     "reply to Ravi with the platform notes", "perform a check", "any information on Acme?",
+    "fill in this form for me", "sign on the form and send it back", "what does this form ask?",
+    "send the form to Ravi", "is the form in my inbox?", "add Ravi to the form of the tender",
 ])
 def test_an_ordinary_turn_does_not(words: str, production) -> None:
     """Mutation: a bare "form" in the words -> each of these loads 13 tools."""
@@ -163,6 +167,7 @@ def test_the_forms_tab_loads_the_pack(production) -> None:
 MAIL_WORDS = (
     "Make a quote form with name, work email and what do you need to print",
     "make a contact form that asks for an email and a project",
+    "add an email question to the form", "publish the form and tell me when an email comes in",
 )
 
 

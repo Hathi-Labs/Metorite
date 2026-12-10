@@ -449,14 +449,24 @@ No CRM agent exists to hand a task to.
   Say what it does in product words.
 """
 
-#: The member's words that load ``crm-forms`` by the act: "make a", and, at most
-#: three words later, "form". So "make a quote form" loads it, and "fill in the
-#: tax form", "make the form blue" and "create a task to send the form" do not.
-#: The other pattern is the in-app link of a form. Fence:
-#: ``test_crm_forms_pack.py``.
+#: The member's words that load ``crm-forms`` by the act. ``_FORM_ACT`` is "make
+#: a", and, at most three words later, "form". ``_FORM_EDIT`` is a change of a
+#: question of a form ("add a question to the form"). ``_FORM_LIVE`` is an act on
+#: a form as a whole ("publish the form"). So "fill in this form", "make the form
+#: blue" and "create a task to send the form" load nothing. The last pattern is
+#: the in-app link of a form. Fence: ``test_crm_forms_pack.py``.
 _FORM_ACT = re.compile(
     r"(?i)\b(?:make|build|create|design|draft|set\s+up|add|need|want|embed)\s+(?:me\s+|us\s+)?"
     r"(?:a|an|another|one|new|my|our)(?:\s+[\w'\u2019-]+){0,3}?\s+(?:web\s?)?forms?\b"
+)
+_FORM_EDIT = re.compile(
+    r"(?i)\b(?:add|put|remove|delete|drop|change|rename|edit|update|move)\b[^.?!\n]{0,60}?"
+    r"\b(?:questions?|fields?|labels?|choices|options|checkbox|dropdown|placeholder|redirect)\b"
+    r"[^.?!\n]{0,40}?\b(?:web\s?)?forms?\b"
+)
+_FORM_LIVE = re.compile(
+    r"(?i)\b(?:publish|unpublish|pause|resume|embed)\s+(?:the|this|that|my|our)"
+    r"(?:\s+[\w'\u2019-]+){0,3}?\s+(?:web\s?)?forms?\b"
 )
 _FORM_LINK = re.compile(r"/crm\?(?:[^\s()\[\]]*&)?form=[^\s&()\[\]]+")
 
@@ -2427,7 +2437,7 @@ PACKS: dict[str, Pack] = {
         slug="crm-forms",
         when="Load to make, change, publish, embed or read a web form that captures leads, or its submissions.",
         rules=_CRM_FORMS_RULES,
-        references=(_FORM_LINK, _FORM_ACT),
+        references=(_FORM_LINK, _FORM_ACT, _FORM_EDIT, _FORM_LIVE),
         words=(
             "web form", "web forms", "webform", "webforms", "website form", "form on my website",
             "form on our website", "form for my website", "form for our website",
@@ -2436,8 +2446,6 @@ PACKS: dict[str, Pack] = {
             "demo form", "demo request form", "enquiry form", "inquiry form", "sign-up form",
             "sign up form", "signup form", "registration form", "feedback form",
             "form submissions", "form leads", "leads from the form", "form builder",
-            "embed a form", "embed the form", "to the form", "to this form", "to my form",
-            "on the form", "on this form", "this form", "my forms", "our forms",
         ),
         delegation_refusal=_CRM_DELEGATION_REFUSED,
         surface="crm-forms",
