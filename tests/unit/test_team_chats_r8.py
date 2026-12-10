@@ -114,19 +114,23 @@ SECRET_TEXT = "the price of the Pune order is 4711"
 SECRET_NAME = "Arun Example"
 SECRET_PHONE = "919812345678"
 
-NOW = datetime.now(UTC).replace(microsecond=0)
-
 
 # ── The messages of the tests ───────────────────────────────────────────────
 
+def _now() -> datetime:
+    """The time, to the second. Each test reads it once, when it runs."""
+    return datetime.now(UTC).replace(microsecond=0)
+
+
 def _message(key: str, *, at: datetime | None = None, **over: Any) -> SourceMessage:
-    return SourceMessage(**{"source_key": key, "sent_at": at or NOW - timedelta(hours=1),
+    return SourceMessage(**{"source_key": key, "sent_at": at or _now() - timedelta(hours=1),
                             "kind": "text", "body": f"text of {key}", **over})
 
 
-def _batch(n: int, prefix: str = "k") -> Iterator[SourceMessage]:
-    """*n* messages, one for each second back from ``NOW``."""
-    return (_message(f"{prefix}{i}", at=NOW - timedelta(seconds=i)) for i in range(n))
+def _batch(n: int, prefix: str = "k", now: datetime | None = None) -> Iterator[SourceMessage]:
+    """*n* messages, one for each second back from *now*."""
+    last = now or _now()
+    return (_message(f"{prefix}{i}", at=last - timedelta(seconds=i)) for i in range(n))
 
 
 def _secret_message(key: str, **over: Any) -> SourceMessage:
@@ -588,7 +592,7 @@ async def test_dw2_the_same_key_of_another_source_or_group_is_another_message(ns
 @_DB_GATE
 async def test_dw2_a_row_holds_what_the_source_gave(ns) -> None:
     made = await _make(ns, "asha")
-    at, iid = NOW - timedelta(days=1), str(uuid.uuid4())
+    at, iid = _now() - timedelta(days=1), str(uuid.uuid4())
     await _add(ns, made.id, [SourceMessage(
         "k1", at, "media", sender_label="Arun", sender_address="+91 98123-45678", body="cap",
         media_name="a.jpg", edited=True, from_bot=True, reply_to_key="k0")], import_id=iid)
@@ -624,7 +628,7 @@ async def test_a_message_that_the_store_cannot_hold_stops_the_import(
     made = await _make(ns, "asha")
     with pytest.raises(IngestError) as exc:
         await _add(ns, made.id, [_message("k1"), SourceMessage(**{
-            "source_key": "k2", "sent_at": NOW, "kind": "text", **bad})])
+            "source_key": "k2", "sent_at": _now(), "kind": "text", **bad})])
     assert exc.value.code == code
     assert _of(ns, made.id)[0] == 0
 
@@ -647,29 +651,31 @@ async def test_a_bad_call_is_a_typed_error(ns, call: dict[str, Any], code: str) 
 _AGES = {"fresh": 1, "in": 29, "out": 31, "ancient": 4000}
 
 
-def _aged() -> list[SourceMessage]:
-    return [_message(k, at=NOW - timedelta(days=d)) for k, d in _AGES.items()]
+def _aged(now: datetime) -> list[SourceMessage]:
+    return [_message(k, at=now - timedelta(days=d)) for k, d in _AGES.items()]
 
 
 @_DB_GATE
 async def test_dw3_a_message_older_than_the_period_is_not_stored(ns) -> None:
     made = await _make(ns, "asha", keep_days=30)
-    got = await _add(ns, made.id, _aged())
+    now = _now()
+    got = await _add(ns, made.id, _aged(now))
     assert _tuple(got) == (4, 2, 0, 2)
     # The dates of the result bound what the store holds.
-    assert (got.first_at, got.last_at) == (NOW - timedelta(days=29), NOW - timedelta(days=1))
+    assert (got.first_sent_at, got.last_sent_at) == (
+        now - timedelta(days=29), now - timedelta(days=1))
     # The same file again: an old message does not come back as added.
-    assert _tuple(await _add(ns, made.id, _aged())) == (4, 0, 2, 2)
+    assert _tuple(await _add(ns, made.id, _aged(now))) == (4, 0, 2, 2)
     # A longer period takes one more.
     async with _as(ns) as db:
         await set_keep_days(db, made.id, 90)
-    assert _tuple(await _add(ns, made.id, _aged())) == (4, 1, 2, 1)
+    assert _tuple(await _add(ns, made.id, _aged(now))) == (4, 1, 2, 1)
 
 
 @_DB_GATE
 async def test_dw3_a_period_with_no_end_stores_all(ns) -> None:
     made = await _make(ns, "asha", keep_days=None)
-    assert _tuple(await _add(ns, made.id, _aged())) == (4, 4, 0, 0)
+    assert _tuple(await _add(ns, made.id, _aged(_now()))) == (4, 4, 0, 0)
 
 
 # ── R8: item 4, one transaction ─────────────────────────────────────────────
@@ -1041,10 +1047,12 @@ async def test_dw9_a_purge_keeps_the_messages_and_forgets_the_member(ns, purge) 
     leaver = f"leaver-{uuid.uuid4().hex[:6]}"
     _person(ns.p, ns.a, leaver)
     made = await _make(ns, "asha", leaver)
+    now = _now()
     for who in (leaver, "asha"):
         async with _as(ns) as db:
             iid = uuid.uuid4()
-            counts = await ingest_messages(db, made.id, "export", _batch(3, who), import_id=iid)
+            counts = await ingest_messages(db, made.id, "export", _batch(3, who, now),
+                                           import_id=iid)
             await record_import(db, made.id, import_id=iid, imported_by=_email(who).upper(),
                                 tz="Asia/Kolkata", counts=counts)
     # The same address made an import in org B.
@@ -1058,9 +1066,10 @@ async def test_dw9_a_purge_keeps_the_messages_and_forgets_the_member(ns, purge) 
 
     assert (deleted["team_chat_readers"], deleted["member_record"]) == (1, 1)
     assert _of(ns, made.id) == (6, 1, 2), "the messages and the imports stay"
-    first, last = NOW - timedelta(seconds=2), NOW
+    first, last = now - timedelta(seconds=2), now
     assert _rows(ns.p, ns.a,
-                 "SELECT imported_by, tz, read, added, skipped, too_old, first_at, last_at "
+                 "SELECT imported_by, tz, read, added, skipped, too_old, first_sent_at, "
+                 "last_sent_at "
                  "FROM team_channel_imports WHERE channel_id = CAST(:c AS uuid) "
                  "ORDER BY imported_by NULLS LAST", c=made.id) == [
         (_email("asha"), "Asia/Kolkata", 3, 3, 0, 0, first, last),

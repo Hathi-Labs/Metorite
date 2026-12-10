@@ -90,7 +90,7 @@ class SourceMessage:
 class IngestCounts:
     """What one call did: ``read`` = ``added`` + ``skipped`` + ``too_old``.
 
-    ``first_at`` and ``last_at`` bound the messages of the call that the store
+    ``first_sent_at`` and ``last_sent_at`` bound the messages of the call that the store
     holds, which are the added ones and the skipped ones.
     """
 
@@ -98,8 +98,8 @@ class IngestCounts:
     added: int
     skipped: int
     too_old: int
-    first_at: datetime | None = None
-    last_at: datetime | None = None
+    first_sent_at: datetime | None = None
+    last_sent_at: datetime | None = None
 
 
 def from_export(message: ParsedMessage) -> SourceMessage:
@@ -153,11 +153,11 @@ SELECT count(*) FROM added
 _RECORD_SQL = f"""
 INSERT INTO team_channel_imports
        (id, organization_id, channel_id, imported_by, tz, read, added, skipped,
-        too_old, first_at, last_at)
+        too_old, first_sent_at, last_sent_at)
 SELECT CAST(:id AS uuid), c.organization_id, c.id, CAST(:by AS text),
        CAST(:tz AS text), CAST(:read AS integer), CAST(:added AS integer),
        CAST(:skipped AS integer), CAST(:too_old AS integer),
-       CAST(:first_at AS timestamptz), CAST(:last_at AS timestamptz)
+       CAST(:first_sent_at AS timestamptz), CAST(:last_sent_at AS timestamptz)
   FROM team_channels c
  WHERE c.id = CAST(:cid AS uuid)
    AND c.organization_id = {_BOUND_ORG}
@@ -217,8 +217,8 @@ class _Tally:
 
     def __init__(self) -> None:
         self.read = self.too_old = self.added = 0
-        self.first_at: datetime | None = None
-        self.last_at: datetime | None = None
+        self.first_sent_at: datetime | None = None
+        self.last_sent_at: datetime | None = None
 
     def kept(self, messages: Iterable[SourceMessage],
              cutoff: datetime | None) -> Iterator[dict[str, Any]]:
@@ -229,17 +229,17 @@ class _Tally:
             if cutoff is not None and at < cutoff:
                 self.too_old += 1
                 continue
-            if self.first_at is None or at < self.first_at:
-                self.first_at = at
-            if self.last_at is None or at > self.last_at:
-                self.last_at = at
+            if self.first_sent_at is None or at < self.first_sent_at:
+                self.first_sent_at = at
+            if self.last_sent_at is None or at > self.last_sent_at:
+                self.last_sent_at = at
             yield row
 
     def counts(self) -> IngestCounts:
         return IngestCounts(
             read=self.read, added=self.added,
             skipped=self.read - self.added - self.too_old,
-            too_old=self.too_old, first_at=self.first_at, last_at=self.last_at)
+            too_old=self.too_old, first_sent_at=self.first_sent_at, last_sent_at=self.last_sent_at)
 
 
 def _failure(exc: SQLAlchemyError) -> str:
@@ -324,8 +324,8 @@ async def record_import(
         row = (await db.execute(text(_RECORD_SQL), {
             "id": iid, "cid": cid, "by": _actor(imported_by), "tz": tz,
             "read": counts.read, "added": counts.added, "skipped": counts.skipped,
-            "too_old": counts.too_old, "first_at": counts.first_at,
-            "last_at": counts.last_at,
+            "too_old": counts.too_old, "first_sent_at": counts.first_sent_at,
+            "last_sent_at": counts.last_sent_at,
         })).first()
     if row is None:
         raise TeamChannelError("no_channel", "the org holds no such active channel")

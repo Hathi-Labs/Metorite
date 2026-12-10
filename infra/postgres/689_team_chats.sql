@@ -223,8 +223,8 @@ CREATE TABLE IF NOT EXISTS team_channel_imports (
     skipped          INTEGER NOT NULL DEFAULT 0,
     too_old          INTEGER NOT NULL DEFAULT 0,
     -- The first and the last message of the file that the store holds.
-    first_at         TIMESTAMPTZ NULL,
-    last_at          TIMESTAMPTZ NULL,
+    first_sent_at    TIMESTAMPTZ NULL,
+    last_sent_at     TIMESTAMPTZ NULL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT team_channel_imports_channel
         FOREIGN KEY (organization_id, channel_id)
