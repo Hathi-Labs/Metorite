@@ -430,7 +430,9 @@ class TestTheTextRoute:
                      mime=mime)
         got = await _text()
         assert (got.kind, got.text, got.chars) == ("unsupported", "", 0)
-        assert got.reason and at.SUPPORTED_SENTENCE in got.reason
+        suffix = filename[filename.rfind("."):] if "." in filename else ""
+        assert got.reason == at.unsupported_sentence(suffix)
+        assert at.SUPPORTED_SENTENCE in got.reason or "Unpack it" in got.reason
         assert h.provider_calls == 0 and h.redis.calls == []
 
     @pytest.mark.parametrize(("filename", "mime", "app"), [
@@ -439,17 +441,30 @@ class TestTheTextRoute:
         ("old.ppt", "application/vnd.ms-powerpoint", "PowerPoint"),
         ("noname", "application/msword", "Word"),
     ], ids=["xls", "doc", "ppt", "doc-by-type"])
-    async def test_an_older_office_file_says_how_to_save_it_and_is_not_fetched(
+    async def test_an_older_office_file_says_how_to_save_it(
         self, monkeypatch, filename, mime, app,
     ) -> None:
         """Attachment formats: the shared sentence of ``LEGACY_OFFICE``."""
         h = _Harness(monkeypatch, filename=filename, payload=at._OLE_MAGIC, mime=mime)
         got = await _text()
         suffix = {"Excel": ".xls", "Word": ".doc", "PowerPoint": ".ppt"}[app]
-        assert got.kind == "unsupported"
+        assert got.kind == "unreadable"
         assert got.reason == at.unsupported_sentence(suffix)
         assert f"older {app} file" in got.reason
-        assert h.provider_calls == 0 and h.redis.calls == []
+        assert h.provider_calls == 1
+
+    @pytest.mark.parametrize(("payload", "kind", "want"), [
+        (b"<html><table><tr><td>Total</td><td>50</td></tr></table></html>", "html", "Total\t50"),
+        (b"Date\tTotal\r\n1 Dec\t50\r\n", "tsv", "Date\tTotal\n1 Dec\t50"),
+    ], ids=["web-page", "rows-of-text"])
+    async def test_a_web_page_that_a_bank_calls_xls_reads(
+        self, monkeypatch, payload, kind, want,
+    ) -> None:
+        """Task 6040. Only the bytes tell it from an older Excel file."""
+        _Harness(monkeypatch, filename="statement.xls", payload=payload,
+                 mime="application/vnd.ms-excel")
+        got = await _text()
+        assert (got.kind, got.text) == (kind, want)
 
     @pytest.mark.parametrize(("filename", "mime", "payload", "kind", "want"), [
         ("notes.rtf", "application/rtf", _RTF_HEAD + b" Total due 50}", "rtf", "Total due 50"),
@@ -1325,7 +1340,7 @@ class TestTheSessionFaultsReachTheHandlers:
         res = _get(handlers_client, route)
         assert res.status_code == status, res.text
         if route == "text":
-            assert res.json()["detail"] == "The mail provider did not give the file."
+            assert res.json()["detail"] == m._FAILED_FETCH
 
 
 # ── 4. The agent tool ───────────────────────────────────────────────────────

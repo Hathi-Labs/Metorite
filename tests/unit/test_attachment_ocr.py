@@ -1738,7 +1738,7 @@ class TestTheSessionFaultsWithOcr:
         h.on_provider = httpx.ConnectError("the provider is down")
         res = _get(handlers_client, "text")
         assert res.status_code == 502, res.text
-        assert res.json()["detail"] == "The mail provider did not give the file."
+        assert res.json()["detail"] == route._FAILED_FETCH
 
 
 def _slow_provider(monkeypatch: pytest.MonkeyPatch, payload: bytes, seconds: float) -> list[int]:

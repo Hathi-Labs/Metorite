@@ -290,7 +290,8 @@ class TestTheKinds:
         (".DOC", "Word", ".docx"),
     ])
     def test_an_older_office_file_gets_the_one_sentence(self, suffix, app, new) -> None:
-        want = f"This is an older {app} file. Save it as {new} and attach it again."
+        want = (f"This is an older {app} file ({suffix.lower()}), and I cannot read it. "
+                f"Open it in {app}, save it as {new}, and attach that file.")
         assert at.unsupported_sentence(suffix) == want
         with pytest.raises(at.AttachmentRefused) as err:
             at.extract_text(at._OLE_MAGIC + bytes(100), suffix)
@@ -299,8 +300,7 @@ class TestTheKinds:
     def test_the_chat_tool_says_the_sentence_for_an_older_file(self, ws) -> None:  # noqa: F811
         _attach(ws, SID_A, "plan.doc", at._OLE_MAGIC)
         out = _read(ws, SID_A, "plan.doc")
-        assert out == ("I cannot read plan.doc. This is an older Word file. Save it as "
-                       ".docx and attach it again.")
+        assert out == f"I could not read plan.doc. {at.unsupported_sentence('.doc')}"
 
 
 # ── 2. It reads ─────────────────────────────────────────────────────────────

@@ -31,6 +31,7 @@ from acb_common.tenant_redis import (
 )
 from acb_skills import attachment_ocr
 from acb_skills.attachment_text import (
+    LEGACY_OFFICE,
     SUPPORTED_SUFFIXES,
     ReaderBusy,
     text_state,
@@ -501,7 +502,8 @@ _DB_LIBRARIES = frozenset({"sqlalchemy", "asyncpg", "psycopg", "psycopg_pool"})
 
 _IMAGE_REASON = (
     "This attachment is an image. I cannot read the text of an image, "
-    "because I have no OCR."
+    "because I have no OCR. Ask the member to type the words that matter, or "
+    "for a PDF with text."
 )
 _EMPTY_REASON = (
     "The mail provider gave no bytes for this attachment. It can be a link "
@@ -510,11 +512,13 @@ _EMPTY_REASON = (
 )
 _NO_TEXT_REASON = (
     "This file holds no text that I can read. A scanned page is an image, "
-    "and I cannot read the text of an image."
+    "and I cannot read the text of an image. Ask the member for a copy with "
+    "text, or to type the words that matter."
 )
 _NO_PAGE_REASON = (
     "I could not read the text of any page of this PDF. The file can be "
-    "damaged, or its pages use a form that I cannot read."
+    "damaged, or its pages use a form that I cannot read. Ask the member to "
+    "print it to a new PDF, or for a text copy."
 )
 _BUSY_REASON = (
     "I am reading another file for you now, and it took too long. "
@@ -551,7 +555,10 @@ class AttachmentTextModel(BaseModel):
 
 
 def _too_large(limit: int) -> str:
-    return f"This file is larger than {limit // (1024 * 1024)} MB, so I did not read it."
+    return (
+        f"This file is larger than {limit // (1024 * 1024)} MB, so I did not read it. "
+        "Attach a smaller file, or a part of it."
+    )
 
 
 def _mime_base(mime: str | None) -> str:
@@ -603,7 +610,9 @@ def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
         if use_ocr:
             return "no_text", attachment_ocr.OTHER_IMAGE_SENTENCE
         return "no_text", _IMAGE_REASON
-    if suffix not in SUPPORTED_SUFFIXES:
+    # An older Office name can be on a file of another kind, such as a web page
+    # that a bank calls ``.xls``. The reader looks at the bytes (task 6040).
+    if suffix not in SUPPORTED_SUFFIXES and suffix not in LEGACY_OFFICE:
         return "unsupported", unsupported_sentence(suffix)
     return None
 
@@ -910,7 +919,9 @@ FETCH_TIMEOUT_S = 30.0
 #: read that waited there answered 504 before the provider was asked.
 MAX_BACKGROUND_FETCHES = 2
 #: The 504 of a fetch that did not end in time, for each path that answers it.
-_SLOW_FETCH = "The mail provider did not give the file in time."
+_SLOW_FETCH = "The mail provider did not give the file in time. Try again in a minute."
+#: The 502 of a fetch that failed.
+_FAILED_FETCH = "The mail provider did not give the file. Try again in a minute."
 #: The longest one fetch may run in total, also after its route answered.
 #: httpx bounds each read of the provider, not the whole download.
 BACKGROUND_FETCH_LIMIT_S = 120.0
@@ -1208,7 +1219,7 @@ async def _fetch_for_text(
             raise
         _log.error("attachment_text.fetch_failed", aid=aid, error=str(exc)[:200])
         raise HTTPException(
-            status_code=502, detail="The mail provider did not give the file.",
+            status_code=502, detail=_FAILED_FETCH,
         ) from None
 
 

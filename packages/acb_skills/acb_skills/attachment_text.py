@@ -29,8 +29,10 @@ The rules, each with a test in ``tests/unit/test_read_attachment.py``,
 * **The font setup of a PDF page has caps** (fix round 2). pypdf builds every
   font entry before the first operator, where the visitor does not run. So
   each resource dictionary that a page can reach holds at most
-  :data:`PDF_MAX_FONTS` entries and :data:`PDF_MAX_FONT_BYTES` of font program
-  bytes (:func:`_check_fonts`).
+  :data:`PDF_MAX_FONTS` entries and :data:`PDF_MAX_FONT_COST` of font data
+  (:func:`_check_fonts`). A page past a cap is not parsed, and the other
+  pages are read. A PDF with no other text raises :class:`FontsRefused`, and
+  OCR may then read its pages (``attachment_tools``).
 * **A Word part is UTF-8 and has no DTD.** Another encoding is refused before
   the parse, and the parser refuses a DTD and an entity declaration at its
   first event, so no entity is ever expanded. The parse keeps no tree, each
@@ -97,6 +99,7 @@ import posixpath
 import re
 import time
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from html import unescape
 from html.parser import HTMLParser
@@ -132,6 +135,7 @@ __all__ = [
     "TEXT_PREVIEW_SUFFIXES",
     "AttachmentRefused",
     "Extracted",
+    "FontsRefused",
     "ReaderBusy",
     "extract_slides",
     "extract_table",
@@ -166,16 +170,20 @@ PDF_STREAM_LIMIT = 1024 * 1024
 PDF_MAX_FORM_INVOCATIONS = 100
 #: Font entries in one resource dictionary: a page, or a form that it enters.
 #: pypdf builds every entry before the first operator, where the deadline hook
-#: does not run (PR #609 fix round 2). Real pages hold 2 to 40 fonts (LaTeX
-#: math about 25, office documents about 10). 64 entries that share one font
-#: with 65,000 widths take 0.95 s (measured 2026-10-04).
-PDF_MAX_FONTS = 64
-#: The font program bytes that pypdf parses for one resource dictionary: the
-#: ToUnicode CMap of each entry, or the Type1 font file of an entry with none.
-#: pypdf parses them again at each entry, with no cache, at about 3 MB/s
-#: (measured: a 285 KB CMap in 0.094 s). So 2 MB bounds the font setup of one
-#: dictionary to under 1 s, and a shared CMap counts once for each entry.
-PDF_MAX_FONT_BYTES = 2 * 1024 * 1024
+#: does not run (PR #609 fix round 2). Task 6040 raised it from 64. The count
+#: of fonts costs little: 256 subset fonts of 200 letters take 0.36 s (measured
+#: 2026-12-11). What a font HOLDS costs the time, and
+#: :data:`PDF_MAX_FONT_COST` bounds that.
+PDF_MAX_FONTS = 256
+#: The cost of the font setup of one resource dictionary, in bytes of a
+#: ToUnicode CMap, which pypdf parses at about 3 MB/s for each entry, with no
+#: cache. So 2 MB bounds the setup to under 1 s. A character that a CMap range
+#: maps costs :data:`_MAPPING_COST` bytes: a range of 40 bytes maps 65,536 of
+#: them, so before task 6040 a page of 64 such fonts took 10 s.
+PDF_MAX_FONT_COST = 2 * 1024 * 1024
+_MAPPING_COST = 5
+#: pypdf refuses a font that maps more characters, or sets more widths.
+_PYPDF_FONT_LIMIT = 100_000
 #: The XObject entries that the font walk of one page looks at.
 _MAX_XOBJECT_WALK = 2_000
 #: A read that the deadline cut inside a form, with less text than this, is
@@ -262,7 +270,8 @@ KIND_NAMES = {
     "eml": "mail",
 }
 #: The older binary Office kinds. No reader takes them: an OLE parser is a
-#: large attack surface, and the app saves each one again in its new kind.
+#: large attack surface, and the app saves each one again in its new kind. A
+#: file of another kind with such a name is read (:func:`_real_kind`).
 #: ``(app, new suffix)``.
 LEGACY_OFFICE = {
     ".doc": ("Word", ".docx"),
@@ -282,8 +291,39 @@ def unsupported_sentence(suffix: str) -> str:
     legacy = LEGACY_OFFICE.get(kind)
     if legacy is not None:
         app, new = legacy
-        return f"This is an older {app} file. Save it as {new} and attach it again."
-    return f"I cannot read a {kind or 'file without a type'} file. {SUPPORTED_SENTENCE}"
+        return (
+            f"This is an older {app} file ({kind}), and I cannot read it. Open it "
+            f"in {app}, save it as {new}, and attach that file."
+        )
+    if kind in _NEXT_STEPS:
+        return _NEXT_STEPS[kind]
+    named = f"a {kind} file" if kind else "a file without a type"
+    return (
+        f"I cannot read {named}. {SUPPORTED_SENTENCE} Save it as one of those "
+        "kinds, and attach that file."
+    )
+
+
+#: The kinds that no "save it as" helps, each with its own next step.
+_NEXT_STEPS = {
+    ".msg": (
+        "This is a mail file of Outlook (.msg), and I cannot read it. Open it in "
+        "Outlook, save it as .html, and attach that file."
+    ),
+    ".zip": (
+        "This is a .zip file, and I do not open one. Unpack it, and attach the "
+        "files that you want me to read."
+    ),
+}
+
+
+def too_large_sentence(size: int) -> str:
+    """The refusal for a file of *size* bytes, over :data:`MAX_FILE_BYTES`."""
+    return (
+        f"This file is {size / 1_048_576:.1f} MB, and I read files of at most "
+        f"{MAX_FILE_BYTES // 1_048_576} MB. Attach a smaller file, or a part of it."
+    )
+
 
 #: The bytes of a Word part that the parser takes between two deadline checks.
 _CHUNK = 64 * 1024
@@ -300,6 +340,14 @@ MAX_DOCX_ELEMENTS = 1_000_000
 
 class AttachmentRefused(ValueError):
     """A file this module will not read. ``str()`` is a sentence for the member."""
+
+
+class FontsRefused(AttachmentRefused):
+    """A PDF whose pages have too many fonts for the text parser (task 6040).
+
+    OCR draws a page in its confined child, and builds no font here. So
+    ``attachment_tools`` gives such a PDF to OCR when OCR is on.
+    """
 
 
 class ReaderBusy(str):
@@ -385,13 +433,12 @@ def extract_text(data: bytes, suffix: str, *, seconds: float | None = None) -> E
     cap, for a file that does not parse and for a parse past the deadline.
     """
     kind = suffix.lower()
+    if kind in LEGACY_OFFICE:
+        kind = _real_kind(data, kind)
     if kind not in SUPPORTED_SUFFIXES:
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(
-            f"This file is {len(data)} bytes, and I read files of at most "
-            f"{MAX_FILE_BYTES} bytes."
-        )
+        raise AttachmentRefused(too_large_sentence(len(data)))
     _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
     got = _dispatch(data, kind, deadline)
@@ -435,10 +482,7 @@ def extract_table(
     if kind not in TABLE_SUFFIXES:
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(
-            f"This file is {len(data)} bytes, and I read files of at most "
-            f"{MAX_FILE_BYTES} bytes."
-        )
+        raise AttachmentRefused(too_large_sentence(len(data)))
     _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
     if kind == ".xlsx":
@@ -526,7 +570,10 @@ def _delimited_table(
             if cells > MAX_XLSX_CELLS:
                 break
     except csv.Error:
-        raise AttachmentRefused("This file is not a readable table.") from None
+        raise AttachmentRefused(
+            "This file is not a readable table. Open it in a spreadsheet app, save "
+            "it as .xlsx, and attach that file."
+        ) from None
     return [grid.table()], stopped
 
 
@@ -564,6 +611,36 @@ _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _BINARY_MAGIC = (_ZIP_MAGIC, _OLE_MAGIC, b"%PDF-", b"\x89PNG", b"\xff\xd8\xff")
 
 
+#: How an HTML file starts, in lower case.
+_HTML_STARTS = (b"<html", b"<!doctype html", b"<head", b"<meta", b"<table", b"<style")
+
+
+def _real_kind(data: bytes, kind: str) -> str:
+    """The kind of a file that has an older Office name.
+
+    A bank or an ERP system exports a web page, or rows of text, and calls it
+    ``.xls``. Word saves an RTF file as ``.doc``. Each of these is a kind that
+    this module reads, so the bytes decide. A real binary file raises
+    :class:`AttachmentRefused` with the sentence of :data:`LEGACY_OFFICE`.
+    """
+    if data.startswith(_ZIP_MAGIC):
+        return LEGACY_OFFICE[kind][1]
+    head = _strip_bom(data[:4096]).lstrip()
+    if head.startswith(b"{\\rtf"):
+        return ".rtf"
+    if head[:64].lower().startswith(_HTML_STARTS):
+        return ".html"
+    if head.startswith(b"<?xml"):
+        return ".xml"
+    if head.startswith(b"%PDF-"):
+        return ".pdf"
+    text = data.startswith((b"\xff\xfe", b"\xfe\xff")) or not any(
+        c < 0x20 and c not in (9, 10, 12, 13) for c in head)
+    if not text or not head:
+        raise AttachmentRefused(unsupported_sentence(kind))
+    return ".tsv" if kind == ".xls" else ".txt"
+
+
 def _strip_bom(data: bytes) -> bytes:
     """*data* without a leading UTF-8 byte order mark."""
     return data[3:] if data.startswith(_UTF8_BOM) else data
@@ -577,7 +654,8 @@ def _wrong_content(kind: str) -> str:
     fmt = _kind_name(kind)
     return (
         f"I could not read this file as {_article(fmt)} {fmt}. Its name ends in "
-        f"{kind}, but its content is a different kind of file."
+        f"{kind}, but its content is a different kind of file. Open it in the app "
+        "that made it, save it again, and attach that file."
     )
 
 
@@ -618,7 +696,10 @@ def _decode(data: bytes) -> str:
     else:
         text = data.decode("utf-8-sig", errors="replace")
     if "\x00" in text:
-        raise AttachmentRefused("This file holds binary data, so it is not a text file.")
+        raise AttachmentRefused(
+            "This file holds binary data, so it is not a text file. Open it in the "
+            "app that made it, save it as PDF or text, and attach that file."
+        )
     return text
 
 
@@ -978,7 +1059,10 @@ def _too_complex(fmt: str) -> str:
 
 
 def _too_large(fmt: str) -> str:
-    return f"This {fmt} is too large once unpacked, so I did not read it."
+    return (
+        f"This {fmt} is too large once unpacked, so I did not read it. Attach a "
+        "smaller file, or a PDF of it."
+    )
 
 
 #: The sentences of a ``.docx``, the same as before EM-T11b.
@@ -2188,10 +2272,7 @@ def extract_slides(
     if kind not in (".pptx", ".odp"):
         raise AttachmentRefused(unsupported_sentence(kind))
     if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(
-            f"This file is {len(data)} bytes, and I read files of at most "
-            f"{MAX_FILE_BYTES} bytes."
-        )
+        raise AttachmentRefused(too_large_sentence(len(data)))
     _check_magic(data, kind)
     deadline = _Deadline(DEADLINE_SECONDS if seconds is None else seconds)
     if kind == ".odp":
@@ -2264,8 +2345,8 @@ def _open_pdf(data: bytes) -> Any:
 
 
 _TOO_MANY_FONTS = (
-    "This PDF has a page with too many fonts, or with too much font data, so "
-    "I did not read it. Ask the member for a text copy."
+    "This PDF has too many fonts, or too much font data, so I did not read it. "
+    "Ask the member to print it to a new PDF, or for a text copy."
 )
 
 
@@ -2277,42 +2358,104 @@ def _resolve(obj: Any) -> Any:
         return None
 
 
-def _font_bytes(font: Any, sizes: dict[int, int]) -> int:
-    """The font program bytes that pypdf parses for one font entry.
+def _range_mappings(stream: Any) -> int:
+    """The characters that the ranges of a ToUnicode CMap map.
 
-    That is the entry's ToUnicode CMap, or for a Type1 font with none, its
-    font file. *sizes* keeps each stream's size by object, so a stream that
-    many entries share decodes once here.
+    It splits the CMap as pypdf does (``prepare_cm``), so no spelling of a
+    range hides from the count.
     """
-    from pypdf.generic import DictionaryObject, StreamObject
+    from pypdf._cmap import prepare_cm
+
+    total, inside = 0, False
+    for line in prepare_cm({"/ToUnicode": stream}).split(b"\n"):  # type: ignore[arg-type]
+        if b"beginbfrange" in line:
+            inside = True
+        elif b"endbfrange" in line:
+            inside = False
+        elif inside:
+            parts = line.split(None, 2)
+            try:
+                count = int(parts[1], 16) - int(parts[0], 16) + 1
+            except (IndexError, ValueError):
+                continue
+            total += min(max(count, 0), _PYPDF_FONT_LIMIT)
+    return total
+
+
+def _width_entries(array: Any) -> int:
+    """The widths that the ``/W`` array of a CID font sets: lists and ranges."""
+    total = at = 0
+    while at + 1 < len(array) and total < _PYPDF_FONT_LIMIT:
+        second = _resolve(array[at + 1])
+        if isinstance(second, list):
+            total += len(second)
+            at += 2
+        elif at + 2 < len(array):
+            total += max(0, int(second) - int(_resolve(array[at])) + 1)
+            at += 3
+        else:
+            break
+    return min(total, _PYPDF_FONT_LIMIT)
+
+
+def _font_cost(font: Any, sizes: dict[int, int]) -> int:
+    """What pypdf pays for the setup of one font entry, in bytes of a CMap.
+
+    That is the entry's ToUnicode CMap with the characters of its ranges, or
+    for a Type1 font with none, its font file. The widths of a CID font and
+    the differences of an encoding count one each. *sizes* keeps the cost of
+    each object, so an object that many entries share is read once here.
+    """
+    from pypdf.generic import ArrayObject, DictionaryObject, StreamObject
 
     if not isinstance(font, DictionaryObject):
         return 0
+
+    def _once(obj: Any, kind: Any, cost: Callable[[Any], int]) -> int:
+        if not isinstance(obj, kind):
+            return 0
+        key = id(obj)
+        if key not in sizes:
+            try:
+                sizes[key] = cost(obj)
+            except Exception:  # pypdf fails this font at once, so it costs nothing
+                sizes[key] = 0
+        return sizes[key]
+
+    def _cmap(stream: Any) -> int:
+        size = len(stream.get_data())
+        if size > PDF_MAX_FONT_COST:
+            return size
+        return size + _MAPPING_COST * _range_mappings(stream)
+
     target = _resolve(font.get("/ToUnicode"))
+    total = _once(target, StreamObject, _cmap)
     if target is None and font.get("/Subtype") == "/Type1":
         descriptor = _resolve(font.get("/FontDescriptor"))
         if isinstance(descriptor, DictionaryObject):
-            target = _resolve(descriptor.get("/FontFile"))
-    if not isinstance(target, StreamObject):
-        return 0
-    key = id(target)
-    if key not in sizes:
-        try:
-            sizes[key] = len(target.get_data())
-        except Exception:  # pypdf fails this font at once, so it costs nothing
-            sizes[key] = 0
-    return sizes[key]
+            total += _once(_resolve(descriptor.get("/FontFile")), StreamObject,
+                           lambda stream: len(stream.get_data()))
+    kids = _resolve(font.get("/DescendantFonts"))
+    for kid in kids[:4] if isinstance(kids, ArrayObject) else []:
+        cid = _resolve(kid)
+        if isinstance(cid, DictionaryObject):
+            total += _once(_resolve(cid.get("/W")), ArrayObject, _width_entries)
+    encoding = _resolve(font.get("/Encoding"))
+    if isinstance(encoding, DictionaryObject):
+        total += _once(_resolve(encoding.get("/Differences")), ArrayObject, len)
+    return total
 
 
 def _check_fonts(page: Any, deadline: _Deadline) -> None:
-    """Refuse a page whose font setup the deadline could not stop in time.
+    """Refuse a page whose font setup the deadline could not stop in time,
+    with :class:`FontsRefused`.
 
     pypdf builds every font entry of a page, and of each form it enters,
     before the first operator, and the deadline hook runs only between
     operators (PR #609 fix round 2). So this walks the page's resources and
     the resources of every form it can reach, and refuses a dictionary with
-    more than :data:`PDF_MAX_FONTS` entries or :data:`PDF_MAX_FONT_BYTES`
-    of font program bytes.
+    more than :data:`PDF_MAX_FONTS` entries or :data:`PDF_MAX_FONT_COST` of
+    font data.
     """
     from pypdf.generic import DictionaryObject, StreamObject
 
@@ -2328,16 +2471,19 @@ def _check_fonts(page: Any, deadline: _Deadline) -> None:
         fonts = _resolve(resources.get("/Font"))
         if isinstance(fonts, DictionaryObject):
             if len(fonts) > PDF_MAX_FONTS:
-                raise AttachmentRefused(_TOO_MANY_FONTS)
-            if sum(_font_bytes(_resolve(fonts[n]), sizes) for n in fonts) > PDF_MAX_FONT_BYTES:
-                raise AttachmentRefused(_TOO_MANY_FONTS)
+                raise FontsRefused(_TOO_MANY_FONTS)
+            cost = 0
+            for name in fonts:
+                cost += _font_cost(_resolve(fonts[name]), sizes)
+                if cost > PDF_MAX_FONT_COST:
+                    raise FontsRefused(_TOO_MANY_FONTS)
         xobjects = _resolve(resources.get("/XObject"))
         if not isinstance(xobjects, DictionaryObject):
             continue
         for name in xobjects:
             walked += 1
             if walked > _MAX_XOBJECT_WALK:
-                raise AttachmentRefused(_TOO_MANY_FONTS)
+                raise FontsRefused(_TOO_MANY_FONTS)
             form = _resolve(xobjects[name])
             if (isinstance(form, StreamObject) and form.get("/Subtype") == "/Form"
                     and id(form) not in seen):
@@ -2377,13 +2523,18 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
     parts: list[str] = []
     chars = 0
     words = 0
+    fonts: FontsRefused | None = None
     try:
         with pypdf.apply_configuration(**_PDF_CONFIG):
             pages = _open_pdf(data).pages
             total = len(pages)
             for index in range(min(total, MAX_PDF_PAGES)):
                 deadline.check()
-                part, count = _page_text(pages, index, deadline)
+                try:
+                    part, count = _page_text(pages, index, deadline)
+                except FontsRefused as exc:  # this page only (task 6040)
+                    fonts = exc
+                    part, count = f"[Page {index + 1}]\n{PAGE_UNREADABLE}", 0
                 parts.append(part)
                 words += count
                 chars += len(part) + 1
@@ -2393,6 +2544,8 @@ def _pdf_text(data: bytes, deadline: _Deadline) -> Extracted:
                     raise AttachmentRefused(_TOO_SLOW)
                 if deadline.fired or chars >= MAX_EXTRACT_CHARS:
                     break
+        if fonts is not None and not words:
+            raise fonts
     except AttachmentRefused:
         raise
     except Exception:  # every parser failure is one clean refusal
