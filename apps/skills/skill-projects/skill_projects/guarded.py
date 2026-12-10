@@ -2664,6 +2664,8 @@ async def answer_decision(decision_id: str, answer_key: str, reply: str = "") ->
     # guillemets), so the route stores what the member read. Only the key reply
     # carries words.
     words = data(reply)[1:-1].strip()
+    if not any(ch.isprintable() and not ch.isspace() for ch in words):
+        words = ""  # invisible characters only are no words
     if words and key != REPLY_KEY:
         return f"reply holds words only for the answer_key {REPLY_KEY}. Nothing was done."
     if key == REPLY_KEY and not words and row.get("source", "person") == "person":

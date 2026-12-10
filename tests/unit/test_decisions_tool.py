@@ -162,7 +162,7 @@ def test_a_reply_with_words_reaches_the_route_as_the_reason(monkeypatch) -> None
     assert "reply: «Yes, the drawing is final.»" in asked[0]["context"]
 
 
-@pytest.mark.parametrize("words", ["", "   ", "\n«»"])
+@pytest.mark.parametrize("words", ["", "   ", "\n«»", "\u200b\u200b", "\u2060 \ufeff"])
 def test_a_reply_with_no_words_is_refused_before_any_card(monkeypatch, words) -> None:
     calls = _gateway(monkeypatch)
     asked = approve(monkeypatch)
