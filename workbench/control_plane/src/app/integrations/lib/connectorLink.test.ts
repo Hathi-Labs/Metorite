@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { detailRows, disconnectCopy, panelPlan } from "./connections";
 import { isLinkRow, linkStateLine } from "./connectorLink";
+import { programName } from "./connectorPairing";
 import { row } from "./testRows";
 
 const NOW = Date.parse("2026-12-02T12:00:00Z");
@@ -24,7 +25,7 @@ describe("a link row", () => {
   });
   it("waits for the customer when it needs reconnect", () => {
     const line = linkStateLine(link({ status: "needs_reconnect" }), NOW);
-    expect(line).toBe("Waiting for this machine. The customer confirms there.");
+    expect(line).toBe("Waiting for this computer. The customer confirms there.");
   });
   it("still waits inside the 10 minutes", () => {
     const r = link({
@@ -35,7 +36,7 @@ describe("a link row", () => {
   });
   it("does not use last_sync_at for the pair-again rule", () => {
     const r = link({ status: "needs_reconnect", last_sync_at: "2026-12-02T11:00:00Z" });
-    expect(linkStateLine(r, NOW)).toBe("Waiting for this machine. The customer confirms there.");
+    expect(linkStateLine(r, NOW)).toBe("Waiting for this computer. The customer confirms there.");
   });
   it("names the machine when the row carries it", () => {
     const r = link({ status: "needs_reconnect", detail: { name: "t", transport: "link", machine: "OFFICE-PC" } });
@@ -91,7 +92,7 @@ describe("a link row", () => {
       last_sync_at: "2026-12-02T11:48:00Z",
       detail: { name: "t", transport: "link", machine: "OFFICE-PC" },
     });
-    expect(linkStateLine(r, NOW)).toBe("The program on OFFICE-PC has not called for 12 minutes.");
+    expect(linkStateLine(r, NOW)).toBe(`The ${programName()} on OFFICE-PC has not called for 12 minutes.`);
   });
   it("draws nothing for a row that is not a link row", () => {
     expect(linkStateLine(row(), NOW)).toBeNull();

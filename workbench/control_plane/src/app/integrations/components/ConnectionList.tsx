@@ -17,7 +17,8 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import { statusAccent } from "@/lib/statusAccent";
 
 import { ASK_ADMIN_LINE, RECONNECT_LABEL, reconnectOffer } from "../lib/apiConnect";
-import { linkStateLine } from "../lib/connectorLink";
+import { isLinkRow, linkStateLine } from "../lib/connectorLink";
+import { programName } from "../lib/connectorPairing";
 import {
   APP_LABEL,
   STATUS_COLOR,
@@ -50,6 +51,11 @@ const KIND_ICON: Record<ConnectionKind, string> = {
  * connected MCP row (`mcpTestState`). "untested" and "failed" replace
  * "Connected", in the same chip, with a colour of the one vocabulary.
  */
+/** The first word of a row subtitle. A computer that the program links reads as the program, not as "MCP" (LCJ-2c, task 5869). */
+export function subtitleProvider(row: Connection): string {
+  return isLinkRow(row) ? programName() : providerLabel(row.provider);
+}
+
 export function ConnectionState({
   status,
   test = null,
@@ -158,7 +164,7 @@ export default function ConnectionList({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-foreground">{rowLabel(row)}</span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {providerLabel(row.provider)} · {APP_LABEL[row.owning_app]} · {scopeLabel(row)}
+                    {subtitleProvider(row)} · {APP_LABEL[row.owning_app]} · {scopeLabel(row)}
                   </span>
                   {actsAs ? (
                     <span className="block truncate text-xs text-muted-foreground" data-acts-as="">
