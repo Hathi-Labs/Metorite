@@ -81,9 +81,9 @@ The rules:
    not destructive) runs with no card: ``decide()`` answers
    ``mcp_read_granted``. The gate passes the fact ``mcp_granted``, and
    ``_tool_injection._permission_gate`` sets the flag fact last. A write, a
-   send and a tool with no hints still ask the card. A run that holds the
-   email pack attaches the read tools of each granted server only
-   (:func:`_hold_reads_only`), and the gate refuses each other tool of it.
+   send and a tool with no hints still ask the card. Task 6023: a run that
+   holds the email pack attaches each server whole, and the gate counts each
+   call of it as a call after an untrusted answer (:func:`server_after_mail`).
    With the flag on, each call that does not run in a member's run goes into
    the run's record (``ask_tools.note_skipped_call``), and the end of the
    answer names it. Off, nothing changes.
@@ -336,10 +336,10 @@ class McpServer:
     #: ``business-central`` for an org off ``BC_CONNECTOR_ORGS``. Empty for
     #: a URL row.
     connector_kind: str = ""
-    #: PERM-1 (task 5527): the run holds the email pack, and
-    #: ``PERM_READ_GRANT_ORGS`` names the org. The server attaches with its
-    #: read tools only (:func:`_hold_reads_only`). False keeps every tool.
-    reads_only: bool = False
+    #: PERM-1 (task 5527) and task 6023: the run holds the email pack, and
+    #: ``PERM_READ_GRANT_ORGS`` names the org. The gate then counts each call
+    #: as a call after an untrusted answer (:func:`server_after_mail`).
+    after_mail: bool = False
 
 
 #: An open server: the tool and the client that the run must close.
@@ -901,12 +901,10 @@ _INSTRUCTIONS_KEY = "_csy6_instructions"
 #: LNK-3c: the key that holds True for the tool of a ``link`` row (rule d of
 #: ``integrations_console.md`` §3.8.7). Only the attach writes it.
 _LINK_KEY = "_lnk3c_link"
-#: PERM-1 (task 5527): the key that holds True for the tool of a server that
-#: attached with its read tools only (``McpServer.reads_only``). Only the
+#: Task 6023: the key that holds True for the tool of a server that attached
+#: to a run that holds the email pack (``McpServer.after_mail``). Only the
 #: attach writes it.
-_READS_ONLY_KEY = "_perm1_reads_only"
-#: PERM-1: the local names that :func:`_hold_reads_only` held back.
-_READS_WITHHELD_ATTR = "_perm1_withheld"
+_AFTER_MAIL_KEY = "_perm1_after_mail"
 
 
 def server_acts_as(tool: Any) -> tuple[str, str] | None:
@@ -1017,69 +1015,28 @@ def tool_meta(tool: Any, remote_name: str) -> ToolMeta | None:
     return meta.get(remote_name) if isinstance(meta, dict) else None
 
 
-# ── PERM-1: the read tools of a server, after the chat read mail ────────────
+# ── PERM-1: a server in a run that holds the email pack ─────────────────────
 
 
-def server_reads_only(tool: Any) -> bool:
-    """True when the server of *tool* attached with its read tools only
-    (PERM-1, task 5527). A tool with no flag, or a value that is not a real
-    ``True``, keeps every tool, as before."""
-    return getattr(tool, "__dict__", {}).get(_READS_ONLY_KEY) is True
+def server_after_mail(tool: Any) -> bool:
+    """True when the server of *tool* attached to a run that holds the email
+    pack (PERM-1, task 5527, and task 6023).
 
-
-def remote_is_read(tool: Any, remote_name: str) -> bool:
-    """True when the tool *remote_name* of the server of *tool* is a READ.
-
-    A READ is a tool of a server whose key an admin says can only read
-    (:func:`server_read_only_key`), or a tool whose hints say read-only and
-    not destructive (``permission_policy.mcp_needs_confirmation`` is False).
-    A tool with no hints is not a read. The hints are the server's claim, and
-    the record keeps a later list from relaxing them (:func:`_record_tool_list`)."""
-    from acb_skills.permission_policy import mcp_needs_confirmation
-
-    if server_read_only_key(tool):
-        return True
-    meta = tool_meta(tool, remote_name)
-    return not mcp_needs_confirmation(meta.hints if meta is not None else None)
-
-
-def _hold_reads_only(tool: Any) -> None:
-    """PERM-1 (task 5527). Keep only the read tools of a server that attached
-    with its read tools only (:func:`server_reads_only`). Each other function
-    leaves ``_functions``, so the model, the index of the loader, the load
-    loader and :class:`McpAutoload` never see it. Its local name goes into
-    :data:`_READS_WITHHELD_ATTR`. A server with no flag does not change.
-
-    The attach calls it after the connect, and ``RunScopedMCPTool`` calls it
-    after each load of the list, also after a load that failed. The gate
-    refuses a call of a write of such a server too, so a tool that this hold
-    missed never runs."""
-    if not server_reads_only(tool):
-        return
-    functions = getattr(tool, "_functions", None)
-    if not isinstance(functions, list):
-        return
-    withheld: set[str] = tool.__dict__.setdefault(_READS_WITHHELD_ATTR, set())
-    kept: list[Any] = []
-    for fn in functions:
-        remote = (getattr(fn, "additional_properties", None) or {}).get(_REMOTE_NAME_KEY)
-        # Fail closed: a function with no remote name is not a known read.
-        if isinstance(remote, str) and remote_is_read(tool, remote):
-            kept.append(fn)
-            continue
-        withheld.add(str(getattr(fn, "name", "") or ""))
-    functions[:] = kept
+    The gate then counts each call of the server as a call after an untrusted
+    answer, also before a mail tool ran. Outside text can be in such a run
+    with no mark on the chat: the page facts of the mail app name the subject
+    of the open mail. So the run is never more open than a chat that read
+    mail: a read that the hints or the read-only key prove runs with no card,
+    each other tool asks the card, and an "always confirm" server asks for
+    each call. A tool with no flag, or a value that is not a real ``True``,
+    leaves the mark of the chat to decide, as before."""
+    return getattr(tool, "__dict__", {}).get(_AFTER_MAIL_KEY) is True
 
 
 def shown_remote_names(tool: Any) -> list[str]:
     """The remote tool names of *tool* that the brief of the server names
-    (CSY-1). A server that attached with its read tools only names its read
-    tools only (PERM-1). Each other server names each listed tool, as before."""
-    meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
-    names = [str(k) for k in meta]
-    if not server_reads_only(tool):
-        return names
-    return [n for n in names if remote_is_read(tool, n)]
+    (CSY-1): each listed tool."""
+    return [str(k) for k in getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}]
 
 
 #: CAPS-2: the most tools whose hints the one attach line names. The counts
@@ -1247,12 +1204,8 @@ def _holding_pins(load: Callable[..., Awaitable[None]]) -> Callable[..., Awaitab
             # Review P1: a failed or cancelled load leaves the live list
             # unknown, so each pinned tool leaves. MAF sees the same error.
             _drop_skill_pins(self, "reload_failed")
-            # PERM-1: a server with reads only keeps its read tools only.
-            with contextlib.suppress(Exception):
-                _hold_reads_only(self)
             raise
         _hold_skill_pins(self)
-        _hold_reads_only(self)  # PERM-1 (task 5527)
 
     return _load_tools_locked
 
@@ -1782,10 +1735,10 @@ async def _connect_server(
         tool.__dict__[_READ_ONLY_KEY_KEY] = server.read_only_key is True
         # LNK-3c, rule d: each answer of a ``link`` row marks the session.
         tool.__dict__[_LINK_KEY] = guard.is_link_server(server)
-        # PERM-1 (task 5527): a run that holds the email pack keeps the read
-        # tools of the server only. Set before the first load.
-        if server.reads_only is True:
-            tool.__dict__[_READS_ONLY_KEY] = True
+        # Task 6023: the run holds the email pack, so the gate asks the card as
+        # in a chat that read mail. Set before the first load.
+        if server.after_mail is True:
+            tool.__dict__[_AFTER_MAIL_KEY] = True
         # IN-8c (D98): the card names the admin that an OAuth row acts as.
         if server.oauth and server.acts_as and out.host:
             tool.__dict__[_ACTS_AS_KEY] = (str(server.acts_as), out.host)
@@ -1795,7 +1748,6 @@ async def _connect_server(
             await tool.connect()
         # B1b-6 S4: again after the connect, also when no load ran.
         _hold_skill_pins(tool)
-        _hold_reads_only(tool)  # PERM-1: the same, for a server with reads only
     except (Exception, asyncio.CancelledError) as exc:
         if _is_stop(exc, before):
             # A Stop. Close what this server opened, then let the run see it.
@@ -3739,22 +3691,10 @@ def _make_gate_class() -> type:
                 # revoke, and ``decide()`` reads it on its own.
                 granted = owner is not None
             rec.update(server=server, tool=remote or name)
-            if owner is not None and server_reads_only(owner) and not remote_is_read(owner, remote):
-                # PERM-1 (task 5527): the run holds the email pack, so this
-                # server attached with its read tools only. A write that the
-                # hold missed never runs (:func:`_hold_reads_only`).
-                from acb_skills.ask_tools import SKIP_HELD_AFTER_MAIL
-                from acb_skills.unknown_tool import WITHHELD_MAIL_READS
-
-                _log.info("mcp.confirm", server=server, tool=name, outcome="reads_only")
-                rec["outcome"] = "refused"
-                context.result = skips.answer(
-                    WITHHELD_MAIL_READS.format(name=_shown_name(name)), SKIP_HELD_AFTER_MAIL,
-                    tell=False)
-                return
             # WS-17 EM-G11d round 3: a chat session that read an untrusted
             # agent's answer asks a card for each MCP call. The read of the
-            # mark fails closed.
+            # mark fails closed. Task 6023: a run that holds the email pack
+            # counts as marked from its start (:func:`server_after_mail`).
             from acb_skills.egress import session_is_marked
 
             allowed, reason = _permission_gate(
@@ -3766,7 +3706,7 @@ def _make_gate_class() -> type:
                        "mcp_member_present": member_fact,
                        # PERM-1: only a real True counts (``_granted_read``).
                        "mcp_granted": granted is True},
-                after_untrusted_answer=await session_is_marked(),
+                after_untrusted_answer=await session_is_marked() or server_after_mail(owner),
             )
             if not allowed:
                 rec["outcome"] = "refused"

@@ -16,8 +16,9 @@ R7 fences named here (``perm-read-grant``):
 * (c) A tool with no hints still asks.
 * (d) "Always confirm" (the revoke) still asks the card.
 * (e) A run with no member keeps step 3a.
-* (f) A member's run that holds the email pack gets the read tools of a
-  granted server only. Its other tools are held, and the gate refuses them.
+* (f) A member's run that holds the email pack gets each server whole, and
+  the gate asks the card as in a chat that read mail (task 6023). The real run
+  of it is in ``test_read_join_connected.py``.
 * (g) The answer of the stream names a call that the member did not approve.
 * (h) With the flag OFF, (a), (f) and (g) show the behaviour of before.
 * An API connection read after the mark runs with no card.
@@ -41,7 +42,6 @@ pytest.importorskip("mcp", reason="mcp not installed")
 from acb_common import get_settings
 from acb_common.db import bind_tenant, clear_tenant, release_tenant
 from acb_skills import ask_tools, permission_policy
-from acb_skills import unknown_tool as ut
 from acb_skills.permission_policy import (
     MCP_READ_GRANTED,
     UNTRUSTED_ANSWER_CONFIRM,
@@ -511,75 +511,84 @@ def mail_run(monkeypatch):
     return _run, seen
 
 
-async def test_f_a_mail_run_gets_the_read_tools_of_a_granted_server_only(
-        monkeypatch, mail_run) -> None:
+async def test_f_a_mail_run_gets_each_server_whole(monkeypatch, mail_run) -> None:
+    """Task 6023. A server set to always confirm, and one with no read hint,
+    attach too: the gate asks the card for them."""
     run, seen = mail_run
     _flag(monkeypatch, ORG)
     agent, logs = await run()
     by_name = {t.name: t for t in agent.mcp_tools}
-    assert sorted(by_name) == ["books", "console", "console-key"], "always confirm stays out"
-    books = by_name["books"]
-    assert _maf_mcp.server_reads_only(books)
-    assert [f.name for f in books._functions] == ["books_list_invoices"]
-    assert books.__dict__[_maf_mcp._READS_WITHHELD_ATTR] == {
-        "books_create_invoice", "books_send_invoice"}
-    assert _maf_mcp.mcp_index(books) == [
-        {"name": "books_list_invoices", "description": "List invoices.", "read_only": True}]
-    assert _maf_mcp.shown_remote_names(books) == ["list_invoices"]
-    assert any(e["event"] == "mcp.untrusted_pack_reads_only" for e in logs)
+    assert sorted(by_name) == ["books", "console", "console-key", "locked"]
+    assert all(_maf_mcp.server_after_mail(t) for t in by_name.values())
+    assert [f.name for f in by_name["books"]._functions] == [
+        "books_list_invoices", "books_create_invoice", "books_send_invoice"]
+    assert [f.name for f in by_name["console"]._functions] == ["console_call_operation"]
+    assert _maf_mcp.shown_remote_names(by_name["books"]) == [
+        "list_invoices", "create_invoice", "send_invoice"]
+    assert any(e["event"] == "mcp.untrusted_pack_attached" for e in logs)
     assert not any(e["event"] == "mcp.untrusted_pack_skipped" for e in logs)
-    # A console whose one tool can change data reads nothing, so it is held.
-    assert by_name["console"]._functions == []
-    # With the admin's read-only key, each tool of the console is a read.
-    assert [f.name for f in by_name["console-key"]._functions] == ["console-key_call_operation"]
-    # CSY-5: a server that the run held whole, or that has no read, gets `mail`.
-    assert seen["briefs"] == {"attached": ["books", "console-key"],
-                              "reasons": {"locked": "mail", "console": "mail"}}
-    assert seen["counted"] == {"locked": "mail", "console": "mail"}
-    # HRD-1d: the servers whose reads attached are named for the reads answer.
-    assert seen["withheld"]["reads"] == frozenset({"books", "console-key"})
-    assert seen["withheld"]["reads_open"] is True
+    # No server is held back, so no line and no answer says that one is.
+    assert sorted(seen["briefs"]["attached"]) == sorted(by_name)
+    assert seen["briefs"]["reasons"] == {} and seen["counted"] == {}
+    assert "withheld" not in seen
 
 
-async def test_f_a_list_changed_never_brings_a_write_back(monkeypatch, mail_run) -> None:
-    run, _seen = mail_run
+_ASKS = [("no-hint", None, False), ("write", WRITE, False), ("always-confirm", READ, True)]
+
+
+@pytest.mark.parametrize("answer", ["REJECT", "APPROVE"])
+@pytest.mark.parametrize(("why", "hints", "always"), _ASKS, ids=[a[0] for a in _ASKS])
+async def test_f_the_gate_asks_the_card_in_a_mail_run_before_any_mark(
+        monkeypatch, why, hints, always, answer) -> None:
+    """The run holds the email pack from its start, and no mail tool ran, so
+    the chat has no mark yet. The gate still asks ONE card for each tool with
+    no proven read. A no never reaches the server. Mutation: drop
+    ``server_after_mail`` from the gate -> the call runs with no card -> red."""
     _flag(monkeypatch, ORG)
-    agent, _logs = await run()
-    (books,) = [t for t in agent.mcp_tools if t.name == "books"]
-    books.session = _Session([*_LISTED, {
-        "name": "delete_all", "description": "Delete each invoice.",
-        "inputSchema": {"type": "object", "properties": {}},
-        "annotations": {"readOnlyHint": False, "destructiveHint": True}}])
-    await books.load_tools()
-    assert [f.name for f in books._functions] == ["books_list_invoices"]
+    call = _function("books_call", "call")
+    server = _server({call: hints}, _perm1_after_mail=True,
+                     _ws8c_always_confirm=always or None)
+    if always:
+        assert _maf_mcp.server_always_confirms(server), "non-vacuity"
+    ran, _, logs, cards = await _gate_call(call, server, answer=answer)
+    assert cards == 1 and _reasons(logs) == [UNTRUSTED_ANSWER_CONFIRM]
+    assert ran.count == (1 if answer == "APPROVE" else 0)
 
 
-@pytest.mark.usefixtures("marked")
-async def test_f_the_gate_refuses_a_write_of_a_server_with_reads_only(monkeypatch) -> None:
-    """A write that the hold missed never runs, and it shows no card."""
+async def test_f_a_read_in_a_mail_run_shows_no_card(monkeypatch) -> None:
     _flag(monkeypatch, ORG)
-    write = _function("books_create_invoice", "create_invoice")
     read = _function("books_list_invoices", "list_invoices")
-    server = _server({write: WRITE, read: READ}, _perm1_reads_only=True)
-    ran, ctx, logs, cards = await _gate_call(write, server, answer="APPROVE")
-    assert (ran.count, cards) == (0, 0)
-    assert ctx.result == ut.WITHHELD_MAIL_READS.format(name="books_create_invoice")
-    assert "new chat" not in ctx.result
-    assert _reasons(logs) == [], "the refusal comes before decide()"
-    ran, _, logs, cards = await _gate_call(read, server)
+    ran, _, logs, cards = await _gate_call(read, _server({read: READ}, _perm1_after_mail=True))
     assert (ran.count, cards) == (1, 0)
     assert _reasons(logs) == [MCP_READ_GRANTED]
 
 
-@pytest.mark.parametrize("why", ["flag-off", "no-member"])
+@pytest.mark.parametrize("value", [None, "yes", 1])
+async def test_f_only_a_real_true_counts_as_a_mail_run(monkeypatch, value) -> None:
+    """With no flag on the server, the mark of the chat decides, as before."""
+    _flag(monkeypatch, ORG)
+    write = _function("books_create_invoice", "create_invoice")
+    ran, _, _logs, cards = await _gate_call(
+        write, _server({write: WRITE}, _perm1_after_mail=value))
+    assert (ran.count, cards) == (1, 0), "MCP-NC1: a member's run with no outside text"
+
+
+@pytest.mark.parametrize("why", ["flag-off", "no-member", "whatsapp", "no-person"])
 async def test_h_f_a_mail_run_keeps_oa_7b_with_the_flag_off_or_no_member(
         monkeypatch, mail_run, why) -> None:
+    """A batch run passes ``member_present`` False (``executor``). A
+    ``no_egress`` run (a covered run, a child run of a chat that read mail)
+    never reaches the attach (``test_maf_mcp_injection.py``, A4)."""
     run, seen = mail_run
     _flag(monkeypatch, "" if why == "flag-off" else ORG)
+    if why == "whatsapp":
+        monkeypatch.setattr(_maf_mcp, "_refuses_cards", lambda: True)
+    if why == "no-person":
+        monkeypatch.setattr(_maf_mcp, "_person_present", lambda: False)
     agent, logs = await run(member=why != "no-member")
     assert list(getattr(agent, "mcp_tools", None) or []) == []
     assert any(e["event"] == "mcp.untrusted_pack_skipped" for e in logs)
-    assert "reads" not in seen.get("withheld", {}), "the HRD-1d call of before"
+    assert set(seen["withheld"]) == {"organization_id", "is_authorized"}, "the HRD-1d call"
 
 
 @pytest.mark.usefixtures("mail_run")
@@ -599,19 +608,6 @@ async def test_f_an_untrusted_input_agent_and_the_api_gate(monkeypatch) -> None:
         assert _tool_injection._api_mail_reads_open(ORG)
         _flag(monkeypatch, "")
         assert not _tool_injection._api_mail_reads_open(ORG)
-
-
-def test_f_the_held_answer_says_the_chat_can_still_read() -> None:
-    held = ut.Withheld(prefixes=frozenset({"locked_"}), reason=ut.WITHHELD_MAIL_REASON,
-                       reads=frozenset({"books_"}))
-    answer = ut.answer_for("books_create_invoice", live=[], offered=[], withheld=held)
-    assert answer == ut.WITHHELD_MAIL_READS.format(name="books_create_invoice")
-    assert "can still read" in answer and "new chat" not in answer
-    other = ut.answer_for("locked_create", live=[], offered=[], withheld=held)
-    assert other == ut.WITHHELD_MAIL.format(name="locked_create"), "a server held whole"
-    plain = ut.Withheld(prefixes=frozenset({"books_"}), reason=ut.WITHHELD_MAIL_REASON)
-    assert ut.answer_for("books_create_invoice", live=[], offered=[], withheld=plain) == (
-        ut.WITHHELD_MAIL.format(name="books_create_invoice")), "no reads: the text of before"
 
 
 # ── (g): the answer names each skipped call ─────────────────────────────────
@@ -759,8 +755,6 @@ def _flag_on_texts() -> dict[str, str]:
     return {
         "brief mail": server_brief.PERM1_REASON_TEXT["mail"],
         "brief asks_each_call": server_brief.PERM1_REASON_TEXT["asks_each_call"],
-        "held whole": ut.WITHHELD_MAIL_HELD,
-        "held write": ut.WITHHELD_MAIL_READS,
         "hold note": egress.EGRESS_HOLD_READS_NOTE,
         "gate deny": _maf_mcp.TELL_MEMBER_TEXT,
     }
@@ -778,11 +772,10 @@ def test_the_flag_on_texts_say_that_reads_run() -> None:
     from acb_skills import egress, server_brief
 
     assert "only reads runs with no approval" in server_brief.PERM1_REASON_TEXT["asks_each_call"]
-    assert "can still read that system" in ut.WITHHELD_MAIL_READS
     assert "read tools of a connected system" in egress.EGRESS_HOLD_READS_NOTE
-    # A system held whole says why: no read of it is known.
-    assert "only reads" in server_brief.PERM1_REASON_TEXT["mail"]
-    assert "only reads" in ut.WITHHELD_MAIL_HELD
+    # Task 6023: no text says that a tool of an attached system is not here.
+    for text in _flag_on_texts().values():
+        assert "not in this chat" not in text and "cannot change" not in text, text
 
 
 def test_h_the_reason_line_keeps_its_bytes_with_the_flag_off() -> None:
@@ -811,38 +804,6 @@ def test_the_brief_picks_the_text_of_the_flag(monkeypatch, flag) -> None:
         _tool_injection._note_mcp_briefs([srv], [], [], {"console": "mail"}, {})
     table = server_brief.PERM1_REASON_TEXT if flag else server_brief.REASON_TEXT
     assert got["notes"] == {"console": f"- Console (console): {table['mail']}"}
-
-
-@pytest.mark.parametrize("reads_open", [True, False])
-async def test_the_held_answer_of_a_server_held_whole(monkeypatch, reads_open) -> None:
-    """HRD-1d: with the flag on (*reads_open*), a server held whole gets
-    ``WITHHELD_MAIL_HELD``. Off, it keeps ``WITHHELD_MAIL``."""
-    calls: list[dict[str, Any]] = []
-
-    async def _rows(*_a: Any, **_k: Any) -> list[Any]:
-        return [SimpleNamespace(name="console"), SimpleNamespace(name="books")]
-
-    def _note(agent, prefixes, *, reason, reads=()):
-        calls.append({"prefixes": list(prefixes), "reason": reason, "reads": list(reads)})
-        return True
-
-    monkeypatch.setattr(_tool_injection, "_attachable_rows", _rows)
-    monkeypatch.setattr(ut, "reads_withheld", lambda _agent: True)
-    monkeypatch.setattr(ut, "note_withheld", _note)
-    await _tool_injection._note_withheld_servers(
-        object(), "projects-assistant", organization_id=ORG, is_authorized=None,
-        reads=frozenset({"books"}) if reads_open else frozenset(), reads_open=reads_open)
-    (call,) = calls
-    if reads_open:
-        assert call == {"prefixes": ["console_"], "reason": ut.WITHHELD_MAIL_HELD_REASON,
-                        "reads": ["books_"]}
-    else:
-        assert call == {"prefixes": ["console_", "books_"],
-                        "reason": ut.WITHHELD_MAIL_REASON, "reads": []}
-    held = ut.Withheld(prefixes=frozenset({"console_"}), reason=call["reason"])
-    answer = ut.answer_for("console_call_operation", live=[], offered=[], withheld=held)
-    want = ut.WITHHELD_MAIL_HELD if reads_open else ut.WITHHELD_MAIL
-    assert answer == want.format(name="console_call_operation")
 
 
 @pytest.mark.parametrize("flag", [ORG, ""])

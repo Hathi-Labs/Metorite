@@ -1711,10 +1711,13 @@ def _in_pack_call(ctx: Mapping[str, Any] | None = None) -> bool:
 #: that each path out of Metorite is off. A read of a granted connected system
 #: now runs in that chat, so without this line the model told the member that
 #: the system was off, and to open a new chat (the owner, 2026-12-07).
+#: Task 6023: such a run holds the write tools of the system too, each behind
+#: the card, so the last sentence says that.
 EGRESS_HOLD_READS_NOTE = (
     "The read tools of a connected system that you hold still work in this "
     "chat. Use them when the member asks for data from that system. A tool "
-    "that can change or send data through that system is not in this chat."
+    "of that system that can change or send data, if you hold one, asks the "
+    "member's approval first."
 )
 
 
