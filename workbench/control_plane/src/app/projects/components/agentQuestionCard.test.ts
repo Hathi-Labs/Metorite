@@ -235,7 +235,7 @@ describe("one component, no copy", () => {
   });
 
   it("the run panel reads can_answer off the run, and reads an absent flag as true", () => {
-    expect(panel).toContain("run.can_answer !== false");
+    expect(panel).toContain("live.can_answer !== false");
   });
 
   it("a failed send resets the exit gate and never remounts the card", () => {

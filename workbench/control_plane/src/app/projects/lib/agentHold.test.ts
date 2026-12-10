@@ -131,8 +131,8 @@ describe("the words", () => {
   it("say what a release keeps and what it allows", () => {
     const text = releaseBody("Claude Code");
     expect(text).toContain("Claude Code gives this task up");
-    expect(text).toContain("The assignees stay. The task moves to its lane");
-    expect(text).toContain("Another AI session can then claim it");
+    expect(text).toContain("The assignees stay. The task moves back to To Do");
+    expect(text).toContain("Another agent can then take it");
     expect(RELEASE_COPY.confirm).toBe("Release task");
     expect(STALE_HOLD_TEXT).toBe("stale");
   });
@@ -146,7 +146,7 @@ describe("AgentRunPanel", () => {
 
   it("draws the held-by line, the stale word and a Release behind a confirm", () => {
     expect(source).toContain("data-agent-held-by");
-    expect(source).toContain("heldByLine(run, personLabels)");
+    expect(source).toContain("heldByLine(live, personLabels)");
     expect(source).toContain("runHolderFree(run)");
     expect(source).not.toContain("run.lease_expired");
     expect(source).toContain("STALE_HOLD_TEXT");
