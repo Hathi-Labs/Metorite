@@ -5562,6 +5562,23 @@ _SESSIONS_SQL = (
 )
 
 
+def _state_clauses(clauses: list[str], params: dict[str, Any], status: str | None,
+                   needs_agent: bool, sessions: bool) -> None:
+    """Add the clauses of :func:`list_my_agent_runs` that read the state of a
+    run, and their binds."""
+    if status == "stale":
+        # `stale` is never stored (§12.1). It is the derived state.
+        clauses.append(f"({AGENT_RUN_STATE_SQL}) = 'stale'")
+    elif status is not None:
+        clauses.append("r.status = :status")
+        params["status"] = status
+    if needs_agent:
+        clauses.append(_NEEDS_AGENT_SQL)
+    if sessions:
+        clauses.append(_SESSIONS_SQL)
+        params["open_runs"] = list(AGENT_RUN_OPEN_STATUSES)
+
+
 @router.get("/agent-runs", dependencies=_ENABLED)
 async def list_my_agent_runs(
     status: str | None = None,
@@ -5623,17 +5640,7 @@ async def list_my_agent_runs(
             # runs". The visibility clause above stays.
             clauses[0], binds = _waiting_on_clause(user, won)
             params.update(binds)
-        if status == "stale":
-            # `stale` is never stored (§12.1). It is the derived state.
-            clauses.append(f"({AGENT_RUN_STATE_SQL}) = 'stale'")
-        elif status is not None:
-            clauses.append("r.status = :status")
-            params["status"] = status
-        if needs_agent:
-            clauses.append(_NEEDS_AGENT_SQL)
-        if sessions:
-            clauses.append(_SESSIONS_SQL)
-            params["open_runs"] = list(AGENT_RUN_OPEN_STATUSES)
+        _state_clauses(clauses, params, status, needs_agent, sessions)
         if task_id:
             clauses.append("r.task_id = CAST(:tid AS uuid)")
             params["tid"] = _parse_uuid(task_id, "Task")

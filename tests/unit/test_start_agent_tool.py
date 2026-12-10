@@ -869,7 +869,9 @@ def test_no_remembered_yes_covers_a_start(monkeypatch, tool: str) -> None:
     _run(CALLS[tool]())
     _run(CALLS[tool]())
     assert len(acts) == 2 and all(acts), "the act reads, so this test proves something"
-    assert acts[0].digest != acts[1].digest
+    # `late_approve.take_grant` reads the digest, and `stored_call.resume_answer`
+    # reads the text. Both hold the facts that the tool bound.
+    assert acts[0].digest != acts[1].digest and acts[0].text != acts[1].text
 
 
 def test_the_words_of_a_mail_stay_behind_the_card(monkeypatch) -> None:
