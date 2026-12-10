@@ -385,7 +385,8 @@ async def test_a_category_off_the_list_reads_as_other(monkeypatch) -> None:
 
 def test_the_categories_are_the_pack_families_and_other() -> None:
     """Decision 4: a Python test pins the set, and the CHECK holds the shape."""
-    assert tgp.categories() == (*SKILL_FAMILIES, "other")
+    # FORGE-W4: less the pack that AGENT_CHAT_START_ORGS hides.
+    assert tgp.categories() == (*(s for s in SKILL_FAMILIES if s != "projects-agents"), "other")
     shape = re.compile(r"[a-z0-9-]{1,40}")
     assert all(shape.fullmatch(c) for c in tgp.categories())
     assert "CHECK (category ~ '^[a-z0-9-]{1,40}$')" in _migration()

@@ -67,6 +67,15 @@ and the view shows no button. The route also needs `AGENTS_VIEW_ORGS` and
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`), after the
 owner preview.
 
+`AGENT_CHAT_START_ORGS` lets a member start, see and stop a coding agent from
+the chat (`metorite_forge.md` §11.5, FORGE-W4). For each listed org, the chat
+tools `agent_places`, `start_agent`, `agent_sessions` and `stop_agent` work in
+the member's own chat. Each start and each stop shows one card first. `*` lists
+every org, and the default is empty. Empty means that no chat holds the tools,
+and their pack is hidden. Its one reader is
+`acb_common.agent_chat_start_flag.agent_chat_start_on`. Only the gateway reads
+it. A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_CLAIM_SCOPE_MODES` sets the scope of an agent claim for each org
 (`agent_coordination.md` SW-45). A mode is `off`, `warn` or `refuse`, and the
 default is `off`. Its one reader is `acb_auth.agent_oauth.claim_scope_mode`.
@@ -745,6 +754,20 @@ too.
 Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it on
 each call. A reload applies a change. The flip is the owner's act (CRM-M10
 "Gate").
+
+`CRM_FORM_LANDING_ORGS` lets a web form be a landing page (`crm_conversational.md`
+CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public page
+of a form that holds a landing page shows its parts around the form. `*` lists
+every org, and the default is empty. Empty keeps each public page byte for byte.
+A new landing page is then 409 `landing_off`, each form reads as a plain form, and
+`GET /crm/mode` leaves out `form_landing`. It acts only where `CRM_FORMS_ORGS`
+names the org too. ⚠️ A flip back shows the stored page of each live form at once,
+with no new approval.
+
+Its one reader is `gateway.routes.crm.flags.form_landing_allowed`. The page, the
+preview and each save ask it on each call. A reload applies a change. The flip is
+the owner's act, and for named organizations only (`crm_conversational.md` "WF-4
+build notes").
 
 `CRM_HEALTH_ORGS` turns on the hourly health check of the CRM store
 (`email_app_master_plan.md` §24.2a, DIG-6, task 5257). For each listed org,

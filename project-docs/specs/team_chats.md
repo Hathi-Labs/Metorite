@@ -216,8 +216,8 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **TC-6** | 2 | Three items at most in My Day, with Make a task and Not needed | STANDARD | TC-5 | at rung 2 |
 | **TC-7** | 2 | Groups in `search_company`, so a question about a customer finds them. Not in the graph, and not for an outside agent | HIGH | TC-3b | at rung 2 |
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
-| FO-70, FO-71 | 3 | The live SIM gives its messages to `ingest_messages` | HIGH | TC-2a | 4484, 4485 |
-| **TC-8** | 3 | Voice notes as text, a delete that follows WhatsApp, and a hole that shows | HIGH | FO-71 | at rung 3 |
+| FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10) | HIGH | TC-2a | 4484, 4485 |
+| **TC-8** | 3 | Voice notes as text, and a hole that shows on the page | HIGH | FO-71a | at rung 3 |
 | **Demo 3** | 3 | A message in a real group shows in Metorite within a minute | | TC-8 | at rung 3 |
 
 The tag, the answer in the group and the confirm stay on CH-TEAM and FO-76 (rung 4).
@@ -333,10 +333,10 @@ A SKIP is not a pass.
 - The company SIM for rung 3 (task 5112).
 - A lawyer reads the notice before a customer uses it.
 
-## 11. What this changes in other specs
+## 11. What this changed in other specs
 
-- `whatsapp_bots.md` WB-46 decision 2: a group message is a `team_channel_messages` row. Its Meta event writes `wa_event` only.
-- `front_office_apps.md` §2.7 and `whatsapp_assistant_channel.md` §19: "FO-46 adds no table" ends. FO-74 gets a reader of the new table before its flag flips, and its `chat_id` becomes the channel.
-- The answer `d3653868` ("only the members of the bound group read"): D-TCH-3 replaces it for a read. It stays for a post.
+Done on 2026-12-10, after PR 4288 merged:
 
-Those lines change in the pull request that follows PR 4288, because PR 4288 edits the same files.
+- `whatsapp_bots.md` WB-46 decision 2: a group message is a `team_channel_messages` row.
+- `front_office_apps.md` §2.7: the store, TR1, TR5 to TR7, TR9, TR10, and the rows FO-70a, FO-70d, FO-71a and FO-71b.
+- `whatsapp_assistant_channel.md` §19: the people who read a group, and the store.

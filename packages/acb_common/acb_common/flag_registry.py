@@ -126,6 +126,18 @@ class FlagRegistry(BaseSettings):
     # is the one reader. 🔴 A change on a box is gate `enforcement-flip`.
     agent_change_access_orgs: str = ""
 
+    # ── Start an agent from the chat (FORGE-W4, metorite_forge.md §11.5) ─────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the chat tools `agent_places`, `start_agent`,
+    # `agent_sessions` and `stop_agent` work in the member's own chat. Each
+    # start and each stop shows one card first. Off, no chat holds the tools, and
+    # their pack is hidden (`tool_packs.hidden_packs`). The one reader is
+    # `acb_common.agent_chat_start_flag.agent_chat_start_on`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_start_agent_tool.py.
+    agent_chat_start_orgs: str = ""
+
     # SW-45 (agent_coordination.md §3.10.1): the scope of an agent claim, for
     # each organization. `org=mode` pairs with a comma between them, for
     # example `<org id>=warn`. `*` names each organization, and an exact id
@@ -1087,6 +1099,20 @@ class FlagRegistry(BaseSettings):
     # `gateway.routes.crm.flags`. 🔴 A flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_fill_rank_r8.py.
     crm_fill_rank_orgs: str = ""
+
+    # `crm_form_landing_orgs` (CRM-FORMS WF-4 LP-1, task 5900, 2026-12-10)
+    # lists the organization ids whose web forms may be a landing page
+    # (`crm_conversational.md` CRM-M10, "WF-4 build notes"), in the grammar of
+    # `crm_orgs`, or `*`. Default empty means NO organization: each public
+    # page is the plain form, byte for byte, a new landing page is 409
+    # `landing_off`, and `GET /crm/mode` leaves out `form_landing`. It acts only
+    # while `crm_forms_orgs` holds the org too. The one reader is
+    # `gateway.routes.crm.flags.form_landing_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). Each landing page is
+    # public and all organizations share one host, so the flip is the owner's
+    # act, for named organizations only. Fences:
+    # tests/unit/test_crm_form_landing.py, tests/unit/test_flag_reload.py.
+    crm_form_landing_orgs: str = ""
 
     # `crm_forms_mail_orgs` (CRM-FORMS S13, tasks 5348 to 5351, 2026-12-05)
     # lists the organization ids whose web forms may queue and send the
@@ -2856,6 +2882,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs
+    crm_form_landing_orgs
     crm_forms_mail_orgs
     crm_forms_orgs
     crm_module_reread_orgs
