@@ -1337,7 +1337,7 @@ class Settings(FlagRegistry):
     #
     # Each mailbox is ON by default (D-EM-76, owner 2026-12-08, amends
     # D-EM-39). Only a member who chose OFF keeps it off
-    # (`email_assistant_settings.insights_chosen_at`, migration 677, read
+    # (`email_assistant_settings.insights_chosen_at`, migration 682, read
     # through `insights_store.opt_in_sql`). The job sends mail text to a
     # model only with this switch on and the mailbox ON (D-EM-44).
     #
