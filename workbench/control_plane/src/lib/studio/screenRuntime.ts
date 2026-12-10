@@ -186,7 +186,8 @@ function bytesOf(answer: unknown): FileBytes {
  * STUDIO_CODE_FIRST_ORGS and STUDIO_FILE_UPLOAD_ORGS. With none, `FileField` says that the page takes no file.
  */
 function fileMethods(): Pick<StudioDataDoor, "pickFile" | "file" | "download"> {
-  const door = (window as unknown as { cc?: ScreenSdk }).cc?.door;
+  // A frame with no window is a test of the mount: no SDK, so no file method.
+  const door = typeof window === "undefined" ? undefined : (window as unknown as { cc?: ScreenSdk }).cc?.door;
   if (!door || !door.pickFile || !door.file || !door.download) return {};
   const { pickFile, file, download } = door;
   return {

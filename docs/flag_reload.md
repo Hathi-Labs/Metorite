@@ -1510,16 +1510,6 @@ This flag alone also puts the `purpose` of an installed app into its nav entry.
 The store build flag can stay off. A flip back to off does not remove the
 purposes that earlier installs wrote.
 
-`STUDIO_FILE_UPLOAD_ORGS` lets a member put a file into a file field of a
-Studio record from a screen (`ai_studio_rows/STU-FILE.md` Q10). For each listed
-org, the frame of a screen has the file methods, and Mira has the FILES rule.
-`*` lists every org, and the default is empty. Empty means that a screen has no
-file method, and a `FileField` says that the page takes no file. It needs
-`STUDIO_CODE_FIRST_ORGS` too. Do not flip it before the upload route (slice 2)
-and the sweep (slice 5) are live. Its one reader is
-`acb_common.studio_flags.file_upload_on`. A reload applies a change, and the
-flip stays OWNER-GATE (`enforcement-flip`).
-
 `STUDIO_CODE_OPEN_ORGS` opens code in Studio to each member of an org who
 can use AI Studio (`ai_studio_rows/J7.md`, task 5540, D258). For each listed
 org, each member who holds `feature:studio` may write code, until an admin

@@ -1387,7 +1387,8 @@ class TestTheStudioFileUploadFact:
         from acb_common import get_settings
 
         _code_first_orgs(monkeypatch, first)
-        monkeypatch.setattr(get_settings(), "studio_file_upload_orgs", raw, raising=False)
+        # ``__dict__``, so the case runs also before slice 2 registers the setting.
+        monkeypatch.setitem(get_settings().__dict__, "studio_file_upload_orgs", raw)
         body = _client(_in_org(org)).get("/auth/me/shell").json()
         assert body["studio_file_upload"] is on
 

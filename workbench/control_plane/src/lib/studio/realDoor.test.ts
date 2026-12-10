@@ -1325,7 +1325,7 @@ describe("STU-FILE Q6: the file methods of the real door (slice 6, task 5774)", 
 
   it("refuses a write that holds a file, and sends nothing (writeBody)", async () => {
     const f = fakeFetch(200, {});
-    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: f.impl });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: f.impl, codeFirst: true });
     const blob = new Blob([new Uint8Array([1])]);
     const out = await door.run("object:visit.create", { data: { site: "x", photo: blob } });
     expect(out).toEqual({ ok: false, message: "Pick the file with door.pickFile first, then save its {id}." });

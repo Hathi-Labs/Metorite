@@ -392,8 +392,8 @@ DELETE FROM studio_record_files
 
 **The flag.** `STUDIO_FILE_UPLOAD_ORGS`, a comma list of org ids with `*` for all and default empty.
 
-- Its one reader is `acb_common.studio_flags.file_upload_on`. It also needs `STUDIO_CODE_FIRST_ORGS`, because only a code-first screen has the file parts. The upload route of slice 2 asks the same reader.
-- It is registered in `flag_registry.py` (`studio_file_upload_orgs: str = ""`), in `docs/flag_reload.md` and in the map of `tests/unit/test_flag_reload.py`.
+- The shell fact and the rules of Mira ask `acb_common.studio_flags.file_upload_on`. It also needs `STUDIO_CODE_FIRST_ORGS`, because only a code-first screen has the file parts. The upload route of slice 2 may ask its own reader in `routes/studio/flags.py`, over the same setting.
+- Slice 2 registers it in `flag_registry.py` (`studio_file_upload_orgs: str = ""`), in `docs/flag_reload.md` and in the map of `tests/unit/test_flag_reload.py`.
 - **What it holds (slices 6 to 9, 2026-12-10).** The shell read gives the fact `studio_file_upload`. Off, the SDK of a screen frame has no `pickFile`, `file` or `download`, and the page mounts no picker. So a `FileField` shows "This page cannot take a file here." and its button is off. Off, the rules of Mira name no file part. The guide of the outside kit names none either, until slice 2. The types of the kit hold them.
 - A SIGHUP reloads it.
 - A flip in production is `enforcement-flip`. It waits for MT-1g-2 and for slice 5, the sweep. Without the sweep, a removed file keeps its bytes.

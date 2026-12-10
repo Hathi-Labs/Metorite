@@ -1784,7 +1784,7 @@ def test_the_file_rule_is_only_for_an_org_on_the_upload_flag(card_mode: None, mo
         assert "FileField" not in text and "FileView" not in text and "FILES." not in text
     token = bind_tenant(ORG)
     try:
-        monkeypatch.setattr(get_settings(), "studio_file_upload_orgs", "*")
+        monkeypatch.setitem(get_settings().__dict__, "studio_file_upload_orgs", "*")
         assert tp.pack_rules(found) == found.rules  # off the code-first flag: the rules of before
         monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
         rules = " ".join(tp.pack_rules(found).split())
@@ -1795,7 +1795,7 @@ def test_the_file_rule_is_only_for_an_org_on_the_upload_flag(card_mode: None, mo
         assert "FileField({door,object,field,value,onChange,accept,label})" in rules
         assert "FileView({door,object,record,field,value})" in rules
         assert tp.pack_rules(tp.PACKS["studio"]) == tp._STUDIO_FIRST_RULES
-        monkeypatch.setattr(get_settings(), "studio_file_upload_orgs", "")
+        monkeypatch.setitem(get_settings().__dict__, "studio_file_upload_orgs", "")
         assert tp.pack_rules(found) == tp._STUDIO_CODE_FIRST_RULES
     finally:
         release_tenant(token)
