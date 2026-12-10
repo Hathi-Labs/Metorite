@@ -49,6 +49,7 @@ from gateway.calendar_sync.provider import Guest, OutMeeting, ProviderError
 from gateway.crm_sources.base import SourceCredential
 from sqlalchemy import text
 
+from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_calendar_sync_read import (  # noqa: F401
     _DB_GATE,
     ANA,
@@ -63,7 +64,6 @@ from tests.unit.test_calendar_sync_read import (  # noqa: F401
     promoted,
     world,
 )
-from tests.unit._tenant_ladder import tenant_engine_scope
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "calendar_sync"
 REPO = Path(__file__).resolve().parents[2]

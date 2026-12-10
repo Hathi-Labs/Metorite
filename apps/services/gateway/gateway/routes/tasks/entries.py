@@ -1081,6 +1081,9 @@ async def create_entry(
                     status_code=422,
                     detail=("Google Meet needs a Google account, and Teams needs an "
                             "Outlook account."))
+            account = str(conn.provider_meta.get("account_email") or "").strip().lower()
+            # Rule 3: the address of the account that sends is not a guest.
+            guests = [(e, n) for e, n in guests if e != account]
             await _check_limit(db, org, me)
             push = {"push_to_provider": word, "provider_sync_state": "pending",
                     "push_connection_id": conn.id, "call_kind": call}

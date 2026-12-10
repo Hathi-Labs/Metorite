@@ -41,6 +41,7 @@ from acb_common.db import tenant_session
 from sqlalchemy import text
 
 from gateway.calendar_sync import connections, flags
+from gateway.calendar_sync.google import can_send as google_can_send
 from gateway.calendar_sync.provider import (
     Guest,
     NeedsReconnect,
@@ -220,6 +221,9 @@ async def send(
     word = PUSH_WORD.get(conn.provider)
     if word is None or word != row.push_to_provider:
         return await _mark_failed(org, entry_id, me, "not_connected")
+    if word == "google" and not google_can_send(conn.scopes):
+        # Rule 8: before any request, a token refresh included.
+        return await _mark_failed(org, entry_id, me, "needs_permission")
     provider = (provider_for or _default_provider)(conn.provider)
     if provider is None:
         return await _mark_failed(org, entry_id, me, "not_configured")
@@ -249,7 +253,7 @@ async def send(
             if again is None:
                 break
             result = again
-    except Exception as exc:  # noqa: BLE001 - every failure marks the row, never leaks
+    except Exception as exc:
         return await _mark_failed(org, entry_id, me, _code(exc))
     # 3. The answer on the SAME row.
     async with tenant_session(org) as db:
