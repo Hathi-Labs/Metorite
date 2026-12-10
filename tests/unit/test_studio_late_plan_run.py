@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import json
+import types
 from typing import Any
 
 import httpx
@@ -56,11 +57,11 @@ def test_the_run_after_a_late_build_it_goes_on(store, monkeypatch) -> None:  # n
     ts._studio(monkeypatch)
     for flag in ("studio_code_first_orgs", "chat_resume_orgs", "chat_late_approve_orgs"):
         monkeypatch.setattr(get_settings(), flag, ts.ORG)
-    gw, real_client = PublishGateway(), httpx.AsyncClient
+    gw = PublishGateway()
     gw.seed({**PLAN}, ts.MEMBER)
-    # The model of the harness gives its client a transport. Each other client is the Studio gateway.
-    monkeypatch.setattr(st.httpx, "AsyncClient",
-                        lambda *a, **kw: real_client(*a, **kw) if kw.get("transport") else base._Client(gw))
+    # Only the Studio tools speak to the stand-in gateway. The run keeps its own ``httpx``.
+    monkeypatch.setattr(st, "httpx", types.SimpleNamespace(
+        AsyncClient=lambda **_kw: base._Client(gw), HTTPError=httpx.HTTPError))
     plans, late = base.Redis(), _Store()
     monkeypatch.setattr(st, "_plan_redis", lambda: plans)
     monkeypatch.setattr(st, "_UNWITHDRAWN", {})
@@ -112,4 +113,5 @@ def test_a_continuation_holds_the_code_pack_only_with_its_parent(monkeypatch) ->
     assert tp.resume_packs("studio_plan", {"studio"}, ts.ORG) == ("studio",), "an org off the pack loads no pack"
     assert tp.resume_packs("update_deal_status", allowed, ts.ORG) == ("crm-records",)
     assert tp.resume_packs("studio_plan", allowed, ts.OTHER) == ("studio",), "off the flag, as before"
-    assert tp.resume_packs("", allowed, ts.ORG) == () == tp.resume_packs("studio_plan", set(), ts.ORG)
+    assert tp.resume_packs("", allowed, ts.ORG) == ()
+    assert tp.resume_packs("studio_plan", set(), ts.ORG) == ()
