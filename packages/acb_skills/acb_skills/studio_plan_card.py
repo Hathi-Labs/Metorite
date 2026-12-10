@@ -21,6 +21,7 @@ The TypeScript twin of the READER is ``src/lib/studio/planCard.ts``. Fence:
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from acb_skills.hidden_text import strip_hidden
@@ -277,7 +278,7 @@ def approve_line(held: bool, first: bool = False) -> str:
 def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, str]] | None = None,
                    skipped: list[str] | None = None, pieces: Any = None, audience: Any = None,
                    files: list[str] | None = None, runtime: str = "none", parts: int = 0,
-                   tables: str = "", first: bool = False) -> dict[str, Any]:
+                   tables: str = "", first: bool = False, since: Iterable[str] = ()) -> dict[str, Any]:
     """The sections of the plan card, from the manifest that the member approves.
 
     Each section of the text of the card (``studio_tools.plan_card_text``) has its twin here, so the card
@@ -286,7 +287,8 @@ def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, s
 
     With *first* (STU-PLAN-CARD, task 5554) the card reads in five seconds. The payload then holds plain
     words only: no type mark on a field, no parts count, no tables line, no menu line and no cost line.
-    The text of the card for the model does not change."""
+    The text of the card for the model does not change. *since* is what changed since the last card of this
+    app, in words (``studio_publish_card.since_lines``)."""
     doc = manifest if isinstance(manifest, dict) else {}
     screens, screens_more = _screens(doc, first)
     data, data_more = _data(doc, first)
@@ -302,6 +304,9 @@ def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, s
     if skipped:
         notes.append(f"Record actions were NOT added for {', '.join(readable(s) for s in skipped[:5])}, "
                      "because the app is too big. Split the app to get them.")
+    changed = [_one(line) for line in since]
+    if changed:
+        notes += ["Changed since the last card:", *changed]
     return {
         "name": _named(doc, "name", "id") or "Your app",
         "icon": _icon(doc),

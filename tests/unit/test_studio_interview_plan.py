@@ -293,6 +293,8 @@ def test_studio_plan_imports_no_db_or_store_module() -> None:
               "_record_publish", "_approved_publish", "_drop_publish",
               # The approval of the code changes of one chat, through the same wrapper.
               "_chat_code",
+              # A late "Build it" (task 6012): the last plan card, and a late "Not now".
+              "_read_last_card", "_keep_card", "close_late_plan",
                   "_move_plan"}  # STU-FIX: moves the approval record
     top: list[ast.AST] = []
     for fn_node in [n for n in ast.walk(tree)

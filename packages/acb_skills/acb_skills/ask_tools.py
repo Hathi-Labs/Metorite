@@ -1807,6 +1807,18 @@ _LAST_OUTCOME: _contextvars.ContextVar[str | None] = _contextvars.ContextVar(
     "acb_last_card_outcome", default=None)
 
 
+#: Task 6012: True when the last card of this frame took a late yes, so it did
+#: not show. ⚠️ Set it on each card, as :data:`_LAST_OUTCOME`.
+_LATE_YES: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
+    "acb_late_yes", default=False)
+
+
+def last_card_was_late() -> bool:
+    """True when the member approved the last card of this frame after its run
+    parked: the card took that late yes and did not show (task 6012)."""
+    return _LATE_YES.get()
+
+
 def last_card_outcome() -> str | None:
     """The outcome of the last :func:`request_confirmation` of this frame,
     a key of :data:`CARD_OUTCOMES`, or None when no card asked yet, or when
@@ -3253,6 +3265,7 @@ async def request_confirmation(
         answered. A raise (a park, a stop) records no outcome.
     """
     _LAST_OUTCOME.set(None)
+    _LATE_YES.set(False)
     # Task 3978: the choice of an earlier card is never the choice of this one.
     _EARLIER_CHOICE.set("")
     # WT-6a: a card of an earlier call is never the card of this one. A path
@@ -3341,6 +3354,7 @@ async def request_confirmation(
         await _record_approved_card(None)
         # MM-1b: the late yes of the run's own member (the grant binds it).
         await _record_card_act(CARD_APPROVED, None, late=True)
+        _LATE_YES.set(True)
         return _noted(CARD_APPROVED, True)
     # HRD-6: the card is the sign of the wait. The tool call that shows it
     # gets no "Please wait" line, and a line that shows goes.

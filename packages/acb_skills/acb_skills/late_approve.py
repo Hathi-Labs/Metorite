@@ -87,6 +87,10 @@ rules close the gaps of the second review:
 * **An APPROVE with edits** (EAC-1, ``APPROVE {…}``) counts as an APPROVE in
   the Postgres read.
 
+**A plan card of a Studio app** (task 6012). Its Approve starts a build and
+publishes nothing, so a late yes counts for it too (:data:`BUILD_TOOLS`,
+:data:`BUILD_FACT`). :func:`act_of` stays the one test.
+
 **The safe side.** A missing record, a mismatch, a Redis fault, a run with no
 verified member and a run with no card channel each show the normal card. The
 org, the member and the thread come from the session, the row or the run,
@@ -144,6 +148,21 @@ _SPENT = json.dumps({"v": _VERSION, "spent": True}, separators=(",", ":"))
 CLAIM_TAKEN = "taken"
 CLAIM_SPENT = "spent"
 CLAIM_UNKNOWN = "unknown"
+
+#: Task 6012: the tools whose card starts a step of work and writes no record,
+#: each with its module and its whole parameter set. Not a part of
+#: ``egress.HELD_CARD_WRITE_TOOLS``: that is the list of the writes that a held
+#: chat keeps (D169), and such a tool is no write. A card of one takes a late
+#: yes only with :data:`BUILD_FACT`.
+BUILD_TOOLS: Mapping[str, tuple[str, frozenset[str]]] = {
+    "studio_plan": ("acb_skills.studio_tools",
+                    frozenset({"manifest", "pieces", "package_id", "audience"})),
+}
+#: The fact (``whatsapp_acts.card_facts``) of a card that may take such a yes.
+#: ``studio_tools.studio_plan`` binds it only where Approve starts a build and
+#: publishes nothing, and never in a chat that read outside mail. With it go
+#: the facts that name the plan, the package and the draft of the card.
+BUILD_FACT = "starts_a_build"
 
 #: The module of an agent that the loader imports for ONE run
 #: (``acb_skills.loader``: ``_agent_<run id>_agents``). The name changes with
@@ -218,25 +237,44 @@ def card_text_of(title: str, detail: str, context: str,
     return card_text(title, detail, context, dict(facts) if facts else None)
 
 
-def _granted_tools() -> frozenset[str]:
-    """The names that an act key may carry: the first-party writes that stay
-    in Metorite (``egress.HELD_CARD_WRITE_TOOLS``). A fault gives none."""
+def late_yes_names() -> frozenset[str]:
+    """The names of the tools whose card may take a late yes: the first-party
+    writes that stay in Metorite (``egress.HELD_CARD_WRITE_TOOLS``), and
+    :data:`BUILD_TOOLS`. A fault gives none."""
     try:
         from acb_skills.egress import HELD_CARD_WRITE_TOOLS
     except Exception:
         return frozenset()
-    return frozenset(HELD_CARD_WRITE_TOOLS)
+    return frozenset(HELD_CARD_WRITE_TOOLS) | frozenset(BUILD_TOOLS)
 
 
-def _tool_may_skip(tool: Any) -> bool:
-    """True when the REAL tool of the call may skip its card on a grant: the
-    three tests of ``egress.is_card_write_tool``. A fault reads False."""
+def is_build_tool(tool: Any) -> bool:
+    """True for the real tool of an entry of :data:`BUILD_TOOLS`: its name, its
+    module and its parameters, and no tool of an MCP server. Each test fails
+    closed."""
+    try:
+        from acb_skills.egress import _from_mcp, _tool_params
+        from acb_skills.tool_guard import tool_name
+
+        pin = BUILD_TOOLS.get(tool_name(tool))
+        if pin is None or _from_mcp(tool):
+            return False
+        module = str(getattr(getattr(tool, "func", tool), "__module__", "") or "")
+        return module == pin[0] and _tool_params(tool) == pin[1]
+    except Exception:
+        return False
+
+
+def may_take_late_yes(tool: Any) -> bool:
+    """True when the REAL tool of the call may skip its card on a late yes: the
+    three tests of ``egress.is_card_write_tool``, or :func:`is_build_tool`. A
+    fault reads False."""
     if tool is None:
         return False
     try:
         from acb_skills.egress import is_card_write_tool
 
-        return bool(is_card_write_tool(tool))
+        return bool(is_card_write_tool(tool)) or is_build_tool(tool)
     except Exception:
         return False
 
@@ -256,11 +294,11 @@ def _stable_key(act: Any, agent: str) -> tuple[Any, ...] | None:
 def keys_wire(keys: Iterable[Any] | None, agent: str = "") -> list[str] | None:
     """The act keys of a card as sorted JSON strings, or None when no grant
     may take them. None for no key, a key whose name is not a first-party
-    write that stays in Metorite (:func:`_granted_tools`), and a key that does
+    write that stays in Metorite (:func:`late_yes_names`), and a key that does
     not read. *agent* is the run's agent, for a per-run module."""
     if not keys:
         return None
-    allowed = _granted_tools()
+    allowed = late_yes_names()
     out: list[str] = []
     try:
         for act in keys:
@@ -293,10 +331,18 @@ class Act:
 def act_of(card: Any, agent: str) -> Act | None:
     """The act of *card* (``ask_tools.PlainCard``), or None when the card may
     not take a grant: a cut card, a tool that fails the three tests, or keys
-    that do not read. *agent* is the run's agent."""
-    if card is None or bool(getattr(card, "cut", True)):
+    that do not read. *agent* is the run's agent.
+
+    Task 6012: a card of a tool of :data:`BUILD_TOOLS` takes one only when the
+    tool bound :data:`BUILD_FACT` for it. The facts of such a card name all
+    that the yes covers, so a cut of its text hides nothing from the digest."""
+    if card is None:
         return None
-    if not _tool_may_skip(getattr(card, "tool", None)):
+    tool = getattr(card, "tool", None)
+    if is_build_tool(tool):
+        if (getattr(card, "facts", None) or {}).get(BUILD_FACT) is not True:
+            return None
+    elif bool(getattr(card, "cut", True)) or not may_take_late_yes(tool):
         return None
     wire = keys_wire(getattr(card, "keys", None), agent)
     if wire is None:
@@ -322,7 +368,7 @@ def _record(raw: Any) -> dict[str, Any] | None:
     if not (isinstance(rid, str) and rid and isinstance(text, str)
             and isinstance(keys, list) and keys and all(isinstance(k, str) for k in keys)):
         return None
-    allowed = _granted_tools()
+    allowed = late_yes_names()
     for k in keys:
         try:
             act = json.loads(k)

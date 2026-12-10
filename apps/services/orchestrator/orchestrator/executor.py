@@ -8140,9 +8140,9 @@ def _resume_refusal(tool: Any, agent_name: str, stored: Any) -> str | None:
 
     Each test fails closed: a stored call of another shape, no tool of that
     name in the run, a stored agent that is not this run's agent (a card of a
-    delegated child run, C8), a tool that fails the three tests of
-    ``egress.is_card_write_tool`` (so an MCP tool with a borrowed name never
-    runs), and a module that is not the stored module."""
+    delegated child run, C8), a tool that fails the tests of
+    ``late_approve.may_take_late_yes`` (so an MCP tool with a borrowed name
+    never runs), and a module that is not the stored module."""
     try:
         if not isinstance(stored, dict) or stored.get("v") != 1 \
                 or stored.get("kind") != "confirmation":
@@ -8154,10 +8154,10 @@ def _resume_refusal(tool: Any, agent_name: str, stored: Any) -> str | None:
         label = _run_agent_label(agent_name)
         if str(stored.get("agent") or "") != label:
             return "agent"
-        from acb_skills.egress import is_card_write_tool
+        from acb_skills.late_approve import may_take_late_yes
         from acb_skills.stored_call import _module_of
 
-        if not is_card_write_tool(tool):
+        if not may_take_late_yes(tool):
             return "not_card_write"
         if _module_of(tool, label) != str(stored.get("module") or ""):
             return "module"
