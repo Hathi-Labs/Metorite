@@ -910,7 +910,9 @@ html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
 /* AROH-ONBOARDING-START ── The colours of the Aroh onboarding frame (AROH-10f, task 6050) ──
    `aroh_look.md` §8.3, decision 11: sign-in, the first-run welcome and the
    organisation set-up take the look of aroh.si. `ArohOnboardingFrame.tsx`
-   puts `aroh-onboarding` on its root, only in a build with BRAND=aroh.
+   puts `data-aroh-onboarding` on its root, only in a build with BRAND=aroh.
+   The two rules set custom properties only, so they add no class and they
+   need no place in the components layer.
 
    This block holds the colours and nothing else. The layout, the pill shape
    and the motion read these values. They are below the layer (`.ao-frame`),
@@ -939,7 +941,7 @@ html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
    focus ring. Fences: `components/onboarding/arohOnboarding.test.tsx` (the
    contrast on the real pixels, the scope and the tokens) and
    `lib/brandLayer.test.ts`. */
-html[data-brand="aroh"] .aroh-onboarding {
+html[data-brand="aroh"] [data-aroh-onboarding] {
   --ao-photo: var(--ao-photo-dark);
   --ao-photo-at: center;
   --ao-photo-flip: scaleX(-1);
@@ -974,7 +976,7 @@ html[data-brand="aroh"] .aroh-onboarding {
   --ao-off-line: #3a5646;
   --ao-off-seed: #263b30;
 }
-html[data-brand="aroh"].light .aroh-onboarding {
+html[data-brand="aroh"].light [data-aroh-onboarding] {
   --ao-photo: var(--ao-photo-light);
   --ao-photo-at: center bottom;
   --ao-photo-flip: none;

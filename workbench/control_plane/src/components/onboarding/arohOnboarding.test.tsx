@@ -73,7 +73,7 @@ const LAYOUT = blockOf(LAYOUT_START, LAYOUT_END);
 // Built from the attribute name: the brand layer fence lets no other file
 // spell the brand selector.
 const BRAND = `html[${BRAND_ATTRIBUTE}="aroh"]`;
-const HEADS = { light: `${BRAND}.light .aroh-onboarding`, dark: `${BRAND} .aroh-onboarding` } as const;
+const HEADS = { light: `${BRAND}.light [data-aroh-onboarding]`, dark: `${BRAND} [data-aroh-onboarding]` } as const;
 type Mode = keyof typeof HEADS;
 
 /** The custom properties of the colour rule whose head is exactly `head`. */
@@ -262,7 +262,7 @@ describe("1. the colours stay in the brand layer, and the layout holds no colour
   it("only the two Aroh components render an ao- class, so a Metorite page has none", () => {
     const SRC = fileURLToPath(new URL("../..", import.meta.url));
     const hits = sources(SRC)
-      .filter((path) => /(?<![\w-])ao-(frame|photo|veil|grid|brand|copy|display|lead|card|act|seed)\b|aroh-onboarding/.test(readFileSync(path, "utf8")))
+      .filter((path) => /(?<![\w-])ao-(frame|photo|veil|grid|brand|copy|display|lead|card|act|seed)\b|data-aroh-onboarding/.test(readFileSync(path, "utf8")))
       .map((path) => path.slice(SRC.length).replaceAll("\\", "/"))
       .sort();
     expect(hits).toEqual(["components/onboarding/ArohOnboardingFrame.tsx", "components/onboarding/OnboardingAct.tsx"]);
@@ -566,6 +566,6 @@ describe("5. one frame, one control, one main act", () => {
     expect(html).toContain("/onboarding/aroh/night.webp");
     expect(html).toContain("<span>Aroh</span>");
     expect(html).toContain('class="ao-card"');
-    expect(html).toMatch(/class="ao-frame aroh-onboarding min-h-dvh"/);
+    expect(html).toMatch(/class="ao-frame min-h-dvh"/);
   });
 });
