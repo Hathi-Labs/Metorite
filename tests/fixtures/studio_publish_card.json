@@ -169,8 +169,7 @@
       "added": 1,
       "removed": 1
      }
-    ],
-    "more": 0
+    ]
    },
    {
     "id": "pages",
@@ -179,8 +178,7 @@
      {
       "text": "New page: Price list"
      }
-    ],
-    "more": 0
+    ]
    },
    {
     "id": "data",
@@ -189,8 +187,7 @@
      {
       "text": "Estimates: new field Discount"
      }
-    ],
-    "more": 0
+    ]
    },
    {
     "id": "actions",
@@ -199,8 +196,7 @@
      {
       "text": "New: Send the quote"
      }
-    ],
-    "more": 0
+    ]
    },
    {
     "id": "access",
@@ -212,8 +208,7 @@
      {
       "text": "Connects to Gmail with one shared account. It asks for: send"
      }
-    ],
-    "more": 0
+    ]
    },
    {
     "id": "libraries",
@@ -222,8 +217,7 @@
      {
       "text": "three"
      }
-    ],
-    "more": 0
+    ]
    }
   ],
   "since": [
@@ -231,7 +225,6 @@
    "New page: Price list"
   ],
   "notes": "Prices with a discount.",
-  "effect": "This replaces version 2. A table or a field that is live cannot be removed later.",
-  "since_more": 0
+  "effect": "This replaces version 2. A table or a field that is live cannot be removed later."
  }
 }

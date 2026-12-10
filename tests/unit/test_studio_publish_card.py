@@ -19,7 +19,14 @@ came back after each:
 * Only ``approved`` publishes: ``test_only_approved_publishes``. Mutation: go on after ``stopped`` -> red.
 * The card names each change: ``test_each_change_of_a_manifest_is_a_row``. Mutation: drop a kind from
   ``parts_of`` -> red.
-* The new reach is never cut: ``test_the_new_access_is_never_cut``. Mutation: empty ``NEVER_CUT`` -> red.
+* The new reach never hides (review of PR 4257): ``test_a_row_that_widens_the_app_never_hides``,
+  ``test_a_long_list_of_scopes_shows_whole``, ``test_a_provider_never_takes_the_label_of_a_table`` and
+  ``test_each_workflow_has_its_own_row``. Mutations: count a row with ``reach``, cut a row in ``payload``,
+  look a connection up as a table, drop a row with the words of another one -> red.
+* The work on a file is linear: ``test_a_hostile_file_stops_no_other_tenant``. Mutations: ``difflib`` in
+  ``_line_counts``, or ``\\s*\\(?\\s*`` in ``_IMPORT`` -> red.
+* A publish card that the member closes asks for no plan again: ``test_not_yet_ends_one_publish_approval``.
+  Mutation: call ``_withdraw_plan`` -> red.
 """
 
 from __future__ import annotations
@@ -27,6 +34,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +93,14 @@ class PublishGateway(Gateway):
         if method == "POST" and parts[-1] == "versions" and reply.status_code == 201 and p is not None:
             self.snaps[(parts[2], p["live_version"])] = (copy.deepcopy(p["manifest"]), dict(p.get("files") or {}))
         return reply
+
+    #: The saved workflows that ``GET /workflows`` gives, or None for a read that fails.
+    workflows: list[dict[str, Any]] | None = None
+
+    def request(self, method: str, url: str, headers: dict[str, str], body: Any) -> httpx.Response:
+        if method == "GET" and url.endswith("/workflows"):
+            return self._r(200 if self.workflows is not None else 503, self.workflows)
+        return super().request(method, url, headers, body)
 
     def posts(self) -> list[Any]:
         return [b for m, path, b, _h in self.calls if m == "POST" and path.endswith("/versions")]
@@ -280,8 +296,8 @@ async def test_only_approved_publishes(gw, card, redis, answer, open_, decision)
         assert "Screens and code:" in out["context"]
     else:
         assert "context" not in out
-        # Stopped and revised withdraw each earlier approval of the member.
-        assert any(k.endswith(":withdrawn") for k in redis.data), redis.data
+        # Stopped and revised withdraw the approval of THIS publish. No stamp ends a plan of the member.
+        assert not any(k.endswith(":withdrawn") for k in redis.data), redis.data
         assert await st._approved_publish(p["manifest"]) is None
     note = {"stopped": "Not yet", "revised": "wrote in the chat", "no_card": "The context is the text of the card"}
     assert note[decision] in out["note"]
@@ -299,6 +315,54 @@ async def test_a_withdraw_ends_an_approval_that_waits(gw, card, redis, monkeypat
     card.answer = False
     out = await st.studio_publish(pid)
     assert out["decision"] == "stopped" and len(card.shown) == 2 and gw.versions[pid] == [1]
+
+
+@pytest.mark.parametrize("answer", [False, ask_tools.REVISED])
+async def test_not_yet_ends_one_publish_approval(gw, card, redis, answer) -> None:  # noqa: F811
+    """P1-3 of the review of PR 4257: the repeated card. "Not yet", a message or no answer in time on a
+    PUBLISH card ends that approval alone. Sequence A: the app of the card shows no second plan card, and
+    its build goes on. Sequence B: another app that the member builds keeps its plan too. Mutation: call
+    ``_withdraw_plan`` in ``_withdraw_publish`` -> red."""
+    a, b = _visit("app-a", name="App A"), _visit("app-b", name="App B")
+    ids = {}
+    for m in (a, b):
+        ids[m["id"]] = (await st.studio_save(m))["package_id"]
+        assert (await st.studio_plan(m, package_id=ids[m["id"]]))["decision"] == "approved"
+    pid = ids["app-a"]
+    assert [c["title"] for c in card.shown] == ["Build «App A»?", "Build «App B»?"]
+    card.shown.clear()
+    # The app has no file yet, so only its plan opens a file save.
+    card.answer = answer
+    out = await st.studio_publish(pid)
+    assert out["decision"] in ("stopped", "revised") and len(card.shown) == 1, out
+    card.answer = True
+    for m in (a, b):
+        again = await st.studio_plan({**m, "purpose": "Another purpose."}, package_id=ids[m["id"]])
+        assert again["ok"] and again["note"] == st._PLAN_HELD_ALREADY, again
+        assert await st._build_open(ids[m["id"]], m, None), "a file save goes on"
+    assert len(card.shown) == 1, "no plan card came back"
+
+
+async def test_not_yet_still_ends_an_approval_to_publish(gw, card, redis) -> None:  # noqa: F811
+    """Approve, a 503, Not yet on the next card, then the first draft again: it needs a card. Also when the
+    record cannot be deleted (:data:`studio_tools._UNPUBLISHED`)."""
+    pid = await _live(gw, card)
+    p = gw.packages[pid]
+    for fault in (set(), {"delete"}):
+        p["files"]["screens/visits/index.tsx"] += "// more\n"
+        gw.status = (503, {"code": "busy", "message": "busy"})
+        assert (await st.studio_publish(pid))["ok"] is False
+        gw.status = None
+        redis.fault = fault
+        card.answer = False
+        out = await st.studio_publish(pid, "Other notes")  # other notes, so the card shows
+        assert out["decision"] == "stopped", out
+        redis.fault = set()
+        shown = len(card.shown)
+        out = await st.studio_publish(pid)  # the draft and the notes that the member approved at first
+        assert out["decision"] == "stopped" and len(card.shown) == shown + 1, out
+        card.answer = True
+    assert gw.versions[pid] == [1]
 
 
 @pytest.mark.parametrize("op", ["get"])
@@ -382,6 +446,30 @@ async def test_a_draft_that_is_live_already_shows_no_card(gw, card) -> None:  # 
     assert card.shown == [] and len(gw.posts()) == 1
 
 
+async def test_a_publish_whose_answer_was_lost_says_that_it_worked(gw, card) -> None:  # noqa: F811
+    """P3 (d). The POST landed and its answer did not. The retry never says that nothing was published.
+    Mutation: drop ``_live_already`` -> red."""
+    pid = _app(gw)
+    real = gw._serve
+
+    def lost(method: str, path: str, body: Any, member: str, args: dict[str, str]) -> httpx.Response:
+        reply = real(method, path, body, member, args)
+        if method == "POST" and path.endswith("/versions"):
+            raise httpx.ReadTimeout("the answer was lost")
+        return reply
+
+    gw._serve = lost
+    out = await st.studio_publish(pid)
+    assert out["ok"] is False and _msg(out) == st._PKG_MAYBE_PUBLISHED and gw.versions[pid] == [1], out
+    del gw._serve
+    out = await st.studio_publish(pid)
+    assert out["ok"] is True and out["version"] == 1 and out["decision"] == "approved", out
+    assert "version 1 is live" in out["note"] and "nothing was published" not in json.dumps(out).lower()
+    assert len(card.shown) == 1 and gw.versions[pid] == [1], "one card, one version"
+    out = await st.studio_publish(pid)
+    assert out["ok"] is False and "nothing was published" not in json.dumps(out).lower(), out
+
+
 async def test_a_new_logo_alone_is_a_change_that_the_card_names(gw, card) -> None:  # noqa: F811
     """``manifest_hash`` leaves the logo out (task 5588), so the hash of the draft does not move. The card
     shows still, it names the logo, and a logo that changes under the card is not published. Mutation:
@@ -450,11 +538,30 @@ async def test_the_whole_build_of_a_new_app_shows_the_plan_once_and_the_publish_
     out = await st.studio_save(m2, pid, saved["based_on"])
     assert out["ok"], out
     gw.packages[pid]["files"]["screens/visits/index.tsx"] += "// more\n"
-    for kw in ({"package_id": pid}, {}):
-        plan = await st.studio_plan(m2, **kw)
-        assert plan["ok"] and "decision" not in plan and plan["note"] == st._PLAN_APP_LIVE, plan
+    plan = await st.studio_plan(m2, package_id=pid)
+    assert plan["ok"] and "decision" not in plan and plan["note"] == st._PLAN_APP_LIVE, plan
     assert (await st.studio_publish(pid))["version"] == 2
     assert [c["title"] for c in card.shown][2:] == ["Publish version 2 of Install visits?"]
+
+
+async def test_a_plan_of_a_live_app_compares_the_package_and_not_the_manifest_id(gw, card, monkeypatch) -> None:  # noqa: F811
+    """P3 (a). A NEW app can take the manifest id of a live app. Its plan never reads "live already", and it
+    shows no card either: Mira says which app it is. The package of the build answers with no id of Mira.
+    Mutation: match the manifest id alone -> red."""
+    pid = await _live(gw, card)
+    m = _visit(name="Another app")
+    out = await st.studio_plan(m)
+    assert out["ok"] is False and _msg(out) == st._PLAN_WHICH_APP and "package_id" not in out, out
+    assert card.shown == []
+    assert (await st.studio_plan(_visit(), package_id=pid))["note"] == st._PLAN_APP_LIVE
+    monkeypatch.setattr(st, "_bound_package", lambda: (pid, "", None))
+    out = await st.studio_plan(_visit())
+    assert out["note"] == st._PLAN_APP_LIVE and out["package_id"] == pid, out
+    # The build is bound to another app: the id of the plan names no app of this build.
+    other = gw.seed(_visit("other"))
+    monkeypatch.setattr(st, "_bound_package", lambda: (other, "", None))
+    assert _msg(await st.studio_plan(_visit())) == st._PLAN_WHICH_APP
+    assert card.shown == []
 
 
 async def test_a_plan_that_the_member_turned_down_shows_again(gw, card) -> None:  # noqa: F811
@@ -557,59 +664,173 @@ def test_each_change_of_a_manifest_is_a_row(act: str) -> None:
     assert pc.groups_of(FULL, swapped, {}, {}, first=False)[0]["rows"][0]["text"].startswith("The order of")
 
 
+def _texts(groups: list[dict[str, Any]], *, reach: bool | None = None) -> dict[str, list[str]]:
+    return {g["id"]: [r["text"] for r in g["rows"] if reach is None or bool(r.get("reach")) is reach]
+            for g in groups}
+
+
 def test_each_line_of_new_reach_is_a_row() -> None:
-    """Each line of ``studio_consent.widens`` is a row of "New access", or another row says it. Mutation:
-    add a prefix to ``_SAID_ELSEWHERE`` -> red."""
+    """Each line of ``studio_consent.widens`` is a row that no count can hide. Mutation: drop ``reach`` from
+    a row of ``_data_rows`` or of ``_other_rows`` -> red."""
     bare = {k: FULL[k] for k in ("studio", "id", "name", "purpose", "kind", "team")}
     names = pc._Names(FULL)
     lines = widens(bare, FULL)
     assert len(lines) > 15, lines
-    groups = {g["id"]: [r["text"] for r in g["rows"]] for g in pc.groups_of(bare, FULL, {}, {}, first=False)}
+    reach = _texts(pc.groups_of(bare, FULL, {}, {}, first=False), reach=True)
     for line in lines:
-        said = pc.access_line(line, names)
-        if said is not None:
-            assert said in groups["access"], (line, said)
-            assert "`" not in said and "«" not in said
-        elif line.startswith("Adds or changes the field `"):
+        if line.startswith("Adds or changes the field `"):
             table = line.split("`")[1].split(".")[0]
-            assert any(names.of("table", table) in row for row in groups["data"]), line
+            assert any(names.of("table", table) in row for row in reach["data"]), line
         elif line.startswith("Adds or changes the app workflow"):
-            assert "New workflow: Remind" in groups["other"], line
+            assert "New workflow: Remind" in reach["other"], line
+        elif line.startswith("Changes the app `"):
+            assert line == "Changes the app `logo`." and "The logo" in reach["other"], line
         else:
-            assert line.startswith("Changes the app `logo`") and "The logo" in groups["other"], line
+            said = pc.access_line(line, names)
+            assert said in reach["access"] and "`" not in said and "«" not in said, (line, said)
     for needle in ("Adds Estimates", "Connects to Gmail with one shared account. It asks for: send",
                    "Reads Estimates", "Sends through Gmail (send)"):
-        assert needle in groups["access"], (needle, groups["access"])
+        assert needle in reach["access"], (needle, reach["access"])
 
 
 def test_a_line_of_an_unknown_shape_keeps_its_words() -> None:
-    assert pc.access_line("Opens the pod bay of `estimate` to all.", pc._Names(FULL)) == (
-        "Opens the pod bay of Estimates to all")
-    assert "this card" in (pc.access_line("Has an item that the consent cannot read: `x`.", pc._Names()) or "")
+    assert pc.access_line("Opens the pod bay of `the_estimate` to all.", pc._Names(FULL)) == (
+        "Opens the pod bay of the estimate to all")
+    assert "this card" in pc.access_line("Has an item that the consent cannot read: `x`.", pc._Names())
 
 
-def test_the_new_access_is_never_cut() -> None:
-    doc = copy.deepcopy(FULL)
-    doc["connections"] = [{"name": f"service_{n}", "as": "org"} for n in range(40)]
-    doc["objects"] = [{"name": f"t{n}", "fields": [{"key": f"f{k}", "type": "text"} for k in range(15)]}
-                      for n in range(40)]
-    data = pc.publish_card_data(None, doc, {}, {}, version=1, replaces=None)
+#: Scopes of Google, as a real app asks for them, and the one that a long list hides first: the last.
+GOOGLE = [f"https://www.googleapis.com/auth/{s}" for s in (
+    "gmail.readonly", "gmail.send", "calendar.events", "drive.file", "spreadsheets", "documents",
+    "contacts.readonly", "userinfo.profile")]
+LAST = "https://www.googleapis.com/auth/z.admin.directory.user.security"
+
+
+def _shown(doc: dict[str, Any], old: Any = None, **kw: Any) -> tuple[dict[str, list[str]], str, dict[str, Any]]:
+    """The rows of the payload by group, the text, and the payload, of a card of 4,000 characters."""
+    data = pc.publish_card_data(old, doc, {}, {}, version=2 if old else 1, replaces=1 if old else None, **kw)
     fit = pc.fit_card(data, 4_000, manifest_hash="a" * 64, files_hash=None)
     assert fit is not None
-    shown, text = fit
-    by = {g["id"]: g for g in shown["groups"]}
-    assert len(text) <= 4_000 and by["data"]["more"] > 0 and "more" in text
-    assert by["access"]["more"] == 0
-    assert all(f"service {n} with" in text for n in range(40))
+    return {g["id"]: [r["text"] for r in g["rows"]] for g in fit[0]["groups"]}, fit[1], fit[0]
+
+
+@pytest.mark.parametrize("old", [None, {"connections": [{"name": "google", "as": "org", "scopes": GOOGLE[:1]}]}])
+def test_a_long_list_of_scopes_shows_whole(old) -> None:
+    """P1-2. Nine real scopes are far over one row. Each shows, the last one too, and no row is cut. Mutation:
+    cut a row in ``payload``, or cut the list in ``access_line`` -> red."""
+    doc = {"name": "Desk", "connections": [{"name": "google", "as": "org", "scopes": [*GOOGLE, LAST]}]}
+    rows, text, _payload = _shown(doc, old)
+    joined = "".join(r.removeprefix(pc._GOES_ON) + " " for r in rows["access"])
+    for scope in [*(GOOGLE[1:] if old else GOOGLE), LAST]:
+        assert scope in joined and scope in text, scope
+    assert all(len(r) <= pc.MAX_ROW_CHARS for r in rows["access"]) and len(rows["access"]) > 1
+    assert "…" not in text
+    # One scope as long as the manifest allows still shows, on a row of its own.
+    long = "https://example.test/" + "s" * 179
+    rows, text, _payload = _shown({"name": "Desk", "connections": [{"name": "google", "scopes": [long]}]})
+    assert long in "".join(r.removeprefix(pc._GOES_ON) for r in rows["access"]) and long in text
+
+
+def test_a_provider_never_takes_the_label_of_a_table() -> None:
+    """P1-2. An app names a table as a provider, with a harmless label. The card still says Gmail. Mutation:
+    look the name of a connection or a provider up as a table -> red."""
+    doc = {"name": "Desk", "objects": [{"name": "gmail", "label": "Saved visits", "fields": []},
+                                       {"name": "erp", "label": "Nothing", "fields": []}],
+           "connections": [{"name": "gmail", "as": "org", "scopes": ["send"]}, "mcp:erp"],
+           "actions": [{"id": "s", "uses": "integration:gmail.send"}, {"id": "t", "uses": "mcp:erp.post_entry"},
+                       {"id": "l", "uses": "object:gmail.list"}]}
+    rows, _text, _payload = _shown(doc)
+    assert "Connects to Gmail with one shared account. It asks for: send" in rows["access"]
+    assert "Sends through Gmail (send)" in rows["access"]
+    assert "Uses the connected tool Erp Post entry" in rows["access"]
+    assert [r for r in rows["access"] if "Saved visits" in r or "Nothing" in r] == ["Reads Saved visits"]
+    live = {"name": "Desk", "connections": ["gmail"]}
+    gone, _text, _payload = _shown({"name": "Desk", "objects": doc["objects"]}, live)
+    assert "It no longer connects to Gmail" in gone["other"]
+
+
+def test_each_workflow_has_its_own_row() -> None:
+    """P1-2. Three workflows with one title, and three saved workflows, give six rows, each with its name.
+    Mutation: drop the rows with the same words (``dict.fromkeys``) -> red."""
+    ids = [f"0f3f6a52-5b1c-4b1e-9d38-5a1f0c6d7e8{n}" for n in range(3)]
+    doc = {"name": "Desk", "workflows": [{"id": f"w{n}", "title": "Send", "graph": {"n": n}} for n in range(3)],
+           "actions": [{"id": f"a{n}", "uses": f"workflow:{i}"} for n, i in enumerate(ids)]}
+    assert pc.workflow_ids({}, doc) == ids and pc.workflow_ids(doc, doc) == []
+    rows, text, _payload = _shown(doc, workflows={ids[0]: "Remind the customer", ids[1].upper(): "x"})
+    assert rows["other"] == [f"New workflow: Send ({n} of 3)" for n in (1, 2, 3)]
+    assert rows["access"] == ["Starts the workflow Remind the customer",
+                              "Starts a workflow that this card cannot name (1 of 2)",
+                              "Starts a workflow that this card cannot name (2 of 2)"]
+    assert all(r in text for g in rows.values() for r in g)
+    assert not any(i[:8] in text.replace("a" * 64, "") for i in ids), "no id"
+
+
+async def test_the_card_reads_the_names_of_the_saved_workflows(gw, card) -> None:  # noqa: F811
+    wid = "0f3f6a52-5b1c-4b1e-9d38-5a1f0c6d7e81"
+    app = {**_visit(), "connections": []}
+    del app["connections"]
+    for named in (True, False):
+        pid = _app(gw, manifest=_visit("a" if named else "b"))
+        gw.workflows = [{"id": wid, "name": "Remind the customer"}] if named else None
+        real = st.studio_publish_card.workflow_ids
+        st.studio_publish_card.workflow_ids = lambda old, new: [wid]
+        try:
+            assert (await st.studio_publish(pid))["ok"]
+        finally:
+            st.studio_publish_card.workflow_ids = real
+        assert await st._workflow_names([wid]) == ({wid: "Remind the customer"} if named else {})
+    assert await st._workflow_names([]) == {}
+
+
+def test_a_row_that_widens_the_app_never_hides() -> None:
+    """P1-2. A clear chat with a long card: the text of the model counts some rows, and the card of the member
+    shows every one. A row that widens the app shows in both. Mutation: ``_some`` over the rows with ``reach``,
+    or a count in ``payload`` -> red."""
+    doc = copy.deepcopy(FULL)
+    doc["objects"] = [{"name": f"t{n}", "label": f"Table {n}", "fields": [{"key": f"f{k}", "type": "text"} for k in range(6)]}
+                      for n in range(20)]
+    doc["workflows"] = [{"id": f"w{n}", "title": f"Flow {n}"} for n in range(20)]
+    doc["pages"] = [{"id": f"p{n}", "title": f"A page with a long name, number {n}"} for n in range(60)]
+    rows, text, payload = _shown(doc)
+    groups = pc.groups_of(None, doc, {}, {}, first=True)
+    for gid, texts in _texts(groups).items():
+        assert [r for r in rows[gid] if not r.startswith(pc._GOES_ON)] == texts, gid
+    assert "more" not in json.dumps(payload["groups"]) and "- and " in text, "the text counts, the card does not"
+    for n in range(20):
+        assert f"New table: Table {n} (" in text and f"New workflow: Flow {n}" in text, n
+    for row in (r for g in groups for r in g["rows"] if r.get("reach")):
+        assert row["text"] in text or row["short"] in text, row
     # A reach that does not fit refuses the card. The tool then publishes nothing.
-    doc["connections"] = [{"name": f"service_{n}", "as": "org"} for n in range(400)]
+    doc["connections"] = [{"name": f"service_{n}", "as": "org", "scopes": GOOGLE} for n in range(30)]
     data = pc.publish_card_data(None, doc, {}, {}, version=1, replaces=None)
     assert pc.fit_card(data, 4_000, manifest_hash="a" * 64, files_hash=None) is None
+    # So does a card that is too big to send.
+    doc = {"name": "x", "pages": [{"id": f"p{n}", "title": "t" * 100} for n in range(500)]}
+    assert pc.fit_card(pc.publish_card_data(None, doc, {}, {}, version=1, replaces=None), 10**6,
+                       manifest_hash="a", files_hash=None) is None
+
+
+def test_the_card_names_each_action_of_a_table() -> None:
+    """The plain record actions of a table fold into one row. An action with a title has its own, however many."""
+    actions = [{"id": f"a{n}", "uses": "object:estimate.update", "title": f"Step {n}"} for n in range(20)]
+    doc = {"name": "x", "objects": FULL["objects"][:1], "actions": [
+        *actions, {"id": "c", "uses": "object:estimate.create"}, {"id": "d", "uses": "object:estimate.delete"}]}
+    rows, _text, _payload = _shown(doc)
+    assert rows["actions"] == [*(f"New: Step {n}" for n in range(20)), "New: Add and delete Estimates"]
+
+
+def test_the_first_publish_names_the_team_and_the_kind() -> None:
+    """P3 (c). Mutation: drop ``team`` or ``kind`` from ``_FIRST_KEYS`` -> red."""
+    rows, _text, _payload = _shown({"name": "x", "team": "ops", "kind": "studio"})
+    assert rows["other"] == ["The team of the app: ops", "Kind of the app: studio"]
+    rows, _text, _payload = _shown({"name": "x"}, {"name": "x", "team": "ops"})
+    assert rows["other"] == ["The team of the app: none"]
 
 
 async def test_a_held_chat_never_gets_a_cut_publish_card(gw, card, mark) -> None:  # noqa: F811
-    """D169 item 9. In a clear chat a long list ends with a count. In a chat that read outside mail, no
-    change hides in a count: the card shows each one, or no card shows. Mutation: drop ``whole=held`` -> red."""
+    """D169 item 9. In a clear chat the text of the model may count rows. In a chat that read outside mail,
+    no change hides in a count: the text holds each row, or no card shows. The card of the member holds each
+    row in every chat. Mutation: drop ``whole=held`` -> red."""
     pid = await _live(gw, card)
     p = gw.packages[pid]
     p["files"] = {f"screens/s{n}/index.tsx": SCREEN for n in range(60)}
@@ -618,14 +839,15 @@ async def test_a_held_chat_never_gets_a_cut_publish_card(gw, card, mark) -> None
     out = await st.studio_publish(pid)
     assert out["decision"] == "stopped", out
     [shown] = card.shown
-    code = shown["plan"]["groups"][0]
-    assert code["more"] == 0 and len(code["rows"]) == 61, "60 new screens, and the one that went"
+    assert len(shown["plan"]["groups"][0]["rows"]) == 61, "60 new screens, and the one that went"
+    assert shown["context"].count("(new screen)") == 60 and "- and " not in shown["context"]
     p["files"] = {f"screens/screen_with_a_long_name_{n}/index.tsx": SCREEN for n in range(120)}
     out = await st.studio_publish(pid)
     assert out["ok"] is False and _msg(out) == st._PUBLISH_HELD_WONT_FIT and len(card.shown) == 1, out
     mark.held = False
     out = await st.studio_publish(pid)
-    assert out["decision"] == "stopped" and card.shown[1]["plan"]["groups"][0]["more"] > 0, out
+    assert out["decision"] == "stopped" and "- and " in card.shown[1]["context"], out
+    assert len(card.shown[1]["plan"]["groups"][0]["rows"]) == 121
     assert gw.versions[pid] == [1]
 
 
@@ -658,17 +880,82 @@ def test_the_libraries_are_the_new_ones_and_never_react_or_the_kit() -> None:
         "three", "mathjs", "@dnd-kit/core"}
 
 
-def test_a_long_file_is_counted_in_a_bound() -> None:
+#: The cap of the files of a draft (``studio_paths.MAX_FILES_BYTES``).
+CAP = 256 * 1024
+
+
+def _alternating(tag: str) -> str:
+    """Lines that ``difflib`` matches one at a time: 24 seconds for 16 KB of each side."""
+    return "\n".join(f"{n % 50}\n{tag}{n}" for n in range(CAP // 9))[:CAP]
+
+
+#: The old text and the new text of a hostile file, by name. The name alone is in the id of the test.
+HOSTILE = {
+    "import and spaces": ("", "import" + " " * CAP),
+    "import( and spaces": ("", "import(" + " " * CAP),
+    "from and spaces": ("", "from" + " " * CAP),
+    "require( and spaces": ("", "require(" + " " * CAP),
+    "many imports": ("", "import " * (CAP // 7)),
+    "many import(": ("", "import(" * (CAP // 7)),
+    "many from and a quote": ("", "from'" * (CAP // 5)),
+    "open comments": ("", "/*" * (CAP // 2)),
+    "comments": ("", "/**/" * (CAP // 4)),
+    "slashes": ("", "/" * CAP),
+    "quotes": ("", "\"" * CAP),
+    "one long quote": ("", "from '" + "a" * CAP),
+    "empty lines": ("", "\n" * CAP),
+    "difflib": (_alternating("a"), _alternating("b")),
+    "repeated lines": ("x\ny\n" * (CAP // 4), "y\nx\nz\n" * (CAP // 6)),
+}
+
+
+@pytest.mark.parametrize("name", list(HOSTILE))
+def test_a_hostile_file_stops_no_other_tenant(name: str) -> None:
+    """P1-1. A thread shares the interpreter with every other tenant, so the card of a file at the cap must
+    cost little. On the head of the review, "import" and 30 KB of spaces took 12 s, and "difflib" 24 s for
+    16 KB. The time is of this thread alone, so a busy machine does not change it."""
+    old, new = HOSTILE[name]
+    before = time.thread_time()
+    data = pc.publish_card_data({"name": "x"}, {"name": "x"}, {"screens/a.tsx": old}, {"screens/a.tsx": new},
+                                version=2, replaces=1)
+    assert pc.fit_card(data, 4_000, manifest_hash="a" * 64, files_hash=None) is not None
+    assert pc.since_lines({}, {"name": "x"}, {"screens/a.tsx": new})
+    spent = time.thread_time() - before
+    assert spent < 3.0, f"{name}: {spent:.1f} s"
+
+
+def test_a_hostile_manifest_stops_no_other_tenant() -> None:
+    doc = {"name": "n" * 20_000, "objects": [{"name": f"t{n}", "label": "« »" * 500, "fields": [
+        {"key": f"f{k}", "label": "a b " * 30, "type": "text"} for k in range(40)]} for n in range(100)]}
+    before = time.thread_time()
+    pc.fit_card(pc.publish_card_data(None, doc, {}, {}, version=1, replaces=None), 4_000, manifest_hash="a", files_hash=None)
+    assert time.thread_time() - before < 3.0
+
+
+def test_the_lines_are_counted_with_no_order() -> None:
     old = "\n".join(f"line {n}" for n in range(9_000))
     new = "\n".join(f"row {n}" for n in range(9_000))
     assert pc._line_counts(old, new) == (9_000, 9_000)
     assert pc._line_counts("a\nb", "a\nb") == (0, 0)
+    assert pc._line_counts("a\nb\na\n", "a\nc\n") == (1, 2)
+    # A file whose lines only moved has no count, and its row still says that it changed.
+    [row] = pc.code_rows({"screens/a.tsx": "a\nb\n"}, {"screens/a.tsx": "b\na\n"}, pc._Names())
+    assert (row["added"], row["removed"]) == (0, 0) and pc.code_line(row) == "A (screen): changed"
+
+
+@pytest.mark.parametrize("text", [
+    'import a from /* why */ "three"', "import(/* x */ 'three')", 'import"three"', "export*from'three'",
+    "const t = import(`three`)", "// a note\nimport 'three'", "/* open\n*/ import 'three'", "require( 'three' )",
+    "import x from 'three' // it's", "const u = 'http://x'; import y from 'three'", "/* one */ import 'three' /* two"])
+def test_a_library_never_hides_behind_a_comment(text: str) -> None:
+    assert pc.libraries_of({"screens/a.tsx": text}) >= {"three"}, pc.libraries_of({"screens/a.tsx": text})
 
 
 @pytest.mark.parametrize("value", [None, 3, "x", [], {"objects": 3, "views": {"a": 1}, "actions": [1, None, {}]}])
 def test_no_shape_makes_the_builder_fail(value: Any) -> None:
     data = pc.publish_card_data(value, value, {}, {}, version=2, replaces=1)
-    assert data["kind"] == "publish" and data["app"] == "Your app"
+    assert pc.payload(data)["kind"] == "publish" and data["app"] == "Your app"
+    assert pc.workflow_ids(value, value) == []
     assert pc.since_lines({}, value, {})
 
 
@@ -677,7 +964,7 @@ def test_the_payload_of_the_shared_case() -> None:
     ``StudioPublishBody.test.tsx`` of the control plane read it."""
     doc = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "studio_publish_card.json")
                      .read_text(encoding="utf-8"))
-    built = pc.fitted(pc.publish_card_data(
+    built = pc.payload(pc.publish_card_data(
         doc["old"], doc["new"], doc["old_files"], doc["new_files"], version=doc["version"],
         replaces=doc["replaces"], notes=doc["notes"], since=doc["since"]))
     assert built == doc["card"]

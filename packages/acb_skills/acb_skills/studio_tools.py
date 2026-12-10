@@ -3842,6 +3842,9 @@ _PLAN_HELD_ALREADY = ("The member approved the plan of this app already, so no c
                       "with the build. At the end, call studio_publish once. It shows its own card.")
 _PLAN_NOT_KEPT_FIRST = "The approval could not be kept, so the first file save may ask for the plan again."
 _APPROVAL_WITHDRAWN = "Any earlier approval of this app is withdrawn."
+_PLAN_WHICH_APP = ("You have a live app with this manifest id, so no card was shown. To change that app, "
+                   "send its package_id: it needs no plan card. For a new app, use another manifest id.")
+_PUBLISH_WITHDRAWN = "Any earlier approval to publish this app is withdrawn."
 _APPROVAL_NOT_WITHDRAWN = ("An earlier approval of this app could not be withdrawn, and it can last 2 "
                            "hours. Do not publish this app until the member asks for it.")
 _PKG_SAVED_FIRST = ("The draft is saved. Nothing is live. When all the edits and the check are done, "
@@ -3853,8 +3856,10 @@ _PROBLEMS_NOTE_FIRST = ("Each «» value in the errors is a name from the manife
 _PUBLISH_MOVED = ("The app changed after the member approved it, so nothing was published. Finish the "
                   "edits and the check, then call studio_publish once more. It shows a new card that "
                   "says what changed since.")
-_PUBLISH_SAME = ("This draft is live already as version {version}. Nothing changed since, so nothing "
-                 "was published and no card was shown.")
+_PUBLISH_SAME = ("This draft is live already as version {version}, so there is nothing new to publish and "
+                 "no card was shown.")
+_PUBLISH_LANDED = ("The publish that the member approved worked, and version {version} is live. Its answer was "
+                   "lost, so this call published nothing more.")
 _PUBLISH_LIVE_UNREAD = ("The live version of the app could not be read, so no card was shown and "
                         "nothing was published. Try again.")
 _PUBLISH_REVISED = ("The member wrote in the chat in place of an answer, so nothing was published. "
@@ -4213,18 +4218,19 @@ async def _approved_publish(manifest: Any) -> _PublishOk | None:
     found = _publish_ok(raw)
     if found is None:
         return None
-    for later in (_stamp(stamp), _failed_withdraw(org, member)):
+    for later in (_stamp(stamp), _failed_withdraw(org, member), _UNPUBLISHED.get((org, member, app))):
         if later is not None and later >= found.at:
             return None
     return found
 
 
-async def _drop_publish(manifest: Any) -> None:
-    """Delete the approval after a publish, so one approval buys one publish. A fault only logs.
-    A record that stays still names the live version of before, so it opens no publish."""
+async def _drop_publish(manifest: Any) -> bool:
+    """Delete the approval of a publish of the app of *manifest*: after a publish, so one approval buys
+    one publish, and after a card that the member closed. True when the delete ran. A fault only logs. A
+    record that stays after a publish still names the live version of before, so it opens no publish."""
     org, member, app = _run_org(), _member_part(), _app_part(manifest)
     if not (org and member and app):
-        return
+        return False
     try:
         from acb_common.tenant_redis import key, organization_scope
 
@@ -4232,42 +4238,79 @@ async def _drop_publish(manifest: Any) -> None:
             await _plan_redis().delete(key(PUBLISH_NAMESPACE, member, app))
     except Exception as exc:
         _log_fault("studio.publish.delete_failed", exc)
+        return False
+    return True
+
+
+#: Each publish approval whose withdraw failed, by org, member and app, with its time. A record from before
+#: it publishes nothing from this process, so a failed delete fails closed. Process memory, as
+#: :data:`_UNWITHDRAWN` is.
+_UNPUBLISHED: dict[tuple[str, str, str], float] = {}
+
+
+async def _withdraw_publish(manifest: Any) -> str:
+    """Withdraw the approval of a publish of ONE app, and give the note for Mira. A publish card that the
+    member closed (Not yet, a message, no answer in time) calls it.
+
+    It ends that approval and nothing else. It writes no stamp of :func:`_withdraw_plan`, because that
+    stamp ends each plan approval of the member, for each app: then the plan card of this app, and of
+    every other app that the member builds, shows again."""
+    if await _drop_publish(manifest):
+        return _PUBLISH_WITHDRAWN
+    if len(_UNPUBLISHED) >= _UNWITHDRAWN_MAX:  # bounded: the oldest entry goes first
+        del _UNPUBLISHED[min(_UNPUBLISHED, key=_UNPUBLISHED.__getitem__)]
+    _UNPUBLISHED[(_run_org(), _member_part(), _app_part(manifest))] = _clock()
+    return _APPROVAL_NOT_WITHDRAWN
 
 
 async def _withdrawn_note(manifest: Any, first: bool) -> str:
-    """Withdraw each earlier approval of the member (:func:`_withdraw_plan`), and say so. The stamp
-    ends an approval of a publish too."""
+    """Withdraw each earlier approval of the member (:func:`_withdraw_plan`), and say so. A PLAN card that
+    the member closed calls it. The stamp ends an approval of a publish too."""
     if await _withdraw_plan(manifest):
         return _APPROVAL_WITHDRAWN if first else _PLAN_WITHDRAWN
     return _APPROVAL_NOT_WITHDRAWN if first else _PLAN_NOT_WITHDRAWN
 
 
 async def _plan_not_needed(pid: str | None, doc: dict[str, Any]) -> dict[str, Any] | None:
-    """The answer of a plan that needs no card, or None to show it (an org on
+    """The answer of a plan that shows no card, or None to show it (an org on
     ``STUDIO_CODE_FIRST_ORGS``). An app that is live needs no plan card: its publish card says what
-    changed. A plan that the member approved already shows no second card. A read that fails shows
-    the card."""
-    live = False
+    changed. A plan that the member approved already shows no second card.
+
+    The PACKAGE says which app it is: *pid*, or the package that this build is bound to
+    (:func:`_bound_package`). A manifest id alone says it never, because a new app can take the manifest
+    id of a live one. Such a plan gets a refusal that asks which app it is. A read that fails shows the
+    card."""
     try:
-        if pid is None:
-            listed = await _pkg_get(PACKAGES_PATH)
-            rows = listed.data.get("packages") if listed.ok and isinstance(listed.data, dict) else None
-            for p in rows if isinstance(rows, list) else []:
-                if isinstance(p, dict) and p.get("manifest_id") == doc.get("id"):
-                    live, pid = bool(p.get("live_version")), _skill_path(p.get("id"))
-        else:
-            package = _package_of(await _pkg_get(f"{PACKAGES_PATH}/{pid}"))
-            stored = package.get("manifest")
-            if not isinstance(stored, dict) or stored.get("id") != doc.get("id"):
-                return None  # the refusals of :func:`_plan_files`
-            live = bool(package.get("live_version"))
-        plan = None if live else await _approved_plan(doc)
+        found, live = await _app_of_plan(pid, doc)
+        plan = None if live or found is False else await _approved_plan(doc)
     except _Refused:
         return None
-    if not live and (plan is None or (plan.pid is not None and pid is not None and plan.pid != pid)):
+    if found is False:
+        return None  # the refusals of :func:`_plan_files`
+    if live and found is None:
+        return _refusal(_PLAN_WHICH_APP, code=_PACKAGE_EXISTS)
+    held = plan is not None and (plan.pid is None or plan.pid == found)
+    if not live and not held:
         return None
-    extra = {"package_id": pid} if pid else {}
+    extra = {"package_id": found} if found else {}
     return _result(True, [], [], note=_PLAN_APP_LIVE if live else _PLAN_HELD_ALREADY, **extra)
+
+
+async def _app_of_plan(pid: str | None, doc: dict[str, Any]) -> tuple[str | Literal[False] | None, bool]:
+    """The package of a plan and whether it is live. False for a *pid* that is not the app of *doc*. With
+    no package known, None, and True when ANOTHER app of the member with this manifest id is live. Raise
+    :class:`_Refused` when a read fails."""
+    for at in dict.fromkeys(x for x in (pid, None if pid else _bound_package()[0]) if x):
+        package = _package_of(await _pkg_get(f"{PACKAGES_PATH}/{at}"))
+        stored = package.get("manifest")
+        if isinstance(stored, dict) and stored.get("id") == doc.get("id"):
+            return at, bool(package.get("live_version"))
+        if pid:
+            return False, False
+    listed = await _pkg_get(PACKAGES_PATH)
+    rows = listed.data.get("packages") if listed.ok and isinstance(listed.data, dict) else None
+    return None, any(isinstance(p, dict) and p.get("manifest_id") == doc.get("id") and bool(p.get("live_version"))
+                     for p in (rows if isinstance(rows, list) else []))
 
 
 async def _delete_record(manifest: Any) -> bool:
@@ -5139,9 +5182,9 @@ async def _publish_with_card(pid: str, notes: str) -> dict[str, Any]:
     live = await _live_app(pid, now.live) if now.live else None
     # The manifests themselves, and not their hashes: ``manifest_hash`` leaves the logo out, and a new
     # logo alone is a change that the member may publish.
-    if live is not None and live[0] == now.manifest and live[1] == now.files:
-        return _refusal(_PUBLISH_SAME.format(version=now.live), package_id=pid, version=now.live)
     approved = await _approved_publish(now.manifest)
+    if live is not None and live[0] == now.manifest and live[1] == now.files:
+        return await _live_already(pid, now, approved)
     same = (approved is not None and approved.hash == now.hash and approved.files == now.files_hash
             and approved.pid == pid and approved.live == now.live
             and approved.parts == studio_publish_card.parts_of(now.manifest, now.files)
@@ -5153,6 +5196,32 @@ async def _publish_with_card(pid: str, notes: str) -> dict[str, Any]:
     return await _post_publish(pid, now, notes)
 
 
+async def _live_already(pid: str, now: _PublishState, approved: _PublishOk | None) -> dict[str, Any]:
+    """The answer when the draft IS the live version. An approval on record for the version before it is a
+    publish that worked and whose answer was lost, so the member hears that the app is live."""
+    if (approved is not None and approved.pid == pid and approved.live == now.live - 1
+            and approved.hash == now.hash and approved.files == now.files_hash):
+        await _drop_publish(now.manifest)
+        return _result(True, [], [], package_id=pid, version=now.live, decision="approved",
+                       note=_PUBLISH_LANDED.format(version=now.live))
+    return _refusal(_PUBLISH_SAME.format(version=now.live), package_id=pid, version=now.live)
+
+
+async def _workflow_names(ids: list[str]) -> dict[str, str]:
+    """The name of each saved workflow of *ids* that the member can read, by its id, for the publish card.
+    A name is the text of a member. A read that fails gives none, and the card says that it cannot name
+    the workflow."""
+    if not ids:
+        return {}
+    try:
+        reply = await _send("GET", "/workflows", None, miss=_WF_UNREAD)
+    except _Refused:
+        return {}
+    rows = reply.data if reply.ok and isinstance(reply.data, list) else []
+    return {str(r["id"]).lower(): r["name"] for r in rows
+            if isinstance(r, dict) and isinstance(r.get("name"), str) and str(r.get("id")).lower() in ids}
+
+
 async def _publish_card(
     pid: str, now: _PublishState, live: tuple[dict[str, Any], dict[str, str]] | None,
     approved: _PublishOk | None, notes: str,
@@ -5160,18 +5229,21 @@ async def _publish_card(
     """Show the publish card and wait. Return None to go on and publish, or the answer.
 
     Only ``approved`` goes on, and only when a second read of the package still gives the draft and
-    the live version of the card. ``stopped`` and ``revised`` withdraw each earlier approval."""
+    the live version of the card. ``stopped`` and ``revised`` withdraw the approval of a publish of
+    this app, and no plan of any app (:func:`_withdraw_publish`)."""
     since: list[str] | None = None
     if approved is not None and approved.pid == pid and (
             approved.parts != studio_publish_card.parts_of(now.manifest, now.files)):
         since = studio_publish_card.since_lines(approved.parts, now.manifest, now.files)
     old, old_files = live if live is not None else (None, {})
     version = now.live + 1
-    # The line diff of two file maps is CPU work, so it runs off the event loop.
+    names = await _workflow_names(studio_publish_card.workflow_ids(old, now.manifest))
+    # The read of two file maps is CPU work, so it runs off the event loop. It is linear too, because a
+    # thread shares the interpreter with every other tenant.
     data = await asyncio.to_thread(
         studio_publish_card.publish_card_data, old, now.manifest, old_files, now.files,
-        version=version, replaces=now.live or None, notes=notes, since=since)
-    # A chat that read outside mail never gets a cut card (D169 item 9), so no change hides in a count.
+        version=version, replaces=now.live or None, notes=notes, since=since, workflows=names)
+    # A chat that read outside mail never gets a cut text (D169 item 9), so no change hides in a count.
     held = await _chat_is_held() or await _must_ask()
     fit = studio_publish_card.fit_card(data, CARD_CLIP, manifest_hash=now.hash,
                                        files_hash=now.files_hash, whole=held)
@@ -5184,7 +5256,7 @@ async def _publish_card(
         extra: dict[str, Any] = {"note": f"{_PKG_DATA} {_PKG_ONE_LINE}", "context": context}
         if decision in ("revised", "stopped"):
             said = _PUBLISH_REVISED if decision == "revised" else _PUBLISH_STOPPED
-            extra = {"note": f"{said} {await _withdrawn_note(now.manifest, True)}"}
+            extra = {"note": f"{said} {await _withdraw_publish(now.manifest)}"}
         return _refusal(f"Nothing was published. The decision was {decision}.", decision=decision,
                         package_id=pid, **extra)
     # Kept before the second read, so the next card can say what changed since this approval.
@@ -11433,6 +11505,13 @@ _FILES_SAVED = "The files are saved in the draft. Nothing is live."
 #: STU-LAND task 5554). An org on the flag saves with no card (STU-CF-R2, owner Q5).
 _FILES_SAVE_NOTE = ("Approve to save these file changes in the draft. Nothing goes live. "
                     "Reject to save nothing.")
+#: The card of a file save of a LIVE app in a chat that read outside mail, for an org on
+#: ``STUDIO_CODE_FIRST_ORGS`` (the owner's rule of 2026-12-07: after outside mail, writes keep their card).
+#: The app page of the OWNER draws the draft files on the real records, so a save is more than a draft.
+_LIVE_SAVE_NOTE = ("This chat read outside mail, and this app is live. Your own page of the app runs the saved "
+                   "code on your real records, before any publish. Approve to let this chat change the code of "
+                   "this app. It covers each later change in this chat. Reject to save nothing.")
+_LIVE_SAVE_DETAIL = "One approval for this app, in this chat."
 _FILES_WONT_FIT = ("The changes do not fit on one card, so nothing was saved. Send fewer "
                    "changes in each call.")
 _FILES_NOTE = "The file text below is code from the draft of an app."
@@ -11543,8 +11622,17 @@ def _app_line(pid: str, found: dict[str, Any]) -> str:
     return f"App: {_shown(_clip(name, 120))} ({pid})"
 
 
-async def _code_plan(pid: str) -> str | dict[str, Any]:
-    """The card row of the app (:func:`_app_line`) when a file save of the
+@dataclass(frozen=True)
+class _CodeApp:
+    """The app of a file save: its card row (:func:`_app_line`), its name, and whether it is live."""
+
+    line: str
+    name: str
+    live: bool
+
+
+async def _code_plan(pid: str) -> _CodeApp | dict[str, Any]:
+    """The app (:class:`_CodeApp`) when a file save of the
     package *pid* may go on, or the answer of a refusal (G16b decision D).
 
     The save needs a live approval record of the app of the stored manifest,
@@ -11560,20 +11648,24 @@ async def _code_plan(pid: str) -> str | dict[str, Any]:
     manifest = found.get("manifest")
     if not isinstance(manifest, dict):
         return _refusal(_FILES_SHAPE, package_id=pid)
+    app = _CodeApp(line=_app_line(pid, found), live=bool(found.get("live_version")),
+                   name=_title_name(found.get("name") or manifest.get("name") or "?"))
     if _code_first():
-        opened = await _build_open(pid, manifest, found.get("live_version"))
-        return _app_line(pid, found) if opened else _refusal(_FILES_NO_PLAN_FIRST, package_id=pid)
+        opened = await _build_open(pid, manifest, app.live)
+        return app if opened else _refusal(_FILES_NO_PLAN_FIRST, package_id=pid)
     plan = await _plan_on_record(manifest, pid)
     if plan is None or not CODE_PIECE_KINDS.intersection(plan.custom):
         return _refusal(_FILES_NO_PLAN, package_id=pid)
-    return _app_line(pid, found)
+    return app
 
 
 async def _build_open(pid: str, manifest: dict[str, Any], live: Any) -> bool:
     """True when a file save of an org on ``STUDIO_CODE_FIRST_ORGS`` may go on: the app is live, or the
-    member approved its plan, or its draft holds files already. A draft is private, its history can undo
-    a save, and no save publishes. So an update never asks for the plan card again. The code right, the
-    hash of the read and each check of the text stay (:func:`_save_files`)."""
+    member approved its plan, or its draft holds files already. So an update never asks for the plan card
+    again. A save publishes nothing, and no other member sees it. But the app page of the OWNER draws the
+    draft files, on the real records when the app is live. So a chat that read outside mail shows one card
+    for that app (:func:`_save_card`). The code right, the hash of the read and each check of the text stay
+    (:func:`_save_files`)."""
     if live:
         return True
     plan = await _approved_plan(manifest)
@@ -11914,7 +12006,7 @@ def _files_not_done(decision: str, context: str, rows: list[tuple[str, str]]) ->
 
 def _code_first() -> bool:
     """True when the org of the run is on ``STUDIO_CODE_FIRST_ORGS`` (STU-CF-R2, dark by
-    STU-LAND, task 5554). Then a file save of a draft shows no card. The org is
+    STU-LAND, task 5554). Then a file save shows no card, but for :func:`_save_card`. The org is
     :func:`_run_org`, never an argument (R5). It fails closed, so a fault shows the card."""
     try:
         from acb_common.studio_flags import code_first_on
@@ -11936,7 +12028,8 @@ async def studio_file_save(package_id: str, based_on: str, changes: list[dict[st
     module first. The result gives the new based_on, the changed paths and a short
     diff, never a whole file. It shows one card first and waits (decision:
     approved, revised, stopped or no_card), unless the rules of the code
-    tools say that a save shows no card.
+    tools say that a save shows no card. A chat that read outside mail shows
+    one card for a live app, and that covers its later saves in the chat.
     """
     pid = _files_path(package_id)
     if pid is None:
@@ -11974,13 +12067,81 @@ def _changes_hide_text(changes: list[dict[str, Any]]) -> bool:
                for key in ("text", "find", "replace"))
 
 
+#: The tenant-Redis namespace of the approval of :func:`_save_card`, and its life in seconds. Each save
+#: gives it a new life, so a chat in use never asks twice. A chat that rests for a day asks again.
+CHAT_CODE_NAMESPACE = "studio_chat_code"
+CHAT_CODE_TTL_SECONDS = 24 * 60 * 60
+
+
+async def _save_card(
+    pid: str, app: _CodeApp, before: dict[str, str], after: dict[str, str], rows: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """The card of a file save: the answer of a refusal or None, and what the result adds.
+
+    An org off ``STUDIO_CODE_FIRST_ORGS`` gets a card for each save, in every chat (G16b decision E, review
+    R3, fix 1: answer 740aa11c-4fdc-4f5c-a6aa-0ddafbc01494 on task 4901, 2026-12-04). The session mark
+    misses many reads of text that other people wrote, and a file can go live at a publish.
+
+    For an org on the flag, a save shows no card (owner decision Q5, 2026-12-07), with one exception. In a
+    chat that read outside mail (:func:`_must_ask`), the first save of an app that is LIVE shows ONE card
+    (the owner's rule of 2026-12-07: after outside mail, writes keep their card). The page of the owner
+    runs the saved code on real records. The approval covers that app in that chat, and it names no hash,
+    so the next save shows no second card. A clear chat shows none. Raise :class:`_Refused`."""
+    if not _code_first():
+        card = [("package", app.line), *_card_code(before, after, rows)]
+        context = await _card(_FILES_SAVE_NOTE, card, _FILES_WONT_FIT)
+        decision = await _decide(f"Save {_plural(len(rows), 'file change')} in the draft?",
+                                 "It changes the code files of the draft. Nothing goes live.", context)
+        if decision != "approved":
+            return _files_not_done(decision, context, card), {}
+        return None, {"decision": decision}
+    if not app.live or not await _must_ask():
+        return None, {}
+    if await _chat_code(pid):
+        return None, {}
+    card = [("package", app.line), *((f"file{i}", _change_line(r)) for i, r in enumerate(rows, start=1))]
+    context = await _card(_LIVE_SAVE_NOTE, card, _FILES_WONT_FIT)
+    decision = await _decide(f"Change the code of {app.name} in this chat?", _LIVE_SAVE_DETAIL, context)
+    if decision != "approved":
+        return _files_not_done(decision, context, card), {}
+    await _chat_code(pid, approved=True)
+    return None, {"decision": decision}
+
+
+async def _chat_code(pid: str, *, approved: bool = False) -> bool:
+    """True when the member approved code changes of the package *pid* in THIS chat (:func:`_save_card`).
+    With *approved*, write that approval. The key holds the org, the member, the package and the chat, each
+    from the run binding and never from an argument of the model (R5). A frame with no chat, and a fault,
+    read as no approval, so the card shows."""
+    from acb_skills.write_artifact import artifact_context
+
+    org, member = _run_org(), _member_part()
+    chat = str(artifact_context().get("session_id") or "").strip()
+    if not (org and member and chat):
+        return False
+    part = hashlib.blake2b(f"{pid}|{chat}".encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+    try:
+        from acb_common.tenant_redis import key, organization_scope
+
+        with organization_scope(org):
+            at = key(CHAT_CODE_NAMESPACE, member, part)
+            found = await _plan_redis().mget([at])
+            held = approved or (found[0] in (b"1", "1"))
+            if held:  # each save gives the approval a new life
+                await _plan_redis().setex(at, CHAT_CODE_TTL_SECONDS, "1")
+    except Exception as exc:
+        _log_fault("studio.chat_code.failed", exc)
+        return False
+    return held
+
+
 async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
                       retry: bool = True) -> dict[str, Any]:
     """Read the files, compare the hash, apply the changes, show the card,
     then send the PUT with the hash of the read. Raise
     :class:`_Refused` when the network fails. The plan check (G16b decision
-    D) comes before the read of the files. For an org on
-    ``STUDIO_CODE_FIRST_ORGS`` no card shows (:func:`_code_first`)."""
+    D) comes before the read of the files. :func:`_save_card` says when a
+    card shows."""
     app = await _code_plan(pid)
     if isinstance(app, dict):
         return app
@@ -12010,24 +12171,9 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
                        note=_FILES_SAME)
     if _holds_key(after, [r["path"] for r in rows]):
         return _refusal(_FILES_SECRET, status=422, package_id=pid)
-    # STU-CF-R2 (owner decision Q5, 2026-12-07), dark by STU-LAND (task 5554): for an org on
-    # STUDIO_CODE_FIRST_ORGS a save of a draft file shows no card. The draft is seen by its builder
-    # only, and each save writes a draft revision, so the member can undo it. The code right, the plan
-    # card of the app, the hash and the hidden-text rule all stay. A publish and an install keep their
-    # cards (G16b decision D). For each other org, G16b decision E (review R3, fix 1) stands: a card
-    # for each save, in every chat, as ``studio_workflow_module`` does. The session mark misses many
-    # reads of text that other people wrote, and a file can go live at a publish. The owner answer is
-    # fix 1: answer 740aa11c-4fdc-4f5c-a6aa-0ddafbc01494 on task 4901, 2026-12-04 15:43 UTC.
-    extra: dict[str, Any] = {}
-    if not first:
-        card = [("package", app), *_card_code(draft.files, after, rows)]
-        context = await _card(_FILES_SAVE_NOTE, card, _FILES_WONT_FIT)
-        decision = await _decide(f"Save {_plural(len(rows), 'file change')} in the draft?",
-                                 "It changes the code files of the draft. Nothing goes live.",
-                                 context)
-        if decision != "approved":
-            return _files_not_done(decision, context, card)
-        extra = {"decision": decision}
+    refused, extra = await _save_card(pid, app, draft.files, after, rows)
+    if refused is not None:
+        return refused
     # The store compares the hash of this read under its row lock, so a save
     # that lands after the read gives 409 and nothing is lost. Each path starts
     # with a literal, so the chat-parity reader can read the route.

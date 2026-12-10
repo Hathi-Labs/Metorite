@@ -8,14 +8,18 @@ the card and sends the publish.
 
 **Nothing hides.** :func:`parts_of` splits a manifest and its files into parts, and
 each bit of them is in exactly one part. So a change of any part is a row of the
-card. A row may give way to a count ("and 4 more"), and a count is never left out.
-The lines of "New access" never give way: each line of ``studio_consent.widens`` has
-its own line, or a row of the card that says the same. A text that does not fit
-refuses the card (the tool does that), and nothing is published.
+card. The card that the member sees (:func:`payload`) holds every row, whole: a long
+row goes on in the next row, and no row ends with a count. Only the TEXT for the model
+(:func:`card_text`) may count rows, and never in a chat that read outside mail. A row
+that widens what the app may do (a line of ``studio_consent.widens``) counts in no
+text: it shows, or the card is refused and nothing is published.
 
 **What the member never sees.** No id, no hash and no « » mark. The text for the model
 and for a chat with no card (:func:`card_text`) ends with the two hashes. They bind the
 text to the exact draft, so a late approval of one card never fits another draft.
+
+**Linear work.** A member writes the files, so each pass over them is linear: a hostile
+file of 256 KiB costs a fraction of a second, and it stops no other tenant.
 
 Pure. No I/O, and it never raises on a value of another shape. The TypeScript twin of
 the READER is ``src/lib/studio/publishCard.ts``. Fence:
@@ -24,34 +28,38 @@ the READER is ``src/lib/studio/publishCard.ts``. Fence:
 
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from acb_common.studio_consent import widens
+from acb_common.studio_consent import consent, widens
 
-from acb_skills.studio_plan_card import _actions, _one, readable
+from acb_skills.hidden_text import strip_hidden
 
-#: The most rows of one group on the card. The rest is a count.
-MAX_ROWS = 30
-#: The most characters of one row, and of the release notes on the card.
-MAX_ROW_CHARS = 200
-MAX_NOTE_CHARS = 2_000
-#: The most lines of one file that the line diff compares. A longer file gets the
-#: counts of its changed lines with no order (:func:`_line_counts`).
-MAX_DIFF_LINES = 4_000
+#: The most characters of one row of the card. A longer row goes on in the next one
+#: (:func:`wrapped`). It holds one whole connection scope
+#: (``studio_manifest.MAX_CONNECTION_SCOPE_CHARS``) and the words around it.
+MAX_ROW_CHARS = 220
+#: The start of a row that goes on from the row above it.
+_GOES_ON = "… "
+#: The most characters of the whole payload as JSON. A bigger card is refused.
+MAX_CARD_CHARS = 40_000
+#: The most characters of the name of the app in the title.
+MAX_NAME_CHARS = 80
+#: The rows of one group in the text for the model, from the first try to the last.
+_TEXT_ROWS = (None, 30, 12, 6, 3)
 #: Between the kind and the names of a part key. No name of a manifest holds it.
 _SEP = "\x1f"
 #: The imports that each screen has: React and the kit. They are no library.
 _RUNTIME_IMPORTS = frozenset({"react", "react/jsx-runtime", "react-dom", "react-dom/client",
                               "@cc/ui/blocks"})
-#: A spec that starts an import, with no relative path. A text that looks like an import
-#: counts too, so the card may name one library too many and never one too few.
-_IMPORT = (r"(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)"
-           r"(?:\"([^\".][^\"\n]{0,120})\"|'([^'.][^'\n]{0,120})')")
+#: The spec of an import. Each repeat is possessive or bounded, so a search is linear. A
+#: text that looks like an import counts too, so the card may name one library too many.
+_IMPORT = (r"(?:\bfrom\s*+|\bimport\s*+(?:\(\s*+)?+|\brequire\s*+\(\s*+)"
+           r"(?:\"([^\"\n]{1,200})\"|'([^'\n]{1,200})'|`([^`\n]{1,200})`)")
 _SOURCE_ENDINGS = (".ts", ".tsx")
 _UUID = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
 
@@ -65,9 +73,6 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("libraries", "New libraries"),
     ("other", "Other changes"),
 )
-#: The group whose rows never give way to a count.
-NEVER_CUT = frozenset({"access"})
-
 #: The words for a changed part of the app that has no group of its own.
 _APP_WORDS = {
     "name": "The name of the app", "purpose": "The description", "logo": "The logo",
@@ -87,6 +92,58 @@ def _digest(value: Any) -> str:
 
 def _list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
+
+
+# ── The words ───────────────────────────────────────────────────────────────
+
+
+def _plain(value: Any) -> str:
+    """One clean line, never cut: no hidden character, no « » mark, and white space made one space."""
+    text = strip_hidden(str(value if value is not None else "")).replace("«", "").replace("»", "")
+    return " ".join(text.split())
+
+
+def _words(key: Any) -> str:
+    """``estimate_aggregate`` gives "Estimate aggregate". A text with a space or a capital stays. Never cut."""
+    text = _plain(key)
+    if not text or " " in text or text != text.lower():
+        return text
+    said = text.replace("_", " ").replace("-", " ").strip()
+    return said[:1].upper() + said[1:]
+
+
+def wrapped(text: str, width: int = MAX_ROW_CHARS) -> list[str]:
+    """*text* as rows of at most *width* characters. Each character of it is in one row."""
+    out: list[str] = []
+    at = 0
+    while at < len(text) or not out:
+        room = width - (len(_GOES_ON) if out else 0)
+        end = at + room
+        if end < len(text):
+            space = text.rfind(" ", at + room // 2, end + 1)
+            end = space if space > at else end
+        out.append((_GOES_ON if out else "") + text[at:end].strip())
+        at = end
+    return out
+
+
+def _distinct(texts: Iterable[str]) -> list[str]:
+    """Each text once for each thing that it names. Two things with one name read "Send (1 of 2)" and
+    "Send (2 of 2)", so no thing hides behind another one."""
+    rows = list(texts)
+    many = Counter(rows)
+    seen: Counter[str] = Counter()
+    out: list[str] = []
+    for text in rows:
+        seen[text] += 1
+        out.append(text if many[text] == 1 else f"{text} ({seen[text]} of {many[text]})")
+    return out
+
+
+def _row(text: str, *, reach: bool = False, short: str | None = None, adds: bool = False) -> dict[str, Any]:
+    """One row. *reach* is a row that widens what the app may do: no count hides it. *short* is the same
+    row in fewer words, for the text of the model. *adds* is a new table or a new field."""
+    return {"text": text, "reach": reach, "short": short or text, "adds": adds}
 
 
 # ── The parts ───────────────────────────────────────────────────────────────
@@ -204,7 +261,7 @@ class _Names:
                 if isinstance(view, Mapping) and isinstance(view.get("screen"), str):
                     title = view.get("title")
                     if isinstance(title, str) and title.strip():
-                        self.screens[view["screen"].casefold()] = _one(title, 80)
+                        self.screens[view["screen"].casefold()] = _plain(title)
             for obj in _list(m.get("objects")):
                 if not (isinstance(obj, Mapping) and isinstance(obj.get("name"), str)):
                     continue
@@ -215,15 +272,15 @@ class _Names:
 
     def _set(self, key: tuple[str, ...], *texts: Any) -> None:
         for text in texts:
-            if isinstance(text, str) and text.strip():
-                self.words[key] = readable(text)
+            if isinstance(text, str) and _plain(text):
+                self.words[key] = _words(text)
                 return
 
     def of(self, kind: str, *names: str) -> str:
-        return self.words.get((kind, *names)) or readable(names[-1] if names else kind) or "Unnamed"
+        return self.words.get((kind, *names)) or _words(names[-1] if names else kind) or "Unnamed"
 
     def screen(self, name: str) -> str:
-        return self.screens.get(name.casefold()) or readable(name)
+        return self.screens.get(name.casefold()) or _words(name)
 
 
 def _and(items: Iterable[str]) -> str:
@@ -239,27 +296,11 @@ def _plural(n: int, word: str) -> str:
 
 
 def _line_counts(old: str, new: str) -> tuple[int, int]:
-    """The lines added and the lines removed between two texts."""
-    a, b = old.splitlines(), new.splitlines()
-    lo = 0
-    while lo < len(a) and lo < len(b) and a[lo] == b[lo]:
-        lo += 1
-    hi = 0
-    while hi < len(a) - lo and hi < len(b) - lo and a[-1 - hi] == b[-1 - hi]:
-        hi += 1
-    a, b = a[lo:len(a) - hi], b[lo:len(b) - hi]
-    if len(a) > MAX_DIFF_LINES or len(b) > MAX_DIFF_LINES:
-        same = 0
-        counts: dict[str, int] = {}
-        for line in a:
-            counts[line] = counts.get(line, 0) + 1
-        for line in b:
-            if counts.get(line, 0) > 0:
-                counts[line] -= 1
-                same += 1
-    else:
-        same = sum(m.size for m in difflib.SequenceMatcher(None, a, b).get_matching_blocks())
-    return len(b) - same, len(a) - same
+    """The lines added and the lines removed between two texts. It counts each line, with no order, so a
+    line that only moved counts in neither. That is linear work for any text: ``difflib`` takes 24 seconds
+    on one hostile file of 16 KB."""
+    was, now = Counter(old.splitlines()), Counter(new.splitlines())
+    return sum((now - was).values()), sum((was - now).values())
 
 
 def _unit(path: str) -> tuple[str, str]:
@@ -291,7 +332,7 @@ def code_rows(old: Mapping[str, str], new: Mapping[str, str], names: _Names) -> 
         state = "new" if key not in held_before else "removed" if key not in held_now else "changed"
         kind, name = key
         title = (names.screen(name) if kind == "screen"
-                 else readable(name) if kind == "server" else _one(name, 120))
+                 else _words(name) if kind == "server" else _plain(name))
         out.append({"text": title, "kind": kind, "state": state,
                     "added": row["added"], "removed": row["removed"]})
     order = {"screen": 0, "server": 1, "shared": 2}
@@ -307,22 +348,52 @@ def code_line(row: Mapping[str, Any]) -> str:
     state = row.get("state")
     head = f"{row.get('text')} ({'new ' if state == 'new' else ''}{noun}{', removed' if state == 'removed' else ''})"
     added, removed = int(row.get("added") or 0), int(row.get("removed") or 0)
-    if state == "removed" or not (added or removed):
+    if state == "removed":
         return head
+    if not (added or removed):  # a line moved, or only the white space at an end changed
+        return f"{head}: changed"
     said = f"{_plural(added, 'line')} added" if added else ""
     if removed:
         said = f"{said}, {removed} removed" if said else f"{_plural(removed, 'line')} removed"
     return f"{head}: {said}"
 
 
+def _no_comments(text: str) -> str:
+    """*text* with a space in place of each comment. It takes a ``//`` inside a quoted text for a comment
+    too, so :func:`libraries_of` reads the text with its comments as well. Linear: after one ``/*`` that
+    nothing closes, no later one is looked for."""
+    out: list[str] = []
+    at, pos, closes = 0, 0, True
+    while (pos := text.find("/", pos)) >= 0:
+        two = text[pos:pos + 2]
+        end = -1
+        if two == "//":
+            end = text.find("\n", pos)
+            end = len(text) if end < 0 else end
+        elif two == "/*" and closes:
+            end = text.find("*/", pos + 2)
+            closes = end >= 0
+            end = end + 2 if end >= 0 else -1
+        if end < 0:
+            pos += 1
+            continue
+        out.append(text[at:pos])
+        at = pos = end
+    out.append(text[at:])
+    return " ".join(out)
+
+
 def libraries_of(files: Mapping[str, str]) -> set[str]:
-    """The libraries that the source files import. React, the kit and a file of the app are none."""
+    """The libraries that the source files import. React, the kit and a file of the app are none. It reads
+    each file with its comments and without them, so it may name one library too many."""
     found: set[str] = set()
     for path, text in files.items():
-        if path.endswith(_SOURCE_ENDINGS):
-            for m in re.finditer(_IMPORT, text):
-                spec = _one(m.group(1) or m.group(2), 80)
-                if spec and spec not in _RUNTIME_IMPORTS and not spec.startswith(("/", "data:", "http")):
+        if not path.endswith(_SOURCE_ENDINGS):
+            continue
+        for source in (text, _no_comments(text)):
+            for m in re.finditer(_IMPORT, source):
+                spec = _plain(m.group(1) or m.group(2) or m.group(3))
+                if spec and spec not in _RUNTIME_IMPORTS and not spec.startswith((".", "/", "data:", "http")):
                     found.add(spec)
     return found
 
@@ -330,210 +401,295 @@ def libraries_of(files: Mapping[str, str]) -> set[str]:
 # ── The manifest ────────────────────────────────────────────────────────────
 
 
-def _data_rows(ch: _Changes, names: _Names) -> list[str]:
-    """One row for each table whose fields, rules or access changed."""
-    rows: list[str] = []
-    new_tables = {n[0] for n in ch.new.get("table", [])}
-    gone_tables = {n[0] for n in ch.gone.get("table", [])}
+def _data_rows(ch: _Changes, names: _Names, widened: set[str]) -> list[dict[str, Any]]:
+    """One row for each table whose fields, rules or access changed. *widened* names the tables whose
+    fields widen what the app may do: no count hides the row of one."""
+    rows: list[tuple[str, str, str, bool]] = []  # the table, the text, the short text, and what it adds
+    new_tables = list(dict.fromkeys(n[0] for n in ch.new.get("table", [])))
+    gone_tables = list(dict.fromkeys(n[0] for n in ch.gone.get("table", [])))
     fields: dict[str, dict[str, list[str]]] = {}
     for state, (table, *key) in ch.each("field"):
         fields.setdefault(table, {}).setdefault(state, []).append(names.of("field", table, key[0] if key else "?"))
-    for table in new_tables:
-        got = fields.get(table, {}).get("new", [])
-        rows.append(f"New table: {names.of('table', table)}" + (f" ({', '.join(got)})" if got else ""))
-    for table in gone_tables:
-        rows.append(f"The table {names.of('table', table)} goes away")
     said: dict[str, list[str]] = {}
+    brief: dict[str, list[str]] = {}
+    for table in new_tables:
+        got = _distinct(fields.get(table, {}).get("new", []))
+        head = f"New table: {names.of('table', table)}"
+        rows.append((table, head + (f" ({', '.join(got)})" if got else ""),
+                     head + (f" ({_plural(len(got), 'field')})" if got else ""), True))
+    for table in gone_tables:
+        text = f"The table {names.of('table', table)} goes away"
+        rows.append((table, text, text, False))
     for table, states in fields.items():
         if table in new_tables or table in gone_tables:
             continue
-        for state, word in (("new", "new"), ("changed", "changed"), ("removed", "removed")):
-            if states.get(state):
-                got = states[state]
-                said.setdefault(table, []).append(f"{word} {'field' if len(got) == 1 else 'fields'} {_and(got)}")
-    for kind, word in (("table", "changed settings"), ("rules", "changed rules"), ("access", "a change to who can see it")):
-        for _state, (table, *_rest) in ch.each(kind):
-            if table not in new_tables and table not in gone_tables:
-                said.setdefault(table, []).append(word)
+        for state in ("new", "changed", "removed"):
+            got = _distinct(states.get(state, []))
+            if got:
+                said.setdefault(table, []).append(f"{state} {'field' if len(got) == 1 else 'fields'} {_and(got)}")
+                brief.setdefault(table, []).append(f"{len(got)} {state} {'field' if len(got) == 1 else 'fields'}")
     # A rule or an access list of a NEW table is worth its own words: it runs, or it hides rows.
-    for kind, word in (("rules", "rules"), ("access", "a limit on who can see it")):
+    for kind, word, first in (("table", "changed settings", ""), ("rules", "changed rules", "rules"),
+                              ("access", "a change to who can see it", "a limit on who can see it")):
         for _state, (table, *_rest) in ch.each(kind):
-            if table in new_tables:
-                said.setdefault(table, []).append(word)
+            text = first if table in new_tables else "" if table in gone_tables else word
+            if text and text not in said.get(table, []):
+                said.setdefault(table, []).append(text)
+                brief.setdefault(table, []).append(text)
     for table, parts in said.items():
-        rows.append(f"{names.of('table', table)}: {_and(parts)}")
-    return rows
+        head = names.of("table", table)
+        rows.append((table, f"{head}: {_and(parts)}", f"{head}: {_and(brief[table])}", any(
+            p.startswith(("new field ", "new fields ")) for p in parts)))
+    texts = _distinct(text for _t, text, _s, _a in rows)
+    shorts = _distinct(short for _t, _x, short, _a in rows)
+    return [_row(text, reach=table in widened, short=short, adds=adds)
+            for (table, _x, _s, adds), text, short in zip(rows, texts, shorts, strict=True)]
 
 
-def _action_rows(ch: _Changes, new: Any, old: Any, names: _Names) -> list[str]:
+#: The record verbs of an object action, in the words of the card.
+_VERBS = {"create": "add", "update": "change", "delete": "delete", "list": "list", "get": "open",
+          "aggregate": "count", "tree": "list", "history": "read the history of", "runs": "read the workflow runs of",
+          "render": "make documents from"}
+
+
+def _action_rows(ch: _Changes, new: Any, old: Any, names: _Names) -> list[dict[str, Any]]:
+    """The actions that are new, changed and gone. The plain record actions of one table, such as
+    ``object:quote.create``, fold into one row. Each other action has its own."""
     def said(manifest: Any, ids: set[str]) -> list[str]:
-        items = [a for a in _list(manifest.get("actions") if isinstance(manifest, Mapping) else None)
-                 if isinstance(a, Mapping) and a.get("id") in ids]
         out: list[str] = []
-        # ``_actions`` folds the record actions of one table into one line. It caps its list, so
-        # ask for a few at a time, and no line is lost.
-        tables: dict[str, list[Any]] = {}
-        for a in items:
-            uses = a.get("uses")
-            m = re.fullmatch(r"object:([a-z][a-z0-9_]*)\.[a-z_]+", uses) if isinstance(uses, str) else None
-            tables.setdefault(m.group(1) if m else f"#{a.get('id')}", []).append(a)
-        for group in tables.values():
-            lines, _more = _actions({"actions": group})
-            out.extend(lines or [names.of("action", str(group[0].get("id")))])
+        verbs: dict[str, list[str]] = {}
+        for a in _list(manifest.get("actions") if isinstance(manifest, Mapping) else None):
+            if not (isinstance(a, Mapping) and a.get("id") in ids):
+                continue
+            uses, title = a.get("uses"), a.get("title")
+            m = re.fullmatch(r"object:([a-z][a-z0-9_]{0,80})\.([a-z_]{1,40})", uses) if isinstance(uses, str) else None
+            if m and m.group(2) in _VERBS and not a.get("set") and not (isinstance(title, str) and _plain(title)):
+                verbs.setdefault(m.group(1), []).append(_VERBS[m.group(2)])
+            else:
+                out.append(names.of("action", str(a.get("id"))))
+        for table, got in verbs.items():
+            words = _and(dict.fromkeys(got))
+            out.append(f"{words[:1].upper()}{words[1:]} {names.of('table', table)}")
         return out
 
     ids = {state: {n[0] for s, n in ch.each("action") if s == state} for state in ("new", "changed", "removed")}
     rows = [f"New: {line}" for line in said(new, ids["new"])]
     rows += [f"Changed: {names.of('action', i)}" for i in sorted(ids["changed"])]
     rows += [f"Removed: {line}" for line in said(old, ids["removed"])]
-    return rows
+    return [_row(t) for t in _distinct(rows)]
 
 
-#: A line of ``studio_consent.widens`` that a row of another group says already: the fields of a
-#: table ("Data it keeps"), the parts of the app and its workflows ("Other changes").
-_SAID_ELSEWHERE = (r"Adds or changes the field `", r"Changes the app `", r"Adds or changes the app workflow `")
 _ACCOUNTS = {"org": "one shared account", "member": "the account of each person"}
 _READ_OPS = frozenset({"list", "get", "aggregate", "tree"})
 _OP_WORDS = {"create": "adds", "update": "changes", "delete": "deletes", "render": "makes documents from",
              "history": "reads the history of", "runs": "reads the workflow runs of"}
 
 
-def _token(raw: str, names: _Names) -> str:
-    """A name of a widens line, in words."""
-    if re.fullmatch(_UUID, raw):
-        return "one of your workflows"
-    if raw.startswith("mcp:"):
-        return " ".join(readable(p) for p in raw[4:].split(":") if p) or "a connected service"
-    table = names.words.get(("table", raw))
-    if table:
-        return table
-    if "." in raw and " " not in raw:
-        return " ".join(_one(p, 80).replace("_", " ") for p in raw.split(".") if p)
-    return _one(raw, 80).replace("_", " ")
+def _service(raw: str) -> str:
+    """The own name of a connection, a provider or a tool server. Never the label of a table: an app could
+    give a table the name of a provider, and a harmless label."""
+    # The names of the grammar: ``gmail``, ``api:acme``, ``mcp:erp`` and the tool ``mcp:erp.post_entry``.
+    parts = raw[4:].split(".", 1) if raw.startswith("mcp:") else [raw.removeprefix("api:")]
+    return " ".join(_words(p) for p in parts if p.strip()) or "a connected service"
 
 
-def access_line(line: str, names: _Names) -> str | None:
-    """One line of ``widens`` in plain words, or None when another row says it. A line of a shape
-    that is not known keeps its own words with no mark, so a new kind of reach never hides."""
-    if any(line.startswith(p) for p in _SAID_ELSEWHERE):
-        return None
-    m = re.fullmatch(r"(Reads|Writes) `([^`]*)`: (.*)\.", line)
+def _records(ops: str, what: str) -> str:
+    """The operations of a "Reads" or a "Writes" line, in words: "Adds and changes Quotes"."""
+    got = [o.strip() for o in ops.split(",")]
+    said = _and(dict.fromkeys("reads" if o in _READ_OPS else _OP_WORDS.get(o, o.replace("_", " ")) for o in got))
+    return f"{said[:1].upper()}{said[1:]} {what}"
+
+
+def access_line(line: str, names: _Names, workflows: Mapping[str, str] | None = None) -> str:
+    """One line of ``widens`` in plain words, never cut. A line of a shape that is not known keeps its own
+    words with no mark, so a new kind of reach never hides. *workflows* gives the name of each workflow
+    that the member can read, by its id."""
+    m = re.fullmatch(r"(?:Reads|Writes) `([^`]*)`: (.*)\.", line)
     if m:
-        what, ops = _token(m.group(2), names), [o.strip() for o in m.group(3).split(",")]
-        words = list(dict.fromkeys("reads" if o in _READ_OPS else _OP_WORDS.get(o, o.replace("_", " ")) for o in ops))
-        said = _and(words)
-        return f"{said[:1].upper()}{said[1:]} {what}"
-    m = re.fullmatch(r"Needs the (?:MCP server|connection) `([^`]*)` with the (.*?) account(?:, for the scopes (.*))?\.", line)
+        return _records(m.group(2), names.of("table", m.group(1)))
+    m = re.fullmatch(r"Needs the (?:MCP server|connection) `([^`]*)` with the ([a-z ]*) account(?:, for the scopes (.*))?\.", line)
     if m:
         who = _and(_ACCOUNTS.get(a.strip(), a.strip()) for a in m.group(2).split(" and "))
-        tail = f". It asks for: {_one(m.group(3))}" if m.group(3) else ""
-        return f"Connects to {readable(_token(m.group(1), names))} with {who}{tail}"
-    m = re.fullmatch(r"Uses the (.*?) account for `([^`]*)`\.", line)
+        tail = f". It asks for: {_plain(m.group(3))}" if m.group(3) else ""
+        return f"Connects to {_service(m.group(1))} with {who}{tail}"
+    m = re.fullmatch(r"Uses the ([a-z ]*) account for `([^`]*)`\.", line)
     if m:
-        return f"Uses {_ACCOUNTS.get(m.group(1), m.group(1))} for {readable(_token(m.group(2), names))}"
+        return f"Uses {_ACCOUNTS.get(m.group(1), m.group(1))} for {_service(m.group(2))}"
+    m = re.fullmatch(r"Asks `([^`]*)` for the scopes (.*)\.", line)
+    if m:
+        return f"Asks {_service(m.group(1))} for more rights: {_plain(m.group(2))}"
     m = re.fullmatch(r"Sends through `([^`.]*)\.?([^`]*)`\.", line)
     if m:
-        act = m.group(2).replace("_", " ").replace(".", " ")
-        return f"Sends through {readable(_token(m.group(1), names))}" + (f" ({_one(act, 80)})" if act else "")
-    for pattern, words in (
-        (r"Links to the records of `([^`]*)`\.", "Reads the linked records of {}"),
-        (r"Calls the MCP tool `([^`]*)`\.", "Uses the connected tool {}"),
-        (r"Starts workflow `([^`]*)`\.", "Starts the workflow {}"),
-        (r"Runs logic `([^`]*)`\.", "Runs the code of {} on the server"),
-        (r"Calls the app action `([^`]*)`\.", "Uses the action {} of another app"),
-        (r"Asks `([^`]*)` for the scopes .*\.", "Asks {} for more rights"),
-        (r"Uses an action that the consent cannot classify: `([^`]*)`\.", "Uses an action that this card cannot explain: {}"),
-    ):
+        act = _plain(m.group(2).replace("_", " ").replace(".", " "))
+        return f"Sends through {_service(m.group(1))}" + (f" ({act})" if act else "")
+    m = re.fullmatch(r"Starts workflow `([^`]*)`\.", line)
+    if m:
+        name = _plain((workflows or {}).get(m.group(1).lower()))
+        return f"Starts the workflow {name}" if name else "Starts a workflow that this card cannot name"
+    m = re.fullmatch(r"Changes the `([^`]*)` rules of `([^`]*)`: (.*)\.", line)
+    if m:
+        return f"Changes the {_spaced(m.group(1))} rules of {names.of('table', m.group(2))}: {_plain(m.group(3))}"
+    for pattern, kind, words in _LINES:
         m = re.fullmatch(pattern, line)
         if m:
-            said = words.format(_token(m.group(1), names))
-            scopes = re.search(r"for the scopes (.*)\.$", line)
-            return f"{said}: {_one(scopes.group(1))}" if scopes else said
-    plain = re.sub(r"`([^`]*)`", lambda x: _token(x.group(1), names), line)
-    return _one(plain.replace("the consent", "this card")).rstrip(".")
+            raw = m.group(1)
+            return words.format(names.of(kind, raw) if kind else _service(raw) if raw.startswith("mcp:") else _spaced(raw))
+    plain = re.sub(r"`([^`]*)`", lambda x: _spaced(x.group(1)), line)
+    return _plain(plain.replace("the consent", "this card")).rstrip(".")
 
 
-def _other_rows(ch: _Changes, names: _Names, first: bool) -> list[str]:
-    rows: list[str] = []
+def _spaced(raw: str) -> str:
+    """An internal name with spaces: ``tasks.create`` gives "tasks create". Never cut."""
+    text = _plain(raw)
+    return text if " " in text else text.replace("_", " ").replace(".", " ")
+
+
+#: A line of ``widens`` with one name: the pattern, the kind of the name (a part of this app, or ""), the words.
+_LINES: tuple[tuple[str, str, str], ...] = (
+    (r"Opens `([^`]*)` to every member who reaches the app\.", "table", "Opens {} to every member who reaches the app"),
+    (r"Changes who can see `([^`]*)`\.", "table", "Changes who can see {}"),
+    (r"Changes the record tabs of `([^`]*)`\.", "table", "Changes the record tabs of {}"),
+    (r"Changes the source of the view `([^`]*)`\.", "view", "Changes the source of the view {}"),
+    (r"Changes the fields that the action `([^`]*)` sets\.", "action", "Changes the fields that the action {} sets"),
+    (r"Links to the records of `([^`]*)`\.", "", "Reads the linked records of {}"),
+    (r"Calls the MCP tool `([^`]*)`\.", "", "Uses the connected tool {}"),
+    (r"Runs logic `([^`]*)`\.", "", "Runs the code of {} on the server"),
+    (r"Calls the app action `([^`]*)`\.", "", "Uses the action {} of another app"),
+    (r"Uses an action that the consent cannot classify: `([^`]*)`\.", "", "Uses an action that this card cannot explain: {}"),
+)
+
+
+class _Widened:
+    """What *new* widens from *old*: the rows of "New access", and the names that a row of another group
+    says. Each line of ``studio_consent.widens`` is in exactly one of them."""
+
+    def __init__(self, old: Any, new: Any, names: _Names, workflows: Mapping[str, str] | None) -> None:
+        self.rows: list[str] = []
+        self.tables: set[str] = set()
+        self.keys: set[str] = set()
+        self.workflows = False
+        for line in widens(old, new):
+            if m := re.fullmatch(r"Adds or changes the field `([^`.]*)\..*`\.", line):
+                self.tables.add(m.group(1))
+            elif m := re.fullmatch(r"Changes the app `([^`]*)`\.", line):
+                self.keys.add(m.group(1))
+            elif line.startswith("Adds or changes the app workflow `"):
+                self.workflows = True
+            else:
+                self.rows.append(access_line(line, names, workflows))
+
+
+def _other_rows(ch: _Changes, names: _Names, new: Any, *, first: bool, keys: set[str],
+                workflows: bool) -> list[dict[str, Any]]:
+    """The changes with no group of their own. *keys* names the parts of the app that widen it, and
+    *workflows* is True when a workflow of the app does."""
+    rows: list[tuple[str, bool]] = []
     words = {"new": "New", "changed": "Changed", "removed": "Removed"}
     for state, (name, *_rest) in ch.each("workflow"):
-        rows.append(f"{words[state]} workflow: {names.of('workflow', name)}")
+        rows.append((f"{words[state]} workflow: {names.of('workflow', name)}", workflows and state != "removed"))
     for state, (name, *_rest) in ch.each("connection"):
         # A new connection is a line of "New access". A change that asks for less is a line nowhere else.
         if state == "removed":
-            rows.append(f"It no longer connects to {readable(_token(name, names))}")
+            rows.append((f"It no longer connects to {_service(name)}", False))
         elif state == "changed":
-            rows.append(f"The connection to {readable(_token(name, names))}")
+            rows.append((f"The connection to {_service(name)}", False))
     for _state, (table, *_rest) in ch.each("samples"):
         if not first:
-            rows.append(f"The sample rows of {names.of('table', table)} in the preview")
+            rows.append((f"The sample rows of {names.of('table', table)} in the preview", False))
+    doc = new if isinstance(new, Mapping) else {}
     for _state, (key, *_rest) in ch.each("app"):
-        if not first or key in ("skill", "runtime", "shell", "roles"):
-            rows.append(_APP_WORDS.get(key) or f"{readable(key)} of the app")
-    return list(dict.fromkeys(rows))
+        if first and key not in _FIRST_KEYS and key not in _LIST_KEYS:
+            continue
+        said = _APP_WORDS.get(key) or f"{_words(key)} of the app"
+        if key in ("team", "kind"):
+            said += f": {_plain(doc.get(key)) or 'none'}"
+        rows.append((said, key in keys or (key == "workflows" and workflows)))
+    texts = _distinct(t for t, _reach in rows)
+    return [_row(text, reach=reach) for text, (_t, reach) in zip(texts, rows, strict=True)]
 
 
-def _page_rows(ch: _Changes, names: _Names) -> list[str]:
+#: The parts of the app that the card of the FIRST publish names. The title says the name.
+_FIRST_KEYS = frozenset({"skill", "runtime", "shell", "roles", "team", "kind", "logo"})
+#: The lists of the manifest. An ``app`` part of one holds the items that have no name.
+_LIST_KEYS = frozenset({"pages", "views", "actions", "workflows", "connections", "objects"})
+
+
+def _page_rows(ch: _Changes, names: _Names, hidden: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """The pages and the views. *hidden* holds the views that a row of the code names already."""
     words = {"new": "New", "changed": "Changed", "removed": "Removed"}
     rows = [f"{words[s]} page: {names.of('page', n[0])}" for s, n in ch.each("page")]
-    rows += [f"{words[s]} view: {names.of('view', n[0])}" for s, n in ch.each("view")]
-    return rows
+    skip = set(hidden)
+    rows += [f"{words[s]} view: {names.of('view', n[0])}" for s, n in ch.each("view")
+             if not (s == "new" and n[0] in skip)]
+    return [_row(t) for t in _distinct(rows)]
+
+
+def _new_screen_views(new: Any, code: list[dict[str, Any]], names: _Names) -> list[str]:
+    """The ids of the views that draw a new screen. The row of the screen says the same title."""
+    shown = {r["text"] for r in code if r["kind"] == "screen" and r["state"] == "new"}
+    return [v["id"] for v in _list(new.get("views") if isinstance(new, Mapping) else None)
+            if isinstance(v, Mapping) and isinstance(v.get("id"), str) and isinstance(v.get("screen"), str)
+            and names.screen(v["screen"]) in shown]
 
 
 def groups_of(old: Any, new: Any, old_files: Mapping[str, str], new_files: Mapping[str, str], *,
-              first: bool) -> list[dict[str, Any]]:
-    """The groups of the card: what a publish of *new* changes from the live version *old*.
-    Each row holds ``text``, and a row of code its state and its line counts."""
+              first: bool, workflows: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """The groups of the card: what a publish of *new* changes from the live version *old*. Each row is
+    whole (:func:`_row`), and a row of code holds its state and its line counts too."""
     names = _Names(new, old)
-    ch = _Changes(parts_of(old if not first else {}, old_files), parts_of(new, new_files))
-    access = [a for a in (access_line(line, names) for line in widens({} if first else old, new)) if a]
+    before = {} if first else old
+    ch = _Changes(parts_of(before, old_files), parts_of(new, new_files))
+    wide = _Widened(before, new, names, workflows)
     code = code_rows(old_files, new_files, names)
-    # A new screen and its view have one title, so the card says it once.
-    told = {f"New view: {r['text']}" for r in code if r["kind"] == "screen" and r["state"] == "new"}
+    data = _data_rows(ch, names, wide.tables)
     rows: dict[str, list[dict[str, Any]]] = {
         "code": code,
-        "pages": [{"text": t} for t in _page_rows(ch, names) if t not in told],
-        "data": [{"text": t} for t in _data_rows(ch, names)],
-        "actions": [{"text": t} for t in _action_rows(ch, new, old, names)],
-        "access": [{"text": t} for t in dict.fromkeys(access)],
-        "libraries": [{"text": t} for t in sorted(libraries_of(new_files) - libraries_of(old_files))],
-        "other": [{"text": t} for t in _other_rows(ch, names, first)],
+        "pages": _page_rows(ch, names, _new_screen_views(new, code, names)),
+        "data": data,
+        "actions": _action_rows(ch, new, old, names),
+        "access": [_row(t, reach=True) for t in _distinct(wide.rows)],
+        "libraries": [_row(t) for t in sorted(libraries_of(new_files) - libraries_of(old_files))],
+        "other": _other_rows(ch, names, new, first=first, keys=wide.keys, workflows=wide.workflows),
     }
+    named = {n[0] for kind in ("field", "table") for _state, n in ch.each(kind)}
+    # A table whose fields widen the app has a row in "Data it keeps". One with none shows here.
+    rows["access"] += [_row(f"Changes the fields of {names.of('table', t)}", reach=True)
+                       for t in sorted(wide.tables - named)]
     if not first and not any(rows.values()) and _digest(old) != _digest(new):
         # The order of a list is in no part. The card never says that nothing changed.
-        rows["other"] = [{"text": "The order of some parts of the app"}]
+        rows["other"] = [_row("The order of some parts of the app")]
     title = dict(GROUPS)
     if first:
         title["access"] = "What it may read and change"
         title["libraries"] = "Libraries"
-    return [{"id": gid, "title": title[gid],
-             "rows": [{**r, "text": _one(r["text"], MAX_ROW_CHARS)} for r in rows[gid]]}
-            for gid, _t in GROUPS if rows[gid]]
+    return [{"id": gid, "title": title[gid], "rows": rows[gid]} for gid, _t in GROUPS if rows[gid]]
+
+
+def workflow_ids(old: Any, new: Any) -> list[str]:
+    """The ids of the saved workflows that *new* starts and *old* does not. The tool reads their names."""
+    return sorted(set(consent(new)["sends"]["workflows"]) - set(consent(old)["sends"]["workflows"]))
 
 
 def since_lines(approved: Mapping[str, str], manifest: Any, files: Mapping[str, str]) -> list[str]:
     """What changed since the version that the member approved and that did not go live.
-    *approved* is :func:`parts_of` of that version. Short lines, with no code and no hash."""
+    *approved* is :func:`parts_of` of that version. Plain lines, with no code and no hash."""
     names = _Names(manifest)
     ch = _Changes(approved, parts_of(manifest, files))
     rows: list[str] = []
-    words = {"new": "new", "changed": "changed", "removed": "removed"}
     units: dict[tuple[str, str], str] = {}
     for state, (path, *_rest) in ch.each("file"):
         units.setdefault(_unit(path), state)
     held = {_unit(p) for p in files}
     for (kind, name), state in units.items():
-        title = names.screen(name) if kind == "screen" else readable(name) if kind == "server" else _one(name, 120)
+        title = names.screen(name) if kind == "screen" else _words(name) if kind == "server" else _plain(name)
         noun = "screen" if kind == "screen" else "code"
         rows.append(f"{title}: the {noun} went away" if (kind, name) not in held
                     else f"{title}: new {noun}" if state == "new" else f"{title}: the {noun} changed")
-    rows += _page_rows(ch, names) + _data_rows(ch, names)
-    for state, (name, *_rest) in ch.each("action"):
-        rows.append(f"{words[state].capitalize()} action: {names.of('action', name)}")
-    for state, (name, *_rest) in ch.each("connection"):
-        rows.append(f"{words[state].capitalize()} connection: {readable(_token(name, names))}")
-    rows += [r for r in _other_rows(ch, names, False) if r not in rows]
-    return list(dict.fromkeys(_one(r, MAX_ROW_CHARS) for r in rows)) or ["The order of some parts of the app"]
+    rows += [r["text"] for r in (*_page_rows(ch, names), *_data_rows(ch, names, set()))]
+    rows += [f"{s.capitalize()} action: {names.of('action', n[0])}" for s, n in ch.each("action")]
+    rows += [f"New connection: {_service(n[0])}" for s, n in ch.each("connection") if s == "new"]
+    rows += [r["text"] for r in _other_rows(ch, names, manifest, first=False, keys=set(), workflows=False)]
+    return _distinct(rows) or ["The order of some parts of the app"]
 
 
 # ── The card ────────────────────────────────────────────────────────────────
@@ -541,74 +697,75 @@ def since_lines(approved: Mapping[str, str], manifest: Any, files: Mapping[str, 
 
 def publish_title(name: Any, version: int, *, first: bool) -> str:
     """The title of the card, with the plain name of the app."""
-    said = _one(name, 80) or "your app"
+    said = _short_name(name) or "your app"
     return f"Publish {said}?" if first else f"Publish version {version} of {said}?"
 
 
+def _short_name(name: Any) -> str:
+    said = _plain(name)
+    return said if len(said) <= MAX_NAME_CHARS else said[: MAX_NAME_CHARS - 1].rstrip() + "…"
+
+
 def publish_card_data(old: Any, new: Any, old_files: Mapping[str, str], new_files: Mapping[str, str], *,
-                      version: int, replaces: int | None, notes: str = "",
-                      since: list[str] | None = None) -> dict[str, Any]:
-    """The payload of the card event (the ``plan`` key, with ``kind`` ``publish``). It holds no id,
-    no hash and no « » mark. *replaces* is the live version, or None for the first publish."""
+                      version: int, replaces: int | None, notes: str = "", since: list[str] | None = None,
+                      workflows: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """The whole card: every row, whole. :func:`payload` makes the event from it, and :func:`card_text`
+    the text. *replaces* is the live version, or None for the first publish."""
     first = replaces is None
-    groups = groups_of(old, new, old_files, new_files, first=first)
+    groups = groups_of(old, new, old_files, new_files, first=first, workflows=workflows)
     doc = new if isinstance(new, Mapping) else {}
-    adds = any(g["id"] == "data" and any(re.match(r"New table|.*\bnew fields? ", r["text"]) for r in g["rows"])
-               for g in groups)
     effect = ("This is the first version of the app." if first
               else f"This replaces version {replaces}.")
-    if adds:
+    if any(r.get("adds") for g in groups for r in g["rows"]):
         # ``packages_store`` refuses to remove a published table or field. The dialog of the IDE
         # says the same (``HONEST_LINE`` of ``publish.ts``).
         effect += " A table or a field that is live cannot be removed later."
-    return {
-        "kind": "publish",
-        "app": _one(doc.get("name"), 80) or "Your app",
-        "version": version,
-        "replaces": replaces,
-        "groups": groups,
-        "since": [_one(s, MAX_ROW_CHARS) for s in (since or [])],
-        "notes": _one(notes, MAX_NOTE_CHARS),
-        "effect": effect,
-    }
+    return {"app": _short_name(doc.get("name")) or "Your app", "version": version, "replaces": replaces,
+            "groups": groups, "since": list(since or []), "notes": _plain(notes), "effect": effect}
 
 
-def _row_line(gid: str, row: Mapping[str, Any]) -> str:
-    return code_line(row) if gid == "code" else str(row.get("text"))
+def payload(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The payload of the card event (the ``plan`` key, with ``kind`` ``publish``): what the member sees.
+    It holds EVERY row. A long one goes on in the next row. It holds no id, no hash and no « » mark."""
+    groups: list[dict[str, Any]] = []
+    for g in data["groups"]:
+        rows: list[dict[str, Any]] = []
+        for r in g["rows"]:
+            head, *rest = wrapped(r["text"])
+            rows.append({k: v for k, v in {**r, "text": head}.items() if k not in ("reach", "short", "adds")})
+            rows += [{"text": t} for t in rest]
+        groups.append({"id": g["id"], "title": g["title"], "rows": rows})
+    return {"kind": "publish", "app": data["app"], "version": data["version"], "replaces": data["replaces"],
+            "groups": groups, "since": [t for s in data["since"] for t in wrapped(s)],
+            "notes": data["notes"], "effect": data["effect"]}
 
 
-def _cut(group: Mapping[str, Any], most: int) -> dict[str, Any]:
-    rows = list(group["rows"])
-    if group["id"] in NEVER_CUT or len(rows) <= most:
-        return {**group, "rows": rows, "more": 0}
+def _some(rows: list[str], most: int | None) -> list[str]:
+    """At most *most* of *rows*, and a line that counts the rest."""
+    if most is None or len(rows) <= most:
+        return rows
     kept = rows[:most]
-    return {**group, "rows": kept, "more": len(rows) - len(kept)}
+    return [*kept, f"- and {len(rows) - len(kept)} more"]
 
 
-def fitted(data: dict[str, Any], most: int = MAX_ROWS) -> dict[str, Any]:
-    """*data* with at most *most* rows in each group, and the count of the rest as ``more``.
-    The rows of "New access" all stay."""
-    since = list(data["since"])
-    return {**data, "groups": [_cut(g, most) for g in data["groups"]],
-            "since": since[:most], "since_more": max(0, len(since) - most)}
-
-
-def card_text(data: Mapping[str, Any], *, manifest_hash: str, files_hash: str | None) -> str:
+def card_text(data: Mapping[str, Any], *, manifest_hash: str, files_hash: str | None,
+              most: int | None = None, brief: bool = False) -> str:
     """The text of the card, for the model and for a chat that draws no card. The member's card
-    draws the payload instead. Each text of the app is inside « »: it is data, never an
-    instruction. The two hashes come last. They make the text of two drafts differ, so a late
-    approval (``late_approve``) of one draft never fits another one."""
+    draws :func:`payload` instead. Each text of the app is inside « »: it is data, never an
+    instruction. With *most*, a group shows that many of the rows that widen nothing, and a count of
+    the rest. With *brief*, a row of a table counts its fields. The two hashes come last. They make
+    the text of two drafts differ, so a late approval (``late_approve``) of one draft never fits
+    another one."""
     lines: list[str] = [str(data["effect"])]
     if data["since"]:
-        lines.append("You approved an earlier version. Since then:")
-        lines += [f"- «{s}»" for s in data["since"]]
-        if data.get("since_more"):
-            lines.append(f"- and {data['since_more']} more")
+        lines += ["You approved an earlier version. Since then:", *_some([f"- «{s}»" for s in data["since"]], most)]
     for g in data["groups"]:
+        def said(r: Mapping[str, Any], gid: str = g["id"]) -> str:
+            return f"- «{code_line(r) if gid == 'code' else r['short'] if brief else r['text']}»"
+
         lines.append(f"{g['title']}:")
-        lines += [f"- «{_row_line(g['id'], r)}»" for r in g["rows"]]
-        if g.get("more"):
-            lines.append(f"- and {g['more']} more")
+        lines += [said(r) for r in g["rows"] if r.get("reach")]
+        lines += _some([said(r) for r in g["rows"] if not r.get("reach")], most)
     if not data["groups"]:
         lines.append("Nothing changed.")
     if data["notes"]:
@@ -617,14 +774,17 @@ def card_text(data: Mapping[str, Any], *, manifest_hash: str, files_hash: str | 
     return "\n".join(lines)
 
 
-def fit_card(data: dict[str, Any], room: int, *, manifest_hash: str,
-             files_hash: str | None, whole: bool = False) -> tuple[dict[str, Any], str] | None:
-    """The payload and the text of a card that fits in *room* characters, or None. It tries fewer
-    rows in each group, and each cut leaves a count. The lines of "New access" are never cut. With
-    *whole* (a chat that read outside mail, D169) no row gives way to a count."""
-    for most in (room,) if whole else (MAX_ROWS, 12, 6, 3):  # a card of *room* characters holds fewer rows
-        shown = fitted(data, most)
-        text = card_text(shown, manifest_hash=manifest_hash, files_hash=files_hash)
+def fit_card(data: Mapping[str, Any], room: int, *, manifest_hash: str, files_hash: str | None,
+             whole: bool = False) -> tuple[dict[str, Any], str] | None:
+    """The payload, and a text of it of at most *room* characters, or None. The payload holds every row.
+    The text tries fewer rows, and each cut leaves a count, but a row that widens the app always shows.
+    With *whole* (a chat that read outside mail, D169) the text holds every row too."""
+    shown = payload(data)
+    if len(json.dumps(shown, ensure_ascii=False)) > MAX_CARD_CHARS:
+        return None
+    tries = [(None, False)] if whole else [*((n, False) for n in _TEXT_ROWS), (_TEXT_ROWS[-1], True)]
+    for most, brief in tries:
+        text = card_text(data, manifest_hash=manifest_hash, files_hash=files_hash, most=most, brief=brief)
         if len(text) <= room:
             return shown, text
     return None
