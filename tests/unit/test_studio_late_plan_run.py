@@ -28,6 +28,7 @@ from acb_common import get_settings
 from acb_skills import ask_tools, egress, late_approve, stored_call
 from acb_skills import studio_tools as st
 from acb_skills import tool_packs as tp
+from orchestrator import _tool_injection as ti
 from orchestrator import executor as ex
 
 from tests.unit import test_studio_package_tools as base
@@ -72,6 +73,11 @@ def test_the_run_after_a_late_build_it_goes_on(store, monkeypatch) -> None:  # n
         return False
 
     monkeypatch.setattr(egress, "write_must_show_card", clear)
+
+    async def writer(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(ti, "_code_right_writable", writer)  # the member may write code
     held: dict[str, Any] = {}
 
     async def wait(_future: Any, _seconds: Any = None) -> dict[str, Any]:
@@ -91,7 +97,7 @@ def test_the_run_after_a_late_build_it_goes_on(store, monkeypatch) -> None:  # n
     assert (stored["tool"], stored["module"], stored["agent"]) == (
         "studio_plan", "acb_skills.studio_tools", "orchestrator")
     assert stored["arguments"]["manifest"]["id"] == "visits" and stored["act_keys"]
-    assert FILE_TOOLS <= set(ts.tool_names(first["bodies"][0])), "non-vacuity: a Studio turn holds them"
+    assert set(ts.tool_names(first["bodies"][0])) >= FILE_TOOLS, "non-vacuity: a Studio turn holds them"
 
     real_run = ex.run_agent_stream
     monkeypatch.setattr(ex, "run_agent_stream", functools.partial(
