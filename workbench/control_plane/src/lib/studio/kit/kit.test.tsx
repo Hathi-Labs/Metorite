@@ -121,7 +121,10 @@ describe("DataTable rules", () => {
     expect((html.match(/<tr/g) ?? []).length).toBe(11);
     expect(html).toContain("Page 1 of 3");
     expect(html).toContain("1 to 10 of 25");
-    expect(html).toContain('aria-label="Filter rows"');
+    // task 5761: the table's own filter box is opt-in, so a FilterBar search is the only search of a view.
+    expect(html).not.toContain('aria-label="Filter rows"');
+    expect(renderToStaticMarkup(<DataTable filterable columns={[{ key: "id" }]} data={many} />)).toContain('aria-label="Filter rows"');
+    expect(renderToStaticMarkup(<DataTable searchable columns={[{ key: "id" }]} data={many} />)).toContain('aria-label="Filter rows"');
     expect(html).toContain("Row 9");
     expect(html).not.toContain("Row 10<");
     expect(renderToStaticMarkup(<DataTable columns={[{ key: "a" }]} data={[]} emptyText="Nothing yet" />)).toContain("Nothing yet");
@@ -524,6 +527,126 @@ describe("AppShell and KanbanBoard answer the width of their box (task 5554, K4 
     expect(html).toContain("min-w-[12rem]");
     expect(html).toContain("max-w-full");
     expect(html).toContain("Due 6 Nov 2026");
+  });
+});
+
+describe("DataTable scrolls inside its own box (task 5761)", () => {
+  it("lets the table shrink to its box, and keeps the scroller inside a clipped frame", () => {
+    const html = renderToStaticMarkup(<DataTable columns={[{ key: "a" }, { key: "b" }]} data={[{ a: 1, b: 2 }]} />);
+    expect(html).toContain("min-w-0 max-w-full");
+    expect(html).toContain("data-table-box");
+    expect(html).toContain("overflow-x-auto");
+  });
+
+  const pinned = (columns: object[]) => (renderToStaticMarkup(<DataTable columns={columns as never} data={[{ a: 1 }]} />).match(/sticky right-0/g) ?? []).length;
+  const cell = () => <b>x</b>;
+
+  it("pins the last column when it says it is the action column (header, key or pin)", () => {
+    expect(pinned([{ key: "a", header: "A" }, { header: "Actions", cell }])).toBe(2);
+    expect(pinned([{ key: "a", header: "A" }, { header: "action", cell }])).toBe(2);
+    expect(pinned([{ key: "a", header: "A" }, { key: "actions", cell }])).toBe(2);
+    expect(pinned([{ key: "a", header: "A" }, { key: "go", header: "Go", pin: "end", cell }])).toBe(2);
+  });
+
+  it("does not pin a leading empty-header column, a middle one, or a last column that does not say so", () => {
+    expect(pinned([{ header: "", cell }, { key: "a", header: "A" }])).toBe(0);
+    expect(pinned([{ key: "a", header: "A" }, { key: "actions", cell }, { key: "b", header: "B" }])).toBe(0);
+    expect(pinned([{ key: "a", header: "A" }, { key: "b", header: "B", cell }])).toBe(0);
+    expect(pinned([{ key: "a", header: "A" }, { header: "", cell }])).toBe(0);
+  });
+
+  it("gives the pinned cell the hover tint of its row", () => {
+    const html = renderToStaticMarkup(<DataTable columns={[{ key: "a" }, { key: "actions", cell }]} data={[{ a: 1 }]} />);
+    expect(html).toContain("group/row");
+    expect(html).toContain("group-hover/row:bg-secondary");
+  });
+
+  it("turns the filter box on for searchPlaceholder, and keeps filterable={false} off", () => {
+    const on = renderToStaticMarkup(<DataTable searchPlaceholder="Search visits" columns={[{ key: "a" }]} data={[{ a: 1 }]} />);
+    expect(on).toContain('placeholder="Search visits"');
+    const off = renderToStaticMarkup(<DataTable filterable={false} searchPlaceholder="Search visits" columns={[{ key: "a" }]} data={[{ a: 1 }]} />);
+    expect(off).not.toContain("Search visits");
+  });
+
+  it("keeps main's filter box in a live frame of an org off the code-first fact", () => {
+    const g = globalThis as { window?: unknown };
+    const had = "window" in g;
+    const before = g.window;
+    const draw = (cc: object) => {
+      g.window = { cc };
+      return renderToStaticMarkup(<DataTable columns={[{ key: "a" }]} data={[{ a: 1 }]} />);
+    };
+    try {
+      expect(draw({ door: {} })).toContain('aria-label="Filter rows"');
+      expect(draw({ door: {}, me: { email: "", name: "" } })).not.toContain('aria-label="Filter rows"');
+    } finally {
+      if (had) g.window = before;
+      else delete g.window;
+    }
+  });
+
+  it("every DataTable of the examples and the gallery either has a FilterBar or sets filterable", () => {
+    const root = path.resolve(SRC, "../../..");
+    const files = [
+      path.join(SRC, "lib/studio/kitGalleryFixture.tsx"),
+      path.join(root, "packages/acb_playbook/acb_playbook/studio_examples/field-visits/screens/visits/index.tsx"),
+    ];
+    for (const f of files) expect(readFileSync(f, "utf8"), f).toMatch(/<DataTable[\s\S]{0,120}?\sfilterable\s/);
+  });
+});
+
+describe("AppShell draws the page label once (task 5761)", () => {
+  const nav = [{ id: "q", label: "Priority queue" }, { id: "b", label: "Board" }];
+  const count = (html: string, word: string) => html.split(word).length - 1;
+
+  it("leaves a title that repeats the page label out of the sidebar", () => {
+    const html = renderToStaticMarkup(<AppShell title="Priority queue" nav={nav}>x</AppShell>);
+    // One nav row and one header. No third copy as the shell title.
+    expect(count(html, ">Priority queue<")).toBe(2);
+    expect(html).not.toContain("font-semibold text-foreground\">Priority queue");
+    expect(html).toMatch(/<h2[^>]*>Priority queue<\/h2>/);
+  });
+
+  it("leaves such a title out on EACH page, so the list does not move when the page changes", () => {
+    const html = renderToStaticMarkup(<AppShell title="Priority queue" nav={nav} active="b" onNavigate={() => undefined}>x</AppShell>);
+    expect(html).not.toContain("font-semibold text-foreground\">Priority queue");
+  });
+
+  it("marks each nav item with the page name, for the view walk, and marks the open page", () => {
+    const html = renderToStaticMarkup(<AppShell title="Support desk" nav={nav}>x</AppShell>);
+    expect(html).toContain('data-cc-view="Priority queue"');
+    expect(html).toContain('data-cc-view="Board"');
+    expect(html).toMatch(/data-cc-selected="true"[^>]*>|data-cc-view="Priority queue"[^>]*data-cc-selected="true"|data-cc-selected="true"[^>]*data-cc-view="Priority queue"/);
+    expect((html.match(/data-cc-view=/g) ?? []).length).toBe(2);
+  });
+
+  it("keeps an app name that differs from the page label", () => {
+    const html = renderToStaticMarkup(<AppShell title="Support desk" nav={nav}>x</AppShell>);
+    expect(html).toContain("Support desk</div>");
+    expect(html).toMatch(/<h2[^>]*>Priority queue<\/h2>/);
+  });
+});
+
+describe("KanbanBoard cue and card (task 5761, STU-R4-FIX)", () => {
+  it("draws the more-stages cue in its own row, and never on top of a lane title", () => {
+    const text = readFileSync(path.join(DIR, "kanban.tsx"), "utf8");
+    expect(text).toContain("data-kanban-cue");
+    // The old cue was an absolute chip at the top right of the board, over the next lane title.
+    expect(text).not.toMatch(/absolute right-1 top-1/);
+    expect(text).not.toMatch(/absolute left-1 top-1/);
+  });
+
+  it("gives the card title, subtitle, meta and chips a tooltip, and wraps the chip row", () => {
+    const html = renderToStaticMarkup(
+      <blocks.KanbanBoard
+        columns={[{ id: "a", title: "A", items: [{ id: 1, title: "Teak dining table for the showroom", subtitle: "Showroom", meta: "Due 2026-12-22", chips: ["Manager approval"], assignee: "Asha Rao" }] }]}
+      />,
+    );
+    expect(html).toContain('title="Teak dining table for the showroom"');
+    expect(html).toContain('title="Due 2026-12-22"');
+    expect(html).toContain('title="Manager approval"');
+    expect(html).toMatch(/flex-wrap items-center justify-between/);
+    expect(html).toMatch(/<span title="Manager approval"[^>]*truncate/);
   });
 });
 

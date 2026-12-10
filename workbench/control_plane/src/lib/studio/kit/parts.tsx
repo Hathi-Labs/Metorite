@@ -29,12 +29,14 @@ const BADGE_TONE: Record<Exclude<KitBadgeVariant, "outline">, BadgeTone> = {
 export interface KitBadgeProps {
   variant?: KitBadgeVariant;
   className?: string;
+  /** The whole text in a tooltip, for a badge that truncates. */
+  title?: string;
   children?: ReactNode;
 }
 
-export function Badge({ variant = "default", className, children }: KitBadgeProps): ReactElement {
+export function Badge({ variant = "default", className, title, children }: KitBadgeProps): ReactElement {
   const tone = variant === "outline" ? "border border-border text-foreground" : badgeTone(BADGE_TONE[variant]);
-  return <span className={cx(BADGE_BASE, "px-1.5 py-0.5 text-[11px] font-medium leading-4", tone, className)}>{children}</span>;
+  return <span title={title} className={cx(BADGE_BASE, "px-1.5 py-0.5 text-[11px] font-medium leading-4", tone, className)}>{children}</span>;
 }
 
 export type KitLabelProps = LabelHTMLAttributes<HTMLLabelElement>;
