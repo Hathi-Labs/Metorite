@@ -698,11 +698,13 @@ def keep_in_session(
     2. Each file's ``agent_blob``, ``agent_file_history`` and ``artifacts`` rows
        move. The bytes and the hashes do not change. A kept file of the same
        name with other bytes keeps its name, and the new one takes
-       ``name (n).ext``. So no move replaces a kept file.
+       ``name (n).ext``. So no move replaces a kept file. Two kinds go, as the
+       purge takes them, because no route of the chat opened them: a name that
+       *listable* refuses, and an older ``''`` row that the row of *instance*
+       shadows. To keep one would leave bytes that nobody can read or remove.
     3. Each kept file with no true ``artifacts`` row gets one, owned by
        *owner_email*. Without it no reader could find the file again: a run
-       with no verified member stores a file and registers none. A name that
-       *listable* refuses stays stored, with no row.
+       with no verified member stores a file and registers none.
     4. The chat's other history rows go, as in the purge, so no new chat with
        this id claims a file through one. Each ``artifacts`` row of the chat
        gets ``source_title`` and ``source_deleted_at``.
@@ -722,19 +724,21 @@ def keep_in_session(
             _keep_disk_bytes(s, found, instance=instance, session_id=session_id)
     safe: set[tuple[str, str, str]] = set()
     keys = _kept_keys(s, instance, prefixes, paths, registered=not owner_email)
+    held = {k for k in keys if _blob_sha(s, *k) is not None}
     for agent, inst, path in keys:
         sha = _blob_sha(s, agent, inst, path)
         target = to(path)
         if not target.startswith(kept):
             raise ValueError("a keep moves into its own kept folder")
+        shadowed = not inst and (agent, instance, path) in held
+        if shadowed or not listable(target[len(kept):]):
+            _drop_key(s, agent, inst, path)
+            continue
         _move_key(s, agent, inst, path, _free_kept_path(s, agent, inst, target, sha))
         if sha:
             safe.add((agent, path, sha))
     if owner_email:
-        _register_kept(
-            s, kept=kept, instance=instance, session_id=session_id,
-            owner_email=owner_email, listable=listable,
-        )
+        _register_kept(s, kept=kept, session_id=session_id, owner_email=owner_email)
         s.execute(
             text(_PURGE_SESSION_SQL),
             {"sid": session_id, "i": instance, "kept": KEPT_PREFIX},
@@ -861,17 +865,25 @@ def _move_key(s: Any, agent: str, instance: str, path: str, to: str) -> None:
     _artifacts.move_in_session(s, agent_name=agent, instance=instance, path=path, to=to)
 
 
-def _register_kept(
-    s: Any, *, kept: str, instance: str, session_id: str, owner_email: str,
-    listable: Callable[[str], bool],
-) -> None:
+def _drop_key(s: Any, agent: str, instance: str, path: str) -> None:
+    """Delete the three kinds of row of one file that a keep does not keep."""
+    from sqlalchemy import text
+
+    from acb_memory import artifacts as _artifacts
+
+    key = {"a": agent, "i": instance, "p": path}
+    for table in ("agent_blob", "agent_file_history"):
+        s.execute(text(
+            f"DELETE FROM {table} WHERE agent_name = :a AND instance = :i AND path = :p"), key)
+    _artifacts.drop_in_session(s, agent_name=agent, instance=instance, path=path)
+
+
+def _register_kept(s: Any, *, kept: str, session_id: str, owner_email: str) -> None:
     """Give each kept file a true ``artifacts`` row (AM-10).
 
     A file with no row gets one. A row that names other bytes, or that is in
     the trash while its file is back, takes the bytes of the file. It raises
-    when a file gets no row, so a delete never hides one. An older ``''`` row
-    that the row of *instance* shadows gets none, because no chat could read it
-    either.
+    when a file gets no row, so a delete never hides one.
     """
     from sqlalchemy import text
 
@@ -888,15 +900,11 @@ def _register_kept(
             "AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.agent_name = b.agent_name "
             " AND a.instance = b.instance AND a.path = b.path "
             " AND a.sha256 = b.sha256 AND a.status = 'active') "
-            "AND NOT (b.instance = '' AND EXISTS (SELECT 1 FROM agent_blob k "
-            " WHERE k.agent_name = b.agent_name AND k.instance = :i AND k.path = b.path)) "
             "ORDER BY b.path"
         ),
-        {"kp": kept, "i": instance},
+        {"kp": kept},
     ).fetchall()
     for agent, inst, path, sha, size, mime, head, actor in rows:
-        if not listable(str(path)[len(kept):]):
-            continue
         by_member = actor == "user"
         got = _artifacts.register_in_session(
             s, agent_name=str(agent), instance=str(inst), path=str(path),

@@ -35,18 +35,21 @@ who left a live room reads nothing new: ``test_the_content_route_...``.
 Mutations this suite catches (R7). Each one was run, and each turned a test red:
 
 * ``is_other_thread_rel`` drops the kept rule;
-* the purge's session clause drops ``_NOT_KEPT``;
-* ``_sync_list`` drops ``_NOT_KEPT``: the rehydrate writes a kept file to disk;
+* the purge's session clause, or the rehydrate's list, drops ``_NOT_KEPT``;
 * ``list_artifacts`` drops ``source_deleted_at IS NULL``;
 * ``_sync_purge`` drops ``purge_in_session``;
 * ``_free_kept_path`` always answers the first name: a late file replaces one;
-* ``chat_keep.clear`` removes a file that is not in ``safe``;
-* ``_register_kept`` does not run; ``_keep_disk_bytes`` does not run;
-* ``_keep_late`` drops its check for a new chat;
-* ``_delete_and_keep`` drops the lock of the id;
+* ``chat_keep.clear`` removes a file that is not in ``safe``, or prunes nothing;
+* ``_register_kept`` does not run, or leaves a row with other bytes or in trash;
+* ``_keep_disk_bytes`` does not run, or the size cap goes;
+* a secret name, or a shadowed older row, is kept;
+* the late pass does not run, or ignores a new chat with the id;
+* the delete drops the lock, or deletes the chat row in its own transaction;
 * the new-chat door drops ``chat_keep.rescue``;
 * ``_began_loose`` calls another session's bytes its own;
-* the content route drops ``can_read``, or ``_chat_admits``.
+* a kept row keeps its old owner, or no row names the deleted chat;
+* the flag is off and the delete still keeps;
+* the content route drops ``can_read``, the room check or the loose rule.
 
 Run::
 
@@ -202,6 +205,29 @@ async def test_the_content_route_is_dark_with_the_flag_off(monkeypatch: pytest.M
         with pytest.raises(HTTPException) as off:
             await routes.get_artifact_content(asked, _user=user)
         assert off.value.status_code == 404
+
+
+def test_the_content_route_needs_the_feature_of_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through HTTP. The router's own gate stands before the route. A member
+    with no ``feature:artifacts`` gets 403 for any id, so it tells nothing."""
+    from acb_auth import UserContext, get_current_user
+    from acb_auth.permissions import EffectiveAccess
+    from acb_auth.roles import UserRole
+    from acb_common import get_settings
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.routes import artifacts as routes
+
+    monkeypatch.setattr(get_settings(), "artifact_registry_enabled", False)
+    for held, status in ((frozenset(), 403), (frozenset({"feature:artifacts"}), 404)):
+        app = FastAPI()
+        app.include_router(routes.router)
+        user = UserContext(email="a@x.test", role=UserRole.EMPLOYEE,
+                           organization_id=str(uuid.uuid4()),
+                           access=EffectiveAccess(is_active=True, role_granted=held))
+        app.dependency_overrides[get_current_user] = lambda u=user: u
+        got = TestClient(app).get(f"/artifacts/{uuid.uuid4()}/content")
+        assert got.status_code == status, (held, got.text)
 
 
 def test_the_header_name_holds_no_quote_line_break_or_wide_character() -> None:
@@ -762,12 +788,21 @@ def test_bytes_that_only_the_disk_or_only_the_store_holds_are_kept(
     (ws / f"outputs/{slug}/deep").mkdir()
     (ws / f"outputs/{slug}/deep/chart.bin").write_bytes(b"\x00BIG")
     (ws / f"outputs/{slug}/client_secret.json").write_bytes(b"SECRET")
+    _seed_blob(a, f"outputs/{slug}/client_secret.json", b"SECRET", session_id=sid, actor="agent")
+    # An older row of the same file, from before the tenant dir. The newer
+    # row shadows it, so no chat reads it.
+    _seed_blob(a, doc, b"V0", session_id=sid, actor="agent", instance="")
     assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
     assert _read_all(graph_as_app, _ALICE, a, sid) == {
         "outputs/doc.md": b"V2 ON DISK", "outputs/bg.md": b"NO MEMBER",
         "outputs/deep/chart.bin": b"\x00BIG",
     }
     assert not (ws / f"outputs/{slug}").exists()
+    with graph_as_app.admin_engine.connect() as c:
+        left = c.execute(text("SELECT path FROM agent_blob WHERE content IN (:a, :b) "
+                              "AND organization_id = CAST(:o AS uuid)"),
+                         {"a": b"SECRET", "b": b"V0", "o": a}).fetchall()
+    assert left == [], "bytes that nobody can read or remove"
 
 
 @_DB_GATE

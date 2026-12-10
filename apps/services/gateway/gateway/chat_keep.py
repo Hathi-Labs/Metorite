@@ -30,7 +30,7 @@ makes its UUID, and every session route refuses the path.
 **What stays behind.** A file over the cap of the file routes (50 MB) opens for
 nobody today. It stays on disk where it is, with a log line, and so does one
 whose name is not text. A hidden, secret or build file that no file route
-serves goes, as the purge takes it.
+serves goes from the disk and from the store, as the purge takes it.
 """
 from __future__ import annotations
 

@@ -44,6 +44,7 @@ __all__ = [
     "can_read",
     "classify_kind",
     "close_source_in_session",
+    "drop_in_session",
     "enabled",
     "extract_text",
     "get_artifact",
@@ -403,6 +404,16 @@ def move_in_session(session: Any, *, agent_name: str, instance: str, path: str, 
     )
     session.execute(
         text(f"UPDATE artifacts SET path = :to, updated_at = now() WHERE {at} :p"), key,
+    )
+
+
+def drop_in_session(session: Any, *, agent_name: str, instance: str, path: str) -> None:
+    """Delete the row of one file that a chat delete does not keep (AM-10)."""
+    from sqlalchemy import text
+
+    session.execute(
+        text("DELETE FROM artifacts WHERE agent_name = :a AND instance = :i AND path = :p"),
+        {"a": agent_name, "i": instance, "p": path},
     )
 
 

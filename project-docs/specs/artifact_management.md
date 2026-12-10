@@ -723,8 +723,10 @@ version stepper and a diff view on the artifact page.
   stays in its owner's library (`chat_keep.rescue`).
 - **A loose file** whose newest bytes another session wrote goes, as today. The
   member who deletes may not read those bytes.
-- **A name that no route serves** (a secret, a dotfile, build output) is not kept.
-  A file over 50 MB opens for nobody today, and it stays on the disk.
+- **A name that no route serves** (a secret, a dotfile, build output) goes from
+  the disk and the store, as today. To keep it would leave bytes that nobody can
+  read or remove. A file over 50 MB opens for nobody today. It stays on the disk
+  until a new chat takes the id.
 - **The content route** also asks the chat room for a file of a live chat. A row keeps
   its owner, so a member who left a room could else read a later version.
 
@@ -738,14 +740,23 @@ version stepper and a diff view on the artifact page.
    use. The owner asked for the file to stay, so the sweep must leave it out.
 4. **The trash has no bytes.** A file that a member deletes in a chat loses its bytes
    at once, and only its row goes to the trash. A Restore button would be false.
-5. **The backfill is not a gate for AM-10.** The delete registers what has no row. But
-   the backfill also lists secret names, and it gives an old loose file to the
-   chat that began it.
+5. **The writers that leave no row.** These are a run with no verified member,
+   a file over 2 MB or past the 200th of one sweep, a zip, the meeting document of
+   `notes/dispatch.py`, and a write whose mirror or registration failed. The
+   delete of a chat heals each one in that chat. It cannot heal a write that
+   comes after the delete. Such a file is lost when a new chat takes the id.
+   The backfill is not a gate for AM-10. ⚠️ It also lists secret names, and it
+   gives an old loose file to the chat that began it.
 6. **The size of the database.** A kept file lives in Postgres, up to 50 MB each, and
    no quota counts it (§7.5).
 7. **A member who is purged** leaves their rows and their kept files behind.
 8. **A role with no `feature:artifacts`** (a guest) keeps files that it cannot open.
 9. **A link from company search** to a kept file opens the address of the deleted chat.
+10. **`chat_join_shadow.RECORDS_SQL`** reads rows by chat id and does not leave out a
+    deleted chat. A reused id gives its owner the titles of the old chat.
+11. **The grant.** The purge now deletes from `artifacts` with the flag off too. The
+    default privileges give `acb_app` that right (296 and 503 say so). Confirm it once
+    with `has_table_privilege('acb_app', 'artifacts', 'DELETE')` before the merge.
 
 Audited GO-NARROWED on 2026-11-02 (spec-auditor). HIGH tier: it deletes,
 moves and guards member files, so it takes the full loop with Opus.
