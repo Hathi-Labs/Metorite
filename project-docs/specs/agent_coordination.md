@@ -32,7 +32,7 @@
 
 **SW-18c (the chat tool, the card and the bell of the reviewer, task 4581) merged dark as `4e2a5d4aec` (PR 4139). It adds migration 668. SW-18d (task 5833) merged dark as `afdbb103ca` (PR 4237). A decision or a move by hand closes the bell, My Day ranks it as "needs you", and the cue of `projects-waiting` names the review. It adds no migration.**
 
-**SW-18e (task 5932) is built and dark, 2026-12-10, on branch `sw18e`, not merged. It adds migration 680 (an index), and it ends a wait that a direct status write leaves out of the review lane.**
+**SW-18e (task 5932) is built and dark, 2026-12-10, on branch `sw18e`, not merged. It adds migration 683 (an index), and it ends a wait that a direct status write leaves out of the review lane.**
 
 **SW-7b (a display label for each session) is built, 2026-11-11 (task 2858). migration 418.**
 
@@ -2909,10 +2909,10 @@ The note stays until the session that holds the task reads it with `get_task_con
 
 #### SW-18e · An index for the bell, and a wait that a direct write leaves out of the lane
 
-- **Status.** Built and dark, 2026-12-10, on branch `sw18e`, not merged. Migration 680 (`680_pm_notifications_task_idx.sql`, the number at build, R1). No flag. `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark.
+- **Status.** Built and dark, 2026-12-10, on branch `sw18e`, not merged. Migration 683 (`683_pm_notifications_task_idx.sql`, the number at build, R1). No flag. `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark.
 - **Metorite task.** 5932. It follows SW-18d (task 5833, PR 4237).
 - **Scope.**
-  1. **The index.** Migration 680 adds `idx_pm_notifications_unread_task`, a partial index. Its key is `pm_notifications (task_id) WHERE read_at IS NULL`. It builds with CONCURRENTLY and has no BEGIN, as 674. It is expand only. The read `agent_review._REVIEW_BELLS_SQL` uses it as the app role under FORCE RLS. The R8 clone held 50 000 rows in 5 orgs, and 5 000 rows were unread. A NOBYPASSRLS role ran `EXPLAIN (ANALYZE, BUFFERS)` with the tenant bound:
+  1. **The index.** Migration 683 adds `idx_pm_notifications_unread_task`, a partial index. Its key is `pm_notifications (task_id) WHERE read_at IS NULL`. It builds with CONCURRENTLY and has no BEGIN, as 674. It is expand only. The read `agent_review._REVIEW_BELLS_SQL` uses it as the app role under FORCE RLS. The R8 clone held 50 000 rows in 5 orgs, and 5 000 rows were unread. A NOBYPASSRLS role ran `EXPLAIN (ANALYZE, BUFFERS)` with the tenant bound:
      - Without the index: a bitmap scan of `idx_pm_notifications_unread` read all 5 000 unread rows of every org. It used 836 buffers and took 0.964 ms.
      - With the index: an index scan on the task. It used 2 buffers and took 0.010 ms.
   2. **A direct status write.** The rule: a wait is valid only while the task sits in the review lane of its own status set. `_REQUEST_SQL` requires that lane. `agent_review.end_waits_out_of_lane` ends each wait that a write leaves out of that lane, and closes its bells through `close_review_bells`. A wait that stays in the lane holds. Four writers skip `core.apply_status_transition` and call it after their write:

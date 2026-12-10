@@ -1,5 +1,5 @@
 -- ============================================================================
--- 680_pm_notifications_task_idx.sql — the index of the unread bell rows of one
+-- 683_pm_notifications_task_idx.sql — the index of the unread bell rows of one
 -- task (WS-MCP SW-18e, task 5932).
 --
 -- What: one partial btree index on `pm_notifications`.
