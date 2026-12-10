@@ -365,6 +365,10 @@ describe("the frame", () => {
     const row = SHELL_BAR.slice(SHELL_BAR.indexOf("export function ArohBarRow("));
     expect(row).toMatch(/if \(phone\) return;\s*const root = document\.documentElement;\s*root\.setAttribute\(END_LOW_ATTRIBUTE, ""\);\s*return \(\) => root\.removeAttribute\(END_LOW_ATTRIBUTE\);/);
     expect(SHELL_BAR.match(/END_LOW_ATTRIBUTE/g) ?? []).toHaveLength(3);
+    // The effect comes before the early return of the phone form, so the
+    // order of the hooks is the same in both forms.
+    expect(row.indexOf("useEffect(")).toBeGreaterThan(-1);
+    expect(row.indexOf("useEffect(")).toBeLessThan(row.indexOf("if (phone) {"));
   });
 
   it("the mode switch holds its size before it mounts, so the bell does not move", () => {
@@ -421,6 +425,9 @@ describe("the member row (§8.1)", () => {
     // box of the Metorite account panel and menu stays 40px.
     expect(avatar).toMatch(/size === "lg"\s*\? "h-10 w-10 text-base"/);
     expect(brandForm).toMatch(/\$\{size === "lg" \? "h-11 w-11 text-base" : box\}/);
+    // One caller asks for the brand form: the member row at the head placement.
+    expect(SWITCHER.match(/\sbrand=/g) ?? []).toHaveLength(1);
+    expect(SWITCHER).toMatch(/brand=\{head\}/);
     expect(brandForm.slice(0, brandForm.indexOf("return (", brandForm.indexOf("return (") + 1))).not.toMatch(/data-account-avatar/);
   });
 
