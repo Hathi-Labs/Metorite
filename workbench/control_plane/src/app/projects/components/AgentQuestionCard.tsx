@@ -98,6 +98,12 @@ export interface AgentQuestionCardProps {
   retryToken?: number;
   busy?: boolean;
   personLabels?: ReadonlyMap<string, string>;
+  /**
+   * FORGE-W5. The agent block already has a head, so a plain question draws
+   * with no frame and no "Question" title, and a tap on a single-choice option
+   * sends it. Only an open question of the non-archive kind reads it.
+   */
+  plain?: boolean;
   /** An option or free-text answer to a question. */
   onAnswer: (answers: ElicitationAnswers) => void;
   /** Approve or Decline of a typed archive request. */
@@ -149,6 +155,7 @@ function AgentQuestionCardBody({
   personLabels,
   onAnswer,
   onDecision,
+  plain = false,
   addresseeGone = null,
 }: AgentQuestionCardProps) {
   const request = archiveRequestOf(elicitation);
@@ -202,6 +209,7 @@ function AgentQuestionCardBody({
         disabled={busy}
         hint={AGENT_SUBMIT_HINT}
         retryToken={retryToken}
+        plain={plain}
       />
     );
     if (images.length === 0) return card;
