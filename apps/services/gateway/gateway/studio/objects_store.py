@@ -1635,7 +1635,8 @@ async def set_field_options(db: Any, object_id: str, key: str,
     if (await db.execute(text(_LOCK_OBJECT_SQL), {"oid": oid})).first() is None:
         return False
     current = next((f for f in await _fields(db, oid) if f.key == key), None)
-    if current is None or current.type not in ("select", "multiSelect"):
+    # Only a select field holds options (``studio_fields._check_options``).
+    if current is None or not current.options:
         return False
     wanted = tuple(str(o) for o in options)
     if set(current.options or ()) - set(wanted):
