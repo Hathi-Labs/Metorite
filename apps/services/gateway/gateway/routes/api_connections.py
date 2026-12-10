@@ -70,6 +70,11 @@ rows. Only the chat tool asks for the rows of the walk (``rows_out``), and it
 writes them to an Excel file through :func:`workbook`, the one XLSX writer of
 DOC-6.
 
+**The second try (task 6024, §2.4a).** A chat tool passes ``on_wait`` to
+:func:`read_for` and :func:`fetch_for`. Then the egress seam waits and sends a
+read one more time when the API is busy (``api_egress.Patience``). The HTTP
+route passes none, so it answers at once, as before.
+
 **The chat tools (API-4, §2.4).** :func:`find_for`, :func:`describe_for` and
 :func:`read_for` hold the body of each route. The route calls them with the
 session user, and the chat tools of ``orchestrator/api_tools.py`` call them in
@@ -443,14 +448,27 @@ def _too_large(op: Operation) -> HTTPException:
 _Record = api_egress.Record
 
 
+#: What a chat tool passes to wait for a busy API: it tells the member how
+#: many seconds the wait takes (task 6024).
+type OnWait = Callable[[float], Awaitable[object]]
+
+
+def _patience(on_wait: OnWait | None) -> api_egress.Patience | None:
+    """The one wait of a tool call, or None for a caller that cannot wait."""
+    return None if on_wait is None else api_egress.Patience(on_wait=on_wait)
+
+
 async def _fetch(ready: api_egress.Ready, args: dict[str, Any], record: _Record, *,
-                 exact: bool = False, wire_cap: int | None = None) -> Any:
-    """Steps 7 to 9 for one request, through ``api_egress.fetch``. Only the
-    fetch into a dataset passes *wire_cap* (DATA-2b)."""
+                 exact: bool = False, wire_cap: int | None = None,
+                 patience: api_egress.Patience | None = None) -> Any:
+    """Steps 7 to 9 for one call, through ``api_egress.fetch``. Only the fetch
+    into a dataset passes *wire_cap* (DATA-2b). *patience* allows the second
+    try of a read (task 6024). Each one goes only when it is set."""
+    more: dict[str, Any] = {} if wire_cap is None else {"wire_cap": wire_cap}
+    if patience is not None:
+        more["patience"] = patience
     try:
-        if wire_cap is None:
-            return await api_egress.fetch(ready, args, record, exact=exact)
-        return await api_egress.fetch(ready, args, record, exact=exact, wire_cap=wire_cap)
+        return await api_egress.fetch(ready, args, record, exact=exact, **more)
     except api_egress.Refused as exc:
         raise _http(exc) from None
 
@@ -555,7 +573,8 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
                 record: _Record, *, max_rows: int, seconds: float,
                 on_page: Callable[[Any], int | Awaitable[int]],
                 wire_cap: int | None = None, share: int | None = None,
-                spend_page: Callable[[], Awaitable[None]] | None = None) -> str | None:
+                spend_page: Callable[[], Awaitable[None]] | None = None,
+                patience: api_egress.Patience | None = None) -> str | None:
     """THE page walk of the gateway total and of the summary (API-10c-P).
 
     It reads the pages of the paged op of *ready* from page 1, each one
@@ -582,7 +601,9 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
     must fit *max_rows*, :data:`ROW_LIMIT`), the raw bytes (the next page at
     its raw cap must fit ``WALK_MAX_BYTES``, :data:`BYTE_LIMIT`) and the
     time (the next page must end by *seconds*, :data:`TIME_LIMIT`). A 429 of
-    Zoho on a later page stops it too (:data:`PROVIDER_LIMIT`). No bound
+    Zoho on a later page stops it too (:data:`PROVIDER_LIMIT`). With
+    *patience*, the walk first waits and sends that page one more time, when
+    the wait and the page end by *seconds* (task 6024). No bound
     counts pages. A page over the cap is :data:`WALK_TOO_LARGE`.
 
     **The memory.** The walk holds one raw page at a time. *on_page* keeps
@@ -600,6 +621,8 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
         raise _refused(422, "no_total")
     size = op.paging.size
     started = _monotonic()
+    if patience is not None:
+        patience.ends_at = api_egress._monotonic() + seconds
     share = api_egress.walk_budget(found.template) if share is None else max(1, int(share))
     page_cap = api_egress.raw_read_cap(op) if wire_cap is None else wire_cap
     rows = 0
@@ -622,7 +645,8 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
                 return str(detail.get("code") or "daily_budget")
         page_args = {**args, op.paging.page_key: str(page), op.paging.size_key: str(size)}
         try:
-            data = await _fetch(ready, page_args, record, exact=True, wire_cap=wire_cap)
+            data = await _fetch(ready, page_args, record, exact=True, wire_cap=wire_cap,
+                                patience=patience)
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, dict) else {}
             if (page > 1 and detail.get("code") == "upstream_error"
@@ -642,7 +666,8 @@ async def _walk(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
 
 
 async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
-                 record: _Record, seconds: float) -> dict[str, Any]:
+                 record: _Record, seconds: float,
+                 patience: api_egress.Patience | None = None) -> dict[str, Any]:
     """The gateway total (§2.3a, decision d). Page 1 has spent already.
     API-10c-P: it walks with the bounds of :func:`_walk`, and gives one sum
     for each currency."""
@@ -652,7 +677,7 @@ async def _total(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
     adder = call.Adder(op.total)
     stopped = await _walk(found, ready, args, record,
                           max_rows=min(op.total.max_rows, WALK_MAX_ROWS),
-                          seconds=seconds, on_page=adder.add_page)
+                          seconds=seconds, on_page=adder.add_page, patience=patience)
     try:
         out = adder.answer(incomplete=stopped is not None, stopped_by=stopped)
     except call.AnswerRefused as exc:
@@ -679,7 +704,8 @@ def _summary_of(op: Operation, want: SummaryIn) -> tuple[Summary, GroupBy]:
 
 async def _summary(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
                    record: _Record, want: SummaryIn,
-                   rows_out: list[dict[str, Any]] | None, seconds: float) -> dict[str, Any]:
+                   rows_out: list[dict[str, Any]] | None, seconds: float,
+                   patience: api_egress.Patience | None = None) -> dict[str, Any]:
     """The summary walk (API-10c-P). Page 1 has spent already.
 
     The walk reads the pages through :func:`_walk`, with its bounds. Each
@@ -711,7 +737,7 @@ async def _summary(found: _Found, ready: api_egress.Ready, args: dict[str, Any],
     stopped = await _walk(found, ready, args, record,
                           max_rows=min(summ.max_rows, WALK_MAX_ROWS),
                           seconds=min(seconds, float(summ.max_seconds), float(MAX_WALK_SECONDS)),
-                          on_page=_on_page)
+                          on_page=_on_page, patience=patience)
     try:
         out = adder.answer(partial=stopped is not None, stopped_by=stopped)
     except call.AnswerRefused as exc:
@@ -792,6 +818,7 @@ def _log_call(found: _Found | None, op: str | None, record: _Record, started: fl
         op=op or "",
         status=record.status,
         upstream=record.upstream,
+        second_try=record.second_try,
         ms=int((time.monotonic() - started) * 1000),
         bytes=record.size,
     )
@@ -889,7 +916,8 @@ async def describe_for(user: Caller, name: str, op: str) -> dict[str, Any]:
 async def read_for(user: Caller, name: str,
                    body_of: Callable[[], Awaitable[CallIn]], *,
                    rows_out: list[dict[str, Any]] | None = None,
-                   walk_seconds: float | None = None) -> dict[str, Any]:
+                   walk_seconds: float | None = None,
+                   on_wait: OnWait | None = None) -> dict[str, Any]:
     """The body of the read route (§2.3), for a route user or a chat caller.
 
     *body_of* gives the body AFTER the grant and the row, so a dark or
@@ -899,10 +927,13 @@ async def read_for(user: Caller, name: str,
     ``summary``, the summary walk (API-10c-P), and *rows_out* gets the rows
     of the walk for the file of the chat tool. *walk_seconds* can only
     shorten the time of a walk (``WALK_SECONDS``): the chat tool passes the
-    time that its own tool limit leaves. ONE ``api.call`` line in each
-    case. An op with a projection answers its rows as columns and rows."""
+    time that its own tool limit leaves. With *on_wait*, the read waits for a
+    busy API and runs one more time (task 6024): the chat tool passes it. ONE
+    ``api.call`` line in each case. An op with a projection answers its rows
+    as columns and rows."""
     started = time.monotonic()
     record = _Record()
+    patience = _patience(on_wait)
     found: _Found | None = None
     op_name = ""
     try:
@@ -933,13 +964,13 @@ async def read_for(user: Caller, name: str,
                         else max(0.0, min(float(walk_seconds), WALK_SECONDS)))
         if body.total:
             out = {"connection": found.template.id, "op": op.name,
-                   **await _total(found, ready, dict(body.args), record, seconds)}
+                   **await _total(found, ready, dict(body.args), record, seconds, patience)}
         elif body.summary is not None:
             out = {"connection": found.template.id, "op": op.name,
                    **await _summary(found, ready, dict(body.args), record, body.summary,
-                                    rows_out, seconds)}
+                                    rows_out, seconds, patience)}
         else:
-            data = await _fetch(ready, args, record)
+            data = await _fetch(ready, args, record, patience=patience)
             if op.projection is not None:
                 data = call.table(data, op.projection)
             out = {"connection": found.template.id, "op": op.name,
@@ -1080,7 +1111,7 @@ async def fetch_for(user: Caller, name: str,
                     open_set: Callable[[FetchSource], Awaitable[None]],
                     on_rows: Callable[[list[dict[str, Any]]], Awaitable[None]],
                     walk_seconds: float, max_rows: int, wire_cap: int,
-                    max_seconds: float) -> Fetched:
+                    max_seconds: float, on_wait: OnWait | None = None) -> Fetched:
     """The fetch of a class A list op into a dataset (DATA-2b, §2.15).
 
     ONE walk: the loop of :func:`_walk`, through the one egress seam. The
@@ -1105,7 +1136,8 @@ async def fetch_for(user: Caller, name: str,
        of the set.
 
     The time is the smallest of *walk_seconds* (what the tool limit of the
-    chat leaves), *max_seconds* and ``WALK_SECONDS``. ONE ``api.call`` line
+    chat leaves), *max_seconds* and ``WALK_SECONDS``. With *on_wait*, the walk
+    waits for a busy API, as :func:`read_for`. ONE ``api.call`` line
     for the fetch, as the route writes for a walk. No row leaves in an
     HTTP answer: no route calls this."""
     started = time.monotonic()
@@ -1155,7 +1187,8 @@ async def fetch_for(user: Caller, name: str,
         stopped = await _walk(found, ready, dict(body.args), record, max_rows=max_rows,
                               seconds=seconds, on_page=_on_page, wire_cap=wire_cap,
                               share=fetch_budget(found.template),
-                              spend_page=lambda: _spend_fetch_page(found))
+                              spend_page=lambda: _spend_fetch_page(found),
+                              patience=_patience(on_wait))
         record.status = 200
         return Fetched(connection=found.template.id, op=op.name, rows=read, stopped_by=stopped)
     except HTTPException as exc:

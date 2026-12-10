@@ -523,6 +523,101 @@ async def test_a_transport_fault_still_raises(make: Any) -> None:
     assert [e["outcome"] for e in logs if e["event"] == "mcp.call"] in (["error"], ["timeout"])
 
 
+# ── Task 6024: "too many requests" asks for a wait ──────────────────────────
+
+
+@pytest.mark.parametrize(("make", "words", "next_words"), [
+    (_is_error_answer, "Too many requests", "offer to try again in a few minutes"),
+    (_is_error_answer, "HTTP 429: rate limit exceeded", "offer to try again in a few minutes"),
+    (_json_rpc_error, "Rate limit reached", "offer to try again in a few minutes"),
+    (_is_error_answer, "The daily quota: rate limit for the day", "opens again tomorrow"),
+], ids=["is-error", "429", "json-rpc", "daily"])
+async def test_a_busy_server_asks_for_a_wait_and_not_for_a_new_argument(
+        make: Any, words: str, next_words: str) -> None:
+    """The words of the server stay in the frame. They only choose the
+    ``Next:`` line. Mutation: use ``_ERROR_NEXT`` for each error, and this
+    fails."""
+    fn = _function()
+    ctx = _ctx(fn)
+    await _bounded(_gate(fn).process(ctx, _Fails(make(message=f"{words}. {INJECTION}"))))
+    inside = _assert_busy_text(ctx.result, next_words)
+    assert INJECTION.split()[0] in inside
+
+
+def _assert_busy_text(text: str, next_words: str) -> str:
+    assert is_refusal(text)
+    (block,) = _blocks(text)
+    after = text.rsplit(">>>", 1)[-1]
+    assert after.strip().startswith("Next: ") and next_words in after, after
+    assert "Fix the arguments" not in after
+    assert "Answer with each part that you have" in after
+    outside = text.replace(block[2], "")
+    assert INJECTION not in outside
+    return block[2]
+
+
+class _Answers429:
+    """A remote call whose server says 429. The MCP SDK drops the status, and
+    MAF raises a timeout later. The status hook of the client saw the 429."""
+
+    def __init__(self, codes: list[int], exc: BaseException) -> None:
+        self.codes, self.exc, self.count = codes, exc, 0
+
+    async def __call__(self) -> None:
+        self.count += 1
+        self.codes.append(429)
+        raise self.exc
+
+
+def _lost_429() -> BaseException:
+    return _raised(_tool_exc("Timed out"), cause=_mcp_error(408, "Timed out"))
+
+
+def _status_429() -> BaseException:
+    import httpx
+
+    request = httpx.Request("POST", SERVER_URL)
+    return _raised(_tool_exc("Failed to call tool."), cause=httpx.HTTPStatusError(
+        "429", request=request, response=httpx.Response(429, request=request)))
+
+
+async def test_a_429_in_the_middle_of_a_call_is_busy_and_not_function_failed() -> None:
+    """Mutation: drop ``_answer_busy_server``, and the call raises."""
+    fn = _function()
+    gate = _gate(fn)
+    codes: list[int] = [429, 200]  # a 429 of an EARLIER call says nothing
+    gate.tools[0].__dict__[_maf_mcp._CODES_KEY] = codes
+    remote = _Answers429(codes, _lost_429())
+    ctx = _ctx(fn)
+    with structlog.testing.capture_logs() as logs:
+        await _bounded(gate.process(ctx, remote))
+    assert is_refusal(ctx.result) and "zoho-books is busy" in ctx.result, ctx.result
+    assert "(status 429)" in ctx.result and URL_KEY not in ctx.result
+    (line,) = [e for e in logs if e["event"] == "mcp.call_error"]
+    assert (line["kind"], line["code"]) == ("http_429", 429)
+    assert [e["outcome"] for e in logs if e["event"] == "mcp.call"] == ["error"]
+    # The run stops the tool after ERROR_RETRY_MAX errors, as for each error.
+    for _ in range(3):
+        await _bounded(gate.process(_ctx(fn), remote))
+    assert remote.count == _maf_mcp.ERROR_RETRY_MAX
+
+
+async def test_a_429_in_the_chain_is_busy() -> None:
+    fn = _function()
+    ctx = _ctx(fn)
+    await _bounded(_gate(fn).process(ctx, _Fails(_status_429())))
+    assert "zoho-books is busy" in ctx.result
+
+
+async def test_a_429_of_an_earlier_call_keeps_the_fault() -> None:
+    fn = _function()
+    gate = _gate(fn)
+    gate.tools[0].__dict__[_maf_mcp._CODES_KEY] = [429, 200]
+    with pytest.raises(BaseException) as raised:
+        await _bounded(gate.process(_ctx(fn), _Fails(exc := _lost_429())))
+    assert raised.value is exc
+
+
 def test_the_classifier_reads_the_map_of_the_failure_log() -> None:
     """The one map of ``tool_failure_log.md`` §4.3 decides first."""
     from acb_common import failure_log

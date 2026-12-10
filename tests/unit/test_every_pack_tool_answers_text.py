@@ -149,6 +149,104 @@ async def test_a_stopped_run_still_stops() -> None:
             await build.tools[0](email_id="m-1")
 
 
+# ── Task 6024: a read that timed out runs one more time ─────────────────────
+
+
+def _late(risk: dict[str, bool] | None, faults: list[BaseException]) -> tuple[Any, list[str]]:
+    """A pack tool that raises each of *faults*, and then answers."""
+    calls: list[str] = []
+
+    async def tool(email_id: str = "") -> str:
+        calls.append(email_id)
+        if faults:
+            raise faults.pop(0)
+        return "the mail"
+
+    tool.__name__ = "read_email"
+    if risk is not None:
+        tool.__tool_risk__ = dict(risk)  # type: ignore[attr-defined]
+    return tool, calls
+
+
+def _timeouts() -> list[BaseException]:
+    import httpx
+
+    return [httpx.ReadTimeout("late"), TimeoutError()]
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["httpx", "asyncio"])
+async def test_a_read_that_timed_out_runs_one_more_time(which) -> None:
+    """Mutation: drop ``with_second_try`` in ``_pack_call``, and this fails."""
+    tool, calls = _late(_READ, [_timeouts()[which]])
+    with _run():
+        build = await _build("email", _stub(tool))
+        assert await build.tools[0](email_id="m-1") == "the mail"
+    assert calls == ["m-1", "m-1"]
+
+
+async def test_a_read_that_timed_out_two_times_says_so() -> None:
+    tool, calls = _late(_READ, _timeouts() + _timeouts())
+    with _run():
+        build = await _build("email", _stub(tool))
+        text = await build.tools[0](email_id="m-1")
+    assert len(calls) == 2, "a read ran more than two times"
+    assert text.startswith("The tool failed (TimeoutError). It did not answer in time.")
+    assert "Nothing changed." in text and "Offer to try again" in text
+    assert "name the part that is missing" in text and is_refusal(text)
+
+
+@pytest.mark.parametrize("risk", [_WRITE, None], ids=["write", "no-annotation"])
+async def test_a_write_that_timed_out_never_runs_again(risk) -> None:
+    """Production, 2026-12-09: a mail draft was saved two times."""
+    tool, calls = _late(risk, _timeouts())
+    with _run():
+        build = await _build("email", _stub(tool))
+        text = await build.tools[0](email_id="m-1")
+    assert len(calls) == 1
+    assert "It may have changed part of it. Check before you retry." in text
+
+
+async def test_a_read_with_another_fault_runs_one_time() -> None:
+    tool, calls = _late(_READ, [ValueError("no")])
+    with _run():
+        build = await _build("email", _stub(tool))
+        text = await build.tools[0](email_id="m-1")
+    assert len(calls) == 1 and text.startswith("The tool failed (ValueError).")
+
+
+async def test_a_slow_read_gets_no_second_try(monkeypatch) -> None:
+    """Two tries stay under the tool limit of the watchdog."""
+    ticks = iter([0.0, ptg.SECOND_TRY_WITHIN_S + 1])
+    monkeypatch.setattr(ptg, "time", type("_T", (), {"monotonic": lambda: next(ticks)}))
+    tool, calls = _late(_READ, _timeouts())
+    text = await ptg.guard(tool, name="read_email")(email_id="m-1")
+    assert len(calls) == 1 and text.startswith("The tool failed (ReadTimeout).")
+
+
+async def test_the_guard_alone_gives_one_second_try() -> None:
+    """A find tool of ``agents.py`` has no pack wrapper. A tool that has its
+    second try already does not get one more."""
+    tool, calls = _late(_READ, [_timeouts()[0]])
+    assert await ptg.guard(tool, name="resolve_name")(email_id="a") == "the mail"
+    assert len(calls) == 2
+    tool, calls = _late(_READ, _timeouts() + _timeouts())
+    await ptg.guard(ptg.with_second_try(tool, name="x"), name="x")(email_id="a")
+    assert len(calls) == 2
+
+
+async def test_the_second_try_notes_the_call_one_time(monkeypatch) -> None:
+    """The second try sits inside ``_pack_tool``, so a skill run reads one
+    passed call and not a failed one."""
+    noted: list[Any] = []
+    monkeypatch.setattr(ti, "_note_skill_call",
+                        lambda *a, raised=None, result=None: noted.append((raised, result)))
+    tool, _calls = _late(_READ, [_timeouts()[0]])
+    with _run():
+        build = await _build("email", _stub(tool))
+        await build.tools[0](email_id="m-1")
+    assert noted == [(None, "the mail")]
+
+
 def test_a_failed_call_text_is_a_failure_for_the_card() -> None:
     """``is_refusal`` counts the text, so the stream marks ``success: false``.
     Mutation: drop ``FAILED`` from ``is_refusal`` → red."""

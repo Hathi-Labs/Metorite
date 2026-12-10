@@ -617,7 +617,8 @@ async def test_12_each_api_read_logs_one_line_of_kind_api(world, monkeypatch) ->
     lines = [e for e in logs if e["event"] == "mcp.call"]
     assert [(e["kind"], e["server"], e["tool"], e["outcome"]) for e in lines] == [
         ("api", "zoho_books", "list_invoices", "ok"),
-        ("api", _maf_mcp.UNKNOWN_CONNECTION, _maf_mcp.UNKNOWN_OP, "ok"),
+        # Task 6024: a call that sent no request is ``refused``, never ``ok``.
+        ("api", _maf_mcp.UNKNOWN_CONNECTION, _maf_mcp.UNKNOWN_OP, "refused"),
     ]
     assert counted == [(f.ORG_A, "zoho_books", "api"),
                        (f.ORG_A, _maf_mcp.UNKNOWN_CONNECTION, "api")]
@@ -655,8 +656,8 @@ async def test_15_no_answer_or_log_holds_a_secret_a_host_or_an_argument(world, c
                              op="list_invoices", args={"customer_id": ARG_SENTINEL})
         bad = await _call(agent, api_tools.READ_TOOL, connection="zoho_books",
                           op="list_invoices", args={"customer_id": f"x{ARG_SENTINEL}"})
-    assert failed.result == api_tools.UPSTREAM_TEXT.format(status=" (status 400)")
-    assert broken.result in (api_tools.UNAVAILABLE_TEXT, api_tools.FAILED_TEXT)
+    assert "Zoho Books answered with an error (status 400)." in failed.result
+    assert broken.result == api_tools.FAILED_TEXT
     assert bad.result == api_tools.BAD_ARGUMENT_TEXT
     seen = repr(logs) + caplog.text
     chat_side = [e for e in logs if str(e.get("event", "")).startswith(("api.", "mcp.", "permission"))]
@@ -686,7 +687,7 @@ def test_15_each_refusal_is_a_fixed_text() -> None:
     ]
     texts = [api_tools.refusal_text(c) for c in cases]
     assert all(secret not in t and f.S_ACCESS not in t for t in texts), texts
-    assert texts[3] == api_tools.BUSY_TEXT.format(seconds=7)
+    assert "offer to try again in about 1 minute" in texts[3]
 
 
 async def test_16_the_schemas_cost_a_pinned_number_for_one_or_five(world, monkeypatch) -> None:
@@ -1051,9 +1052,12 @@ async def test_data2f_a_run_without_the_tool_keeps_each_text_as_it_was(
              + "x" * api_tools.NO_SPILL_ANSWER_CHARS + '"]}')
     assert api_tools.fit_answer(plain, spill=False) == api_tools.NO_SPILL_TOO_LARGE_TEXT
     assert api_tools.spill_hint(plain) == ""
-    # The texts of today, byte for byte.
+    # The text, byte for byte. Task 6024 gave it the three parts of
+    # ``acb_common.outside_failures``.
     assert api_tools.TOO_LARGE_TEXT == (
-        "The answer is too large. Ask for a smaller page{page}, or use a narrower filter.")
+        "Refused: The answer of the connected system is too large for one call. "
+        "Metorite tried one time.\n"
+        "Next: Ask for a smaller page{page}, or use a narrower filter.")
     assert api_tools.NO_SPILL_TOO_LARGE_TEXT == (
         "The answer is too large for this chat. Ask for a summary, a smaller page or a "
         "narrower filter.")

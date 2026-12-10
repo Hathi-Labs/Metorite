@@ -99,6 +99,9 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   most 1 MiB, and a page is 200. A walk stops at 100,000 rows or 5 minutes.
   A member makes 60 API calls a minute, and an org 300. A sub-agent may use the API reads since API-10c-S (§4.0). It has no flag of its own. `API_CHAT_ORGS` keeps the
   tools of the chat dark. No call ran with a real credential.
+- **A failure says what to do next (task 6024) is built, 2026-12-10, with no
+  flag.** A busy API gets one wait and one more try of a read. Then the chat
+  says what happened, what was tried and the next step (§2.4a).
 - **API-10c-S is built dark (task 5435, 2026-12-06).** A `spawn_subagents`
   job may name `api_read`. The worker acts as the parent's verified member,
   and the class gate stays at the call. §4.0 holds the row.
@@ -667,11 +670,75 @@ the writer of each line (CSY rule 2):
 the brief. D-CSY-1 is decided: yes (2026-11-21, owner in chat).
 
 **Logs.** The chat-side gate writes `mcp.call` (CSY-2) with `kind=api`. The
-gateway writes `api.call` for the outbound request. No third log name.
+gateway writes `api.call` for the outbound request. No third log name. Since
+task 6024, the `mcp.call` line holds the true outcome of the call (§2.4a).
 
 **Skills.** An operation is the action `integration:<name>.<op>` in a Studio
 skill, the grammar that TOF-5b planned. `action_tool` maps it in the same slice
 as TOF-5a (task 3423) maps `mcp:`.
+
+### 2.4a When the API does not give the data (task 6024)
+
+**The owner's words, 2026-12-10.**
+
+```text
+"if it's an external issue like ZOHO sent too many requests, then suggest to
+the user to wait before giving the next step. We should be more proactive in
+keeping the user in the loop with errors and issues, what happened, and
+actively try to solve it and fix it."
+```
+
+**The cause.** On 2026-12-09, four `api_read` calls got a 429 of Zoho Books.
+The model read one sentence with no next step. It tried again at once, and
+then it gave up. The `mcp.call` line said `ok`.
+
+**The platform tries again by itself.** The rule lives in the one egress seam
+(`api_egress.fetch`, with a `Patience`).
+
+- It runs for a class A `GET` only. A write never runs two times.
+- It runs after a 429, a 503 or a timeout, and one time for each tool call. So
+  a walk of many pages waits one time at most.
+- The two requests and the wait fit 30 seconds (`READ_TOTAL_S`). The second
+  request may take 10 seconds, so the longest wait is near 20 seconds.
+- The wait follows `Retry-After`. With no header, it is 10 seconds. A small
+  random part is added, because the chat can send several reads at the same
+  time.
+- A limit of the day, and a wait that does not fit, get no second try.
+- No database session is open during the wait. The second try spends no
+  second call of our own budgets.
+- Only a chat tool waits: `api_read` and `data_fetch` pass `on_wait`. The HTTP
+  route, the sandbox door, the org read and the test read answer at once.
+- `on_wait` shows the member one line: "Zoho Books is busy. I wait 12 seconds
+  and try again." The writer is `progress_notice.emit_progress`, so the line
+  needs `CHAT_PROGRESS_NOTICE_ORGS`.
+
+**Which limit it is.** The gateway reads the `code` of a 429 from a closed
+list (`call.DAILY_LIMIT_CODES`). Zoho Books names 45 for the limit of the day,
+44 for each minute and 1070 for calls at the same time. Its public page does
+not name 43, so 43 counts as a short limit. The gateway reads no other word of
+the answer. The list is not a field of the template, so the approved ops do
+not change.
+
+**The text.** `acb_common.outside_failures` is the ONE seam of the text of a
+failure of an outside system. The kinds are a closed set: `busy`,
+`daily_limit`, `timed_out`, `refused`, `needs_sign_in`, `not_allowed`,
+`too_large` and `our_fault`. Each text has three parts: what happened, what
+was tried and the next step. It starts with `Refused:`, so the chat draws a
+failed step. A text holds our own words, numbers and a checked name only.
+
+- The model still answers with each part that it has, and it names the part
+  that is missing.
+- `busy` offers to try again after the wait that the API asked for.
+- `daily_limit` says "today" and "tomorrow". It never asks for a short wait.
+  Our own daily budget gives this kind too. Before, it said "Wait 40000
+  seconds".
+
+**The MCP servers use the same seam.** A server that says "too many requests"
+gets the `busy` text (`chat_connected_systems.md` §3.5).
+
+**The log.** A call that sent no request logs `outcome=refused`. A failure of
+the API logs `error`, or `timeout`. The line adds `failure`, the kind, and
+`status`, a number. `api.call` adds `second_try`.
 
 ### 2.5 The session mark (D-API-9)
 
@@ -2534,6 +2601,8 @@ The R8 files must show no skip.
 | API-10c-3: each vendor op has the path, the scope and the documented query keys of its OpenAPI row. Each vendor list has a projection that keeps the vendor. The recurring bill page is set by the raw cap. The unpaid bills fall in age buckets by vendor as of the UTC date. The vendor credits add `balance` by vendor. Each new module maps to a scope of the 15 (§2.10b) | `tests/unit/test_api_zoho_books_oas.py`, `tests/unit/test_api_zoho_books_projection.py`, `tests/unit/test_api_connect_zoho_books.py` |
 | API-10c-4: each ledger and settings op has the path, the scope and the documented query keys of its OpenAPI row. Each `filter_by` choice is a value of its file. No ledger list has a total or a summary. No projection keeps a bank number, and the bank and account ops remove each one from the answer. Each contact report refuses an answer over 64 KiB. A find with no words of the 57 ops fits 16 KiB under a `MAX_FIND` of 80. Each of the 15 scopes has an op (§2.10c) | `tests/unit/test_api_zoho_books_oas.py`, `tests/unit/test_api_zoho_books_projection.py`, `tests/unit/test_api_connect_zoho_books.py` |
 | API-10c-P: the projection fits 200 large rows in the cap and drops each key that it does not name. A get op keeps the full record. The walk adds `balance` by age bucket over 3 pages. It stops at its row, byte, time and budget bounds with `partial`. A row with no date or a bad date is in a visible bucket. The filter keys reach Zoho, and the builder refuses an unknown key or word. The page takes 200 and refuses 201. The file has one total line for each currency (§2.16) | `tests/unit/test_api_projection.py` (new), `test_api_call_limits.py` |
+| Task 6024: a busy API gets one wait and one more try of a read, never of a write. The wait fits 30 seconds and holds no database session. A limit of the day gets no wait. The `mcp.call` line holds the true outcome (§2.4a) | `tests/unit/test_api_second_try.py` (new), `evals/trajectories/test_outside_failure_trajectory.py` (new) |
+| Task 6024: the text of a failure of an outside system comes from one seam, holds three parts and holds no word of the system (§2.4a) | `tests/unit/test_outside_failures.py` (new) |
 | API-10c-P: only `crm_sources/salesforce/`, `connections/api_discovery.py` and `connections/api_egress.py` pass a cap to the guard | `tests/unit/test_outbound_guard_cap.py` |
 
 ## 6. Seams that other specs own

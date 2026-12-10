@@ -45,7 +45,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -180,7 +180,8 @@ async def _end(caller: Any, handle: str, state: str, stopped_by: str | None) -> 
 
 async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: Any, args: Any,
                     *, walk_seconds: float,
-                    body_of: Callable[[Any, Any], Any] | None = None) -> Outcome:
+                    body_of: Callable[[Any, Any], Any] | None = None,
+                    on_wait: Callable[[float], Awaitable[object]] | None = None) -> Outcome:
     """Fetch the class A list op *op* of the API connection *connection* into
     a new dataset of the caller (§4.1). It never raises, except that a
     cancel marks the set ``failed`` and goes on (task 5517).
@@ -188,7 +189,8 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
     With ``DATASETS_ORGS`` off it refuses with ``off`` and sends nothing.
     *body_of* is ``routes.chat_body`` (a test can pass its own): the model of
     the route checks *op* and *args*, so a value of the wrong type is the
-    route's ``bad_body``."""
+    route's ``bad_body``. With *on_wait*, the walk waits for a busy API and
+    sends the page one more time (task 6024)."""
     from fastapi import HTTPException
 
     from gateway.routes import api_connections as routes
@@ -231,7 +233,8 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
         fetched = await routes.fetch_for(
             caller, connection, make_body(op, args), open_set=_open, on_rows=_rows,
             walk_seconds=walk_seconds, max_rows=bounds.FETCH_MAX_ROWS,
-            wire_cap=bounds.FETCH_PAGE_WIRE_CAP, max_seconds=float(bounds.FETCH_SECONDS))
+            wire_cap=bounds.FETCH_PAGE_WIRE_CAP, max_seconds=float(bounds.FETCH_SECONDS),
+            on_wait=on_wait)
     except store.DataSetRefused as exc:
         await _fail(caller, made)
         return Outcome(None, exc.text, exc.reason)

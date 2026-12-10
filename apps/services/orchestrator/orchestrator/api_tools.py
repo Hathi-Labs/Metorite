@@ -33,7 +33,11 @@ intersection of its members.
 
 **The answer.** A tool answers the JSON of the route, or a fixed text for the
 code of a refusal (:func:`refusal_text`). A refusal never carries the text of
-an error, a host, a token or an argument value. The text of a template that is
+an error, a host, a token or an argument value. A failure of the API says what
+happened, what the platform tried and the next step, through the ONE seam
+``acb_common.outside_failures`` (task 6024, §2.4a). ``api_read`` waits one
+time for a busy API (:func:`busy_notice`), and the ``mcp.call`` line holds the
+true outcome (:func:`note_refusal`). The text of a template that is
 not T1 goes in an untrusted frame (:func:`_answer`). The gate frames each answer
 of ``api_read``. Nothing here marks the session (D-API-9).
 
@@ -47,12 +51,13 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common import get_logger
 from acb_common.brand import branded
+from acb_common.outside_failures import OutsideFailure, failure_text, waiting_text
 from acb_skills.tool_result_spill import DATA_FETCH_HINT
 
 _log = get_logger("orchestrator.api_tools")
@@ -86,17 +91,15 @@ MAX_WORDS = 200
 NOT_FOUND_TEXT = "Not found: no API connection of that name is open to you in this chat."
 OP_NOT_FOUND_TEXT = ("Not found: the connection has no operation of that name. Call "
                      "api_find_operations to see its operations.")
-RECONNECT_TEXT = ("This connection needs an admin to connect it again. Say so, and do not "
-                  "guess its data.")
-BUSY_TEXT = "This connection is busy. Wait {seconds} seconds, then try once more."
-UNAVAILABLE_TEXT = "This connection cannot answer now. Say so, and do not guess its data."
 BAD_ARGUMENT_TEXT = ("An argument is not allowed or has the wrong shape. Call "
                      "api_describe_operation for the arguments of the operation.")
 BAD_CALL_TEXT = ("The call is not valid. Send the connection, the op and the args as "
                  "api_describe_operation shows them.")
 NO_TOTAL_TEXT = "This operation has no total. Call it without total."
-TOO_LARGE_TEXT = "The answer is too large. Ask for a smaller page{page}, or use a narrower filter."
-UPSTREAM_TEXT = "The API answered with an error{status}. Say so, and do not guess its data."
+#: What the model does after an answer that is too large. ``{page}`` names
+#: the page argument of the op.
+_SMALLER_PAGE = "Ask for a smaller page{page}, or use a narrower filter."
+TOO_LARGE_TEXT = failure_text("", OutsideFailure("too_large"), fix=_SMALLER_PAGE)
 NOT_EXACT_TEXT = ("The gateway cannot add up this total exactly. Say so, and do not add "
                   "the numbers yourself.")
 NO_SUMMARY_TEXT = "This operation has no summary. Call it without summary."
@@ -144,13 +147,25 @@ FILE_FIRST_ROWS = ("The file holds the first {rows} rows only. The sums count ev
 FILE_NOTE = ("A card in the chat shows the file. Name it and say how many rows it holds. "
              "Paste no link. The rows are in the file, not in this answer.")
 NOT_GATED_TEXT = branded("api_read did not run: Metorite could not check this call.")
-FAILED_TEXT = "The call failed. Say so, and do not guess its data."
+FAILED_TEXT = failure_text("", OutsideFailure("our_fault"))
 
-#: The codes of a refusal that mean "the connection cannot serve now".
-_UNAVAILABLE = frozenset({
+#: The codes of a refusal that are a fault of Metorite. No request went out.
+_OUR_FAULTS = frozenset({
     "limiter_unavailable", "budget_unavailable", "refresh_failed", "credential_unusable",
-    "untrusted_host", "sign_in_unsupported", "refused", "transport_error",
+    "untrusted_host", "sign_in_unsupported", "refused",
 })
+#: The codes of a 429 of Metorite's own limits of one day. Each other 429 is a
+#: limit of one minute.
+_OUR_DAY_LIMITS = frozenset({"daily_budget", "member_budget", "fetch_budget"})
+#: The codes of a connection that an admin must connect again.
+_RECONNECT = frozenset({"operations_changed", "needs_reconnect", "connection_incomplete"})
+#: The kind of an error status of the API. Each other one is ``refused``.
+_STATUS_KINDS: Mapping[int, str] = {401: "needs_sign_in", 403: "not_allowed", 408: "timed_out",
+                                    413: "too_large", 429: "busy", 503: "busy",
+                                    504: "timed_out"}
+#: The statuses that a wrong argument of the model can cause.
+_FIXABLE = frozenset({400, 404, 405, 422})
+_FIX_ARGUMENTS = "If an argument is wrong, fix it and call the tool one more time."
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
 #: The note of the text of a template that is not T1.
 _DOCUMENT_WHAT = (
@@ -160,35 +175,120 @@ _DOCUMENT_WHAT = (
 )
 
 
-def refusal_text(exc: Any) -> str:
+def _parts(exc: Any) -> tuple[int, str | None, Mapping[str, Any]]:
+    """The status, the code and the detail of one refusal of a route."""
+    detail = getattr(exc, "detail", None)
+    extra = detail if isinstance(detail, dict) else {}
+    code = extra.get("code")
+    return getattr(exc, "status_code", 0), code if isinstance(code, str) else None, extra
+
+
+def _count(value: Any) -> int | None:
+    """*value* when it is a whole number of zero or more, else None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def failure_of(exc: Any) -> OutsideFailure | None:
+    """The failure of the outside system in one refusal, or None when the
+    refusal is about the call itself, such as a bad argument (task 6024).
+
+    It reads the status, the code, closed words and numbers. No text of the
+    API or of an error goes in."""
+    status, code, extra = _parts(exc)
+    tries = _count(extra.get("tries")) or 1
+    seconds = _count(extra.get("seconds")) or 0
+    if code in _RECONNECT:
+        return OutsideFailure("needs_sign_in", tries=0)
+    if status == 429:
+        day = code in _OUR_DAY_LIMITS
+        return OutsideFailure("daily_limit" if day else "busy", tries=0, ours=True,
+                              wait_s=None if day else _count(extra.get("retry_after")))
+    if code == "transport_error" or (code == "refused" and extra.get("reason") == "timeout"):
+        # ``timeout`` is the guard's own word (``outbound_guard``).
+        return OutsideFailure("timed_out", tries=tries, seconds=seconds)
+    if code in _OUR_FAULTS:
+        return OutsideFailure("our_fault", tries=0)
+    if code in ("answer_too_large", "walk_too_large"):
+        return OutsideFailure("too_large")
+    if code in ("not_json", "too_deep"):
+        return OutsideFailure("refused")
+    if code == "upstream_error":
+        got = _count(extra.get("status"))
+        kind = ("daily_limit" if extra.get("limit") == "daily_limit"
+                else _STATUS_KINDS.get(got or 0, "refused"))
+        return OutsideFailure(kind, tries=tries, seconds=seconds, status=got,
+                              wait_s=_count(extra.get("wait_s")))
+    return None
+
+
+def connection_name(connection: object) -> str:
+    """The name of *connection* for a text (task 6024): our own label of a T1
+    template, or the checked id of any other. Never the label of a template
+    that is not T1, because the API's own document wrote it."""
+    from gateway.connections import api as api_templates
+
+    found = api_templates.template(connection)  # T1 only
+    if found is not None:
+        return found.label
+    return connection if isinstance(connection, str) and _KEY.fullmatch(connection) else ""
+
+
+def busy_notice(connection: object) -> Callable[[float], Awaitable[object]]:
+    """The line that the member sees while a read waits for a busy API (task
+    6024). ``progress_notice.emit_progress`` is the ONE writer of the line."""
+    name = connection_name(connection)
+
+    async def _tell(seconds: float) -> object:
+        from acb_skills.progress_notice import emit_progress
+
+        return await emit_progress(waiting_text(name, seconds))
+
+    return _tell
+
+
+def note_refusal(exc: Any = None) -> None:
+    """Put the true outcome of this call on its ``mcp.call`` line (task 6024).
+
+    A call that sent no request is ``refused``, or ``error`` when the fault is
+    ours. A failure of the API is ``error``, or ``timeout`` when it did not
+    answer. None is a refusal of the tool itself. Outside a gated call it does
+    nothing."""
+    from orchestrator import _maf_mcp
+
+    failure = failure_of(exc)
+    status = _parts(exc)[0]
+    if failure is None or failure.tries < 1:
+        outcome = "error" if status >= 500 else "refused"
+    else:
+        outcome = "timeout" if failure.kind == "timed_out" else "error"
+        status = failure.status or status
+    _maf_mcp.note_call(outcome, failure=failure.kind if failure is not None else "",
+                       status=status or None)
+
+
+def refusal_text(exc: Any, *, connection: object = "") -> str:
     """The fixed text of one refusal of a route (an ``HTTPException``).
 
-    It reads the status and the code only. It never passes on the text of an
-    error, a reason, a host, a message of the API or an argument."""
-    status = getattr(exc, "status_code", 0)
-    detail = getattr(exc, "detail", None)
-    code = detail.get("code") if isinstance(detail, dict) else None
-    extra = detail if isinstance(detail, dict) else {}
+    It reads the status, the code and numbers only. It never passes on the
+    text of an error, a reason, a host, a message of the API or an argument.
+    A failure of the API gives the text of ``acb_common.outside_failures``,
+    with the name of *connection* (:func:`connection_name`)."""
+    status, code, extra = _parts(exc)
     if status == 404 and code is None:
         return NOT_FOUND_TEXT
     if code == "operation_not_found":
         return OP_NOT_FOUND_TEXT
-    if code in ("operations_changed", "needs_reconnect"):
-        return RECONNECT_TEXT
-    if status == 429:
-        wait = extra.get("retry_after")
-        return BUSY_TEXT.format(seconds=wait if isinstance(wait, int) and wait >= 0 else 60)
-    if code in _UNAVAILABLE:
-        return UNAVAILABLE_TEXT
-    if isinstance(code, str) and code in _FIXED_TEXTS:
+    if code is not None and code in _FIXED_TEXTS:
         return _FIXED_TEXTS[code]
     if code == "answer_too_large":
         page = extra.get("page_argument")
-        return _with_fetch_hint(TOO_LARGE_TEXT.format(
-            page=f" with {page}" if isinstance(page, str) and _KEY.fullmatch(page) else ""))
-    if code == "upstream_error":
-        got = extra.get("status")
-        return UPSTREAM_TEXT.format(status=f" (status {got})" if isinstance(got, int) else "")
+        return _with_fetch_hint(failure_text(
+            connection_name(connection), OutsideFailure("too_large"), fix=_SMALLER_PAGE.format(
+                page=f" with {page}" if isinstance(page, str) and _KEY.fullmatch(page) else "")))
+    failure = failure_of(exc)
+    if failure is not None:
+        fix = (_FIX_ARGUMENTS if failure.kind == "refused" and failure.status in _FIXABLE else "")
+        return failure_text(connection_name(connection), failure, fix=fix)
     if code == "bad_summary":
         return _bad_summary_text(extra)
     return FAILED_TEXT
@@ -342,17 +442,22 @@ def _answer(out: Mapping[str, Any], *, first_party: bool) -> str:
     return f"{frame.note(_DOCUMENT_WHAT)}\n{frame.wrap('TOOL DATA', body)}"
 
 
-async def _guarded(tool: str, call: Callable[[], Any]) -> tuple[Any, str | None]:
+async def _guarded(tool: str, connection: str,
+                   call: Callable[[], Any]) -> tuple[Any, str | None]:
     """Run *call*. A refusal gives its fixed text, and any other fault gives
     :data:`FAILED_TEXT` with the class of the fault in the log only."""
     from fastapi import HTTPException
 
+    from orchestrator import _maf_mcp
+
     try:
         return await call(), None
     except HTTPException as exc:
-        return None, refusal_text(exc)
+        note_refusal(exc)
+        return None, refusal_text(exc, connection=connection)
     except Exception as exc:  # the class only: a text can hold a value
         _log.warning("api.tool_failed", tool=tool, error=type(exc).__name__)
+        _maf_mcp.note_call("error", failure="our_fault")
         return None, FAILED_TEXT
 
 
@@ -471,7 +576,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         caller = _caller(binding)
         if caller is None or not isinstance(connection, str):
             return NOT_FOUND_TEXT
-        out, refused = await _guarded(FIND_TOOL, lambda: routes.find_for(
+        out, refused = await _guarded(FIND_TOOL, connection, lambda: routes.find_for(
             caller, connection, str(words or "")[:MAX_WORDS]))
         return refused or _answer(out, first_party=_first_party(connection))
 
@@ -479,7 +584,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         caller = _caller(binding)
         if caller is None or not isinstance(connection, str) or not isinstance(op, str):
             return NOT_FOUND_TEXT
-        out, refused = await _guarded(DESCRIBE_TOOL, lambda: routes.describe_for(
+        out, refused = await _guarded(DESCRIBE_TOOL, connection, lambda: routes.describe_for(
             caller, connection, op))
         return refused or _answer(out, first_party=_first_party(connection))
 
@@ -492,15 +597,17 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
             return NOT_GATED_TEXT
         caller = _caller(binding)
         if caller is None or not isinstance(connection, str):
+            note_refusal()
             return NOT_FOUND_TEXT
         if file is True and summary is None:
+            note_refusal()
             return FILE_NEEDS_SUMMARY_TEXT
         # API-10c-P: the rows of a summary walk go to the file only, never to
         # the model. The route never passes this list.
         rows: list[dict[str, Any]] | None = [] if file is True else None
-        out, refused = await _guarded(READ_TOOL, lambda: routes.read_for(
+        out, refused = await _guarded(READ_TOOL, connection, lambda: routes.read_for(
             caller, connection, routes.chat_body(op, args, total, summary), rows_out=rows,
-            walk_seconds=walk_seconds()))
+            walk_seconds=walk_seconds(), on_wait=busy_notice(connection)))
         if refused is not None:
             return refused
         if rows is not None and isinstance(summary, dict):
@@ -619,17 +726,19 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
 
 
 __all__ = [
-    "BUSY_TEXT",
     "FAILED_TEXT",
     "NOT_FOUND_TEXT",
     "NOT_GATED_TEXT",
     "OP_NOT_FOUND_TEXT",
     "READ_HINTS",
-    "RECONNECT_TEXT",
     "TOOL_NAMES",
     "Binding",
     "attach",
     "build_tools",
+    "busy_notice",
+    "connection_name",
+    "failure_of",
     "flags_on",
+    "note_refusal",
     "refusal_text",
 ]

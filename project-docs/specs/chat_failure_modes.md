@@ -31,6 +31,10 @@ says whether it took the answer. When the park ended the wait first, the
 route sets no mark, and the answer takes the late path. Fence:
 `tests/unit/test_card_answer_once.py` and `src/lib/respondInput.test.ts`.**
 
+**Task 6024 (the failure of an outside system) is BUILT, 2026-12-10, with no
+flag. The chat says what happened, what was tried and the next step (§7 rule
+8). A read that timed out runs one more time by itself.**
+
 **HRD-1b (the HRD-1 answer on the batch path, task 3230) is BUILT,
 2026-11-17, with no flag. The model of a batch run, a delegated agent and a
 worker reads the HRD-1 answer, and never MAF's own text.**
@@ -984,6 +988,17 @@ fences of rules 1 to 3. Until those land, the rules are advisory (R7).
 6. **A bulk act stops at the first failure,** and says what exists and what
    does not.
 7. **A date argument reads the member's day** from `acb_common.today`.
+8. **A failure keeps the member in the loop** (task 6024, owner, 2026-12-10).
+   - A failure of an outside system takes its text from the ONE seam
+     `acb_common.outside_failures`. The text says what happened, what was
+     tried and the next step.
+   - A pack tool that only reads runs one more time after a timeout
+     (`pack_tool_guard.with_second_try`). A write never does, because it may
+     have changed something before the timeout.
+   - No text of a tool tells the model to hide a failure.
+   - Fences: `tests/unit/test_outside_failures.py`,
+     `tests/unit/test_every_pack_tool_answers_text.py` and
+     `tests/unit/test_no_tool_text_hides_a_failure.py`.
 
 ## 8. Decisions
 

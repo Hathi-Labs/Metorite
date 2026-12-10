@@ -720,7 +720,9 @@ async def test_the_test_read_gives_the_status_and_never_the_body(monkeypatch) ->
     assert ok is False
     assert len(wire.sent) == 1
     assert record.upstream == 401
-    assert set(vars(record)) == {"status", "upstream", "size"}
+    # Task 6024 adds ``second_try``, and the test read never takes one.
+    assert set(vars(record)) == {"status", "upstream", "size", "second_try"}
+    assert record.second_try is False
 
 
 @pytest.mark.parametrize(("kind", "key", "origin", "op"), [

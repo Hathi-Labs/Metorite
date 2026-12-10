@@ -352,7 +352,7 @@ async def test_2_a_redis_fault_refuses_the_fetch_and_sends_nothing(monkeypatch) 
     (handle,) = sets.sets
     assert sets.sets[handle]["state"] == "failed"
     text = data_tools.fetch_refusal_text(out)
-    assert text.startswith("This connection cannot answer now")
+    assert "Metorite had a fault of its own" in text and "sent no request" in text
 
 
 async def test_2_a_failed_page_fails_the_set(monkeypatch) -> None:

@@ -5443,6 +5443,11 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
     )
     gated = _gate_injected_tool(fn) if gate_on else fn
     name = _tool_name(fn)
+    from acb_skills import pack_tool_guard
+
+    # Task 6024: a read that timed out runs one more time, INSIDE this wrapper,
+    # so the steps below run once for one call of the model.
+    tried = pack_tool_guard.with_second_try(gated, name=name)
 
     @functools.wraps(gated)
     async def _pack_tool(*args: Any, **kwargs: Any) -> Any:
@@ -5476,7 +5481,7 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
             _clear_card_outcome(notes)
             try:
                 with owner_scope(owner, held_now):
-                    result = await gated(*args, **kwargs)
+                    result = await tried(*args, **kwargs)
             except Exception as exc:
                 _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
                 raise
@@ -5495,12 +5500,11 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
     _pack_tool.__cc_gated__ = True  # type: ignore[attr-defined]
     setattr(_pack_tool, PACK_OWNER_ATTR, owner)
     setattr(_pack_tool, PACK_SLUG_ATTR, slug)
+    setattr(_pack_tool, pack_tool_guard.SECOND_TRY_ATTR, True)  # task 6024
     # HRD-3 (chat_failure_modes.md B3, B4): the ONE guard of a pack tool, on the
     # outside. An exception becomes text with a next step, and a JSON string
     # becomes the shape of its parameter (behind TOOL_ARG_SHAPES). The inner
     # wrapper stays at ``__wrapped__``, and so does the owner's function.
-    from acb_skills import pack_tool_guard
-
     trusted = _register_platform_wrapper(gated, _pack_tool)
     guarded = pack_tool_guard.guard(
         trusted, name=name, shapes=pack_tool_guard.arg_shapes_enabled())

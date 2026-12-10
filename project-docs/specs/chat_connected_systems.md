@@ -481,8 +481,19 @@ then call it". The chat needs that recipe.
   tool raises. The gate counts the errors of each tool in the run. The third
   error gives a short stop text, and a later call of that tool in the same
   turn does not reach the server.
+- **A busy server asks for a wait** (task 6024, 2026-12-10). An error that
+  says "too many requests", "rate limit" or 429 gets the `busy` text of
+  `acb_common.outside_failures`. An error that names a daily limit gets the
+  `daily_limit` text. So the `Next:` line offers to try again later, and it
+  does not ask for a new argument. The server's words stay in the block. They
+  only choose which of our texts follows.
+  - The MCP SDK drops a 429 in the middle of a call, and MAF then raises a
+    timeout. The gate reads the status that the client saw
+    (`_watch_status`), so this call also gets the `busy` text. The gate sends
+    no second call by itself, because it cannot know that the tool only reads.
 - **What keeps the old path.** A timeout, a closed or lost session, an HTTP
-  status and a fault of the connect still raise, so the model reads "Error:
+  status other than 429 and a fault of the connect still raise, so the model
+  reads "Error:
   Function failed.". The map of `failure_log.mcp_error_code` decides this. The connect
   path of rule 9 (`_watch_status` and the two marks) does not change. Fence:
   `test_mcp_tool_error_text.py`.

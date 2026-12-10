@@ -20,7 +20,6 @@ The adapter reads and never writes. Its only POST is the OAuth token call in
 from __future__ import annotations
 
 import asyncio
-import math
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
@@ -30,6 +29,7 @@ from typing import Any
 
 import httpx
 import structlog
+from acb_common.outside_failures import retry_after_seconds
 
 from gateway.crm_sources.base import (
     IDS_PER_CALL,
@@ -268,20 +268,16 @@ _RETRY_STATUSES = frozenset({502, 503, 504})
 
 
 def _backoff_seconds(response: httpx.Response | None, attempt: int) -> float:
-    """``Retry-After`` when it is a finite number, else 1, 2, 4, 8. Never past 60.
+    """``Retry-After`` when it reads, else 1, 2, 4, 8. Never past 60.
 
-    A ``nan`` must not reach the sleep, because ``asyncio.sleep(nan)`` never
-    returns. So a value that is not finite, or below zero, takes the step.
+    ``retry_after_seconds`` is the one reader of the header (task 6024). It
+    gives None for a value that is not finite or is below zero, because
+    ``asyncio.sleep(nan)`` never returns. Such a value takes the step.
     """
     step = float(2 ** (attempt - 1))
-    header = response.headers.get("Retry-After", "") if response is not None else ""
-    try:
-        wait = float(header)
-    except ValueError:
-        wait = step
-    if not math.isfinite(wait) or wait < 0:
-        wait = step
-    return min(wait, MAX_BACKOFF_SECONDS)
+    asked = retry_after_seconds(
+        response.headers.get("Retry-After") if response is not None else None)
+    return min(step if asked is None else asked, MAX_BACKOFF_SECONDS)
 
 
 def _parse_time(value: object) -> datetime | None:

@@ -24,6 +24,16 @@ The steps, in the order of §2.3:
 
 :func:`spend_day` is the one counter of the daily budget (§2.3a, decision c).
 
+**The second try of a read (task 6024, §2.4a).** A caller that can wait gives
+:func:`fetch` a :class:`Patience`. Then a 429, a 503 or a timeout of a class A
+GET runs one more time: :data:`READ_TRIES` requests in all, and at most
+:data:`READ_TOTAL_S` seconds. The wait follows ``Retry-After``. A limit of the
+day and a wait that does not fit get no second try. A write never gets one.
+One :class:`Patience` serves one tool call, so a walk of many pages waits at
+most one time. No database session is open during the wait: the row read and
+:func:`ready` ended before. The second try spends no second call of our own
+budgets. ⚠️ The org read and the test read give no :class:`Patience`.
+
 **A key in a header and no sign-in (API-8a, §2.14).** For the kinds of
 :data:`STATIC_SIGN_INS`, :func:`ready` asks for no refresh, and
 :func:`refresher` gives a refresh that no caller runs. For ``none`` the
@@ -54,7 +64,11 @@ reads no environment and imports no ``acb_skills.integrations``
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import math
+import random
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -64,6 +78,7 @@ from urllib.parse import urlencode
 import httpx
 from acb_common import get_logger, tenant_redis
 from acb_common.app_manifests.base import ARG_KEY_PATTERN, BadCall
+from acb_common.outside_failures import retry_after_seconds
 from acb_skills.hidden_text import strip_hidden
 
 from gateway import outbound_guard
@@ -147,6 +162,55 @@ def walk_budget(template: Template) -> int:
     """The most calls of the daily budget that one walk spends."""
     return max(1, call.daily_budget(template) // WALK_BUDGET_PART)
 
+# ── The second try of a read (task 6024) ─────────────────────────────────────
+
+#: The most requests of one read: the first one and one more.
+READ_TRIES = 2
+#: The most seconds of one read with its wait and its second request.
+READ_TOTAL_S = 30.0
+#: The wait before the second try when the API names none.
+BUSY_WAIT_S = 10.0
+#: The most seconds that :func:`_stagger` adds to a wait. The chat can send
+#: several reads at the same time, and one limit stops them all. With no
+#: stagger they would all try again at the same moment.
+STAGGER_S = 3.0
+#: The statuses that say "not now" (429 and 503).
+BUSY_STATUSES = frozenset({429, 503})
+#: The longest wait that a refusal passes on: two days.
+MAX_WAIT_HINT_S = 2 * 24 * 60 * 60
+#: The timeout classes of ``httpx``, and the timeout word of the guard.
+_TIMEOUT_KINDS = frozenset({"ConnectTimeout", "PoolTimeout", "ReadTimeout", "WriteTimeout"})
+_GUARD_TIMEOUT = "timeout"
+
+
+@dataclass
+class Patience:
+    """The one wait that ONE tool call may take (task 6024).
+
+    *on_wait* tells the member, before the wait, how many seconds it takes.
+    *ends_at* is the time, on :func:`_monotonic`, when a walk must end. *used*
+    is True after the second try, so a walk of many pages waits one time."""
+
+    on_wait: Callable[[float], Awaitable[object]]
+    ends_at: float | None = None
+    used: bool = False
+
+
+def _monotonic() -> float:
+    """The clock of the second try. A test replaces it."""
+    return time.monotonic()
+
+
+async def _sleep(seconds: float) -> None:
+    """The wait before the second try. A test replaces it."""
+    await asyncio.sleep(seconds)
+
+
+def _stagger() -> float:
+    """A small random part of a wait. A test replaces it."""
+    return random.uniform(0.0, STAGGER_S)
+
+
 #: The most argument keys of one call.
 MAX_ARGS = 32
 
@@ -182,6 +246,8 @@ class Record:
     status: int = 0
     upstream: int | None = None
     size: int = 0
+    #: True when the call waited and sent a request one more time (task 6024).
+    second_try: bool = False
 
 
 @dataclass(frozen=True)
@@ -497,8 +563,78 @@ def _wire_cap_held(wire_cap: int) -> int:
     return wire_cap
 
 
+def _timed_out(refused: Refused) -> bool:
+    """True when the API did not answer in time."""
+    return (refused.code == "refused" and refused.extra.get("reason") == _GUARD_TIMEOUT) or (
+        refused.code == "transport_error" and refused.extra.get("kind") in _TIMEOUT_KINDS)
+
+
+def _wait_for(refused: Refused, op: Operation, patience: Patience, spent: float) -> float | None:
+    """The seconds to wait before the second try of *op*, or None for no
+    second try. *spent* is the time of the first request."""
+    if patience.used or op.cls != "A" or op.method != "GET":
+        return None  # ⚠️ a write never runs twice
+    if refused.code == "upstream_error" and refused.extra.get("limit") == call.LIMIT_BUSY:
+        asked = refused.extra.get("wait_s")
+        wait = BUSY_WAIT_S if asked is None else max(1.0, float(asked))
+    elif _timed_out(refused):
+        wait = 0.0
+    else:
+        return None
+    # The second request may take the whole deadline of the guard.
+    left = READ_TOTAL_S - spent - outbound_guard.TOTAL_TIMEOUT_S
+    if patience.ends_at is not None:
+        left = min(left, patience.ends_at - _monotonic() - outbound_guard.TOTAL_TIMEOUT_S)
+    if wait > left:
+        return None
+    return min(left, wait + _stagger()) if wait else 0.0
+
+
 async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
-                exact: bool = False, wire_cap: int | None = None) -> Any:
+                exact: bool = False, wire_cap: int | None = None,
+                patience: Patience | None = None) -> Any:
+    """Steps 7 to 9 for one call. Returns the cleaned JSON (:func:`_request`).
+
+    With *patience*, a read that the API did not take now runs one more time
+    (task 6024, the module docstring). A refusal after the second try holds
+    ``tries`` and ``seconds``."""
+    started = _monotonic()
+    try:
+        return await _request(ready_call, args, record, exact=exact, wire_cap=wire_cap)
+    except Refused as refused:
+        wait = (_wait_for(refused, ready_call.op, patience, _monotonic() - started)
+                if patience is not None else None)
+        if patience is None or wait is None:
+            raise
+    patience.used = record.second_try = True
+    if wait:
+        with contextlib.suppress(Exception):  # a line for the member never fails a call
+            await patience.on_wait(wait)
+        await _sleep(wait)
+    record.upstream = None  # the log line holds the status of the last request
+    try:
+        return await _request(ready_call, args, record, exact=exact, wire_cap=wire_cap)
+    except Refused as refused:
+        refused.extra.update(tries=READ_TRIES, seconds=round(_monotonic() - started))
+        raise
+
+
+def _limit_of(template: Template, answer: outbound_guard.Answer) -> dict[str, Any]:
+    """The closed facts of a "not now" answer of the API (task 6024): the kind
+    of the limit, and the seconds of ``Retry-After``. Never a text of the API."""
+    if answer.status_code not in BUSY_STATUSES:
+        return {}
+    kind = (call.limit_kind(template.id, answer.body) if answer.status_code == 429
+            else call.LIMIT_BUSY)
+    asked = retry_after_seconds(answer.headers.get("Retry-After"))
+    out: dict[str, Any] = {"limit": kind}
+    if asked is not None:
+        out["wait_s"] = math.ceil(min(asked, MAX_WAIT_HINT_S))
+    return out
+
+
+async def _request(ready_call: Ready, args: dict[str, Any], record: Record, *,
+                   exact: bool = False, wire_cap: int | None = None) -> Any:
     """Steps 7 to 9 for one request. Returns the cleaned JSON.
 
     API-10c-P: for an op with a projection, the guard reads up to its raw
@@ -535,7 +671,8 @@ async def fetch(ready_call: Ready, args: dict[str, Any], record: Record, *,
         raise too_large(op)
     if not answer.is_success:
         raise Refused(502, "upstream_error", status=answer.status_code,
-                      message=call.error_message(answer.body, ready_call.forms, strip_hidden))
+                      message=call.error_message(answer.body, ready_call.forms, strip_hidden),
+                      **_limit_of(template, answer))
     try:
         if len(answer.body) > outbound_guard.MAX_ANSWER_BYTES:
             # A large raw page parses off the event loop (API-10c-P).
@@ -619,8 +756,11 @@ __all__ = [
     "NOT_FOUND",
     "ORG_READ_RESERVE",
     "OWNING_APP",
+    "READ_TOTAL_S",
+    "READ_TRIES",
     "STATIC_SIGN_INS",
     "WALK_BUDGET_PART",
+    "Patience",
     "Ready",
     "Record",
     "Refused",
