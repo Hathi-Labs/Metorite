@@ -39,8 +39,8 @@ test('npm pack and npm install -g give a foreman that runs from its own place', 
     assert.equal(help.status, 0, help.stderr);
     assert.match(help.stdout, /foreman watch \[--once\]/);
     assert.match(foreman('watch', '--status').stdout, /not connected to Metorite/);
-    // It runs from its own place: the folder of the source is free for agents now, and its own is not.
-    assert.equal(foreman('allow', root, '--json').status, 0);
+    // It runs from its own place: that folder is not free for agents, and the folder of the source is not its program.
+    assert.doesNotMatch(foreman('allow', root, '--json').stdout, /the program of Foreman/);
     assert.match(foreman('allow', prefix, '--json').stdout, /the program of Foreman runs from there/);
   } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });

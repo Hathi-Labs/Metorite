@@ -47,6 +47,8 @@ world('one run that Metorite cannot show does not stop the others', {}, async (f
   assert.equal(w.out.match(/did not show run/g).length, 1, w.out);
   assert.ok(!/does not answer/.test(w.out));
   f.set({ detail: {} });
+  await ended(f); // this folder is no git project, so it holds one job at a time
+  w.child.kill(); await w.ended;
   assert.deepEqual(once(f).json.started.map((s) => s.run), [bad.id]);
 });
 
