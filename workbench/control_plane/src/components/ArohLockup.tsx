@@ -36,9 +36,9 @@ const WORD_PATH =
  */
 export const WORD_TRANSFORM = "matrix(1.37 0 0 1.37 -345.6 -199.53)";
 
-/** The lockup's box: the mark plus the scaled word, 711 x 260. */
-const LOCKUP_VIEWBOX = "658 410 711 260";
-const LOCKUP_RATIO = 711 / 260;
+/** The lockup's box: the mark plus the scaled word (right edge 1368.9), 712 x 260, so the "h" keeps a margin. */
+const LOCKUP_VIEWBOX = "658 410 712 260";
+const LOCKUP_RATIO = 712 / 260;
 
 const WHITE = "#ffffff";
 /** The master's word fill in light mode. */

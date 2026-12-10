@@ -122,9 +122,20 @@ describe("the lockup (AROH-10c, task 6047)", () => {
   it("scales the word about the master's visual centre, in a box that keeps its ratio", () => {
     expect(master("aroh-lockup.svg")).toContain('viewBox="658 410 595.438 260"');
     // The word is scaled about the x-height centre (task 6047), so the box is wider than the master's.
-    expect(lockup({ height: 26 })).toContain('viewBox="658 410 711 260"');
+    expect(lockup({ height: 26 })).toContain('viewBox="658 410 712 260"');
     expect(lockup({ height: 26 })).toContain('width="71"');
     expect(lockup()).toContain('transform="matrix(1.37 0 0 1.37 -345.6 -199.53)"');
+  });
+
+  it("keeps the scaled word inside the box, with the x-height band on the mark's centre", () => {
+    // Master units: the word spans x 965.72 to 1251.44, the "h" top is y 444.93,
+    // the x-height band is y 495.61 to 584.0, and the mark's centre is y 540.
+    const [k, , , , tx, ty] = / transform="matrix\(([^)]+)\)"/.exec(lockup())![1].split(" ").map(Number);
+    const [x0, y0, w, h] = /viewBox="([^"]+)"/.exec(lockup())![1].split(" ").map(Number);
+    expect(k * 1251.44 + tx).toBeLessThan(x0 + w);
+    expect(k * 444.93 + ty).toBeGreaterThanOrEqual(y0);
+    expect(k * 585.61 + ty).toBeLessThan(y0 + h);
+    expect(Math.abs(k * (495.61 + 584.0) / 2 + ty - 540)).toBeLessThan(0.5);
   });
 
   it("is white in dark mode, gradient with an ink word in light mode, and unique per copy", () => {
