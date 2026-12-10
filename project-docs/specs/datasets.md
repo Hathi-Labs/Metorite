@@ -20,6 +20,9 @@ to task 5532.
 DATA-2g (task 5414) is the bound table. A `make_document` report table runs a
 `data_query` query, and the server draws up to 200 rows into the PDF (§7a).
 
+DATA-3a (task 5415) is built for the types half, dark behind the same flag.
+`Projection.types` gives the Zoho Books fields their column types (§6.1). The meaning ref moved to task 5560.
+
 No other slice is built. The spec holds the state of each slice in §17.
 
 **Tier: INFORMED.** It records a design and its reasons. The slice rows of §17
@@ -375,11 +378,15 @@ owner to confirm this reading.
 
 The grammar needs typed fields. A dataset gets them in this order:
 
-1. **The projection of the op** (5396). Each projected field gets a type from
-   the template: text, number, money, date, datetime or select.
+1. **The projection of the op** (5396). `Projection.types` of the template
+   gives a type to a kept field (DATA-3a). The closed list is the keys of
+   `datasets/query.py` `GRAMMAR_TYPES`. A field with no type falls back to
+   the summary rule. A summary or total field is `money`. The age date is
+   `date`. Each other field is `text`.
 2. **The meaning model** of the connection, when it exists
    (`connection_semantic_models`, behind `CONNECTION_MODEL_ORGS`). A column
-   keeps a ref to its field there. The model gives the label, the synonyms
+   keeps a ref to its field there (task 5560 defines and builds the ref).
+   The model gives the label, the synonyms
    and the measure rules, such as "the amount owed is `balance`". The dataset
    copies no meaning (`building_blocks.md` §10.1).
 3. **Inference**, for an MCP tool or a file with no projection. The type rule
@@ -559,9 +566,12 @@ dataset store adds a compiler for the shape, and no new grammar.
   the headers, the filters and the cap, and no cell. The quota of the chat
   dir (2,048 MB) takes a CSV file of a whole set. A dir over its quota gives
   its own refusal.
-- **Not built here.** `columns_of` types each projected field that is not a
-  summary, total or age field as `text`. So a number column of that kind gets
-  no total, unless the spec gives the column a `type`.
+- **Not built here.** `columns_of` types a projected field with no
+  `Projection.types` entry and no summary rule as `text`. So a number column
+  of that kind gets no total, unless the spec gives the column a `type`.
+  Only the Zoho Books template can fill a set today. A second template needs
+  paging and a projection on its op first: `fetch_for` gives `NO_FETCH` for
+  each Salesforce op. Inference for an MCP tool or a file is DATA-5.
 
 ## 7a. Tables (DATA-2g)
 
@@ -783,12 +793,12 @@ reason, or name the slice of §17 that removes them.
 | 11 | The older-mail load reads 300 mails, no page token | `em/agents.py:1266` | Platform | DATA-7a: a page token |
 | 12 | Mail sync window 180 days | `ing/import_window.py:73`, `cm/settings.py:1894` | Platform | Stays. The member's window choice is on in production |
 | 13 | Priority list 100, reply-zero 200, no offset | `em/agents.py:2955`, `:2300` | Model | DATA-7a: an offset and totals in SQL |
-| 14 | CRM tools: 50 rows, 8 totals, 20 reads | `sk/crm_tools.py:125`, `:445` | Model | Stays. The CRM is in Postgres, and its totals and its file are server-side |
+| 14 | CRM tools: 50 rows, 8 totals, 20 reads | `sk/crm_tools.py:125`, `:445` | Model | CAPS-4 (task 5431): 500 rows, 50 totals, 200 reads. One answer stays at 24,000 characters, with a CUT line. The CRM totals and its file are server-side |
 | 15 | Spreadsheet: 5,000 inline rows, 10,000 rows of a `crm` or `tasks` source, 200,000 rows of a `stored` source (cut at the bound) | `sk/spreadsheets.py:37`, `gw/xlsx_export.py:53` | Platform | DATA-2e built the source `dataset` (§7). DATA-7b adds the source `mail` |
-| 16 | Report and document tables, 6 columns by 20 rows | `sk/write_artifact.py:1450`, `sk/documents.py:308`, `sk/whatsapp_render.py:65`, `gw/pdf_render.py:1175` | Model | DATA-2g: a table that binds a dataset query, drawn by the server (§7a) |
+| 16 | Report and document tables, 6 columns by 20 rows | `sk/write_artifact.py:1450`, `sk/documents.py`, `sk/whatsapp_render.py:65`, `gw/pdf_render.py:1175` | Model | CAPS-4 (task 5431): a typed table holds 15 columns by 500 rows. A PDF page draws 6 by 20 and says so. Every row goes to an Excel file of the same name. DATA-2g: a table that binds a dataset query, drawn by the server (§7a) |
 | 17 | One answer, 32,000 output tokens | `orch/executor.py:12916` | Model | Stays |
 | 18 | Sub-agent result, 24,000 characters | `orch/executor.py:3907` | Model | Stays |
-| 19 | Attachments: PDF 100 pages, XLSX 5,000 rows a sheet, OCR 15 pages | `sk/attachment_text.py:146`, `sk/attachment_ocr.py:137` | Model | DATA-5b for CSV and XLSX. The PDF and OCR caps stay |
+| 19 | Attachments: PDF 100 pages, XLSX 5,000 rows a sheet, OCR 15 pages | `sk/attachment_text.py:146`, `sk/attachment_ocr.py:137` | Model | CAPS-4 (task 5431): PDF 1,000 pages, XLSX 200,000 rows a sheet and 250,000 cells. OCR stays at 15 pages: its 20 s stop ends a read first. DATA-5b for CSV and XLSX |
 | 20 | Narrowing: 200 candidates, 25 reads | `sk/narrowing.py:121`, `:143` | Model | Stays |
 | 21 | 40 tool rounds (library default) | `agent_framework` | Model | Stays |
 | 22 | Spill: 24,000 characters, pages of 16,000 through the model | `sk/tool_result_spill.py:88` to `:100` | Model | Stays. DATA-5c turns a spilled list into a dataset |
@@ -796,8 +806,8 @@ reason, or name the slice of §17 that removes them.
 | 24 | Daily budget, `per_day // 2` | `gw/connections/api/call.py:428` | Platform | Stays. The fetch spends it (§13) |
 | 25 | 3 packs, 110 request tools | `sk/tool_packs.py:3242` | Model | Stays. This spec adds two tools |
 | 26 | MCP: 128 tools, 8 servers, no size cap on a result | `orch/_maf_mcp.py:252` to `:261` | Model | DATA-5a (a paging walk), DATA-5c (a list result to a dataset) |
-| 27 | History, 96,000 tokens and 400 messages | `orch/executor.py:12893` | Model | Stays |
-| 28 | Salesforce mirror: 32 KiB, 50 rows, counts and groups but no sum | `orch/mirror_tools.py:70`, `:559` | Model | DATA-3c: a sum and an average through the one grammar |
+| 27 | History, 500,000 tokens on `tier-balanced`, `tier-powerful` and `tier-code`, 96,000 on each other tier, and 1,000 messages (task 5883, 2026-12-10) | `orch/executor.py` `_history_max_tokens` | Model | Stays |
+| 28 | Salesforce mirror: 32 KiB, 50 rows, counts and groups but no sum | `orch/mirror_tools.py:70`, `:559` | Model | CAPS-4 (task 5431): 1,000 rows, 1 MiB when the spill covers the run, and a sum. DATA-3c: an average through the one grammar |
 
 **Caps that the audit did not list,** read for this spec:
 
@@ -970,7 +980,7 @@ slice needs an owner act or an owner answer before it can finish.
 |---|---|---|---|---|
 | 1 | DATA-D1 | 5401 | In the Total Tools chat, "all unpaid invoices over 90 days" gives the complete balance by customer and by age, and an Excel file of every invoice | 5396, DATA-1a |
 | 2 | DATA-D2 | 5402 | A follow-up, "only one branch, top 10 by balance", answers from the same fetch with no new API call, and gives a new Excel file. The projection of 5396 keeps `branch_name` (task 5396, build item 1) | DATA-2a to DATA-2g |
-| 3 | DATA-D3 | 5403 | The same works for a second template and the Salesforce mirror, and three sub-agents split one analysis over one dataset | DATA-3a, DATA-3b, DATA-3c |
+| 3 | DATA-D3 | 5403 | The same works for a second template and the Salesforce mirror, and three sub-agents split one analysis over one dataset | DATA-3a, DATA-3b, DATA-3c, DATA-3d (task 5561: a second template needs paging and a projection first), task 5560 (the ref) |
 | 4 | DATA-D4 | 5404 | "AR aging" is one saved call. A payment allocation runs as code over the dataset | DATA-4a, DATA-4b |
 | 5 | DATA-D5 | 5405 | An MCP server that pages, an uploaded 50,000-row CSV and a mail list of 2,000 threads answer through the same tools, each with a full file | DATA-5a, DATA-5b, DATA-5c, DATA-7a, DATA-7b |
 | 6 | DATA-D6 | 5406 | Invoices stay fresh with no fetch, and a question joins invoices to CRM deals | DATA-6a, DATA-6b |
@@ -988,7 +998,9 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-2e | 2 | `make_document` reads a dataset source: XLSX through the DOC-6 writer with a measured cap, and CSV | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_xlsx_export.py` (extended), `test_make_spreadsheet.py` (extended), `test_make_spreadsheet_r8.py` (extended, R8) | A file of 1,000 rows holds every row, and no row reaches the model. Another member's handle gives "not found". The measured cap is in §11.2 | DATA-2a, DATA-2c | 5412 |
 | DATA-2f | 2 | **Built for the texts (task 5413), dark.** The words of the tools: the "too large" refusal of `api_read` and the spill line of a list name `data_fetch`. The D247.3 measurement moved to task 5532 | LOW | AGENT-SAFE | `DATASETS_ORGS` | `test_api_chat_tools.py` (extended) | The two texts name `data_fetch`. ~~The 20 scripted questions of §5.1 have a baseline and a result on the task. The measurement costs at most USD 0.50, or the owner approves it first~~ Moved to task 5532 | DATA-2b | 5413 |
 | DATA-2g | 2 | **Built (task 5414), dark.** A `make_document` report table binds a `data_query` result, and the server draws its rows (audit row 16, §7a) | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_document_dataset_tables.py` (new), `test_document_dataset_tables_r8.py` (new, R8), `test_wac_documents.py`, `test_genui_report_refusal.py`, `test_data_query_compile.py`, `test_data_query_limit.py`, `test_tool_schema_diet.py` | `make_document` format `report` only (§7a). A table of 200 rows from a query shows each row. The model sends the query, never a row. R8: a handle of org B, of another member, of a revoked grant, of a room member without the grant and of an expired set gives "not found". The flag off gives the off text. One table spends one `data_query` count | DATA-2c | 5414 |
-| DATA-3a | 3 | Column types from the projection of any template, and the meaning ref from the meaning model | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended) | A second template gets typed columns. A column with a model field carries its ref, and no meaning text | DATA-2b, SEM-12 | 5415 |
+| DATA-3a | 3 | Column types from the projection of any template (`Projection.types`). ~~The meaning ref from the meaning model~~ Moved to task 5560 | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended), `test_api_projection.py` (extended) | `list_bills` of the Zoho Books template gets a typed column for each projected field. `ops_hash` does not change. ~~A column with a model field carries its ref, and no meaning text~~ Moved to task 5560 | DATA-2b | 5415 |
+| DATA-3a-ref | 3 | The meaning ref of a column: `ref: {entity, key, version}` from the approved meaning model. The entity is `projection.items`, and the key is the projected field name. No match gives no ref | STANDARD | AGENT-SAFE | `DATASETS_ORGS` and `CONNECTION_MODEL_ORGS` | `test_data_fetch.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A column with a model field carries its ref, and no meaning text. A draft model gives no ref. A model of org B gives no ref to a set of org A | DATA-3a | 5560 |
+| DATA-3d | 3 | Paging and a typed projection on a Salesforce list op, so a second template can fill a set. An audit comes first | HIGH (egress) | AGENT-SAFE | `DATASETS_ORGS` | `test_api_projection.py` (extended), `test_data_fetch.py` (extended), `test_api_connect_salesforce.py` (extended) | A fetch of the Salesforce list op lands typed columns, and `fetch_for` no longer gives `NO_FETCH` for it | DATA-3a | 5561 |
 | DATA-3b-1 | 3 | **Built (task 5416), dark.** A spawn job may name `data_query`. The worker attaches it with the parent's org, member and folded check, through `_api_run_gate`. The flag gates the parse and the worker attach. No child holds `data_fetch`. The API tools of a child are API-10c-S (task 5435), with no flag of their own | HIGH (permission) | AGENT-SAFE. The flip is OWNER-ONLY (`work_plan.md` §6 D4) | `SUBAGENT_DATA_TOOLS_ORGS` | `test_subagent_contract.py` (extended), `test_spawn_api_tools.py` (extended), `test_spawn_api_tools_r8.py` (extended, R8) | A job that names `data_query` returns the totals of a set of the parent's member. The flag off, or a parent without the tool, gives "this chat has no tool". A job that names `data_fetch` is refused. A worker of org A with a handle of org B, or without the grant, gets "not found" | DATA-2c, 5435 | 5416 |
 | DATA-3b-2 | 3 | A child holds `data_fetch`. First the spec answers the three open questions of §9: the mail mark, the API gate and the risk note | HIGH (permission, egress) | AGENT-SAFE, after the spec answers §9 | `SUBAGENT_DATA_TOOLS_ORGS` | `test_spawn_api_tools.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A job that names `data_fetch` makes a set of the parent's member. A child of a mail-holding parent gets the mail refusal. A child fetch spends the parent's limiter and daily budget | DATA-3b-1, DATA-2b | 5562 |
 | DATA-3c | 3 | The Salesforce mirror tool takes the `sum` and `average` measures of the one grammar (audit row 28) | HIGH (SQL) | AGENT-SAFE | `SALESFORCE_MIRROR_ORGS` (existing) | `test_mirror_chat_tools.py` (extended) | The sum of `Amount` by stage equals the fixture sum. A member sees no sum over a row that the member cannot read | MIR-4 | 5417 |
@@ -1026,6 +1038,16 @@ until DATA-5a adds its grant check.
 - The wide-column edge of the DATA-2c review (P3): the answer of a wide set
   drops preview rows, then columns, and names what it shows.
 - Fences: `test_data_fetch.py` and `test_data_fetch_r8.py` (R8).
+
+**Built.** DATA-3a, the types half (task 5415), dark behind `DATASETS_ORGS`.
+`template.Projection.types` and its validator are built. The Zoho Books
+ops type their dates, flags and money fields. `fetch.columns_of` reads a declared type first.
+`ops_hash(ZOHO_BOOKS)` does not change.
+
+A money column keeps a currency field in its row, so a query can group by
+currency, and the file total refuses a mix. A base-currency (`bcy_*`) field
+is money only where the row has no currency field. Otherwise it is a number. The fences of DATA-3a are `test_data_fetch.py` and
+`test_api_projection.py`.
 
 Two parts are not built in DATA-2b:
 
@@ -1100,7 +1122,11 @@ timeout 900 uv run pytest -q -rs tests/unit/test_document_dataset_tables.py test
 timeout 900 uv run pytest -q -rs tests/unit/test_document_dataset_tables_r8.py
 timeout 900 uv run pytest -q -rs tests/unit/test_data_query_r8.py
 # DATA-3a
-timeout 600 uv run pytest -q tests/unit/test_data_fetch.py
+timeout 600 uv run pytest -q tests/unit/test_data_fetch.py tests/unit/test_api_projection.py
+# DATA-3a-ref
+timeout 900 uv run pytest -q -rs tests/unit/test_data_fetch.py tests/unit/test_data_fetch_r8.py
+# DATA-3d
+timeout 600 uv run pytest -q tests/unit/test_api_projection.py tests/unit/test_data_fetch.py tests/unit/test_api_connect_salesforce.py
 # DATA-3b-1
 timeout 900 uv run pytest -q tests/unit/test_subagent_contract.py tests/unit/test_spawn_api_tools.py tests/unit/test_spawn_subagents.py tests/unit/test_flag_registry.py tests/unit/test_flag_doc_sorted.py tests/unit/test_integrations_env_hardening.py
 timeout 900 uv run pytest -q -rs tests/unit/test_spawn_api_tools_r8.py

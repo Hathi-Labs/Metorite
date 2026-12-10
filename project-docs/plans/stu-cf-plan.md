@@ -108,7 +108,7 @@ volume and gives a cost estimate". Each wall below is a fact on main.
 | # | Wall | Where | Effect |
 |---|---|---|---|
 | W1 | No code tools | `ORCH/_tool_injection.py:4735` (`_drop_studio_code_unless_writable`), `GW/studio/code_right.py:312` (`code_refusal`). The writers list defaults to empty (`code_right.py:131`) | Mira had only the manifest tools of the `studio` and `studio-more` packs (`tool_packs.py:2333, 2352`) |
-| W2 | Screen versions cannot be approved | `GW/studio/packages_store.py:2765` (`SCREEN_REVIEW_WAITS`), `:2849-2858` (`_review_waits`) | Any TS or TSX file waits, unless both `STUDIO_CODE_APPROVAL_ORGS` and `STUDIO_CODE_SCREENS_ORGS` hold the org (`flag_registry.py:2034, 2047`). Both are empty |
+| W2 | Screen versions cannot be approved | `GW/studio/packages_store.py:2765` (`SCREEN_REVIEW_WAITS`), `:2849-2858` (`_review_waits`) | Any TS or TSX file waits, unless both `STUDIO_CODE_APPROVAL_ORGS` and `STUDIO_CODE_SCREENS_ORGS` hold the org (`flag_registry.py:2034, 2047`). Both are empty. The shape that Mira writes, `screens/<Name>.tsx`, waited even with both flags on. L1b-2 D9 (task 5543, 2026-12-07) lifts that part |
 | W3 | No self-approval | `packages_store.py:2757` (`SELF_APPROVAL`), raised at `:2961` and `:3035` | A solo builder can never install |
 | W4 | The client flags are off | `NEXT_PUBLIC_STUDIO_CODE_SCREENS` (`CodeScreenCell.tsx:34-37`), `NEXT_PUBLIC_STUDIO_FILES`, `NEXT_PUBLIC_STUDIO_ONE_IDE` (`CP/app/studio/build/page.tsx:112, 117`) | No Files tab, no screen preview, and no one IDE |
 | W5 | No server logic | CE-4b only lists module actions (`STUDIO_MODULE_ACTIONS_ORGS`, `flag_registry.py:2126`). CE-4d waits on the owner | An STL must be read in the browser, in a screen |
@@ -146,8 +146,8 @@ and save an estimate.
 
 | Slice | Title | Scope | Tier | Reuse | Flags |
 |---|---|---|---|---|---|
-| CF-2a | The middle pane compiles each save during a run | While Mira works, the App tab compiles each saved screen and PUTs the result to `/files/check` with no click. Then `studio_check_screen` has a fresh answer in each round | STANDARD | `screenCompile.ts`, `CodeScreenCell.tsx`, `packages.py:1751` | `NEXT_PUBLIC_STUDIO_ONE_IDE` (through CF-1d) |
-| CF-2b | Runtime errors reach Mira | The screen frame sends `onerror`, unhandled rejections and `console.error` to the same check result. A screen that compiles but throws is not `ok` | STANDARD | the console mirror of `ccBridge.ts`, `frameWatch.ts` | as CF-2a |
+| CF-2a (BUILT on branch stu-local, task 5548) | The middle pane compiles each save during a run | While Mira works, the App tab compiles each saved screen and PUTs the result to `/files/check` with no click. Then `studio_check_screen` has a fresh answer in each round | STANDARD | `screenCompile.ts`, `CodeScreenCell.tsx`, `packages.py:1751` | `NEXT_PUBLIC_STUDIO_ONE_IDE` (through CF-1d) |
+| CF-2b (BUILT on branch stu-local, task 5548) | Runtime errors reach Mira | The screen frame sends `onerror`, unhandled rejections and `console.error` to the same check result. A screen that compiles but throws is not `ok` | STANDARD | the console mirror of `ccBridge.ts`, `frameWatch.ts` | as CF-2a |
 | CF-2c | Screen tests | Mira writes `tests/<Name>.json` scenarios. The App tab runs each one in a hidden frame against a fake door seeded by the scenario, and reports the result through `/files/check`. Port `testRunner.ts`, and replace `cc.storage` with `cc.door` | STANDARD | `testRunner.ts:385, 584` | as CF-2a |
 | CF-2d | The UI kit has a file input and a result panel | `@cc/ui/blocks` gains a file picker that hands the bytes to the screen (no upload to a server), and a stat or result block. Check that the picker works in the sandboxed frame (`allow-scripts` only) | STANDARD | `@cc/ui/blocks` (L4) | none |
 | CF-2e | Save from a screen | A screen saves an estimate to an object through `cc.door.run`, with `ScreenAskCard` for the write | STANDARD | `ScreenAskCard.tsx`, the door | none new |
@@ -365,6 +365,11 @@ they are dark. This slice turns them into the start of the code-first build.
 
 These slices sit in rungs 2 and 3. Each one ships behind
 `NEXT_PUBLIC_STUDIO_ONE_IDE`, which CF-1d moves to the org flag read.
+
+**Built on 2026-12-07 (task 5548, branch `stu-local-ide`):** CF-6a, CF-6b, CF-6d,
+CF-6g and CF-6h, and the name rule of CF-6c. The Test count of CF-6d is a pill
+that says "No tests yet". CF-6e and CF-6f are not built. `ai_studio.md` §6.3
+holds the shape.
 
 | Slice | Rung | Title | Scope | Tier | Reuse |
 |---|---|---|---|---|---|

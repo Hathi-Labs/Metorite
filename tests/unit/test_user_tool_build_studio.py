@@ -242,6 +242,10 @@ async def test_a_failed_smoke_run_writes_nothing(studio: Any) -> None:
     told = await _studio_call(w)
     assert told.startswith(f"The build of the module {MODULE} failed after 1 smoke round"), told
     assert ute.EXIT_CODE in told and w.merges == []
+    # Task 5563: the plain reason of the code, and no output of the sandbox.
+    assert told == ute.STUDIO_FAILED.format(module=MODULE, rounds=1, why=ute.EXIT_CODE,
+                                            reason=ute.plain_reason(ute.EXIT_CODE)), told
+    assert "boom" not in told
 
     async def silent(build: Any) -> None:
         write_package(build.tool_data / "pkg", package_files())
@@ -250,6 +254,7 @@ async def test_a_failed_smoke_run_writes_nothing(studio: Any) -> None:
     w.answers = [True]
     told = await _studio_call(w)
     assert ute.NO_PASS in told and w.merges == []
+    assert ute.plain_reason(ute.NO_PASS) in told
 
 
 @pytest.mark.parametrize("gate", ["pkgcheck", "marked", "mark_error", "member"])
@@ -350,8 +355,10 @@ def test_no_argument_names_an_org_or_a_member() -> None:
 
     params = set(inspect.signature(ute.build_tool).parameters)
     # Task 5530: pypi only sends a build to the card. It names no org.
+    # SBX-5c2b: write_scopes are door scope names, which the card shows. They
+    # name no org and no member, and a Studio build refuses them.
     assert params == {"gap_id", "read_scopes", "brief", "inputs", "package_id", "based_on",
-                      "module", "pypi"}
+                      "module", "pypi", "write_scopes"}
 
 
 async def test_another_member_in_the_binding_is_refused_before_the_card(

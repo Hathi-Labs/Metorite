@@ -58,6 +58,7 @@ from gateway.routes.email.automation.drafting import (
     send_draft_endpoint,
 )
 from gateway.routes.email.core import _log, _savepoint, _tenant_session, router
+from gateway.routes.email.provider_errors import RECONNECT_DETAIL
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -320,6 +321,8 @@ def _why(exc: BaseException) -> str:
             # HRD-10d-2: only a schedule with ``files_digest`` gives it.
             return ("The files of the draft changed after it was scheduled, so "
                     "it was not sent.")
+        if exc.status_code == 409 and exc.detail == RECONNECT_DETAIL:
+            return f"It was not sent. {RECONNECT_DETAIL}"
         if exc.status_code == 409:
             return ("The recipients of the draft changed after it was scheduled, "
                     "so it was not sent.")

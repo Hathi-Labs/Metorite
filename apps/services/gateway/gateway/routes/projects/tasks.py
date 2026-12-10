@@ -28,7 +28,12 @@ from datetime import date
 from typing import Annotated, Any, Literal, NoReturn
 
 from acb_auth import UserContext, get_current_user
-from acb_auth.agent_oauth import ACTOR_VIA_PATTERN, PROJECTS_WRITE, client_label
+from acb_auth.agent_oauth import (
+    ACTOR_VIA_PATTERN,
+    PROJECTS_WRITE,
+    client_label,
+    plan_order_allowed,
+)
 from acb_common import get_logger
 from acb_common.brand import branded
 from acb_common.priority import importance_for
@@ -40,6 +45,7 @@ from gateway.github_writeback import on_claim as writeback_on_claim
 from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
+    attach_review_wait,
     review_target,
     settle_review,
 )
@@ -183,6 +189,7 @@ from gateway.routes.projects.notifications import (
     notify,
     task_audience,
 )
+from gateway.routes.projects.plan_order import skipped_slice
 from gateway.routes.projects.relations import (
     DIRECTED_TYPES,
     LINK_TYPES,
@@ -198,6 +205,12 @@ from gateway.routes.projects.task_vectors import enqueue_embed
 from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
 from gateway.routes.projects.text_links import link_from_text, saved_texts
 from gateway.routes.projects.watchers import ensure_watchers
+from gateway.routes.projects.write_fence import (
+    check_link,
+    check_link_removal,
+    check_parent,
+    check_task,
+)
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from sqlalchemy import text
 
@@ -958,8 +971,11 @@ async def list_tasks(
             ) from None
 
     # Task #986. Validated here too, so a bad value is a 422 before any read.
+    from gateway.routes.projects.agent_runs import holds_stand_in_role
+
     agent_clauses, agent_params = agent_filter_clauses(
         agent_focus, agent_worked, actor(user),
+        stand_in_role=agent_focus == "waiting" and holds_stand_in_role(user),
     )
     # WS-39 SP-3a. ANDed beside the visibility clause, so it only narrows.
     agent_clauses = [*agent_clauses, *cycle_filter_clauses(cycle, user)]
@@ -1306,6 +1322,9 @@ async def get_task(
         await attach_check(db, [result])
         # WS-64 OP-8 — the chat refuses before its card where this is false.
         await attach_can_delete(db, user, [result], kind="task")
+        # SW-18c (G1) — the wait for review, while the flag is on and a wait
+        # holds. The chat refuses before its card where `can_decide` is false.
+        await attach_review_wait(db, user, row, result)
         # SP-9 — an epic rolls up EVERY descendant the reader can see. The key
         # is absent for any other task. `subtasks` (direct children) is not
         # touched. The one home of the rule is `rollup.py`.
@@ -1548,6 +1567,10 @@ async def create_task_in(
         await load_visible_task(db, vis, str(parent_id)) if parent_id else None
     )
     _refuse_agent_parent(user, parent, str(project_id))
+    # SW-16b. A fenced agent session makes a subtask only under a task inside
+    # its fence. A task with no parent is always allowed.
+    if parent is not None:
+        await check_parent(db, user, parent.id)
     await _refuse_agent_type(db, user, values.get("type_id"), str(root))
     await assert_epic_has_no_parent(db, values.get("type_id"), parent_id)
     # WM-5. Only an epic carries a Goal, and the writer sees the Goal.
@@ -1712,6 +1735,9 @@ async def patch_task(
         await _store_due(db, user, values)
         vis = await resolve_visibility(db, user)
         before = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence of an agent session, after the visibility
+        # load and before any other refusal.
+        await check_task(db, user, before.id)
         # ARC-2b: a field edit into an archived project is refused (409).
         await assert_task_project_open(db, before)
 
@@ -1743,6 +1769,7 @@ async def patch_task(
                 values["custom_fields"] = merged
 
         after = before
+        changed_fields: list[str] = []
         if values:
             # SP-6: a signed agent sets only a type of this project.
             await _refuse_agent_type(
@@ -1752,6 +1779,7 @@ async def patch_task(
             )
             after = await update_row(db, "pm_tasks", task_id, values)
             changes = diff_changes(before, after, _TRACKED_TASK_FIELDS)
+            changed_fields = [str(c["field"]) for c in changes]
             # Folded into the SAME `field_change` entry, under namespaced keys,
             # rather than given an activity type of its own. `record_activity`
             # refuses a type the migration's CHECK does not list — the trap that
@@ -1853,6 +1881,15 @@ async def patch_task(
             result["subtask_changes"] = cascade.changes if cascade else []
 
     await _bump_closed_runs(user, list((moved or {}).get("runs_cleared") or ()))
+    # WS-MCP EOS-4. A change of the title or the description tells the open
+    # run of the task. AFTER the commit, so the edit never waits on a run and
+    # a run that this PATCH ended gets nothing (`agent_notices`, the note on
+    # the edit notice). It writes nothing for the holder's own session, and
+    # nothing while `AGENT_NOTICES_ORGS` is off. Imported here because
+    # `agent_runs` imports this module.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(user, [(task_id, changed_fields)])
     await emit("pm.task.updated", {"task_id": task_id})
     if moved is not None:
         await emit("pm.task.status_changed", {
@@ -2205,6 +2242,11 @@ async def move_task(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        # SW-16b: the task and its new parent are inside the write fence. A
+        # null parent counts as outside. A hidden parent stays a 404.
+        await check_task(db, user, task.id)
+        if "parent_task_id" in payload.model_fields_set:
+            await check_parent(db, user, payload.parent_task_id, vis=vis)
         # After the visibility load, before any write: a caller who cannot
         # see the task gets 404 and never learns from a 412 that it exists.
         _check_version(task, if_match)
@@ -2596,7 +2638,10 @@ async def agent_delete_task(
         if not await delete_enabled(db, getattr(user, "email", None) or ""):
             raise HTTPException(status_code=403, detail=AGENT_DELETE_OFF)
         vis = await resolve_visibility(db, user)
-        await assert_task_project_open(db, await load_visible_task(db, vis, task_id))
+        visible = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, visible.id)
+        await assert_task_project_open(db, visible)
         # The lock holds the row until the delete commits, so a member's edit
         # cannot land between the two checks and the delete.
         doomed = await lock_task(db, task_id)
@@ -3011,6 +3056,8 @@ async def set_assignees(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, task.id)
         await assert_task_project_open(db, task)
         # MCP-G2. After the visibility load, so a hidden task stays a 404.
         if not agent_call:
@@ -3175,6 +3222,22 @@ class ClaimIn(BaseModel):
         default=None,
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     role: Literal["orchestrator", "builder", "verifier", "reviewer", "merger"] | None = None
+    # EOS-7: why the agent skipped a higher ready slice. Free text, at most 300
+    # characters, no control character. The timeline records it as text of the
+    # agent, and the edge shows it as untrusted text.
+    skip_reason: str | None = Field(default=None, max_length=300,
+                                    pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")
+
+
+#: EOS-7. ``meta.kind`` of the timeline row that holds a ``skip_reason``.
+SKIP_REASON_KIND = "claim_skip_reason"
+
+
+def skip_warning_text(number: Any) -> str:
+    """EOS-7. The fixed ``warning`` of a claim that skips a higher slice. It
+    names the slice by its number and holds no user text."""
+    return (f"The plan has a higher ready slice in this epic: task {number}."
+            " This claim skips it. Claim again with skip_reason to say why.")
 
 
 #: SW-63 (agent_coordination.md §5.10). The most subtask ids a claim lists.
@@ -3209,6 +3272,57 @@ async def _warn_open_subtasks(
         " Claim the slice, not the epic.")
     result["open_subtasks"] = [
         str(r[0]) for r in rows[:CLAIM_OPEN_SUBTASKS_MAX]]
+
+
+async def _skip_of_claim(db: Any, user: Any, vis: Any, task_id: str,
+                         me: str) -> dict[str, Any] | None:
+    """EOS-7 (agent_coordination.md SW-68a): the higher ready slice that this
+    claim skips. Dark behind ``MY_WORK_PLAN_ORDER_ORGS``. Never a refusal
+    (§3.10 rule 3). A claim that changed nothing does not warn."""
+    if not plan_order_allowed(getattr(user, "organization_id", None)):
+        return None
+    return await skipped_slice(db, vis, task_id, me)
+
+
+#: EOS-7. A row of this member with this body is already on the task.
+_SAME_REASON_SQL = (
+    "SELECT 1 FROM pm_activities"
+    " WHERE task_id = CAST(:tid AS uuid) AND type = 'system'"
+    "   AND created_by = :by AND body = :body AND meta->>'kind' = :kind"
+    " LIMIT 1")
+
+
+async def _record_skip_reason(db: Any, user: Any, task_id: str, reason: str | None,
+                              note: dict[str, Any] | None, *, changed: bool) -> None:
+    """EOS-7: the timeline line of a skip reason, only while plan order is on.
+
+    The warning asks the agent to claim again with ``skip_reason``, so a claim
+    that changed nothing (*changed* False) records it too. Such a claim writes
+    no line that the task already has. The row holds no id of the skipped
+    slice: a reader of this task may not see it (R5, D12)."""
+    said = (reason or "").strip()
+    if not said or not plan_order_allowed(getattr(user, "organization_id", None)):
+        return
+    lead = "Claim out of plan order." if note else "A claim with a reason."
+    body = f"{lead} Reason: {said}"
+    if not changed and (await db.execute(text(_SAME_REASON_SQL), {
+            "tid": task_id, "by": actor(user), "body": body,
+            "kind": SKIP_REASON_KIND})).fetchone() is not None:
+        return
+    await record_activity(
+        db, activity_type="system", created_by=actor(user), task_id=task_id,
+        body=body, meta={"kind": SKIP_REASON_KIND},
+    )
+
+
+def _warn_skip(result: dict[str, Any], note: dict[str, Any] | None) -> None:
+    """EOS-7: the skipped slice, by number, after the warnings already there."""
+    if note is None:
+        return
+    said = result.get("warning")
+    text_ = skip_warning_text(note["number"])
+    result["warning"] = f"{said} {text_}" if isinstance(said, str) and said else text_
+    result["skipped_slice"] = {"task_id": note["task_id"], "number": note["number"]}
 
 
 @router.post("/tasks/{task_id}/claim")
@@ -3306,6 +3420,7 @@ async def claim_task(
         # any write, and before the run opens, so a refusal writes nothing.
         await check_claim_gate(db, user, task_id, vis, label)
         wanted = sorted({me} - current)
+        skip_note = await _skip_of_claim(db, user, vis, task_id, me)
         await assert_assignable_here(db, str(seen.project_id), set(wanted))
         # Final fix (review P2): `added` is the set that THIS insert wrote,
         # not the set that the read above missed. Two claims of one member
@@ -3402,6 +3517,14 @@ async def claim_task(
         if scope_note is not None and added:
             await record_outside_claim(db, user, task_id, scope_note)
 
+        # EOS-7: a claim that took the key or started the task warns. A slice
+        # that was already assigned counts. The reason is recorded either way.
+        changed = bool(added) or moved is not None
+        await _record_skip_reason(db, user, task_id, payload.skip_reason, skip_note,
+                                  changed=changed)
+        if not changed:
+            skip_note = None
+
         row = await load_visible_task(db, vis, task_id)
         result = row_to_dict(row, TaskModel)
         result["assignees"] = sorted(current | set(wanted))
@@ -3411,11 +3534,20 @@ async def claim_task(
         result["not_notified"] = notified["skipped"]
         # EA-13c: the run that this claim opened or found, else None.
         result["agent_run_id"] = run_id
+        # SW-64: the unread notices of the claim's own run. No key while the
+        # flag is off, for a person, and for a claim that opened no run.
+        if run_id is not None:
+            from gateway.routes.projects import agent_notices
+
+            notices = await agent_notices.notices_of_run_id(db, user, str(run_id))
+            if notices is not None:
+                result[agent_notices.NOTICES_KEY] = notices
         # SW-63: a task with open subtasks still claims. The result warns.
         await _warn_open_subtasks(db, vis, task_id, result)
         # SW-45: the warning of a claim outside the own apps, after SW-63's.
         if scope_note is not None:
             apply_warning(result, scope_note)
+        _warn_skip(result, skip_note)
         # SW-107: a dropped dispatcher adds its fixed text after those warnings.
         agent_runs.warn_dispatch(result, dropped)
 
@@ -3495,6 +3627,8 @@ async def create_link(
         # Both ends must be visible: a link is readable from either side, so
         # accepting an unreadable target would disclose that it exists.
         target = await load_visible_task(db, vis, str(payload.target_task_id))
+        # SW-16b: the owned end of the link is inside the write fence.
+        await check_link(db, user, source.id, target.id, payload.link_type)
         # ARC-2b: a link writes on both ends, so both projects must be open.
         await assert_task_project_open(db, source)
         await assert_task_project_open(db, target)
@@ -3527,7 +3661,11 @@ async def delete_link(
 ) -> dict:
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        await assert_task_project_open(db, await load_visible_task(db, vis, task_id))
+        near = await load_visible_task(db, vis, task_id)
+        # SW-16b: the owned end of the link is inside the write fence. The
+        # read takes the far-end rule of the removal, so a hidden end is 404.
+        await check_link_removal(db, user, vis, str(near.id), link_id)
+        await assert_task_project_open(db, near)
         # SW-16a: a signed agent must see BOTH ends, as `create_link` requires.
         # A link that leaves its pin reads as a link that does not exist. A
         # person keeps the rule of this route: the end they see is enough.

@@ -1,7 +1,8 @@
 """The draft files of a Studio package, the hermetic half (WS-STU G8a).
 
 Spec: ``project-docs/specs/ai_studio_rows/G8.md``, section G8a (task 4857).
-Code: ``gateway/studio/packages_store.py`` (``check_file_paths``,
+Code: ``acb_common/studio_paths.py`` (``check_file_paths``, PUB-2a) and
+``gateway/studio/packages_store.py`` (``check_draft_files``,
 ``get_draft_files``, ``save_draft_files``) and the two routes of
 ``gateway/routes/studio/packages.py``. The R8 half, with the real gate, the
 real CHECK and two orgs under FORCE RLS, is ``test_studio_draft_files_r8.py``.
@@ -206,8 +207,10 @@ def test_good_paths_pass(gate: dict[str, Any]) -> None:
 
 
 def test_the_path_rule_names_no_path_and_no_text() -> None:
+    # PUB-2a: the rule lives in ``acb_common.studio_paths``, and the store puts
+    # its sentence in a PackageStoreError. Check the answer that the store gives.
     with pytest.raises(store.PackageStoreError) as exc:
-        store.check_file_paths({"secret-name/../x.tsx": "body"})
+        store.check_draft_files({"secret-name/../x.tsx": "body"})
     text = json.dumps([str(exc.value), [e.message for e in exc.value.errors]])
     assert "secret-name" not in text and "body" not in text
 

@@ -10,6 +10,7 @@ import { useEmailStore } from "../lib/emailStore";
 import { SearchFilter, addFilter, filterKey } from "../lib/searchFilters";
 import { chipColors } from "../lib/labelColors";
 import { getMessageFacets, MessageFacets } from "../lib/api";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /**
  * QuickFilters — a one-click chip row above the mail list.
@@ -180,7 +181,7 @@ export function QuickFilters() {
   ));
 
   return (
-    <div className="flex items-center gap-1 pl-1.5 pr-3 sm:pl-2.5 sm:pr-4 py-1.5 border-b border-border flex-shrink-0 bg-card/40">
+    <div className="flex items-center gap-1 pl-1.5 pr-3 sm:pl-2.5 sm:pr-4 py-1.5 border-b border-border flex-shrink-0 bg-card/40" {...(DESIGN_REFRESH ? { "data-rf-mail-filters": "" } : {})}>
       <AllFilters count={visible.length} active={activeCount}>
         {chips}
       </AllFilters>

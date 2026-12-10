@@ -389,6 +389,8 @@ _BASE: dict[str, dict[str, Any]] = {
     "list_reminders": {},
     # WS-55 EA-18d: the member answers an agent question (the fake holds one open run).
     "answer_agent_question": {"run_id": UUID, "answer": "Use the staging box"},
+    # SW-121c: the member names one admin of the fake org, with an end date.
+    "add_answer_stand_in": {"stand_in": "Ravi", "until": "2099-12-31"},
     "set_reminder": {"title": "Call the bank", "at": "2099-10-31 09:00"},
     "update_reminder": {"reminder_id": tw.REMINDER, "title": "Fix the extruder today"},
     "resolve_reminder": {"reminder_id": tw.REMINDER},
@@ -401,6 +403,10 @@ _BASE: dict[str, dict[str, Any]] = {
     # SW-43c: the fake run of `UUID` holds the member's live answer. A witness
     # names the argument that picks the route: `withdraw`, `option` or `answer`.
     "change_agent_answer": {"task_id": UUID},
+    # SW-18c: the fake task `tw.REVIEWED` waits for review. A request for
+    # changes sends each field: `decision`, `comment` and `If-Match`.
+    "approve_agent_work": {"task_id": tw.REVIEWED, "decision": "request_changes",
+                           "comment": "Add the tests"},
 }
 _SAMPLE: dict[str, Any] = {
     # SF-7a: a repository of the installation, as owner/name.

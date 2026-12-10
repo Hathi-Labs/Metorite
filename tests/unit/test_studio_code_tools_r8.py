@@ -332,6 +332,73 @@ def test_r8_a_stale_based_on_writes_nothing(tool) -> None:
     assert _stored(tool.w, pid) == (other, _sha(other))
 
 
+def test_r8_a_stale_based_on_after_own_saves_is_refused_off_the_code_first_flag(tool) -> None:
+    """STU-LAND (task 5554). Off STUDIO_CODE_FIRST_ORGS a save keeps the rule of main: a stale based_on
+    gives the 409, even when only the saves of this run moved the files, and the store keeps the first save."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    ana = _user("ana", tool.a)
+
+    def one(pid: str, based_on: str, name: str):
+        async def inner() -> Any:
+            with artifact_context_scope():
+                bind_artifact_context(no_egress=False, run_id="run-r8-r4-off")
+                return await st.studio_file_save(
+                    pid, based_on, [{"path": f"screens/{name}.tsx", "op": "write", "text": f"// {name}\n"}])
+        return _as(tool, "ana", inner)
+
+    async def go() -> tuple[str, Any, Any]:
+        pid = await _create(ana)
+        await _planned(tool, "ana", pid)
+        first = await one(pid, st.EMPTY_DRAFT, "A")
+        second = await one(pid, st.EMPTY_DRAFT, "B")
+        return pid, first, second
+
+    pid, first, second = _run(tool, go)
+    assert first["ok"] is True, first
+    assert second["ok"] is False and second["code"] == "draft_changed", second
+    assert "changed_paths" not in second and "note" not in second, second
+    assert _stored(tool.w, pid) == ({"screens/A.tsx": "// A\n"}, first["based_on"])
+
+
+def test_r8_a_stale_based_on_after_own_saves_rebases_on_the_real_store(tool, monkeypatch) -> None:
+    """STU-CF-R4 (task 5554). Two saves of one run were sent with the read of the first. The store holds the
+    first save, so the second one is stale by it only. The tool reads again and applies once, and both files
+    stay. A write of another writer in between gives the fresh based_on and the changed path. The org is on
+    STUDIO_CODE_FIRST_ORGS (dark by STU-LAND)."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", str(tool.a))
+    ana = _user("ana", tool.a)
+
+    def one(pid: str, based_on: str, name: str):
+        async def inner() -> Any:
+            with artifact_context_scope():
+                bind_artifact_context(no_egress=False, run_id="run-r8-r4")
+                return await st.studio_file_save(
+                    pid, based_on, [{"path": f"screens/{name}.tsx", "op": "write", "text": f"// {name}\n"}])
+        return _as(tool, "ana", inner)
+
+    async def go() -> tuple[str, Any, Any, Any, Any]:
+        pid = await _create(ana)
+        await _planned(tool, "ana", pid)
+        first = await one(pid, st.EMPTY_DRAFT, "A")
+        second = await one(pid, st.EMPTY_DRAFT, "B")
+        await _put(ana, pid, {"screens/A.tsx": "// A\n", "screens/B.tsx": "// B changed elsewhere\n"},
+                   based_on=second["based_on"])
+        third = await one(pid, first["based_on"], "C")
+        return pid, first, second, third, None
+
+    pid, first, second, third, _ = _run(tool, go)
+    assert first["ok"] is True and second["ok"] is True, (first, second)
+    assert "applied to the fresh files" in second["note"]
+    assert third["ok"] is False and third["code"] == "draft_changed"
+    assert third["changed_paths"] == ["screens/B.tsx"], third
+    assert third["based_on"] == _sha({"screens/A.tsx": "// A\n", "screens/B.tsx": "// B changed elsewhere\n"})
+    stored, _hash = _stored(tool.w, pid)
+    assert set(stored) == {"screens/A.tsx", "screens/B.tsx"}
+
+
 def test_r8_a_save_that_lands_while_the_card_is_open_writes_nothing(tool) -> None:
     """The store compares the hash of the read under its row lock. Another
     save lands while the card of a held chat is open, so the PUT of the tool

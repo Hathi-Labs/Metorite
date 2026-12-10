@@ -583,10 +583,12 @@ async def test_mr8_a_hostile_record_stays_inside_one_block(world, monkeypatch) -
 
 
 def test_mr9_the_caps_are_pinned() -> None:
+    # CAPS-4 (task 5431): the owner table of task 5428 raised the limit from 50.
     assert (reader.MAX_LIMIT, reader.DEFAULT_LIMIT, reader.CUT, reader.MAX_FIELDS) == (
-        50, 20, 2000, 20)
+        1000, 20, 2000, 20)
     assert mirror_tools.MAX_ANSWER_BYTES == 32 * 1024
-    assert reader.check_limit(None) == 20 and reader.check_limit(500) == 50
+    assert mirror_tools.SPILLED_ANSWER_BYTES == 1024 * 1024
+    assert reader.check_limit(None) == 20 and reader.check_limit(5000) == 1000
     for bad in (0, -1, True, "5", 2.5):
         with pytest.raises(reader.Refused):
             reader.check_limit(bad)
@@ -959,15 +961,16 @@ async def test_mr15_the_schemas_cost_a_pinned_number(world) -> None:
         schema = json.loads(json.dumps(tool_json_schema(tool)))
         props = set((schema.get("function") or schema)["parameters"]["properties"])
         assert props <= {"source", "words", "object", "filters", "fields", "limit", "after",
-                         "group_by"}, props
+                         "group_by", "sum_field"}, props
         assert getattr(tool.func, "__tool_risk__", None) == {
             "read_only": True, "destructive": False, "idempotent": True, "open_world": False}
         assert not (getattr(tool, "additional_properties", None) or {}).get("_mcp_is_tool")
 
 
 #: The measured cost of the three schemas (MR15). A change to a schema moves
-#: this number in the same PR.
-PINNED_SCHEMA_TOKENS = 582
+#: this number in the same PR. CAPS-4 (task 5431) added ``sum_field`` and a
+#: limit of 1,000: 582 to 602.
+PINNED_SCHEMA_TOKENS = 602
 
 
 # ── MR16: no session mark ───────────────────────────────────────────────────

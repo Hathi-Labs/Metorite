@@ -14,7 +14,10 @@ D12 of the LNK-3 audit), §3.8.6, §3.8.7 rules b and i, and §3.8.14.
   BEFORE it reads the body. A large reply takes a slot first (503 when none
   is free), and each read ends in 20 s (408).
 * ``POST /connectors/link/revoke`` ends the credential of the caller. It
-  answers 200, also for an unknown credential (RFC 7009).
+  answers 200, also for an unknown credential (RFC 7009). Then it deletes
+  the health key of the connection, so a run stops listing the row at once
+  (LNK-4b part a). A Redis fault on that delete only logs, and the answer
+  stays 200. An unknown credential makes no Redis call.
 
 **The answers that keep the credential.** Only a credential that
 ``lookup_link_credential`` refuses gets 401 ``{"error": "revoked"}``, and the
@@ -365,6 +368,18 @@ async def reply(request: Request) -> Response:
         return _refusal(refused)
 
 
+async def _drop_health(ended: pairing.RevokedLink) -> None:
+    """Delete the health key of the connection of a revoked credential
+    (LNK-4b part a), so a run stops listing the row at once. The org and the
+    connection come from the credential row (R5). A fault only logs the
+    class, because Postgres ended the credential already."""
+    try:
+        await link.drop_health(ended.organization_id, ended.connection_id)
+    except Exception as exc:
+        _log.warning("connector_link.health_drop_failed", connection=ended.connection_id,
+                     error=type(exc).__name__)
+
+
 async def revoke(request: Request) -> Response:
     """``POST /connectors/link/revoke``. RFC 7009: 200 for an unknown
     credential too. It reads no body."""
@@ -373,11 +388,13 @@ async def revoke(request: Request) -> Response:
     try:
         raw, _ = _start(request, None)
         try:
-            await pairing.revoke_link_credential(raw, reason=pairing.REVOKE_PROGRAM)
+            ended = await pairing.revoke_link(raw, reason=pairing.REVOKE_PROGRAM)
         except Exception as exc:
             _log.warning("connector_link.revoke_failed", error=type(exc).__name__,
                          outage=is_db_outage(exc))
             raise _Refused(503, "temporarily_unavailable") from None
+        if ended is not None:
+            await _drop_health(ended)
         return _answer({})
     except _Refused as refused:
         return _refusal(refused)

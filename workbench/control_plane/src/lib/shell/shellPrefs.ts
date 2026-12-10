@@ -103,6 +103,8 @@ onClear(() => {
   setIntegrationsCatalog(false);
   // A new member: App Home is off until their own read says so (AH-1).
   setAppHome(false);
+  // A new member: Studio code first is off until their own read says so (STU-LAND).
+  setStudioCodeFirst(false);
 });
 
 /** Tests only: start a new page. */
@@ -493,6 +495,56 @@ export function __setAppHomeForTests(on: boolean): void {
   setAppHome(on);
 }
 
+// ── Studio code first (STU-LAND, task 5554, `ai_studio_rows/G16.md`) ───────
+//
+// `studio_code_first` is a fact of the server, as `app_home` is:
+// `STUDIO_CODE_FIRST_ORGS` on the gateway holds the member's org. The Studio
+// screens, the frame of a screen and the Studio cards take their code-first
+// shape only when it is true. Off, each is main's. The shell read is the one
+// writer. Before the read answers, after a member change, and after a FAILED
+// read, it reads as off: a failed read never turns on a code-first shape.
+
+let studioCodeFirstHere = false;
+const studioCodeFirstListeners = new Set<() => void>();
+
+function setStudioCodeFirst(on: boolean): void {
+  if (studioCodeFirstHere === on) return;
+  studioCodeFirstHere = on;
+  studioCodeFirstListeners.forEach((l) => l());
+}
+
+/**
+ * The Studio code-first switch in an answer: true only when the gateway says
+ * `studio_code_first: true`. A missing field, as from an older gateway, is off.
+ */
+export function studioCodeFirstOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_code_first?: unknown }).studio_code_first === true;
+}
+
+/** What the last shell read of this page said about Studio code first. */
+export function studioCodeFirstAllowed(): boolean {
+  return studioCodeFirstHere;
+}
+
+/** Live: whether the Studio surfaces take their code-first shape (STU-LAND). */
+export function useStudioCodeFirstOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioCodeFirstListeners.add(l);
+      return () => {
+        studioCodeFirstListeners.delete(l);
+      };
+    },
+    studioCodeFirstAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about Studio code first. */
+export function __setStudioCodeFirstForTests(on: boolean): void {
+  setStudioCodeFirst(on);
+}
+
 /**
  * "Open on" of one app in a layout (§4.6.5). Home is the default, so a
  * missing layout, a missing map and a missing app all read as Home.
@@ -538,12 +590,14 @@ export async function readShellPrefs(): Promise<StoredShell> {
   if (!res.ok) {
     // A failed read is the flag off (AH-1): never open a Home on a guess.
     setAppHome(false);
+    setStudioCodeFirst(false);
     throw new Error(`shell layout ${res.status}`);
   }
   const body: unknown = await res.json();
   const layout = asLayout(body);
   if (!layout) {
     setAppHome(false);
+    setStudioCodeFirst(false);
     throw new Error("shell layout: not a layout");
   }
   confirmed = layout;
@@ -567,6 +621,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setIntegrationsCatalog(integrationsCatalogOn(body));
   // And it tells the sidebar whether an app opens on its Home (AH-1).
   setAppHome(appHomeOn(body));
+  // And it tells the Studio surfaces whether they take their code-first shape (STU-LAND).
+  setStudioCodeFirst(studioCodeFirstOn(body));
   return layout;
 }
 

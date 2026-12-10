@@ -97,7 +97,7 @@ from typing import Any
 
 import pytest
 
-from tests.unit.r8_roles import alter_role
+from tests.unit.r8_roles import alter_role, member_of
 
 pytest.importorskip("sqlalchemy")
 
@@ -410,17 +410,29 @@ def owner_url(world):
             f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{db_name}" TO {_OWNER_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_OWNER_ROLE}"))
-        for table in TABLES:
-            c.execute(text(f"ALTER TABLE {table} OWNER TO {_OWNER_ROLE}"))
-    try:
-        yield world.p.app_url.set(username=_OWNER_ROLE, password=_OWNER_PW)
-    finally:
-        with auto.connect() as c:
-            for table in TABLES:
-                c.execute(text(f'ALTER TABLE {table} OWNER TO "{old_owner}"'))
-            c.execute(text(f"REVOKE USAGE ON SCHEMA public FROM {_OWNER_ROLE}"))
-            c.execute(text(f'REVOKE CONNECT ON DATABASE "{db_name}" FROM {_OWNER_ROLE}'))
-        auto.dispose()
+    # AROH-1i 2f-a (task 5370): on Cloud SQL the admin is not a superuser.
+    # It may give the tables to the new owner, but PG16 lets it take them back
+    # only as a member of that owner. Without the membership the move back
+    # failed, both tables stayed with the new owner, and every later case of
+    # the file lost the admin's reads ("permission denied"). ``member_of``
+    # joins the admin for the move, the cases and the move back, and grants
+    # nothing on a superuser (CI). The moves sit inside ``try``, so a partial
+    # move is also put back.
+    # Advisory (R7): CI runs as a superuser, so only the aroh-sql-test run
+    # (``scripts/aroh/sql_test.sh r8``) proves this path.
+    with member_of(world.p.admin_engine, _OWNER_ROLE):
+        try:
+            with auto.connect() as c:
+                for table in TABLES:
+                    c.execute(text(f"ALTER TABLE {table} OWNER TO {_OWNER_ROLE}"))
+            yield world.p.app_url.set(username=_OWNER_ROLE, password=_OWNER_PW)
+        finally:
+            with auto.connect() as c:
+                for table in TABLES:
+                    c.execute(text(f'ALTER TABLE {table} OWNER TO "{old_owner}"'))
+                c.execute(text(f"REVOKE USAGE ON SCHEMA public FROM {_OWNER_ROLE}"))
+                c.execute(text(f'REVOKE CONNECT ON DATABASE "{db_name}" FROM {_OWNER_ROLE}'))
+            auto.dispose()
 
 
 @pytest.mark.parametrize("role", ["app", "owner"])

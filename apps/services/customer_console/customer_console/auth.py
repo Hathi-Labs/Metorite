@@ -131,6 +131,7 @@ __all__ = [
     "PayingCaller",
     "ProvisionCaller",
     "ResolveCaller",
+    "RouterReader",
     "SandboxAdmitCaller",
     "SandboxMeterCaller",
     "SandboxRecordCaller",
@@ -148,6 +149,7 @@ __all__ = [
     "razorpay_webhook_event",
     "require_internal",
     "require_operator",
+    "router_reader",
     "sandbox_meter_caller",
     "sandbox_record_caller",
 ]
@@ -1370,6 +1372,47 @@ def sandbox_record_caller(
     )
 
 
+def router_reader(
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    """The door of a box that reads the Router's tier windows (task 5883).
+
+    A box reads the windows with the credential that it already presents to
+    the Router (``acb_auth.console_resolve.router_credential``). That is an
+    org key (``cc_live_``) or a deployment key that holds ``serve``. So this
+    door takes both, and the token's shape decides the arm, as
+    :func:`organization_from_key_or_deployment` decides it.
+
+    🔴 **No member, on purpose.** The answer is a fact about the GLOBAL
+    ``tier_binding`` chains and ``model_profile``, and it names no
+    organization. The Router door needs a proven member to choose the org
+    that pays. This door bills nobody, so it needs none. A refresh thread on
+    the box has no member to send.
+
+    * A deployment-shaped token goes to :data:`_serve_read_dependency`. A key
+      without ``serve`` gets 403, and a bad key gets 401.
+    * Any other token goes to :func:`_caller_from_key` with ``can_use_ai``.
+      An operator token or no token gets 401, so the operator arm is closed.
+
+    It returns nothing: the route reads no caller field.
+    """
+    token = ""
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization.removeprefix("Bearer ").strip()
+    parsed = split_key(token) if token else None
+    if parsed is not None and is_deployment_key(parsed[0]):
+        _serve_read_dependency(request, authorization)
+        return None
+    _caller_from_key(authorization, permits=lambda caps: caps.can_use_ai)
+    return None
+
+
+#: The tier window read (task 5883). An org key or a ``serve`` deployment key,
+#: and no member. The route binds it to ``_``.
+RouterReader = Annotated[None, Depends(router_reader)]
+
+
 #: ``None`` means *the operator arm*; a :class:`DeploymentCaller` means the
 #: deployment arm. The route reads the credential's identity, never the header.
 ResolveCaller = Annotated[DeploymentCaller | None, Depends(_resolve_dependency)]
@@ -1457,6 +1500,7 @@ AUTHENTICATING_DEPENDENCIES: frozenset = frozenset({
     _billing_purchase_dependency,
     _serve_read_dependency,
     _sandbox_meter_dependency,
+    router_reader,
 })
 
 #: The dependencies a CUSTOMER's own ``cc_live_`` key opens — all three.
@@ -1481,4 +1525,7 @@ ORGANIZATION_KEY_DEPENDENCIES: frozenset = frozenset({
     # A customer key still opens the catalog — the operator arm is ADDITIONAL,
     # not a replacement — so the transitive fence must keep covering it.
     customer_or_operator,
+    # Task 5883: a customer's `cc_live_` key reads the tier windows too. The
+    # route writes nothing, and the transitive fence keeps watching it.
+    router_reader,
 })

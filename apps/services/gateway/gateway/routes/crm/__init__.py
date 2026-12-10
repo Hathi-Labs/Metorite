@@ -180,6 +180,10 @@ no SQL of its own.
 board lanes, the list builder and the My Day reads, so each number equals the
 page that it links to.
 
+``form_test.py`` is CRM-M10-UX-4 (task 5014): ``POST /crm/forms/{id}/test``,
+the test submit of a CRM admin. It runs the one write of a post in a
+savepoint, answers what it did, and rolls the savepoint back.
+
 ``form_consent.py`` is CRM-FORMS S4 (task 1439): the one home of the consent
 wording, each version word for word. ``public_form.py`` is the one writer of
 ``crm_consents``, and it only inserts.
@@ -206,6 +210,7 @@ from gateway.routes.crm import field_rules as _field_rules  # noqa: F401
 from gateway.routes.crm import field_studio as _field_studio  # noqa: F401
 from gateway.routes.crm import fields as _fields  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
+from gateway.routes.crm import form_test as _form_test  # noqa: F401
 from gateway.routes.crm import forms as _forms  # noqa: F401
 from gateway.routes.crm import home as _home  # noqa: F401
 from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401

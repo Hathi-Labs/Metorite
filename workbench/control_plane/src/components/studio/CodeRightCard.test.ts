@@ -19,8 +19,11 @@
  *
  * Task 5540: the add field is the shared `SearchPicker`. Draw a raw input
  * again, and "draws the add field as the shared people-and-group picker"
- * turns red. Drop the row "Admins (default)", and "draws the admins row"
  * turns red.
+ *
+ * D258: draw the list for `restricted: false`, and "draws Everyone who can use
+ * AI Studio" turns red. Open code with no dialog, and "Allow everyone asks
+ * first" turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
@@ -54,30 +57,18 @@ vi.mock("react", async (importOriginal) => {
   return { ...actual, default: { ...actual, useState, useRef, useEffect }, useState, useRef, useEffect };
 });
 
-// The shared toast and the one undo stack read a React context. The card runs
-// outside a render here, so the test hands in stubs and keeps what they get.
-const shown: { title: string; action?: { label: string; onClick: () => void } }[] = [];
-const recorded: { label: string; undo: () => Promise<void> | void; redo: () => Promise<void> | void }[] = [];
-vi.mock("@/components/ui/Toast", () => ({
-  useToast: () => ({ show: (spec: (typeof shown)[number]) => { shown.push(spec); return "t"; } }),
-}));
-vi.mock("@/components/UndoProvider", () => ({
-  useUndo: () => ({
-    record: (e: (typeof recorded)[number]) => { recorded.push(e); },
-    undoEntry: async (e: (typeof recorded)[number]) => { await e.undo(); },
-  }),
-}));
-
 const { default: CodeRightCard, CodeRightView } = await import("./CodeRightCard");
 type Props = import("./CodeRightCard").CodeRightViewProps;
 type Load = import("./CodeRightCard").CodeRightLoad;
 import {
-  ADMINS_DEFAULT_LABEL,
-  ADMINS_OFF_LINE,
-  ADMINS_REMOVED,
-  ADMINS_RESTORE,
   SEARCH_FAILED_HINT,
   EMPTY_LIST,
+  EMPTY_RESTRICTED,
+  INTRO_LIST,
+  INTRO_OPEN,
+  OPEN_AGAIN_LABEL,
+  OPEN_LABEL,
+  RESTRICT_LABEL,
   NO_RIGHT,
   NOT_AVAILABLE,
   UNREADABLE_READ,
@@ -92,7 +83,7 @@ const noop = () => {};
 const view = (over: Partial<Props> = {}): string =>
   renderToStaticMarkup(createElement(CodeRightView, {
     load: { kind: "ready", setting: SETTING }, busy: false, search: async () => [], fieldError: null, failure: null,
-    notice: null, onPick: noop, onRemove: noop, onRemoveAdmins: noop, onRestoreAdmins: noop, onToggle: noop,
+    notice: null, onPick: noop, onRemove: noop, onRestrict: noop, onOpenAll: noop, onToggle: noop,
     onRetry: noop, ...over,
   }));
 const asLoad = (setting: CodeSetting): Load => ({ kind: "ready", setting });
@@ -142,9 +133,11 @@ describe("the card draws each state", () => {
     expect(html).not.toContain(">Remove<");
     expect(html).toContain("Add a person or a group");
     expect(html).toMatch(/<input[^>]*role="combobox"/);
-    expect(html).not.toContain(ADMINS_DEFAULT_LABEL);
-    // An org off the flag sends no admins_default, and a removed default is the same.
-    expect(view({ load: asLoad({ ...SETTING, writers: [], admins_default: false }) })).toContain(EMPTY_LIST);
+    expect(html).not.toContain(OPEN_LABEL);
+    expect(html).not.toContain(OPEN_AGAIN_LABEL);
+    // The switch line never says that code is on for the people of an empty list.
+    expect(html).not.toContain("Code is on for the people below.");
+    expect(html).toContain("Code is off for every member, because the list is empty.");
   });
   it("says when the search failed, and links the words to the field", () => {
     const html = view({ searchFailed: true });
@@ -152,22 +145,59 @@ describe("the card draws each state", () => {
     expect(html).toMatch(/<input[^>]*aria-describedby="code-right-search-note"/);
     expect(view()).not.toContain("The search of people and groups failed");
   });
-  it("offers to put the admins row back while it is removed, and only then", () => {
-    const html = view({ load: asLoad({ ...SETTING, admins_default: false }) });
-    expect(html).toContain(ADMINS_OFF_LINE);
-    expect(html).toMatch(new RegExp(`<button[^>]*max-sm:min-h-11[^>]*>(?:(?!</button>)[\\s\\S])*${ADMINS_RESTORE.replace(/[()]/g, "\\$&")}`));
-    expect(view()).not.toContain(ADMINS_RESTORE);
-    expect(view({ load: asLoad({ ...SETTING, admins_default: true }) })).not.toContain(ADMINS_RESTORE);
+  it("with no restricted key, draws the card as before the flag", () => {
+    const html = view();
+    expect(html).toContain(INTRO_LIST);
+    expect(html).not.toContain(OPEN_LABEL);
+    expect(html).not.toContain(RESTRICT_LABEL);
+    expect(html).not.toContain(OPEN_AGAIN_LABEL);
   });
-  it("draws the admins row first, with its own Remove, and no empty state", () => {
-    const html = view({ load: asLoad({ ...SETTING, writers: [], admins_default: true }) });
+  it("draws Everyone who can use AI Studio for restricted false, with no list and no picker", () => {
+    const html = view({ load: asLoad({ ...SETTING, writers: [], restricted: false }) });
+    expect(html).toContain(OPEN_LABEL);
+    expect(html).toContain(INTRO_OPEN);
+    expect(html).not.toContain(INTRO_LIST);
+    expect(html).toContain("Code is on for everyone who can use AI Studio.");
+    expect(html).not.toContain("Code is on for the people below.");
     expect(html).not.toContain(EMPTY_LIST);
-    expect(html).toContain(ADMINS_DEFAULT_LABEL);
-    expect(html).toContain("Each owner and admin of the organization");
-    expect(html).toContain(`aria-label="Remove ${ADMINS_DEFAULT_LABEL}"`);
-    const both = view({ load: asLoad({ ...SETTING, admins_default: true }) });
-    expect(both.indexOf(ADMINS_DEFAULT_LABEL)).toBeLessThan(both.indexOf("ada@x.io"));
-    expect(both.match(/>Remove</g)).toHaveLength(3);
+    expect(html).not.toContain("Nobody can write code");
+    expect(html).not.toMatch(/<input/);
+    expect(html).toMatch(new RegExp(`<button[^>]*id="code-right-restrict"[^>]*>(?:(?!</button>)[\\s\\S])*${RESTRICT_LABEL}`));
+    const restrict = html.match(/<button[^>]*id="code-right-restrict"[^>]*>/)?.[0] ?? "";
+    expect(restrict).toMatch(/max-sm:min-h-11/);
+    expect(restrict).toMatch(/pointer-coarse:min-h-11/);
+    expect(view({ busy: true, load: asLoad({ ...SETTING, restricted: false }) }))
+      .toMatch(/<button[^>]*id="code-right-restrict"[^>]*disabled=""|<button[^>]*disabled=""[^>]*id="code-right-restrict"/);
+    expect(html).not.toContain(OPEN_AGAIN_LABEL);
+    // The pause switch stays.
+    expect(html).toContain("Pause code for everyone");
+  });
+  it("in the open state, says that a kept list counts again later", () => {
+    const html = view({ load: asLoad({ ...SETTING, restricted: false }) });
+    expect(html).toContain("The list of 2 named people and groups is kept.");
+    expect(html).not.toContain('aria-label="Remove ada@x.io"');
+  });
+  it("draws the list, the picker and Allow everyone again for restricted true", () => {
+    const html = view({ load: asLoad({ ...SETTING, restricted: true }) });
+    expect(html).toContain(INTRO_LIST);
+    expect(html).toContain("Code is on for the people below.");
+    expect(html).toContain('aria-label="Remove ada@x.io"');
+    expect(html).toMatch(/<input[^>]*role="combobox"/);
+    expect(html).toMatch(new RegExp(`<button[^>]*max-sm:min-h-11[^>]*>(?:(?!</button>)[\\s\\S])*${OPEN_AGAIN_LABEL}`));
+    expect(html).not.toContain(OPEN_LABEL);
+  });
+  it("a restricted empty list says that nobody can write code", () => {
+    const html = view({ load: asLoad({ ...SETTING, writers: [], restricted: true }) });
+    expect(html).toContain(EMPTY_RESTRICTED);
+    expect(html).toContain("Code is off for every member, because the list is empty.");
+    expect(html).toContain(OPEN_AGAIN_LABEL);
+    expect(html).toMatch(/<input[^>]*role="combobox"/);
+  });
+  it("in a paused open org, the switch line names the pause and Resume stays", () => {
+    const html = view({ load: asLoad({ ...SETTING, restricted: false, paused: true, paused_at: "2026-12-01T10:00:00+00:00", paused_by: "boss@x.io" }) });
+    expect(html).toMatch(/Code is paused since/);
+    expect(html).toContain("Resume code");
+    expect(html).toContain(OPEN_LABEL);
   });
   it("draws the words under the add field and links them to it", () => {
     const html = view({ fieldError: "That writer is on the list already." });
@@ -291,8 +321,6 @@ function commit(): Props {
 beforeEach(() => {
   stubServer();
   focused = [];
-  shown.length = 0;
-  recorded.length = 0;
   vi.stubGlobal("document", { getElementById: (id: string) => ({ focus: () => focused.push(id) }) });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -373,7 +401,7 @@ describe("the card, with its calls", () => {
     p.onPick("new@x.io");
     p.onPick("new@x.io");
     p.onRemove("ada@x.io");
-    p.onRemoveAdmins();
+    p.onRestrict?.();
     p.onToggle();
     expect(calls).toHaveLength(2);
   });
@@ -456,51 +484,45 @@ describe("the card, with its calls", () => {
     p.onPick("new@x.io");
     expect(render().fieldError).toBeNull();
   });
-  it("a remove of the admins row sends the list with admins_default false and If-Match", async () => {
-    let p = await mount({ status: 200, body: { ...SETTING, admins_default: true } });
-    p.onRemoveAdmins();
+  it("Restrict sends the list with restricted true and If-Match, at once", async () => {
+    let p = await mount({ status: 200, body: { ...SETTING, writers: [], restricted: false } });
+    p.onRestrict?.();
     p = render();
     expect(p.busy).toBe(true);
+    expect(p.asking).toBe(false);
     expect(calls[1].init?.method).toBe("PUT");
-    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: ["ada@x.io", "group:design"], admins_default: false });
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: [], restricted: true });
     expect((calls[1].init?.headers as Record<string, string>)["If-Match"]).toBe(SETTING.updated_at);
-    pending.shift()!.resolve(200, { ...SETTING, admins_default: false, changed: true });
+    pending.shift()!.resolve(200, { ...SETTING, writers: [], restricted: true, changed: true });
     await tick();
     p = render();
-    expect(p.load.kind === "ready" && p.load.setting.admins_default).toBe(false);
+    expect(p.load.kind === "ready" && p.load.setting.restricted).toBe(true);
   });
-  it("a remove of the admins row offers Undo, and Undo puts it back with the newest If-Match", async () => {
-    let p = await mount({ status: 200, body: { ...SETTING, admins_default: true } });
-    p.onRemoveAdmins();
-    pending.shift()!.resolve(200, { ...SETTING, admins_default: false, updated_at: "2026-12-01T15:00:00+00:00", changed: true });
+  it("Allow everyone asks first, and sends nothing until the admin says yes", async () => {
+    let p = await mount({ status: 200, body: { ...SETTING, restricted: true } });
+    p.onOpenAll?.();
+    p = render();
+    expect(p.asking).toBe(true);
+    expect(calls).toHaveLength(1);
+    p.onCancelOpen?.();
+    p = render();
+    expect(p.asking).toBe(false);
+    expect(calls).toHaveLength(1);
+    p.onOpenAll?.();
+    p = render();
+    p.onConfirmOpen?.();
+    p = render();
+    expect(p.asking).toBe(false);
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: ["ada@x.io", "group:design"], restricted: false });
+    pending.shift()!.resolve(200, { ...SETTING, restricted: false, changed: true });
     await tick();
     p = render();
-    expect(shown).toHaveLength(1);
-    expect(shown[0].title).toBe(ADMINS_REMOVED);
-    expect(shown[0].action?.label).toBe("Undo");
-    expect(recorded.map((e) => e.label)).toEqual(["removed Admins (default)"]);
-    shown[0].action!.onClick();
-    await tick();
-    expect(calls).toHaveLength(3);
-    expect(JSON.parse(String(calls[2].init?.body))).toEqual({ writers: ["ada@x.io", "group:design"], admins_default: true });
-    expect((calls[2].init?.headers as Record<string, string>)["If-Match"]).toBe("2026-12-01T15:00:00+00:00");
-    pending.shift()!.resolve(200, { ...SETTING, admins_default: true, changed: true });
-    await tick();
-    p = render();
-    expect(p.load.kind === "ready" && p.load.setting.admins_default).toBe(true);
+    expect(p.load.kind === "ready" && p.load.setting.restricted).toBe(false);
   });
-  it("a failed remove offers no Undo", async () => {
-    const p = await mount({ status: 200, body: { ...SETTING, admins_default: true } });
-    p.onRemoveAdmins();
-    pending.shift()!.resolve(503, {});
-    await tick();
-    expect(shown).toEqual([]);
-    expect(recorded).toEqual([]);
-  });
-  it("the button of a removed row puts it back", async () => {
-    const p = await mount({ status: 200, body: { ...SETTING, admins_default: false } });
-    p.onRestoreAdmins();
-    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: ["ada@x.io", "group:design"], admins_default: true });
+  it("an add in a restricted org sends no restricted key, so the server keeps it", async () => {
+    const p = await mount({ status: 200, body: { ...SETTING, restricted: true } });
+    p.onPick("new@x.io");
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: ["ada@x.io", "group:design", "new@x.io"] });
   });
   it("a failed read of the directory keeps the typed row and says the search failed", async () => {
     let p = await mount({ status: 200, body: SETTING });
@@ -598,10 +620,15 @@ describe("the focus comes back", () => {
     expect(focused).toEqual([FIELD]);
     expect(p.fieldError).toBe("No.");
   });
-  it("after a remove of the admins row, to the field", async () => {
-    await act((x) => x.onRemoveAdmins(), 200, { ...SETTING, admins_default: false, changed: true },
-      { ...SETTING, admins_default: true });
+  it("after Restrict, to the field", async () => {
+    await act((x) => x.onRestrict?.(), 200, { ...SETTING, restricted: true, changed: true },
+      { ...SETTING, restricted: false });
     expect(focused).toEqual([FIELD]);
+  });
+  it("after Allow everyone, to Restrict to named people", async () => {
+    await act((x) => { x.onOpenAll?.(); render().onConfirmOpen?.(); }, 200,
+      { ...SETTING, restricted: false, changed: true }, { ...SETTING, restricted: true });
+    expect(focused).toEqual(["code-right-restrict"]);
   });
   it("after a bad writer that never left the page, to the field", async () => {
     const p = await mount({ status: 200, body: SETTING });
@@ -682,9 +709,8 @@ describe("the sources", () => {
     expect(card).toContain('@/components/ui/SearchPicker');
     // The focus that comes back after a save never opens the list by itself.
     expect(card).toContain("openOnFocus={false}");
-    // Undo goes through the one stack and the one toast.
-    expect(card).toContain('@/components/UndoProvider');
-    expect(card).toContain('@/components/ui/Toast');
+    // Opening code to everyone asks in the one dialog (D258).
+    expect(card).toContain('@/components/ui/ConfirmDialog');
     expect(card).toContain("fetchDirectory");
     expect(card).not.toMatch(/<button\b/);
     expect(card).not.toMatch(/<input\b/);

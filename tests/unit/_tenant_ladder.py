@@ -246,18 +246,20 @@ def keep_function_bodies(engine, path):
                 cur.execute(definition)
 
 
-_CONCURRENTLY = re.compile(r"(?i)\b(CREATE\s+(?:UNIQUE\s+)?INDEX)\s+CONCURRENTLY\b")
+_CONCURRENTLY = re.compile(
+    r"(?i)\b(CREATE\s+(?:UNIQUE\s+)?INDEX|DROP\s+INDEX)\s+CONCURRENTLY\b")
 
 
 def _without_concurrently(sql: str) -> str:
-    """Drop ``CONCURRENTLY`` from a ``CREATE INDEX``.
+    """Drop ``CONCURRENTLY`` from a ``CREATE INDEX`` or a ``DROP INDEX``.
 
-    ``CREATE INDEX CONCURRENTLY`` cannot run inside a transaction block, and
+    Neither form with ``CONCURRENTLY`` can run inside a transaction block, and
     each caller of :func:`apply_ladder` holds one (``engine.begin()``). The
     real runner (``scripts/apply_migrations.sh``) pipes a file to psql with no
     single transaction, so it keeps the keyword. A scratch database has no
     concurrent writer, so a plain ``CREATE INDEX`` builds the same index here
-    (migration 433, WS-STU C2c).
+    (migration 433, WS-STU C2c). A plain ``DROP INDEX`` drops the same index
+    (``email_messages_drop_fts_gin``, FS-4, task 5831).
     """
     return _CONCURRENTLY.sub(r"\1", sql)
 

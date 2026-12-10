@@ -18,7 +18,8 @@ pipeline:
    open lead that matches the person is named in the task body.
 3. A duplicate (B7). For a matched contact, each deal linked to it that a
    form made within the duplicate window goes to ``recent("deal", id)``. A
-   hit is ``duplicate``, and nothing is written.
+   hit is ``duplicate``, and nothing is written. The window counts from
+   ``ctx.window_since`` when a retry sets it (UX-1b), else from now.
 4. The company (B6). The text of ``company.name`` finds the company with the
    same ``lower(btrim(name))``, oldest first, under an advisory lock on the
    org plus that name. With none, a new company. With no company text, the
@@ -49,6 +50,11 @@ the deal with every answer in ``description``, and the task, with no company
 and no custom values. The outcome is ``needs_fix``. If that fails too, the
 error goes up, and the pipeline stores the submission as ``failed``.
 
+**The twin of a minimal write** (task 5569, ``form_lead.minimal_twin``).
+Before the contact match of the minimal write, a deal that a form made in the
+window, that the same answers reached from this form, gives ``duplicate``.
+Nothing is written. A failed check never stops the minimal write.
+
 Each write goes through ``core.insert_row`` (the Mirror guard of the bound
 org). Each statement runs in the session of the pipeline, which the door bound
 to the org of the token row (R5). ``create_record`` is not used: it opens its
@@ -78,6 +84,7 @@ from gateway.routes.crm.form_lead import (
     DESCRIPTION_MAX,
     add_activity,
     lock_key,
+    minimal_twin,
     phone_key,
     task_subject,
     today_utc,
@@ -121,9 +128,19 @@ _LEAD_BY_PHONE_SQL = (
 _LINKED_DEALS_SQL = (
     "SELECT d.id FROM crm_deals d JOIN crm_deal_contacts dc ON dc.deal_id = d.id "
     "WHERE dc.contact_id = CAST(:c AS uuid) AND d.source = 'form' "
-    f"AND d.created_at > now() - interval '{DUPLICATE_MINUTES} minutes' "
+    "AND d.created_at > COALESCE(CAST(:since AS timestamptz), now()) "
+    f"- interval '{DUPLICATE_MINUTES} minutes' "
     "ORDER BY d.created_at DESC, d.id DESC LIMIT 50"
 )
+#: The deal of a twin that still counts in a minimal write: a form deal of
+#: the age that :data:`_LINKED_DEALS_SQL` reads.
+_TWIN_SQL: dict[str, str] = {
+    "deal": (
+        "SELECT 1 FROM crm_deals WHERE id = CAST(:r AS uuid) AND source = 'form' "
+        "AND created_at > COALESCE(CAST(:since AS timestamptz), now()) "
+        f"- interval '{DUPLICATE_MINUTES} minutes'"
+    ),
+}
 _COMPANY_SQL = (
     "SELECT id FROM crm_companies WHERE lower(btrim(name)) = :n "
     "ORDER BY created_at, id LIMIT 1"
@@ -335,7 +352,8 @@ async def _lock_person(ctx: SubmitContext, contact: dict[str, Any]) -> tuple[str
 async def _duplicate(ctx: SubmitContext, contact_id: str) -> str | None:
     """The id of a deal of the contact that the same answers reached from
     this form within the window, or None (B7)."""
-    rows = (await ctx.db.execute(text(_LINKED_DEALS_SQL), {"c": contact_id})).fetchall()
+    rows = (await ctx.db.execute(text(_LINKED_DEALS_SQL), {
+        "c": contact_id, "since": ctx.window_since})).fetchall()
     for row in rows:
         if await ctx.recent("deal", str(row.id)):
             return str(row.id)
@@ -374,10 +392,15 @@ async def _full(ctx: SubmitContext) -> Made:
 
 async def _minimal(ctx: SubmitContext) -> Made:
     """The contact, a deal with every answer in ``description``, and its task.
-    No company and no custom value. The outcome is ``needs_fix`` (B10)."""
+    No company and no custom value. The outcome is ``needs_fix`` (B10). A twin
+    of the post gives ``duplicate`` instead, before the contact match."""
     contact, _, deal, _ = _split(dict(ctx.values))
     keep = {k: v for k, v in contact.items()
             if k in ("first_name", "last_name", "email", "phone", "mobile") and isinstance(v, str)}
+    if keep.get("email") or phone_key(keep.get("phone") or keep.get("mobile")):
+        twin = await minimal_twin(ctx, _TWIN_SQL, since=ctx.window_since)
+        if twin is not None:
+            return twin
     email, phone = await _lock_person(ctx, keep)
     match = await find_contact(ctx.db, email, phone)
     owner = await ctx.owner(True)

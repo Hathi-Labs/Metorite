@@ -21,7 +21,8 @@ export type GuideAnchorId =
   | "home.app-list"
   | "home.ask"
   | "home.my-day"
-  | "home.account-menu";
+  | "home.account-menu"
+  | "integrations.add";
 
 export const GENERATED_ANCHORS: readonly GuideAnchor[] = [
   {
@@ -95,5 +96,11 @@ export const GENERATED_ANCHORS: readonly GuideAnchor[] = [
     label: "Account menu",
     route: "/",
     does: "Opens the member's account menu from the foot of the sidebar.",
+  },
+  {
+    id: "integrations.add",
+    label: "Add button",
+    route: "/integrations",
+    does: "Opens the Add menu. The menu holds Connect Tally and Connect Business Central.",
   },
 ];

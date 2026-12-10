@@ -43,6 +43,7 @@ skips, and a skip is not a pass. Run::
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from typing import Any
 
@@ -162,7 +163,7 @@ async def _run(r, tid: str, org: str, *, member: str = _ALICE, live: str | None 
                **call: Any) -> dict[str, Any]:
     """One chat run on *tid* that calls the stand-in tool once. With *live*,
     the member answers the card at once, so it never parks."""
-    r.store[f"cc:runactor:{tid}"] = member
+    r.store[f"cc:{org}:runactor:{tid}"] = member
     out: dict[str, Any] = {}
     seen = len(_cards(r, tid))
 
@@ -222,9 +223,14 @@ async def _answer(tid: str, rid: str, member: str, org: str, *, answer: str = "A
 
 
 def _cards(r, tid: str) -> list[dict[str, Any]]:
-    from tests.unit.test_pending_ask_flow import _events
-
-    return [e["value"] for e in _events(r, tid) if e.get("name") == "confirmation_requested"]
+    """The cards in the run stream of *tid*. Since MT-1e slice 2b-2b (task
+    4923) the stream is ``cc:<org>:stream:<thread>``, and the org of this
+    suite comes from the catalog. Each thread id here is new, so the fake
+    holds one stream of it at most."""
+    keys = [k for k in r.store if k.startswith("cc:") and k.endswith(f":stream:{tid}")]
+    assert len(keys) <= 1, keys
+    events = [json.loads(f["event"]) for _eid, f in (r.store.get(keys[0], []) if keys else [])]
+    return [e["value"] for e in events if e.get("name") == "confirmation_requested"]
 
 
 def _row(w, org: str, rid: str) -> tuple[Any, ...]:

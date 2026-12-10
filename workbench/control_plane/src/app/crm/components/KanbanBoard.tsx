@@ -43,6 +43,7 @@ import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonBoard } from "@/components/ui/Skeleton";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { accentForHue } from "@/lib/statusAccent";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import type { MetaChip } from "@/lib/taskCard";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -344,6 +345,7 @@ export default function KanbanBoard({
         totals={<LaneTotals lane={lane} isDeals={isDeals} />}
         footer={moreButton(lane)}
         {...dropProps(lane.status)}
+        {...(DESIGN_REFRESH ? { "data-rf-crm-lane": "" } : {})}
       >
         {cardsOf(lane)}
       </BoardColumn>
@@ -363,6 +365,7 @@ export default function KanbanBoard({
         icon: "Archive",
       }}
       fullWidth={phone}
+      {...(DESIGN_REFRESH ? { "data-rf-crm-lane": "" } : {})}
     >
       {closed.map((lane) => {
         const { status } = lane;
@@ -447,7 +450,7 @@ export default function KanbanBoard({
             onChange={setPhonePick}
           />
         </div>
-        <Board data-guide="crm.pipeline" className="flex-1">
+        <Board data-guide="crm.pipeline" className="flex-1" {...(DESIGN_REFRESH ? { "data-rf-crm-board": "" } : {})}>
           {shown === CLOSED_CHOICE
             ? closedLane()
             : shownIndex >= 0
@@ -461,7 +464,7 @@ export default function KanbanBoard({
   return (
     <>
       {emptyLine}
-      <Board data-guide="crm.pipeline" className="flex-1">
+      <Board data-guide="crm.pipeline" className="flex-1" {...(DESIGN_REFRESH ? { "data-rf-crm-board": "" } : {})}>
         {open.map(openLane)}
         {closed.length > 0 ? closedLane() : null}
       </Board>

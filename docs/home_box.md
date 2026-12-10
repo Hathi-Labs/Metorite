@@ -12,6 +12,10 @@ This page is the worked case for one machine. `docs/dev_capacity.md` holds
 the method for any machine: how to size the work, and how to add or retire a
 machine.
 
+To build and see a feature on a dev stack with a real model, read
+`docs/local_first.md`. It holds `dev_up.sh --model --profile`, the proof robot
+and the loop for a new developer.
+
 ---
 
 ## 1. What the box is

@@ -104,6 +104,7 @@ declare -A var=(
   [API_URL]="https://api.$base"
   [OPERATOR_URL]="https://operator.$base"
   [MCP_URL]="https://mcp.$base"
+  [FORMS_URL]="https://forms.$base"
   [SQL_HOST]="$sql_ip"
   [SQL_SSLMODE]="$sslmode"
   [SQL_OWNER]="$AROH_SQL_OWNER"

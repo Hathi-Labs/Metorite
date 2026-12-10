@@ -305,6 +305,11 @@ Rules that make it work:
   slack to its demo. Rung 0 (a leak, data loss, a broken live feature) goes
   before all rungs. Every plan you make, on the board or for a spec, follows
   `orchestration_playbook.md` §6d.
+- **⚠️ KEEP THE INTENT** *(owner directive, 2026-12-10, D265)*. A feature has
+  one committed intent page, and each of its tasks starts with a **Why** line
+  that links it. A rung closes only after a walk on production with real data.
+  Each thing that ships dark gets a dated flip task. State lives only on the
+  board. `orchestration_playbook.md` §6d "Keep the intent" owns it. Advisory.
 - **The verifier is never the implementer**, and re-derives facts from the code
   instead of trusting the write-up.
 - **Route each dispatch to the model that fits the job.** Owner decision D218,
@@ -453,6 +458,8 @@ Rules that make it work:
 - **Run the whole app before you push:** `bash scripts/dev_up.sh` in your
   worktree. It prints the URL, with two seeded tenants and outbound off. Look
   at your change there first. `engineering_practice.md` §1.2 owns it.
+  **For a real model, a feature profile and the proof robot, read
+  `docs/local_first.md`.** It is also the first page for a new developer.
 - `.claude/` (agents, commands, hooks, settings) is **tracked**, so every
   checkout inherits the same review loop and the same refusals (D29).
   Local-only and derived paths stay ignored. The CodeGraph index is rebuilt,

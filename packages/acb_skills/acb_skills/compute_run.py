@@ -51,6 +51,7 @@ import weakref
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.studio_runtime import SANDBOX_MODULES
 
 from acb_skills import tool_result_spill as _spill
 from acb_skills.tool_result_spill import TTL_S as _SPILL_TTL_S
@@ -121,13 +122,19 @@ STOPPED = (
 
 #: Task 5530 (``agent_sandbox.md`` §12.4 decision 12): the fixed line of a run
 #: that failed for a missing package. It goes OUTSIDE the frame, so the model
-#: reads it as an instruction of the platform. It names only ``find_tools``,
-#: and only when the run holds it.
+#: reads it as an instruction of the platform. Task 5546: it sends the model to
+#: ``build_tool`` only when the run holds it, through the gap id of
+#: ``find_tools``. The query holds the module name only. A query of plain
+#: words ranks loosely related tools, and then no gap id comes
+#: (``tool_gap_path``: the ``compute`` reason acts after an empty rank).
 MISSING_PACKAGE = (
     "The code needs a Python package that this run does not have. Do not call "
-    "compute_run again for it, and do not give up. If find_tools is in your "
-    "tools, call it once with a short query that says what the work must do. "
-    "A new tool can install the package after the member approves it."
+    "compute_run again for it, do not give up, and do not hand-write a "
+    "replacement. If build_tool is in your tools, call find_tools with a query "
+    "of only the missing module name. When the answer gives a gap_id, call "
+    "build_tool with that gap_id and pypi true. The member approves one card. "
+    "With no build_tool or no gap_id, tell the member in plain words which "
+    "package is missing, and give one next step."
 )
 #: Only a module that is not there. An ``ImportError`` of a name inside a
 #: module that is there ("cannot import name") is a bug of the code.
@@ -428,13 +435,14 @@ async def compute_run(
     A tool result that ends with a line "[tr_xxxxxxxx usable as input of
     compute_run]" is stored. Pass its ref in inputs. The code reads each one
     as the text file inputs/tr_xxxxxxxx.txt, in the working dir. Write each
-    result file (csv, png, json, txt) into the folder out/, for example
+    result file (csv, png, json, txt, xlsx) into the folder out/, for example
     out/result.csv or out/chart.png, and the chat shows it as a card. A file
     outside out/ is lost. Print the answer to stdout. The run has no network, no
-    secret, no access to Metorite and no saved state. It has only the Python
-    packages of its image. When the work needs another package, do not give
-    up: a new tool can install it. It ends when the code ends or after
-    timeout_s.
+    secret, no access to Metorite and no saved state. Beside the standard
+    library it has only these modules: @MODULES@.
+    For code that needs another package, do not give up and do not hand-write
+    a replacement. Run the code that imports it, and follow the next field of
+    the answer. The run ends when the code ends or after timeout_s.
 
     Args:
         code: The Python source, at most 20 KB. It runs as main.py.
@@ -551,7 +559,9 @@ compute_run.__doc__ = (
     .replace("@REFS@", str(_ref_bound()))
     .replace("@KEPT@", str(_spill.MAX_OWNER_ENTRIES))
     .replace("@CHARS@", f"{_spill.MAX_OWNER_CHARS:,}")
-    .replace("@MB@", str(MAX_INPUT_BYTES // (1024 * 1024))))
+    .replace("@MB@", str(MAX_INPUT_BYTES // (1024 * 1024)))
+    # Task 5546: the one map of the image, so a new package changes this text.
+    .replace("@MODULES@", ", ".join(sorted(SANDBOX_MODULES.values(), key=str.lower))))
 compute_run.__tool_risk__ = _risk()  # type: ignore[attr-defined]
 
 TOOLS = (compute_run,)

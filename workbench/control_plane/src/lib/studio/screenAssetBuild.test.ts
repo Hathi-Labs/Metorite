@@ -39,7 +39,7 @@ afterEach(() => {
 
 /** A build in memory, so a test does not wait the 28 s of the real one. */
 const fakeBuild = async () => ({
-  runtime: { js: "window.__ccScreen = {};\n", css: ".cc{}\n", version: "test-1" },
+  runtime: { js: "window.__ccScreen = {};\n", css: ".cc{}\n", mainCss: ".main{}\n", version: "test-1" },
   worker: "self.onmessage = () => {};\n",
 });
 
@@ -109,10 +109,12 @@ describe("the asset swap", () => {
     const wasm = path.join(parent, "fake.wasm");
     writeFileSync(wasm, Buffer.from([0, 97, 115, 109]));
     const manifest = await main(["--if-flag"], { [FLAG]: "1" }, { out, loadEnv: false, build: fakeBuild, wasm });
-    expect(readdirSync(out).sort()).toEqual(["compile-worker.js", "esbuild.wasm", "fixture.json", "kit.css", "manifest.json", "runtime.js"]);
+    expect(readdirSync(out).sort()).toEqual(["compile-worker.js", "esbuild.wasm", "fixture.json", "kit-classes.json", "kit-main.css", "kit.css", "manifest.json", "runtime.js", "screen-tailwind.css", "screen-tailwind.js", "vendor"]);
     const onDisk = JSON.parse(readFileSync(path.join(out, "manifest.json"), "utf8"));
     expect(onDisk).toEqual(manifest);
-    expect(onDisk).toMatchObject({ version: "test-1", runtime: "runtime.js", css: "kit.css" });
+    // STU-LAND review P0b of PR 4156: main's sheet, for an org off the code-first fact.
+    expect(onDisk).toMatchObject({ version: "test-1", runtime: "runtime.js", css: "kit.css", mainCss: "kit-main.css" });
+    expect(readFileSync(path.join(out, "kit-main.css"), "utf8")).toBe(".main{}\n");
     expect(onDisk.sizes["esbuild.wasm"].bytes).toBe(4);
     expect(readdirSync(parent).sort()).toEqual(["fake.wasm", "screen"]);
   });

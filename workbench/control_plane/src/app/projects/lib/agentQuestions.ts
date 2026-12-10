@@ -37,7 +37,11 @@ export const QUESTIONS_LIMIT = 200;
 
 export type QuestionScope = "mine" | "everyone";
 export type QuestionSort = "oldest" | "newest";
-export type QuestionWhy = "asked_you" | "created" | "assigned" | "my_agent";
+/**
+ * SW-121e. `stand_in`: the reader answers for the addressee, who chose them
+ * (`agent_coordination.md` §5.13.8, Q24d). An older gateway never sends it.
+ */
+export type QuestionWhy = "asked_you" | "stand_in" | "created" | "assigned" | "my_agent";
 export type QuestionKind = "question" | "archive_request";
 
 /** A step of the project path, from the root to the leaf. */
@@ -103,7 +107,7 @@ export interface QuestionsPage {
   capped: boolean;
 }
 
-const WHY_VALUES: readonly string[] = ["asked_you", "created", "assigned", "my_agent"];
+const WHY_VALUES: readonly string[] = ["asked_you", "stand_in", "created", "assigned", "my_agent"];
 
 function isRow(value: unknown): value is QuestionRow {
   const row = value as Partial<QuestionRow> | null;
@@ -225,13 +229,23 @@ export function badgeCount(page: Pick<QuestionsPage, "counts"> | null | undefine
 /** Why the reader sees a row. A reader with two reasons sees the first the server sent. */
 export const WHY_TAG: Readonly<Record<QuestionWhy, string>> = {
   asked_you: "The agent asked you",
+  stand_in: "You answer for",
   created: "You created this task",
   assigned: "Assigned to you",
   my_agent: "Your agent asked",
 };
 
-export function whyTag(why: QuestionWhy | null | undefined): string | null {
-  return why ? WHY_TAG[why] : null;
+/**
+ * The tag of a row. SW-121e: a stand-in reads "You answer for <name>", with
+ * the name of the addressee. With no name, the tag says "a member".
+ */
+export function whyTag(
+  why: QuestionWhy | null | undefined,
+  addressee?: RowPerson | null,
+): string | null {
+  if (!why) return null;
+  if (why === "stand_in") return `${WHY_TAG.stand_in} ${addressee?.name || NO_NAME}`;
+  return WHY_TAG[why];
 }
 
 /** Task 3911. The word for a person whose name the directory does not hold. */

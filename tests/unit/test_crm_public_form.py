@@ -32,6 +32,9 @@ What it pins:
   nothing, the unique index backstop that is never a 503, no key in a log
   line, and the page script that makes one key and sends it again after a
   network failure (run in node).
+* UX-1b (task 5557): with ``JOB_QUEUE`` off, a failed write stays ``failed``
+  and the door runs no retry SQL. With it on, the job payload is the id only,
+  and a failed enqueue keeps ``failed``.
 """
 
 from __future__ import annotations
@@ -969,6 +972,17 @@ def test_no_form_module_names_a_cookie_or_the_product() -> None:
             assert word not in src.replace("metorite:crm-form-ft", ""), (name, word)
 
 
+def test_the_door_has_no_test_mode() -> None:
+    """CRM-M10-UX-4 (task 5014), criterion 11. The door is anonymous, so a test
+    key at the door is a key that any outsider can send. The door reads none,
+    and a post that sends one is a normal post (``test_crm_public_form_r8.py``
+    and ``test_crm_form_test_r8.py`` hold the rows). The member route
+    ``POST /crm/forms/{id}/test`` is the one test. Mutation: read a test key
+    in ``public_form.py`` -> red."""
+    src = (_ROOT / "apps/services/gateway/gateway/routes/crm/public_form.py").read_text(encoding="utf-8")
+    assert "is_test" not in src and "\"test\"" not in src
+
+
 def test_no_request_value_names_the_org() -> None:
     """R5: the surface takes the org from the door row only."""
     src = (_ROOT / "apps/services/gateway/gateway/routes/crm/public_form.py").read_text(encoding="utf-8")
@@ -1077,3 +1091,65 @@ def asyncio_run(coro: Any) -> Any:
     import asyncio
 
     return asyncio.run(coro)
+
+
+# ── UX-1b (task 5557): the retry is dark while the job queue is off ─────────
+
+
+class _RecordingDb:
+    """A session that records each statement. Any statement raises when
+    *fail* is set, as a broken savepoint would."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.sql: list[str] = []
+        self.fail = fail
+
+    @asynccontextmanager
+    async def begin_nested(self) -> Any:
+        yield self
+
+    async def execute(self, statement: Any, params: Any = None) -> Any:
+        self.sql.append(str(statement))
+        if self.fail:
+            raise RuntimeError("the savepoint broke")
+        return SimpleNamespace(scalar_one_or_none=lambda: "job-1")
+
+
+def test_with_the_queue_off_a_failed_write_stays_failed_and_runs_no_sql(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "job_queue", False, raising=False)
+    db = _RecordingDb()
+    got = asyncio_run(public_form._queue_retry(db, ORG, str(uuid.uuid4()), "f"))
+    assert (got, db.sql) == ("failed", [])
+
+
+def test_with_the_queue_on_a_failed_enqueue_keeps_failed(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "job_queue", True, raising=False)
+    db = _RecordingDb(fail=True)
+    got = asyncio_run(public_form._queue_retry(db, ORG, str(uuid.uuid4()), "f"))
+    assert got == "failed" and db.sql, "it tried, failed and kept `failed`"
+
+
+def test_with_the_queue_on_the_row_is_retrying_and_the_payload_is_the_id(monkeypatch) -> None:
+    from gateway.jobs import queue
+
+    monkeypatch.setattr(get_settings(), "job_queue", True, raising=False)
+    seen: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+
+    async def enqueue(db: Any, kind: str, payload: dict[str, Any], **kw: Any) -> Any:
+        seen.append((kind, payload, kw))
+        return queue.Enqueued("job-1", True)
+
+    monkeypatch.setattr(queue, "enqueue", enqueue)
+    db = _RecordingDb()
+    sid = str(uuid.uuid4())
+    assert asyncio_run(public_form._queue_retry(db, ORG, sid, "f")) == "retrying"
+    ((kind, payload, kw),) = seen
+    assert (kind, payload) == ("crm.form_retry", {"submission_id": sid})
+    assert (kw["dedupe_key"], kw["max_attempts"]) == (f"form_retry:{sid}", 5)
+    assert any("outcome = 'retrying'" in s for s in db.sql)
+
+
+def test_the_stored_outcomes_are_the_create_outcomes_and_retrying() -> None:
+    assert (*form_targets.OUTCOMES, "retrying") == public_form.SUBMISSION_OUTCOMES
+    assert "retrying" not in form_targets.OUTCOMES, "a create never answers retrying"
+    assert timedelta(seconds=forms.RETRY_STUCK_SECONDS) == public_form.RETRY_STUCK

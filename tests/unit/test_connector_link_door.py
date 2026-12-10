@@ -181,9 +181,10 @@ class FakeRedis:
         self._check("delete")
         gone = 0
         for key in keys:
-            gone += int(self._live(key))
+            gone += int(self._live(key) or key in self.hashes)
             self.strings.pop(key, None)
             self.expiry.pop(key, None)
+            self.hashes.pop(key, None)
         return gone
 
     async def eval(self, script: str, numkeys: int, *args: Any) -> Any:
@@ -229,9 +230,14 @@ class Store:
         self.touched.append(credential_id)
         return True
 
-    async def revoke(self, raw: object, *, reason: str) -> bool:
+    async def revoke(self, raw: object, *, reason: str) -> pairing.RevokedLink | None:
         self.revoked.append((str(raw), reason))
-        return self.creds.pop(str(raw), None) is not None
+        cred = self.creds.pop(str(raw), None)
+        if cred is None:
+            return None
+        return pairing.RevokedLink(credential_id=cred.credential_id,
+                                   organization_id=cred.organization_id,
+                                   connection_id=cred.connection_id)
 
 
 @pytest.fixture
@@ -246,7 +252,7 @@ def store(monkeypatch) -> Store:
     s = Store()
     monkeypatch.setattr(pairing, "lookup_link_credential", s.lookup)
     monkeypatch.setattr(pairing, "touch_link_credential", s.touch)
-    monkeypatch.setattr(pairing, "revoke_link_credential", s.revoke)
+    monkeypatch.setattr(pairing, "revoke_link", s.revoke)
     return s
 
 
@@ -737,9 +743,50 @@ async def test_the_revoke_answers_503_for_an_outage(monkeypatch, door):
     async def _boom(*_a: Any, **_k: Any) -> bool:
         raise ConnectionRefusedError("database down")
 
-    monkeypatch.setattr(pairing, "revoke_link_credential", _boom)
+    monkeypatch.setattr(pairing, "revoke_link", _boom)
     res = await _call("/connectors/link/revoke")
     assert res.status_code == 503
+
+
+async def _note(org: str, conn: str) -> None:
+    await link.note_health(org, conn, link.PollFields(tally="up", version="0.1.0", copy_at=None))
+
+
+async def test_the_revoke_deletes_the_health_key_of_its_connection_only(door, redis, store):
+    """LNK-4b part a (§3.8.12 row (j)): the health key of the connection of
+    the revoked credential goes. Another connection of the same org, and the
+    same connection id under another org, keep their keys."""
+    await _note(ORG, CONN)
+    await _note(ORG, OTHER_CONN)
+    await _note(OTHER_ORG, CONN)
+    await _note(OTHER_ORG, FOREIGN_CONN)
+    res = await _call("/connectors/link/revoke")
+    assert res.status_code == 200 and res.json() == {}
+    assert f"cc:{ORG}:lnk:h:{CONN}" not in redis.hashes
+    assert await link.read_health(ORG, CONN) is None
+    for org, conn in ((ORG, OTHER_CONN), (OTHER_ORG, CONN), (OTHER_ORG, FOREIGN_CONN)):
+        assert f"cc:{org}:lnk:h:{conn}" in redis.hashes
+        assert await link.read_health(org, conn) is not None
+
+
+async def test_the_revoke_of_an_unknown_credential_makes_no_redis_call(door, redis, store):
+    res = await _call("/connectors/link/revoke", cred="mlc_" + "Q" * 43)
+    assert res.status_code == 200 and res.json() == {}
+    assert redis.calls == {}
+
+
+async def test_a_redis_fault_on_the_health_delete_still_answers_200(door, redis, store):
+    """Postgres ended the credential already, so a Redis fault only logs the
+    class of the error, and the program still deletes its credential."""
+    await _note(ORG, CONN)
+    redis.fail_cmds.add("delete")
+    with structlog.testing.capture_logs() as logs:
+        res = await _call("/connectors/link/revoke")
+    assert res.status_code == 200 and res.json() == {}
+    assert store.revoked == [(CRED, pairing.REVOKE_PROGRAM)]
+    [line] = [x for x in logs if x["event"] == "connector_link.health_drop_failed"]
+    assert line["error"] == "ConnectionError" and line["connection"] == CONN
+    assert "redis down" not in json.dumps(logs, default=str)
 
 
 # ── No tenant text out, no secret in a log ──────────────────────────────────
@@ -1179,7 +1226,8 @@ async def test_a_read_fault_logs_once_for_each_hold(door, redis):
 #: The Redis acts of the door. Each one runs its commands under
 #: ``door_slots``. The gateway acts take the gateway slots instead
 #: (``link_transport.redis_slots``, fenced in ``test_connector_link_transport.py``).
-_DOOR_ACTS = frozenset({"look", "claim", "answer", "note_health", "first_use_this_hour"})
+_DOOR_ACTS = frozenset({"look", "claim", "answer", "note_health", "drop_health",
+                        "first_use_this_hour"})
 _GATEWAY_ACTS = frozenset({"enqueue", "take_reply", "read_health", "forget"})
 
 
@@ -1326,6 +1374,7 @@ async def test_a_door_act_waits_for_a_full_slot_and_then_runs(act, redis):
         "claim": lambda: link.claim(ORG, CONN, entries),
         "answer": lambda: link.answer(ORG, CONN, rid, link.Reply(200, {}, "{}")),
         "note_health": lambda: link.note_health(ORG, CONN, fields),
+        "drop_health": lambda: link.drop_health(ORG, CONN),
         "first_use_this_hour": lambda: link.first_use_this_hour(ORG, CRED_ID),
     }[act]
     slots = link.door_slots()
@@ -1511,6 +1560,7 @@ async def test_a_9th_act_gives_up_at_the_deadline_as_a_redis_fault(act, monkeypa
         "claim": lambda: link.claim(ORG, CONN, entries),
         "answer": lambda: link.answer(ORG, CONN, rid, link.Reply(200, {}, "{}")),
         "note_health": lambda: link.note_health(ORG, CONN, fields),
+        "drop_health": lambda: link.drop_health(ORG, CONN),
         "first_use_this_hour": lambda: link.first_use_this_hour(ORG, CRED_ID),
     }[act]
     slots = link.door_slots()
@@ -1527,7 +1577,9 @@ async def test_a_9th_act_gives_up_at_the_deadline_as_a_redis_fault(act, monkeypa
                 with pytest.raises(tenant_redis.OUTAGE_ERRORS):
                     await start()
         took = time.monotonic() - started
-        assert 0.15 <= took < 5.0
+        # It waited for DOOR_SLOT_WAIT_S. The timeout above is the upper bound:
+        # a wall-clock budget here fails on a stalled runner (clock-flake fence, rule B).
+        assert took >= 0.15
         assert sum(redis.calls.values()) == sent_before  # no command went out
         assert slots._value == 0  # the 8 holders still hold, and the 9th took none
     finally:

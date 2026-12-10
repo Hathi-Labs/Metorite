@@ -9,6 +9,7 @@ import type { MachinesRead } from "../lib/useAgentMachines";
 import { machineSelection, selectionNodeId, selectionNodeIds } from "./AgentDetails";
 import { AgentLenses, type AgentLensesProps } from "./AgentLenses";
 import { afterRead } from "../lib/useAgentMachines";
+import { ACCOUNT_DOUBLE_USE_TEXT } from "../lib/agentAccounts";
 import { MachinesAside, MachinesBody } from "./MachinesPanel";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
@@ -425,5 +426,57 @@ describe("the last switch of a machine row (FLEET-9b)", () => {
     };
     expect(block("passed")).toContain("opacity-60");
     expect(block("failed")).not.toContain("opacity-60");
+  });
+});
+
+describe("the account part of the Machines panel (FLEET-11)", () => {
+  const HASH = "0123456789ab";
+  const acct = (id: string, over: Record<string, unknown> = {}) => ({
+    id, provider: "claude", plan: "Max 5x", live: true,
+    session_pct: 40, session_resets_at: "2026-11-30T15:00:00Z",
+    weekly_pct: null, weekly_resets_at: null, usage_error: null, ...over,
+  });
+  const part = (out: string, id: string) => {
+    const from = out.slice(out.indexOf(`data-machine-row="${id}"`));
+    return from.slice(0, from.indexOf("</li>"));
+  };
+  const rows = [
+    row("a", { host_label: "Alpha", room_for: 1, room_limit: "ram", accounts: [acct(HASH)] }),
+    row("b", { host_label: "Beta", room_for: 3, room_limit: "ram", accounts: [acct(HASH)] }),
+    row("c", { host_label: "Gamma", room_for: 2, room_limit: "ram", accounts: [acct("ba9876543210")] }),
+    row("d", { host_label: "Delta", accounts: null }),
+  ];
+  it("warns on both rows that share a live account and not on the others", () => {
+    const out = body(ready(rows));
+    expect(part(out, "a")).toContain("data-machine-double-use");
+    expect(part(out, "b")).toContain("data-machine-double-use");
+    expect(part(out, "c")).not.toContain("data-machine-double-use");
+    expect(part(out, "d")).not.toContain("data-machine-double-use");
+    expect(out.split(ACCOUNT_DOUBLE_USE_TEXT).length - 1).toBe(2);
+  });
+  it("shows the live account, the use, the reset time, and Not reported for a missing list or figure", () => {
+    const out = body(ready(rows));
+    expect(part(out, "c")).toContain("Claude, Max 5x, ba9876543210");
+    expect(part(out, "c")).toContain('data-machine-bar="5-hour"');
+    expect(part(out, "c")).toContain("40%");
+    expect(part(out, "c")).toContain("Resets ");
+    const weekly = part(out, "c").slice(part(out, "c").indexOf('data-machine-bar="Weekly"'));
+    expect(weekly).toContain("Not reported");
+    expect(part(out, "d")).toMatch(/data-machine-account[^>]*>[\s\S]*Not reported/);
+  });
+  it("names the box with the most room above the rows, and draws no button for it", () => {
+    const out = body(ready(rows));
+    expect(out).toContain('data-machines-advice=""');
+    expect(out).toContain("Most room: Beta, room for 3 more agents");
+    expect(out.indexOf("data-machines-advice")).toBeLessThan(out.indexOf("data-machine-row"));
+    expect(out).not.toMatch(/Start a lane|Assign/);
+  });
+  it("draws no advice when no box reports room", () => {
+    expect(body(ready([row("x", {})]))).not.toContain("data-machines-advice");
+  });
+  it("draws a hostile plan or label as escaped text", () => {
+    const out = body(ready([row("a", { host_label: "<img src=x onerror=1>", accounts: [acct(HASH, { plan: "<b>x" })] })]));
+    expect(out).not.toContain("<img src=x");
+    expect(out).toContain("&lt;img");
   });
 });

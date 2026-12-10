@@ -285,6 +285,7 @@ async def test_a_device_code_of_another_shape_is_expired_with_no_read(bad: Any, 
 async def test_a_credential_of_another_shape_is_refused_with_no_read(bad: Any, fake_run) -> None:
     assert await cp.lookup_link_credential(bad) is None
     assert await cp.revoke_link_credential(bad, reason=cp.REVOKE_PROGRAM) is False
+    assert await cp.revoke_link(bad, reason=cp.REVOKE_PROGRAM) is None
     assert fake_run == []
 
 
@@ -294,6 +295,141 @@ async def test_an_unknown_revoke_reason_raises_before_any_sql(fake_run) -> None:
     with pytest.raises(ValueError):
         await cp.revoke_connection_credentials(object(), ORG, str(uuid.uuid4()), reason="whim")
     assert fake_run == []
+
+
+# ── The global ceiling of starts (LNK-OPEN-ab, §3.8.12 row b) ───────────────
+
+
+class _CountSession(_Session):
+    """The fake session, with a set count of the starts of every source."""
+
+    def __init__(self, sql: list[str], every: int, params: list[dict[str, Any]]) -> None:
+        super().__init__(sql)
+        self.every = every
+        self.params = params
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
+        self.params.append(dict(params or {}))
+        if "start_window" in (params or {}):
+            self.sql.append(str(statement))
+            if "count(*)" in str(statement):
+                return _Result([], scalar=self.every)
+            return _Result([], scalar=1234)  # the retry of the ceiling
+        return await super().execute(statement, params)
+
+
+def _counted_run(monkeypatch, every: int) -> tuple[list[str], list[dict[str, Any]]]:
+    sql: list[str] = []
+    params: list[dict[str, Any]] = []
+    monkeypatch.setattr(cp, "_ceiling_alert_at", None)
+
+    async def _run(work: Any) -> Any:
+        return await work(_CountSession(sql, every, params))
+
+    monkeypatch.setattr(agent_tokens, "_run", _run)
+    return sql, params
+
+
+def test_the_alert_and_the_ceiling_are_the_owners_numbers_over_one_hour() -> None:
+    """Row b: the owner chose alert at 2000 and refuse at 20000 (task 5797,
+    answer 5211849a, 2026-12-09)."""
+    assert cp.START_ALERT == 2000 and cp.START_CEILING == 20000
+    assert cp.START_WINDOW_S == 3600
+    assert cp.START_LIMIT < cp.START_ALERT < cp.START_CEILING
+
+
+async def test_a_start_at_the_ceiling_is_refused_and_writes_no_row(keys, monkeypatch) -> None:
+    sql, params = _counted_run(monkeypatch, cp.START_CEILING + 3)
+    with structlog.testing.capture_logs() as logs, pytest.raises(cp.StartCeiling) as refused:
+        await cp.start(cp.check_start(START_BODY), "203.0.113.7")
+    assert refused.value.retry_after == 1234
+    assert [p["over"] for p in params if "over" in p] == [3]
+    assert not any("INSERT INTO connector_pairing" in s for s in sql), sql
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1 and errors[0]["refused"] is True
+    assert errors[0]["starts"] == cp.START_CEILING + 3
+
+
+async def test_the_start_that_reaches_the_alert_succeeds_with_one_error_line(keys,
+                                                                             monkeypatch) -> None:
+    _sql, params = _counted_run(monkeypatch, cp.START_ALERT - 1)
+    with structlog.testing.capture_logs() as logs:
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1 and errors[0]["log_level"] == "error"
+    assert errors[0]["starts"] == cp.START_ALERT and errors[0]["refused"] is False
+    assert not [p for p in params if "over" in p]
+
+
+@pytest.mark.parametrize("every", [cp.START_ALERT, cp.START_ALERT + 500, cp.START_CEILING - 1])
+async def test_a_start_between_the_alert_and_the_ceiling_succeeds(every: int, keys,
+                                                                  monkeypatch) -> None:
+    """Row b: the alert refuses nothing. Only the ceiling refuses."""
+    sql, _params = _counted_run(monkeypatch, every)
+    with structlog.testing.capture_logs() as logs:
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    assert any("INSERT INTO connector_pairing" in s for s in sql), sql
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert len(errors) == 1 and errors[0]["starts"] == every + 1
+
+
+async def test_a_start_below_the_alert_writes_no_error_line(keys, monkeypatch) -> None:
+    _counted_run(monkeypatch, cp.START_ALERT - 2)
+    with structlog.testing.capture_logs() as logs:
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    assert not [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+
+
+async def test_the_global_lock_comes_after_the_lock_of_the_source(keys, monkeypatch) -> None:
+    """One lock order for every start, so two starts never deadlock."""
+    _, params = _counted_run(monkeypatch, 0)
+    await cp.start(cp.check_start(START_BODY), "203.0.113.7")
+    locks = [p["key"] for p in params if "key" in p]
+    assert locks == ["connector-pair-start:203.0.113.7", "connector-pair-start-all"]
+
+
+# ── The share of one org in the pause (LNK-OPEN-ab, §3.8.12 row a) ──────────
+
+
+class _MissDb:
+    def __init__(self, all_misses: int, org_misses: int) -> None:
+        self.row = _Row(all_misses=all_misses, org_misses=org_misses)
+        self.sql: list[tuple[str, dict[str, Any]]] = []
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
+        self.sql.append((str(statement), dict(params or {})))
+        return _Result([self.row], scalar=self.row.all_misses)
+
+
+def test_the_share_is_one_named_constant_that_binds() -> None:
+    """Review round 1: the lock of one org allows about 20 wrong codes an
+    hour, so a share must be under that to bind."""
+    hour_per_org = cp.MISS_LIMIT * (cp.PAUSE_WINDOW_S // cp.MISS_WINDOW_S)
+    assert cp.ORG_PAUSE_SHARE == 10 and hour_per_org > cp.ORG_PAUSE_SHARE
+
+
+@pytest.mark.parametrize(("org_misses", "logged"), [(0, 1), (9, 1), (10, 0), (80, 0)])
+async def test_a_miss_crosses_the_pause_only_inside_the_share_of_its_org(
+        org_misses: int, logged: int) -> None:
+    db = _MissDb(cp.PAUSE_LIMIT, org_misses)
+    with structlog.testing.capture_logs() as logs:
+        await cp.record_miss(db, ORG)
+    errors = [e for e in logs if e.get("event") == "connector_pair.paused"]
+    assert len(errors) == logged, (org_misses, errors)
+
+
+async def test_the_counts_of_the_pause_take_the_share_of_each_org() -> None:
+    db = _MissDb(0, 0)
+    await cp.record_miss(db, ORG)
+    counted = [p for s, p in db.sql if "all_misses" in s]
+    assert counted and counted[0]["org_share"] == cp.ORG_PAUSE_SHARE
+    assert counted[0]["org"] == ORG
+    gate_db = _MissDb(0, 0)
+    gate_db.row = _Row(all_misses=0, org_misses=0, org_retry=None, pause_retry=None)
+    assert await cp.gate(gate_db, ORG) is None
+    [(statement, params)] = gate_db.sql
+    assert params["org_share"] == cp.ORG_PAUSE_SHARE
+    assert "PARTITION BY organization_id" in statement
 
 
 # ── The edge routes ─────────────────────────────────────────────────────────
@@ -371,6 +507,31 @@ async def test_a_start_over_its_limit_is_429(edge_on, flag_on, monkeypatch) -> N
     monkeypatch.setattr(cp, "start", _limited)
     res = await _edge("/connectors/pair/start", body=START_BODY)
     assert res.status_code == 429 and res.headers["cache-control"] == "no-store"
+
+
+async def test_a_start_over_the_ceiling_is_the_same_429(edge_on, flag_on, keys, monkeypatch) -> None:
+    """Row b: the ceiling answers as the limit of one source does."""
+    _counted_run(monkeypatch, cp.START_CEILING)
+    res = await _edge("/connectors/pair/start", body=START_BODY)
+    assert res.status_code == 429 and res.json() == {"error": "rate_limited"}
+    assert res.headers["cache-control"] == "no-store" and res.headers["retry-after"] == "1234"
+
+
+async def test_the_error_line_of_the_ceiling_is_once_in_ten_minutes(keys, monkeypatch) -> None:
+    """Review round 1: each refill at the ceiling crosses it again. One
+    process writes the line at most once in 10 minutes."""
+    clock = [1000.0]
+    monkeypatch.setattr(cp, "_monotonic", lambda: clock[0])
+    _counted_run(monkeypatch, cp.START_ALERT - 1)
+    with structlog.testing.capture_logs() as logs:
+        for step in (0, 60, 539):
+            clock[0] += step
+            assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+        first = len([e for e in logs if e.get("event") == "connector_pair.start_ceiling"])
+        clock[0] += 1
+        assert await cp.start(cp.check_start(START_BODY), "203.0.113.7") is not None
+    errors = [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+    assert first == 1 and len(errors) == 2
 
 
 @pytest.mark.parametrize("answer", [cp.PENDING, cp.SLOW_DOWN, cp.EXPIRED])
@@ -595,8 +756,170 @@ async def test_the_gate_reads_the_count_and_the_end_of_a_pause_in_one_statement(
     class _Gate:
         async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
             sql.append(str(statement))
-            return _Result([_Row(all_misses=203, org_misses=0, org_retry=None, pause_retry=600)])
+            return _Result([_Row(all_misses=203, org_misses=0, org_retry=None, pause_retry=600,
+                                 org_pause_misses=1, org_pause_retry=3000)])
 
     gate = await cp.gate(_Gate(), ORG)
     assert gate == cp.Gate(cp.PAUSED, 600)
     assert len(sql) == 1 and "pause_retry" in sql[0] and "all_misses" in sql[0]
+    assert "org_pause_misses" in sql[0] and "org_pause_retry" in sql[0]
+
+
+class _OneRow:
+    """A session that answers the one gate statement with *row*, and counts
+    the statements."""
+
+    def __init__(self, **row: Any) -> None:
+        self.row = row
+        self.sql: list[str] = []
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _Result:
+        self.sql.append(str(statement))
+        return _Result([_Row(**self.row)])
+
+
+async def test_the_pause_passes_an_org_with_no_miss_in_the_window() -> None:
+    """LCJ-10: 203 misses of other orgs do not pause an org with none."""
+    db = _OneRow(all_misses=203, org_misses=0, org_retry=None, pause_retry=600,
+                 org_pause_misses=0, org_pause_retry=None)
+    assert await cp.gate(db, ORG) is None
+    assert len(db.sql) == 1
+
+
+async def test_the_pause_takes_an_org_with_one_miss_until_the_earlier_end() -> None:
+    """LCJ-10: one miss in the window pauses the org. The pause ends at the
+    earlier of the two times: the rolling count, or the org's newest miss."""
+    db = _OneRow(all_misses=203, org_misses=1, org_retry=800, pause_retry=2400,
+                 org_pause_misses=1, org_pause_retry=600)
+    assert await cp.gate(db, ORG) == cp.Gate(cp.PAUSED, 600)
+    assert len(db.sql) == 1
+    db = _OneRow(all_misses=200, org_misses=1, org_retry=800, pause_retry=None,
+                 org_pause_misses=1, org_pause_retry=600)
+    assert await cp.gate(db, ORG) is None
+
+
+# ── The Business Central kind (BC-OP-4a, §3.8.15) ───────────────────────────
+
+
+def test_the_bc_kind_is_a_known_kind() -> None:
+    assert cp.BC_KIND == "business-central"
+    assert cp.CONNECTOR_KINDS == ("tally", "business-central")
+    assert cp.check_start({**START_BODY, "kind": "business-central"}) is not None
+    assert cp.check_start({**START_BODY, "kind": "Business-Central"}) is None
+
+
+def test_the_bc_flag_is_empty_by_default_owner_only_and_reloads() -> None:
+    from acb_common import env_guard
+    from acb_common.flag_registry import OWNER_ONLY_FLAGS
+    from acb_common.settings import Settings
+    from gateway import flag_reload
+
+    assert Settings.model_fields["bc_connector_orgs"].default == ""
+    assert "bc_connector_orgs" in OWNER_ONLY_FLAGS
+    assert "BC_CONNECTOR_ORGS" in env_guard.PLATFORM_ENV_NAMES
+    assert flag_reload.reloadable("BC_CONNECTOR_ORGS")
+
+
+def test_the_bc_flag_reader(monkeypatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "bc_connector_orgs", "", raising=False)
+    assert not cp.bc_connector_allowed(ORG)
+    monkeypatch.setattr(settings, "bc_connector_orgs", f" {ORG.upper()} , other", raising=False)
+    assert cp.bc_connector_allowed(ORG)
+    assert not cp.bc_connector_allowed(str(uuid.uuid4())) and not cp.bc_connector_allowed(None)
+    monkeypatch.setattr(settings, "bc_connector_orgs", "*", raising=False)
+    assert cp.bc_connector_allowed(str(uuid.uuid4()))
+
+
+@pytest.mark.parametrize(("kind", "flag", "allowed"), [
+    ("tally", "", True),
+    ("tally", "*", True),
+    ("", "", True),
+    (None, "", True),
+    ("business-central", "", False),
+    (" Business-Central ", "", False),
+    ("business-central", "other-org", False),
+    ("business-central", "ORG", True),
+    ("business-central", "*", True),
+])
+def test_the_kind_gate_closes_only_the_bc_kind_off_the_flag(
+        kind: Any, flag: str, allowed: bool, monkeypatch) -> None:
+    flag = ORG if flag == "ORG" else flag
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", flag, raising=False)
+    assert cp.connector_kind_allowed(kind, ORG) is allowed
+
+
+@pytest.fixture
+def fake_pairing(monkeypatch) -> dict[str, Any]:
+    """The tenant session and the pairing calls of the two console routes,
+    with no database. ``state["kind"]`` is the kind of the found record."""
+    import contextlib
+    from datetime import UTC, datetime
+
+    from gateway.routes import integrations_connectors as routes
+
+    state: dict[str, Any] = {"kind": "business-central", "misses": 0, "approved": 0}
+
+    @contextlib.asynccontextmanager
+    async def _session(org: str):
+        assert org == ORG
+        yield object()
+
+    async def _none(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _find(_db: Any, _code: str) -> cp.Pending:
+        now = datetime.now(UTC)
+        return cp.Pending(id="p1", kind=state["kind"], machine="OFFICE-PC", version="0.1.0",
+                          domain="example.com", source_addr="203.0.113.7",
+                          started_at=now, expires_at=now)
+
+    async def _miss(*_a: Any) -> None:
+        state["misses"] += 1
+
+    async def _approve(*_a: Any) -> bool:
+        state["approved"] += 1
+        return False
+
+    async def _domain(*_a: Any) -> str:
+        return "example.com"
+
+    monkeypatch.setattr(routes, "tenant_session", _session)
+    monkeypatch.setattr(cp, "lock_org", _none)
+    monkeypatch.setattr(cp, "gate", _none)
+    monkeypatch.setattr(cp, "find_pending", _find)
+    monkeypatch.setattr(cp, "record_miss", _miss)
+    monkeypatch.setattr(cp, "approve", _approve)
+    monkeypatch.setattr(cp, "org_domain", _domain)
+    return state
+
+
+@pytest.mark.parametrize("path", ["/integrations/connectors/pair/lookup",
+                                  "/integrations/connectors/pair/approve"])
+async def test_a_bc_record_off_the_bc_flag_is_404_with_no_miss(
+        path: str, flag_on, fake_pairing, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "", raising=False)
+    res = await _console(path, _user(), body=APPROVE)
+    assert res.status_code == 404 and res.json() == {"detail": "Not Found"}
+    assert fake_pairing["misses"] == 0 and fake_pairing["approved"] == 0
+
+
+async def test_a_bc_record_on_the_bc_flag_passes_the_lookup(flag_on, fake_pairing,
+                                                            monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", ORG, raising=False)
+    res = await _console("/integrations/connectors/pair/lookup", _user(), body=APPROVE)
+    assert res.status_code == 200 and res.json()["kind"] == "business-central"
+    assert fake_pairing["misses"] == 0
+
+
+async def test_a_tally_record_off_the_bc_flag_still_passes(flag_on, fake_pairing,
+                                                           monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "bc_connector_orgs", "", raising=False)
+    fake_pairing["kind"] = "tally"
+    res = await _console("/integrations/connectors/pair/lookup", _user(), body=APPROVE)
+    assert res.status_code == 200 and res.json()["kind"] == "tally"
+    # The approve passes the kind gate and reaches the conditional update,
+    # which the fake refuses as taken. That is the wrong-code miss.
+    res = await _console("/integrations/connectors/pair/approve", _user(), body=APPROVE)
+    assert res.status_code == 422 and res.json()["detail"] == {"code": "wrong_code"}
+    assert fake_pairing["approved"] == 1 and fake_pairing["misses"] == 1

@@ -45,6 +45,12 @@ router:
     paused form answer with the stored token, a draft is 409
     ``form_not_live``, a closed form is 409 ``form_closed``, an unknown tag
     is 422, the flag off is 404, and an empty forms base is 503.
+17. The picklist (FX-6, task 5559): a create or a PATCH with a choice that
+    the CRM list has not is 422 ``choice_not_in_list``, and nothing changes.
+    A text that names two options is 422 ``choice_ambiguous``. A list that
+    changes after the save refuses the publish, the resume and the next
+    PATCH, and pause and close still work. The list is the list of the
+    caller's org only.
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
@@ -930,3 +936,116 @@ class TestTheEmbed:
         for path in (f"/forms/{form['id']}/embed", f"/forms/{form['id']}/qr.svg"):
             res = await _call(ns, _rep(ns.org_a), "GET", path)
             assert res.status_code == 404, res.text
+
+
+# ── 17. The picklist (FX-6, CRM-M10-UX-1d, task 5559) ───────────────────────
+
+
+def _picklist(p: Any, org: str, *options: tuple[str, str], entity: str = "lead") -> None:
+    """The custom picklist ``tier`` of *org*, with these ``(label, value)``."""
+    _exec(p, "DELETE FROM crm_field_defs WHERE organization_id = CAST(:o AS uuid) "
+             "AND entity = :e AND key = 'tier'", o=org, e=entity)
+    _exec(p, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source, "
+             "options) VALUES (CAST(:o AS uuid), :e, 'tier', 'Tier', 'select', 'metorite', "
+             "CAST(:opts AS jsonb))", o=org, e=entity,
+          opts=json.dumps([{"label": label, "value": value} for label, value in options]))
+
+
+def _tier(*options: str) -> list[dict[str, Any]]:
+    return [*_body()["fields"],
+            {"key": "tier", "label": "Tier", "type": "select", "options": list(options),
+             "maps_to": {"target_id": "lead", "field_key": "custom.tier"}}]
+
+
+def _assert_refused(res: Any, choice: str) -> None:
+    assert (res.status_code, _code(res)) == (422, "choice_not_in_list"), res.text
+    detail = res.json()["detail"]
+    assert detail["message"] == f"Choice '{choice}' is not in the CRM list. Add it or remove it."
+    assert detail["choices"] == [choice] and detail["field_key"] == "custom.tier"
+
+
+@_DB_GATE
+class TestThePicklist:
+
+    async def test_a_create_and_a_patch_refuse_a_choice_the_list_has_not(self, ns) -> None:
+        _picklist(ns, ns.org_a, ("Gold", "gold"), ("Silver", "silver"))
+        rep = _rep(ns.org_a)
+        _assert_refused(await _call(ns, rep, "POST", "/forms",
+                                    _body(fields=_tier("Gold", "Platinum"))), "Platinum")
+        assert _q(ns, "SELECT 1 FROM crm_forms WHERE organization_id = CAST(:o AS uuid)",
+                  o=ns.org_a) == []
+        form = await _draft(ns, ns.org_a, fields=_tier("Gold", "silver"))
+        before = _row(ns, form["id"])
+        _assert_refused(await _call(ns, rep, "PATCH", f"/forms/{form['id']}",
+                                    {"version": 1, "fields": _tier("Platinum")}), "Platinum")
+        assert _row(ns, form["id"]) == before
+
+    async def test_a_list_that_changes_refuses_publish_resume_and_a_live_patch(self, ns) -> None:
+        admin = _admin(ns.org_a)
+        _picklist(ns, ns.org_a, ("Gold", "gold"), ("Silver", "silver"))
+        draft = await _draft(ns, ns.org_a, fields=_tier("Gold", "Silver"))
+        live = await _live(ns, ns.org_a, fields=_tier("Gold", "Silver"))
+        paused = await _live(ns, ns.org_a, fields=_tier("Gold", "Silver"))
+        res = await _call(ns, admin, "POST", f"/forms/{paused['id']}/pause")
+        paused = res.json()
+        _picklist(ns, ns.org_a, ("Gold", "gold"))
+        for form in (draft, paused):
+            before = _row(ns, form["id"])
+            _assert_refused(await _call(ns, admin, "POST", f"/forms/{form['id']}/publish"),
+                            "Silver")
+            assert _row(ns, form["id"]) == before
+        assert _door(ns, draft["id"]) is None
+        before = _row(ns, live["id"])
+        _assert_refused(await _call(ns, admin, "PATCH", f"/forms/{live['id']}",
+                                    {"version": live["version"], "name": "Renamed"}), "Silver")
+        assert _row(ns, live["id"]) == before
+        # The fix goes through, and a live form can still stop.
+        res = await _call(ns, admin, "PATCH", f"/forms/{live['id']}",
+                          {"version": live["version"], "fields": _tier("Gold")})
+        assert res.status_code == 200, res.text
+        assert (await _call(ns, admin, "POST", f"/forms/{live['id']}/pause")).status_code == 200
+
+    async def test_a_text_that_names_two_options_refuses_the_save(self, ns) -> None:
+        _picklist(ns, ns.org_a, ("11-100", "11-50"), ("11-50", "11-50-2"),
+                  ("Gold", "gold"), ("Gold", "gold-2"))
+        for choice in ("11-50", "Gold"):
+            res = await _call(ns, _rep(ns.org_a), "POST", "/forms", _body(fields=_tier(choice)))
+            assert (res.status_code, _code(res)) == (422, "choice_ambiguous"), res.text
+            assert res.json()["detail"]["choices"] == [choice]
+        res = await _call(ns, _rep(ns.org_a), "POST", "/forms",
+                          _body(fields=_tier("11-100", "gold-2")))
+        assert res.status_code == 201, res.text
+
+    async def test_pause_and_close_still_work_with_a_broken_choice(self, ns) -> None:
+        """An admin must always be able to stop a form. Mutation: run
+        ``check_mappings`` in ``pause_form`` or ``close_form`` -> red."""
+        admin = _admin(ns.org_a)
+        _picklist(ns, ns.org_a, ("Gold", "gold"), ("Silver", "silver"))
+        gone = await _live(ns, ns.org_a, fields=_tier("Silver"))
+        twice = await _live(ns, ns.org_a, fields=_tier("Gold"))
+        _picklist(ns, ns.org_a, ("Gold", "gold"), ("Gold", "gold-2"))
+        for form in (gone, twice):
+            for act, status in (("pause", "paused"), ("close", "closed")):
+                res = await _call(ns, admin, "POST", f"/forms/{form['id']}/{act}")
+                assert (res.status_code, res.json().get("status")) == (200, status), res.text
+
+    async def test_the_list_is_the_list_of_the_callers_org(self, ns) -> None:
+        """R5, R8: one key in two orgs, with two lists."""
+        _picklist(ns, ns.org_a, ("Gold", "gold"))
+        _picklist(ns, ns.org_b, ("Platinum", "platinum"))
+        for org, good, bad in ((ns.org_a, "Gold", "Platinum"), (ns.org_b, "Platinum", "Gold")):
+            _assert_refused(await _call(ns, _rep(org), "POST", "/forms",
+                                        _body(fields=_tier(bad))), bad)
+            res = await _call(ns, _rep(org), "POST", "/forms", _body(fields=_tier(good)))
+            assert res.status_code == 201, res.text
+
+    async def test_a_deal_picklist_is_checked_and_a_text_field_is_not(self, ns) -> None:
+        _picklist(ns, ns.org_a, ("Gold", "gold"), entity="deal")
+        field = {"key": "tier", "label": "Tier", "type": "select", "options": ["Platinum"],
+                 "maps_to": {"target_id": "deal", "field_key": "deal.custom.tier"}}
+        res = await _call(ns, _rep(ns.org_a), "POST", "/forms",
+                          _body(target="deal", fields=[field]))
+        assert _code(res) == "choice_not_in_list", res.text
+        free = {**field, "maps_to": {"target_id": "lead", "field_key": "industry"}}
+        res = await _call(ns, _rep(ns.org_a), "POST", "/forms", _body(fields=[free]))
+        assert res.status_code == 201, res.text

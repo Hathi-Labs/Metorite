@@ -8,11 +8,18 @@ guarantees of spec_stream_reconnection.md:
 3. ``RUN_FINISHED`` lands in Redis before the active flag clears.
 4. ``replay_events`` returns the full run for a late reconnector.
 5. ``mark_active(reset=True)`` gives each run a fresh stream.
+
+MT-1e slice 2b-2b (task 4923, row B10): the run keys are
+``cc:<org>:stream|active:<thread>``. ``_ORG`` is a legal org id of the
+wrapper. ``TENANT_KEYS_REDIS_URL`` names a PRIVATE Redis, as for
+``tests/unit/test_tenant_keys_real_redis.py``, so the suite runs on a shared
+box too. With it unset, the suite reads ``redis://localhost:6379``.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 from typing import AsyncIterator
 
 import pytest
@@ -24,18 +31,22 @@ pytestmark = pytest.mark.asyncio
 _ORG = "org-integration"
 
 
+#: A private Redis (B10), else the local stack's.
+_URL = os.environ.get("TENANT_KEYS_REDIS_URL", "").strip() or "redis://localhost:6379"
+
+
 def _redis_available() -> bool:
     try:
         import redis
 
-        r = redis.from_url("redis://localhost:6379", socket_connect_timeout=1)
+        r = redis.from_url(_URL, socket_connect_timeout=1)
         return bool(r.ping())
     except Exception:  # noqa: BLE001
         return False
 
 
 requires_redis = pytest.mark.skipif(
-    not _redis_available(), reason="Redis not running on localhost:6379"
+    not _redis_available(), reason=f"Redis not running on {_URL}"
 )
 
 
@@ -46,9 +57,12 @@ def _fresh_redis_client_per_test():
     connections) bound to the loop that created it.  Reusing that client on a
     later test's loop raises "Event loop is closed".  Drop the cached client
     before and after each test so every test builds one on its own loop."""
+    import redis.asyncio as aioredis
     from orchestrator import stream_relay
 
-    stream_relay._client = None
+    stream_relay._client = aioredis.from_url(
+        _URL, decode_responses=True, max_connections=64,
+    )
     yield
     stream_relay._client = None
 
@@ -80,7 +94,7 @@ async def test_run_detached_pushes_all_events_in_order():
     assert got.count("TEXT_MESSAGE_CONTENT") == 5
 
     # Replay must return the identical sequence.
-    replayed = await replay_events(tid, since_id="0-0")
+    replayed = await replay_events(tid, since_id="0-0", organization_id=_ORG)
     assert [e["type"] for e in replayed] == got
     # Deltas must be in emission order.
     deltas = [e["delta"] for e in replayed if e["type"] == "TEXT_MESSAGE_CONTENT"]
@@ -115,12 +129,12 @@ async def test_run_survives_subscriber_disconnect():
     await asyncio.wait_for(task, timeout=5)
 
     # Full run must be in Redis: 1 start + 10 deltas + 1 finish.
-    replayed = await replay_events(tid, since_id="0-0")
+    replayed = await replay_events(tid, since_id="0-0", organization_id=_ORG)
     types = [e["type"] for e in replayed]
     assert types[0] == "RUN_STARTED"
     assert types[-1] == "RUN_FINISHED"
     assert types.count("TEXT_MESSAGE_CONTENT") == 10
-    assert not await is_active(tid)
+    assert not await is_active(tid, organization_id=_ORG)
 
 
 @requires_redis
@@ -146,11 +160,11 @@ async def test_reconnect_replays_then_follows_live():
 
     # Reconnect: replay from cursor, then subscribe live from replay tail.
     types: list[str] = []
-    replayed = await replay_events(tid, since_id=cursor)
+    replayed = await replay_events(tid, since_id=cursor, organization_id=_ORG)
     for e in replayed:
         types.append(e["type"])
         cursor = e["_stream_id"]
-    async for e in subscribe_events(tid, since_id=cursor):
+    async for e in subscribe_events(tid, since_id=cursor, organization_id=_ORG):
         types.append(e["type"])
 
     # Replay + live must cover the remaining 5 events exactly once, ending
@@ -170,17 +184,39 @@ async def test_mark_active_reset_gives_fresh_stream():
     )
 
     tid = "test-relay-reset"
-    await mark_active(tid, reset=True)
-    await push_event(tid, {"type": "OLD_EVENT"})
-    await mark_inactive(tid)
+    await mark_active(tid, reset=True, organization_id=_ORG)
+    await push_event(tid, {"type": "OLD_EVENT"}, organization_id=_ORG)
+    await mark_inactive(tid, organization_id=_ORG)
 
     # New run resets the stream — old events must be gone.
-    await mark_active(tid, reset=True)
-    await push_event(tid, {"type": "NEW_EVENT"})
-    await mark_inactive(tid)
+    await mark_active(tid, reset=True, organization_id=_ORG)
+    await push_event(tid, {"type": "NEW_EVENT"}, organization_id=_ORG)
+    await mark_inactive(tid, organization_id=_ORG)
 
-    replayed = await replay_events(tid, since_id="0-0")
+    replayed = await replay_events(tid, since_id="0-0", organization_id=_ORG)
     assert [e["type"] for e in replayed] == ["NEW_EVENT"]
+
+
+@requires_redis
+async def test_the_run_keys_carry_the_org():
+    """B10: a run of ``_ORG`` writes ``cc:<org>:stream`` and reads nothing
+    of another org on the same thread."""
+    from orchestrator.stream_relay import (
+        _get_client,
+        mark_active,
+        mark_inactive,
+        push_event,
+        replay_events,
+    )
+
+    tid = "test-relay-org"
+    await mark_active(tid, reset=True, organization_id=_ORG)
+    await push_event(tid, {"type": "ORG_EVENT"}, organization_id=_ORG)
+    await mark_inactive(tid, organization_id=_ORG)
+    raw = await _get_client()
+    assert await raw.exists(f"cc:{_ORG}:stream:{tid}") == 1
+    assert await raw.exists(f"cc:stream:{tid}") == 0
+    assert await replay_events(tid, since_id="0-0", organization_id="org-other") == []
 
 
 @requires_redis
@@ -193,13 +229,13 @@ async def test_push_sse_event_handles_multiline_frames():
     )
 
     tid = "test-relay-multiline"
-    await mark_active(tid, reset=True)
+    await mark_active(tid, reset=True, organization_id=_ORG)
     # AG-UI EventEncoder format: event-type line + data line.
     eid = await push_sse_event(
-        tid, 'event: TEXT_MESSAGE_CONTENT\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "hi"}\n\n'
+        tid, 'event: TEXT_MESSAGE_CONTENT\ndata: {"type": "TEXT_MESSAGE_CONTENT", "delta": "hi"}\n\n', organization_id=_ORG
     )
     assert eid
-    await mark_inactive(tid)
+    await mark_inactive(tid, organization_id=_ORG)
 
-    replayed = await replay_events(tid, since_id="0-0")
+    replayed = await replay_events(tid, since_id="0-0", organization_id=_ORG)
     assert replayed[0]["delta"] == "hi"

@@ -68,6 +68,14 @@ SANDBOX_MODULES: dict[str, str] = {
     "jinja2": "jinja2",
     # The data toolkit (WS-43y1a): the SQL engine of sandbox/data_engine.py.
     "duckdb": "duckdb",
+    # The third set (task 5546): codes, 3D files, math, charts and models.
+    "segno": "segno",
+    "qrcode": "qrcode",
+    "python-barcode": "barcode",
+    "trimesh": "trimesh",
+    "sympy": "sympy",
+    "plotly": "plotly",
+    "scikit-learn": "sklearn",
 }
 
 

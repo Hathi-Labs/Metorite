@@ -1408,6 +1408,101 @@ def open_recovery_sql(strand: str, run: str) -> str:
     """
     return f"({strand}.recovered_at IS NOT NULL AND {strand_fits_sql(strand, run)})"
 
+
+# ── EOS-5 (task 5465): an early nudge for a quiet run that blocks open work ─
+# Spec: ``agent_coordination.md`` §3.3, "An early nudge".
+
+#: The seconds of quiet before the early nudge. The life clock decides
+#: (:func:`run_life_at_sql`), as it does for the lease.
+BLOCKER_NUDGE_QUIET_S = 1800
+
+#: The ``reason`` of an early quiet blocking run on a stalled row of Needs
+#: attention. It is NOT a strand reason: the CHECK of ``pm_agent_run_strands``
+#: does not hold it, and no code writes it there.
+QUIET_BLOCKING_REASON = "quiet_blocking"
+
+
+def blocker_nudge_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_BLOCKER_NUDGE_ORGS`` holds the org, or holds ``*``.
+    Default OFF (EOS-5, task 5465).
+
+    The one reader of the flag. The sweep (``agent_run_sweep``) and Needs
+    attention (``needs_attention``) each ask here, so a flip moves the bell
+    and the list together. The org comes from the session, never from
+    request input (R5). It reads ``get_settings()`` on each call, so a flag
+    reload applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_blocker_nudge_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def blocked_open_from_sql(task: str, task_status: str) -> str:
+    """The ``FROM`` and ``WHERE`` of the open tasks that the task *task*
+    blocks (EOS-5). *task_status* is the status alias of *task*.
+
+    The link is an open ``blocks`` link (:func:`open_block_sql`, the one
+    text). The blocked task ``bt`` is not archived, and its status ``bts`` is
+    not in a closed category, the rule of :func:`task_closed_sql`. A caller
+    adds ``AND`` clauses over ``bt``, for example the visibility of the
+    reader. Binds ``:closed``, a list of :data:`CLOSED_CATEGORIES`.
+    """
+    return (
+        " FROM pm_task_links bl"
+        " JOIN pm_tasks bt ON bt.id = bl.target_task_id"
+        " JOIN pm_task_statuses bts ON bts.id = bt.status_id"
+        f" WHERE bl.source_task_id = {task}.id"
+        f"   AND {open_block_sql('bl', task_status)}"
+        "   AND bt.archived_at IS NULL"
+        "   AND NOT (bts.category = ANY(:closed))"
+    )
+
+
+def quiet_blocking_clause(
+    *, skip_paused: bool, blocked_where: str = "TRUE", task_status: str = "ts",
+    only_in_lease: bool = True,
+) -> str:
+    """The ONE SQL text of an early quiet blocking run (EOS-5), over the run
+    ``r``, its task ``t`` and the task status *task_status*.
+
+    The run is ``in_progress`` and reads ``stale``, so a ``waiting`` run and
+    an ``awaiting`` run never match. Its life clock is older than
+    :data:`BLOCKER_NUDGE_QUIET_S`. With *only_in_lease* (the sweep), its lease
+    still holds and its connection is live (NOT :func:`holder_free_sql`):
+    after the lease, the first miss of SW-10a takes over. Needs attention
+    passes False, so a run does not leave the list at the lease end or at a
+    revoke. The list drops it when a recovery record opens. Its task is not
+    closed, and it blocks at least one
+    open task (:func:`blocked_open_from_sql`) that passes *blocked_where*.
+
+    With *skip_paused* (LIMIT-1b on for the org), a run that reads paused
+    (``limit_pause.paused_limit_sql``, the display rule) never matches.
+
+    The sweep sends its bell by this text, and Needs attention lists its
+    stalled row by it, so the two differ in *only_in_lease* only. Built when a caller runs,
+    because :func:`holder_free_sql` reads the lease then.
+    """
+    paused = ""
+    if skip_paused:
+        from gateway.routes.projects.limit_pause import paused_limit_sql
+
+        paused = f" AND {paused_limit_sql('r')} IS NULL"
+    in_lease = f" AND NOT {holder_free_sql('r')}" if only_in_lease else ""
+    return (
+        "(r.status = 'in_progress'"
+        f" AND ({AGENT_RUN_STATE_SQL}) = 'stale'"
+        f" AND {run_life_at_sql('r')} < now() - make_interval(secs => {BLOCKER_NUDGE_QUIET_S})"
+        f"{in_lease}"
+        f" AND NOT {task_closed_sql('r')}"
+        f" AND EXISTS (SELECT 1{blocked_open_from_sql('t', task_status)}"
+        f" AND ({blocked_where}))"
+        f"{paused})"
+    )
+
+
 _OPEN_LIST = ", ".join(f"'{s}'" for s in AGENT_RUN_OPEN_STATUSES)
 
 #: The newest line of the open run, for the hover of the pill (EA-13d, EA3-41):
@@ -1566,6 +1661,10 @@ def answer_changeable_sql(r: str, p: str) -> str:
 #: the person the question is for, in lower case. ``agent_runs.ASK_FOR_KEY``
 #: is this name, and only ``agent_runs.ask_for_of`` fills it.
 ASK_FOR_KEY = "for"
+#: SW-121f (task 5042, Q24g choice (d), amends D239.1). The key of ``content``
+#: of an elicitation that holds a second named person, in lower case, beside
+#: ``for``. Only ``agent_runs.also_for_of`` fills it, and only with ``for``.
+ALSO_FOR_KEY = "also_for"
 
 #: Task 5284 (migration 640). The type of the activity that a person writes
 #: when they take a question that names nobody ("Send to me"). Its
@@ -1602,7 +1701,7 @@ def addressee_sql(question: str) -> str:
     )
 
 
-def ask_for_is_sql(question: str, who: str) -> str:
+def ask_for_is_sql(question: str, who: str, *, also_for: bool = False) -> str:
     """SW-120. The ONE text of "the question alias *question* is for *who*".
     *who* is an SQL expression of an address in lower case. ``ask_for_of``
     writes the address in lower case, and the test folds it again.
@@ -1611,8 +1710,20 @@ def ask_for_is_sql(question: str, who: str) -> str:
     :func:`live_answer_sql` (whose answer is the run's answer) both read it,
     so the two rules cannot drift. Task 5284: it reads
     :func:`addressee_sql`, so a person who took the question counts.
+
+    SW-121f (task 5042). With *also_for* true, the second named person
+    (``content.also_for``) counts too. Only ``why`` of For me passes it
+    (``agent_runs.question_reason_sql``). The answer set, the bell and the
+    live answer keep the default, so with ``AGENT_ANSWER_ADDRESSEE_ORGS`` off
+    nobody gets a right from ``also_for``. With the flag on,
+    ``agent_runs.answer_right`` gives that right, and the stamp ``addressee``
+    makes the answer live (:func:`answerer_sql`).
     """
-    return f"{addressee_sql(question)} = {who}"
+    named = f"{addressee_sql(question)} = {who}"
+    if not also_for:
+        return named
+    second = f"lower(nullif({question}.content ->> '{ALSO_FOR_KEY}', '')) = {who}"
+    return f"({named} OR {second})"
 
 
 #: SW-121 (``agent_coordination.md`` §5.13.8, item 2 of "The one answerer
@@ -1698,6 +1809,19 @@ def answerer_sql(prompt: str, run: str, addressee_only: str) -> str:
     )
 
 
+def answer_giver_sql(prompt: str) -> str:
+    """SW-121a rule 7 (FM 15). The addressee, in lower case, for whom a
+    stand-in wrote the answer alias *prompt*, or NULL. The addressee may take
+    back the answer of a stand-in, beside the stand-in that wrote it
+    (:func:`answer_taker_sql`). Only a row that the rule bound has it, so the
+    stamp decides here too, never the flag of today alone."""
+    return (
+        f"(CASE WHEN {rule_bound_sql(prompt)}"
+        f" AND ({prompt}.content ->> '{ANSWERED_AS_KEY}') = 'stand_in'"
+        f" THEN lower(nullif({prompt}.content ->> '{ON_BEHALF_OF_KEY}', '')) END)"
+    )
+
+
 def answer_taker_sql(prompt: str, run: str, addressee_only: str) -> str:
     """SW-121 rule 7 (FM 15). The address, in lower case, of the person who
     may take back the answer alias *prompt*, or NULL.
@@ -1707,7 +1831,8 @@ def answer_taker_sql(prompt: str, run: str, addressee_only: str) -> str:
       wrote it (SW-43). An answer of anybody else has no taker.
     * On, a row that the rule bound: the person who wrote it, when the stamp
       is ``addressee`` or ``stand_in``. The run's member has no such right.
-      SW-121a adds the addressee for the answer of a stand-in.
+      SW-121a: the addressee may also take back the answer of a stand-in
+      (:func:`answer_giver_sql`).
 
     The guard is the one of :func:`answerer_sql`, so the stamp decides here
     too, never the flag of today alone.
@@ -1822,6 +1947,26 @@ def answer_addressee_only(organization_id: str | None) -> bool:
     return "*" in listed or org in listed
 
 
+def answer_stand_ins_on(organization_id: str | None) -> bool:
+    """True when ``AGENT_ANSWER_STAND_INS_ORGS`` holds the org, or holds ``*``,
+    and :func:`answer_addressee_only` holds it too. Default OFF (WS-MCP
+    SW-121a, ``agent_coordination.md`` §5.13.8, D249).
+
+    The one reader of the flag. On, the routes of ``answer_stand_ins.py``
+    answer, and ``agent_runs.answer_right`` has its ``stand_in`` arm, with
+    ``answer_own_run`` and ``answer_giver_only``. Off, the routes answer 404,
+    and no record gives a right. The org comes from the session or the run's
+    row, never from request input (R5). It reads ``get_settings()`` on each
+    call, so a flag reload applies a change with no restart.
+    """
+    if not answer_addressee_only(organization_id):
+        return False
+    org = str(organization_id or "").strip().lower()
+    raw = str(getattr(get_settings(), "agent_answer_stand_ins_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
 def app_lead_runs_allowed(organization_id: str | None) -> bool:
     """True when ``APP_LEAD_RUNS_ORGS`` holds the org, or holds ``*``.
     Default OFF (WS-MCP SW-48, ``agent_coordination.md`` §3.10.2).
@@ -1837,6 +1982,24 @@ def app_lead_runs_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     raw = str(getattr(get_settings(), "app_lead_runs_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def agent_notices_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_NOTICES_ORGS`` holds the org, or holds ``*``.
+    Default OFF (WS-MCP SW-64, ``agent_coordination.md`` §3.11.1).
+
+    The one reader of the flag. Off, ``POST /projects/agent-runs/{id}/notices``
+    and ``POST /projects/agent-notices`` (EOS-3) answer 404, and no answer carries ``notices`` or ``unread_notices``
+    (``agent_notices.py``). The org comes from the session, never from request
+    input (R5). It reads ``get_settings()`` on each call, so a flag reload
+    applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_notices_orgs", "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
 
@@ -2110,7 +2273,7 @@ def _pull_request_exists(condition: str) -> str:
     )
 
 
-def agent_focus_clause(focus: str) -> str:
+def agent_focus_clause(focus: str, *, stand_in_role: bool = False) -> str:
     """The WHERE predicate of one agent-strip focus, over the task alias ``t``.
 
     ⚠️ **ONE text for the strip and the list.** ``agent_summary`` counts the
@@ -2140,6 +2303,11 @@ def agent_focus_clause(focus: str) -> str:
     While ``agent_runs_enabled`` is off the three run foci keep nothing, as
     the cards show no pill. The two pull request foci do not read the flag.
     An unknown focus is a ``ValueError``: the route turns it into a 422.
+
+    SW-121e (Q24d). ``waiting`` reads ``person_may_answer_sql`` under the
+    ``agent_runs.ReaderRule`` of the bound tenant. *stand_in_role* is the
+    answer of ``agent_runs.holds_stand_in_role`` for the caller's session.
+    With ``AGENT_ANSWER_ADDRESSEE_ORGS`` off, the text is the one of ``main``.
     """
     if focus == "free":
         return unheld_clause()
@@ -2161,15 +2329,18 @@ def agent_focus_clause(focus: str) -> str:
             from gateway.routes.projects.agent_runs import (
                 listed_question_sql,
                 person_may_answer_sql,
+                reader_rule,
             )
 
             # The pill row names its run `run_id`. A task has one open run at
             # most (`pm_agent_runs_one_open_per_task`), so the awaiting run of
             # the task is the run of the pill. AP-16 reads the run id for the
             # person that the open question is for.
+            rule = reader_rule(current_tenant(),
+                               stand_in_role="TRUE" if stand_in_role else "FALSE")
             return _state_exists(
                 "s.state = 'awaiting' AND "
-                f"{person_may_answer_sql('s', me=AGENT_FOCUS_ME, run_id='s.run_id')}"
+                f"{person_may_answer_sql('s', me=AGENT_FOCUS_ME, run_id='s.run_id', rule=rule)}"
                 " AND EXISTS (SELECT 1 FROM pm_agent_runs qr"
                 " WHERE qr.task_id = s.task_id AND qr.task_id IS NOT NULL"
                 f" AND qr.status = 'awaiting'"
@@ -2194,7 +2365,7 @@ def agent_focus_clause(focus: str) -> str:
 
 
 def agent_filter_clauses(
-    agent_focus: str | None, agent_worked: bool, me: str,
+    agent_focus: str | None, agent_worked: bool, me: str, *, stand_in_role: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
     """The WHERE pieces and bind params of the two agent filters (task #986).
 
@@ -2202,6 +2373,8 @@ def agent_filter_clauses(
     the rows that the board shows. An unknown focus is a **422** that lists the
     allowed values. *me* is the SESSION's member (``actor(user)``), never a
     name from the request (R11). Neither filter is in a saved view.
+    *stand_in_role* is ``agent_runs.holds_stand_in_role`` of the same session
+    (SW-121e).
     """
     clauses: list[str] = []
     params: dict[str, Any] = {}
@@ -2212,7 +2385,7 @@ def agent_filter_clauses(
                 detail=(f"Unknown agent focus '{agent_focus}'."
                         f" One of: {list(AGENT_FOCI + HOLD_FOCI)}."),
             )
-        clauses.append(agent_focus_clause(agent_focus))
+        clauses.append(agent_focus_clause(agent_focus, stand_in_role=stand_in_role))
         params[AGENT_FOCUS_ME] = me.strip().lower()
     if agent_worked:
         from gateway.routes.projects.agent_worked import agent_worked_sql

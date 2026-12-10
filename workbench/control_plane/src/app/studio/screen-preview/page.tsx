@@ -45,9 +45,11 @@ import Badge from "@/components/ui/Badge";
 import { type LoadResult, type LoadedFiles, loadFiles, sendScreenCheck } from "@/lib/studio/draftFiles";
 import {
   type CheckBody, type CheckLedger, type DraftPackageRead, NO_CHECKS, NO_SENDS, answerCheck, checkBody, checksForRead, compileMap, draftPageState,
-  dueChecks, keepCheck, keptRead, mayReadDraftFiles, mayStoreChecks, offerCheck, screenCheck, screenName, sentKey, startDraftPoll,
+  dueChecks, keepCheck, keptRead, mayReadDraftFiles, mayStoreChecks, offerCheck, RENDER_WAIT_MS, screenCheck, screenName, sentKey, startDraftPoll,
+  withRender,
 } from "@/lib/studio/draftScreens";
 import { createDoorKeeper, getPackage } from "@/lib/studio/realDoor";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
 import type { ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -100,7 +102,10 @@ function useFixture() {
 function FixturePreview() {
   const router = useRouter();
   const fixture = useFixture();
-  const sample = useMemo(() => makeSampleDoor(undefined, undefined, 120), []);
+  // STU-LAND (task 5554): on the code-first fact the sample door holds the sample member and the body shape of the
+  // real door. Off, it is main's door.
+  const codeFirst = useStudioCodeFirstOn();
+  const sample = useMemo(() => makeSampleDoor(undefined, undefined, 120, codeFirst), [codeFirst]);
   const navigate = (href: string) => router.push(href);
   const statRows = useMemo(() => [sampleAggregate(SAMPLE_ROWS, VISITS)], []);
 
@@ -160,12 +165,78 @@ interface HeldRead {
   map: ScreenFiles;
 }
 
+/** The verdict of the first paint of one screen (STU-CF-R3). */
+interface Paint {
+  painted: boolean;
+  note: string;
+}
+
+const NO_PAINT: Paint = { painted: false, note: "" };
+
+/** Main's body of a check: the six keys of a compile verdict, with no `rendered` (STU-LAND, task 5554). */
+function compileOnly(body: CheckBody): CheckBody {
+  const { rendered: _rendered, ...six } = body;
+  return six;
+}
+
+interface DraftCellProps {
+  entry: string;
+  sha: string | null;
+  map: ScreenFiles;
+  door: React.ComponentProps<typeof CustomScreen>["door"];
+  onNavigate: (href: string) => void;
+  show: (basedOn: string | null, outcome: ScreenCompileOutcome) => void;
+  record: (basedOn: string | null, outcome: ScreenCompileOutcome, paint: Paint) => void;
+}
+
+/**
+ * One draft screen in its cell (STU-LAND, task 5554). The compile shows at once. A compile error is stored at
+ * once, because it is final for the hash. An ok compile is stored with the verdict of its first paint, or as a
+ * blank screen after `RENDER_WAIT_MS`, as `DraftScreenChecker` stores it. So the check that Mira reads holds
+ * `rendered` from this page too.
+ */
+function DraftCell({ entry, sha, map, door, onNavigate, show, record }: DraftCellProps) {
+  const outcome = useRef<ScreenCompileOutcome | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const settle = (paint: Paint) => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (outcome.current) record(sha, outcome.current, paint);
+  };
+  return (
+    <CustomScreen
+      screenId={`draft-${screenName(entry)}`}
+      files={map}
+      entry={entry}
+      door={door}
+      onNavigate={onNavigate}
+      author
+      onResult={(o) => {
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = null;
+        outcome.current = o;
+        show(sha, o);
+        if (o.error) settle(NO_PAINT);
+      }}
+      onReady={() => {
+        // No paint report in RENDER_WAIT_MS: the result goes as a screen that drew nothing.
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => settle(NO_PAINT), RENDER_WAIT_MS);
+      }}
+      onRendered={(painted, note) => settle({ painted, note })}
+    />
+  );
+}
+
 /**
  * The author compile of the draft (G16b-2). The owner reads the draft files once,
  * and each `screens/<Name>.tsx` compiles in its own cell over the real door.
  */
 function DraftPreview({ pkg }: { pkg: string }) {
   const router = useRouter();
+  // STU-LAND (task 5554): the fact of the server for this org. Off, each cell stores its compile as on main.
+  const codeFirst = useStudioCodeFirstOn();
   const detail = useCachedResource(`studio:screen-preview:pkg:${pkg}`, () => getPackage(pkg));
   const pkgRead: DraftPackageRead = { access: detail.data?.access, failed: !!detail.error };
   // A viewer reads no file (acceptance 4): the key stays null until the page knows the owner.
@@ -174,7 +245,7 @@ function DraftPreview({ pkg }: { pkg: string }) {
   const read = useCachedResource(mayReadDraftFiles(pkgRead) ? `studio:screen-preview:files:${pkg}` : null, () => loadFiles(pkg).then((r) => keptRead(lastRead.current, r)));
   const [keeper] = useState(() => createDoorKeeper());
   const navigate = useCallback((href: string) => router.push(href), [router]);
-  const state = draftPageState(pkgRead, read.data);
+  const state = draftPageState(pkgRead, read.data, codeFirst);
   const loaded = read.data?.kind === "ok" ? read.data.loaded : null;
 
   // The compile map of one read, held while its hash stays, so a revalidation does not compile again.
@@ -195,12 +266,18 @@ function DraftPreview({ pkg }: { pkg: string }) {
       sends.current = answerCheck(sends.current, sentKey(body), answer, Date.now());
     });
   }, [pkg]);
-  const record = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome) => {
+  const show = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome) => {
     setChecks((s) => keepCheck(checksForRead(s, basedOn), outcome.entry, screenCheck(basedOn, outcome)));
+  }, []);
+  const record = useCallback((basedOn: string | null, outcome: ScreenCompileOutcome, paint: Paint | null) => {
     const now = latest.current;
     if (!now || now.sha !== basedOn || !mayStoreChecks(now)) return;
-    const body = checkBody(outcome.entry, basedOn, outcome);
-    if (!body) return;
+    const made = checkBody(outcome.entry, basedOn, outcome);
+    if (!made) return;
+    // STU-LAND (task 5554): on STUDIO_CODE_FIRST_ORGS the body holds the verdict of the first paint (STU-CF-R3). A
+    // compile error stays as it is, and an ok compile that drew nothing is not ok. Off (`paint` null), the body is
+    // main's: the six keys of a compile verdict.
+    const body = paint ? withRender(made, paint.painted, paint.note) : compileOnly(made);
     const offer = offerCheck(sends.current, body);
     sends.current = offer.ledger;
     if (offer.send) send(body);
@@ -280,7 +357,7 @@ function DraftPreview({ pkg }: { pkg: string }) {
         body = <Loading />;
         break;
       }
-      const door = keeper(pkg, detail.data.actions);
+      const door = keeper(pkg, detail.data.actions, codeFirst);
       const { map, sha } = held;
       body = (
         <div className="grid gap-3 sm:gap-4 lg:grid-cols-2" data-read={sha ?? ""}>
@@ -289,15 +366,19 @@ function DraftPreview({ pkg }: { pkg: string }) {
             return (
               <div key={entry} className="contents" data-screen-entry={entry} data-check={check ? (check.ok ? "ok" : "failed") : "none"}>
                 <Cell title={screenName(entry)} note={entry}>
-                  <CustomScreen
-                    screenId={`draft-${screenName(entry)}`}
-                    files={map}
-                    entry={entry}
-                    door={door}
-                    onNavigate={navigate}
-                    author
-                    onResult={(outcome) => record(sha, outcome)}
-                  />
+                  {codeFirst ? (
+                    <DraftCell entry={entry} sha={sha} map={map} door={door} onNavigate={navigate} show={show} record={record} />
+                  ) : (
+                    <CustomScreen
+                      screenId={`draft-${screenName(entry)}`}
+                      files={map}
+                      entry={entry}
+                      door={door}
+                      onNavigate={navigate}
+                      author
+                      onResult={(outcome) => { show(sha, outcome); record(sha, outcome, null); }}
+                    />
+                  )}
                 </Cell>
               </div>
             );

@@ -2440,6 +2440,14 @@ def _attention_lines(row: dict[str, Any]) -> list[str]:
         why = "did not read the answer" if row.get("reason") == "answer_unread" else "sent nothing"
         facts.append(f"{data(row.get('client_name') or 'the agent')} {why} "
                      f"{_hours_ago(row.get('age_hours'))}")
+        if row.get("reason") == "quiet_blocking":
+            # EOS-5. An early quiet run that blocks open work. It has no
+            # recovery record yet, so the server offers Close the run only.
+            n = row.get("blocks_open")
+            what = ("1 open task" if n == 1
+                    else f"{n if isinstance(n, int) else 'some'} open tasks")
+            facts.append(f"it blocks {what},"
+                         " and no recovery record exists yet")
     elif kind == "dangling":
         facts.append(f"the task is {row.get('reason') or 'closed'}, and the run is "
                      f"{row.get('run_status')}, quiet {_hours_ago(row.get('age_hours'))}")
@@ -2530,12 +2538,28 @@ QUESTIONS_PROJECT_404 = (
     "Questions for me are not on for this organization yet."
 )
 
-#: Why a question is on the list, in the member's words.
+#: Why a question is on the list, in the member's words. SW-121e: ``stand_in``
+#: names the addressee, for whom the member answers (:func:`_why_text`).
 QUESTION_WHY = {
     "created": "you created the task",
     "assigned": "you are an assignee",
     "my_agent": "your own agent asked",
+    "stand_in": "you answer for {name}",
 }
+
+#: SW-121e. The name of an addressee that the directory does not hold.
+QUESTION_NO_NAME = "a member"
+
+
+def _why_text(row: dict[str, Any]) -> str:
+    """The reason of one row of ``agent_questions``. A stand-in reads the name
+    of the addressee, which the wire sends as ``addressee.name``."""
+    why = str(row.get("why"))
+    if why == "stand_in":
+        named = row.get("addressee") if isinstance(row.get("addressee"), dict) else {}
+        name = data(named.get("name")) if named.get("name") else QUESTION_NO_NAME
+        return QUESTION_WHY["stand_in"].format(name=name)
+    return QUESTION_WHY.get(why, why)
 
 
 def _path_text(path: Any) -> str:
@@ -2560,7 +2584,7 @@ def _question_lines(row: dict[str, Any]) -> list[str]:
     if row.get("project_path"):
         facts.append(f"in {_path_text(row['project_path'])}")
     if row.get("why"):
-        facts.append(QUESTION_WHY.get(str(row["why"]), str(row["why"])))
+        facts.append(_why_text(row))
     out = [
         f"- {_number({'task_number': row.get('task_number')})} "
         f"{data(row.get('task_title'))} · " + " · ".join(facts)
