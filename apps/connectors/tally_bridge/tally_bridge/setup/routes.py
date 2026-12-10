@@ -86,6 +86,11 @@ MAX_COMPANIES = 50
 MAX_NAME = 200
 #: TLY-2d: the page never sets the path of TallyPrime (see ``machine``).
 ADMIN_PATH = "This computer did not find TallyPrime. Ask your administrator for help."
+#: LCJ-2c: the finder saw TallyPrime, but no administrator set the path.
+FOUND_ADMIN_PATH = (
+    "TallyPrime was found on this computer. An administrator must set its path "
+    "before it starts at sign-in. Ask your administrator for help."
+)
 #: The kind whose reader answers the Tally steps of this page.
 TALLY = "tally"
 RESTART = "Restart the connector to use the new kind. Then connect it."
@@ -286,6 +291,17 @@ class _SetupApi:
         except Exception:
             return "The rights of the TallyPrime folder cannot be checked now."
 
+    async def _shown_exe(self, s: Settings, link: dict | None = None) -> str:
+        """LCJ-2c: what the page shows. The value of the administrator wins. Else
+        the path that the finder reads, else "". Nothing here is ever saved."""
+        if s.tally_exe:
+            return s.tally_exe
+        if link is None:
+            link = self._link.state() if self._link is not None else {"mode": "off"}
+        if link.get("mode") == "off":
+            return ""
+        return await asyncio.to_thread(find_installed)
+
     async def state(self, request: Request) -> Response:
         if (no := self._refused_api(request, post=False)) is not None:
             return no
@@ -293,11 +309,7 @@ class _SetupApi:
         opened = await self._open_companies()
         last = calllog.last_call_at()
         link = self._link.state() if self._link is not None else {"mode": "off"}
-        # LCJ-2c: the value of the administrator wins. Else the page shows the path
-        # that the finder reads. The finder writes nothing, and validate() ignores it.
-        shown_exe = s.tally_exe or (
-            await asyncio.to_thread(find_installed) if link.get("mode") != "off" else ""
-        )
+        shown_exe = await self._shown_exe(s, link)
         machine = (
             {
                 "start_tally_at_signin": s.start_tally_at_signin,
@@ -484,7 +496,8 @@ class _SetupApi:
         if "tally_exe" in body and body["tally_exe"] != saved.tally_exe:
             return _json({"error": ADMIN_PATH}, 403)
         if start and not saved.tally_exe:
-            return _json({"error": ADMIN_PATH}, 409)
+            found = await self._shown_exe(saved)
+            return _json({"error": FOUND_ADMIN_PATH if found else ADMIN_PATH}, 409)
         new = dataclasses.replace(
             saved,
             start_tally_at_signin=start,
@@ -506,7 +519,7 @@ class _SetupApi:
             {
                 "machine": {
                     "start_tally_at_signin": new.start_tally_at_signin,
-                    "tally_exe": new.tally_exe,
+                    "tally_exe": await self._shown_exe(new),
                     "keep_awake": new.keep_awake,
                     "saved": True,
                 },
