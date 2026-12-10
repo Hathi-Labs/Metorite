@@ -63,20 +63,31 @@ serves both themes.
 
 A build with `BRAND=aroh` keeps the Metorite files above. It swaps three
 things through three slots. Each slot leaves a Metorite build unchanged.
+AROH-10b (task 6046) widened the third slot from the accent to the look.
 
 | Slot | Where the brand puts it | What reads it |
 |---|---|---|
 | Logo and mark | The masters go in this folder, as `aroh-logo.svg` (for light surfaces) and `aroh-logo-dark.svg` (for dark surfaces). | `components/ProductMark.tsx` draws the mark of the build. Every surface that shows our mark goes through it. |
 | Tab and home-screen icons | `workbench/control_plane/public/brand/<key>/`, with the Metorite names: `favicon.ico`, `icon.svg`, `apple-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png` and the four `favicon-needs` and `favicon-reply` dot icons. | `next.config.ts` adds a `beforeFiles` rewrite from the Metorite path to each brand file that exists at build time. `src/lib/brandIcons.ts` holds the list. |
-| Accent | The brand block between the `BRAND-LAYER-START` and `BRAND-LAYER-END` markers of each `globals.css` (the control plane and the operator console). | `layout.tsx` sets `data-brand` on `<html>` only for a brand that is not Metorite. |
+| Look | The brand block between the `BRAND-LAYER-START` and `BRAND-LAYER-END` markers of each `globals.css` (the control plane and the operator console). It holds the colours, the font, the corners, the shadows, the gradients and the motion of the brand. | `layout.tsx` sets `data-brand` on `<html>` only for a brand that is not Metorite. |
 
 Rules for the slots:
 
-- A brand changes the accent and nothing else. It adds no surface colour, no
-  gradient and no font.
-- A brand colour appears only in the brand blocks.
+- The Aroh look is `project-docs/specs/aroh_look.md`. Ishaan widened the
+  brand layer on 2026-12-11. Before that date a brand changed the accent and
+  nothing else.
+- A brand colour appears only in the brand blocks, and in the `AROH_LOOK`
+  mirror of `workbench/control_plane/src/lib/theme/themes.ts`.
   `workbench/control_plane/src/lib/brandLayer.test.ts` fails on any other copy.
-- A member's accent still wins over the brand accent.
+- Every rule of a brand block names `data-brand`. A Metorite page has no such
+  attribute, so it matches no rule of the block. The same test fails on a
+  rule that does not name it.
+- A member's accent still wins over the brand accent. Each gradient of the
+  look reads `--primary`, so the accent recolours it too.
+- A member's colour mode still wins. An Aroh build starts in light mode for a
+  member who chose none.
+- A screen that differs for the look reads `arohLook()` in `lib/brand.ts`.
+  It reads the brand in no second way.
 - A missing brand icon file is not an error. The Metorite file serves in its
   place.
 - A change to the icon files or to `BRAND` needs a new `next build`.

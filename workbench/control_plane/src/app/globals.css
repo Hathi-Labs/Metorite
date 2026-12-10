@@ -569,155 +569,326 @@ html[data-look="glass"].light {
   }
 }
 
-/* BRAND-LAYER-START ── The accent of a brand that is not the default ──────
-   AROH-3d (task 4568). `layout.tsx` renders `data-brand` on <html> only for
-   a brand that is not Metorite (`brandAttributes()` in lib/brand.ts). A
-   Metorite page has no such attribute, so these blocks never match it.
+/* BRAND-LAYER-START ── The look of a brand that is not the default ────────
+   AROH-3d (task 4568), widened by AROH-10b (task 6046). `layout.tsx` renders
+   `data-brand` on <html> only for a brand that is not Metorite
+   (`brandAttributes()` in lib/brand.ts). A Metorite page has no such
+   attribute, and every rule between the two markers names it. So a Metorite
+   page matches no rule of this layer.
 
-   A brand changes the accent and nothing else: no surface, no gradient and
-   no font. These blocks set the same five tokens that a member's accent sets
+   The Aroh look (project-docs/specs/aroh_look.md). Ishaan widened the layer
+   on 2026-12-11: an Aroh build sets the surface tokens, the font, the shape,
+   the shadows, the gradients and the calm motion, and not only the accent.
+
+   The accent tokens are the five that a member's accent sets
    (ACCENT_PROPERTIES and ACCENT_INK_PROPERTIES in lib/theme/storage.ts). A
    member's or an organization's accent is an inline style on <html>, so it
-   still wins over these blocks.
+   still wins over these blocks. Each gradient reads `--primary`, so it
+   follows that accent too.
 
    Specificity: `html[data-look="glass"][data-brand="aroh"]` (0,2,1) ties the
-   glass light block and comes after it. The light block below (0,3,1) wins
-   in light mode.
+   glass light block and comes after it. So the dark block also applies in
+   light mode, and the light block below (0,3,1) restates each value that
+   differs. A token that reads another token is written once, in the dark
+   block.
 
-   The values are the Aroh tokens (AROH-3e, task 4689): Living Leaf #19b036
-   in dark mode and Evergreen #1f6e4b in light mode. The source is
-   Dewin-Solutions/aroh-web, brand/palette/tokens.json. Change them here, and
-   nowhere else. A brand colour may
-   appear only between the two markers. Fence: lib/brandLayer.test.ts. */
+   A brand colour may appear only between the two markers, and in the
+   AROH_LOOK mirror of lib/theme/themes.ts. Change a value here and there,
+   and nowhere else. Fence: lib/brandLayer.test.ts. */
 html[data-look="glass"][data-brand="aroh"] {
-  /* Ink by accentInk(): Living Leaf is light, so the ink is black. */
-  --primary: #19b036;
+  /* ── Colour, dark (aroh_look.md §3.1): atmospheric, a little technical. */
+  --background: #080e0c;
+  --background-grouped: var(--background);
+  --card: #111b17;
+  --aroh-elevated: #1b2a22;
+  --foreground: #f1f5f2;
+  --muted-foreground: #a3b3aa;
+  --border: #263b30;
+  --card-foreground: var(--foreground);
+  --popover: var(--aroh-elevated);
+  --popover-foreground: var(--foreground);
+  --tooltip: #1b2a22;
+  --tooltip-foreground: #f1f5f2;
+
+  /* The accent. Emerald is light, so its ink is the page colour, never
+     white (white measures 1.9 : 1 on it). */
+  --primary: #35d68a;
   --primary-fill: var(--primary);
-  --primary-foreground: #000000;
-  --ring: #19b036;
-  --sidebar-primary: #19b036;
-  --sidebar-primary-foreground: #000000;
+  --primary-foreground: #080e0c;
+  --primary-tint-foreground: #080e0c;
+  --ring: #35d68a;
+  --sidebar-primary: #35d68a;
+  --sidebar-primary-foreground: #080e0c;
   /* UI-INK-2: the brand colour is its own text, as it was. */
   --primary-text: var(--primary-text-on-dark, var(--primary));
+  /* The fresh accent: a dot, a ring or a gradient stop. Never a text colour. */
+  --aroh-fresh: #35d68a;
+
+  /* Neutral fills: the second text colour at an alpha, so no new hue. */
+  --secondary: rgb(163 179 170 / 0.16);
+  --secondary-foreground: var(--foreground);
+  --muted: rgb(163 179 170 / 0.2);
+  --field: rgb(163 179 170 / 0.12);
+  --segment: rgb(163 179 170 / 0.3);
+  --input: rgb(163 179 170 / 0.32);
+
+  /* The sidebar is the page in dark mode, with a clear divider. */
+  --sidebar-background: #080e0c;
+  --sidebar-foreground: var(--foreground);
+  --sidebar-accent: rgb(163 179 170 / 0.12);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+
+  /* Chrome that floats over content takes the page and the raised step. */
+  --glass-bg: rgb(8 14 12 / 0.8);
+  --glass-edge: rgb(241 245 242 / 0.08);
+  --glass-highlight: rgb(241 245 242 / 0.1);
+  --glass-thick-bg: rgb(27 42 34 / 0.97);
+
+  /* The working glow of the composer stays in the accent family. */
+  --glow-1: var(--primary);
+  --glow-2: var(--aroh-fresh);
+  --glow-3: var(--primary);
+  --glow-4: var(--aroh-fresh);
+  --glow-5: var(--primary);
+
+  /* ── Type (§4): Geist Sans for all app text, Geist Mono for code.
+     `layout.tsx` loads both through next/font. */
+  --font-app: var(--font-geist-sans), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: var(--font-geist-sans), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-app-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --heading-tracking: -0.02em;
+
+  /* ── Shape (§6): 12 px for a row, a button and a small tile. 16 px for a
+     card, the banner and the page. In rem, so density scales them. */
+  --aroh-radius-control: 0.75rem;
+  --aroh-radius-card: 1rem;
+  --glass-radius-row: var(--aroh-radius-control);
+  --glass-radius-xl: var(--aroh-radius-card);
+  --glass-radius-2xl: var(--aroh-radius-card);
+
+  /* ── Depth (§6): dark mode uses a lighter surface step and almost no
+     shadow. A card has a thin neutral line, never a glow. */
+  --aroh-shadow-card: 0 0 0 0 transparent;
+  --aroh-shadow-raised: 0 12px 28px -14px rgb(0 0 0 / 0.7);
+  --aroh-border-strong: color-mix(in srgb, var(--foreground) 16%, var(--border));
+  --card-shadow: 0 0 0 1px var(--border), var(--aroh-shadow-card);
+
+  /* ── The icon tile (§3.3): the accent at about 12 % on the surface. */
+  --aroh-tile: color-mix(in srgb, var(--primary) 12%, var(--card));
+
+  /* ── Gradients (§7.1). Each one reads `--primary`, so a member's accent
+     recolours it. The banner: the ground glows from the right, and the waves
+     are the ink that the wave mask cuts. Deep emerald on the page. */
+  --aroh-banner-ground: radial-gradient(85% 150% at 100% 40%, color-mix(in srgb, var(--primary) 20%, transparent), transparent 72%);
+  --aroh-banner-waves: linear-gradient(112deg, color-mix(in srgb, var(--primary) 16%, var(--background)) 0%, color-mix(in srgb, var(--primary) 46%, var(--background)) 52%, color-mix(in srgb, var(--primary) 84%, var(--background)) 100%);
+  /* A card on Home: a faint glow in one corner and a slight sheen. */
+  --aroh-card-glow: radial-gradient(70% 110% at 100% 0%, color-mix(in srgb, var(--primary) 13%, transparent), transparent 64%), linear-gradient(180deg, color-mix(in srgb, var(--foreground) 3%, transparent), transparent 60%);
+  /* The ink of the hill at the sidebar foot: very faint. */
+  --aroh-hill: linear-gradient(180deg, color-mix(in srgb, var(--primary) 30%, transparent), color-mix(in srgb, var(--primary) 8%, transparent));
+  /* The masks hold shape and alpha only, so they hold no colour. */
+  --aroh-mask-waves: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 240' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='a' x1='0' x2='1' y1='0' y2='0'%3E%3Cstop offset='0' stop-opacity='0'/%3E%3Cstop offset='.5' stop-opacity='.3'/%3E%3Cstop offset='1' stop-opacity='.62'/%3E%3C/linearGradient%3E%3ClinearGradient id='b' x1='0' x2='1' y1='0' y2='0'%3E%3Cstop offset='0' stop-opacity='0'/%3E%3Cstop offset='.45' stop-opacity='.36'/%3E%3Cstop offset='1' stop-opacity='.82'/%3E%3C/linearGradient%3E%3ClinearGradient id='c' x1='0' x2='1' y1='0' y2='0'%3E%3Cstop offset='0' stop-opacity='0'/%3E%3Cstop offset='.5' stop-opacity='.55'/%3E%3Cstop offset='1' stop-opacity='1'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath fill='url(%23a)' d='M640 0C780 70 960 84 1200 26V0Z' opacity='.5'/%3E%3Cpath fill='url(%23a)' d='M330 240C540 236 690 152 840 98S1080 8 1200 0V240Z'/%3E%3Cpath fill='url(%23b)' d='M520 240C680 232 790 184 900 142S1090 72 1200 86V240Z'/%3E%3Cpath fill='url(%23c)' d='M700 240C840 238 930 206 1010 180S1140 142 1200 152V240Z'/%3E%3Cpath fill='none' stroke='url(%23c)' stroke-width='1.5' d='M330 240C540 236 690 152 840 98S1080 8 1200 0'/%3E%3Cpath fill='none' stroke='url(%23b)' stroke-width='1' d='M430 240C620 234 750 164 880 116S1090 38 1200 34'/%3E%3Cpath fill='none' stroke='url(%23c)' stroke-width='1' d='M520 240C680 232 790 184 900 142S1090 72 1200 86'/%3E%3C/svg%3E");
+  --aroh-mask-hill: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 96' preserveAspectRatio='none'%3E%3Cpath opacity='.45' d='M0 96V46C40 70 72 78 112 58S200 44 240 26V96Z'/%3E%3Cpath opacity='.9' d='M0 96V64C30 42 54 36 80 54C102 68 120 70 142 50C162 30 192 24 240 58V96Z'/%3E%3C/svg%3E");
+
+  /* ── Motion (§7.2): calm. Transform and opacity only. */
+  --aroh-wave-duration: 28s;
+  --aroh-lift: -2px;
+  --aroh-fade-duration: 180ms;
 }
 html[data-look="glass"][data-brand="aroh"].light {
-  --primary: #1f6e4b;
+  /* ── Colour, light (§3.1): clean and editorial. The page is a warm
+     off-white, never pure white. The cards are white. */
+  --background: #f7f9f7;
+  --card: #ffffff;
+  --aroh-elevated: #ffffff;
+  --foreground: #17211c;
+  --muted-foreground: #59665f;
+  --border: #dfe7e1;
+  --tooltip: #17211c;
+  --tooltip-foreground: #f7f9f7;
+
+  /* Deep forest carries white ink at 5.4 : 1. */
+  --primary: #087a50;
   --primary-fill: var(--primary);
   --primary-foreground: #ffffff;
-  --ring: #1f6e4b;
-  --sidebar-primary: #1f6e4b;
+  --primary-tint-foreground: #ffffff;
+  --ring: #087a50;
+  --sidebar-primary: #087a50;
   --sidebar-primary-foreground: #ffffff;
   /* UI-INK-2: the same, light mode. */
   --primary-text: var(--primary-text-on-light, var(--primary));
+  /* The fresh emerald measures 2.6 : 1 on white: a fill, never a text colour. */
+  --aroh-fresh: #20b879;
+
+  --secondary: rgb(89 102 95 / 0.1);
+  --muted: rgb(89 102 95 / 0.13);
+  --field: #ffffff;
+  --segment: #ffffff;
+  --input: rgb(89 102 95 / 0.3);
+
+  /* A slightly tinted sidebar, with a clear divider. */
+  --sidebar-background: #f0f4f1;
+  --sidebar-accent: rgb(89 102 95 / 0.1);
+
+  --glass-bg: rgb(247 249 247 / 0.84);
+  --glass-edge: rgb(23 33 28 / 0.08);
+  --glass-highlight: rgb(255 255 255 / 0.9);
+  --glass-thick-bg: rgb(255 255 255 / 0.97);
+
+  /* Very soft shadows (§6). */
+  --aroh-shadow-card: 0 1px 2px rgb(23 33 28 / 0.04), 0 8px 24px -12px rgb(23 33 28 / 0.1);
+  --aroh-shadow-raised: 0 2px 4px rgb(23 33 28 / 0.05), 0 16px 32px -14px rgb(23 33 28 / 0.18);
+  --elevation: 0 2px 6px rgb(23 33 28 / 0.06), 0 14px 34px -10px rgb(23 33 28 / 0.16);
+  --glass-shadow: 0 2px 6px rgb(23 33 28 / 0.06), 0 14px 34px -10px rgb(23 33 28 / 0.16);
+  --glass-float-shadow: 0 0 0 1px var(--border), 0 2px 6px rgb(23 33 28 / 0.06), 0 18px 44px -10px rgb(23 33 28 / 0.2);
+
+  /* Mint to forest on white. */
+  --aroh-banner-ground: radial-gradient(85% 150% at 100% 40%, color-mix(in srgb, var(--primary) 13%, transparent), transparent 72%);
+  --aroh-banner-waves: linear-gradient(112deg, color-mix(in oklab, var(--primary) 20%, white) 0%, color-mix(in oklab, var(--primary) 58%, white) 50%, var(--primary) 100%);
+  --aroh-card-glow: radial-gradient(70% 110% at 100% 0%, color-mix(in srgb, var(--primary) 9%, transparent), transparent 64%), linear-gradient(180deg, transparent 40%, color-mix(in srgb, var(--foreground) 2%, transparent));
+  --aroh-hill: linear-gradient(180deg, color-mix(in srgb, var(--primary) 26%, transparent), color-mix(in srgb, var(--primary) 7%, transparent));
 }
-/* The design refresh frame (AROH-8, task 4947), Aroh light. The frame is
-   always light (`components/onboarding/ForcedLight.tsx`), so only the light
-   block exists. The page is the warm sage canvas, the field surface is the
-   warm card, and the text is Evergreen. Every value comes from aroh-web
-   `brand/palette/tokens.json`: canvas = sage-100 toward amber-50, card =
-   warm off-white, ink = evergreen-950, second ink = sage-700, line =
-   sage-200. Evergreen is the text, never the mark. The shared tokens
-   are set too, so a field or a card inside the frame takes the same paper.
-   The accent tokens stay the brand block's, and a member's accent still wins. */
-html[data-brand="aroh"].light .rf-frame {
-  --rf-paper: #eef0e3;
-  --rf-surface: #fbfbf6;
-  --rf-ink: #0a2116;
-  --rf-ink-2: #426848;
-  --rf-line: #d0e5d2;
-  --background: var(--rf-paper);
-  --card: var(--rf-surface);
-  --foreground: var(--rf-ink);
-  --card-foreground: var(--rf-ink);
-  --muted-foreground: var(--rf-ink-2);
-  --border: var(--rf-line);
+/* ── The classes of the look. Each one names the brand, so a Metorite page
+   never matches it. Other slices reuse them: they never copy a gradient.
+   Inner pages (tables, forms, lists, settings) take none of them (§7.1). */
+/* A card of the look: the surface, a thin neutral line and the soft shadow. */
+html[data-brand="aroh"] .aroh-card {
+  border: 1px solid var(--border);
+  border-radius: var(--aroh-radius-card);
+  background-color: var(--card);
+  box-shadow: var(--aroh-shadow-card);
 }
-/* The design refresh shell (AROH-8 stage 8b, task 4947), warm earth. The
-   layout sets `data-refresh` on <html> only when NEXT_PUBLIC_DESIGN_REFRESH=1,
-   so with the flag off these two blocks match nothing. Sunlit and unhurried:
-   a warm sage parchment canvas, off-white cards, evergreen ink, one calm
-   sage sidebar. Depth comes from tone, never from glow. Light is the default.
-   The values are aroh-web `brand/palette/tokens.json`:
-     canvas   sage-100 toward amber-50    card     warm off-white
-     line     sage-200                     ink      evergreen-950
-     ink-2    evergreen-900 (body)         ink-3    sage-700 (second text)
-     leaf     leaf-500 (done, progress)    amber    amber-400 (warmth)
-     sidebar  sage-100                     active   evergreen-700, white ink
-   Dark is a calm evergreen: evergreen-950 canvas, evergreen-900 cards, sage
-   text. The accent tokens stay the brand block's above, so a member's or an
-   organization's accent still wins. The `--rf-*` names are the palette. The
-   shared tokens below them take the palette, so every card, border and text
-   class of the app follows. Fence: lib/brandLayer.test.ts. */
-html[data-refresh][data-brand="aroh"].light {
-  --rf-canvas: #eef0e3;
-  --rf-card: #fbfbf6;
-  --rf-card-line: #d0e5d2;
-  --rf-ink: #0a2116;
-  --rf-ink-2: #1d3427;
-  --rf-ink-3: #426848;
-  --rf-leaf: #19b036;
-  --rf-amber: #dba24e;
-  --rf-sidebar: #e3f4e5;
-  --rf-card-shadow: 0 1px 2px color-mix(in srgb, var(--rf-ink) 6%, transparent), 0 10px 28px -14px color-mix(in srgb, var(--rf-ink) 22%, transparent);
-  --background: var(--rf-canvas);
-  --background-grouped: var(--rf-canvas);
-  --card: var(--rf-card);
-  --popover: var(--rf-card);
-  --border: var(--rf-card-line);
-  --foreground: var(--rf-ink-2);
-  --card-foreground: var(--rf-ink-2);
-  --muted-foreground: var(--rf-ink-3);
-  --card-shadow: var(--rf-card-shadow);
-  --sidebar-background: var(--rf-sidebar);
-  --sidebar-foreground: var(--rf-ink);
-  --sidebar-accent: color-mix(in srgb, var(--rf-ink) 8%, transparent);
-  --sidebar-accent-foreground: var(--rf-ink);
-  --sidebar-border: var(--rf-card-line);
+/* The soft glow of a Home card. Put it on a card: it adds a picture only. */
+html[data-brand="aroh"] .aroh-card-glow {
+  background-image: var(--aroh-card-glow);
 }
-html[data-refresh][data-brand="aroh"]:not(.light) {
-  --rf-canvas: #0a2116;
-  --rf-card: #1d3427;
-  --rf-card-line: #215039;
-  --rf-ink: #e3ffee;
-  --rf-ink-2: #e3f4e5;
-  --rf-ink-3: #b4d2b7;
-  --rf-leaf: #19b036;
-  --rf-amber: #dba24e;
-  --rf-sidebar: #131f15;
-  --rf-card-shadow: 0 0 0 0.5px color-mix(in srgb, var(--rf-ink) 10%, transparent);
-  --background: var(--rf-canvas);
-  --background-grouped: var(--rf-canvas);
-  --card: var(--rf-card);
-  --popover: var(--rf-card);
-  --border: var(--rf-card-line);
-  --foreground: var(--rf-ink-2);
-  --card-foreground: var(--rf-ink-2);
-  --muted-foreground: var(--rf-ink-3);
-  --card-shadow: var(--rf-card-shadow);
-  --sidebar-background: var(--rf-sidebar);
-  --sidebar-foreground: var(--rf-ink);
-  --sidebar-accent: color-mix(in srgb, var(--rf-ink) 10%, transparent);
-  --sidebar-accent-foreground: var(--rf-ink);
-  --sidebar-border: var(--rf-card-line);
+/* The icon tile: an accent glyph on the accent tint. */
+html[data-brand="aroh"] .aroh-icon-tile {
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: var(--aroh-radius-control);
+  background-color: var(--aroh-tile);
+  color: var(--primary-text);
+}
+/* The Home banner: the surface on the left, where the text sits, and the
+   waves on the right. The waves are a pseudo-element under the content. */
+html[data-brand="aroh"] .aroh-banner {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--aroh-radius-card);
+  background: var(--aroh-banner-ground), var(--card);
+  box-shadow: var(--aroh-shadow-card);
+}
+html[data-brand="aroh"] .aroh-banner::before,
+html[data-brand="aroh"] .aroh-card-wave::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 30%;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--aroh-banner-waves);
+  -webkit-mask: var(--aroh-mask-waves) right center / 100% 100% no-repeat;
+  mask: var(--aroh-mask-waves) right center / 100% 100% no-repeat;
+  /* The drift scales from the LEFT edge. The layer then grows past the right
+     edge of its box by more than the drift moves it left, so no strip with no
+     wave opens there. The left side of the mask is clear, so it shows nothing. */
+  transform-origin: 0% 60%;
+}
+/* The soft wave on the right half of an AI Studio card. */
+html[data-brand="aroh"] .aroh-card-wave {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+html[data-brand="aroh"] .aroh-card-wave::before {
+  inset: 0 0 0 48%;
+  opacity: 0.55;
+}
+/* The low hill at the sidebar foot. Put it on the foot of the sidebar. */
+html[data-brand="aroh"] .aroh-sidebar-hill {
+  position: relative;
+  isolation: isolate;
+}
+html[data-brand="aroh"] .aroh-sidebar-hill::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: -1;
+  height: 6rem;
+  pointer-events: none;
+  background: var(--aroh-hill);
+  -webkit-mask: var(--aroh-mask-hill) center bottom / 100% 100% no-repeat;
+  mask: var(--aroh-mask-hill) center bottom / 100% 100% no-repeat;
+}
+/* Calm motion (§7.2). It sits behind `no-preference`, so reduced motion
+   turns every part of it off. */
+@keyframes aroh-wave-drift {
+  from { transform: translate3d(0, 0, 0) scale(1.03); }
+  to { transform: translate3d(-2.5%, 1.5%, 0) scale(1.08); }
+}
+@keyframes aroh-page-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-brand="aroh"] .aroh-banner::before {
+    animation: aroh-wave-drift var(--aroh-wave-duration) ease-in-out infinite alternate;
+  }
+  /* A card lifts 2 px on hover, and its line brightens a little. */
+  html[data-brand="aroh"] .aroh-lift {
+    transition: transform var(--aroh-fade-duration) var(--motion-easing), border-color var(--aroh-fade-duration) var(--motion-easing), box-shadow var(--aroh-fade-duration) var(--motion-easing);
+  }
+  html[data-brand="aroh"] .aroh-lift:hover {
+    transform: translateY(var(--aroh-lift));
+  }
+  /* A page fades in. */
+  html[data-brand="aroh"] .aroh-page-in {
+    animation: aroh-page-in var(--aroh-fade-duration) ease-out both;
+  }
+}
+html[data-brand="aroh"] .aroh-lift:hover {
+  border-color: var(--aroh-border-strong);
+  box-shadow: var(--aroh-shadow-raised);
+}
+/* The design refresh frame (AROH-8, task 4947). The frame is always light
+   (`components/onboarding/ForcedLight.tsx`). Its paper is the page of the
+   look, the warm off-white, and not the white of a card. Every other frame
+   token reads the shared tokens (`.rf-frame`, below the layer). */
+html[data-brand="aroh"] .rf-frame {
+  --rf-paper: var(--background);
+}
+/* The design refresh shell (AROH-8 stage 8b). `html[data-refresh]`, below
+   the layer, maps the `--rf-*` palette to the shared tokens, so the shell
+   takes the look with no second palette. Two values differ. The second text
+   of the shell is the second text of the look, and nothing lighter. A shell
+   card draws its own 1 px line, so its shadow is the soft shadow only: the
+   line ring of `--card-shadow` there made a 2 px line. */
+html[data-refresh][data-brand="aroh"] {
+  --rf-ink-3: var(--muted-foreground);
+  --rf-card-shadow: var(--aroh-shadow-card);
 }
 /* The mode tiles of "Light or dark?" (THEME-1c, task 5164). Each tile draws a
    small picture of the app in its own mode, so the surface tokens of the
    picture are set here, whatever mode the page is in. The values are the
-   shell blocks above (canvas, card, line, second ink, text). Fence:
+   two blocks above (page, card, line, text, second text). Fence:
    lib/brandLayer.test.ts. */
 html[data-refresh][data-brand="aroh"] [data-mode-preview="light"] {
-  --background: #eef0e3;
-  --card: #fbfbf6;
-  --border: #d0e5d2;
-  --foreground: #1d3427;
-  --muted-foreground: #426848;
+  --background: #f7f9f7;
+  --card: #ffffff;
+  --border: #dfe7e1;
+  --foreground: #17211c;
+  --muted-foreground: #59665f;
 }
 html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
-  --background: #0a2116;
-  --card: #1d3427;
-  --border: #215039;
-  --foreground: #e3f4e5;
-  --muted-foreground: #b4d2b7;
+  --background: #080e0c;
+  --card: #111b17;
+  --border: #263b30;
+  --foreground: #f1f5f2;
+  --muted-foreground: #a3b3aa;
 }
 /* BRAND-LAYER-END */
 

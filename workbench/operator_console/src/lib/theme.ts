@@ -7,6 +7,8 @@
 // tree is the whole failure mode: the script would restore one key while the
 // toggle wrote another, and the theme would silently stop persisting.
 
+import { arohLook, brand, type Brand } from "./brand";
+
 export type Theme = "light" | "dark";
 
 export const STORAGE_KEY = "metorite-operator-theme";
@@ -17,8 +19,17 @@ export const STORAGE_KEY = "metorite-operator-theme";
  * palette has never been looked at by a human, and `DESIGN_SYSTEM.md` §8 says
  * the real gate is switching the theme and LOOKING. Following the OS would hand
  * an unverified palette to every operator whose machine is set to light, which
- * is most of them. Once somebody has seen it, this becomes a media query. */
-export const DEFAULT_THEME: Theme = "dark";
+ * is most of them. Once somebody has seen it, this becomes a media query.
+ *
+ * AROH-10b (task 6046): the Aroh look starts in light mode (aroh_look.md §2,
+ * decision 7). Its light palette is the brand block of `globals.css`, and
+ * Ishaan approves it from captures. Metorite stays dark. A stored choice
+ * always wins. Fence: `theme.test.ts`. */
+export function defaultThemeOf(b: Brand): Theme {
+  return arohLook(b) ? "light" : "dark";
+}
+
+export const DEFAULT_THEME: Theme = defaultThemeOf(brand());
 
 export function isTheme(v: unknown): v is Theme {
   return v === "light" || v === "dark";
