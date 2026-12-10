@@ -426,7 +426,7 @@ export function retryAfterMs(header: string | null | undefined, now: number = Da
  * gateway sets it in `RoomAccess.refusal_headers` (`gateway/rooms.py`). The
  * chat proxies pass it on.
  */
-export const REFUSAL_MARKER_HEADER = "x-metorite-refusal";
+export const REFUSAL_MARKER_HEADER = "x-refusal";
 
 /** The value of `REFUSAL_MARKER_HEADER` on a 503 of the room check. */
 export const ROOM_CHECK_REFUSAL = "room_check";

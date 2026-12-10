@@ -56,7 +56,7 @@ const VIEWER = JSON.stringify({ detail: "You are a viewer in this room, which ca
 /** The gateway's room check that could not answer (503, Retry-After: 2). */
 const BUSY = JSON.stringify({ detail: "We could not check your access to this conversation just now. Please try again in a moment." });
 /** The headers of the room-check 503 (`RoomAccess.refusal_headers`). */
-const ROOM_CHECK = { "Retry-After": "2", "X-Metorite-Refusal": "room_check" };
+const ROOM_CHECK = { "Retry-After": "2", "X-Refusal": "room_check" };
 /** Caddy's deploy page (`handle_errors` in the Caddyfile): 503, Retry-After 10, no marker. */
 const CADDY = { "Retry-After": "10" };
 /** The gateway's `db_busy` 503 (`main.py`): Retry-After 3, no marker. */
@@ -259,7 +259,7 @@ describe("a refused run", () => {
     expect(isUpdateOutage({ status: 503, gotResponse: true, retryAfter: ra })).toBe(false);
     expect(refusalShowsRow(503, ra)).toBe(true);
     // A marker with no wait gives no wait, so the 503 is no refusal.
-    expect(roomCheckRetryAfter(answer({ "X-Metorite-Refusal": "room_check" }).headers)).toBeNull();
+    expect(roomCheckRetryAfter(answer({ "X-Refusal": "room_check" }).headers)).toBeNull();
   });
 
   it("reads a Retry-After, and holds it between 1 s and 30 s", () => {

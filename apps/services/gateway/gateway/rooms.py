@@ -138,7 +138,7 @@ class RoomAccess:
 
         Task 5635. A 503 means "we could not check", and the client may try
         again soon. A 403 is an answer, so it gets no hint. The marker
-        ``X-Metorite-Refusal: room_check`` names this 503. Caddy's deploy page
+        ``X-Refusal: room_check`` names this 503. Caddy's deploy page
         and the ``db_busy`` 503 also send a ``Retry-After``, and the chat
         treats those as an app update. So the chat keys on the marker, never
         on ``Retry-After``.
@@ -301,7 +301,7 @@ _RETRY_AFTER_SECONDS = "2"
 
 #: The header that names a 503 of the room check (task 5635). The Next
 #: proxies pass it on, and ``roomCheckRetryAfter`` in ``runErrors.ts`` reads it.
-REFUSAL_MARKER_HEADER = "X-Metorite-Refusal"
+REFUSAL_MARKER_HEADER = "X-Refusal"
 
 #: The value of ``REFUSAL_MARKER_HEADER`` on a 503 of the room check.
 ROOM_CHECK_REFUSAL = "room_check"

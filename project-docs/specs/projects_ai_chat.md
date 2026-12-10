@@ -5396,7 +5396,7 @@ chat. A NULL from `chat_session_exists` gave the same 403.
    403 says nothing about the other org. False is the caller's new thread.
 3. NULL raises `SessionExistenceUnknown`. A lock wait that runs out raises
    too. Both answer `_undecidable()`: 503 with `Retry-After: 2` and
-   `X-Metorite-Refusal: room_check`.
+   `X-Refusal: room_check`.
 4. `RoomAccess.refusal_headers` holds the hint and the marker. The two run
    doors of `routes/agent.py` and the save, edit and continue routes of
    `routes/chat.py` pass them. A 403 has neither.

@@ -980,14 +980,14 @@ export async function POST(req: NextRequest): Promise<Response> {
       // (task 5635). Only a 503 with the marker is a room check that could
       // not answer. Any other 503 stays an app update.
       const retryAfter = streamRes.headers.get("retry-after");
-      const marker = streamRes.headers.get("x-metorite-refusal");
+      const marker = streamRes.headers.get("x-refusal");
       // The body names the run cap (WS-51 D-3), which a bare 429 cannot.
       return new Response(
         `data: ${JSON.stringify({ type: "error", content: text, code: codeForGatewayRefusal(streamRes.status, text) })}\n\n`,
         { status: streamRes.status, headers: {
           ...sseHeaders(),
           ...(retryAfter ? { "Retry-After": retryAfter } : {}),
-          ...(marker ? { "X-Metorite-Refusal": marker } : {}),
+          ...(marker ? { "X-Refusal": marker } : {}),
         } }
       );
     }
