@@ -237,7 +237,10 @@ describe("the seams of the Aroh Home", () => {
     // No colour, and no mix of one: a paint is a token, whole.
     expect(rules.match(/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|color-mix)\(/gi)).toBeNull();
     // No gradient, no shadow and no mask: AROH-10b owns each of them.
-    expect(rules).not.toMatch(/gradient\(|box-shadow|(?<![\w-])mask/);
+    // One shadow line is legal: the shared card reads the shadow TOKEN of the
+    // look again, because a utility on it wins over `aroh-card`.
+    const noTokenShadow = rules.replace("box-shadow: var(--aroh-shadow-card);", "");
+    expect(noTokenShadow).not.toMatch(/gradient\(|box-shadow|(?<![\w-])mask/);
     // No motion of its own: the drift, the lift and the fade are classes of the layer.
     expect(rules).not.toMatch(/@keyframes|(?<![\w-])(?:animation|transition)\s*:/);
     // No brand selector, and no class of the layer defined a second time.
@@ -296,7 +299,18 @@ describe("the seams of the Aroh Home", () => {
     expect(before.split("{").length).toBe(before.split("}").length);
     const rules = section.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(rules).toMatch(/\.ah-home \{[^}]*--ah-surface: var\(--card\);/);
-    expect(rules).toMatch(/\.ah-home \[data-home-card\] \{\s*--card: var\(--ah-surface\);\s*\}/);
+    // The shared card holds utilities of the glass look, and a utility wins
+    // over a class of the `components` layer. The rule sets each value again.
+    const card = /\.ah-home \[data-home-card\] \{([^}]*)\}/.exec(rules)?.[1] ?? "";
+    for (const line of [
+      "--card: var(--ah-surface);",
+      "border-color: var(--border);",
+      "border-radius: var(--aroh-radius-card);",
+      "background-color: var(--ah-surface);",
+      "box-shadow: var(--aroh-shadow-card);",
+    ]) {
+      expect(card, line).toContain(line);
+    }
   });
 
   it("gives a shared card its level 2 title by default, so a Metorite page keeps its markup", () => {

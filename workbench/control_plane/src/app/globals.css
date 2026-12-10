@@ -4393,11 +4393,18 @@ html[data-refresh] [data-drawer-row="active"] {
   gap: 1rem;
   min-width: 0;
 }
-/* `glass-raised` on the shared card moves `--card` to the raised surface (a
-   menu). A card of this page is the card surface, as the launcher cards are,
-   so the three work cards and the app cards are one tone in dark mode too. */
+/* The shared card carries Tailwind utilities of the glass look: `glass-raised`
+   (the raised surface of a menu, and its shadow) and a clear border. A class
+   of the look sits in the `components` layer, so a utility on the same
+   element wins over `aroh-card`. This rule is unlayered, so it wins over
+   both. It gives the three work cards the card of the look again, each value
+   from a token: the three work cards and the app cards are then one card. */
 .ah-home [data-home-card] {
   --card: var(--ah-surface);
+  border-color: var(--border);
+  border-radius: var(--aroh-radius-card);
+  background-color: var(--ah-surface);
+  box-shadow: var(--aroh-shadow-card);
 }
 .ah-home [data-home-card] > header {
   padding-top: 1rem;
