@@ -458,11 +458,165 @@ describe("what a branch and a pick light (AMR-25)", () => {
 });
 
 /**
- * A small map keeps the geometry of the parent (origin/main before AMR-24): every node x and y, and every
- * route point. `agentGraphGolden.json` holds those numbers, taken by running the parent layout once.
+ * AMR-26: the tree lines that leave one card on one side. They start at ONE point.
+ * On the right side that point is the middle of the card. Two or more there
+ * share one trunk: one upright lane, a dot where each branch leaves it, and an
+ * entry into the left side of each child. Two cards whose trunks stand beside
+ * each other never share a lane.
+ */
+export function expectTreeTrunks(graph: Graph) {
+  const groups = new Map<string, GraphEdge[]>();
+  for (const e of graph.edges.filter((x) => x.kind === "tree")) {
+    const key = `${e.from}|${e.route!.from}`;
+    groups.set(key, [...(groups.get(key) ?? []), e]);
+  }
+  const trunks: Array<{ id: string; x: number; lo: number; hi: number }> = [];
+  for (const [key, list] of groups) {
+    const starts = new Set(list.map((e) => `${e.route!.points[0].x},${e.route!.points[0].y}`));
+    expect(starts.size, `${key} starts ${[...starts].join(" ")}`).toBe(1);
+    if (list[0].route!.from !== "right") continue;
+    const card = graph.nodes.find((n) => n.id === list[0].from)!;
+    const start = list[0].route!.points[0];
+    expect(start.x, key).toBeCloseTo(card.x + card.w, 6);
+    expect(start.y, key).toBeCloseTo(card.y + card.h / 2, 6);
+    if (list.length < 2) continue;
+    expect(new Set(list.map((e) => e.route!.fan)), key).toEqual(new Set([`tree:${card.id}`]));
+    const xs = new Set(list.map((e) => Math.round(e.route!.dot!.x * 1e6) / 1e6));
+    expect(xs.size, `${key} trunks ${[...xs].join(" ")}`).toBe(1);
+    for (const e of list) {
+      const p = e.route!.points;
+      expect(e.route!.to, e.id).toBe("left");
+      expect(p[p.length - 1].y, e.id).toBeCloseTo(p[p.length - 2].y, 6);
+      expect(p[1].y, e.id).toBeCloseTo(start.y, 6);
+    }
+    const ys = [start.y, ...list.map((e) => e.route!.dot!.y)];
+    trunks.push({ id: card.id, x: [...xs][0], lo: Math.min(...ys), hi: Math.max(...ys) });
+  }
+  for (const [i, a] of trunks.entries()) {
+    for (const b of trunks.slice(i + 1)) {
+      if (a.lo < b.hi && b.lo < a.hi) expect(Math.abs(a.x - b.x), `${a.id} and ${b.id}`).toBeGreaterThanOrEqual(3);
+    }
+  }
+  return groups;
+}
+
+/** One person with 10 sessions and no dispatch line: the capture of the owner. `hosts`: the machines they run on. */
+function tenSessions(hosts: number): AgentMap {
+  return rawMap(
+    Array.from({ length: 10 }, (_, i) => ({ id: `a${i}`, name: `Session ${i}`, host: HOSTS[i % hosts], person: PEOPLE[0] })),
+    [],
+  );
+}
+
+describe.each([
+  [true, 1],
+  [false, 1],
+  [true, 0.92],
+  [false, 0.92],
+] as const)("one start point and one trunk for the tree lines of a card (AMR-26), byMachine %s, unit %s", (byMachine, unit) => {
+  const draw = (map: AgentMap) => layoutGraph(buildLensModel(map, new Map(), { email: "ana@x.test" }), { ...options(byMachine), unit });
+
+  it.each([1, 3])("a person with 10 sessions on %i machines", (hosts) => {
+    const graph = draw(tenSessions(hosts));
+    const groups = expectTreeTrunks(graph);
+    // With the machine level, one machine holds all 10. With 3 hosts, the person holds 3 machines.
+    const most = Math.max(...[...groups.values()].map((l) => l.length));
+    expect(most).toBe(byMachine ? (hosts === 1 ? 10 : 4) : 10);
+    const m = measure(graph, unit);
+    expect(m.hits, m.hitList.slice(0, 4).join("; ")).toBe(0);
+    expect(sharedRuns(graph)).toEqual([]);
+  });
+
+  it.each(FIXTURES)("%s", (_name, make) => {
+    const graph = draw(make());
+    expectTreeTrunks(graph);
+    expectTrunks(graph);
+  });
+});
+
+describe("a tree trunk lights nothing (AMR-26)", () => {
+  const graph = layoutGraph(buildLensModel(tenSessions(1), new Map(), { email: "ana@x.test" }), options(false));
+  const person = graph.edges.find((e) => e.route?.fan?.startsWith("tree:p:"))!;
+  it("dims no node for a pick on it, and lights no line under the pointer", () => {
+    expect(litForLines(graph, [], null, person.from)).toBeNull();
+    expect(litForLines(graph, [], null, person.to)).toBeNull();
+    const p = person.route!.points;
+    expect(linesAt(hitLines(graph), { x: (p[0].x + p[1].x) / 2, y: p[0].y }, 1)).toEqual([]);
+    expect(hitLines(graph).every((h) => h.dot === null)).toBe(true);
+  });
+  type Drawn = { fan?: string; dot?: Pt; points: Pt[] };
+  const fan = graph.edges.filter((e) => e.route?.fan === person.route!.fan);
+  const dataOf = (lit: ReadonlySet<string> | null) => new Map(flowEdges(graph, lit).map((d) => [d.id, d.data as unknown as Drawn]));
+  const fromCard = (d: Drawn) => d.points[0].x === person.route!.points[0].x;
+  it("draws one dot for each branch, and the trunk with two lines only", () => {
+    const drawn = fan.map((e) => dataOf(null).get(e.id)!);
+    expect(drawn.length).toBe(10);
+    expect(drawn.every((d) => d.dot)).toBe(true);
+    // The highest and the lowest branch draw from the card. The other 8 start at their dot.
+    expect(drawn.filter(fromCard).length).toBe(2);
+    for (const d of drawn.filter((x) => !fromCard(x))) expect(d.points[0]).toEqual(d.dot);
+    for (const [i, e] of fan.entries()) expect(drawn[i].points[drawn[i].points.length - 1], e.id).toEqual(e.route!.points[e.route!.points.length - 1]);
+  });
+  it("draws a lit line whole, from the card to the child", () => {
+    for (const e of fan) {
+      const lit = dataOf(new Set([e.from, e.to]));
+      expect(lit.get(e.id)!.points, e.id).toEqual(e.route!.points);
+    }
+  });
+});
+
+/** The places where two lines of two groups cross, each place one time. */
+function crossings(graph: Graph): number {
+  const segs = graph.edges.filter((e) => e.route).flatMap(segmentsOf);
+  const at = new Set<string>();
+  for (const p of segs) {
+    if (Math.abs(p.a.y - p.b.y) > 0.01) continue;
+    for (const q of segs) {
+      if (Math.abs(q.a.x - q.b.x) > 0.01 || Math.abs(q.a.y - q.b.y) < 0.01 || p.edge === q.edge || sameGroup(p.edge, q.edge)) continue;
+      const [x, y] = [q.a.x, p.a.y];
+      if (x > lo(p.a.x, p.b.x) + 0.5 && x < hi(p.a.x, p.b.x) - 0.5 && y > lo(q.a.y, q.b.y) + 0.5 && y < hi(q.a.y, q.b.y) - 0.5) {
+        at.add(`${x.toFixed(1)},${y.toFixed(1)}`);
+      }
+    }
+  }
+  return at.size;
+}
+
+/** The crossings of the parent of AMR-26, in the order: [machine, 1], [none, 1], [machine, 0.92], [none, 0.92]. */
+const CROSSINGS_BEFORE: Array<[string, () => AgentMap, number[]]> = [
+  ["fleetOf(24)", () => fleetOf(24), [95, 51, 92, 53]],
+  ["fleetOf(36)", () => fleetOf(36), [190, 92, 184, 92]],
+  ["fleetOf(48)", () => fleetOf(48), [308, 139, 295, 150]],
+  ["fleetOf(52)", () => fleetOf(52), [308, 139, 295, 150]],
+  ["rigFleet(25)", () => rigFleet(25), [78, 91, 81, 91]],
+  ["rigFleet(36)", () => rigFleet(36), [222, 212, 201, 205]],
+  ["rigFleet(48)", () => rigFleet(48), [346, 380, 342, 396]],
+  ["rigFleet(52)", () => rigFleet(52), [439, 475, 421, 496]],
+];
+
+describe("the line crossings of the AMR-24 fixtures do not go up (AMR-26)", () => {
+  it.each(CROSSINGS_BEFORE)("%s", (_name, make, before) => {
+    const model = buildLensModel(make(), new Map(), { email: "ana@x.test" });
+    const modes = [
+      [true, 1],
+      [false, 1],
+      [true, 0.92],
+      [false, 0.92],
+    ] as const;
+    modes.forEach(([byMachine, unit], i) => {
+      const n = crossings(layoutGraph(model, { ...options(byMachine), unit }));
+      expect(n, `byMachine ${byMachine}, unit ${unit}`).toBeLessThanOrEqual(before[i]);
+    });
+  });
+});
+
+/**
+ * A small map keeps its geometry: every node x and y, and every route point. `agentGraphGolden.json` holds
+ * those numbers. The nodes and the dispatch lines are those of the parent (origin/main before AMR-24). The
+ * tree lines that share a card are those of AMR-26.
  * A map with a fault of the parent (a line pair too close) is not in the list.
  */
-describe.each(Object.keys(GOLDEN_CASES))("a small map keeps the geometry of the parent: %s", (name) => {
+describe.each(Object.keys(GOLDEN_CASES))("a small map keeps its geometry: %s", (name) => {
   it.each([true, false])("byMachine %s", (byMachine) => {
     const g = layoutGraph(buildLensModel(GOLDEN_CASES[name], new Map(), { email: "ana@x.test" }), goldenOptions(byMachine));
     const want = (golden as Record<string, { nodes: unknown[]; edges: unknown[] }>)[`${name} | ${byMachine}`];

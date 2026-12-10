@@ -61,6 +61,7 @@ import { ShellBell, ShellBellHost } from "@/lib/shell/ShellBell";
 import { AgentPill, RunSignalsHost } from "@/lib/shell/RunSignals";
 import { shellChatOn } from "@/lib/shell/chatFlag";
 import { AssistantWorkArea } from "@/lib/shell/ChatBar";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { usePinOpenCount } from "@/lib/shell/usePinOpenCount";
 import { ChatNudge, useChatFirstLanding } from "@/lib/shell/ChatNudge";
 import { closeAssistant, openAssistant, useAssistant } from "@/lib/shell/assistant";
@@ -70,6 +71,7 @@ const AssistantDock = dynamic(() => import("@/lib/shell/AssistantDock"), { ssr: 
 // WS-OB GD-4: the guide runner's one host. It is a shell part, so no app mounts it.
 const GuideHost = dynamic(() => import("@/lib/shell/GuideHost"), { ssr: false });
 import AppLauncher from "@/lib/shell/AppLauncher";
+import { listenForAppStore } from "@/lib/shell/appStoreFlag";
 import { GUIDE_MENU_EVENT } from "@/lib/shell/guide";
 import {
   ADD_APPS_HINT,
@@ -314,6 +316,41 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // With no host (no document), the page draws in `<main>` itself.
   const page = pageHost ? createPortal(pageBody, pageHost, "page") : null;
   const inMain = page ? null : pageBody;
+  // ── The chrome hosts, at one place in the tree (task 5205) ────────────────
+  // Each one holds state that a resize must not lose: a running focus timer
+  // (`FocusSession`), a live recording (`RecordingDock`, `LiveDock`), an open
+  // dialog (`ModeQuestion`, `WelcomeDialog`) and the guide's step
+  // (`GuideHost`). They draw as fixed layers or in a portal, so they need no
+  // frame to sit in. Both layouts get this one list, and it comes BEFORE the
+  // chrome, so a drawer and the "Mobile view" pill still paint over a dock of
+  // the same layer, as they did. One order changed on purpose: the page sits in
+  // the chrome, so a page overlay of the same layer (a modal scrim at z-60, 70
+  // or 80) now paints over a dock or the focus room, where it painted under
+  // them before. The scrim then dims the dock behind it. The phone's one difference is a prop:
+  // `GuideHost` takes `phone`. The docks place themselves with responsive
+  // classes and `--phone-bar-h`. Before, each frame mounted its own copy, and
+  // a turn of a tablet stopped the timer and dropped the recording. Fences:
+  // `src/components/appShellHosts.test.ts` and
+  // `e2e/shell-hosts-keep-state.spec.ts`.
+  const hosts = (
+    <>
+      <GuideHost phone={isMobile} />
+      {/* THEME-1: "Light or dark?" at an invited member's first sign-in. */}
+      <ModeQuestion />
+      <WelcomeDialog />
+      {/* Focus Mode session: full-screen room, or, minimized, a compact timer
+          strip that extends the bottom bar upward on a phone. */}
+      <FocusSession />
+      {/* D-PM-38 (S5) — the store's subtask question. Global, like the
+          store: Focus Mode and the Calendar complete tasks too. */}
+      <SubtaskPromptHost />
+      {/* Live recording dock — on a phone it sits above the bottom nav (and
+          above the Focus pill when both are up), so the menu bar never clips it. */}
+      <RecordingDock />
+      {/* Server-side "live now" presence (bot calls / other devices). */}
+      <LiveDock />
+    </>
+  );
   // Both layouts return this one wrapper, so React matches the two trees down
   // to `page`, and only the chrome changes. The fold has no rail on a phone,
   // so it is off there. The drawer is a phone's only, so a desktop gets none.
@@ -326,6 +363,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             : NO_DRAWER
         }
       >
+        {hosts}
         {chrome}
         {page}
       </MobileDrawerCtx.Provider>
@@ -351,7 +389,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     // outside the sidebar.
     return shell(
       <div data-app-shell="" className="relative flex h-dvh overflow-clip glass:bg-grouped">
-        <GuideHost />
         {frame === "full" ? (
           <>
             <Sidebar />
@@ -397,9 +434,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             {inMain}
           </main>
         ) : null}
-        {/* THEME-1: "Light or dark?" at an invited member's first sign-in. */}
-        <ModeQuestion />
-        <WelcomeDialog />
         {/* WS-51 S3: the one activity panel, in every frame. Under the shell
             bar's right end when the bar is on. Near the top, beside the
             sidebar head that holds the control, when it is off. */}
@@ -410,12 +444,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {/* WS-51 S5: unread marks, the finished toast, and the hidden tab's
             title and favicon. It draws nothing. */}
         <RunSignalsHost />
-        <FocusSession />
-        {/* D-PM-38 (S5) — the store's subtask question. Global, like the
-            store: Focus Mode and the Calendar complete tasks too. */}
-        <SubtaskPromptHost />
-        <RecordingDock />
-        <LiveDock />
 
         {/* Floating "Mobile view" pill — only when desktop is forced on a phone. */}
         {isNarrow && forceDesktop && (
@@ -454,10 +482,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             {inMain}
           </main>
         )}
-        <GuideHost phone />
-        {/* THEME-1: "Light or dark?" at an invited member's first sign-in. */}
-        <ModeQuestion />
-        <WelcomeDialog />
         {/* WS-51 S3: the one activity panel, as a bottom sheet. The Menu
             drawer holds the control, with the shell bar flag on or off. */}
         <ActivityHost placement="sheet" />
@@ -487,15 +511,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <MobileBottomNavInner pathname={pathname} toggleView={toggleView} />
         </div>
 
-        {/* Focus Mode session: full-screen room, or — minimized — a compact
-            timer strip that extends the bottom bar upward. */}
-        <FocusSession />
-        <SubtaskPromptHost />
-        {/* Live recording dock — sits above the bottom nav (and above the Focus
-            pill when both are up), so the menu bar never clips it. */}
-        <RecordingDock />
-        {/* Server-side "live now" presence (bot calls / other devices). */}
-        <LiveDock />
         {/* D99: the one assistant, as a full-height sheet that ends at the nav's top edge (MOB-9). */}
         {chatOn ? <AssistantDock phone /> : null}
 
@@ -583,6 +598,14 @@ function MobileBottomNavInner({
   const [chatOn] = useState(() => shellChatOn());
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherHint, setLauncherHint] = useState<string | undefined>(undefined);
+  // STORE-1: the phone half of the store's open request (the Sidebar holds the desktop half).
+  const [launcherAt, setLauncherAt] = useState<string | undefined>(undefined);
+  useEffect(() => listenForAppStore((section) => {
+    close();
+    setLauncherHint(undefined);
+    setLauncherAt(section);
+    setLauncherOpen(true);
+  }), [close]);
   // The member's stars (owner, 2026-10-11), the same model as the desktop
   // sidebar: each category lists only the apps they starred.
   const shell = useShellPrefs();
@@ -672,6 +695,7 @@ function MobileBottomNavInner({
             <Link
               href={home.href}
               onClick={close}
+              {...(DESIGN_REFRESH && isActive(pathname, home.href) ? { "data-drawer-row": "active" } : {})}
               className={`rounded-lg glass:rounded-row px-3 py-2.5 tech-transition flex items-center gap-2.5 ${
                 isActive(pathname, home.href)
                   ? "bg-primary/10 text-primary"
@@ -709,6 +733,7 @@ function MobileBottomNavInner({
                     href={p.href}
                     onClick={close}
                     aria-label={rowName(p.label, appNeeds[p.href], b?.label, floor)}
+                    {...(DESIGN_REFRESH && active ? { "data-drawer-row": "active" } : {})}
                     className={`rounded-lg glass:rounded-row px-3 py-2.5 tech-transition flex items-center gap-2.5 ${
                       active
                         ? "bg-primary/10 text-primary"
@@ -813,6 +838,10 @@ function MobileBottomNavInner({
       (!t.capability || (!accessLoading && hasCapability(access, t.capability))),
   });
   const barDefault = bar && "tabs" in bar.entry ? bar.entry.defaultActive : undefined;
+  // A page may name the assistant tab (the Studio IDE says "Mira"), while it draws tabs of its own.
+  const askLabel = (barTabs.length ? bar?.askLabel : undefined) ?? "Ask";
+  // The accessible name holds the visible word, so a voice command finds the tab.
+  const askName = askLabel === "Ask" ? productName() : askLabel;
   const selectedTab = report?.active ?? barDefault ?? null;
   // On a page with a Chats tab, that tab carries the run badge. Elsewhere the
   // Menu tab does (when the Ask tab is absent).
@@ -977,7 +1006,7 @@ function MobileBottomNavInner({
               close();
               openAssistant({ mode: "full" });
             }}
-            aria-label={tabBadge ? `Ask ${productName()}, ${tabBadge.label}` : `Ask ${productName()}`}
+            aria-label={tabBadge ? `Ask ${askName}, ${tabBadge.label}` : `Ask ${askName}`}
             aria-pressed={sheetOpen}
             data-ask-tab=""
             data-guide="home.ask"
@@ -991,17 +1020,21 @@ function MobileBottomNavInner({
                 <NavBadge count={tabBadge.count} tone={tabBadge.tone} label={tabBadge.label} placement="tab" />
               )}
             </BarIcon>
-            <span className={`pb-0.5 text-[10px] leading-none ${BAR_LABEL[sheetOpen ? "selected" : "idle"]}`}>Ask</span>
+            <span className={`pb-0.5 text-[10px] leading-none ${BAR_LABEL[sheetOpen ? "selected" : "idle"]}`}>{askLabel}</span>
           </button>
         )}
     </nav>
     {shellNav && (
       <AppLauncher
         open={launcherOpen}
-        onClose={() => setLauncherOpen(false)}
+        onClose={() => {
+          setLauncherOpen(false);
+          setLauncherAt(undefined);
+        }}
         sections={navSections}
         pathname={pathname}
         hint={launcherHint}
+          startAt={launcherAt}
       />
     )}
     </>

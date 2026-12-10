@@ -22,6 +22,29 @@ import Link from "next/link";
 import React from "react";
 import Icon from "@/components/Icon";
 
+/**
+ * The tab counts. They are dimmed to 60% (underline) and 50% (segmented),
+ * which put them at 3.70 : 1 in Aroh light. Under the design refresh
+ * (`html[data-refresh]`) they keep the tab's own ink, 4.5 : 1 or more
+ * (THEME-1m, task 5451). Flag off: unchanged. A CSS variant, not
+ * `DESIGN_REFRESH`: this file is in the Studio screen kit, whose runtime has
+ * no `process` (`frameRuntime.test.ts`).
+ */
+export const UNDERLINE_COUNT_CLASS = "ml-1 text-[10px] tabular-nums opacity-60 [html[data-refresh]_&]:opacity-100";
+export const SEGMENTED_COUNT_CLASS = "ml-1 opacity-50 [html[data-refresh]_&]:opacity-100";
+
+/** The capsule track of the segmented bar. The compositional Tabs of the studio kit draws the same one. */
+export const SEGMENT_TRACK = "flex items-center gap-0.5 p-0.5 rounded-lg bg-secondary/50 glass:rounded-full glass:bg-secondary glass:p-0.5";
+
+/** One segment of the segmented bar, active or at rest. */
+export function segmentClass(active: boolean): string {
+  return `flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-medium tech-transition whitespace-nowrap glass:h-6 glass:rounded-full glass:px-3 glass:py-0 glass:text-footnote glass:pointer-coarse:h-9 ${
+    active
+      ? "bg-card text-foreground shadow-sm glass:bg-segment glass:shadow-md"
+      : "text-muted-foreground hover:text-foreground"
+  }`;
+}
+
 export interface TabDef {
   id: string;
   label: string;
@@ -158,7 +181,7 @@ export default function Tabs({
               {t.icon && <Icon name={t.icon} className={`w-3.5 h-3.5 ${t.iconClass ?? ""}`} />}
               {t.label}
               {t.count !== undefined && (
-                <span className="ml-1 text-[10px] tabular-nums opacity-60">{t.count}</span>
+                <span className={UNDERLINE_COUNT_CLASS}>{t.count}</span>
               )}
             </>
           );
@@ -220,7 +243,7 @@ export default function Tabs({
       <div
         // Glass (D143, GL-2): Aroh's TabBar, a capsule track holding capsule segments.
         // GL-6: the track is 28 px, the toolbar size. Each segment is 24 px.
-        className="flex items-center gap-0.5 p-0.5 rounded-lg bg-secondary/50 glass:rounded-full glass:bg-secondary glass:p-0.5"
+        className={SEGMENT_TRACK}
         role="tablist"
       >
         {tabs.map((t) => {
@@ -232,16 +255,12 @@ export default function Tabs({
               aria-selected={active}
               onClick={() => onTabChange(t.id)}
               title={t.note}
-              className={`flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-medium tech-transition whitespace-nowrap glass:h-6 glass:rounded-full glass:px-3 glass:py-0 glass:text-footnote glass:pointer-coarse:h-9 ${
-                active
-                  ? "bg-card text-foreground shadow-sm glass:bg-segment glass:shadow-md"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+              className={segmentClass(active)}
             >
               {t.icon && <Icon name={t.icon} className="w-3.5 h-3.5" />}
               {t.label}
               {t.count !== undefined && (
-                <span className="ml-1 opacity-50">{t.count}</span>
+                <span className={SEGMENTED_COUNT_CLASS}>{t.count}</span>
               )}
             </button>
           );

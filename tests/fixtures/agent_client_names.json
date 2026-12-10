@@ -17,6 +17,9 @@
     {"via": "mcp:box:metorite-home-0a1b2c3d", "label": "Box metorite-home", "why": "EA-19b: a box stamp reads Box and its slug"},
     {"via": "mcp:box:ci-runner-2-deadbeef", "label": "Box ci-runner-2", "why": "EA-19b: a slug may hold a dash and a digit"},
     {"via": "mcp:box:0a1b2c3d", "label": "Box", "why": "EA-19b: the short box stamp has no slug"},
+    {"via": "mcp:box:mbt-zq9--x7wzq9--x7wzq9--x7wzq9--x7w-0a1b2c3d", "label": "Box", "why": "BOX-ON-3: a slug made from a box token shows no part of it"},
+    {"via": "mcp:box:prod-mbt-abcd1234-0a1b2c3d", "label": "Box", "why": "BOX-ON-3: the start of a token, mbt- and 8 characters, anywhere in the slug"},
+    {"via": "mcp:box:mbt-box-0a1b2c3d", "label": "Box mbt-box", "why": "BOX-ON-3: mbt- with fewer than 8 characters after it is a name"},
     {"via": "", "label": "Agent", "why": "no stamp"},
     {"via": "mcp:", "label": "Agent", "why": "an empty stamp"}
   ]

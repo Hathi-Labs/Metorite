@@ -10,6 +10,14 @@ every page scrolls its last line clear of the floating Ask bar (§7.1, "The last
 line of a page scrolls clear of the Ask bar"). It has no flag, and it ships
 live.
 
+**BUILT 2026-12-05 (AH-6, task 5367):** each App Home shows inside its app's
+own layout, with the app's side navigation. The member reads "Projects
+dashboard" and "CRM dashboard" (§4.6.9b). It rides `APP_HOME_ORGS`.
+
+**BUILT 2026-12-08, dark (STORE-1, task 5573):** All apps is the one app
+store while `NEXT_PUBLIC_STUDIO_STORE` is on (§3.2d). The flag is off on every
+box until the owner approves.
+
 **BUILT 2026-12-05 (task 4807):** a page keeps its state when the window
 crosses the phone width. `AppShell` renders the page through one portal at
 one place in the React tree. Only the chrome around the page changes. Before
@@ -640,6 +648,88 @@ the hidden tab and the write limit. `e2e/sidebar-row-counts.spec.ts` holds
 the browser cases. The `totals` and `capped` tests are in
 `test_shell_needs.py` and `test_shell_needs_r8.py`.
 
+### 3.2d The app store (STORE-1, task 5573)
+
+🔨 **BUILT 2026-12-08, dark behind `NEXT_PUBLIC_STUDIO_STORE`** (a build-time
+flag, default off). The owner preview and the flag flip wait for the owner.
+With the flag off, All apps and `/studio` draw what they drew before.
+
+**The interaction.** A member opens All apps or Add apps. The one launcher
+shows the app store. The member reads the apps they hold, then the apps from
+Aroh, from their team and from themselves, and opens one or starts from one.
+
+All apps stays the ONE launcher. It becomes the app store, and no second
+store or launcher exists. A page asks the shell to open it with
+`openAppStore()` in `src/lib/shell/appStoreFlag.ts`. The Studio library uses
+it for its "Browse the app store" row. The desktop sidebar and the phone bar
+listen, and the shell mounts only one of them.
+
+**Sections, in order.**
+
+1. **Installed.** The apps that the member holds, by team, with the star of
+   §3.2b. It reads the `launcherGroups` of §3.2 and the install panes.
+2. **From Aroh.** The templates of `GET /studio/templates`. Task 5554
+   replaces them with apps that Mira built.
+3. **From your team.** What is really shared with this member. The first
+   part is each install of the organization or of a group in the installed
+   claims (the package manifest). The second part is the live App Workshop
+   apps of other members that `GET /apps` gives. The rule is the same for an admin and a member,
+   and each card opens. The admin list `?scope=org` has no sign of a share,
+   so it lists no card (review of STORE-1, 2026-12-08). An install of a
+   package that the member owns shows under "Built by you", not here.
+4. **Built by you.** The Studio packages of the member (`GET
+   /studio/packages`) and their own App Workshop apps.
+5. **Community.** "Coming soon", with no card and no data.
+
+**The card.** A card has a logo, a name that wraps to two lines and the
+purpose of the app in two lines. The purpose is the `description` that the
+gateway sends. It also has a publisher badge (Aroh, Team, Community or You)
+and one main action. The state of an app of the member, such as "Draft",
+sits beside the badge, never in place of the purpose. An installed package
+with no note takes the purpose from the package lists that the store reads.
+
+The nav claim of a Studio app carries the purpose as `description`, so a
+member who cannot read those lists sees it too. An install made before that
+change has no purpose in its claim. Its card says "Installed for your team."
+or "Installed for you.", and never shows an empty line.
+
+`StoreCardLogo` in `AppStoreCard.tsx` is the one logo slot. It draws the
+icon until task 5588 gives `PackageLogo`.
+
+The actions are Open, Continue
+building for a draft, and "Use as a starting point". The last one is the
+`from-template` route that `/studio` used. In the store it opens the Studio
+IDE of the copy, and on `/studio` it opens the app page as before. After a
+close of the store, a late answer opens no page. A team app of the App Workshop
+also has "Customize", which copies it through `POST /apps/{slug}/fork`.
+`AppStoreCard.tsx` is the one card frame.
+
+**Rights.** The store reads only routes that the member may call. It reads
+the Studio routes only for a member who holds `studio`, and `GET /apps` only
+for a member who holds `build.apps`. "Use as a starting point" shows only to
+a member who holds both. A member without a right reads one line that says
+why. The store adds no route and widens no read.
+
+**Open and land.** The store opens at its top, on the first app. "Browse
+the app store" on `/studio` opens it on the ready apps. With the shell nav
+off, no store opens, so `/studio` keeps its ready apps.
+
+**Gaps in STORE-1.** No route lists the Studio packages that another member
+shared with a group, unless that member installed them. Those apps show in
+Installed after the install. No list says whether a package of the member is
+installed, so the store has no Install action yet. The package page keeps
+Install, with its consent step.
+
+**STORE-2 (built 2026-12-08, same flag).** The head row of the store holds
+the one "Build an app" button (`lib/studio/BuildAppButton.tsx`). A press
+draws the build paths in place of the sections, in the one dialog. A path
+that opens another page closes the store. `ai_studio.md` §6.8 holds the paths.
+
+Fences: `src/lib/shell/appStore.test.ts` (the sections, the publishers and
+the flag) and `src/lib/shell/appStoreRender.test.ts` (the flag off and on,
+loading, error, empty, the rights and the long names).
+`src/lib/publicFlags.test.ts` lists the flag.
+
 ### 3.3 The account menu
 
 **The shape since 2026-10-14, with the shell bar on** (owner direction).
@@ -1138,6 +1228,27 @@ AH-4 adds the deal list filters that these links need. A test proves that each l
 - `homeGate` moved to `components/appHome/model.ts`, and `projectsHome.ts` re-exports it.
 - Limit: the read sends no stored stage colour. So the stage bar of a tile takes its hue from the type and the name, as a Mirror stage does. A Native stage with a stored colour can differ from its board lane.
 - Fences: `app/crm/lib/crmHome.test.ts` and `app/crm/home/page.test.tsx`. `tests/unit/test_crm_home_r8.py` proves that the Won list with `crm_today` equals its tile.
+
+#### 4.6.9b The Home inside its app, and its name (AH-6, owner 2026-12-05)
+
+**The owner, 2026-12-05, in chat:** "Even when we have the dashboard for each app showing, it'll be nice to at least show the side navigation for that particular app. Otherwise, it becomes a little confusing, doesn't it?" And: "name that particular sheet as a projects dashboard or CRM dashboard or something like that."
+
+Two rules bind each App Home. The App Home frame holds both once (`src/components/appHome/appHomeView.tsx`), so each app gets them and no app builds its own.
+
+1. **A Home shows inside its app's own layout.** The route `home.href` draws the page of its app pane. That page holds the app bar, the side navigation and, on a phone, the drawer. The page shows the frame in its canvas while the address is `home.href` (`useAppHome`, `AppHomeCanvas`). The Home route builds no layout of its own. At 390 px the app keeps its drawer, as on its other pages.
+2. **The member reads "<App> dashboard".** The frame's title says "Projects dashboard" or "CRM dashboard" (`dashboardName`). The app bar names the app, then "Dashboard". The first entry of the side navigation is "Dashboard". On the Home, the navigation marks that entry (`HomeNavRow`). "Open on" offers "Dashboard". Routes, the stored value and the code names stay `home`.
+
+**Built (AH-6, task 5367).**
+
+- `/projects/home` and `/crm/home` re-export the page of their pane. The bodies moved to `app/projects/components/ProjectsHome.tsx` and `app/crm/components/CrmHome.tsx`.
+- The Dashboard entry shows only while `APP_HOME_ORGS` holds the organization, by the gate of §4.6.6.
+- On the Projects dashboard, a press in the side navigation opens its place through the deep links `?app=` and `?project=`. The CRM changes the address through `pushView`, as each CRM view does, so its page stays mounted.
+- On the CRM dashboard, the page skips the landing of a bare `/crm`, and it loads no list until the member leaves the dashboard.
+- The gate decides whether the address is the dashboard (`homeViewOf`). With the gate off, the address becomes the pane, and the bare `/crm` landing runs. Only a dashboard with the gate on decides the CRM landing.
+- The Projects dashboard selects no space. So no board read, no analytics, no command for a space and no Views sheet acts on a space that is not on screen. Bare `/projects` still selects its first live space (`lib/homeSelection.ts`).
+- A new space made on the Projects dashboard opens on `/projects`, and the dashboard reads its summary again.
+- In Projects, the Dashboard entry has the size of the app rows (`HomeNavRow size="app"`). In the CRM rail, it has the size of the other `RailRow`s.
+- Fence: `src/components/appHome/appHomeView.test.tsx`. It fails when a Home route draws its own layout. It fails when the page of a pane with a Home draws no `AppHomeCanvas` or no Dashboard entry. It fails when the frame's title is not "<App> dashboard". It fails when the CRM rail or the Projects nav draws no Dashboard entry first. `app/projects/lib/homeSelection.test.ts` fails when the dashboard selects a space.
 
 #### 4.6.10 Open questions, each with the default that an agent builds to
 
@@ -1709,6 +1820,11 @@ after `notification` and before `needs_reply`, newest first.
 `crm_conversational.md` "S8 build notes" owns the rules. **Built 2026-12-05,
 dark behind `CRM_FORMS_ORGS`.** The function is `my_form_records` in
 `routes/crm/activities.py`.
+
+**Amendment (CRM-FORMS UX-1c, task 5558, 2026-12-07).** The same source and
+kind also give a CRM admin a row for a form with a failed submission, and for
+a form that is full today. Their ids start with `crm_forms:failed:` and
+`crm_forms:full:`. `crm_conversational.md` "UX-1c build notes" owns the rules.
 
 **Each read is one bounded query.** `my_due_tasks` reads the lens rows that
 are due before the member's tomorrow, in the member's zone. It gives the

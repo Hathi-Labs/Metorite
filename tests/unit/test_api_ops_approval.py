@@ -45,6 +45,7 @@ from gateway.connections.api import connect
 from gateway.connections.api.salesforce import SALESFORCE
 from gateway.connections.api.template import Operation, SignIn
 from gateway.connections.api.zoho_books import ZOHO_BOOKS
+from gateway.crm_sources.zoho import auth as zoho_auth
 from gateway.routes import integrations_connections
 
 from tests.unit import _api_call_fakes as f
@@ -220,7 +221,29 @@ def test_the_five_sites_use_the_one_rule() -> None:
 def test_each_op_has_a_scope_of_the_consent() -> None:
     for op in ZOHO_BOOKS.operations:
         assert connect.op_scope(ZOHO_BOOKS, op) in connect.ZOHO_BOOKS_SCOPES, op.name
+        assert not connect.scope_missing(ZOHO_BOOKS, op, connect.ZOHO_BOOKS_SCOPES), op.name
     assert connect.path_scope(connect.ORGANIZATIONS_PATH) == SETTINGS
+
+
+#: The ops before the sales reads of API-10c-2 (task 5219).
+_BEFORE_SALES = ("list_invoices", "get_invoice", "list_contacts", "list_items", "get_item",
+                 "list_locations")
+
+
+def test_the_sales_reads_need_no_reconnect_for_a_row_of_the_full_consent() -> None:
+    """API-10c-2: a row that consented to the 15 scopes before the sales ops
+    runs each new op. The verdict is soft, and no scope is missing."""
+    before = dataclasses.replace(ZOHO_BOOKS, operations=tuple(
+        op for op in ZOHO_BOOKS.operations if op.name in _BEFORE_SALES))
+    meta = _meta(before)
+    assert len(ZOHO_BOOKS.operations) > len(before.operations)
+    assert connect.ops_verdict(ZOHO_BOOKS, meta) == connect.OPS_SOFT
+    assert connect.ops_approved(ZOHO_BOOKS, meta)
+    assert connect.missing_scopes(ZOHO_BOOKS, connect.ZOHO_BOOKS_SCOPES) == ()
+    new = [op for op in ZOHO_BOOKS.operations if op.name not in _BEFORE_SALES]
+    assert new and all(op.cls == "A" for op in new)
+    for op in new:
+        assert not connect.scope_missing(ZOHO_BOOKS, op, connect.ZOHO_BOOKS_SCOPES), op.name
 
 
 def test_a_path_that_only_starts_with_a_module_name_has_no_scope() -> None:
@@ -255,22 +278,13 @@ async def test_the_row_keeps_the_scopes_of_its_own_consent(
     world: World, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
     """The save writes the scopes of the credential that the consent made,
-    never the constant of the running code."""
-    from gateway.routes.crm import connection as crm_connection
+    never the constant of the running code. FLOW-1: those are the scopes
+    that the token answer names."""
+    from tests.unit.test_crm_connection import S_ACCESS, S_REFRESH
 
-    real = crm_connection._source
-
-    def _source(*a: Any, **k: Any) -> Any:
-        src = real(*a, **k)
-        finish = src.finish_consent
-
-        async def _finish(*, params: Any, scopes: Any) -> Any:
-            return await finish(params=params, scopes=TWO_SCOPES)
-
-        src.finish_consent = _finish
-        return src
-
-    monkeypatch.setattr(crm_connection, "_source", _source)
+    world.zoho.token_body = {"access_token": S_ACCESS, "refresh_token": S_REFRESH,
+                             "expires_in": 3600, "api_domain": "https://www.zohoapis.in",
+                             "scope": ",".join(TWO_SCOPES)}
     assert (await _callback(await _start())).status_code == 302
     (saved,) = world.registry.saves
     assert tuple(saved["scopes"]) == TWO_SCOPES
@@ -365,3 +379,151 @@ def test_the_connection_list_says_needs_reconnect_for_a_missing_scope(
 ) -> None:
     row = integrations_connections._registry_row(_conn(provider, scopes, status), _user())
     assert row.status == shown
+
+
+# ── FLOW-1 (task 5240): the granted scopes of the token answer ──────────────
+#
+# Spec: ``api_connections.md`` §2.2a. Mutations made by hand on 2026-12-05,
+# each killed by the named test:
+#
+# | # | Mutation | Test that fails |
+# |---|---|---|
+# | G1 | ``granted_scopes`` skips the name pattern | ``test_granted_scopes_of_an_answer`` |
+# | G2 | ``granted_scopes`` drops the cap of 64 | ``test_granted_scopes_of_an_answer`` |
+# | G3 | ``exchange_code`` reads ``scope`` with the switch off | ``test_the_crm_exchange_keeps_the_asked_scopes`` |
+# | G4 | the callback does not pass ``read_granted_scopes`` | ``test_a_scope_answer_saves_the_granted_list_and_no_mark`` |
+# | G5 | ``provider_meta`` drops the mark | ``test_no_scope_answer_saves_the_asked_list_and_the_mark`` |
+# | G6 | ``PUBLIC_META_KEYS`` loses the mark | ``test_no_scope_answer_saves_the_asked_list_and_the_mark`` |
+# | G7 | the log line names the scopes | ``test_the_scope_log_line_holds_counts_only`` |
+
+def _names(count: int) -> str:
+    return ",".join(f"ZohoBooks.m{i}.READ" for i in range(count))
+
+
+@pytest.mark.parametrize(("raw", "kept", "confirmed"), [
+    (f"{SETTINGS},{INVOICES}", TWO_SCOPES, True),
+    (f"{SETTINGS} {INVOICES}", TWO_SCOPES, True),
+    (f" {SETTINGS} ,, {INVOICES}, ", TWO_SCOPES, True),
+    (f"{SETTINGS},{SETTINGS}", (SETTINGS,), True),
+    (_names(64), tuple(f"ZohoBooks.m{i}.READ" for i in range(64)), True),
+    (None, connect.ZOHO_BOOKS_SCOPES, False),
+    ("", connect.ZOHO_BOOKS_SCOPES, False),
+    (" , ", connect.ZOHO_BOOKS_SCOPES, False),
+    (["ZohoBooks.settings.READ"], connect.ZOHO_BOOKS_SCOPES, False),
+    (f"{SETTINGS},Zoho/Books", connect.ZOHO_BOOKS_SCOPES, False),
+    (f"{SETTINGS},<script>", connect.ZOHO_BOOKS_SCOPES, False),
+    ("1ZohoBooks.settings.READ", connect.ZOHO_BOOKS_SCOPES, False),
+    ("Z" + "a" * 81, connect.ZOHO_BOOKS_SCOPES, False),
+    (_names(65), connect.ZOHO_BOOKS_SCOPES, False),
+    ("a," * 5000, connect.ZOHO_BOOKS_SCOPES, False),
+])
+def test_granted_scopes_of_an_answer(raw: Any, kept: tuple[str, ...], confirmed: bool) -> None:
+    assert zoho_auth.granted_scopes(raw, connect.ZOHO_BOOKS_SCOPES) == (kept, confirmed)
+
+
+def _token(**extra: Any) -> dict[str, Any]:
+    from tests.unit.test_crm_connection import S_ACCESS, S_REFRESH
+
+    return {"access_token": S_ACCESS, "refresh_token": S_REFRESH, "expires_in": 3600,
+            "api_domain": "https://www.zohoapis.in", **extra}
+
+
+async def test_the_crm_exchange_keeps_the_asked_scopes() -> None:
+    """The switch is off by default, so the CRM row stays as it was."""
+    import httpx
+    from gateway.crm_sources.base import OAuthClientConfig
+
+    body = _token(scope=SETTINGS)
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, json=body))
+    config = OAuthClientConfig(client_id="1000.X", client_secret="s",
+                               redirect_uri="https://app.test/cb")
+    asked = ("ZohoCRM.modules.READ", "ZohoCRM.users.READ")
+    off = await zoho_auth.exchange_code(config, code="c", accounts_server="https://accounts.zoho.in",
+                                        scopes=asked, transport=transport)
+    assert off.scopes == asked
+    assert zoho_auth.META_SCOPES_UNCONFIRMED not in off.provider_meta
+    on = await zoho_auth.exchange_code(config, code="c", accounts_server="https://accounts.zoho.in",
+                                       scopes=asked, transport=transport, read_granted_scopes=True)
+    assert on.scopes == (SETTINGS,)
+    assert zoho_auth.META_SCOPES_UNCONFIRMED not in on.provider_meta
+
+
+async def test_a_scope_answer_saves_the_granted_list_and_no_mark(world: World) -> None:  # noqa: F811
+    world.zoho.token_body = _token(scope=f"{SETTINGS} {INVOICES}")
+    assert (await _callback(await _start())).status_code == 302
+    (saved,) = world.registry.saves
+    assert tuple(saved["scopes"]) == TWO_SCOPES
+    assert connect.META_SCOPES_UNCONFIRMED not in saved["credential"].provider_meta
+
+
+@pytest.mark.parametrize("extra", [{}, {"scope": ""}, {"scope": "bad scope!"},
+                                   {"scope": _names(65)}])
+async def test_no_scope_answer_saves_the_asked_list_and_the_mark(
+    world: World, extra: dict[str, Any],  # noqa: F811
+) -> None:
+    world.zoho.token_body = _token(**extra)
+    assert (await _callback(await _start())).status_code == 302
+    (saved,) = world.registry.saves
+    assert tuple(saved["scopes"]) == connect.ZOHO_BOOKS_SCOPES
+    assert saved["credential"].provider_meta[connect.META_SCOPES_UNCONFIRMED] == "1"
+    assert connect.META_SCOPES_UNCONFIRMED in connect.PUBLIC_META_KEYS
+    # The mark alone never changes the state (§2.2a).
+    status = (await _call(_user(), "GET", "/integrations/api/zoho_books")).json()
+    assert (status["attention"], status["reasons"]) == ("none", [])
+
+
+def test_provider_meta_copies_the_mark_with_the_value_one_only() -> None:
+    for value, kept in (("1", True), ("0", False), ("yes", False), ("", False)):
+        meta = connect.provider_meta(ZOHO_BOOKS, {connect.META_SCOPES_UNCONFIRMED: value},
+                                     organization_id="60001")
+        assert (connect.META_SCOPES_UNCONFIRMED in meta) is kept, value
+
+
+@pytest.mark.parametrize(("extra", "scopes", "marked"), [
+    ({"scope": f"{SETTINGS},{INVOICES}"}, TWO_SCOPES, False),
+    ({}, connect.ZOHO_BOOKS_SCOPES, True),
+])
+async def test_a_pending_pick_keeps_the_list_and_the_mark(
+    world: World, extra: dict[str, Any], scopes: tuple[str, ...], marked: bool,  # noqa: F811
+) -> None:
+    from datetime import UTC, datetime
+
+    from gateway.crm_sources.base import SourceCredential
+
+    cred = SourceCredential(access_token="a", refresh_token="r", expires_at=datetime.now(UTC),
+                            scopes=scopes, provider_meta=(
+                                {connect.META_SCOPES_UNCONFIRMED: "1"} if marked else {}))
+    back = connect.credential_from_text(connect.credential_text(cred))
+    assert back is not None and back.scopes == scopes
+    assert (connect.META_SCOPES_UNCONFIRMED in back.provider_meta) is marked
+
+    world.zoho.token_body = _token(**extra)
+    world.books.organizations = [{"organization_id": "60001", "name": "A"},
+                                 {"organization_id": "60002", "name": "B"}]
+    res = await _callback(await _start())
+    pick = res.headers["location"].split("api_pick=", 1)[1]
+    done = await _call(_user(), "POST", "/integrations/api/zoho_books/pick",
+                       body={"pick": pick, "zoho_organization_id": "60002"})
+    assert done.status_code == 200, done.text
+    (saved,) = world.registry.saves
+    assert tuple(saved["scopes"]) == scopes
+    assert (connect.META_SCOPES_UNCONFIRMED in saved["credential"].provider_meta) is marked
+    # The answer of the pick carries the three keys, and never ``finishing``.
+    body = done.json()
+    assert body["attention"] == ("more_access" if scopes == TWO_SCOPES else "none")
+
+
+async def test_the_scope_log_line_holds_counts_only(world: World) -> None:  # noqa: F811
+    import json
+
+    import structlog
+
+    odd = "ZohoBooks.sentinelflowone.READ"
+    world.zoho.token_body = _token(scope=",".join((*connect.ZOHO_BOOKS_SCOPES, odd)))
+    with structlog.testing.capture_logs() as events:
+        assert (await _callback(await _start())).status_code == 302
+    lines = [e for e in events if e.get("event") == "api.connect_scopes"]
+    assert lines == [{"event": "api.connect_scopes", "template": "zoho_books",
+                      "granted": 16, "confirmed": True, "log_level": "info"}]
+    logged = json.dumps(events, default=str)
+    assert odd not in logged and "ZohoBooks." not in logged

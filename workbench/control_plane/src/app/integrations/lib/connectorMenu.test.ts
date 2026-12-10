@@ -6,9 +6,9 @@ import { describe, expect, it } from "vitest";
 
 const page = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
 
-describe("the Pair a local connector entry of the Add menu", () => {
+describe("the Connect a computer entry of the Add menu", () => {
   it("sits behind the flag signal of the server", () => {
-    const at = page.indexOf('label: "Pair a local connector"');
+    const at = page.indexOf('label: "Connect a computer"');
     expect(at).toBeGreaterThan(-1);
     const before = page.slice(Math.max(0, at - 400), at);
     expect(before).toMatch(/linkOn/);

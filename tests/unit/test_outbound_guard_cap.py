@@ -39,13 +39,20 @@ CAP_DIR = "crm_sources/salesforce/"
 #: The one file outside :data:`CAP_DIR` that may pass a cap: the fetch of an
 #: OpenAPI document (API-8a S4a, 4 MiB in 20 seconds).
 CAP_FILE = "connections/api_discovery.py"
+#: The one egress seam of an API call (API-10c-P, task 5396). It passes the
+#: raw cap of an op with a projection only: the gateway keeps the projected
+#: fields of each row before the 64 KiB answer cap of the op
+#: (``template.Projection.raw_cap``, at most ``template.MAX_RAW_CAP``).
+EGRESS_FILE = "connections/api_egress.py"
+#: The files outside :data:`CAP_DIR` that may pass a cap.
+CAP_FILES = frozenset({CAP_FILE, EGRESS_FILE})
 
 
 def _allowed(found: str) -> bool:
     """True for a ``<file>:<line>`` of a file that may pass a cap. The file
-    must be :data:`CAP_FILE` exactly, or under :data:`CAP_DIR`."""
+    must be one of :data:`CAP_FILES` exactly, or under :data:`CAP_DIR`."""
     rel = found.rsplit(":", 1)[0]
-    return rel == CAP_FILE or rel.startswith(CAP_DIR)
+    return rel in CAP_FILES or rel.startswith(CAP_DIR)
 
 PUBLIC_IP = "93.184.216.34"
 URL = "https://api.example.test/data"

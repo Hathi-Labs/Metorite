@@ -117,6 +117,9 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         "crm_sync_now", "crm_set_module_sync",
         # P-3i (task 3959): no owner decision keeps the rename of a record type.
         "crm_rename_records",
+        # CRM-M10 S10b (task 5352): no owner decision keeps a write of a web form.
+        "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+        "crm_close_form", "crm_new_form_link", "crm_delete_form",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",
@@ -143,8 +146,13 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # SW-43c: a change of the member's answer to an agent is class C, so a
         # held run gets no card.
         "change_agent_answer",
+        # SW-18c: the review of agent work is class C, so a held run gets no card.
+        "approve_agent_work",
         # WS-AP AP-10a: an ask reaches a person, so a held run gets no card.
         "ask_person", "withdraw_ask",
+        # SW-121c (task 5039): a stand-in is a grant, so its two writes are
+        # class C (D169), as grant_access and revoke_access are.
+        "add_answer_stand_in", "remove_answer_stand_in",
     }),
     "whatsapp-assistant": frozenset({
         # D129 (task 808): an open run no longer holds code_task or run_script.
@@ -730,7 +738,16 @@ async def test_an_open_run_forgets_a_pin_after_its_card(gw) -> None:
 
 #: Each text that a held run reads. None may claim what the code does not do.
 _HELD_TEXTS = ("EGRESS_HELD_MAIL_ANSWER", "EGRESS_HOLD_NOTE_MAIL",
-               "EGRESS_HOLD_NOTE_SANDBOX", "EGRESS_WITHHELD_ANSWER")
+               "EGRESS_HOLD_NOTE_SANDBOX", "EGRESS_WITHHELD_ANSWER",
+               "EGRESS_HELD_PROGRAM_ANSWER",
+               # LNK-OPEN-m2: the program forms of the notes and the pack texts.
+               "EGRESS_HOLD_NOTE_PROGRAM", "EGRESS_HOLD_NOTE_PROGRAM_CARDS",
+               "EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES",
+               "EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES_CONTINUE",
+               "EGRESS_HELD_PROGRAM_PACK_ANSWER_OTHER",
+               "EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES",
+               "EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES_CONTINUE",
+               "EGRESS_HOLD_NOTE_PROGRAM_PACK_OTHER")
 
 
 @pytest.mark.parametrize("name", _HELD_TEXTS)

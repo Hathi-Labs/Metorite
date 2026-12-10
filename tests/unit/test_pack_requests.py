@@ -68,7 +68,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "delete_rule": ("delete my email rule for invoices",),
     "forget_pattern": ("forget the learned email rule pattern",),
     "generate_writing_style": ("learn my writing style from my sent emails",),
-    "get_rules_and_settings": ("show my email rules",),
+    "get_rules_and_settings": ("show the estimate of mail to import older mail in my mailbox",
+                               "show my email rules",),
     "install_default_rules": ("install the default email rules",),
     "learn_rule_pattern": ("learn an email rule from this",),
     "list_knowledge": ("list the email knowledge you saved",),
@@ -82,7 +83,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "set_sender_status": ("mark this sender as a newsletter in my inbox",),
     "test_rule_match": ("test if this email rule matches the email",),
     "unsubscribe_sender": ("unsubscribe me from this sender",),
-    "update_account": ("rename my mailbox account to Sales mail",),
+    # HIST-3b (task 5383): the extend and Stop of the mail history are modes of update_account.
+    "update_account": ("rename my mailbox account to Sales mail",
+                       "import older mail for the last 6 months into my mailbox",
+                       "stop the import of older mail",
+                       "extend my mail history to 12 months"),
     "update_assistant_settings": ("turn on auto-drafting of replies",),
     "update_rule": ("change my email rule for invoices",),
     "voice_profile": ("show my writing style",),
@@ -275,9 +280,16 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
     "agents_list": ("show the agents at work", "what are the agents at work doing?"),
     "agent_recent_runs": ("show the runs of the agent", "list this agent's runs"),
+    # WS-MCP SW-121c: who answers agent questions for the member.
+    "answer_stand_ins": ("who answers for me?", "who can answer agent questions for me?"),
+    "add_answer_stand_in": ("let Ravi answer for me", "let an admin answer agent questions for me"),
+    "remove_answer_stand_in": ("stop letting Ravi answer for me", "remove my stand-in"),
     # -- projects-waiting (WS-AP AP-10a) --
     "ask_person": ("ask her about this task",),
     "withdraw_ask": ("withdraw my ask on this task",),
+    # SW-18c: the review of agent work. The authority pack is full after SW-121c.
+    "approve_agent_work": ("approve the agent's work on the extruder task",
+                           "send the work back to the agent: add the unit tests"),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),
@@ -519,6 +531,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_register": ("register acme/sales-agent in the agent registry",),
     "agent_registry_pull": ("pull the new code of the sales agent in the agent registry",),
     "agent_registry_remove": ("remove the sales agent from the agent registry",),
+    "agent_registry_reject_mutation": ("reject the pending commit in the mutation queue",),
+    "agent_registry_remutate": ("re-mutate the failed commit in the mutation queue",),
+    "agent_registry_delete_mutation": ("delete the approved commit from the mutation queue",),
+    "agent_registry_dismiss_mutation": ("dismiss the events of the sales agent in the "
+                                        "mutation queue",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),
@@ -765,3 +782,11 @@ PEOPLE_NOT_ASKED = (
 def test_a_turn_about_other_access_does_not_load_people(words: str) -> None:
     """Mutation: put the bare "my access" back in ``_PEOPLE_WORDS`` -> red."""
     assert "people" not in _chosen(words), words
+
+
+def test_a_plain_read_of_mail_history_does_not_add_email_setup() -> None:
+    """HIST-3b (task 5383): "my email history with Anita" is a read of mail. It
+    loads no setup pack. Mutation: add "email history" to the words of
+    ``email-setup`` -> red."""
+    assert "email-setup" not in _chosen("show my email history with Anita")
+    assert "email-setup" in _chosen("extend the mail history of my mailbox")

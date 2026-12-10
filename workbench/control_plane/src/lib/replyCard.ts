@@ -63,6 +63,12 @@ export interface ReplyForm {
    * P3): 3,000 for a held card (`HELD_TEXT_MAX`), else `MAX_REPLY_BODY`.
    */
   maxBody?: number;
+  /**
+   * Task 5536: true on the card of a held run (`no_egress`). Its act sends the
+   * text part alone, so the card previews the text part. A form with none is
+   * an open card, unless `sendsTextOnly` reads a held card from its other keys.
+   */
+  held?: true;
   /** The email the reply answers. The answer names it, so it acts on no other. */
   messageId: string;
   /**
@@ -339,6 +345,7 @@ export function replyFromEvent(value: unknown, requestId?: string): ReplyForm | 
     ...(isNew ? { kind: "new" as const, files } : {}),
     ...(fileRows && fileRows.length > 0 ? { fileRows } : {}),
     ...(isNew ? { maxBody: maxBodyOf(v.max_body) } : {}),
+    ...(v.held === true ? { held: true as const } : {}),
     messageId,
     notices,
     mailbox: text(v.mailbox),

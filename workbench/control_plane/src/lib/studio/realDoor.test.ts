@@ -34,6 +34,11 @@
  *    `limit`, always with a `limit`, as the history does.
  *    Mutation: drop `runs` from `READ_SOURCE`. "a runs read reads one row" turns red.
  *    Mutation: post `source.args` whole for the runs. "a runs body holds only" turns red.
+ * 10. The live preview door (STU-I11b). It sends ONE kind of call: a declared `mcp:` read, always
+ *    with `?preview=1`. Every run and every other source goes to the refusing door.
+ *    Mutation: drop `?preview=1` from the URL. "posts a declared mcp read with preview=1" turns red.
+ *    Mutation: send `run` to the network. "sends no run and no other source" turns red.
+ *    Mutation: drop the `live_from` check. "a 200 with no live_from gives no row" turns red.
  */
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,12 +47,13 @@ import { clearAll, invalidate, read as cacheRead } from "@/lib/dataCache";
 import { recordTabs } from "./recordPageModel";
 import {
   AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, RUNS_KEYS, RUNS_LIMIT, runsBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
-  listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, verbMap,
+  listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, createLivePreviewDoor, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions,
   GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
   type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
+import { writeBody } from "./outsideKit/writeBody";
 import { canRetryRead, recordMeta, rowsMeta, sourceKey } from "./dataDoor";
 import { signedLine } from "./stepPlayerModel";
 import { readRefusal } from "./formModel";
@@ -80,6 +86,36 @@ function fakeFetch(status = 200, body: unknown = { records: [], total: 0 }, head
   });
   return { impl: impl as unknown as typeof fetch, calls, spy: impl };
 }
+
+// STU-LAND review P0a of PR 4156: off the code-first fact a write posts main's body, as the screen passed it.
+// On the fact it posts the shape of `writeBody`. Mutation: call `writeBody` with the fact off -> red.
+describe("the write body follows the code-first fact", () => {
+  it("off, a create and an update post the arguments as they came", async () => {
+    const { impl, calls } = fakeFetch(200, { ok: true });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await door.run("object:visit.create", { title: "A" });
+    await door.run("object:visit.update", { id: "r1" });
+    await door.ask?.("object:visit.create", { title: "B" });
+    expect(calls.map((c) => c.body)).toEqual([{ title: "A" }, { id: "r1" }, { title: "B" }]);
+  });
+  it("on, the same writes post the shape of the server", async () => {
+    const { impl, calls } = fakeFetch(200, { ok: true });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl, codeFirst: true });
+    await door.run("object:visit.create", { title: "A" });
+    await door.run("object:visit.update", { id: "r1" });
+    expect(calls.map((c) => c.body)).toEqual([
+      writeBody("object:visit.create", { title: "A" }), writeBody("object:visit.update", { id: "r1" })]);
+    expect(calls[0].body).toEqual({ data: { title: "A" } });
+  });
+  it("the keeper makes a new door when the fact changes", () => {
+    const made: boolean[] = [];
+    const keeper = createDoorKeeper((o) => { made.push(Boolean(o.codeFirst)); return { scope: "x", read: async () => [], run: async () => ({ ok: true }) }; });
+    keeper(PKG, ACTIONS);
+    keeper(PKG, ACTIONS);
+    keeper(PKG, ACTIONS, true);
+    expect(made).toEqual([false, true]);
+  });
+});
 
 describe("the read guard", () => {
   const FORBIDDEN = [
@@ -393,7 +429,7 @@ describe("the package routes", () => {
   });
   it("lists the packages and reads one with its declared actions and objects", async () => {
     const list = fakeFetch(200, { packages: [{ id: PKG, name: "Visits", status: "published", live_version: 2 }] });
-    await expect(listPackages(list.impl)).resolves.toEqual([{ id: PKG, name: "Visits", status: "published", live_version: 2, updated_at: null }]);
+    await expect(listPackages(list.impl)).resolves.toEqual([{ id: PKG, name: "Visits", status: "published", live_version: 2, updated_at: null, description: "", logo: "" }]);
     expect(list.calls[0].url).toBe("/api/studio/packages");
     const one = fakeFetch(200, {
       package: { id: PKG, name: "Visits", manifest: { actions: ACTIONS } },
@@ -983,5 +1019,203 @@ describe("the ask and the spend of a custom screen (STU-L1c D3)", () => {
       expect(await door.spend!("object:visit.create", bad)).toMatchObject({ ok: false, status: 0 });
     }
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the live preview door (STU-I11b)", () => {
+  const LIVE_ACTIONS = [
+    { id: "issues", uses: "mcp:github.list_issues" },
+    { id: "filled", uses: "mcp:github.list_prs", set: { state: "open" } },
+    { id: "find", uses: "object:visit.list" },
+    { id: "push", uses: "integration:zoho.push" },
+  ];
+  const LIVE = { preview: true, result: { items: [1, 2] }, truncated: true, live_from: { server: "github", fetched_at: "2026-12-07T00:00:00+00:00" } };
+  function make(status = 200, body: unknown = LIVE, headers: Record<string, string> = {}, packageId = PKG) {
+    const f = fakeFetch(status, body, headers);
+    const base = {
+      scope: "sample-frame:p:h", sample: true,
+      read: vi.fn(async () => [{ id: "s1" }]),
+      run: vi.fn(async () => ({ ok: false, message: "This is a sample. Nothing is saved." })),
+    };
+    const onLive = vi.fn();
+    const onNotLive = vi.fn();
+    const door = createLivePreviewDoor({ packageId, actions: LIVE_ACTIONS, base, onLive, onNotLive, fetchImpl: f.impl });
+    return { ...f, base, onLive, onNotLive, door };
+  }
+
+  it("posts a declared mcp read with preview=1, and gives one row and the line", async () => {
+    const { door, spy, calls, onLive, base } = make();
+    expect(await door.read({ action: "mcp:github.list_issues", args: { state: "open" } }))
+      .toEqual([{ result: { items: [1, 2] }, truncated: true }]);
+    expect(calls).toEqual([{ url: `/api/studio/apps/${PKG}/actions/issues?preview=1`, body: { state: "open" } }]);
+    expect(spy.mock.calls[0][1]?.method).toBe("POST");
+    // No view header, so the BFF signs no view.
+    expect(spy.mock.calls[0][1]?.headers).toEqual({ "Content-Type": "application/json" });
+    expect(onLive).toHaveBeenCalledTimes(1);
+    expect(onLive).toHaveBeenCalledWith("github");
+    expect(base.read).not.toHaveBeenCalled();
+    await door.read({ action: "mcp:github.list_issues" });
+    expect(calls[1].body).toEqual({});
+    for (const c of calls) expect(c.url).toMatch(/\?preview=1$/);
+  });
+
+  it("is a sample door with its own scope, and has no ask, spend or file address", () => {
+    const { door } = make();
+    expect(door.scope).toBe("sample-frame:p:h:live");
+    expect(door.sample).toBe(true);
+    expect(door.ask).toBeUndefined();
+    expect(door.spend).toBeUndefined();
+    expect(door.fileAddress).toBeUndefined();
+  });
+
+  it("sends no run and no other source: each goes to the refusing door", async () => {
+    const { door, spy, base, onLive } = make();
+    for (const action of ["mcp:github.list_issues", "issues", "object:visit.create", "logic:close"]) {
+      expect(await door.run(action, { id: "a" }), action).toEqual({ ok: false, message: "This is a sample. Nothing is saved." });
+    }
+    for (const action of [
+      "object:visit.list", "integration:zoho.push", "issues", "mcp:github.list_prs", "mcp:github.other_tool",
+      "mcp:gitlab.list_issues", "logic:close", "workflow:123e4567-e89b-12d3-a456-426614174000", "manifest:x",
+      "mcp:github.list_issues ", "mcp:GitHub.list_issues",
+    ]) {
+      expect(await door.read({ action }), action).toEqual([{ id: "s1" }]);
+    }
+    expect(base.run).toHaveBeenCalledTimes(4);
+    expect(spy).not.toHaveBeenCalled();
+    expect(onLive).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing for a package id that is not a uuid", async () => {
+    const { door, spy } = make(200, LIVE, {}, "shop-jobs");
+    expect(await door.read({ action: "mcp:github.list_issues" })).toEqual([{ id: "s1" }]);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("a 200 with no live_from gives no row and no line", async () => {
+    for (const body of [{ simulated: true, preview: true }, { live_from: { server: 7 } }, { live_from: "github" }, [], "x"]) {
+      const { door, onLive } = make(200, body);
+      expect(await door.read({ action: "mcp:github.list_issues" }), JSON.stringify(body)).toEqual([]);
+      expect(onLive).not.toHaveBeenCalled();
+    }
+  });
+
+  it("a 403 source_not_open gives no row and no line (the flag off)", async () => {
+    const { door, onLive } = make(403, { detail: { code: "source_not_open", message: "x" } });
+    expect(await door.read({ action: "mcp:github.list_issues" })).toEqual([]);
+    expect(onLive).not.toHaveBeenCalled();
+  });
+
+  it("each other refusal throws a plain sentence, and shows no line", async () => {
+    const cases: Array<[number, unknown, Record<string, string>, string]> = [
+      [409, { detail: { code: "needs_connection", provider: "mcp:github" } }, {}, NEEDS_CONNECTION_SENTENCE],
+      [429, { detail: { code: "mcp_rate_limited" } }, { "Retry-After": "7" }, busySentence("7")],
+      [503, { detail: { code: "mcp_cache_unavailable" } }, {}, busySentence(null)],
+      [502, { detail: { code: "mcp_tool_error", message: "raw server text" } }, {}, ACTION_FAILED],
+      [422, { detail: { code: "bad_args", message: "The input is not valid." } }, {}, "The input is not valid."],
+      [403, { detail: { code: "not_in_catalog" } }, {}, NOT_OPEN_SENTENCE],
+      [500, "not json", {}, ACTION_FAILED],
+    ];
+    for (const [status, body, headers, sentence] of cases) {
+      const { door, onLive } = make(status, body, headers);
+      const err = await door.read({ action: "mcp:github.list_issues" }).catch((e: unknown) => e);
+      expect(err, String(status)).toBeInstanceOf(DoorReadError);
+      expect((err as DoorReadError).message, String(status)).toBe(sentence);
+      expect((err as DoorReadError).status).toBe(status);
+      expect((err as DoorReadError).message).not.toContain("raw server text");
+      expect(onLive).not.toHaveBeenCalled();
+    }
+  });
+
+  it("a network fault throws the plain sentence with status 0", async () => {
+    const base = { scope: "s", read: vi.fn(async () => []), run: vi.fn(async () => ({ ok: false })) };
+    const door = createLivePreviewDoor({
+      packageId: PKG, actions: LIVE_ACTIONS, base, onLive: () => {},
+      fetchImpl: (async () => { throw new TypeError("offline"); }) as unknown as typeof fetch,
+    });
+    const err = await door.read({ action: "mcp:github.list_issues" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DoorReadError);
+    expect((err as DoorReadError).message).toBe(ACTION_FAILED);
+    expect((err as DoorReadError).status).toBe(0);
+  });
+
+  it("a 200 whose live_from server is not the server of the source gives no row and no line (I11b-1)", async () => {
+    const { door, onLive } = make(200, { ...LIVE, live_from: { server: "slack", fetched_at: "x" } });
+    expect(await door.read({ action: "mcp:github.list_issues" })).toEqual([]);
+    expect(onLive).not.toHaveBeenCalled();
+  });
+
+  it("a failed read and an empty read of a declared mcp read call onNotLive (I11b-1)", async () => {
+    const m502 = make(502, { detail: { code: "mcp_tool_error" } });
+    await m502.door.read({ action: "mcp:github.list_issues" }).catch(() => {});
+    expect(m502.onNotLive).toHaveBeenCalledTimes(1);
+    expect(m502.onNotLive).toHaveBeenCalledWith("github");
+    const m403 = make(403, { detail: { code: "source_not_open", message: "x" } });
+    expect(await m403.door.read({ action: "mcp:github.list_issues" })).toEqual([]);
+    expect(m403.onNotLive).toHaveBeenCalledTimes(1);
+    expect(m403.onNotLive).toHaveBeenCalledWith("github");
+    const ok = make();
+    await ok.door.read({ action: "mcp:github.list_issues" });
+    expect(ok.onNotLive).not.toHaveBeenCalled();
+  });
+
+  it("a read that does not go to the network does not call onNotLive (I11b-1)", async () => {
+    const { door, onNotLive, spy } = make();
+    for (const action of ["object:visit.list", "mcp:gitlab.list_issues", "mcp:github.list_prs", "issues"]) await door.read({ action });
+    expect(spy).not.toHaveBeenCalled();
+    expect(onNotLive).not.toHaveBeenCalled();
+  });
+
+  it("the source of the door holds preview=1 and no PUT, PATCH or DELETE", () => {
+    const src = readFileSync(new URL("./realDoor.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const start = src.indexOf("export function createLivePreviewDoor(");
+    const body = src.slice(start, src.indexOf("\n}\n", start));
+    expect(start).toBeGreaterThan(0);
+    expect(body).toContain('+ "?preview=1"');
+    expect(body).not.toMatch(/PUT|PATCH|DELETE/);
+    expect(body.match(/fetchImpl\(/g)).toHaveLength(1);
+  });
+});
+
+// STU-CF-R3 (task 5554). A screen of Mira passes a bare row. The server takes {data}, {id, data} and {id} only
+// (`_write_input`). Mutation: send `args` as they are in `run` or in `ask` -> the next two cases turn red.
+describe("STU-CF-R3: the write body that the server takes", () => {
+  const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  it("run sends a bare row as {data}, {id, ...fields} as {id, data} and a delete as {id}", async () => {
+    const { impl, calls } = fakeFetch(200, { record: { id: "a" } });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl, codeFirst: true });
+    await door.run("object:visit.create", { site: "A" });
+    await door.run("object:visit.update", { id: "a", site: "B" });
+    await door.run("object:visit.delete", { id: "a", why: "x" });
+    expect(calls.map((c) => c.body)).toEqual([{ data: { site: "A" } }, { id: "a", data: { site: "B" } }, { id: "a" }]);
+  });
+  it("ask sends the same shapes with ask=1, and a body in the right shape is unchanged", async () => {
+    const { impl, calls } = fakeFetch(202, { state: "awaiting", request_id: RID });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl, codeFirst: true });
+    await door.ask!("object:visit.create", { id: "x", site: "A" });
+    await door.ask!("object:visit.update", { id: "a", data: { site: "B" } });
+    await door.ask!("object:visit.update", { id: "a", site: "C" });
+    expect(calls.map((c) => c.body)).toEqual([{ data: { site: "A" } }, { id: "a", data: { site: "B" } }, { id: "a", data: { site: "C" } }]);
+  });
+  it("a declared action keeps its args, and a read body is not changed", async () => {
+    const { impl, calls } = fakeFetch(200, { records: [], total: 0 });
+    const door = createRealDoor({ packageId: PKG, actions: [...ACTIONS, { id: "ping", uses: "crm.list_deals" }], fetchImpl: impl, codeFirst: true });
+    await door.run("ping", { deal: "d1", note: "x" });
+    await door.read({ action: "object:visit.list", args: { limit: 5 } });
+    expect(calls.map((c) => c.body)).toEqual([{ deal: "d1", note: "x" }, { limit: 5 }]);
+  });
+  it("vet names an invented action and passes the verbs, the other sources and a declared id", () => {
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: fakeFetch().impl });
+    expect(door.vet!("ticket_list")).toMatch(/^Unknown action "ticket_list"\. Read rows with door\.read\(\{action: "object:ticket\.list"\}\)\.$/);
+    for (const ok of ["object:visit.list", "object:visit.create", "mcp:x.y", "find", "close_visit"]) expect(door.vet!(ok), ok).toBeNull();
+  });
+});
+
+describe("createLivePreviewDoor keeps the sample viewer (task 5554, round 4)", () => {
+  it("passes the base door's me, so a preview's My views read the sample viewer", async () => {
+    const { createLivePreviewDoor } = await import("./realDoor");
+    const base = { scope: "sample:x", sample: true, me: { email: "meera@example.com", name: "Meera Iyer" },
+      read: async () => [], run: async () => ({ ok: false, message: "no" }) };
+    const door = createLivePreviewDoor({ base, packageId: "00000000-0000-4000-8000-000000000001", actions: [] } as never);
+    expect((door as { me?: unknown }).me).toEqual({ email: "meera@example.com", name: "Meera Iyer" });
   });
 });

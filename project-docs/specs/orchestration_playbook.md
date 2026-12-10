@@ -70,6 +70,8 @@ Guidance comes in layers (D140.6, SW-31). P10 adds one at the bottom. The neares
 
 **An organization may switch the tips of the default layer off. It may not switch off a safety line.** The safety lines are the stopping rule, the one-disposition rule, `ask_on_task` for a question, and `record_outside_decision`.
 
+**A question that only its addressee answers (SW-121g).** Mark a question about a flag flip, a production act, money or identity. Send `giver_only` with the kind on `ask_on_task`. Name the person in `for`. Where the organization keeps addressed questions for the addressee, a stand-in cannot answer it.
+
 **The fence.** `tests/unit/test_playbook_org_neutral.py` (new, PB-1 creates it for the playbook files, PB-5 widens it) reads every file of the playbook, every default tip, the runtime strings `_ROUTINE_INSTRUCTIONS` and `_RUN_INSTRUCTIONS` of `agent_edge/mcp.py` (not its comments), the `work_on_task` text, the protocol block of SW-56 and the plugin package (SW-82). It fails on a match with an entry of `tests/fixtures/playbook_org_tokens.json` (new). An entry is a token or a regex. D numbers use a regex such as `\bD\d{2,3}(\.\d+)?\b`. A second test checks that each entry still matches text in `CLAUDE.md`, `work_plan.md` §1 or `docs/style_ste.md`, so the list cannot drift. The fence is a SAFETY fence and joins `tests/fences.json`. It blocks from the PB-1 merge, because D186.2 is an owner call. PB-1 adds the entry to `tests/fences.json`. The inputs also include the shipped policy defaults of SW-94, the default stage list of SW-71 and the seed data.
 
 **The HathiLabs layer in Metorite** (PB-10) is a pointer only: "Follow `CLAUDE.md` in the repository." It does not mirror the rules.
@@ -268,6 +270,17 @@ Until LAD-4 ships, an agent applies the order of this section by hand, with the 
 
 ---
 
+### Keep the intent (D265)
+
+**Owner directive, 2026-12-10 (D265).** The owner asked if the intent of a plan gets lost once it is on the board. It did, because nothing checked the finished result against the plan. Four rules close that gap. They bind each feature with more than one slice, in every area.
+
+1. **A. One intent page.** Each feature has one committed page that says what a person gets. It sits in `project-docs/research/<topic>_<yyyy-mm>/`, with a `README.md` and a row in that folder's catalog. Each task of the feature starts with a **Why** line that says the reason and links the page. A small change on an existing screen needs no page, and it keeps the Why line.
+2. **B. A live walk closes a rung.** The last step of a demo task is a walk on production with real data, as the person in the story. Post what you saw on the demo task: what worked, what misled, and what is missing. A green test or a merged pull request does not close a rung. This adds to the "Done" rule above.
+3. **C. A dark list.** Each thing that ships dark gets a task on the day it ships. The task names the flag, who decides, what must be true first and a date. A feature with a dark flag and no such task is not done.
+4. **D. State lives on the board.** A spec and an intent page state rules and intent. They do not state progress. D118 is the same rule. A page may say what worked on its own date.
+
+**Fence.** Advisory. The reviewer of a plan checks A and C. The owner of the demo task checks B. Task 5903 builds the fence.
+
 ## 6e. Multi-agent topologies — the catalog and the pick rule
 
 **Task 4138, 2026-11-28.** This section owns the catalog of topologies, with when each one wins and what it costs. `agent_coordination.md` §3.12.10 owns how each topology shows on the map, and §3.12.11 owns the `topology` record. The names here are the eight values of that record. The evidence is in `research/multi_agent_topologies_2026-11.md`.
@@ -313,7 +326,7 @@ The switch steps are advisory (R7). A reader with no switch command skips the sw
 
 **Two flags.** The page and the prompt need `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS` (empty by default, owner-only). `PLAYBOOK_ORGS` can already be open on production (`software_factory.md`, SF-0). So it alone does not keep a new text dark. To an organization off the second flag the page does not exist, and the index does not name it. A customer cannot get the health reporter or the lane keeper, so the page does not tell a reader to install them.
 
-**What waits.** The prompt reads the machine record as it is today. The account list on that record waits for FLEET-8. FLEET-9 is built, dark. The page does not name its switch record yet, so it says only to record the switch on the run. The `hub` commands wait for FLEET-7.
+**What waits.** The prompt reads the machine record as it is today. FLEET-8 is built, dark: the record holds each account of the box by its 12-hex hub id, with its provider, plan, use and reset time. FLEET-9 is built, dark. The page does not name its switch record yet, so it says only to record the switch on the run. The `hub` commands wait for FLEET-7.
 
 **Fence.** `tests/unit/test_mcp_edge_prompts.py` fails if the page or the prompt names a tool that the edge does not hold. `TestTheFleetGate` there and `test_mcp_edge_resources.py` fail if one flag alone serves the page.
 

@@ -62,23 +62,44 @@ _UPSERT_SQL = (
     "notes, location, starts_at, ends_at, start_date, end_date, tz, status, "
     "busy, conference_url, source, connection_id, external_id, etag, "
     "external_url, external_series_id, original_start, original_start_date, "
-    "ical_uid, recurrence_id, organizer_email) "
+    "ical_uid, recurrence_id, organizer_email, external_calendar_id, external_calendar_primary) "
     "VALUES (CAST(:org AS uuid), :owner, 'external', :title, :notes, :location, "
     ":starts_at, :ends_at, :start_date, :end_date, :tz, :status, :busy, "
     ":conference_url, :source, CAST(:conn AS uuid), :external_id, :etag, :url, "
-    ":series, :original_start, :original_start_date, :ical_uid, :recurrence_id, :organizer_email) "
+    ":series, :original_start, :original_start_date, :ical_uid, :recurrence_id, "
+    ":organizer_email, CAST(:cal AS text), "
+    "CASE WHEN CAST(:cal AS text) IS NULL THEN NULL ELSE CAST(:primary AS boolean) END) "
     "ON CONFLICT (organization_id, connection_id, external_id) "
     "WHERE connection_id IS NOT NULL AND external_id IS NOT NULL DO UPDATE SET "
     f"{_KEEP}, {_KEEP_IDENTITY}, etag = EXCLUDED.etag, external_url = EXCLUDED.external_url, "
+    # CE-10e. The FIRST calendar that holds an event keeps it, so one Google
+    # event in two calendars of one account is one row, and a read of the
+    # second calendar never moves it. A row from before CE-10e (NULL) takes
+    # the calendar of its next read.
+    "external_calendar_primary = CASE WHEN calendar_entries.kind = 'external' "
+    "AND calendar_entries.external_calendar_id IS NULL "
+    "THEN EXCLUDED.external_calendar_primary ELSE calendar_entries.external_calendar_primary END, "
+    "external_calendar_id = CASE WHEN calendar_entries.kind = 'external' "
+    "THEN COALESCE(calendar_entries.external_calendar_id, EXCLUDED.external_calendar_id) "
+    "ELSE calendar_entries.external_calendar_id END, "
     "updated_at = now() "
     "WHERE EXCLUDED.etag IS NULL OR calendar_entries.etag IS DISTINCT FROM EXCLUDED.etag "
     f"OR (calendar_entries.kind = 'external' AND ({_NEW_IDENTITY})) "
+    "OR (calendar_entries.kind = 'external' AND calendar_entries.external_calendar_id IS NULL "
+    "AND EXCLUDED.external_calendar_id IS NOT NULL) "
     "RETURNING id, kind, (xmax = 0) AS inserted")
+
+#: CE-10e. The rows of ONE calendar. A row from before CE-10e (NULL) came from
+#: the primary calendar. A read with no calendar (``:cal`` NULL) is the old
+#: one-calendar read, and owns every row of the connection.
+_OF_CALENDAR = (
+    "(CAST(:cal AS text) IS NULL OR external_calendar_id = CAST(:cal AS text) "
+    "OR (external_calendar_id IS NULL AND CAST(:primary AS boolean)))")
 
 _DELETE_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
     "AND connection_id = CAST(:conn AS uuid) AND kind = 'external' "
-    "AND external_id = :external_id "
+    "AND external_id = :external_id AND " + _OF_CALENDAR + " "
     "RETURNING owner_email, ical_uid, recurrence_id, external_series_id, organizer_email")
 
 #: CE-17, behind ``CALENDAR_INVITES_ORGS``. The provider deleted an event, so
@@ -97,6 +118,7 @@ _CANCEL_INVITE_SQL = (
     "AND i.kind = 'invite' AND i.ical_uid = :uid AND i.status <> 'cancelled' "
     "AND i.organizer_email = :organizer "
     "AND (COALESCE(i.invite_list, 'grid') = 'grid' OR i.invite_sender = i.organizer_email) "
+    "AND i.sender_auth IS DISTINCT FROM 'fail' "
     f"AND (({_SERIES_INVITE}) OR (CAST(:one AS boolean) "
     "AND i.recurrence_id IS NOT DISTINCT FROM CAST(:rid AS text))) "
     "AND NOT EXISTS (SELECT 1 FROM calendar_entries s "
@@ -108,7 +130,24 @@ _CANCEL_INVITE_SQL = (
 _PRUNE_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
     "AND connection_id = CAST(:conn AS uuid) AND kind = 'external' "
-    "AND NOT (external_id = ANY(:seen))")
+    "AND NOT (external_id = ANY(:seen)) AND " + _OF_CALENDAR)
+
+#: CE-10e. A Google event that moved between two calendars of one account:
+#: the calendar that lists it live takes the row.
+MOVE_SQL = (
+    "UPDATE calendar_entries SET external_calendar_id = CAST(:cal AS text), "
+    "external_calendar_primary = CAST(:primary AS boolean), updated_at = now() "
+    "WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:conn AS uuid) "
+    "AND external_id = :external_id AND kind = 'external'")
+
+#: CE-10e. The rows of the calendars that the sync no longer reads: unticked,
+#: or gone from the list. A row from before CE-10e (NULL) goes only when the
+#: primary calendar is not read.
+DROP_CALENDARS_SQL = (
+    "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
+    "AND connection_id = CAST(:conn AS uuid) AND kind = 'external' "
+    "AND CASE WHEN external_calendar_id IS NULL THEN NOT CAST(:primary_read AS boolean) "
+    "ELSE NOT (external_calendar_id = ANY(CAST(:read AS text[]))) END")
 
 _OWN_MASTERS_SQL = (
     "SELECT external_id FROM calendar_entries "
@@ -140,10 +179,17 @@ class WriteStats:
 
 async def apply_changes(
     db: Any, org: str, conn: store.Connection, source: str, result: SyncResult,
-    *, on_matched: OnMatched | None = None,
+    *, on_matched: OnMatched | None = None, calendar_id: str | None = None,
+    primary: bool = True,
 ) -> WriteStats:
     """Write one read into ``calendar_entries``. The owner is the connection's
-    member, from the row, never from a provider field."""
+    member, from the row, never from a provider field.
+
+    CE-10e: *calendar_id* is the calendar of the read. Its delete and its
+    prune touch the rows of that calendar only. The member's own answer is
+    stored from the *primary* calendar only: in a calendar that a colleague
+    shares, the provider's answer is the colleague's, not the member's."""
+    scope = {"cal": calendar_id, "primary": primary}
     owner = (conn.member_email or "").strip().lower()
     if not owner:
         raise ValueError("a calendar connection has a member")
@@ -160,7 +206,8 @@ async def apply_changes(
     for ev in result.changes:
         if ev.deleted:
             gone = (await db.execute(text(_DELETE_SQL), {
-                "org": org, "conn": conn.id, "external_id": ev.external_id})).fetchall()
+                "org": org, "conn": conn.id, "external_id": ev.external_id,
+                **scope})).fetchall()
             removed += len(gone)
             deleted.extend(gone)
             continue
@@ -179,7 +226,7 @@ async def apply_changes(
             "original_start": ev.original_start,
             "original_start_date": ev.original_start_date,
             "ical_uid": ev.ical_uid, "recurrence_id": ev.recurrence_id,
-            "organizer_email": ev.organizer_email,
+            "organizer_email": ev.organizer_email, "cal": calendar_id, "primary": primary,
         })).first()
         if row is None:
             continue  # same etag: nothing to do
@@ -189,15 +236,15 @@ async def apply_changes(
         else:
             added += row.inserted
             updated += not row.inserted
-            if ev.my_rsvp:
+            if ev.my_rsvp and primary:
                 await db.execute(text(ANSWER_SQL), {
                     "org": org, "entry": row.id, "owner": owner, "rsvp": ev.my_rsvp})
-            elif not row.inserted:
+            elif not row.inserted and primary:
                 await db.execute(text(_NO_ANSWER_SQL), {
                     "org": org, "entry": row.id, "owner": owner})
     if result.full:
         removed += (await db.execute(text(_PRUNE_SQL), {
-            "org": org, "conn": conn.id, "seen": seen})).rowcount or 0
+            "org": org, "conn": conn.id, "seen": seen, **scope})).rowcount or 0
     for old in deleted if invites_allowed(org) else ():
         if old.ical_uid:
             await db.execute(text(_CANCEL_INVITE_SQL), {

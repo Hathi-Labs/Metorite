@@ -34,6 +34,7 @@ the state can refuse.
 | M15 | API-5 review: ``_start_again`` runs before ``sign_state`` | ``test_a_signing_fault_keeps_the_old_pending_pick`` |
 | M16 | API-10a: ``_resolve`` of the call routes skips the ``ops_hash`` check | ``test_api10a_a_new_op_asks_the_admin_again_and_a_reconnect_approves_it`` |
 | M17 | API-10a: the status always says ``operations_changed`` is false | ``test_api10a_a_new_op_asks_the_admin_again_and_a_reconnect_approves_it`` |
+| M18 | FLOW-1: ``auth.granted_scopes`` skips the name pattern, so a provider text is stored | ``test_no_code_token_or_secret_reaches_a_response_meta_or_a_log`` |
 """
 
 from __future__ import annotations
@@ -81,6 +82,9 @@ ADMIN = "admin@api2.test"
 OTHER_ADMIN = "other@api2.test"
 S_OLD_REFRESH = "SENTINEL-API2-OLDREFRESH-61c0"
 SENTINELS = (S_ACCESS, S_REFRESH, S_CODE, S_SECRET, S_OLD_REFRESH)
+#: FLOW-1: a provider text in the ``scope`` of a token answer. It fails the
+#: name pattern, so it must reach no response, no meta and no log.
+S_SCOPE_TEXT = "SENTINEL-FLOW1-SCOPE/<b>"
 
 _NOW = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
 
@@ -279,8 +283,56 @@ def test_each_op_has_its_scope() -> None:
         scope = connect.ZOHO_BOOKS_SCOPE_OF_MODULE.get(module)
         assert scope, f"{op.name}: no scope is named for the module {module!r}"
         assert scope in granted, f"{op.name}: {scope} is not asked for at the connect"
+        assert connect.op_scope(ZOHO_BOOKS, op) == scope, op.name
     assert connect.ORGANIZATIONS_PATH.startswith("/books/v3/organizations")
     assert connect.ZOHO_BOOKS_SCOPE_OF_MODULE["organizations"] in granted
+    # Each module of the map is a scope of the consent, so no entry can make
+    # an op that a connected org cannot run.
+    assert set(connect.ZOHO_BOOKS_SCOPE_OF_MODULE.values()) <= granted
+    # API-10c-2 (task 5219): the scope that Zoho's OpenAPI file names for the
+    # GET of each sales module. The receipts, the recurring invoices and the
+    # retainer invoices take the invoices scope.
+    assert {m: connect.ZOHO_BOOKS_SCOPE_OF_MODULE[m] for m in (
+        "estimates", "salesorders", "salesreceipts", "recurringinvoices", "creditnotes",
+        "customerpayments", "retainerinvoices")} == {
+        "estimates": "ZohoBooks.estimates.READ",
+        "salesorders": "ZohoBooks.salesorders.READ",
+        "salesreceipts": "ZohoBooks.invoices.READ",
+        "recurringinvoices": "ZohoBooks.invoices.READ",
+        "creditnotes": "ZohoBooks.creditnotes.READ",
+        "customerpayments": "ZohoBooks.customerpayments.READ",
+        "retainerinvoices": "ZohoBooks.invoices.READ",
+    }
+    # API-10c-3 (task 5391): the scope that Zoho's OpenAPI file names for the
+    # GET of each purchase module. Each one is of the 15, so no org connects
+    # again. The vendor credits take the debit note scope, and the read of one
+    # recurring bill is on ``recurring_bills`` (recurring-bills.yml).
+    assert {m: connect.ZOHO_BOOKS_SCOPE_OF_MODULE[m] for m in (
+        "expenses", "recurringexpenses", "purchaseorders", "bills", "recurringbills",
+        "recurring_bills", "vendorcredits", "vendorpayments")} == {
+        "expenses": "ZohoBooks.expenses.READ",
+        "recurringexpenses": "ZohoBooks.expenses.READ",
+        "purchaseorders": "ZohoBooks.purchaseorders.READ",
+        "bills": "ZohoBooks.bills.READ",
+        "recurringbills": "ZohoBooks.bills.READ",
+        "recurring_bills": "ZohoBooks.bills.READ",
+        "vendorcredits": "ZohoBooks.debitnotes.READ",
+        "vendorpayments": "ZohoBooks.vendorpayments.READ",
+    }
+    # API-10c-4 (task 5392): the scope that Zoho's OpenAPI file names for the
+    # GET of each ledger and settings module. The time entries are under
+    # /projects, and the taxes and the currencies under /settings.
+    assert {m: connect.ZOHO_BOOKS_SCOPE_OF_MODULE[m] for m in (
+        "bankaccounts", "banktransactions", "chartofaccounts", "journals", "projects",
+        "users", "settings")} == {
+        "bankaccounts": "ZohoBooks.banking.READ",
+        "banktransactions": "ZohoBooks.banking.READ",
+        "chartofaccounts": "ZohoBooks.accountants.READ",
+        "journals": "ZohoBooks.accountants.READ",
+        "projects": "ZohoBooks.projects.READ",
+        "users": "ZohoBooks.settings.READ",
+        "settings": "ZohoBooks.settings.READ",
+    }
 
 
 def test_the_inventory_reads_are_class_a_and_keep_one_word() -> None:
@@ -344,7 +396,8 @@ def test_provider_meta_keeps_the_public_facts_only() -> None:
         "access_token": S_ACCESS, "account_id": "x",
     }, organization_id="60001")
     assert set(meta) == set(connect.PUBLIC_META_KEYS) - {
-        connect.META_CLIENT_ID, connect.META_SOURCE_ORG_ID}  # API-11, MIR-4
+        connect.META_CLIENT_ID, connect.META_SOURCE_ORG_ID,  # API-11, MIR-4
+        connect.META_SCOPES_UNCONFIRMED}  # FLOW-1: the exchange set no mark
     assert meta["grant"] == "admin" and meta["organization_id"] == "60001"
     assert meta["template_version"] == str(ZOHO_BOOKS.version)
     assert meta["ops_hash"] == connect.ops_hash(ZOHO_BOOKS)
@@ -863,17 +916,32 @@ async def test_no_code_token_or_secret_reaches_a_response_meta_or_a_log(
         bodies += [failed.text, json.dumps(dict(failed.headers))]
         world.books.invoice_status = 200
         pick = await _pending(world)
+        # FLOW-1: the three keys of the status, also ``finishing``.
+        finishing = await _call(_user(), "GET", "/integrations/api/zoho_books")
+        assert finishing.json()["attention"] == "finishing"
+        bodies.append(finishing.text)
         bad = await _call(_user(), "POST", "/integrations/api/zoho_books/pick",
                           body={"pick": pick, "zoho_organization_id": "1"})
         bodies.append(bad.text)
         bodies.append((await _callback("zb.forged")).text)
+        # FLOW-1: a token answer whose ``scope`` holds a sentinel text that
+        # fails the pattern. The text reaches no body, no meta and no log.
+        world.zoho.token_body = {"access_token": S_ACCESS, "refresh_token": S_REFRESH,
+                                 "expires_in": 3600, "api_domain": "https://www.zohoapis.in",
+                                 "scope": f"{S_SCOPE_TEXT} {S_SECRET}"}
+        world.books.organizations = [{"organization_id": "60001", "name": "Acme"}]
+        marked = await _callback(await _start())
+        bodies += [marked.text, json.dumps(dict(marked.headers))]
+        status = await _call(_user(), "GET", "/integrations/api/zoho_books")
+        assert set(status.json()) >= {"attention", "reasons", "missing"}
+        bodies.append(status.text)
     records = [r for r in caplog.records if "gateway.test" not in r.getMessage()]
     logged = "\n".join([r.getMessage() for r in records] + [str(r.args) for r in records]
                        + [json.dumps(e, default=str) for e in events])
     assert logged, "the log capture saw nothing, so the fence proves nothing"
     metas = json.dumps([dict(s["credential"].provider_meta) for s in world.registry.saves])
     haystack = "\n".join(bodies) + "\n" + logged + "\n" + metas
-    for sentinel in SENTINELS:
+    for sentinel in (*SENTINELS, S_SCOPE_TEXT):
         assert sentinel not in haystack, f"{sentinel} leaked"
 
 
@@ -1067,4 +1135,89 @@ async def test_api10a_a_new_op_asks_the_admin_again_and_a_reconnect_approves_it(
     assert res.status_code == 200, res.text
     body = res.json()
     assert (body["op"], body["class"]) == ("list_contacts", "A")
-    assert [a["name"] for a in body["arguments"]] == ["page", "per_page"]
+    # API-10c-2: the contacts take the closed filters of contacts.yml too.
+    assert [a["name"] for a in body["arguments"]] == [k for k, _ in ZOHO_BOOKS.op("list_contacts").query]
+    assert [a["name"] for a in body["arguments"]][:2] == ["page", "per_page"]
+
+
+# ── FLOW-1 (task 5240): the state on the status routes ──────────────────────
+#
+# Spec: ``integrations_console.md`` §3.11.3. Mutations made by hand on
+# 2026-12-05, each killed by the named test:
+#
+# | # | Mutation | Test that fails |
+# |---|---|---|
+# | F1 | ``_pending_is_mine`` skips the member of the entry | ``test_finishing_needs_the_member_of_the_entry`` |
+# | F2 | the route reads ``finishing`` with ``?pick`` too | ``test_finishing_is_for_the_admin_who_started_the_consent`` |
+# | F3 | ``_finishing`` lets a Redis fault through | ``test_a_redis_fault_or_a_slow_read_gives_the_state_of_the_row`` |
+# | F4 | ``_finishing`` drops the timeout | ``test_a_redis_fault_or_a_slow_read_gives_the_state_of_the_row`` |
+
+
+async def _status_of(who: UserContext | None = None, **params: str) -> dict[str, Any]:
+    res = await _call(who or _user(), "GET", "/integrations/api/zoho_books", params=params or None)
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+async def test_finishing_is_for_the_admin_who_started_the_consent(world: World) -> None:
+    empty = await _status_of()
+    assert (empty["attention"], empty["reasons"]) == ("none", [])
+    assert empty["missing"] == {"scopes": [], "operations": []}
+    pick = await _pending(world)
+    mine = await _status_of()
+    assert (mine["attention"], mine["reasons"]) == ("finishing", ["pick_organization"])
+    assert mine["choices"] == [], "the status with no pick names no choice"
+    other = await _status_of(_user(OTHER_ADMIN))
+    assert (other["attention"], other["reasons"]) == ("none", [])
+    # With ``?pick`` the route names the choices, and reads the row only.
+    sheet = await _status_of(pick=pick)
+    assert sheet["attention"] == "none" and len(sheet["choices"]) == 2
+    done = await _call(_user(), "POST", "/integrations/api/zoho_books/pick",
+                       body={"pick": pick, "zoho_organization_id": "60001"})
+    assert done.json()["attention"] == "none"
+    assert (await _status_of())["attention"] == "none"
+
+
+async def test_finishing_needs_the_member_of_the_entry(world: World) -> None:
+    """The index holds a nonce only. An index of ADMIN that names the entry
+    of OTHER_ADMIN never reads ``finishing`` for ADMIN."""
+    _two_orgs(world)
+    res = await _callback(await _start(_user(OTHER_ADMIN)), who=_user(OTHER_ADMIN))
+    nonce = res.headers["location"][len(routes.RETURN_PICK):]
+    await routes._put(ORG_A, routes.PICK_MEMBER_NAMESPACE, routes._member_key(ADMIN), nonce)
+    assert (await _status_of())["attention"] == "none"
+    assert (await _status_of(_user(OTHER_ADMIN)))["attention"] == "finishing"
+
+
+async def test_a_dead_index_entry_gives_the_state_of_the_row(world: World) -> None:
+    assert (await _callback(await _start())).status_code == 302
+    await routes._put(ORG_A, routes.PICK_MEMBER_NAMESPACE, routes._member_key(ADMIN), "Z" * 22)
+    body = await _status_of()
+    assert (body["attention"], body["connected"]) == ("none", True)
+
+
+@pytest.mark.parametrize("fault", ["error", "slow"])
+async def test_a_redis_fault_or_a_slow_read_gives_the_state_of_the_row(
+    world: World, monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    import asyncio
+
+    await _pending(world)
+    real_peek = routes._peek
+
+    async def broken(org: str, namespace: str, nonce: str) -> Any:
+        if fault == "slow":
+            # A read that answers late, with the real entry: only the timeout
+            # keeps it from ``finishing``.
+            await asyncio.sleep(1)
+            return await real_peek(org, namespace, nonce)
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(routes, "_peek", broken)
+    monkeypatch.setattr(routes, "FINISHING_READ_TIMEOUT_S", 0.05)
+    with structlog.testing.capture_logs() as events:
+        body = await _status_of()
+    assert (body["attention"], body["connected"]) == ("none", False)
+    assert [e["event"] for e in events if e.get("event") == "api.connect_finishing_unread"] == [
+        "api.connect_finishing_unread"]
+

@@ -24,11 +24,10 @@ import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import SandboxedHtml from "@/components/SandboxedHtml";
 import RollbackStrip from "../components/RollbackStrip";
+import AppLeftState from "../components/AppLeftState";
 import {
-  buildAppSrcDoc,
   extractCcIconNames,
-  newBridgeNonce,
-  useCcBridge,
+  useAppFrame,
   type CcToolConfirmDecision,
   type CcToolConfirmRequest,
 } from "../lib/ccBridge";
@@ -220,11 +219,9 @@ export default function AppRunPage({
   );
 
   // Broker the app frame's cc.* calls against /api/apps/{slug}/… — for THIS
-  // page's app frame only, the one that holds this nonce (task 2433).
-  const appFrameRef = useRef<HTMLIFrameElement | null>(null);
-  const getAppFrame = useCallback(() => appFrameRef.current, []);
-  const [bridgeNonce] = useState(newBridgeNonce);
-  useCcBridge(slug, { mode: "live", nonce: bridgeNonce, getFrame: getAppFrame, onToolConfirm });
+  // page's app frame only, the one that holds its nonce (task 2433). A frame
+  // that leaves its document dies, and the page unmounts it (task 4899).
+  const appFrame = useAppFrame(slug, bundle, { mode: "live", onToolConfirm });
 
   /** Fetch + set the live bundle — factored out so both the "no consent
    * needed" mount path and the "just consented" Allow handler can trigger
@@ -386,11 +383,7 @@ export default function AppRunPage({
     [slug]
   );
 
-  const srcDoc = useMemo(
-    () =>
-      bundle ? buildAppSrcDoc(bundle, { slug, mode: "live", nonce: bridgeNonce }) : null,
-    [bundle, slug, bridgeNonce]
-  );
+  const srcDoc = appFrame.srcDoc;
   // Same icon pre-resolution as the Workshop's preview — the published run
   // page goes through the exact same sandboxed frame.
   const runIcons = useMemo(
@@ -563,8 +556,10 @@ export default function AppRunPage({
 
       {/* ── The app, in the sandboxed frame ─────────────────────────── */}
       <div className="flex-1 min-h-0 flex flex-col">
-        {srcDoc ? (
-          <SandboxedHtml chromeless html={srcDoc} iconNames={runIcons} iframeRef={appFrameRef} />
+        {srcDoc && appFrame.left ? (
+          <AppLeftState onReload={appFrame.reload} />
+        ) : srcDoc ? (
+          <SandboxedHtml key={srcDoc} chromeless html={srcDoc} iconNames={runIcons} iframeRef={appFrame.frameRef} onFrameLoad={appFrame.onFrameLoad} />
         ) : (
           <div className="flex flex-col items-center justify-center flex-1 gap-3 text-center px-6">
             <div className="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center">

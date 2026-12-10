@@ -46,6 +46,11 @@ the phase-4 rehearsal (no superuser, no BYPASSRLS), with two organizations:
     two keep their model.
 17. (SEM-19) a body with a ``confirmed`` and a ``question`` join saves,
     approves and reads back the same (case 7).
+18. (SEM-20c) ``read_approved_all`` reads the approved models of two
+    sources of one org in one session, and ``term_families`` joins them in
+    one family. A session of a second org gets only its own rows, so FORCE
+    RLS hides the first org's families. A draft, no bound tenant and the
+    flag off give nothing.
 
 A hermetic fake agrees with any SQL that it gets, so none of this could be
 proved without the database.
@@ -170,21 +175,21 @@ def _rows(ns, cid: str) -> list[tuple]:
             "WHERE connection_id = CAST(:c AS uuid) ORDER BY version"), {"c": cid})]
 
 
-async def _call(ns, org: str, fn: str, *args: Any) -> Any:
+async def _call(ns, org: str, fn: str, *args: Any, **kw: Any) -> Any:
     """Call one function of the writer in a session bound to *org*, as the app
     role."""
     from acb_common.db import tenant_session
     from gateway.connections import semantic_model as sm
 
     async with tenant_engine_scope(_app_dsn(ns)), tenant_session(org) as s:
-        return await getattr(sm, fn)(s, *args)
+        return await getattr(sm, fn)(s, *args, **kw)
 
 
-async def _refused(ns, org: str, fn: str, *args: Any) -> str:
+async def _refused(ns, org: str, fn: str, *args: Any, **kw: Any) -> str:
     from gateway.connections.semantic_model import ModelRefused
 
     with pytest.raises(ModelRefused) as err:
-        await _call(ns, org, fn, *args)
+        await _call(ns, org, fn, *args, **kw)
     return str(err.value)
 
 
@@ -263,15 +268,18 @@ async def test_2_two_concurrent_drafts_get_two_numbers(db) -> None:
 
 
 async def test_2_two_concurrent_approves_leave_one_approved_row(db) -> None:
-    """Two admins approve two drafts of one connection at once. The lock of
-    the connection orders them, so one approved row stays, and the other
-    version is archived. Mutation: drop the archive step of ``approve``, and
-    the second approve trips the partial unique index."""
+    """Two admins approve the newest draft of one connection at once. The
+    lock of the connection orders them, so one approves and archives the old
+    approved row, and the other refuses with ``not_draft``. SEM-16a: only the
+    highest version can be approved, so both press the same version.
+    Mutation: drop the archive step of ``approve``, and the approve trips the
+    partial unique index."""
     from acb_common.db import tenant_session
     from gateway.connections import semantic_model as sm
 
     cid = _connection(db, db.org_a)
     await _call(db, db.org_a, "save_draft", cid, _body(), _HASH, False)
+    await _call(db, db.org_a, "approve", cid, 1, "admin")
     await _call(db, db.org_a, "save_draft", cid, _body("Sales register"), _HASH, False)
 
     async def one(version: int) -> None:
@@ -280,7 +288,8 @@ async def test_2_two_concurrent_approves_leave_one_approved_row(db) -> None:
             await asyncio.sleep(0.05)  # hold the lock, so the other waits
 
     async with tenant_engine_scope(_app_dsn(db)):
-        await asyncio.gather(one(1), one(2))
+        done = await asyncio.gather(one(2), one(2), return_exceptions=True)
+    assert sorted(str(d) for d in done) == ["None", "not_draft"]
     states = sorted(r[2] for r in _rows(db, cid))
     assert states == ["approved", "archived"]
 
@@ -549,6 +558,27 @@ async def test_8_accept_part_changes_one_part_of_a_draft(db) -> None:
     await _call(db, db.org_a, "approve", cid, 1, "admin")
     assert await _refused(db, db.org_a, "accept_part", cid, 1, "admin", "instructions",
                           [{"text": "Too late."}]) == "not_draft"
+
+
+async def test_8_accept_part_with_expected_refuses_a_stale_part(db) -> None:
+    """SEM-16a (task 3746, §10.14): the panel route reads with no lock, and
+    passes the items it read as ``expected``. A part that another write
+    changed in between refuses with ``stale`` and writes nothing. Mutation:
+    drop the check, and the second write wins over the first."""
+    cid = _connection(db, db.org_a)
+    await _call(db, db.org_a, "save_draft", cid, _body(admin=True), _HASH, False)
+    seen = [{"text": "Revenue is billed, not draft."}]
+    await _call(db, db.org_a, "accept_part", cid, 1, "admin", "instructions",
+                [*seen, {"text": "Count only paid vouchers."}], expected=seen)
+    assert await _refused(db, db.org_a, "accept_part", cid, 1, "admin", "instructions",
+                          None, expected=seen) == "stale"
+    with db.admin_engine.connect() as c:
+        body = c.execute(text("SELECT body FROM connection_semantic_models "
+                             "WHERE connection_id = CAST(:c AS uuid)"), {"c": cid}).scalar_one()
+    assert len(body["admin"]["instructions"]) == 2
+    # A missing part holds no items.
+    assert await _call(db, db.org_a, "accept_part", cid, 1, "admin", "synonyms", None,
+                       expected=[])
 
 
 async def test_8_a_body_that_is_not_shape_only_writes_no_row(db) -> None:
@@ -1033,3 +1063,89 @@ async def test_16_a_read_that_fails_in_the_database_loses_its_own_model_only(
     async with tenant_engine_scope(_app_dsn(db)):
         out = await _tool_injection._mcp_models(db.org_a, rows, list(ids))
     assert out == {"one": _body(), "two": _body()}
+
+
+# ── 18. SEM-20c: the approved rows of all sources (§10.13.6) ───────────────
+
+
+async def _all_unbound(ns) -> Any:
+    """``read_approved_all`` in a session of the app role with NO bound
+    tenant."""
+    from gateway.connections import semantic_model as sm
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    engine = create_async_engine(_app_dsn(ns))
+    try:
+        async with AsyncSession(engine) as s:
+            return await sm.read_approved_all(s)
+    finally:
+        await engine.dispose()
+
+
+async def test_18_read_approved_all_gives_the_families_of_the_bound_org_only(
+        db, monkeypatch) -> None:
+    """SEM-20c. Two orgs each save approved rows. ``read_approved_all`` in
+    the session of one org gives its rows only, and the term family of two
+    sources of org A holds no member of org B.
+    Mutations: read with no bound org (``RESET app.tenant_id`` before the
+    ``SELECT``), and org A loses its rows, so this fails. Drop the flag check,
+    and the case of the flag off fails. Drop ``state =`` from ``_ALL_SQL``,
+    and the draft shows, so this fails. The ``_BOUND_ORG`` filter has its
+    source case in ``test_semantic_shape_only.py``."""
+    from acb_common import get_settings
+    from gateway.connections.profiler_types import TypeList
+    from gateway.crm_sync.catalogue import model_types, type_text
+    from gateway.crm_sync.terms import term_families
+
+    types = TypeList(None, {"company": "An organization.", "person": "One human."})
+
+    def body(entity: str, kind: str) -> dict[str, Any]:
+        item = {"entity": entity, "type": kind, "why": "model", "sure": 0.9}
+        return {"v": 1, "code": {"entities": [{"key": entity}]},
+                "ai": {"types": [{**item, "text": type_text(item)}]}, "admin": {}}
+
+    zoho, outside, draft = (_connection(db, db.org_a) for _ in range(3))
+    other = _connection(db, db.org_b)
+    for cid, entity in ((zoho, "customers"), (outside, "accounts")):
+        await _call(db, db.org_a, "save_draft", cid, body(entity, "company"), _HASH, False)
+        await _call(db, db.org_a, "approve", cid, 1, "admin")
+    await _call(db, db.org_a, "save_draft", draft, body("people", "person"), _HASH, False)
+    await _call(db, db.org_b, "save_draft", other, body("clients", "company"), _HASH, False)
+    await _call(db, db.org_b, "approve", other, 1, "admin")
+
+    def families(rows: list[Any]) -> list[Any]:
+        maps = [(r.connection_id, model_types(r.body, types.types)) for r in rows]
+        return term_families(maps, types)[0]
+
+    def org_of(cids: list[str]) -> set[str]:
+        with db.admin_engine.connect() as c:
+            return {r[0] for r in c.execute(text(
+                "SELECT DISTINCT organization_id::text FROM connection_semantic_models "
+                "WHERE connection_id = ANY(CAST(:c AS uuid[]))"), {"c": cids})}
+
+    rows_a = await _call(db, db.org_a, "read_approved_all")
+    ids_a = [r.connection_id for r in rows_a]
+    assert {zoho, outside} <= set(ids_a) and ids_a == sorted(ids_a)
+    assert draft not in ids_a and other not in ids_a
+    assert org_of(ids_a) == {db.org_a}
+    got = {r.connection_id: r for r in rows_a}
+    assert got[zoho].version == 1 and got[zoho].body == body("customers", "company")
+    (family_a,) = [f for f in families(rows_a) if {zoho, outside} & {c for c, _ in f.members}]
+    assert family_a.type == "company"
+    assert {(zoho, "customers"), (outside, "accounts")} <= set(family_a.members)
+    assert all(c != other for f in families(rows_a) for c, _ in f.members)
+
+    rows_b = await _call(db, db.org_b, "read_approved_all")
+    ids_b = [r.connection_id for r in rows_b]
+    assert other in ids_b and not {zoho, outside, draft} & set(ids_b)
+    assert org_of(ids_b) == {db.org_b}
+    assert all(c not in (zoho, outside) for f in families(rows_b) for c, _ in f.members)
+
+    # The rows exist for the superuser, so the hide is the work of RLS.
+    assert org_of([zoho, outside, other]) == {db.org_a, db.org_b}
+    # No bound tenant reads nothing.
+    assert await _all_unbound(db) == []
+    # The flag off for org A.
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", db.org_b, raising=False)
+    assert await _call(db, db.org_a, "read_approved_all") == []
+    assert other in [r.connection_id for r in await _call(db, db.org_b, "read_approved_all")]

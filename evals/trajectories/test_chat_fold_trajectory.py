@@ -308,6 +308,47 @@ def test_a_turn_the_ai_could_not_answer_folds_to_none():
     assert fold_run_events(events) is None
 
 
+def test_step_lines_keep_every_segment_and_the_label():
+    """Task 5843 (projects_ai_chat.md §24.13): a flag-on run sends the
+    `step_narration` label and writes a step line between its steps. The row
+    keeps the label and every segment, and each tool keeps the count of
+    segments at its start. The client splits the step lines out by that
+    count (`lib/stepNarration.ts`), so a reload draws what the live turn drew.
+    A failed turn that sent only the label folds to nothing."""
+    events = [
+        _ev("RUN_STARTED", 1000, runId="r-5843"),
+        _ev("CUSTOM", 1010, name="step_narration", value={"on": True}),
+        _ev("TOOL_CALL_START", 1100, toolCallId="t1", toolCallName="search_company"),
+        _ev("TOOL_CALL_RESULT", 1200, toolCallId="t1", content="4 orders", success=True),
+        _ev("TEXT_MESSAGE_START", 1250, messageId="m-1"),
+        _ev("TEXT_MESSAGE_CONTENT", 1300, messageId="m-1",
+            delta="[step] Found 4 purchase orders. Now opening the newest one."),
+        _ev("TEXT_MESSAGE_END", 1310, messageId="m-1"),
+        _ev("TOOL_CALL_START", 1400, toolCallId="t2", toolCallName="read_email"),
+        _ev("TOOL_CALL_RESULT", 1500, toolCallId="t2", content="PO-1182", success=True),
+        _ev("TEXT_MESSAGE_START", 1550, messageId="m-2"),
+        _ev("TEXT_MESSAGE_CONTENT", 1600, messageId="m-2", delta="The price is 4,250."),
+        _ev("TEXT_MESSAGE_END", 1610, messageId="m-2"),
+        _ev("RUN_FINISHED", 1700),
+    ]
+    folded = fold_run_events(events)
+    assert folded is not None
+    assert folded["agent_state"]["segments"] == [
+        {"id": "m-1", "text": "[step] Found 4 purchase orders. Now opening the newest one."},
+        {"id": "m-2", "text": "The price is 4,250."},
+    ]
+    assert [e["name"] for e in folded["custom_events"]] == ["step_narration"]
+    assert [t.get("segmentCutoff") for t in folded["tool_events"]] == [None, 1]
+    # Fix round 2: the marked step line stays in the segments only. The flat
+    # content holds the answer.
+    assert folded["content"] == "The price is 4,250."
+    assert fold_run_events([
+        _ev("RUN_STARTED", 1000, runId="r-5843b"),
+        _ev("CUSTOM", 1010, name="step_narration", value={"on": True}),
+        _ev("RUN_ERROR", 2000, code="ai_unavailable", ref="r-5843b", message="x"),
+    ]) is None
+
+
 def test_reasoning_groups_on_paragraph_breaks():
     blocks: list[str] = []
     for chunk in ["First thought", " continues.", "\n\nSecond thought."]:
@@ -333,16 +374,19 @@ class _FakePubSub:
         self._hub = hub
         self._queues: dict[str, asyncio.Queue] = {}
 
-    async def subscribe(self, channel: str) -> None:
-        q: asyncio.Queue = asyncio.Queue()
-        self._queues[channel] = q
-        self._hub._subs.setdefault(channel, []).append(q)
+    async def subscribe(self, *channels: str) -> None:
+        for channel in channels:
+            q: asyncio.Queue = asyncio.Queue()
+            self._queues[channel] = q
+            self._hub._subs.setdefault(channel, []).append(q)
 
-    async def unsubscribe(self, channel: str) -> None:
-        q = self._queues.pop(channel, None)
-        subs = self._hub._subs.get(channel)
-        if subs and q in subs:
-            subs.remove(q)
+    async def unsubscribe(self, *channels: str) -> None:
+        # No argument leaves every channel, as redis-py does (MT-1e 2b-2b).
+        for channel in channels or tuple(self._queues):
+            q = self._queues.pop(channel, None)
+            subs = self._hub._subs.get(channel)
+            if subs and q in subs:
+                subs.remove(q)
 
     async def listen(self):
         while True:
@@ -363,12 +407,34 @@ class _FakePubSub:
             await self.unsubscribe(ch)
 
 
+class _FakePipeline:
+    """Each command waits for ``execute``, then runs in order on the fake
+    (MT-1e slice 2b-2b: ``push_event`` sends its writes in one pipeline)."""
+
+    def __init__(self, hub: _FakeRedis) -> None:
+        self._hub = hub
+        self._ops: list[tuple[str, tuple, dict]] = []
+
+    def __getattr__(self, name: str):
+        def _queue(*args, **kwargs) -> _FakePipeline:
+            self._ops.append((name, args, kwargs))
+            return self
+        return _queue
+
+    async def execute(self) -> list:
+        ops, self._ops = self._ops, []
+        return [await getattr(self._hub, n)(*a, **kw) for n, a, kw in ops]
+
+
 class _FakeRedis:
     def __init__(self) -> None:
         self.streams: dict[str, list[tuple[str, dict]]] = {}
         self.kv: dict[str, str] = {}
         self._subs: dict[str, list[asyncio.Queue]] = {}
         self._seq = 0
+
+    def pipeline(self, transaction: bool = False) -> _FakePipeline:
+        return _FakePipeline(self)
 
     async def publish(self, channel: str, data: str) -> int:
         subs = self._subs.get(channel, [])
@@ -418,7 +484,9 @@ class _FakeRedis:
     async def get(self, key):
         return self.kv.get(key)
 
-    async def set(self, key, value, ex=None, xx=False):
+    async def set(self, key, value, ex=None, xx=False, nx=False):
+        if nx and key in self.kv:
+            return None
         if xx and key not in self.kv:
             return None
         self.kv[key] = value

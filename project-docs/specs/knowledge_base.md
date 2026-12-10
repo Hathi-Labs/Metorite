@@ -811,8 +811,10 @@ that opens read-only, with a "Open in Google Drive" link.
 The defaults keep it cheap and safe:
 
 - Nothing is included at connect. The tree is visible, the text is not.
-- A document larger than 25 MB, or over 100 pages, indexes as its first 100
-  pages, and says so on the page.
+- A document larger than 25 MB is not indexed. A longer PDF indexes the
+  pages that the shared reader reads, and says so on the page. That reader
+  stops at 1,000 pages, 2,000,000 characters or 20 seconds (CAPS-4, task
+  5431, raised it from 100 pages).
 - A type the extractor does not read (a video, a CAD file, an archive) is a
   node with a name and nothing else.
 - "Keep a copy" on one document registers the bytes as an artifact and

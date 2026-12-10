@@ -1,0 +1,11 @@
+<!--
+  Owner complaint, 2026-12-08 (a summary): in an app's search field, the
+  search icon sits over the word "Search". The field has px-2.5 and no pl-8,
+  so it has no room for the icon. The lint fails on U13.
+-->
+<div class="toolbar">
+  <div class="relative">
+    <svg class="absolute left-2.5 top-2.5 h-4 w-4" viewBox="0 0 16 16"><circle cx="7" cy="7" r="5"></circle></svg>
+    <input class="h-9 w-64 rounded border px-2.5 text-sm" placeholder="Search" />
+  </div>
+</div>

@@ -143,6 +143,11 @@ interface ElicitationCardProps {
    * picks stay: the card does not remount.
    */
   retryToken?: number;
+  /**
+   * The picks and typed text that a card starts with (task 5538). An answered
+   * card that mounts again shows what the member sent.
+   */
+  initial?: ElicitationAnswers;
 }
 
 export default function ElicitationCard({
@@ -156,9 +161,11 @@ export default function ElicitationCard({
   hint = SUBMIT_HINT,
   title: openTitle,
   retryToken = 0,
+  initial,
 }: ElicitationCardProps) {
-  const [answers, setAnswers] = useState<ElicitationAnswers>({});
-  const [freeformTexts, setFreeformTexts] = useState<Record<string, string>>({});
+  const [answers, setAnswers] = useState<ElicitationAnswers>(() => initial ?? {});
+  const [freeformTexts, setFreeformTexts] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(initial ?? {}).flatMap(([h, v]) => (v.freeform ? [[h, v.freeform]] : []))));
   const uid = useId();
   const isAnswered = answered !== undefined;
   // Answered or declined: the card waits no more.
@@ -210,7 +217,9 @@ export default function ElicitationCard({
     ? DECLINED_TITLE
     : isAnswered ? ANSWERED_TITLE : (openTitle ?? questionsTitle(questions.length));
   const declinedNote = declinedNoteFor(questions.map(statedDefault));
-  const aside = declined ? declinedNote : answered ? plainTitle(answered) : undefined;
+  // Task 5535: an answered card names its choices in the folded summary
+  // only. Open, its body shows them, so no aside cuts the title ("Answe…").
+  const aside = declined ? declinedNote : undefined;
   const canDecline = !!onDecline && !closed;
   // Glass only (GL-4): a card that wants an answer is tinted, and a settled
   // card is a plain surface. Each has a solid icon tile in a system colour.
@@ -227,6 +236,10 @@ export default function ElicitationCard({
       icon={declined ? DECLINED_ICON : isAnswered ? ANSWERED_ICON : QUESTION_ICON}
       header="own"
       pending={!closed}
+      // Task 5535: an answered or declined card folds at once to its title
+      // row ("Answered" and the choices, rule 1a of `lib/cardRollup.ts`).
+      // The chevron opens it again.
+      answered={closed}
       summary={declined ? declinedNote : (answered || undefined)}
     >
       <section

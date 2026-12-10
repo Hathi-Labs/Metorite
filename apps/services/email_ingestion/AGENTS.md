@@ -69,6 +69,7 @@ All providers implement the `BaseEmailProvider` abstract interface:
 5. **received_at** must be a timezone-aware datetime. Never leave it `None`, because it is the main sort key of the message list.
    - Task 5248: `outlook.partial_item_reason` marks a Graph item as `EmailMessage.update_only`. That is an item with no `receivedDateTime` and no `internetMessageId`, or an id with `/` or `+`. `persist.upsert_message` inserts no such item, and it writes only `known_state` on a stored row. Do not convert an id from `/+` to `-_`. Fence: `test_email_outlook_stub_rows.py` (R8).
    - DIG-1 (task 5252): `persist.refusal_class` is the one rule of an empty shell, for every provider. `upsert_message` refuses such a message after the `update_only` branch and before the reclaim. It returns False and writes no row. A recipient or an attachment keeps a message, and the label learner gets no refused message. Do not add a provider or an id form to the rule. Fence: `test_email_persist_refuse.py` (R8).
+   - Task 5528: `scheduler._write_messages` writes a batch in ONE savepoint, never one for each mail. `persist.strip_nul` removes NUL and each lone surrogate before the bind, through `acb_common.pg_text.storable`. Only a batch that Postgres refuses runs again with a savepoint for each mail (`_upsert_isolated`). Fence: `test_email_batch_write.py` (R8).
 6. **The bearer goes on each request.** Gmail and Outlook pass `auth=RefreshingBearer(self)` and set no `Authorization` header.
    - On a 401 it refreshes once under `_refresh_lock` and sends the request once more. A second 401 goes back to the caller.
    - When the token endpoint refuses a refresh (`_refresh_refused`), that token gets no second refresh. Fence: `test_email_provider_401_retry.py`.
@@ -131,6 +132,8 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - A Sent mail has the id `<mailbox>:<uid>`. The sweep reads INBOX only, because its cursor covers one folder.
    - Do not import IMAP Drafts. The send and the edit of an IMAP draft row can lose data (§10.4.18).
    - Fences: `test_email_imap_import.py`, `test_email_imap_import_r8.py` (R8).
+22. **The IMAP reply headers.** `imap._reply_header_id` gives the value of `In-Reply-To` and `References`, for a send and for a draft.
+   - A UID is a provider id and never a Message-ID, so it never goes into a header. Fence: `test_email_imap_reply_headers.py`.
 
 ## Inbound SMTP Server
 

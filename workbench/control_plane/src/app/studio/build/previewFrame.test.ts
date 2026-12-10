@@ -15,6 +15,11 @@
  * action" turns red.
  * Mutation 6: read `NEXT_PUBLIC_STUDIO_IDE_APP` as truthy. "flag off draws the tab as before" stays
  * green, and `publicFlags.test.ts` turns red.
+ *
+ * STU-I11b: the one exception. With `live`, the pane wraps the refusing door in `createLivePreviewDoor`.
+ * Mutation 7: drop the `live` gate in `AppPreview`. "with live false, an mcp read sends nothing" turns red.
+ * Mutation 8: drop `?preview=1` from the live door. "with live true, the only POST is the preview read"
+ * turns red.
  */
 import { readFileSync } from "node:fs";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
@@ -85,6 +90,19 @@ vi.mock("@/components/studio/StudioPage", async (orig) => {
     },
   };
 });
+/** STU-I11b. Each live door that the pane makes. Set `server`, and the door reports a live answer at once. */
+const liveDoors = vi.hoisted(() => ({ made: 0, notLive: 0, servers: [] as string[], server: null as string | null }));
+vi.mock("@/lib/studio/realDoor", async (orig) => {
+  const real = await orig<typeof import("@/lib/studio/realDoor")>();
+  return {
+    ...real,
+    createLivePreviewDoor: (opts: Parameters<typeof real.createLivePreviewDoor>[0]) => {
+      liveDoors.made++;
+      if (liveDoors.server) opts.onLive(liveDoors.server);
+      return real.createLivePreviewDoor({ ...opts, onNotLive: opts.onNotLive ? (server) => { liveDoors.notLive++; liveDoors.servers.push(server); opts.onNotLive?.(server); } : undefined });
+    },
+  };
+});
 /** Arm it, and `mapView` throws for the view `boom`, as a broken view of a draft would. */
 const boom = vi.hoisted(() => ({ armed: false }));
 vi.mock("@/lib/studio/viewBlocks", async (orig) => {
@@ -105,10 +123,10 @@ import { draftDetail, draftObjectRows, frameControls, frameDoorFields } from "@/
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { fieldSpecs } from "@/lib/studio/packagePreview";
 import { pickTarget, pickerOf } from "@/lib/studio/relationPick";
-import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_REFUSAL, makeDraftDoor, makeRefusingDoor } from "@/lib/studio/sampleRows";
+import { FRAME_SAMPLE_LABEL, SAMPLE_COUNT, SAMPLE_REFUSAL, liveLine, makeDraftDoor, makeRefusingDoor } from "@/lib/studio/sampleRows";
 
 import AppFrame from "../package-preview/AppFrame";
-import AppPreview from "./components/AppPreview";
+import AppPreview, { clearLive } from "./components/AppPreview";
 
 /** An element with one child, passed as the third argument and not as a prop. */
 const nest = (type: unknown, props: object, child: ReactNode) => createElement(type as never, props as never, child);
@@ -167,6 +185,10 @@ beforeEach(() => {
   drawer.opened = 0;
   boom.armed = false;
   calls.length = 0;
+  liveDoors.made = 0;
+  liveDoors.notLive = 0;
+  liveDoors.servers = [];
+  liveDoors.server = null;
   fileUrls.length = 0;
   records.length = 0;
   adds.length = 0;
@@ -220,6 +242,29 @@ describe("the refusing door of the app pane", () => {
 
   it("scopes its cache by the draft hash, so a save reads the rows again", () => {
     expect(makeRefusingDoor("p:h1", {}).scope).not.toBe(makeRefusingDoor("p:h2", {}).scope);
+  });
+
+  // STU-LAND (task 5554): the app pane is in every Studio org, so the door of an org off the code-first fact is
+  // main's: main's rows, no sample viewer and no vet. Mutation: give the off door the realistic rows -> red.
+  it("off the code-first fact is main's door, with main's rows", async () => {
+    expect(door.me).toBeUndefined();
+    expect(door.vet).toBeUndefined();
+    const rows = await door.read({ action: "object:job.list" });
+    expect(rows.map((r) => r.title)).toEqual(["Title 1", "Title 2", "Title 3", "Title 4", "Title 5"]);
+  });
+
+  it("on the code-first fact gives realistic rows, the app's own rows first, the sample viewer and the vet", async () => {
+    const on = makeRefusingDoor("p:h", frameDoorFields(MANIFEST), {
+      codeFirst: true, samples: { job: [{ title: "Fix the shop door", status: "Open" }] },
+    });
+    const rows = await on.read({ action: "object:job.list" });
+    expect(rows).toHaveLength(SAMPLE_COUNT);
+    expect(rows[0]).toMatchObject({ id: "s1", title: "Fix the shop door", status: "Open" });
+    expect(rows[1].title).toBe("Review the monthly report");
+    expect(on.me?.email).toBeTruthy();
+    expect(on.vet?.("ticket_list")).toMatch(/^Unknown action "ticket_list"\./);
+    expect(on.vet?.("object:job.list")).toBeNull();
+    expect(await on.run("object:job.create", { data: { title: "New" } })).toEqual({ ok: false, message: SAMPLE_REFUSAL });
   });
 });
 
@@ -365,6 +410,100 @@ describe("AppPreview", () => {
     expect(html).toContain('data-preview-frame="desktop"');
     expect(html).toContain("data-app-bar");
     onlyDraftReads();
+  });
+});
+
+describe("the live preview read of the app pane (STU-I11b)", () => {
+  /** The draft declares one MCP read of a connection. */
+  const LIVE_MANIFEST = { ...MANIFEST, actions: [...MANIFEST.actions, { id: "issues", uses: "mcp:github.list_issues" }] };
+  const LIVE_BODY = { preview: true, result: { items: [] }, truncated: false, live_from: { server: "github", fetched_at: "2026-12-07T00:00:00+00:00" } };
+  const draw = (live: boolean, manifest: unknown = LIVE_MANIFEST) =>
+    renderToStaticMarkup(createElement(AppPreview, { manifest, hash: "h1", pkg: PKG, live }));
+  const paneDoor = () => adds.at(-1)!.door as StudioDataDoor;
+
+  it("with live false, an mcp read sends nothing and gives no row", async () => {
+    const html = draw(false);
+    expect(liveDoors.made).toBe(0);
+    expect(html).not.toContain("Live data from");
+    const door = paneDoor();
+    expect(await door.read({ action: "mcp:github.list_issues" })).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("with live true, the only POST is the preview read of the declared mcp action", async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), method: (init?.method ?? "GET").toUpperCase() });
+      return new Response(JSON.stringify(LIVE_BODY), { status: 200 });
+    });
+    draw(true);
+    expect(liveDoors.made).toBeGreaterThan(0);
+    const door = paneDoor();
+    expect(await door.read({ action: "mcp:github.list_issues" })).toEqual([{ result: { items: [] }, truncated: false }]);
+    expect(await door.run("object:job.create", { data: { title: "x" } })).toEqual({ ok: false, message: SAMPLE_REFUSAL });
+    expect(await door.read({ action: "object:job.list" })).toHaveLength(SAMPLE_COUNT);
+    expect(await door.read({ action: "integration:zoho.push" })).toEqual([]);
+    const posts = calls.filter((c) => c.method !== "GET");
+    expect(posts).toEqual([{ url: `/api/studio/apps/${PKG}/actions/issues?preview=1`, method: "POST" }]);
+    expect(calls.filter((c) => c.method === "GET").every((c) => c.url.includes(`/api/studio/packages/${PKG}/files`))).toBe(true);
+  });
+
+  it("with live true and no mcp action, the pane still sends only the draft reads", async () => {
+    draw(true, MANIFEST);
+    const door = paneDoor();
+    expect(await door.read({ action: "mcp:github.list_issues" })).toEqual([]);
+    onlyDraftReads();
+  });
+
+  it("the status node is in the markup with no live answer, and it is empty (I11b-1)", () => {
+    const html = draw(true);
+    expect(html).toContain(
+      `<span role="status" class="text-xs text-muted-foreground">${FRAME_SAMPLE_LABEL}</span>`
+      + `<span role="status" class="text-xs text-muted-foreground"></span>`,
+    );
+  });
+
+  it("the line clears after a failed live read, and stays for a non-network read (I11b-1)", async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), method: (init?.method ?? "GET").toUpperCase() });
+      return new Response(JSON.stringify({ detail: { code: "mcp_tool_error" } }), { status: 502 });
+    });
+    draw(true);
+    const door = paneDoor();
+    liveDoors.notLive = 0;
+    await door.read({ action: "object:job.list" });
+    await door.read({ action: "integration:zoho.push" });
+    expect(liveDoors.notLive).toBe(0);
+    await door.read({ action: "mcp:github.list_issues" }).catch(() => {});
+    expect(liveDoors.notLive).toBe(1);
+    // The pane clears its own key only.
+    const cur = { key: "k1", server: "github" };
+    expect(liveDoors.servers).toEqual(["github"]);
+    expect(clearLive(cur, "k1", "github")).toBeNull();
+    expect(clearLive(cur, "k2", "github")).toBe(cur);
+    expect(clearLive(cur, "k1", "slack")).toBe(cur);
+  });
+
+  it("a failed read of another server reports its own server, so the line of the first stays (I11b-1)", async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), method: (init?.method ?? "GET").toUpperCase() });
+      return new Response(JSON.stringify({ detail: { code: "mcp_tool_error" } }), { status: 502 });
+    });
+    draw(true, { ...LIVE_MANIFEST, actions: [...LIVE_MANIFEST.actions, { id: "chans", uses: "mcp:slack.list_channels" }] });
+    await paneDoor().read({ action: "mcp:slack.list_channels" }).catch(() => {});
+    expect(liveDoors.servers).toEqual(["slack"]);
+    const line = { key: `${PKG}:h1`, server: "github" };
+    expect(clearLive(line, line.key, liveDoors.servers[0])).toBe(line);
+  });
+
+  it("a live answer adds the line directly after the sample line, and only with live", () => {
+    liveDoors.server = "github";
+    const html = draw(true);
+    expect(liveLine("github")).toBe("Live data from github. Nothing is sent.");
+    expect(html).toContain(
+      `<span role="status" class="text-xs text-muted-foreground">${FRAME_SAMPLE_LABEL}</span>`
+      + `<span role="status" class="text-xs text-muted-foreground">${liveLine("github")}</span>`,
+    );
+    expect(draw(false)).not.toContain("Live data from");
   });
 });
 

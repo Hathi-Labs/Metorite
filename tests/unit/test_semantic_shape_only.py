@@ -1160,10 +1160,12 @@ async def test_read_model_row_with_a_bad_id_or_version_sends_no_table_sql(monkey
 
 # ── SEM-13e-1: the reads (§10.10, B3 and B4) ───────────────────────────────
 
-#: The reads of the table, and the one module that may call each. SEM-13e-2
-#: adds ``read_model_row``. SEM-16 edits this map if it needs a read.
+#: The reads of the table, and the modules that may call each. SEM-13e-2
+#: adds ``read_model_row``. SEM-16a (task 3746) adds the panel routes of
+#: ``routes/integrations.py``, behind ``integrations:manage`` (§10.14). No chat
+#: path calls a draft read (D-SEM-11).
 _READ_CALLERS = {"read_shape": {"connections/profiler.py"},
-                 "read_model_row": {"connections/profiler.py"}}
+                 "read_model_row": {"connections/profiler.py", "routes/integrations.py"}}
 
 
 def test_only_the_profiler_calls_read_shape() -> None:
@@ -1219,8 +1221,10 @@ def test_read_model_row_takes_no_lock_and_any_state() -> None:
         assert "body" in sql and "shape_hash" in sql
     assert "version = :version" in sm._MODEL_ROW_SQL
     assert "ORDER BY version DESC LIMIT 1" in sm._TOP_ROW_SQL
+    # SEM-16a: the panel reads the origin of a draft, to warn before approve.
     assert set(sm.ModelRow.__dataclass_fields__) == {
-        "version", "state", "made_by", "shape_hash", "body"}
+        "version", "state", "made_by", "shape_hash", "body", "untrusted_origin"}
+    assert "untrusted_origin" in sm._MODEL_ROW_SQL and "untrusted_origin" in sm._TOP_ROW_SQL
 
 
 async def test_a_body_that_is_not_shape_only_is_refused_before_any_table_sql(

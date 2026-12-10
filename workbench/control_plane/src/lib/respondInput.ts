@@ -34,6 +34,10 @@
  *   typed words go back to the composer only when ANOTHER member answered
  *   (`answeredGivesBack`). A phone that lost the response to its own answer
  *   keeps them out, because a send of them would act a second time.
+ * - Task 5642: a Send on a parked email card acts on that card once. The 200
+ *   carries `card` (`cardDoneOf`). A 409 `card_act` (`cardActOf`) is
+ *   `answered`: this press sent nothing, and the caller sends nothing again.
+ *   Both go to the caller as `card`, so the card's line says "Sent 14:05".
  *
  * Fences: `src/lib/confirmationQueue.test.ts` ("the answer POST") and
  * `src/lib/respondInput.test.ts` (the other account).
@@ -41,7 +45,8 @@
 
 import { restartedCardDisplay, restartedCardMessage } from "@/lib/chatRecovery";
 import type { CardAnswer } from "@/lib/cardAnswer";
-import { runCapFromRaw } from "@/lib/runErrors";
+import { cardActOf, cardDoneOf, type CardActResult } from "@/lib/cardSend";
+import { RUN_ERROR_WORDS, forwardedThreadOf, runCapFromRaw } from "@/lib/runErrors";
 import { productName } from "@/lib/brand";
 
 export type RespondOutcome = "ok" | "drop" | "retry" | "answered";
@@ -83,6 +88,9 @@ export interface RespondResult {
   /** Who gave the answer that a run took, on `answered` (task 4036).
    *  Absent when the gateway names nobody. */
   answeredBy?: AnsweredBy;
+  /** Task 5642: what became of a Send on a parked email card. On `ok` the
+   *  mail went or the draft saved, and on `answered` this press sent nothing. */
+  card?: CardActResult;
 }
 
 export interface RespondInputBody {
@@ -211,9 +219,14 @@ function refusalDetail(body: string): string | null {
 export function respondFailureText(status: number | undefined, body = ""): string {
   if (status === undefined) return `${productName()} could not be reached. Check the connection, then try again.`;
   if (status >= 500) return "The server could not take the answer. Try again.";
+  const cardAct = status === 409 ? cardActOf(body) : null;
+  if (cardAct) return cardAct.message ?? "Nothing was sent. Ask the assistant to draft it again.";
   if (status === 409 && answeredOnceOf(body)) {
     return answeredByOf(body) === "you" ? ANSWERED_BY_YOU_TEXT : ANSWERED_ONCE_TEXT;
   }
+  // Task 4731 (WB-45): a late Approve in a thread that holds a forwarded
+  // WhatsApp turn. No web run starts there, so the words name the way out.
+  if (status === 409 && forwardedThreadOf(body)) return RUN_ERROR_WORDS.forwarded_thread.body;
   if (status === 409) return "Nothing waits on this answer now. The run ended, or someone answered it.";
   if (status === 403) return "You cannot answer this request. Ask its owner to answer it.";
   if (status === 401) return "Your session ended. Sign in again, then answer.";
@@ -270,6 +283,8 @@ export function respondFailure(status: number | undefined, body = ""): "retry" |
   if (status === undefined) return "retry";
   if (status === 400 || status === 422) return "retry";
   if (status === 409 && answeredOnceOf(body)) return "answered";
+  // Task 5642: a refused act of an email card. A resend could send the mail.
+  if (status === 409 && cardActOf(body)) return "answered";
   return status >= 500 ? "retry" : "drop";
 }
 
@@ -310,9 +325,13 @@ export async function sendRespondInputResult(
     return { outcome: "retry", resend: null, reason: respondFailureText(undefined) };
   }
   if (res.ok) {
+    const okBody = await res.text().catch(() => "");
     // RESUME-3a: a late Approve that started a continuation run says so.
-    const resumed = resumedOf(await res.text().catch(() => ""));
-    return resumed ? { outcome: "ok", resend: null, resumed } : { outcome: "ok", resend: null };
+    const resumed = resumedOf(okBody);
+    if (resumed) return { outcome: "ok", resend: null, resumed };
+    // Task 5642: a Send on a parked email card went, or its draft saved.
+    const card = cardDoneOf(okBody);
+    return card ? { outcome: "ok", resend: null, card } : { outcome: "ok", resend: null };
   }
   const text = await res.text().catch(() => "");
   const otherAccount = res.status === 409 ? otherAccountOf(text) : null;
@@ -328,9 +347,11 @@ export async function sendRespondInputResult(
   if (outcome === "answered") {
     console.info("respond-input: someone already answered this card, nothing sent again");
     const answeredBy = answeredByOf(text);
+    const card = res.status === 409 ? cardActOf(text) : null;
     return {
       outcome, resend: null, reason: respondFailureText(res.status, text),
       ...(answeredBy ? { answeredBy } : {}),
+      ...(card ? { card } : {}),
     };
   } else if (outcome === "drop") {
     const resend = res.status === 409 ? restartedCardMessage(text) : null;

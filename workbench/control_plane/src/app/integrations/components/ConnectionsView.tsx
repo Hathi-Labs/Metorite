@@ -96,12 +96,22 @@ import WhoCanUseDialog, { AccessNotice, UnmatchedRules, WhoCanUseRow } from "./W
 import { viewHref } from "../lib/views";
 import { hasUsersList, usersKey, usersStatus } from "../lib/usedBy";
 import { productName } from "@/lib/brand";
+import { mcpBriefKey, mcpUseKey, panelRead } from "../lib/mcpUse";
 
 export const CONNECTIONS_KEY = "integrations:connections";
 
 /** Wake every watcher of the list after a write. */
 export function invalidateConnections(): void {
   invalidate("integrations:");
+}
+
+/**
+ * Wake only the watchers of the list itself (task 5868). The guide dialog
+ * calls it every few seconds while it waits, so it must not re-read the
+ * other `integrations:` keys of the page on each tick.
+ */
+export function refreshConnectionsList(): void {
+  invalidate((key) => key === CONNECTIONS_KEY);
 }
 
 export default function ConnectionsView({
@@ -243,6 +253,13 @@ export default function ConnectionsView({
   const users = useCachedResource(usersId ? usersKey(usersId) : null, () =>
     api.getConnectionUsers(usersId ?? ""),
   );
+  // CSY-9: what the chat reads about the open MCP server, and its chat use.
+  // Both routes need the manage right, so a member reads neither.
+  const chatName = open && canManage && open.kind === "mcp" ? mcpName(open) : null;
+  const chatBrief = useCachedResource(chatName ? mcpBriefKey(chatName) : null, () =>
+    api.getMcpBrief(chatName ?? ""),
+  );
+  const chatUse = useCachedResource(chatName ? mcpUseKey(chatName) : null, () => api.getMcpUse(chatName ?? ""));
   const ruled = rules.data?.services.find((i) => i.service === ruling) ?? null;
   const ruledRow = all.find((r) => rowRule(rules.data, r)?.service === ruling) ?? null;
   // A stored rule with no row shows under the whole list, never under a filter.
@@ -612,6 +629,7 @@ export default function ConnectionsView({
           }
           users={users.data ?? null}
           usersStatus={usersStatus(users)}
+          chat={chatName ? { brief: panelRead(chatBrief), use: panelRead(chatUse) } : null}
           onDisconnect={() => setConfirming(true)}
           onTest={test}
           onSwitches={setSwitches}

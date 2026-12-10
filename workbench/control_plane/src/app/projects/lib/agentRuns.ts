@@ -104,7 +104,9 @@ export type AgentActivityType =
   | "action"
   | "response"
   | "elicitation"
-  | "error";
+  | "error"
+  /** Task 5284. A person took a question that named nobody (`content.for`). */
+  | "addressed";
 
 export type AgentSignal = "continue" | "stop" | "select";
 
@@ -276,6 +278,12 @@ export interface AgentRun {
   /** FLEET-4: the future reset of a subscription limit, an ISO time, or null. */
   paused_resets_at?: string | null;
   /**
+   * SW-64b (task 5620). The steers and pauses that the agent did not read in
+   * 10 minutes. The key is there only while `AGENT_NOTICES_ORGS` holds the
+   * organization. Read it through `steerNotRead`.
+   */
+  steer_unread?: SteerUnread | null;
+  /**
    * SW-32 (task 1049). The checklist that the agent keeps on its run, or
    * null. Each `set_run_plan` call replaces the whole list. The text of a
    * step is the agent's own: draw it as text and nothing else.
@@ -440,12 +448,54 @@ export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
   const next = { ...held, ...fresh };
   if (!("paused_limit" in fresh)) delete next.paused_limit;
   if (!("paused_resets_at" in fresh)) delete next.paused_resets_at;
+  // SW-64b: a fresh run with no `steer_unread` key drops the held line too.
+  if (!("steer_unread" in fresh)) delete next.steer_unread;
   return next;
 }
 
 /** The tip of the chip: which of the three kinds holds the run. */
 export function pausedLimitTitle(limit: PausedLimit): string {
   return PAUSED_LIMIT_TITLES[limit];
+}
+
+/* ── Steer not read (SW-64b) ─────────────────────────────────────────────── */
+
+/**
+ * SW-64b (task 5620, `agent_coordination.md` §5.11). `steer_unread` of the
+ * runs wire and of a map session node: how many steers and pauses of a person
+ * the agent did not read in 10 minutes, and the oldest time. It holds no body
+ * and no sender. Display data only.
+ */
+export interface SteerUnread {
+  count: number;
+  oldest_at: string | null;
+}
+
+/** The words of the line, the same on the run panel and the session card. */
+export const STEER_NOT_READ_TEXT = "Steer not read";
+/** The tip of the session card chip, which holds no count. */
+export const STEER_NOT_READ_TITLE = "The agent did not read a steer in 10 minutes.";
+
+/** The checked value of the wire. A missing key, `null` and a bad shape read `null`. */
+export function steerUnreadOf(value: unknown): SteerUnread | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const count = row.count;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return null;
+  const at = typeof row.oldest_at === "string" && row.oldest_at ? row.oldest_at : null;
+  return { count, oldest_at: at };
+}
+
+/** True when the line shows: a count above 0. A count of 0 or no key hides it. */
+export function steerNotRead(value: unknown): boolean {
+  return (steerUnreadOf(value)?.count ?? 0) > 0;
+}
+
+/** The tip of the line. It says how many, and never what the steer said. */
+export function steerNotReadTitle(value: unknown): string {
+  const count = steerUnreadOf(value)?.count ?? 0;
+  const what = count === 1 ? "1 steer" : `${count} steers`;
+  return `The agent did not read ${what} in 10 minutes.`;
 }
 
 /** The words for each `on`, for "waiting on CI". */
@@ -573,13 +623,17 @@ export function isBoxStamp(via?: string | null): boolean {
  * of its host, else the host itself, so `mcp:evil.example:claude-code` reads
  * "evil.example". An empty value reads "Agent". EA-19b: a box stamp
  * `mcp:box:<slug>-<8 hex>` reads "Box <slug>", and `mcp:box:<8 hex>` reads
+ * "Box". BOX-ON-3: a slug that holds `mbt-` and 8 more characters reads
  * "Box". The rule of `agent_oauth.client_label`.
  */
 export function clientName(via?: string | null): string {
   const raw = (via ?? "").trim().toLowerCase();
   if (raw.startsWith(BOX_STAMP_PREFIX)) {
     const tail = raw.slice(BOX_STAMP_PREFIX.length);
+    // BOX-ON-3: a stamp made from a name that held a box token reads "Box".
+    // `mbt_` folds to `mbt-` in a slug. The rule of `agent_oauth._BOX_SLUG_TOKEN`.
     const named = /^(.+)-[0-9a-f]{8}$/.exec(tail);
+    if (/mbt-[a-z0-9-]{8}/.test(named ? named[1] : tail)) return "Box";
     if (named) return `Box ${named[1]}`;
     return !tail || /^[0-9a-f]{8}$/.test(tail) ? "Box" : `Box ${tail}`;
   }

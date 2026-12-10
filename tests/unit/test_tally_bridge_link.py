@@ -162,6 +162,49 @@ def test_pairing_shows_the_user_code_and_returns_the_company_after_the_approval(
     assert CREDENTIAL not in repr(paired)
 
 
+BC = {"kind": "business-central", "bc_enabled": True, "bc_url": "https://bc.example:7048",
+      "bc_instance": "BC230"}
+
+
+def test_the_pairing_start_sends_the_kind_of_the_api():
+    """CONN-2: the pairing start sends the kind that the caller names. With no
+    kind, it is ``p.KIND``, Tally."""
+    link = FakeLink()
+    api = LinkApi("https://link.test", transport=httpx.ASGITransport(app=link.app()),
+                  kind="business-central")
+    asyncio.run(pair(api, "example.com", "PC", "0.1.0", lambda c: None, Sleeps()))
+    assert [s["kind"] for s in link.starts] == ["business-central"]
+
+
+def test_serve_and_pair_take_the_kind_from_the_settings(tmp_path, monkeypatch):
+    """CONN-2 (BC-D2): the controller of ``serve`` and the ``pair`` command
+    build their LinkApi with ``settings.kind``, not the constant."""
+    from tally_bridge.settings import LiveSettings
+
+    args = argparse.Namespace(windows=False, dev_link_file=str(tmp_path / "link.json"))
+    live = LiveSettings(Settings(link_url="https://link.test", **BC))
+
+    async def up() -> bool:
+        return True
+
+    ctl = linkcli.link_controller(args, live, up, None)
+    assert ctl._api_factory("https://link.test")._kind == "business-central"
+    assert ctl._tally_up is up
+
+    made: list[str] = []
+    link = FakeLink()
+
+    def fake_api(url, transport=None, kind=p.KIND):
+        made.append(kind)
+        return LinkApi(url, transport=httpx.ASGITransport(app=link.app()), kind=kind)
+
+    monkeypatch.setattr(linkcli, "LinkApi", fake_api)
+    store = DevFileLinkStore(tmp_path / "pair.json")
+    assert linkcli.do_pair(_args(domain="example.com"), live.current, store, None,
+                           sleep=Sleeps()) == 0
+    assert made == ["business-central"] and link.starts[0]["kind"] == "business-central"
+
+
 @pytest.mark.parametrize(("outcome", "error"), [("expired_token", p.PairExpired),
                                                  ("access_denied", p.PairDenied)])
 def test_pairing_ends_on_expiry_or_refusal(outcome, error):
@@ -314,6 +357,45 @@ def test_each_poll_carries_the_tally_state_and_the_version():
 
     _run(link, _confirmed(), up=down, polls=2)
     assert link.polls[0] == {"tally": "down", "version": "0.1.0", "copy_at": None}
+
+
+def test_a_bc_program_pairs_with_its_kind_and_polls_with_the_bc_state(tmp_path, monkeypatch):
+    """BC-OP-4b (§3.8.15.9): a program with ``kind = business-central`` pairs
+    against the fake link and sends that kind. Its poll sends the state of
+    BC in ``tally`` (BC-D6), from the BC source of the plug-in registry."""
+    from tally_bridge.bc.credentials import BcCredential, MemoryBcStore
+    from tally_bridge.plugins import factories
+    from tally_bridge.settings import LiveSettings
+
+    from tests.unit.bc_fake_server import INSTANCE, KEY, USER, FakeBc
+
+    bc = FakeBc()
+    bc.start()
+    try:
+        live = LiveSettings(Settings(link_url="https://link.test", kind="business-central",
+                                     bc_enabled=True, bc_url=bc.url, bc_instance=INSTANCE,
+                                     bc_tls="plain"))
+        store = MemoryBcStore(BcCredential(USER, KEY))
+        source = factories.source(live, store)
+        args = argparse.Namespace(windows=False, dev_link_file=str(tmp_path / "link.json"))
+        link = FakeLink()
+        monkeypatch.setattr(linkcli, "LinkApi", lambda url, transport=None, kind=p.KIND: LinkApi(
+            url, transport=httpx.ASGITransport(app=link.app()), kind=kind))
+        ctl = linkcli.link_controller(args, live, source.is_up, None)
+        asyncio.run(pair(ctl._api_factory("https://link.test"), "example.com", "PC", "0.1.0",
+                         lambda c: None, Sleeps()))
+        assert [s["kind"] for s in link.starts] == ["business-central"]
+
+        _run(link, _confirmed(), up=ctl._tally_up, polls=1)
+        assert link.polls[0]["tally"] == "up" and link.polls[0]["copy_at"] is None
+
+        # A wrong key reads as down (§3.8.15.6 "The health").
+        store.save(BcCredential(USER, "wrong"))
+        down = FakeLink()
+        _run(down, _confirmed(), up=factories.source(live, store).is_up, polls=1)
+        assert down.polls[0]["tally"] == "down"
+    finally:
+        bc.stop()
 
 
 def test_a_request_goes_to_the_mcp_layer_and_its_reply_comes_back_by_id():

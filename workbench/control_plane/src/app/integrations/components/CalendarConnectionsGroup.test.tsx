@@ -17,6 +17,7 @@ const row = (over: Partial<CalendarConnection> = {}): CalendarConnection => ({
   metorite_calendar: true,
   entry_count: 2,
   push_tasks: true,
+  calendars: [],
   ...over,
 });
 

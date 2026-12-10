@@ -247,6 +247,30 @@ class TestTheScopesBySource:
         with pytest.raises(ValueError):
             agent_access._box_name_ok(name)
 
+    @pytest.mark.parametrize("name", [
+        "mbt_" + "A" * 43,                       # a whole token
+        "prod box mbt_" + "a1B2-_c3" * 6,        # a token after other words
+        "MBT_abcdEFGH",                          # the start, in any case
+        "box mbt_abcd\u200befgh",               # split by a zero-width space
+        "box mbt_abcd\u202eefgh",               # split by a bidi override
+    ])
+    def test_a_name_that_holds_a_box_token_is_refused(self, name):
+        """BOX-ON-3 (task 5302): the mint refuses a token, or its start, as a
+        box name. The clean runs first, so a split token is whole again. The
+        message names no part of the value."""
+        with pytest.raises(ValueError) as caught:
+            agent_access._box_name_ok(name)
+        assert "mbt_" not in str(caught.value).lower()
+
+    @pytest.mark.parametrize("name", [
+        "metorite-home-builder-lane-2",          # a long run: shown hidden, not refused
+        "ubuntu-s-2vcpu-4gb-blr1-01",
+        "mbt_short",                             # 5 token characters: no start
+        "build box mbt",
+    ])
+    def test_a_name_with_no_token_shape_is_kept(self, name):
+        assert agent_access._box_name_ok(name) == name
+
     def test_the_new_address_id_is_one_for_each_mark(self):
         cid = str(uuid.uuid4())
         at = datetime(2026, 11, 7, 1, 2, 3, 456789, tzinfo=UTC)
@@ -559,6 +583,14 @@ class TestTheMint:
         for name in ("", "  ", "a\x01b", "x" * 101):
             r = await _as(live, MEMBER, "POST", CHECK, _box(name))
             assert r.status_code == 422, name
+        # BOX-ON-3 (task 5302): a box token as the name is 422 at the check,
+        # and the answer echoes no part of it.
+        token = "mbt_" + "Zq9-_x7W" * 5 + "abc"
+        for name in (token, f"box {token}", "box mbt_abcd\u200befgh1234"):
+            r = await _as(live, MEMBER, "POST", CHECK, _box(name))
+            assert r.status_code == 422, r.text
+            assert "mbt_" not in r.text.lower()
+            assert "Zq9-_x7W" not in r.text
         r = await _as(live, MEMBER, "POST", CHECK, raw=b"{" + b" " * 20_000 + b"}")
         assert r.status_code == 413
         r = await _as(live, MEMBER, "POST", CHECK, _box(days=366))

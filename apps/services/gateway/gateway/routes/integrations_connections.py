@@ -38,6 +38,10 @@ org, each MCP row that a chat turn reached carries ``health``, from
 failed turn, with a reason code. A Test that passes closes the breaker and the
 bell note of the server. Off, ``health`` is ``None`` and nothing reads Redis.
 
+**The connect guide (LCJ-1, task 5677).** ``connect_guide`` says whether
+``CONNECT_GUIDE_ORGS`` holds the org. Only then does the Add menu show
+"Connect Tally" and "Connect Business Central (on-premises)".
+
 **Tenancy (R5).** The organization comes from the server-side ``UserContext``,
 never from the request. the registry table, ``email_accounts`` and
 ``wa_accounts`` are read inside ``tenant_session(org)`` (FORCE RLS binds the
@@ -52,6 +56,12 @@ is the API keys view of the console, with the WhatsApp tile named in the link,
 and only the owner of the number gets the link (D241.18, QW-4). An org number
 (WS-WB) has no member owner. Its 409 has the code ``org_number`` and a
 message, because its full disconnect is WB-3.
+
+**The state of an API row (FLOW-1, §3.11.3).** Each ``api:`` row carries
+``attention``, ``reasons`` and ``missing`` from ``connect.attention``, the
+one function. Each other row has ``attention`` ``None``. The list never
+sends ``finishing``, and never a pick choice. ``status`` and ``last_error``
+stay as they were (R6).
 
 **Audit (§4.4).** A disconnect writes one audit event through ``acb_audit``:
 who, what, when, which organization. Fence:
@@ -208,6 +218,12 @@ class Row(BaseModel):
     owner: str | None = None
     status: str
     last_sync_at: str | None = None
+    #: LCJ-1b (task 5826): the program polled, and the next run read saves the
+    #: row as ``connected``. An ISO time on a ``link`` row that stays
+    #: ``needs_reconnect`` in the store, for an org on ``LINK_CONNECTOR_ORGS``,
+    #: after the first poll with its source up. ``None`` on each other row.
+    #: Only the connect guide reads it. The Test and the run filters do not.
+    link_first_poll_at: str | None = None
     last_error: str | None = None
     setup_href: str | None = None
     can_disconnect: bool = False
@@ -238,6 +254,15 @@ class Row(BaseModel):
     #: (``acb_common.mcp_health``). Only while ``MCP_SERVER_HEALTH_ORGS`` holds
     #: the org, and only for a server that a turn reached. ``None`` otherwise.
     health: HealthOut | None = None
+    #: FLOW-1 (§3.11.3): the state of an ``api:`` row, from
+    #: ``connect.attention``. ``None`` on each other row. Never ``finishing``.
+    attention: str | None = None
+    #: The reason codes of the closed list. Empty for ``none`` and ``None``.
+    reasons: list[str] = Field(default_factory=list)
+    #: ``{"scopes": [{id, title}], "operations": [{id, title}]}``. Both
+    #: lists are empty unless ``attention`` is ``more_access``.
+    missing: dict[str, list[dict[str, str]]] = Field(default_factory=lambda: {
+        "scopes": [], "operations": []})
 
 
 class ConnectionsOut(BaseModel):
@@ -250,6 +275,10 @@ class ConnectionsOut(BaseModel):
     #: LNK-5: ``LINK_DOWNLOAD_ON`` is on. The pairing dialog shows its Download
     #: button only when this is true.
     link_download: bool = False
+    #: LCJ-1 (task 5677): ``CONNECT_GUIDE_ORGS`` holds the org of the session.
+    #: The console shows "Connect Tally" and "Connect Business Central
+    #: (on-premises)" only when this is true.
+    connect_guide: bool = False
 
 
 class McpTestOut(BaseModel):
@@ -291,30 +320,60 @@ _ERR_OPS_CHANGED = "operations_changed"
 _ERR_NO_TEMPLATE = "template_unavailable"
 
 
-async def _approvals(db: Any, org: str, conns: list[store.Connection]) -> dict[str, str]:
+async def _api_templates_of(db: Any, org: str,
+                            conns: list[store.Connection]) -> dict[str, Any]:
+    """``{template id: template or None}`` for each ``api:`` row, with ONE
+    read (``api_org_templates.load_many``)."""
+    names = sorted({c.provider.removeprefix("api:") for c in conns
+                    if c.provider.startswith("api:")})
+    if not names:
+        return {}
+    from gateway.connections import api_org_templates
+
+    return await api_org_templates.load_many(db, org, names)
+
+
+async def _approvals(db: Any, org: str, conns: list[store.Connection],
+                     templates: dict[str, Any] | None = None) -> dict[str, str]:
     """``{row id: code}`` for each connected API row that serves no call.
 
     The call route answers 409 ``operations_changed`` when the row did not
     approve the ops of its template, and 404 when the template does not load.
     The list must not read such a row as usable, so it fails closed.
+    *templates* is the answer of :func:`_api_templates_of`, when the caller
+    has read it already.
     """
     api_rows = [c for c in conns
                 if c.provider.startswith("api:") and c.status == store.STATUS_CONNECTED]
     if not api_rows:
         return {}
-    from gateway.connections import api_org_templates
     from gateway.routes.api_connections import ops_approved
 
-    names = [c.provider.removeprefix("api:") for c in api_rows]
-    templates = await api_org_templates.load_many(db, org, names)
+    if templates is None:
+        templates = await _api_templates_of(db, org, api_rows)
     out: dict[str, str] = {}
-    for conn, name in zip(api_rows, names, strict=True):
-        template = templates.get(name)
+    for conn in api_rows:
+        template = templates.get(conn.provider.removeprefix("api:"))
         if template is None:
             out[conn.id] = _ERR_NO_TEMPLATE
         elif not ops_approved(conn, template):
             out[conn.id] = _ERR_OPS_CHANGED
     return out
+
+
+def _with_attention(row: Row, conn: store.Connection, templates: dict[str, Any]) -> Row:
+    """*row* with the three keys of §3.11.3 when *conn* is an ``api:`` row.
+
+    ``connect.attention`` is the one rule. The list never passes
+    ``finishing``. Each other row keeps ``attention`` ``None``."""
+    if not conn.provider.startswith("api:"):
+        return row
+    from gateway.connections.api import connect
+
+    found = connect.attention(conn.status, conn.last_error,
+                              templates.get(conn.provider.removeprefix("api:")),
+                              conn.provider_meta, conn.scopes)
+    return row.model_copy(update=found.keys())
 
 
 def _unapproved(row: Row, code: str | None) -> Row:
@@ -503,8 +562,15 @@ def _mcp_can_connect(srv: Any, user: UserContext, oauth_on: bool) -> bool:
     return bool(srv.oauth) or not srv.header_names
 
 
-#: The keys of ``provider_meta.connector`` that a link row sends to the console.
-_LINK_DETAIL_KEYS = ("machine", "version", "notice_accepted_at")
+#: The detail key of the console, and the key of ``provider_meta.connector``
+#: that a link row sends under it. BC-OP-4a (BC-D3): ``connector_kind`` holds
+#: ``connector.kind``, so it does not clash with the row field ``kind``.
+_LINK_DETAIL_KEYS = (
+    ("machine", "machine"),
+    ("version", "version"),
+    ("notice_accepted_at", "notice_accepted_at"),
+    ("connector_kind", "kind"),
+)
 
 
 async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
@@ -538,9 +604,37 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
         if srv.transport == mcp_registry.LINK_TRANSPORT:
             # LNK-4: the facts the console draws on the row of a local
             # connector. Display facts only, never a credential (§3.8.3).
-            for key in _LINK_DETAIL_KEYS:
-                if srv.connector.get(key):
-                    detail[key] = srv.connector[key]
+            for key, source in _LINK_DETAIL_KEYS:
+                if srv.connector.get(source):
+                    detail[key] = srv.connector[source]
+        status = _mcp_status(srv)
+        last_error = (store.safe_error_code(srv.last_error)
+                      if srv.status == store.STATUS_NEEDS_RECONNECT and srv.last_error
+                      else None)
+        last_sync_at: str | None = None
+        link_first_poll_at: str | None = None
+        if (srv.transport == mcp_registry.LINK_TRANSPORT
+                and status == "connected" and srv.connection_id):
+            # LNK-4c (§3.8.6): the live state of a local connector, from its
+            # health key. One read for each link row, and none when the org
+            # is off ``LINK_CONNECTOR_ORGS``. A fault keeps the stored row.
+            view = await mcp_registry.link_view(org, srv)
+            if view is not None:
+                if view.code:
+                    status, last_error = "error", view.code
+                if view.polled_at is not None:
+                    last_sync_at = _iso(view.polled_at)
+                if view.copy_at:
+                    detail["copy_at"] = view.copy_at
+        elif (srv.transport == mcp_registry.LINK_TRANSPORT
+                and status == store.STATUS_NEEDS_RECONNECT and srv.connection_id):
+            # LCJ-1b (task 5826): a row that waits for its first poll keeps
+            # its stored status and error, as the Test and the run filters
+            # read them. The poll time of a first poll with the source up
+            # rides in its own field. The list writes no row.
+            shown = await mcp_registry.link_display_state(org, srv)
+            if shown is not None and shown.code is None and shown.polled_at is not None:
+                link_first_poll_at = _iso(shown.polled_at)
         out.append(Row(
             id=f"mcp:{srv.name}",
             kind="mcp",
@@ -549,11 +643,11 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
             owning_app="integrations",
             scope="org",
             owner=None,
-            status=_mcp_status(srv),
+            status=status,
+            last_sync_at=last_sync_at,
+            link_first_poll_at=link_first_poll_at,
             # IN-8b: the safe code of a row that needs an admin, never a token.
-            last_error=(store.safe_error_code(srv.last_error)
-                        if srv.status == store.STATUS_NEEDS_RECONNECT and srv.last_error
-                        else None),
+            last_error=last_error,
             setup_href=_SETUP_HREF["integrations"],
             can_disconnect=_can_manage(user),
             detail=detail,
@@ -656,9 +750,10 @@ async def build_rows(org: str, user: UserContext) -> tuple[list[Row], list[str]]
     async def _registry() -> list[Row]:
         async with tenant_session(org) as db:
             conns = await store.list_all(db, org)
-            stale = await _approvals(db, org, conns)
+            templates = await _api_templates_of(db, org, conns)
+            stale = await _approvals(db, org, conns, templates)
         # An MCP server is listed by ``_mcp`` in its own row shape (H).
-        return [_unapproved(_registry_row(c, user), stale.get(c.id))
+        return [_with_attention(_unapproved(_registry_row(c, user), stale.get(c.id)), c, templates)
                 for c in conns if not _is_mcp(c)]
 
     async def _mailboxes() -> list[Row]:
@@ -706,7 +801,18 @@ async def list_connections(
         connections=rows, unavailable=unavailable,
         link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
         link_download=connector_download.download_on(),
+        connect_guide=connect_guide_allowed(user.organization_id),
     )
+
+
+def connect_guide_allowed(organization_id: object) -> bool:
+    """``CONNECT_GUIDE_ORGS`` holds the org, or ``*`` (LCJ-1, task 5677).
+
+    The parsing lives in ``acb_common.guide_flags``, so the orchestrator
+    reads the same rule (LCJ-1d)."""
+    from acb_common.guide_flags import connect_guide_allowed as _allowed
+
+    return _allowed(organization_id)
 
 
 def mcp_test_state_allowed(organization_id: object) -> bool:
@@ -912,7 +1018,11 @@ async def _disconnect_registry(org: str, provider: str, key: str, user: UserCont
             after = await store.disconnect(db, org, conn.id)
     if after is None:
         raise _not_found()
-    return _registry_row(after, user)
+    # FLOW-1: a T1 template loads with no read. The row is disconnected now,
+    # so the state does not depend on an org template.
+    name = after.provider.removeprefix("api:")
+    return _with_attention(_registry_row(after, user), after,
+                           {name: _api_templates().template(name)})
 
 
 async def _disconnect_keys(org: str, service: str, user: UserContext) -> dict[str, Any]:
@@ -1022,6 +1132,8 @@ async def run_stored_mcp_test(
         return McpTestOut(ok=False, error="request_failed")
     if srv is None:
         raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found.")
+    if srv.transport == mcp_registry.LINK_TRANSPORT:
+        return await _link_test(org, srv)
     url = srv.url
     if srv.transport == "stdio":
         return McpTestOut(ok=False, error="stdio_unsupported")
@@ -1058,6 +1170,37 @@ async def run_stored_mcp_test(
 
     await mcp_health.answered(org, srv.name)
     return McpTestOut(ok=True, tools=tools)
+
+
+async def _link_test(org: str, srv: Any) -> McpTestOut:
+    """LNK-4b part (d) (§3.8.6): the Test of a ``link`` row makes no call.
+
+    It reads the row and its health key, through ``mcp_registry.link_view``.
+    An org off ``LINK_CONNECTOR_ORGS`` answers ``link_off`` with no Redis
+    read. A row in ``needs_reconnect`` with ``link_revoked`` answers it. A
+    waiting row (no code) first takes the row write of the run read, for
+    that one row (task 5860), so a fresh poll makes it ``connected``. A row
+    that still waits answers ``link_no_poll``. A Redis fault
+    answers ``link_no_poll``, because the run read also drops the row then and
+    no fresh poll is proven. A fresh poll with the source up answers ok with
+    no tool count."""
+    from acb_auth import connector_pairing
+    from gateway.connections import mcp as mcp_registry
+
+    if not connector_pairing.link_connector_allowed(org):
+        return McpTestOut(ok=False, error="link_off")
+    if getattr(srv, "status", None) == store.STATUS_NEEDS_RECONNECT:
+        if srv.last_error == mcp_registry.LINK_REVOKED:
+            return McpTestOut(ok=False, error=mcp_registry.LINK_REVOKED)
+        row = await mcp_registry.settle_link_row(org, srv)
+        if row is None or row.status == store.STATUS_NEEDS_RECONNECT:
+            return McpTestOut(ok=False, error=mcp_registry.LINK_NO_POLL)
+    view = await mcp_registry.link_view(org, srv) if srv.connection_id else None
+    if view is None:
+        return McpTestOut(ok=False, error=mcp_registry.LINK_NO_POLL)
+    if view.code:
+        return McpTestOut(ok=False, error=view.code)
+    return McpTestOut(ok=True)
 
 
 async def _record_test(org: str, srv: Any, *, ok: bool, code: str | None = None) -> None:

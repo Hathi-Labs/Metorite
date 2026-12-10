@@ -1049,6 +1049,11 @@ class _Outcome:
     #: D13c-3. The count of the older file rows of the same field that a
     #: render deleted. Set only after the file and the field are written.
     replaced: int | None = None
+    #: STU-FILE Q9. The staged uploads that a write claimed, and the uploads
+    #: that it released, from ``objects_store.collect_file_counts``. None when
+    #: the write claimed and released none.
+    files_claimed: int | None = None
+    files_released: int | None = None
     #: D13c-2. The count of the rows and the columns of the lines table of a
     #: render, for the audit row. ``lines`` stays the C13 count of a save.
     line_rows: int | None = None
@@ -2032,7 +2037,7 @@ class _Unmet:
 
 async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], action: str,
                             preview: bool = False, *, org: str | None,
-                            install: Any = None) -> _Unmet | None:
+                            install: Any = None, may_use: Any = None) -> _Unmet | None:
     """The first connection need of *manifest* that *member* does not meet now
     (WS-STU I1a, I9a), or None. A hit is the refusal :data:`NEEDS_CONNECTION`.
 
@@ -2050,7 +2055,10 @@ async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], acti
     reads the same rule. A manifest with no connection reads nothing, and a
     ``connections`` value of a wrong shape fails closed with no read. A
     *preview* of an object action stays open, so the IDE works while the
-    member connects."""
+    member connects. WS-STU I9c: only for a *preview* with no *install* (the
+    owner's own draft), ``resolve.preview_owner_names`` builds the
+    ``preview_owner`` set from *may_use*, the ``has_permission`` of the
+    session member. Each other call passes the empty set."""
     if not connection_gate_on(org):
         return None
     names = _resolve.connection_names(manifest)
@@ -2064,7 +2072,10 @@ async def _needs_connection(db: Any, member: str, manifest: dict[str, Any], acti
         approval = await _resolve.install_org_approval(
             db, scope_kind=install.scope_kind, review_status=install.review_status,
             app_id=str(install.id), version=install.version)
-    unmet = _resolve.first_unmet_need(manifest, met, approval)
+    owner: frozenset[str] = frozenset()
+    if preview and install is None:
+        owner = _resolve.preview_owner_names(org, manifest, may_use)
+    unmet = _resolve.first_unmet_need(manifest, met, approval, preview_owner=owner)
     return None if unmet is None else _Unmet(*unmet)
 
 
@@ -2083,7 +2094,7 @@ def _refusal_detail(out: _Outcome, message: str) -> dict[str, Any]:
 async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                  direct: bool = False, delegated: bool = False,
                  preview: bool = False, *,
-                 org: str | None = None) -> tuple[_App, UsesRef | None]:
+                 org: str | None = None, may_use: Any = None) -> tuple[_App, UsesRef | None]:
     """One run of the checks on the session *db*: the package as *member*, the
     declaration, then the class of an object action. Each other source takes
     its class from the catalog, outside the session.
@@ -2108,7 +2119,10 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     (:func:`_needs_connection`). The manifest is the draft for the owner, and
     the installed version for a viewer. A *preview* of an object action stays
     open. The org of the gate is *org*, or the bound tenant for a workflow
-    write, which passes no *org* and binds its run's org.
+    write, which passes no *org* and binds its run's org. WS-STU I9c:
+    *may_use* is the ``has_permission`` of the session member, and only the
+    three preview calls pass it. :func:`_needs_connection` reads it only for
+    a *preview* of the owner's own draft.
 
     F10b-2a: the ``set`` of an object action goes to ``out.set_values``, from
     the manifest of THIS run. A ``set`` on a verb that is not a create or an
@@ -2132,7 +2146,8 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     # approved. The owner's draft and a preview cannot.
     installed = package if isinstance(package, _viewer.InstalledApp) else None
     unmet = await _needs_connection(db, member, package.manifest, action, preview,
-                                    org=org or current_tenant(), install=installed)
+                                    org=org or current_tenant(), install=installed,
+                                    may_use=may_use)
     if unmet is not None:
         out.unmet = unmet
         out.refusal = NEEDS_CONNECTION
@@ -2469,11 +2484,15 @@ async def _do_object_write(db: Any, member: str, package: packages_store.Package
     how: dict[str, Any] = {} if via is None else {"via": via}
     try:
         # D22c-1 fix round 3: the history row of the record's write, for its run.
-        with objects_store.collect_change_ids() as change_ids:
+        # STU-FILE Q9: the counts of the files that the write claimed and released.
+        with (objects_store.collect_change_ids() as change_ids,
+              objects_store.collect_file_counts() as file_counts):
             answers = await objects_store.apply_writes(
                 db, member, package_id=package.id, writes=[write, *line_writes], viewer=viewer,
                 **how)
         out.event_change = change_ids[0] if change_ids else None
+        if file_counts.claimed or file_counts.released:
+            out.files_claimed, out.files_released = file_counts.claimed, file_counts.released
     except objects_store.BatchError as exc:
         # The SAVEPOINT of the batch rolled back, so the session is usable.
         line = lines[exc.index - 1] if 0 < exc.index <= len(lines) else None
@@ -3488,7 +3507,8 @@ LIVE_NOT_DECLARED = "connection_not_declared"
 
 
 async def _held_live_read(db: Any, member: str, package: _App, ref: UsesRef, out: _Outcome,
-                          uses: str | None, cls: str | None, org: str) -> bool:
+                          uses: str | None, cls: str | None, org: str,
+                          may_use: Any = None) -> bool:
     """True when the second check still opens the live read of *uses* (I11a).
 
     The session is the session of the second check, so the read of the
@@ -3498,7 +3518,8 @@ async def _held_live_read(db: Any, member: str, package: _App, ref: UsesRef, out
     viewer, the switch off, and a manifest whose ``connections`` does not
     name ``mcp:<server>``. Each need that :func:`_live_unmet` finds unmet
     refuses with :data:`NEEDS_CONNECTION` and names its provider and ``as``,
-    also with the I1a gate off."""
+    also with the I1a gate off. *may_use* is the ``has_permission`` of the
+    session member (WS-STU I9c)."""
     if (ref.source != "mcp" or out.uses != uses or out.viewer
             or not isinstance(package, packages_store.Package) or not live_preview_on(org)):
         out.refusal = SOURCE_NOT_OPEN
@@ -3509,29 +3530,43 @@ async def _held_live_read(db: Any, member: str, package: _App, ref: UsesRef, out
         out.refusal, out.live_note = SOURCE_NOT_OPEN, LIVE_NOT_DECLARED
         return False
     met = await _resolve.met_connections(db, viewer=member)
-    unmet = _live_unmet(package.manifest, met)
+    unmet = _live_unmet(package.manifest, met, org=org, may_use=may_use)
     if unmet is not None:
         out.refusal, out.unmet = NEEDS_CONNECTION, _Unmet(*unmet)
         return False
     return True
 
 
-def _live_unmet(manifest: Any, met: Any) -> tuple[str | None, str | None, str] | None:
+def _live_unmet(manifest: Any, met: Any, *, org: str | None = None,
+                may_use: Any = None) -> tuple[str | None, str | None, str] | None:
     """The first unmet connection need of the draft *manifest* in a live
     preview, as ``(provider, as, reason)``, or None (I11a after I9a and I9b-1).
 
     The one rule ``resolve.first_unmet_need``, called as
     :func:`_needs_connection` calls it for a preview of each other source: a
-    draft is no install, so ``org_approved`` is False. So an ``org`` need is
-    NEVER met here, and ``mcp:<server>`` is an ``org`` need (an MCP server is
-    an org row, and I9 opens no ``as: member`` for it). Today a live read of a
-    draft therefore never calls a server. Whether a preview of the owner may
-    count the org row is a question for the owner (the I11a row). Do not open
-    it here without that decision."""
+    draft is no install, so ``org_approved`` is False, and an ``org`` need is
+    ``org_approval`` for each other member.
+
+    WS-STU I9c, the owner decision of 2026-12-06 (option 1 of the I11a
+    question): the owner of the draft (the only member who reaches here,
+    :func:`_check`) counts a connected org row of ``mcp:<server>`` with an
+    id. That holds only with the grant ``integrations:use:mcp-<server>``
+    (*may_use*) and while ``STUDIO_LIVE_PREVIEW_ORGS`` holds *org*
+    (``resolve.preview_owner_names``). No such row gives ``missing``. An
+    ``mcp:`` need with ``as: member`` is ``missing``, whatever ``met.member``
+    holds, because I9 opens no member account for an MCP server."""
+    member_rows = met.member
+    if isinstance(member_rows, Mapping):
+        member_rows = {k: v for k, v in member_rows.items() if not str(k).startswith("mcp:")}
+    else:
+        member_rows = frozenset(n for n in member_rows if not str(n).startswith("mcp:"))
+    no_mcp_member = _resolve.Met(org=met.org, member=member_rows)
     # I9b-1: the reason travels too, so the 409 of a live read says
     # "org_approval" and its sentence for an org need of a draft, as the door
-    # does, and never "missing" (the merge with I11a, task 3169 delta verify).
-    return _resolve.first_unmet_need(manifest, met, False)
+    # does (the merge with I11a, task 3169 delta verify).
+    return _resolve.first_unmet_need(
+        manifest, no_mcp_member, False,
+        preview_owner=_resolve.preview_owner_names(org, manifest, may_use))
 
 
 def _live_args(raw: bytes) -> dict[str, Any] | None:
@@ -3615,10 +3650,12 @@ async def _run_live(request: Request, user: UserContext, pid: str, action: str,
         out.too_large = True
         return
     async with _tenant_session() as db:
-        package, ref = await _check(db, member, pid, action, out, preview=True, org=org)
+        package, ref = await _check(db, member, pid, action, out, preview=True, org=org,
+                                    may_use=user.has_permission)
         if out.refusal is not None or ref is None:
             return
-        if not await _held_live_read(db, member, package, ref, out, first_uses, first_cls, org):
+        if not await _held_live_read(db, member, package, ref, out, first_uses, first_cls, org,
+                                     user.has_permission):
             return
     await _run_live_read(org, member, ref, raw, out, user.has_permission)
 
@@ -3667,7 +3704,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
             return
         async with _tenant_session() as db:
             package, ref = await _check(db, member, pid, action, out, direct, delegated,
-                                        preview, org=org)
+                                        preview, org=org, may_use=user.has_permission)
             if out.refusal is not None or ref is None:
                 return
             if _view_refused(package, action, raw, out):
@@ -4378,6 +4415,11 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
     if out.replaced is not None:
         # D13c-3: the count of the older file rows that the render deleted.
         detail["replaced"] = out.replaced
+    if out.files_claimed is not None and not out.preview:
+        # STU-FILE Q9: counts only, never a name or a key. A preview rolled
+        # its claim back, so its row holds none.
+        detail["files_claimed"] = out.files_claimed
+        detail["files_released"] = out.files_released
     if out.line_rows is not None:
         # D13c-2: the size of the lines table, and no value, label or line id.
         detail["line_rows"], detail["line_columns"] = out.line_rows, out.line_columns
@@ -4563,7 +4605,8 @@ async def invoke_action(
     with preview_scope(preview):
         async with _tenant_session() as db:
             package, ref = await _check(db, user.email, pid, action, out, direct, delegated,
-                                        preview, org=user.organization_id)
+                                        preview, org=user.organization_id,
+                                        may_use=user.has_permission)
         # Fix round 2: where an ask works (the org flag, an object write, a person
         # present), the text of approval_required names the step: ask=1.
         out.can_ask = (allowed and ref is not None and not out.viewer

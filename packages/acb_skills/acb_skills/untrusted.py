@@ -74,6 +74,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from acb_common.brand import product_name
+from acb_common.door_values import TAG_CHARS
 
 __all__ = [
     "FRAME_LABELS",
@@ -218,7 +219,8 @@ _INVISIBLE_CODES = (
 _INVISIBLE_SET = frozenset(chr(c) for c in _INVISIBLE_CODES)
 _INVISIBLE = "".join(re.escape(chr(c)) for c in _INVISIBLE_CODES)
 #: The TAG block of Unicode: invisible letters that a model may still read.
-_TAG_BLOCK = range(0xE0000, 0xE0080)
+#: EOS-2. The one copy of the range is ``acb_common.door_values.TAG_CHARS``.
+_TAG_BLOCK = TAG_CHARS
 
 #: Each line break of Unicode, and the white space of one line.
 _BREAKS = r"\r\n\x0b\x0c\x85" + re.escape(chr(0x2028) + chr(0x2029))
@@ -434,6 +436,7 @@ FRAME_LABELS: frozenset[str] = frozenset({
     "EMAIL HEAD", "EPIC", "FILE HISTORY", "FILES", "FOLDERS", "FORWARDED EMAIL",
     "FORWARDED MESSAGE",
     "GATHERED CONTEXT", "GITHUB ACCOUNT", "GITHUB REPOSITORIES", "GLOSSARY",
+    "GROUP MESSAGE",
     "HOME CARD", "HOME FEED",
     "HOME SETTINGS", "IMAGE", "INCOMING", "INSIGHTS",
     "INTEGRATIONS CONNECTIONS", "INTEGRATIONS PLUGINS",

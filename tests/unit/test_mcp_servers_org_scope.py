@@ -115,9 +115,17 @@ async def registry_on_promoted(graph_on_promoted, monkeypatch):
     import acb_llm.key_store as key_store
     from acb_common import get_settings
 
+    from orchestrator import executor
+
     p = graph_on_promoted
     app_dsn = p.app_url.render_as_string(hide_password=False)
     settings = get_settings()
+    # Task 5864: the org of a run resolves from ``_RUN_ORG`` under the thread id
+    # of the frame BEFORE it reads the bound tenant (``executor._current_run_org``).
+    # A run that an earlier test of the same xdist worker left in ``_RUN_ORG``
+    # would send the read to another org: no row, and no log line. These tests
+    # bind the tenant and nothing else, so each starts with an empty table.
+    monkeypatch.setattr(executor, "_RUN_ORG", {})
     monkeypatch.setattr(settings, "acb_master_key", R8_MASTER_KEY, raising=False)
     # The key-store reads of the read model go to the same catalog.
     monkeypatch.setattr(settings, "database_url", app_dsn, raising=False)
@@ -185,6 +193,19 @@ async def _rows_read(agent) -> _Read:
     return read
 
 
+def _assert_org_resolves(org: str) -> None:
+    """Task 5864: the read goes to the org that ``_current_run_org`` names. When it
+    names another org, the read is empty and logs nothing, so say that first."""
+    from orchestrator import executor
+
+    got = executor._current_run_org()
+    assert got == org, (
+        f"the run org resolves to {got!r}, not the bound org {org!r}: a thread id "
+        f"({executor._stream_relay_thread_id.get(None)!r}) or a _RUN_ORG entry "
+        f"({sorted(executor._RUN_ORG)!r}) of an earlier test is still set"
+    )
+
+
 class _Agent:
     """A bare agent stub: ``merge_mcp_servers`` only reads/writes
     ``_default_options["mcp_servers"]`` (the 2.0 wrapper's field, H-181)."""
@@ -216,6 +237,7 @@ class TestMcpServersScopedToRunOrg:
             clear_tenant()
             tok = bind_tenant(p.org_a)
             try:
+                _assert_org_resolves(p.org_a)
                 injected = await _rows_read(agent)
             finally:
                 release_tenant(tok)
@@ -258,6 +280,7 @@ class TestMcpServersScopedToRunOrg:
             clear_tenant()
             tok = bind_tenant(p.org_a)  # bound, and the flag is OFF
             try:
+                _assert_org_resolves(p.org_a)
                 injected = await _rows_read(agent)
             finally:
                 release_tenant(tok)

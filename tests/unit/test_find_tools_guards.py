@@ -93,8 +93,14 @@ STUDIO_DIR = "apps/agents/agent-studio-builder"
 #: core and each pack that follows it (``studio-more``), in the order of
 #: ``PACKS``. ``studio-workflows`` is not one: it follows nothing.
 STUDIO_ON = tuple(slug for slug in tp.PACKS if slug in tp.with_followers({"studio"}))
+#: STU-CF-R2: for an org on STUDIO_CODE_FIRST_ORGS (dark by STU-LAND, task 5554), ``studio-code``
+#: follows the core too, but it holds tools only for a member with the code right
+#: (``_drop_studio_code_unless_writable``, which fails closed here). ``SEARCHED`` is the allow
+#: list of such an org.
+CODE = "studio-code"
+SEARCHED = tuple(slug for slug in tp.PACKS if slug in {*STUDIO_ON, CODE})
 #: The follow pack of the core.
-MORE = next(slug for slug in STUDIO_ON if slug != "studio")
+MORE = next(slug for slug in STUDIO_ON if slug != "studio")  # ``studio-more``
 CORE_TOOLS = tuple(sf.SKILL_FAMILIES["studio"]["tools"])
 MORE_TOOLS = tuple(sf.SKILL_FAMILIES[MORE]["tools"])
 #: Each tool of the Studio packs that production turns on.
@@ -527,6 +533,19 @@ async def test_the_description_is_a_pure_function_of_the_candidates(store, studi
     assert first.tool.parameters()["required"] == ["query"]
 
 
+def test_the_description_sends_a_tool_or_script_request_here_once() -> None:
+    """Task 5526: a request for a tool or a script that no held tool makes
+    goes to one ``find_tools`` call, and the model then follows its answer.
+    The line names no tool that the run may lack. Mutation: drop the line ->
+    red."""
+    line = ("For a tool or script that your tools cannot make, call this once, "
+            "then do what its answer says.")
+    assert line in tp._FIND_DESCRIPTION
+    assert len(line.split()) < 20 and ";" not in line
+    assert "build_tool" not in tp._FIND_DESCRIPTION
+    assert "run_tool" not in tp._FIND_DESCRIPTION
+
+
 def test_only_first_party_text_enters_the_index() -> None:
     """D222 decision 6: first-party tools only until TS-9. A tool that the
     family of its pack does not name never enters the candidates or the
@@ -758,7 +777,7 @@ def test_studio_workflows_is_no_candidate_under_the_production_list(flag) -> Non
     owner and on ``packs_on``, and needs no change for it. Mutation:
     ``search_packs`` always adds ``studio-workflows`` → red."""
     on = flag(PRODUCTION)
-    assert set(STUDIO_ON) <= on and WORKFLOWS not in on
+    assert set(STUDIO_ON) <= on and WORKFLOWS not in on and CODE not in on
     assert tp.search_packs(on, (), owners=tp.PACK_ONLY_OWNERS) == STUDIO_ON
     assert tp.search_packs(on, ("studio",), owners=tp.PACK_ONLY_OWNERS) == (MORE,)
     assert tp.search_packs(on, STUDIO_ON, owners=tp.PACK_ONLY_OWNERS) == ()
@@ -1481,3 +1500,34 @@ async def test_a_load_and_a_search_in_one_model_step_both_answer(store, studio) 
     assert len(second) == len(set(second)) and set(CORE_TOOLS) <= set(second)
     first = _tool_names(model.bodies[0])
     assert first.index(tp.FIND_TOOL) < first.index(tp.LOAD_TOOL), "find_tools joins first"
+
+
+async def test_the_code_pack_is_a_candidate_only_for_a_member_with_the_code_right(
+    store, studio, monkeypatch,
+) -> None:
+    """STU-CF-R2. ``studio-code`` follows the core, so ``search_packs`` names it. Its tools reach the
+    candidates only when the code right holds (``_drop_studio_code_unless_writable``, which fails
+    closed). Mutation: skip the drop for the code pack -> a member with no right gets the tools -> red."""
+    from acb_skills.studio_tools import STUDIO_CODE_NAMES
+
+    record = _record()
+    live = _dummies(40)
+    allow = frozenset(SEARCHED)
+    assert CODE in tp.search_packs(allow, (), owners=tp.PACK_ONLY_OWNERS)
+    for writable in (False, True):
+        async def right(_ctx: Any = None, _w: bool = writable) -> bool:
+            return _w
+
+        monkeypatch.setattr(ti, "_code_right_writable", right)
+        builds: dict[str, Any] = {}
+        with _in_run(record):
+            for slug in SEARCHED:
+                builds[slug] = await ti._build_pack_for_load(
+                    slug, {**_run_ctx(), tp.PACK_RUN_KEY: RUN_KEY}, frozenset(_names(live)))
+        found = tp.find_candidates(allow, (), _names(live), owners=tp.PACK_ONLY_OWNERS, builds=builds)
+        offered = set(found.tools) & STUDIO_CODE_NAMES
+        if writable:
+            assert offered == STUDIO_CODE_NAMES and CODE in found.packs
+        else:
+            assert offered == set() and CODE not in found.packs
+            assert f"- {CODE}:" not in tp.find_tool(found.packs).description

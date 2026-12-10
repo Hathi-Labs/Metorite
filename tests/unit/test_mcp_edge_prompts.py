@@ -382,10 +382,13 @@ class TestTheMessage:
         text = await _prompt_text({"task": TASK})
         _in_order(text, ("add_task_reference for each branch",
                          "Put the url that get_task gives in the description of the pull"
-                         " request", "short_id", "name of the branch",
+                         " request", "short_id that get_task gives", "name of the branch",
                          "When you open the pull request"))
+        # SW-16b: the split step holds one fixed example key, never the id of
+        # this task. Take it out, and the rest names no short id.
+        rest = text.replace("mt-ca6db440:2", "")
         for planted in ("http", "app.metorite.com", "mt-"):
-            assert planted not in text, planted
+            assert planted not in rest, planted
 
     async def test_f3_the_flag_off_routine_has_the_step_too(self, armed, monkeypatch):
         _runs_off(monkeypatch)
@@ -743,6 +746,8 @@ class TestTheChecks:
                                                  "until_minutes",
                                                  # SW-121d: keys of an answer.
                                                  "answered_as", "on_behalf_of",
+                                                 # SW-16b: an input of create_task.
+                                                 "idempotency_key",
                                                  *tools.MY_WORK_REASONS}
             assert not unknown, unknown
         assert {"answered_as", "on_behalf_of"} <= set(tools.RUN_ACTIVITY_KEYS)
@@ -879,6 +884,36 @@ class TestTheProtocol:
         """The protocol claims, so it shows on the test of the routine."""
         text = await _instructions(READ_ONLY)
         assert "my_work" not in text and "409" not in text
+
+
+class TestTheSplitRule:
+    """SW-16b. The work_on_task steps tell an agent to split its task with
+    create_task and a key of the parent short_id and the step, in both states
+    of the runs flag. The create_task description says the same. The
+    protocol block does not change. Mutation: ``_work_steps`` drops
+    ``SPLIT_RULE``, and the first test is red."""
+
+    async def test_the_prompt_gives_the_split_step_with_and_without_runs(
+            self, armed, monkeypatch):
+        for runs in (True, False):
+            if not runs:
+                _runs_off(monkeypatch)
+            flat = " ".join((await _prompt_text({"task": TASK})).split())
+            assert prompts.SPLIT_RULE in flat, runs
+            assert "mt-ca6db440:2" in flat
+            assert prompts.SPLIT_RULE in prompts._work_steps(runs=runs)
+
+    def test_create_task_names_the_key_of_a_split(self):
+        flat = " ".join(tools.CREATE_TASK.description.split())
+        assert ("To split the work of a task that you hold, send idempotency_key as"
+                " its short_id, a colon and the step, such as mt-ca6db440:2.") in flat
+
+    def test_the_split_key_fits_the_key_pattern_and_the_protocol_stays(self):
+        from agent_edge import idempotency
+
+        assert re.fullmatch(idempotency.KEY_PATTERN, "mt-ca6db440:2")
+        assert len(tools.PROTOCOL_LINES) <= tools.PROTOCOL_LINES_MAX
+        assert "split" not in " ".join(tools.PROTOCOL_LINES).lower()
 
 
 class TestTheDispatchRule:

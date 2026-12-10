@@ -332,7 +332,10 @@ def test_each_following_pack_has_a_parent_of_its_own_owner() -> None:
                           "calendar-day-state": "projects",  # CAL-6a (task 1680)
                           "studio-more": "studio"}  # WS-67 TS-1b
     # STU-J2b-3a: studio-approvals is NOT here. It ships dark (tool_packs.FOLLOWS).
+    # STU-LAND (task 5554): studio-code follows studio only for an org on STUDIO_CODE_FIRST_ORGS
+    # (tool_packs.CODE_FIRST_FOLLOWS), never for every org.
     assert set(tp.FOLLOWS) == FOLLOWERS | {"studio-more"}
+    assert tp.CODE_FIRST_FOLLOWS == {"studio-code": "studio"}
     for follower, parent in tp.FOLLOWS.items():
         assert tp.pack(follower) is not None and tp.pack(parent) is not None
         assert follower != parent and parent not in tp.FOLLOWS
@@ -623,13 +626,15 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # the digests (P-3f, task 3956), the five tools of the records (P-3g,
     # task 3957), the five tools of the Zoho connection and the sync (P-3h,
     # task 3958), and the five tools of the cutover, the settings and the
-    # record names (P-3i, task 3959), and the five reads of the web forms
-    # (CRM-M10 S10a, task 4943).
-    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 = 85. The
-    # owner chooses the pack of a tool, so those sixty are in no pack yet: with
-    # the 12 shared reads, 72 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3
-    # + 8 + 7 + 5 + 5 + 5 + 5 = 72).
-    assert len(scope) == 85, "non-vacuity: the owner declares 85 tools"
+    # record names (P-3i, task 3959), the five reads of the web forms
+    # (CRM-M10 S10a, task 4943), and the seven writes of the web forms
+    # (CRM-M10 S10b, task 5352), and the test submit of a form (CRM-M10-UX-4,
+    # task 5014).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 93.
+    # The owner chooses the pack of a tool, so those are in no pack yet: with
+    # the 12 shared reads, 80 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3
+    # + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 80).
+    assert len(scope) == 93, "non-vacuity: the owner declares 93 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -663,7 +668,13 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     assert scope - set(family["tools"]) >= {
         "crm_list_forms", "crm_form_targets", "crm_get_form", "crm_form_submissions",
         "crm_form_embed"}
-    assert len(scope - set(family["tools"])) == 72
+    # CRM-M10 S10b (task 5352): the seven writes of the web forms are in no pack.
+    assert scope - set(family["tools"]) >= {
+        "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+        "crm_close_form", "crm_new_form_link", "crm_delete_form"}
+    # CRM-M10-UX-4 (task 5014): the test submit of a form is in no pack.
+    assert "crm_test_form" in scope - set(family["tools"])
+    assert len(scope - set(family["tools"])) == 80
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 
@@ -1030,7 +1041,7 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     assert tp.FOLLOWS["studio-more"] == "studio"
     assert "studio-workflows" not in tp.FOLLOWS
     # STU-J2b-3a: the dark studio-approvals does not follow the core either.
-    assert tp.with_followers({"studio"}) == {"studio", "studio-more"}
+    assert tp.with_followers({"studio"}) == {"studio", "studio-more"}  # STU-LAND: no code-first org
     core, more = tp.PACKS["studio"], tp.PACKS["studio-more"]
     assert more.surface_slugs == core.surface_slugs == ("studio",)
     assert more.words == core.words
@@ -1055,7 +1066,7 @@ def test_studio_more_follows_the_core_and_studio_workflows_stays_dark() -> None:
     assert "studio-repair" not in tp.FOLLOWS
     assert "studio-apps" not in tp.FOLLOWS
     assert "studio-views" not in tp.FOLLOWS  # STU-AF10b-3. Mutation: add it -> red.
-    assert "studio-code" not in tp.FOLLOWS  # WS-STU G16a. Mutation: add it -> red.
+    assert "studio-code" not in tp.FOLLOWS  # WS-STU G16a, STU-LAND (task 5554). Mutation: add it -> red.
     assert "studio-look" not in tp.FOLLOWS  # WS-STU LOOK-4c-1. Mutation: add it -> red.
 
 
@@ -1317,7 +1328,7 @@ async def test_the_loader_offers_the_studio_pack_only_to_a_member_who_holds_stud
     assert ("studio-more" in alone.offered) is offered, who
     assert "studio-approvals" not in alone.offered, who
     assert "studio-views" not in alone.offered, who  # STU-AF10b-3: dark too
-    assert "studio-code" not in alone.offered, who  # WS-STU G16a: dark too
+    assert "studio-code" not in alone.offered, who  # WS-STU G16a: dark too, off STUDIO_CODE_FIRST_ORGS
     assert "studio-look" not in alone.offered, who  # WS-STU LOOK-4c-1: dark too
     assert STUDIO not in alone.via_loader, "the dark pack keeps the owner unreached"
     # A run that holds the core still offers studio-more (WS-67 TS-1b). Only a

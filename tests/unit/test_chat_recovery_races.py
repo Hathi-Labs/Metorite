@@ -26,6 +26,7 @@ import pytest
 from tests.unit.test_chat_deploy_recovery import (  # noqa: F401 — fixtures load by name
     _ALICE,
     _DEAD,
+    _ORG,
     _FakeRedis,
     _record,
     _run,
@@ -35,6 +36,13 @@ from tests.unit.test_chat_deploy_recovery import (  # noqa: F401 — fixtures lo
 )
 
 run_liveness = pytest.importorskip("orchestrator.run_liveness")
+
+
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
+#: It is the org of ``_record``, so the sweep and a route name the same org.
+#: Since slice 2b-2b (task 4923) the keys are ``cc:<org>:active`` and
+#: ``cc:<org>:recover``, so the TTL rule of the fake keys on that org.
+_KEY_ORG = _ORG
 
 
 class _TtlRedis(_FakeRedis):
@@ -58,7 +66,7 @@ class _TtlRedis(_FakeRedis):
 
     async def set(self, key, value, ex=None, xx=False, nx=False, **kw):
         ok = await super().set(key, value, ex=ex, xx=xx, nx=nx, **kw)
-        if ok and ex is not None and key.startswith("cc:recover:"):
+        if ok and ex is not None and key.startswith(f"cc:{_KEY_ORG}:recover:"):
             self.deadline[key] = time.monotonic() + ex
         elif ok:
             self.deadline.pop(key, None)
@@ -66,7 +74,7 @@ class _TtlRedis(_FakeRedis):
 
     async def expire(self, key, seconds, *_a, **_kw):
         self._purge()
-        if key in self.store and key.startswith("cc:recover:"):
+        if key in self.store and key.startswith(f"cc:{_KEY_ORG}:recover:"):
             self.deadline[key] = time.monotonic() + seconds
         return key in self.store
 
@@ -101,11 +109,13 @@ def _gate_first_claim(monkeypatch) -> asyncio.Event:
     gate = asyncio.Event()
     calls: list[int] = []
 
-    async def _claim(tid):
+    async def _claim(tid, *, organization_id):
+        # Slice 2b-2a: the route's session org reaches the claim.
+        assert organization_id == _KEY_ORG
         calls.append(1)
         if len(calls) == 1:
             await gate.wait()
-        return await real(tid)
+        return await real(tid, organization_id=organization_id)
 
     monkeypatch.setattr(run_liveness, "claim_recovery", _claim)
     return gate
@@ -128,20 +138,20 @@ def test_a_late_claimant_never_closes_the_new_run(liveness, no_persist, monkeypa
     async def _go():
         gate = _gate_first_claim(monkeypatch)
         loop = asyncio.get_running_loop()
-        late = loop.create_task(agent_routes._route_incoming_turn(tid, _ALICE, "two"))
+        late = loop.create_task(agent_routes._route_incoming_turn(tid, _ALICE, "two", organization_id=_KEY_ORG))
         await asyncio.sleep(0.05)  # B has looked, and waits at its claim
-        won = await agent_routes._route_incoming_turn(tid, _ALICE, "one")
+        won = await agent_routes._route_incoming_turn(tid, _ALICE, "one", organization_id=_KEY_ORG)
         # A's new run starts. Its claim_run deletes the claim.
-        await stream_relay.mark_active(tid, reset=True, actor=_ALICE)
+        await stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_KEY_ORG)
         gate.set()
         return won, await late
 
     won, late = _run(_go())
     assert won.route is Route.ENGAGE and won.reason == "dead_run_recovered"
     assert late.route is Route.STEER, "the late claimant joins the new run"
-    assert liveness.store.get(f"cc:active:{tid}") == "1", "the new run is still live"
+    assert liveness.store.get(f"cc:{_KEY_ORG}:active:{tid}") == "1", "the new run is still live"
     assert no_persist == [f"asst-{tid}"], "the dead run was closed once"
-    assert f"cc:recover:{tid}" not in liveness.store, "the late claim was released"
+    assert f"cc:{_KEY_ORG}:recover:{tid}" not in liveness.store, "the late claim was released"
 
 
 def test_the_sweep_never_closes_a_run_a_request_just_started(
@@ -159,14 +169,14 @@ def test_the_sweep_never_closes_a_run_a_request_just_started(
         gate = _gate_first_claim(monkeypatch)
         sweep = asyncio.get_running_loop().create_task(run_liveness.sweep_dead_instances())
         await asyncio.sleep(0.05)
-        await agent_routes._route_incoming_turn(tid, _ALICE, "one")
-        await stream_relay.mark_active(tid, reset=True, actor=_ALICE)
+        await agent_routes._route_incoming_turn(tid, _ALICE, "one", organization_id=_KEY_ORG)
+        await stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_KEY_ORG)
         gate.set()
         return await sweep
 
     closed = _run(_go())
     assert closed == []
-    assert liveness.store.get(f"cc:active:{tid}") == "1"
+    assert liveness.store.get(f"cc:{_KEY_ORG}:active:{tid}") == "1"
     assert no_persist == [f"asst-{tid}"]
 
 
@@ -188,10 +198,10 @@ def test_a_slow_fold_keeps_its_claim(liveness, monkeypatch):
 
     async def _rival(stop: asyncio.Event):
         while not stop.is_set():
-            token = await run_liveness.claim_recovery(tid)
+            token = await run_liveness.claim_recovery(tid, organization_id=_KEY_ORG)
             if token is not None:
                 rival_got.append(token)
-                await run_liveness.release_recovery(tid, token)
+                await run_liveness.release_recovery(tid, token, organization_id=_KEY_ORG)
             await asyncio.sleep(0.05)
 
     async def _slow_fold(_tid, mid, **_kw):
@@ -206,12 +216,12 @@ def test_a_slow_fold_keeps_its_claim(liveness, monkeypatch):
     monkeypatch.setattr(chat_fold, "persist_final_assistant_message", _slow_fold)
 
     async def _go():
-        return await recover_dead_run(tid, why="test")
+        return await recover_dead_run(tid, why="test", organization_id=_KEY_ORG)
 
     rec = _run(_go())
     assert rec is not None and rec["messageId"] == f"asst-{tid}"
     assert rival_got == [], "a second claimant got in while the fold ran"
-    assert f"cc:recover:{tid}" not in liveness.store
+    assert f"cc:{_KEY_ORG}:recover:{tid}" not in liveness.store
     assert run_liveness._KEEPERS == {}
 
 
@@ -223,12 +233,12 @@ def test_a_held_claim_is_renewed_until_the_new_run_starts(liveness, monkeypatch)
     _seed_run(liveness, tid, _DEAD, record=_record(tid))
 
     async def _go():
-        token = await run_liveness.claim_dead_run(tid)
+        token = await run_liveness.claim_dead_run(tid, organization_id=_KEY_ORG)
         await asyncio.sleep(0.9)  # three TTLs
-        held = await run_liveness.recovery_in_progress(tid)
-        await stream_relay.mark_active(tid, reset=True, actor=_ALICE)
+        held = await run_liveness.recovery_in_progress(tid, organization_id=_KEY_ORG)
+        await stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_KEY_ORG)
         await asyncio.sleep(0.25)
-        return token, held, await run_liveness.recovery_in_progress(tid)
+        return token, held, await run_liveness.recovery_in_progress(tid, organization_id=_KEY_ORG)
 
     token, held, after = _run(_go())
     assert token and held is True and after is False
@@ -241,9 +251,9 @@ def test_a_dead_holder_lets_its_claim_lapse(liveness, monkeypatch):
     monkeypatch.setattr(run_liveness, "RECOVER_TTL_SECONDS", 0.2)
 
     async def _go():
-        token = await run_liveness.claim_recovery("t-lapse")
+        token = await run_liveness.claim_recovery("t-lapse", organization_id=_KEY_ORG)
         await asyncio.sleep(0.35)
-        return token, await run_liveness.claim_recovery("t-lapse")
+        return token, await run_liveness.claim_recovery("t-lapse", organization_id=_KEY_ORG)
 
     first, second = _run(_go())
     assert first and second, "the fake must let an unrenewed claim lapse"
@@ -252,7 +262,7 @@ def test_a_dead_holder_lets_its_claim_lapse(liveness, monkeypatch):
 def test_the_record_used_by_the_recheck_is_the_run_id(liveness):
     """The re-check compares the run id the record names."""
     _seed_run(liveness, "t-id", _DEAD, record=_record("t-id"))
-    snap = _run(run_liveness._dead_run_snapshot("t-id"))
+    snap = _run(run_liveness._dead_run_snapshot("t-id", organization_id=_KEY_ORG))
     assert snap == (_DEAD, "run-t-id")
     liveness.store[f"cc:instance-runs:{_DEAD}"]["t-id"] = json.dumps({"runId": "run-other"})
-    assert _run(run_liveness._dead_run_snapshot("t-id")) == (_DEAD, "run-other")
+    assert _run(run_liveness._dead_run_snapshot("t-id", organization_id=_KEY_ORG)) == (_DEAD, "run-other")

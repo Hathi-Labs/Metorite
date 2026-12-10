@@ -177,3 +177,31 @@ def test_every_approve_path_of_the_gate_writes_a_row() -> None:
     WhatsApp reply-code paths each call the recorder once."""
     src = Path(ask_tools.__file__).read_text(encoding="utf-8")
     assert src.count("await _record_approved_card(") == 4
+
+
+def test_facts_read_the_five_values_of_run_facts(monkeypatch) -> None:
+    """Task 5529: `_run_facts` gives five values (RESUME-2b). `_facts` raised a
+    ValueError on the unpack of four, so every approved card failed to save,
+    and the tests above hid it by stubbing `_facts` itself."""
+    from orchestrator import pending_ask
+
+    async def five(_tid):
+        return "org-1", "run-1", "agent-1", " Alice@X.test ", "msg-1"
+
+    monkeypatch.setattr(pending_ask, "_run_facts", five)
+    assert asyncio.run(cr._facts("t")) == ("org-1", "alice@x.test")
+
+
+def test_an_approved_card_writes_its_row_with_the_real_facts(monkeypatch) -> None:
+    from orchestrator import pending_ask
+
+    async def five(_tid):
+        return "org-1", "run-1", "agent-1", "alice@x.test", "msg-1"
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(pending_ask, "_run_facts", five)
+    monkeypatch.setattr(
+        cr, "insert_row", lambda org, **k: calls.append((org, k["member"])) or True)
+    monkeypatch.setattr(get_settings(), "chat_card_record_orgs", "*", raising=False)
+    assert asyncio.run(cr.record_approved("t", "a" * 32, "a.b")) is True
+    assert calls == [("org-1", "alice@x.test")]

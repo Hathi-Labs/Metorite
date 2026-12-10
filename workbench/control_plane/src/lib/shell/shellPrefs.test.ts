@@ -52,6 +52,8 @@ import {
   integrationsCatalogOn,
   appHomeAllowed,
   appHomeOn,
+  studioCodeFirstAllowed,
+  studioCodeFirstOn,
   openOnOf,
   saveOpenOn,
 } from "./shellPrefs";
@@ -276,6 +278,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       agent_lenses?: boolean;
       integrations_catalog?: boolean;
       app_home?: boolean;
+      studio_code_first?: boolean;
     },
   ) =>
     vi.fn(async (_url: string, init?: RequestInit) => {
@@ -475,6 +478,25 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
     await expect(readShellPrefs()).rejects.toThrow();
     expect(appHomeAllowed()).toBe(false);
+  });
+
+  it("the read sets Studio code first, a new member resets it, and a failed read is off (STU-LAND)", async () => {
+    expect(studioCodeFirstOn({ ...NEVER, studio_code_first: true })).toBe(true);
+    expect(studioCodeFirstOn({ ...NEVER, studio_code_first: "true" })).toBe(false);
+    expect(studioCodeFirstOn({ ...NEVER, app_home: true })).toBe(false);
+    expect(studioCodeFirstOn(null)).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_code_first: true }));
+    await readShellPrefs();
+    expect(studioCodeFirstAllowed()).toBe(true);
+    clearAll();
+    expect(studioCodeFirstAllowed()).toBe(false);
+    expect(asLayout({ ...NEVER, studio_code_first: true })).not.toHaveProperty("studio_code_first");
+    // On, then a read that fails: the flag reads off, so no code-first shape turns on by a guess.
+    await readShellPrefs();
+    expect(studioCodeFirstAllowed()).toBe(true);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    await expect(readShellPrefs()).rejects.toThrow();
+    expect(studioCodeFirstAllowed()).toBe(false);
   });
 
   it("Open on: Home is the default, and the save sends the one app's choice alone (AH-1, §4.6.5)", async () => {

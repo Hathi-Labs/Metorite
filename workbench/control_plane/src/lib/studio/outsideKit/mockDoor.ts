@@ -6,9 +6,10 @@
  * unit tests of a screen. It answers from sample rows in memory. It sends no network call,
  * and it holds no token. On Metorite the real door answers, as the viewer.
  *
+ *     import kit from "../kit.json";
  *     import samples from "../samples/visit.json";
  *     import { installMockDoor } from "../mock/door";
- *     installMockDoor({ visit: samples });   // window.cc.door now answers from the rows
+ *     installMockDoor({ visit: samples }, globalThis, kit);   // window.cc.door now answers from the rows
  *
  * The read grammar is the grammar of the real door: `object:<name>.list` and
  * `object:<name>.get` with `{id}`. Each other read gives no rows. A write has the args of the
@@ -18,11 +19,22 @@
  *     run("object:visit.update", { id: "v1", data: { status: "Closed" } })   // a null clears a field
  *     run("object:visit.delete", { id: "v1" })
  *
- * A write changes the rows in memory only. The mock checks no field type, and the real door does.
+ * A write changes the rows in memory only. The mock checks no field type, and the real door does. It checks
+ * one shape (PR 4172 re-review P2-B): a text that is a whole date and time must carry seconds and an offset, as
+ * the store takes a `datetime` field (`studio_fields._DATETIME_RE`). So the value of an
+ * `<input type="datetime-local">` fails here as it fails live. Send the ISO text of the instant, with its offset.
+ * The check reads the shape with a regex only, and parses no date.
  *
- * This file imports nothing, so the copy in the kit runs alone.
+ * PR 4172 review P1-2: the mock follows the contract of the org that downloaded the kit. The kit route
+ * stamps `kit.json` with `{"codeFirst": ...}`, and a preview passes it as the options. With `codeFirst`, a
+ * write takes the shape of a bare row too, as the real door of a code-first org does (`writeBody.ts` beside
+ * it, STU-CF-R3). Off, the default, a write takes only `{data}` or `{id, data}`, as the door of main does.
+ * This file imports only `./writeBody`, which the kit ships beside it. The kit copy is a byte copy of this
+ * file, so it reads no kit file itself.
  * Fence: `mockDoor.test.ts` beside it.
  */
+
+import { writeBody } from "./writeBody";
 
 export type MockRow = Record<string, unknown>;
 
@@ -39,6 +51,11 @@ export interface MockResult {
   data?: unknown;
 }
 
+/** The contract of the org: the `kit.json` of the kit. Off by default, as the server reader fails closed. */
+export interface MockDoorOptions {
+  codeFirst?: boolean;
+}
+
 /** The `door` of `window.cc`, on sample rows. */
 export interface MockDoor {
   read(source: MockSource): Promise<MockRow[]>;
@@ -52,13 +69,29 @@ export const MOCK_KEPT = "Kept in this preview only. Nothing is saved.";
 export const MOCK_REFUSAL = "This is a sample. Nothing is saved.";
 const GONE = "That record is gone.";
 
+/** The shape of a `datetime` value that the store takes: `_DATETIME_RE` of `studio_fields.py`. */
+const DATETIME_SHAPE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})$/;
+/** A text that is a whole date and time in any ISO form, such as `2026-12-10T14:30` of a datetime-local input. */
+const LOOKS_DATETIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})?$/;
+
+/** The refusal of the store for a date and time with no seconds or no offset, or null. The words of `studio_fields`. */
+function datetimeRefusal(data: MockRow): string | null {
+  for (const [key, value] of Object.entries(data)) {
+    if (typeof value === "string" && LOOKS_DATETIME.test(value) && !DATETIME_SHAPE.test(value)) {
+      return `Field \`${key}\` takes a date and time with an offset, as 1999-12-31T23:59:00+05:30.`;
+    }
+  }
+  return null;
+}
+
 const isPlain = (v: unknown): v is MockRow => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** A copy of a row, so a screen that changes a row it read changes no sample. */
 const copy = (row: MockRow): MockRow => JSON.parse(JSON.stringify(row)) as MockRow;
 
 /** A door over `{object name: rows}`. Each door keeps its own copy of the rows. */
-export function createMockDoor(samples: Record<string, readonly MockRow[]>): MockDoor {
+export function createMockDoor(samples: Record<string, readonly MockRow[]>, options: MockDoorOptions = {}): MockDoor {
+  const codeFirst = options.codeFirst === true;
   const stores = new Map<string, { rows: MockRow[]; next: number }>();
   for (const [name, rows] of Object.entries(samples)) stores.set(name, { rows: rows.map(copy), next: rows.length + 1 });
   return {
@@ -69,8 +102,9 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>): Moc
       if (m?.[2] === "get") return rows.filter((r) => r.id === source.args?.id).map(copy);
       return [];
     },
-    async run(action: string, args?: Record<string, unknown>): Promise<MockResult> {
+    async run(action: string, given?: Record<string, unknown>): Promise<MockResult> {
       const m = VERB.exec(String(action));
+      const args = codeFirst ? writeBody(String(action), given) : given;
       const store = m ? stores.get(m[1]) : undefined;
       if (!m || !store || !["create", "update", "delete"].includes(m[2])) return { ok: false, message: MOCK_REFUSAL };
       if (m[2] === "delete") {
@@ -83,6 +117,8 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>): Moc
       if (m[2] === "update" && at < 0) return { ok: false, message: GONE };
       const data = args?.data;
       if (!isPlain(data)) return { ok: false, message: "The write has no data." };
+      const refused = datetimeRefusal(data);
+      if (refused) return { ok: false, message: refused };
       let value: MockRow = copy(data);
       if (at >= 0) {
         // A patch joins the stored record, and a null clears the field.
@@ -98,12 +134,16 @@ export function createMockDoor(samples: Record<string, readonly MockRow[]>): Moc
   };
 }
 
-/** Put a mock door on `window.cc` (or on *target*), and give it back. */
+/**
+ * Put a mock door on `window.cc` (or on *target*), and give it back. *options* is the `kit.json` of the kit, so a
+ * preview calls `installMockDoor(rows, globalThis, kit)`. *target* is any object, so `globalThis` passes as it is.
+ */
 export function installMockDoor(
   samples: Record<string, readonly MockRow[]>,
-  target: { cc?: unknown } = globalThis as { cc?: unknown },
+  target: object = globalThis,
+  options: MockDoorOptions = {},
 ): MockDoor {
-  const door = createMockDoor(samples);
-  target.cc = { door };
+  const door = createMockDoor(samples, options);
+  (target as { cc?: unknown }).cc = { door };
   return door;
 }

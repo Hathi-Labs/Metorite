@@ -95,7 +95,8 @@ async def _begin() -> Any:
 
 async def _push(client: Any, thread: str, events: list[dict[str, Any]]) -> None:
     for evt in events:
-        await client.xadd(f"cc:stream:{thread}", {"event": json.dumps(evt)})
+        # MT-1e slice 2b-2b (task 4923): the stream of the run's org.
+        await client.xadd(f"cc:{ORG}:stream:{thread}", {"event": json.dumps(evt)})
 
 
 async def test_a_run_whose_stream_is_gone_answers_finished_at_once(real) -> None:
@@ -172,7 +173,7 @@ async def test_the_real_scripts_compare_first(real) -> None:
 
 async def test_replay_events_of_a_missing_stream_returns_at_once(real) -> None:
     events = await asyncio.wait_for(
-        stream_relay.replay_events("thread-none", since_id="0-0"), ANSWER_WITHIN_S)
+        stream_relay.replay_events("thread-none", since_id="0-0", organization_id=ORG), ANSWER_WITHIN_S)
     assert events == []
 
 
@@ -183,10 +184,10 @@ async def test_replay_events_of_a_full_batch_returns(real) -> None:
     await _push(real, "thread-full", [{"type": "TEXT_MESSAGE_CONTENT", "delta": str(i)}
                                       for i in range(10)])
     events = await asyncio.wait_for(
-        stream_relay.replay_events("thread-full", since_id="0-0", count=5, drain=True),
+        stream_relay.replay_events("thread-full", since_id="0-0", count=5, drain=True, organization_id=ORG),
         ANSWER_WITHIN_S)
     assert [e["delta"] for e in events] == [str(i) for i in range(10)]
 
 
 async def test_the_stream_head_reads_a_missing_stream_at_once(real) -> None:
-    assert await asyncio.wait_for(stream_relay.stream_head("thread-none"), 1.0) == []
+    assert await asyncio.wait_for(stream_relay.stream_head("thread-none", organization_id=ORG), 1.0) == []

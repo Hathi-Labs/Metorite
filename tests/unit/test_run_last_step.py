@@ -44,6 +44,10 @@ _ALICE = "alice@step.test"
 # The pure rule
 # ---------------------------------------------------------------------------
 
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
+_KEY_ORG = "0b2a0b2a-0000-4000-8000-00000000b2a1"
+
+
 def test_a_tool_start_names_its_tool_in_words():
     events = [
         {"type": "TOOL_CALL_ARGS", "toolCallId": "c1", "delta": "{}"},
@@ -241,8 +245,13 @@ def db_down(monkeypatch):
     monkeypatch.setattr(acb_graph, "tenant_session", _boom)
 
 
-def _push(r: _FakeRedis, tid: str, *events: dict[str, Any]) -> None:
-    r.streams.setdefault(stream_relay._stream_key(tid), []).extend(events)
+def _skey(tid: str, org: str = _KEY_ORG) -> str:
+    """The stream of a run of *org* (MT-1e slice 2b-2b, task 4923)."""
+    return f"cc:{org}:stream:{tid}"
+
+
+def _push(r: _FakeRedis, tid: str, *events: dict[str, Any], org: str = _KEY_ORG) -> None:
+    r.streams.setdefault(_skey(tid, org), []).extend(events)
 
 
 def test_the_read_is_one_tail_read(fake_redis):
@@ -250,16 +259,27 @@ def test_the_read_is_one_tail_read(fake_redis):
     _push(fake_redis, tid, *[{"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}] * 500)
     _push(fake_redis, tid, {"type": "TOOL_CALL_START", "toolCallName": "draft_email"})
 
-    assert asyncio.run(stream_relay.latest_step(tid)) == "Draft email"
+    assert asyncio.run(stream_relay.latest_step(tid, organization_id=_KEY_ORG)) == "Draft email"
     assert fake_redis.xrev_calls == [
-        (stream_relay._stream_key(tid), stream_relay.LAST_STEP_SCAN),
+        (_skey(tid), stream_relay.LAST_STEP_SCAN),
     ]
     assert fake_redis.xrange_calls == 0, "the whole stream was read"
 
 
+def test_the_step_of_another_org_is_never_read(fake_redis):
+    """MT-1e slice 2b-2b (task 4923): the step comes from the stream of the
+    reader's org only. A step of org B on the same thread id is no step for
+    org A. Red when the read reaches another org's stream."""
+    tid = "t-two-orgs"
+    _push(fake_redis, tid, {"type": "TOOL_CALL_START", "toolCallName": "draft_email"},
+          org="org-b-step")
+    assert asyncio.run(stream_relay.latest_step(tid, organization_id=_KEY_ORG)) is None
+    assert asyncio.run(stream_relay.latest_step(tid, organization_id="org-b-step")) == "Draft email"
+
+
 def test_a_redis_error_gives_no_step(fake_redis):
     fake_redis.fail_xrev = True
-    assert asyncio.run(stream_relay.latest_step("t-x")) is None
+    assert asyncio.run(stream_relay.latest_step("t-x", organization_id=_KEY_ORG)) is None
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +295,7 @@ def _user(email: str, org: str | None):
 
 def _start(tid: str, org: str, actor: str) -> None:
     async def _go() -> None:
-        await stream_relay.mark_active(tid, reset=True, actor=actor)
+        await stream_relay.mark_active(tid, reset=True, actor=actor, organization_id=org)
         await stream_relay.register_live_run(
             tid, organization_id=org, actor=actor, token=f"tok-{tid}",
         )
@@ -293,7 +313,7 @@ def test_the_route_adds_the_step_to_a_running_row(fake_redis, db_down):
     _start("t-run", org, _ALICE)
     _push(fake_redis, "t-run",
           {"type": "TOOL_CALL_START", "toolCallName": "check_calendar"},
-          {"type": "PROGRESS_UPDATE", "message": _SECRET})
+          {"type": "PROGRESS_UPDATE", "message": _SECRET}, org=org)
 
     rows = _list(_user(_ALICE, org))
     assert [r["threadId"] for r in rows] == ["t-run"]
@@ -304,7 +324,7 @@ def test_the_route_adds_the_step_to_a_running_row(fake_redis, db_down):
 def test_the_badge_poll_reads_no_stream(fake_redis, db_down):
     org = str(uuid.uuid4())
     _start("t-run", org, _ALICE)
-    _push(fake_redis, "t-run", {"type": "TOOL_CALL_START", "toolCallName": "search_tasks"})
+    _push(fake_redis, "t-run", {"type": "TOOL_CALL_START", "toolCallName": "search_tasks"}, org=org)
 
     rows = _list(_user(_ALICE, org), steps=False)
     assert [r["threadId"] for r in rows] == ["t-run"]
@@ -334,7 +354,7 @@ def test_a_question_has_no_step(fake_redis, db_down, monkeypatch):
 
     org = str(uuid.uuid4())
     _start("t-ask", org, _ALICE)
-    _push(fake_redis, "t-ask", {"type": "TOOL_CALL_START", "toolCallName": "ask_user"})
+    _push(fake_redis, "t-ask", {"type": "TOOL_CALL_START", "toolCallName": "ask_user"}, org=org)
 
     async def _asks(_org, _me):
         return {"t-ask": {"kind": "ask_user"}}

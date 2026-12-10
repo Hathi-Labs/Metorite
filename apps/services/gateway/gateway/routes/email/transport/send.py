@@ -20,7 +20,7 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
 #: The words of a send that the member's own mail server (IMAP/SMTP) did not
@@ -49,6 +49,14 @@ class SendAttachment(BaseModel):
     filename: str
     mime_type: str = "application/octet-stream"
     content_b64: str  # base64-encoded file content
+
+    @field_validator("mime_type", mode="before")
+    @classmethod
+    def _a_type_with_two_parts(cls, value: object) -> str:
+        """A browser gives no type for a file that it does not know. Such a
+        value, and one with no ``/``, is ``application/octet-stream``."""
+        main, _, sub = str(value or "").strip().partition("/")
+        return f"{main}/{sub}" if main and sub else "application/octet-stream"
 
 
 class ArtifactAttachment(BaseModel):
@@ -331,9 +339,21 @@ async def send_email(
 
             # Resolve any workspace-artifact attachments (agent-created files)
             # to bytes and merge them in alongside base64 attachments.
-            artifact_atts = load_artifact_attachments(req.artifacts, user.email)
+            # Task 5785: an `email-attachment:<id>` entry is a pasted reference to
+            # an attachment of the member's own mail. It reads through the owned
+            # fetch of the download route, and never as a workspace path.
+            from gateway.routes.email.transport.attachments import (
+                owned_attachment_files,
+                split_email_attachment_refs,
+            )
+
+            mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
+            artifact_atts = load_artifact_attachments(workspace_refs, user.email)
             if artifact_atts:
                 attachments = (attachments or []) + artifact_atts
+            if mail_ids:
+                attachments = (attachments or []) + await owned_attachment_files(
+                    db, user, mail_ids)
             # H-392: each Metorite file resolves again as the member, and it
             # goes only while its bytes are the bytes that the card named.
             if req.metorite_files:
@@ -441,6 +461,56 @@ async def send_email(
             targets=member_actions.sent_to(
                 [*req.to, *(req.cc or []), *(req.bcc or [])], refused))
         return {"id": msg_id, "ok": True, **({"refused": refused} if refused else {})}
+
+
+class PlainSendNotStarted(Exception):
+    """The send call of :func:`send_plain_as_owner` never started.
+
+    The mailbox did not load, or it did not sign in. No mail went, so the
+    caller may try again later. ``code`` is a short code for the row."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+def _not_started_code(exc: BaseException) -> str:
+    if isinstance(exc, HTTPException) and exc.status_code == 404:
+        return "mailbox_not_found"
+    return "sign_in_failed"
+
+
+async def send_plain_as_owner(
+    db: object, owner: str, account_id: str, to: str, subject: str, body_text: str,
+) -> str:
+    """Send one plain-text mail from the private mailbox of *owner*.
+
+    CRM-FORMS S13c (task 5350, ``crm_conversational.md`` N4). The thank-you
+    job of ``routes/crm/form_mail_job.py`` is the one caller. It is narrow on
+    purpose: one address, no Cc, no attachment, no signature and no HTML.
+    ``send_email`` adds a signature and an HTML part, so the job does not use it.
+
+    It opens :func:`provider_session` with *owner*, never with no user (B1).
+    So the owner predicate of the mailbox seam runs, and the mailbox of
+    another member answers 404. A failure before the send call raises
+    :class:`PlainSendNotStarted`. A raise after the send call starts goes up
+    as it is, because the mail may have gone, and the caller never tries it
+    again (B8). Returns the provider id of the sent mail."""
+    if not str(owner or "").strip():
+        raise ValueError("a plain send needs the mailbox owner")
+    from gateway.routes.email.automation.drafting import _mail_too_large
+
+    started = False
+    try:
+        async with provider_session(db, owner, account_id=account_id) as sess:
+            started = True
+            with _mail_too_large(), _mail_server_refused(sess.provider):
+                return await sess.provider.send_message(
+                    to=[to], subject=subject, body_text=body_text, body_html=None)
+    except Exception as exc:
+        if started:
+            raise
+        raise PlainSendNotStarted(_not_started_code(exc)) from exc
 
 
 #: The 404 of a reply whose mail is not in the sending mailbox (EM-T8a).

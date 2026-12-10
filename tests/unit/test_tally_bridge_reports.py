@@ -39,6 +39,7 @@ ANSWERS = {
     "BridgeLedgerVouchers": SYNTHETIC / "SYNTHETIC_day_book.xml",
     "BridgeOneLedger": SYNTHETIC / "SYNTHETIC_ledgers.xml",
     "Stock Summary": SYNTHETIC / "SYNTHETIC_stock_summary.xml",
+    "BridgeVoucherTypes": SYNTHETIC / "SYNTHETIC_voucher_types.xml",
 }
 GUID = "a1b2c3d4-0000-1111-2222-333344445555-00000065"
 ONE = Settings(allowed_companies=("Alpha Co",))

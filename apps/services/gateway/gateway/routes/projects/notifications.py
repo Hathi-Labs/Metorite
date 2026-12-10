@@ -72,8 +72,14 @@ from sqlalchemy import text
 #: `decision` (WS-ALN ALN-2a, the `pm_decisions` migration) is a question with
 #: named options for one named person (`decisions.py`, spec
 #: project_alignment.md §3.2). Only the decider hears it.
+#:
+#: `agent_review` (WS-MCP SW-18c, migration 668) is the bell of the reviewer
+#: when an agent's done starts a wait for review (`agent_review.record_request`,
+#: spec agent_coordination.md SW-18c G3). The reviewer hears it, else the
+#: nearest lead. It is NOT in `_PUSHED_KINDS`, so it sends no web push.
 NOTIFICATION_KINDS: tuple[str, ...] = (
     "assigned", "mention", "comment", "nudge", "agent_question", "decision",
+    "agent_review",
 )
 
 #: PUSH-ASK (task 4960): the bell kinds that may plan a web push. The class

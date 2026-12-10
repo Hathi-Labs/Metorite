@@ -117,6 +117,8 @@ class _Handler(BaseHTTPRequestHandler):
             if tok in srv.on_whoami:
                 srv.on_whoami[tok]()
             who_out = {"email": who[0], "organization_id": who[1]}
+            if tok in srv.names:
+                who_out["connection_name"] = {"untrusted_text": srv.names[tok]}
             result = {"structuredContent": who_out,
                       "content": [{"type": "text", "text": json.dumps(who_out)}]}
         else:
@@ -134,6 +136,7 @@ class _Server:
         self.release = threading.Event()
         self.redirect: dict[str, str] = {}  # token -> Location of a 302 on initialize
         self.on_whoami: dict[str, object] = {}  # token -> a callable run at whoami
+        self.names: dict[str, str] = {}  # token -> the box name of whoami (BOX-ON-3)
         self.httpd = ThreadingHTTPServer((host, 0), _Handler)
         self.httpd.state = self  # type: ignore[attr-defined]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -507,6 +510,27 @@ def test_a_switch_writes_box_env_active_org_and_one_line_each(box: Box, tokens, 
     whoami = [r for r in server.requests if r["method"] == "tools/call"]
     assert whoami[-1]["auth"] == f"Bearer {tokens['b']}"
     assert not [c for c in box.calls() if c[:1] == ["mcp"]]
+
+
+def test_a_box_name_stays_out_of_the_org_ids(box: Box, tokens, server) -> None:
+    """BOX-ON-3 item 4. whoami prints ``email, org, name``. The script cuts
+    the org out of the line with two strips. With a name, a missing second
+    strip puts the name into the NOTE line and the state log."""
+    server.names[tokens["a"]] = "old box name"
+    server.names[tokens["b"]] = "new box name"
+    box.add("org-b", tokens["b"])
+    box.active.write_text("org-a\n", encoding="utf-8")
+    box.note_log.parent.mkdir(parents=True)
+    box.note_log.write_text("", encoding="utf-8")
+    run = box.run("to", "org-b")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "organization org-b-id." in run.stdout
+    note = box.note_log.read_text(encoding="utf-8").splitlines()[-1]
+    assert "org-a/org-a-id -> org-b/org-b-id as b@example.com." in note, note
+    log = box.state_log.read_text(encoding="utf-8").splitlines()[-1]
+    assert "org-a/org-a-id\torg-b/org-b-id\tb@example.com\t" in log, log
+    for text in (run.stdout, note, log):
+        assert "box name" not in text, text
 
 
 def test_a_switch_takes_the_new_helper_name(box: Box, tokens, server) -> None:

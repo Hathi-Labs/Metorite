@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 from acb_common.invite import SIZE_MAX as INVITE_SIZE_MAX
 
+from ..sender_auth import first_header
 from .app_credentials import MICROSOFT_OAUTH_BASE, OAuthApp, token_fields
 from .base import (
     Attachment,
@@ -38,7 +39,9 @@ from .base import (
     FolderCheckIncomplete,
     InlineImage,
     InlineRead,
+    MailInvite,
     ProviderAttachmentFailed,
+    ProviderListRefused,
     ProviderMailTooLarge,
     ProviderRateLimited,
     ProviderSignInUnchecked,
@@ -163,6 +166,26 @@ _INVITE_TYPES = frozenset({
 INVITE_MIME_MAX = 2 * 1024 * 1024
 #: The most MIME parts that the invite read looks at.
 _INVITE_PARTS_MAX = 100
+#: The page size of the one-time list of meeting mail (CE-16h2).
+INVITE_LIST_TOP = 500
+#: The most pages of that list: 20 000 mails of the window, newest first.
+INVITE_LIST_MAX_PAGES = 40
+#: The answers of Graph to the list that do not change on a second try.
+_LIST_REFUSED = frozenset({400, 403, 404})
+
+
+def _mail_invite(raw: bytes) -> MailInvite | None:
+    """The calendar part and the first ``Authentication-Results`` header of the
+    raw mail *raw* (CE-16i item 1). It runs in a worker thread, because a
+    stranger's mail of 2 MiB takes about 0.5 s to parse (item 2)."""
+    data = _calendar_text(raw)
+    if data is None:
+        return None
+    try:
+        found = message_from_bytes(raw).get_all("Authentication-Results") or []
+    except (RecursionError, ValueError, TypeError, LookupError):
+        found = []
+    return MailInvite(data, first_header([str(v) for v in found]))
 
 
 def _calendar_text(raw: bytes) -> str | None:
@@ -2734,7 +2757,61 @@ class OutlookProvider(BaseEmailProvider):
         return base64.b64decode(data.get("contentBytes", ""))
 
     async def get_calendar_text(self, provider_message_id: str) -> str | None:
-        """The text of the calendar part of one mail (CE-16c). One read of the
+        """The text of the calendar part of one mail, or None (CE-16c)."""
+        found = await self.get_calendar_invite(provider_message_id)
+        return None if found is None else found.text
+
+    async def list_invite_ids(
+        self, since: datetime, until: datetime,
+    ) -> list[str]:
+        """The ids of the meeting mail received from *since* to *until*, newest
+        first (CE-16h2).
+
+        Graph keeps the calendar data of an ``eventMessage`` out of the
+        attachments, so a stored row of old Outlook mail has no ``.ics`` row.
+        This list is the only way to find that mail. It reads ``/me/messages``
+        (every folder) with ``$select=id``. Graph gives the ``@odata.type`` of a
+        derived message with every ``$select``, and the type decides, as in
+        :meth:`_parse_graph_message`. It needs only Mail.Read. The caller
+        applies the exact bounds and the folder rules to the stored rows.
+
+        The read stops after :data:`INVITE_LIST_MAX_PAGES` pages. A 429 raises
+        ``ProviderRateLimited``. A 400, 403 or 404 of Graph raises
+        ``ProviderListRefused``. Each other failure raises, a refused token
+        refresh too. A next link that
+        is not a Graph link raises before any request goes to it."""
+        client = await self._get_client()
+        params: dict[str, Any] | None = {
+            "$filter": _received_filter(since, until),
+            "$orderby": "receivedDateTime desc",
+            "$select": "id",
+            "$top": INVITE_LIST_TOP,
+        }
+        url = "/me/messages"
+        found: list[str] = []
+        for _ in range(INVITE_LIST_MAX_PAGES):
+            resp = await client.get(url, params=params)
+            if resp.status_code == 429:
+                raise ProviderRateLimited("Graph refused the list for a rate limit")
+            if resp.status_code in _LIST_REFUSED:
+                raise ProviderListRefused(f"Graph refused the list: {resp.status_code}")
+            resp.raise_for_status()
+            body = resp.json()
+            for item in body.get("value") or []:
+                mid = item.get("id") if isinstance(item, dict) else None
+                if isinstance(mid, str) and item.get("@odata.type") in _INVITE_TYPES:
+                    found.append(mid)
+            link = body.get("@odata.nextLink")
+            if not link:
+                return found
+            url, params = _graph_link(link, "next"), None
+        logger.warning("email.outlook_invite_list_capped pages=%d found=%d",
+                       INVITE_LIST_MAX_PAGES, len(found))
+        return found
+
+    async def get_calendar_invite(self, provider_message_id: str) -> MailInvite | None:
+        """The calendar part of one mail (CE-16c), with its sender check
+        (CE-16i). One read of the
         raw mail (``$value``). None means that there is no invite to read: no
         calendar part, a mail over ``INVITE_MIME_MAX`` or a part over the size
         bound of the parser. A rate limit raises ``ProviderRateLimited``, and
@@ -2757,7 +2834,8 @@ class OutlookProvider(BaseEmailProvider):
                 raw += chunk
                 if len(raw) > INVITE_MIME_MAX:
                     return None
-        return _calendar_text(bytes(raw))
+        # CE-16i item 2: the parse runs off the loop of the sync.
+        return await asyncio.to_thread(_mail_invite, bytes(raw))
 
     async def get_inline_images(
         self, provider_message_id: str, *, max_count: int, max_bytes: int,
@@ -3090,6 +3168,7 @@ def _outlook_attachments(raw: dict) -> list[Attachment]:
             mime_type=att.get("contentType", "application/octet-stream"),
             size_bytes=att.get("size", 0),
             provider_attachment_id=att["id"],
+            provider_part_id=att["id"],
         ))
     return out
 

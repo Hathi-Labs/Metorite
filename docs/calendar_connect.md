@@ -80,9 +80,23 @@ You find the same button under your accounts in **Email**.
 
 ### Which calendar Metorite reads
 
-Metorite reads your main calendar only. For Google that is your main
-calendar, which carries your own address. For Outlook that is your default
-calendar. It does not read shared calendars or the calendars of colleagues.
+Metorite reads each calendar that you own or may edit. That includes a
+team calendar that a colleague shares with you with edit rights. It does not
+read a calendar that you may only see, a holiday or birthday calendar, or the
+**Metorite** calendar.
+
+The first sync reads your main calendar, so your events show at once. The
+next sync, about a minute later, reads the other calendars.
+
+To choose, open **Calendar settings**, then **Connected calendars**. Each
+account shows **Calendars to show**, with a tick for each calendar. Untick a
+calendar to hide it. Its events leave your Metorite calendar at the next sync.
+Tick it again, and its events come back.
+
+A reconnect of the same account keeps your choice. A new calendar shows by
+default.
+
+A meeting that is in two of your calendars shows once.
 
 To hide the **Metorite** calendar in Google, tick it off in the list of
 calendars at the left of Google Calendar. In Outlook, tick it off in the
@@ -101,6 +115,11 @@ calendar list. Hiding it deletes nothing, and the sync goes on.
 6. Choose **Trusted**. Press **Finish**.
 
 ### Microsoft 365 (Entra)
+
+When the company of a member blocks user consent, Microsoft says "Need
+admin approval". Metorite then shows the admin consent link in Calendar
+settings, and a **Copy note for my admin** button. The server sends the
+client ID of the link.
 
 A member with a work or school account can send you this note:
 

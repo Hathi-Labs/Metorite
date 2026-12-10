@@ -63,6 +63,7 @@ from gateway.crm_sources.zoho.auth import (
     META_ACCOUNTS_SERVER,
     META_API_DOMAIN,
     META_LOCATION,
+    META_SCOPES_UNCONFIRMED,
 )
 
 #: The purpose of a Books state. A state of another purpose never verifies.
@@ -111,6 +112,64 @@ ZOHO_BOOKS_SCOPE_OF_MODULE: dict[str, str] = {
     # Zoho's items and locations pages name the settings scope (2026-12-05).
     "items": "ZohoBooks.settings.READ",
     "locations": "ZohoBooks.settings.READ",
+    # API-10c-2: the scope that each GET of Zoho's OpenAPI file names
+    # (openapi-all.zip, read on 2026-12-06). The sales receipts, the recurring
+    # invoices and the retainer invoices take the invoices scope. The contact
+    # persons are under /contacts, so they take the contacts scope.
+    "estimates": "ZohoBooks.estimates.READ",  # estimates.yml
+    "salesorders": "ZohoBooks.salesorders.READ",  # sales-order.yml
+    "salesreceipts": "ZohoBooks.invoices.READ",  # sales-receipt.yml
+    "recurringinvoices": "ZohoBooks.invoices.READ",  # recurring-invoices.yml
+    "creditnotes": "ZohoBooks.creditnotes.READ",  # credit-notes.yml
+    "customerpayments": "ZohoBooks.customerpayments.READ",  # customer-payments.yml
+    "retainerinvoices": "ZohoBooks.invoices.READ",  # retainer-invoices.yml
+    # API-10c-3 (task 5391): the purchase reads, from the same files. The
+    # recurring expenses take the expenses scope, and the recurring bills the
+    # bills scope. Zoho names the vendor credits ``debitnotes`` in its scope.
+    # recurring-bills.yml reads one profile on ``/recurring_bills/{id}``, so
+    # that module maps to the bills scope too.
+    "expenses": "ZohoBooks.expenses.READ",  # expenses.yml
+    "recurringexpenses": "ZohoBooks.expenses.READ",  # recurring-expenses.yml
+    "purchaseorders": "ZohoBooks.purchaseorders.READ",  # purchase-order.yml
+    "bills": "ZohoBooks.bills.READ",  # bills.yml
+    "recurringbills": "ZohoBooks.bills.READ",  # recurring-bills.yml
+    "recurring_bills": "ZohoBooks.bills.READ",  # recurring-bills.yml, the read of one
+    "vendorcredits": "ZohoBooks.debitnotes.READ",  # vendor-credits.yml
+    "vendorpayments": "ZohoBooks.vendorpayments.READ",  # vendor-payments.yml
+    # API-10c-4 (task 5392): the ledger and settings reads, from the same
+    # files. The time entries are under /projects, and the taxes and the
+    # currencies under /settings, so their modules are ``projects`` and
+    # ``settings``. The two contact reports are under /contacts. No file
+    # names a scope outside the 15, so no org connects again.
+    "bankaccounts": "ZohoBooks.banking.READ",  # bank-accounts.yml
+    "banktransactions": "ZohoBooks.banking.READ",  # bank-transactions.yml
+    "chartofaccounts": "ZohoBooks.accountants.READ",  # chart-of-accounts.yml
+    "journals": "ZohoBooks.accountants.READ",  # journals.yml
+    "projects": "ZohoBooks.projects.READ",  # projects.yml, time-entries.yml
+    "users": "ZohoBooks.settings.READ",  # users.yml
+    "settings": "ZohoBooks.settings.READ",  # taxes.yml, currency.yml
+}
+
+#: The name of each scope of :data:`ZOHO_BOOKS_SCOPES` for a person: the
+#: Books module that it reads (FLOW-1, ``integrations_console.md`` §3.11.3).
+#: ``missing.scopes`` takes its titles from here, and the UI keeps no second
+#: map. ``test_integrations_connections.py`` holds one title for each scope.
+ZOHO_BOOKS_SCOPE_TITLES: dict[str, str] = {
+    "ZohoBooks.settings.READ": "Settings",
+    "ZohoBooks.contacts.READ": "Contacts",
+    "ZohoBooks.invoices.READ": "Invoices",
+    "ZohoBooks.estimates.READ": "Estimates",
+    "ZohoBooks.salesorders.READ": "Sales orders",
+    "ZohoBooks.customerpayments.READ": "Customer payments",
+    "ZohoBooks.creditnotes.READ": "Credit notes",
+    "ZohoBooks.debitnotes.READ": "Debit notes",
+    "ZohoBooks.expenses.READ": "Expenses",
+    "ZohoBooks.bills.READ": "Bills",
+    "ZohoBooks.purchaseorders.READ": "Purchase orders",
+    "ZohoBooks.vendorpayments.READ": "Vendor payments",
+    "ZohoBooks.banking.READ": "Banking",
+    "ZohoBooks.accountants.READ": "Accountants",
+    "ZohoBooks.projects.READ": "Projects",
 }
 
 #: The id of the template whose ops each map to a consented scope (API-10c).
@@ -168,6 +227,8 @@ PUBLIC_META_KEYS: tuple[str, ...] = (
     META_WRITE_OPS_HASH,
     META_GRANT,
     META_SOURCE_ORG_ID,
+    # FLOW-1: "1" when the token answer named no usable ``scope``.
+    META_SCOPES_UNCONFIRMED,
 )
 
 # ── Client credentials (API-11, §2.13) ──────────────────────────────────────
@@ -444,7 +505,12 @@ def _ops_digest(operations: Iterable[Operation]) -> str:
     ops = [
         {"name": op.name, "method": op.method, "path": op.path, "cls": op.cls,
          "path_shapes": [list(p) for p in op.path_shapes],
-         "query": [list(q) for q in op.query]}
+         "query": [list(q) for q in op.query],
+         # API-10c-P: a choice puts a value of the template in the request,
+         # so it is part of what the admin approved. An op with no choice
+         # adds no key, so each older hash stays the same.
+         **({"choices": [[k, [list(p) for p in pairs]] for k, pairs in op.choices]}
+            if op.choices else {})}
         for op in sorted(operations, key=lambda o: o.name)
     ]
     digest = hashlib.sha256(
@@ -601,7 +667,8 @@ def provider_meta(template: Template, credential_meta: Mapping[str, str], *,
 
     The data centre comes from the credential that the code exchange made.
     Each other key of *credential_meta* is dropped. The grant is
-    :data:`GRANT_ADMIN`.
+    :data:`GRANT_ADMIN`. FLOW-1: the mark :data:`META_SCOPES_UNCONFIRMED` of
+    the code exchange stays, with the value ``"1"`` only.
     """
     if not ZOHO_ORG_ID.fullmatch(organization_id or ""):
         raise ContextUnreadable("the organization id has the wrong shape")
@@ -618,7 +685,151 @@ def provider_meta(template: Template, credential_meta: Mapping[str, str], *,
         META_WRITE_OPS_HASH: write_ops_hash(template),
         META_GRANT: GRANT_ADMIN,
     })
+    if credential_meta.get(META_SCOPES_UNCONFIRMED) == "1":
+        meta[META_SCOPES_UNCONFIRMED] = "1"
     return {k: meta[k] for k in PUBLIC_META_KEYS if k in meta}
+
+
+# ── The state of a connection (FLOW-1, integrations_console.md §3.11) ──────
+
+#: The values of ``attention`` (§3.11.2). The list never sends ``finishing``.
+ATTENTION_NONE = "none"
+ATTENTION_FINISHING = "finishing"
+ATTENTION_RECONNECT = "reconnect"
+ATTENTION_MORE_ACCESS = "more_access"
+ATTENTION_DISCONNECTED = "disconnected"
+
+#: The closed list of reason codes (§3.11.3). The gateway sends no other
+#: code. ``new_operations`` belongs to FLOW-2, and this slice never sends it.
+REASON_PICK_ORGANIZATION = "pick_organization"
+REASON_TOKEN_REFUSED = "token_refused"
+REASON_OPERATIONS_CHANGED = "operations_changed"
+REASON_NEW_OPERATIONS = "new_operations"
+REASON_MISSING_SCOPE = "missing_scope"
+REASON_TEMPLATE_UNAVAILABLE = "template_unavailable"
+REASON_CONNECTION_ERROR = "connection_error"
+REASON_DISCONNECTED = "disconnected"
+REASONS: tuple[str, ...] = (
+    REASON_PICK_ORGANIZATION, REASON_TOKEN_REFUSED, REASON_OPERATIONS_CHANGED,
+    REASON_NEW_OPERATIONS, REASON_MISSING_SCOPE, REASON_TEMPLATE_UNAVAILABLE,
+    REASON_CONNECTION_ERROR, REASON_DISCONNECTED,
+)
+
+#: The state of each reason. The first state of :data:`_ORDER` wins.
+_STATE_OF: Mapping[str, str] = {
+    REASON_PICK_ORGANIZATION: ATTENTION_FINISHING,
+    REASON_DISCONNECTED: ATTENTION_DISCONNECTED,
+    REASON_TOKEN_REFUSED: ATTENTION_RECONNECT,
+    REASON_OPERATIONS_CHANGED: ATTENTION_RECONNECT,
+    REASON_TEMPLATE_UNAVAILABLE: ATTENTION_RECONNECT,
+    REASON_CONNECTION_ERROR: ATTENTION_RECONNECT,
+    REASON_MISSING_SCOPE: ATTENTION_MORE_ACCESS,
+    REASON_NEW_OPERATIONS: ATTENTION_MORE_ACCESS,
+}
+_ORDER: tuple[str, ...] = (
+    ATTENTION_FINISHING, ATTENTION_DISCONNECTED, ATTENTION_RECONNECT,
+    ATTENTION_MORE_ACCESS, ATTENTION_NONE,
+)
+
+#: The row status words that this function reads. Each other word that is
+#: not ``connected`` reads as an error of the row, so it never reads usable.
+_ROW_CONNECTED = "connected"
+_ROW_DISCONNECTED = "disconnected"
+_ROW_DEAD_TOKEN = frozenset({"needs_reconnect", "needs_reset"})
+_ROW_ERROR = "error"
+
+
+@dataclass(frozen=True)
+class Attention:
+    """The three keys of §3.11.3 for one connection. No token, no secret and
+    no provider text: each id and title comes from the template or a table
+    of this module."""
+
+    attention: str
+    reasons: tuple[str, ...] = ()
+    missing_scopes: tuple[tuple[str, str], ...] = ()
+    missing_operations: tuple[tuple[str, str], ...] = ()
+
+    def missing(self) -> dict[str, list[dict[str, str]]]:
+        """``{"scopes": [...], "operations": [...]}``, always both keys."""
+        return {
+            "scopes": [{"id": i, "title": t} for i, t in self.missing_scopes],
+            "operations": [{"id": i, "title": t} for i, t in self.missing_operations],
+        }
+
+    def keys(self) -> dict[str, Any]:
+        """The three keys, as a response model takes them."""
+        return {"attention": self.attention, "reasons": list(self.reasons),
+                "missing": self.missing()}
+
+
+def empty_missing() -> dict[str, list[dict[str, str]]]:
+    """The ``missing`` of a row with nothing missing."""
+    return {"scopes": [], "operations": []}
+
+
+def attention(status: str | None, last_error: str | None, template: Template | None,
+              provider_meta: Mapping[str, Any] | None, scopes: Sequence[str] | None,
+              *, finishing: bool = False) -> Attention:
+    """THE state of an API connection (§3.11.2, §3.11.3). Pure.
+
+    *status* is ``None`` when the org has no row. *template* is ``None``
+    when the template of the row does not load. *finishing* is True only
+    for the status route of the admin who started a pending pick. The rule:
+
+    * ``pick_organization`` when *finishing*.
+    * ``disconnected`` for a disconnected row.
+    * ``token_refused`` for a row whose sign-in died.
+    * ``template_unavailable`` when the template does not load, or when the
+      row says so. ``connection_error`` for each other row in ``error``.
+    * ``operations_changed`` when :func:`ops_verdict` says changed. It reads
+      the verdict and never :func:`ops_approved`, which logs.
+    * ``missing_scope`` when :func:`missing_scopes` names a scope.
+
+    The first state of the order finishing, disconnected, reconnect,
+    more_access, none wins, and ``reasons`` keeps each code. ``missing``
+    is empty unless the state is ``more_access``. The mark
+    :data:`META_SCOPES_UNCONFIRMED` alone never changes the state.
+    """
+    reasons: list[str] = []
+    if finishing:
+        reasons.append(REASON_PICK_ORGANIZATION)
+    if status is not None:
+        reasons.extend(_row_reasons(status, last_error, template, provider_meta, scopes))
+    states = {_STATE_OF[r] for r in reasons}
+    state = next(s for s in _ORDER if s in states or s == ATTENTION_NONE)
+    if state != ATTENTION_MORE_ACCESS or template is None:
+        return Attention(state, tuple(reasons))
+    lacking = missing_scopes(template, scopes or ())
+    ops = sorted((op.name, op.title) for op in template.operations
+                 if scope_missing(template, op, scopes or ()))
+    return Attention(
+        state, tuple(reasons),
+        missing_scopes=tuple((s, ZOHO_BOOKS_SCOPE_TITLES.get(s, s)) for s in lacking),
+        missing_operations=tuple(ops),
+    )
+
+
+def _row_reasons(status: str, last_error: str | None, template: Template | None,
+                 provider_meta: Mapping[str, Any] | None,
+                 scopes: Sequence[str] | None) -> list[str]:
+    """The reason codes of a row that exists, in the order of the states."""
+    if status == _ROW_DISCONNECTED:
+        return [REASON_DISCONNECTED]
+    out: list[str] = []
+    if status in _ROW_DEAD_TOKEN:
+        out.append(REASON_TOKEN_REFUSED)
+    if template is None or last_error == REASON_TEMPLATE_UNAVAILABLE:
+        out.append(REASON_TEMPLATE_UNAVAILABLE)
+    elif status != _ROW_CONNECTED and status not in _ROW_DEAD_TOKEN:
+        out.append(REASON_CONNECTION_ERROR)
+    if template is None:
+        return out
+    if ops_verdict(template, provider_meta or {}) == OPS_CHANGED:
+        out.append(REASON_OPERATIONS_CHANGED)
+    if missing_scopes(template, scopes or ()):
+        out.append(REASON_MISSING_SCOPE)
+    return out
 
 
 # ── The pending pick ────────────────────────────────────────────────────────
@@ -702,6 +913,11 @@ def pending_from(raw: Any, open_value: Any) -> PendingPick | None:
 
 
 __all__ = [
+    "ATTENTION_DISCONNECTED",
+    "ATTENTION_FINISHING",
+    "ATTENTION_MORE_ACCESS",
+    "ATTENTION_NONE",
+    "ATTENTION_RECONNECT",
     "CLIENT_STOP_CODES",
     "CLIENT_TEXT",
     "CLIENT_TOKEN_LIFE",
@@ -711,6 +927,7 @@ __all__ = [
     "META_GRANT",
     "META_OPS_HASH",
     "META_ORGANIZATION_ID",
+    "META_SCOPES_UNCONFIRMED",
     "META_SOURCE_ORG_ID",
     "META_TEMPLATE_VERSION",
     "META_WRITE_OPS_HASH",
@@ -719,6 +936,7 @@ __all__ = [
     "OPS_SOFT",
     "ORGANIZATIONS_PATH",
     "PUBLIC_META_KEYS",
+    "REASONS",
     "STATE_MARK",
     "STATE_PURPOSE",
     "TEST_READ_ARGS",
@@ -727,10 +945,13 @@ __all__ = [
     "ZOHO_BOOKS_PATH_ROOT",
     "ZOHO_BOOKS_SCOPES",
     "ZOHO_BOOKS_SCOPE_OF_MODULE",
+    "ZOHO_BOOKS_SCOPE_TITLES",
     "ZOHO_ORG_ID",
+    "Attention",
     "ContextUnreadable",
     "PendingPick",
     "admin_host",
+    "attention",
     "auth_headers",
     "call_url",
     "client_meta",
@@ -738,6 +959,7 @@ __all__ = [
     "client_token",
     "credential_from_text",
     "credential_text",
+    "empty_missing",
     "mark_state",
     "missing_scopes",
     "op_scope",

@@ -2,7 +2,8 @@
 
 Spec: ``project-docs/specs/chat_parity.md`` §DOC row DOC-6. Used by the chat
 tool ``make_document`` format ``spreadsheet`` (through the two ``export/workbook.xlsx`` routes of
-the CRM and of Projects), and by the Export menus of task 4139. Like
+the CRM and of Projects, and in process for a ``rows``, ``stored`` or ``dataset``
+source), and by the Export menus of task 4139. Like
 ``csv_export.py`` beside it, the cell rule is a **security control**, so a
 second writer would be a second copy that misses the next fix.
 
@@ -24,10 +25,15 @@ sends cells for a record: it sends a query and this shape.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import contextvars
+import functools
 import io
 import json
 import re
-from collections.abc import Sequence
+import threading
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -40,9 +46,62 @@ from gateway.csv_export import csv_cell
 MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 #: The longest ``spec`` query parameter of an export route.
 MAX_SPEC_CHARS = 8000
-#: The most data rows of one file, over all its sheets. Above it the file is
-#: refused whole: this writer never makes a partial file.
+#: The most data rows of one file of a CRM or a Projects source, over all its
+#: sheets. Above it the file is refused whole: this writer never makes a
+#: partial file. CAPS-4 (task 5431) keeps it at 10,000: the CRM module route
+#: holds the raw records and the table together, and a read of 200,000 rows
+#: is not measured. A measured streaming read raises it (follow-up).
 MAX_EXPORT_ROWS = 10_000
+#: The most data rows of one file built from a ``stored`` source (CAPS-4). The
+#: owner asked for 500,000, and the memory budget of one build is 512 MB: a
+#: build holds every row, a typed copy and the lines in memory before the
+#: write-only sheet streams them out. Measured on 2026-12-06 (RSS of one
+#: process, short text cells): 100,000 x 20 = 371 MB, 200,000 x 10 = 376 MB,
+#: 400,000 x 5 = 476 MB, 20,000 x 100 = 394 MB. So the bound is 200,000 rows
+#: AND :data:`MAX_EXPORT_CELLS`. Fence: ``tests/unit/test_xlsx_export.py``.
+MAX_STORED_ROWS = 200_000
+#: The most cells (rows x fields of the source) of one file. It keeps a wide
+#: table inside the same 512 MB budget as a long one.
+MAX_EXPORT_CELLS = 2_000_000
+#: The most data rows of one file built from a ``dataset`` source (DATA-2e,
+#: ``datasets.md`` §11.2). A dataset row is a dict decoded from jsonb, so it
+#: costs more than a ``stored`` row, and the stored bounds pass the 512 MB
+#: budget. Measured on 2026-12-07 (peak RSS of one process, ``read_set`` and
+#: ``read_rows`` of a real Postgres, then this build, 12 columns, a sort on
+#: one column): 100,000 rows of 381 bytes = 383 MB, and 100,000 rows of 1,001
+#: bytes (the 100 MB bound of a set) = 441 MB. One shaped file of 200,000 rows
+#: of 381 bytes = 708 MB, so the stored bounds do not hold for a dataset. So
+#: the bound is 100,000 rows AND :data:`MAX_DATASET_CELLS`. A CSV file streams
+#: the set to its own bound (``bounds.MAX_ROWS_PER_SET``): 200,000 rows of 501
+#: bytes = 231 MB. Fence: ``tests/unit/test_make_spreadsheet.py``.
+MAX_DATASET_ROWS = 100_000
+#: The most cells (rows x columns of the dataset) of one file from a
+#: ``dataset`` source (DATA-2e). Above either bound the file is refused whole,
+#: and the refusal offers a CSV file, which streams the set.
+MAX_DATASET_CELLS = 1_200_000
+#: The most bytes (``DataSet.bytes``, the JSON of each row) that one file from
+#: ``dataset`` sources reads, summed over its sheets. Each sheet counts, also
+#: when two sheets name one set (DATA-2e). Peak RSS grows with the bytes, not
+#: only with the rows: 100,000 rows of 381 bytes (38 MB) = 383 MB, and of
+#: 1,001 bytes (100 MB) = 441 MB, so about 0.94 MB of RSS for each MB more.
+#: The bound is the 100 MB of one full set (``bounds.MAX_BYTES_PER_SET``), the
+#: measured worst case, 71 MB inside the 512 MB budget. With no such bound, ten
+#: sheets of one set of 10,000 rows of 10 KB pass the row and cell bounds and
+#: read about 1 GB. Fence: ``tests/unit/test_make_spreadsheet.py``.
+MAX_DATASET_BYTES = 100 * 1000 * 1000
+#: The most large builds that run at once in one process (CAPS-4). A third
+#: one is refused at once and never waits, so the process holds at most two
+#: builds of the memory budget. The gateway runs ONE uvicorn process (no
+#: ``--workers``, ``deploy/hostinger/acb-gateway.service``), so this is the
+#: bound of the whole gateway. With N workers it is 2 for each worker.
+#: Fence: ``tests/unit/test_xlsx_export.py``.
+MAX_BUSY_EXPORTS = 2
+#: A build is large, and takes a slot, above either value. A smaller file
+#: never waits for a slot, so it never gets :data:`BUSY_TEXT`. At the
+#: measured ~155 bytes a cell, 200,000 cells is about 30 MB.
+LARGE_EXPORT_ROWS = 20_000
+LARGE_EXPORT_CELLS = 200_000
+BUSY_TEXT = "Another large export is running. Try again in a minute."
 MAX_SHEETS = 10
 MAX_COLUMNS = 100
 MAX_SORTS = 5
@@ -121,6 +180,53 @@ class Table:
     #: The noun of one row and of many, for the group and total rows
     #: ("Pune: 2 contacts"). "record" is for a table whose rows mix kinds.
     noun: tuple[str, str] = ("record", "records")
+    #: The type of a field that its source knows (DATA-2e: the column types
+    #: of a dataset). A column ``type`` of the spec wins over it, and a field
+    #: with no type here gets :func:`infer_type`.
+    types: dict[str, str] = field(default_factory=dict)
+    #: One line that the sheet shows after its last row, in bold (DATA-2e: a
+    #: dataset that a fetch bound cut says ``partial`` in the file).
+    note: str = ""
+    #: The key of a row that names its currency, as a three letter code. With
+    #: none, the writer takes the first of :data:`CURRENCY_KEYS` that a row
+    #: holds. A total over rows of more than one currency is no sum.
+    currency_key: str = ""
+
+
+#: The keys that name the currency of a row, in order: ``currency`` (the CRM)
+#: and ``currency_code`` (Zoho Books, ``Total.currency`` of its templates).
+CURRENCY_KEYS = ("currency", "currency_code")
+#: The cell of a total over more than one currency. The API path gives no
+#: one total over more than one currency either (``template.Total``).
+MIXED_CURRENCIES = "mixed currencies"
+
+
+def currency_key(table: Table) -> str:
+    """The key that names the currency of each row of *table*, or ``""``."""
+    if table.currency_key:
+        return table.currency_key
+    return next((k for k in CURRENCY_KEYS
+                 if any(not _blank(r.get(k)) for r in table.rows)), "")
+
+
+def _codes(rows: Sequence[dict[str, Any]], key: str) -> set[str]:
+    """The currency codes that *rows* name under *key*."""
+    if not key:
+        return set()
+    return {str(r.get(key)).strip().upper() for r in rows if not _blank(r.get(key))}
+
+
+def _one_code(rows: Sequence[dict[str, Any]], key: str) -> str:
+    """The one currency code of *rows*, or ``""`` (task 5523).
+
+    It is ``""`` when the rows name more than one code, and also when some
+    rows name a code and others name none. A blank code is unknown, so the
+    file does not call the mix by the code of the other rows.
+    """
+    codes = _codes(rows, key)
+    if len(codes) != 1 or any(_blank(r.get(key)) for r in rows):
+        return ""
+    return next(iter(codes))
 
 
 def counted(n: int, noun: tuple[str, str]) -> str:
@@ -136,12 +242,119 @@ class Built:
     rows: int
 
 
-def too_many(rows: int, *, at_least: bool = False) -> SpreadsheetError:
+def too_many(rows: int, *, at_least: bool = False, cap: int | None = None) -> SpreadsheetError:
     counted = f"at least {rows}" if at_least else str(rows)
     return SpreadsheetError(
-        f"{counted} rows match, and the export cap is {MAX_EXPORT_ROWS} rows in one "
+        f"{counted} rows match, and the export cap is {cap or MAX_EXPORT_ROWS} rows in one "
         "file. Nothing was exported. Add a filter and export again."
     )
+
+
+_BUSY = threading.BoundedSemaphore(MAX_BUSY_EXPORTS)
+
+
+def large_size(rows: int, cells: int) -> bool:
+    """True when *rows* rows or *cells* cells pass :data:`LARGE_EXPORT_ROWS`
+    or :data:`LARGE_EXPORT_CELLS`, so their build takes a slot."""
+    return rows > LARGE_EXPORT_ROWS or cells > LARGE_EXPORT_CELLS
+
+
+def is_large(tables: Sequence[Table]) -> bool:
+    """True when a build of *tables* passes :data:`LARGE_EXPORT_ROWS` rows or
+    :data:`LARGE_EXPORT_CELLS` cells, so it takes a slot."""
+    rows = sum(len(t.rows) for t in tables)
+    cells = sum(len(t.rows) * max(1, len(t.fields)) for t in tables)
+    return large_size(rows, cells)
+
+
+@dataclass
+class HeldSlot:
+    """A slot that :func:`held_slot` took before a read (DATA-2e).
+    ``handed`` turns True when :func:`run_in_slot` takes it over."""
+
+    handed: bool = False
+
+
+@contextlib.asynccontextmanager
+async def held_slot(large: bool) -> AsyncIterator[HeldSlot | None]:
+    """Take a slot BEFORE a large read, so the read and the build of one file
+    count as one build of the memory budget (DATA-2e, a dataset source).
+
+    It yields None when *large* is False. The acquire never blocks: with no
+    free slot it raises :class:`SpreadsheetError` with :data:`BUSY_TEXT` at
+    once. Pass the slot to :func:`run_in_slot` as ``held``, and the build
+    THREAD frees it. When no build starts (a refusal, a fault or a cancel of
+    the read), the end of this block frees it. It never frees a slot twice."""
+    if not large:
+        yield None
+        return
+    if not _BUSY.acquire(blocking=False):
+        raise SpreadsheetError(BUSY_TEXT)
+    slot = HeldSlot()
+    try:
+        yield slot
+    finally:
+        if not slot.handed:
+            _BUSY.release()
+
+
+async def run_in_slot(large: bool, fn: Callable[..., Any], /, *args: Any,
+                      held: HeldSlot | None = None, **kwargs: Any) -> Any:
+    """``fn(*args, **kwargs)`` in a worker thread. A *large* build holds one of
+    the :data:`MAX_BUSY_EXPORTS` slots until the THREAD ends.
+
+    The acquire never blocks: with no free slot it raises
+    :class:`SpreadsheetError` with :data:`BUSY_TEXT` at once. The THREAD frees
+    the slot when *fn* ends, and the await is shielded. So a cancel of the
+    caller (a turn deadline, a member who stops the turn) leaves the slot held
+    while the thread still builds. A failure before the submit frees the slot
+    at once, and the job never runs, so it never frees it twice. This and
+    :func:`held_slot` are the only ways to take a slot, so no caller can free
+    it early. *held* is a slot of :func:`held_slot`: this call takes it over,
+    and takes no second slot."""
+    if held is not None:
+        held.handed = True  # from here on, this call frees it, never the block
+    elif not large:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+    elif not _BUSY.acquire(blocking=False):
+        raise SpreadsheetError(BUSY_TEXT)
+    ctx = contextvars.copy_context()
+
+    def job() -> Any:
+        try:
+            return ctx.run(functools.partial(fn, *args, **kwargs))
+        finally:
+            _BUSY.release()
+
+    try:
+        fut = asyncio.get_running_loop().run_in_executor(None, job)
+    except BaseException:
+        _BUSY.release()  # nothing was submitted, so the job will not free it
+        raise
+    return await asyncio.shield(fut)
+
+
+def too_wide(rows: int, columns: int) -> SpreadsheetError:
+    """The refusal of a file over :data:`MAX_EXPORT_CELLS`."""
+    return SpreadsheetError(
+        f"{rows} rows of {columns} fields are {rows * columns} cells, and the export cap "
+        f"is {MAX_EXPORT_CELLS} cells in one file. Nothing was exported. Add a filter, "
+        "or name fewer columns, and export again."
+    )
+
+
+def check_size(rows: int, columns: int, *, at_least: bool = False,
+               max_rows: int | None = None) -> None:
+    """Refuse *rows* of *columns* fields that pass a bound of one file.
+
+    A route calls it before it reads every page, so the memory bound holds
+    for the read as well as for the build (CAPS-4). *columns* is the count of
+    the columns that the file writes."""
+    cap = max_rows or MAX_EXPORT_ROWS
+    if rows > cap:
+        raise too_many(rows, at_least=at_least, cap=cap)
+    if rows * max(1, columns) > MAX_EXPORT_CELLS:
+        raise too_wide(rows, max(1, columns))
 
 
 # ── The spec ──────────────────────────────────────────────────────────────
@@ -488,13 +701,22 @@ def shape(plan: SheetPlan, table: Table) -> _Shaped:
 
     types: list[str] = []
     currencies: list[str] = []
-    for column, key in picked:
-        kind = column.type or infer_type([r.get(key) for r in rows])
+    money_key = currency_key(table)
+    #: The summed columns whose type the writer guessed (task 5523). A
+    #: ``stored`` or ``rows`` money field such as ``total`` infers as a number,
+    #: so its total gets the same currency check as a ``currency`` column.
+    guessed: set[int] = set()
+    for i, (column, key) in enumerate(picked):
+        kind = column.type or table.types.get(key)
+        if not kind:
+            kind = infer_type([r.get(key) for r in rows])
+            guessed.add(i)
         code = column.currency
-        if kind == "currency" and not code:
-            codes = {str(r.get("currency") or "").upper() for r in rows
-                     if not _blank(r.get("currency"))}
-            code = next(iter(codes)) if len(codes) == 1 else ""
+        if kind == "currency" and money_key and _codes(rows, money_key):
+            # The rows win over a code that the spec names: a sheet of USD
+            # and INR rows never shows as INR (task 5523).
+            found = _one_code(rows, money_key)
+            code = found if not code or code.strip().upper() == found else ""
         types.append(kind)
         currencies.append(code if _CURRENCY.match(code or "") else "")
     headers = [column.header or labels[key] for column, key in picked]
@@ -536,12 +758,14 @@ def shape(plan: SheetPlan, table: Table) -> _Shaped:
         line: list[Any] = [None] * len(picked)
         for i in summed:
             key = picked[i][1]
-            if types[i] == "currency" and not picked[i][0].currency:
-                codes = {str(r.get("currency") or "").upper() for r in part
-                         if not _blank(r.get("currency"))}
-                if len(codes) > 1:
-                    line[i] = "mixed currencies"
-                    continue
+            if (types[i] == "currency" or i in guessed) \
+                    and len(_codes(part, money_key)) > 1:
+                # No one sum over more than one currency, for a currency
+                # column and for a number column of a guessed type (task
+                # 5523). Group by the currency column for one total in each.
+                # A column "type" of the spec keeps a sum of counts.
+                line[i] = MIXED_CURRENCIES
+                continue
             values = [r[key] for r in part
                       if isinstance(r[key], (int, float, Decimal))
                       and not isinstance(r[key], bool)]
@@ -606,25 +830,31 @@ def _width(value: Any) -> int:
     return max((len(part) for part in str(value or "").split("\n")), default=0)
 
 
-def build(plans: Sequence[SheetPlan], tables: Sequence[Table]) -> Built:
+def build(plans: Sequence[SheetPlan], tables: Sequence[Table], *,
+          max_rows: int | None = None) -> Built:
     """One ``.xlsx`` from the shape and the rows of each sheet.
 
     The row cap holds for the whole file, over the rows that the sources read.
+    It is :data:`MAX_EXPORT_ROWS`, or *max_rows* for a ``stored`` source.
     """
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
 
     read = sum(len(t.rows) for t in tables)
-    if read > MAX_EXPORT_ROWS:
-        raise too_many(read)
+    cap = max_rows or MAX_EXPORT_ROWS
+    if read > cap:
+        raise too_many(read, cap=cap)
+    cells = sum(len(t.rows) * max(1, len(t.fields)) for t in tables)
+    if cells > MAX_EXPORT_CELLS:
+        raise too_wide(read, -(-cells // max(1, read)))
     shaped = [shape(p, t) for p, t in zip(plans, tables, strict=True)]
     # Write-only: a large file never holds one object for each cell.
     book = Workbook(write_only=True)
     bold = Font(bold=True)
     fill = PatternFill("solid", fgColor="D9E1F2")
     summary: list[dict[str, Any]] = []
-    for plan, part in zip(plans, shaped, strict=True):
+    for plan, part, table in zip(plans, shaped, tables, strict=True):
         sheet = book.create_sheet(plan.name)
         # A write-only sheet takes its widths and its frozen row before any row.
         widths = [len(h) for h in part.headers]
@@ -652,6 +882,12 @@ def build(plans: Sequence[SheetPlan], tables: Sequence[Table]) -> Built:
                     cell.font = bold
                 line.append(cell)
             sheet.append(line)
+        if table.note:
+            # DATA-2e: the note is the last line, so the file is never
+            # quietly short. It goes through the same cell guard.
+            cell = _cell(sheet, table.note)
+            cell.font = bold
+            sheet.append([cell])
         summary.append({"sheet": plan.name, "rows": part.count,
                         "columns": part.headers, "groups": part.groups})
     out = io.BytesIO()
@@ -725,26 +961,45 @@ def list_workbook(
 
 
 __all__ = [
+    "BUSY_TEXT",
+    "CURRENCY_KEYS",
+    "LARGE_EXPORT_CELLS",
+    "LARGE_EXPORT_ROWS",
+    "MAX_BUSY_EXPORTS",
+    "MAX_DATASET_BYTES",
+    "MAX_DATASET_CELLS",
+    "MAX_DATASET_ROWS",
+    "MAX_EXPORT_CELLS",
     "MAX_EXPORT_ROWS",
     "MAX_SPEC_CHARS",
+    "MAX_STORED_ROWS",
     "MEDIA_TYPE",
+    "MIXED_CURRENCIES",
     "Built",
     "Column",
     "Condition",
     "Field",
+    "HeldSlot",
     "SheetPlan",
     "SpreadsheetError",
     "Table",
     "build",
     "cell_value",
+    "check_size",
+    "currency_key",
+    "held_slot",
     "infer_type",
+    "is_large",
+    "large_size",
     "list_workbook",
     "parse_query_spec",
     "parse_spec",
+    "run_in_slot",
     "shape",
     "sheet_names",
     "source_args",
     "summary_header",
     "too_many",
+    "too_wide",
     "workbook_response",
 ]

@@ -18,6 +18,9 @@
  * MIR-2a: the `api:salesforce` row of an admin shows the Salesforce copy
  * (`SalesforceMirror`). The section draws nothing while its flag is off.
  *
+ * SEM-16a: an MCP row of an admin shows the data model under the chat part
+ * (`McpModelSection`). The section draws nothing while its flag is off.
+ *
  * IN-10a: a registry or MCP row shows "Used by": each app, workflow and skill
  * that the member may open, the count sentence, and a count of the rest. It
  * draws nothing new while the used-by route is dark.
@@ -30,12 +33,17 @@ import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import { useViewMode } from "@/components/ViewModeProvider";
 
+import type { McpBrief, McpUse, PanelRead } from "../lib/mcpUse";
+import McpChatSection from "./McpChatSection";
+import McpModelSection from "./McpModelSection";
+
 import {
   APP_LABEL,
   CONNECT_LABEL,
   DESCRIPTION_HINT,
   MCP_DESCRIPTION_MAX,
   mcpDescription,
+  mcpName,
   detailRows,
   approvalLine,
   errorMessage,
@@ -159,6 +167,11 @@ export interface SheetBodyProps {
   onApiReconnect?: () => void;
   /** True while that sign-in starts. */
   reconnecting?: boolean;
+  /**
+   * CSY-9: the two chat reads of an MCP server, for an admin. Absent for a
+   * member or another kind of row: the panel draws no chat part.
+   */
+  chat?: { brief: PanelRead<McpBrief>; use: PanelRead<McpUse> } | null;
 }
 
 export function SheetBody({
@@ -182,6 +195,7 @@ export function SheetBody({
   usersStatus,
   onApiReconnect,
   reconnecting,
+  chat,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
@@ -268,6 +282,18 @@ export function SheetBody({
           onChange={(next) => onSwitches?.(tickSwitch(switches, "read_only_key", next))}
           note={plan.readOnlyKeyNote}
         />
+      ) : null}
+      {row.kind === "mcp" && canManage && chat ? (
+        <McpChatSection
+          brief={chat.brief}
+          use={chat.use}
+          switches={switches}
+          keyEditable={plan.readOnlyKey === "edit"}
+          now={now}
+        />
+      ) : null}
+      {row.kind === "mcp" && canManage && chat && mcpName(row) ? (
+        <McpModelSection name={mcpName(row) ?? ""} label={row.label} canManage={canManage} />
       ) : null}
       {plan.memberNote ? (
         <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">{plan.memberNote}</p>

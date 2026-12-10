@@ -26,6 +26,7 @@ import logging
 from typing import Any
 from uuid import uuid4
 
+from acb_common.pg_text import storable
 from sqlalchemy import text
 
 from email_ingestion import html_tier
@@ -188,14 +189,93 @@ _ON_CONFLICT_NOTHING = (
 # each mailbox (2026-10-28, about 92,000 sweep reads in nine days).
 _RETURNING = "\n   RETURNING id"
 
-_ATTACHMENT_INSERT = """INSERT INTO email_attachments
-       (message_id, filename, mime_type, size_bytes, provider_attachment_id)
-     VALUES (
-       (SELECT id FROM email_messages
-        WHERE account_id = :account_id AND provider_message_id = :provider_id),
-       :filename, :mime_type, :size_bytes, :provider_attachment_id
-     )
-     ON CONFLICT (message_id, provider_attachment_id) DO NOTHING"""
+#: Task 5779. The one write of an attachment row, for the sync path and the
+#: two hydrate paths of the gateway. ``{message_id}`` is the SQL that gives
+#: the id of the mail: a bind, or the look-up by provider id.
+#:
+#: The key is the PART of the mail (``provider_part_id``), never the Gmail
+#: ``attachmentId``: Gmail gives a new one on each fetch, so the key of
+#: migration 88 never matched, and each re-fetch added a copy.
+#:
+#: 1. ``hit`` finds the row of this part: a row with this part id, else a
+#:    legacy row (NULL part id, from before migration 660) with this handle,
+#:    or with this file name and size.
+#: 2. ``upd`` writes the part id and the newest handle on that row. It skips
+#:    the write when another row of the mail holds the handle, so the 88
+#:    index never refuses the statement.
+#: 3. The INSERT runs only when no row was found. The bare ``ON CONFLICT DO
+#:    NOTHING`` takes a race on either unique index (88 or 660).
+_ATTACHMENT_UPSERT_TEMPLATE = """WITH m AS (SELECT {message_id} AS id),
+hit AS (
+  SELECT x.id
+    FROM email_attachments x, m
+   WHERE x.message_id = m.id
+     AND (x.provider_part_id = CAST(:provider_part_id AS text)
+          OR (x.provider_part_id IS NULL
+              AND (x.provider_attachment_id = CAST(:provider_attachment_id AS text)
+                   OR (x.filename = CAST(:filename AS text)
+                       AND x.size_bytes IS NOT DISTINCT FROM
+                           CAST(:size_bytes AS bigint)))))
+   ORDER BY (x.provider_part_id IS NULL),
+            (x.provider_attachment_id IS DISTINCT FROM
+             CAST(:provider_attachment_id AS text)),
+            x.created_at ASC NULLS LAST, x.id
+   LIMIT 1
+),
+upd AS (
+  UPDATE email_attachments ea
+     SET provider_part_id = COALESCE(CAST(:provider_part_id AS text),
+                                     ea.provider_part_id),
+         provider_attachment_id = CAST(:provider_attachment_id AS text)
+    FROM hit, m
+   WHERE ea.id = hit.id
+     AND (ea.provider_part_id IS NULL
+          OR ea.provider_part_id = CAST(:provider_part_id AS text))
+     -- No dead row when nothing changes (an IMAP or Outlook re-fetch).
+     AND (ea.provider_part_id IS DISTINCT FROM
+              COALESCE(CAST(:provider_part_id AS text), ea.provider_part_id)
+          OR ea.provider_attachment_id IS DISTINCT FROM
+              CAST(:provider_attachment_id AS text))
+     AND NOT EXISTS (
+           SELECT 1 FROM email_attachments y
+            WHERE y.message_id = m.id
+              AND y.provider_attachment_id = CAST(:provider_attachment_id AS text)
+              AND y.id <> ea.id)
+  RETURNING ea.id
+)
+INSERT INTO email_attachments
+       (message_id, filename, mime_type, size_bytes, provider_attachment_id,
+        provider_part_id)
+SELECT m.id, CAST(:filename AS text), CAST(:mime_type AS text),
+       CAST(:size_bytes AS bigint), CAST(:provider_attachment_id AS text),
+       CAST(:provider_part_id AS text)
+  FROM m
+ WHERE m.id IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM hit)
+ON CONFLICT DO NOTHING"""
+
+#: The sync path: the mail is found by its provider id.
+_ATTACHMENT_INSERT = _ATTACHMENT_UPSERT_TEMPLATE.format(
+    message_id="(SELECT id FROM email_messages"
+               " WHERE account_id = :account_id"
+               " AND provider_message_id = :provider_id)")
+
+#: The hydrate paths of the gateway: the id of the mail is known.
+ATTACHMENT_UPSERT_BY_ID = _ATTACHMENT_UPSERT_TEMPLATE.format(
+    message_id="CAST(:message_id AS uuid)")
+
+
+def attachment_params(att: Any) -> dict[str, Any]:
+    """The binds of one attachment for :data:`ATTACHMENT_UPSERT_BY_ID` and the
+    sync insert. NUL bytes go, because Postgres refuses them in text."""
+    part = getattr(att, "provider_part_id", None)
+    return {
+        "filename": strip_nul(att.filename),
+        "mime_type": strip_nul(att.mime_type),
+        "size_bytes": att.size_bytes,
+        "provider_attachment_id": strip_nul(att.provider_attachment_id),
+        "provider_part_id": strip_nul(part) if part is not None else None,
+    }
 
 
 # Renamed conversation-status labels, canonicalised AT INGEST. On a
@@ -241,6 +321,20 @@ def _bodies(msg: Any) -> tuple[str | None, str | None, bool]:
     return body_text, body_html, derived
 
 
+def strip_nul(value: Any) -> Any:
+    """*value* with each character that Postgres refuses removed.
+
+    Task 5395 removed NUL (``\\x00``). Task 5528 removes each lone surrogate
+    too, because asyncpg cannot encode one and ``jsonb`` refuses its escape.
+    One old mail that held such a character failed a whole download. The
+    rule is ``acb_common.pg_text.storable``, with the empty replacement, so
+    this module keeps no second copy of it. It walks strings, lists, tuples
+    and dicts (keys too), and returns every other value as it is. The persist
+    seam applies it to each bound field of a mail, so no provider cleans its
+    own text, and a batch writes with no savepoint for each mail."""
+    return storable(value, replacement="")
+
+
 def _message_params(
     account_id: str, msg: Any, *, mark_invite: bool = False,
 ) -> dict[str, Any]:
@@ -248,7 +342,7 @@ def _message_params(
     provider :class:`EmailMessage` dataclass and the gateway's message model work;
     ``getattr`` guards the fields older/inbound messages may omit."""
     body_text, body_html, text_derived = _bodies(msg)
-    return {
+    params = {
         # Bound for the insert-only path too, as `categories_authoritative` is.
         "body_text_derived": text_derived,
         # DIG-4a: bound for the insert-only path too, as the flag above is.
@@ -259,7 +353,7 @@ def _message_params(
         else None,
         "id": str(uuid4()),
         "account_id": account_id,
-        "provider_id": msg.provider_message_id,
+        "provider_id": strip_nul(msg.provider_message_id),
         "internet_message_id": getattr(msg, "internet_message_id", None),
         "thread_id": msg.thread_id,
         "folder": msg.folder or "INBOX",
@@ -271,19 +365,19 @@ def _message_params(
             getattr(msg, "categories_authoritative", False)
         ),
         "importance": getattr(msg, "importance", "normal") or "normal",
-        "from_addr": json.dumps({
+        # The four address fields hold objects here. They are cleaned of NUL
+        # and turned into JSON text below (task 5395), because the JSON text
+        # of a NUL is the escape ``\u0000``, which jsonb refuses.
+        "from_addr": {
             "name": msg.from_address.name if msg.from_address else "",
             "email": msg.from_address.email if msg.from_address else "",
-        }),
-        "to_addrs": json.dumps(
-            [{"name": a.name, "email": a.email} for a in msg.to_addresses]
-        ),
-        "cc_addrs": json.dumps(
-            [{"name": a.name, "email": a.email} for a in msg.cc_addresses]
-        ),
-        "bcc_addrs": json.dumps(
-            [{"name": a.name, "email": a.email} for a in msg.bcc_addresses]
-        ),
+        },
+        "to_addrs": [{"name": a.name, "email": a.email}
+                     for a in msg.to_addresses],
+        "cc_addrs": [{"name": a.name, "email": a.email}
+                     for a in msg.cc_addresses],
+        "bcc_addrs": [{"name": a.name, "email": a.email}
+                      for a in msg.bcc_addresses],
         "subject": msg.subject,
         "body_text": body_text,
         "body_html": body_html,
@@ -295,6 +389,10 @@ def _message_params(
         "unsubscribe_link": getattr(msg, "unsubscribe_link", None),
         "received_at": msg.received_at,
     }
+    params = strip_nul(params)
+    for key in ("from_addr", "to_addrs", "cc_addrs", "bcc_addrs"):
+        params[key] = json.dumps(params[key])
+    return params
 
 
 #: The subject that each parser gives a mail with no subject (Gmail, Outlook,
@@ -412,8 +510,8 @@ async def upsert_message(
             "  AND (SELECT COUNT(*) FROM email_messages c "
             "        WHERE c.account_id = :aid "
             "          AND c.internet_message_id = :imid) = 1"),
-            {"new_pmid": msg.provider_message_id, "aid": account_id,
-             "imid": imid})
+            {"new_pmid": strip_nul(msg.provider_message_id), "aid": account_id,
+             "imid": strip_nul(imid)})
 
     conflict = _ON_CONFLICT_UPDATE if on_conflict == "update" else _ON_CONFLICT_NOTHING
     res = await db.execute(text(_INSERT + conflict + _RETURNING),
@@ -424,11 +522,8 @@ async def upsert_message(
             text(_ATTACHMENT_INSERT),
             {
                 "account_id": account_id,
-                "provider_id": msg.provider_message_id,
-                "filename": att.filename,
-                "mime_type": att.mime_type,
-                "size_bytes": att.size_bytes,
-                "provider_attachment_id": att.provider_attachment_id,
+                "provider_id": strip_nul(msg.provider_message_id),
+                **attachment_params(att),
             },
         )
     return written
@@ -464,7 +559,7 @@ async def _update_known_state(db: Any, account_id: str, msg: Any) -> bool:
         return False
     res = await db.execute(text(_UPDATE_KNOWN_STATE), {
         "account_id": account_id,
-        "provider_id": msg.provider_message_id,
+        "provider_id": strip_nul(msg.provider_message_id),
         "is_read": state.get("is_read"),
         "is_flagged": state.get("is_flagged"),
     })

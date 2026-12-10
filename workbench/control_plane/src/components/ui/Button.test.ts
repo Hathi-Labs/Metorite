@@ -116,3 +116,20 @@ describe("when a Button says it is pressed", () => {
     ).toBe("mixed");
   });
 });
+
+describe("a Button marks its variant in the DOM (task 5593, UX lint U7)", () => {
+  // The UX lint counts the primary buttons of a view by `data-variant`, so the
+  // mark must be on each of the three things a Button can draw.
+  const html = (props: Record<string, unknown>) => renderToStaticMarkup(createElement(Button, props as never, "Go"));
+
+  it("marks a button, a link and a download link", () => {
+    expect(html({})).toContain('data-variant="primary"');
+    expect(html({ variant: "secondary" })).toContain('data-variant="secondary"');
+    expect(html({ href: "/calendar", variant: "ghost" })).toContain('data-variant="ghost"');
+    expect(html({ href: "/a.zip", download: "a.zip" })).toContain('data-variant="primary"');
+  });
+
+  it("keeps the variant mark when a caller passes its own data-variant", () => {
+    expect(html({ variant: "text", "data-variant": "primary" })).toContain('data-variant="text"');
+  });
+});

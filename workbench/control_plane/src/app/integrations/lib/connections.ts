@@ -17,6 +17,7 @@ import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
 import { OPS_CHANGED_CODE, apiDisconnectCopy, newReadsLine } from "./apiConnect";
+import { KIND_FACT_LABEL, kindLabel } from "./connectorPairing";
 import { ROLE_REFUSAL } from "./honest";
 import {
   USERS_UNREAD_LINE,
@@ -48,6 +49,12 @@ export interface Connection {
   owner: string | null;
   status: ConnectionStatus;
   last_sync_at: string | null;
+  /**
+   * LCJ-1b (task 5826): the program polled, and the next run read saves the
+   * row as `connected`. An ISO time on a `link` row that is `needs_reconnect`
+   * in the store. Only the connect guide reads it.
+   */
+  link_first_poll_at?: string | null;
   last_error: string | null;
   setup_href: string | null;
   can_disconnect: boolean;
@@ -133,6 +140,10 @@ const ERROR_TEXT: Record<string, string> = {
   timeout: "The server took too long to answer.",
   sync_failed: "The last sync failed.",
   template_unavailable: "This connection has no setup that can run. Nothing reads it.",
+  // LNK-4b part (d): the codes of a local connector row (LNK-4c).
+  link_source_down: "TallyPrime is closed on the program's machine.",
+  link_no_poll: "The program has not polled in the last minute.",
+  link_revoked: "The program is not connected, or its connection ended.",
 };
 
 // ── The last Test of an MCP row (INT-WALK-2, task 5187) ──────────────────
@@ -433,7 +444,7 @@ export function panelPlan(row: Connection, canManage: boolean, viewer = ""): Pan
       (canManage || !row.provider.startsWith("api:")),
     reconnectHref: reconnectHref(row),
     disconnect: canManage && row.can_disconnect,
-    test: canManage && !link && row.kind === "mcp" && mcpName(row) !== null,
+    test: canManage && row.kind === "mcp" && mcpName(row) !== null,
     alwaysConfirm: switches,
     readOnlyKey: oauth ? "view" : switches,
     readOnlyKeyNote: oauth ? READ_ONLY_KEY_OAUTH_NOTE : null,
@@ -715,12 +726,17 @@ export function detailRows(row: Connection): { label: string; value: string }[] 
   return Object.entries(row.detail ?? {})
     .filter(
       ([key]) =>
-        key !== "key_names" && key !== "always_confirm" && key !== "read_only_key" && key !== "description",
+        key !== "key_names" && key !== "always_confirm" && key !== "read_only_key" && key !== "description" && key !== "copy_at",
     )
-    .map(([key, value]) => ({
-    label: key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
-    value: String(value),
-  }));
+    .map(([key, value]) =>
+      // BC-OP-4a (BC-D3): the kind of a local connector, in words.
+      key === "connector_kind"
+        ? { label: KIND_FACT_LABEL, value: kindLabel(String(value)) }
+        : {
+            label: key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
+            value: String(value),
+          },
+    );
 }
 
 export interface ConfirmCopy {
@@ -775,11 +791,11 @@ function baseDisconnectCopy(row: Connection, known?: RuleKnown): ConfirmCopy {
   // Task 5189: the remove of an MCP server deletes its access rule too.
   const line = known === "ruled" ? RULE_GOES_TOO : known === "unknown" ? RULE_MAY_GO : "";
   const rule = row.kind === "mcp" && line ? ` ${line}` : "";
-  // LNK-4: a local connector ends its link. The machine must pair again.
+  // LNK-4: a local connector ends its link. The computer must connect again.
   if (row.kind === "mcp" && row.detail?.transport === "link") {
     return {
       title: "Disconnect this connector?",
-      body: `The program stops getting calls. Pair the machine again to add it back.${rule}`,
+      body: `The program stops getting calls. Connect the computer again to add it back.${rule}`,
       confirmLabel: "Disconnect",
     };
   }
@@ -1204,6 +1220,11 @@ const TEST_TEXT: Record<string, string> = {
   stdio_unsupported: `${productName()} cannot test a stdio server.`,
   // WS-54 IN-8a: the stored OAuth token of the server has ended.
   token_expired: "The sign-in to this server has expired. Connect it again.",
+  // LNK-4b part (d): the Test of a local connector reads its last poll. It calls nothing.
+  link_source_down: "The program polls, but TallyPrime is closed. Open TallyPrime on that machine.",
+  link_no_poll: "The program has not polled in the last minute. Check that it runs on that machine.",
+  link_revoked: "The program is not connected, or its connection ended. Connect it again from the program on that computer.",
+  link_off: "Connecting a computer is not on for this organization.",
 };
 
 /** The toast line of an MCP test. A code never reaches the screen. */
