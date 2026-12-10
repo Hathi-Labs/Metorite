@@ -17,10 +17,10 @@
 import { useMemo, useRef } from "react";
 
 import StudioBoard from "@/components/studio/StudioBoard";
-import { withMeta, type ActionResult, type StudioDataDoor } from "@/lib/studio/dataDoor";
+import { withMeta, type StudioDataDoor } from "@/lib/studio/dataDoor";
 import { CrmError } from "../lib/api";
 import * as api from "../lib/api";
-import { MOVE_ACTION, boardData, boardRow, moveBody } from "../lib/ownModules";
+import { boardData, boardRow, moveDoor } from "../lib/ownModules";
 import type { ModuleRecord } from "../lib/modules";
 
 export default function OwnModuleBoard({
@@ -43,23 +43,13 @@ export default function OwnModuleBoard({
   const moved = useRef(onMoved);
   moved.current = onMoved;
   const door = useMemo<StudioDataDoor>(
-    () => ({
-      scope: `crm-module:${module}`,
-      read: async () => [],
-      run: async (action, args): Promise<ActionResult> => {
-        if (action !== MOVE_ACTION) return { ok: false, message: "That move is not possible here." };
-        const id = String(args?.id ?? "");
-        const stage = (args?.data as { stage?: string | null } | undefined)?.stage ?? null;
-        try {
-          await api.patchModuleRecord(module, id, moveBody(stage));
-          moved.current();
-          return { ok: true };
-        } catch (err) {
-          const message = err instanceof CrmError ? err.message : "The card did not move. Try again.";
-          return { ok: false, message };
-        }
-      },
-    }),
+    () =>
+      moveDoor({
+        module,
+        patch: api.patchModuleRecord,
+        onMoved: () => moved.current(),
+        words: (err) => (err instanceof CrmError ? err.message : "The card did not move. Try again."),
+      }),
     [module],
   );
   const data = useMemo(() => boardData(stages, `?mrec=${module}:`), [stages, module]);

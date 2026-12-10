@@ -81,7 +81,7 @@ import NewModuleDialog from "./components/NewModuleDialog";
 import NewModuleRecordDialog from "./components/NewModuleRecordDialog";
 import { useCachedResource } from "@/lib/useCachedResource";
 import type { FieldDef } from "./lib/fields";
-import { isOwn } from "./lib/ownModules";
+import { isOwn, makeModuleOffered } from "./lib/ownModules";
 import { moduleLabel, type ModuleLink } from "./lib/modules";
 import { openModuleRecord, selectModule } from "./lib/urlState";
 import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
@@ -262,7 +262,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX-1b (task 2734): the modules that the company makes. "New module" is for
   // an admin of a Native CRM on `CRM_MODULES_ORGS`.
   const modulesFlag = useModulesFlag(ctx.mode === "native");
-  const canMakeModule = modulesFlag && ctx.isAdmin && ctx.mode === "native";
+  const canMakeModule = makeModuleOffered({ mode: ctx.mode, flag: modulesFlag, isAdmin: ctx.isAdmin });
   const [makingModule, setMakingModule] = useState(false);
   const [makingRecord, setMakingRecord] = useState(false);
   const [moduleSaving, setModuleSaving] = useState(false);

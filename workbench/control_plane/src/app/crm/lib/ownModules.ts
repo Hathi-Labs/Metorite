@@ -19,6 +19,7 @@ import type { CrmColumn } from "./columns";
 import { checkValue, isEmptyValue } from "./fieldLayout";
 import type { FieldDef } from "./fields";
 import { LIST_PAGE_SIZE, type ListQuery } from "./filters";
+import type { ActionResult, StudioDataDoor } from "@/lib/studio/dataDoor";
 import { shortDate } from "./format";
 import type { CrmModule, ModuleRecord } from "./modules";
 
@@ -360,3 +361,42 @@ export function recordMenuItems(handlers: { onDelete?: () => void }): RecordMenu
 
 /** What the sheet says for a record that is gone: it was never synced from anywhere. */
 export const RECORD_GONE = "This record is not here any more. Go back to the list.";
+
+// ── Who sees "New module", and the move of a card ───────────────────────────
+
+/**
+ * "New module" shows to a CRM admin of a Native CRM whose org is on
+ * `CRM_MODULES_ORGS` (`modules` of `GET /crm/mode`). Anyone else sees nothing.
+ */
+export function makeModuleOffered(o: { mode: string | null | undefined; flag: boolean; isAdmin: boolean }): boolean {
+  return o.mode === "native" && o.flag === true && o.isAdmin === true;
+}
+
+/**
+ * The door of the Board (`StudioBoard`). A drop runs `MOVE_ACTION`, and the
+ * door sends one PATCH of the stage. A refusal gives `ok: false` with the
+ * words of the server, so the Board puts the card back and shows them.
+ */
+export function moveDoor(o: {
+  module: string;
+  patch: (module: string, id: string, body: Record<string, unknown>) => Promise<unknown>;
+  onMoved: () => void;
+  words: (err: unknown) => string;
+}): StudioDataDoor {
+  return {
+    scope: `crm-module:${o.module}`,
+    read: async () => [],
+    run: async (action, args): Promise<ActionResult> => {
+      if (action !== MOVE_ACTION) return { ok: false, message: "That move is not possible here." };
+      const id = String(args?.id ?? "");
+      const stage = (args?.data as { stage?: string | null } | undefined)?.stage ?? null;
+      try {
+        await o.patch(o.module, id, moveBody(stage));
+        o.onMoved();
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, message: o.words(err) };
+      }
+    },
+  };
+}

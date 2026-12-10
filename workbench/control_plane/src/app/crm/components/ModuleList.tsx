@@ -48,7 +48,7 @@ import { applySort, type CrmView } from "../lib/urlState";
 import type { ViewActions } from "../lib/useViewActions";
 import CrmViewBar from "./CrmViewBar";
 import FilterBar from "./FilterBar";
-import EmptyState from "@/components/EmptyState";
+import { EmptyState } from "@/components/EmptyState";
 import RecordList from "./RecordList";
 
 type Row = Record<string, unknown>;
