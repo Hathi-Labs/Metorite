@@ -164,7 +164,10 @@ export function promptFor(w, place) {
     + (commands
       ? (branch ? `Commit your work, push the branch ${branch} and no other, and open a pull request, as the rules of the project say. ` : '')
       : `Edit the files, and say on the task that the changes wait in the folder ${folderName}, because commands are off on this machine. `)
-    + 'Post a short thought at least once a minute. End with one of these: the task in review or done, a question with ask_on_task, or release_task with a comment.';
+    + 'Metorite named this session after its task, so send no agent_label. '
+    + 'When a tool named attach_task_file exists, attach each file that you made for a person to the task. Link each pull request with add_task_reference. '
+    + 'Post a short thought at least once a minute. End with one of these: the task in review or done, a question with ask_on_task, or release_task with a comment. '
+    + 'Then call finish_agent_run with a summary in plain words for a person.';
 }
 
 // ---- The files of the watcher ----

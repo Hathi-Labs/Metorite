@@ -780,7 +780,10 @@ HOME = "metorite-home"
 
 
 def queued(rid=R1, ago=5.0, **kw):
-    """A run that a member queued: the status ``created``, no agent wrote."""
+    """A run that a member queued: the status ``created``, no agent wrote.
+    FORGE-W3: it names a machine (a box token) unless a test says ``box=None``,
+    because a press with no machine waits for its editor."""
+    kw.setdefault("box", {"untrusted_text": "metorite-home"})
     return run(rid, state="queued", status="created", ago=ago, **kw)
 
 
@@ -933,10 +936,12 @@ def test_a_run_that_names_this_box_starts(tmp_path):
 
 
 def test_a_run_with_no_box_starts_as_today(tmp_path):
-    # The member picked an OAuth connection (a desktop editor): box is null.
+    # An ANSWERED run of an OAuth connection (a desktop editor): box is null.
+    # FORGE-W3: a press with no box waits for its editor.
     s = Starter()
-    assert go_box([queued(R1, box=None), queued(R2)], tmp_path, s, HOME) == [R1, R2]
-    assert go_box([queued(R3, box={"untrusted_text": "  "})], tmp_path / "b", s, HOME) == [R3]
+    assert go_box([run(R1, box=None), queued(R2)], tmp_path, s, HOME) == [R2, R1]
+    assert go_box([run(R3, box={"untrusted_text": "  "})], tmp_path / "b", s, HOME) == [R3]
+    assert go_box([queued(R3, box=None)], tmp_path / "c", s, HOME) == []
 
 
 def test_with_no_name_from_whoami_no_run_is_skipped(tmp_path):
@@ -993,6 +998,10 @@ def test_the_box_name_never_comes_from_the_host_name():
 _REAL_TICK = aw.tick
 
 
+#: A stamp far in the past, for the tests that run ``main`` on the real clock.
+OLD = "2020-01-01T00:00:00+00:00"
+
+
 def _main_with(monkeypatch, tmp_path, own_box):
     monkeypatch.setenv("METORITE_WATCHER_TOKEN", "tok")
     monkeypatch.setattr(aw, "STATE_DIR", tmp_path)
@@ -1038,7 +1047,7 @@ def test_a_failed_whoami_skips_only_the_runs_that_name_a_box(monkeypatch, tmp_pa
     assert aw.main() == 0 and calls == []
     assert "whoami failed (RuntimeError)" in capsys.readouterr().out
     # A run with no box, or with an empty one, still starts: it needs no name.
-    monkeypatch.setattr(aw, "fetch_runs", lambda t, s: [queued(R2), queued(R3, box=None)])
+    monkeypatch.setattr(aw, "fetch_runs", lambda t, s: [run(R2, last_activity_at=OLD), run(R3, box=None, last_activity_at=OLD)])
     assert aw.main() == 0 and calls == [R2, R3]
 
 
@@ -1251,7 +1260,7 @@ def test_a_vet_that_said_no_is_not_asked_again_for_ten_minutes(tmp_path):
 
 def test_whoami_is_called_only_when_a_listed_run_names_a_box(monkeypatch, tmp_path):
     calls = _main_with(monkeypatch, tmp_path, lambda t, s: pytest.fail("whoami must not run"))
-    monkeypatch.setattr(aw, "fetch_runs", lambda t, s: [queued(R2), queued(R3, box=None)])
+    monkeypatch.setattr(aw, "fetch_runs", lambda t, s: [run(R2, last_activity_at=OLD), run(R3, box=None, last_activity_at=OLD)])
     assert aw.main() == 0 and calls == [R2, R3]
 
 
@@ -1407,24 +1416,50 @@ def _pc_takes(run_, pc_name):
 
 
 def test_exactly_one_machine_takes_each_run(tmp_path):
-    """box is null for a connection that is not a box token (a normal Claude Code
-    sign-in). The home watcher takes it. It leaves alone a run that names another
-    machine. The PC watcher takes only its own. So each run has one taker."""
+    """FORGE-W3. box is null for a connection that is not a box token (a normal
+    Claude Code sign-in). A PRESS with no box waits for its editor: no watcher
+    takes it. An ANSWERED run with no box keeps today's rule: the home watcher
+    takes it. A run that names a box goes to that box only."""
     pc = "vj-pc"
     cases = {
-        R1: queued(R1, box=None),                             # OAuth sign-in: home
+        R1: queued(R1, box=None),                             # a press on an editor: nobody
         R2: queued(R2, box={"untrusted_text": HOME}),         # the home box token: home
         R3: queued(R3, box={"untrusted_text": pc}),           # the PC box token: the PC
         R4: run(R4, box={"untrusted_text": pc}),              # an ANSWERED run of the PC: the PC
+        R5: run(R5, box=None),                                # an ANSWERED run, no box: home
     }
     home = set(go_box(list(cases.values()), tmp_path, Starter(), HOME))
     for rid, r in cases.items():
         takers = [m for m, took in (("home", rid in home), ("pc", _pc_takes(r, pc))) if took]
         if rid == R1:
-            assert takers == ["home"], "a run with no box goes to the home box, as today"
+            assert takers == [], "a press with no machine waits for its editor"
         else:
             assert len(takers) == 1, (rid, takers)
-    assert home == {R1, R2}
+    assert home == {R2, R5}
+
+
+def test_a_press_with_no_box_is_logged_once_and_never_repeated(tmp_path, monkeypatch):
+    lines = []
+    monkeypatch.setattr(aw, "log", lines.append)
+    runs = [queued(R1, box=None), queued(R2, box=None)]
+    s = Starter()
+    assert go(runs, tmp_path, s) == []
+    first = [x for x in lines if "press(es)" in x]
+    assert len(first) == 1 and "left 2 press(es) alone" in first[0]
+    lines.clear()
+    assert go(runs, tmp_path, s, now=NOW + 30) == []
+    assert not [x for x in lines if "press(es)" in x], "no repeat at the next tick"
+    lines.clear()
+    go(runs + [queued(R3, box=None)], tmp_path, s, now=NOW + 60)
+    assert any("left 1 press(es) alone" in x and "3 wait in all" in x for x in lines)
+    assert s.calls == []
+
+
+def test_the_prompt_tells_the_session_to_send_no_label_and_to_finish():
+    p = aw.prompt_for(run(R1))
+    for words in ("send no agent_label", "attach_task_file", "add_task_reference",
+                  "call release_task with run id " + R1, "finish_agent_run"):
+        assert words in p, words
 
 
 def test_the_memory_floor_is_read_again_before_each_start(tmp_path):
