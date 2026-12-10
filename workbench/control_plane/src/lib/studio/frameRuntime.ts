@@ -115,6 +115,8 @@ export function screenIconNames(files: Readonly<Record<string, string>>, codeFir
 /** The icons that the studio kit added to {@link KIT_ICON_NAMES} (STU-CF-R1 and KIT2). Off the code-first fact, none. */
 export const STUDIO_KIT_ICON_NAMES: ReadonlySet<string> = new Set([
   "ChevronLeft", "ChevronRight", "Upload", "ArrowUpDown", "Calendar", "Check", "Circle", "Columns3",
+  // STU-FILE (task 5776): the file parts.
+  "Paperclip", "FileText", "Image", "Download",
 ]);
 
 /**

@@ -110,7 +110,11 @@ import { ThemeProvider } from "next-themes";
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
 import { createRealDoor } from "@/lib/studio/realDoor";
 import { pickWordsOf } from "@/lib/studio/filePick";
+import { __setStudioCodeFirstForTests, __setStudioFileUploadForTests } from "@/lib/shell/shellPrefs";
 
+// The two facts of the shell read. Off either one, the frame has no file method.
+__setStudioCodeFirstForTests(true);
+__setStudioFileUploadForTests(true);
 const H = window.__harness;
 const door = createRealDoor({ packageId: H.pkg, actions: [{ id: "list_expense", uses: "object:expense.list" }] });
 const words = pickWordsOf("Expense claims", [{ name: "expense", fields: [{ key: "receipt", label: "Receipt", type: "file" }] }]);
