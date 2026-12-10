@@ -450,6 +450,56 @@ async def test_a_stamped_mailbox_with_only_cleaner_rows_returns_none(
         _drop(m)
 
 
+async def test_a_cleaner_like_row_with_other_actions_gives_the_mark_only(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Task 5759 (e). The ``actions_taken`` term: no rule id, no match source
+    and a Cleaner name are not enough. The actions must be ``["LABEL"]``."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, "*")
+    m = _box(promoted, promoted.org_b)
+    try:
+        name = f"Email Cleaner · {uuid.uuid4().hex[:8]}"
+        _cleaner_rows(m, name)
+        with m.admin.begin() as c:
+            c.execute(text(
+                "UPDATE email_executed_rules SET actions_taken = '[]' "
+                "WHERE account_id = CAST(:a AS uuid) AND rule_name = :n"),
+                {"a": m.aid, "n": name})
+        assert await _seed(m) == []
+        n, mark, _ = _state(m)
+        assert n == 0 and mark is not None
+    finally:
+        _drop(m)
+
+
+async def test_a_cleaner_like_row_with_a_live_rule_id_counts(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Task 5759 (f). The ``rule_id IS NULL`` term: a row of a live rule, with
+    no match source, ``["LABEL"]`` and a Cleaner name, still counts."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, "*")
+    m = _box(promoted, promoted.org_b)
+    try:
+        name = f"Email Cleaner · {uuid.uuid4().hex[:8]}"
+        with m.admin.begin() as c:
+            rid = c.execute(text(
+                "INSERT INTO email_rules (account_id, name, enabled, "
+                "organization_id) VALUES (CAST(:a AS uuid), :n, true, "
+                "CAST(:o AS uuid)) RETURNING id"),
+                {"a": m.aid, "n": name, "o": m.org}).scalar_one()
+            c.execute(text(
+                "INSERT INTO email_executed_rules (account_id, rule_id, "
+                "rule_name, status, automated, actions_taken, reason, "
+                "organization_id) VALUES (CAST(:a AS uuid), :r, :n, "
+                "'APPLIED', true, '[\"LABEL\"]', 'Matched.', "
+                "CAST(:o AS uuid))"),
+                {"a": m.aid, "r": rid, "n": name, "o": m.org})
+        async with _as_member(m), core._tenant_session() as db:
+            assert await rules.ran_rules_before(db, m.aid) is True
+    finally:
+        _drop(m)
+
+
 async def test_the_seed_and_add_defaults_at_once_both_succeed(
         promoted, app_engine, monkeypatch):  # noqa: F811
     """Review P2: ``ON CONFLICT DO NOTHING`` in the one seeder."""
