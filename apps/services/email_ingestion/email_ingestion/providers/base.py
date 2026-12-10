@@ -692,6 +692,11 @@ class EmailMessage:
     # item with no ``receivedDateTime`` that is not a draft with a
     # ``lastModifiedDateTime``. The upsert then keeps a stored date.
     received_at_estimated: bool = False
+    # True when the server can give ``provider_message_id`` to ANOTHER mail
+    # later (task 6029). Only the IMAP parse sets it: an IMAP UID names another
+    # mail after the server builds the folder again. Gmail and Outlook never
+    # use an id twice. ``persist.upsert_message`` then empties the row first.
+    provider_id_reusable: bool = False
 
 
 @dataclass

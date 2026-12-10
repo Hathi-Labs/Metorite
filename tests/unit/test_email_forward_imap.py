@@ -175,7 +175,9 @@ class _Forward:
             id=MAIL, account_id=BOX, provider_message_id=msg.provider_message_id,
             subject=msg.subject, from_address={"name": "S", "email": "s@contoso.test"},
             to_addresses=[], cc_addresses=[], received_at=msg.received_at,
-            body_text=self.text_body, body_html=self.html_body, snippet="", provider="imap")
+            body_text=self.text_body, body_html=self.html_body,
+            snippet="SALARY in a snippet that a past sync kept", provider="imap",
+            internet_message_id=msg.internet_message_id)
         self.box.server.log.clear()
         self.box.open_at_read.clear()
         return self.files
@@ -247,12 +249,45 @@ async def test_only_the_named_files_go(monkeypatch) -> None:
     assert _parts(h.mail()) == [("photo-2.jpg", b"\x02" * 4000)]
 
 
-async def test_a_forward_without_files_of_a_stored_mail_asks_no_server(monkeypatch) -> None:
-    h = _Forward(monkeypatch, _nested(), html_body="<p>Stored.</p>")
+@pytest.mark.parametrize("mixed", ["text_body", "html_body"])
+async def test_a_forward_takes_no_body_of_a_row_that_a_past_sync_mixed(
+    monkeypatch, mixed,
+) -> None:
+    """A sync before task 6029 left the text or the HTML of one mail in the row
+    of another. The words come from the server, so neither goes out."""
+    h = _Forward(monkeypatch, _nested(), **{
+        "text_body": "Stored.", "html_body": "<p>Stored.</p>",
+        mixed: "SALARY of another mail"})
     await h.store()
     await h.send(include_attachments=False)
-    assert _parts(h.mail()) == [] and "<p>Stored.</p>" in _words(h.mail())
-    assert h.box.server.log == []
+    assert "SALARY" not in _words(h.mail()) and "<p>The body.</p>" in _words(h.mail())
+    assert _parts(h.mail()) == [] and h.box.server.whole_reads() == 1
+
+
+async def test_a_mail_with_html_only_gets_a_text_of_its_own(monkeypatch) -> None:
+    a = _mail("A")
+    a.set_content("<p>Lunch at one?</p>", subtype="html")
+    h = _Forward(monkeypatch, a, text_body="SALARY of another mail")
+    await h.store()
+    await h.send()
+    assert "SALARY" not in _words(h.mail())
+    [plain] = [p for p in _every(h.mail()) if p.get_content_type() == "text/plain"]
+    assert "Lunch at one?" in plain.get_content()
+
+
+async def test_a_reply_with_no_id_never_sends_the_mail_it_answers(monkeypatch) -> None:
+    """Its stored id is the one of its PARENT, and its UID names the parent
+    after the server built the folder again."""
+    a = _mail("A")
+    del a["Message-ID"]
+    a["In-Reply-To"] = "<B@test>"
+    h = _Forward(monkeypatch, a, _secret(), text_body="Stored text of A.")
+    await h.store()
+    h.stored_id = "<B@test>"  # what the seam reads, from thread_id
+    inbox = h.box.server.boxes["INBOX"]
+    h.box.server.rebuild([inbox[2][0], inbox[1][0]])
+    await h.send(include_attachments=False)
+    assert "SALARY" not in _words(h.mail()) and "Stored text of A." in _words(h.mail())
 
 
 @pytest.mark.parametrize("name", [
@@ -343,11 +378,12 @@ async def test_with_no_message_id_no_body_of_the_server_goes_out(monkeypatch, wh
     inbox = h.box.server.boxes["INBOX"]
     if why == "old-sent-row":
         h.stored_id, h.row.provider_message_id = None, "2"  # the INBOX UID of B
+        h.row.internet_message_id = None
     else:
         h.box.server.rebuild([inbox[2][0], inbox[1][0]])
     assert imap_mod._message_id_key(h.stored_id) == "", "this id has a key, so it proves nothing"
     await h.send(include_attachments=False)
-    assert h.box.server.whole_reads() == 1, "the server was not asked"
+    assert h.box.server.whole_reads() == (0 if why == "old-sent-row" else 1)
     assert "SALARY" not in _words(h.mail()) and "Stored text of A." in _words(h.mail())
 
 
@@ -401,7 +437,7 @@ async def test_an_approved_card_whose_mail_moved_sends_the_right_file(monkeypatc
 
 async def test_a_slow_mail_server_answers_in_time_and_the_next_try_is_fast(monkeypatch) -> None:
     """The chat waits 60 s for the whole forward. The read goes on and fills
-    the cache, so the next try reads nothing."""
+    the cache, so the next try has the files."""
     assert fwd.IMAP_READ_S + 5 < 60
     h = _Forward(monkeypatch, _nested(), html_body="<p>x</p>")
     await h.store()
@@ -416,7 +452,7 @@ async def test_a_slow_mail_server_answers_in_time_and_the_next_try_is_fast(monke
     monkeypatch.setattr(fwd, "IMAP_READ_S", 10.0)
     await h.send()
     assert _parts(h.mail()) == [("quote.pdf", PDF)]
-    assert h.box.server.whole_reads() == 1
+    assert h.box.server.whole_reads() == 2  # the second one is for the body
 
 
 async def test_a_slow_body_never_stops_a_forward_without_files(monkeypatch) -> None:
@@ -469,6 +505,10 @@ UNSURE = send.SEND_UNCONFIRMED
     ("mail", smtplib.SMTPRecipientsRefused({TO: (550, b"no")}), NO),
     ("mail", smtplib.SMTPNotSupportedError("SMTPUTF8"), NO),
     ("mail", smtplib.SMTPServerDisconnected("closed"), UNSURE),
+    # After the data, a line that is no refusal: the server has the mail.
+    ("mail", smtplib.SMTPDataError(251, b"ok"), UNSURE),
+    ("mail", smtplib.SMTPDataError(-1, b"garbage"), UNSURE),
+    ("mail", smtplib.SMTPResponseException(500, "Line too long."), UNSURE),
     ("mail", TimeoutError("slow"), UNSURE),
     ("mail", ConnectionResetError(), UNSURE),
 ])

@@ -295,10 +295,10 @@ def _body_part(body_text: str, body_html: str | None) -> Any:
 
 class CheckedMail(NamedTuple):
     """A mail that the read proved to be the stored one (task 6029). With no
-    stored Message-ID there is no proof of its body, so the body is empty."""
+    stored Message-ID there is no proof of its body, so its text is None."""
 
     files: list[bytes | ProviderFileRefused]
-    body_text: str
+    body_text: str | None
     body_html: str | None
 
 
@@ -1886,7 +1886,7 @@ def _read_files(
         deadline.cancel()
     # 🔴 With no stored Message-ID, only the UID names this mail, and that can be
     # another one. A file has its name and size too. A body has no such proof.
-    body: tuple[str, str | None] = _bodies(parsed) if wanted_id else ("", None)
+    body: tuple[str | None, str | None] = _bodies(parsed) if wanted_id else (None, None)
     return CheckedMail(_files_of_mail(raw, parsed, wanted), *body)
 
 
@@ -2095,6 +2095,7 @@ def _parse_imap_raw_message(
         # hold the In-Reply-To of the parent, so a trash check never reads it
         # for a mail outside INBOX (``gateway.routes.email.core``).
         internet_message_id=thread_id_raw or None,
+        provider_id_reusable=True,
         folder=folder,
         labels=labels,
         from_address=from_addr,

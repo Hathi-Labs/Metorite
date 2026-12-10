@@ -93,9 +93,10 @@ class MailRead:
 
     #: The bytes of each file, or its refusal, by row id.
     files: dict[str, bytes | ProviderFileRefused]
-    body_text: str = ""
+    #: None when nothing proves that the body is the one of the stored mail.
+    body_text: str | None = None
     body_html: str | None = None
-    #: Set when the WHOLE mail was refused. Its body is then not known.
+    #: Set when the WHOLE mail was refused.
     refused: ProviderFileRefused | None = None
 
 
@@ -235,7 +236,7 @@ async def _read_mail(pending: PendingRead) -> MailRead:
     refusals, so the next open of the mail reads nothing."""
     provider = pending.provider
     whole: ProviderFileRefused | None = None
-    body_text, body_html = "", None
+    body_text, body_html = None, None
     try:
         async with _turn(pending.member), asyncio.timeout(READ_LIMIT_S):
             if not await provider.authenticate():

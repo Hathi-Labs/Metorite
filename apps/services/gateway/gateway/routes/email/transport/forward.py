@@ -76,6 +76,7 @@ from typing import Any
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import member_actions
+from email_ingestion.body_backfill import _html_to_text
 from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import Depends, HTTPException
 from gateway.routes.email.core import (
@@ -289,7 +290,7 @@ async def forward_email(
             """SELECT em.id, em.account_id, em.provider_message_id, em.subject,
                       em.from_address, em.to_addresses, em.cc_addresses,
                       em.received_at, em.body_text, em.body_html, em.snippet,
-                      ea.provider
+                      em.internet_message_id, ea.provider
                  FROM email_messages em
                  JOIN email_accounts ea ON ea.id = em.account_id
                 WHERE em.id = CAST(:mid AS uuid) AND """
@@ -392,9 +393,11 @@ async def _send_forward(
         else:
             attachments, total = original.attachments, original.total
             original_text, original_html = original.text, original.html
+        if original is None:
+            original_text = original_text or row.snippet or ""
         body_text, body_html = forward_bodies(
             mail.note_text, mail.note_html, forward_header(row),
-            original_text or row.snippet or "", original_html)
+            original_text, original_html)
         with _mail_too_large(), _provider_refusal(), _mail_server_refused(sess.provider):
             sent_id = await sess.provider.send_message(
                 to=req.to,
@@ -510,8 +513,7 @@ def _add_file(attachments: list[dict[str, Any]], total: int, got: Any) -> int:
 
 async def _imap_due(db: Any, mail: _Mail, user: UserContext) -> tuple[list[Any], Any]:
     """What the read of an IMAP mail needs, inside the session: each chosen
-    file through the one owned fetch, and the mail when its body is not
-    stored."""
+    file through the one owned fetch, and the mail for its body."""
     from gateway.routes.email.transport.imap_files import prepare_mail
 
     _check_stored_sizes(mail.chosen)
@@ -520,7 +522,9 @@ async def _imap_due(db: Any, mail: _Mail, user: UserContext) -> tuple[list[Any],
         files = [await _fetch_owned_attachment(db, str(f.id), user) for f in mail.chosen]
     except HTTPException as exc:  # a refusal that is still kept
         raise _files_unread(exc) from None
-    if row.body_html and (row.body_text or "").strip():
+    # A row with no Message-ID of its own has the one of its PARENT as the seam's
+    # value, so it proves nothing. The stored text goes out.
+    if not row.internet_message_id:
         return files, None
     return files, await prepare_mail(
         db, row, message_id=str(row.id), org_id=user.organization_id,
@@ -557,37 +561,40 @@ async def _read_imap_mail(row: Any, files_due: list[Any], body_due: Any) -> _Ori
             text_body, html_body = await body
     except TimeoutError:
         _log.warning("email.forward_body_unread", message_id=str(row.id), error="slow")
-        text_body, html_body = row.body_text or "", row.body_html or None
+        text_body, html_body = row.body_text or "", None
     return _Original(attachments, total, text_body, html_body)
 
 
 async def _imap_body(row: Any, due: Any) -> tuple[str, str | None]:
-    """The text and the HTML of an IMAP mail: the stored ones, and the server's
-    for one that is not stored.
+    """The text and the HTML of an IMAP mail, from the server. With no answer,
+    or with no proof of the mail, the stored TEXT alone.
 
     🔴 A UID can name another mail after the server built the folder again, and
     a forward goes to an outside person. So the read proves the mail by its
-    Message-ID (``imap_files``), and this takes no other body: neither
-    ``get_message_body`` nor the HTML cache of the pane, which both read by the
-    UID alone.
+    Message-ID (``imap_files``), and this takes no other body:
+
+    * not the stored HTML. A sync before task 6029 left the HTML of one mail in
+      the row of another.
+    * not ``get_message_body`` and not the HTML cache of the pane, which both
+      read by the UID alone.
     """
     from gateway.routes.email.transport.imap_files import read_mail
 
-    text_body, html_body = row.body_text or "", row.body_html or None
+    stored = row.body_text or "", None
     if due is None:
-        return text_body, html_body
+        return stored
     try:
         read = await read_mail(due)
     except Exception as exc:  # the stored text still goes out
         _log.warning("email.forward_body_unread", message_id=str(row.id),
                      error=type(exc).__name__)
-        return text_body, html_body
-    if read.refused is not None:
+        return stored
+    if read.refused is not None or read.body_text is None:
         _log.warning("email.forward_body_unread", message_id=str(row.id),
-                     error=read.refused.code)
-        return text_body, html_body
-    return (text_body if text_body.strip() else read.body_text,
-            html_body or read.body_html)
+                     error=read.refused.code if read.refused else "no_proof")
+        return stored
+    # The mail itself, with no word of the row. It can have HTML only.
+    return read.body_text or _html_to_text(read.body_html or ""), read.body_html
 
 
 def _files_unread(exc: HTTPException | None) -> HTTPException:

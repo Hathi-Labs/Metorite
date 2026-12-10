@@ -20454,10 +20454,13 @@ optional note, and `include_attachments` (true by default) or `attachment_ids`.
 9. **An IMAP mailbox** (task 6029). A forward goes to an outside person, and a stored UID can
    name another mail.
    - **The body.** The route reads the body and the files in one read through `imap_files`,
-     which proves the mail by its stored Message-ID (§10.4.12). With no proof, and with no
-     stored Message-ID, the forward carries the stored text. It
-     never takes the HTML cache of the pane, or `get_message_body`, because both read by the
-     UID alone.
+     which proves the mail by its stored Message-ID (§10.4.12). It takes every word from
+     there, because a past sync can have mixed two mails in one row. With no answer in time,
+     or with no proof, the forward carries the stored text alone. It never takes the stored
+     HTML, the HTML cache of the pane, or `get_message_body`.
+   - **The row.** When a UID names another mail, `persist` empties the row before the upsert
+     (`provider_id_reusable`). Gmail and Outlook never use an id twice, so they do not
+     change. Fence: `tests/unit/test_email_row_of_another_mail_r8.py` (R8).
    - **The files.** A file that cannot be read stops the forward, with 422 or 503 and
      `FILES_UNREAD`. The pane then offers "Forward without files".
    - **The time.** No database session is open during the read. It ends after 25 s
