@@ -170,7 +170,7 @@ export default function RoutingRules({
   onChange: (routing: Routing | null) => void;
   onAddQuestion: () => void;
   /** The pickers of the form's own place. */
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }) {
   const uid = useId();
   // "Depends on an answer" with no dropdown question to start from.
