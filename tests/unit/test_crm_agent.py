@@ -200,7 +200,7 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     assert getattr(agent, "_permission_handler", None) is None
     tools = (agent.default_options or {}).get("tools")
     assert tools, "built with no tools"
-    # 78 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
+    # 79 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
     # the five of the suggestions and the AI analysis (P-3, task 3954), the
     # six of the Field map and its plan (CRM-M2f, CRM-M2i, task 3953), the
     # six of the setup questions (CRM-M2h, task 3955), the two deletes and
@@ -212,9 +212,10 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # connection and the sync (P-3h, task 3958), and the five of the cutover,
     # the settings and the record names (P-3i, task 3959), and the five reads
     # of the web forms (CRM-M10 S10a, task 4943), and the seven writes of the
-    # web forms (CRM-M10 S10b, task 5352).
-    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 = 78.
-    assert len(tools) == len(_M._TOOLS) == 78 + len(_T.CRM_TOOLS)
+    # web forms (CRM-M10 S10b, task 5352), and the test submit of a form
+    # (CRM-M10-UX-4, task 5014).
+    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 79.
+    assert len(tools) == len(_M._TOOLS) == 79 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -278,6 +279,8 @@ def test_register_agent_tools_maps_names() -> None:
         # CRM-M10 S10b (task 5352): the seven writes of the web forms.
         "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
         "crm_close_form", "crm_new_form_link", "crm_delete_form",
+        # CRM-M10-UX-4 (task 5014): the test submit of a form.
+        "crm_test_form",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -554,6 +557,8 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_close_form": lambda: _M.crm_close_form(_FORM_ID),
     "crm_new_form_link": lambda: _M.crm_new_form_link(_FORM_ID),
     "crm_delete_form": lambda: _M.crm_delete_form(_FORM_ID),
+    # CRM-M10-UX-4 (task 5014): the test submit of a form.
+    "crm_test_form": lambda: _M.crm_test_form(_FORM_ID, {"email": "asha@shop.test"}),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),
@@ -2023,16 +2028,22 @@ async def test_a_record_answer_shows_labels_not_raw_keys(monkeypatch) -> None:
     assert "cf_region_x1" not in out and "cf_tags_x2" not in out
 
 
-async def test_a_long_list_holds_fifty_rows_and_says_more(monkeypatch) -> None:
-    """D1: 50 rows at most, and the next page is named."""
-    rows = [{"id": str(uuid4()), "name": f"Deal {i}"} for i in range(50)]
-    calls = _fake_gateway(monkeypatch, lambda _c: {"rows": rows, "total": 120})
-    out = await _T.crm_list_records("deals", page_size=500)
-    assert calls[0]["params"]["page_size"] == 50
-    assert out.count("\n- ") == 50
+async def test_a_long_list_holds_max_rows_in_route_pages_and_says_more(monkeypatch) -> None:
+    """CAPS-4: MAX_ROWS rows at most, read in route pages of ROUTE_PAGE_MAX,
+    and the next page is named. Short rows keep the answer under its bound."""
+    assert (_T.MAX_ROWS, _T.ROUTE_PAGE_MAX) == (500, 100)
+    monkeypatch.setattr(_T, "answer_chars", lambda: 10**6)
+    rows = [{"id": f"r{i}", "name": f"D{i}"} for i in range(_T.ROUTE_PAGE_MAX)]
+    calls = _fake_gateway(monkeypatch, lambda _c: {"rows": rows, "total": 1200})
+    out = await _T.crm_list_records("deals", page_size=5000)
+    lists = [c for c in calls if c["path"] == "/crm/deals"]
+    # Mutation: drop the clamp of _page_size, and a route page of 5000 goes out.
+    assert [c["params"]["page_size"] for c in lists] == [_T.ROUTE_PAGE_MAX] * 5
+    assert [c["params"]["page"] for c in lists] == [1, 2, 3, 4, 5]
+    assert out.count("\n- ") == _T.MAX_ROWS
     # The shared hint line (acb_common.paging), 2026-10-14.
-    assert out.rstrip().endswith("Showing 1-50 of 120. Call again with page=2 for the rest.")
-    last = await _T.crm_list_records("deals", page=3, page_size=50)
+    assert out.rstrip().endswith("Showing 1-500 of 1200. Call again with page=2 for the rest.")
+    last = await _T.crm_list_records("deals", page=3, page_size=500)
     assert "Call again" not in last
 
 

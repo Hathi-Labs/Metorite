@@ -38,6 +38,8 @@ _ENV = {
     **os.environ,
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+    # Step 0c reads the Lint log of HEAD through gh. An empty log keeps each case offline.
+    "PREMERGE_LINT_LOG": os.devnull,
 }
 
 
@@ -226,7 +228,15 @@ _PICKER_CRLF = (
 
 def _fake_pytest(repo: Path) -> Path:
     path = repo.parent / "fake_pytest.sh"
-    path.write_text('printf "%s|" "$@" >> "$(dirname "$0")/pytest-args"\n', encoding="utf-8")
+    # The stage passes the selection as @argsfile (task 5875). The fake reads it back, so the
+    # log still holds one path for each test, as when they were on argv.
+    path.write_text(
+        'for a in "$@"; do case "$a" in\n'
+        '  @*) while IFS= read -r l; do printf "%s|" "$l"; done < "${a#@}" >> "$(dirname "$0")/pytest-args";;\n'
+        '  *) printf "%s|" "$a" >> "$(dirname "$0")/pytest-args";;\n'
+        'esac; done\n',
+        encoding="utf-8",
+    )
     return path
 
 
@@ -241,6 +251,39 @@ def test_a_cr_in_the_picker_output_never_reaches_pytest(repo):
     assert res.returncode == 0, res.stderr
     args = (repo.parent / "pytest-args").read_text(encoding="utf-8")
     assert "\r" not in args and "tests/a.py|" in args and "tests/b.py|" in args
+
+
+def test_a_long_selection_goes_through_an_argsfile_not_argv(repo):
+    """Task 5875: on Windows a selection of many tests failed with 'env: uv: Argument list too
+    long'. The stage passes the paths as @argsfile, as affected_tests.py does (PR 4106). Fence:
+    this test. A stub pytest records its argv and the argsfile it was given."""
+    n = 3000
+    paths = [f"tests/unit/test_generated_{i:04d}_with_a_long_name_for_the_command_line.py" for i in range(n)]
+    picker = (
+        "import sys\n"
+        "a = sys.argv\n"
+        "out = lambda flag: a[a.index(flag) + 1]\n"
+        "open(out('--first-out'), 'w').write('1\\n')\n"
+        "open(out('--note-out'), 'w').write('\\n')\n"
+        f"print('\\n'.join({paths!r}))\n"
+    )
+    _stub_picker(repo, picker)
+    _advance_main(repo, "other.py")
+    stub = repo.parent / "argv_stub.sh"
+    stub.write_text(
+        'd="$(dirname "$0")"; n=$(($(cat "$d/calls" 2>/dev/null || echo 0) + 1)); echo $n > "$d/calls"\n'
+        'echo "$#" > "$d/argc-$n"\n'
+        'for a in "$@"; do case "$a" in @*) cp "${a#@}" "$d/argsfile-$n";; esac; done\n',
+        encoding="utf-8",
+    )
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3",
+               PREMERGE_PYTEST_CMD=f"bash {stub.as_posix()}")
+    assert res.returncode == 0, res.stdout + res.stderr
+    seen = []
+    for k in (1, 2):
+        assert int((repo.parent / f"argc-{k}").read_text().strip()) == 1, "argv holds only the @file"
+        seen += (repo.parent / f"argsfile-{k}").read_text(encoding="utf-8").split()
+    assert seen == paths
 
 
 def _bash_stub(repo: Path, name: str, body: str) -> str:
@@ -1023,3 +1066,67 @@ def test_auto_counts_a_customer_console_file_as_a_migration(repo):
     assert res.returncode == 0, res.stdout + res.stderr
     assert "auto: migration infra/customer_console/020_x.sql" in res.stdout
     assert f"{_PLAIN}|" in _pytest_ran(repo)
+
+
+# ── Step 0c: the process fences that the Lint job saw fail (task 5619) ─────
+# The shards skip each process fence, and Lint only warns on one. PR 3953 merged
+# past that warning on 2026-12-08 and turned main red. The step names each failed
+# process-fence test, says NEW or OLD against main, and never changes the exit code.
+_PF = "tests/unit/test_pf.py::test_parity"
+_PF_BANNER = "READ BEFORE gh pr merge: the process fences"
+
+
+def _lint_log(repo: Path, *lines: str) -> str:
+    """A Lint log as GitHub serves it: a time stamp before each line."""
+    _commit(repo, "tests/fences.json",
+            '{"python": {"safety": ["tests/unit/test_safe.py"], "process": ["tests/unit/test_pf.py"]}}\n')
+    path = repo.parent / "lint.log"
+    path.write_text("".join(f"2026-12-08T04:37:33.0000000Z {ln}\n" for ln in lines), encoding="utf-8")
+    return path.as_posix()
+
+
+def test_a_process_fence_that_passes_on_main_is_new_and_printed_before_the_pass(repo):
+    log = _lint_log(repo, f"FAILED {_PF} - AssertionError: no decision")
+    _advance_main(repo, "other.py")
+    res = _run(repo, "--no-tests", PREMERGE_LINT_LOG=log, PREMERGE_PF_BASE_CMD="true")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.stderr.count(_PF_BANNER) == 2
+    assert f"NEW  {_PF}" in res.stderr and "this merge turns it red" in res.stderr
+    # The PASS line comes after the second copy of the block.
+    assert "PASS." in res.stdout
+
+
+def test_a_process_fence_that_fails_on_main_too_is_old(repo):
+    log = _lint_log(repo, f"FAILED {_PF} - AssertionError")
+    res = _run(repo, PREMERGE_LINT_LOG=log, PREMERGE_PF_BASE_CMD="cat")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert f"OLD  {_PF}" in res.stderr and f"NEW  {_PF}" not in res.stderr
+
+
+def test_a_failed_test_outside_the_process_list_is_not_named(repo):
+    log = _lint_log(repo, "FAILED tests/unit/test_safe.py::test_x - boom", "FAILED tests/unit/test_other.py::test_y")
+    res = _run(repo, PREMERGE_LINT_LOG=log, PREMERGE_PF_BASE_CMD="true")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _PF_BANNER not in res.stderr
+    assert "reports no failed process-fence test" in res.stdout
+
+
+def test_a_base_run_with_no_verdict_says_so(repo):
+    log = _lint_log(repo, f"FAILED {_PF}")
+    res = _run(repo, PREMERGE_LINT_LOG=log, PREMERGE_PF_BASE_CMD="exit 3")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert f"?    {_PF}" in res.stderr and "gave no verdict" in res.stderr
+
+
+def test_an_unreadable_lint_job_is_unproven_in_the_block(repo):
+    bindir = repo.parent / "bin"
+    bindir.mkdir()
+    (bindir / "gh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (bindir / "gh").chmod(0o755)
+    env = {k: v for k, v in _ENV.items() if k != "PREMERGE_LINT_LOG"}
+    env.update({"PREMERGE_MERGE_TEST": "0", "PREMERGE_NOW": str(_at(10, 0)),
+                "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"})
+    res = subprocess.run([_BASH, SCRIPT.as_posix()], cwd=repo, capture_output=True,
+                         text=True, encoding="utf-8", env=env, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert _PF_BANNER in res.stderr and "UNPROVEN. No finished Lint job" in res.stderr

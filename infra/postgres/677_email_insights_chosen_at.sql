@@ -1,11 +1,11 @@
 -- ============================================================================
--- 658_email_insights_chosen_at.sql - the time of the member's Insights choice
+-- 677_email_insights_chosen_at.sql - the time of the member's Insights choice
 -- (WS-17 EM-T14b-2, Metorite task 5644)
 -- ============================================================================
 -- Spec: project-docs/specs/email_app_master_plan.md §13.2 (D-EM-39 and
 -- D-EM-44, as amended on 2026-12-08) and §13.9.2 · R1 · R5 · R6.
--- R1: origin/main held 654 as its highest file on 2026-12-08. Open branches
--- held 655, 656 and 657. So this file is 658. Check the number again at merge
+-- R1: origin/main held 674 as its highest file on 2026-12-10. Open branches
+-- held 675 and 676. So this file is 677 (was 658). Check the number again at merge
 -- (scripts/premerge.sh).
 --
 -- Why: the owner decided on 2026-12-08 that Insights is ON by default for

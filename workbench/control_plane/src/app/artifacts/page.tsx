@@ -19,6 +19,7 @@
  * files of each personal agent.
  */
 
+import { CopyRefButton } from "@/components/CopyRefButton";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
@@ -436,6 +437,11 @@ function FileCard({ artifact, onView, index }: { artifact: ArtifactEntry; onView
         <div className="flex items-center justify-between">
           <span className="text-[10px] text-muted-foreground" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>{formatBytes(artifact.size)}</span>
           <span className="text-[10px] text-muted-foreground/50" {...(DESIGN_REFRESH ? { "data-rf-art-meta": "" } : {})}>{formatRelative(artifact.modified_at)}</span>
+          <CopyRefButton
+            refToCopy={{ kind: "workspace_file", path: artifact.path, agent: artifact.agent_name, name: artifact.name, size: artifact.size }}
+            className="flex items-center rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground tech-transition"
+            size={12}
+          />
         </div>
       </div>
       <div className="absolute inset-0 bg-background/80 reveal-on-hover tech-transition flex items-center justify-center gap-3">

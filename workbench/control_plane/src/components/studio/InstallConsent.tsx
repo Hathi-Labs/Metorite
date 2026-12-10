@@ -14,7 +14,7 @@
  * It draws nothing for a member who may not install, and while the read has no answer.
  * MKT-5 mounts the same component on the store listing page. Fence: `InstallConsent.test.tsx`.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -58,6 +58,16 @@ function Section({ section }: { section: ConsentSection }) {
       </dd>
     </div>
   );
+}
+
+/**
+ * The fold of the rows. It starts open until the app is installed, and it starts shut after. Base UI reads
+ * `defaultOpen` at the mount only, and it warns when a later render changes it. An install ends with a new
+ * answer ("done"), so the first value stays. The fold then stays as the member left it. Task 5862.
+ */
+function AskFold({ startOpen, children }: { startOpen: boolean; children: ReactNode }) {
+  const [first] = useState(startOpen);
+  return <CollapsibleSection label="What this app asks" defaultOpen={first} keepMounted>{children}</CollapsibleSection>;
 }
 
 /** Draw the backtick spans of a server line as inline code. Everything else stays text. */
@@ -130,11 +140,11 @@ export function InstallConsentView({ view, scope, onInstall }: {
         </div>
       ) : null}
       <div className="mt-3">
-        <CollapsibleSection label="What this app asks" defaultOpen={action.kind !== "done"} keepMounted>
+        <AskFold startOpen={action.kind !== "done"}>
           <dl className="divide-y divide-border">
             {sections.map((s) => <Section key={s.key} section={s} />)}
           </dl>
-        </CollapsibleSection>
+        </AskFold>
       </div>
     </section>
   );

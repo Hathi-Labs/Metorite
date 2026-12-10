@@ -23,7 +23,7 @@ R7 fences named here:
 * ``email-insights-cascade`` (R8): a delete of the message deletes its facts.
   A delete of the mailbox deletes its facts.
 * ``email-insights-opt-in`` (R8): the column is NOT NULL with a default of
-  false, and ``insights_chosen_at`` (migration 658) is nullable. D-EM-76
+  false, and ``insights_chosen_at`` (migration 677) is nullable. D-EM-76
   (owner 2026-12-08): a mailbox with no settings row reads ``insights_enabled``
   true through the real GET handler, and only a stamped choice turns it OFF.
 
@@ -424,7 +424,7 @@ def _attachment(admin, *, org: str, message_id: str) -> str:
 def _opt_in(admin, *, org: str, account_id: str, on: bool = True) -> None:
     with admin.begin() as c:
         c.execute(text(
-            # D-EM-76: a stored choice carries its stamp (migration 658).
+            # D-EM-76: a stored choice carries its stamp (migration 677).
             "INSERT INTO email_assistant_settings (account_id, insights_enabled, "
             "insights_chosen_at, organization_id) "
             "VALUES (CAST(:a AS uuid), :on, now(), CAST(:o AS uuid))"),

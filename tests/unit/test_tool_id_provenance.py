@@ -80,6 +80,8 @@ PRINTED: dict[str, tuple[str, list[str]]] = {
     # member on the task. With several open asks it prints each ask_id and
     # takes no action, so the model reads the id before it gives one.
     "ask_id": ("ask_id: {a.get('id')}", ["skill_projects.guarded:withdraw_ask"]),
+    # SW-121c (task 5039): answer_stand_ins prints the id of each stand-in record.
+    "record_id": ("record_id: {r.get('id')}", ["skill_projects.stand_ins:_record_lines"]),
 }
 
 #: Ids that have their own resolver or a second reader. Each entry has a reason.

@@ -1352,6 +1352,8 @@ CALLERS: dict[tuple[str, str, str], tuple[bool, str]] = {
     ("apps/services/gateway/gateway/routes/email/automation/insights_job.py",
      "_read_file", "parse_bounded"):
         (False, "the Insights job: a background batch, text files only (task 5644)"),
+    ("apps/services/gateway/gateway/table_preview.py", "text_response", "parse_bounded"):
+        (False, "the viewer text preview of an OpenDocument text (FV-4): never a scan"),
 }
 _READS = frozenset({"parse_bounded", "attachment_text"})
 

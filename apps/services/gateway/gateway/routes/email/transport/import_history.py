@@ -151,6 +151,12 @@ def _check_state(row: Any, start: datetime, now: datetime) -> None:
 #:   the sweep has not stored yet is not history. (Agent decision
 #:   2026-12-05, task 5263: the spec said now() for a mailbox that never
 #:   synced. Mail of the time since the connect was then history.)
+#:   HIST-2c (task 5400): a row with ``import_since`` NULL that already has
+#:   a mark keeps it. That row is an extend that a Stop ended before its
+#:   first batch. Its watermark moved on since the first extend, and each
+#:   row that the sweep stored in between is new mail, not history. A
+#:   removal (``storage.advance_import_since``) leaves a start that is not
+#:   NULL, so a removal still moves the mark to the later start.
 #: * ``history_set_at`` takes now only when it is NULL.
 #: * ``import_reached_at`` takes the old start, NULL for a row with none, so
 #:   the run then reads from now.
@@ -160,8 +166,9 @@ def _check_state(row: Any, start: datetime, now: datetime) -> None:
 #: written. It never writes ``initial_sync_done``.
 _EXTEND_SQL = (
     "UPDATE email_accounts SET "
-    "history_before = GREATEST(history_before, COALESCE(import_since, "
-    "last_synced_at - make_interval(secs => :margin_secs), created_at, now())), "
+    "history_before = CASE WHEN import_since IS NULL AND history_before IS NOT NULL "
+    "THEN history_before ELSE GREATEST(history_before, COALESCE(import_since, "
+    "last_synced_at - make_interval(secs => :margin_secs), created_at, now())) END, "
     "history_set_at = COALESCE(history_set_at, now()), "
     "import_reached_at = import_since, "
     "onboarding_done_at = CASE WHEN import_since IS NULL "

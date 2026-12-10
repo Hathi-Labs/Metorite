@@ -11,14 +11,24 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import hmac
 import ssl
 
+from tally_bridge.bc.reader.errors import BcDown, BcTimeout, BcTls
 from tally_bridge.settings import normal_pin
 
 TLS_CHOICES = ("verify", "pin", "plain")
-__all__ = ["TLS_CHOICES", "PinMismatch", "context_for", "fingerprint", "normal_pin"]
+__all__ = [
+    "TLS_CHOICES",
+    "PinMismatch",
+    "context_for",
+    "fingerprint",
+    "normal_pin",
+    "server_fingerprint",
+]
 
 
 class PinMismatch(ssl.SSLError):
@@ -98,3 +108,37 @@ def is_tls_error(exc: BaseException) -> bool:
             return True
         cur = cur.__cause__ or cur.__context__
     return False
+
+
+async def server_fingerprint(host: str, port: int, timeout_s: float = 5.0) -> str:
+    """The SHA-256 fingerprint of the leaf certificate of a TLS server (BC-OP-4b).
+
+    The setup Test shows it when the machine does not trust the certificate,
+    and the admin confirms it for ``pin`` (§3.8.15.3). This runs only the TLS
+    handshake, with no check, and sends no byte of a request. So no
+    credential leaves the machine. Raises ``BcDown``, ``BcTimeout`` or
+    ``BcTls``."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port, ssl=ctx, server_hostname=host), timeout_s
+        )
+    except TimeoutError:
+        raise BcTimeout(f"the TLS handshake with {host} took too long") from None
+    except ssl.SSLError:
+        raise BcTls(f"no TLS handshake with {host}") from None
+    except OSError:
+        raise BcDown(f"no connect to {host}", server=host) from None
+    try:
+        tls = writer.get_extra_info("ssl_object")
+        der = tls.getpeercert(binary_form=True) if tls is not None else None
+    finally:
+        writer.close()
+        with contextlib.suppress(OSError, ssl.SSLError, TimeoutError):
+            await asyncio.wait_for(writer.wait_closed(), 2.0)
+    if not der:
+        raise BcTls(f"no certificate from {host}")
+    return fingerprint(der)

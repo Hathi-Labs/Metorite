@@ -30,7 +30,7 @@
  * scroll. Fences: `src/components/newMailCard.test.ts`, `src/lib/replyCard.test.ts`.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import EarlierDraftQuestion, { declineStep } from "@/components/EarlierDraftQuestion";
@@ -38,7 +38,9 @@ import { AddressRow } from "@/components/ReplyCardForm";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
-import { Input, Textarea } from "@/components/ui/Input";
+import { Input } from "@/components/ui/Input";
+import MailBodyField from "@/components/email/MailBodyField";
+import { sendsTextOnly } from "@/lib/mailBody";
 import { CHANGED_LEAD, REOPENED_CHECK_LINE, REOPENED_LINE, cardDraftOf, changedText, changesOf, changedLinkLine, draftLabel, keptOutOf, keptOutText, linePieces, type CardDraft, type CardText, type Changes, type PeopleBefore } from "@/lib/redraftCard";
 import {
   leftOutText,
@@ -46,6 +48,7 @@ import {
   newMailBodyCanGo,
   newMailLimitLine,
   newMailMaxBody,
+  MAX_REPLY_BODY,
   MAX_SUBJECT,
   newMailAnswer,
   newMailHint,
@@ -244,7 +247,6 @@ export default function NewMailCardForm({
   useEffect(() => {
     keepEdits.current?.({ subject, body, ticks, fileTicks, ...(bare ? { startedBare: true as const } : {}) });
   }, [subject, body, ticks, fileTicks, bare]);
-  const box = useRef<HTMLTextAreaElement>(null);
   // §18.11 step 1: the member's version after each edit, for the next chat
   // message. A ref holds the callback, so a new callback runs no report.
   const report = useRef(onDraftChange);
@@ -267,13 +269,6 @@ export default function NewMailCardForm({
         },
       })
     : null;
-  // The box is as tall as its text, so no line hides under an inner scroll.
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + 2}px`;
-  }, [body]);
   const shown = recipientsFor(form, true);
   const picked = tickedFor(form, true, ticks);
   const ticked = new Set(ticks.reply_all);
@@ -368,15 +363,13 @@ export default function NewMailCardForm({
       </label>
 
       {form.note && <p className="text-[11px] text-muted-foreground">{form.note}</p>}
-      <Textarea
-        ref={box}
-        aria-label="Email text"
-        rows={Math.max(4, lines)}
+      <MailBodyField
+        label="Email text"
         value={body}
         maxLength={newMailMaxBody(form)}
-        onChange={(e) => setBody(e.target.value)}
+        onChange={setBody}
         disabled={disabled}
-        className="w-full resize-none overflow-hidden text-xs"
+        held={sendsTextOnly(form, MAX_REPLY_BODY)}
       />
       <p className="text-[10px] text-muted-foreground" data-reply-lines="">
         {lines === 1 ? "1 line" : `${lines} lines`}. The whole text shows above.

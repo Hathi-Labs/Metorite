@@ -265,7 +265,7 @@ cannot hold a secret. To add a profile for your feature, copy `studio.env`.
 
 | What you see | What to do |
 |---|---|
-| `--model needs your key file` | Make `~/.metorite/secrets/llm.env` (§1.3) |
+| `--model needs your key file` | Copy `scripts/dev_up/llm.env.example` to `~/.metorite/secrets/llm.env` (§1.3) |
 | `the model router did not answer` | Read `bash scripts/dev_up.sh --logs model`. The first start installs LiteLLM, and a slow network can take minutes |
 | Mira fails with HTTP 400 and "thought_signature" | The patch did not apply. The model log names its result: `the Gemini 4 patch: ...` |
 | Mira fails with an auth error | Your key is wrong or has no quota. Change the file, then `bash scripts/dev_up.sh --restart model` |
@@ -277,3 +277,88 @@ cannot hold a secret. To add a profile for your feature, copy `studio.env`.
 
 To stop: `bash scripts/dev_up.sh --stop`. To remove the stack and its data:
 `bash scripts/dev_up.sh --down`. Do this before you remove the worktree.
+
+---
+
+## 6. The local database
+
+You get one database: the **local seeded database** of your stack. It holds two
+made-up companies. Production data and production credentials are **not part of
+local development**. You never need them, and you must not copy them here.
+
+| You want to | Run |
+|---|---|
+| Open psql on it | `bash scripts/dev_up.sh --psql` |
+| Run one query | `bash scripts/dev_up.sh --psql -c "select count(*) from pm_tasks"` |
+| List the tables | `bash scripts/dev_up.sh --psql -c "\dt"` |
+| Print its connection string | `bash scripts/dev_up.sh --env` (the `DEV_UP_DB_URL` line) |
+| Seed it again | `bash scripts/dev_up.sh --reset` (a fresh database, the same options) |
+| Remove it | `bash scripts/dev_up.sh --down` |
+
+`--psql` connects as the owner role `acb`. The gateway connects as `acb_app`, so
+row level security applies to the gateway and not to your psql session. Test
+tenant isolation with `bash scripts/dev_up.sh --check`.
+
+---
+
+## 7. Dev container
+
+A dev container gives you the tools of §1.1 in one image. It holds `uv`, Node 22,
+git, `curl`, the `psql` client, the Docker CLI and the Playwright Chromium of
+the proof robot. You install only Docker and an editor. Postgres and Redis do
+not run inside it. They run as sibling containers on the Docker of your
+machine, through the mounted Docker socket.
+
+### 7.1 Start it
+
+1. Install Docker Desktop and VS Code with the Dev Containers extension.
+2. Make your key file on the host (§1.3). The container mounts only that
+   one file, `~/.metorite/secrets/llm.env`, read only. Other files in the
+   folder stay out of the container. The container does not start without it.
+3. Open the repo in VS Code, then run **Dev Containers: Reopen in Container**.
+   Use a plain clone for the container, not a worktree. The `.git` file of a
+   worktree names a host path, and the container cannot read that path.
+4. In the terminal of the container, run:
+
+```bash
+bash scripts/dev_up.sh --model --profile studio
+```
+
+Without VS Code, use the CLI: `npx @devcontainers/cli up --workspace-folder .`
+and then `npx @devcontainers/cli exec --workspace-folder . bash`.
+
+The first start builds the Python environment, so the gateway can take up to
+10 minutes to answer. Later starts take about 1 minute.
+
+**On Windows, start VS Code or the CLI from the Start menu, PowerShell or cmd.
+Do not start it from Git Bash.** The key mount reads `HOME` on Linux and macOS,
+and `USERPROFILE` on Windows. Git Bash sets both, so the paths of the two homes join.
+Then the container does not start, and the error shows a doubled home path.
+
+The container sets these variables. `DEV_UP_IN_CONTAINER=1` copies the schema
+files into the database container with `docker cp`, because a host path is not
+a path inside the container.
+
+`DEV_UP_DB_HOST=host.docker.internal` is the name
+of the host, where the database port is published. `DEV_UP_SLOT=40` fixes the
+ports: the app on 3440, the gateway on 8440 and the model on 8490. The file
+`.devcontainer/devcontainer.json` forwards those three ports to your browser.
+Open `http://localhost:3440`. VS Code forwards the ports. The `devcontainer` CLI does not, so use VS Code for the browser steps.
+
+### 7.2 The fast path on Windows and macOS
+
+A bind mount of a Windows or macOS folder is slow, and `next dev` watches many
+files. Use the volume clone instead. Run **Dev Containers: Clone Repository in
+Container Volume**, and give the repo URL. The repo then lives on the Linux
+side, and file watching is fast. A volume clone also keeps the Linux
+`node_modules` apart from any Windows `node_modules`.
+
+⚠️ Use the host or the container for one checkout, and not both. The folder
+`.dev_up` holds the state of the stack, and `node_modules` holds binaries for one
+system.
+
+### 7.3 What does not work
+
+The container needs the Docker socket. On Linux, the socket must be readable by
+the user of the container, which is `root` here. A rootless Docker has another
+socket path, so edit `mounts` in `devcontainer.json`.

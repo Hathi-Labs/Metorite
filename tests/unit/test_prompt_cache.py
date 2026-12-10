@@ -172,6 +172,63 @@ def test_anthropic_bare_tool_shape_marked_top_level() -> None:
     assert out_tools[-1]["cache_control"] == {"type": "ephemeral"}
 
 
+# ── Anthropic: the last message (task 4962) ─────────────────────────────────
+
+
+def _tool_turn() -> list[dict]:
+    """One turn after its first step: a call, and the result of it."""
+    call = {"id": "c1", "type": "function", "function": {"name": "tool_0", "arguments": "{}"}}
+    return [
+        _sys_with_break(),
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "the result"},
+    ]
+
+
+def test_anthropic_marks_the_last_message_so_the_next_step_reads_it() -> None:
+    """A tool loop sends its growing messages on each step. The mark on the last
+    one writes them to the cache, and the next step reads them. Where each kind
+    of message holds the mark is fenced in test_customer_console_prompt_cache.py,
+    which pins this rule equal to the Router's."""
+    messages = _tool_turn()
+    msgs, tools, _e = apply_prompt_caching(
+        model="anthropic/claude-sonnet-4-5", messages=messages, tools=_tools(),
+    )
+    # The text stays the same string, so the next step sends the same bytes.
+    assert msgs[-1] == {**messages[-1], "cache_control": {"type": "ephemeral"}}
+    assert msgs[1:-1] == messages[1:-1]
+    # tools + system + last message. Anthropic refuses more than four.
+    assert str([msgs, tools]).count("cache_control") == 3
+    assert messages == _tool_turn()  # the input does not change
+
+
+def test_no_mark_on_the_last_message_with_no_tools() -> None:
+    """A call with no tools has no later step, so nothing reads that cache write."""
+    for tools in (None, []):
+        msgs, _t, _e = apply_prompt_caching(
+            model="anthropic/claude-sonnet-4-5", messages=_tool_turn(), tools=tools,
+        )
+        assert msgs[1:] == _tool_turn()[1:]
+        assert msgs[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_no_mark_on_the_last_message_for_another_vendor() -> None:
+    for model in ("deepseek/deepseek-chat", "openai/gpt-4o", "openrouter/anthropic/claude-sonnet-4-5"):
+        msgs, tools, _e = apply_prompt_caching(model=model, messages=_tool_turn(), tools=_tools())
+        assert "cache_control" not in str([msgs, tools])
+        assert msgs[-1] == _tool_turn()[-1]
+
+
+def test_a_caller_that_marks_its_own_request_gets_no_mark_on_the_last_message() -> None:
+    messages = _tool_turn()
+    messages[1]["cache_control"] = {"type": "ephemeral"}
+    msgs, _tools_out, _e = apply_prompt_caching(
+        model="anthropic/claude-sonnet-4-5", messages=messages, tools=_tools(),
+    )
+    assert msgs[-1] == _tool_turn()[-1]
+
+
 # ── OpenAI: automatic + routing key ─────────────────────────────────────────
 
 
