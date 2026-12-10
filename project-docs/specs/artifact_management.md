@@ -713,7 +713,7 @@ version stepper and a diff view on the artifact page.
   `chat_keep.clear` removes a disk copy only when the store holds those bytes.
 - **A large chat holds no connection for long.** The sync pool has three. The
   delete reads and hashes the disk with no connection. It stores and registers in
-  batches of 50. The move is a fixed number of statements. No connection waits
+  batches of 50 files or 16 MB. The move is a fixed number of statements. No connection waits
   for the lock.
 - **The kept prefix is `outputs/.kept/`.** No thread slug can be `.kept`. A kept
   file has no disk copy, and the rehydrate makes none. So no container and no

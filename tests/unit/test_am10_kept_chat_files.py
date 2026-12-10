@@ -213,6 +213,25 @@ async def test_the_content_route_is_dark_with_the_flag_off(monkeypatch: pytest.M
         assert off.value.status_code == 404
 
 
+def test_a_batch_is_small_in_files_and_in_bytes() -> None:
+    """A batch is one transaction, and the sync pool has three connections."""
+    from acb_memory import DiskFile
+    from gateway.chat_keep import _BATCH, _BATCH_BYTES, _batches
+
+    def _sized(*sizes: int) -> list[int]:
+        files = [DiskFile("a", f"outputs/{n}", "s", size, lambda: b"")
+                 for n, size in enumerate(sizes)]
+        batches = list(_batches(files))
+        assert [f for b in batches for f in b] == files, "a file is lost or out of order"
+        return [len(b) for b in batches]
+
+    assert _sized() == []
+    assert _sized(*[1] * (2 * _BATCH + 1)) == [_BATCH, _BATCH, 1]
+    big = _BATCH_BYTES // 2 + 1
+    assert _sized(big, big, 1, 1) == [1, 3]
+    assert _sized(3 * _BATCH_BYTES, 1) == [1, 1], "one large file goes alone"
+
+
 def test_the_content_route_needs_the_feature_of_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
     """Through HTTP. The router's own gate stands before the route. A member
     with no ``feature:artifacts`` gets 403 for any id, so it tells nothing."""

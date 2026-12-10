@@ -655,6 +655,7 @@ class DiskFile:
     agent_name: str
     path: str
     sha256: str
+    size: int
     read: Callable[[], bytes | None]
 
 

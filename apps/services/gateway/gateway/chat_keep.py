@@ -59,8 +59,10 @@ __all__ = [
     "ChatFiles", "Found", "clear", "locate", "move", "prepare", "rescue", "scan", "stays",
 ]
 
-#: How many files one short transaction of :func:`prepare` takes.
+#: How many files one short transaction of :func:`prepare` takes, and how many
+#: bytes. One larger file is a batch of its own.
 _BATCH = 50
+_BATCH_BYTES = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -208,8 +210,7 @@ def prepare(
     missing = run(lambda s: unstored(s, files.key, disk))
     if missing is None:
         return False
-    for at in range(0, len(missing), _BATCH):
-        batch = missing[at:at + _BATCH]
+    for batch in _batches(missing):
 
         def _store(s: Any, batch: list = batch) -> bool:
             store_disk_files(s, batch, instance=files.key, session_id=files.session_id)
@@ -225,6 +226,20 @@ def prepare(
     return done is not None
 
 
+def _batches(missing: list[Any]) -> Iterator[list[Any]]:
+    """*missing* in lists of at most :data:`_BATCH` files and :data:`_BATCH_BYTES`."""
+    batch: list[Any] = []
+    size = 0
+    for f in missing:
+        if batch and (len(batch) == _BATCH or size + f.size > _BATCH_BYTES):
+            yield batch
+            batch, size = [], 0
+        batch.append(f)
+        size += f.size
+    if batch:
+        yield batch
+
+
 def _scope(files: ChatFiles, paths: tuple[tuple[str, str], ...]) -> Any:
     from acb_memory import KeepScope
 
@@ -238,7 +253,7 @@ def _disk_file(found: Found) -> Any:
     from gateway.routes.workspace import _MAX_FILE_BYTES
 
     return DiskFile(
-        found.agent, found.rel, str(found.sha),
+        found.agent, found.rel, str(found.sha), found.size,
         partial(safe_open.read_bytes, found.ws, found.rel, limit=_MAX_FILE_BYTES),
     )
 

@@ -37,7 +37,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - A session of a shared agent sees only its own `outputs/<thread slug>/` and `inputs/<thread slug>/`. `agent_paths.is_other_thread_rel` is the one rule. A loose file opens only for the session that began it.
    - `_tenant_history` takes the store key from the path and the caller's tenant, never from the `.cc-instance` marker.
    - A chat delete purges the chat's files BEFORE it deletes the row. A failed purge answers 503 and keeps the chat.
-   - **The keep (WS-60 AM-10, `artifact_management.md` §11).** With `ARTIFACT_REGISTRY_ENABLED` on, the delete keeps the files. `chat._delete_and_keep` moves them to `outputs/.kept/<uuid>/` in the store and deletes the chat row in ONE transaction, under the lock of the chat id. `chat_keep.py` holds the three steps.
+   - **The keep (WS-60 AM-10, `artifact_management.md` §11).** With `ARTIFACT_REGISTRY_ENABLED` on, the delete keeps the files. `chat._delete_and_keep` moves them to `outputs/.kept/<uuid>/` in the store and deletes the chat row in ONE transaction, under the lock of the chat id. `chat_keep.py` holds the steps.
      - ⚠️ The store goes before the disk. `chat_keep.clear` removes a disk file only when the store holds its bytes. Do not remove a thread folder any other way on that path.
      - ⚠️ The sync pool has three connections for every company. Hash and read with none, and add no statement for each file to `chat_keep.move`. `chat._in_chat_lock` tries the lock and never waits for it.
      - `chat_keep.stays` is the ONE rule of what a delete keeps. The list gives it on each row (`stays`), and the dialog counts by it.
