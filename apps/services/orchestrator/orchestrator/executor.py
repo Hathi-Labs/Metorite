@@ -10647,6 +10647,8 @@ async def run_agent_stream(
                                 "executor.copilot_maf_stream_error",
                                 agent=agent_name,
                             )
+                            for _ev in await _answer_cap_end(_exc, _RunSteps()):
+                                yield _sse(_ev)
                             yield _sse(run_error_event(
                                 _exc, run_id=run_id, where="copilot_maf_stream",
                             ))

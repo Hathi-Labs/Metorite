@@ -91,6 +91,17 @@ describe("the reply stays, and Continue goes on from it", () => {
     expect(card.content).toContain("\"answer_cap\"");
   });
 
+  // Mutation: keep a reply that holds nothing, and this fails.
+  it("takes away a reply that holds nothing", () => {
+    thread("cap-empty");
+    setSessionState("cap-empty", (prev) => ({
+      ...prev,
+      messages: prev.messages.map((m) => (m.id === "a1" ? { ...m, content: "", toolEvents: [] } : m)),
+    }));
+    fail("cap-empty", "answer_cap");
+    expect(getSessionState("cap-empty").messages.map((m) => m.role)).toEqual(["user", "system"]);
+  });
+
   it("every other failure still takes the reply away", () => {
     thread("cap-other");
     fail("cap-other", "credit_cap");

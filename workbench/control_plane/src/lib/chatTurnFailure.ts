@@ -119,10 +119,14 @@ export function settleFailedTurn(t: FailedTurn): "recovered" | "capped" | "error
   }
   const cardId = SAVED_FAILURE_CODES.has(view.code) ? t.assistantId : nanoid();
   // RUN-CEIL-1 (task 4718): an answer that used its credits keeps its reply,
-  // which the server saved too. Every other failure takes the reply away.
+  // which the server saved too. Every other failure takes the reply away, and
+  // so does a reply that holds nothing: no empty bubble stays.
   const settled = (m: ChatMessage): ChatMessage[] => {
     if (m.id !== t.assistantId) return [m];
-    return view.code === "answer_cap" ? [applyStreamEvent(m, { type: "done" }, { foldedAnswerIdx: -1 })] : [];
+    const holds = m.content.trim() !== "" || (m.toolEvents?.length ?? 0) > 0;
+    return view.code === "answer_cap" && holds
+      ? [applyStreamEvent(m, { type: "done" }, { foldedAnswerIdx: -1 })]
+      : [];
   };
   setSessionState(t.threadId, (prev) => ({
     ...prev,
