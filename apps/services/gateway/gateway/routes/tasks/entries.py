@@ -248,6 +248,10 @@ class EntryModel(BaseModel):
     invite_error: str | None = None
     #: MEET-1. ``meet``, ``teams`` or ``link`` on my own meeting, else NULL.
     call: str | None = None
+    #: MEET-3. On my own meeting only: the guest addresses, and the address of
+    #: the account that sends it. The window of a change shows both.
+    guests: list[str] | None = None
+    send_from: str | None = None
 
 
 def _answer_place(data: dict[str, Any]) -> str | None:
@@ -282,7 +286,7 @@ def _wire(value: Any) -> Any:
     return value
 
 
-_MEETING_FIELDS = ("invite_state", "invite_error", "call")
+_MEETING_FIELDS = ("invite_state", "invite_error", "call", "guests", "send_from")
 
 
 def _out(row: Any, me: str) -> dict[str, Any]:
@@ -297,6 +301,8 @@ def _out(row: Any, me: str) -> dict[str, Any]:
         data["invite_state"] = getattr(row, "provider_sync_state", None)
         data["invite_error"] = getattr(row, "provider_sync_error", None)
         data["call"] = getattr(row, "call_kind", None)
+        data["guests"] = list(getattr(row, "guest_emails", None) or [])
+        data["send_from"] = getattr(row, "send_from", None)
     return EntryModel(**data).model_dump()
 
 
@@ -524,11 +530,23 @@ def _visible_ids(conditions: tuple[str, ...]) -> str:
     return " UNION ".join(parts)
 
 
+#: MEET-3. Only on my own meeting: its guests and the account that sends it.
+_MY_MEETING = "e.push_connection_id IS NOT NULL AND e.owner_email = :me"
+_MEETING_FACTS = (
+    f"CASE WHEN {_MY_MEETING} THEN (SELECT array_agg(g.email ORDER BY g.created_at, g.id) "
+    "FROM calendar_entry_attendees g WHERE g.organization_id = e.organization_id "
+    "AND g.entry_id = e.id AND g.role = 'attendee' AND g.member_email IS NULL "
+    "AND g.email IS NOT NULL) END AS guest_emails, "
+    f"CASE WHEN {_MY_MEETING} THEN (SELECT c.provider_meta->>'account_email' "
+    "FROM integration_connections c WHERE c.organization_id = e.organization_id "
+    "AND c.id = e.push_connection_id) END AS send_from")
+
+
 def _select_sql(conditions: tuple[str, ...]) -> str:
     """The entries of :func:`_visible_ids`, each with MY attendee row."""
     return (
         "SELECT e.*, a.role AS my_role, a.rsvp AS my_rsvp, "
-        "a.lead_minutes AS my_lead_minutes "
+        f"a.lead_minutes AS my_lead_minutes, {_MEETING_FACTS} "
         f"FROM ({_visible_ids(conditions)}) v "
         "JOIN calendar_entries e ON e.id = v.id "
         "LEFT JOIN calendar_entry_attendees a "

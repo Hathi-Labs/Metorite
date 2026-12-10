@@ -317,3 +317,22 @@ describe("the keyboard alone makes a meeting", () => {
     expect(src).not.toMatch(/type="submit"[^>]*onClick/);
   });
 });
+
+describe("the change of a sent meeting (MEET-3)", () => {
+  const edit = { sendFrom: "Sent from me@gmail.com", call: "Call: Google Meet", label: "Send update to 3 people" };
+
+  it("shows the account and the call as plain text, with no choice of either", () => {
+    const html = draw({ edit, form: form({ guestsText: "ada@x.com, bo@x.com" }) });
+    expect(html).toContain("Sent from me@gmail.com");
+    expect(html).toContain("Call: Google Meet");
+    expect(html).not.toContain('role="radiogroup"');
+    expect(html).not.toContain("Send from</span>");
+  });
+
+  it("says who gets the update on the button, and Close in place of Cancel", () => {
+    const html = draw({ edit, accounts: [G, O], form: form({ guestsText: "ada@x.com" }) });
+    expect(html).toContain("Send update to 3 people");
+    expect(html).toContain(">Close<");
+    expect(html).not.toContain("Send invite to");
+  });
+});

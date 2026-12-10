@@ -13,11 +13,17 @@
  *
  * Keyboard: the form is one `<form>` of native fields. Tab walks it in the order above, and
  * Enter in a field presses the button. The cursor starts in Title.
+ *
+ * **Change (MEET-3, §8.5 rule 21).** With `edit`, the window opens with the values of a sent
+ * meeting. The account and the call show as plain text, because a change cannot move them. The
+ * button says "Send update to 3 people", and a confirm asks "Tell 3 people about the change?"
+ * with "Send update" and "Keep as it was" before anything goes.
  */
 import { useCallback, useId, useMemo, useRef, useState } from "react";
 
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
 import Input, { Textarea } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
@@ -50,6 +56,16 @@ import {
   type SendAccount,
 } from "../lib/newEvent";
 import type { Provider } from "../lib/calendarIds";
+import {
+  callLine,
+  changeConfirm,
+  formFromView,
+  patchOf,
+  peopleToTell,
+  sendFromLine,
+  updateLabel,
+  type MeetingPatch,
+} from "../lib/meetingChange";
 
 /** What the window shows for the guest part. */
 export type MeetingMode = "off" | "loading" | "unknown" | "no_account" | "permission" | "reconnect" | "ready";
@@ -116,6 +132,8 @@ export interface NewEventViewProps {
   /** Read `send-options` again, after a failed read. */
   onRetryOptions?: () => void;
   titleRef?: React.Ref<HTMLInputElement>;
+  /** MEET-3: a change of a sent meeting. The account and the call show as plain text. */
+  edit?: { sendFrom: string; call: string; label: string } | null;
 }
 
 const LABEL = "text-xs font-medium text-foreground";
@@ -127,7 +145,7 @@ export function NewEventView(p: NewEventViewProps) {
   const guests = useMemo(() => parseGuests(form.guestsText), [form.guestsText]);
   const call = effectiveCall(form, p.provider, p.options);
   const callList = callOptions(p.provider, p.options);
-  const label = submitLabel(mode === "ready" ? guests.guests.length : 0);
+  const label = p.edit ? p.edit.label : submitLabel(mode === "ready" ? guests.guests.length : 0);
   const connectTarget = p.provider ?? p.connectable[0] ?? null;
   return (
     <form
@@ -262,6 +280,12 @@ export function NewEventView(p: NewEventViewProps) {
             )}
           </div>
 
+          {p.edit ? (
+            <div className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+              <p>{p.edit.sendFrom}</p>
+              <p>{p.edit.call}</p>
+            </div>
+          ) : (
           <div className="flex flex-col gap-1">
             <span id={`${ids}-call`} className={LABEL}>
               Call
@@ -317,8 +341,21 @@ export function NewEventView(p: NewEventViewProps) {
               </p>
             )}
           </div>
+          )}
 
-          {p.accounts.length >= 2 && (
+          {p.edit && call === "link" && (
+            <Input
+              inputSize="sm"
+              type="url"
+              value={form.link}
+              onChange={(e) => p.onChange({ link: e.target.value })}
+              aria-label="Link of your call"
+              placeholder="https://"
+              aria-invalid={errors.link ? true : undefined}
+            />
+          )}
+
+          {!p.edit && p.accounts.length >= 2 && (
             <div className="flex flex-col gap-1">
               <span id={`${ids}-from`} className={LABEL}>
                 Send from
@@ -416,7 +453,7 @@ export function NewEventView(p: NewEventViewProps) {
 
       <div className="flex justify-end gap-2 pt-1">
         <Button type="button" variant="secondary" size="sm" onClick={p.onClose}>
-          Cancel
+          {p.edit ? "Close" : "Cancel"}
         </Button>
         <Button type="submit" variant="primary" size="sm" disabled={mode === "loading"}>
           {label}
@@ -436,13 +473,21 @@ export interface NewEventModalProps {
   /** The window closed with a save. The parent draws the event and sends it. */
   onSave: (body: MeetingBody) => void;
   onClose: () => void;
+  /** MEET-3: change this sent meeting. `at` is then ignored. */
+  edit?: ExternalView | null;
+  /** MEET-3: the member pressed "Send update" in the confirm. */
+  onUpdate?: (view: ExternalView, patch: MeetingPatch) => void;
 }
 
-export function NewEventModal({ zone, at, busy, onSave, onClose }: NewEventModalProps) {
+export function NewEventModal({ zone, at, busy, onSave, onClose, edit = null, onUpdate }: NewEventModalProps) {
   const connections = useCalendarConnections();
   const list = connections.data;
-  const accounts = useMemo(() => sendAccounts(list), [list]);
-  const [form, setForm] = useState<EventForm>(() => initialForm(at, zone, null));
+  const allAccounts = useMemo(() => sendAccounts(list), [list]);
+  // A change keeps its account: the window reads no account and no send options.
+  const accounts = edit ? [] : allAccounts;
+  const [before] = useState<EventForm | null>(() => (edit ? formFromView(edit, zone) : null));
+  const [form, setForm] = useState<EventForm>(() => before ?? initialForm(at, zone, null));
+  const [confirm, setConfirm] = useState<MeetingPatch | null>(null);
   // The account: the member's pick, else the last one used, else the first.
   const accountId = form.accountId && accounts.some((a) => a.id === form.accountId)
     ? form.accountId
@@ -452,7 +497,7 @@ export function NewEventModal({ zone, at, busy, onSave, onClose }: NewEventModal
     account ? `calendar:send-options:${account.id}` : null,
     () => getSendOptions(account?.id ?? ""),
   );
-  const mode = meetingMode(list, accounts, account ? sendOptions.data : null, !!sendOptions.error);
+  const mode = edit ? "ready" : meetingMode(list, accounts, account ? sendOptions.data : null, !!sendOptions.error);
   const options = sendOptions.data ?? null;
   const provider = account?.provider ?? null;
   const live: EventForm = { ...form, accountId };
@@ -478,12 +523,45 @@ export function NewEventModal({ zone, at, busy, onSave, onClose }: NewEventModal
       if (check.errors.title) titleRef.current?.focus();
       return;
     }
+    if (edit && before) {
+      // Rule 21: nothing goes before the confirm. No change closes the window.
+      const patch = patchOf(before, live, zone);
+      if (!patch) onClose();
+      else setConfirm(patch);
+      return;
+    }
     if (check.body.connection_id) rememberSendFrom(check.body.connection_id);
     onSave(check.body);
   };
 
+  if (edit && confirm) {
+    const words = changeConfirm(edit, confirm);
+    return (
+      <ConfirmDialog
+        open
+        title={words.title}
+        subject={words.subject}
+        body={words.body}
+        confirmLabel={words.confirmLabel}
+        cancelLabel={words.cancelLabel}
+        icon="Send"
+        confirmVariant="primary"
+        onConfirm={() => onUpdate?.(edit, confirm)}
+        onCancel={onClose}
+      />
+    );
+  }
+
+  const editFacts = edit
+    ? {
+        sendFrom: sendFromLine(edit),
+        call: callLine(edit),
+        label: updateLabel(peopleToTell(edit.meeting?.guests ?? [], parseGuests(live.guestsText).guests.map((g) => g.email))),
+      }
+    : null;
+
   return (
-    <Modal open onClose={onClose} size="md" icon="CalendarPlus" title="New event" initialFocus={titleRef}>
+    <Modal open onClose={onClose} size="md" icon={edit ? "CalendarClock" : "CalendarPlus"} title={edit ? "Change meeting" : "New event"} initialFocus={titleRef}>
       <NewEventView
         form={live}
         zone={zone}
@@ -505,6 +583,7 @@ export function NewEventModal({ zone, at, busy, onSave, onClose }: NewEventModal
         onClose={onClose}
         onRetryOptions={sendOptions.refresh}
         titleRef={titleRef}
+        edit={editFacts}
       />
     </Modal>
   );

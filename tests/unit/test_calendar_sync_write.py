@@ -714,6 +714,9 @@ async def test_r8_one_change_sends_one_update(on, monkeypatch) -> None:
         "guests": [{"email": "guest.one@example.com"}, {"email": "guest.three@example.com"}]})
     assert done.status_code == 200, done.text
     assert (done.json()["invite_state"], done.json()["title"]) == ("sent", "Plan review, moved")
+    # The window of a change reads the guests and the account of MY meeting.
+    assert done.json()["guests"] == ["guest.one@example.com", "guest.three@example.com"]
+    assert done.json()["send_from"] == ANA
     (url, sent, headers), = fake.requests("PATCH")
     assert url.startswith(f"{google.API}/calendars/primary/events/{event_id}?")
     assert "sendUpdates=all" in url and headers["If-Match"] == before.etag

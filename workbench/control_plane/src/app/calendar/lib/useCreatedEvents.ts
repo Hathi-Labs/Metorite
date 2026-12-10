@@ -8,11 +8,16 @@
  * keeps the event: the row comes back as `failed`, and "Try again" calls the route made for it.
  * No call repeats a create. The read of the grid (`refresh`) brings the stored row, and the
  * local copy leaves when the read holds the same state.
+ *
+ * MEET-3: `change` and `cancel` draw the meeting as pending at once, then send ONE request. A
+ * cancel that went hides the row until the read no longer holds it. `preview` draws a dragged
+ * meeting at its new time while the confirm waits, and `unpreview` puts it back.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { readExternal, type ExternalView } from "./externalEntries";
-import { createEntry, sendAgain, type MeetingBody } from "./meetingSend";
+import { movedView, type MeetingPatch } from "./meetingChange";
+import { cancelEntry, createEntry, inviteErrorLine, sendAgain, updateEntry, type MeetingBody } from "./meetingSend";
 
 const LOCAL = "local-";
 /** Matches meetings.STALE_PENDING_MINUTES on the server (2 minutes). */
@@ -61,6 +66,26 @@ export function mergeCreated(
   return [...server.filter((s) => !ids.has(s.id)), ...extra].sort(
     (a, b) => Number(b.allDay) - Number(a.allDay) || a.startDate.localeCompare(b.startDate) || a.startMs - b.startMs,
   );
+}
+
+/** The view of a meeting while its change goes: the new values, pending. */
+export function changingView(current: ExternalView, patch: MeetingPatch): ExternalView {
+  const moved = movedView(current, patch);
+  const meeting = current.meeting
+    ? {
+        ...current.meeting,
+        state: "pending" as const,
+        error: null,
+        guests: patch.guests ? patch.guests.map((g) => g.email) : current.meeting.guests,
+      }
+    : current.meeting;
+  return {
+    ...moved,
+    title: patch.title ?? current.title,
+    location: patch.location === undefined ? current.location : patch.location,
+    pending: true,
+    meeting,
+  };
 }
 
 /** The pending rows seen for 2 minutes or more, not counting a row that is being tried again. */
@@ -195,11 +220,83 @@ export function useCreatedEvents(server: ExternalView[], refresh: () => void, sa
     [put, drop, mark, say, refresh],
   );
 
+  // A meeting whose cancel went: hidden until the read no longer holds it.
+  const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    setGone((g) => {
+      const keep = [...g].filter((id) => server.some((s) => s.id === id));
+      return keep.length === g.size ? g : new Set(keep);
+    });
+  }, [server]);
+
+  const send = useCallback(
+    async (id: string, shown: ExternalView, call: () => ReturnType<typeof updateEntry>, done: string) => {
+      if (busy.current.has(id)) return;
+      busy.current.add(id);
+      mark(id, true);
+      put(shown);
+      const out = await call();
+      busy.current.delete(id);
+      if (out.kind === "error") {
+        mark(id, false);
+        say("error", out.message);
+        drop(id);
+        refresh();
+        return;
+      }
+      const view = out.entry ? readExternal(out.entry) : null;
+      if (view) put(view);
+      else {
+        mark(id, false);
+        drop(id);
+        setGone((g) => new Set([...g, id]));
+      }
+      if (view?.meeting?.state === "failed") say("error", inviteErrorLine(view.meeting.error));
+      else say("success", view?.meeting?.state === "pending" ? "The change is on its way" : done);
+      refresh();
+    },
+    [put, drop, mark, say, refresh],
+  );
+
+  /** One change of a sent meeting (rule 14). The caller asked the confirm first. */
+  const change = useCallback(
+    (current: ExternalView, patch: MeetingPatch) =>
+      send(current.id, changingView(current, patch), () => updateEntry(current.id, patch), "Update sent"),
+    [send],
+  );
+
+  /** The cancel of a sent meeting (rule 18). The caller asked the confirm first. */
+  const cancel = useCallback(
+    (current: ExternalView) =>
+      send(
+        current.id,
+        { ...current, cancelled: true, pending: true, meeting: current.meeting ? { ...current.meeting, state: "pending", error: null } : current.meeting },
+        () => cancelEntry(current.id),
+        "Meeting cancelled",
+      ),
+    [send],
+  );
+
+  /** A dragged meeting at its new time, while the confirm waits. */
+  const [moved, setMoved] = useState<Readonly<Record<string, ExternalView>>>({});
+  const preview = useCallback((view: ExternalView) => setMoved((m) => ({ ...m, [view.id]: view })), []);
+  const unpreview = useCallback(
+    (id: string) =>
+      setMoved((m) => {
+        if (!(id in m)) return m;
+        const { [id]: _back, ...rest } = m;
+        return rest;
+      }),
+    [],
+  );
+
   const views = useMemo(() => {
-    const merged = mergeCreated(server, local, inFlight);
+    const merged = mergeCreated(server, local, inFlight)
+      .filter((v) => !gone.has(v.id))
+      .map((v) => moved[v.id] ?? v);
     if (!stuckKey) return merged;
     const ids = new Set(stuckKey.split(","));
     return merged.map((v) => (ids.has(v.id) && v.meeting ? { ...v, meeting: { ...v.meeting, stuck: true } } : v));
-  }, [server, local, inFlight, stuckKey]);
-  return { views, create, retry };
+  }, [server, local, inFlight, stuckKey, gone, moved]);
+  return { views, create, retry, change, cancel, preview, unpreview };
 }

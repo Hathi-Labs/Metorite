@@ -36,7 +36,7 @@ describe("the drawn event", () => {
   it("shows at once, as sending", () => {
     const v = draftView("local-1", body);
     expect(v).toMatchObject({ id: "local-1", source: "metorite", title: "Plan", pending: true });
-    expect(v?.meeting).toEqual({ state: "pending", error: null, call: "meet" });
+    expect(v?.meeting).toEqual({ state: "pending", error: null, call: "meet", guests: [], sendFrom: null });
   });
 
   it("is a plain event when no account is named", () => {

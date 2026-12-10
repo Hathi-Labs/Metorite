@@ -6,6 +6,9 @@
  * to it. With `CALENDAR_RSVP_ORGS` on, an Outlook meeting also takes my answer
  * (CE-19), and a Google meeting names where to answer it. A mailed invite takes my
  * answer as one reply mail, after a confirm that names the address (CE-19b).
+ *
+ * MEET-3: my own meeting that Metorite sent offers Change and Cancel meeting. The cancel asks a
+ * confirm that names who gets mail ("Cancel and tell 3 people") before anything goes.
  */
 import { useState } from "react";
 
@@ -15,6 +18,7 @@ import Modal from "@/components/ui/Modal";
 
 import { ANSWERS, answerMeeting, replyToInvite, type Answer } from "../lib/answerMeeting";
 import { sheetFacts, type ExternalView, type SheetFacts } from "../lib/externalEntries";
+import { canCancel, canChange, cancelConfirm } from "../lib/meetingChange";
 import { AnswerButtons } from "./AnswerButtons";
 import { MeetingActions } from "./MeetingActions";
 
@@ -80,8 +84,14 @@ export function ExternalSheet({
   onAnswered,
   onCopy,
   onRetry,
+  onChange,
+  onCancelMeeting,
 }: {
   entry: ExternalView;
+  /** MEET-3: open the change window of my sent meeting. */
+  onChange?: (view: ExternalView) => void;
+  /** MEET-3: the member confirmed the cancel. */
+  onCancelMeeting?: (view: ExternalView) => void;
   /** The call link of a meeting that Metorite sent (MEET-2). */
   onCopy?: (url: string) => void;
   onRetry?: (id: string) => void;
@@ -97,6 +107,7 @@ export function ExternalSheet({
   /** The answer that waits for a confirm. */
   const [confirming, setConfirming] = useState<Answer | null>(null);
   const current = sent?.id === entry.id ? sent.answer : entry.myAnswer;
+  const [cancelling, setCancelling] = useState(false);
 
   async function send(answer: Answer) {
     setBusy(true);
@@ -110,6 +121,27 @@ export function ExternalSheet({
     else setError(out.message);
     // Also after a failure: the answer may have gone, and a read shows the truth.
     onAnswered?.();
+  }
+
+  if (cancelling && onCancelMeeting) {
+    const words = cancelConfirm(entry);
+    return (
+      <ConfirmDialog
+        open
+        title={words.title}
+        subject={words.subject}
+        body={words.body}
+        confirmLabel={words.confirmLabel}
+        cancelLabel={words.cancelLabel}
+        confirmVariant="destructive"
+        defaultFocus="cancel"
+        onConfirm={() => {
+          setCancelling(false);
+          onCancelMeeting(entry);
+        }}
+        onCancel={() => setCancelling(false)}
+      />
+    );
   }
 
   if (confirming) {
@@ -148,6 +180,20 @@ export function ExternalSheet({
       {entry.meeting && (
         <div className="px-3 pb-3">
           <MeetingActions view={entry} showJoin={false} onCopy={(u) => onCopy?.(u)} onRetry={(id) => onRetry?.(id)} />
+          {((onChange && canChange(entry)) || (onCancelMeeting && canCancel(entry))) && (
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              {onCancelMeeting && canCancel(entry) && (
+                <Button variant="secondary" size="sm" onClick={() => setCancelling(true)}>
+                  Cancel meeting
+                </Button>
+              )}
+              {onChange && canChange(entry) && (
+                <Button variant="primary" size="sm" onClick={() => onChange(entry)}>
+                  Change
+                </Button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </Modal>

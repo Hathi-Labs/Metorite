@@ -77,7 +77,14 @@ const ERROR_LINES: Record<string, string> = {
   deleted_at_provider: "This event was deleted in your calendar.",
   server_error: "Your calendar had a problem. Try again in a minute.",
   not_configured: "Sending invites is not set up for this account type yet.",
+  // MEET-3 (§8.5 rule 16).
+  changed_at_provider: "This meeting changed in your calendar. We kept that change.",
+  conflict: "This meeting changed in your calendar while we sent. Try again.",
 };
+
+export const CANCELLING_LINE = "Sending the cancel…";
+export const CANCEL_FAILED_LINE = "The cancel did not go. Try again.";
+export const CANCELLED_LINE = "Cancelled";
 
 export function inviteErrorLine(code: string | null | undefined): string {
   if (code && Object.hasOwn(ERROR_LINES, code)) return ERROR_LINES[code];
@@ -90,7 +97,10 @@ export function retryNeedsAction(code: string | null | undefined): "connect" | n
 }
 
 /** The line under a meeting on the grid and in its sheet. */
-export function inviteStateLine(state: InviteState, error: string | null, stuck = false): string {
+export function inviteStateLine(state: InviteState, error: string | null, stuck = false, cancelled = false): string {
+  if (cancelled && state === "pending") return CANCELLING_LINE;
+  if (cancelled && state === "failed") return CANCEL_FAILED_LINE;
+  if (cancelled) return CANCELLED_LINE;
   if (state === "sent") return SENT_LINE;
   if (state === "failed") return inviteErrorLine(error);
   return stuck ? SENDING_STUCK_LINE : SENDING_LINE;
@@ -163,5 +173,60 @@ export async function sendAgain(id: string, fetchImpl: typeof fetch = fetch): Pr
     return { kind: "error", message: "The invites did not go. Try again in a minute." };
   } catch {
     return { kind: "error", message: OFFLINE_LINE };
+  }
+}
+
+// ── A change or a cancel (MEET-3, §8.5 rules 13 to 19) ──────────────────────
+
+export type ChangeOutcome =
+  | { kind: "ok"; entry: Record<string, unknown> | null }
+  | { kind: "error"; message: string };
+
+export const CHANGE_UNKNOWN_LINE = "We cannot tell if the change went. Read the meeting before you try again.";
+
+async function changeError(res: Response): Promise<string> {
+  if (res.status === 409) {
+    const detail = await detailOf(res);
+    return detail || "This meeting cannot change now.";
+  }
+  if (res.status === 404) return "This meeting is not here any more.";
+  if (res.status === 403) return "This session cannot change a meeting. Press it in the app yourself.";
+  if (res.status === 422) return (await detailOf(res)) || "The change was not saved. Check it and try again.";
+  return CHANGE_UNKNOWN_LINE;
+}
+
+/** `PATCH /tasks/calendar/entries/{id}`: one change, never sent twice by this file. */
+export async function updateEntry(id: string, patch: object, fetchImpl: typeof fetch = fetch): Promise<ChangeOutcome> {
+  try {
+    const res = await fetchImpl(`/api/tasks/calendar/entries/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      const entry: unknown = await res.json().catch(() => null);
+      return { kind: "ok", entry: isObject(entry) ? entry : null };
+    }
+    return { kind: "error", message: await changeError(res) };
+  } catch {
+    return { kind: "error", message: CHANGE_UNKNOWN_LINE };
+  }
+}
+
+/**
+ * `DELETE /tasks/calendar/entries/{id}`: the cancel. 204 means that the cancel went and the row
+ * is gone. 200 carries the row, cancelled, while the cancel waits or after it failed.
+ */
+export async function cancelEntry(id: string, fetchImpl: typeof fetch = fetch): Promise<ChangeOutcome> {
+  try {
+    const res = await fetchImpl(`/api/tasks/calendar/entries/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (res.status === 204) return { kind: "ok", entry: null };
+    if (res.ok) {
+      const entry: unknown = await res.json().catch(() => null);
+      return { kind: "ok", entry: isObject(entry) ? entry : null };
+    }
+    return { kind: "error", message: await changeError(res) };
+  } catch {
+    return { kind: "error", message: CHANGE_UNKNOWN_LINE };
   }
 }
