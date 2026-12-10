@@ -332,37 +332,31 @@ async def test_r8_the_module_names_its_maker_and_writes_one_history_row(ns, app_
 # ── 2. Two creates at once ──────────────────────────────────────────────────
 
 
-async def test_r8_a_second_create_waits_for_the_first_and_both_stay(ns, app_engine) -> None:
-    """The second create reads the manifest AFTER the first one commits. With no
-    lock it would write a manifest with no first module (M3)."""
-    from acb_common.db import bind_tenant, release_tenant, tenant_session
+async def test_r8_two_creates_that_wait_for_one_row_both_stay(
+        ns, app_engine, monkeypatch) -> None:
+    """Both creates pass the INSERT and then wait for the anchor row. The one
+    that gets it last reads the manifest again, so it keeps the module of the
+    first. With no ``FOR UPDATE`` each one builds its manifest from the read
+    before the wait, and the last one drops the first module (M3)."""
     from gateway.studio import packages_store as store
+
+    # A box under load must not turn the wait into a busy answer.
+    monkeypatch.setattr(store, "ROW_LOCK_WAIT_MS", 15_000)
+
+    async def make(label: str) -> None:
+        await _bound(ns.org_a, lambda db: store.add_org_object(
+            db, "a@crx1a.test", "crm", _entry(label)))
 
     async with tenant_engine_scope(_app_dsn(ns)):
         await _bound(ns.org_a, lambda db: store.ensure_system_package(db, "crm"))
-        held, go = asyncio.Event(), asyncio.Event()
-
-        async def first() -> None:
-            token = bind_tenant(ns.org_a)
-            try:
-                async with tenant_session() as db:
-                    await store.add_org_object(db, "a@crx1a.test", "crm", _entry("First"))
-                    held.set()
-                    await go.wait()
-            finally:
-                release_tenant(token)
-
-        async def second() -> None:
-            await held.wait()
-            await _bound(ns.org_a, lambda db: store.add_org_object(
-                db, "b@crx1a.test", "crm", _entry("Second")))
-
-        one, two = asyncio.create_task(first()), asyncio.create_task(second())
-        await asyncio.wait_for(held.wait(), 20)
-        await asyncio.sleep(0.4)
-        assert not two.done(), "the second create did not wait for the row"
-        go.set()
-        await asyncio.wait_for(asyncio.gather(one, two), 20)
+        with ns.admin_engine.connect() as c, c.begin() as held:
+            c.execute(text("SELECT 1 FROM apps WHERE organization_id = CAST(:o AS uuid) "
+                           "AND owner_email = :w FOR UPDATE"), {"o": ns.org_a, "w": OWNER})
+            tasks = [asyncio.create_task(make(label)) for label in ("First", "Second")]
+            await asyncio.sleep(1.0)
+            assert not any(t.done() for t in tasks), "a create did not wait for the row"
+            held.rollback()
+        await asyncio.wait_for(asyncio.gather(*tasks), 30)
     assert set(await _listed(ns, ns.org_a)) == {"First", "Second"}
     assert len(_object_names(ns, ns.org_a)) == 3
 

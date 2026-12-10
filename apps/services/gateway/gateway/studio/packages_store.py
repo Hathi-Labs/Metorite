@@ -1455,8 +1455,8 @@ async def add_org_object(db: Any, actor: str, package: str,
     new object.
 
     *entry* holds ``label`` and ``fields``, and it may hold ``rules``. Its name
-    is never from the caller: the server makes ``m_<12 hex digits>``. *actor* is the member of the session, and ``created_by`` of the
-    object names the member.
+    is never from the caller: the server makes ``m_<12 hex digits>``. *actor*
+    is the member of the session, and ``created_by`` of the object names it.
 
     **The lock order** is the one of a publish: the ``apps`` row ``FOR
     UPDATE``, then the org lock of the sync. The cap
