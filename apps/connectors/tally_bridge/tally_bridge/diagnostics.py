@@ -204,7 +204,7 @@ class RingHandler(logging.Handler):
             return
         try:
             when = datetime.fromtimestamp(record.created).isoformat(timespec="seconds")
-            self.lines.append(f"{when} {record.levelname} {record.name} {record.getMessage()}")
+            self.lines.append(f"{when} {record.levelname} {record.name} {record.getMessage()[: MAX_INPUT * 2]}")
         except Exception:
             self.handleError(record)
 
@@ -239,6 +239,7 @@ def tail_lines(path: Path, count: int = LOG_LINES) -> list[str]:
         header = _HEADER.match(line)
         if header:
             skip = not _is_allowed_logger(header.group(1))
-        if not skip:
+        # Keep header lines only. A traceback line can hold books text.
+        if header and not skip:
             kept.append(line)
     return kept[-count:]

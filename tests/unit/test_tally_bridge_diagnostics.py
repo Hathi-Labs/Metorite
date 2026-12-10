@@ -617,3 +617,16 @@ def test_an_encoded_company_name_is_hidden():
     assert "Bjain" not in plus
     dbl = diagnostics.redact_line("Company 'Bjain''s Co' x", ["Bjain's Co"])
     assert "Bjain" not in dbl
+
+
+def test_the_tail_keeps_no_traceback_line_of_an_allowed_logger(tmp_path):
+    log = tmp_path / "bridge.log"
+    log.write_text(
+        "2026-12-10 09:00:00,000 ERROR tally_bridge.link a link request failed\n"
+        "Traceback (most recent call last):\n"
+        "ValueError: no ledger named 'Sharma Traders'\n"
+        "2026-12-10 09:00:01,000 WARNING tally_bridge.link next try\n",
+        encoding="utf-8",
+    )
+    got = diagnostics.tail_lines(log, 20)
+    assert len(got) == 2 and all("Sharma" not in x and "Traceback" not in x for x in got)
