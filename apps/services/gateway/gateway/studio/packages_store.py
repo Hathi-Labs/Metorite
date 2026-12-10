@@ -295,6 +295,7 @@ its own. The chat tool of a delete is ``acb_skills.studio_tools``
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import hashlib
 import inspect
@@ -310,7 +311,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.app_manifests import crm_objects
-from acb_common.bounded_diff import Budget, unified_or_plain
+from acb_common.bounded_diff import Budget, TooFar, unified_diff
 from acb_common.brand import branded
 from acb_common.secret_shapes import (
     CODE_KEY_SHAPES,
@@ -3642,6 +3643,8 @@ REVERT_SAME = "The draft already holds that revision. Nothing was written."
 #: The diff text of a diff that is too large to store.
 DIFF_TOO_LARGE = ("The diff is larger than 256 KiB, so it is not stored. Compare the two "
                   "revisions.")
+#: The text of a file whose change has no line diff (task 5988).
+DIFF_FILE_TOO_LARGE = "This change is too large to list here. Compare the two revisions."
 #: The message of a file save (G17b).
 FILES_SAVED_TEXT = "Saved the draft files."
 #: The message of a file save that clears the files (G17b).
@@ -3857,14 +3860,16 @@ def _file_diff(path: str, before: str | None, after: str | None, seq: int,
                budget: Budget | None = None) -> str:
     """The unified diff of one file of the draft (G17b). An added file comes
     from ``/dev/null``, and a removed file goes to it. A change of the line
-    ends only, which the line diff cannot show, gives a short note. With no
-    *budget* left (task 5988) the diff is one plain hunk of every changed line."""
+    ends only, which the line diff cannot show, gives a short note."""
     old = f"revision {seq}/{path}" if before is not None else "/dev/null"
     new = f"revision {seq + 1}/{path}" if after is not None else "/dev/null"
-    out = "\n".join(unified_or_plain(
-        [] if before is None else before.splitlines(),
-        [] if after is None else after.splitlines(),
-        old, new, budget or Budget(), 3))
+    try:
+        out = "\n".join(unified_diff(
+            [] if before is None else before.splitlines(),
+            [] if after is None else after.splitlines(),
+            old, new, budget or Budget(), 3))
+    except TooFar:  # task 5988: no line diff, and the text says so
+        return f"--- {old}\n+++ {new}\n@@ {DIFF_FILE_TOO_LARGE} @@"
     return out or f"--- {old}\n+++ {new}\n@@ The line ends changed. @@"
 
 
@@ -3889,21 +3894,21 @@ def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
 
     seq = before_seq or 0
     parts: list[str] = []
-    budget = Budget()  # task 5988: one ceiling for the manifest and every file
-    head = "\n".join(unified_or_plain(
-        lines(before), lines(after), f"revision {seq}", f"revision {seq + 1}", budget, 3))
+    budget = Budget()  # task 5988: one stop for the manifest and every file
+    try:
+        head = "\n".join(unified_diff(
+            lines(before), lines(after), f"revision {seq}", f"revision {seq + 1}", budget, 3))
+    except TooFar:
+        head = f"--- revision {seq}\n+++ revision {seq + 1}\n@@ {DIFF_FILE_TOO_LARGE} @@"
     if head:
         parts.append(head)
     size = len(head.encode("utf-8", "surrogatepass"))
     old_files, new_files = dict(before_files or {}), dict(after_files or {})
-    changed = [p for p in sorted(old_files.keys() | new_files.keys())
-               if old_files.get(p) != new_files.get(p)]
-    # Task 5988: the smallest file gets the matcher first. The order of the text stays.
-    made = {p: _file_diff(p, old_files.get(p), new_files.get(p), seq, budget)
-            for p in sorted(changed, key=lambda p: len(old_files.get(p) or "")
-                            + len(new_files.get(p) or ""))}
-    for path in changed:
-        part = made[path]
+    for path in sorted(old_files.keys() | new_files.keys()):
+        a, b = old_files.get(path), new_files.get(path)
+        if a == b:
+            continue
+        part = _file_diff(path, a, b, seq, budget)
         size += len(part.encode("utf-8", "surrogatepass")) + 1
         if size > MAX_DIFF_BYTES:
             return DIFF_TOO_LARGE
@@ -3950,7 +3955,10 @@ async def _insert_revision(db: Any, m: str, pid: str, manifest: dict[str, Any], 
                            restores: int | None = None) -> DraftRevision:
     """Append one revision. *before* is the newest revision, or None. *files*
     are the full draft files of the revision (G17b)."""
-    diff = revision_diff(
+    # Task 5988: in a thread, so a slow diff never stops the event loop. The function is
+    # pure: it touches no session and no context variable.
+    diff = await asyncio.to_thread(
+        revision_diff,
         None if before is None else before.manifest, manifest,
         None if before is None else before.seq,
         before_files=None if before is None or before.files is None else before.files.doc,

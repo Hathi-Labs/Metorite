@@ -1784,3 +1784,35 @@ def test_the_one_title_rule_names_the_app_name_and_one_search_box() -> None:
     assert "One search box per view" in one and "filterable" in one
     # Main's rules text stays as it was.
     assert "ONE TITLE" not in tp._STUDIO_CODE_RULES
+
+
+async def test_a_hostile_file_save_does_not_freeze_the_event_loop(gw: Gateway) -> None:
+    """Task 5988: the diff of a save runs in a thread. On main this pair froze the loop
+    for seconds. A task that ticks every 10 ms must never wait more than half a second."""
+    import asyncio
+    import time
+
+    old = []
+    for i in range(628):
+        old += ["x", f"u{i}"]  # alternating with unique lines
+    gw.files["screens/App.tsx"] = "\n".join(old)
+    gaps: list[float] = []
+    stop = False
+
+    async def tick() -> None:
+        last = time.perf_counter()
+        while not stop:
+            await asyncio.sleep(0.01)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    task = asyncio.create_task(tick())
+    await asyncio.sleep(0.05)
+    out = await st.studio_file_save(
+        PID, _sha(gw.files), [_write("screens/App.tsx", "\n".join(["x"] * 199))])
+    stop = True
+    await task
+    assert out["ok"] is True, out
+    print(f"LONGEST GAP {max(gaps):.3f} s")
+    assert max(gaps) < 0.5, max(gaps)

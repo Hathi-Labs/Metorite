@@ -88,7 +88,7 @@ from urllib.parse import quote
 import httpx
 from acb_common import studio_expr, studio_fields, studio_rules
 from acb_common.app_manifests import door_op
-from acb_common.bounded_diff import Budget, PlainDiff, diff_many
+from acb_common.bounded_diff import Budget, TooFar, unified_diff
 from acb_common.card_body import (
     CARD_CLIP,
     CUT_MARK,
@@ -11453,6 +11453,11 @@ def _code_row(sign: str, line: str) -> str:
     return f"  {sign} {_shown('·' * indent + body.lstrip(' '))}"
 
 
+def _too_large(path: str, verb: str) -> str:
+    """The warning of a file whose change has no line diff (task 5988)."""
+    return f"  {path}: this change is too large to list here. Read the file before you {verb}."
+
+
 def _card_code(before: dict[str, str], after: dict[str, str],
                rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
     """The code lines of the card of a save (R1 of the G16a review): for a
@@ -11461,44 +11466,36 @@ def _card_code(before: dict[str, str], after: dict[str, str],
     nothing. At most :data:`MAX_FILE_DIFF_LINES` lines in all, with a last
     line that counts the rest. Each code row follows the row of its path."""
     out: list[tuple[str, str]] = []
-    # Task 5988: one ceiling for the whole card. The smallest file gets the matcher
-    # first. A file with no budget left shows every changed line (a plain hunk).
-    wanted = [(i, row["path"]) for i, row in enumerate(rows, start=1)
-              if row["path"] in after and row["path"] in before and "patch" in row["op"]]
-    shown_diffs = diff_many([(before[p].splitlines(), after[p].splitlines(), "", "")
-                             for _, p in wanted], Budget())
-    patch_diffs = {i: shown_diffs[k] for k, (i, _) in enumerate(wanted)}
     left = MAX_FILE_DIFF_LINES
     rest = 0
-    shown_pairs: dict[int, list[tuple[str, str]]] = {}
-    plain: list[int] = []  # files with so many changes that the rows cannot show them
+    budget = Budget()  # task 5988: one stop for the whole card
+    too_large: list[str] = []
     for i, row in enumerate(rows, start=1):
         path = row["path"]
+        out.append((f"file{i}", _change_line(row)))
         if path not in after:
             continue
         if path in before and "patch" in row["op"]:
-            shown_pairs[i] = [(d[0], d[1:]) for d in patch_diffs[i]
-                              if d.startswith(("-", "+")) and not d.startswith(("---", "+++"))]
-            if isinstance(patch_diffs[i], PlainDiff):
-                plain.append(i)
+            try:
+                pairs = [(d[0], d[1:]) for d in unified_diff(
+                    before[path].splitlines(), after[path].splitlines(), "", "", budget)
+                    if d.startswith(("-", "+")) and not d.startswith(("---", "+++"))]
+            except TooFar:  # no line diff: the card says so, last
+                pairs = []
+                too_large.append(path)
         else:
             lines = after[path].splitlines()
-            shown_pairs[i] = [("+", line) for n, line in enumerate(lines)
-                              if n < MAX_CARD_WRITE_LINES]
+            pairs = [("+", line) for n, line in enumerate(lines) if n < MAX_CARD_WRITE_LINES]
             rest += max(0, len(lines) - MAX_CARD_WRITE_LINES)
-    # The rows go to the other files first. A plain file takes what is left. The names
-    # keep their order on the card.
-    take: dict[int, int] = {}
-    for i in [k for k in shown_pairs if k not in plain] + plain:
-        take[i] = min(left, len(shown_pairs[i]))
-        rest += len(shown_pairs[i]) - take[i]
-        left -= take[i]
-    for i, row in enumerate(rows, start=1):
-        out.append((f"file{i}", _change_line(row)))
-        for j, (sign, line) in enumerate(shown_pairs.get(i, [])[: take.get(i, 0)], start=1):
+        for j, (sign, line) in enumerate(pairs, start=1):
+            if left == 0:
+                rest += len(pairs) - j + 1
+                break
             out.append((f"file{i}_line{j}", _code_row(sign, line)))
+            left -= 1
     if rest:
         out.append(("more", f"  and {rest} more lines that this card does not show"))
+    out.extend((f"toolarge{k}", _too_large(path, "approve")) for k, path in enumerate(too_large))
     return out
 
 
@@ -11507,15 +11504,23 @@ def _file_diff(before: dict[str, str], after: dict[str, str],
     """The diff of the changed files, at most :data:`MAX_FILE_DIFF_LINES`
     lines with the last line that counts the rest. Each line is cut. It never
     holds a whole file of more than the room."""
-    # Task 5988: one ceiling for the whole save, the smallest file first.
-    paths = [row["path"] for row in rows]
-    parts = diff_many(
-        [(before.get(p, "").splitlines(), after.get(p, "").splitlines(), f"a/{p}", f"b/{p}")
-         for p in paths], Budget())
-    # A plain file has too many changes for the rows. It goes last.
-    ordered = [x for x in parts if not isinstance(x, PlainDiff)]
-    ordered += [x for x in parts if isinstance(x, PlainDiff)]
-    lines: list[str] = [d for part in ordered for d in part]
+    lines: list[str] = []
+    budget = Budget()  # task 5988: one stop for the whole save
+    too_large: list[str] = []
+    for row in rows:
+        path = row["path"]
+        try:
+            lines.extend(unified_diff(
+                before.get(path, "").splitlines(), after.get(path, "").splitlines(),
+                f"a/{path}", f"b/{path}", budget))
+        except TooFar:
+            too_large.append(path)
+    shown = _capped_diff(lines)
+    return shown + [_too_large(p, "trust the save").strip() for p in too_large]
+
+
+def _capped_diff(lines: list[str]) -> list[str]:
+    """The lines of a diff, at most :data:`MAX_FILE_DIFF_LINES`, each cut."""
     if len(lines) <= MAX_FILE_DIFF_LINES:
         return [_clip(d, MAX_FILE_DIFF_LINE_CHARS) for d in lines]
     shown: list[str] = []
@@ -11648,7 +11653,8 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
     # fix 1: answer 740aa11c-4fdc-4f5c-a6aa-0ddafbc01494 on task 4901, 2026-12-04 15:43 UTC.
     extra: dict[str, Any] = {}
     if not first:
-        card = [("package", app), *_card_code(draft.files, after, rows)]
+        # Task 5988: the diff runs in a thread, so a slow one never stops the loop.
+        card = [("package", app), *await asyncio.to_thread(_card_code, draft.files, after, rows)]
         context = await _card(_FILES_SAVE_NOTE, card, _FILES_WONT_FIT)
         decision = await _decide(f"Save {_plural(len(rows), 'file change')} in the draft?",
                                  "It changes the code files of the draft. Nothing goes live.",
@@ -11685,7 +11691,7 @@ async def _save_files(pid: str, want: str, changes: list[dict[str, Any]],
     from acb_skills.untrusted import UntrustedFrame
 
     frame = UntrustedFrame.new()
-    diff = _file_diff(draft.files, after, rows)
+    diff = await asyncio.to_thread(_file_diff, draft.files, after, rows)
     return {"ok": True, "errors": [], "package_id": pid,
             "based_on": sha if sha is not None else EMPTY_DRAFT,
             "changed": rows, "diff": frame.wrap("STUDIO FILE DIFF", "\n".join(diff)),
