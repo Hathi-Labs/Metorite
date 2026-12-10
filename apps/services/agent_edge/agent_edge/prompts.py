@@ -370,11 +370,14 @@ STEERS_RULE = (
 #: SW-121e2 (``agent_coordination.md`` §5.13.8, "The gone addressee"). The
 #: gateway sets ``addressee_gone`` on the open question when nobody can answer
 #: it, only with ``AGENT_ANSWER_ADDRESSEE_ORGS`` on. The text reads the key and
-#: holds no copy of the test. Fence: ``test_mcp_edge_prompts.py``
+#: holds no copy of the test. A run takes one open question (``_MOVES``), so
+#: the agent finishes the run and asks on a new run (orchestrator, 2026-12-10). Fence: ``test_mcp_edge_prompts.py``
 #: ``TestTheAnswerRule``.
 GONE_RULE = (
     " When open_question.addressee_gone is true, nobody can answer it."
-    " Ask again with a new for.")
+    " Call finish_agent_run on that run with a short summary. Then call"
+    " ask_on_task on the same task with a new for. A new run carries the new"
+    " question.")
 #: The body is shared with the ``my_work`` description (``tools.SESSION_TEXTS``).
 ANSWER_BODY_ON = (
     " Each row has a field yours. It matters only for a run_answered row."

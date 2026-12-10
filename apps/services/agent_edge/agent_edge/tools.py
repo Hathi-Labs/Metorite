@@ -387,7 +387,8 @@ TEXT_RUN_CONFLICT = (
 #: A 409 of ``ask_on_task`` while a question of the run waits.
 TEXT_QUESTION_WAITS = (
     "A question on this run already waits for an answer. Call get_agent_run"
-    " with its run_id and wait_seconds 20.")
+    " with its run_id and wait_seconds 20. When its open_question.addressee_gone"
+    " is true, call finish_agent_run on that run first.")
 #: A 409 of the start: the key started a run on another task.
 TEXT_KEY_USED = "This idempotency_key started another run. Send a new key."
 #: CIV-14b fix round 3. A 409 of the question of ``ask_on_task`` when the
@@ -7177,8 +7178,9 @@ MY_WORK = Tool(
         " it is an answer, the answer is yours only when yours is true) or"
         " run_stopping"
         " (a member asked you to stop) or run_addressee_gone (nobody can answer"
-        " the open question of the run: read the run with get_agent_run, and"
-        " ask again with a new for). Then, when the organization turned on"
+        " the open question of the run: call finish_agent_run on that run with"
+        " a short summary, then call ask_on_task on the same task with a new"
+        " for). Then, when the organization turned on"
         " the land rule, your open pull requests older than 24 hours"
         " (land_your_pr), with pr_number, pr_url and age_hours: land each one"
         " before new work.[[QUIET]] After them, a task that your"
@@ -13766,8 +13768,9 @@ LIST_AGENT_RUNS = Tool(
         " quiet past its lease after one nudge to its member (stranded is set,"
         " and its note says why). needs_agent names the reason of each run"
         " that waits for an agent: queued, stopping, answered, stranded or"
-        " addressee_gone (nobody can answer the open question: ask again with"
-        " a new for). It is"
+        " addressee_gone (nobody can answer the open question: call"
+        " finish_agent_run on that run, then call ask_on_task on the same task"
+        " with a new for). It is"
         " null for any other run. For a queued or stranded run, or a run that"
         " is yours, read it with get_agent_run and go on with the work, or give"
         " the task back with release_task. For an answered run, call this tool"

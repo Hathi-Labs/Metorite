@@ -492,9 +492,13 @@ class TestTheValues:
         assert tools._waiting_reason({"needs_agent": gone, "state": "awaiting"}) == gone
         work = " ".join(tools.TOOLS["my_work"].describe()["description"].split())
         assert "run_addressee_gone (nobody can answer the open question of the run:" in work
-        assert "ask again with a new for" in work
+        assert ("call finish_agent_run on that run with a short summary, then call"
+                " ask_on_task on the same task with a new for") in work
         runs = " ".join(tools.TOOLS["list_agent_runs"].description.split())
         assert "queued, stopping, answered, stranded or addressee_gone" in runs
+        assert "call finish_agent_run on that run, then call ask_on_task" in runs
+        waits = " ".join(tools.TEXT_QUESTION_WAITS.split())
+        assert "addressee_gone is true, call finish_agent_run on that run first" in waits
 
     def test_a_server_line_reads_author_system(self):
         line = {"body": "Taken over by x", "system": True}

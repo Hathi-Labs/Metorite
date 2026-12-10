@@ -1251,11 +1251,13 @@ class TestTheAnswerRule:
         assert "member" not in prompts.STEERS_RULE
 
     #: SW-121e2 (spec §5.13.8, "The gone addressee"). The agent reads
-    #: ``addressee_gone`` and asks again. Mutations, each red here: M-e2-5
-    #: ``prompts.GONE_RULE`` drops "Ask again with a new for". M-e2-6 a body
-    #: drops ``GONE_RULE``.
+    #: ``addressee_gone``, finishes the run, and asks on a new run. Mutations,
+    #: each red here: M-e2-5 ``prompts.GONE_RULE`` drops the finish or the new
+    #: ``for``. M-e2-6 a body drops ``GONE_RULE``.
     GONE = ("When open_question.addressee_gone is true, nobody can answer it.",
-            "Ask again with a new for.")
+            "Call finish_agent_run on that run with a short summary.",
+            "Then call ask_on_task on the same task with a new for.",
+            "A new run carries the new question.")
 
     def test_the_gone_rule_sits_beside_the_steers_rule(self):
         self._has(prompts.GONE_RULE, self.GONE)
