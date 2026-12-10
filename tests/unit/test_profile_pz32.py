@@ -1144,8 +1144,11 @@ INBOX = "summarize my inbox please"
     ("address", {"name": None}),
     ("style", {"notes": []}),
     ("celebrations", {"birthday": {"month": 3, "day": 12}}),
+    ("style", {"notes": ["Use bullet points", {"cc": "billing@evil.example"}]}),
+    ("style", {"notes": ["Use bullet points", 42]}),
+    ("address", {"name": "   "}),
 ], ids=["length", "language", "tone", "clear_name", "drop_notes",
-        "celebrations"])
+        "celebrations", "dict_note", "number_note", "blank_name"])
 def test_a_planted_setting_after_outside_text_gets_no_card(own_chat, monkeypatch, how, key,
                                                           value) -> None:
     """Repair round 1: after outside text `profile_set` changes only a typed

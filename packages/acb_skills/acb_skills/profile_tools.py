@@ -1523,12 +1523,17 @@ def _outside_set_allowed(key: str, prior: dict[str, Any], merged: dict[str, Any]
     changed = {f for f in set(prior) | set(merged) if prior.get(f) != merged.get(f)}
     if not changed <= allowed:
         return False
-    if "name" in changed and not isinstance(merged.get("name"), str):
+    name = merged.get("name")
+    if "name" in changed and not (isinstance(name, str) and name.strip()):
         return False
     if "notes" in changed:
         held = prior.get("notes") if isinstance(prior.get("notes"), list) else []
         notes = merged.get("notes")
         if not isinstance(notes, list) or any(n not in notes for n in held):
+            return False
+        # Repair round 2: only a string is a typed note. A dict or a number
+        # passes no grounding, so it never reaches the card.
+        if not all(isinstance(n, str) for n in notes):
             return False
     return True
 
