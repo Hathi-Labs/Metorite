@@ -303,6 +303,8 @@ export const TERMINAL_INKS = [
   "path",
   "keyword",
   "output",
+  "success",
+  "error",
 ] as const;
 export type TerminalTokens = { bg: string } & Record<(typeof TERMINAL_INKS)[number], string>;
 

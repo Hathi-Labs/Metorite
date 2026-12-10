@@ -306,6 +306,7 @@ _READERS = {
     "PERM_READ_GRANT_ORGS": ("acb_skills.permission_policy", "read_grant_on"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
+    "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
     "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
@@ -361,6 +362,20 @@ def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     assert fr.reload_flags().applied == (flag,)
     assert reader("acme")
     assert not reader("globex")
+
+
+def test_sandbox_door_api_orgs_second_reader_follows_a_reload(env, monkeypatch) -> None:
+    """SBX-2d. ``SANDBOX_DOOR_API_ORGS`` has two readers. ``_READERS`` holds the
+    check of the door gate. The body cap reads ``sandbox_door_api_on``, which
+    takes no org, so it has its own test here."""
+    from acb_common.api_connections_flag import sandbox_door_api_on
+
+    monkeypatch.setenv("SANDBOX_DOOR_API_ORGS", "")
+    get_settings.cache_clear()
+    assert not sandbox_door_api_on()
+    env(**{**_START, "SANDBOX_DOOR_API_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("SANDBOX_DOOR_API_ORGS",)
+    assert sandbox_door_api_on()
 
 
 def test_the_reader_table_is_sorted_by_flag_name() -> None:

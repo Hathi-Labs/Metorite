@@ -17,9 +17,9 @@ own data (decision 5): the target org gets 20,000 tasks in 40 projects with
   transaction that binds once too;
 * the write of 10 items and the write of 50 items run the same number of
   statements, so no statement runs in a loop;
-* the p95 of 20 whole calls of 50 items, after 3 warm-ups, is 1 second or
-  less. Each item adds a link and a mention, so the time holds the work
-  after the commit;
+* the whole call of 10 and of 50 items, with its watchers, mentions, links
+  and jobs after the commit, stays inside 14 + 18 statements for each item.
+  The time is printed and gates nothing (QA-5855, task 5867);
 * a mention notifies and makes a watcher, and the editor watches each
   changed task, as on the PATCH;
 * each of 50 changed titles gets its link;
@@ -48,6 +48,9 @@ Commit first, and restore from HEAD.
   ``test_a_failed_item_never_stops_the_others``.
 * P5. ``G/core.py``: ``record_field_changes`` writes nothing ->
   ``test_a_failed_item_never_stops_the_others``.
+* P6. ``G/batch.py``: in the loop of ``_watch_and_mention``, run one more
+  ``SELECT 1`` for each changed task (a query in the pass after the commit) ->
+  ``test_the_whole_call_stays_inside_its_statement_budget``.
 
 Run::
 
@@ -60,7 +63,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import math
 import time
 import uuid
 from types import SimpleNamespace
@@ -98,9 +100,12 @@ TARGET_TASKS = 20_000
 TARGET_PROJECTS = 40
 ACTIVITIES_PER_TASK = 2
 OTHER_TASKS = 5_000
-WARM_UPS = 3
-TIMED_CALLS = 20
-P95_BUDGET_S = 1.0
+#: The statements of the WHOLE call (the write, and the watchers, mentions,
+#: links and jobs after the commit): 14 + 18 for each item. Measured on
+#: 2026-12-10: 183 for 10 items and 866 for 50, so about 12 + 17.1 for each
+#: item. One more query for each item raises 50 items to 916 and fails.
+STATEMENTS_FIXED = 14
+STATEMENTS_PER_ITEM = 18
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -476,21 +481,27 @@ class TestTheBatchPathOnARealDatabase:
         assert counts[("title", 10)] == counts[("title", 50)], counts
         print(f"\nMCP-G28b statements of one call: {counts}")
 
-    async def test_the_p95_of_50_items_is_under_one_second(self, world):
-        """The time of the WHOLE call: the write, then the watchers, a
-        mention notice for each task and a link for each task."""
+    async def test_the_whole_call_stays_inside_its_statement_budget(self, world):
+        """The budget of the whole call (QA-5855, task 5867): the write, then
+        the watchers, a mention notice for each task and a link for each task.
+        A wall-clock bound turned red on a loaded runner, so this counts the
+        statements of ALL transactions of one call. The count does not depend
+        on the load. A query that a later edit adds for each item raises the
+        slope, and the case fails. The time of the call is printed and gates
+        nothing (decision 4 gave the 1 s p95 as a goal, not as a gate)."""
+        totals: list[tuple[int, int]] = []
         timings: list[float] = []
         async with _session(world.p) as call:
-            for n in range(WARM_UPS + TIMED_CALLS):
-                tasks = _take(world, 50)
+            for n_items in (10, 50, 50):
+                tasks = _take(world, n_items)
                 body = {
                     "items": [
                         {
                             "task_id": t,
                             "if_match": _version(world, t),
                             "fields": {
-                                "title": f"g28b timed {n} {i} #{world.target_number}",
-                                "description": f"For @{world.ana} {n} {i}",
+                                "title": f"g28b budget {n_items} {i} #{world.target_number}",
+                                "description": f"For @{world.ana} {n_items} {i}",
                                 "importance": 1 + i % 3,
                                 "estimate_mins": 30,
                             },
@@ -498,19 +509,17 @@ class TestTheBatchPathOnARealDatabase:
                         for i, t in enumerate(tasks)
                     ]
                 }
+                seen = _Statements()
                 started = time.perf_counter()
-                r = await call(world.u_alice, "POST", ROUTE, body)
-                took = time.perf_counter() - started
-                assert r.status_code == 200 and r.json()["changed"] == 50, r.text
-                if n >= WARM_UPS:
-                    timings.append(took)
-        timings.sort()
-        p95 = timings[math.ceil(0.95 * len(timings)) - 1]
-        print(
-            f"\nMCP-G28b p95 of {len(timings)} calls of 50 items: {p95:.3f} s"
-            f" (median {timings[len(timings) // 2]:.3f} s)"
-        )
-        assert p95 <= P95_BUDGET_S, timings
+                with seen.listen():
+                    r = await call(world.u_alice, "POST", ROUTE, body)
+                timings.append(time.perf_counter() - started)
+                assert r.status_code == 200 and r.json()["changed"] == n_items, r.text
+                totals.append((n_items, len(seen.statements)))
+        print(f"\nMCP-G28b statements of the whole call: {totals}, seconds {timings}")
+        for n_items, count in totals:
+            budget = STATEMENTS_FIXED + STATEMENTS_PER_ITEM * n_items
+            assert count <= budget, (n_items, count, budget, totals)
 
     async def test_crossed_id_sets_end_with_no_deadlock_and_no_500(self, world, monkeypatch):
         """Two calls with the same 50 tasks, in opposite order, wait behind a

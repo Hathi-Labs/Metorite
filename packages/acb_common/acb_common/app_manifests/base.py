@@ -218,6 +218,11 @@ class Route:
     #: an edit to its own line. Only a POST, PUT or PATCH row of class B or C
     #: that sends nothing may set it, and never with ``sandbox``.
     sandbox_write: bool = False
+    #: SBX-2d (``agent_sandbox.md`` §12.2, the slice SBX-2d): the sandbox door
+    #: reads this POST row of class A. It needs ``sandbox``. Only a POST row of
+    #: class A that sends nothing may set it. The door admits the pair only
+    #: when it is in the hand-held set ``app_manifests.SANDBOX_POST_READ_PAIRS``.
+    sandbox_post_read: bool = False
 
     def __post_init__(self) -> None:
         where = f"{self.method} {self.path}"
@@ -225,7 +230,9 @@ class Route:
             raise ValueError(f"{where}: the method is not one of {METHODS}")
         if self.cls not in CLASSES:
             raise ValueError(f"{where}: class {self.cls!r} is not one of {CLASSES}")
-        if self.sandbox and (self.cls != "A" or self.method != "GET"):
+        if self.sandbox_post_read:
+            self._check_sandbox_post_read(where)
+        elif self.sandbox and (self.cls != "A" or self.method != "GET"):
             raise ValueError(f"{where}: the sandbox door reads a GET row of class A only")
         if self.sandbox_write:
             self._check_sandbox_write(where)
@@ -234,6 +241,16 @@ class Route:
         else:
             self._check_chat(where)
         self._check_door(where)
+
+    def _check_sandbox_post_read(self, where: str) -> None:
+        """The rule of ``sandbox_post_read`` (SBX-2d). The mark widens
+        ``sandbox`` to one POST read, so it needs ``sandbox`` too."""
+        if not self.sandbox:
+            raise ValueError(f"{where}: a sandbox POST read row also sets sandbox")
+        if self.method != "POST" or self.cls != "A":
+            raise ValueError(f"{where}: a sandbox POST read row is a POST of class A")
+        if self.sends:
+            raise ValueError(f"{where}: a sandbox POST read row sends nothing")
 
     def _check_sandbox_write(self, where: str) -> None:
         """The rule of ``sandbox_write`` (SBX-3a, §12.5 decision 3). A DELETE

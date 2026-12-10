@@ -24,6 +24,17 @@ export function isLinkRow(row: Connection): boolean {
   return row.kind === "mcp" && row.detail?.transport === "link";
 }
 
+/**
+ * The `notice_accepted_at` stamp of the link row of this name, or null when no
+ * such row exists or it has no stamp. The pair dialog notes it before the
+ * approval, so the guide can tell the old pairing from the new one (LCJ-1c).
+ */
+export function acceptedStampOf(rows: readonly Connection[] | null, name: string): string | null {
+  const row = (rows ?? []).find((r) => isLinkRow(r) && r.detail?.name === name);
+  const stamp = row?.detail?.notice_accepted_at;
+  return typeof stamp === "string" && stamp ? stamp : null;
+}
+
 function machineOf(row: Connection): string {
   return row.detail?.machine?.trim() || "this machine";
 }

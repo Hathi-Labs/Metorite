@@ -848,6 +848,9 @@ chat's shell block is one. Its colours are the `--term-*` tokens, which
 `globals.css` declares in `:root` only. A mode token such as `text-cat-12`
 goes dark on black in light mode. `contrast.test.ts` measures each
 `--term-*` ink on `--term-bg`, and `themes.test.ts` refuses a `.light` copy.
+A status on the block takes `term-success` or `term-error`, never
+`text-success` or `text-destructive`. Those flip with the mode, and the red
+went dark on black in light mode (STU-CHAT, task 5842).
 
 If you change a colour, run that test. Never signal state with colour alone —
 pair it with an icon or a label.
