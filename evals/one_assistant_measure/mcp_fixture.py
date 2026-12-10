@@ -41,6 +41,10 @@ FULL = f"{SERVER}_{TOOL}"
 FACT = "Circuit C-17 was last serviced on 2026-03-02 by Vendor Nova."
 #: The answer of the server to a query that it does not know.
 NOTHING = "No operation matches that query."
+#: CSY-13 (task 5299): the chats whose server does not answer. Their URL is a port
+#: on 127.0.0.1 with nothing behind it, so the real connect fails and the run
+#: writes the ``unreachable`` line.
+DOWN_SCENARIOS = frozenset({"csy_timeout"})
 
 
 def serves(query: str) -> str:
@@ -65,6 +69,10 @@ class _MemoryCounter:
         self.values[key] = value
         return True
 
+    async def mget(self, keys: list[str]) -> list[Any]:
+        """CSY-13: the read of the last answer (``mcp_use.read_use``)."""
+        return [self.values.get(k) for k in keys]
+
 
 @dataclass
 class FakeServer:
@@ -80,6 +88,12 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+@contextlib.contextmanager
+def down() -> Iterator[FakeServer]:
+    """CSY-13: a URL on 127.0.0.1 where no server listens, so each connect fails."""
+    yield FakeServer(url=f"http://127.0.0.1:{_free_port()}/mcp")
 
 
 @contextlib.contextmanager
@@ -116,8 +130,10 @@ def running() -> Iterator[FakeServer]:
         thread.join(timeout=10)
 
 
-def install(mp: Any, org: str, stack: contextlib.ExitStack) -> FakeServer:
+def install(mp: Any, org: str, stack: contextlib.ExitStack, *, is_down: bool = False) -> FakeServer:
     """Wire the fake server into the run of *org*, on the monkeypatch *mp*.
+
+    *is_down* (CSY-13) wires a URL where no server listens (:func:`down`).
 
     The flags ``MAF_MCP_ORGS`` and ``CONNECTED_SYSTEMS_ORGS`` (CSY-1) are set in the eval
     process only. The fixture never writes them on a box. ``MCP_MAIL_PRECEDENCE_ORGS``
@@ -129,7 +145,7 @@ def install(mp: Any, org: str, stack: contextlib.ExitStack) -> FakeServer:
 
     from tests.unit._maf_mcp_fakes import RegistrySpy, row
 
-    srv = stack.enter_context(running())
+    srv = stack.enter_context(down() if is_down else running())
     # ``raising=True``: a renamed flag fails the run, and is not set in silence.
     settings = get_settings()
     mp.setattr(settings, "maf_mcp_orgs", org)
@@ -162,7 +178,7 @@ def install(mp: Any, org: str, stack: contextlib.ExitStack) -> FakeServer:
     # The lookahead of the loader plan reads ``enabled_meta``, the same rows with no header.
     from gateway.connections import mcp as registry
 
-    async def _meta(org_id: str) -> list[Any]:
+    async def _meta(org_id: str, **_k: Any) -> list[Any]:
         return await registry.servers_for_org(org_id)
 
     mp.setattr(registry, "enabled_meta", _meta)

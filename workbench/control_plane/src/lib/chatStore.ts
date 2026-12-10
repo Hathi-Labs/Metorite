@@ -14,6 +14,7 @@
 
 import { IDLE_RUN, reduceRun, type RunEvent, type RunStatus } from "@/lib/runStatus";
 import { CARD_ANSWERED, type CardLogEntry } from "@/lib/cardReplay";
+import type { CardKept } from "@/lib/cardSlots";
 import type { FormEdits } from "@/lib/confirmationQueue";
 
 // ── ChatMessage type (co-located here to avoid circular imports) ────────────
@@ -94,6 +95,12 @@ export interface ChatMessage {
    * re-attach clears it, a real step takes the header over, and no save names it. Never saved.
    */
   phaseWord?: string;
+  /**
+   * SBX-21c (`agent_sandbox.md` §12.11 decision 3): a quiet step runs now. The header of the
+   * thinking trail then shows no step, no reasoning tail and no phase, so the run row holds the one
+   * line. Live only: the replay of a re-attach sets it again, in order. Never saved.
+   */
+  quietStep?: boolean;
   /** Sequential reasoning blocks — each displayed as a separate timeline entry. */
   reasoningBlocks?: string[];
   /** Real assistant-message segments (Phase 3a, message-id-native): one entry
@@ -134,6 +141,9 @@ export interface ChatMessage {
    *  not save it until the answer comes, so a send that the run cap refuses
    *  (WS-51 D-3) leaves no row. Cleared on every other answer. */
   awaitingServer?: boolean;
+  /** On an error card: the id of the reply of the turn that failed (task
+   *  4207). Client only. `chatOrder.ts` reads it. */
+  turnReplyId?: string;
   /** A message sent while a run was live, which steers it (owner,
    *  2026-10-12, `lib/chatSteer.ts`). "sending" until the server answers,
    *  then "added" once the server folded it into the run. Never saved: the
@@ -309,11 +319,14 @@ export function noteCardEvent(threadId: string, name: string, value: unknown): v
 /** The member answered a card here: the redraw shows the answer at once,
  *  and never draws the card as waiting (review of #1171, P1). */
 export function noteCardAnswered(
-  threadId: string, requestId: string, answer: string, declined = false,
+  threadId: string, requestId: string, answer: string, declined = false, kept?: CardKept,
 ): void {
   if (!requestId) return;
   const log = _cardLog.get(threadId) ?? [];
-  log.push({ name: CARD_ANSWERED, value: { request_id: requestId, answer, ...(declined ? { declined } : {}) } });
+  log.push({
+    name: CARD_ANSWERED,
+    value: { request_id: requestId, answer, ...(declined ? { declined } : {}), ...(kept ? { kept } : {}) },
+  });
   if (log.length > CARD_LOG_MAX) log.splice(0, log.length - CARD_LOG_MAX);
   _cardLog.set(threadId, log);
 }

@@ -46,10 +46,11 @@ import {
   unfoldTrailingAnswer,
   groupReasoningBlocks,
 } from "@/lib/chatStream";
+import { stepNarrationOn, stripStepLines } from "@/lib/stepNarration";
 import { assistantCheckpointRow, checkpointAgent, checkpointIsEmpty } from "@/lib/assistantCheckpoint";
 import { isDefaultAgent } from "@/lib/chatMemorySave";
 import { wholeToolArgs } from "@/lib/toolArgs";
-import { RUN_PHASE_EVENT, takeHandoff } from "@/lib/chatStream";
+import { QUIET_STEP_EVENT, quietStepOf, RUN_PHASE_EVENT, takeHandoff } from "@/lib/chatStream";
 import { codeForGatewayRefusal, codeForStatus } from "@/lib/runErrors";
 import { SAVED_FAILURE_CODES, failedMarker } from "@/lib/chatRunFailed";
 import { githubSetupNote, splitSetupVars, UNREACHABLE_NOTE } from "@/lib/setupTokens";
@@ -487,6 +488,13 @@ async function translateAndPersistStream(
           // join `customEvents`. The client draws a fixed word for a known
           // name and ignores any other (`phaseWordOf`).
           out = { type: "custom", name: RUN_PHASE_EVENT, value: ev.value ?? null };
+        } else if (t === "CUSTOM" && ev.name === QUIET_STEP_EVENT) {
+          // SBX-21c: a quiet step (`acb_skills.progress_notice.quiet_step`).
+          // Only the boolean `on` passes, so no server string reaches the
+          // page. It is never saved: it does not join `customEvents`. A value
+          // with no boolean `on` is dropped.
+          const on = quietStepOf(ev.value);
+          if (on !== null) out = { type: "custom", name: QUIET_STEP_EVENT, value: { on } };
         } else if (t === "CUSTOM") {
           const cev = { name: String(ev.name ?? ""), value: ev.value ?? null };
           // A dispatched browser action (H-164) is a side effect, not part
@@ -559,6 +567,10 @@ async function translateAndPersistStream(
                 }
               }
               assistantContent = joined;
+              // Task 5843: a run with the step-line label keeps its marked
+              // step lines in `segments` only. The flat content holds the
+              // answer. The twin is `chat_fold.py`.
+              if (stepNarrationOn(customEvents)) assistantContent = stripStepLines(assistantContent);
             }
           }
           out = { type: "done", run_id: ev.runId || ev.run_id };
@@ -1014,7 +1026,7 @@ export async function POST(req: NextRequest): Promise<Response> {
 
         if (!gatewayRes.ok) {
           const text = await gatewayRes.text().catch(() => `status ${gatewayRes.status}`);
-          controller.enqueue(sseEvent({ type: "error", content: `Gateway error: ${text}`, code: codeForStatus(gatewayRes.status) }));
+          controller.enqueue(sseEvent({ type: "error", content: `Gateway error: ${text}`, code: codeForGatewayRefusal(gatewayRes.status, text) }));
           controller.close();
           return;
         }

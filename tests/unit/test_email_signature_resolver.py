@@ -51,6 +51,8 @@ from gateway.routes.email.transport import send as send_mod
 from gateway.routes.email.transport.send import SendEmailRequest
 from pydantic import ValidationError
 
+from tests.unit._draft_send_lock import draft_lock_answer
+
 _ROOT = Path(__file__).resolve().parents[2]
 _GATEWAY = _ROOT / "apps/services/gateway/gateway"
 _EMAIL = _GATEWAY / "routes/email"
@@ -100,6 +102,8 @@ class _Db:
     async def execute(self, statement: Any, params: Any = None) -> _Result:
         sql = " ".join(str(statement).split())
         self.sql.append(sql)
+        if (lock := draft_lock_answer(statement)) is not None:
+            return lock
         if sql.startswith("DELETE"):
             return _Result(None)
         if "FROM email_messages" in sql:

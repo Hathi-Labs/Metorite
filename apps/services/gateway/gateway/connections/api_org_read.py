@@ -21,8 +21,8 @@ are the SAME functions (``gateway/connections/api_egress.py``):
 3. The row: the org-scope ``api:<name>`` row, read in *db*, with a served
    status. A missing row, a bad name and an unknown template give
    ``not_found``.
-4. The approved ops: the row's ``ops_hash`` must equal the hash of the
-   template now (``operations_changed``), as in ``_resolve`` of the route.
+4. The approved ops: ``connect.ops_approved`` (``operations_changed``), as
+   in ``_resolve`` of the route (§2.2, D-API-10).
 5. The class: class A only. A class B or C op and an unknown op give
    ``wrong_class`` and ``operation_not_found``. So it never writes.
 6. The limits: one call of the org window of the per-minute limiter, in the
@@ -122,7 +122,9 @@ async def _spend(org: str, row: store.Connection, budget: int) -> None:
     the connection budget that the members use.
     """
     try:
-        await mcp_tools._spend_org(org, namespace=API_NAMESPACE)
+        # The org window of the API namespace has its own cap (task 5428).
+        await mcp_tools._spend_org(org, namespace=API_NAMESPACE,
+                                   org_cap=api_egress.API_ORG_CALLS_PER_MINUTE)
     except mcp_tools.LiveLimited as exc:
         raise api_egress.Refused(429, "rate_limit", retry_after=exc.retry_after) from None
     except mcp_tools.ListFailed:
@@ -162,7 +164,7 @@ async def org_read(db: Any, org: str, name: str, op: str,
         template = api_templates.template(name)
         if template is None or row is None or row.status not in SERVED_STATUSES:
             raise api_egress.Refused(404, api_egress.NOT_FOUND)
-        if row.provider_meta.get(connect.META_OPS_HASH) != connect.ops_hash(template):
+        if not connect.ops_approved(template, row.provider_meta):
             raise api_egress.Refused(409, "operations_changed")
         found = template.op(op_name)
         if found is None:

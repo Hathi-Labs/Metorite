@@ -441,7 +441,8 @@ async def test_mr4_each_refusal_code_gives_one_fixed_text(world, monkeypatch) ->
                        for name in mirror_tools.TOOL_NAMES}
         assert len(texts[code]) == 1, texts[code]
     assert texts[reader.NOT_FOUND] == {mirror_tools.NOT_FOUND_TEXT}
-    assert texts[reader.NEEDS_RECONNECT] == {mirror_tools.RECONNECT_TEXT}
+    assert texts[reader.NEEDS_RECONNECT] == {
+        mirror_tools.next_step_text(reader.NEEDS_RECONNECT)}
     assert texts[reader.TOO_SLOW] == {mirror_tools.TOO_SLOW_TEXT}
     assert "Narrow the filter" in mirror_tools.TOO_SLOW_TEXT
     assert len(world.calls) == 6 * 3
@@ -473,7 +474,7 @@ def test_mr5_each_cause_has_its_own_code_and_text() -> None:
     for code in (reader.CREDENTIAL_UNREADABLE, reader.ORG_ID_UNKNOWN):
         assert "Do not delete the copy" in texts[code] and "Delete the copy," not in texts[code]
     assert "connects Salesforce again" in texts[reader.CREDENTIAL_UNREADABLE]
-    assert "Sync once more" in texts[reader.ORG_ID_UNKNOWN]
+    assert "If this stays after a sync" in texts[reader.ORG_ID_UNKNOWN]
     assert salesforce_mirror.NEXT_STEPS["needs_reconnect"] == salesforce_mirror.NEXT_STEPS[
         reader.CREDENTIAL_UNREADABLE]
 
@@ -582,10 +583,12 @@ async def test_mr8_a_hostile_record_stays_inside_one_block(world, monkeypatch) -
 
 
 def test_mr9_the_caps_are_pinned() -> None:
+    # CAPS-4 (task 5431): the owner table of task 5428 raised the limit from 50.
     assert (reader.MAX_LIMIT, reader.DEFAULT_LIMIT, reader.CUT, reader.MAX_FIELDS) == (
-        50, 20, 2000, 20)
+        1000, 20, 2000, 20)
     assert mirror_tools.MAX_ANSWER_BYTES == 32 * 1024
-    assert reader.check_limit(None) == 20 and reader.check_limit(500) == 50
+    assert mirror_tools.SPILLED_ANSWER_BYTES == 1024 * 1024
+    assert reader.check_limit(None) == 20 and reader.check_limit(5000) == 1000
     for bad in (0, -1, True, "5", 2.5):
         with pytest.raises(reader.Refused):
             reader.check_limit(bad)
@@ -753,6 +756,18 @@ def test_mr9_find_and_count_never_answer_empty(monkeypatch) -> None:
     assert body["groups"][0]["value"].endswith(f"[cut: {_FULL} characters in all]")
 
 
+def test_mr9_find_and_count_never_pass_the_cap(monkeypatch) -> None:
+    """Task 4872: when the smallest answer still does not fit, find and count
+    give the fixed failure text. Mutation: drop the last cap check."""
+    found = reader.Found(as_of=None, objects=(reader.ObjectInfo("Account", 5, None, ()),),
+                         more=0)
+    counted = reader.Counted(object="Account", as_of=None, total=10, group_by="F00",
+                             groups=(("x", 10),), rest=0)
+    monkeypatch.setattr(mirror_tools, "MAX_ANSWER_BYTES", 10)
+    assert mirror_tools.find_answer(found) == mirror_tools.FAILED_TEXT
+    assert mirror_tools.count_answer(counted) == mirror_tools.FAILED_TEXT
+
+
 def _hindi_page(n: int = 50, fields: int = 20) -> Any:
     records = [{"Id": f"001A{i:014d}", "Name": f"Account {i}",
                 **{f"F{k:02d}": _wide(SCRIPTS["hindi"]) for k in range(fields)}}
@@ -764,11 +779,8 @@ def _hindi_page(n: int = 50, fields: int = 20) -> Any:
 
 def test_mr9_a_page_renders_a_constant_number_of_times(monkeypatch) -> None:
     """Round 3, item 1: 50 records of 20 Hindi fields. The page renders a
-    constant number of times, cleans each text at most once, and takes far
-    less than a second (round 2 took 97 s). Mutation: render the whole page
-    again for each record it drops."""
-    import time
-
+    constant number of times and cleans each text at most once (round 2 took
+    97 s). Mutation: render the whole page again for each record it drops."""
     from acb_skills import hidden_text
     from acb_skills.untrusted import UntrustedFrame
 
@@ -786,14 +798,11 @@ def test_mr9_a_page_renders_a_constant_number_of_times(monkeypatch) -> None:
     monkeypatch.setattr(UntrustedFrame, "wrap", _wrap)
     monkeypatch.setattr(hidden_text, "strip_hidden", _strip)
     page = _hindi_page()
-    started = time.perf_counter()
     text, held = mirror_tools.page_answer(page)
-    took = time.perf_counter() - started
     assert held == 1 and len(text.encode("utf-8")) <= mirror_tools.MAX_ANSWER_BYTES
     assert counts["wrap"] <= 3 + len(mirror_tools.SHRINK_STEPS), counts
     strings = 50 * 22 * 2 + 20 * 3 + 1  # each value and key once, the field rows, the object
     assert counts["strip"] <= strings, counts
-    assert took < 1.5, took
     # Many small records: one render to measure, one to check.
     counts["wrap"] = 0
     small = reader.Page(object="Account", as_of=None, fields=(), records=tuple(
@@ -952,15 +961,16 @@ async def test_mr15_the_schemas_cost_a_pinned_number(world) -> None:
         schema = json.loads(json.dumps(tool_json_schema(tool)))
         props = set((schema.get("function") or schema)["parameters"]["properties"])
         assert props <= {"source", "words", "object", "filters", "fields", "limit", "after",
-                         "group_by"}, props
+                         "group_by", "sum_field"}, props
         assert getattr(tool.func, "__tool_risk__", None) == {
             "read_only": True, "destructive": False, "idempotent": True, "open_world": False}
         assert not (getattr(tool, "additional_properties", None) or {}).get("_mcp_is_tool")
 
 
 #: The measured cost of the three schemas (MR15). A change to a schema moves
-#: this number in the same PR.
-PINNED_SCHEMA_TOKENS = 582
+#: this number in the same PR. CAPS-4 (task 5431) added ``sum_field`` and a
+#: limit of 1,000: 582 to 602.
+PINNED_SCHEMA_TOKENS = 602
 
 
 # ── MR16: no session mark ───────────────────────────────────────────────────

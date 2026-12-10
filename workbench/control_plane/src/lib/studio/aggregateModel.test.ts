@@ -123,6 +123,58 @@ describe("the chart kinds", () => {
     }
   });
 
+  // Task 4265: the "Total" bar adds the drawn bars, so the bars must add to the true total.
+  const steps = (data: ReturnType<typeof wire>) => {
+    const built = chartFromAggregate("waterfall", parseAggregate(data));
+    if (!built.ok) throw new Error(built.reason);
+    expect(chartOption(built.spec, { width: 800, scale: 0.45 }).option).toBeTruthy();
+    return { note: built.note, steps: built.spec.steps as { label: string; value?: number; total?: boolean }[] };
+  };
+  const sumOf = (list: { value?: number }[]) => list.reduce((a, s) => a + (s.value ?? 0), 0);
+  const counts = (n: number, total: number, extra: Record<string, unknown> = {}) =>
+    wire(Array.from({ length: n }, (_, i) => group(`g${i}`, i + 1, i + 1, 100, 1)),
+      { measures: [{ op: "count" }], currencies: [null], total: group(null, total, total), ...extra });
+
+  it("gives a cut waterfall an Other step, so its bars add to the true total", () => {
+    const all = (40 * 41) / 2;
+    const { steps: s, note } = steps(counts(40, all));
+    expect(s).toHaveLength(16);
+    expect(s[14].label).toBe("Other");
+    expect(sumOf(s)).toBe(all);
+    expect(note).toBe("Showing the 14 largest groups. 26 more are in Other.");
+  });
+
+  it("puts the server other and the cut groups in one Other step", () => {
+    const shown = (20 * 21) / 2;
+    const { steps: s, note } = steps(counts(20, shown + 900, { other: group(null, 900, 900), folded: 120 }));
+    expect(s.filter((x) => x.label === "Other")).toHaveLength(1);
+    expect(sumOf(s)).toBe(shown + 900);
+    expect(note).toBe("Showing the 14 largest groups. 126 more are in Other.");
+  });
+
+  it("draws no Other step when every group fits", () => {
+    const { steps: s, note } = steps(counts(15, 120));
+    expect(s).toHaveLength(16);
+    expect(s.some((x) => x.label === "Other")).toBe(false);
+    expect(note).toBeNull();
+  });
+
+  it("draws no false Other step for large money sums", () => {
+    const paise = [123456789017, 123456789033, 123456789051, 123456789079, 123456789093];
+    const data = wire(paise.map((v, i) => group(`g${i}`, 1, v)), {
+      measures: [{ op: "sum", field: "amount" }], currencies: ["INR"],
+      total: group(null, 5, paise.reduce((a, b) => a + b, 0)),
+    });
+    expect(steps(data).steps.map((x) => x.label)).toEqual(["g0", "g1", "g2", "g3", "g4", "Total"]);
+  });
+
+  it("draws no waterfall of an average, because averages do not add", () => {
+    const data = wire([group("a", 1, 4), group("b", 1, 2)],
+      { measures: [{ op: "average", field: "score" }], currencies: [null], total: group(null, 2, 3) });
+    expect(chartFromAggregate("waterfall", parseAggregate(data)))
+      .toEqual({ ok: false, reason: "A waterfall chart needs a count or a sum." });
+  });
+
   it("refuses text that is no aggregate", () => {
     expect(parseAggregate([])).toBeNull();
     expect(parseAggregate([{ id: "r1", title: "x" }])).toBeNull();
@@ -326,5 +378,34 @@ describe("statBlock target (STU-LOOK-2b)", () => {
     const src = { action: "a" };
     expect(statBlock(src, "T", 0, "up", undefined, 40).props.data).toMatchObject({ target: 40 });
     expect(statBlock(src, "T").props.data).not.toHaveProperty("target");
+  });
+});
+
+/**
+ * STU-LY-7c-2: the group of each mark. Mutation: give `drawn` the groups of the aggregate in place of the drawn ones.
+ * "follows the cap and the Other mark" turns red.
+ */
+describe("the drawn groups of a chart", () => {
+  it("one for each label, in the order of the spec, with null for the Other mark", () => {
+    const built = chartFromAggregate("bar", parseAggregate(BY_STATUS));
+    expect(built.ok && built.drawn?.map((g) => g?.key)).toEqual(["open", "won", "lost", null]);
+    expect(built.ok && built.drawn?.[3]).not.toBeNull();
+    const other = parseAggregate(wire([group("open", 12, 12, 0, "1")], { other: group(null, 9, 9, 0, "1"), folded: 51 }));
+    const withOther = chartFromAggregate("donut", other);
+    expect(withOther.ok && (withOther.spec.labels as string[])).toEqual(["open", "Other"]);
+    expect(withOther.ok && withOther.drawn).toEqual([other!.groups[0], null]);
+  });
+  it("follows the cap and the Other mark", () => {
+    const many = parseAggregate(wire(Array.from({ length: 12 }, (_, i) => group(`s${i}`, i + 1, i + 1, 0, "1")),
+      { other: group(null, 1, 1, 0, "1"), folded: 3 }));
+    const built = chartFromAggregate("radar", many);
+    expect(built.ok && built.drawn?.length).toBe((built.ok && (built.spec.axes as string[]).length) || -1);
+    expect(built.ok && built.drawn?.at(-1)).toBeNull();
+  });
+  it("a calendar and a gantt follow their own list of days and rows", () => {
+    const cal = chartFromAggregate("calendar", parseAggregate(wire([group("2026-11-01", 1, 1, 0, "1"), group(null, 2, 2, 0, null)])));
+    expect(cal.ok && cal.drawn?.map((g) => g?.key)).toEqual(["2026-11-01"]);
+    const gantt = chartFromAggregate("gantt", parseAggregate(BY_MONTH));
+    expect(gantt.ok && gantt.drawn?.map((g) => g?.key)).toEqual(["2026-09", "2026-10", "2026-11"]);
   });
 });

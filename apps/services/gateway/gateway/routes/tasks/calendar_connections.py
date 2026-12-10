@@ -2,6 +2,7 @@
 
 Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.1.
 
+    POST    /tasks/calendar/entries/{id}/rsvp              answer a meeting (CE-19)
     GET     /tasks/calendar/connections                    the member's accounts
     POST    /tasks/calendar/connections/{provider}/connect the consent URL
     POST    /tasks/calendar/connections/{id}/sync          sync now
@@ -28,6 +29,8 @@ the row lock that a sync takes before it writes. It sends no revoke (see
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import uuid
 from dataclasses import replace
@@ -37,12 +40,15 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from gateway.calendar_sync import connections, engine, flags
+from gateway.calendar_sync.outlook import RsvpRefused, RsvpUnknown
 from gateway.calendar_sync.provider import (
     OWNING_APP,
     CalendarProvider,
+    NeedsReconnect,
     ProviderError,
 )
 from gateway.calendar_sync.scheduler import PROVIDERS
+from gateway.calendar_sync.writer import ANSWER_SQL
 from gateway.connections import store
 from gateway.routes.email.mailbox_access import private_predicate
 from gateway.routes.email.transport.signing import (
@@ -51,6 +57,7 @@ from gateway.routes.email.transport.signing import (
     verify_state,
 )
 from gateway.routes.tasks.core import _tenant_session, router
+from gateway.routes.tasks.entries import events_enabled
 from gateway.routes.tasks.settings import _BOUND_ORG
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import text
@@ -142,7 +149,19 @@ def connection_dict(conn: store.Connection, count: int) -> dict[str, Any]:
         "metorite_calendar": connections.metorite_calendar_id(conn) is not None,
         "push_tasks": connections.push_tasks_enabled(conn),
         "entry_count": count,
+        "calendars": calendar_choices(conn),
     }
+
+
+def calendar_choices(conn: store.Connection) -> list[dict[str, Any]]:
+    """CE-10e. The tick list of a connection: each calendar the sync may read,
+    primary first, and whether the member left it ticked. Empty until the first
+    sync lists them."""
+    off = connections.calendars_off(conn)
+    return [{"id": c["id"], "name": c["name"] or ("Calendar" if not c["primary"] else
+                                                  "Main calendar"),
+             "primary": c["primary"], "on": c["id"] not in off}
+            for c in connections.stored_calendars(conn) or ()]
 
 
 async def _own(db: Any, org: str, me: str, connection_id: str) -> store.Connection:
@@ -261,9 +280,31 @@ def is_calendar_state(state: str | None, provider_word: str, user: UserContext) 
             and payload["member"] == (user.email or "").strip().lower())
 
 
+#: The code of the return when a Microsoft 365 company must approve the app
+#: first (CE-10f). The Calendar settings panel shows the admin consent link.
+ADMIN_CONSENT = "admin_consent"
+
+
+def consent_error_code(
+    provider: str, error: str, error_description: str | None = None,
+) -> str:
+    """The ``calendar_error`` code of a provider refusal (CE-10f).
+
+    Outlook reads the Entra codes through the one map of the mail callback
+    (``is_admin_consent_error``), so the two legs never disagree. The
+    description is only searched. It never reaches the Location.
+    """
+    if provider == "outlook":
+        from gateway.routes.email.transport.oauth import is_admin_consent_error
+
+        if is_admin_consent_error(error, error_description):
+            return ADMIN_CONSENT
+    return error if error != "access_denied" else "consent_declined"
+
+
 async def finish_consent(
     user: UserContext, provider: str, code: str | None, state: str | None,
-    error: str | None, *, base: str = "",
+    error: str | None, *, base: str = "", error_description: str | None = None,
 ) -> RedirectResponse:
     """Finish the consent and save the token. The sync loop reads the rest.
 
@@ -277,7 +318,7 @@ async def finish_consent(
     if payload is None or payload["org"] != org or payload["member"] != me:
         raise HTTPException(status_code=400, detail="invalid_state")
     if error:
-        return _failed(error if error != "access_denied" else "consent_declined", base)
+        return _failed(consent_error_code(provider, error, error_description), base)
     if not code:
         return _failed("no_code", base)
     word, prov = _provider(provider)
@@ -300,12 +341,19 @@ async def finish_consent(
         before = await store.get(db, org, prov.provider, OWNING_APP,
                                  scope_kind=store.SCOPE_MEMBER, member_email=me)
         switch: Any = connections.ABSENT
+        unticked: Any = connections.ABSENT
         if before is not None:
             # The row lock a PATCH takes, so a switch that commits during the
             # callback is read here and not lost.
             held = await store.lock_by_id(db, org, before.id)
             switch = (held or before).provider_meta.get(connections.META_PUSH_TASKS,
                                                        connections.ABSENT)
+            # CE-10e. The calendars the member unticked stay unticked across a
+            # reconnect of the SAME account. Another account has other ids.
+            same = (held or before).provider_meta.get(connections.META_ACCOUNT_ID)
+            if same == who.account_id:
+                unticked = (held or before).provider_meta.get(
+                    connections.META_CALENDARS_OFF, connections.ABSENT)
         if before is not None:
             old = before.provider_meta.get(connections.META_ACCOUNT_ID)
             if old and old != who.account_id:
@@ -324,14 +372,28 @@ async def finish_consent(
             # it, and a token refresh would merge "False" back).
             await store.merge_provider_meta(
                 db, org, saved.id, {connections.META_PUSH_TASKS: switch})
+        if isinstance(unticked, str) and unticked:
+            await store.merge_provider_meta(
+                db, org, saved.id, {connections.META_CALENDARS_OFF: unticked})
     return RedirectResponse(f"{base}{RETURN_OK}{word}", status_code=302)
 
 
-class ConnectionSettings(BaseModel):
-    """The member's settings of one calendar connection (CE-13d)."""
+class CalendarTick(BaseModel):
+    """One row of the tick list (CE-10e)."""
 
     model_config = ConfigDict(extra="forbid")
-    push_tasks: StrictBool
+    id: str = Field(min_length=1, max_length=1024)
+    on: StrictBool
+
+
+class ConnectionSettings(BaseModel):
+    """The member's settings of one calendar connection (CE-13d, CE-10e).
+
+    Each field is optional. A body with neither is a 422."""
+
+    model_config = ConfigDict(extra="forbid")
+    push_tasks: StrictBool | None = None
+    calendars: list[CalendarTick] | None = Field(default=None, max_length=50)
 
 
 #: What the member is told when the write-out goes off. The events stay.
@@ -352,21 +414,43 @@ async def update_connection(
     writes) and then reads the switch. Turning it off deletes nothing."""
     org, me = _scope(user)
     cid = _connection_id(connection_id)
+    if body.push_tasks is None and body.calendars is None:
+        raise HTTPException(status_code=422, detail="nothing_to_change")
     async with _tenant_session() as db:
         await _own(db, org, me, cid)
         locked = await store.lock_by_id(db, org, cid)
         if locked is None or locked.status == store.STATUS_DISCONNECTED:
             raise HTTPException(status_code=404, detail="Connection not found.")
-        await store.merge_provider_meta(
-            db, org, cid, {connections.META_PUSH_TASKS: bool(body.push_tasks)})
+        meta: dict[str, Any] = {}
+        if body.push_tasks is not None:
+            meta[connections.META_PUSH_TASKS] = bool(body.push_tasks)
+        if body.calendars is not None:
+            meta[connections.META_CALENDARS_OFF] = _ticks(locked, body.calendars)
+        await store.merge_provider_meta(db, org, cid, meta)
         conn = await store.get_by_id(db, org, cid)
         counts = await connections.entry_counts(db, org, [cid])
     if conn is None:
         raise HTTPException(status_code=404, detail="Connection not found.")
     out = connection_dict(conn, counts.get(cid, 0))
-    if not body.push_tasks:
+    if body.push_tasks is False:
         out["note"] = PUSH_OFF_NOTE
     return out
+
+
+def _ticks(conn: store.Connection, ticks: list[CalendarTick]) -> str:
+    """The new unticked set, as stored (CE-10e). Only an id of the stored list
+    counts, so a body cannot plant a value. An id the body does not name keeps
+    its state. The rows of an unticked calendar go at the next sync."""
+    known = {c["id"] for c in connections.stored_calendars(conn) or ()}
+    off = connections.calendars_off(conn) & known
+    for tick in ticks:
+        if tick.id not in known:
+            raise HTTPException(status_code=422, detail="unknown_calendar")
+        if tick.on:
+            off.discard(tick.id)
+        else:
+            off.add(tick.id)
+    return json.dumps(sorted(off))
 
 
 @router.post("/calendar/connections/{connection_id}/sync", dependencies=_ON)
@@ -402,3 +486,133 @@ async def disconnect(
         removed = await connections.disconnect_connection(db, org, locked)
     return {"disconnected": True, "removed_entries": removed}
 
+
+# ── CE-19: answer an Outlook meeting (§8.4 rule 7) ─────────────────────────
+#
+# ⚠️ A reply reaches a real person. Dark behind ``CALENDAR_RSVP_ORGS``, and the
+# flip is the owner's. Google has no scope of ours that changes an answer on the
+# member's main calendar, so a Google meeting is answered in Google Calendar.
+
+
+async def _require_rsvp(user: UserContext = Depends(get_current_user)) -> None:
+    """404 while a flag is off, before the body is checked. Nothing is sent."""
+    org = str(user.organization_id) if user.organization_id else None
+    if not (events_enabled() and flags.rsvp_allowed(org, user.email)):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+class AnswerIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    answer: Literal["accepted", "tentative", "declined"]
+
+
+#: A synced Outlook meeting that is mine and that asks ME for an answer (my
+#: attendee row, CE-18). The org is bound too, beside RLS.
+_ANSWERABLE_SQL = (
+    "SELECT e.external_id, e.connection_id FROM calendar_entries e "
+    "JOIN calendar_entry_attendees a ON a.organization_id = e.organization_id "
+    "AND a.entry_id = e.id AND a.member_email = :me "
+    "WHERE e.organization_id = CAST(:org AS uuid) AND e.id = CAST(:entry AS uuid) "
+    "AND e.owner_email = :me AND e.kind = 'external' AND e.source = 'outlook' "
+    "AND e.status <> 'cancelled' AND e.external_id IS NOT NULL "
+    "AND e.connection_id IS NOT NULL")
+
+_WRITE_SCOPE = "calendars.readwrite"
+
+#: The meetings with an answer in flight in THIS worker, so a double press
+#: sends one reply.
+_answering: set[tuple[str, str, str]] = set()
+
+#: How long an answer waits for the read that follows it. The web proxy stops
+#: at 30 seconds, so a slow full read must not turn a sent answer into "unknown".
+_READ_WAIT_S = 8.0
+_reads: set[asyncio.Task[Any]] = set()
+
+
+async def _answerable(db: Any, org: str, me: str, entry_id: str) -> Any:
+    row = (await db.execute(
+        text(_ANSWERABLE_SQL), {"org": org, "me": me, "entry": entry_id})).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Meeting not found.")
+    return row
+
+
+@router.post("/calendar/entries/{entry_id}/rsvp", dependencies=[Depends(_require_rsvp)])
+async def answer_meeting(
+    entry_id: str, body: AnswerIn, user: UserContext = Depends(get_current_user),
+) -> dict[str, str]:
+    """Accept, Maybe or Decline one Outlook meeting, this instance only.
+
+    The answer goes to Microsoft first, with no database session open. Only
+    then is it stored. A call whose result is not known stores nothing and is
+    never sent a second time.
+    """
+    org, me = _scope(user)
+    eid = _connection_id(entry_id)  # a bad id is the same 404
+    key = (org, me, eid)
+    if key in _answering:
+        raise HTTPException(status_code=409, detail="in_progress")
+    _answering.add(key)
+    try:
+        return await _answer(org, me, eid, body.answer)
+    finally:
+        _answering.discard(key)
+
+
+async def _answer(org: str, me: str, entry_id: str, answer: str) -> dict[str, str]:
+    async with _tenant_session() as db:
+        row = await _answerable(db, org, me, entry_id)
+        cid = str(row.connection_id)
+        conn = await _own(db, org, me, cid)
+    if conn.provider != ROWS["outlook"] or conn.status == store.STATUS_DISCONNECTED:
+        raise HTTPException(status_code=404, detail="Meeting not found.")
+    if conn.status != store.STATUS_CONNECTED or _WRITE_SCOPE not in {
+            s.rsplit("/", 1)[-1].lower() for s in conn.scopes}:
+        raise HTTPException(status_code=409, detail="needs_reconnect")
+    _, prov = _provider("outlook")
+    try:
+        cred = await connections.fresh_credential(org, conn, prov)
+        if cred is None:
+            raise HTTPException(status_code=409, detail="needs_reconnect")
+        sent = await prov.respond(cred, row.external_id, answer)  # type: ignore[attr-defined]
+    except NeedsReconnect as exc:
+        await engine.mark_reconnect(
+            org, cid, store.safe_error_code(exc.code or "unauthorized"))
+        raise HTTPException(status_code=409, detail="needs_reconnect") from None
+    except RsvpRefused as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from None
+    except RsvpUnknown:
+        raise HTTPException(status_code=502, detail="unknown") from None
+    except ProviderError as exc:
+        if exc.code == "not_found":
+            raise HTTPException(status_code=409, detail="gone") from None
+        if str(exc.code).startswith("rate_limited"):
+            raise HTTPException(status_code=429, detail="busy") from None
+        raise HTTPException(status_code=502, detail="refused") from None
+    await _store_answer(org, me, entry_id, conn, answer)
+    # The title look (tentative) and a removed meeting change only by a read.
+    # The read goes on after the wait, and the answer does not depend on it.
+    task = asyncio.create_task(engine.sync_connection(org, cid, prov))
+    _reads.add(task)
+    task.add_done_callback(_reads.discard)
+    await asyncio.wait({task}, timeout=_READ_WAIT_S)
+    return {"status": sent, "answer": answer}
+
+
+async def _store_answer(
+    org: str, me: str, entry_id: str, conn: store.Connection, answer: str,
+) -> None:
+    """My answer on my seat (the CE-18 writer's own statement). Nothing is
+    written after a disconnect or a change of account during the call."""
+    key = connections.META_ACCOUNT_ID
+    async with _tenant_session() as db:
+        locked = await store.lock_by_id(db, org, conn.id)  # the lock a sync takes
+        if (locked is None or locked.status != store.STATUS_CONNECTED
+                or locked.provider_meta.get(key) != conn.provider_meta.get(key)):
+            return
+        if (await db.execute(
+                text(_ANSWERABLE_SQL),
+                {"org": org, "me": me, "entry": entry_id})).fetchone() is None:
+            return
+        await db.execute(text(ANSWER_SQL), {
+            "org": org, "entry": entry_id, "owner": me, "rsvp": answer})

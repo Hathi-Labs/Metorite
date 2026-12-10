@@ -83,6 +83,7 @@ def test_templates_exist():
         "customer_console.env.template",
         "workbench.env.local.template",
         "operator_console.env.local.template",
+        "agent_edge.env.template",
     }
 
 
@@ -119,9 +120,42 @@ def test_every_staging_off_switch_is_off_here():
     app_off, wb_off = _staging_off_lists()
     app = _names(_read(ENV / "app.env.template"), commented=False)
     wb = _names(_read(ENV / "workbench.env.local.template"), commented=False)
+    # A switch that names a render var is OFF when the var is OFF by default
+    # (AROH-8, task 5001: EMAIL_OTP_ENABLED from the metadata key
+    # aroh-email-otp). Only the vars in RENDER_OFF_BY_DEFAULT may stand in.
+    wb = {k: RENDER_OFF_BY_DEFAULT.get(v, v) for k, v in wb.items()}
     bad = [f"{k}={app.get(k)}" for k, v in app_off.items() if app.get(k) != v]
     bad += [f"{k}={wb.get(k)}" for k, v in wb_off.items() if wb.get(k) != v]
     assert not bad, f"an outbound switch is not OFF as on staging: {bad}"
+
+
+# A render var that stands in for an OFF switch, and the OFF value that the
+# render writes when the metadata does not name it.
+RENDER_OFF_BY_DEFAULT = {"{{var:EMAIL_OTP_ENABLED}}": "false"}
+
+
+def test_email_sign_in_is_off_unless_the_metadata_says_on():
+    """AROH-8 (task 5001). The render writes EMAIL_OTP_ENABLED=true only for
+    aroh-email-otp=on. A missing key is OFF, and any other value stops it."""
+    render = _read(GCP / "render_env.sh")
+    assert 'email_otp="$(md_key instance/attributes/aroh-email-otp)" || exit 1' in render
+    assert 'case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail' in render
+    assert '[EMAIL_OTP_ENABLED]="$email_otp"' in render
+    assert '[EMAIL_OTP_FROM]="no-reply@$base"' in render
+
+
+def test_microsoft_and_email_sign_in_read_optional_secrets():
+    """AROH-8 (task 5001). A missing secret leaves its value blank, so the
+    deploy and the sign-in page do not break. auth.ts then shows no button."""
+    wb = _names(_read(ENV / "workbench.env.local.template"), commented=False)
+    assert wb["AUTH_MICROSOFT_ENTRA_ID_ID"] == "{{secret?:auth-microsoft-id}}"
+    assert wb["AUTH_MICROSOFT_ENTRA_ID_SECRET"] == "{{secret?:auth-microsoft-secret}}"
+    assert wb["AUTH_MICROSOFT_ENTRA_ID_TENANT"] == "organizations"
+    assert wb["RESEND_API_KEY"] == "{{secret?:resend-api-key}}"
+    assert wb["EMAIL_OTP_FROM"] == "{{var:EMAIL_OTP_FROM}}"
+    infra = _read(GCP / "infra.sh")
+    for sid in ("auth-microsoft-id", "auth-microsoft-secret", "resend-api-key"):
+        assert f'"{sid}:operator"' in infra, f"{sid} must be an operator secret, never generated"
 
 
 SECRETISH = re.compile(r"(TOKEN|SECRET|PASSWORD|_KEY$|MASTER_KEY|ANON_KEY|_PW$)")
@@ -427,7 +461,9 @@ def test_the_metadata_guard_runs_before_the_gateway():
 
 def test_the_seed_keeps_its_local_only_guard():
     seed = _read(ROOT / "scripts" / "demo_seed" / "seed_demo.py")
-    assert 'if host not in ("127.0.0.1", "localhost"):' in seed
+    assert 'if host not in ("127.0.0.1", "localhost") and not container:' in seed
+    # The dev container's host name passes only inside the dev container (task 5638).
+    assert 'os.environ.get("DEV_UP_IN_CONTAINER") == "1" and host == "host.docker.internal"' in seed
     deploy = _read(GCP / "deploy.sh")
     assert "socat \"TCP-LISTEN:$fwd_port,bind=127.0.0.1" in deploy
     assert 'kill "$fwd_pid"' in deploy
@@ -722,13 +758,18 @@ def test_the_prod_settings_keep_the_epic_fences():
     assert psc in own and env["AROH_SQL_PSC_ADDRESS"].startswith(env["AROH_SQL_ADDRESS_PREFIX"])
 
 
-def test_prod_seeds_nothing_and_names_no_admin():
-    """Ishaan, answer 145bd028: no demo seed on production. The admin is not
-    decided, so the settings name no person (task 4257, 2026-12-02)."""
+def test_prod_seeds_nothing_and_names_only_the_decided_people():
+    """Ishaan, answer 145bd028: no demo seed on production. Ishaan decided the
+    first org in chat on 2026-12-02 (task 4927): Dewin (dewin.in), with
+    ishaan.pilar@dewin.in as its owner and vijay.v@dewin.in as an admin. No
+    other address may appear in the production settings."""
     env = _prod_env()
     assert env["AROH_SEED"] == "none"
-    assert "AROH_DEMO_EMAIL" not in env
-    assert "@" not in _read(GCP / "gcp.prod.conf").split("# Fence:")[1]
+    assert env["AROH_DEMO_EMAIL"] == "ishaan.pilar@dewin.in"
+    assert env["AROH_ORG_ADMINS"] == "vijay.v@dewin.in"
+    assert env["AROH_ORG_NAME"] == "Dewin" and env["AROH_ORG_DOMAIN"] == "dewin.in"
+    body = _read(GCP / "gcp.prod.conf").split("# Fence:")[1]
+    assert set(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", body)) == {"ishaan.pilar@dewin.in", "vijay.v@dewin.in"}
     render = _read(GCP / "render_env.sh")
     # The dev_up.sh default applies to the demo seed only.
     assert 'if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi' in render
@@ -782,7 +823,8 @@ def test_prod_plan_calls_no_gcloud_and_targets_aroh_prod(tmp_path: Path):
     out = r.stdout.replace("\\,", ",")
     assert "--project=aroh-prod" in out and "metorite-513907" not in out
     assert "aroh-seed=none" in out and "aroh-base-host=aroh.si" in out
-    assert "aroh-deployment-label=aroh-prod" in out and "aroh-demo-email" not in out
+    assert "aroh-deployment-label=aroh-prod" in out and "aroh-acb-env=prod" in out
+    assert "aroh-org-name=Dewin" in out and "aroh-org-domain=dewin.in" in out
     assert "aroh-ref=main" not in out, "production never gets a branch name as aroh-ref"
 
 
@@ -914,3 +956,241 @@ def test_a_setting_in_the_shell_never_reaches_the_metadata(tmp_path: Path, conf:
     assert "other-project" not in r.stdout
     if conf == "gcp.conf":
         assert "aroh-seed" not in r.stdout
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
+def test_email_sign_in_switch_is_off_in_the_metadata_by_default(tmp_path: Path, conf: str):
+    """AROH-8 (task 5001). Neither settings file turns email sign-in on, and
+    an exported AROH_EMAIL_OTP never reaches the metadata. The key is always
+    written: add-metadata never removes a key, so an absent key would keep
+    an old `on` after a revert (review finding P2)."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_EMAIL_OTP": "on"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.replace("\\,", ",")
+    assert "aroh-email-otp=off" in out and "aroh-email-otp=on" not in out
+
+
+# ── AROH-7b (task 4927): the MCP edge, dark, behind mcp.<base> ───────────────
+# external_agent_access.md §15.3 pins the env file of the edge. The edge here
+# runs DARK: no file of deploy/gcp sets AGENT_ACCESS_ENABLED.
+
+EDGE_ENV = ENV / "agent_edge.env.template"
+EDGE_ALLOWED = {
+    "DATABASE_URL", "PGSSLROOTCERT", "DB_POOL_SIZE", "DB_MAX_OVERFLOW",
+    "AGENT_ISSUER", "AGENT_RESOURCE", "AGENT_AUTHORIZE_URL", "APP_PUBLIC_URL", "BRAND",
+}
+EDGE_FORBIDDEN = {
+    "AGENT_ACCESS_ENABLED", "AGENT_EDGE_SIGNING_KEY", "AGENT_EDGE_SIGNING_KEY_PREVIOUS",
+    "GATEWAY_INTERNAL_TOKEN", "LITELLM_MASTER_KEY", "ACB_MASTER_KEY", "GATEWAY_SESSION_SECRET",
+    "PGPASSWORD", "AGENT_ACCESS_WRITES_ENABLED", "DB_SYNC_POOL_SIZE", "DB_SYNC_MAX_OVERFLOW",
+}
+
+
+def test_the_edge_env_holds_only_its_names():
+    names = _names(_read(EDGE_ENV), commented=False)
+    assert set(names) == EDGE_ALLOWED
+    # Not even a commented line names a forbidden setting with a value.
+    every = _names(_read(EDGE_ENV), commented=True)
+    assert not EDGE_FORBIDDEN & set(every)
+    assert not any(n.endswith("_API_KEY") for n in every), "no provider key in the edge env"
+    # Only the DSN reads a secret, and it is the one of the gateway.
+    body = "\n".join(ln for ln in _read(EDGE_ENV).splitlines() if not ln.lstrip().startswith("#"))
+    secrets = {arg for kind, arg in PLACEHOLDER.findall(body) if kind.startswith("secret")}
+    assert secrets == {"db-app-password"}
+
+
+def test_the_edge_uses_the_gateway_dsn_and_one_connection():
+    edge = _names(_read(EDGE_ENV), commented=False)
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    assert edge["DATABASE_URL"] == app["DATABASE_URL"]
+    assert edge["PGSSLROOTCERT"] == app["PGSSLROOTCERT"] == "/etc/aroh/sql-server-ca.pem"
+    assert (edge["DB_POOL_SIZE"], edge["DB_MAX_OVERFLOW"]) == ("1", "0")
+
+
+def test_the_edge_names_the_mcp_host_of_this_stack():
+    edge = _names(_read(EDGE_ENV), commented=False)
+    assert edge["AGENT_ISSUER"] == "{{var:MCP_URL}}"
+    assert edge["AGENT_RESOURCE"] == "{{var:MCP_URL}}/mcp"
+    assert edge["AGENT_AUTHORIZE_URL"] == "{{var:APP_URL}}/connect/authorize"
+    assert edge["APP_PUBLIC_URL"] == "{{var:APP_URL}}"
+    render = _read(GCP / "render_env.sh")
+    assert '[MCP_URL]="https://mcp.$base"' in render
+    assert 'render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env"' in render
+    # The unit reads the file that the render writes.
+    unit = _read(HOSTINGER / "acb-agent-edge.service")
+    assert "EnvironmentFile=/opt/acb/app/apps/services/agent_edge/.env" in unit
+
+
+_AGENT_ACCESS = re.compile(r"agent_access_enabled", flags=re.I)
+_FENCE = re.compile(r"^```.*?^```", flags=re.S | re.M)
+
+
+def _agent_access_hits(text: str, suffix: str) -> list[str]:
+    """Each line that could set the flag. A comment line names it only.
+
+    In markdown, only a fenced code block counts: the prose names the flag to
+    say that it is off. Every other file counts each line that is not a
+    comment, in any case and any form (``Environment=``, ``export``, a JSON
+    key).
+    """
+    if suffix == ".md":
+        text = "\n".join(_FENCE.findall(text))
+    return [ln.strip() for ln in text.splitlines()
+            if _AGENT_ACCESS.search(ln) and not ln.lstrip().startswith(("#", ";"))]
+
+
+def test_the_dark_fence_catches_each_form():
+    for line in ("Environment=AGENT_ACCESS_ENABLED=true", 'Environment="agent_access_enabled=1"',
+                 "AGENT_ACCESS_ENABLED=true", "export Agent_Access_Enabled=yes"):
+        assert _agent_access_hits(line + "\n", ".conf"), line
+    assert _agent_access_hits("text\n```bash\nAGENT_ACCESS_ENABLED=true\n```\n", ".md")
+    assert not _agent_access_hits("The edge sets no `AGENT_ACCESS_ENABLED`.\n", ".md")
+    assert not _agent_access_hits("# sets no AGENT_ACCESS_ENABLED\n", ".sh")
+
+
+def test_no_deploy_gcp_file_turns_agent_access_on():
+    files = [p for p in sorted(GCP.rglob("*")) if p.is_file()]
+    files.append(HOSTINGER / "acb-agent-edge.service")
+    files += sorted(p for p in (HOSTINGER / "acb-agent-edge.service.d").rglob("*") if p.is_file())
+    hits = {str(p.relative_to(ROOT)): h for p in files if (h := _agent_access_hits(_read(p), p.suffix))}
+    assert not hits, f"a file turns agent access on, and the edge must stay dark: {hits}"
+
+
+def test_caddy_serves_the_mcp_host_to_the_edge():
+    text = _read(GCP / "caddy" / "Caddyfile.template")
+    block = re.search(r"^mcp\.\{\{BASE\}\} \{\n(.*?)\n\}\n", text, flags=re.S | re.M)
+    assert block, "no mcp.{{BASE}} site"
+    body = block.group(1)
+    assert "{{TLS}}" in body
+    assert re.search(r"request_body \{\s*max_size 6MiB\s*\}", body)
+    assert "reverse_proxy 127.0.0.1:8091 {" in body
+    assert "lb_try_duration 30s" in body and "lb_try_interval 250ms" in body
+    # The same cap as production.
+    prod = _read(HOSTINGER / "caddy" / "Caddyfile")
+    assert re.search(r"mcp\.metorite\.com \{\s*request_body \{\s*max_size 6MiB", prod)
+
+
+def test_bootstrap_installs_the_edge_and_its_sandbox():
+    boot = _read(GCP / "bootstrap.sh")
+    units = re.search(r"UNITS=\(([^)]*)\)", boot)
+    assert units and "acb-agent-edge.service" in units.group(1).split()
+    assert (HOSTINGER / "acb-agent-edge.service.d" / "50-hardening.conf").is_file()
+    assert 'for c in "$HOSTINGER_DIR/$u.d"/*.conf "$GCP_DIR/units/$u.d"/*.conf; do' in boot
+    dropin = _read(GCP / "units" / "acb-agent-edge.service.d" / "60-aroh-no-metadata.conf")
+    assert "IPAddressDeny=169.254.169.254/32 fd20:ce::254/128" in dropin
+    # The guard of acb does not cover a DynamicUser.
+    assert "DynamicUser=yes" in _read(HOSTINGER / "acb-agent-edge.service")
+
+
+def test_deploy_checks_the_edge_before_anything_changes():
+    deploy = _read(GCP / "deploy.sh")
+    sync = deploy.index('/home/acb/.local/bin/uv sync -q"')
+    migrations = deploy.index('as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"')
+    checks = [
+        'edge_py="$(readlink -f "$APP/.venv/bin/python")"',
+        'edge_deny="$(systemctl show -p IPAddressDeny --value acb-agent-edge.service)"',
+        '[[ "$edge_deny" == *169.254.169.254/32* && "$edge_deny" == *fd20:ce::254/128* ]]',
+        "systemd-run --wait --pipe --quiet -p DynamicUser=yes -p IPAddressDeny=169.254.169.254/32",
+    ]
+    for c in checks:
+        assert sync < deploy.index(c) < migrations, c
+    # The probe must get NO answer. An answer, or an unknown exit, stops the deploy.
+    probe = deploy[deploy.index('case "$probe_rc" in'):migrations]
+    assert "7|28) note" in probe
+    assert re.search(r"^\s*0\) fail ", probe, flags=re.M) and re.search(r"^\s*\*\) fail ", probe, flags=re.M)
+    assert "-H 'Metadata-Flavor: Google' http://169.254.169.254/" in deploy
+
+
+def test_deploy_restarts_the_dark_edge_last_and_goes_on():
+    deploy = _read(GCP / "deploy.sh")
+    console = deploy.index("wait_ready acb-operator-console http://127.0.0.1:3002/ 90")
+    restart = deploy.index("systemctl restart acb-agent-edge.service")
+    seed = deploy.index("# ── 8. The demo seed")
+    assert deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health") < console < restart < seed
+    assert deploy.count("systemctl restart acb-agent-edge.service") == 1
+    block = deploy[restart:seed]
+    assert "edge_url=http://127.0.0.1:8091/.well-known/oauth-authorization-server" in deploy
+    # A 404 counts as up: the dark edge answers 404 on every route.
+    assert '[[ "$edge_code" =~ ^[234][0-9][0-9]$ ]]' in block
+    # While the edge is dark, its failure does not stop the deploy.
+    assert "fail " not in block and "wait_up " not in block and "wait_ready " not in block
+    assert "journalctl -u acb-agent-edge" in block
+    assert "printf 'AROH-EDGE state=%s http=%s\\n' \"$edge_state\"" in block
+    # The comment says what must change when agent access turns on.
+    head = deploy[deploy.index("# The MCP edge (AROH-7b"):restart]
+    assert "must stop" in head and "right after the" in head
+
+
+def test_deploy_prints_the_edge_evidence():
+    deploy = _read(GCP / "deploy.sh")
+    assert deploy.count("AROH-EDGE state=%s") == 1
+    assert 'MCP_URL="https://mcp.${APP_URL#https://app.}"' in deploy
+    loop = next(ln for ln in deploy.splitlines() if ln.startswith('for u in "$APP_URL/"'))
+    assert '"$MCP_URL/.well-known/oauth-authorization-server"' in loop
+
+
+
+def test_the_gateway_and_the_edge_name_the_same_hosts():
+    """The gateway checks the issuer and the resource that the edge names. A
+    gateway with no value takes the brand host (agent_oauth._branded_setting),
+    and on a test stack it then refuses each consent with invalid_target."""
+    edge = _names(_read(EDGE_ENV), commented=False)
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    for name in ("AGENT_ISSUER", "AGENT_RESOURCE", "AGENT_AUTHORIZE_URL"):
+        assert name in app and app[name] == edge[name], name
+
+
+# ── AROH-7b (task 4927): the first org of production, and its env label ──────
+
+
+def test_the_env_label_is_a_setting_and_production_says_prod():
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    assert app["ACB_ENV"] == "{{var:ACB_ENV}}"
+    assert '[ACB_ENV]="$env_name"' in _read(GCP / "render_env.sh")
+    lib = _read(GCP / "lib.sh")
+    assert 'case "${e:-staging}" in staging|prod)' in lib, "the test stack keeps staging; dev is refused"
+    assert _prod_env()["AROH_ACB_ENV"] == "prod"
+    assert "AROH_ACB_ENV" not in _gcp_env()
+
+
+def test_the_first_org_step_uses_the_gateway_and_one_guarded_sql_write():
+    deploy = _read(GCP / "deploy.sh")
+    step = deploy[deploy.index("# ── 8c. The first organization"):deploy.index("# ── 9. The evidence")]
+    assert 'if [ "$SEED" = none ] && [ -n "$org_name_v$org_domain_v$org_admins_v" ]; then' in step
+    # Each member write goes through the gateway's own routes, as the owner.
+    for call in ('gw PATCH /admin/organization', 'gw POST /admin/members', 'gw PATCH "/admin/members/$admin"'):
+        assert call in step, call
+    # First setup only: a person's later change in the app is never undone
+    # (diff-review P1, task 4927). No role is re-granted at a later boot.
+    assert "/roles" not in step
+    assert 'if [ -n "$org_name_v" ] && [ "$current" = "Fracktal Works" ]; then' in step
+    assert "(domain IS NULL OR domain IN ('', 'fracktal.in'))" in step
+    assert 'if [ "$status" != "invited" ] || ! [[ ",$roles," =~ ,admin, ]]; then' in step
+    assert "curl -sS -K - " in step and '"http://127.0.0.1:8080$2"' in step
+    # The one SQL write: the domain, one row, only while it is the one org.
+    writes = re.findall(r"\b(?:INSERT INTO|UPDATE [a-z_]+ SET|DELETE FROM) ?[a-z_]*", step)
+    assert writes == ["UPDATE organization SET domain"], writes
+    assert "AND (SELECT count(*) FROM organization) = 1;" in step
+    assert "AROH-ORG slug=default" in step
+    assert _names(_read(ENV / "app.env.template"), commented=False)["MEMBER_INVITE_EMAIL_ENABLED"] == "false"
+
+
+def test_a_comma_in_a_metadata_value_stops_infra():
+    text = _read(GCP / "infra.sh")
+    assert 'case "$v" in *,*) fail "the setting' in text
+    for key in ("AROH_ORG_NAME", "AROH_ORG_DOMAIN", "AROH_ORG_ADMINS", "AROH_DEMO_EMAIL"):
+        assert "," not in _prod_env()[key], key
+
+def test_the_build_heap_scales_with_the_box():
+    """The fixed 3072 MB heap ran out on aroh-prod-1 on 2026-12-02 (task 4927)."""
+    deploy = _read(GCP / "deploy.sh")
+    assert "--max-old-space-size=3072" not in deploy
+    builds = [ln for ln in deploy.splitlines() if "npm run build" in ln]
+    assert builds and all("NODE_OPTIONS=--max-old-space-size=$heap_mb" in ln for ln in builds)
+    assert "heap_mb=$(( mem_mb * 6 / 10 ))" in deploy
+    assert '[ "$heap_mb" -ge 3072 ] || heap_mb=3072' in deploy and '[ "$heap_mb" -le 8192 ] || heap_mb=8192' in deploy

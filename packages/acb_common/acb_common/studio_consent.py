@@ -88,12 +88,16 @@ NO_REACH: dict[str, str] = {
     "Manifest.studio": "the schema version, always 1",
     "Manifest.name": "display text",
     "Manifest.purpose": "display text",
-    "Manifest.pages": "places views, and each view is counted under views",
+    "Manifest.pages": "places views, counted under views, and `PageDef.bulk` has its own part",
     "Manifest.nav": "places pages, and a row count shows the rows of a counted view",
     "ObjectDef.label": "display text",
     "ObjectDef.append_only": "only refuses an update and a delete of a record, so it takes reach away",
     "ObjectDef.writer": ("only refuses the writes of each path but one logic module, and "
                          "consent counts the module and the writes of each action"),
+    "ObjectDef.notes_of": ("names the parent of a notes object (D22b-1). The `on` relation "
+                           "carries the link, and the fields part reads it"),
+    "ObjectDef.samples": ("the sample rows of the preview of the Studio IDE (STU-CF-R3). Only the draft "
+                          "of the owner shows them. A viewer and the live door never read them"),
     "FieldDef.label": "display text",
     "FieldDef.required": "a check on a value that a member types, inside the app",
     "FieldDef.options": "the values of a select, inside the app",
@@ -123,6 +127,40 @@ NO_REACH: dict[str, str] = {
     "ViewDef.text": "display text",
     "ViewDef.icon": "an icon name before a stat title, display only",
     "ViewDef.target": "the number that a stat tile draws a bar against, display only",
+    "ViewDef.emphasis": "draws the rows of a table view as cards, display only",
+    "ViewDef.cover": "a file field of the object that the view already reads, display only",
+    "ViewDef.screen": ("names the folder of a code view. The screen reads only the read actions "
+                       "that the manifest declares (realDoor), and each action carries its own part"),
+    # STU task 4848: a form of a logic action sends what a member types only
+    # through its `submit`, a counted action. These keys add no read and no write.
+    "ViewDef.inputs": "the inputs of a form, sent only through its counted submit action",
+    "ViewDef.lines": "the rows of a form, sent only through its counted submit action",
+    "FormInputDef.key": "a body key of a counted submit action",
+    "FormInputDef.type": "the control of an input, inside the app",
+    "FormInputDef.label": "display text",
+    "FormInputDef.required": "a check on a value that a member types, inside the app",
+    "FormInputDef.options": "the values of a select, inside the app",
+    "FormInputDef.to": "the object that a picker searches with the member's own read access",
+    "FormInputDef.when": "shows or hides an input, inside the app",
+    "FormWhen.field": "names an input of the same form",
+    "FormWhen.values": "the values of a select, inside the app",
+    "LinesDef.key": "a body key of a counted submit action",
+    "LinesDef.label": "display text",
+    "LinesDef.fields": "the inputs of each row, sent only through the counted submit action",
+    "LinesDef.max": "a cap on the rows that a member adds, inside the app",
+    # STU-LY-5a: the steps only order the fields that a form already asks for.
+    "ViewDef.steps": "the order of the fields of a form, inside the app",
+    "StepDef.title": "display text",
+    "StepDef.fields": "fields that the form already asks for, in one step",
+    # STU task 4849: a row button runs a declared action, which `actions` counts.
+    # Its args carry values of a row that the member already reads.
+    "RowActionDef.label": "display text",
+    "RowActionDef.args": "values of a row that the member reads, sent only through the counted action",
+    "RowActionDef.confirm": "the button asks before it runs, inside the app",
+    "RowActionDef.fixed": "constant values of the manifest, sent only through the counted action",
+    # OPM-1e-4: the words of the question of a row button. They send nothing.
+    "RowActionDef.subject": "names the row in the question by a field that the member reads, display only",
+    "RowActionDef.confirm_text": "display text",
     "Card.title": "a field of a counted read",
     "Card.meta": "fields of a counted read",
     "PageDef.id": "layout", "PageDef.title": "layout", "PageDef.cols": "layout",
@@ -155,7 +193,7 @@ NO_REACH: dict[str, str] = {
 FIELD_PARTS: dict[str, dict[str, str]] = {
     "Manifest": {
         "studio": "none", "kind": "app", "id": "app", "name": "none",
-        "purpose": "none", "team": "app", "connections": "connections",
+        "purpose": "none", "team": "app", "connections": "connections", "logo": "app",
         "roles": "viewers", "objects": "viewers", "actions": "reads writes sends",
         "views": "reads sends", "pages": "none", "nav": "none",
         "workflows": "reads sends", "skill": "reads writes sends knowledge",
@@ -168,6 +206,10 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "rules": "rules", "access": "viewers", "record": "records",
         # OPM-1a: both options only refuse writes, so they give no reach.
         "append_only": "none", "writer": "none",
+        # D22b-1: the parent of a notes object. Its `on` field carries the link.
+        "notes_of": "none",
+        # STU-CF-R3: sample rows for the preview only. No live read or write reads them.
+        "samples": "none",
     },
     "FieldDef": {
         "key": "fields", "type": "fields", "label": "none", "required": "none",
@@ -176,6 +218,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "critical": "none", "conversions": "none", "format": "none",
         "lines": "fields", "prefix": "none", "pad": "none", "reset": "none",
         "system": "none",
+        # D22b-1: the store writes the author of a note, and each viewer reads it.
+        "fill": "fields",
     },
     "RecordDef": {"tabs": "records"},
     "ActionDef": {"id": "none", "uses": "reads writes sends", "title": "none",
@@ -185,8 +229,21 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "object": "reads", "fields": "none", "submit": "sends", "group_by": "none",
         "card": "none", "start": "none", "end": "none", "columns": "none",
         "sort": "none", "actions": "sends", "text": "none", "icon": "none",
-        "target": "none",
+        "target": "none", "inputs": "none", "lines": "none", "row_actions": "sends",
+        "steps": "none",
+        "emphasis": "none", "cover": "none",
+        # STU-L1b: the screen of a code view reads only through the door as the viewer.
+        "screen": "none",
     },
+    "StepDef": {"title": "none", "fields": "none"},
+    # STU task 4849: a row button names an action, as `ViewDef.actions` does.
+    "RowActionDef": {"action": "sends", "label": "none", "args": "none", "fixed": "none",
+                     "confirm": "none", "subject": "none", "confirm_text": "none"},
+    # STU task 4848: the own inputs of a form of a logic action.
+    "FormInputDef": {"key": "none", "type": "none", "label": "none", "required": "none",
+                     "options": "none", "to": "none", "when": "none"},
+    "FormWhen": {"field": "none", "values": "none"},
+    "LinesDef": {"key": "none", "label": "none", "fields": "none", "max": "none"},
     "Source": {"object": "reads view_sources", "action": "sends view_sources",
                "args": "view_sources"},
     "Card": {"title": "none", "meta": "none"},
@@ -194,6 +251,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "id": "none", "title": "none", "cols": "none", "tabs": "none",
         "cells": "none", "side": "none", "layout": "none", "regions": "none",
         "header": "none", "sections": "none",
+        # STU-LY-2b: the bulk bar names actions, as `ViewDef.actions` does.
+        "bulk": "sends",
     },
     "HeaderDef": {"text": "none", "count": "none"},
     "HeaderCount": {"object": "none", "label": "none"},
@@ -229,12 +288,17 @@ RULE_REACH: dict[str, str] = {
     "rollup": "reads the lines of another object",
     "hierarchy": "a guard on the tree",
     "timer": "runs with no member",
+    "lookup": "reads a row of another object",
 }
 #: The bucket of a rule whose kind is not in :data:`RULE_REACH`.
 UNKNOWN_RULE = "?"
 #: The field keys that decide reach. The keys of :data:`NO_REACH` are the rest.
 _FIELD_REACH_KEYS = ("type", "to", "lines", "hot", "many")
 _APP_KEYS = ("kind", "id", "team")
+#: STU-LOGO (task 5588), STU-LAND (task 5554): the app keys that join the ``app`` part only
+#: when the manifest names them. The logo stamp is what an install shows, so a new logo
+#: widens. A manifest with no ``logo`` keeps the consent hash that it had before.
+_APP_OPTIONAL_KEYS = ("logo",)
 
 #: The top-level keys that :func:`consent` reads. Each other key lands in
 #: ``unclassified``, and a change to it widens.
@@ -379,7 +443,7 @@ def _hooks(m: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _fill(m: Mapping[str, Any], sink: _Sink) -> set[str]:
-    """Sort each action, and each skill, view, shell and workflow part that
+    """Sort each action, and each skill, view, page, shell and workflow part that
     names an action or an object. Returns the app workflows."""
     actions = _list(m, "actions")
     action_ids = {
@@ -394,7 +458,13 @@ def _fill(m: Mapping[str, Any], sink: _Sink) -> set[str]:
         sink.read(view.get("object"))
         source = view.get("source") if isinstance(view.get("source"), Mapping) else {}
         sink.read(source.get("object"))
-        for name in (source.get("action"), view.get("submit"), *_list(view, "actions")):
+        rows = [ra.get("action") if isinstance(ra, Mapping) else ra
+                for ra in _list(view, "row_actions")]
+        for name in (source.get("action"), view.get("submit"), *_list(view, "actions"), *rows):
+            sink.ref(name, action_ids)
+    # STU-LY-2b: the bulk bar of a page runs the actions that the page names.
+    for page in _list(m, "pages"):
+        for name in _list(page, "bulk"):
             sink.ref(name, action_ids)
     skill = _map(m, "skill")
     for name in _list(skill, "actions"):
@@ -477,6 +547,10 @@ def _shapes(m: Mapping[str, Any]) -> dict[str, Any]:
             key = fld.get("key") if isinstance(fld, Mapping) else None
             label = f"{name}.{key}" if isinstance(key, str) else f"{name}.{_canon(fld)}"
             reach = {k: fld.get(k) for k in _FIELD_REACH_KEYS} if isinstance(fld, Mapping) else fld
+            if isinstance(fld, Mapping) and fld.get("fill") is not None:
+                # D22b-1: only a filled field holds the key, so each stored consent
+                # of a field with no `fill` keeps its text.
+                reach["fill"] = fld.get("fill")
             fields[label] = _canon(reach)
         if obj.get("record") is not None:
             records[name] = _canon(obj.get("record"))
@@ -490,7 +564,8 @@ def _shapes(m: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(view, Mapping) and isinstance(view.get("id"), str):
             view_sources.setdefault(view["id"], _canon(view.get("source")))
     return {
-        "app": {k: _canon(m.get(k)) for k in _APP_KEYS},
+        "app": {**{k: _canon(m.get(k)) for k in _APP_KEYS},
+                **{k: _canon(m.get(k)) for k in _APP_OPTIONAL_KEYS if m.get(k) is not None}},
         "rules": rules,
         "action_sets": action_sets,
         "fields": dict(sorted(fields.items())),
@@ -658,8 +733,8 @@ def _rule_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
 
 def _shape_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
     """Each change widens, in both directions (fail closed)."""
-    for key in _APP_KEYS:
-        if a["app"][key] != b["app"][key]:
+    for key in (*_APP_KEYS, *_APP_OPTIONAL_KEYS):
+        if a["app"].get(key) != b["app"].get(key):
             out.append(f"Changes the app `{key}`.")
     _rule_lines(a["rules"], b["rules"], out)
     for aid, value in b["action_sets"].items():

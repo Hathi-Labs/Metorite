@@ -37,7 +37,11 @@ export const QUESTIONS_LIMIT = 200;
 
 export type QuestionScope = "mine" | "everyone";
 export type QuestionSort = "oldest" | "newest";
-export type QuestionWhy = "asked_you" | "created" | "assigned" | "my_agent";
+/**
+ * SW-121e. `stand_in`: the reader answers for the addressee, who chose them
+ * (`agent_coordination.md` §5.13.8, Q24d). An older gateway never sends it.
+ */
+export type QuestionWhy = "asked_you" | "stand_in" | "created" | "assigned" | "my_agent";
 export type QuestionKind = "question" | "archive_request";
 
 /** A step of the project path, from the root to the leaf. */
@@ -57,6 +61,16 @@ export interface QuestionBody {
   attachments?: AgentImage[];
 }
 
+/**
+ * Task 3911. A person of a row: the member that the run acts for, or the member
+ * that the question names in `for`. The wire carries the name only, never the
+ * address. `name` is null when the directory holds no name.
+ */
+export interface RowPerson {
+  name: string | null;
+  is_you: boolean;
+}
+
 /** One row of `GET /projects/agent-questions`. */
 export interface QuestionRow {
   run_id: string;
@@ -72,6 +86,10 @@ export interface QuestionRow {
    */
   agent_label?: string | null;
   client_via: string | null;
+  /** Task 3911. The member that the run acts for. An older gateway sends no key. */
+  run_member?: RowPerson | null;
+  /** Task 3911. The member that the question names in `for`, or null with no `for`. */
+  addressee?: RowPerson | null;
   asked_at: string | null;
   run_started_at: string | null;
   project_path: PathStep[];
@@ -89,7 +107,7 @@ export interface QuestionsPage {
   capped: boolean;
 }
 
-const WHY_VALUES: readonly string[] = ["asked_you", "created", "assigned", "my_agent"];
+const WHY_VALUES: readonly string[] = ["asked_you", "stand_in", "created", "assigned", "my_agent"];
 
 function isRow(value: unknown): value is QuestionRow {
   const row = value as Partial<QuestionRow> | null;
@@ -103,10 +121,19 @@ function isRow(value: unknown): value is QuestionRow {
   );
 }
 
+function person(raw: unknown): RowPerson | null {
+  if (!raw || typeof raw !== "object") return null;
+  const p = raw as Partial<RowPerson>;
+  const name = typeof p.name === "string" && p.name.trim() ? p.name.trim() : null;
+  return { name, is_you: p.is_you === true };
+}
+
 function row(raw: QuestionRow): QuestionRow {
   const q = raw.question as Partial<QuestionBody>;
   return {
     ...raw,
+    run_member: person(raw.run_member),
+    addressee: person(raw.addressee),
     task_title: typeof raw.task_title === "string" ? raw.task_title : "",
     project_path: Array.isArray(raw.project_path)
       ? raw.project_path.filter((s) => s && typeof s.id === "string")
@@ -202,22 +229,89 @@ export function badgeCount(page: Pick<QuestionsPage, "counts"> | null | undefine
 /** Why the reader sees a row. A reader with two reasons sees the first the server sent. */
 export const WHY_TAG: Readonly<Record<QuestionWhy, string>> = {
   asked_you: "The agent asked you",
+  stand_in: "You answer for",
   created: "You created this task",
   assigned: "Assigned to you",
   my_agent: "Your agent asked",
 };
 
-export function whyTag(why: QuestionWhy | null | undefined): string | null {
-  return why ? WHY_TAG[why] : null;
+/**
+ * The tag of a row. SW-121e: a stand-in reads "You answer for <name>", with
+ * the name of the addressee. With no name, the tag says "a member".
+ */
+export function whyTag(
+  why: QuestionWhy | null | undefined,
+  addressee?: RowPerson | null,
+): string | null {
+  if (!why) return null;
+  if (why === "stand_in") return `${WHY_TAG.stand_in} ${addressee?.name || NO_NAME}`;
+  return WHY_TAG[why];
+}
+
+/** Task 3911. The word for a person whose name the directory does not hold. */
+export const NO_NAME = "a member";
+
+/** "you", the name, or "a member". */
+function personWord(p: RowPerson): string {
+  return p.is_you ? "you" : p.name || NO_NAME;
+}
+
+/** Task 3911. The To line of a question with no `for`, for the people who may answer it. */
+export const TO_TASK_PEOPLE = "To the task's people";
+
+/**
+ * The "To" line of a card: whom the question is for. AP-16 slice 2 said
+ * "Asks you" for the reader only. Task 3911: the wire names the addressee, so
+ * each card that has one says "To <name>", and "To you" for the reader.
+ *
+ * A question with no `for` goes to the answer set of D-EA-14: the creator, the
+ * assignees, the run's member, and an owner, admin or manager. That is "To the
+ * task's people". A typed archive request goes to the run's member only (§12.1).
+ * An older gateway sends no run member, so only `why` gives a line there.
+ */
+export function asksLine(
+  r: Pick<QuestionRow, "why" | "addressee" | "run_member"> & {
+    question?: Pick<QuestionBody, "kind">;
+  },
+): string | null {
+  if (r.addressee) return `To ${personWord(r.addressee)}`;
+  if (r.why === "asked_you") return "To you";
+  if (!r.run_member) return null;
+  if (r.question?.kind === "archive_request") return `To ${personWord(r.run_member)}`;
+  return TO_TASK_PEOPLE;
 }
 
 /**
- * AP-16 slice 2. The card line for a question that names the reader. The wire
- * carries no display name of the addressee, so a row for anybody else has no
- * line and its render does not change.
+ * Task 5284. The line of a question that names nobody, on the Everyone tab.
+ * The row then offers "Send to me". After the send, the row says "To you".
  */
-export function asksLine(why: QuestionWhy | null | undefined): string | null {
-  return why === "asked_you" ? "Asks you" : null;
+export const NO_ONE_NAMED = "No one named";
+export const SEND_TO_ME = "Send to me";
+export const SENT_TO_ME = "To you";
+export const SEND_TO_ME_FAILED = "Could not send the question to you.";
+
+/**
+ * Task 5284. True when the Everyone tab offers "Send to me" on the row: an
+ * open question (not a typed archive request) that names nobody. The server
+ * decides again, with its own refusals, so this only hides the button where it
+ * cannot apply.
+ */
+export function sendToMeShown(
+  scope: QuestionScope,
+  r: Pick<QuestionRow, "why" | "addressee"> & { question: Pick<QuestionBody, "kind"> },
+): boolean {
+  return (
+    scope === "everyone" &&
+    r.question.kind === "question" &&
+    !r.addressee &&
+    r.why !== "asked_you"
+  );
+}
+
+/** Task 5284. The one-line text of a refused send: the server's words, or ours. */
+export function sendToMeFailure(message: string | null | undefined): string {
+  const why = message?.trim() ?? "";
+  return why || SEND_TO_ME_FAILED;
 }
 
 /** "Showing the oldest 200", or "the newest 200" under the other sort. */
@@ -300,11 +394,18 @@ export function agentName(r: Pick<QuestionRow, "agent_name" | "agent_label">): s
   return r.agent_name ? `${label} on ${r.agent_name}` : label;
 }
 
-/** "Claude Code asked 3 h ago", or "lane-devx on Box metorite-home asked 3 h ago". */
-export function askedLine(r: Pick<QuestionRow, "agent_name" | "agent_label" | "asked_at">, now: number): string {
+/**
+ * "Claude Code asked 3 h ago", or "lane-devx on Box metorite-home asked 3 h ago".
+ * Task 3911: with the run's member, " · for Bina" follows, or " · for you".
+ */
+export function askedLine(
+  r: Pick<QuestionRow, "agent_name" | "agent_label" | "asked_at" | "run_member">,
+  now: number,
+): string {
   const agent = agentName(r) || "An agent";
   const age = ageText(r.asked_at, now);
-  return age === "just now" ? `${agent} asked just now` : age ? `${agent} asked ${age} ago` : `${agent} asked`;
+  const head = age === "just now" ? `${agent} asked just now` : age ? `${agent} asked ${age} ago` : `${agent} asked`;
+  return r.run_member ? `${head} · for ${personWord(r.run_member)}` : head;
 }
 
 /** "Run started 3 h ago · waiting 2 h 41 m". */

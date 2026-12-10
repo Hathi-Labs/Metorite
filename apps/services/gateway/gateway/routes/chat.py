@@ -1913,13 +1913,22 @@ def _bounded_by_server_clock(
     browser clock here would sort rows out of the order they were sent in.
     A stamp that is not ahead stays as it is. The SQL of the upsert stays
     the same.
+
+    The rows that are ahead keep their order (task 4207): the last one gets
+    the server's clock, and each one before it gets 1 ms less. A tie would
+    let the random id set their order.
     """
     import time  # noqa: PLC0415
 
     now = int(time.time() * 1000) if now_ms is None else now_ms
+    # Oldest stamp first, and the body's order for equal stamps.
+    ahead = sorted(
+        (m.timestamp, i) for i, m in enumerate(messages) if m.timestamp > now
+    )
+    capped = {i: now - (len(ahead) - 1 - rank) for rank, (_, i) in enumerate(ahead)}
     return [
-        m if m.timestamp <= now else m.model_copy(update={"timestamp": now})
-        for m in messages
+        m.model_copy(update={"timestamp": capped[i]}) if i in capped else m
+        for i, m in enumerate(messages)
     ]
 
 
@@ -2744,7 +2753,7 @@ async def list_pending_asks(
         return []
     from orchestrator.run_liveness import run_liveness  # noqa: PLC0415
 
-    liveness = await run_liveness(thread_id)
+    liveness = await run_liveness(thread_id, organization_id=org)
     out: list[dict] = []
     for row in rows:
         live = row.get("state") == "open" and liveness == "live"
@@ -2974,7 +2983,7 @@ async def list_active_sessions(
                 return None  # the badge poll: no stream read at all
             if row.get("state") != "running" or row["threadId"] not in by_tid:
                 return None
-            return await latest_step(row["threadId"])
+            return await latest_step(row["threadId"], organization_id=org)
 
         found = await asyncio.gather(*(_one(r) for r in rows), return_exceptions=True)
         for row, step in zip(rows, found, strict=True):

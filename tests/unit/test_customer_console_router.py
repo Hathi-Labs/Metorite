@@ -132,6 +132,10 @@ def org_key(client, db, monkeypatch):
     token = client.post("/keys", headers=OP, json={"org_slug": slug}).json()["token"]
 
     with db.begin() as c:
+        # Other suites leave their own platform key in this shared database.
+        # ON CONFLICT DO NOTHING would keep it, so remove it first.
+        c.execute(text("DELETE FROM provider_credential "
+                       "WHERE provider = 'deepseek' AND label = 'platform'"))
         c.execute(
             text("INSERT INTO provider_credential (provider, secret_enc, label) "
                  "VALUES ('deepseek', :s, 'platform') "
@@ -360,7 +364,7 @@ class TestTheSchemaBudget:
 
         Steps and not a clock: ``test_no_new_clock_flakes.py`` refuses a
         wall-clock budget. On a dev box the refusal took 4 to 6 ms."""
-        from customer_console import schema_budget
+        import acb_schema_budget as schema_budget
 
         assert r.status_code == 400, r.text
         assert r.json() == {"detail": schema_budget.RULE}
@@ -416,7 +420,7 @@ class TestTheSchemaBudget:
         """Review P0, the exact schema. Bedrock fails on it, and Gemini
         deletes each ``strict`` key first and then expands 2^30. The count
         reads both views, so the door refuses it on both paths."""
-        from customer_console import schema_budget
+        import acb_schema_budget as schema_budget
 
         from tests.unit.test_router_schema_budget import strict_bomb
 
@@ -468,7 +472,7 @@ class TestTheSchemaBudget:
             self, client, org_key, org_id, calls, db, gate_on, priced_card, monkeypatch):
         """Review of 24fd21d863: a crash in the count still gives the hold
         back, and does not wait for the sweeper."""
-        from customer_console import schema_budget
+        import acb_schema_budget as schema_budget
 
         def crash(*_args, **_kwargs):
             raise RuntimeError("count crashed")
@@ -515,7 +519,7 @@ class TestTheSchemaBudget:
     def test_a_normal_schema_reaches_the_provider_unchanged(
             self, client, org_key, monkeypatch, name):
         """The same kwargs, byte for byte, as with no budget at all (main)."""
-        from customer_console import schema_budget
+        import acb_schema_budget as schema_budget
 
         _, key = org_key
         schema = self._normal_schemas()[name]
@@ -2069,6 +2073,186 @@ class TestTheTurnCeilingHeader:
         assert r.json()["detail"]["reason"] == "run_ceiling_invalid"
 
 
+# ── STU-J3b-2a: the cap of one Studio build (`X-CC-Build`) ──────────────────
+
+
+class TestTheBuildCap:
+    """``ai_studio_rows/J3b.md``, "J3b-2", decisions 5 to 8 (task 1201). R8.
+
+    The gateway derives the key on the server. The Console sums the build
+    for the org of the CREDENTIAL and refuses at 500 credits, with the spend
+    gate on only. A bad key is a 400 on both sides of the gate.
+
+    Mutations (R7), each run by hand on 2026-12-02:
+
+    * ``store.build_spend`` drops ``organization_id = :org``:
+      ``test_org_B_with_the_same_build_id_sees_none_of_A_s_spend`` goes red.
+    * The chat route calls the build check with the gate off too (the
+      check split out of ``_spend_refusal`` and called on the ``else`` arm):
+      ``test_the_gate_off_records_only`` goes red.
+    * ``store.build_spend`` drops the org clause also turns
+      ``test_a_build_at_the_cap_is_403_and_the_provider_is_not_called`` red,
+      because the other orgs of this file share the key.
+    * ``_record_refusal`` drops ``build_id=``:
+      ``test_the_refusal_writes_one_row_with_its_build`` goes red.
+    """
+
+    KEY = "b-" + "5" * 32
+
+    def _seed(self, client, organization_id, credits, build_id=None):
+        """Draw spend into the build through the REAL metering path."""
+        r = client.post("/usage/record", headers=INT, json={
+            "organization_id": organization_id,
+            "request_id": f"seed-{uuid.uuid4().hex}",
+            "billed_credits": credits, "build_id": build_id or self.KEY,
+            "model": "m"})
+        assert r.status_code == 200, r.text
+
+    def _at(self, client, slug, org_id, credits):
+        _grant(client, slug, "10000")          # the BALANCE is not the issue
+        self._seed(client, org_id, credits)
+
+    def _rows(self, db, org_id):
+        with db.begin() as c:
+            return [dict(r._mapping) for r in c.execute(text(
+                "SELECT build_id, refusal_reason, billed_credits FROM usage_event "
+                "WHERE organization_id = :o AND request_id NOT LIKE 'seed-' || '%' "
+                "ORDER BY created_at"), {"o": org_id})]
+
+    def test_a_build_below_the_cap_passes(
+            self, client, org_key, org_id, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "499.99")
+
+        r = _complete(client, key, headers={"X-CC-Build": self.KEY})
+        assert r.status_code == 200, r.text
+
+    def test_a_build_at_the_cap_is_403_and_the_provider_is_not_called(
+            self, client, org_key, org_id, calls, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+        before = len(calls)
+
+        r = _complete(client, key, headers={"X-CC-Build": self.KEY})
+
+        assert r.status_code == 403, r.text
+        detail = r.json()["detail"]
+        assert detail["reason"] == "build_cap_exceeded"
+        assert detail["build_id"] == self.KEY
+        assert Decimal(detail["spent_credits"]) == Decimal("500")
+        assert Decimal(detail["cap_credits"]) == Decimal("500")
+        assert len(calls) == before
+
+    def test_the_refusal_writes_one_row_with_its_build(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+
+        _complete(client, key, headers={"X-CC-Build": self.KEY})
+
+        rows = self._rows(db, org_id)
+        assert len(rows) == 1, rows
+        assert rows[0]["refusal_reason"] == "build_cap_exceeded"
+        assert rows[0]["build_id"] == self.KEY
+        assert rows[0]["billed_credits"] == 0
+
+    def test_the_gate_off_records_only(
+            self, client, org_key, org_id, db):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+
+        r = _complete(client, key, headers={"X-CC-Build": self.KEY})
+
+        assert r.status_code == 200, r.text
+        rows = self._rows(db, org_id)
+        assert [(x["build_id"], x["refusal_reason"]) for x in rows] == [
+            (self.KEY, None)]
+
+    def test_a_call_with_no_key_writes_NULL(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+
+        assert _complete(client, key).status_code == 200
+        assert [x["build_id"] for x in self._rows(db, org_id)] == [None]
+
+    def test_org_B_with_the_same_build_id_sees_none_of_A_s_spend(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+        b_slug, b_key, b_org = _second_org(client, db)
+        _grant(client, b_slug, "10000")
+
+        assert _complete(client, key, headers={"X-CC-Build": self.KEY}).status_code == 403
+        r = _complete(client, b_key, headers={"X-CC-Build": self.KEY})
+        assert r.status_code == 200, r.text
+        assert [x["refusal_reason"] for x in self._rows(db, b_org)] == [None]
+
+    @pytest.mark.parametrize("raw", [
+        "", "abc", "b-" + "A" * 32, "b-" + "5" * 33, "b-" + "5" * 31])
+    def test_a_bad_key_is_400_and_writes_no_row(
+            self, client, org_key, org_id, db, calls, gate_on, raw):
+        slug, key = org_key
+        self._at(client, slug, org_id, "1")
+        before = len(calls)
+
+        r = _complete(client, key, headers={"X-CC-Build": raw})
+
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "build_id_invalid"
+        assert len(calls) == before
+        assert self._rows(db, org_id) == []
+
+    def test_a_bad_key_is_400_with_the_gate_off_too(self, client, org_key):
+        _, key = org_key
+        r = _complete(client, key, headers={"X-CC-Build": "abc"})
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "build_id_invalid"
+
+    def test_the_run_ceiling_is_asked_before_the_build_cap(
+            self, client, org_key, org_id, gate_on):
+        slug, key = org_key
+        _grant(client, slug, "10000")
+        _charge(client, org_id, "500", run_id="run-both")
+        self._seed(client, org_id, "500")
+
+        r = _complete(client, key, headers={
+            "X-CC-Run": "run-both", "X-CC-Build": self.KEY})
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["reason"] == "run_ceiling_exceeded"
+
+    def test_the_deployment_arm_reads_the_key_too(
+            self, client, org_key, org_id, db, gate_on):
+        slug, _ = org_key
+        self._at(client, slug, org_id, "500")
+        token = _deployment_key(db)
+        base = {"Authorization": f"Bearer {token}", "X-CC-Member": f"o@{slug}.com",
+                "X-CC-Member-Proven": "1"}
+        body = {"model": "tier-balanced",
+                "messages": [{"role": "user", "content": "hi"}]}
+
+        r = client.post("/v1/chat/completions",
+                        headers={**base, "X-CC-Build": self.KEY}, json=body)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["reason"] == "build_cap_exceeded"
+
+        r = client.post("/v1/chat/completions",
+                        headers={**base, "X-CC-Build": "abc"}, json=body)
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "build_id_invalid"
+
+    def test_the_meter_route_refuses_a_bad_key(self, client, org_key, org_id):
+        r = client.post("/usage/record", headers=INT, json={
+            "organization_id": org_id, "request_id": f"seed-{uuid.uuid4().hex}",
+            "billed_credits": "1", "build_id": "abc", "model": "m"})
+        assert r.status_code == 422, r.text
+
+    def test_a_body_cannot_carry_the_key(self, client, org_key):
+        _, key = org_key
+        r = _complete(client, key, build_id=self.KEY)
+        assert r.status_code == 422, r.text
+
+
 # ── A5 slice 5: the meter records the WALL (§8.1, migration 020) ────────────
 
 
@@ -3043,7 +3227,8 @@ class TestTheRouterImageRule:
         row = _refusal_row(db, org_id)
         assert row is not None
         assert row["refusal_reason"] == "tier_unknown"
-        assert len(_REFUSAL_REASONS) == 3
+        # STU-J3b-2a added `build_cap_exceeded`, so the closed set holds four.
+        assert len(_REFUSAL_REASONS) == 4
         # ⚠️ The MISSING binding, not the tier the caller named. `tier-vision`
         # is the thing an operator has to go and bind.
         assert row["tier"] == "tier-vision"
@@ -3571,8 +3756,8 @@ class TestPromptCachePerStep:
     """Task 2875. An Anthropic step carries the cache marks and a DeepSeek step behind it does not.
 
     The gateway cannot name the model of a routed call, so the Router marks each step itself
-    (`customer_console.prompt_cache`, behind CUSTOMER_CONSOLE_PROMPT_CACHE). With the flag off the
-    request goes out as it came."""
+    (`customer_console.prompt_cache`). Task 4961: the marks are ON by default, so a box with no
+    CUSTOMER_CONSOLE_PROMPT_CACHE line marks. Only an off value (`0`) sends the request as it came."""
 
     CLAUDE = "anthropic/claude-haiku-5-5"
     DEEPSEEK = "deepseek/deepseek-chat"
@@ -3621,9 +3806,13 @@ class TestPromptCachePerStep:
         assert [k["model"] for k in seen] == [self.CLAUDE, self.DEEPSEEK]
         return seen
 
+    @pytest.mark.parametrize("switch", [None, "1"], ids=["unset-default-on", "on"])
     def test_each_step_is_marked_for_its_own_vendor(
-            self, client, org_key, bound_tier, creds, monkeypatch):
-        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", "1")
+            self, client, org_key, bound_tier, creds, monkeypatch, switch):
+        if switch is None:
+            monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+        else:
+            monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", switch)
         _, key = org_key
         tier = bound_tier([self.CLAUDE, self.DEEPSEEK], reads_images=None)
         claude, deepseek = self._walk(client, key, tier)
@@ -3632,16 +3821,19 @@ class TestPromptCachePerStep:
                              "cache_control": {"type": "ephemeral"}}
         assert system[1] == {"type": "text", "text": "MEMORY of the member"}
         assert claude["tools"][-1]["function"]["cache_control"] == {"type": "ephemeral"}
+        # Task 4962: the last message too, so the next step of the turn reads this one.
+        assert claude["messages"][-1] == {"role": "user", "content": "x",
+                                          "cache_control": {"type": "ephemeral"}}
         assert self.BREAK not in str(claude)
-        # The step behind it is a plain string with no sentinel and no mark.
+        # The step behind it is a plain string with no sentinel and no mark on any message.
         text_of_deepseek = deepseek["messages"][0]["content"]
         assert isinstance(text_of_deepseek, str)
         assert self.BREAK not in text_of_deepseek and "MEMORY of the member" in text_of_deepseek
         assert "cache_control" not in str(deepseek)
 
-    def test_with_the_flag_off_the_request_goes_out_as_it_came(
+    def test_with_the_switch_off_the_request_goes_out_as_it_came(
             self, client, org_key, bound_tier, creds, monkeypatch):
-        monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", "0")
         _, key = org_key
         tier = bound_tier([self.CLAUDE, self.DEEPSEEK], reads_images=None)
         claude, deepseek = self._walk(client, key, tier)

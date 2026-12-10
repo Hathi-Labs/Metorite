@@ -17,6 +17,10 @@ Nine tools do the same from the chat:
 * :func:`agent_registry_office` reads the roster, the cost, the recent
   activity or the avatars (``GET /observability/...``).
 * :func:`agent_registry_runs` reads the run history (``GET /observability/runs``).
+* :func:`agent_registry_machines` reads the agent machines and the room of
+  each for more agents (``GET /agent-machines``, MCAP-4, task 4491). The
+  route is dark behind ``AGENT_BOX_HEALTH_ORGS``, so a flag-off org gets 404
+  and the tool reads nothing.
 * :func:`agent_registry_set_avatar` gives an agent a character of the library
   (``PUT /observability/avatars/{name}``), with the body that the avatar
   picker sends.
@@ -33,6 +37,15 @@ Nine tools do the same from the chat:
   (``POST /agent/{name}/pull``) (PAR-10b-2a, task 4834).
 * :func:`agent_registry_remove` removes one registered agent
   (``DELETE /agent/{name}``) (PAR-10b-2a, task 4834).
+* :func:`agent_registry_reject_mutation` rejects one commit of the
+  self-mutation queue (``POST /agent/mutations/pending/{id}/reject``), and
+  :func:`agent_registry_remutate` clears one commit that failed its tests for
+  a new try (``POST /agent/mutations/pending/{id}/remutate``) (PAR-10b-2b,
+  task 4835).
+* :func:`agent_registry_delete_mutation` deletes the row of one decided commit
+  (``DELETE /agent/mutations/pending/{id}``), and
+  :func:`agent_registry_dismiss_mutation` deletes the event rows of one run
+  (``DELETE /agent/mutations/audit/{run_id}``) (PAR-10b-2b, task 4835).
 
 The rules:
 
@@ -104,6 +117,16 @@ The rules:
   card shows. A read of the pack marks the chat and so stops all three where
   the switch is on, as on production. So each takes the slug or the name that
   the member gave, checks it itself, and no read inside it marks the chat.
+* **The queue writes (PAR-10b-2b, task 4835).** The owner kept the approve of
+  a commit on the page only (owner answer e9ef8df1 on task 4818). The reject,
+  the re-mutate, the delete and the dismiss each ALWAYS show ONE card, bound to
+  the member. Each reads ``agents:manage`` in ``GET /auth/me``, then the queue
+  with the gate of the routes (``GET /agent/mutations``), before its card. The
+  card shows the row of that read that the route then writes, and the tool
+  reads the queue again after the approve. Each says ``destructive=True``:
+  none has an undo. None is on ``egress.HELD_CARD_WRITE_TOOLS``, so a held
+  chat drops them where ``HELD_CARD_WRITES_ORGS`` is on. The chat reads no
+  diff: the diff is an ``operator-ui`` exemption of ``chat_parity``.
 * **Dark.** The tools are the pack ``agent-registry``, owned by ``org-admin``.
   It is in no ``FOLLOWS`` entry, so it is off until the owner names it in the
   pack list of the box (``tool_packs.packs_on``).
@@ -144,12 +167,17 @@ from acb_skills.tool_annotations import annotate
 __all__ = [
     "AGENT_REGISTRY_TOOLS",
     "agent_registry_config",
+    "agent_registry_delete_mutation",
+    "agent_registry_dismiss_mutation",
     "agent_registry_list",
+    "agent_registry_machines",
     "agent_registry_mutations",
     "agent_registry_office",
     "agent_registry_pull",
     "agent_registry_register",
+    "agent_registry_reject_mutation",
     "agent_registry_remove",
+    "agent_registry_remutate",
     "agent_registry_rename",
     "agent_registry_runs",
     "agent_registry_set_avatar",
@@ -170,6 +198,8 @@ COST_PATH = "/observability/cost"
 ACTIVITY_PATH = "/observability/activity/recent"
 AVATARS_PATH = "/observability/avatars"
 RUNS_PATH = "/observability/runs"
+#: MCAP-4. The machine read of SW-77b (``agent_oauth.BOX_MACHINES_ROUTE``).
+MACHINES_PATH = "/agent-machines"
 #: The resolved rights of the member (``gateway.routes.admin.me.get_me``).
 ME_PATH = "/auth/me"
 
@@ -245,6 +275,14 @@ _VALUE_WORD = re.compile(r"[^\s,;]{0,200}")
 _PLAIN_VALUE = re.compile(r"^(?:-?\d{1,20}(?:\.\d{1,20})?|true|false|True|False|null|None|"
                           r"\"\"|''|\{|\[)?$")
 _REMOVED = "<secret removed>"
+#: A value that is the WHOLE marker (task 5381). A quoted marker needs the
+#: same quote after it. A bare marker needs the end of the value after it,
+#: and a quote is no end there, because the value opened no quote. A
+#: marker with text after it keeps a tail of the secret.
+_REMOVED_VALUE = re.compile(
+    r"(?P<q>[\"'])" + re.escape(_REMOVED) + r"(?P=q)"
+    r"|" + re.escape(_REMOVED) + r"(?![^\s&,;])"
+)
 
 _ON_WHATSAPP = (branded("Nothing was done. The Agent Registry belongs to the Metorite web app. Open "
                 "the assistant there to use it."))
@@ -280,7 +318,8 @@ _CONFIG_NOTE = ("The block holds only the fields of the Add Agent form from the 
 _QUEUE_NOTE = ("The block holds the self-mutation queue. An agent wrote each commit message "
                "and each test summary.")
 #: The chat shows no diff: no pattern can prove that a code diff holds no
-#: secret. Task 4818 owns the diff row.
+#: secret. The diff read is an ``operator-ui`` exemption (task 4835, owner
+#: answer e9ef8df1 on task 4818).
 _DIFF_ON_PAGE = ("The chat shows no diff of a pending commit. Read the diff on the Agent "
                  "Registry page.")
 _OFFICE_NOTE = ("The block holds the office view of your organization. A person who "
@@ -290,6 +329,11 @@ _RUNS_NOTE = ("The block holds the run history of your organization. The errors 
 _AVATARS_NOTE = ("The block holds the avatars of the agents. A member of your organization "
                  "picked each one.")
 _SKILLS_NOTE = "The block holds the skill switches of the agent. An admin wrote each reason."
+_MACHINES_NOTE = ("The block holds the agent machines that you may see. Each machine sent "
+                  "its own values and its label. room_for is the count of more agents that "
+                  "the machine has room for, and room_limit names the limit that binds.")
+_MACHINES_OFF = ("The agent machines are not on for your organization, so nothing was read. "
+                 "Ask an admin of your organization.")
 _NO_FEATURE = ("You do not have the {page} page in your organization, so nothing was done. "
                "Ask an admin of your organization.")
 _FEATURE_PAGES = {REGISTRY_FEATURE: "Agent Registry", OFFICE_FEATURE: "Live Activity"}
@@ -405,8 +449,9 @@ def _scrub_line(line: str) -> str:
         rest = out[hit.end():]
         word = (_VALUE_WORD.match(rest) or _VALUE_WORD.match("")).group(0)
         # A number, a switch or an empty value holds no secret (``max_tokens: 100``).
-        # A value that the shape scrub removed already stays as it is.
-        if _PLAIN_VALUE.match(word.strip("\"'")) or rest.lstrip("\"'").startswith(_REMOVED):
+        # A value that the shape scrub removed already stays as it is, when
+        # the marker is the whole value.
+        if _PLAIN_VALUE.match(word.strip("\"'")) or _REMOVED_VALUE.match(rest):
             continue
         # The assignment can be anywhere in the line (``export KEY=V``,
         # ``set -x; TOKEN=V``). The rest of the line goes.
@@ -1036,6 +1081,53 @@ async def agent_registry_runs(agent: str = "", status: str = "", since_hours: in
                          shown=len(page.items), page=page.line)
 
 
+# ── agent_registry_machines (MCAP-4, task 4491) ─────────────────────────────
+
+
+#: The fields of a machine that the chat shows. The leases, the idle counts,
+#: the limits and the last switch stay on the Agents map.
+_MACHINE_FIELDS = ("host_label", "member_email", "offline", "reported_at", "room_for",
+                   "room_limit", "sessions", "mem_total_mb", "mem_free_mb",
+                   "mem_free_min_15m_mb", "cpu_count", "cpu_pct", "load_1m",
+                   "disk_busy_pct", "sign_in_state", "account_state", "quota_state", "os")
+
+
+def _machine_row(m: dict[str, Any]) -> dict[str, Any]:
+    """One machine. ``room_for`` stays when it is null, because null means
+    "not reported" and never 0."""
+    row = _pick(m, _MACHINE_FIELDS)
+    row["room_for"] = m.get("room_for") if isinstance(m.get("room_for"), int) else None
+    return row
+
+
+@annotate(read_only=True, idempotent=True, open_world=False)
+async def agent_registry_machines(offset: int = 0, limit: int = DEFAULT_ROWS) -> dict[str, Any]:
+    """List the agent machines that you may see, with the room of each for more agents and the limit that binds.
+
+    Args:
+        offset: the first row of the page.
+        limit: the rows of one page.
+    """
+    member, refused = _member_or_refusal()
+    if refused:
+        return _refusal(refused)
+    # The route decides: AGENT_BOX_HEALTH_ORGS, the Projects feature, and the
+    # rows of the member or of the organization (SW-77b). It reads no input.
+    code, body = await _send("GET", MACHINES_PATH, member)
+    if code == 404:
+        return _refusal(_MACHINES_OFF, status=404)
+    if code != 200:
+        return _fail(code, body, member)
+    rows = body.get("machines") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        return _refusal(_SHAPE)
+    page = paged([r for r in rows if isinstance(r, dict)], offset, limit, default=DEFAULT_ROWS,
+                 maximum=MAX_ROWS, noun="machines")
+    return await _framed("AGENT MACHINES", [_machine_row(r) for r in page.items], "machines",
+                         _MACHINES_NOTE, total=page.total, shown=len(page.items),
+                         page=page.line, truncated=body.get("truncated") is True)
+
+
 # ── agent_registry_set_avatar ───────────────────────────────────────────────
 
 
@@ -1403,7 +1495,7 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
         projects-reminders, projects-reports, projects-authority, projects-waiting,
         calendar-day, mail-tasks, calendar-day-state, projects-cycles, settings, studio,
         studio-more, studio-approvals, studio-workflows, studio-repair, studio-apps,
-        studio-views, studio-code, studio-share, org-admin, people, calendar-connections,
+        studio-views, studio-code, studio-look, studio-logo, studio-share, org-admin, people, calendar-connections,
         notes, chat-threads, chat-files, agent-registry.
 
     Args:
@@ -2054,10 +2146,749 @@ async def agent_registry_remove(agent: str) -> dict[str, Any]:
     return done
 
 
+# ── The self-mutation queue: reject, re-mutate, delete, dismiss (PAR-10b-2b) ──
+#
+# Task 4835, owner answer e9ef8df1 on task 4818 (chat_parity.md section 7,
+# items 20 to 22). The approve of a commit stays on the Agents page only. The
+# chat may reject a commit, clear it for a new try, delete the row of a decided
+# commit and dismiss the event rows of one run, each behind ONE card.
+
+
+#: The statuses of a commit that waits for a decision. As the Agents page draws
+#: its buttons (``PendingCommits`` of ``app/agents/page.tsx``): the reject takes
+#: both, the re-mutate takes ``eval_failed`` only, and the delete takes neither.
+WAITING = ("pending", "eval_failed")
+#: A commit SHA as the Agents page shows it (its first 8 characters), or longer.
+_SHA_KEY = re.compile(r"\A[0-9a-f]{7,40}\Z")
+#: The id of a row of ``pending_commit``.
+_ROW_ID = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+#: A run id that one path segment carries whole, and that a card shows whole.
+#: Its first character is a letter or a digit, as in a ``uuid4`` run id. So no
+#: dot segment passes: httpx removes ``.`` and ``..`` from a path, and the
+#: dismiss of the run ``..`` becomes ``DELETE /agent/mutations``, which the
+#: gateway routes to the remove of an agent for every org.
+_RUN_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+#: A dot segment, plain or percent-encoded, in any case (``gatewayPath.ts``).
+_DOT_SEGMENT = re.compile(r"\A(?:\.|%2e){1,2}\Z", re.I)
+#: A C0 control character or DEL.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+#: The longest commit message and test summary that a card shows.
+CARD_TEXT_CHARS = 160
+#: The reviewer that the re-mutate route writes (``remutate_pending_commit``).
+REMUTATE_REVIEWER = "system:remutate"
+
+_REJECT_TITLE = "Reject this commit?"
+_REMUTATE_TITLE = "Clear this commit for a new try?"
+_DELETE_TITLE = "Delete this commit row?"
+_DISMISS_TITLE = "Dismiss these mutation events?"
+_QUEUE_NOT_DONE = "The commit stays in the self-mutation queue."
+_DISMISS_NOT_DONE = "The events stay in the self-mutation queue."
+
+#: The fixed lines of each card (owner answer e9ef8df1 on task 4818).
+#: The routes reset the clone only when its last commit is the commit of the row
+#: (``reject_pending_commit``, ``remutate_pending_commit``). The rules refuse a
+#: commit with a newer commit of the agent on top, and the card says the rest.
+REJECT_EFFECT = ("The commit leaves the clone of the agent when it is the last commit there. "
+                 "Nobody can approve it after. There is no undo.")
+REMUTATE_EFFECT = ("The commit leaves the clone of the agent when it is the last commit there, "
+                   "and its row reads rejected. The next run of the agent can try a new fix. "
+                   "There is no undo.")
+DELETE_EFFECT = ("The row leaves the queue for good. An audit line records the delete. There "
+                 "is no undo.")
+DISMISS_EFFECT = ("The rows leave the queue for good. An audit line records the dismiss. There "
+                  "is no undo.")
+APPROVE_ON_PAGE = "Only the Agents page approves a commit."
+
+#: The 403 of a queue route: the gate ``agents:manage`` and an org that may
+#: review (``agent._require_mutation_reviewer``).
+_REVIEW_ONLY = ("Only an admin of a first-party organization or of the platform operator's "
+                "organization can review the self-mutation commits of an agent. Nothing was "
+                "done.")
+#: No text of the four names a tool: a read of this pack marks the chat, and a
+#: marked chat holds these writes. The member names the agent or the SHA.
+_NAME_A_COMMIT = ("Name the agent, or give the commit SHA of the row. Nothing changed.")
+_BAD_COMMIT = ("Give the commit SHA as the Agents page shows it: 7 to 40 characters, each a "
+               "digit or a letter from a to f. Nothing changed.")
+# Round 4 of the review: the Agents page reads the 50 newest rows of the queue
+# (the default of ``list_mutations``), and the tools read 200. So no text sends
+# the member to the page for a row: the page can fail to show it.
+_NO_COMMIT = ("No row of the self-mutation queue matches. Ask the member for the agent, or "
+              "for the commit SHA of the row. Nothing changed.")
+#: Round 5 of the review: the text of two rows depends on what the member
+#: gave, so each one is true in each state that returns it (``_two_rows``).
+#: The agent alone fits two rows that the rule takes.
+_TWO_COMMITS = ("Two or more commits of that agent fit. Ask the member to name one commit by "
+                "its SHA. Nothing changed.")
+#: A SHA that starts two different commit SHAs.
+_TWO_SHORT = ("Two or more rows of the self-mutation queue start with that SHA. Ask the member "
+              "for a longer SHA. Nothing changed.")
+#: A whole SHA or a row id that fits two rows: no longer SHA exists.
+_TWO_SAME = ("Two or more rows of the self-mutation queue have that same commit, and the chat "
+             "cannot tell them apart. Ask the platform operator. Nothing changed.")
+_NOT_REJECTABLE = ("The commit reads {status}. Only a commit that waits for review or failed "
+                   "its tests can be rejected. Nothing changed.")
+_NOT_REMUTABLE = ("The commit reads {status}. Only a commit that failed its tests can be "
+                  "cleared for a new try. Nothing changed.")
+#: A waiting commit that the reject takes now (``_reject_rule``).
+_NOT_DELETABLE = ("The commit reads {status} and waits for a decision, so its row stays. Ask "
+                  "the member to reject it first. Nothing changed.")
+#: A waiting commit that the reject refuses too. The reason of the reject
+#: follows, so the text never sends the member to a reject that refuses.
+_NOT_DELETABLE_HELD = ("The commit reads {status} and waits for a decision, so its row stays, "
+                       "and the chat cannot reject it now either.")
+_EARLIER = ("The commit is earlier in a chain of pending commits of the agent. Only the "
+            "latest pending commit of the agent can be rejected. Nothing changed.")
+_NONE_TO_REJECT = ("No commit of that agent waits for review or failed its tests. Nothing "
+                   "changed.")
+_NONE_TO_REMUTATE = "No commit of that agent failed its tests. Nothing changed."
+_NONE_TO_DELETE = ("No decided commit of that agent is in the self-mutation queue. Nothing "
+                   "changed.")
+_NONE_TO_DISMISS = ("No event of the self-mutation queue that matches names a run, so no "
+                    "dismiss can take it. Nothing changed.")
+#: A run of a sandbox failure has no commit SHA on any row, and the chat finds
+#: a run only by the agent or by a SHA (``_hits``).
+_TWO_RUNS = ("The events that match belong to two or more runs, and the chat cannot tell them "
+             "apart by the agent. When the run has a commit SHA on one of its rows, ask the "
+             "member for that SHA. Else the chat cannot dismiss the run. Ask the platform "
+             "operator. Nothing changed.")
+_BAD_RUN = ("The run of these events has an id that no dismiss can send whole, so the events "
+            "stay. Ask the platform operator. Nothing changed.")
+#: The next step of a cut read. The read is whole again when fewer than 200
+#: rows stay. The chat can delete a decided commit, and nothing else: its
+#: dismiss refuses a cut read, so it cannot shorten the queue. So the step is
+#: true only when decided commits are among the extra rows. Else no step of
+#: the chat exists, and the platform operator is the next step.
+_SHORTER = ("The read holds all rows again when fewer than 200 rows stay. The chat can delete "
+            "a decided commit, one at a time. When too few decided commits are in the queue, "
+            "the chat cannot make it shorter. Ask the platform operator.")
+_QUEUE_FULL = ("The chat reads only the newest rows of the self-mutation queue, so it cannot "
+               "count each row of this run, and it cannot dismiss the run. " + _SHORTER
+               + " Nothing changed.")
+#: A newer commit of the agent that still waits is on top of the commit. It is
+#: the newest commit of the agent that is not rejected, so the reject takes it
+#: when the member names the agent alone (``_reject_rule``).
+_NOT_NEWEST = ("A newer commit of the agent waits for a decision on top of this one in its "
+               "clone. Decide that commit first. The chat can reject it when the member names "
+               "the agent alone. Only the Agents page approves a commit, and the page shows "
+               "the newest rows. Nothing changed.")
+#: A newer commit of the agent that is approved already is on top of the commit
+#: (a pull request opened, or an auto-push). The page has no button for it, so
+#: the text gives no step on the page.
+_UNDER_DECIDED = ("A newer commit of the agent is on top of this one in its clone, and that "
+                  "commit is decided already. While this commit is under it, the chat cannot "
+                  "reject it or clear it for a new try. Nothing changed.")
+#: The refusals of a commit that only a newer commit on top blocks.
+_ON_TOP = (_NOT_NEWEST, _UNDER_DECIDED)
+_QUEUE_CUT = ("The chat reads only the newest rows of the self-mutation queue, and no row of "
+              "them fits. An older row may fit, and the chat cannot reach it. " + _SHORTER
+              + " Nothing changed.")
+_BAD_SEGMENT = ("The row has an id that the route cannot take as one part of its path, so the "
+                "row stays. Ask the platform operator. Nothing changed.")
+_QUEUE_ROW_CHANGED = ("The row changed after the card showed, so nothing was sent. Ask again "
+                      "to see the new card.")
+_QUEUE_ROW_GONE = "The row is not in the self-mutation queue now, so nothing was sent."
+#: The re-read after the approve was cut, and it does not hold the row. The row
+#: can still be in the queue, past the newest rows.
+_QUEUE_ROW_UNSEEN = ("The chat could not find the row in the newest rows that it reads, so "
+                     "nothing was sent.")
+#: No answer, or a 502, 503 or 504, after a send. The route can have acted, so
+#: the tool reads the queue again and says this only when the read does not
+#: prove the change. It never says that nothing changed.
+_QUEUE_UNCONFIRMED = ("The Agent Registry did not confirm the change. If the member asks again, "
+                      "the chat reads the queue first, and the card names the row that it acts "
+                      "on. That can be another row. The member must check the commit SHA on "
+                      "that card.")
+#: Another 5xx after a send, when the read again does not prove the change.
+_QUEUE_FAULT = ("The Agent Registry answered with a fault, so the result is not known. If the "
+                "member asks again, the chat reads the queue first. Ask the platform operator "
+                "about the fault.")
+
+_STATUS_WORDS = {"pending": "waits for review", "eval_failed": "failed its tests",
+                 "approved": "approved", "rejected": "rejected", "pr_open": "pull request open"}
+
+
+def _shown(value: Any, width: int = CARD_TEXT_CHARS) -> str:
+    """One text of a queue row as a card shows it: one clean line, cut, and
+    with no « or », so it cannot fake the frame of a card value."""
+    return _line(value, width).replace("«", "<").replace("»", ">")
+
+
+def _status_words(row: dict[str, Any]) -> str:
+    status = str(row.get("status") or "")
+    return _STATUS_WORDS.get(status) or _shown(status, 32) or "unknown"
+
+
+def _sha_of(row: dict[str, Any]) -> tuple[str, str]:
+    """``(the short SHA, the whole SHA)`` of a row, as the page shows them."""
+    sha = str(row.get("commit_sha") or "").lower()
+    if _SHA_KEY.match(sha):
+        # The format cuts the text to 8 characters, as the page does.
+        return f"{sha:.8}", sha
+    shown = _shown(sha, 64) or "none"
+    return shown, shown
+
+
+def _commit_key(raw: Any) -> tuple[str, dict[str, Any] | None]:
+    """``(key, None)`` of a commit SHA or a row id that the member gave, ``("",
+    None)`` for none, or ``("", the refusal)``."""
+    text = str(raw if raw is not None else "").strip().lower()
+    if not text:
+        return "", None
+    if _ROW_ID.match(text) or _SHA_KEY.match(text):
+        return text, None
+    return "", _refusal(_BAD_COMMIT)
+
+
+async def _queue(member: str) -> tuple[list[dict[str, Any]] | None, bool,
+                                       dict[str, Any] | None]:
+    """``(rows, whole, None)`` of the self-mutation queue, or ``(None, False,
+    the refusal)``.
+
+    It reads ``GET /agent/mutations``, the route of the Agents page. That route
+    has the gate of each queue write (``agents:manage`` and an org that may
+    review), so a member whom a write refuses gets the refusal here, before
+    any card. The read marks nothing. *whole* is True when the read holds fewer
+    rows than :data:`MUTATIONS_CAP`, so the route cut no row."""
+    status, body = await _send("GET", MUTATIONS_PATH, member, params={"limit": MUTATIONS_CAP})
+    if status == 403:
+        return None, False, _refusal(_REVIEW_ONLY, status=403)
+    if status != 200:
+        return None, False, _fail(status, body, member)
+    if not isinstance(body, list):
+        return None, False, _refusal(_SHAPE)
+    return [r for r in body if isinstance(r, dict)], len(body) < MUTATIONS_CAP, None
+
+
+async def _queue_agent(member: str, raw: Any) -> tuple[str, dict[str, Any] | None]:
+    """``(slug, None)`` of the ONE agent that *raw* names, or ``("", the refusal)``.
+
+    The rule of :func:`_one_agent`: the slug and each display name of the
+    member's list match at the same time, after a strip and a casefold, and
+    two agents refuse. A slug that the list does not hold still names the rows
+    that a removed agent left in the queue. The list read marks nothing."""
+    agents, refused = await _agents(member)
+    if agents is None:
+        return "", refused or _refusal(_NO_ANSWER)
+    found, missing = _one_agent(agents, raw)
+    if found is not None:
+        if _agent_name(found.get("name")) != found.get("name"):
+            return "", _refusal(_ASK_AGENT)
+        return str(found["name"]), None
+    slug = _agent_name(raw)
+    if slug and missing is not None and missing.get("error") == _ASK_AGENT:
+        return slug, None
+    return "", missing or _refusal(_ASK_AGENT)
+
+
+def _hits(rows: list[dict[str, Any]], kind: str, agent: str, key: str) -> list[dict[str, Any]]:
+    """The rows of *kind* that the agent and the key name. A key matches the
+    id of a row whole, or the start of its commit SHA."""
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        if r.get("type") != kind or (agent and r.get("agent") != agent):
+            continue
+        if key:
+            ids = {str(r.get(k) or "").lower() for k in ("id", "pending_commit_id")} - {""}
+            sha = str(r.get("commit_sha") or "").lower()
+            if key not in ids and not (_SHA_KEY.match(key) and sha.startswith(key)):
+                continue
+        out.append(r)
+    return out
+
+
+def _row_by_id(rows: list[dict[str, Any]], cid: str) -> dict[str, Any] | None:
+    return next((r for r in rows if r.get("type") == "pending_commit" and r.get("id") == cid),
+                None)
+
+
+def unsafe_segment(value: str) -> str | None:
+    """Why *value* cannot be ONE segment of a gateway path, or None. The rule of
+    ``unsafeGatewayPath`` in ``workbench/control_plane/src/lib/gatewayPath.ts``.
+    httpx removes a dot segment, and the gateway decodes ``%2F`` back to ``/``,
+    so each of these can move a write to another route."""
+    if not value:
+        return "an empty segment"
+    if _CONTROL.search(value):
+        return "a control character"
+    if _DOT_SEGMENT.match(value):
+        return "a dot segment"
+    if "/" in value or "\\" in value:
+        return "a slash inside a segment"
+    if re.search(r"%2f|%5c", value, re.I):
+        return "an encoded slash inside a segment"
+    if "?" in value or "#" in value:
+        return "a query or fragment mark inside a segment"
+    return None
+
+
+def _newer_on_top(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
+    """The refusal when a newer commit row of the same agent that is not
+    rejected comes before *row* in the queue (newest first), else None. Its
+    commit is on top of the commit of *row* in the clone, so the route of the
+    reject or the re-mutate only marks *row* and resets nothing. A later
+    approve of the newer commit then pushes the commit of *row* too, as its
+    parent. The text says whether that newer commit still waits.
+
+    The rule skips a rejected row. A rejected commit can still sit in the clone
+    (its reject resets nothing when it is not the last commit), so the route
+    can reset nothing under a card too. The card says so: the commit leaves the
+    clone only when it is the last commit there."""
+    for r in rows:
+        if r is row or (r.get("type") == "pending_commit" and r.get("id") == row.get("id")):
+            return None
+        if (r.get("type") == "pending_commit" and r.get("agent") == row.get("agent")
+                and r.get("status") != "rejected"):
+            return _NOT_NEWEST if r.get("status") in WAITING else _UNDER_DECIDED
+    return None
+
+
+def _reject_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
+    """None when the Agents page offers Reject on *row* and the route can take
+    the commit out of the clone, else the refusal. The page offers it on a
+    commit that failed its tests, and on the LATEST pending commit of its
+    agent. The approve of the latest one takes the earlier ones. The tool also
+    refuses a commit with a newer commit of the agent on top (:func:`_newer_on_top`)."""
+    status = str(row.get("status") or "")
+    if status not in WAITING:
+        return _NOT_REJECTABLE.format(status=_status_words(row))
+    if status == "pending":
+        latest = next((r for r in rows if r.get("type") == "pending_commit"
+                       and r.get("agent") == row.get("agent") and r.get("status") == "pending"),
+                      None)
+        if latest is None or latest.get("id") != row.get("id"):
+            return _EARLIER
+    return _newer_on_top(row, rows)
+
+
+def _remutate_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
+    """None when the Agents page offers Re-mutate on *row* (a failed test only),
+    and no newer commit of the agent is on top of it."""
+    if row.get("status") != "eval_failed":
+        return _NOT_REMUTABLE.format(status=_status_words(row))
+    return _newer_on_top(row, rows)
+
+
+def _delete_rule(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
+    """None when the Agents page offers its X on *row*: a decided commit only.
+    A waiting commit refuses. The text asks for a reject first only when the
+    reject takes the commit now, and else gives the reason of the reject."""
+    if row.get("status") in WAITING:
+        status = _status_words(row)
+        held = _reject_rule(row, rows)
+        if held is None:
+            return _NOT_DELETABLE.format(status=status)
+        return f"{_NOT_DELETABLE_HELD.format(status=status)} {held}"
+    return None
+
+
+def _two_rows(key: str, hits: list[dict[str, Any]]) -> str:
+    """The text of a commit key or an agent that fits two rows: the true next
+    step for what the member gave."""
+    if not key:
+        return _TWO_COMMITS
+    shas = {str(r.get("commit_sha") or "").lower() for r in hits}
+    return _TWO_SHORT if _SHA_KEY.match(key) and len(shas) > 1 else _TWO_SAME
+
+
+RowRule = Callable[[dict[str, Any], list[dict[str, Any]]], "str | None"]
+
+
+async def _queue_named(member: str, agent: Any, commit: Any) -> tuple[
+        str, str, list[dict[str, Any]] | None, bool, dict[str, Any] | None]:
+    """``(slug, key, rows, whole, None)``: the agent and the commit key that the
+    member gave, and the queue read. Else ``("", "", None, False, the refusal)``.
+
+    The words are checked before any request. Then the right ``agents:manage``
+    (fail closed), the agent list and the queue are read, each with no mark."""
+    if not str(agent or "").strip() and not str(commit or "").strip():
+        return "", "", None, False, _refusal(_NAME_A_COMMIT)
+    key, bad = _commit_key(commit)
+    if bad is not None:
+        return "", "", None, False, bad
+    no_page = await _feature_refusal(member, REGISTRY_FEATURE, MANAGE_CAPABILITY)
+    if no_page is not None:
+        return "", "", None, False, no_page
+    slug = ""
+    if str(agent or "").strip():
+        slug, missing = await _queue_agent(member, agent)
+        if not slug:
+            return "", "", None, False, missing or _refusal(_ASK_AGENT)
+    rows, whole, refused = await _queue(member)
+    if rows is None:
+        return "", "", None, False, refused or _refusal(_NO_ANSWER)
+    return slug, key, rows, whole, None
+
+
+async def _commit_plan(member: str, agent: Any, commit: Any, rule: RowRule,
+                       none_left: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]],
+                                                dict[str, Any] | None]:
+    """``(row, rows, None)`` of the ONE commit that the member named, or
+    ``(None, [], the refusal)``. Each check comes before any card.
+
+    A SHA or an id names ONE row: when it fits two rows, nothing shows. An
+    agent alone names the rows of that agent that *rule* allows, and two of
+    them refuse too."""
+    slug, key, rows, whole, bad = await _queue_named(member, agent, commit)
+    if rows is None:
+        return None, [], bad or _refusal(_NO_ANSWER)
+    hits = _hits(rows, "pending_commit", slug, key)
+    if not hits:
+        # A cut read cannot say that no row fits: an older row can.
+        return None, [], _refusal(_NO_COMMIT if whole else _QUEUE_CUT)
+    if key and len(hits) > 1:
+        return None, [], _refusal(_two_rows(key, hits))
+    allowed = [r for r in hits if rule(r, rows) is None]
+    if len(allowed) > 1:
+        return None, [], _refusal(_two_rows(key, allowed))
+    if not allowed:
+        if key:
+            return None, [], _refusal(rule(hits[0], rows) or none_left)
+        # The agent alone. A row that only a newer commit on top blocks is
+        # still a row that the rule takes, so "none" would be false. The
+        # newest such row gives the answer, also on a cut read.
+        reasons = [rule(r, rows) for r in hits]
+        on_top = next((w for w in reasons if w in _ON_TOP), None)
+        if on_top is not None:
+            return None, [], _refusal(on_top)
+        # Say "none" only when the read holds every row.
+        why = reasons[0] if len(hits) == 1 and whole else None
+        return None, [], _refusal(why or (none_left if whole else _QUEUE_CUT))
+    row = allowed[0]
+    cid = str(row.get("id") or "")
+    if unsafe_segment(cid) is not None:
+        return None, [], _refusal(_BAD_SEGMENT)
+    if not _ROW_ID.match(cid):
+        return None, [], _refusal(_SHAPE)
+    return row, rows, None
+
+
+def _commit_snapshot(row: dict[str, Any]) -> tuple[str, ...]:
+    """What a card of a commit must still match when the member answers."""
+    return tuple(json.dumps(row.get(k), sort_keys=True, default=str)
+                 for k in ("id", "agent", "commit_sha", "status", "reviewed_by",
+                           "commit_message", "test_summary", "at", "mutation_mode",
+                           "target_path"))
+
+
+async def _commit_again(member: str, row: dict[str, Any],
+                        rule: RowRule) -> dict[str, Any] | None:
+    """None when the queue, read again after the approve, still holds the row
+    of the card as the card showed it. Else the answer, and nothing is sent."""
+    rows, whole, refused = await _queue(member)
+    if rows is None:
+        return {**(refused or _refusal(_NO_ANSWER)), "decision": "approved"}
+    now = _row_by_id(rows, str(row["id"]))
+    if now is None:
+        # Only a whole read proves that the row went. The check is the same.
+        return _refusal(_QUEUE_ROW_GONE if whole else _QUEUE_ROW_UNSEEN, decision="approved")
+    if _commit_snapshot(now) != _commit_snapshot(row) or rule(now, rows) is not None:
+        return _refusal(_QUEUE_ROW_CHANGED, decision="approved")
+    return None
+
+
+def _commit_card(row: dict[str, Any], effect: str, act: str,
+                 extra: tuple[str, ...] = ()) -> tuple[str, str]:
+    """``(detail, context)`` of the card of one commit. The context names each
+    field of the row that the route then writes, and its id last."""
+    short, whole = _sha_of(row)
+    detail = f"The commit {short} of the agent {_shown(row.get('agent'), 64)} {act}. {effect}"
+    lines = [f"Agent: {_shown(row.get('agent'), 64)}", f"Commit: {whole}",
+             f"Status: {_status_words(row)}"]
+    if not _empty(row.get("commit_message")):
+        lines.append(f"Message: «{_shown(row.get('commit_message'))}»")
+    if not _empty(row.get("test_summary")):
+        lines.append(f"Tests: «{_shown(row.get('test_summary'))}»")
+    if not _empty(row.get("reviewed_by")):
+        lines.append(f"Reviewed by: {_shown(row.get('reviewed_by'), 80)}")
+    if not _empty(row.get("at")):
+        lines.append(f"Made: {_shown(row.get('at'), 40)}")
+    lines += [*extra, f"Row: {row['id']}"]
+    return detail, "\n".join(lines)
+
+
+async def _queue_after(code: int, body: Any, member: str,
+                       proof: Callable[[list[dict[str, Any]], bool], dict[str, Any] | None],
+                       ) -> dict[str, Any]:
+    """The answer of a queue write that the route did not take with a 200.
+
+    After no answer or a 5xx the change can have landed. So the tool reads the
+    queue again (which marks nothing), and *proof* gives the answer of a
+    success only when that read shows the change. Else the answer says that the
+    change is not confirmed, and never that nothing changed."""
+    if code == 0 or code >= 500:
+        rows, whole, _why = await _queue(member)
+        done = proof(rows, whole) if rows is not None else None
+        if done is not None:
+            return done
+        if code in RECHECK_STATUSES:
+            extra = {"status": code} if code else {}
+            return _refusal(_QUEUE_UNCONFIRMED, **extra, decision="approved")
+        return _refusal(_QUEUE_FAULT, status=code, decision="approved")
+    if code == 403:
+        return _refusal(_REVIEW_ONLY, status=403, decision="approved")
+    return {**_fail(code, body, member), "decision": "approved"}
+
+
+def _rejected_by(rows: list[dict[str, Any]], cid: str, remutate: bool) -> bool:
+    """True when the queue shows the row *cid* rejected by the reject route
+    (*remutate* False) or by the re-mutate route (*remutate* True)."""
+    row = _row_by_id(rows, cid)
+    if row is None or row.get("status") != "rejected":
+        return False
+    return (row.get("reviewed_by") == REMUTATE_REVIEWER) is remutate
+
+
+@annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
+async def agent_registry_reject_mutation(agent: str = "", commit: str = "") -> dict[str, Any]:
+    """Reject one commit of the self-mutation queue, as Reject & Discard of the Agent Registry does. It always shows one card first, and it approves nothing.
+
+    Args:
+        agent: the name or the display name of the agent, as the member gave it. The tool reads the queue itself, so read nothing first.
+        commit: the commit SHA that the Agents page shows on the row. Without it, the tool takes the newest commit of the agent that waits for a decision.
+
+    The commit leaves the clone of the agent when it is the last commit there, and nobody can approve it after. A commit under a newer commit of the agent that is not rejected gets no card. A rejected commit can still sit in the clone. Only the Agents page approves a commit.
+    """
+    member, refused = _member_or_refusal()
+    if refused:
+        return _refusal(refused)
+    row, rows, bad = await _commit_plan(member, agent, commit, _reject_rule, _NONE_TO_REJECT)
+    if row is None:
+        return bad or _refusal(_NO_COMMIT)
+    cid = str(row["id"])
+    earlier = sum(1 for r in rows if r.get("type") == "pending_commit"
+                  and r.get("agent") == row.get("agent") and r.get("status") == "pending"
+                  and r.get("id") != cid)
+    extra = ((f"Earlier pending commits of this agent that stay pending: {earlier}",)
+             if row.get("status") == "pending" and earlier else ())
+    detail, context = _commit_card(row, f"{REJECT_EFFECT} {APPROVE_ON_PAGE}", "is rejected",
+                                   extra)
+    if len(detail) > CARD_DETAIL_MAX or len(context) > CARD_CONTEXT_MAX:
+        return _refusal(_LIFE_CARD_TOO_LONG)
+    # The card is called in this body, so the fence of a stored call sees it
+    # before the write (``test_resume_stored_call.py``).
+    from acb_skills import ask_tools
+
+    answer = await ask_tools.request_confirmation(
+        _REJECT_TITLE, detail, context, non_interactive_default="deny", responder=member)
+    if answer is not True:
+        return _not_done(_QUEUE_NOT_DONE)
+    changed = await _commit_again(member, row, _reject_rule)
+    if changed is not None:
+        return changed
+    code, body = await _send("POST", f"/agent/mutations/pending/{_q(cid)}/reject", member,
+                             timeout=WRITE_TIMEOUT_S)
+    _log.info("agent_registry_tool.reject_sent", status=code)
+    short, _whole = _sha_of(row)
+    who = _shown(row.get("agent"), 64)
+    done = {"ok": True, "agent": who, "commit": short,
+            "answer": f"The commit {short} of the agent {who} is rejected."}
+    if code != 200:
+        return await _queue_after(
+            code, body, member,
+            lambda now, _w: done if _rejected_by(now, cid, remutate=False) else None)
+    return done
+
+
+@annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
+async def agent_registry_remutate(agent: str = "", commit: str = "") -> dict[str, Any]:
+    """Clear one commit that failed its tests for a new try, as Re-mutate of the Agent Registry does. It always shows one card first.
+
+    Args:
+        agent: the name or the display name of the agent, as the member gave it. The tool reads the queue itself, so read nothing first.
+        commit: the commit SHA that the Agents page shows on the row. Without it, the tool takes the newest commit of the agent that is not rejected, when that commit failed its tests.
+
+    The commit leaves the clone of the agent when it is the last commit there, and the next run of the agent can try a new fix. A commit under a newer commit of the agent that is not rejected gets no card. A rejected commit can still sit in the clone.
+    """
+    member, refused = _member_or_refusal()
+    if refused:
+        return _refusal(refused)
+    row, _rows, bad = await _commit_plan(member, agent, commit, _remutate_rule,
+                                         _NONE_TO_REMUTATE)
+    if row is None:
+        return bad or _refusal(_NO_COMMIT)
+    cid = str(row["id"])
+    detail, context = _commit_card(row, REMUTATE_EFFECT, "is cleared for a new try")
+    if len(detail) > CARD_DETAIL_MAX or len(context) > CARD_CONTEXT_MAX:
+        return _refusal(_LIFE_CARD_TOO_LONG)
+    from acb_skills import ask_tools
+
+    answer = await ask_tools.request_confirmation(
+        _REMUTATE_TITLE, detail, context, non_interactive_default="deny", responder=member)
+    if answer is not True:
+        return _not_done(_QUEUE_NOT_DONE)
+    changed = await _commit_again(member, row, _remutate_rule)
+    if changed is not None:
+        return changed
+    code, body = await _send("POST", f"/agent/mutations/pending/{_q(cid)}/remutate", member,
+                             timeout=WRITE_TIMEOUT_S)
+    _log.info("agent_registry_tool.remutate_sent", status=code)
+    short, _whole = _sha_of(row)
+    who = _shown(row.get("agent"), 64)
+    done = {"ok": True, "agent": who, "commit": short,
+            "answer": (f"The commit {short} of the agent {who} is cleared. The next run of the "
+                       "agent can try a new fix.")}
+    if code != 200:
+        return await _queue_after(
+            code, body, member,
+            lambda now, _w: done if _rejected_by(now, cid, remutate=True) else None)
+    return done
+
+
+@annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+async def agent_registry_delete_mutation(agent: str = "", commit: str = "") -> dict[str, Any]:
+    """Delete the row of one decided commit from the self-mutation queue, as the X of the Agent Registry does. It always shows one card first.
+
+    Args:
+        agent: the name or the display name of the agent, as the member gave it. The tool reads the queue itself, so read nothing first.
+        commit: the commit SHA that the Agents page shows on the row. Give it when the agent has more than one decided commit.
+
+    Only a commit that was approved or rejected can go. The row leaves the queue for good.
+    """
+    member, refused = _member_or_refusal()
+    if refused:
+        return _refusal(refused)
+    row, _rows, bad = await _commit_plan(member, agent, commit, _delete_rule, _NONE_TO_DELETE)
+    if row is None:
+        return bad or _refusal(_NO_COMMIT)
+    cid = str(row["id"])
+    detail, context = _commit_card(row, DELETE_EFFECT, "leaves the self-mutation queue")
+    if len(detail) > CARD_DETAIL_MAX or len(context) > CARD_CONTEXT_MAX:
+        return _refusal(_LIFE_CARD_TOO_LONG)
+    from acb_skills import ask_tools
+
+    answer = await ask_tools.request_confirmation(
+        _DELETE_TITLE, detail, context, non_interactive_default="deny", responder=member)
+    if answer is not True:
+        return _not_done(_QUEUE_NOT_DONE)
+    changed = await _commit_again(member, row, _delete_rule)
+    if changed is not None:
+        return changed
+    code, body = await _send("DELETE", f"/agent/mutations/pending/{_q(cid)}", member)
+    _log.info("agent_registry_tool.delete_sent", status=code)
+    short, _whole = _sha_of(row)
+    who = _shown(row.get("agent"), 64)
+    done = {"ok": True, "agent": who, "commit": short, "rows_deleted": 1,
+            "answer": f"The row of the commit {short} of the agent {who} is deleted."}
+    if code != 200:
+        # Only a whole read with no row of that id proves the delete.
+        return await _queue_after(
+            code, body, member,
+            lambda now, whole: done if whole and _row_by_id(now, cid) is None else None)
+    deleted = body.get("rows_deleted") if isinstance(body, dict) else None
+    if deleted == 0:
+        return {"ok": True, "agent": who, "commit": short, "rows_deleted": 0,
+                "answer": f"The row of the commit {short} was gone already, so nothing was "
+                          "deleted."}
+    return done
+
+
+def _event_line(row: dict[str, Any]) -> str:
+    short, _whole = _sha_of(row)
+    line = (f"- {_shown(row.get('at'), 40)}, agent {_shown(row.get('agent'), 64)}, "
+            f"{_status_words(row)}")
+    return line + (f", commit {short}" if not _empty(row.get("commit_sha")) else "")
+
+
+def _run_rows(rows: list[dict[str, Any]], run: str) -> list[dict[str, Any]]:
+    """Each event row of the queue that the dismiss of *run* deletes: the route
+    deletes each row of ``system:mutation`` with that run id, and the queue
+    read shows exactly those rows as ``audit_event``."""
+    return [r for r in rows if r.get("type") == "audit_event"
+            and str(r.get("run_id") if r.get("run_id") is not None else "") == run]
+
+
+def _events_snapshot(rows: list[dict[str, Any]]) -> list[str]:
+    return sorted(json.dumps(r, sort_keys=True, default=str) for r in rows)
+
+
+async def _dismiss_plan(member: str, agent: Any, commit: Any) -> tuple[str, list[dict[str, Any]],
+                                                                      dict[str, Any] | None]:
+    """``(run, rows, None)``: the ONE run that the member named, and each event
+    row that its dismiss deletes. Else ``("", [], the refusal)``, before any card."""
+    slug, key, rows, whole, bad = await _queue_named(member, agent, commit)
+    if rows is None:
+        return "", [], bad or _refusal(_NO_ANSWER)
+    hits = _hits(rows, "audit_event", slug, key)
+    if not hits:
+        return "", [], _refusal(_NO_COMMIT if whole else _QUEUE_CUT)
+    runs = sorted({str(r["run_id"]) for r in hits if not _empty(r.get("run_id"))})
+    if not runs:
+        return "", [], _refusal(_NONE_TO_DISMISS)
+    if len(runs) > 1:
+        return "", [], _refusal(_TWO_RUNS)
+    # Two checks: the shape of a run id, and the path rule of the BFF.
+    if unsafe_segment(runs[0]) is not None or not _RUN_ID.match(runs[0]):
+        return "", [], _refusal(_BAD_RUN)
+    # The route deletes each row of the run, also a row that a cut read does
+    # not show. So only a whole read can count them for the card.
+    if not whole:
+        return "", [], _refusal(_QUEUE_FULL)
+    return runs[0], _run_rows(rows, runs[0]), None
+
+
+@annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+async def agent_registry_dismiss_mutation(agent: str = "", commit: str = "") -> dict[str, Any]:
+    """Dismiss the event rows of one self-mutation run from the queue, as the X of the Agent Registry does. It always shows one card first.
+
+    Args:
+        agent: the name or the display name of the agent, as the member gave it. The tool reads the queue itself, so read nothing first.
+        commit: the commit SHA that the Agents page shows on the event row, when the agent has events of more than one run.
+
+    The dismiss deletes each event row of that run. The rows leave the queue for good.
+    """
+    member, refused = _member_or_refusal()
+    if refused:
+        return _refusal(refused)
+    run, gone, bad = await _dismiss_plan(member, agent, commit)
+    if not run:
+        return bad or _refusal(_NO_COMMIT)
+    count = len(gone)
+    detail = (f"{count} event row{'' if count == 1 else 's'} of the run {run} "
+              f"{'leaves' if count == 1 else 'leave'} the self-mutation queue. {DISMISS_EFFECT}")
+    context = "\n".join([f"Run: {run}", f"Rows: {count}", *(_event_line(r) for r in gone)])
+    if len(detail) > CARD_DETAIL_MAX or len(context) > CARD_CONTEXT_MAX:
+        return _refusal(_LIFE_CARD_TOO_LONG)
+    from acb_skills import ask_tools
+
+    answer = await ask_tools.request_confirmation(
+        _DISMISS_TITLE, detail, context, non_interactive_default="deny", responder=member)
+    if answer is not True:
+        return _not_done(_DISMISS_NOT_DONE)
+    again, whole_again, failed = await _queue(member)
+    if again is None:
+        return {**(failed or _refusal(_NO_ANSWER)), "decision": "approved"}
+    if not whole_again:
+        return _refusal(_QUEUE_FULL, decision="approved")
+    now = _run_rows(again, run)
+    if not now:
+        return _refusal(_QUEUE_ROW_GONE, decision="approved")
+    if _events_snapshot(now) != _events_snapshot(gone):
+        return _refusal(_QUEUE_ROW_CHANGED, decision="approved")
+    code, body = await _send("DELETE", f"/agent/mutations/audit/{_q(run)}", member)
+    _log.info("agent_registry_tool.dismiss_sent", status=code)
+    done = {"ok": True, "run": run, "rows_deleted": count,
+            "answer": (f"{count} event row{'' if count == 1 else 's'} of the run {run} "
+                       f"{'is' if count == 1 else 'are'} dismissed.")}
+    if code != 200:
+        return await _queue_after(
+            code, body, member,
+            lambda read, whole: done if whole and not _run_rows(read, run) else None)
+    deleted = body.get("rows_deleted") if isinstance(body, dict) else None
+    if isinstance(deleted, int) and not isinstance(deleted, bool) and deleted != count:
+        return {**done, "rows_deleted": deleted,
+                "answer": (f"The dismiss deleted {deleted} event rows of the run {run}, and the "
+                           f"card showed {count}. The queue changed after the last read."
+)}
+    return done
+
+
 #: Each tool of the ``agent-registry`` pack, in the order of its skill family.
 AGENT_REGISTRY_TOOLS = (
     agent_registry_list, agent_registry_skills, agent_registry_config,
     agent_registry_mutations, agent_registry_office, agent_registry_runs,
-    agent_registry_set_avatar, agent_registry_set_skills, agent_registry_rename,
+    agent_registry_machines, agent_registry_set_avatar, agent_registry_set_skills,
+    agent_registry_rename,
     agent_registry_register, agent_registry_pull, agent_registry_remove,
+    agent_registry_reject_mutation, agent_registry_remutate,
+    agent_registry_delete_mutation, agent_registry_dismiss_mutation,
 )

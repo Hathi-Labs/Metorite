@@ -30,6 +30,7 @@ import Modal from "@/components/ui/Modal";
 import { invalidate } from "@/lib/dataCache";
 import {
   ASK_PRIVACY, askAdmin, askedText, connectionsKey, sheetCopy, subject, withdrawAsk, type ConnectLine,
+  type ConnectionRow,
 } from "@/lib/studio/connect";
 import { productName } from "@/lib/brand";
 
@@ -84,6 +85,14 @@ export interface ConnectLinesProps {
   onRetry?: () => void;
   /** A read runs now: Retry shows its busy state, so a second failure is visible. */
   retrying?: boolean;
+}
+
+/**
+ * The word of the button of a Connect line. A row whose own connection stopped working (`broken`, WS-STU
+ * I10a-3) reads "Reconnect". Every other row reads "Connect".
+ */
+export function connectVerb(row: Pick<ConnectionRow, "reason">): "Connect" | "Reconnect" {
+  return row.reason === "broken" ? "Reconnect" : "Connect";
 }
 
 /** The lines of the connections, with the one sheet that a Connect opens. */
@@ -148,8 +157,8 @@ export function ConnectLines({ lines, failure = null, onRetry, retrying = false 
               ) : null}
               {line.kind === "connect" ? (
                 <Button variant="secondary" size="sm" icon="Plug" onClick={() => setOpen(line)}
-                  aria-label={`Connect ${subject(line.row)}`}>
-                  Connect
+                  aria-label={`${connectVerb(line.row)} ${subject(line.row)}`}>
+                  {connectVerb(line.row)}
                 </Button>
               ) : null}
               {line.kind === "ask" && !isAsked ? (

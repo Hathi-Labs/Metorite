@@ -25,11 +25,12 @@
  * LIMIT-1c (task 4704): a session that waits on the Claude limit of its
  * machine shows "Paused: limit" (`PausedLimitChip`), on every card form.
  */
-import type { ReactNode } from "react";
+import { type ReactNode, createContext, useContext } from "react";
 import Icon from "@/components/Icon";
+import { useOverflowTip } from "@/components/ui/OverflowTip";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
-import { AGENT_PAUSED_LIMIT, agentPausedLimitChip } from "@/lib/statusAccent";
+import { AGENT_PAUSED_LIMIT, accentForHue, agentPausedLimitChip } from "@/lib/statusAccent";
 import { relativeTime } from "@/lib/taskCard";
 
 import {
@@ -53,9 +54,16 @@ import {
   workLine,
 } from "../lib/agentLenses";
 import { JOB_ICON, openJobs as openJobCount } from "../lib/agentDownstream";
+import { type AgentMachine, machineOfSession, machineRows, pausedTaskText, toneAccent } from "../lib/agentMachines";
 import { hostKindWord } from "../lib/agentPlace";
-import { PAUSED_LIMIT_TEXT, type PausedLimit, pausedLimitTitle } from "../lib/agentRuns";
-import { machineChip, machineUnnamed, noMachineHint } from "../lib/agentTree";
+import {
+  type PausedLimit,
+  STEER_NOT_READ_TEXT,
+  STEER_NOT_READ_TITLE,
+  pausedLimitText,
+  pausedLimitTitle,
+} from "../lib/agentRuns";
+import { machineChip, machineChipTone, machineUnnamed, noMachineHint } from "../lib/agentTree";
 import { roleChip } from "../lib/runRole";
 import { JobShort } from "./AgentJobs";
 
@@ -76,13 +84,24 @@ export function StatePill({ state }: { state: LensState }) {
  * LIMIT-1c. "Paused: limit": a run or a session that waits on the Claude limit
  * of its machine. It stands beside the state and never replaces it. No limit
  * draws nothing. The map, the outline, the dock and the run panel draw it.
+ *
+ * FLEET-4: with `onTask` (the task card and the task page), the words name
+ * what comes next (`pausedTaskText`), with the reset time of `resetsAt`.
  */
-export function PausedLimitChip({ limit }: { limit: PausedLimit | null | undefined }) {
+export function PausedLimitChip({
+  limit,
+  onTask = false,
+  resetsAt,
+}: {
+  limit: PausedLimit | null | undefined;
+  onTask?: boolean;
+  resetsAt?: string | null;
+}) {
   if (!limit) return null;
   return (
     <span data-agent-paused={limit} title={pausedLimitTitle(limit)} className={`${STATE_PILL} ${agentPausedLimitChip()}`}>
       <Icon name={AGENT_PAUSED_LIMIT.icon} size={11} aria-hidden />
-      {PAUSED_LIMIT_TEXT}
+      {onTask ? pausedTaskText(limit, resetsAt) : pausedLimitText(limit)}
     </span>
   );
 }
@@ -142,8 +161,9 @@ export function pressKeys(act: () => void) {
 export function sessionSpoken(s: LensSession, nowMs: number): string {
   // AMR-6: the sub-agents and the jobs, as the foot says them.
   const subs = downWords(s);
-  const paused = s.pausedLimit ? ` ${PAUSED_LIMIT_TEXT}.` : "";
-  return `${s.name}. ${lensWord(s.state)}.${paused} ${sessionLine(s, nowMs)}. Machine ${machineWord(s)}.${subs ? ` ${subs}.` : ""}`;
+  const paused = s.pausedLimit ? ` ${pausedLimitText(s.pausedLimit)}.` : "";
+  const steer = s.steerNotRead ? ` ${STEER_NOT_READ_TEXT}.` : "";
+  return `${s.name}. ${lensWord(s.state)}.${paused}${steer} ${sessionLine(s, nowMs)}. Machine ${machineWord(s)}.${subs ? ` ${subs}.` : ""}`;
 }
 
 /**
@@ -214,8 +234,14 @@ export const COUNT_ROOM = "invisible !font-medium !tracking-normal";
  * AMR-20 review P2-1. The host chip keeps its whole text while the row has
  * room: it takes the width of its text, up to 75 % of the row, and cuts only
  * past that. "Machine not named" fits the narrowest card (the orchestrator).
+ * MCAP-2: the fill and the text tone come apart (`MACHINE_CHIP_TONE`), so the
+ * warning tone replaces both.
  */
-export const MACHINE_CHIP_CLASS = "inline-flex min-w-0 max-w-[75%] items-center gap-0.5 rounded bg-secondary px-1 text-[11px] text-muted-foreground";
+export const MACHINE_CHIP_CLASS = "inline-flex min-w-0 max-w-[75%] items-center gap-0.5 rounded px-1 text-[11px]";
+/** MCAP-2: the tone of a chip with no warning. */
+export const MACHINE_CHIP_TONE = "bg-secondary text-muted-foreground";
+/** MCAP-2: the warning tone of a chip, from `statusAccent` (amber, the warning token). No raw colour. */
+export const MACHINE_CHIP_WARN = toneAccent("warning")!.chip;
 /**
  * AMR-20 review P2-1. The work line beside the chip gives way first: it starts
  * at no width and takes only the room that the chip leaves.
@@ -226,31 +252,121 @@ export const WORK_LINE_CLASS = "min-w-0 flex-1 basis-0 truncate text-xs text-mut
 export const machineChipLabel = (label: string): string => `Open the machine ${label}`;
 
 /**
+ * MCAP-2 (task 4398). The machine records of the map, and the clock of the
+ * map, for the host chips and the dock. `useAgentMachines` reads them once in
+ * `AgentLenses`, which provides them. `null`: no read, a failed read, or the
+ * flag `AGENT_BOX_HEALTH_ORGS` is off (404). Then no chip has a card or a tone.
+ */
+export interface MachineRecordsValue {
+  records: readonly AgentMachine[] | null;
+  nowMs: number;
+}
+
+export const MachineRecords = createContext<MachineRecordsValue>({ records: null, nowMs: 0 });
+
+/** MCAP-2: the label of the hover card, for a screen reader. */
+export const machineCardLabel = (label: string): string => `Health of the machine ${label}`;
+
+/** MCAP-2. The rows of a machine record, as the hover card and the dock draw them. */
+export function MachineRowsList({ machine, nowMs, className = "" }: { machine: AgentMachine; nowMs: number; className?: string }) {
+  return (
+    <dl className={`grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 ${className}`} data-agent-machine-rows="">
+      {machineRows(machine, nowMs).map((row) => (
+        <div key={row.term} className="contents">
+          <dt className="whitespace-nowrap opacity-80">{row.term}</dt>
+          <dd className="min-w-0 break-words">{row.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/**
  * AMR-20 (task 4374). The host chip of a map card: the kind icon and the host,
  * or "Machine not named". With `onOpen`, it is a button that opens the card of
  * the machine, and its click never opens the card that holds it.
  *
- * ⚠️ The chip has no machine state yet, and so no warning tone. The map read
- * holds none. The machine read of SW-77b (`GET /agent-machines`) is built, and
- * the Machines panel (MCAP-3, `useAgentMachines`) uses it. The chip hover card
- * and the chip tone come with MCAP-2 (task 4398), which matches a card to a
- * machine with `hostLabelMatches` in `lib/agentTree.ts`.
+ * MCAP-2 (task 4398). The chip finds its machine record (`machineOfSession`,
+ * THE match of B6). With a record, a hover or a keyboard focus opens the hover
+ * card (`useOverflowTip` on `AnchoredPanel`), and the chip takes the warning
+ * tone of `machineChipTone`. With no record, the chip is as before. A click
+ * still opens the machine card of the dock, which shows the same rows, so a
+ * tap on a phone reads them there.
  */
-export function MachineChip({ session, onOpen }: { session: Pick<LensSession, "host" | "hostKind" | "hostSource">; onOpen?: () => void }) {
+export function MachineChip({
+  session,
+  onOpen,
+}: {
+  session: Pick<LensSession, "host" | "hostKind" | "hostSource"> & Partial<Pick<LensSession, "person">>;
+  onOpen?: () => void;
+}) {
+  const chip = machineChip(session);
+  const { records, nowMs } = useContext(MachineRecords);
+  const record = session.person === undefined ? null : machineOfSession(records, { person: session.person, host: session.host });
+  const accent = toneAccent(machineChipTone(record));
+  const card = record ? (
+    <div aria-label={machineCardLabel(chip.label)} data-agent-machine-card={chip.key}>
+      <MachineRowsList machine={record} nowMs={nowMs} />
+    </div>
+  ) : null;
+  const { attachLabel, onPointerEnter, onPointerLeave, onFocus, onBlur, tip } = useOverflowTip(chip.label, {
+    always: true,
+    content: card,
+  });
+  // The RailRow pattern of `useOverflowTip`: the label is the anchor and takes the pointer, and the control takes the focus.
+  const hover: ChipHover | null = record ? { attachLabel, onPointerEnter, onPointerLeave, onFocus, onBlur } : null;
+  return (
+    <>
+      <MachineChipFace session={session} onOpen={onOpen} warn={accent !== null} hover={hover} />
+      {record ? tip : null}
+    </>
+  );
+}
+
+/** MCAP-2. The handlers of the hover card, from `useOverflowTip`. */
+export interface ChipHover {
+  attachLabel: (node: HTMLElement | null) => void;
+  onPointerEnter: () => void;
+  onPointerLeave: () => void;
+  onFocus: (event: React.FocusEvent<HTMLElement>) => void;
+  onBlur: () => void;
+}
+
+/**
+ * AMR-20 and MCAP-2. The face of the host chip, with no hook: a span, or a
+ * button with `onOpen`. `warn` gives it the warning tone of `statusAccent`.
+ * `hover` wires the hover card. With it, the chip has no native tip.
+ */
+export function MachineChipFace({
+  session,
+  onOpen,
+  warn = false,
+  hover = null,
+}: {
+  session: Pick<LensSession, "host" | "hostKind" | "hostSource">;
+  onOpen?: () => void;
+  warn?: boolean;
+  hover?: ChipHover | null;
+}) {
   const chip = machineChip(session);
   const named = session.hostKind ? `${chip.label} · ${hostKindWord(session.hostKind)}` : chip.label;
-  // AMR-20d: the tip of "Machine not named" says how to fix it.
-  const title = machineUnnamed(session) ? `${named}. ${noMachineHint(1)}` : named;
+  // AMR-20d: the tip of "Machine not named" says how to fix it. MCAP-2: a chip with a hover card has no native tip.
+  const title = hover ? undefined : machineUnnamed(session) ? `${named}. ${noMachineHint(1)}` : named;
+  const point = hover ? { ref: hover.attachLabel, onPointerEnter: hover.onPointerEnter, onPointerLeave: hover.onPointerLeave } : {};
+  const focus = hover ? { onFocus: hover.onFocus, onBlur: hover.onBlur } : {};
   const body = (
     <>
       <Icon name={chip.icon} size={11} className="shrink-0" aria-hidden />
-      <span className="min-w-0 truncate">{chip.label}</span>
+      <span className="min-w-0 truncate" {...point}>
+        {chip.label}
+      </span>
     </>
   );
-  const look = MACHINE_CHIP_CLASS;
+  const look = `${MACHINE_CHIP_CLASS} ${warn ? MACHINE_CHIP_WARN : MACHINE_CHIP_TONE}`;
+  const tone = warn ? "warning" : undefined;
   if (!onOpen) {
     return (
-      <span className={look} title={title} data-agent-machine={chip.key}>
+      <span className={look} title={title} data-agent-machine={chip.key} data-agent-machine-tone={tone} tabIndex={hover ? 0 : undefined} {...focus}>
         {body}
       </span>
     );
@@ -263,6 +379,8 @@ export function MachineChip({ session, onOpen }: { session: Pick<LensSession, "h
       title={title}
       aria-label={machineChipLabel(chip.label)}
       data-agent-machine={chip.key}
+      data-agent-machine-tone={tone}
+      {...focus}
       onClick={(e) => {
         // The chip sits on the card: its click opens the machine, never the card.
         e.stopPropagation();
@@ -280,9 +398,10 @@ export function MachineChip({ session, onOpen }: { session: Pick<LensSession, "h
  * wait pill, with a paused limit chip (LIMIT-1c), and with a failed sub-agent beside jobs. The numbers stay those of
  * the full form, and the title of the count keeps every word.
  */
-export function narrowCount(session: Pick<LensSession, "subs" | "jobs" | "jobRows"> & Partial<Pick<LensSession, "pausedLimit">>, fact: string | null): boolean {
+export function narrowCount(session: Pick<LensSession, "subs" | "jobs" | "jobRows"> & Partial<Pick<LensSession, "pausedLimit" | "steerNotRead">>, fact: string | null): boolean {
   // LIMIT-1c: the "Paused: limit" chip needs the room that a wide count would take, so a paused card counts in the narrow form.
-  return fact !== null || Boolean(session.pausedLimit) || (session.subs.failed > 0 && jobTotal(session) > 0);
+  // SW-64b: the "Steer not read" chip needs that room too.
+  return fact !== null || Boolean(session.pausedLimit) || Boolean(session.steerNotRead) || (session.subs.failed > 0 && jobTotal(session) > 0);
 }
 
 /** The raised face of a card inside an agent edge. */
@@ -352,7 +471,7 @@ export function SessionCard({
               <ZoomCue state={session.state} />
             ) : session.pausedLimit ? (
               // LIMIT-1c: under 60 % zoom the chip has no room, so its glyph leads the name.
-              <span data-agent-paused={session.pausedLimit} title={PAUSED_LIMIT_TEXT} className="shrink-0 text-destructive">
+              <span data-agent-paused={session.pausedLimit} title={pausedLimitText(session.pausedLimit)} className="shrink-0 text-destructive">
                 <Icon name={AGENT_PAUSED_LIMIT.icon} size={18} aria-hidden />
               </span>
             ) : (
@@ -371,9 +490,10 @@ export function SessionCard({
                 <Icon name={lensIcon(session.state)} size={13} className="shrink-0 text-muted-foreground" aria-hidden />
               )}
               <span className="min-w-0 truncate text-sm font-semibold">{session.name}</span>
-              {session.pausedLimit || age ? (
+              {session.pausedLimit || session.steerNotRead || age ? (
                 <span className="ml-auto flex shrink-0 items-center gap-1.5">
                   <PausedLimitChip limit={session.pausedLimit} />
+                  <SteerNotReadChip on={session.steerNotRead} />
                   {age ? <span className="text-[11px] text-muted-foreground">{age}</span> : null}
                 </span>
               ) : null}
@@ -423,6 +543,19 @@ export function SessionCard({
       ) : null}
     </div>
   );
+}
+
+/**
+ * SW-64b (task 5620). "Steer not read": the agent of the session did not read
+ * a steer or a pause of a person in 10 minutes. Amber, as a wait that a person
+ * may act on. It holds no body and no sender. Absent: no chip.
+ */
+export function SteerNotReadChip({ on }: { on?: boolean }) {
+  return on ? (
+    <span data-agent-steer-unread="" title={STEER_NOT_READ_TITLE} className={`${STATE_PILL} ${accentForHue("amber").chip}`}>
+      {STEER_NOT_READ_TEXT}
+    </span>
+  ) : null;
 }
 
 /** The wait fact of a map card (decision G1), as a chip of its state. */
@@ -485,8 +618,10 @@ function MapBody({
         {/* LIMIT-1c: the chip takes the room of the role chip, so the foot never passes the card edge. */}
         <FootPills>
           <PausedLimitChip limit={session.pausedLimit} />
+          {/* SW-64b: a steer that the agent did not read in 10 minutes. */}
+          <SteerNotReadChip on={session.steerNotRead} />
           <CardFact session={session} nowMs={nowMs} inScope={inScope} />
-          {session.pausedLimit ? null : <RoleChip role={session.role} />}
+          {session.pausedLimit || session.steerNotRead ? null : <RoleChip role={session.role} />}
         </FootPills>
         {down ? (
           <span

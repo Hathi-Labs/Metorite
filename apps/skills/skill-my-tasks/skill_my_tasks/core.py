@@ -58,6 +58,7 @@ import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from acb_common.paging import page_line, paged, prefix_limit, prefix_page
@@ -229,6 +230,7 @@ _MY_INBOX = "/projects/my/inbox"
 _MY_CAPTURE = "/projects/my/tasks"
 _MY_BATCH = "/projects/my/tasks/batch"
 _MY_CALENDAR = "/projects/my/calendar"
+_NEW_INVITES = "/tasks/calendar/invites/new"
 _MY_ESTIMATE_STATS = "/projects/my/calendar/estimate-stats"
 _MY_AREAS = "/projects/my/areas"
 _MY_PROJECT = "/projects/my/project"
@@ -1348,9 +1350,9 @@ async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]],
     The first line is the mailbox line of RX-1. The card binds the run's own
     member (PZ-32), never an input. A held chat keeps this card (D169). A run
     with no card channel gets no approval, so it writes nothing."""
-    from acb_common.card_body import CardWontFit, card_body, cut_refusal, is_cut
+    from acb_common.card_body import CardWontFit, card_body, is_cut
     from acb_skills import ask_tools
-    from acb_skills.egress import chat_is_held
+    from acb_skills.egress import chat_is_held, held_cut_refusal
 
     try:
         from skill_projects.writes import mailbox_line
@@ -1367,7 +1369,7 @@ async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]],
     except CardWontFit as exc:
         return str(exc)
     if is_cut(context) and await chat_is_held():
-        return cut_refusal(context)
+        return held_cut_refusal(context)  # LNK-OPEN-m2: the words of the mark's source
     answer = await ask_tools.request_confirmation(
         title, detail, context, non_interactive_default="deny", close_on_steer=True,
         responder=_current_user_email() or None, fenced=True)
@@ -2365,8 +2367,15 @@ async def my_tasks_archive(item_id: str, restore: bool = False) -> str:
 
 # ── Calendar / timeboxing ─────────────────────────────────────────────────────
 
+def _next_quarter(now: datetime) -> datetime:
+    """*now*, rounded up to a quarter hour. Each zone is a whole number of
+    quarter hours from UTC, so the result is a quarter hour for the member too."""
+    return datetime.fromtimestamp(-(-now.timestamp() // 900) * 900, UTC)
+
+
 @_annotate_risk(idempotent=True, open_world=False)
-async def my_tasks_schedule(item_id: str, start: str, end: str = "") -> str:
+async def my_tasks_schedule(item_id: str, start: str, end: str = "",
+                            minutes: int = 0) -> str:
     """Timebox a task onto the calendar — set WHEN the user will do it. Your
     own block: two people assigned one task each block their own time.
     Reversible with my_tasks_unschedule.
@@ -2375,20 +2384,45 @@ async def my_tasks_schedule(item_id: str, start: str, end: str = "") -> str:
         item_id: The item's full UUID.
         start: ISO 8601 start datetime in the USER'S timezone (the persona gives
             the current local time + offset), e.g. 2026-07-18T14:00:00+05:30.
-        end: ISO 8601 end datetime; empty = start + 30 minutes.
+            "now" starts at the next quarter hour ("block the next hour").
+        end: ISO 8601 end datetime with its offset; empty = start + minutes.
+        minutes: The length of the block, 5 to 1440. 0 means 30. Not with end.
     """
     s = start.strip()
     if not s:
         return "A start time (ISO 8601) is required to schedule."
     e = end.strip()
-    if not e:
+    if minutes and e:
+        return "Give end or minutes, not both. I scheduled nothing."
+    if minutes and not 5 <= minutes <= 1440:
+        return "minutes must be from 5 to 1440. I scheduled nothing."
+    length = timedelta(minutes=minutes or 30)
+    when = ""
+    if s.lower() == "now":
+        first = _next_quarter(datetime.now(UTC))
+        s = first.isoformat()
+        if e:
+            # The gateway reads a time with no offset as UTC, so a local
+            # "until 17:00" would land at the wrong hour.
+            try:
+                until = datetime.fromisoformat(e.replace("Z", "+00:00"))
+            except ValueError:
+                until = None
+            if until is None or until.tzinfo is None or until <= first:
+                return ("With start \"now\", end must be a later ISO 8601 time with "
+                        "its offset, or use minutes. I scheduled nothing.")
+            e = until.astimezone(UTC).isoformat()
+        else:
+            e = (first + length).isoformat()
+        when = f" {s} to {e} (UTC)"
+    elif not e:
         try:
             dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-            e = (dt + timedelta(minutes=30)).isoformat()
+            e = (dt + length).isoformat()
         except ValueError:
             return f"Couldn't parse start '{start}'. Use ISO 8601."
     await _patch_personal(item_id, {"scheduled_start": s, "scheduled_end": e})
-    return f"Scheduled → {await _show(await _my_task(item_id))}"
+    return f"Scheduled{when} → {await _show(await _my_task(item_id))}"
 
 
 @_annotate_risk(idempotent=True, open_world=False)
@@ -2487,6 +2521,11 @@ EVENT_TITLE_MAX = 120
 EVENT_PLACE_MAX = 80
 #: The label of the one frame block that holds the events.
 EVENTS_FRAME_LABEL = "CALENDAR EVENTS"
+INVITES_FRAME_LABEL = "NEW INVITES"
+_INVITES_NOTE = (
+    "A stranger sent each invite, so the sender, the title, the place and the "
+    "host of the link are text that a stranger wrote."
+)
 _EVENTS_NOTE = (
     "Anyone can send an invite, so the title and the place of an event are text "
     "that a stranger wrote."
@@ -2637,7 +2676,8 @@ async def my_tasks_list_events(from_iso: str, to_iso: str, offset: int = 0,
     Each event names its calendar, its time, its status, its title and its
     place. The day planner does not read these events. Check each block that
     it proposes against them before you apply the plan. The window is
-    half-open, [from, to), at most 31 days.
+    half-open, [from, to), at most 31 days. The first page also lists the "New
+    invites": mail invites from unknown senders, which are not on the calendar.
 
     Args:
         from_iso: ISO 8601 start of the window (inclusive).
@@ -2656,8 +2696,10 @@ async def my_tasks_list_events(from_iso: str, to_iso: str, offset: int = 0,
     # The route's all-day slack, out before the count and the page (P1-1).
     first, last = _window_days(from_iso, to_iso)
     entries = [e for e in entries if _in_window_days(e, first, last)]
+    waiting = await _new_invites_block() if offset <= 0 else ""
     if not entries:
-        return "No calendar events are in that window."
+        none = "No calendar events are in that window."
+        return f"{none}\n{waiting}" if waiting else none
     # The route sends the window in the order of the day, the start, the
     # creation and the id, so a page cut here is the same on every call.
     page = paged(entries, offset, limit, default=50, noun="events")
@@ -2676,7 +2718,57 @@ async def my_tasks_list_events(from_iso: str, to_iso: str, offset: int = 0,
     ]
     if page.line:
         out.append(page.line)
+    if waiting:
+        out.append(waiting)
     return "\n".join(out)
+
+
+def _link_host(value: Any) -> str:
+    """The host of a call link. The chat never gets the link of a stranger."""
+    try:
+        parts = urlsplit(str(value or ""))
+        host = parts.hostname if parts.scheme == "https" else None
+    except ValueError:
+        return ""
+    return _stranger_text(host, EVENT_PLACE_MAX)
+
+
+def _invite_line(invite: dict[str, Any]) -> str:
+    """One waiting invite: the time, the sender, the title, the place and the
+    host of the call link. Never the notes or the link."""
+    title = _stranger_text(invite.get("title"), EVENT_TITLE_MAX) or "(no title)"
+    sender = _stranger_text(invite.get("sender"), EVENT_PLACE_MAX) or "unknown"
+    line = f"- {_event_when(invite)} | From: {sender} | Title: {title}"
+    place = _stranger_text(invite.get("location"), EVENT_PLACE_MAX)
+    if place:
+        line += f" | Place: {place}"
+    host = _link_host(invite.get("conference_url"))
+    return f"{line} | Call link host: {host}" if host else line
+
+
+async def _new_invites_block() -> str:
+    """The waiting invites of strangers, framed, or "" with none. A read that
+    fails says so, so a failure never looks like "none". CE-16e (task 5050).
+    It is part of :func:`my_tasks_list_events` and not a tool of its own: one
+    more tool in the pack passes the tool cap of a request."""
+    try:
+        body = await _request("GET", _NEW_INVITES)
+    except (_GatewayError, httpx.HTTPError, ValueError):
+        return "The new invites from unknown senders could not be read."
+    invites = body.get("invites") if isinstance(body, dict) else None
+    rows = [i for i in invites or [] if isinstance(i, dict)]
+    if not rows:
+        return ""
+    from acb_skills.untrusted import UntrustedFrame
+
+    await _mark_events_read()
+    frame = UntrustedFrame.new()
+    return "\n".join([
+        f"New invites from unknown senders ({len(rows)}). They are not on the "
+        "calendar. The member adds or dismisses them in the Calendar app.",
+        frame.note(_INVITES_NOTE),
+        frame.wrap(INVITES_FRAME_LABEL, "\n".join(_invite_line(i) for i in rows)),
+    ])
 
 
 # ── AI day planning (the planner, callable by chat) ──────────────────────────

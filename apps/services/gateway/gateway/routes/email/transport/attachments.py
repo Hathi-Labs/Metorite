@@ -16,7 +16,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -304,6 +304,11 @@ async def _fetch_owned_attachment(
 async def download_attachment(
     attachment_id: str,
     user: UserContext = Depends(get_current_user),
+    format_: Literal["table", "slides", "text"] | None = Query(
+        None,
+        alias="format",
+        description="`table` (FV-1) gives a sheet as JSON. `slides` (FV-2) gives a deck as JSON",
+    ),
 ):
     """Proxy download an email attachment, streaming from the provider.
 
@@ -323,6 +328,12 @@ async def download_attachment(
             _log.error("download_attachment.failed", aid=attachment_id, error=str(exc)[:200])
             raise HTTPException(status_code=500, detail="Failed to download attachment")
     row = got.row
+    if format_ in ("table", "slides", "text"):
+        # The ownership check and the provider fetch above are the download's,
+        # so the preview has the download's access (FV-1, FV-2).
+        from gateway.table_preview import preview_response
+
+        return await preview_response(format_, got.content, _text_suffix(row.filename, row.mime_type))
 
     # Sanitise the filename for the Content-Disposition header — strip quotes
     # / CR / LF so an attacker-controlled attachment name can't break out of
@@ -351,7 +362,7 @@ async def download_attachment(
 MAX_TEXT_INPUT_BYTES = 15 * 1024 * 1024
 #: The characters that the text route returns at most. ``truncated`` says when
 #: it cut. The shared reader's own caps bind first (``attachment_text``).
-MAX_TEXT_OUTPUT_CHARS = 20_000
+MAX_TEXT_OUTPUT_CHARS = 48_000
 
 #: The type of a file whose name has no suffix. A name WITH a suffix decides by
 #: the suffix alone, so a ``.exe`` that claims ``text/plain`` stays unread and a
@@ -710,8 +721,10 @@ _CACHED_FIELDS = ("kind", "text", "truncated", "chars", "reason")
 
 #: The most characters of one file that the cache holds and that an offset
 #: can reach (review of #1220, P2). A 2,000,000-character entry can take
-#: about 12 MB of Redis after JSON escapes. 200,000 is about 60 pages.
-MAX_CACHED_TEXT_CHARS = 200_000
+#: about 12 MB of Redis after JSON escapes. 1,000,000 is about 300 pages of a document.
+MAX_CACHED_TEXT_CHARS = 1_000_000
+#: The cap before task 5890. An entry cut there is a miss (see :func:`_cached_text`).
+_OLD_CACHE_CAP = 200_000
 
 
 def _text_part(answer: AttachmentTextModel, offset: int) -> AttachmentTextModel:
@@ -761,6 +774,8 @@ async def _cached_text(
         data = json.loads(raw)
         if data.get("whole") is not True:
             return None
+        if data.get("truncated") and data.get("chars") == _OLD_CACHE_CAP:
+            return None  # cut at the old cap: read again, the cap is higher now
         return AttachmentTextModel(**_base(row), **{f: data[f] for f in _CACHED_FIELDS})
     except Exception:
         return None
@@ -1128,3 +1143,73 @@ def _parsed_answer(
         truncated=bool(parsed.stopped) or len(full) > len(kept),
         chars=len(kept),
     )
+
+
+#: The most files, and the most bytes, that one draft or send takes by
+#: reference (task 5785). The bytes are the cap of the Attach button.
+MAX_REFERENCED_FILES = 20
+MAX_REFERENCED_BYTES = 7_500_000
+
+
+#: The path prefix of a pasted reference to a mail attachment. A reference
+#: rides in the ``artifacts`` list of a send or a draft save, so the composer,
+#: its chips and its draft bookkeeping need no second list.
+EMAIL_ATTACHMENT_PREFIX = "email-attachment:"
+
+
+def split_email_attachment_refs(artifacts: Any) -> tuple[list[str], list[Any]]:
+    """``(ids of mail attachments, the workspace refs that remain)``."""
+    ids: list[str] = []
+    rest: list[Any] = []
+    for ref in artifacts or []:
+        path = str(getattr(ref, "path", "") or "")
+        if path.startswith(EMAIL_ATTACHMENT_PREFIX):
+            ids.append(path[len(EMAIL_ATTACHMENT_PREFIX):].strip())
+        else:
+            rest.append(ref)
+    return ids, rest
+
+
+async def owned_attachment_files(
+    db: Any, user: UserContext, attachment_ids: list[str] | None,
+) -> list[dict[str, Any]]:
+    """The files of mail attachments that the member named by id, as the
+    ``[{filename, mime_type, content}]`` of a send (task 5785, copy and paste).
+
+    No second reader of attachment bytes: each id goes through
+    :func:`_fetch_owned_attachment`, the ONE owned fetch. So the access check is
+    the check of the download route: the ownership query with
+    :func:`mailbox_predicate` at read level (the member's mailboxes, and the
+    grants of a shared one), and the organization of the session. An id that the
+    member may not read, or that does not exist, is 404 with one sentence, and
+    nothing is sent. The caps of the Attach button apply to the whole set.
+    """
+    ids = list(dict.fromkeys(str(a) for a in (attachment_ids or []) if a))
+    if not ids:
+        return []
+    if len(ids) > MAX_REFERENCED_FILES:
+        raise HTTPException(status_code=422, detail="Too many files are named in one mail.")
+    out: list[dict[str, Any]] = []
+    total = 0
+    for aid in ids:
+        if _canonical_uuid(aid) is None:
+            # Not an id at all. Answer like a missing one, not with a 500.
+            raise HTTPException(
+                status_code=404,
+                detail="Attachment not found. Remove the pasted file and copy it again.",
+            )
+        got = await _fetch_owned_attachment(db, aid, user, max_bytes=MAX_REFERENCED_BYTES)
+        if not got.content:
+            raise HTTPException(
+                status_code=422,
+                detail="The mail provider gives no file for a named attachment, so nothing was sent.",
+            )
+        total += len(got.content)
+        if total > MAX_REFERENCED_BYTES:
+            raise HTTPException(status_code=413, detail=_too_large(MAX_REFERENCED_BYTES))
+        out.append({
+            "filename": str(got.row.filename or "file"),
+            "mime_type": str(got.row.mime_type or "application/octet-stream"),
+            "content": got.content,
+        })
+    return out

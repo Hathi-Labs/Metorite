@@ -47,6 +47,18 @@ describe("AppConnectCard", () => {
     expect(html).not.toContain(">Connect<");
   });
 
+  it("a broken own connection reads Reconnect on the card, with the way back to the app page (I10a-3)", () => {
+    const broken = row({ name: "google_drive", label: "Google Drive", setupHref: "/knowledge/sources",
+      as: "member", reason: "broken" });
+    const lines = connectLines([broken], PKG, previewHref(PKG));
+    const html = renderToStaticMarkup(createElement(ConnectLines, { lines }));
+    expect(html).toContain("Reconnect Google Drive: your connection stopped working.");
+    expect(html).toContain('aria-label="Reconnect Google Drive"');
+    expect(html).not.toContain(">Connect<");
+    expect(lines[0].kind === "connect" ? lines[0].href : null)
+      .toBe(connectHref(broken, PKG, previewHref(PKG)));
+  });
+
   it("a 404 gives no rows, so nothing draws", async () => {
     const rows = await getConnections(PKG, (async () => new Response("{}", { status: 404 })) as typeof fetch);
     expect(rows).toEqual([]);
@@ -59,9 +71,14 @@ describe("AppConnectCard", () => {
 
   it("both views mount the card, for the owner only", () => {
     const page = read("app/studio/package-preview/page.tsx");
-    expect(page).toContain("above={controls.owner ? <AppConnectCard pkg={pkg} /> : undefined}");
+    // STU-B6c-3: the frame's `above` also holds the run_as consent line, so the card stays inside a fragment.
+    expect(page).toContain("above={controls.owner || RUN_AS_LINE ? <>");
+    expect(page).toContain("{controls.owner ? <AppConnectCard pkg={pkg} /> : null}");
     expect(page).toContain("{controls.owner ? <AppConnectCard pkg={pkg} /> : null}");
     expect(read("app/studio/package-preview/AppFrame.tsx")).toContain("{above ?");
+    // STU-B6c-3c: a non-owner whose line is hidden leaves the strip empty, and an empty strip takes no room.
+    // Mutation: drop `empty:hidden` from the strip -> red.
+    expect(read("app/studio/package-preview/AppFrame.tsx")).toMatch(/pt-3 empty:hidden sm:px-4 sm:pt-4">\{above\}/);
   });
 });
 

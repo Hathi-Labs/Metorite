@@ -33,6 +33,14 @@
 
 import { myWorkEnabled } from "@/app/projects/lib/myWorkFlag";
 import { projectsPhoneTabs } from "@/app/projects/lib/phoneTabs";
+import { shellChatOn } from "@/lib/shell/chatFlag";
+
+/**
+ * STU-CF-R2: the events of the App and Files tabs of the Studio IDE. Each one is also the id of its tab.
+ * `lib/studio/oneIdeLayout.ts` gives them to the page, and the listener of `OneShell.tsx` answers them.
+ */
+export const STUDIO_IDE_APP_EVENT = "studio-ide-app";
+export const STUDIO_IDE_FILES_EVENT = "studio-ide-files";
 
 export interface PhoneTab {
   /** Unique within the bar. A page names a tab by this in `active`, `hide` and `counts`. */
@@ -76,6 +84,11 @@ export interface RegisteredBar {
   exact?: boolean;
   /** A matcher for a pattern that a prefix cannot say. It beats every prefix. */
   match?: (pathname: string) => boolean;
+  /**
+   * The name of the Ask tab on this page, when the assistant has a name there (STU-CF-R2: "Mira" in
+   * the Studio IDE). It shows only while the entry draws a tab of its own. 12 characters at most.
+   */
+  askLabel?: string;
   entry: PhoneBarEntry;
 }
 
@@ -190,6 +203,24 @@ export const PHONE_BARS: RegisteredBar[] = [
         { id: "studio-modules", event: "studio-modules", label: "Modules", icon: "Boxes", kind: "place", feature: "workflows" },
         { id: "studio-new", event: "studio-new", label: "New app", icon: "Plus", kind: "act", accent: true, feature: "build.apps" },
       ],
+    },
+  },
+  {
+    // STU-CF-R2: the Studio IDE has App and Files, and the Ask tab reads "Mira". The two tabs work only
+    // in the one IDE on a phone, which needs its flag AND the shell chat (`build/page.tsx`). With either
+    // off the page as before shows, and the bar stays plain: a tab with no listener would be dead.
+    app: "Studio IDE",
+    path: "/studio/build",
+    exact: true,
+    askLabel: "Mira",
+    entry: {
+      tabs: () =>
+        process.env.NEXT_PUBLIC_STUDIO_ONE_IDE === "1" && shellChatOn()
+          ? [
+              { id: STUDIO_IDE_APP_EVENT, event: STUDIO_IDE_APP_EVENT, label: "App", icon: "Play", kind: "place" },
+              { id: STUDIO_IDE_FILES_EVENT, event: STUDIO_IDE_FILES_EVENT, label: "Files", icon: "FolderTree", kind: "place" },
+            ]
+          : [],
     },
   },
   {

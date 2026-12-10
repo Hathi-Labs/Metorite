@@ -1,37 +1,40 @@
 // ── The list of forms, as rows (CRM-FORMS-UI, task 4934) ───────────────────
 
 import { accentForHue, type StatusAccent } from "@/lib/statusAccent";
-import type { FormDef, FormStatus, FormsLists } from "./types";
+import type { FormStatus, FormSummary, FormTargetDef } from "./types";
 
-export const STATUS_WORDS: Record<FormStatus, string> = { draft: "Draft", live: "Live", closed: "Closed" };
+export const STATUS_WORDS: Record<FormStatus, string> = { draft: "Draft", live: "Live", paused: "Paused", closed: "Closed" };
 
-/** Draft is quiet, live is good and closed needs a look. Colours come from the one vocabulary. */
+const STATUS_HUES = { draft: "gray", live: "green", paused: "amber", closed: "red" } as const;
+
+/** Draft is quiet, live is good, paused waits and closed is final. Colours come from the one vocabulary. */
 export function statusAccentOf(status: FormStatus): StatusAccent {
-  return accentForHue(status === "live" ? "green" : status === "closed" ? "amber" : "gray");
+  return accentForHue(STATUS_HUES[status]);
 }
 
-/** "Leads" or "Deals · <pipeline> · <stage>". */
-export function targetText(form: Pick<FormDef, "target">, lists: Pick<FormsLists, "pipelines"> | null): string {
-  if (form.target.kind === "lead") return "Leads";
-  const t = form.target;
-  const pipeline = lists?.pipelines.find((p) => p.id === t.pipeline_id);
-  const stage = pipeline?.stages.find((s) => s.id === t.stage_id);
-  return ["Deals", pipeline?.name, stage?.name].filter(Boolean).join(" · ");
+const TARGET_WORDS: Record<string, string> = { lead: "Leads", deal: "Deals" };
+
+/** "Leads", "Deals", or the label of another registered target. */
+export function targetText(form: Pick<FormSummary, "target">, targets: readonly FormTargetDef[] = []): string {
+  return TARGET_WORDS[form.target] ?? targets.find((t) => t.target_id === form.target)?.label ?? form.target;
 }
 
-export type RowAction = "edit" | "embed" | "pause" | "close" | "reopen" | "delete";
+export type RowAction = "edit" | "embed" | "publish" | "pause" | "close" | "delete";
 
-/** The menu of one row: what a form in this state can do. */
+/**
+ * The menu of one row: what a form in this state can do. A form never goes back
+ * to draft, a closed form cannot open again, and only a draft or a closed form
+ * can be deleted.
+ */
 export function rowActions(status: FormStatus): { id: RowAction; label: string }[] {
-  const base: { id: RowAction; label: string }[] = [
-    { id: "edit", label: "Edit" },
-    { id: "embed", label: "Embed" },
-  ];
-  if (status === "live") base.push({ id: "pause", label: "Pause (back to draft)" }, { id: "close", label: "Close" });
-  else if (status === "draft") base.push({ id: "reopen", label: "Go live" });
-  else base.push({ id: "reopen", label: "Reopen as live" });
-  base.push({ id: "delete", label: "Delete" });
-  return base;
+  const edit = { id: "edit", label: "Edit" } as const;
+  const embed = { id: "embed", label: "Share" } as const;
+  const close = { id: "close", label: "Close" } as const;
+  const del = { id: "delete", label: "Delete" } as const;
+  if (status === "draft") return [edit, { id: "publish", label: "Publish" }, del];
+  if (status === "live") return [edit, embed, { id: "pause", label: "Pause" }, close];
+  if (status === "paused") return [edit, embed, { id: "publish", label: "Resume" }, close];
+  return [edit, del];
 }
 
 export function submissionsText(n: number): string {

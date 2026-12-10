@@ -96,6 +96,7 @@ from sqlalchemy import text
 
 from tests.unit import _github_r8 as g
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.r8_roles import replay_as_owners
 from tests.unit.test_failure_store_r8 import _BIND, _TALLY, _fp, _migration
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _APP_ROLE,
@@ -354,8 +355,10 @@ class W:
 def world(promoted, app_engine, monkeypatch):  # noqa: F811
     p = promoted
     body = _migration().replace("acb_app", _APP_ROLE)
-    with p.admin_engine.begin() as c, c.connection.dbapi_connection.cursor() as cur:
-        cur.execute(body)
+    # acb_definer owns the lookup. A login that does not inherit it replaces
+    # the function as that owner (AROH-1i 2c-e2, task 5247).
+    with p.admin_engine.begin() as c:
+        replay_as_owners(c, body)
     w = W()
     w.p, w.a, w.b, w.app = p, p.org_a, p.org_b, app_engine
     w.project, w.lanes = seed_failure_project(p, p.org_a)

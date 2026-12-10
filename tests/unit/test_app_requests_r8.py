@@ -226,6 +226,11 @@ SUBJECT_ALLOWED: dict[tuple[str, str], str] = {
         " its subject, and the fence renders each of them with the prefix in"
         " place, so each use is held."
     ),
+    ("apps/services/gateway/gateway/routes/box_health.py", "_MACHINES_SQL"): (
+        "FLEET-9. It reads only rows with switch_box. The CHECKs of 617 and 519"
+        " let only a job child hold one, so no app run can match. A child"
+        " mark here would break the child column fence of SW-39."
+    ),
 }
 
 
@@ -388,6 +393,8 @@ def test_the_spend_is_one_statement_with_each_guard() -> None:
         "r.organization_id = CAST(:org AS uuid)",
         # Verifier P3-6: the newest prompt answers THIS elicitation.
         "p.in_reply_to = e.id AND p.content->'selected'->>0 = 'approve'",
+        # Task 5267: the connection of the binding is live.
+        "gc.revoked_at IS NULL AND gc.expires_at > now()",
     ):
         assert guard in sql, guard
 
@@ -1751,6 +1758,44 @@ class TestBranchZeroSpendsOnARealDatabase:
             assert got.status_code == 200, got.text
         assert calls == [("make_item", b0.a_email)]
 
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_b0_03b_a_revoke_after_branch_zero_spends_nothing(
+            self, b0, monkeypatch, how):
+        """Task 5267 (EA-18). Branch 0 reads the connection live at step 4,
+        and a revoke commits before the spend. The spend's live arm finds no
+        row, the call answers the 401 of a dead connection, and nothing runs.
+        The request stays approved and unspent.
+
+        Mutation O-M5267a: ``acb_auth/app_requests.py`` ``SPEND_SQL`` without
+        the live arm (``_CONNECTION_LIVE_ARM``). The spend wins, and the call
+        answers 200 and runs ``make_item``.
+        """
+        calls: list[tuple[str, str]] = []
+        real = store.spend
+        killed: list[str] = []
+
+        async def kill_then_spend(db, **kw):
+            if not killed:
+                _kill(b0.p, b0.door_a, how)
+                killed.append(kw["request_id"])
+            return await real(db, **kw)
+
+        async with _branch_zero(b0.p, calls) as (member, agent):
+            asked = await _ask_signed(agent, b0.door_a, {"name": "Fan"})
+            rid = asked["request_id"]
+            assert (await _decide(member, b0.a, rid, "approve")).status_code == 200
+            monkeypatch.setattr(store, "spend", kill_then_spend)
+            sent = await agent(b0.door_a, "POST", "/testreq/items",
+                               store.body_bytes({"name": "Fan"}), approval=rid)
+        assert killed == [rid], "the forced order never ran: branch 0 reached no spend"
+        assert sent.status_code == 401, sent.text
+        assert sent.json() == {"detail": "Authentication required"}
+        assert calls == []
+        assert _run_status(b0, asked["run_id"]) == "in_progress"
+        assert _count(b0.p, "SELECT count(*) FROM pm_agent_run_activities"
+                            " WHERE type = 'action'") == 0
+        assert _door_rows(b0)[-1] == ("make_item", "signed_out", rid)
+
     async def test_b0_04_another_connection_cannot_spend_or_read(self, b0):
         """Acceptance 2: a spend by another connection. The member's other
         connection gets 404 on the read and 403 on the spend, and nothing
@@ -1905,3 +1950,142 @@ class TestBranchZeroSpendsOnARealDatabase:
                               if_match=stored["if_match"])
             assert got.status_code == 200, got.text
         assert calls == [("make_item", b0.a_email)]
+
+
+# ══ Task 5005: an app request of a dead connection opens no run ══════════════
+
+
+def _kill(p: Any, cid: str, how: str) -> None:
+    """Revoke the connection *cid*, or move its expiry into the past. The
+    write commits at once in a session of its own, as a revoke from the
+    Agent Access page would. The copy of task 4996 (``test_mcp_edge_claim``)."""
+    change = ("revoked_at = now()" if how == "revoked"
+              else "expires_at = now() - interval '1 hour'")
+    with p.admin_engine.begin() as c:
+        c.execute(text("SET LOCAL lock_timeout = '5s'"))
+        c.execute(text(f"UPDATE agent_connection SET {change} WHERE id = CAST(:c AS uuid)"),
+                  {"c": cid})
+
+
+def _app_writes(w: Any) -> tuple[int, int]:
+    """The app runs and the app activities of member a: the two things that
+    ``open_request`` writes in one transaction."""
+    return (_count(w.p, "SELECT count(*) FROM pm_agent_runs WHERE app IS NOT NULL"
+                        " AND member_email = :m", m=w.a_email),
+            _count(w.p, "SELECT count(*) FROM pm_agent_run_activities a"
+                        " JOIN pm_agent_runs r ON r.id = a.run_id"
+                        " WHERE r.app IS NOT NULL AND r.member_email = :m", m=w.a_email))
+
+
+@_DB_GATE
+class TestAnAppRequestOfADeadConnection:
+    """Task 5005. The sign-in reads the connection live, but a revoke can
+    commit after that read. Then an ask must answer the 401 of branch 0 and
+    write nothing: no app run, and no elicitation.
+
+    Each test forces the order: it wraps one step of ``open_request`` and
+    kills the connection there, in a session that commits at once. "Before"
+    kills it at the lock, before the replay and the cap. "After" kills it at
+    the clock read that comes after every check and right before the insert.
+
+    A Studio request has no connection (``connection_id`` None), so it
+    keeps the rule it had. ``test_07`` and ``test_08`` still open one.
+
+    The mutations (R7). ``A`` is ``gateway/app_requests.py``.
+
+    * O-M5005d. ``A`` ``open_request``: no call of
+      ``_refuse_dead_connection`` after the lock. The insert writes no row,
+      and the check after the insert answers the 401, so the "before" tests
+      stay green. ``test_a_replay_of_a_dead_connection_gets_the_401`` (200).
+    * O-M5005e. ``A`` ``_INSERT_APP_RUN_SQL``: no live arm, so the WHERE is
+      only the org arm. ``test_a_revoke_after_the_checks_opens_no_run`` (201).
+    * O-M5005f. ``A`` ``open_request``: no check of the connection after an
+      insert that wrote no row. ``test_a_revoke_after_the_checks_opens_no_run``
+      (409 "Send the request again.").
+    * O-M5053a. ``A`` ``open_request``: no ``own=conn`` to
+      ``_write_app_activity``, so the move binds no connection.
+      ``test_a_revoke_after_the_insert_moves_no_run`` (201, and the run
+      reads ``awaiting``).
+    """
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_dead_connection_before_the_checks_opens_no_run(
+            self, w, monkeypatch, how):
+        conn = _seed_connection(w.p, w.p.org_a, w.a_email)
+        agent = _principal(w.a_email, w.p.org_a, connection=conn)
+        real = app_requests._lock_scope
+
+        async def kill_then_lock(db, org_id, scope):
+            _kill(w.p, conn, how)
+            return await real(db, org_id, scope)
+
+        monkeypatch.setattr(app_requests, "_lock_scope", kill_then_lock)
+        async with _session(w.p) as ctx:
+            asked = await _ask(ctx, w, user=agent)
+        assert asked.status_code == 401, asked.text
+        assert asked.json()["detail"] == "Authentication required"
+        assert _app_writes(w) == (0, 0)
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_revoke_after_the_checks_opens_no_run(self, w, monkeypatch, how):
+        """The connection is live at every check, and dies right before the
+        insert. The insert's live arm writes no row, and the ask answers the
+        401, not the 409 of a lost race."""
+        conn = _seed_connection(w.p, w.p.org_a, w.a_email)
+        agent = _principal(w.a_email, w.p.org_a, connection=conn)
+        real = agent_runs._clock
+
+        async def kill_then_clock(db):
+            _kill(w.p, conn, how)
+            return await real(db)
+
+        monkeypatch.setattr(agent_runs, "_clock", kill_then_clock)
+        async with _session(w.p) as ctx:
+            asked = await _ask(ctx, w, user=agent)
+        assert asked.status_code == 401, asked.text
+        assert asked.json()["detail"] == "Authentication required"
+        assert _app_writes(w) == (0, 0)
+
+    @pytest.mark.parametrize("how", ["revoked", "expired"])
+    async def test_a_revoke_after_the_insert_moves_no_run(self, w, monkeypatch, how):
+        """Task 5053. The connection is live at every check and at the
+        insert's live arm, and dies right after the insert, before the move to
+        ``awaiting``. The move binds the agent's connection, so it changes no
+        row, and the ask answers the 401. The transaction rolls back, so no
+        run row and no elicitation stay."""
+        conn = _seed_connection(w.p, w.p.org_a, w.a_email)
+        agent = _principal(w.a_email, w.p.org_a, connection=conn)
+        real = agent_runs._lock_run
+        killed: list[str] = []
+
+        async def lock_then_kill(db, run_id, **kw):
+            run = await real(db, run_id, **kw)
+            if kw.get("app") and not killed:
+                _kill(w.p, conn, how)
+                killed.append(run_id)
+            return run
+
+        monkeypatch.setattr(agent_runs, "_lock_run", lock_then_kill)
+        async with _session(w.p) as ctx:
+            asked = await _ask(ctx, w, user=agent)
+        assert killed, "the forced order never ran: open_request locked no app run"
+        assert asked.status_code == 401, asked.text
+        assert asked.json()["detail"] == "Authentication required"
+        assert _app_writes(w) == (0, 0)
+
+    async def test_a_replay_of_a_dead_connection_gets_the_401(self, w):
+        """The first ask opened its request. The connection then dies, and a
+        replay of the same key gets the 401, not the first request. The
+        request stays as it was."""
+        conn = _seed_connection(w.p, w.p.org_a, w.a_email)
+        agent = _principal(w.a_email, w.p.org_a, connection=conn)
+        key = _key()
+        async with _session(w.p) as ctx:
+            first = await _ask(ctx, w, user=agent, key=key)
+            assert first.status_code == 201, first.text
+            _kill(w.p, conn, "revoked")
+            again = await _ask(ctx, w, user=agent, key=key)
+        assert again.status_code == 401, again.text
+        assert again.json()["detail"] == "Authentication required"
+        assert _app_writes(w) == (1, 1)
+        assert _run_status(w, first.json()["run_id"]) == "awaiting"

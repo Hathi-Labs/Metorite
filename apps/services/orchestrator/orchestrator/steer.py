@@ -555,7 +555,7 @@ def _forget_durable(thread_id: str, entries: list[dict[str, Any]]) -> None:
     callback by value (task 4348). The callback runs later on the owner's
     loop, where no tenant of this run need be bound.
     """
-    org = _run_org()
+    org = _run_org(thread_id)
     for e in entries:
         sid = str(e.get("id") or "")
         loop = e.get("loop")
@@ -791,17 +791,19 @@ def _run_thread_id() -> str | None:
         return None
 
 
-def _run_org() -> str | None:
+def _run_org(thread_id: str | None = None) -> str | None:
     """The org of the run on this frame, or None. Never raises.
 
-    ``executor._current_run_org`` reads it from the server side only: the
+    ``executor.run_org_for_thread`` reads it from the server side only: the
     run's own record, then the bound tenant (``acb_common.db.current_tenant``)
-    that ``stream_relay`` binds for the run from its server argument.
+    that ``stream_relay`` binds for the run from its server argument, then the
+    run's record ``_RUN_ORG`` of *thread_id* (MT-1e slice 2b-2b), for a frame
+    with no ContextVar of the run.
     """
     try:
-        from orchestrator.executor import _current_run_org
+        from orchestrator.executor import run_org_for_thread
 
-        return _current_run_org()
+        return run_org_for_thread(thread_id)
     except Exception:
         try:
             from acb_common.db import current_tenant
@@ -1053,7 +1055,9 @@ async def send_steer(
     try:
         from orchestrator.stream_relay import dispatch_control  # noqa: PLC0415
 
-        delivered = await dispatch_control(thread_id, command)
+        delivered = await dispatch_control(
+            thread_id, command, organization_id=organization_id,
+        )
     except Exception:  # noqa: BLE001
         _log.warning("steer.dispatch_failed", thread_id=thread_id[:12])
     from orchestrator.stream_relay import delivery_of  # noqa: PLC0415

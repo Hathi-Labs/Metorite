@@ -53,6 +53,7 @@ from tests.unit.test_studio_connections_whose_r8 import (
     _DENIED,
     _WAITS,
     TALLY,
+    _approve_account,
     _door,
     _installed,
     _live,
@@ -174,6 +175,7 @@ def test_r8_an_org_row_meets_an_org_need_only_on_an_approved_org_install(world) 
     async def go() -> dict[str, Any]:
         pid = await _installed(world.a, OWEN, _need("org", ["read"]))
         _row(world, world.a, ["read", "write"])
+        assert (await _approve_account(world, world.a, pid, 1))[0] == 200   # I9b-2
         approved = await _door(world.a, MEL, pid)               # approved ORG install: met
         draft = await _door(world.a, OWEN, pid)                 # the draft of the owner
         with world.p.admin_engine.begin() as c:
@@ -235,7 +237,8 @@ def test_r8_org_b_never_meets_the_need_of_org_a(world) -> None:
         out.append(await _door(world.a, MEL, pid))
         return out
 
-    assert _run(world, go) == [(409, {**_DENIED, "provider": TALLY, "as": "org"})] * 2
+    # I9b-2: no approval of an org account in org A, so org_approval.
+    assert _run(world, go) == [(409, {**_WAITS, "provider": TALLY, "as": "org"})] * 2
 
 
 def test_r8_the_row_of_another_member_never_counts_scopes_included(world) -> None:
@@ -264,7 +267,10 @@ def test_r8_the_store_reads_the_scopes_of_each_row_and_no_blob(world) -> None:
             return await connections_store.met_providers(db, world.a, MEL)
 
     org_met, member_met = _run(world, go)
-    assert set(org_met[TALLY]) == {frozenset({"a"}), frozenset({"b"})}
+    # I9b-2: each org row keeps its id and its consent id.
+    assert {r.scopes for r in org_met[TALLY]} == {frozenset({"a"}), frozenset({"b"})}
+    assert all(r.id and r.consent_id for r in org_met[TALLY])
+    assert len({r.id for r in org_met[TALLY]}) == 2
     assert member_met[TALLY] == (frozenset({"m"}),)
 
 

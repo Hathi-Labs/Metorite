@@ -9,6 +9,7 @@ import type { MachinesRead } from "../lib/useAgentMachines";
 import { machineSelection, selectionNodeId, selectionNodeIds } from "./AgentDetails";
 import { AgentLenses, type AgentLensesProps } from "./AgentLenses";
 import { afterRead } from "../lib/useAgentMachines";
+import { ACCOUNT_DOUBLE_USE_TEXT } from "../lib/agentAccounts";
 import { MachinesAside, MachinesBody } from "./MachinesPanel";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
@@ -280,6 +281,36 @@ describe("the limit fields as untrusted data (LIMIT-1c)", () => {
   });
 });
 
+describe("a machine that needs a sign-in (FLEET-3)", () => {
+  const limitsOf = (value: unknown) => parseAgentMachines({ machines: [row("a", { limits: value })] })!.machines[0].limits;
+
+  it("shows the badge 'Needs a sign-in' and the account, with no reset time", () => {
+    const out = rowOf(body(ready([row("so", { host_label: "VJ PC", limits: [limit("signed_out", { sign_in: ["claude"] })] })])), "so");
+    expect(words(out)).toContain("Needs a sign-in");
+    expect(out).toContain('data-machine-limit="signed_out"');
+    expect(out).toContain('title="Needs a sign-in: Claude, account a***@example.com"');
+    expect(out).not.toContain("resets");
+    expect(out).toContain("bg-destructive/10 text-destructive");
+  });
+  it("keeps the three kinds in the server order, and the known sign-ins sorted", () => {
+    const got = limitsOf([limit("subscription"), limit("signed_out", { sign_in: ["metorite", "x", "claude"] }), limit("api_credits")]);
+    expect(got?.map((l) => l.kind)).toEqual(["api_credits", "signed_out", "subscription"]);
+    expect(got?.[1].sign_in).toEqual(["claude", "metorite"]);
+    expect(got?.[2]).not.toHaveProperty("sign_in");
+    expect(limitWords({ kind: "signed_out", resets_at: RESETS }, NOW)).toBe("Needs a sign-in");
+  });
+  it("joins the sign-ins of two records on one node", () => {
+    const records = parseAgentMachines({
+      machines: [
+        row("a", { host_label: "VJ PC", limits: [limit("signed_out", { sign_in: ["metorite"] })] }),
+        row("b", { host_label: "vj pc", limits: [limit("signed_out", { sign_in: ["claude"] })] }),
+      ],
+    })!.machines;
+    const [one] = limitsOfSessions(records, [{ person: "Ana@x.test", host: " vj pc " }]);
+    expect(one.sign_in).toEqual(["claude", "metorite"]);
+  });
+});
+
 describe("the limits of a machine node (LIMIT-1c)", () => {
   const records = (rows: unknown[]) => parseAgentMachines({ machines: rows })!.machines;
   const on = [{ person: "Ana@x.test", host: " vj pc " }];
@@ -332,5 +363,120 @@ describe("a repeated read (LIMIT-1c)", () => {
     expect(afterRead(good, next)).toBe(next);
     expect(afterRead(good, { kind: "off" })).toEqual({ kind: "off" });
     expect(afterRead({ kind: "loading" }, { kind: "error" })).toEqual({ kind: "error" });
+  });
+});
+
+/* ── FLEET-9b (task 5157, §3.14) ────────────────────────────────────────── */
+
+const SWITCH = { at: "2026-11-30T09:15:00+00:00", from: "a***@example.com", to: "b***@example.com", test: "passed", state: "passed" };
+const switched = (over: Record<string, unknown> = {}, rowOver: Record<string, unknown> = {}) =>
+  rowOf(body(ready([row("s", { host_label: "VJ PC", last_switch: { ...SWITCH, ...over }, ...rowOver })])), "s");
+
+describe("the last switch of a machine row (FLEET-9b)", () => {
+  it("shows the time, both masked names, the state and the test result", () => {
+    const out = words(switched());
+    expect(out).toContain(`Last switch at ${resetClock(SWITCH.at, NOW)}`);
+    expect(out).toContain("From a***@example.com to b***@example.com");
+    expect(out).toContain("Switch passed");
+    expect(out).toContain("Test call passed");
+    expect(switched()).toContain("bg-success/10 text-success");
+  });
+  it("gives each test word its own text", () => {
+    expect(words(switched({ test: "failed" }))).toContain("Test call failed");
+    expect(words(switched({ test: "not_run" }))).toContain("Test call not run");
+    expect(switched({ test: "failed" })).not.toContain("bg-success");
+    expect(switched({ test: "not_run" })).not.toContain("bg-success");
+  });
+  it("never reads a failed switch as a success, also with a passed test call", () => {
+    const out = switched({ state: "failed", test: "passed" });
+    expect(words(out)).toContain("Switch failed");
+    expect(out).toContain("bg-destructive/10 text-destructive");
+    expect(out).not.toContain("bg-success");
+    expect(words(out)).not.toContain("Switch passed");
+  });
+  it("says plain words for each unknown value", () => {
+    const out = words(switched({ at: null, from: null, test: "maybe", state: null }));
+    expect(out).toContain("Last switch, time not reported");
+    expect(out).toContain("From an account not reported to b***@example.com");
+    expect(out).toContain("Switch state unknown");
+    expect(out).toContain("Test result unknown");
+    expect(out).not.toMatch(/null|undefined|Invalid Date|maybe/);
+    expect(words(switched({ at: "soon" }))).toContain("time not reported");
+  });
+  it("leaves the card unchanged with no record, and reads a record with no `to` as none", () => {
+    const card = (over: Record<string, unknown>) => body(ready([row("s", over)]));
+    expect(card({ last_switch: null })).toBe(card({}));
+    expect(card({})).not.toContain("data-machine-switch");
+    for (const bad of [{ ...SWITCH, to: null }, { ...SWITCH, to: "" }, "x", 4]) {
+      expect(parseAgentMachines({ machines: [row("s", { last_switch: bad })] })!.machines[0].last_switch).toBeNull();
+      expect(card({ last_switch: bad })).toBe(card({}));
+    }
+  });
+  it("shows on an offline row, and keeps the row one button", () => {
+    const out = switched({}, { offline: true });
+    expect(out).toContain('data-machine-switch="passed"');
+    const full = body(ready([row("s", { offline: true, last_switch: SWITCH })]));
+    expect(full.match(/<button/g)).toHaveLength(1);
+    expect(out.slice(out.indexOf("data-machine-switch"))).not.toMatch(/<(div|p|a|button|input)[ >]/);
+  });
+  it("dims the switch of an offline row, but not a failed one", () => {
+    const block = (state: string) => {
+      const out = switched({ state }, { offline: true });
+      return out.slice(out.indexOf("data-machine-switch"), out.indexOf(">", out.indexOf("data-machine-switch")));
+    };
+    expect(block("passed")).toContain("opacity-60");
+    expect(block("failed")).not.toContain("opacity-60");
+  });
+});
+
+describe("the account part of the Machines panel (FLEET-11)", () => {
+  const HASH = "0123456789ab";
+  const acct = (id: string, over: Record<string, unknown> = {}) => ({
+    id, provider: "claude", plan: "Max 5x", live: true,
+    session_pct: 40, session_resets_at: "2026-11-30T15:00:00Z",
+    weekly_pct: null, weekly_resets_at: null, usage_error: null, ...over,
+  });
+  const part = (out: string, id: string) => {
+    const from = out.slice(out.indexOf(`data-machine-row="${id}"`));
+    return from.slice(0, from.indexOf("</li>"));
+  };
+  const rows = [
+    row("a", { host_label: "Alpha", room_for: 1, room_limit: "ram", accounts: [acct(HASH)] }),
+    row("b", { host_label: "Beta", room_for: 3, room_limit: "ram", accounts: [acct(HASH)] }),
+    row("c", { host_label: "Gamma", room_for: 2, room_limit: "ram", accounts: [acct("ba9876543210")] }),
+    row("d", { host_label: "Delta", accounts: null }),
+  ];
+  it("warns on both rows that share a live account and not on the others", () => {
+    const out = body(ready(rows));
+    expect(part(out, "a")).toContain("data-machine-double-use");
+    expect(part(out, "b")).toContain("data-machine-double-use");
+    expect(part(out, "c")).not.toContain("data-machine-double-use");
+    expect(part(out, "d")).not.toContain("data-machine-double-use");
+    expect(out.split(ACCOUNT_DOUBLE_USE_TEXT).length - 1).toBe(2);
+  });
+  it("shows the live account, the use, the reset time, and Not reported for a missing list or figure", () => {
+    const out = body(ready(rows));
+    expect(part(out, "c")).toContain("Claude, Max 5x, ba9876543210");
+    expect(part(out, "c")).toContain('data-machine-bar="5-hour"');
+    expect(part(out, "c")).toContain("40%");
+    expect(part(out, "c")).toContain("Resets ");
+    const weekly = part(out, "c").slice(part(out, "c").indexOf('data-machine-bar="Weekly"'));
+    expect(weekly).toContain("Not reported");
+    expect(part(out, "d")).toMatch(/data-machine-account[^>]*>[\s\S]*Not reported/);
+  });
+  it("names the box with the most room above the rows, and draws no button for it", () => {
+    const out = body(ready(rows));
+    expect(out).toContain('data-machines-advice=""');
+    expect(out).toContain("Most room: Beta, room for 3 more agents");
+    expect(out.indexOf("data-machines-advice")).toBeLessThan(out.indexOf("data-machine-row"));
+    expect(out).not.toMatch(/Start a lane|Assign/);
+  });
+  it("draws no advice when no box reports room", () => {
+    expect(body(ready([row("x", {})]))).not.toContain("data-machines-advice");
+  });
+  it("draws a hostile plan or label as escaped text", () => {
+    const out = body(ready([row("a", { host_label: "<img src=x onerror=1>", accounts: [acct(HASH, { plan: "<b>x" })] })]));
+    expect(out).not.toContain("<img src=x");
+    expect(out).toContain("&lt;img");
   });
 });

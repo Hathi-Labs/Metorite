@@ -27,7 +27,9 @@ A NEW site fails with its file, its line and the wrapper to use. A site that
 went away fails until its entry shrinks, so the list never turns into a
 permission. Slice 1 moved ``gateway/room_stream.py`` and
 ``acb_memory/session_cache.py``. Slice 2a (task 4348) moved
-``orchestrator/steer.py``. Their entries are gone.
+``orchestrator/steer.py``. Their entries are gone. Slice 2b-2b (task 4923)
+moved each class ``a`` key of ``orchestrator/stream_relay.py`` and
+``orchestrator/run_liveness.py``. What is left there is class ``b``.
 
 The scanner does not see a function that takes a client as a plain parameter
 when no caller in the tree passes it a raw client: it does not know the
@@ -64,14 +66,12 @@ _IC = "apps/services/ingestion/ingestion/consumer.py"
 _IQ = "apps/services/ingestion/ingestion/queue.py"
 _AC = "packages/acb_common/acb_common/activity.py"
 
-_RUN = (
-    "cc:stream holds the run's events (the member's words and the answer). "
-    "cc:active, cc:runactor (a member email), cc:runsource and cc:runfloor "
-    "(member emails) are keyed by a thread id"
-)
-_OWNER = (
-    "cc:run-owner and cc:recover are keyed by a thread id and sit beside "
-    "cc:active, so they move with stream_relay's keys"
+_DESIGN_G = (
+    "design G (task 4348, owner answer 70025e60): one live run per thread id "
+    "across the deployment. The holder cc:runowner:<thread> names a PROCESS, "
+    "and the org of a live run is the 'org' of its process record. It is the "
+    "one guard across orgs, so it stays raw. Slice 2b-2b (task 4923) moved "
+    "every class a run key of stream_relay and run_liveness under cc:<org>:"
 )
 _INGEST = (
     "the ingestion:{zoho,gmail,dlq} streams hold webhook payloads of a "
@@ -83,45 +83,18 @@ _INGEST = (
 #: Each raw site of today. Delete an entry, or lower a count, when its
 #: sites move. ``test_no_stale_entries`` fails until you do.
 ALLOWED: dict[str, Allow] = {
-    # ── class a, slice 2: the run relay of the orchestrator ──────────────
+    # ── class b: the relay pool and the design G holder (slice 2b-2b) ────
     f"{_SR}::_get_client": Allow(
-        "a", "2", {"connect:from_url": 1},
-        "the raw pool of every stream_relay and run_liveness key below. "
-        "It goes when the last of them moves",
+        "b", "", {"connect:from_url": 1},
+        "the relay pool of 64. Since slice 2b-2b every class a run key goes "
+        "through TenantRedis over it (stream_relay._tenant_client). The raw "
+        "rest is the holder EXPIRE and cc:ctrl-ack. " + _DESIGN_G,
     ),
-    f"{_SR}::push_event": Allow(
-        "a", "2", {"key:xadd": 1, "key:expire": 1, "key:set": 1}, _RUN),
-    f"{_SR}::replay_events": Allow("a", "2", {"key:xread": 1}, _RUN),
-    f"{_SR}::subscribe_events": Allow(
-        "a", "2", {"key:get": 1, "key:xread": 2, "key:exists": 1}, _RUN),
-    f"{_SR}::mark_active": Allow("a", "2", {"key:delete": 4, "key:set": 4}, _RUN),
-    f"{_SR}::get_run_actor": Allow("a", "2", {"key:get": 1}, _RUN),
-    f"{_SR}::get_run_source": Allow("a", "2", {"key:get": 1}, _RUN),
-    f"{_SR}::get_run_floor": Allow("a", "2", {"key:get": 1}, _RUN),
-    f"{_SR}::mark_inactive": Allow("a", "2", {"key:delete": 4, "key:expire": 1}, _RUN),
-    f"{_SR}::keep_parked_stream": Allow("a", "2", {"key:expire": 1}, _RUN),
-    f"{_SR}::parked_end_of": Allow("a", "2", {"key:xrevrange": 1, "key:xrange": 1}, _RUN),
-    f"{_SR}::stream_head_ms": Allow("a", "2", {"key:xrange": 1}, _RUN),
-    f"{_SR}::stream_head": Allow("a", "2", {"key:xrange": 1}, _RUN),
-    f"{_SR}::is_active": Allow("a", "2", {"key:get": 1}, _RUN),
-    f"{_SR}::touch_active": Allow("a", "2", {"key:set": 1, "key:expire": 1}, _RUN),
-    f"{_SR}::list_live_runs": Allow(
-        "a", "2", {"key:get": 1},
-        "reads cc:active of each run of the org's liveruns hash. The hash is "
-        "on the wrapper. The cc:active read moves with stream_relay's keys",
-    ),
-    f"{_SR}::latest_step": Allow("a", "2", {"key:xrevrange": 1}, _RUN),
-    f"{_SR}::stream_exists": Allow("a", "2", {"key:exists": 1}, _RUN),
-    f"{_SR}::start_detached": Allow("a", "2", {"key:xdel": 1}, _RUN),
-    f"{_SR}::publish_control": Allow(
-        "a", "2", {"key:publish": 1},
-        "cc:control:<thread> carries a control command, and a steer command "
-        "holds the member's text",
-    ),
-    f"{_SR}::_control_listener": Allow(
-        "a", "2", {"key:subscribe": 1, "key:unsubscribe": 1},
-        "the subscribe side of cc:control:<thread>, which carries a "
-        "member's steer text",
+    f"{_SR}::_keep_holder_alive": Allow(
+        "b", "", {"key:expire": 1},
+        "pushes out the holder cc:runowner:<thread> at most once a minute. "
+        "The ACTIVE flag of the run's org rides in the wrapper pipeline of "
+        "push_event and touch_active. " + _DESIGN_G,
     ),
     # ── class b: the control ack holds no tenant data ────────────────────
     f"{_SR}::_write_control_ack": Allow(
@@ -142,37 +115,55 @@ ALLOWED: dict[str, Allow] = {
     f"{_RL}::stop_instance_heartbeat": Allow(
         "b", "", {"key:delete": 1}, "deletes the process heartbeat cc:instance:<id>"),
     f"{_RL}::record_instance_run": Allow(
-        "b", "", {"key:hset": 1, "key:expire": 1},
+        "b", "", {"key:hset": 1},
         "cc:instance-runs:<id> holds the runs of MANY tenants that one "
         "process holds, so no single tenant can prefix it. It holds org and "
         "row ids, no member email",
     ),
+    f"{_RL}::keep_instance_runs": Allow(
+        "b", "", {"key:expire": 1},
+        "pushes out the life of this process's cc:instance-runs:<id>. The "
+        "EXPIRE moved here from record_instance_run in slice 2b-2b, so the "
+        "holder keep-alive can call it too and the count did not move",
+    ),
     f"{_RL}::forget_instance_run": Allow(
         "b", "", {"key:hdel": 1}, "drops one run from cc:instance-runs:<id> (process-scoped)"),
-    f"{_RL}::claim_run": Allow("a", "2", {"key:set": 1, "key:delete": 1}, _OWNER),
-    f"{_RL}::release_run": Allow("a", "2", {"key:delete": 1}, _OWNER),
+    f"{_RL}::claim_run": Allow(
+        "b", "", {"key:set": 1},
+        "writes the holder cc:runowner:<thread> = this process id. The "
+        "recovery claim it releases is cc:<org>:recover on the wrapper. "
+        + _DESIGN_G,
+    ),
+    f"{_RL}::release_run": Allow(
+        "b", "", {"key:delete": 1}, "deletes the holder cc:runowner:<thread>. " + _DESIGN_G),
     f"{_RL}::run_liveness": Allow(
-        "a", "2", {"key:get": 2, "key:exists": 1},
-        f"{_OWNER}. The exists of cc:instance:<id> is process-scoped",
+        "b", "", {"key:get": 1, "key:exists": 1},
+        "reads the holder cc:runowner:<thread> and the process heartbeat "
+        "cc:instance:<id>. The ACTIVE flag is the caller's cc:<org>:active, "
+        "read through stream_relay.is_active. " + _DESIGN_G,
     ),
-    f"{_RL}::claim_recovery": Allow("a", "2", {"key:set": 1}, _OWNER),
-    f"{_RL}::release_recovery": Allow("a", "2", {"key:get": 1, "key:delete": 1}, _OWNER),
-    f"{_RL}::_keep_claim": Allow("a", "2", {"key:get": 1, "key:expire": 1}, _OWNER),
     f"{_RL}::_dead_run_snapshot": Allow(
-        "a", "2", {"key:get": 1, "key:hget": 1},
-        f"{_OWNER}. The hget reads cc:instance-runs:<id> (process-scoped)",
+        "b", "", {"key:get": 1, "key:hget": 1, "key:exists": 1},
+        "the one reader of the holder and of its record in "
+        "cc:instance-runs:<id> (process-scoped). The exists reads the "
+        "heartbeat cc:instance:<id> of the stale-holder rule (C6, slice "
+        "2b-2b). " + _DESIGN_G,
     ),
-    f"{_RL}::recovery_in_progress": Allow("a", "2", {"key:exists": 1}, _OWNER),
     f"{_RL}::interrupt_run": Allow(
-        "a", "2", {"key:get": 1, "key:hget": 1, "key:hdel": 1},
-        f"{_OWNER}. The hash reads cc:instance-runs:<id> (process-scoped)",
+        "b", "", {"key:get": 1, "key:hget": 1, "key:hdel": 1},
+        "reads the holder and the record of a dead run in "
+        "cc:instance-runs:<id> (process-scoped), and drops the record. The "
+        "run keys go through stream_relay with the org of the record. "
+        + _DESIGN_G,
     ),
     f"{_RL}::sweep_dead_instances": Allow(
-        "a", "2",
+        "b", "",
         {"key:smembers": 1, "key:exists": 1, "key:set": 1, "key:hgetall": 1,
-         "key:get": 2, "key:delete": 1, "key:srem": 1},
-        "the sweep of dead processes. Its process keys are b, and its reads "
-        "of cc:run-owner and cc:active (keyed by a thread id) move in slice 2",
+         "key:get": 1, "key:delete": 1, "key:srem": 1},
+        "the sweep of dead processes: cc:instances, cc:instance:<id>, "
+        "cc:instance-sweep:<id>, cc:instance-runs:<id> and the holder are "
+        "process-scoped. The ACTIVE flag is read through "
+        "stream_relay.is_active with the org of each record. " + _DESIGN_G,
     ),
     "apps/services/orchestrator/orchestrator/pending_ask.py::_run_facts": Allow(
         "b", "", {"key:hget": 1},
@@ -233,11 +224,14 @@ ALLOWED: dict[str, Allow] = {
 
 #: The baseline: the number of raw sites that the tree holds. Main held 131
 #: on 2026-11-29. Slice 1 moved 12, so 119 were left. Slice 2a (task 4348)
-#: moved the 12 sites of ``steer.py``, so 107 are left. Lower it when a site
-#: moves. Never raise it: a new raw site goes through the wrapper instead.
+#: moved the 12 sites of ``steer.py``, so 107 were left. Slice 2b-2b (task
+#: 4923) moved the 47 class a sites of ``stream_relay.py`` and
+#: ``run_liveness.py``, and added ONE class b read of the heartbeat for the
+#: stale-holder rule (C6), so 61 are left. Lower it when a site moves. Never
+#: raise it: a new raw site goes through the wrapper instead.
 #: ``test_the_baseline_only_goes_down`` fails when the tree and the list
 #: disagree with this figure.
-BASELINE_SITES = 107
+BASELINE_SITES = 61
 
 _WRAPPER_HINT = (
     "Reach Redis through acb_common.tenant_redis: get_tenant_redis(), then "
@@ -352,6 +346,29 @@ def test_the_moved_modules_have_no_raw_site(tree_sites) -> None:
     back = [f"{s.path}:{s.line} {s.method}" for s in tree_sites if s.path in moved]
     assert not back, back
     assert not any(fn.split("::")[0] in moved for fn in ALLOWED)
+
+
+def test_the_run_relay_keeps_no_class_a_site(tree_sites) -> None:
+    """Slice 2b-2b (task 4923), row B1: each raw site left in
+    ``stream_relay.py`` and ``run_liveness.py`` is class ``b`` with a design
+    G reason, and no raw site of the two modules names a moved namespace."""
+    relay = (_SR, _RL)
+    for fn, allow in ALLOWED.items():
+        if fn.split("::")[0] in relay:
+            assert allow.cls == "b", f"{fn} is class {allow.cls}, not b"
+            assert any(
+                w in allow.reason.lower()
+                for w in ("design g", "process", "ctrl-ack", "ack id")
+            ), fn
+    moved = (
+        "_stream_key(", "_active_key(", "_run_actor_key(", "_run_source_key(",
+        "_run_floor_key(", "_control_channel(", "recover_key(",
+    )
+    bad = [
+        f"{s.path}:{s.line} {s.text}" for s in tree_sites
+        if s.path in relay and any(m in s.text for m in moved)
+    ]
+    assert not bad, bad
 
 
 def test_the_scan_sees_the_known_borrowers(tree_sites) -> None:

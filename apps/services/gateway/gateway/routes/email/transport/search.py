@@ -36,7 +36,9 @@ complete, reliable lexical search on its own.
 from __future__ import annotations
 
 import asyncio
+import functools
 import re
+import time
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -52,18 +54,21 @@ from gateway.routes.email.core import (
     folder_scope,
     router,
 )
+from gateway.routes.email.transport.fts_index import narrow_to_index
 from gateway.routes.email.transport.messages import _also_in_by_message
 from gateway.routes.email.transport.recipient_filters import (
     attachment_name_clause,
     recipient_clause,
 )
+from gateway.routes.email.transport.windows import read_windowed, windows_allowed
 from sqlalchemy import text
 
-# The tsvector expression — MUST stay byte-for-byte identical to the GIN index
-# in migration 72 (idx_email_messages_fts_body) and to the trigger of migration
-# 314, which fills ``em.fts`` with it. A role that bypasses RLS can use that
-# index. The app role cannot (``docs/rls_and_indexes.md``), so it reads
-# ``_FTS_MATCH`` below.
+# The tsvector expression — MUST stay byte-for-byte identical to the trigger of
+# migration 314, which fills ``em.fts`` with it. ``backfill_fts`` below writes
+# it too. No index holds it: under FORCE RLS the app role cannot use an
+# expression index (``docs/rls_and_indexes.md``), and ``_FTS_MATCH`` is not
+# this expression. So ``email_messages_drop_fts_gin`` (FS-4, task 5831)
+# dropped the GIN index of migration 72. The search reads ``_FTS_MATCH``.
 _FTS_VECTOR = (
     "to_tsvector('english', "
     "coalesce(em.subject,'') || ' ' || "
@@ -216,6 +221,15 @@ def _tsquery_sql(params: dict[str, Any], q: str, broadened: bool) -> tuple[str, 
             f"(CASE WHEN {_FTS_MATCH} @@ {ws} THEN {ws} ELSE {prefix} END)")
 
 
+#: Where the page SQL takes the clause of one window (FS-2).
+_WINDOW_MARK = "/*window*/"
+
+
+def _with_window(page_sql: str, extra: str) -> str:
+    """*page_sql* with the clause of one window of ``received_at``."""
+    return page_sql.replace(_WINDOW_MARK, f" AND {extra}")
+
+
 @router.get("/search")
 async def search_messages(
     q: str | None = Query(
@@ -261,6 +275,10 @@ async def search_messages(
         description="Count every match for ``total``. Company retrieval sets "
                     "it False: it reads one page and never the count."),
     user: UserContext = Depends(get_current_user),
+    # FS-2 (task 5829). A plain default. Only the chat's `query_inbox` with
+    # `everywhere=true` sends it, and only an org of MAIL_SEARCH_WINDOWS_ORGS
+    # takes the path (`transport/windows.py`).
+    newest_first_budget_ms: int = 0,
 ):
     """Ranked search over the user's email — the query surface behind the search
     bar. Returns messages each with a ``rank`` and a highlighted ``highlight``
@@ -277,6 +295,7 @@ async def search_messages(
         account_id = await resolve_account_filter(db, account_id, uid)
         text_q = (q or "").strip()
         broadened = False
+        began = time.monotonic()
         for attempt in (0, 1):
             params: dict[str, Any] = {"uid": uid, "q": text_q}
             match_q, rank_q = _tsquery_sql(params, text_q, broadened)
@@ -313,6 +332,20 @@ async def search_messages(
                 "sender_category": sender_category,
                 "importance": importance,
             })
+            # FS-5b (task 5873, D264): with MAIL_SEARCH_INDEX_ORGS, a text
+            # query takes its candidates from the GIN index of migration 671,
+            # through the one SECURITY DEFINER function of 670. It gives the
+            # function this attempt's own match (`match_q`), so the prefix
+            # form and the broadened retry keep their meaning. The SQL below
+            # stays as it is, with one more clause. A cut or failed list
+            # keeps the old read.
+            indexed = await narrow_to_index(
+                db, where, params,
+                organization_id=getattr(user, "organization_id", None),
+                uid=uid, account_id=account_id, pooled_only=True,
+                tsquery_sql=None if hybrid or not text_q else match_q,
+                received_after=_parse_dt(received_after),
+                received_before=_parse_dt(received_before))
 
             where_sql = " AND ".join(where)
 
@@ -320,8 +353,16 @@ async def search_messages(
             # default. Company retrieval turns it off (WS-KG KG-3a): it reads k
             # hits, and the count doubled the time of each search. Off, ``total``
             # is None.
+            # FS-2: a chat read of a text query goes in windows of received_at,
+            # newest first (best match first inside each window), so the read
+            # uses the index and ends in a time budget. It reads no COUNT.
+            # FS-5b: a read with the full list of index ids needs no windows.
+            windowed = (
+                bool(text_q) and newest_first_budget_ms > 0 and not hybrid
+                and not indexed
+                and windows_allowed(getattr(user, "organization_id", None)))
             total: int | None = None
-            if with_total:
+            if with_total and not windowed:
                 total = (await db.execute(text(
                     f"SELECT COUNT(*) FROM email_messages em WHERE {where_sql}"
                 ), params)).scalar() or 0
@@ -338,8 +379,9 @@ async def search_messages(
             semantic_select = "0.0 AS sim"
             # Filters-only: nothing to rank against, so newest-first is the only
             # meaningful order (and hybrid re-ranking has no query to embed).
-            order_sql = ("rank DESC, em.received_at DESC" if text_q
-                         else "em.received_at DESC")
+            # DIG-3: NULLS LAST, so a mail with no date never leads the list.
+            order_sql = ("rank DESC, em.received_at DESC NULLS LAST, em.id DESC"
+                         if text_q else "em.received_at DESC NULLS LAST, em.id DESC")
             join_sql = ""
             if hybrid and text_q:
                 qvec = None
@@ -362,7 +404,7 @@ async def search_messages(
                         "(LEAST(ts_rank_cd(" + _FTS_MATCH +
                         ", " + rank_q + "), 1.0) * 0.5"
                         " + COALESCE(1 - (ee.embedding <=> CAST(:qvec AS vector)),"
-                        " 0) * 0.5) DESC, em.received_at DESC")
+                        " 0) * 0.5) DESC, em.received_at DESC NULLS LAST, em.id DESC")
 
             # ts_rank_cd rewards cover density (matches close together rank higher);
             # recency breaks ties so equally-relevant hits surface newest-first.
@@ -389,8 +431,7 @@ async def search_messages(
             body_select = (
                 "'' AS body_text, NULL AS body_html" if light
                 else "em.body_text, em.body_html")
-            rows = (await db.execute(text(
-                f"""SELECT em.id, em.provider_message_id, em.thread_id,
+            page_sql = f"""SELECT em.id, em.provider_message_id, em.thread_id,
                            em.account_id, em.folder, em.labels,
                            em.from_address, em.to_addresses,
                            em.cc_addresses, em.bcc_addresses,
@@ -404,13 +445,29 @@ async def search_messages(
                            {headline_select}
                       FROM email_messages em
                       {join_sql}
-                     WHERE {where_sql}
+                     WHERE {where_sql}{_WINDOW_MARK}
                      ORDER BY {order_sql}
                      LIMIT :limit OFFSET :offset"""
-            ), params)).fetchall()
+            sql_for = functools.partial(_with_window, page_sql)
+
+            window_meta: dict[str, Any] = {}
+            if windowed:
+                rows, total, window_meta = await read_windowed(
+                    db, sql_for=sql_for, params=params,
+                    ranked=True,
+                    offset=params["offset"], page_size=page_size,
+                    # The second try spends what the first left of the budget.
+                    budget_ms=newest_first_budget_ms - int((time.monotonic() - began) * 1000))
+                rows = list(rows)
+            else:
+                rows = (await db.execute(text(page_sql.replace(_WINDOW_MARK, "")), params)).fetchall()
             # Criterion 3: no mail holds every word, so search again with ANY.
+            # A windowed read that the budget cut short found no mail yet, but
+            # it did not read the whole mailbox, so a second read would only
+            # spend the budget again.
             if (attempt == 0 and broaden is not False and page == 1 and not rows
-                    and _broadenable(text_q)):
+                    and _broadenable(text_q)
+                    and (not windowed or window_meta.get("total_exact"))):
                 broadened = True
                 continue
             break
@@ -441,6 +498,7 @@ async def search_messages(
             "query": text_q,
             "hybrid": bool(join_sql),
             "broadened": broadened,
+            **{k: v for k, v in window_meta.items() if k != "windows_run"},
         }
 
 

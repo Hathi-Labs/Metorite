@@ -21,9 +21,11 @@ from uuid import UUID
 
 from acb_auth import require_feature_router
 from acb_common import get_logger
+from acb_common.db import current_tenant
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
 from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.persist import strip_nul
 from email_ingestion.providers.base import ProviderSignInUnchecked, trash_checks_message_id
 from fastapi import APIRouter, HTTPException
 
@@ -572,7 +574,8 @@ async def _store_hydrated_body(
                    updated_at = now()
                WHERE id = :id"""
         ),
-        {"id": message_id, "bt": body_text, "bh": body_html,
+        {"id": message_id, "bt": strip_nul(body_text),
+         "bh": strip_nul(body_html),
          "html_cold_before": html_tier.cold_before()},
     )
 
@@ -1213,7 +1216,8 @@ async def _attachment_summaries(db: Any, message_ids: Any) -> dict[str, str]:
         return {}
     try:
         rows = (await db.execute(text(
-            "SELECT message_id, filename, mime_type FROM email_attachments "
+            # DISTINCT: a copy that a sync left names the file once (task 5779).
+            "SELECT DISTINCT message_id, filename, mime_type FROM email_attachments "
             "WHERE message_id::text = ANY(:ids) ORDER BY filename"
         ), {"ids": ids})).fetchall()
     except Exception:  # noqa: BLE001 — table optional / DB hiccup
@@ -1457,16 +1461,32 @@ async def _upsert_message(
     ``REKEYS_MESSAGE_IDS`` attribute of its provider (WS-17 EM-G1, D-EM-34).
     """
     from email_ingestion.persist import upsert_message
+    from gateway.calendar_sync.flags import invites_allowed
 
-    await upsert_message(db, account_id, msg, reclaim=reclaim)
+    # CE-16b: a mail that "Load older" stores first is read for its invite too.
+    marked = {"mark_invite": True} if invites_allowed(current_tenant()) else {}
+    await upsert_message(db, account_id, msg, reclaim=reclaim, **marked)
 
 
 async def _fetch_attachments(db: Any, message_id: str) -> list[AttachmentModel]:
     """Fetch attachment metadata for a message."""
     result = await db.execute(
         text(
-            "SELECT id, filename, mime_type, size_bytes, download_url "
-            "FROM email_attachments WHERE message_id = :mid ORDER BY filename"
+            # Task 5779, the read guard: in a Gmail mailbox, one row for each
+            # (filename, size, type), the oldest, so a copy that a sync left
+            # shows once. IMAP and Outlook keep each row: their key holds.
+            "SELECT * FROM ("
+            " SELECT DISTINCT ON (ea.filename, ea.size_bytes, ea.mime_type,"
+            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END)"
+            "  ea.id, ea.filename, ea.mime_type, ea.size_bytes, ea.download_url"
+            " FROM email_attachments ea"
+            " JOIN email_messages em ON em.id = ea.message_id"
+            " JOIN email_accounts ac ON ac.id = em.account_id"
+            " WHERE ea.message_id = :mid"
+            " ORDER BY ea.filename, ea.size_bytes, ea.mime_type,"
+            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END,"
+            "  ea.created_at ASC NULLS LAST, ea.id"
+            ") a ORDER BY filename"
         ),
         {"mid": message_id},
     )
@@ -1497,9 +1517,19 @@ async def _fetch_attachments_batch(
         return out
     result = await db.execute(
         text(
-            "SELECT message_id, id, filename, mime_type, size_bytes "
-            "FROM email_attachments WHERE message_id::text = ANY(:mids) "
-            "ORDER BY message_id, filename"
+            # Task 5779, the read guard, as in _fetch_attachments.
+            "SELECT * FROM ("
+            " SELECT DISTINCT ON (ea.message_id, ea.filename, ea.size_bytes,"
+            "  ea.mime_type, CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END)"
+            "  ea.message_id, ea.id, ea.filename, ea.mime_type, ea.size_bytes"
+            " FROM email_attachments ea"
+            " JOIN email_messages em ON em.id = ea.message_id"
+            " JOIN email_accounts ac ON ac.id = em.account_id"
+            " WHERE ea.message_id::text = ANY(:mids)"
+            " ORDER BY ea.message_id, ea.filename, ea.size_bytes, ea.mime_type,"
+            "  CASE WHEN ac.provider = 'gmail' THEN NULL ELSE ea.id END,"
+            "  ea.created_at ASC NULLS LAST, ea.id"
+            ") a ORDER BY message_id, filename"
         ),
         {"mids": [str(m) for m in message_ids]},
     )

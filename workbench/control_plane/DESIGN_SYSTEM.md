@@ -848,6 +848,9 @@ chat's shell block is one. Its colours are the `--term-*` tokens, which
 `globals.css` declares in `:root` only. A mode token such as `text-cat-12`
 goes dark on black in light mode. `contrast.test.ts` measures each
 `--term-*` ink on `--term-bg`, and `themes.test.ts` refuses a `.light` copy.
+A status on the block takes `term-success` or `term-error`, never
+`text-success` or `text-destructive`. Those flip with the mode, and the red
+went dark on black in light mode (STU-CHAT, task 5842).
 
 If you change a colour, run that test. Never signal state with colour alone —
 pair it with an icon or a label.
@@ -933,6 +936,8 @@ more. Measure it at compact density too.
 
 These rules are advisory. They are the same plain-language habits that
 `docs/style_ste.md` asks of our documents, applied to the product.
+`UX_RUBRIC.md` holds the rules that a lint checks on each capture, with
+their ranks and fences.
 
 - **A button says what it does.** "Save changes" and "Add member", not
   "OK" or "Submit".
@@ -980,7 +985,14 @@ dependency and no second look. This changes the two-speed rule of
    The step reads the LIVE body (CIV-8). When the line is missing, edit the PR
    body and run `gh run rerun <run id> --failed`. Do not push a commit for it.
    A push starts a whole new run of about 17 jobs.
-4. **The UI checklist of the diff review.** Item 8 of `diff-reviewer` reads
+4. **UX review.** The rig runs the UX lint on each capture, and writes
+   `<capture>.ux.txt` beside it. A reviewer who did not build the change
+   scores the captures against `UX_RUBRIC.md`. A P0 or P1 finding blocks the
+   change. Name the result on a PR body line that starts with "UX review:".
+   Task 5593 (STU-UX-2) added it on 2026-12-08. Fences: the rule tests in
+   `src/lib/theme/uxLint.test.ts`, and the "UX review line" step of the
+   Frontend job. That step warns in build and blocks with the `harden` label.
+5. **The UI checklist of the diff review.** Item 8 of `diff-reviewer` reads
    the code for the rules that no test sees. For a UI diff it runs in build
    mode too. The full adversarial review still follows the tier of the slice
    (`/next-ticket` steps 1b and 1d).
@@ -1132,9 +1144,10 @@ these words (§10), and about 30 files use them as the label. `SaveMark`
 uses them too. A new surface does not write "Retry". This rule is ADVISORY
 for a surface that does not use `SaveMark`.
 
-**No screen uses `useAction` or `SaveMark` yet.** CRM-U17b-2a is the first
-(`crm_platform.md` §20.21). M2, M3 and M7 stay ADVISORY for a screen that
-does not use them. Ctrl+Z reaches the stack only when the focus is not in a
+**Three CRM settings cards use `useAction` and `SaveMark`:** Access, Record
+names and Business rules (`crm_platform.md` §20.21). The on-change controls of the
+pipeline settings use them too. M2, M3 and M7 stay
+ADVISORY for a screen that does not use them. Ctrl+Z reaches the stack only when the focus is not in a
 form control, because `isTypingTarget` counts each input and select. The
 Undo button of the SaveMark works from any focus.
 

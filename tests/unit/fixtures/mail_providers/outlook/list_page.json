@@ -1,0 +1,90 @@
+{
+  "_provenance": {
+    "source": "doc",
+    "ref": "https://learn.microsoft.com/en-us/graph/api/user-list-messages?view=graph-rest-1.0 ; https://learn.microsoft.com/en-us/graph/api/message-move?view=graph-rest-1.0"
+  },
+  "response": {
+    "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(message)",
+    "value": [
+      {
+        "@odata.type": "#microsoft.graph.message",
+        "@odata.etag": "W/\"fixture-etag-1\"",
+        "id": "AAMkAGZpeHR1cmU-msg_0001AAA=",
+        "internetMessageId": "<outlook-0001@mail.example.com>",
+        "subject": "Site visit on Friday",
+        "from": {
+          "emailAddress": {
+            "name": "Meera Nair",
+            "address": "meera@example.org"
+          }
+        },
+        "toRecipients": [
+          {
+            "emailAddress": {
+              "name": "Asha Rao",
+              "address": "asha@example.com"
+            }
+          }
+        ],
+        "ccRecipients": [],
+        "bccRecipients": [],
+        "receivedDateTime": "2026-11-01T09:15:00Z",
+        "isRead": false,
+        "isDraft": false,
+        "hasAttachments": false,
+        "flag": {
+          "flagStatus": "notFlagged"
+        },
+        "bodyPreview": "Invented preview 1.",
+        "categories": [],
+        "parentFolderId": "AAMkAGZpeHR1cmU-folder_inboxAAA=",
+        "conversationId": "AAQkAGZpeHR1cmU-conv_0001=",
+        "importance": "normal",
+        "body": {
+          "contentType": "html",
+          "content": "<html><body>Invented body 1.</body></html>"
+        }
+      },
+      {
+        "@odata.type": "#microsoft.graph.message",
+        "@odata.etag": "W/\"fixture-etag-2\"",
+        "id": "AAMkAGZpeHR1cmU-msg_0002AAA=",
+        "internetMessageId": "<outlook-0002@mail.example.com>",
+        "subject": "Parts list for line two",
+        "from": {
+          "emailAddress": {
+            "name": "Meera Nair",
+            "address": "meera@example.org"
+          }
+        },
+        "toRecipients": [
+          {
+            "emailAddress": {
+              "name": "Asha Rao",
+              "address": "asha@example.com"
+            }
+          }
+        ],
+        "ccRecipients": [],
+        "bccRecipients": [],
+        "receivedDateTime": "2026-11-02T09:15:00Z",
+        "isRead": false,
+        "isDraft": false,
+        "hasAttachments": false,
+        "flag": {
+          "flagStatus": "flagged"
+        },
+        "bodyPreview": "Invented preview 2.",
+        "categories": [],
+        "parentFolderId": "AAMkAGZpeHR1cmU-folder_inboxAAA=",
+        "conversationId": "AAQkAGZpeHR1cmU-conv_0002=",
+        "importance": "normal",
+        "body": {
+          "contentType": "html",
+          "content": "<html><body>Invented body 2.</body></html>"
+        }
+      }
+    ],
+    "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skip=2"
+  }
+}

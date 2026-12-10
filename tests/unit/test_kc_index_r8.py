@@ -169,7 +169,7 @@ def test_a10_the_table_forces_rls_and_the_unbound_session_reads_nothing(
             "SELECT relrowsecurity, relforcerowsecurity, pg_get_userbyid(relowner) AS owner "
             "FROM pg_class WHERE relname = :t"), {"t": table}).one()
         [policy] = c.execute(text(
-            "SELECT qual, with_check FROM pg_policies WHERE tablename = :t"),
+            "SELECT qual, with_check FROM pg_policies WHERE policyname <> 'r8_owner_parity' AND tablename = :t"),
             {"t": table}).fetchall()
     assert row.relrowsecurity and row.relforcerowsecurity and row.owner != _APP_ROLE
     assert "app.tenant_id" in policy.qual and "app.tenant_id" in policy.with_check
@@ -280,7 +280,7 @@ def _shape(c: Any) -> dict[str, Any]:
             "WHERE tablename IN ('kb_documents', 'kb_source_includes')"))),
         "policies": sorted(tuple(r) for r in c.execute(text(
             "SELECT tablename, policyname, qual, with_check FROM pg_policies "
-            "WHERE tablename IN ('kb_documents', 'kb_source_includes')"))),
+            "WHERE policyname <> 'r8_owner_parity' AND tablename IN ('kb_documents', 'kb_source_includes')"))),
         "checks": sorted(tuple(r) for r in c.execute(text(
             "SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint "
             "WHERE conrelid = ANY(ARRAY['kb_documents'::regclass, "
@@ -658,8 +658,15 @@ async def test_a3_and_a5_a_deck_hit_names_its_slide_and_an_edit_keeps_the_other_
 # ── A4: the caps ────────────────────────────────────────────────────────────
 
 async def test_a4_a_node_over_25_mb_is_never_fetched_and_a_pdf_keeps_100_pages(
-    idx, app_engine,  # noqa: F811
+    idx, app_engine, monkeypatch,  # noqa: F811
 ) -> None:
+    """A PDF past the page cap of the shared reader is stored ``truncated``
+    with the pages read. CAPS-4 (task 5431) raised ``MAX_PDF_PAGES`` from
+    100 to 1,000, so this test sets the cap back to 100 to keep the PDF
+    small. The index reads through the same reader."""
+    from acb_skills import attachment_text
+
+    monkeypatch.setattr(attachment_text, "MAX_PDF_PAGES", 100)
     pymupdf = pytest.importorskip("pymupdf")
     files = _files("I4", 1)
     files[1]["size"] = str(25 * 1024 * 1024 + 1)

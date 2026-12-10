@@ -28,8 +28,16 @@ import {
 } from "./agentPlace";
 import { type JobKind, type JobState, JOB_UNNAMED, jobKindOf, jobStateOf, safeLink } from "./agentDownstream";
 import type { MachineLimit } from "./agentMachines";
-import { type AgentWaitingOn, type PausedLimit, WAITING_ON_LABELS, pausedLimitOf } from "./agentRuns";
+import {
+  type AgentWaitingOn,
+  type PausedLimit,
+  type SteerUnread,
+  WAITING_ON_LABELS,
+  pausedLimitOf,
+  steerUnreadOf,
+} from "./agentRuns";
 import { outcomeWord } from "./agentsAtWork";
+import { routeDispatchLines } from "./agentMapRoutes";
 
 /** `failed` and `done` come from the summary read of AMR-4 only (§3.12.9). */
 export type MapSessionState = "waiting_on_person" | "waiting" | "working" | "quiet" | "failed" | "done";
@@ -93,6 +101,11 @@ export interface MapSession {
    * limit of its machine. Absent while the flag is off. Display data only.
    */
   paused_limit?: PausedLimit | null;
+  /**
+   * SW-64b: the steers that the agent of the newest open run of the node did
+   * not read in 10 minutes. Absent while `AGENT_NOTICES_ORGS` is off.
+   */
+  steer_unread?: SteerUnread | null;
 }
 
 /**
@@ -297,6 +310,29 @@ export interface AgentMap {
    * Null for a bad or an absent value.
    */
   advice?: MapAdvice | null;
+  /**
+   * AMR-16 (task 4299): the share of today's run time that waited on an ask to
+   * a person. Only the summary and the tree read send it, and only while
+   * `WAIT_SHARE_ORGS` holds the org and the floor is met. Absent or null: no fact.
+   */
+  waitShare?: MapWaitShare | null;
+}
+
+/** AMR-16. The window of the wait share, as `agent_summary.WAIT_SHARE_WINDOW` names it. */
+export const WAIT_SHARE_WINDOW = "today_utc";
+
+/** AMR-16. The wait share of the map read (`agent_summary.WAIT_SHARE_KEYS`). */
+export interface MapWaitShare {
+  /** Person time / (person time + agent time), from 0 to 1. */
+  share: number;
+  /** The seconds that the runs waited on an ask to a person. */
+  person_s: number;
+  /** The agent seconds of the same runs. */
+  agent_s: number;
+  /** The measured runs that ended today. */
+  runs: number;
+  /** The tasks done today that hold one of those runs. */
+  finished_tasks: number;
 }
 
 /** AMR-18. The kinds of the advisor, as `acb_common.capacity_advice.AdviceKind` names them. */
@@ -602,6 +638,31 @@ export function adviceOf(value: unknown): MapAdvice | null {
   return { kind, subject_kind, subject, subject_label: text(row.subject_label) || subject, reason, action, numbers, tone };
 }
 
+/** A whole number of 0 or more, else `null`. */
+function count(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * AMR-16. The wait share of a map answer. It parses to null when a part is
+ * missing or out of range, and when the window or the rule is not the one the
+ * strip names ("today in UTC", "asks only"), so the words never claim a rule
+ * that the server did not use.
+ */
+export function waitShareOf(value: unknown): MapWaitShare | null {
+  const row = record(value);
+  if (!row) return null;
+  const share = row.share;
+  const person_s = count(row.person_s);
+  const agent_s = count(row.agent_s);
+  const runs = count(row.runs);
+  const finished_tasks = count(row.finished_tasks);
+  if (typeof share !== "number" || !Number.isFinite(share) || share < 0 || share > 1) return null;
+  if (person_s === null || agent_s === null || runs === null || finished_tasks === null) return null;
+  if (row.window !== WAIT_SHARE_WINDOW || row.asks_only !== true) return null;
+  return { share, person_s, agent_s, runs, finished_tasks };
+}
+
 /** SW-59a. One of `RUN_ROLES`, else `null`. */
 /** SW-115. A word of `list`, or `null`. */
 function wordOf<T extends string>(value: unknown, list: readonly T[]): T | null {
@@ -697,6 +758,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       ...(text(row.team) ? { team: text(row.team) } : {}),
       ...("topology" in row ? { topology: wordOf(row.topology, TOPOLOGIES) } : {}),
       ...("paused_limit" in row ? { paused_limit: pausedLimitOf(row.paused_limit) } : {}),
+      ...("steer_unread" in row ? { steer_unread: steerUnreadOf(row.steer_unread) } : {}),
     });
   }
 
@@ -838,6 +900,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       ? { cut: { sessions: whole(cutRow.sessions), subagents: whole(cutRow.subagents), jobs: whole(cutRow.jobs) } }
       : {}),
     ...("advice" in body ? { advice: adviceOf(body.advice) } : {}),
+    ...("wait_share" in body ? { waitShare: waitShareOf(body.wait_share) } : {}),
   };
 }
 
@@ -889,6 +952,14 @@ export interface MapEdge {
   from: string;
   to: string;
   kind: "tree" | "line";
+  /**
+   * AMR-24. A dispatch line: the orthogonal route from the card of the
+   * dispatcher to the card of the target, as corner points. A tree edge has none.
+   */
+  points?: { x: number; y: number }[];
+  /** AMR-25: the trunk of a dispatch line, and where its branch leaves the trunk. */
+  fan?: string;
+  dot?: { x: number; y: number };
 }
 
 export interface MapLayout {
@@ -905,7 +976,7 @@ export interface MapLayoutOptions {
   limitsOf?: (sessions: readonly MapSession[]) => MachineLimit[];
 }
 
-export const COLUMN_X = { person: 0, session: 300, task: 640 } as const;
+export const COLUMN_X = { person: 0, session: 300, task: 700 } as const;
 /**
  * The columns of the map grouped by machine: machine, session, task. No person
  * node and no person line: the person shows on the client line of each session.
@@ -922,7 +993,7 @@ export const COLUMN_X_BY_MACHINE = { machine: 0, session: 280, task: 620 } as co
  * behind the card of a session in between. Both are rare, and no data is lost.
  */
 export const MAX_DISPATCH_DEPTH = 4;
-export const DEPTH_STEP = 340;
+export const DEPTH_STEP = 400;
 export const NODE_W = { person: 220, machine: 220, session: 280, task: 300, quiet: 300, child: 260 } as const;
 /** Each height is fixed. A session holds four lines: name, state, machine, model. */
 export const NODE_H = { person: 48, machine: 48, session: 96, task: 52, quiet: 32, child: 52 } as const;
@@ -945,8 +1016,13 @@ export function machineLimitsHeight(limits: readonly MachineLimit[]): number {
 export const CHILD_GAP = DEPTH_STEP - NODE_W.session;
 /** The x of the first sub-agent column, from the x of the task column. */
 export const CHILD_OFFSET = NODE_W.task + CHILD_GAP;
-/** The x step from one sub-agent column to the next. */
-export const CHILD_STEP = NODE_W.child + CHILD_GAP;
+/**
+ * The x step from one sub-agent column to the next. AMR-24: it equals the depth
+ * step, so every sub-agent column sits on the depth grid. A sub-agent card
+ * spans [+CHILD_OFFSET, +CHILD_OFFSET+260] of that grid, and the clear band of
+ * the dispatch lanes is [+300, +DEPTH_STEP]. The two never meet.
+ */
+export const CHILD_STEP = DEPTH_STEP;
 /**
  * The most sub-agent rows in one column: more fill the next column. Eight keeps
  * up to eight sub-agents in one column, as wide as the case of three, so the
@@ -1454,10 +1530,22 @@ export function layoutAgentMap(
   }
 
   // The lines of SW-107, cleaned by `dispatchGraph`: a pair of sessions that this map draws.
-  for (const line of dispatch.lines) {
+  const lineEdges: MapEdge[] = dispatch.lines.map((line) => {
     const from = `s:${line.from}`;
     const to = `s:${line.to}`;
-    edges.push({ id: `${from}~${to}`, from, to, kind: "line" });
+    return { id: `${from}~${to}`, from, to, kind: "line" };
+  });
+  // AMR-25. A trunk holds the lines of one dispatcher and one kind.
+  const kindOf = new Map(map.lines.map((l) => [`s:${l.from}~s:${l.to}`, l.kind ?? "dispatched_by"]));
+  // AMR-24. The routes come after the placing. Grouped, they move the columns right to make room.
+  const routes = routeDispatchLines(nodes, lineEdges.map((e) => ({ ...e, kind: kindOf.get(e.id) })), {
+    grouped,
+    bandFrom: NODE_W.task,
+    bandWidth: DEPTH_STEP - NODE_W.task,
+  });
+  for (const edge of lineEdges) {
+    const route = routes.get(edge.id);
+    edges.push(route ? { ...edge, ...route } : edge);
   }
   return { nodes, edges };
 }

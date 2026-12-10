@@ -258,6 +258,322 @@
     "lib/b.ts"
    ],
    "message": null
+  },
+  {
+   "name": "the five files of a module",
+   "paths": [
+    "modules/count/SKILL.md",
+    "modules/count/tool.json",
+    "modules/count/main.py",
+    "modules/count/requirements.lock",
+    "modules/count/smoke.json"
+   ],
+   "message": null
+  },
+  {
+   "name": "a module beside screen files",
+   "paths": [
+    "screens/App.tsx",
+    "modules/count_2/SKILL.md",
+    "modules/count_2/tool.json",
+    "modules/count_2/main.py",
+    "modules/count_2/requirements.lock",
+    "modules/count_2/smoke.json"
+   ],
+   "message": null
+  },
+  {
+   "name": "a module name of 40 characters",
+   "paths": [
+    "modules/abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/main.py"
+   ],
+   "message": null
+  },
+  {
+   "name": "a module name of 41 characters",
+   "paths": [
+    "modules/abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/main.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name with a capital",
+   "paths": [
+    "modules/Count/main.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name that starts with a digit",
+   "paths": [
+    "modules/1count/main.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name with a dash",
+   "paths": [
+    "modules/count-x/main.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a sixth file in a module",
+   "paths": [
+    "modules/count/extra.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module file in the wrong case",
+   "paths": [
+    "modules/count/skill.md"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module file at depth 2",
+   "paths": [
+    "modules/main.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module file at depth 4",
+   "paths": [
+    "modules/count/src/main.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a tool.json at the top level",
+   "paths": [
+    "tool.json"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "a python file outside modules",
+   "paths": [
+    "lib/main.py"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "a module folder in the wrong case",
+   "paths": [
+    "Modules/count/main.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a ts file in a Modules folder",
+   "paths": [
+    "Modules/x.ts"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a ts file in a MODULES module folder",
+   "paths": [
+    "MODULES/count/helper.ts"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a ts file in a Modules module folder",
+   "paths": [
+    "Modules/count/helper.ts"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name that is a Windows name",
+   "paths": [
+    "modules/con/main.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a ts file directly under modules",
+   "paths": [
+    "modules/util.ts"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a ts file in a module folder",
+   "paths": [
+    "modules/count/helper.ts"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a tsx file in a module folder",
+   "paths": [
+    "modules/count/App.tsx"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name nul",
+   "paths": [
+    "modules/nul/main.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name com1",
+   "paths": [
+    "modules/com1/tool.json"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name lpt9 in capitals is a bad name",
+   "paths": [
+    "modules/LPT9/main.py"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a ts file deep under modules",
+   "paths": [
+    "modules/count/src/a.ts"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name that only starts like a Windows name",
+   "paths": [
+    "modules/console/main.py"
+   ],
+   "message": null
+  },
+  {
+   "name": "AGENTS.md at the top level (ONE-3)",
+   "paths": [
+    "AGENTS.md"
+   ],
+   "message": null
+  },
+  {
+   "name": "AGENTS.md beside the code (ONE-3)",
+   "paths": [
+    "AGENTS.md",
+    "screens/App.tsx",
+    "modules/scan/main.py"
+   ],
+   "message": null
+  },
+  {
+   "name": "agents.md in lower case (ONE-3)",
+   "paths": [
+    "agents.md"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "AGENTS.md in a folder (ONE-3)",
+   "paths": [
+    "docs/AGENTS.md"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "another markdown file at the top level (ONE-3)",
+   "paths": [
+    "README.md"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "listing.json at the top level (PUB-2a)",
+   "paths": [
+    "listing.json"
+   ],
+   "message": null
+  },
+  {
+   "name": "listing.json beside the code and AGENTS.md (PUB-2a)",
+   "paths": [
+    "listing.json",
+    "AGENTS.md",
+    "screens/App.tsx",
+    "modules/scan/main.py"
+   ],
+   "message": null
+  },
+  {
+   "name": "Listing.json in another case (PUB-2a)",
+   "paths": [
+    "Listing.json"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "LISTING.JSON in upper case (PUB-2a)",
+   "paths": [
+    "LISTING.JSON"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "listing.json in a folder (PUB-2a)",
+   "paths": [
+    "docs/listing.json"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "listing.json under screens (PUB-2a)",
+   "paths": [
+    "screens/listing.json"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "listing.json in a module folder (PUB-2a)",
+   "paths": [
+    "modules/x/listing.json"
+   ],
+   "message": "Each path under modules/ is a module file, modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The name is not a Windows name, such as con. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "listing.json and Listing.json (PUB-2a)",
+   "paths": [
+    "listing.json",
+    "Listing.json"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "another json file at the top level (PUB-2a)",
+   "paths": [
+    "release.json"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "listing.json with a space at the end (PUB-2a)",
+   "paths": [
+    "listing.json "
+   ],
+   "message": "Each part of a path uses only A to Z, a to z, 0 to 9, ., _ and -."
+  },
+  {
+   "name": "listing.json with a look-alike letter (PUB-2a)",
+   "paths": [
+    "l\u0456sting.json"
+   ],
+   "message": "Each part of a path uses only A to Z, a to z, 0 to 9, ., _ and -."
+  },
+  {
+   "name": "listing.json.ts is a source file (PUB-2a)",
+   "paths": [
+    "listing.json.ts"
+   ],
+   "message": null
   }
  ]
 }

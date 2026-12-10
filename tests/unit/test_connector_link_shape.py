@@ -721,7 +721,10 @@ async def test_r8_the_test_button_sends_nothing_for_a_link_row(ns, no_request) -
         await _set_status(ns.org_a, name, status)
         res = await _call(_user(ADMIN_A, ns.org_a), "POST", f"/integrations/mcp/{name}/test")
         assert res.status_code == 200, res.text
-        assert res.json() == {"ok": False, "tools": None, "error": "no_url"}
+        # LNK-4b part (d): the Test of a link row reads the health key and
+        # makes no call. This org is off LINK_CONNECTOR_ORGS, so the flag
+        # check answers first, for both statuses.
+        assert res.json() == {"ok": False, "tools": None, "error": "link_off"}
     assert no_request == []
 
 
@@ -753,13 +756,20 @@ async def test_r8_the_studio_refresh_sends_nothing_for_a_link_row(ns, monkeypatc
 
     # As written: ``needs_reconnect``, so the row is not a connected server.
     assert (await _refresh())[0] == 403
-    # ``connected``, but no program polled (and the org is off the flag), so
-    # the run read leaves it out (LNK-3b, the 60 s filter): 404, and the
-    # answer names no URL. No URL reaches the guard.
+    # ``connected``, but no program polled (and the org is off the flag).
+    # LNK-4b part b (§7.4): ``mcp_tools.refresh`` takes the "fresh" filter of
+    # ``enabled_meta``, so the row is no connected server of the org. The
+    # route answers as for no such server: 403 ``mcp_not_allowed`` (its
+    # docstring, and the one answer of the I11a review). Before part b, the
+    # 404 came from a later read, and it told a hidden row from no row.
     await _set_status(ns.org_a, name, "connected")
     code, detail = await _refresh()
-    assert code == 404
+    assert code == 403
+    assert detail["code"] == "mcp_not_allowed"
     assert "http" not in str(detail)
+    # The same answer as a server that the org does not hold.
+    name = _name("nosuch")
+    assert await _refresh() == (code, detail)
     assert no_request == []
 
 

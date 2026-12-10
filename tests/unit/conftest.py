@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.unit import _pending_input, _stop_flags
+
 
 @pytest.fixture
 def no_copilot_cli_download(monkeypatch):
@@ -67,3 +69,25 @@ def no_granted_live_apps(monkeypatch):
     from orchestrator import app_tools
 
     monkeypatch.setattr(app_tools, "_granted_live_apps", lambda agent_name: [])
+
+
+@pytest.fixture(autouse=True)
+def _clear_the_job_stop_flags():
+    """No test inherits a stopped job from the test before it (task 4982)."""
+    _stop_flags.reset()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_parked_cards_between_tests():
+    """No test inherits a parked HITL card from the test before it (task 5866).
+
+    A card that a fake ``wait`` never resolves stays in the module-level
+    ``executor._pending_user_input``. The next test in the worker that takes
+    ``next(iter(...))`` gets that id, and ``resolve_user_input`` answers False
+    (``test_ask_user_hitl``, ``test_progress_notice``). Fence:
+    ``test_pending_input_isolation.py``.
+    """
+    _pending_input.drop_all()
+    yield
+    _pending_input.drop_all()

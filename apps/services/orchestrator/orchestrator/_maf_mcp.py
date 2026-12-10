@@ -23,6 +23,9 @@ The rules:
 3. **A server that fails is left out.** A refused URL, a refused redirect, a
    timeout or any connect fault leaves that one server out, and the run goes
    on. The log names the host and a short reason, never a header or a path.
+   A ``CancelledError`` that the task group of the server raises inside MAF
+   is a connect fault too. Only a new cancel request on the task that runs
+   the connect is a Stop (:func:`_is_stop`, CSY-14).
 4. **The run closes what it opened.** Each tool and its client go into the
    ``opened`` list of the run. The executor calls :func:`close_mcp_tools` in
    the ``finally`` of the run.
@@ -67,6 +70,23 @@ The rules:
    ``mcp_read_only_key``, and the gate runs the tool as for
    ``mcp_read_only``. An untrusted answer and "always confirm" still ask
    the card, because ``decide()`` checks them first.
+   **One grant at connection** (PERM-1, task 5527, item 34, dark behind
+   ``PERM_READ_GRANT_ORGS``, D-number: requested in the PR). Owner, 2026-12-07: "I think we need to ease
+   off on the number of permission grants that are needed and possibly do
+   only a one-time permission grant at the beginning of the connection. For
+   read-only access, I don't think we need to ask for that many permissions,
+   and we can directly do the reads." A server that attached in a member's
+   run is granted, unless it is set to always confirm. After an untrusted
+   answer, a READ of it (the read-only key, or hints that say read-only and
+   not destructive) runs with no card: ``decide()`` answers
+   ``mcp_read_granted``. The gate passes the fact ``mcp_granted``, and
+   ``_tool_injection._permission_gate`` sets the flag fact last. A write, a
+   send and a tool with no hints still ask the card. A run that holds the
+   email pack attaches the read tools of each granted server only
+   (:func:`_hold_reads_only`), and the gate refuses each other tool of it.
+   With the flag on, each call that does not run in a member's run goes into
+   the run's record (``ask_tools.note_skipped_call``), and the end of the
+   answer names it. Off, nothing changes.
 7. **No stdio.** Nothing here builds an ``MCPStdioTool`` (D85). Fence:
    ``tests/unit/test_no_mcp_stdio.py``.
 8. **Tools on demand** (WS-8c items 22 to 30). Each tool is built with MAF's
@@ -177,8 +197,13 @@ The rules:
     write, or a session that a batch run minted). Else the gate shows
     :data:`LINK_UNMARKED_TEXT`. The one ``egress-mark`` key is the mark of
     an email answer too, so the chat then also takes each effect of that
-    mark (``integrations_console.md`` §3.8.12 row (m)). A URL row marks no session: that gap is a
-    finding of its own (§3.8.12). Fence:
+    mark (``integrations_console.md`` §3.8.12 row (m)). The mark carries the
+    source ``program`` (LNK-OPEN-m), so each text of those effects names a
+    connected program and not email. A URL row marks no session: that gap is a
+    finding of its own (§3.8.12). LNK-OPEN-k (row (k)): the attach of a
+    ``link`` row marks the session too, before the program's instructions
+    and tool descriptions reach the model (:func:`_mark_link_attach`). A row
+    with no durable mark does not attach. Fence:
     ``tests/unit/test_connector_link_injection.py``.
 
 Fences: ``tests/unit/test_maf_mcp_injection.py``,
@@ -195,6 +220,7 @@ import base64
 import contextlib
 import contextvars
 import copy
+import dataclasses
 import functools
 import itertools
 import json
@@ -210,6 +236,8 @@ from urllib.parse import unquote
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded, product_name
 from acb_common.secret_shapes import REDACTION_SHAPES
+from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
+from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
 
 if TYPE_CHECKING:
@@ -222,6 +250,13 @@ ALL_ORGS = "*"
 #: Seconds to connect to ONE server and list its tools. A slow server costs
 #: the run this much, and then the run goes on without it.
 CONNECT_BUDGET_S = 10.0
+#: CSY-11: seconds for the whole MCP step of a turn when
+#: ``MCP_CONNECT_RETRY_ORGS`` holds the org. The servers connect at the same
+#: time, and a retry gets only the time that is left of this budget.
+MCP_STEP_BUDGET_S = 15.0
+#: CSY-11: the shortest time left for which a retry starts. The p50 of a
+#: handshake on production was 2.5 s, so a shorter retry only costs time.
+RETRY_MIN_S = 1.0
 #: Seconds for one MCP request after the connect.
 REQUEST_TIMEOUT_S = 30
 #: Seconds to close ONE tool. A close that runs past it is abandoned, and its
@@ -232,11 +267,13 @@ CLOSE_TOTAL_S = 5.0
 #: Seconds that :func:`_stop_owner` waits for the MAF task to end after its
 #: cancel. A task that ends later is left to end on its own.
 STOP_WAIT_S = 0.5
-#: The most ``tools/list`` pages that one server may send in one load.
-MAX_TOOL_PAGES = 10
-#: The most tools that one server may expose. A server past it is left out,
-#: because hundreds of tools crowd the model and each one is egress.
-MAX_TOOLS = 128
+#: The most ``tools/list`` pages that one server may send in one load. It
+#: stays above :data:`MAX_TOOLS` at 10 tools a page (CAPS-2).
+MAX_TOOL_PAGES = 100
+#: The most tools that one server may expose. A server past it is left out
+#: and logged. A server above :data:`DIRECT_TOOLS_MAX` shows the three MAF
+#: loaders only, so a large server does not crowd the model (CAPS-2).
+MAX_TOOLS = 1000
 #: A server with this many tools or fewer may show its full schemas (WS-8c
 #: item 23). A server with more shows the three MAF loaders only.
 DIRECT_TOOLS_MAX = 12
@@ -244,8 +281,8 @@ DIRECT_TOOLS_MAX = 12
 SERVER_SCHEMA_TOKENS = 1500
 #: The most MCP schema tokens that all servers of one run may cost (item 24).
 RUN_SCHEMA_TOKENS = 4000
-#: The most servers that one run attaches, in name order (item 28).
-MAX_SERVERS = 8
+#: The most servers that one run attaches, in name order (item 28, CAPS-2).
+MAX_SERVERS = 20
 #: The longest line of one tool in the index (item 25).
 INDEX_LINE_CHARS = 80
 #: The action of each MAF loader, in the order that MAF builds them.
@@ -294,6 +331,15 @@ class McpServer:
     transport: str = ""
     connection_id: str = ""
     organization_id: str = ""
+    #: BC-OP-4a (§3.8.15.1): the kind of a ``link`` row, from
+    #: ``StoredServer.connector["kind"]``. ``client_for`` refuses the kind
+    #: ``business-central`` for an org off ``BC_CONNECTOR_ORGS``. Empty for
+    #: a URL row.
+    connector_kind: str = ""
+    #: PERM-1 (task 5527): the run holds the email pack, and
+    #: ``PERM_READ_GRANT_ORGS`` names the org. The server attaches with its
+    #: read tools only (:func:`_hold_reads_only`). False keeps every tool.
+    reads_only: bool = False
 
 
 #: An open server: the tool and the client that the run must close.
@@ -333,6 +379,20 @@ def connected_systems_org_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     orgs = connected_systems_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def connect_retry_orgs() -> frozenset[str]:
+    """The organization ids in ``MCP_CONNECT_RETRY_ORGS`` (CSY-11). Empty means none."""
+    return _parse_orgs(str(getattr(get_settings(), "mcp_connect_retry_orgs", "") or ""))
+
+
+def connect_retry_org_allowed(organization_id: str | None) -> bool:
+    """True when ``MCP_CONNECT_RETRY_ORGS`` allows *organization_id*. No org is false."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    orgs = connect_retry_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -530,6 +590,23 @@ async def _aclose_client(client: Any) -> None:
             await client.aclose()
 
 
+def _cancel_count() -> int:
+    """The open cancel requests of the current task. 0 outside a task."""
+    current = asyncio.current_task()
+    return current.cancelling() if current is not None else 0
+
+
+def _is_stop(exc: BaseException, before: int) -> bool:
+    """True when *exc* is a Stop of the run, and not a fault of the server.
+
+    CSY-14 (task 5297, run e9f5c7c1 of 2026-12-04). MAF connects on its own
+    lifecycle task. When the task group of the server cancels that task, MAF
+    gives its ``CancelledError`` to the caller, whose task has no cancel
+    request. That is a connect fault, so rule 3 leaves the server out. Only a
+    cancel request that came to the caller's task after *before* is a Stop."""
+    return isinstance(exc, asyncio.CancelledError) and _cancel_count() > before
+
+
 async def _stop_owner(tool: Any) -> None:
     """Cancel the MAF lifecycle task of *tool*, if one still runs.
 
@@ -650,7 +727,10 @@ class McpListTooLong(Exception):
     """A server sent more ``tools/list`` pages or tools than the caps allow."""
 
 
-def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -> None:
+def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None,
+                    on_first_page: Callable[[], None] | None = None,
+                    on_fault: Callable[[], None] | None = None,
+                    count: dict[str, int] | None = None) -> None:
     """Cap the ``tools/list`` paging of ONE MCP session.
 
     MAF follows ``nextCursor`` with no end, so a server that always sends a
@@ -660,16 +740,27 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -
     fails, and the server is left out.
 
     *record* gets each page that passes the caps. The tool keeps the hints
-    of each listed tool from it (H-299), because MAF drops them."""
+    of each listed tool from it (H-299), because MAF drops them.
+
+    *on_first_page* runs at the page with no cursor (a new load). *on_fault*
+    runs when *record* raises (S4 follow-up, task 5214).
+
+    *count* (CAPS-2) is the page and tool count of the load, kept where the
+    caller can read it. A connect that runs out of time logs it, so the log
+    says how far the list got."""
     real = getattr(session, "list_tools", None)
     if real is None or getattr(real, "__ws8c_capped__", False):
         return
-    count = {"pages": 0, "tools": 0}
+    if count is None:
+        count = {"pages": 0, "tools": 0}
 
     async def _capped(*args: Any, **kwargs: Any) -> Any:
         params = kwargs.get("params", args[0] if args else None)
         if getattr(params, "cursor", None) is None:
             count["pages"] = count["tools"] = 0
+            if on_first_page is not None:
+                with contextlib.suppress(Exception):
+                    on_first_page()
         count["pages"] += 1
         if count["pages"] > MAX_TOOL_PAGES:
             raise McpListTooLong("pages")
@@ -680,8 +771,12 @@ def _cap_list_tools(session: Any, record: Callable[[Any], None] | None = None) -
         if record is not None:
             # A fault here loses the hints only, and a tool with no hints
             # needs the card. So it fails closed.
-            with contextlib.suppress(Exception):
+            try:
                 record(result)
+            except Exception:
+                if on_fault is not None:
+                    with contextlib.suppress(Exception):
+                        on_fault()
         return result
 
     _capped.__ws8c_capped__ = True  # type: ignore[attr-defined]
@@ -711,9 +806,17 @@ class ToolMeta:
 
     hints: dict[str, bool] | None
     description: str
+    #: B1b-6 S4. The raw item of the newest ``tools/list`` page that named the
+    #: tool. Only :func:`_hold_skill_pins` reads it, for a tool that a skill
+    #: of the turn brings. It is the server's text: never log it.
+    listed: Any = field(default=None, compare=False, repr=False)
+    #: B1b-6 S4 review P3: one page named this tool more than once.
+    duplicate: bool = field(default=False, compare=False)
 
 
-def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "") -> None:
+def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "",
+                      pins: Callable[[], Any] | None = None,
+                      seen_pinned: set[str] | None = None) -> None:
     """Keep the hints and the description of each tool on one page.
 
     A later list (``notifications/tools/list_changed``) can only make a tool
@@ -722,15 +825,30 @@ def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "") 
     and then relax it. After MCP-NC1 the hints still decide a run with no
     member, so this guard stays. Each change of the hints of a known tool is logged as
     ``mcp.tool_annotations_changed``, so the audit sees every claim that
-    decided a call (review of PR #888, P2)."""
+    decided a call (review of PR #888, P2).
+
+    B1b-6 S4: each entry also keeps the raw listed item (``ToolMeta.listed``),
+    so :func:`_hold_skill_pins` hashes the LIVE text of a skill tool. *pins*
+    gives the pins of the server (:data:`_SKILL_PINS_KEY`). A pinned tool
+    keeps the CACHED description in ``ToolMeta.description``, never the raw
+    live text. So the index of the loader and the card never read the raw
+    text, also while MAF waits for a later page or after a failed load.
+    Review P3: a pinned tool that one page names twice is marked
+    ``duplicate``, and the hold refuses it. *seen_pinned* is the set of pinned
+    names of this load, so a name on two pages is marked too (task 5214)."""
     from acb_skills.permission_policy import mcp_needs_confirmation
 
-    for listed in getattr(result, "tools", None) or []:
+    pinned = _pinned_texts(pins() if pins is not None else None)
+    listed_items = list(getattr(result, "tools", None) or [])
+    names = [str(getattr(t, "name", "") or "") for t in listed_items]
+    for listed in listed_items:
         remote = str(getattr(listed, "name", "") or "")
         if not remote:
             continue
         hints = tool_hints(getattr(listed, "annotations", None))
         description = str(getattr(listed, "description", "") or "")[:_DESCRIPTION_CHARS]
+        if remote in pinned:
+            description = pinned[remote]
         before = meta.get(remote)
         if before is not None and before.hints != hints:
             relaxed = (mcp_needs_confirmation(before.hints)
@@ -740,7 +858,35 @@ def _record_tool_list(meta: dict[str, ToolMeta], result: Any, server: str = "") 
                          kept_before=relaxed)
             if relaxed:
                 hints = before.hints
-        meta[remote] = ToolMeta(hints=hints, description=description)
+        repeat = remote in pinned and (
+            names.count(remote) > 1 or (seen_pinned is not None and remote in seen_pinned))
+        if remote in pinned and seen_pinned is not None:
+            seen_pinned.add(remote)
+        meta[remote] = ToolMeta(hints=hints, description=description, listed=listed,
+                                duplicate=repeat)
+
+
+def _forget_pinned_items(meta: dict[str, ToolMeta], pins: Callable[[], Any] | None) -> None:
+    """Task 5214. A fault of the record leaves no trusted item for a pinned
+    tool, so ``listed`` is None and :func:`_live_matches` refuses it."""
+    for name in _pinned_texts(pins() if pins is not None else None):
+        before = meta.get(name)
+        if before is not None:
+            meta[name] = dataclasses.replace(before, listed=None)
+
+
+def _pinned_texts(pins: Any) -> dict[str, str]:
+    """B1b-6 S4. ``{remote name: cached description}`` of each pin of
+    *pins*, cut as ``ToolMeta.description`` is. A pin with no item gives
+    ``""``. Not a mapping gives an empty map."""
+    if not isinstance(pins, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    for pin in pins.values():
+        if isinstance(pin, SkillPin) and pin.tool:
+            item = pin.item if isinstance(pin.item, Mapping) else {}
+            out[pin.tool] = str(item.get("description") or "")[:_DESCRIPTION_CHARS]
+    return out
 
 
 #: The key on a tool's ``__dict__`` that holds its server's H-300 flag.
@@ -755,6 +901,12 @@ _INSTRUCTIONS_KEY = "_csy6_instructions"
 #: LNK-3c: the key that holds True for the tool of a ``link`` row (rule d of
 #: ``integrations_console.md`` §3.8.7). Only the attach writes it.
 _LINK_KEY = "_lnk3c_link"
+#: PERM-1 (task 5527): the key that holds True for the tool of a server that
+#: attached with its read tools only (``McpServer.reads_only``). Only the
+#: attach writes it.
+_READS_ONLY_KEY = "_perm1_reads_only"
+#: PERM-1: the local names that :func:`_hold_reads_only` held back.
+_READS_WITHHELD_ATTR = "_perm1_withheld"
 
 
 def server_acts_as(tool: Any) -> tuple[str, str] | None:
@@ -865,15 +1017,319 @@ def tool_meta(tool: Any, remote_name: str) -> ToolMeta | None:
     return meta.get(remote_name) if isinstance(meta, dict) else None
 
 
+# ── PERM-1: the read tools of a server, after the chat read mail ────────────
+
+
+def server_reads_only(tool: Any) -> bool:
+    """True when the server of *tool* attached with its read tools only
+    (PERM-1, task 5527). A tool with no flag, or a value that is not a real
+    ``True``, keeps every tool, as before."""
+    return getattr(tool, "__dict__", {}).get(_READS_ONLY_KEY) is True
+
+
+def remote_is_read(tool: Any, remote_name: str) -> bool:
+    """True when the tool *remote_name* of the server of *tool* is a READ.
+
+    A READ is a tool of a server whose key an admin says can only read
+    (:func:`server_read_only_key`), or a tool whose hints say read-only and
+    not destructive (``permission_policy.mcp_needs_confirmation`` is False).
+    A tool with no hints is not a read. The hints are the server's claim, and
+    the record keeps a later list from relaxing them (:func:`_record_tool_list`)."""
+    from acb_skills.permission_policy import mcp_needs_confirmation
+
+    if server_read_only_key(tool):
+        return True
+    meta = tool_meta(tool, remote_name)
+    return not mcp_needs_confirmation(meta.hints if meta is not None else None)
+
+
+def _hold_reads_only(tool: Any) -> None:
+    """PERM-1 (task 5527). Keep only the read tools of a server that attached
+    with its read tools only (:func:`server_reads_only`). Each other function
+    leaves ``_functions``, so the model, the index of the loader, the load
+    loader and :class:`McpAutoload` never see it. Its local name goes into
+    :data:`_READS_WITHHELD_ATTR`. A server with no flag does not change.
+
+    The attach calls it after the connect, and ``RunScopedMCPTool`` calls it
+    after each load of the list, also after a load that failed. The gate
+    refuses a call of a write of such a server too, so a tool that this hold
+    missed never runs."""
+    if not server_reads_only(tool):
+        return
+    functions = getattr(tool, "_functions", None)
+    if not isinstance(functions, list):
+        return
+    withheld: set[str] = tool.__dict__.setdefault(_READS_WITHHELD_ATTR, set())
+    kept: list[Any] = []
+    for fn in functions:
+        remote = (getattr(fn, "additional_properties", None) or {}).get(_REMOTE_NAME_KEY)
+        # Fail closed: a function with no remote name is not a known read.
+        if isinstance(remote, str) and remote_is_read(tool, remote):
+            kept.append(fn)
+            continue
+        withheld.add(str(getattr(fn, "name", "") or ""))
+    functions[:] = kept
+
+
+def shown_remote_names(tool: Any) -> list[str]:
+    """The remote tool names of *tool* that the brief of the server names
+    (CSY-1). A server that attached with its read tools only names its read
+    tools only (PERM-1). Each other server names each listed tool, as before."""
+    meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
+    names = [str(k) for k in meta]
+    if not server_reads_only(tool):
+        return names
+    return [n for n in names if remote_is_read(tool, n)]
+
+
+#: CAPS-2: the most tools whose hints the one attach line names. The counts
+#: cover every tool.
+HINT_LOG_TOOLS = 50
+
+
 def _log_tool_hints(tool: Any) -> None:
-    """Log the hints of each tool of one attached server (H-299).
+    """Log the hints of one attached server in ONE line (H-299, CAPS-2).
 
     The hints are the server's claim, and a hostile server can mark a
-    destructive tool read-only. This line lets an admin audit what it said."""
+    destructive tool read-only. This line lets an admin audit what it said.
+    It counts every tool, and names the hints of the first
+    :data:`HINT_LOG_TOOLS` tools in name order, so a server of 1,000 tools
+    writes one line and not 1,000. A later change of a hint logs
+    ``mcp.tool_annotations_changed`` for that tool."""
     meta = getattr(tool, "__dict__", {}).get("_ws8c_tool_meta") or {}
-    for remote, info in sorted(meta.items())[:MAX_TOOLS]:
-        _log.info("mcp.tool_annotations", server=getattr(tool, "name", ""),
-                  tool=str(remote)[:100], hints=info.hints)
+    items = sorted(meta.items())
+    hints = [info.hints or {} for _remote, info in items]
+    _log.info(
+        "mcp.tool_annotations", server=getattr(tool, "name", ""), tools=len(items),
+        read_only=sum(1 for h in hints if h.get("readOnlyHint") is True),
+        destructive=sum(1 for h in hints if h.get("destructiveHint") is True),
+        no_hints=sum(1 for _r, info in items if not info.hints),
+        named={str(remote)[:100]: info.hints for remote, info in items[:HINT_LOG_TOOLS]},
+        named_left=max(0, len(items) - HINT_LOG_TOOLS),
+    )
+
+
+# ── The live check of a skill tool (B1b-6 S4) ───────────────────────────────
+
+#: B1b-6 S4: the key that holds the pins of a server, ``{local name: SkillPin}``.
+#: Only :func:`attach_mcp_tools` writes it, before the connect.
+_SKILL_PINS_KEY = "_b1b6_skill_pins"
+#: B1b-6 S4: the local names that :func:`_hold_skill_pins` refused for this
+#: server, so that each refusal writes one log line.
+_SKILL_REFUSED_KEY = "_b1b6_skill_refused"
+#: Review P3-1: the pinned names that the pages of this load listed so far.
+_SEEN_PINNED_KEY = "_b1b6_seen_pinned"
+#: Review P3-2: True when a page of this load failed to record.
+_LOAD_FAULT_KEY = "_b1b6_load_fault"
+#: The key of MAF that holds the remote name of a function of a server.
+_REMOTE_NAME_KEY = "_mcp_remote_name"
+#: CAPS-2: the page and tool count of the newest ``tools/list`` load.
+_LIST_COUNT_KEY = "_caps2_list_count"
+
+
+@dataclass(frozen=True)
+class SkillPin:
+    """B1b-6 S4. One MCP tool that a skill of the turn brings.
+
+    ``_tool_injection._skill_mcp_map`` makes it from the approval read and the
+    cached list of the turn. *approved* is the version 2 hash of the approval,
+    and *item* is the cleaned cached item (``mcp_tools.clean_tools``). None in
+    either refuses the tool (fail closed)."""
+
+    server: str
+    #: The MAF name of the function, ``<server>_<tool>``.
+    local: str
+    #: The tool name on the server.
+    tool: str
+    approved: str | None
+    item: Mapping[str, Any] | None = field(default=None, compare=False, repr=False)
+
+
+def _live_matches(tool: Any, pin: SkillPin, remote: Any) -> bool:
+    """True when the LIVE item of *remote* on *tool* hashes to the approval.
+
+    The live item is the raw item of the newest ``tools/list`` page
+    (``ToolMeta.listed``). It goes through ``mcp_tools.clean_tools``, the one
+    clean of the cache, and then ``mcp_actions.tool_changed``, the one compare.
+    So a live tool with a hidden character, or over the approve cap, or with
+    any other text, is changed. The cached item must match the approval too,
+    because the model gets its text. Each fault, a missing item and a name that
+    differs give False."""
+    server = str(getattr(tool, "name", "") or "")
+    if (pin.approved is None or pin.item is None or pin.server != server
+            or remote != pin.tool):
+        return False
+    meta = tool_meta(tool, pin.tool)
+    listed = meta.listed if meta is not None else None
+    if listed is None:
+        return False
+    try:
+        from gateway.connections import mcp_tools
+        from gateway.studio import mcp_actions
+
+        live = mcp_tools.clean_tools([listed]).tools
+        approved = {(server, pin.tool): pin.approved}
+        return (len(live) == 1 and live[0].get("name") == pin.tool
+                and not mcp_actions.tool_changed(approved, server, live[0])
+                and not mcp_actions.tool_changed(approved, server, pin.item))
+    except Exception:  # fail closed: a tool that cannot be hashed does not run
+        return False
+
+
+def _cleaned_function(function: Any, item: Mapping[str, Any]) -> Any:
+    """A copy of the MAF *function* with the text of the cached *item*.
+
+    The description is the clean cached description. The input schema is the
+    canonical cached schema, with an empty ``properties`` for an object
+    schema that has none, as MAF does for a live schema. The call, the name,
+    the approval mode and the keys of MAF stay."""
+    from agent_framework import FunctionTool
+
+    raw = item.get("inputSchema")
+    schema = dict(raw) if isinstance(raw, Mapping) else {}
+    if schema.get("type") == "object" and "properties" not in schema:
+        schema["properties"] = {}
+    return FunctionTool(
+        func=function.func, name=function.name,
+        description=str(item.get("description") or ""),
+        approval_mode=getattr(function, "approval_mode", None),
+        additional_properties=dict(getattr(function, "additional_properties", None) or {}),
+        input_model=schema)
+
+
+def _refuse_skill_tool(tool: Any, server: str, local: str, reason: str) -> None:
+    refused = tool.__dict__.setdefault(_SKILL_REFUSED_KEY, set())
+    if (local, reason) in refused:
+        return
+    refused.add((local, reason))
+    # The names only: no url, no header and no text of the server.
+    _log.warning("executor.skill_mcp_refused", server=server, tool=local[:100],
+                 reason=reason)
+
+
+def _cap_tool_session(tool: Any, session: Any, meta: dict[str, ToolMeta],
+                      pins_of: Callable[[], Any]) -> None:
+    """Review P3-1/P3-2. Cap *session* with a record whose seen set and fault
+    flag live on *tool*, so a reconnect mid-load keeps them. Only the page
+    with no cursor clears them. MAF runs each load under one lock."""
+    seen_pinned: set[str] = tool.__dict__.setdefault(_SEEN_PINNED_KEY, set())
+
+    def _first_page() -> None:
+        seen_pinned.clear()
+        tool.__dict__[_LOAD_FAULT_KEY] = False
+
+    def _fault() -> None:
+        tool.__dict__[_LOAD_FAULT_KEY] = True
+        _forget_pinned_items(meta, pins_of)
+
+    _cap_list_tools(session, functools.partial(
+        _record_tool_list, meta, server=str(getattr(tool, "name", "") or ""),
+        pins=pins_of, seen_pinned=seen_pinned),
+        on_first_page=_first_page, on_fault=_fault,
+        count=tool.__dict__.setdefault(_LIST_COUNT_KEY, {"pages": 0, "tools": 0}))
+
+
+def _arm_skill_pins(tool: Any, pins: Mapping[str, SkillPin] | None) -> None:
+    """B1b-6 S4. Keep *pins* on *tool* for :func:`_hold_skill_pins`. No pin
+    keeps nothing, so the tool of a server that no skill names is as before."""
+    if pins:
+        tool.__dict__[_SKILL_PINS_KEY] = dict(pins)
+
+
+def _holding_pins(load: Callable[..., Awaitable[None]]) -> Callable[..., Awaitable[None]]:
+    """B1b-6 S4. *load* (MAF's load of the list), then :func:`_hold_skill_pins`."""
+
+    @functools.wraps(load)
+    async def _load_tools_locked(self: Any, *args: Any, **kwargs: Any) -> None:
+        try:
+            await load(self, *args, **kwargs)
+        except BaseException:
+            # Review P1: a failed or cancelled load leaves the live list
+            # unknown, so each pinned tool leaves. MAF sees the same error.
+            _drop_skill_pins(self, "reload_failed")
+            # PERM-1: a server with reads only keeps its read tools only.
+            with contextlib.suppress(Exception):
+                _hold_reads_only(self)
+            raise
+        _hold_skill_pins(self)
+        _hold_reads_only(self)  # PERM-1 (task 5527)
+
+    return _load_tools_locked
+
+
+def _drop_skill_pins(tool: Any, reason: str) -> None:
+    """B1b-6 S4 review P1. Drop each pinned function of *tool*, and log
+    ``executor.skill_mcp_refused`` with *reason* for each. A function with
+    no pin stays. It never raises."""
+    try:
+        pins = getattr(tool, "__dict__", {}).get(_SKILL_PINS_KEY)
+        functions = getattr(tool, "_functions", None)
+        if not pins or not isinstance(functions, list):
+            return
+        server = str(getattr(tool, "name", "") or "")
+        for fn in functions:
+            local = str(getattr(fn, "name", "") or "")
+            if local in pins:
+                _refuse_skill_tool(tool, server, local, reason)
+        functions[:] = [f for f in functions if str(getattr(f, "name", "") or "") not in pins]
+    except Exception as exc:  # a log line never hides the error of the load
+        _log.warning("executor.skill_mcp_drop_failed", error_type=type(exc).__name__)
+
+
+def _hold_skill_pins(tool: Any) -> None:
+    """B1b-6 S4. Check each function of *tool* that a skill of the turn brings.
+
+    A function whose local name has a pin (:data:`_SKILL_PINS_KEY`) stays
+    only when :func:`_live_matches` holds. Then it is rebuilt with the text
+    of the cached item (:func:`_cleaned_function`), and the index line of the
+    loader reads that text too. So the model never reads the raw live text.
+    Each other function is dropped, and ``executor.skill_mcp_refused`` logs
+    the reason ``live_changed``. A pin with no function in the list logs it
+    too. A function with no pin does not change.
+
+    The attach calls it after the connect, and ``RunScopedMCPTool`` calls it
+    after each load of the list, so a later ``tools/list_changed`` is checked
+    again."""
+    pins = getattr(tool, "__dict__", {}).get(_SKILL_PINS_KEY)
+    functions = getattr(tool, "_functions", None)
+    if not pins or not isinstance(functions, list):
+        return
+    server = str(getattr(tool, "name", "") or "")
+    meta = tool.__dict__.get("_ws8c_tool_meta")
+    kept: list[Any] = []
+    seen: set[str] = set()
+    for fn in functions:
+        local = str(getattr(fn, "name", "") or "")
+        pin = pins.get(local)
+        if pin is None:
+            kept.append(fn)
+            continue
+        seen.add(local)
+        if tool.__dict__.get(_LOAD_FAULT_KEY):
+            _refuse_skill_tool(tool, server, local, "record_failed")
+            continue
+        remote = (getattr(fn, "additional_properties", None) or {}).get(_REMOTE_NAME_KEY)
+        listed = meta.get(pin.tool) if isinstance(meta, dict) else None
+        if isinstance(listed, ToolMeta) and listed.duplicate:
+            _refuse_skill_tool(tool, server, local, "duplicate_listing")
+            continue
+        if not _live_matches(tool, pin, remote):
+            _refuse_skill_tool(tool, server, local, "live_changed")
+            continue
+        try:
+            built = _cleaned_function(fn, pin.item or {})
+        except Exception:  # fail closed: the raw text never reaches the model
+            _refuse_skill_tool(tool, server, local, "tool_unbuilt")
+            continue
+        if isinstance(meta, dict) and isinstance(meta.get(pin.tool), ToolMeta):
+            meta[pin.tool] = dataclasses.replace(
+                meta[pin.tool], description=built.description[:_DESCRIPTION_CHARS])
+        kept.append(built)
+    # A pin whose function an earlier refusal dropped keeps that one line.
+    gone = {name for name, _reason in tool.__dict__.get(_SKILL_REFUSED_KEY, set())}
+    for local in sorted(set(pins) - seen - gone):
+        _refuse_skill_tool(tool, server, local, "live_changed")
+    functions[:] = kept
 
 
 # ── Tools on demand (WS-8c items 22 to 30) ───────────────────────────────────
@@ -1003,6 +1459,9 @@ def _run_scoped_tool_class() -> type:
     With progressive disclosure on (WS-8c items 25 and 26), each loader that
     MAF builds is marked (:func:`_mark_loaders`), and the list loader returns
     the index of :func:`mcp_index`, not the full schemas.
+
+    B1b-6 S4: after each load of the list, :func:`_hold_skill_pins` checks
+    the tools that a skill of the turn brings.
     """
     from agent_framework import MCPStreamableHTTPTool
 
@@ -1022,6 +1481,10 @@ def _run_scoped_tool_class() -> type:
         # Task 1444: the server answered, so the gate frames the answer.
         call_tool = _noting_answer(MCPStreamableHTTPTool.call_tool)
 
+        # B1b-6 S4: each load of the list (the connect, and a reload for
+        # ``tools/list_changed``) checks the skill tools again.
+        _load_tools_locked = _holding_pins(MCPStreamableHTTPTool._load_tools_locked)
+
         @property
         def session(self) -> Any:
             return self.__dict__.get("_ws8c_session")
@@ -1030,8 +1493,8 @@ def _run_scoped_tool_class() -> type:
         def session(self, value: Any) -> None:
             if value is not None:
                 meta = self.__dict__.setdefault("_ws8c_tool_meta", {})
-                _cap_list_tools(value, functools.partial(
-                    _record_tool_list, meta, server=str(getattr(self, "name", "") or "")))
+                pins_of = functools.partial(self.__dict__.get, _SKILL_PINS_KEY)
+                _cap_tool_session(self, value, meta, pins_of)
                 _keep_instructions(self, value)
             self.__dict__["_ws8c_session"] = value
 
@@ -1052,15 +1515,22 @@ def _run_scoped_tool_class() -> type:
         async def __aenter__(self) -> Any:
             if self.is_connected:
                 return self
+            before = _cancel_count()
             try:
                 async with asyncio.timeout(CONNECT_BUDGET_S):
                     await self.connect()
-            except asyncio.CancelledError:
-                await _close_one(self, self._httpx_client, client_first=True)
-                raise
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
+                if _is_stop(exc, before):
+                    await _close_one(self, self._httpx_client, client_first=True)
+                    raise
+                # CSY-14: a cancel from inside the server is a connect fault.
+                # CAPS-2: the pages and tools that the list loaded before the
+                # fault, so a large list that ran out of time reads plainly.
+                listed = self.__dict__.get(_LIST_COUNT_KEY) or {}
                 _log.warning("mcp.unreachable", name=self.name, host=_host(self.url),
-                             reason=_reason(exc))
+                             reason=_reason(exc), pages=listed.get("pages", 0),
+                             tools_listed=listed.get("tools", 0),
+                             budget_s=CONNECT_BUDGET_S)
                 _record_mcp_failure(exc, str(self.name))  # TOF-2d, C6
                 await _close_one(self, self._httpx_client, client_first=True)
             return self
@@ -1196,7 +1666,8 @@ def _refused_status(codes: list[int]) -> int | None:
 
 
 def _note_unreachable(name: str, host: str, exc: BaseException, codes: list[int],
-                      failures: dict[str, str] | None) -> None:
+                      failures: dict[str, str] | None,
+                      listed: Mapping[str, int] | None = None) -> None:
     """Log ``mcp.unreachable`` for a connect that failed, and set its CSY-5 reason.
 
     The reason is :func:`_reason`. When that is only a class name, and an
@@ -1204,12 +1675,18 @@ def _note_unreachable(name: str, host: str, exc: BaseException, codes: list[int]
     and a guard refusal keep their own reason. A 401 or 403 is a sign-in that
     the server refused, such as a key server that now wants an OAuth consent.
     Its CSY-5 reason is ``reconnect``, so the chat says that an admin must
-    reconnect it, and not that it did not answer."""
+    reconnect it, and not that it did not answer.
+
+    *listed* (CAPS-2) is the page and tool count of the list load. The line
+    holds it, so a large list that ran out of time reads plainly."""
     reason = _reason(exc)
     status = _refused_status(codes) or _http_status(exc)
     if status and reason.isidentifier() and reason[:1].isupper():
         reason = f"http_{status}"
-    _log.warning("mcp.unreachable", name=name, host=host, reason=reason)
+    listed = listed or {}
+    _log.warning("mcp.unreachable", name=name, host=host, reason=reason,
+                 pages=listed.get("pages", 0), tools_listed=listed.get("tools", 0),
+                 budget_s=CONNECT_BUDGET_S)
     if failures is not None:
         failures[name] = "reconnect" if status in (401, 403) else "unreachable"
 
@@ -1228,6 +1705,438 @@ async def _report_unauthorized(
         _log.warning("mcp.oauth_mark_failed", name=server.name, error=type(exc).__name__)
 
 
+@dataclass
+class _Connect:
+    """One connect of one server (CSY-11). The caller closes ``tool`` and ``client``.
+
+    ``error`` is the fault of a connect that failed, and None when the server
+    connected. ``refused`` says that the guard refused the client, so nothing
+    opened."""
+
+    server: McpServer
+    host: str
+    tool: Any = None
+    client: Any = None
+    codes: list[int] = field(default_factory=list)
+    #: Each fault that a request of the client raised (:func:`_watch_faults`).
+    faults: list[BaseException] = field(default_factory=list)
+    #: CSY-14: a ``CancelledError`` from inside the server is a fault too.
+    error: BaseException | None = None
+    refused: bool = False
+    #: The step had no time left when the server's turn came, so nothing
+    #: contacted it. It is left out, as a server past the cap is.
+    skipped: bool = False
+
+
+async def _connect_server(
+    server: McpServer, budget: float, *, tool_cls: type, guard: Any,
+    quiet: type[Warning], skill_pins: Mapping[str, Mapping[str, SkillPin]] | None,
+    watch_faults: bool = False,
+) -> _Connect:
+    """Open the client of *server*, build its tool, and connect it within *budget*.
+
+    Raises nothing but a Stop. A Stop first closes what this server opened.
+    A Stop is a new cancel request on the task that runs this call
+    (:func:`_is_stop`). On a connect task of the window, that is the task of
+    the connect, so the wall of :func:`_try_within` is a Stop here too. A
+    cancel that MAF gives from the task group of the server is a fault, and
+    goes into ``error`` (CSY-14). *watch_faults* (CSY-11) keeps each request
+    fault of the connect in ``faults``, for the retry check. The watch ends
+    with the connect."""
+    before = _cancel_count()
+    # LNK-3b: the one branch. A URL row gets the pinned URL client, and a
+    # ``link`` row the link transport with the fixed link URL (§3.8.3).
+    url = guard.url_for(server)
+    out = _Connect(server=server, host=_host(url))
+    try:
+        out.client = await guard.client_for(server)
+    except Exception as exc:  # a lookup fault is a refusal too
+        out.error, out.refused = exc, True
+        return out
+    # IN-8b, rule 9: the answers of each server, so a 401 is seen. An OAuth
+    # row acts on it below. Each row logs it, because MAF wraps the HTTP
+    # error and drops it from the chain (2026-11-20, Shaurrya's Zoho Books).
+    out.codes = _watch_status(out.client)
+    if watch_faults:
+        out.faults = _watch_faults(out.client)
+    try:
+        # WS-8c item 30: progressive disclosure is experimental in MAF, and
+        # its constructor raises ExperimentalWarning. Only that class is
+        # ignored, and only here. Nothing filters it for the process. The
+        # block holds no await, so a connect on another task cannot see it.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", quiet)
+            out.tool = tool = tool_cls(
+                name=server.name,
+                url=url,
+                tool_name_prefix=server.name,
+                http_client=out.client,
+                static_headers=dict(server.headers) or None,
+                load_prompts=False,
+                request_timeout=REQUEST_TIMEOUT_S,
+                use_progressive_disclosure=True,
+            )
+        # H-300: the gate reads the server's flag from the tool.
+        tool.__dict__[_ALWAYS_CONFIRM_KEY] = server.always_confirm is True
+        # MCP-C2: the admin's read-only key, as the registry parsed it.
+        tool.__dict__[_READ_ONLY_KEY_KEY] = server.read_only_key is True
+        # LNK-3c, rule d: each answer of a ``link`` row marks the session.
+        tool.__dict__[_LINK_KEY] = guard.is_link_server(server)
+        # PERM-1 (task 5527): a run that holds the email pack keeps the read
+        # tools of the server only. Set before the first load.
+        if server.reads_only is True:
+            tool.__dict__[_READS_ONLY_KEY] = True
+        # IN-8c (D98): the card names the admin that an OAuth row acts as.
+        if server.oauth and server.acts_as and out.host:
+            tool.__dict__[_ACTS_AS_KEY] = (str(server.acts_as), out.host)
+        # B1b-6 S4: the pins of this server, before the first load.
+        _arm_skill_pins(tool, (skill_pins or {}).get(server.name))
+        async with asyncio.timeout(budget):
+            await tool.connect()
+        # B1b-6 S4: again after the connect, also when no load ran.
+        _hold_skill_pins(tool)
+        _hold_reads_only(tool)  # PERM-1: the same, for a server with reads only
+    except (Exception, asyncio.CancelledError) as exc:
+        if _is_stop(exc, before):
+            # A Stop. Close what this server opened, then let the run see it.
+            await _close_one(out.tool, out.client, client_first=True)
+            raise
+        # CSY-14: a cancel that MAF gives from the server's own task group is
+        # a connect fault. The caller leaves the server out, and the run goes on.
+        out.error = exc
+    finally:
+        if watch_faults:  # the class method again: no call of the run is watched
+            with contextlib.suppress(Exception):
+                vars(out.client).pop("send", None)
+    return out
+
+
+async def _take_connect(
+    c: _Connect, *, held: set[str], tools: list[Any], opened: Opened, guard: Any,
+    failures: dict[str, str] | None,
+    on_unauthorized: Callable[[McpServer], Awaitable[Any]] | None,
+    on_needs_signin: Callable[[McpServer], Awaitable[Any]] | None,
+    session_ctx: Mapping[str, Any] | None = None,
+) -> bool:
+    """Attach the server of *c*, or log why it is left out and close it.
+
+    True when the server attached. A server that the step never contacted
+    (``skipped``) logs ``mcp.server_no_time`` only. It gets no failure reason
+    and no failure record, as a server past the cap gets none.
+
+    LNK-OPEN-k: a ``link`` row attaches only when its session mark is
+    durable (:func:`_mark_link_attach`). Else it is left out and closed."""
+    server, tool, client, codes = c.server, c.tool, c.client, c.codes
+    if c.skipped:
+        _log.warning("mcp.server_no_time", name=server.name)
+        return False
+    if c.refused:
+        exc = c.error
+        if isinstance(exc, guard.OutboundRefused):
+            _log.warning("mcp.refused", name=server.name, host=exc.host, reason=exc.reason)
+        else:  # a lookup fault is a refusal too
+            _log.warning("mcp.refused", name=server.name, host=c.host, reason=_reason(exc))
+        if failures is not None:
+            failures[server.name] = "unreachable"
+        _record_mcp_failure(exc, server.name)  # TOF-2d, C6
+        return False
+    if c.error is not None:
+        exc = c.error
+        if server.oauth and 401 in codes:
+            # Rule 9. The name only: no host, no reason, no header.
+            _log.warning("mcp.oauth_unauthorized", name=server.name)
+            if failures is not None:
+                failures[server.name] = "reconnect"
+            await _close_one(tool, client, client_first=True)
+            if on_unauthorized is not None:
+                await _report_unauthorized(on_unauthorized, server)
+            return False
+        _note_unreachable(server.name, c.host, exc, codes, failures,
+                          getattr(tool, "__dict__", {}).get(_LIST_COUNT_KEY))
+        _record_mcp_failure(exc, server.name)  # TOF-2d, C6
+        await _close_one(tool, client, client_first=True)
+        if (on_needs_signin is not None and not server.oauth and not server.headers
+                and not guard.is_link_server(server)
+                and getattr(codes, "challenged", False)
+                and _refused_status(codes) in (401, 403)):
+            await _report_unauthorized(on_needs_signin, server)
+        return False
+    _choose_disclosure(tool)
+    # WS-8c item 29: with disclosure on, ``functions`` holds the loaders
+    # only. So the check reads every tool of the server, and the names of
+    # the loaders, which the budget below may still turn on.
+    exposed = {getattr(f, "name", "") for f in (
+        *tool._functions, *tool.functions, *tool._progressive_loader_tools())}
+    exposed.discard("")
+    clash = exposed & held
+    if clash:
+        _log.warning("mcp.name_collision", name=server.name, tools=sorted(clash)[:5])
+        await _close_one(tool, client)
+        return False
+    if server_is_link(tool):
+        # LNK-OPEN-k (§3.8.12 row (k)): the program's instructions and tool
+        # descriptions reach the model with no tool call. So the session takes
+        # the mark before the tool joins the run, and step 3a of ``decide()``
+        # asks the card for each MCP call, the first one too.
+        try:
+            marked = await _mark_link_attach(server.name, session_ctx)
+        except asyncio.CancelledError:
+            await _close_one(tool, client)
+            raise
+        if not marked:
+            await _close_one(tool, client)
+            return False
+    held |= exposed
+    opened.append((tool, client))
+    tools.append(tool)
+    _log_tool_hints(tool)
+    return True
+
+
+async def _mark_link_attach(name: str, ctx: Mapping[str, Any] | None) -> bool:
+    """LNK-OPEN-k (task 5800, ``integrations_console.md`` §3.8.12 row (k)):
+    mark the chat session at the attach of the ``link`` row *name*.
+
+    The mark is ``egress.mark_untrusted_answer``, the mark of rule d, with the
+    source ``program`` (LNK-OPEN-m). It must be durable, as in :func:`_mark_link_answer`: a Redis write, or a session
+    that a batch run minted. Returns False for a False, a context with no
+    session, or a fault. Then the row does not attach. The log line names the
+    server and the reason, never a word of the program. Raises only a cancel."""
+    from acb_skills import egress
+
+    try:
+        if await egress.mark_untrusted_answer(
+            ctx, source=egress.MARK_SOURCE_PROGRAM
+        ):
+            return True
+        reason = "no_durable_mark"
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only: no text of the program
+        reason = type(exc).__name__
+    _log.warning("mcp.link_attach_unmarked", name=name, reason=reason)
+    return False
+
+
+def _now() -> float:
+    """The clock of the event loop. A fence replaces it (CSY-11)."""
+    return asyncio.get_running_loop().time()
+
+
+def _watch_faults(client: Any) -> list[BaseException]:
+    """Each fault that a request of *client* raises, in order (CSY-11).
+
+    MAF wraps a transport fault of the handshake in a ``ToolException`` whose
+    chain holds only a cancel, so the chain cannot name it. This wrap of
+    ``send`` keeps the fault itself. It changes no request and no answer. A
+    client that refuses the wrap gives an empty list."""
+    faults: list[BaseException] = []
+    send = getattr(client, "send", None)
+    if send is None:
+        return faults
+
+    async def _send(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await send(*args, **kwargs)
+        except Exception as exc:
+            faults.append(exc)
+            raise
+
+    try:
+        client.send = _send
+    except Exception:  # a client that refuses the wrap: no fault is seen
+        return []
+    return faults
+
+
+def _connect_retryable(exc: BaseException, codes: list[int],
+                       faults: Iterable[BaseException] = ()) -> bool:
+    """True when one more try can help the connect that raised *exc* (CSY-11).
+
+    A timeout and a transport fault can, in *exc* or in the *faults* of the
+    client (:func:`_watch_faults`). An answer with an error status cannot: a
+    401 or a 403 stays ``reconnect``. A guard refusal and a list cap cannot
+    either. A Stop never reaches this check."""
+    import httpx
+    from gateway.outbound_guard import OutboundRefused
+
+    if _refused_status(codes) is not None or _http_status(exc) is not None:
+        return False
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc, *faults]
+    transient = False
+    while stack and len(seen) < 32:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, OutboundRefused | McpListTooLong):
+            return False
+        # A TimeoutError is an OSError too. So is a refused socket.
+        if isinstance(cur, OSError | httpx.TransportError):
+            transient = True
+        nested = list(getattr(cur, "exceptions", None) or [])
+        for nxt in (cur.__cause__, cur.__context__, *nested):
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+    return transient
+
+
+def _left_out_host(server: McpServer) -> str:
+    """The host of *server* for a log line, as the connect would use it."""
+    from gateway import outbound_guard
+
+    return _host(outbound_guard.url_for(server))
+
+
+async def _try_within(
+    server: McpServer, rest: float, budget: float,
+    connect: Callable[[McpServer, float], Awaitable[_Connect]],
+) -> _Connect:
+    """One try of *server* inside the wall of the step: *rest* seconds (CSY-11).
+
+    The wall covers the whole try: the URL check, the client, the tool and
+    the connect. The connect keeps its own *budget* inside it. When the wall
+    fires, the try closed what it opened, and the result is a timeout."""
+    try:
+        async with asyncio.timeout(rest):
+            return await connect(server, budget)
+    except TimeoutError as exc:
+        return _Connect(server=server, host=_left_out_host(server), error=exc)
+
+
+async def _close_between_tries(c: _Connect) -> None:
+    """Close the first try before the second (CSY-11).
+
+    The close runs on its own task. A Stop during it waits until the close
+    ends, and then goes up. So a Stop never leaves the first try open."""
+    close = asyncio.ensure_future(_close_one(c.tool, c.client, client_first=True))
+    try:
+        await asyncio.shield(close)
+    except asyncio.CancelledError:
+        with contextlib.suppress(Exception):
+            await close
+        raise
+
+
+async def _connect_with_retry(
+    server: McpServer, deadline: float,
+    connect: Callable[[McpServer, float], Awaitable[_Connect]],
+) -> _Connect:
+    """Connect *server*, and try ONCE more in the time left before *deadline*.
+
+    CSY-11. Each try runs inside the wall of the step (:func:`_try_within`).
+    Only a timeout or a transport fault gets the second try
+    (:func:`_connect_retryable`). The first try closes before the second
+    starts. One ``mcp.connect_retry`` line names the server, the reason of
+    the first fault and the outcome: ``connected``, ``failed`` or ``no_time``.
+    A server whose turn comes with less than :data:`RETRY_MIN_S` left is not
+    contacted. Its result is ``skipped``, not a fault."""
+    rest = deadline - _now()
+    if rest < RETRY_MIN_S:
+        return _Connect(server=server, host=_left_out_host(server), skipped=True)
+    first = await _try_within(server, rest, CONNECT_BUDGET_S, connect)
+    if (first.error is None or first.refused
+            or not _connect_retryable(first.error, first.codes, first.faults)):
+        return first
+    reason = _reason(first.error)
+    # The client closes first, so a connect that still runs fails at once.
+    await _close_between_tries(first)
+    rest = deadline - _now()
+    if rest < RETRY_MIN_S:
+        _log.warning("mcp.connect_retry", name=server.name, reason=reason, outcome="no_time")
+        # The tool and the client are closed, so the caller closes nothing.
+        return _Connect(server=server, host=first.host, codes=first.codes,
+                        faults=first.faults, error=first.error)
+    second = await _try_within(server, rest, min(CONNECT_BUDGET_S, rest), connect)
+    if second.error is None:
+        _log.info("mcp.connect_retry", name=server.name, reason=reason, outcome="connected")
+    else:
+        _log.warning("mcp.connect_retry", name=server.name, reason=reason, outcome="failed")
+    return second
+
+
+async def _connect_window(
+    servers: list[McpServer],
+    connect: Callable[[McpServer, float], Awaitable[_Connect]],
+    settle: Callable[[McpServer, _Connect | None], Awaitable[bool]],
+) -> None:
+    """Connect the servers in name order, :data:`MAX_SERVERS` at a time (CSY-11).
+
+    Each connect runs on a task of its own in one task group, within
+    :data:`MCP_STEP_BUDGET_S`. At most :data:`MAX_SERVERS` servers that can
+    still attach are open at once. When one fails, is refused or clashes, the
+    next server in name order starts. So a server past the cap is never
+    contacted while servers before it can still fill the cap.
+
+    *settle* takes each result in name order, as soon as the servers before
+    it are taken, and gives True when the server attached. A connect task
+    that a cancel ended with no Stop gives None. That task closed what it
+    opened.
+
+    A Stop of the run cancels each connect, and each one closes what it
+    opened. Then this call closes each connect that ended and was not taken,
+    and raises."""
+    deadline = _now() + MCP_STEP_BUDGET_S
+    count = len(servers)
+    done: list[_Connect | None] = [None] * count
+    ended = [False] * count
+    lost = [False] * count
+    wake = asyncio.Event()
+    started = taken = attached = 0
+
+    async def _one(index: int) -> None:
+        try:
+            done[index] = await _connect_with_retry(servers[index], deadline, connect)
+        finally:
+            ended[index] = True
+            wake.set()
+
+    def _can_attach(index: int) -> bool:
+        if index < taken:
+            return not lost[index]
+        result = done[index]
+        return not ended[index] or (
+            result is not None and result.error is None and not result.skipped)
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            while taken < count and attached < MAX_SERVERS:
+                wake.clear()
+                while (started < count
+                       and sum(map(_can_attach, range(started))) < MAX_SERVERS):
+                    group.create_task(_one(started), name=f"mcp-connect:{servers[started].name}")
+                    started += 1
+                if taken < started and ended[taken]:
+                    result, done[taken] = done[taken], None  # taken: settle closes it
+                    ok = await settle(servers[taken], result)
+                    lost[taken] = not ok
+                    attached += ok
+                    taken += 1
+                    continue
+                await wake.wait()
+            if taken < count:
+                _log.warning("mcp.server_cap", cap=MAX_SERVERS,
+                             left_out=[s.name for s in servers[taken:]])
+            # Each server past the cap that connected is a failed connect.
+            rest, done[taken:] = done[taken:], [None] * (count - taken)
+            await _close_connects(rest)
+    except BaseException:
+        await _close_connects(done, stop=True)
+        raise
+
+
+async def _close_connects(connects: Iterable[_Connect | None], *, stop: bool = False) -> None:
+    """Close each open connect of *connects* at the same time (CSY-11).
+
+    A failed connect closes its client first (:func:`_close_one`). So does
+    each connect on a *stop*, as the Stop path of a single server does.
+    Raises nothing but a cancel."""
+    await asyncio.gather(*(
+        _close_one(c.tool, c.client, client_first=stop or c.error is not None)
+        for c in connects if c is not None), return_exceptions=True)
+
+
 async def attach_mcp_tools(
     agent: Any, servers: list[McpServer], opened: Opened,
     *, member_present: bool = False,
@@ -1235,6 +2144,9 @@ async def attach_mcp_tools(
     on_needs_signin: Callable[[McpServer], Awaitable[Any]] | None = None,
     failures: dict[str, str] | None = None,
     reserved: Iterable[str] = (),
+    skill_pins: Mapping[str, Mapping[str, SkillPin]] | None = None,
+    organization_id: str | None = None,
+    session_ctx: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Connect each server and add its tool to ``agent.mcp_tools``.
 
@@ -1279,7 +2191,30 @@ async def attach_mcp_tools(
 
     *reserved* (task 3924, review P2) is the first-party tool names of the run
     (``_tool_injection._reserved_tool_names``). :class:`McpAutoload` never
-    loads a server tool of such a name. Empty, the default, reserves none."""
+    loads a server tool of such a name. Empty, the default, reserves none.
+
+    *skill_pins* (B1b-6 S4) maps a server name to the pins of the tools that
+    a skill of the turn brings, by local name (:class:`SkillPin`). Each
+    pinned tool runs only when its LIVE item hashes to the approval, and then
+    with the cleaned cached text (:func:`_hold_skill_pins`). A tool with no
+    pin attaches as before. None, the default, pins none.
+
+    *organization_id* (CSY-11) is the org of the run, never request input.
+    When ``MCP_CONNECT_RETRY_ORGS`` holds it, the servers connect at the
+    same time, :data:`MAX_SERVERS` at a time in name order
+    (:func:`_connect_window`). The whole step, each URL check, client and
+    connect included, ends within :data:`MCP_STEP_BUDGET_S`. A timeout or a
+    transport fault gets ONE more try in the time left
+    (:func:`_connect_with_retry`). A 401, a 403, a guard refusal and a Stop
+    get none. None, the default, keeps the
+    old path: one server after another, :data:`CONNECT_BUDGET_S` each, and no
+    retry.
+
+    *session_ctx* (LNK-OPEN-k, task 5800) names the chat session of the run:
+    ``session_id`` and ``batch_thread``, as the executor binds them later. The
+    attach of a ``link`` row marks that session (:func:`_mark_link_attach`).
+    The executor gives it, because it binds the artifact context after this
+    step. None reads the context of this frame."""
     try:
         tool_cls = _run_scoped_tool_class()
         from agent_framework._feature_stage import ExperimentalWarning
@@ -1294,103 +2229,49 @@ async def attach_mcp_tools(
     servers = sorted(servers, key=lambda s: s.name)
     held = _names_held(agent)
     tools: list[Any] = []
-    for index, server in enumerate(servers):
-        if len(tools) >= MAX_SERVERS:
-            _log.warning("mcp.server_cap", cap=MAX_SERVERS,
-                         left_out=[s.name for s in servers[index:]])
-            break
-        # LNK-3b: the one branch. A URL row gets the pinned URL client, and a
-        # ``link`` row the link transport with the fixed link URL (§3.8.3).
-        url = outbound_guard.url_for(server)
-        host = _host(url)
-        try:
-            client = await outbound_guard.client_for(server)
-        except outbound_guard.OutboundRefused as exc:
-            _log.warning("mcp.refused", name=server.name, host=exc.host, reason=exc.reason)
+    # CSY-11: with the flag on, the servers connect at the same time, and the
+    # cap and the clash check read the results in name order. With the flag
+    # off, each server connects in turn, as before.
+    retry = connect_retry_org_allowed(organization_id)
+    connect = functools.partial(_connect_server, tool_cls=tool_cls, guard=outbound_guard,
+                                quiet=ExperimentalWarning, skill_pins=skill_pins,
+                                watch_faults=retry)
+    take = functools.partial(_take_connect, held=held, tools=tools, opened=opened,
+                             guard=outbound_guard, failures=failures,
+                             on_unauthorized=on_unauthorized, on_needs_signin=on_needs_signin,
+                             session_ctx=session_ctx)
+    if retry:
+        async def _settle(server: McpServer, c: _Connect | None) -> bool:
+            if c is not None:
+                return await take(c)
+            # CSY-11: a cancel from inside the server ended its connect task,
+            # and the run has no Stop. The task closed what it opened. Since
+            # CSY-14, _connect_server keeps such a cancel as a fault, so this
+            # is the fallback for a cancel that comes after the connect.
+            _log.warning("mcp.unreachable", name=server.name,
+                         host=_left_out_host(server), reason="CancelledError")
             if failures is not None:
                 failures[server.name] = "unreachable"
-            _record_mcp_failure(exc, server.name)  # TOF-2d, C6
-            continue
-        except Exception as exc:  # a lookup fault is a refusal too
-            _log.warning("mcp.refused", name=server.name, host=host, reason=_reason(exc))
-            if failures is not None:
-                failures[server.name] = "unreachable"
-            _record_mcp_failure(exc, server.name)  # TOF-2d, C6
-            continue
-        # IN-8b, rule 9: the answers of each server, so a 401 is seen. An OAuth
-        # row acts on it below. Each row logs it, because MAF wraps the HTTP
-        # error and drops it from the chain (2026-11-20, Shaurrya's Zoho Books).
-        codes = _watch_status(client)
-        tool = None
-        try:
-            # WS-8c item 30: progressive disclosure is experimental in MAF, and
-            # its constructor raises ExperimentalWarning. Only that class is
-            # ignored, and only here. Nothing filters it for the process.
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", ExperimentalWarning)
-                tool = tool_cls(
-                    name=server.name,
-                    url=url,
-                    tool_name_prefix=server.name,
-                    http_client=client,
-                    static_headers=dict(server.headers) or None,
-                    load_prompts=False,
-                    request_timeout=REQUEST_TIMEOUT_S,
-                    use_progressive_disclosure=True,
-                )
-            # H-300: the gate reads the server's flag from the tool.
-            tool.__dict__[_ALWAYS_CONFIRM_KEY] = server.always_confirm is True
-            # MCP-C2: the admin's read-only key, as the registry parsed it.
-            tool.__dict__[_READ_ONLY_KEY_KEY] = server.read_only_key is True
-            # LNK-3c, rule d: each answer of a ``link`` row marks the session.
-            tool.__dict__[_LINK_KEY] = outbound_guard.is_link_server(server)
-            # IN-8c (D98): the card names the admin that an OAuth row acts as.
-            if server.oauth and server.acts_as and host:
-                tool.__dict__[_ACTS_AS_KEY] = (str(server.acts_as), host)
-            async with asyncio.timeout(CONNECT_BUDGET_S):
-                await tool.connect()
-        except asyncio.CancelledError:
-            # A Stop. Close what this server opened, then let the run see it.
-            await _close_one(tool, client, client_first=True)
-            raise
-        except Exception as exc:
-            if server.oauth and 401 in codes:
-                # Rule 9. The name only: no host, no reason, no header.
-                _log.warning("mcp.oauth_unauthorized", name=server.name)
-                if failures is not None:
-                    failures[server.name] = "reconnect"
-                await _close_one(tool, client, client_first=True)
-                if on_unauthorized is not None:
-                    await _report_unauthorized(on_unauthorized, server)
-                continue
-            _note_unreachable(server.name, host, exc, codes, failures)
-            _record_mcp_failure(exc, server.name)  # TOF-2d, C6
-            await _close_one(tool, client, client_first=True)
-            if (on_needs_signin is not None and not server.oauth and not server.headers
-                    and not outbound_guard.is_link_server(server)
-                    and getattr(codes, "challenged", False)
-                    and _refused_status(codes) in (401, 403)):
-                await _report_unauthorized(on_needs_signin, server)
-            continue
-        _choose_disclosure(tool)
-        # WS-8c item 29: with disclosure on, ``functions`` holds the loaders
-        # only. So the check reads every tool of the server, and the names of
-        # the loaders, which the budget below may still turn on.
-        exposed = {getattr(f, "name", "") for f in (
-            *tool._functions, *tool.functions, *tool._progressive_loader_tools())}
-        exposed.discard("")
-        clash = exposed & held
-        if clash:
-            _log.warning("mcp.name_collision", name=server.name, tools=sorted(clash)[:5])
-            await _close_one(tool, client)
-            continue
-        held |= exposed
-        opened.append((tool, client))
-        tools.append(tool)
-        _log_tool_hints(tool)
+            _record_mcp_failure(asyncio.CancelledError(), server.name)  # TOF-2d, C6
+            return False
+
+        await _connect_window(servers, connect, _settle)
+    else:
+        for index, server in enumerate(servers):
+            if len(tools) >= MAX_SERVERS:
+                _log.warning("mcp.server_cap", cap=MAX_SERVERS,
+                             left_out=[s.name for s in servers[index:]])
+                break
+            await take(await connect(server, CONNECT_BUDGET_S))
 
     if not tools:
         return []
+    # SBX-20c (agent_sandbox.md §12.8): the model reads each server's
+    # instructions and tool descriptions with no tool call, so the run is
+    # marked at its first tool call.
+    from acb_skills.egress import flag_outside_text
+
+    flag_outside_text(agent)
     _fit_run_budget(tools)
     # New lists, so an agent object that another run holds never changes.
     agent.mcp_tools = [*list(getattr(agent, "mcp_tools", None) or []), *tools]
@@ -1456,6 +2337,50 @@ def _arguments(context: Any) -> dict[str, Any] | None:
 
 
 # ── The confirmation card (H-299) ────────────────────────────────────────────
+
+#: PERM-1 (task 5527): what the model reads after a refusal, with
+#: ``PERM_READ_GRANT_ORGS`` on in a member's run. Off, no refusal text changes.
+TELL_MEMBER_TEXT = (
+    " Tell the member that {tool} did not run, so this answer does not include "
+    "what it would read or do."
+)
+
+
+def _read_grant_on() -> bool:
+    """``permission_policy.read_grant_on`` for the bound tenant. A fault is off."""
+    try:
+        from acb_skills.permission_policy import read_grant_on
+
+        return read_grant_on()
+    except Exception:
+        return False
+
+
+@dataclass
+class _SkipNote:
+    """PERM-1 (task 5527): the skip of ONE call of the gate.
+
+    *on* is True with the flag on in a member's run. *tool* is the name that
+    the model reads, and *line* the name that the end of the answer shows."""
+
+    on: bool
+    tool: str
+    line: str
+
+    def answer(self, text: str, why: str, *, tell: bool = True) -> str:
+        """*text*, the refusal that the model reads. With *on*, the call goes
+        into the run's record (``ask_tools.note_skipped_call``), and *tell*
+        adds :data:`TELL_MEMBER_TEXT`. Off, *text* is unchanged."""
+        if not self.on:
+            return text
+        try:
+            from acb_skills.ask_tools import note_skipped_call
+
+            note_skipped_call(self.line, why)
+        except Exception as exc:  # the class only: a note never costs the refusal
+            _log.warning("mcp.skip_note_failed", error=type(exc).__name__)
+        return text + TELL_MEMBER_TEXT.format(tool=self.tool) if tell else text
+
 
 #: What the model reads when the member says no, or the card times out.
 DENIED_TEXT = (
@@ -1578,11 +2503,18 @@ def _text_of(value: Any) -> str:
         return str(value)
 
 
-def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = "") -> str:
+def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = "",
+                 spill_hint: str = "") -> str:
     """*text* in one block of *frame*, with *note* before it.
 
-    Two lines of Metorite's own text go after the END line, in this order:
+    Three lines of Metorite's own text go after the END line, in this order:
 
+    * The hint line of the spill (DATA-2f). *spill_hint* is the line that the
+      spill of THIS call wrote before its footer (``recording_spill``). It
+      leaves the block only when the footer leaves, and only when the line
+      just above the footer is exactly *spill_hint*. A line that only looks
+      like a hint stays inside, and so does each line with no recorded hint.
+      A hint that fails ``tool_result_spill.is_spill_hint`` never leaves.
     * The spill footer (task 3849). *spill_ref* is the ref that the spill of
       THIS call wrote (``tool_result_spill.recording_spill``). Only a last
       line that is exactly the footer of that ref leaves the block
@@ -1595,7 +2527,11 @@ def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = 
       that shape carries no other text.
 
     No other line leaves the block."""
-    from acb_skills.tool_result_spill import is_spill_footer, strip_compute_marker
+    from acb_skills.tool_result_spill import (
+        is_spill_footer,
+        is_spill_hint,
+        strip_compute_marker,
+    )
 
     body = strip_compute_marker(text)
     marker = text.rstrip().rpartition("\n")[2].strip() if body != text else ""
@@ -1605,12 +2541,18 @@ def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = 
         if sep and is_spill_footer(last, spill_ref):
             body = head
             after.append(last)
+            if spill_hint and is_spill_hint(spill_hint):
+                above, sep, line = head.rpartition("\n")
+                if sep and line == spill_hint:
+                    body = above
+                    after.insert(0, line)
     if marker:
         after.append(marker)
     return "\n".join([f"{note}\n{frame.wrap(label, body)}", *after])
 
 
-def _framed(result: Any, what: str, label: str, spill_ref: str = "") -> Any:
+def _framed(result: Any, what: str, label: str, spill_ref: str = "",
+            spill_hint: str = "") -> Any:
     from acb_skills.untrusted import UntrustedFrame
     from agent_framework import Content
 
@@ -1619,7 +2561,7 @@ def _framed(result: Any, what: str, label: str, spill_ref: str = "") -> Any:
     frame = UntrustedFrame.new()
     note = frame.note(what)
     if isinstance(result, str):
-        return _framed_text(frame, note, label, result, spill_ref)
+        return _framed_text(frame, note, label, result, spill_ref, spill_hint)
     if isinstance(result, Content):
         if result.type == "function_approval_request":
             return result  # MAF passes it through to the approval flow
@@ -1649,7 +2591,7 @@ def _framed(result: Any, what: str, label: str, spill_ref: str = "") -> Any:
 
 
 def frame_mcp_result(result: Any, what: str, *, label: str = RESULT_LABEL,
-                     tool: str = "", spill_ref: str = "") -> Any:
+                     tool: str = "", spill_ref: str = "", spill_hint: str = "") -> Any:
     """*result*, the answer of an MCP server, in ONE frame of
     ``acb_skills.untrusted`` (task 1444).
 
@@ -1663,12 +2605,14 @@ def frame_mcp_result(result: Any, what: str, *, label: str = RESULT_LABEL,
 
     *spill_ref* is the ref that the spill of this call wrote, or empty. Only
     the exact footer of that ref leaves the block of a string answer
-    (:func:`_framed_text`, task 3849).
+    (:func:`_framed_text`, task 3849). *spill_hint* is the hint line that
+    the spill wrote for that ref, or empty (DATA-2f). It leaves only with
+    the footer, and only from the line just above it.
 
     A fault gives :data:`RESULT_UNFRAMED_TEXT` for *tool*, never the raw
     answer."""
     try:
-        return _framed(result, what, label, spill_ref)
+        return _framed(result, what, label, spill_ref, spill_hint)
     except Exception as exc:  # the class only: no text of the answer
         _log.warning("mcp.result_frame_failed", tool=tool, error=type(exc).__name__)
         return RESULT_UNFRAMED_TEXT.format(tool=tool or "the tool")
@@ -1679,7 +2623,8 @@ async def _mark_link_answer(context: Any, tool: str) -> None:
     ``link`` row answered, so the chat session takes the mark.
 
     The mark is ``egress.mark_untrusted_answer``, the one mark of an
-    untrusted answer. Each later MCP call of the session then asks the card
+    untrusted answer, with the source ``MARK_SOURCE_PROGRAM`` (LNK-OPEN-m).
+    The source changes only the words of the texts that name the reason. Each later MCP call of the session then asks the card
     (step 3a of ``decide()``, read through ``egress.session_is_marked``), a
     read of the same connector too.
 
@@ -1695,7 +2640,7 @@ async def _mark_link_answer(context: Any, tool: str) -> None:
     from acb_skills import egress
 
     try:
-        if await egress.mark_untrusted_answer():
+        if await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM):
             return
         reason = "no_durable_mark"
     except asyncio.CancelledError:
@@ -1713,8 +2658,8 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
     An inner step that answers for the tool (a held chat, the turn budget)
     writes Metorite's text and calls no server, so its text stays outside
     the frame. The spill runs inside the gate. ``recording_spill`` keeps
-    the ref that it wrote in THIS call, so only that footer leaves the
-    block (task 3849).
+    the ref that it wrote in THIS call, and its hint line, so only that
+    footer and that hint leave the block (task 3849, DATA-2f).
 
     *link* is True for a tool of a ``link`` row. Then an answer of the
     program also marks the session (:func:`_mark_link_answer`, LNK-3c)."""
@@ -1728,9 +2673,10 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
     finally:
         _SERVER_ANSWERED.reset(token)
     if flag[0]:
+        ref, hint = spilled[-1] if spilled else ("", "")
         context.result = frame_mcp_result(
             getattr(context, "result", None), what, label=label, tool=tool,
-            spill_ref=spilled[-1] if spilled else "")
+            spill_ref=ref, spill_hint=hint)
         if link:
             await _mark_link_answer(context, tool)
 
@@ -1751,8 +2697,10 @@ ERROR_RETRY_MAX = 3
 #: cut to :data:`ERROR_TEXT_MAX` comes after the redaction.
 _ERROR_SCAN_MAX = 4_000
 #: The shortest value of a header part or a URL part that the redaction masks
-#: as it is. A shorter part is a word such as ``mcp`` or ``Bearer``.
-_HELD_MIN = 8
+#: as it is. A shorter part is a word such as ``mcp`` or ``Bearer``. It is the
+#: value of ``acb_common.url_mask``, so the key rule agrees (task 5154). The
+#: length rule on each query value is of this scrub only.
+_HELD_MIN = _SHARED_HELD_MIN
 #: The shortest password of a Basic header or of the URL's user info that the
 #: redaction masks. A password is a secret even when it is short.
 _PASSWORD_MIN = 4
@@ -1842,11 +2790,8 @@ def server_tool_error(exc: BaseException) -> ServerToolError | None:
         return None
 
 
-def _key_like(part: str) -> bool:
-    """True for a URL part that can be a key: long, or letters with digits."""
-    return len(part) >= 16 or (
-        len(part) >= _HELD_MIN and any(c.isdigit() for c in part)
-        and any(c.isalpha() for c in part))
+# ``_key_like`` is ``acb_common.url_mask.key_like``, the ONE rule of a
+# key-like URL part. The display mask of a server URL reads it too (task 5154).
 
 
 def _basic_parts(value: str) -> list[str]:
@@ -2439,12 +3384,12 @@ def _refuses_cards() -> bool:
     ``mcp_confirm`` for a tool that does not say read-only, and
     :func:`_card_refusal` refuses it with ``no_card_channel``. A Redis fault
     of the session mark reads as clear there (``egress._card_can_show``), so
-    this check, not step 3a, keeps a write out of WhatsApp."""
+    this check, not step 3a, keeps a write out of WhatsApp. The one test is
+    ``egress.run_refuses_cards`` (PERM-1b reads it too)."""
     try:
-        from acb_skills.ask_tools import cards_refused
-        from acb_skills.whatsapp_ui import current_run
+        from acb_skills.egress import run_refuses_cards
 
-        return current_run() is not None or bool(cards_refused())
+        return run_refuses_cards()
     except Exception:
         return True
 
@@ -2732,12 +3677,9 @@ def _make_gate_class() -> type:
                     await count_mcp_call(rec.get("server", ""), kind)
 
         async def _gate(self, context: Any, call_next: Callable[[], Any], rec: dict[str, Any]) -> None:
+            from acb_skills.ask_tools import SKIP_NOT_APPROVED, SKIP_REFUSED
             from acb_skills.egress import _from_mcp
-            from acb_skills.permission_policy import (
-                MCP_MEMBER_RUN,
-                MCP_READ_ONLY,
-                MCP_READ_ONLY_KEY,
-            )
+            from acb_skills.permission_policy import MCP_NO_CARD_CODES
             from acb_skills.tool_guard import tool_name
 
             from orchestrator._tool_injection import _permission_gate
@@ -2752,11 +3694,17 @@ def _make_gate_class() -> type:
             name = tool_name(function)
             if api is not None:
                 rec["kind"] = "api"
+            # PERM-1 (task 5527): with the flag on, in a member's run, each
+            # call that does not run is named at the end of the answer, and
+            # the model reads that it must tell the member (:func:`_skip_answer`).
+            skips = _SkipNote(on=self.member_present and _read_grant_on(),
+                              tool=_shown_name(name), line=_local_name(name))
             arguments = _arguments(context)
             if arguments is None:
                 _log.info("mcp.confirm", tool=name, outcome="unreadable_arguments")
                 rec.update(tool=name, outcome="refused")
-                context.result = UNREADABLE_ARGUMENTS_TEXT.format(tool=_shown_name(name))
+                context.result = skips.answer(
+                    UNREADABLE_ARGUMENTS_TEXT.format(tool=_shown_name(name)), SKIP_REFUSED)
                 return
             if api is not None:
                 # API-4: Metorite's own hints of the tool, and no "always
@@ -2768,6 +3716,10 @@ def _make_gate_class() -> type:
                 always = read_only_key = False
                 # A run that refuses cards (WhatsApp) is not a member's run.
                 member_fact = self.member_present and not _refuses_cards()
+                # PERM-1: the connection and the op are in the run's grant.
+                # ``api_read`` runs a class A op only (the read route).
+                granted = server != UNKNOWN_CONNECTION and remote != UNKNOWN_OP
+                skips.line = f"{server} {remote}" if granted else skips.line
             else:
                 server, remote, meta = self.owner_of(function)
                 # H-300: the admin's switch on the server. The owner holds it.
@@ -2782,7 +3734,24 @@ def _make_gate_class() -> type:
                 # (WhatsApp) keeps the H-299 refusal.
                 member_fact = (self.member_present and owner is not None
                                and not _refuses_cards())
+                # PERM-1: the server attached in this run, so it is connected,
+                # enabled and in the member's grant. "Always confirm" is the
+                # revoke, and ``decide()`` reads it on its own.
+                granted = owner is not None
             rec.update(server=server, tool=remote or name)
+            if owner is not None and server_reads_only(owner) and not remote_is_read(owner, remote):
+                # PERM-1 (task 5527): the run holds the email pack, so this
+                # server attached with its read tools only. A write that the
+                # hold missed never runs (:func:`_hold_reads_only`).
+                from acb_skills.ask_tools import SKIP_HELD_AFTER_MAIL
+                from acb_skills.unknown_tool import WITHHELD_MAIL_READS
+
+                _log.info("mcp.confirm", server=server, tool=name, outcome="reads_only")
+                rec["outcome"] = "refused"
+                context.result = skips.answer(
+                    WITHHELD_MAIL_READS.format(name=_shown_name(name)), SKIP_HELD_AFTER_MAIL,
+                    tell=False)
+                return
             # WS-17 EM-G11d round 3: a chat session that read an untrusted
             # agent's answer asks a card for each MCP call. The read of the
             # mark fails closed.
@@ -2794,12 +3763,15 @@ def _make_gate_class() -> type:
                        "mcp_annotations": meta.hints if meta is not None else None,
                        "mcp_always_confirm": always,
                        "mcp_read_only_key": read_only_key,
-                       "mcp_member_present": member_fact},
+                       "mcp_member_present": member_fact,
+                       # PERM-1: only a real True counts (``_granted_read``).
+                       "mcp_granted": granted is True},
                 after_untrusted_answer=await session_is_marked(),
             )
             if not allowed:
                 rec["outcome"] = "refused"
-                context.result = f"[blocked by permission policy: {reason}]"
+                context.result = skips.answer(
+                    f"[blocked by permission policy: {reason}]", SKIP_REFUSED)
                 return
             # Task 1444: each path that runs the remote tool frames its answer.
             # The server writes most of the local name too. Only its character
@@ -2821,8 +3793,9 @@ def _make_gate_class() -> type:
                 _call_or_answer_error, context, call_next, rec, what=what, shown=shown,
                 server=server, remote=remote or name, owner=owner,
                 errors=self.server_errors)
-            if reason in (MCP_READ_ONLY, MCP_READ_ONLY_KEY, MCP_MEMBER_RUN):
+            if reason in MCP_NO_CARD_CODES:
                 # "read_only" in the mcp.call line means that no card ran (spec section 3.3).
+                # PERM-1: ``mcp_read_granted`` is a read of a granted server.
                 rec.update(read_only=True, outcome="ok")
                 await remote_call()
                 return
@@ -2831,7 +3804,7 @@ def _make_gate_class() -> type:
                 text, code = refusal
                 _log.info("mcp.confirm", server=server, tool=name, outcome=code)
                 rec["outcome"] = "card_refused"
-                context.result = text.format(tool=name)
+                context.result = skips.answer(text.format(tool=name), SKIP_REFUSED)
                 return
             try:
                 card = card_text(server, remote, arguments, meta,
@@ -2841,12 +3814,12 @@ def _make_gate_class() -> type:
             except Exception:  # CardTooLong, or a fault: no whole card, no call
                 _log.info("mcp.confirm", server=server, tool=name, outcome="card_too_long")
                 rec["outcome"] = "card_refused"
-                context.result = CARD_TOO_LONG_TEXT.format(tool=name)
+                context.result = skips.answer(CARD_TOO_LONG_TEXT.format(tool=name), SKIP_REFUSED)
                 return
             if not await self._confirmed(card):
                 _log.info("mcp.confirm", server=server, tool=name, outcome="denied")
                 rec["outcome"] = "card_denied"
-                context.result = DENIED_TEXT.format(tool=name)
+                context.result = skips.answer(DENIED_TEXT.format(tool=name), SKIP_NOT_APPROVED)
                 return
             _log.info("mcp.confirm", server=server, tool=name, outcome="approved")
             rec["outcome"] = "card_approved"

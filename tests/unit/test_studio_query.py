@@ -482,7 +482,7 @@ def test_no_fstring_in_the_query_sql_takes_a_value() -> None:
                                       "_q_filtered", "_q_count", "_q_head", "_q_sorted_ids",
                                       "_q_small_ids", "build_query", "build_count",
                                       "build_group_sum", "_q_agg_key", "_q_agg_value",
-                                      "_q_agg_currency", "build_aggregate"}
+                                      "_q_agg_currency", "build_aggregate", "build_lookup"}
     bad: list[str] = []
     for func in funcs:
         for node in ast.walk(func):
@@ -851,3 +851,135 @@ def test_a_key_comes_back_in_one_form() -> None:
     assert str(store._group_key(hours, Decimal("100"))) == "100"
     assert store._group_key(sq.GroupBy(BY_KEY["paid"]), True) is True
     assert store._group_key(hours, None) is None
+
+
+# ── The bucket list of each store and the `age` edges (DATA-2d) ─────────────
+#
+# Spec: ``datasets.md`` §6.2 and ``semantic_model.md`` §5.1. The shared
+# ``BUCKETS`` stays ``day`` and ``month``. Each store passes its own list, and
+# only the dataset store adds ``age``. Mutations, each red here: add ``age``
+# to the shared ``BUCKETS`` (the Studio refusal and the schema bytes). Drop
+# the rising check of ``_check_edges`` (the edge refusals). Let a text field
+# take ``age`` (the date-only refusal).
+
+_AGE = (*sq.BUCKETS, sq.AGE_BUCKET)
+_AGE_GROUP = {"field": "day", "bucket": "age", "edges": [30, 60, 90]}
+
+
+def test_the_shared_bucket_list_stays_day_and_month() -> None:
+    assert sq.BUCKETS == ("day", "month") and sq.AGE_BUCKET not in sq.BUCKETS
+    assert (sq.MAX_AGE_EDGES, sq.MAX_AGE_DAYS) == (8, 36_500)
+
+
+@pytest.mark.parametrize("group_by", [
+    _AGE_GROUP, {"field": "day", "bucket": "age"}, {"field": "at", "bucket": "age", "edges": [30]},
+])
+def test_the_studio_list_refuses_age_as_any_unknown_bucket(group_by: dict[str, Any]) -> None:
+    """The Studio store calls ``parse_aggregate`` with the default list."""
+    week = _agg_refused("query_value_invalid", None, {"field": group_by["field"], "bucket": "week"})
+    err = _agg_refused("query_value_invalid", None, group_by)
+    assert err.message == week.message and err.field == week.field == group_by["field"]
+    with pytest.raises(QueryError) as shape:
+        sq.check_aggregate_shape(None, group_by)
+    assert shape.value.message == week.message
+
+
+def test_the_studio_callers_pass_no_bucket_list() -> None:
+    """The Studio store and the Studio door keep the default, so they refuse
+    ``age``. Only the dataset compiler passes ``buckets``."""
+    root = Path(__file__).resolve().parents[2] / "apps" / "services" / "gateway" / "gateway"
+    for path in (root / "studio" / "objects_store.py", root / "routes" / "studio" / "invoke.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") in {
+                    "parse_aggregate", "check_aggregate_shape", "aggregate_input_schema"}:
+                if node.func.attr == "aggregate_input_schema":
+                    assert not node.args, path.name  # the list is its one argument
+                assert not [k for k in node.keywords if k.arg == "buckets"], path.name
+    dataset = (root / "datasets" / "query.py").read_text(encoding="utf-8")
+    assert "buckets=BUCKETS" in dataset
+
+
+def test_the_dataset_list_takes_age_with_rising_edges() -> None:
+    agg = sq.parse_aggregate(AGG_FIELDS, None, _AGE_GROUP, None, buckets=_AGE)
+    assert agg.group == sq.GroupBy(BY_KEY["day"], "age", (30, 60, 90))
+    at = sq.parse_aggregate(AGG_FIELDS, None, {"field": "at", "bucket": "age", "edges": [1]},
+                            None, buckets=_AGE)
+    assert at.group == sq.GroupBy(BY_KEY["at"], "age", (1,))
+    eight = list(range(10, 90, 10))
+    assert sq.parse_aggregate(AGG_FIELDS, None, {**_AGE_GROUP, "edges": eight}, None,
+                              buckets=_AGE).group.edges == tuple(eight)
+    # The list with age still takes day and month, with no edges.
+    assert sq.parse_aggregate(AGG_FIELDS, None, {"field": "day", "bucket": "month"}, None,
+                              buckets=_AGE).group == sq.GroupBy(BY_KEY["day"], "month")
+
+
+@pytest.mark.parametrize(("edges", "code"), [
+    (None, "query_value_invalid"),
+    ([], "query_value_invalid"),
+    ("30,60", "query_value_invalid"),
+    ([30, 30], "query_value_invalid"),
+    ([60, 30], "query_value_invalid"),
+    ([0, 30], "query_value_invalid"),
+    ([-5], "query_value_invalid"),
+    ([30.5], "query_value_invalid"),
+    ([30.0], "query_value_invalid"),
+    (["30"], "query_value_invalid"),
+    ([True], "query_value_invalid"),
+    ([sq.MAX_AGE_DAYS + 1], "query_value_invalid"),
+    (list(range(1, sq.MAX_AGE_EDGES + 2)), "query_too_big"),
+])
+def test_bad_age_edges_are_refused(edges: Any, code: str) -> None:
+    group = {"field": "day", "bucket": "age"} if edges is None else {**_AGE_GROUP, "edges": edges}
+    with pytest.raises(QueryError) as refused:
+        sq.check_aggregate_shape(None, group, buckets=_AGE)
+    assert (refused.value.code, refused.value.field) == (code, "day")
+    with pytest.raises(QueryError):
+        sq.parse_aggregate(AGG_FIELDS, None, group, None, buckets=_AGE)
+
+
+@pytest.mark.parametrize("group_by", [
+    {"field": "day", "bucket": "month", "edges": [30]},
+    {"field": "day", "edges": [30]},
+])
+def test_only_the_age_bucket_takes_edges(group_by: dict[str, Any]) -> None:
+    for buckets in (_AGE, sq.BUCKETS):
+        with pytest.raises(QueryError) as refused:
+            sq.parse_aggregate(AGG_FIELDS, None, group_by, None, buckets=buckets)
+        assert refused.value.code == "query_value_invalid"
+
+
+@pytest.mark.parametrize("field", ["name", "hours", "status", "paid"])
+def test_age_is_legal_on_a_date_or_a_datetime_only(field: str) -> None:
+    with pytest.raises(QueryError) as refused:
+        sq.parse_aggregate(AGG_FIELDS, None, {"field": field, "bucket": "age", "edges": [30]},
+                           None, buckets=_AGE)
+    assert (refused.value.code, refused.value.field) == ("query_value_invalid", field)
+    assert "Only a date or a datetime field takes a bucket" in refused.value.message
+
+
+def test_the_input_schema_of_a_bucket_list() -> None:
+    assert sq.aggregate_input_schema() == sq.aggregate_input_schema(sq.BUCKETS)
+    plain = sq.aggregate_input_schema()["properties"]["group_by"]["anyOf"][0]["properties"]
+    assert set(plain) == {"field", "bucket"} and plain["bucket"]["enum"] == ["day", "month"]
+    aged = sq.aggregate_input_schema(_AGE)["properties"]["group_by"]["anyOf"][0]["properties"]
+    assert aged["bucket"]["enum"] == ["day", "month", "age"]
+    assert aged["edges"]["maxItems"] == sq.MAX_AGE_EDGES
+    assert aged["edges"]["items"] == {"type": "integer", "minimum": 1, "maximum": sq.MAX_AGE_DAYS}
+    assert "edges" not in sq.aggregate_input_schema()["properties"]["group_by"]["anyOf"][0][
+        "properties"], "the age schema changed the shared copy"
+
+
+def test_edges_with_no_age_get_the_plain_group_text_in_a_store_with_no_age() -> None:
+    """Fix round P3: a Studio or door caller cannot use ``age``, so its
+    refusal of ``edges`` does not name ``age``. Mutation: give the age text
+    for each list -> red."""
+    group = {"field": "day", "edges": [30]}
+    with pytest.raises(QueryError) as plain:
+        sq.check_aggregate_shape(None, group)
+    assert plain.value.code == "query_value_invalid"
+    assert plain.value.message.startswith("A group is an object")
+    assert "age" not in plain.value.message
+    with pytest.raises(QueryError) as aged:
+        sq.check_aggregate_shape(None, group, buckets=_AGE)
+    assert aged.value.message == "Field `day`: only the bucket `age` takes edges."

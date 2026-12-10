@@ -11,7 +11,7 @@ import {
   type AgentStartResult,
   type AgentState,
   type AgentPlanSummary,
-  type AgentWaiting,
+  type AgentWaiting, PausedLimit,
   type AgentStrandFacts,
   type ArchiveApprovalBody,
   type ArchiveApprovalResult,
@@ -398,6 +398,39 @@ export interface NodeSummary {
    */
   today_rule?: boolean;
   today_ids?: string[];
+  /**
+   * AH-2 (task 5129): the portfolio summary only (`GET /projects/summary`).
+   * One row for each project of the visible forest, rolled up over its
+   * subtree, for the Projects Home. Absent on a node summary.
+   */
+  project_rows?: PortfolioProjectRow[];
+  /**
+   * AH-3 (task 5130): the portfolio summary only. The Projects Home's
+   * figures over ONE set: the tasks of the old totals plus the tasks under a
+   * project row whose parent the member cannot see. So no row shows an
+   * overdue task that these leave out. Absent on an older gateway.
+   */
+  home_totals?: { projects_active: number; overdue: number; due_next_7d: number };
+}
+
+/**
+ * AH-2: one project of the portfolio. `due_next_7d` is open work due from
+ * the reader's today to six days later. `latest_update` is absent when the
+ * project has no live update, or while project updates are off. `space_id`
+ * is null for a project that the member sees under a hidden parent.
+ */
+export interface PortfolioProjectRow {
+  id: string;
+  name: string;
+  space_id: string | null;
+  parent_id: string | null;
+  status: string;
+  lead: string | null;
+  tasks: number;
+  overdue: number;
+  due_next_7d: number;
+  by_category: Record<string, number>;
+  latest_update?: { health: "on_track" | "at_risk" | "off_track"; posted_at: string };
 }
 
 /** WS-MDC CC-2: one row of the Today set. `why` names the arms that hold. */
@@ -1955,6 +1988,13 @@ export interface TaskRow {
    * gateway sets it for an open run (`filters.held_by_of`). Null for a free task.
    */
   held_by?: TaskHeldBy | null;
+  /**
+   * FLEET-4 (task 5084) — the Claude limit that holds the open run, and the
+   * future reset of a subscription limit. The gateway sends both keys only
+   * while `AGENT_LIMIT_ALERTS_ORGS` holds the organization.
+   */
+  paused_limit?: PausedLimit | null;
+  paused_resets_at?: string | null;
   /**
    * WS-55 EA-13d (EA3-41) — the first line of the newest thing the agent said
    * on its open run, at most 140 characters. The pill shows it on hover.
@@ -3595,6 +3635,19 @@ export const agentRunsApi = {
     ),
 
   /**
+   * Task 5284 ("Send to me"). The session member takes an open question that
+   * names nobody. The request has no body: the server reads the person from
+   * the session. 201 on the first send, 200 on a repeat. 409 when the
+   * question is not open or names a person now, 403 for a person outside the
+   * circle with no role owner, admin or manager, and 404 while the flag is off.
+   */
+  takeQuestion: (runId: string, questionId: string) =>
+    call<{ run: AgentRun; activity: AgentActivity; created: boolean }>(
+      `agent-runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/take`,
+      { method: "POST" },
+    ),
+
+  /**
    * SW-43. The run's member takes back an answer that no agent has read.
    * 404 while the gateway flag is off, 403 for any other caller, 409 when the
    * agent already has the answer. A retry with the same key writes once.
@@ -3789,6 +3842,20 @@ export const attentionApi = {
  * and later the My Day card and the Approvals tab. The words are in
  * `agentQuestions.ts`.
  */
+/**
+ * The routes of "Who answers for me" (SW-121). `lib/answerStandIns.ts` reads
+ * the replies. The calls sit here, so the UI action fence holds them.
+ */
+export const answerStandInsApi = {
+  list: () => call<unknown>("answer-stand-ins"),
+  candidates: () =>
+    call<{ rows?: { email?: unknown; display_name?: unknown }[] }>("answer-stand-ins/candidates"),
+  add: (body: Record<string, unknown>) =>
+    call<unknown>("answer-stand-ins", { method: "POST", body: JSON.stringify(body) }),
+  remove: (id: string) =>
+    call<unknown>(`answer-stand-ins/${encodeURIComponent(id)}`, { method: "DELETE" }),
+};
+
 export const questionsApi = {
   /**
    * One page. `null` means the route is OFF: `AGENT_QUESTIONS_ORGS` does not
@@ -3819,7 +3886,15 @@ export interface NotificationRow {
   id: string;
   /** `agent_question`: an outside agent asks on a task (WS-55 EA-12c).
    *  `decision`: one person decides (WS-ALN ALN-2a). */
-  kind: "assigned" | "mention" | "comment" | "nudge" | "agent_question" | "decision";
+  kind:
+    | "assigned"
+    | "mention"
+    | "comment"
+    | "nudge"
+    | "agent_question"
+    | "decision"
+    // SW-18c: an agent's done waits for this member to review it.
+    | "agent_review";
   task_id: string;
   actor: string;
   excerpt?: string | null;

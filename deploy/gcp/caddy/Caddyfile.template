@@ -9,7 +9,11 @@
 #   app.{{BASE}}       the workbench, 127.0.0.1:3001
 #   api.{{BASE}}       the gateway, 127.0.0.1:8080
 #   operator.{{BASE}}  the operator console, 127.0.0.1:3002
-# No marketing site and no MCP edge on this box.
+#   mcp.{{BASE}}       the MCP edge for outside agents, 127.0.0.1:8091
+#   forms.{{BASE}}     the public forms, /f/<token> only, 127.0.0.1:8080
+# No marketing site on this box. The MCP edge is DARK (AROH-7b, task 4927):
+# its env file sets no AGENT_ACCESS_ENABLED, so every route answers 404. The
+# site is here so that Caddy gets the certificate of the host now.
 #
 # 🔴 The api host strips the same identity headers as production (WS-55
 # EA-10b, gate (a)). A request from the internet must not name a member or an
@@ -57,6 +61,59 @@ app.{{BASE}} {
 		file_server {
 			status 503
 		}
+	}
+}
+
+# --- Public forms (CRM-FORMS S5 B, task 4938) ---
+# As the forms host of deploy/hostinger/caddy/Caddyfile, line for line. Only
+# the three door forms reach the gateway, and each other request gets 404.
+# The site removes the cookie, Authorization and the identity headers
+# upstream, and Set-Cookie downstream. On aroh-prod the host is forms.aroh.si. Until its DNS record
+# exists, Caddy gets no certificate for it, and the other hosts still serve.
+# Fence: tests/unit/test_forms_host.py (section 4).
+forms.{{BASE}} {
+	{{TLS}}
+	# An allowlist on the RAW request target, never the cleaned path. Caddy
+	# matches `path` and `path_regexp` on a cleaned, decoded copy, but it sends
+	# the raw target upstream. So /x/../f/abc matched the old rule and reached
+	# /x/../f/abc on the gateway. {http.request.orig_uri} is the target as the
+	# client sent it, with its query. Three forms pass, and each other request
+	# gets 404: GET or HEAD /f/<token>, POST /f/<token>/submit, GET or HEAD
+	# /f/embed.js. <token> is the 43 characters of public_door.TOKEN_RE. The
+	# set has no "." and no "%", so a dot segment or an escape never passes.
+	# One line, so tests/unit/test_caddy_auth_gate.py hashes all of it.
+	@notform expression `!((({method} == "GET" || {method} == "HEAD") && {http.request.orig_uri}.matches("^/f/([A-Za-z0-9_-]{43}|embed[.]js)([?].*)?$")) || ({method} == "POST" && {http.request.orig_uri}.matches("^/f/[A-Za-z0-9_-]{43}/submit([?].*)?$")))`
+	respond @notform 404
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Real-IP {remote_host}
+		header_up -Cookie
+		header_up -Authorization
+		header_up -X-User-Email
+		header_up -X-User-Role
+		header_up -X-Actor-Via
+		header_up -X-Agent-Connection
+		header_up -X-Agent-Timestamp
+		header_up -X-Agent-Signature
+		header_down -Set-Cookie
+		lb_try_duration 30s
+		lb_try_interval 250ms
+	}
+}
+
+# --- The MCP edge for outside agents (AROH-7b, task 4927) ---
+# As the MCP host of deploy/hostinger/caddy/Caddyfile (WS-55 EA-10b).
+# 6MiB is 6291456 bytes, the edge's own cap of one upload_task_image call
+# (agent_edge.mcp.MAX_UPLOAD_BODY_BYTES). Every other call keeps the edge's
+# cap of 1 MiB.
+mcp.{{BASE}} {
+	{{TLS}}
+	request_body {
+		max_size 6MiB
+	}
+	reverse_proxy 127.0.0.1:8091 {
+		lb_try_duration 30s
+		lb_try_interval 250ms
 	}
 }
 

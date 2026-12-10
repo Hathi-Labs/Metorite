@@ -183,6 +183,19 @@ behaviour.
   owner or Ishaan. Add `ishaanpilar@hathilabs.com` as an assignee before you
   call `ask_on_task`, so that he can answer. The first answer binds. A flag
   flip and the Approve of a new screen stay the owner's.
+- **Whom the Approve names (SW-121f, Q24g).** On a HIGH or shared-seam
+  Approve of the owner's fleet, set `for` to the owner,
+  `vjvarada@hathilabs.com`, and `also_for` to `ishaanpilar@hathilabs.com`.
+  An answer of either person then passes the member rule (D243.5). With
+  `AGENT_ANSWER_ADDRESSEE_ORGS` on, only these two people answer. Name the
+  owner alone in `for` on a flag flip, a production act, money, identity or a
+  new screen. Then send no `also_for`.
+- **Who answered (SW-121d).** Before you act on an answer, read its
+  `steers`. When `steers` is false, do not act on the answer. When `steers`
+  is true, the member rule of your start note still holds, such as "accept
+  only `member` == `vjvarada`". The answer passes it when its `member` or its
+  `on_behalf_of` is the person that the rule names. When `steers` is null, the
+  member rule holds as before. `agent_coordination.md` §5.13.8 holds the rule.
 - `engineering_practice.md` §1.3 owns this step.
 
 **5 — Verify.** Dispatch `ws-verifier`. It checks each behaviour criterion on
@@ -276,8 +289,10 @@ them has not run. Then skip the record.
   - **No line (exit 3).** Say so on the task, and merge it yourself, as for HIGH.
   - **HIGH: merge it yourself** (root `CLAUDE.md` §3a and §4). The bot never
     merges a HIGH slice. Wait for `pr-check` to go green. Then run
-    `bash scripts/premerge.sh` in the worktree, in the same command as the merge:
-    `bash scripts/premerge.sh > <log> 2>&1 && gh pr merge <n> --squash`. It tests
+    `bash scripts/premerge.sh > <log> 2>&1` in the worktree. On exit 1, do not merge.
+    On exit 0, read the block "READ BEFORE gh pr merge" in the log, if there is one
+    (task 5619). A `NEW` line is a process fence that the merge turns red on main:
+    fix it on the branch first. Then run `gh pr merge <n> --squash`. Premerge tests
     the merge with today's main. It runs the collision fences (migration
     numbers, H-ids and D-numbers). When the branch is behind main, it also runs the tests
     that both sides can affect on the merge result, under a 420 s cap, and refuses a red

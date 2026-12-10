@@ -53,6 +53,16 @@ describe("checkDraft", () => {
     expect(() => checkDraft({ objects: [null, 4, { fields: [null] }], views: "x", actions: [3] })).not.toThrow();
   });
 
+  it("does not warn that a form of a logic action shows nothing (STU task 4848)", () => {
+    const logic = {
+      ...ok, actions: [...ok.actions, { id: "post", uses: "logic:ops_post_stock" }],
+      views: [...ok.views, { id: "move", block: "form", submit: "post", inputs: [{ key: "n", type: "text" }] }],
+    };
+    expect(only(logic, "warning")).not.toContain("$.views[1].object");
+    const plain = { ...logic, views: [...ok.views, { id: "move", block: "form", submit: "l" }] };
+    expect(only(plain, "warning")).toContain("$.views[1].object");
+  });
+
   it("errors on a missing id, name and purpose, and a wrong version", () => {
     expect(only({}, "error")).toEqual(expect.arrayContaining(["$.studio", "$.id", "$.name", "$.purpose"]));
     expect(only({ ...ok, id: "Bad Id" }, "error")).toEqual(["$.id"]);
@@ -116,6 +126,65 @@ describe("checkDraft", () => {
     const w = checkDraft(big).find((p) => p.severity === "warning" && p.path === "$");
     expect(w).toBeTruthy();
     expect(w!.message).toMatch(/new, smaller app/);
+  });
+});
+
+/**
+ * STU-D13d fence: the draft check takes the `recordPdf` block, and gives the five problems of
+ * `_check_record_pdf` in `studio_manifest.py` at the same paths.
+ */
+describe("checkDraft, the recordPdf block (D13d)", () => {
+  const pdf = (view: Record<string, unknown> = {}, actions = [{ id: "l", uses: "object:m.list" }, { id: "r", uses: "object:m.render" }]) => ({
+    ...ok,
+    objects: [{ name: "m", fields: [{ key: "t", type: "text" }, { key: "f", type: "file" }, { key: "fs", type: "file", many: true }] }],
+    actions,
+    views: [{ id: "doc", block: "recordPdf", object: "m", fields: ["f"], ...view }],
+  });
+
+  it("takes a sound recordPdf view", () => {
+    expect(checkDraft(pdf())).toEqual([]);
+  });
+
+  it("gives one error for each bad view, at the path of the server", () => {
+    expect(only(pdf({ object: undefined }), "error")).toEqual(["$.views[0].object"]);
+    expect(only(pdf({ fields: [] }), "error")).toEqual(["$.views[0].fields"]);
+    expect(only(pdf({ fields: ["t"] }), "error")).toEqual(["$.views[0].fields[0]"]);
+    expect(only(pdf({ fields: ["f", "fs"] }), "error")).toEqual(["$.views[0].fields"]);
+    expect(only(pdf({ fields: ["fs"] }), "error")).toEqual(["$.views[0].fields[0]"]);
+    expect(only(pdf({}, [{ id: "l", uses: "object:m.list" }]), "error")).toEqual(["$.views[0]"]);
+  });
+
+  it("gives no warning of a view with no object, because the error says it", () => {
+    expect(only(pdf({ object: undefined }), "warning")).toEqual([]);
+  });
+});
+
+/**
+ * STU-LOOK-2c fence: the card list keys. The draft check gives the problems of `_check_card` in
+ * `studio_manifest.py` at the same paths.
+ */
+describe("checkDraft, the card list (LOOK-2c)", () => {
+  const cards = (view: Record<string, unknown> = {}) => ({
+    ...ok,
+    objects: [{ name: "m", fields: [{ key: "t", type: "text" }, { key: "f", type: "file" }] }],
+    actions: [{ id: "l", uses: "object:m.list" }],
+    views: [{ id: "c", block: "table", object: "m", emphasis: "card", cover: "f", ...view }],
+  });
+
+  it("takes a table view with emphasis card and a file cover, and one with neither key", () => {
+    expect(checkDraft(cards())).toEqual([]);
+    expect(checkDraft(cards({ cover: undefined }))).toEqual([]);
+    expect(checkDraft(cards({ emphasis: undefined, cover: undefined }))).toEqual([]);
+  });
+
+  it("gives one error for each bad view, at the path of the server", () => {
+    expect(only(cards({ block: "board", cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
+    expect(only(cards({ emphasis: undefined }), "error")).toEqual(["$.views[0].cover"]);
+    expect(only(cards({ cover: "t" }), "error")).toEqual(["$.views[0].cover"]);
+    expect(only(cards({ cover: "nope" }), "error")).toEqual(["$.views[0].cover"]);
+    expect(only(cards({ object: undefined }), "error")).toEqual(["$.views[0].object"]);
+    expect(only(cards({ emphasis: "hero", cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
+    expect(only(cards({ emphasis: 1, cover: undefined }), "error")).toEqual(["$.views[0].emphasis"]);
   });
 });
 
@@ -258,5 +327,61 @@ describe("the core kind of a relation target (REL-R4c-3, the shared table)", () 
 
   it.each(TARGETS.core_kind_cases)("gives the answer of core_kind_of: $name", (c) => {
     expect(coreKindOf(c.to, c.objects)).toBe(c.kind);
+  });
+});
+
+/**
+ * D22b-1: the quick checks of a notes object, the twin of `studio_manifest._check_notes` and
+ * `_check_notes_actions`. Mutation: drop the `checkNotes` call, and each refusal case turns red.
+ */
+describe("a notes object (D22b-1)", () => {
+  const notes = () => ({
+    studio: 1, id: "desk", name: "Desk", purpose: "p",
+    objects: [
+      { name: "ticket", fields: [{ key: "title", type: "text" }] },
+      {
+        name: "comment", notes_of: "ticket", append_only: true as boolean,
+        fields: [
+          { key: "on", type: "relation", to: "ticket", hot: true, required: true } as Record<string, unknown>,
+          { key: "body", type: "longText", required: true },
+          { key: "author", type: "person", hot: true, fill: "author" },
+          { key: "at", type: "datetime", hot: true, fill: "created" },
+        ],
+      } as Record<string, unknown>,
+    ],
+    actions: [
+      { id: "lt", uses: "object:ticket.list" }, { id: "lc", uses: "object:comment.list" },
+      { id: "post", uses: "object:comment.create" },
+    ] as Record<string, unknown>[],
+  });
+  const errs = (m: unknown) => only(m, "error");
+
+  it("takes the one shape", () => {
+    expect(errs(notes())).toEqual([]);
+  });
+
+  it.each([
+    ["names no object", (m: ReturnType<typeof notes>) => { m.objects[1].notes_of = "visit"; }, "$.objects[1].notes_of"],
+    ["names itself", (m: ReturnType<typeof notes>) => { m.objects[1].notes_of = "comment"; }, "$.objects[1].notes_of"],
+    ["has access", (m: ReturnType<typeof notes>) => { m.objects[1].access = [{ role: "r", read: "all" }]; }, "$.objects[1].notes_of"],
+    ["has a parent with access", (m: ReturnType<typeof notes>) => { (m.objects[0] as Record<string, unknown>).access = [{ role: "r", read: "all" }]; }, "$.objects[1].notes_of"],
+    ["is not append-only", (m: ReturnType<typeof notes>) => { m.objects[1].append_only = false; }, "$.objects[1].append_only"],
+    ["has rules", (m: ReturnType<typeof notes>) => { m.objects[1].rules = [{ name: "u", kind: "unique", keys: ["body"] }]; }, "$.objects[1].rules"],
+    ["has a fifth field", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as unknown[]).push({ key: "mood", type: "text" }); }, "$.objects[1].fields"],
+    ["has an author with no fill", (m: ReturnType<typeof notes>) => { delete (m.objects[1].fields as Record<string, unknown>[])[2].fill; }, "$.objects[1].fields"],
+    ["has an on to another object", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[0].to = "comment"; }, "$.objects[1].fields"],
+    ["has a fill outside a notes object", (m: ReturnType<typeof notes>) => { (m.objects[0].fields as unknown[]).push({ key: "by", type: "person", fill: "author" }); }, "$.objects[0].fields[1].fill"],
+    ["has an update action", (m: ReturnType<typeof notes>) => { m.actions.push({ id: "e", uses: "object:comment.update" }); }, "$.actions[3].uses"],
+    ["has a delete action", (m: ReturnType<typeof notes>) => { m.actions.push({ id: "d", uses: "object:comment.delete" }); }, "$.actions[3].uses"],
+    ["has an author that is required", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[2].required = true; }, "$.objects[1].fields[2].required"],
+    ["has an author that is a list", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[2].many = true; }, "$.objects[1].fields[2].many"],
+    ["has a fill on the body", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[1].fill = "author"; }, "$.objects[1].fields[1].fill"],
+    ["has a fill on on", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[0].fill = "created"; }, "$.objects[1].fields[0].fill"],
+    ["has a fill of the other type", (m: ReturnType<typeof notes>) => { (m.objects[1].fields as Record<string, unknown>[])[3].fill = "author"; }, "$.objects[1].fields[3].fill"],
+    ["has a set of a filled field", (m: ReturnType<typeof notes>) => { m.actions.push({ id: "p2", uses: "object:comment.create", set: { at: "x" } }); }, "$.actions[3].set.at"],
+  ])("refuses a notes object that %s", (_name, change, path) => {
+    const m = notes();
+    change(m);
+    expect(errs(m)).toContain(path);
   });
 });

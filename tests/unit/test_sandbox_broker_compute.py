@@ -17,6 +17,7 @@ The first half drives the broker with a fake Docker. The last test carries the
 from __future__ import annotations
 
 import io
+import re
 import tarfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -249,7 +250,7 @@ async def test_the_compute_argv_is_closed(
     assert flag_values(argv, "--memory-swap") == ["1g"]
     assert flag_values(argv, "--pids-limit") == ["64"]
     tmpfs = flag_values(argv, "--tmpfs")
-    assert "/workspace:rw,nosuid,size=64m,uid=1000,gid=1000,mode=0700" in tmpfs
+    assert "/workspace:rw,nosuid,size=192m,uid=1000,gid=1000,mode=0700" in tmpfs
     assert any(t.startswith("/tmp:rw,nosuid,nodev,size=") for t in tmpfs)
     env = dict(e.split("=", 1) for e in flag_values(argv, "--env"))
     assert env["MPLBACKEND"] == "Agg"
@@ -316,17 +317,66 @@ async def test_a_bad_input_name_is_refused_before_docker(
     assert docker.calls == []
 
 
+def test_the_input_cap_is_128_mib_and_the_workspace_holds_it() -> None:
+    """Task 5399: twice the 64 MiB bound of the tool, the owner table of task 5428."""
+    assert sb.COMPUTE_MAX_INPUT_BYTES == 128 * 1024 * 1024
+    size = re.search(r"size=(\d+)m", sb.COMPUTE_WORKSPACE_TMPFS)
+    assert size and int(size.group(1)) * 1024 * 1024 > sb.COMPUTE_MAX_INPUT_BYTES + (
+        sb.COMPUTE_MAX_TOTAL_BYTES)
+    # The fixed limits of the container do not change (1 CPU, 1 GB, 64 pids).
+    assert (sb.COMPUTE_CPUS, sb.COMPUTE_MEMORY, sb.COMPUTE_PIDS) == ("1", "1g", 64)
+
+
+def test_the_tar_takes_128_mib_and_refuses_one_byte_more() -> None:
+    cap = 128 * 1024 * 1024  # the value, not the name: the test pins both
+    code = b"pass\n"
+    raw = bytes(cap - len(code))  # zeros: cheap to make
+    tar = sb.build_compute_tar({"main.py": code, "inputs/tr_0123abcd.txt": raw})
+    assert len(tar) > cap
+    del tar
+    with pytest.raises(sb.SandboxRefused, match="too large"):
+        sb.build_compute_tar({"main.py": code, "inputs/tr_0123abcd.txt": raw + b"x"})
+
+
+async def test_an_input_over_the_old_8_mib_cap_runs(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5399 review: 16 MiB was refused by the 8 MiB cap before."""
+    big = b"1,2\n" * (4 * 1024 * 1024)
+    with bound_run(ORG):
+        result = await broker.run_compute(
+            {"main.py": MAIN, "inputs/tr_0123abcd.txt": big}, timeout_s=5)
+    assert result.exit_code == 0
+    (stdin,) = docker.stdins
+    with tarfile.open(fileobj=io.BytesIO(stdin or b"")) as tar:
+        member = tar.extractfile("inputs/tr_0123abcd.txt")
+        assert member is not None and member.read() == big
+
+
+async def test_an_input_over_128_mib_is_refused_before_docker(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    files = {"main.py": MAIN, "inputs/tr_0123abcd.txt": bytes(sb.COMPUTE_MAX_INPUT_BYTES)}
+    with bound_run(ORG), pytest.raises(sb.SandboxRefused, match="too large"):
+        await broker.run_compute(files, timeout_s=5)
+    assert docker.calls == [] and broker._compute_live == {}
+
+
 def test_the_output_tar_keeps_only_flat_valid_regular_files() -> None:
     raw = tar_of({
         "ok.csv": b"1", "chart.png": b"\x89PNG", "d.json": b"{}", "n.txt": b"t",
+        "book.xlsx": b"PK\x03\x04", "sub/nested.xlsx": b"x",
         "evil.sh": b"x", "noext": b"x", "a.PY": b"x",
         "link.csv": ("sym", "/etc/passwd"), "hard.txt": ("hard", "ok.csv"),
         "sub/nested.csv": b"x", "../up.csv": b"x", "/abs.csv": b"x",
         "dots..csv": b"x", ".hidden.csv": b"x",
     })
+    # SBX-CX2: an xlsx file in out/ is kept. One outside out/ (a nested name) is still lost.
     assert sb.parse_compute_tar(raw) == {
         "ok.csv": b"1", "chart.png": b"\x89PNG", "d.json": b"{}", "n.txt": b"t",
+        "book.xlsx": b"PK\x03\x04",
     }
+    assert sb.parse_compute_tar(tar_of({"BOOK2.XLSX": b"PK"})) == {"BOOK2.XLSX": b"PK"}
 
 
 def test_the_output_tar_caps_the_count_and_the_sizes() -> None:
@@ -363,6 +413,156 @@ async def test_a_truncated_output_stream_gives_no_file(
     with bound_run(ORG):
         result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
     assert result.files == {}
+
+
+# ── task 5376: the stdout reaches the model scrubbed ────────────────────────
+
+
+async def test_the_stdout_of_a_compute_run_holds_no_secret_path_or_host(
+    broker: sb.SandboxBroker, docker: ComputeDocker, env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 5376. The stdout goes to the chat model, so it gets the one model
+    scrub, as the stderr does. A fail before the fix: the stdout was raw."""
+    from pathlib import PurePosixPath
+
+    monkeypatch.setattr(sb.Path, "home", classmethod(lambda cls: PurePosixPath("/home/acb")))
+    env["settings"].sandbox_docker_host = "ssh://sandbox@10.20.30.40:2222"
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+    docker.python_result = sb.CollectResult(
+        0,
+        (f"total 42\nkey {token}\nAuthorization: Bearer abcdef0123456789abcd\n"
+         "open /home/acb/.ssh/sandbox_key\nhost 10.20.30.40\n").encode(),
+        b"", False, False,
+    )
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    for leak in (token, "abcdef0123456789abcd", "/home/acb", "10.20.30.40"):
+        assert leak not in result.stdout, f"{leak!r} reached the model: {result.stdout}"
+    assert "total 42" in result.stdout, "the member's own output stays readable"
+    assert "(secret)" in result.stdout and "(host path)/.ssh/sandbox_key" in result.stdout
+    assert "(sandbox box)" in result.stdout
+
+
+async def test_a_cut_stdout_keeps_no_part_of_the_token_at_its_edge(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5376. The cap cuts the stdout inside a token. The kept prefix is
+    too short for its shape, so the scrub alone misses it. The broker drops
+    the token-like run at the cut. A fail before the fix: the prefix stayed."""
+    prefix = b"ghp_AbCdEfGh"  # the shape needs 20 characters after "ghp_"
+    pad = b"row ok\n" * ((sb.COMPUTE_STREAM_CAP - len(prefix)) // 7)
+    pad += b" " * (sb.COMPUTE_STREAM_CAP - len(prefix) - len(pad))
+    head = pad + prefix
+    assert len(head) == sb.COMPUTE_STREAM_CAP
+    docker.python_result = sb.CollectResult(0, head, b"", False, True, stdout_truncated=True)
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    assert "ghp_" not in result.stdout and "AbCdEfGh" not in result.stdout
+    assert result.stdout.startswith("row ok\n")
+
+
+@pytest.mark.parametrize(
+    ("rc", "timed_out"), [(137, False), (139, False), (134, False), (None, True)],
+)
+async def test_a_killed_run_keeps_no_part_of_the_token_at_its_edge(
+    broker: sb.SandboxBroker, docker: ComputeDocker, rc: int | None, timed_out: bool,
+) -> None:
+    """Task 5376 review P2. A kill (rc 137) or a timeout can stop the stdout
+    inside a token, with no cap cut. The broker drops the token-like run at
+    the edge. A fail before the fix: the short prefix reached the model."""
+    docker.python_result = sb.CollectResult(
+        rc, b"row ok\nkey ghp_AbCdEfGh", b"", timed_out, False,
+    )
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    assert "ghp_" not in result.stdout and "AbCdEfGh" not in result.stdout
+    assert result.stdout == "row ok\nkey "
+
+
+async def test_a_killed_run_keeps_no_part_of_the_token_at_the_stderr_edge(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5376 review round 3. A kill (rc 137) can stop the stderr inside
+    a token, with no cap cut. collect scrubs the stderr, but the short prefix
+    matches no shape. So the broker drops the token-like run at the edge."""
+    docker.python_result = sb.CollectResult(
+        137, b"", b"Traceback\nkey ghp_AbCdEfGh", False, False,
+    )
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    assert "ghp_" not in result.stderr and "AbCdEfGh" not in result.stderr
+    assert result.stderr == "Traceback\nkey "
+
+
+async def test_a_stdout_at_the_cap_keeps_its_last_token_when_only_stderr_was_cut(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5376 review P3. The cut flag is per stream. A stdout of exactly
+    the cap that the cap did not cut keeps its last word, when only the
+    stderr was cut."""
+    tail = b"forty_two"
+    body = b" " * (sb.COMPUTE_STREAM_CAP - len(tail)) + tail
+    docker.python_result = sb.CollectResult(
+        0, body, b"err", False, True, stdout_truncated=False, stderr_truncated=True,
+    )
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    assert result.stdout[-40:].endswith("forty_two")
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+async def test_an_uncut_stdout_keeps_its_last_token(
+    broker: sb.SandboxBroker, docker: ComputeDocker, rc: int,
+) -> None:
+    """Task 5376. Only a cut stream drops its edge. A normal exit, with rc 0
+    or rc 1, keeps the last word of the stdout and of the stderr."""
+    docker.python_result = sb.CollectResult(
+        rc, b"answer forty_two", b"boom forty_two", False, False,
+    )
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    assert result.stdout == "answer forty_two"
+    assert result.stderr == "boom forty_two"
+
+
+# ── task 5381: a PEM body and a password pair ───────────────────────────────
+
+_PEM_BODY = (
+    "MIIEowIBAAKCAQEA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6\n"
+    "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWx==\n"
+)
+
+
+def test_the_model_scrub_takes_a_pem_block_and_a_password_pair(env: dict[str, Any]) -> None:
+    """Task 5381. ``scrub_for_model`` reads the one list, so a whole PEM
+    private key and a ``password=`` pair go. The rest of the text stays.
+    A fail before the fix: the body lines and ``hunter2`` stayed."""
+    text = (
+        "step 1 ok\n-----BEGIN OPENSSH PRIVATE KEY-----\n" + _PEM_BODY
+        + "-----END OPENSSH PRIVATE KEY-----\nconnect password=hunter2 user=ana\n"
+        "password: required\n"
+    )
+    out = sb.scrub_for_model(text)
+    assert out == (
+        "step 1 ok\n(secret)\nconnect password=(secret) user=ana\npassword: required\n"
+    )
+
+
+async def test_a_cut_pem_body_keeps_no_line(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    """Task 5381. The cap cuts the stdout inside a PEM body, so no END line
+    follows. The edge drop of task 5376 takes only the last run. The PEM row
+    takes the body lines above it. A fail before the fix: they stayed."""
+    body = _PEM_BODY.encode()
+    head = b"row ok\n-----BEGIN RSA PRIVATE KEY-----\n" + body * 3 + body[:30]
+    docker.python_result = sb.CollectResult(0, head, b"", False, True, stdout_truncated=True)
+    with bound_run(ORG):
+        result = await broker.run_compute({"main.py": MAIN}, timeout_s=5)
+    for line in _PEM_BODY.splitlines():
+        assert line[:16] not in result.stdout, result.stdout
+    assert result.stdout.startswith("row ok\n(secret)")
 
 
 # ── the run: exit, timeout, cleanup ──────────────────────────────────────────
@@ -785,6 +985,29 @@ async def test_the_reaper_stops_a_compute_container_past_the_longest_run(
     assert await broker.reap_once() == 1
     gate.set()
     with pytest.raises(sb.SandboxRefused):  # the next step sees the drop
+        await task
+
+
+def test_the_stale_window_holds_the_longest_working_run() -> None:
+    """Task 5399 review: 30 s put, 60 s script, 15 s grace and 30 s collect."""
+    longest = (sb._SMALL_TIMEOUT_SECONDS + sb.COMPUTE_MAX_TIMEOUT_S + sb._HOST_GRACE_SECONDS
+               + sb._SMALL_TIMEOUT_SECONDS)
+    assert longest == 135
+    assert sb.COMPUTE_STALE_AFTER_S == 150 > longest
+
+
+async def test_the_reaper_keeps_a_run_inside_the_window_and_takes_it_after(
+    broker: sb.SandboxBroker, docker: ComputeDocker,
+) -> None:
+    now = [0.0]
+    broker._clock = lambda: now[0]
+    task, gate = await _hold(broker, docker, ORG, "t-1")
+    now[0] = 140.0  # a slow put and a slow collect: still a working run
+    assert await broker.reap_once() == 0
+    now[0] = sb.COMPUTE_STALE_AFTER_S + 1
+    assert await broker.reap_once() == 1
+    gate.set()
+    with pytest.raises(sb.SandboxRefused):
         await task
 
 

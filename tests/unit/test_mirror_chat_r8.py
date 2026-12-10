@@ -18,6 +18,8 @@ test reaches a network.
 | MR9 | ``test_mr9_a_1_mib_value_never_reaches_the_model_whole``, ``test_mr9_postgres_cuts_each_value_before_python``, ``test_mr9_non_ascii_pages_are_never_empty_and_page_to_the_end`` |
 | MR10 | ``test_mr10_pages_over_equal_times_give_each_record_once`` |
 | MR11 | ``test_mr11_a_count_is_exact_with_the_largest_groups_and_the_rest``, ``test_mr11_a_timeout_gives_the_narrow_text`` |
+| CAPS-4 sum | ``test_caps4_a_sum_is_exact_and_server_side`` |
+| CAPS-4 currency | ``test_caps4_a_sum_of_two_currencies_groups_by_currency`` |
 | MR13 | ``test_mr13_org_b_sees_no_row_field_or_count_of_org_a`` |
 | MR18 | ``test_mr18_the_seed_answers_the_demo_question`` (the data half; the dev_up run is manual) |
 
@@ -261,7 +263,7 @@ async def test_mr4_a_row_to_reconnect_gives_the_reconnect_text(mr, app_engine) -
     await _set_status(mr, mr.org_a, "needs_reconnect")
     answer = await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, source="salesforce",
                          object="Opportunity")
-    assert answer == mirror_tools.RECONNECT_TEXT
+    assert answer == mirror_tools.next_step_text("needs_reconnect")
 
 
 # ── MR5 ─────────────────────────────────────────────────────────────────────
@@ -543,6 +545,100 @@ async def test_mr11_a_timeout_gives_the_narrow_text(mr, app_engine, monkeypatch)
             c.execute(text("ROLLBACK"))
     assert answer == mirror_tools.TOO_SLOW_TEXT
     assert "Narrow the filter" in answer
+
+
+# ── CAPS-4: the sum of one number field ─────────────────────────────────────
+
+
+async def test_caps4_a_sum_is_exact_and_server_side(mr, app_engine, monkeypatch) -> None:
+    """CAPS-4 (task 5431): ``sum_field`` adds one number field in Postgres,
+    over all matching records and in each group. A value that is not a plain
+    number is left out, and ``summed`` says how many values the sum added.
+
+    Mutations: drop the ``SUM_SHAPE`` test of ``_SUM_PART``, and the value
+    ``1e999999`` overflows ``numeric``, so the call fails. Drop
+    ``check_sum_field``, and a text field sums with no refusal."""
+    from gateway.crm_sync import salesforce_mirror_read as reader
+    from orchestrator import mirror_tools
+
+    _assert_non_priv(app_engine)
+    await _seed(mr, mr.org_a)
+    # The seed: 12 Opportunity records, Amount 150,000 + 25,000 * i.
+    whole = sum(150000 + 25000 * i for i in range(12))
+    args = {"source": "salesforce", "object": "Opportunity", "sum_field": "Amount"}
+    body = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, **args))
+    assert (body["count"], body["sum_field"], body["summed"]) == (12, "Amount", 12)
+    assert body["sum"] == str(whole)
+    # No currency code field: the answer says that the amounts add as numbers.
+    assert body["sum_note"] == mirror_tools.NO_CURRENCY_NOTE
+    monkeypatch.setattr(reader, "MAX_GROUPS", 2)
+    grouped = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL,
+                                group_by="StageName", **args))
+    shown = sum(int(g["sum"]) for g in grouped["groups"])
+    assert len(grouped["groups"]) == 2 and grouped["rest"] == 6
+    assert int(grouped["rest_sum"]) == whole - shown
+    # A value that is not a plain number is left out of the sum.
+    _q(mr, "UPDATE crm_module_records SET fields = jsonb_set(fields, '{Amount}', "
+           "to_jsonb('1e999999'::text)) WHERE organization_id = CAST(:o AS uuid) "
+           "AND ext_source = 'salesforce' AND fields ->> 'Amount' = '150000'", o=mr.org_a)
+    body = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, **args))
+    assert (body["count"], body["summed"], body["sum"]) == (12, 11, str(whole - 150000))
+    # A text field, and a key that is no field, are refused with the fixed text.
+    for bad in ("Name", "Amount') OR 1=1 --"):
+        assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, source="salesforce",
+                           object="Opportunity", sum_field=bad) == mirror_tools.BAD_ARGUMENT_TEXT
+    # Org B gets its own sum, and never the sum of org A. Org B changes a
+    # different value, so the two sums differ.
+    await _seed(mr, mr.org_b)
+    _q(mr, "UPDATE crm_module_records SET fields = jsonb_set(fields, '{Amount}', "
+           "to_jsonb('7'::text)) WHERE organization_id = CAST(:o AS uuid) "
+           "AND ext_source = 'salesforce' AND fields ->> 'Amount' = '150000'", o=mr.org_b)
+    b = _body(await _tool(mr, mr.org_b, mirror_tools.COUNT_TOOL, **args))
+    assert (b["count"], b["summed"], b["sum"]) == (12, 12, str(whole - 150000 + 7))
+    assert b["sum"] != body["sum"]
+
+
+async def test_caps4_a_sum_of_two_currencies_groups_by_currency(mr, app_engine) -> None:
+    """CAPS-4 fix round 1: on an object with ``CurrencyIsoCode``, a plain sum
+    of a currency field is refused, and a sum grouped by that field gives a
+    sum for each currency. A percent field is never added.
+
+    Mutation: let ``check_sum_field`` skip the currency check, and the plain
+    sum adds INR and USD into one number. Let ``count_answer`` keep ``sum``
+    for ``BY_CURRENCY`` (and the reader keep it), and the mixed total shows."""
+    from orchestrator import mirror_tools
+
+    _assert_non_priv(app_engine)
+    await _seed(mr, mr.org_a)
+    _q(mr, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source) "
+           "VALUES (CAST(:o AS uuid), 'module:SF_Opportunity', 'CurrencyIsoCode', "
+           "'Currency', 'picklist', 'salesforce'), (CAST(:o AS uuid), "
+           "'module:SF_Opportunity', 'Probability', 'Probability', 'percent', 'salesforce')",
+       o=mr.org_a)
+    # The first 4 records are in USD, the other 8 in INR.
+    _q(mr, "UPDATE crm_module_records SET fields = jsonb_set(fields, '{CurrencyIsoCode}', "
+           "to_jsonb(CASE WHEN (fields ->> 'Amount')::numeric < 250000 THEN 'USD' "
+           "ELSE 'INR' END)) WHERE organization_id = CAST(:o AS uuid) "
+           "AND module = 'SF_Opportunity'", o=mr.org_a)
+    args = {"source": "salesforce", "object": "Opportunity", "sum_field": "Amount"}
+    assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL,
+                       **args) == mirror_tools.MIXED_CURRENCY_TEXT
+    assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, group_by="StageName",
+                       **args) == mirror_tools.MIXED_CURRENCY_TEXT
+    body = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL,
+                             group_by="CurrencyIsoCode", **args))
+    sums = {g["value"]: (g["count"], g["sum"]) for g in body["groups"]}
+    usd = sum(150000 + 25000 * i for i in range(4))
+    inr = sum(150000 + 25000 * i for i in range(4, 12))
+    assert sums == {"USD": (4, str(usd)), "INR": (8, str(inr))}
+    assert body["sum_note"] == mirror_tools.BY_CURRENCY_NOTE
+    # Fix round 2: no whole sum and no rest_sum, each of which adds INR and USD.
+    assert "sum" not in body and "rest_sum" not in body
+    assert str(usd + inr) not in await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL,
+                                             group_by="CurrencyIsoCode", **args)
+    assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, source="salesforce",
+                       object="Opportunity",
+                       sum_field="Probability") == mirror_tools.SUM_PERCENT_TEXT
 
 
 # ── MR13 ────────────────────────────────────────────────────────────────────

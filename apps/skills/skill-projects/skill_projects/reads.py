@@ -269,7 +269,8 @@ def tree_level(is_folder: bool, generation: int) -> str:
 async def project_summary(project_id: str = "") -> str:
     """How a space, folder or project is doing: task totals by status category,
     what is overdue, and one line per child. Pass a project_id from
-    projects_tree, or leave it empty for the whole portfolio. Every number is
+    projects_tree, or leave it empty for the whole portfolio. The portfolio
+    also names the projects that need attention, and why. Every number is
     a server aggregate over the subtree the member can see."""
     if project_id:
         pid = uuid_of(project_id, "project_id")
@@ -321,7 +322,54 @@ async def project_summary(project_id: str = "") -> str:
             head += f" · tasks {child.get('tasks', 0)} · overdue {child.get('overdue', 0)}"
             out.append(head)
             out.append(ident)
+    if not project_id:
+        out.extend(_needs_attention(payload))
     return "\n".join(out)
+
+
+#: The health words of a latest update that put a project on the list.
+_ATTENTION_HEALTHS = ("at_risk", "off_track")
+
+
+def _needs_attention(payload: dict[str, Any]) -> list[str]:
+    """AH-2 (task 5129): the projects of the portfolio that need attention,
+    and why. The rule of the Projects Home (``navigation_shell.md`` §4.6.7):
+    overdue tasks, or a latest update at risk or off track. Every fact comes
+    from ``project_rows`` of ``GET /projects/summary``. It computes no score.
+    An old gateway sends no rows, and the tool then says nothing here."""
+    rows = payload.get("project_rows")
+    if not isinstance(rows, list):
+        return []
+    from skill_projects.inbox import UPDATE_HEALTHS  # inbox imports this module
+
+    spaces = {str(c.get("id")): c.get("name") for c in payload.get("children") or []}
+    flagged: list[str] = []
+    for row in rows:
+        reasons: list[str] = []
+        if int(row.get("overdue") or 0) > 0:
+            reasons.append(f"{row['overdue']} overdue tasks")
+        latest = row.get("latest_update")
+        health = str(latest.get("health")) if isinstance(latest, dict) else ""
+        if health in _ATTENTION_HEALTHS:
+            reasons.append(f"latest update {UPDATE_HEALTHS.get(health, health)}")
+        if not reasons:
+            continue
+        line = f"- {data(row.get('name'))}"
+        space = spaces.get(str(row.get("space_id")))
+        if space:
+            line += f" · space {data(space)}"
+        if row.get("lead"):
+            line += f" · lead {data(row['lead'])}"
+        flagged.append(line + " · why: " + ", ".join(reasons))
+        flagged.append(f"  full_id: {row.get('id')}")
+    # The rows hold only the projects the member can open, and a subproject
+    # under a hidden parent is in none. So the words say "listed".
+    if not flagged:
+        return [f"Projects that need attention: none among the {len(rows)} projects listed."]
+    return [
+        f"Projects that need attention ({len(flagged) // 2} of the {len(rows)} projects listed):",
+        *flagged,
+    ]
 
 
 # ── Finding and listing tasks ────────────────────────────────────────────────
@@ -2392,6 +2440,14 @@ def _attention_lines(row: dict[str, Any]) -> list[str]:
         why = "did not read the answer" if row.get("reason") == "answer_unread" else "sent nothing"
         facts.append(f"{data(row.get('client_name') or 'the agent')} {why} "
                      f"{_hours_ago(row.get('age_hours'))}")
+        if row.get("reason") == "quiet_blocking":
+            # EOS-5. An early quiet run that blocks open work. It has no
+            # recovery record yet, so the server offers Close the run only.
+            n = row.get("blocks_open")
+            what = ("1 open task" if n == 1
+                    else f"{n if isinstance(n, int) else 'some'} open tasks")
+            facts.append(f"it blocks {what},"
+                         " and no recovery record exists yet")
     elif kind == "dangling":
         facts.append(f"the task is {row.get('reason') or 'closed'}, and the run is "
                      f"{row.get('run_status')}, quiet {_hours_ago(row.get('age_hours'))}")
@@ -2482,12 +2538,28 @@ QUESTIONS_PROJECT_404 = (
     "Questions for me are not on for this organization yet."
 )
 
-#: Why a question is on the list, in the member's words.
+#: Why a question is on the list, in the member's words. SW-121e: ``stand_in``
+#: names the addressee, for whom the member answers (:func:`_why_text`).
 QUESTION_WHY = {
     "created": "you created the task",
     "assigned": "you are an assignee",
     "my_agent": "your own agent asked",
+    "stand_in": "you answer for {name}",
 }
+
+#: SW-121e. The name of an addressee that the directory does not hold.
+QUESTION_NO_NAME = "a member"
+
+
+def _why_text(row: dict[str, Any]) -> str:
+    """The reason of one row of ``agent_questions``. A stand-in reads the name
+    of the addressee, which the wire sends as ``addressee.name``."""
+    why = str(row.get("why"))
+    if why == "stand_in":
+        named = row.get("addressee") if isinstance(row.get("addressee"), dict) else {}
+        name = data(named.get("name")) if named.get("name") else QUESTION_NO_NAME
+        return QUESTION_WHY["stand_in"].format(name=name)
+    return QUESTION_WHY.get(why, why)
 
 
 def _path_text(path: Any) -> str:
@@ -2512,7 +2584,7 @@ def _question_lines(row: dict[str, Any]) -> list[str]:
     if row.get("project_path"):
         facts.append(f"in {_path_text(row['project_path'])}")
     if row.get("why"):
-        facts.append(QUESTION_WHY.get(str(row["why"]), str(row["why"])))
+        facts.append(_why_text(row))
     out = [
         f"- {_number({'task_number': row.get('task_number')})} "
         f"{data(row.get('task_title'))} · " + " · ".join(facts)

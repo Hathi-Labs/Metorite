@@ -17,7 +17,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { isKnownIcon } from "@/lib/icons";
 import { LIVE_PANES } from "@/lib/nav";
@@ -156,12 +156,25 @@ describe("the rule", () => {
 });
 
 describe("every tab goes somewhere", () => {
+  // A bar that shows its tabs only behind a build flag gives none with the flag off. So the list is read
+  // with those flags on: the Studio IDE needs the one IDE and the three shell flags (STU-CF-R2). The
+  // stubs end before the tests run, so no other block sees them.
+  const ON = ["NEXT_PUBLIC_STUDIO_ONE_IDE", "NEXT_PUBLIC_SHELL_CHAT", "NEXT_PUBLIC_SHELL_BAR", "NEXT_PUBLIC_SHELL_NAV"];
+  for (const flag of ON) vi.stubEnv(flag, "1");
   const all: Array<[string, PhoneTab]> = [];
-  for (const r of PHONE_BARS) {
-    if (!("tabs" in r.entry)) continue;
-    const lists = r.app === "Projects" ? [projectsBarTabs(false), projectsBarTabs(true)] : [typeof r.entry.tabs === "function" ? r.entry.tabs() : r.entry.tabs];
-    for (const l of lists) for (const t of l) all.push([r.app, t]);
+  try {
+    for (const r of PHONE_BARS) {
+      if (!("tabs" in r.entry)) continue;
+      const lists = r.app === "Projects" ? [projectsBarTabs(false), projectsBarTabs(true)] : [typeof r.entry.tabs === "function" ? r.entry.tabs() : r.entry.tabs];
+      for (const l of lists) for (const t of l) all.push([r.app, t]);
+    }
+  } finally {
+    vi.unstubAllEnvs();
   }
+
+  it("reads the tabs of a bar behind a build flag", () => {
+    expect(all.filter(([app]) => app === "Studio IDE").map(([, t]) => t.event)).toEqual(["studio-ide-app", "studio-ide-files"]);
+  });
 
   it("each `event` appears quoted in a file under src/app that listens on cc-mobile-nav", () => {
     for (const [app, t] of all) {

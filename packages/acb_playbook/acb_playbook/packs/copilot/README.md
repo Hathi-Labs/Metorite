@@ -1,6 +1,6 @@
 # Copilot pack
 
-kit_version: 2
+kit_version: 4
 
 This pack connects GitHub Copilot to Metorite. It holds no second copy of the rules.
 

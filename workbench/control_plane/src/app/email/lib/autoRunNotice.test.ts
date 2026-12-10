@@ -66,6 +66,11 @@ describe("who sees the notice", () => {
     expect(await loadAutoRunNotice(api, GMAIL, [])).toBe(2);
   });
 
+  it("task 5636: the server reads a missing Gmail row as ON (EMAIL_DEFAULT_RULES_ORGS), so it hides", async () => {
+    const { api } = fake({ auto_run: true, auto_run_chosen: false }, TWO_ON);
+    expect(await loadAutoRunNotice(api, GMAIL, [])).toBeNull();
+  });
+
   it("makes no write while it decides", async () => {
     const { api, calls } = fake(NO_CHOICE, TWO_ON);
     await loadAutoRunNotice(api, GMAIL, []);

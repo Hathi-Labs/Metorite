@@ -16,19 +16,28 @@
  *  • Streaming caret at the end of the last line while the response is in-flight
  */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Options as MarkdownOptions } from "react-markdown";
 import type { McpStamp } from "@/lib/chatStore";
 import remarkTextOnly from "@/lib/remarkTextOnly";
+import {
+  IMAGE_CLASS,
+  INLINE_CODE_CLASS,
+  LINK_CLASS,
+  MARKDOWN_COMPONENTS,
+  OutsideLink,
+  nodeText,
+} from "@/components/markdownComponents";
 import ChatEntityPill from "@/components/ChatEntityPill";
 import ChatTaskRef, { TaskWordRef } from "@/components/ChatTaskRef";
 import { FencedName } from "@/components/FencedText";
 import { ControlLink } from "@/components/ControlLink";
 import MarkdownImage from "@/components/MarkdownImage";
 import Badge from "@/components/ui/Badge";
+import Icon from "@/components/Icon";
 import { useOverflowTip } from "@/components/ui/OverflowTip";
 import Button from "@/components/ui/Button";
 import {
@@ -41,7 +50,7 @@ import {
 import { stripDsmlMarkup } from "@/lib/dsmlMarkup";
 import rehypeStreamCaret from "@/lib/streamCaret";
 import EntityPill, { isInAppPath } from "@/components/ui/EntityPill";
-import { announceInAppLink, externalHost } from "@/lib/inAppLink";
+import { announceInAppLink } from "@/lib/inAppLink";
 import { workspaceFileOfHref } from "@/lib/artifactKind";
 import ArtifactFileLink from "@/components/ArtifactLink";
 import { chipForHref, type LinkChipIndex } from "@/lib/linkChips";
@@ -68,8 +77,10 @@ import remarkEntityPills, {
 } from "@/lib/remarkEntityPills";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { CODE_THEME } from "@/lib/codeTheme";
-import Icon from "@/components/Icon";
 import ThinkingContainer from "@/components/ThinkingContainer";
+import CodingTrail from "@/components/studio/CodingTrail";
+import { codingSegments, type TrailInsert } from "@/lib/studio/codingTrail";
+import { CodingTrailContext } from "@/lib/studio/codingTrailContext";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -115,6 +126,8 @@ interface MarkdownMessageProps {
   firstLine?: boolean;
   /** CS-3b: the fixed words of the server's phase (see `ChatMessage.phaseWord`). */
   phaseWord?: string;
+  /** SBX-21c: a quiet step runs (see `ChatMessage.quietStep`). */
+  quietStep?: boolean;
   /** Sequential reasoning blocks — each its own timeline entry. */
   reasoningBlocks?: string[];
   /** Real assistant-message segments (Phase 3b, message-id-native). When
@@ -149,6 +162,35 @@ interface MarkdownMessageProps {
   /** A read's receipt for its step in the trail (`ThinkingContainer`,
    *  spec `projects_ai_chat.md` §24 rule 2). `MessageBubble` supplies it. */
   evidenceFor?: (event: ToolEvent) => React.ReactNode | null;
+  /** STU-CHAT: the cards of the turn, for the coding trail of a build thread. Main's trail ignores it. */
+  trailInserts?: readonly TrailInsert[];
+  /** Task 5843 (§24.13): the step lines of a turn that still works. Each
+   *  draws on its own muted line in the flow, under the trail. */
+  stepLines?: string[];
+  /** Task 5843 (§24.13): the step lines of a finished turn, by segment index
+   *  (`splitStepLines().trail`). They draw in the trail, beside their steps. */
+  stepTrail?: string[];
+}
+
+/**
+ * The step lines of a turn that still works (task 5843, §24.13): one muted
+ * line each, in the flow under the trail. A status region, so a screen
+ * reader says each new line (M9).
+ */
+function StepLines({ lines }: { lines: string[] }) {
+  return (
+    <ul data-step-lines="" role="status" aria-live="polite" className="mb-3 space-y-1">
+      {lines.map((line, i) => (
+        <li
+          key={i}
+          className="flex min-w-0 items-start gap-2 text-xs text-muted-foreground leading-relaxed break-words glass:text-caption"
+        >
+          <Icon name="CornerDownRight" size={12} className="mt-0.5 shrink-0" aria-hidden />
+          <span className="min-w-0">{line}</span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -300,8 +342,8 @@ function ChoiceBlock({
 // `noopener`. A `mailto:` opens the mail client and needs no tab. Colour is the
 // `primary` token, never a palette blue (WS-27bm S9).
 
-export const LINK_CLASS =
-  "text-primary underline underline-offset-2 hover:opacity-80 transition-opacity break-all";
+// `LINK_CLASS` and the link that leaves the app are in `markdownComponents.tsx`.
+export { LINK_CLASS };
 
 function InAppLink({ href, children }: { href: string; children?: ReactNode }) {
   const router = useRouter();
@@ -319,13 +361,6 @@ function InAppLink({ href, children }: { href: string; children?: ReactNode }) {
   );
 }
 
-/** The words of a link, for the "does it already show the host" test. */
-function nodeText(node: ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(nodeText).join("");
-  return "";
-}
-
 function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
   // `markdownUrlTransform` blanks an unsafe target (`javascript:`, `vbscript:`,
   // a `data:` page, `file:`). A link with no target is plain text, so it does
@@ -336,28 +371,7 @@ function MarkdownLink({ href, children }: { href?: string; children?: ReactNode 
   const file = workspaceFileOfHref(href);
   if (file) return <ArtifactFileLink file={file} className={LINK_CLASS}>{children}</ArtifactFileLink>;
   if (href && isInAppPath(href)) return <InAppLink href={href}>{children}</InAppLink>;
-  if (href?.toLowerCase().startsWith("mailto:")) {
-    return <a href={href} className={LINK_CLASS}>{children}</a>;
-  }
-  // A link to another site says so: an icon, and its host unless the words
-  // already show it. A mail subject can carry a link, and the member must see
-  // where a link goes before the click (review round 1, P2-a).
-  const host = externalHost(href);
-  const showHost = host !== null && !nodeText(children).includes(host);
-  return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className={LINK_CLASS}
-      data-external-link={host ?? undefined}>
-      {children}
-      {host !== null && (
-        // `inline-flex` is an atomic inline, so the link's underline stops
-        // here, and the host reads as a label, not as more of the link text.
-        <span className="ml-1 inline-flex items-center gap-0.5 text-[10px] text-muted-foreground" title={href}>
-          <Icon name="ExternalLink" size={10} />
-          {showHost ? host : null}
-        </span>
-      )}
-    </a>
-  );
+  return <OutsideLink href={href}>{children}</OutsideLink>;
 }
 
 // ─── A file on the agent's computer ─────────────────────────────────────────
@@ -536,6 +550,9 @@ export function MarkdownBody({
       allowedElements={inline ? INLINE_ELEMENTS : undefined}
       unwrapDisallowed={inline}
       components={{
+        // The token looks, shared with the kit of a custom screen.
+        ...MARKDOWN_COMPONENTS,
+
         // ── Entity pills (the plugin's `span[data-entity-pill]`) ──
         // `node` is react-markdown's own prop, and must not reach the DOM.
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -581,59 +598,10 @@ export function MarkdownBody({
           return <span {...rest}>{children}</span>;
         },
 
-        // ── Headings ──
-        h1: ({ children }) => (
-          <h1 className="text-[1.1rem] font-bold text-foreground mt-5 mb-3 pb-1 border-b border-border">
-            {children}
-          </h1>
-        ),
-        h2: ({ children }) => (
-          <h2 className="text-[1rem] font-semibold text-foreground mt-4 mb-2">
-            {children}
-          </h2>
-        ),
-        h3: ({ children }) => (
-          <h3 className="text-[0.9rem] font-semibold text-foreground mt-3 mb-1.5">
-            {children}
-          </h3>
-        ),
-        h4: ({ children }) => (
-          <h4 className="text-sm font-semibold text-foreground mt-2 mb-1">
-            {children}
-          </h4>
-        ),
-
-        // ── Paragraphs & text ──
-        p: ({ children }) =>
-          inline ? (
-            <span className="block not-first:mt-1">{children}</span>
-          ) : (
-            <p className="mb-3 last:mb-0 text-foreground">{children}</p>
-          ),
-        strong: ({ children }) => (
-          <strong className="font-semibold text-foreground">{children}</strong>
-        ),
-        em: ({ children }) => (
-          <em className="italic text-foreground">{children}</em>
-        ),
-        del: ({ children }) => (
-          <del className="line-through text-muted-foreground">{children}</del>
-        ),
-
-        // ── Lists ──
-        ul: ({ children }) => (
-          <ul className="mb-3 ml-5 space-y-1 list-disc list-outside marker:text-muted-foreground">
-            {children}
-          </ul>
-        ),
-        ol: ({ children }) => (
-          <ol className="mb-3 ml-5 space-y-1 list-decimal list-outside marker:text-muted-foreground">
-            {children}
-          </ol>
-        ),
-        li: ({ children }) => (
-          <li className="text-foreground pl-0.5">{children}</li>
-        ),
+        // An `inline` body draws a paragraph as a block span.
+        p: inline
+          ? ({ children }) => <span className="block not-first:mt-1">{children}</span>
+          : MARKDOWN_COMPONENTS.p,
 
         // ── Links ──
         a: ({ href, children }) => {
@@ -649,13 +617,6 @@ export function MarkdownBody({
           return <MarkdownLink href={href}>{children}</MarkdownLink>;
         },
 
-        // ── Blockquote ──
-        blockquote: ({ children }) => (
-          <blockquote className="border-l-2 border-border pl-4 my-3 text-muted-foreground italic">
-            {children}
-          </blockquote>
-        ),
-
         // ── Images ──
         // A workspace path routes through the gateway file proxy. A remote
         // URL draws as a click-to-load placeholder and loads only on a
@@ -666,61 +627,11 @@ export function MarkdownBody({
             {...props}
             sessionId={sessionId}
             mdFilePath={mdFilePath}
-            className="max-w-full max-h-96 rounded-lg my-3 border border-border/50 object-contain"
+            className={IMAGE_CLASS}
           />
         ),
 
-        // ── Tables (GFM) ──
-        // A table keeps its words whole and scrolls when it is wider than its
-        // box. Cells take `break-words` (overflow-wrap: break-word), which
-        // breaks a word only when the word alone is wider than the whole
-        // box, and does not shrink the table's minimum width. Round 4 used
-        // `wrap-anywhere`, which did shrink it, so every table in every chat
-        // broke headers and names mid-word ("FINISHE/D"). A table wider
-        // than its box scrolls inside `overflow-x-auto`, with the thin bar
-        // visible. Cells size from the box itself (`@container`), not from
-        // the viewport, so the rail gets the tight padding at any width.
-        // Row lines are a TOP border on each body cell, so the line runs
-        // under every column (round 4 fixed a `last:` rule that dropped the
-        // line under the last column).
-        table: ({ children }) => (
-          <div className="@container my-4 max-w-full overflow-x-auto scrollbar-thin rounded-lg border border-border/60" role="region" aria-label="Table" tabIndex={0}>
-            <table className="w-full text-[12px] sm:text-[13px] border-collapse">{children}</table>
-          </div>
-        ),
-        thead: ({ children }) => (
-          <thead className="bg-secondary/60">{children}</thead>
-        ),
-        th: ({ children }) => (
-          <th className="px-2.5 py-1.5 @md:px-4 @md:py-2 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide break-words">
-            {children}
-          </th>
-        ),
-        td: ({ children }) => (
-          <td className="px-2.5 py-1.5 @md:px-4 @md:py-2 text-foreground border-t border-border/60 break-words">
-            {children}
-          </td>
-        ),
-
-        // ── GFM task list ──
-        // The browser's disabled checkbox draws a black square in light
-        // mode. A task list here is read-only, so it draws as an icon.
-        input: ({ type, checked }) =>
-          type === "checkbox" ? (
-            <Icon
-              name={checked ? "SquareCheck" : "Square"}
-              size={14}
-              className={`mr-1 inline-block align-text-bottom ${checked ? "text-primary" : "text-muted-foreground"}`}
-              role="img"
-              aria-label={checked ? "Done" : "Not done"}
-            />
-          ) : null,
-
-        // ── HR ──
-        hr: () => <hr className="my-5 border-border" />,
-
         // ── Code (inline + block) ──
-        pre: ({ children }) => <>{children}</>,
         code({ className, children }) {
           const match = /language-(\w+)/.exec(className || "");
           const lang = match ? match[1].toLowerCase() : "";
@@ -740,7 +651,7 @@ export function MarkdownBody({
 
           // Inline code
           return (
-            <code className="bg-secondary text-foreground rounded px-1.5 py-0.5 font-mono text-[0.82em] border border-border/50">
+            <code className={INLINE_CODE_CLASS}>
               {children}
             </code>
           );
@@ -767,6 +678,7 @@ export default function MarkdownMessage({
   isThinkingActive,
   firstLine,
   phaseWord,
+  quietStep,
   reasoningBlocks,
   segments,
   onChoice,
@@ -779,6 +691,9 @@ export default function MarkdownMessage({
   wordForm,
   evidenceFor,
   linkChips,
+  trailInserts,
+  stepLines,
+  stepTrail,
 }: MarkdownMessageProps) {
   // The names this message's tools printed, for the pills (WS-27bm S9).
   const entityIndex = useMemo(
@@ -798,7 +713,14 @@ export default function MarkdownMessage({
   // Absent segment ids (litellm/langgraph/legacy rows) → fall back to `content`
   // exactly as before (those runtimes never populated segments).
   const hasSegments = !!(segments && segments.length > 0);
-  const answerBody = hasSegments
+  // STU-CHAT (task 5842): in a Studio build thread the trail is open, and the model's words before
+  // each step sit in it, between the steps (D2). The words after the last step are the answer.
+  const coding = useContext(CodingTrailContext);
+  const split = coding && hasSegments ? codingSegments(segments!, toolEvents ?? []) : null;
+  const answerBody = split
+    ? (split.answer.map((s) => s.text).filter((t) => t.trim()).join("\n\n")
+        || (split.narration.length > 0 ? "" : content))
+    : hasSegments
     // Join every non-empty segment in order — the full assistant answer,
     // including any prose emitted between tool calls. Blank a stale trailing
     // empty segment (a tool just opened a new one, no text yet) so nothing
@@ -806,14 +728,19 @@ export default function MarkdownMessage({
     ? (segments!.map((s) => s.text).filter((t) => t.trim()).join("\n\n")
         || content)
     : content;
-  // Assistant text NEVER goes to the ThinkingContainer anymore — it's body.
-  const narrationSegments: string[] = [];
+  // Assistant text is body. Two exceptions draw words in the trail. A step line of a finished turn
+  // with the step-line mark (task 5843, §24.13): `MessageBubble` blanks it in `segments` and hands it
+  // here, by index, for the trail. And the coding trail of a build thread (STU-CHAT), which is open:
+  // the words before each step sit between the steps, with the step line of that segment first.
+  const narrationSegments: string[] = split
+    ? split.narration.map((t, i) => [stepTrail?.[i] ?? "", t].filter((x) => x.trim()).join("\n\n"))
+    : stepTrail ?? [];
 
   const hasTools =
     (toolEvents && toolEvents.length > 0) ||
     (progressLines && progressLines.length > 0);
   const hasReasoning = !!(reasoningBlocks && reasoningBlocks.length > 0);
-  const hasNarration = false;
+  const hasNarration = narrationSegments.some((s) => s.trim().length > 0);
   // Show the ThinkingContainer for the ENTIRE active phase (not just until the
   // first token). The container disappears mid-stream if we gate on content===""
   // — the user sees "Thinking…" flash then nothing while text is still arriving.
@@ -825,6 +752,23 @@ export default function MarkdownMessage({
       {/* Thinking container — groups the whole working phase (reasoning + tool calls + status) */}
       {showThinking && (
         <div className="mb-3">
+          {coding ? (
+            <CodingTrail
+              build={coding}
+              toolEvents={toolEvents ?? []}
+              progressLines={progressLines ?? []}
+              reasoningBlocks={reasoningBlocks}
+              narrationSegments={narrationSegments}
+              isActive={!!isThinkingActive}
+              firstLine={firstLine}
+              phaseWord={phaseWord}
+              quietStep={quietStep}
+              answerStarted={!!answerBody.trim()}
+              evidenceFor={evidenceFor}
+              notice={progressNotice}
+              inserts={trailInserts}
+            />
+          ) : (
           <ThinkingContainer
             toolEvents={toolEvents ?? []}
             progressLines={progressLines ?? []}
@@ -833,12 +777,16 @@ export default function MarkdownMessage({
             isActive={!!isThinkingActive}
             firstLine={firstLine}
             phaseWord={phaseWord}
+            quietStep={quietStep}
             answerStarted={!!content?.trim() || (segments ?? []).some((s) => s.text.trim().length > 0)}
             evidenceFor={evidenceFor}
             notice={progressNotice}
           />
+          )}
         </div>
       )}
+
+      {stepLines && stepLines.length > 0 && <StepLines lines={stepLines} />}
 
       {/* Markdown body — the one renderer, shared with GenerativeUINode. */}
       <MarkdownBody

@@ -11,10 +11,12 @@
  * come from the session at the store, which stamps `updated_by` and `updated_at` (R5). So the
  * write never holds an identity key, and the sign-off line is read from the row meta, never typed.
  *
- * ⚠️ D14a draws on sample data only. The real door drops the row meta (`flattenRecords`), so a
- * live player waits for D14b.
+ * ⚠️ THE META (STU-D14b-1). The real door keeps `updated_by` and `updated_at` as the record meta
+ * of a row (`recordMeta`), outside the data keys. `signedLine` reads that meta. A row with no
+ * record meta is a row of a sample door, and then the line reads the row keys. A live row always
+ * carries the meta, so a data key `updated_by` never prints a false signer.
  */
-import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
+import { type ActionResult, type Row, type StudioDataDoor, recordMeta } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 import { readRefusal } from "./formModel";
 import { safeAddress } from "./galleryModel";
@@ -107,8 +109,12 @@ export const updateAction = (object: string): string => `object:${object}.update
 /** 'Signed by <name> at <time>' from the row meta, or null for a step with no sign-off. */
 export function signedLine(step: Row | undefined): string | null {
   if (!isDone(step)) return null;
-  const by = typeof step?.updated_by === "string" ? step.updated_by.trim() : "";
-  const at = typeof step?.updated_at === "string" ? Date.parse(step.updated_at) : NaN;
+  // The record meta wins. Only a row with no meta (a sample door) falls back to its own keys.
+  const meta = recordMeta(step);
+  const rawBy = meta ? meta.updated_by : step?.updated_by;
+  const rawAt = meta ? meta.updated_at : step?.updated_at;
+  const by = typeof rawBy === "string" ? rawBy.trim() : "";
+  const at = typeof rawAt === "string" ? Date.parse(rawAt) : NaN;
   if (!by || Number.isNaN(at)) return null;
   // The server stamped an instant, so it is read back as an instant. No member picked this value.
   const stamp = new Date(at);
@@ -116,12 +122,17 @@ export function signedLine(step: Row | undefined): string | null {
   return `Signed by ${by} at ${time} UTC`;
 }
 
-/** The row meta of an ok answer: who and when. The store stamps both. */
+/**
+ * The row meta of an ok answer: who and when. The store stamps both. A sample door answers the
+ * two at the top. The gateway answers an update as `{record: {id, data, updated_by, updated_at}}`
+ * (`_record_answer` of `invoke.py`). A key inside `record.data` is a data key, so it is never read.
+ */
 export function metaOfAnswer(data: unknown): { updated_by: string; updated_at: string } | null {
-  const o = isObject(data) ? data : {};
-  return typeof o.updated_by === "string" && typeof o.updated_at === "string"
-    ? { updated_by: o.updated_by, updated_at: o.updated_at }
-    : null;
+  const pick = (o: unknown) =>
+    isObject(o) && typeof o.updated_by === "string" && typeof o.updated_at === "string"
+      ? { updated_by: o.updated_by, updated_at: o.updated_at }
+      : null;
+  return pick(data) ?? (isObject(data) ? pick(data.record) : null);
 }
 
 /** The one sentence of a refusal: the rule or message of the answer, else the first field error. */

@@ -131,7 +131,7 @@ from gateway.routes.crm.fill_rank import (
     entity_states,
     source_labels,
 )
-from gateway.routes.crm.flags import crm_mirror_allowed, pipelines_allowed
+from gateway.routes.crm.flags import crm_mirror_allowed, forms_allowed, pipelines_allowed
 from gateway.routes.crm.records import refuse_nul
 from gateway.routes.crm.seed import seed_native_pipeline
 from gateway.routes.projects.core import validate_grant_subject
@@ -440,6 +440,12 @@ class CrmModeModel(BaseModel):
     pipeline_create: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-FORMS S2 (task 4936): ``true`` when ``CRM_FORMS_ORGS`` gives this
+    #: Native CRM the web forms of CRM-M10. The rail shows Forms only then.
+    #: Each other CRM leaves it OUT. Each form route checks the flag again (404).
+    forms: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 #: CRM-Z10b: a Native CRM that the switch made. Read in Native mode only.
@@ -483,6 +489,7 @@ async def get_crm_mode(
         mode=mode, labels=labels, overlays=overlays or None, entities=entities,
         cutover_done=True if switched else None,
         pipeline_create=True if mode == "native" and pipelines_allowed(org) else None,
+        forms=True if mode == "native" and forms_allowed(org) else None,
     )
 
 

@@ -364,6 +364,8 @@ class TestTheMetadataDocuments:
         assert doc["code_challenge_methods_supported"] == ["S256"]
         assert doc["client_id_metadata_document_supported"] is True
         assert doc["authorization_response_iss_parameter_supported"] is True
+        # STU-ONE-5: studio:write shows only while STUDIO_FOLDER_ORGS names an
+        # org, and the test settings leave it empty.
         assert doc["scopes_supported"] == [
             "projects:read", "projects:write", "context:read", "offline_access"]
         assert doc["grant_types_supported"] == ["authorization_code", "refresh_token"]
@@ -383,7 +385,8 @@ class TestTheMetadataDocuments:
         doc = r.json()
         assert doc["resource"] == RESOURCE
         assert doc["authorization_servers"] == [ISSUER]
-        assert doc["scopes_supported"] == ["projects:read", "projects:write", "context:read"]
+        assert doc["scopes_supported"] == [
+            "projects:read", "projects:write", "context:read"]
         assert "offline_access" not in doc["scopes_supported"]
 
     def test_the_addresses_are_settings_with_the_spec_defaults(self):
@@ -1365,9 +1368,9 @@ class TestTheStructuralFences:
         parsed arguments and a :class:`Context` of the caller and the key, and
         never the request object. SW-7 adds the session key, a string that
         ``mcp.py`` verified from ``Mcp-Session-Id``, still no request.
-        MCP-G28a adds the batch key, a string that the edge mints itself for
-        one call of ``update_tasks`` (``gateway_client.new_batch_key``). No
-        request and no tool input sets it. EA-3c-5 adds ``handles``, a bool
+        MCP-G28a adds the batch key, a string that only the edge can mint
+        (``gateway_client.new_batch_key``). MCP-G28b leaves no tool that
+        mints it. No request and no tool input sets it. EA-3c-5 adds ``handles``, a bool
         that ``mcp.py`` sets from the revision and two flags, still no
         request."""
         import dataclasses

@@ -63,7 +63,7 @@ function heldTargets(stored: unknown): Set<string> {
 }
 const BLOCKS = new Set([
   "table", "form", "detail", "board", "chart", "stat", "calendar", "timeline", "mindMap", "processFlow",
-  "checklist", "map", "markdown", "tree",
+  "checklist", "map", "markdown", "tree", "recordPdf", "code",
 ]);
 /** What a chat can hold. A draft over it must change in Studio. */
 export const CHAT_CAP = 24_000;
@@ -131,6 +131,7 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
       : `The field links to ${to}, and the app has no such object.`);
   }));
   checkAccess(manifest, objects, err);
+  checkNotes(objects, list(manifest.actions), err);
 
   const actions = list(manifest.actions);
   const actionIds = new Set<string>();
@@ -157,9 +158,18 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
     if (!BLOCKS.has(block)) err(`${at}.block`, `The view block ${block || "(none)"} is not one Studio knows.`);
     const object = text(v.object);
     if (object && !names.has(object)) err(`${at}.object`, `The ${id || "view"} view shows ${object}, and the app has no such object.`);
-    if (!object && !isObject(v.source) && block !== "markdown") {
+    // STU task 4848: a form whose submit is a logic action reads no object. It draws its own inputs.
+    const submit = text(v.submit);
+    const logicForm = block === "form" && !!submit && actions.some((a) => text(a.id) === submit && text(a.uses).startsWith("logic:"));
+    if (block === "recordPdf") {
+      checkRecordPdf(at, id, v, objects, actions, err);
+    } else if (block === "code") {
+      // L1b D1: a code view names its screen, and the server refuses it with no screen.
+      if (!text(v.screen)) err(`${at}.screen`, `The ${id || "view"} view is a code view, and it names no screen.`);
+    } else if (!object && !isObject(v.source) && block !== "markdown" && !logicForm) {
       warn(`${at}.object`, `The ${id || "view"} view has no object or source, so it shows nothing yet.`);
     }
+    checkCard(at, id, block, v, objects, err);
   });
 
   if (objects.length === 0) warn("$.objects", "The app holds no object yet. Ask Mira what it should track.");
@@ -204,6 +214,175 @@ function checkHeaderCounts(
     if (!names.has(name) || countCanShow(actions, name)) return;
     warn(`$.pages[${i}].header.count.object`,
       `The header count of the ${text(p.id) || "unnamed"} page does not show. Add an action that uses object:${name}.list.`);
+  });
+}
+
+/**
+ * STU-D13d. A `recordPdf` view names its object, one `file` field with no `many`, and the object has
+ * an action that uses `object:<object>.render`. These are the five problems of `_check_record_pdf` in
+ * `studio_manifest.py`, at the same paths. An object or a field that the app does not have gets its
+ * own problem, so this check skips it.
+ */
+function checkRecordPdf(
+  at: string,
+  id: string,
+  v: Record<string, unknown>,
+  objects: Record<string, unknown>[],
+  actions: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): void {
+  const name = text(v.object) || (isObject(v.source) ? text(v.source.object) : "");
+  if (!name) {
+    err(`${at}.object`, `The ${id || "PDF"} view names no object. Name the object of its record.`);
+    return;
+  }
+  const object = objects.find((o) => text(o.name) === name);
+  if (!object) return;
+  const fields = Array.isArray(v.fields) ? v.fields : [];
+  if (fields.length === 0) {
+    err(`${at}.fields`, `The ${id || "PDF"} view names no file field. Name one file field.`);
+  } else if (fields.length > 1) {
+    err(`${at}.fields`, `The ${id || "PDF"} view names ${fields.length} fields. Keep the file field only.`);
+  } else {
+    const field = list(object.fields).find((f) => text(f.key) === text(fields[0]));
+    if (field && text(field.type) !== "file") {
+      err(`${at}.fields[0]`, `The ${text(field.key)} field is not a file field. Name a file field.`);
+    } else if (field && field.many === true) {
+      err(`${at}.fields[0]`, `The ${text(field.key)} field holds many files. Name a file field that holds one.`);
+    }
+  }
+  if (!actions.some((a) => text(a.uses) === `object:${name}.render`)) {
+    err(at, `The ${id || "PDF"} view needs an action that uses object:${name}.render.`);
+  }
+}
+
+/**
+ * STU-LOOK-2c. `emphasis: "card"` sits on a table view. `cover` sits with it and names a file field of
+ * the view's object. These are the problems of `_check_card` in `studio_manifest.py`, at the same paths.
+ * An object that the app does not have gets its own problem, so this check skips it.
+ */
+function checkCard(
+  at: string,
+  id: string,
+  block: string,
+  v: Record<string, unknown>,
+  objects: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): void {
+  if (v.emphasis !== undefined && v.emphasis !== null && v.emphasis !== "card") {
+    err(`${at}.emphasis`, `The ${id || "view"} view has an emphasis that Studio does not know. The one value is "card".`);
+  } else if (v.emphasis !== undefined && v.emphasis !== null && block !== "table") {
+    err(`${at}.emphasis`, `The ${id || "view"} view is not a table, so it cannot draw cards. Remove emphasis, or use a table view.`);
+  }
+  if (v.cover === undefined || v.cover === null) return;
+  if (v.emphasis !== "card") {
+    err(`${at}.cover`, `A cover sits on a card list. Add emphasis "card" to the ${id || "view"} view, or remove the cover.`);
+    return;
+  }
+  const own = text(v.object);
+  const src = isObject(v.source) ? text(v.source.object) : "";
+  if (own && src && own !== src) return;
+  const name = own || src;
+  if (!name) {
+    err(`${at}.object`, `The ${id || "view"} view has a cover, so it names its object. Add the object.`);
+    return;
+  }
+  const object = objects.find((o) => text(o.name) === name);
+  if (!object) return;
+  const cover = text(v.cover);
+  const field = list(object.fields).find((f) => text(f.key) === cover);
+  if (!field) err(`${at}.cover`, `The cover ${cover || "(none)"} is not a field of ${name}.`);
+  else if (text(field.type) !== "file") err(`${at}.cover`, `The ${cover} field is not a file field. Name a file field for the cover.`);
+}
+
+/**
+ * D22b-1. The four fields of a notes object: the type and the parts that each holds. The twin of
+ * `studio_fields.NOTES_FIELDS`. `on` must also name the parent by its bare name.
+ */
+const NOTES_FIELDS: Record<string, { type: string; parts: Record<string, unknown> }> = {
+  on: { type: "relation", parts: { hot: true, required: true } },
+  body: { type: "longText", parts: { required: true } },
+  author: { type: "person", parts: { hot: true, fill: "author" } },
+  at: { type: "datetime", parts: { hot: true, fill: "created" } },
+};
+
+/** D22b-1. The one value of `fill` that each type takes, the twin of `studio_fields.FILL_KINDS`. */
+const FILL_KINDS: Record<string, string> = { person: "author", datetime: "created" };
+
+/**
+ * D22b-1. The quick checks of a notes object, the twin of `studio_manifest._check_notes` and
+ * `_check_notes_actions`. A notes object names another object, is append-only, holds no rules and no
+ * access, and holds the four fields. Only a notes object takes `fill`. No action changes or deletes a
+ * note, and no `set` names a filled field.
+ */
+function checkNotes(
+  objects: Record<string, unknown>[],
+  actions: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): void {
+  const byName = new Map(objects.map((o) => [text(o.name), o]));
+  const notes = new Set<string>();
+  const filled = new Map<string, Set<string>>();
+  objects.forEach((o, i) => {
+    const at = `$.objects[${i}]`;
+    const name = text(o.name);
+    const fields = list(o.fields);
+    filled.set(name, new Set(fields.filter((f) => f.fill != null).map((f) => text(f.key))));
+    // The twin of `studio_fields._check_fill`: one fill value for each of two types, and a filled field
+    // takes no `required` and no `many`, because the store fills it.
+    fields.forEach((f, j) => {
+      if (f.fill == null) return;
+      const fat = `${at}.fields[${j}]`;
+      if (FILL_KINDS[text(f.type)] !== f.fill) {
+        err(`${fat}.fill`, "Only a person field takes fill author, and only a datetime field takes fill created.");
+        return;
+      }
+      for (const flag of ["required", "many"]) {
+        if (f[flag] === true) err(`${fat}.${flag}`, `A filled field takes no ${flag}. The store fills it.`);
+      }
+    });
+    if (o.notes_of == null) {
+      fields.forEach((f, j) => {
+        if (f.fill != null) err(`${at}.fields[${j}].fill`, "Only a notes object takes fill. Add notes_of, or remove it.");
+      });
+      return;
+    }
+    notes.add(name);
+    const parentName = text(o.notes_of);
+    const parent = byName.get(parentName);
+    if (!parent || parentName === name) {
+      err(`${at}.notes_of`, "A notes object names another object of this app.");
+      return;
+    }
+    if (o.access != null || parent.access != null) err(`${at}.notes_of`, "A notes object and its parent take no access yet. Remove the access.");
+    if (o.append_only !== true) err(`${at}.append_only`, "A notes object is append-only. Set append_only to true.");
+    if (list(o.rules).length > 0) err(`${at}.rules`, "A notes object takes no rules. Remove them.");
+    const keys = fields.map((f) => text(f.key));
+    if (keys.length !== 4 || !Object.keys(NOTES_FIELDS).every((k) => keys.includes(k))) {
+      err(`${at}.fields`, "A notes object holds exactly four fields: on, body, author and at. Remove each other field.");
+      return;
+    }
+    for (const f of fields) {
+      const want = NOTES_FIELDS[text(f.key)];
+      const bad = text(f.type) !== want.type || f.many === true
+        || Object.entries(want.parts).some(([part, value]) => f[part] !== value)
+        || (f.key === "on" && (text(f.to) !== parentName || f.lines != null));
+      if (bad) {
+        err(`${at}.fields`, `The ${text(f.key)} field of a notes object has the wrong shape. Ask Mira to rebuild it.`);
+        return;
+      }
+    }
+  });
+  actions.forEach((a, i) => {
+    const m = /^object:([a-z][a-z0-9_]*)\.([a-z_]+)$/.exec(text(a.uses));
+    if (!m) return;
+    if (notes.has(m[1]) && (m[2] === "update" || m[2] === "delete")) {
+      err(`$.actions[${i}].uses`, `Records of the notes object ${m[1]} never change or go. Remove this action.`);
+    }
+    const set = isObject(a.set) ? Object.keys(a.set) : [];
+    for (const key of set) {
+      if (filled.get(m[1])?.has(key)) err(`$.actions[${i}].set.${key}`, `The store fills the ${key} field. Remove it from set.`);
+    }
   });
 }
 

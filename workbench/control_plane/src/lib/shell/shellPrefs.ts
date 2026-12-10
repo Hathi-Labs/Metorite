@@ -48,6 +48,8 @@ import { useCachedResource } from "@/lib/useCachedResource";
 
 import { setGuideAllowed, setGuideHold } from "./guide";
 import { ORG_LAYOUT_WAIT_MS, orgDefaultFor, orgLayoutSettled, useOrgLayout } from "./orgLayout";
+import type { OpenOnChoice } from "@/lib/nav";
+
 import { EMPTY_SHELL, STARRABLE, shellLayout, type ShellLayout, type StoredShell } from "./presets";
 import { asLayout, readCachedLayout, writeCachedLayout, writeNudgeRetired } from "./shellCache";
 import { shellNavOn } from "./shellNav";
@@ -99,6 +101,12 @@ onClear(() => {
   setAgentLenses(false);
   // A new member: the catalog console is off until their own read says so (INT-UX).
   setIntegrationsCatalog(false);
+  // A new member: App Home is off until their own read says so (AH-1).
+  setAppHome(false);
+  // A new member: Studio code first is off until their own read says so (STU-LAND).
+  setStudioCodeFirst(false);
+  // A new member: the Studio logo menu is off until their own read says so (STU-LOGO).
+  setStudioLogo(false);
 });
 
 /** Tests only: start a new page. */
@@ -439,12 +447,213 @@ export function __setIntegrationsCatalogForTests(on: boolean): void {
   setIntegrationsCatalog(on);
 }
 
+// ── App Home (AH-1, `navigation_shell.md` §4.6) ────────────────────────────
+//
+// `app_home` is a fact of the server, as `integrations_catalog` is:
+// `APP_HOME_ORGS` on the gateway holds the member's org. The sidebar opens an
+// app with a `home` on its Home only when it is true (`paneOpenHref`). The
+// shell read is the one writer. Before the read answers, after a member
+// change, and after a FAILED read, it reads as off: a failed read never
+// sends a member to a Home.
+
+let appHomeHere = false;
+const appHomeListeners = new Set<() => void>();
+
+function setAppHome(on: boolean): void {
+  if (appHomeHere === on) return;
+  appHomeHere = on;
+  appHomeListeners.forEach((l) => l());
+}
+
+/**
+ * The App Home switch in an answer: true only when the gateway says
+ * `app_home: true`. A missing field, as from an older gateway, is off.
+ */
+export function appHomeOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { app_home?: unknown }).app_home === true;
+}
+
+/** What the last shell read of this page said about App Home. */
+export function appHomeAllowed(): boolean {
+  return appHomeHere;
+}
+
+/** Live: whether the sidebar opens an app on its Home (AH-1). */
+export function useAppHomeOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      appHomeListeners.add(l);
+      return () => {
+        appHomeListeners.delete(l);
+      };
+    },
+    appHomeAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about App Home. */
+export function __setAppHomeForTests(on: boolean): void {
+  setAppHome(on);
+}
+
+// ── Studio code first (STU-LAND, task 5554, `ai_studio_rows/G16.md`) ───────
+//
+// `studio_code_first` is a fact of the server, as `app_home` is:
+// `STUDIO_CODE_FIRST_ORGS` on the gateway holds the member's org. The Studio
+// screens, the frame of a screen and the Studio cards take their code-first
+// shape only when it is true. Off, each is main's. The shell read is the one
+// writer. Before the read answers, after a member change, and after a FAILED
+// read, it reads as off: a failed read never turns on a code-first shape.
+
+let studioCodeFirstHere = false;
+const studioCodeFirstListeners = new Set<() => void>();
+
+function setStudioCodeFirst(on: boolean): void {
+  if (studioCodeFirstHere === on) return;
+  studioCodeFirstHere = on;
+  studioCodeFirstListeners.forEach((l) => l());
+}
+
+/**
+ * The Studio code-first switch in an answer: true only when the gateway says
+ * `studio_code_first: true`. A missing field, as from an older gateway, is off.
+ */
+export function studioCodeFirstOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_code_first?: unknown }).studio_code_first === true;
+}
+
+/** What the last shell read of this page said about Studio code first. */
+export function studioCodeFirstAllowed(): boolean {
+  return studioCodeFirstHere;
+}
+
+/** Live: whether the Studio surfaces take their code-first shape (STU-LAND). */
+export function useStudioCodeFirstOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioCodeFirstListeners.add(l);
+      return () => {
+        studioCodeFirstListeners.delete(l);
+      };
+    },
+    studioCodeFirstAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about Studio code first. */
+export function __setStudioCodeFirstForTests(on: boolean): void {
+  setStudioCodeFirst(on);
+}
+
+// ── Studio logo (STU-LOGO, task 5588, dark by STU-LAND, task 5554) ─────────
+//
+// `studio_logo` is a fact of the server, as `studio_code_first` is:
+// `STUDIO_LOGO_ORGS` and `STUDIO_ORGS` on the gateway both hold the member's
+// org. The bar of the Studio IDE shows the logo menu (Generate, Upload) only
+// when it is true. Off, the bar is main's. The shell read is the one writer.
+// Before the read answers, after a member change, and after a FAILED read,
+// it reads as off: a failed read never offers a logo that buys a picture.
+
+let studioLogoHere = false;
+const studioLogoListeners = new Set<() => void>();
+
+function setStudioLogo(on: boolean): void {
+  if (studioLogoHere === on) return;
+  studioLogoHere = on;
+  studioLogoListeners.forEach((l) => l());
+}
+
+/**
+ * The Studio logo switch in an answer: true only when the gateway says
+ * `studio_logo: true`. A missing field, as from an older gateway, is off.
+ */
+export function studioLogoOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_logo?: unknown }).studio_logo === true;
+}
+
+/** What the last shell read of this page said about the Studio logo. */
+export function studioLogoAllowed(): boolean {
+  return studioLogoHere;
+}
+
+/** Live: whether the bar of the Studio IDE shows the logo menu (STU-LOGO). */
+export function useStudioLogoOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioLogoListeners.add(l);
+      return () => {
+        studioLogoListeners.delete(l);
+      };
+    },
+    studioLogoAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the Studio logo. */
+export function __setStudioLogoForTests(on: boolean): void {
+  setStudioLogo(on);
+}
+
+/**
+ * "Open on" of one app in a layout (§4.6.5). Home is the default, so a
+ * missing layout, a missing map and a missing app all read as Home.
+ */
+export function openOnOf(layout: Pick<StoredShell, "openOn"> | undefined, paneHref: string): OpenOnChoice {
+  return layout?.openOn?.[paneHref] === "last" ? "last" : "home";
+}
+
+/**
+ * Save "Open on" for one app. It shows at once. The body is `openOn` with
+ * this one app ALONE. The server merges that entry into the stored map, so a
+ * star or a choice for another app that another device saved stays. A refusal puts back what the
+ * server last confirmed, and throws, so the caller can say so.
+ */
+export async function saveOpenOn(paneHref: string, choice: OpenOnChoice): Promise<StoredShell | undefined> {
+  const latest = latestShell() ?? confirmed;
+  if (latest) put(SHELL_PREFS_PATH, { ...latest, openOn: { ...(latest.openOn ?? {}), [paneHref]: choice } });
+  try {
+    // The body names this one app. The gateway merges the entry into the
+    // stored map, so a choice that another tab saved for another app stays.
+    const res = await fetch(SHELL_PREFS_PATH, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ openOn: { [paneHref]: choice } }),
+    });
+    if (!res.ok) throw new Error(`shell layout ${res.status}`);
+    const saved = asLayout(await res.json());
+    if (!saved) throw new Error("shell layout: not a layout");
+    confirmed = saved;
+    // A layout save that is still out owns the screen. Its answer carries the
+    // choice too, because the server keeps it.
+    if (settledSeq === saveSeq) put(SHELL_PREFS_PATH, saved);
+    return saved;
+  } catch (err) {
+    const back = confirmed ?? latest;
+    if (back && settledSeq === saveSeq) put(SHELL_PREFS_PATH, back);
+    throw err;
+  }
+}
+
 export async function readShellPrefs(): Promise<StoredShell> {
   const res = await fetch(SHELL_PREFS_PATH, { cache: "no-store" });
-  if (!res.ok) throw new Error(`shell layout ${res.status}`);
+  if (!res.ok) {
+    // A failed read is the flag off (AH-1): never open a Home on a guess.
+    setAppHome(false);
+    setStudioCodeFirst(false);
+    setStudioLogo(false);
+    throw new Error(`shell layout ${res.status}`);
+  }
   const body: unknown = await res.json();
   const layout = asLayout(body);
-  if (!layout) throw new Error("shell layout: not a layout");
+  if (!layout) {
+    setAppHome(false);
+    setStudioCodeFirst(false);
+    setStudioLogo(false);
+    throw new Error("shell layout: not a layout");
+  }
   confirmed = layout;
   // A member the server never asked sees the welcome picker next. The guide
   // holds a start for it BEFORE the switch answers, or the tour would begin
@@ -464,6 +673,12 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setAgentLenses(agentLensesOn(body));
   // And it tells Integrations whether it draws the catalog console (INT-UX).
   setIntegrationsCatalog(integrationsCatalogOn(body));
+  // And it tells the sidebar whether an app opens on its Home (AH-1).
+  setAppHome(appHomeOn(body));
+  // And it tells the Studio surfaces whether they take their code-first shape (STU-LAND).
+  setStudioCodeFirst(studioCodeFirstOn(body));
+  // And it tells the bar of the Studio IDE whether it shows the logo menu (STU-LOGO).
+  setStudioLogo(studioLogoOn(body));
   return layout;
 }
 
@@ -481,6 +696,9 @@ export async function readShellPrefs(): Promise<StoredShell> {
  *
  * The hello mark (`buddy_hello_at`, BUD-1) is never sent either: the hello
  * route alone writes it, first write wins, and the server keeps it.
+ *
+ * "Open on" (`openOn`, AH-1) is never sent either: `saveOpenOn` alone writes
+ * it, and the server keeps it for a body that omits it.
  */
 /**
  * The most hrefs `pins` or `known` may hold in a save. The gateway refuses a
@@ -511,7 +729,7 @@ export function keepDroppedHidden(saved: StoredShell, href: string): StoredShell
 
 export function bodyFor(
   next: StoredShell | null,
-): (Omit<StoredShell, "chat_first_message_at" | "tour_seen_at" | "buddy_hello_at"> & { chat_first_message_at?: string }) | null {
+): (Omit<StoredShell, "chat_first_message_at" | "tour_seen_at" | "buddy_hello_at" | "openOn"> & { chat_first_message_at?: string }) | null {
   if (!next) return null;
   const { preset, answered, pins, known, cardOrder, newOrder, chat_first_message_at } = next;
   const rest = { preset, answered, pins: capSystemFirst(pins), known: capSystemFirst(known), cardOrder, newOrder };

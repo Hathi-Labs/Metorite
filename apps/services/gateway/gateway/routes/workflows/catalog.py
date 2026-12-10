@@ -149,7 +149,8 @@ NODE_TYPE_META = [
 UNOFFERED_NODE_TYPES = frozenset({"pm_task", "pm_lifecycle", "studio_write"})
 
 #: The topics a workflow can bind an event trigger to: the `pm.*` events
-#: (WS-27f) and the core app events (STU-E12a, `people.person.updated`).
+#: (WS-27f) and the core app events (STU-E12a, `people.person.updated`, and
+#: CRM-FORMS S3b, `crm.form.submitted`).
 #: Served rather than typed from memory — an editor offering a topic the app
 #: does not emit is a trigger that silently never fires (D7, the same rule the
 #: agent and integration lists already follow).
@@ -174,10 +175,41 @@ EVENT_TOPICS = [
     {"source": "projects", "event_type": "pm.project.moved", "label": "Project moved"},
     {"source": "projects", "event_type": "pm.project.deleted", "label": "Project deleted"},
     {"source": "people", "event_type": "people.person.updated", "label": "Person updated"},
+    {"source": "crm", "event_type": "crm.form.submitted", "label": "Form submitted"},
 ]
 
 #: The old name of the one list, kept for a reader that still imports it.
 PM_EVENT_TOPICS = EVENT_TOPICS
+
+#: The source and the event type of a message on an org WhatsApp number
+#: (WS-WB WB-46a, ``whatsapp_bots.md`` §14.3 WB-46). Only the hand-over
+#: consumer (``routes/whatsapp/org_handover.py``, rule 5a) passes this source
+#: to ``triggers.dispatch_event``.
+CHANNEL_SOURCE = "whatsapp"
+CHANNEL_EVENT_TYPE = "channel.message"
+
+#: The topic of a WhatsApp message. It is NOT in :data:`EVENT_TOPICS`, and no
+#: bus emit site sends it. :func:`event_topics` serves it only to an org on
+#: ``WHATSAPP_CHANNEL_EVENTS_ORGS``.
+CHANNEL_EVENT_TOPIC = {
+    "source": CHANNEL_SOURCE,
+    "event_type": CHANNEL_EVENT_TYPE,
+    "label": "WhatsApp message received",
+}
+
+
+def event_topics(organization_id: str | None) -> list[dict[str, str]]:
+    """The event topics that the editor of *organization_id* offers.
+
+    With ``WHATSAPP_CHANNEL_EVENTS_ORGS`` off for the org, this is
+    :data:`EVENT_TOPICS`, the same object as before WB-46a. On, the list
+    ends with :data:`CHANNEL_EVENT_TOPIC`. The org comes from the session of
+    the caller, never from input."""
+    from gateway.routes.whatsapp.org_events import channel_events_enabled
+
+    if channel_events_enabled(organization_id):
+        return [*EVENT_TOPICS, CHANNEL_EVENT_TOPIC]
+    return EVENT_TOPICS
 
 CONDITION_OPS = [
     "equals",
@@ -348,7 +380,7 @@ async def get_catalog(
     return {
         "node_types": NODE_TYPE_META,
         "condition_ops": CONDITION_OPS,
-        "event_topics": EVENT_TOPICS,
+        "event_topics": event_topics(getattr(user, "organization_id", None)),
         "agents": _agent_entries(),
         "integrations": _offered_integrations(),
         "tools": [_tool_entry(s) for s in list_tools()],

@@ -73,6 +73,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit._tenant_ladder import product_policies
 from tests.unit.r8_roles import alter_role
 
 pytest.importorskip("sqlalchemy")
@@ -782,10 +783,11 @@ class TestThePinAndTheTenant:
             row = c.execute(text(
                 "SELECT relrowsecurity, relforcerowsecurity FROM pg_class"
                 " WHERE oid = to_regclass('pm_epic_contracts')")).one()
-            policies = c.execute(text(
-                "SELECT count(*) FROM pg_policies WHERE tablename = 'pm_epic_contracts'")).scalar()
+            # AROH-1i (task 5058): product policies only. On Cloud SQL the
+            # template carries the harness-only owner-parity policy too.
+            policies = product_policies(c, "pm_epic_contracts")
         assert (row.relrowsecurity, row.relforcerowsecurity) == (True, True)
-        assert policies == 1
+        assert len(policies) == 1
 
 
 def _off(monkeypatch: Any, orgs: str = "") -> None:
@@ -890,23 +892,19 @@ class TestTheRepairs:
         assert ok.status_code == 200, ok.text
         assert float(_stored(live, epic).appetite_credits) == 40.0
 
-    async def test_an_item_of_update_tasks_takes_a_contract(self, live):
-        """MCP-G20 merged after SP-8a: each item of ``update_tasks`` is a call
-        of ``update_task``, so an item may hold ``epic_contract``. The item of
-        an epic lands, and the item of a plain task is refused alone."""
+    async def test_an_item_of_update_tasks_refuses_a_contract(self, live):
+        """MCP-G28b (decision 6): an item of ``update_tasks`` changes only the
+        seven plain fields. A contract fails its item with the text that
+        names ``update_task``, and no contract lands."""
         epic = _epic(live, "sp8 bulk epic")
-        plain = live.task(live.team, live.s.todo, "sp8 bulk plain")
         result = await _mcp(live, "write", "update_tasks", {"updates": [
             {"task_id": epic, "expected_version": await _version(live, epic),
              "epic_contract": {"acceptance": _checks(3), "outcome": "Bulk."}},
-            {"task_id": plain, "expected_version": await _version(live, plain),
-             "epic_contract": {"acceptance": _checks(3)}},
         ]})
         assert result["isError"] is False, result
         rows = result["structuredContent"]["results"]
-        assert [r["ok"] for r in rows] == [True, False]
-        assert rows[1]["error"] == tools.TEXT_NOT_EPIC
-        assert _stored(live, epic).outcome == "Bulk." and _stored(live, plain) is None
+        assert [(r["ok"], r["error"]) for r in rows] == [(False, tools.TEXT_BULK_FIELD)]
+        assert _stored(live, epic) is None
 
     async def test_the_chat_save_refuses_a_contract_that_changed_after_its_card(
             self, live, monkeypatch):

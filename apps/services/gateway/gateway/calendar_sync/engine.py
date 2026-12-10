@@ -24,12 +24,14 @@ An error sets ``last_error`` to a short word. ``NeedsReconnect`` is marked by
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from acb_common import get_logger
 from acb_common.db import tenant_session
+from sqlalchemy import text
 
 from gateway.calendar_sync import connections, flags
 from gateway.calendar_sync.provider import (
@@ -41,7 +43,12 @@ from gateway.calendar_sync.provider import (
     SourceError,
     Window,
 )
-from gateway.calendar_sync.writer import WriteStats, apply_changes
+from gateway.calendar_sync.writer import (
+    DROP_CALENDARS_SQL,
+    MOVE_SQL,
+    WriteStats,
+    apply_changes,
+)
 from gateway.connections import store
 
 _log = get_logger("calendar_sync.engine")
@@ -84,6 +91,17 @@ async def sync_connection(
         _running.discard(connection_id)
 
 
+@dataclass(frozen=True)
+class _Plan:
+    """What one sync reads (CE-10e). Built with no session open."""
+
+    calendars: list[dict[str, Any]]  # the readable calendars, primary first
+    listed: bool  # True when this sync listed them (they are saved)
+    read: list[str]  # the ticked ids: their rows stay
+    reads: list[tuple[str, bool, Any]]  # (calendar id, primary, SyncResult)
+    skipped: list[str]  # ticked ids whose read failed with 403 or 404
+
+
 async def _sync(
     org: str, connection_id: str, provider: CalendarProvider, force_full: bool,
 ) -> SyncOutcome:
@@ -99,21 +117,15 @@ async def _sync(
         return SyncOutcome("needs_reconnect", code=conn.last_error)
     if conn.status != store.STATUS_CONNECTED:
         return SyncOutcome("skipped", code=conn.status)
-    start_cursor = connections.cursor(conn)
+    start = conn.provider_meta.get(connections.META_CURSORS)
     last_full = connections.full_sync_at(conn)
     now = _now()
-    full = (force_full or start_cursor is None or last_full is None
-            or now - last_full >= FULL_EVERY)
+    full = force_full or last_full is None or now - last_full >= FULL_EVERY
     try:
         cred = await connections.fresh_credential(org, conn, provider)
         if cred is None:
             return SyncOutcome("skipped", code="no_credential")
-        window = Window.around(now)
-        try:
-            result = await provider.sync(cred, None if full else start_cursor, window)
-        except CursorExpired:
-            full = True
-            result = await provider.sync(cred, None, window)
+        plan = await _read(conn, provider, cred, Window.around(now), full)
     except NeedsReconnect as exc:
         code = store.safe_error_code(exc.code or "unauthorized")
         await _mark_reconnect(org, connection_id, code)
@@ -126,8 +138,8 @@ async def _sync(
     except asyncio.CancelledError:
         raise
     try:
-        outcome = await _write(org, connection_id, provider, conn, result,
-                               start_cursor, full, now)
+        outcome = await _write(org, connection_id, provider, conn, plan,
+                               start, full, now)
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # a write failure is an outcome, not a 500
@@ -137,33 +149,139 @@ async def _sync(
         return SyncOutcome("error", code="write_failed")
     if outcome.status == "ok":
         _log.info("calendar_sync.ok", organization_id=org, added=outcome.added,
-                  updated=outcome.updated, removed=outcome.removed, full=full)
+                  updated=outcome.updated, removed=outcome.removed, full=full,
+                  calendars=len(plan.reads))
     return outcome
+
+
+async def _read(
+    conn: store.Connection, provider: CalendarProvider, cred: Any,
+    window: Window, full: bool,
+) -> _Plan:
+    """List the calendars when due, then read each ticked one (CE-10e).
+
+    No session is open here. Each calendar keeps its own cursor, so a 410 on
+    one calendar reads that calendar again in full, and the other cursors
+    stay. While the primary calendar has no cursor (the first sync), only the
+    primary calendar is read, so its events show at once. The next tick reads
+    the rest.
+    """
+    cals = None if full else connections.stored_calendars(conn)
+    listed = cals is None
+    if cals is None:
+        cals = connections.readable_calendars(
+            await provider.list_calendars(cred), connections.metorite_calendar_id(conn))
+    if not cals:
+        # An empty list would delete every row of the connection. Fail instead.
+        raise ProviderError("no_calendar")
+    off = connections.calendars_off(conn)
+    ticked = [c for c in cals if c["id"] not in off]
+    have = {} if full else connections.cursors(conn)
+    primary = next((c for c in ticked if c["primary"]), None)
+    todo = ticked
+    first = connections.full_sync_at(conn) is None and not connections.cursors(conn)
+    if primary is not None and first:
+        todo = [primary]  # the first sync ever: the primary calendar shows at once
+    reads: list[tuple[str, bool, Any]] = []
+    skipped: list[str] = []
+    for cal in todo:
+        cal_id, is_primary = cal["id"], cal["primary"]
+        # The primary calendar keeps the provider's own default path, as
+        # before CE-10e ("primary" at Google, the default calendar at Graph).
+        target = None if is_primary else cal_id
+        try:
+            try:
+                result = await provider.sync(cred, have.get(cal_id), window,
+                                             calendar_id=target)
+            except CursorExpired:
+                result = await provider.sync(cred, None, window, calendar_id=target)
+        except ProviderError as exc:
+            # A calendar that was deleted or unshared since the list. The
+            # primary calendar never skips: its failure fails the sync.
+            if is_primary or exc.code not in ("not_found", "forbidden"):
+                raise
+            skipped.append(cal_id)
+            continue
+        reads.append((cal_id, is_primary, result))
+    return _Plan(calendars=cals, listed=listed, read=[c["id"] for c in ticked],
+                 reads=reads, skipped=skipped)
 
 
 async def _write(
     org: str, connection_id: str, provider: CalendarProvider,
-    conn: store.Connection, result: Any, start_cursor: str | None,
+    conn: store.Connection, plan: _Plan, start_cursors: Any,
     full: bool, now: datetime,
 ) -> SyncOutcome:
     async with tenant_session(org) as db:
         locked = await store.lock_by_id(db, org, connection_id)
         if locked is None or locked.status != store.STATUS_CONNECTED:
             return SyncOutcome("skipped", code="disconnected")
-        if connections.cursor(locked) != start_cursor:
+        if locked.provider_meta.get(connections.META_CURSORS) != start_cursors:
             return SyncOutcome("busy")  # another worker wrote first
         if (locked.provider_meta.get(connections.META_ACCOUNT_ID)
                 != conn.provider_meta.get(connections.META_ACCOUNT_ID)):
             return SyncOutcome("busy")  # the member connected another account
-        stats: WriteStats = await apply_changes(db, org, locked, provider.source, result)
-        await connections.save_cursor(
-            db, org, connection_id, result.next_cursor,
-            full_at=now if full else None)
-        await store.merge_provider_meta(
-            db, org, connection_id, {connections.META_RETRY_AT: ""})
+        # The member may have unticked a calendar while the call ran: the
+        # choice at the lock wins.
+        off = connections.calendars_off(locked)
+        read = [c for c in plan.read if c not in off]
+        primary_ids = {c["id"] for c in plan.calendars if c["primary"]}
+        added = updated = removed = 0
+        new_cursors = {k: v for k, v in connections.cursors(locked).items()
+                       if k in read} if not full else {}
+        reads = [r for r in plan.reads if r[0] not in off]
+        # An event that one calendar reports gone and another reports live has
+        # MOVED (Google keeps the id across "Move to"). Its delete is dropped,
+        # and the live calendar takes the row over below.
+        live: dict[str, tuple[str, bool]] = {}
+        for cal_id, is_primary, result in reads:
+            for ev in result.changes:
+                if not ev.deleted:
+                    live.setdefault(ev.external_id, (cal_id, is_primary))
+        moved: dict[str, tuple[str, bool]] = {}
+        for cal_id, is_primary, result in reads:
+            keep = []
+            for ev in result.changes:
+                if ev.deleted and ev.external_id in live and live[ev.external_id][0] != cal_id:
+                    moved[ev.external_id] = live[ev.external_id]
+                    continue
+                keep.append(ev)
+            stats: WriteStats = await apply_changes(
+                db, org, locked, provider.source, replace(result, changes=keep),
+                calendar_id=cal_id, primary=is_primary)
+            added, updated, removed = (added + stats.added, updated + stats.updated,
+                                       removed + stats.removed)
+            if result.next_cursor:
+                new_cursors[cal_id] = result.next_cursor
+            else:
+                new_cursors.pop(cal_id, None)
+        for ext_id, (cal_id, is_primary) in moved.items():
+            await db.execute(text(MOVE_SQL), {
+                "org": org, "conn": connection_id, "external_id": ext_id,
+                "cal": cal_id, "primary": is_primary})
+        dropped = (await db.execute(text(DROP_CALENDARS_SQL), {
+            "org": org, "conn": connection_id, "read": read,
+            "primary_read": bool(primary_ids & set(read)),
+        })).rowcount or 0
+        removed += dropped
+        if dropped:
+            # One Google event in two calendars is one row, kept by the first
+            # calendar. When that calendar goes, the other calendar must list
+            # the event again, so every calendar reads in full once.
+            new_cursors = {}
+        meta: dict[str, Any] = {
+            connections.META_CURSORS: connections.dump_cursors(new_cursors),
+            connections.META_RETRY_AT: ""}
+        if plan.listed:
+            # A calendar that failed with 403 or 404 stays on the list, so the
+            # member can still untick it. The next full read lists again.
+            meta[connections.META_CALENDARS] = json.dumps(plan.calendars)
+        if full:
+            meta[connections.META_FULL_AT] = now.isoformat()
+        await store.merge_provider_meta(db, org, connection_id, meta)
         await store.set_status(db, org, connection_id, store.STATUS_CONNECTED, None)
         await store.mark_synced(db, org, connection_id)
-    return SyncOutcome("ok", stats.added, stats.updated, stats.removed)
+    return SyncOutcome("ok", added, updated, removed)
 
 
 async def _record_error(org: str, connection_id: str, code: str) -> None:
@@ -179,6 +297,11 @@ async def _record_error(org: str, connection_id: str, code: str) -> None:
                         (_now() + ERROR_BACKOFF).isoformat()})
     except Exception as exc:  # the record never hides the sync error
         _log.warning("calendar_sync.error_record_failed", error=type(exc).__name__)
+
+
+async def mark_reconnect(org: str, connection_id: str, code: str) -> None:
+    """The same mark, for a call outside the sync (CE-19)."""
+    await _mark_reconnect(org, connection_id, code)
 
 
 async def _mark_reconnect(org: str, connection_id: str, code: str) -> None:

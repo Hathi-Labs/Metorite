@@ -104,14 +104,21 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_sync_now", "crm_set_module_sync",
   // P-3i (task 3959): the rename of a record type.
   "crm_rename_records",
+  // CRM-M10 S10b (task 5352): the seven writes of a web form.
+  "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+  "crm_close_form", "crm_new_form_link", "crm_delete_form",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */
 const KNOWLEDGE_WRITES: ReadonlySet<string> = new Set(["propose_page", "propose_edit"]);
 
-/** Tools that make a file in the chat's workspace, which Artifacts lists. */
+/**
+ * Tools that make a file in the chat's workspace, which Artifacts lists.
+ * `compute_run` (SBX-19) saves each `out/` file through `write_artifact`, so a
+ * run that wrote a file changes the list (task 3983).
+ */
 const ARTIFACT_WRITES: ReadonlySet<string> = new Set([
-  "write_artifact", "make_document", "make_report", "package_artifacts",
+  "write_artifact", "make_document", "make_report", "package_artifacts", "compute_run",
 ]);
 
 /**

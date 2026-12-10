@@ -58,6 +58,16 @@ money term: ``term_answers`` of ``zoho:questions``, under the one id
 holds at most one certified field. :func:`certified_tax_id` is the one rule
 of a certified key: the admin's answer, while it names a text field of the
 companies that is still there.
+
+**A term family (SEM-20c).** :func:`term_families` gives the term families
+of an org (``semantic_model.md`` §10.13.6). Two entities are in one family
+when ``catalogue.model_types`` gives each of them the same type id, in one
+source or in two. The type id is the one key and the name of a family. A
+family never takes a word of a source, and it holds source ids, entity keys
+and the type id only. The caller reads the approved rows with
+``semantic_model.read_approved_all`` in a session of ``tenant_session(org)``.
+This module imports no ``gateway.db`` and no ``semantic_model``. Fence:
+``tests/unit/test_connection_term_family.py``.
 """
 
 from __future__ import annotations
@@ -68,7 +78,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from gateway.crm_sync.catalogue import SUM_KEY_JOIN
+from gateway.crm_sync.catalogue import SUM_KEY_JOIN, UNMAPPED
 
 #: The kind and the id prefix of a term question in the CRM-Q32 store.
 KIND_TERM = "term"
@@ -211,7 +221,10 @@ def _norm(text: Any) -> str:
 def rule_pick(rules: Sequence[str], term: str, cands: Sequence[Candidate]) -> str | None:
     """The key of the one candidate that a business rule names for *term*,
     or None. The rule must hold each word of the term, and the label or the
-    key of exactly one candidate."""
+    key of exactly one candidate. A rule reads ASCII words only, so it
+    decides no term that :func:`_plain_term` refuses."""
+    if not _plain_term(term.strip()):
+        return None
     wanted = term_words(term)
     for rule in rules:
         said = _norm(rule)
@@ -717,8 +730,14 @@ def _own_term(word: str) -> bool:
     "gst %" must not read the answer of "gst". :func:`words` must keep each
     letter and digit of it, because it drops a letter that is not ASCII, and
     then "<other script> fee" reads the answer of "fee"."""
-    return (len("-".join(words(word))) < SLUG_MAX
-            and not any(ch.isalnum() and not ch.isascii() for ch in word)
+    return len("-".join(words(word))) < SLUG_MAX and _plain_term(word)
+
+
+def _plain_term(word: str) -> bool:
+    """True when :func:`words` keeps all that tells *word* apart: each letter
+    and digit, and each mark that :func:`_fold` keeps. So "gst %" and
+    "<other script> fee" are not plain."""
+    return (not any(ch.isalnum() and not ch.isascii() for ch in word)
             and _fold(word) == "".join(words(word)))
 
 
@@ -898,6 +917,81 @@ def certified_tax_id(answers: Mapping[str, str] | None, fields: Iterable[Any]) -
     return key if key in {c.key for c in identifier_fields(fields)} else None
 
 
+# ── The term family (WS-SEM SEM-20c, ``semantic_model.md`` §10.13.6) ───────
+
+
+@dataclass(frozen=True)
+class Family:
+    """One term family: the entities that map to one type id.
+
+    ``type`` is the type id, and it is also the name of the family.
+    ``meaning`` comes from the ``TypeList``, never from a source. ``members``
+    are ``(connection_id, entity)``, sorted. ``words`` are the entity forms of
+    the member keys, deduplicated and sorted. A later slice can offer them
+    as synonyms. SEM-20c offers none."""
+
+    type: str
+    meaning: str
+    members: tuple[tuple[str, str], ...]
+    words: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Conflict:
+    """Two or more entities with one entity form that map to two or more
+    type ids. ``items`` are ``(connection_id, entity, type)``, sorted. Each
+    entity stays in the family of its own type."""
+
+    form: str
+    items: tuple[tuple[str, str, str], ...]
+
+
+def entity_form(key: str) -> str:
+    """The entity form of *key*: its lower case, with each ``_`` removed and
+    one final ``s`` removed. So ``Customers`` and ``customer`` have one
+    form."""
+    form = str(key).lower().replace("_", "")
+    return form[:-1] if form.endswith("s") else form
+
+
+def term_families(maps: Iterable[Any], types: Any) -> tuple[list[Family], list[Conflict]]:
+    """The term families and the conflicts of the maps of an org (§10.13.6).
+
+    *maps* is a list of ``(connection_id, model_types(body, ids))``, one for
+    each source. *types* is the ``TypeList`` of the run. The families come
+    in the order of ``types.types``, and a type with no member gives no
+    family. An entity with the type ``unmapped``, or a type that is not in
+    the list, joins no family and no conflict. The rule is code, and a
+    family never joins two type ids. So a pack type and its core type form
+    two families in v1 (the ``kind_of`` fix waits). It is pure."""
+    listed = getattr(types, "types", None)
+    if not isinstance(listed, Mapping):
+        return [], []
+    members: dict[str, set[tuple[str, str]]] = {}
+    forms: dict[str, set[tuple[str, str, str]]] = {}
+    for pair in maps:
+        if not isinstance(pair, Sequence) or isinstance(pair, str) or len(pair) != 2:
+            continue
+        connection_id, mapped = pair
+        if not isinstance(connection_id, str) or not isinstance(mapped, Mapping):
+            continue
+        for entity, kind in mapped.items():
+            if (not isinstance(entity, str) or not isinstance(kind, str)
+                    or kind == UNMAPPED or kind not in listed):
+                continue
+            members.setdefault(kind, set()).add((connection_id, entity))
+            forms.setdefault(entity_form(entity), set()).add((connection_id, entity, kind))
+    families = [
+        Family(type=kind, meaning=str(listed[kind]), members=tuple(sorted(members[kind])),
+               words=tuple(sorted({entity_form(e) for _, e in members[kind]})))
+        for kind in listed if kind in members
+    ]
+    conflicts = [Conflict(form=form, items=tuple(sorted(items)))
+                 for form, items in sorted(forms.items())
+                 if len({kind for _, _, kind in items}) > 1]
+    return families, conflicts
+
+
 __all__ = [
     "ALIASES_BUCKET",
     "CLOSE_SHARE",
@@ -923,6 +1017,8 @@ __all__ = [
     "TERM_PREFIX",
     "WHY",
     "Candidate",
+    "Conflict",
+    "Family",
     "Link",
     "NameBinding",
     "Pick",
@@ -933,6 +1029,7 @@ __all__ = [
     "certified_tax_id",
     "close",
     "decide",
+    "entity_form",
     "identifier_fields",
     "link_field",
     "name_binding",
@@ -943,6 +1040,7 @@ __all__ = [
     "tax_id_candidates",
     "tax_id_hinted",
     "term_answer",
+    "term_families",
     "term_id",
     "term_state",
     "term_words",

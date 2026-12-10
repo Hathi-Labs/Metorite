@@ -1,7 +1,8 @@
 """The draft files of a Studio package, the hermetic half (WS-STU G8a).
 
 Spec: ``project-docs/specs/ai_studio_rows/G8.md``, section G8a (task 4857).
-Code: ``gateway/studio/packages_store.py`` (``check_file_paths``,
+Code: ``acb_common/studio_paths.py`` (``check_file_paths``, PUB-2a) and
+``gateway/studio/packages_store.py`` (``check_draft_files``,
 ``get_draft_files``, ``save_draft_files``) and the two routes of
 ``gateway/routes/studio/packages.py``. The R8 half, with the real gate, the
 real CHECK and two orgs under FORCE RLS, is ``test_studio_draft_files_r8.py``.
@@ -206,8 +207,10 @@ def test_good_paths_pass(gate: dict[str, Any]) -> None:
 
 
 def test_the_path_rule_names_no_path_and_no_text() -> None:
+    # PUB-2a: the rule lives in ``acb_common.studio_paths``, and the store puts
+    # its sentence in a PackageStoreError. Check the answer that the store gives.
     with pytest.raises(store.PackageStoreError) as exc:
-        store.check_file_paths({"secret-name/../x.tsx": "body"})
+        store.check_draft_files({"secret-name/../x.tsx": "body"})
     text = json.dumps([str(exc.value), [e.message for e in exc.value.errors]])
     assert "secret-name" not in text and "body" not in text
 
@@ -284,6 +287,23 @@ def test_a_file_with_a_hidden_character_is_refused_with_no_leak(
     assert exc.value.paths == ["$.files"]
     assert exc.value.errors[0].message == store.FILE_HIDDEN_TEXT
     assert db.writes == []
+
+
+@pytest.mark.parametrize("body", ["const a\u200db = 1\n", "export const x = 'ok\u200c'\n"])
+def test_a_draft_file_with_a_joiner_beside_ascii_is_refused(gate: dict[str, Any],
+                                                            body: str) -> None:
+    """G16b decision F (task 4901): the store reads code with the strict mode
+    of the one rule. A ZWJ or a ZWNJ next to an ASCII character is refused,
+    and nothing is written. The skill store keeps the plain rule, which takes
+    ``a`` + ZWJ + ``b``. Mutation: drop ``strict=True`` in
+    ``check_draft_files`` -> red."""
+    from acb_skills.hidden_text import hidden_problem
+
+    db = FakeDB()
+    with pytest.raises(store.PackageStoreError) as exc:
+        _save(db, {"lib/conf.ts": body})
+    assert exc.value.errors[0].message == store.FILE_HIDDEN_TEXT and db.writes == []
+    assert hidden_problem("a\u200db", "x") is None, "the skill store keeps the plain rule"
 
 
 def test_a_bom_at_the_start_follows_the_one_rule(gate: dict[str, Any]) -> None:
@@ -487,17 +507,19 @@ def test_the_package_reads_do_not_select_the_draft_files() -> None:
     readers = sorted(n for n in vars(store) if n.endswith("_SQL")
                      and isinstance(getattr(store, n), str) and "draft_files" in getattr(store, n))
     # G8b: the rollback write of the draft files is the one more statement.
+    # ONE-3: the read and the row lock of the draft as a folder are two more.
     assert readers == ["_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_ROLLBACK_SQL", "_DRAFT_FILES_SQL",
-                       "_DRAFT_FILES_UPDATE_SQL"]
+                       "_DRAFT_FILES_UPDATE_SQL", "_DRAFT_TREE_LOCK_SQL", "_DRAFT_TREE_SQL"]
 
 
 def test_each_draft_files_statement_names_the_bound_org_and_the_owner() -> None:
     for name in ("_DRAFT_FILES_SQL", "_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_UPDATE_SQL",
-                 "_DRAFT_FILES_ROLLBACK_SQL"):
+                 "_DRAFT_FILES_ROLLBACK_SQL", "_DRAFT_TREE_SQL", "_DRAFT_TREE_LOCK_SQL"):
         sql = getattr(store, name)
         assert f"organization_id = {store._BOUND_ORG}" in sql, name
         assert "owner_email = :m" in sql and "format = 'manifest'" in sql, name
     assert store._DRAFT_FILES_LOCK_SQL.endswith("FOR UPDATE")
+    assert store._DRAFT_TREE_LOCK_SQL.endswith("FOR UPDATE")
 
 
 # ── The answers of the route ───────────────────────────────────────────────

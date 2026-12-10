@@ -9,15 +9,25 @@ An MCP server that runs on the machine with TallyPrime. It reads Tally on
 - Spec: `project-docs/specs/integrations_console.md` §3.8. Where the two
   differ, the spec wins.
 - Task: TLY-1, Metorite task 3656.
+- The three-number check on a real office PC, and how to get the installer: `CHECK.md`.
+- The test of the Aroh Connector by a person: `TESTING-windows.md` and
+  `TESTING-macos.md`.
 
 ## The three modules
 
 | Module | Job | It may import |
 |---|---|---|
 | `tally_bridge/reader/` | Talks to TallyPrime over HTTP | `settings` only |
-| `tally_bridge/tools/` | The MCP tools | `reader`, `settings` |
+| `tally_bridge/tools/` | The MCP tools of Tally. `tools/base.py` holds the helpers of every kind, and imports no reader (BC-D8) | `reader`, `settings` |
 | `tally_bridge/transport/` | How Metorite reaches the tools (address mode now, link mode in rung 2) | `tools`, `reader`, `setup`, `settings`, `secret_store` |
 | `tally_bridge/setup/` | The setup page on 127.0.0.1 (brief §6.7) | `reader`, `settings`, `secret_store` |
+| `tally_bridge/bc/reader/` | Reads Business Central on-premises over HTTP (BC-OP-2, `integrations_console.md` §3.8.15) | `settings` only |
+| `tally_bridge/bc/tools/` | The ten `bc_` read tools (BC-OP-3, §3.8.15.5). `guard.py` maps each BC error to one sentence | `bc/reader/`, `settings`, `tools/base.py` |
+| `tally_bridge/bc/credentials.py` | The stores of the BC user and its key or password: `bc.bin` (DPAPI) on Windows, `--dev-bc-file` (DEV ONLY) on a dev box | `transport/link/store.py` (`Blob` only) |
+
+The BC kind is dark. The setting `BC_ENABLED` is off, and `validate` refuses
+`KIND=business-central` while it is off. The program does not serve the BC
+tools yet. The BC setup steps and `_serve` of the BC kind come in BC-OP-4b.
 
 `settings.py` and `secret_store.py` each hold a store interface. A dev box
 reads the environment. Step 4 of the build order adds the Windows stores
@@ -155,6 +165,12 @@ How it copies:
   with no entries answers the note "No entries in this range." A name that
   matches no ledger answers one plain sentence. R06c and R06d prove the
   requests (`RERECORD.md`).
+- TallyPrime keeps each financial year in its own company (recorded R02:
+  BOOKSFROM 2026-04-01). Each dated tool reads BOOKSFROM first, and keeps
+  the company list for 5 minutes. A range that ends before the books start
+  answers one plain sentence that names the open companies the bridge may
+  read. A range that starts before them begins at BOOKSFROM, and the answer
+  holds a `range_note` that says so.
 - `find_ledgers` reads the ledger list with the period of this financial
   year, and keeps it for 5 minutes. An empty `CLOSINGBALANCE` answers
   `closing` as null, never as zero.
@@ -208,7 +224,8 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0
 ```
 
 The build installs only the versions in `uv.lock`, PyInstaller included (the
-`build` dependency group). The output is `dist\TallyBridgeSetup-0.1.0.exe`. It
+`build` dependency group). The output is `dist\MetoriteConnectorSetup-0.1.0.exe`,
+or `dist\ArohConnectorSetup-0.1.0.exe` with `-Brand aroh`. It
 is not signed yet, because signing waits for the owner's certificate (brief
 §10 question 8). The installer does these steps in this order:
 
@@ -326,6 +343,9 @@ link comes back by itself, after a wait that grows to 60 s.
 
 ## Fixtures
 
+- `fixtures/bc/`: the Business Central answers that we wrote by hand
+  (BC-OP-2). Each file name starts with `SYNTHETIC_`. The fake BC server of
+  the tests serves them.
 - `fixtures/synthetic/`: answers that we wrote by hand. Each file name starts
   with `SYNTHETIC_`, and each first line says SYNTHETIC. A match against one is
   never a pass of brief tests 6, 7 or 8.
@@ -360,17 +380,23 @@ when the recorded one lands.
 
 | # | Request | Why |
 |---|---|---|
-| R01 | `curl -s -i http://127.0.0.1:9000/` (a GET with no body) | `is_up` reads "up" from any 200 answer. Record the exact body, so that the bridge can tell TallyPrime from another program on port 9000 |
-| R02 to R13 | The files that `record-requests` writes (below) | Each tool builds on one of them. `reader/recording.py` says why for each. In R11, put the GUID of one voucher from the R09 answer in place of the zeros. In R12, put the type and the number of that voucher in place of the placeholders. R13b must return the vouchers of the month with an `ALTERID` in each. `RERECORD.md` lists the requests that wait for the next recording |
+| R01 | A GET with no body | `is_up` needs the body "TallyPrime Server is Running" (recorded 2026-12-02) |
+| R02 and on | The files in `fixtures/requests/` | Each tool builds on one of them. `reader/recording.py` says why for each. `RERECORD.md` lists the requests that wait for the next recording |
 
-Write the requests with the real names. Then send each one, and keep the
-answer and its headers:
+Run the recorder on the Tally PC, in Windows PowerShell. It needs no Python.
+It fills in the names and the dates, sends each request, and keeps each
+answer, its headers and a run log:
 
-```bat
-python -m tally_bridge record-requests rec --company "<exact company name>" --ledger "<a busy ledger with a known Dr balance>"
-cd rec
-for %f in (R*.xml) do curl -s -D %~nf.headers.txt -X POST http://127.0.0.1:9000 --data-binary @%f -o %~nf.answer.xml
+```powershell
+powershell -ExecutionPolicy Bypass -File recorder\record.ps1 -Company "<exact company name>" `
+  -Ledger "<a busy ledger>" -YearFrom 2026-04-01 -AsOf 2026-11-30 `
+  -MonthFrom 2026-11-01 -MonthTo 2026-11-30 `
+  -Guid "<a GUID from R09b>" -VoucherType "<its type>" -VoucherNumber "<its number>"
 ```
+
+With Python, `python -m tally_bridge record-requests <folder>` writes the same
+requests with the same inputs (`--company`, `--ledger`, `--year-from`,
+`--as-of`, `--month-from`, `--month-to`).
 
 For each answer, note the encoding in the headers. For R06c, note if the
 amounts of the Dr ledger are negative. That proves the sign rule of brief §5.5.

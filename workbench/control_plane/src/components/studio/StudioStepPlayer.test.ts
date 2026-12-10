@@ -16,6 +16,7 @@ import type { Row } from "@/lib/studio/dataDoor";
 import { CHECK_STEP, NO_PHOTO_STEP, makeSampleStepDoor, sampleStepRows } from "@/lib/studio/sampleSteps";
 import { CHECK_FIRST, orderSteps } from "@/lib/studio/stepPlayerModel";
 import { sampleFileAddress } from "@/lib/studio/sampleDoor";
+import { flattenRecords } from "@/lib/studio/realDoor";
 
 const steps = (done = 0) => orderSteps(sampleStepRows(done));
 const noop = () => undefined;
@@ -134,5 +135,27 @@ describe("the player opens where the member stopped", () => {
       rows: sampleStepRows(done), door: makeSampleStepDoor(sampleStepRows(done), 0), object: "step", canSign: true,
     }));
     expect(html).toContain(line);
+  });
+});
+
+describe("STU-D14b-1: a live-shaped row", () => {
+  // The wire shape of the gateway: the stamp sits beside `data`, and a data key of the same name is typed text.
+  const live = (): Row[] => flattenRecords({ records: [
+    { id: "l1", data: { order: 1, title: "Fit", done: true, updated_by: "Mallory" }, updated_by: "Asha Rao", updated_at: "2026-11-15T10:20:00Z" },
+    { id: "l2", data: { order: 2, title: "Torque", done: true }, updated_by: "Ravi Menon", updated_at: "2026-11-15T10:25:00Z" },
+  ] })!;
+
+  it("the view prints the sign-off line from the meta, never from a data key", () => {
+    const html = view({ steps: orderSteps(live()), index: 0 });
+    expect(html).toContain("Signed by Asha Rao at 2026-11-15 10:20 UTC");
+    expect(html).not.toContain("Mallory");
+  });
+
+  it("the player keeps the meta of a row that it did not sign", () => {
+    const html = renderToStaticMarkup(createElement(StudioStepPlayer, {
+      rows: live(), door: makeSampleStepDoor([], 0), object: "step", canSign: true,
+    }));
+    expect(html).toContain("Step 2 of 2");
+    expect(html).toContain("Signed by Ravi Menon at 2026-11-15 10:25 UTC");
   });
 });

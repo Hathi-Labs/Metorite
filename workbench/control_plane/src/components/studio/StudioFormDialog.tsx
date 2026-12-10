@@ -9,6 +9,7 @@
 import { useSyncExternalStore } from "react";
 
 import Modal from "@/components/ui/Modal";
+import { useScopedNarrow } from "@/components/ViewModeProvider";
 import StudioForm, { type StudioFormProps } from "@/components/studio/StudioForm";
 
 const PHONE = "(max-width: 639.98px)";
@@ -25,14 +26,16 @@ export function useBelowSm(): boolean {
   return useSyncExternalStore(subscribe, () => window.matchMedia(PHONE).matches, () => false);
 }
 
-export interface StudioFormDialogProps extends Omit<StudioFormProps, "title"> {
+/** A dialog has no view, so it sends no view id with its save (STU-E3-2a). */
+export interface StudioFormDialogProps extends Omit<StudioFormProps, "title" | "view"> {
   open: boolean;
   onClose: () => void;
   title: string;
 }
 
 export default function StudioFormDialog({ open, onClose, title, onSaved, ...form }: StudioFormDialogProps) {
-  const phone = useBelowSm();
+  // ONE-2: inside the phone frame of the Studio IDE the dialog is a sheet too.
+  const phone = useScopedNarrow(useBelowSm());
   return (
     <Modal open={open} onClose={onClose} title={title} placement={phone ? "sheet" : "center"} size="md">
       <div className="overflow-y-auto p-4">

@@ -140,11 +140,11 @@ async def test_another_organization_never_reads_the_layout(db) -> None:
     # Org B never asked this member, so the shell asks there too.
     assert b == {"preset": None, "answered": None, "pins": None, "known": None,
                  "cardOrder": None, "newOrder": None, "chat_first_message_at": None,
-                 "tour_seen_at": None, "buddy_hello_at": None, "guide": False,
-                 "module_runs": False, "skill_offer": False, "chat_pin": False,
-                 "chat_topics": False,
-                 "agent_lenses": False,
-                 "integrations_catalog": False}
+                 "tour_seen_at": None, "buddy_hello_at": None, "openOn": None,
+                 "guide": False, "module_runs": False, "skill_offer": False,
+                 "chat_pin": False, "chat_topics": False, "agent_lenses": False,
+                 "integrations_catalog": False, "app_home": False, "studio_code_first": False,
+                 "studio_logo": False}
 
 
 async def test_the_tour_mark_merges_with_the_server_s_time_and_each_save_keeps_it(db) -> None:
@@ -490,3 +490,35 @@ async def test_the_hello_mark_is_written_by_the_route_only_and_each_save_keeps_i
     assert other["buddy_hello_at"] is None
     [(_, raw)] = _stored(db, email)
     assert raw["buddy_hello_at"] == first
+
+
+async def test_open_on_merges_alone_and_an_older_layout_save_keeps_it(db) -> None:
+    """AH-1 (task 5128), `navigation_shell.md` §4.6.5. "Open on" alone merges
+    into the stored layout. A layout save from an older bundle omits it, and
+    Postgres keeps the stored choice in the one statement. A save that names
+    it writes it. It is per organization, as the layout is."""
+    email = _address()
+    db.made.append(email)
+    user = _member(email)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _put(db.org_a, user, {"preset": "engineer", "answered": "answered",
+                                    "pins": ["/tasks"]})
+        first = await _put(db.org_a, user, {"openOn": {"/projects": "last"}})
+        assert (first["pins"], first["openOn"]) == (["/tasks"], {"/projects": "last"})
+        # An older bundle's star save names no `openOn`.
+        second = await _put(db.org_a, user, {"preset": "engineer", "answered": "answered",
+                                             "pins": ["/tasks", "/email"]})
+        assert (second["pins"], second["openOn"]) == (["/tasks", "/email"], {"/projects": "last"})
+        third = await _put(db.org_a, user, {"preset": "engineer", "answered": "answered",
+                                            "pins": ["/tasks"], "openOn": {"/projects": "home"}})
+        assert third["openOn"] == {"/projects": "home"}
+        # A save of one app changes that entry only. The other app stays,
+        # and a second save of the same app replaces its entry.
+        fourth = await _put(db.org_a, user, {"openOn": {"/crm": "last"}})
+        assert fourth["openOn"] == {"/projects": "home", "/crm": "last"}
+        fifth = await _put(db.org_a, user, {"openOn": {"/projects": "last"}})
+        assert (fifth["pins"], fifth["openOn"]) == (["/tasks"], {"/projects": "last", "/crm": "last"})
+        other = await _get(db.org_b, user)
+    assert other["openOn"] is None
+    [(_, raw)] = _stored(db, email)
+    assert raw["openOn"] == {"/projects": "last", "/crm": "last"}

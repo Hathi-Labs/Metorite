@@ -72,6 +72,11 @@ from tests.unit.test_pending_ask_flow import (  # noqa: E402, F401
     flag_on,
 )
 
+#: Task 4348 slice 2b-2a: each run-key call of this file names an org. Since
+#: slice 2b-2b (task 4923) the keys are ``cc:<org>:...``, so each call names
+#: the session's org ``_ORG_A`` (row B9).
+
+
 @pytest.fixture(autouse=True)
 def _no_stale_futures():
     """Path A pops its Future only on a timeout, so a test leaves one behind.
@@ -336,10 +341,14 @@ def test_the_control_bus_carries_the_decline():
 
 @pytest.mark.asyncio
 async def test_a_decline_answers_the_sdk_ask_user_with_the_decline_text(monkeypatch):
-    async def _push(_tid: str, _line: str) -> None:
+    async def _push(_tid: str, _line: str, *, organization_id: str | None = None) -> None:
+        # MT-1e slice 2b-2b: the handler gives the org it captured on the
+        # frame where it was built (B9).
+        assert organization_id == build_org, (organization_id, build_org)
         return None
 
     monkeypatch.setattr(executor, "_push_sse_to_stream", _push)
+    build_org = executor.run_org_for_thread("t-sdk")
     handler = executor._make_user_input_handler("t-sdk")
 
     async def _decline() -> None:
@@ -453,7 +462,7 @@ def test_the_route_relays_the_decline_to_the_parked_run(monkeypatch, fake_redis)
 def test_the_control_command_names_the_decline_only_on_a_decline(monkeypatch, fake_redis):
     sent: list[dict] = []
 
-    async def _dispatch(_tid: str, command: dict) -> bool:
+    async def _dispatch(_tid: str, command: dict, **_k) -> bool:
         sent.append(command)
         return True
 
@@ -556,7 +565,7 @@ def test_an_open_card_of_a_live_run_stays_open_on_a_late_decline(
     from orchestrator import run_liveness
 
     tid = "t-live-open"
-    asyncio.run(stream_relay.mark_active(tid, reset=True, actor=_ALICE))
+    asyncio.run(stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_ORG_A))
     monkeypatch.setattr(run_liveness, "_LOCAL_RUNS", {tid})
     rid = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
     res = _decline(monkeypatch, tid, rid)
@@ -579,7 +588,7 @@ def test_a_dead_run_s_open_card_closes_on_a_decline(
     assert res.status_code == 200, res.text
     assert res.json() == {"ok": True, "declined": True}
     assert ask_db.rows[(_ORG_A, rid)]["state"] == "closed"
-    assert f"cc:active:{tid}" not in liveness.store, "the dead run is closed first"
+    assert f"cc:{_ORG_A}:active:{tid}" not in liveness.store, "the dead run is closed first"
 
 
 def test_with_durable_asks_off_a_decline_no_run_takes_is_a_409(
@@ -593,7 +602,7 @@ def test_with_durable_asks_off_a_decline_no_run_takes_is_a_409(
 def test_a_live_decline_closes_the_durable_row(flag_on, ask_db, liveness):
     """The run takes the decline, and the row says closed, not answered."""
     tid, rid = "t-live-decline", uuid.uuid4().hex
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
     out: dict[str, Any] = {}
 
     async def _the_run() -> None:
@@ -625,7 +634,7 @@ def test_a_decline_during_the_park_closes_the_row(flag_on, ask_db, liveness, mon
     """Review of #1152. The decline lands while the row moves to parked. The
     run takes it and goes on, and the row says closed, never answered."""
     tid, rid = "t-race-decline", uuid.uuid4().hex
-    liveness.store[f"cc:runactor:{tid}"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:runactor:{tid}"] = _ALICE
     real_move = ask_db.move_ask
 
     def _move_and_decline(org, req, *, to, from_states, answer=None):

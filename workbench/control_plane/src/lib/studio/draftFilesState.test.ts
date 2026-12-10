@@ -9,9 +9,9 @@
 import { describe, expect, it } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
-import { FILES_CHANGED, type LoadedFiles } from "./draftFiles";
+import { FILES_CHANGED, MODULE_READ_ONLY_LINE, type LoadedFiles } from "./draftFiles";
 import {
-  FILES_START, addStep, clearStep, deleteStep, editLocked, isDirty, loadFailedStep, loadedStep, readOnlyNotice, renameStep,
+  CLASH_LINE, FILES_START, addStep, clashNotice, clearStep, deleteStep, editLocked, isDirty, loadFailedStep, loadedStep, moduleNotice, readOnlyNotice, refreshedStep, renameStep,
   revertStep, savedStep, savingStep, selectStep, shownFiles, typeStep, type FilesState,
 } from "./draftFilesState";
 
@@ -154,5 +154,104 @@ describe("no secret in the state", () => {
   it("holds only paths, texts, a hash, a gate code and a notice", () => {
     expect(Object.keys(FILES_START).sort()).toEqual(["edit", "load", "loaded", "notice", "rev", "saving", "selected"]);
     expect(Object.keys(ready().loaded!).sort()).toEqual(["files", "refusal", "sha", "writable"]);
+  });
+});
+
+describe("a module is read only (CE-3a)", () => {
+  const MOD = { "modules/count/main.py": "print(1)\n" };
+  const withModule = () => loadedStep(FILES_START, L({ files: { "a.ts": "A", ...MOD } }));
+  it("an open module file shows one sentence, and its text, delete and rename are refused", () => {
+    const s = selectStep(withModule(), "modules/count/main.py");
+    expect(moduleNotice(s)).toBe(MODULE_READ_ONLY_LINE);
+    expect(moduleNotice(selectStep(s, "a.ts"))).toBeNull();
+    for (const next of [typeStep(s, "modules/count/main.py", "x"), deleteStep(s, "modules/count/main.py"),
+      renameStep(s, "modules/count/main.py", "b.ts"), addStep(s, "modules/new/main.py")]) {
+      expect(next.edit).toBeNull();
+      expect(next.notice).toEqual({ tone: "error", text: MODULE_READ_ONLY_LINE });
+    }
+  });
+  it("a 409 module_read_only keeps the edit and shows the server sentence", () => {
+    const s = savingStep(typeStep(selectStep(withModule(), "a.ts"), "a.ts", "AA"));
+    const next = savedStep(s, { kind: "module_read_only", message: "Keep each module." }, null);
+    expect(next.edit).toEqual({ "a.ts": "AA", ...MOD });
+    expect(next.saving).toBe(false);
+    expect(next.notice).toEqual({ tone: "error", text: "Keep each module." });
+    expect(isDirty(next)).toBe(true);
+  });
+  it("clear all keeps the module files", () => {
+    const s = clearStep(withModule());
+    expect(s.edit).toEqual(MOD);
+  });
+  it("a clear that the gate refuses deletes nothing on screen", () => {
+    const s = savingStep(clearStep(withModule()));
+    const next = savedStep(s, { kind: "refused", code: "code_off", message: STUDIO_CODE_ERRORS.code_off }, null);
+    expect(next.edit).toBeNull();
+    expect(shownFiles(next)).toEqual({ "a.ts": "A", ...MOD });
+    expect(isDirty(next)).toBe(false);
+  });
+});
+
+describe("a quiet re-read (STU-CF-R2)", () => {
+  const stored = L().files;
+  const first = Object.keys(stored)[0];
+
+  it("takes the new files when the hash moved and no edit is open", () => {
+    const s = ready();
+    expect(refreshedStep(s, L())).toBe(s);
+    const next = refreshedStep(s, L({ sha: "sha-moved", files: { "screens/New.tsx": "x" } }));
+    expect(next.loaded?.files).toEqual({ "screens/New.tsx": "x" });
+  });
+
+  it("shows a new file of Mira while another file is unsaved, and keeps the edit", () => {
+    const edited = typeStep(ready(), first, "mine");
+    const next = refreshedStep(edited, L({ sha: "sha-moved", files: { ...stored, "screens/New.tsx": "hers" } }));
+    expect(shownFiles(next)).toEqual({ ...stored, [first]: "mine", "screens/New.tsx": "hers" });
+    expect(isDirty(next)).toBe(true);
+    // The edit sits on her files, so the save of the member keeps them.
+    expect(next.loaded?.sha).toBe("sha-moved");
+  });
+
+  const hers = () => L({ sha: "sha-moved", files: { ...stored, [first]: "hers", "screens/New.tsx": "x" } });
+  const clashed = () => refreshedStep(typeStep(ready(), first, "mine"), hers());
+
+  it("mixes nothing when both changed one file: the copy of the member and the old hash stay", () => {
+    const next = clashed();
+    expect(shownFiles(next)).toEqual({ ...stored, [first]: "mine" });
+    // The old hash: the save is refused and says that the files changed. Her text is never overwritten.
+    expect(next.loaded?.sha).toBe(L().sha);
+    expect(next.loaded?.files).toEqual(stored);
+    expect(clashNotice(next)).toBe(CLASH_LINE);
+    expect(refreshedStep(next, hers())).toBe(next);
+    expect(next.rev).toBe(typeStep(ready(), first, "mine").rev);
+  });
+
+  it("ends the clash when the draft returns to its old content, so the save adds no file of hers", () => {
+    const back = refreshedStep(clashed(), L());
+    expect(shownFiles(back)).toEqual({ ...stored, [first]: "mine" });
+    expect(clashNotice(back)).toBeNull();
+  });
+
+  it("shows her files when the member undoes the change during a clash", () => {
+    const undone = typeStep(clashed(), first, stored[first]);
+    expect(shownFiles(undone)).toEqual(hers().files);
+    expect(undone.loaded?.sha).toBe("sha-moved");
+    expect(clashNotice(undone)).toBeNull();
+    expect(isDirty(undone)).toBe(false);
+  });
+
+  it("revert in a clash shows the newer files and takes their hash", () => {
+    const reverted = revertStep(clashed());
+    expect(shownFiles(reverted)).toEqual(hers().files);
+    expect(reverted.loaded?.sha).toBe("sha-moved");
+    expect(clashNotice(reverted)).toBeNull();
+  });
+
+  it("keeps a delete of the member, and changes nothing during a save", () => {
+    const gone = deleteStep(ready(), first);
+    const next = refreshedStep(gone, L({ sha: "sha-moved", files: { ...stored, "b.ts": "x" } }));
+    expect(Object.keys(shownFiles(next))).not.toContain(first);
+    expect(shownFiles(next)["b.ts"]).toBe("x");
+    const saving = savingStep(gone);
+    expect(refreshedStep(saving, L({ sha: "sha-moved" }))).toBe(saving);
   });
 });

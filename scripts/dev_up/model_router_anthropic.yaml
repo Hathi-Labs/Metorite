@@ -1,0 +1,33 @@
+# The tier map of the LOCAL model router (task 5594, DEVX-LOCAL), for a
+# developer with an ANTHROPIC_API_KEY and no GEMINI_API_KEY. The runner takes
+# this file only when the key file holds no GEMINI_API_KEY. The image tiers
+# need Gemini, so they do not work with this file.
+#
+# No key is in this file. The runner reads ANTHROPIC_API_KEY from
+# ~/.metorite/secrets/llm.env and gives it to each model as its api_key, in a
+# temp copy of this file. The key goes into no environment (D58.2).
+# Fence: tests/unit/test_dev_model.py.
+model_list:
+  - model_name: tier-fast
+    litellm_params: {model: anthropic/claude-haiku-5-5}
+  - model_name: tier1
+    litellm_params: {model: anthropic/claude-haiku-5-5}
+  - model_name: tier1-fast
+    litellm_params: {model: anthropic/claude-haiku-5-5}
+  - model_name: tier-balanced
+    litellm_params: {model: anthropic/claude-sonnet-5-5}
+  - model_name: tier-powerful
+    litellm_params: {model: anthropic/claude-opus-5-5}
+  - model_name: tier2
+    litellm_params: {model: anthropic/claude-sonnet-5-5}
+  - model_name: tier3
+    litellm_params: {model: anthropic/claude-opus-5-5}
+  - model_name: "*"
+    litellm_params: {model: anthropic/claude-sonnet-5-5}
+# The router answers only a caller that sends the master key of THIS stack
+# (dev_up.sh makes it from the random token of the stack). On a shared box,
+# no other user or lane can spend your key through the port.
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+litellm_settings:
+  drop_params: true

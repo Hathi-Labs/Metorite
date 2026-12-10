@@ -358,8 +358,9 @@ describe("a marker that its words do not carry", () => {
 
 describe("the notice follows what became of the resend", () => {
   it("says went only for an answer that went", () => {
-    expect(resendPlan("sent")).toEqual({ notice: "run_restarted", card: "close" });
-    expect(resendPlan("steered")).toEqual({ notice: "run_restarted_steered", card: "close" });
+    // Task 5535 item 5: a late answer continues the thread with no notice.
+    expect(resendPlan("sent")).toEqual({ notice: null, card: "close" });
+    expect(resendPlan("steered")).toEqual({ notice: null, card: "close" });
     expect(resendPlan("held")).toEqual({ notice: null, card: "close" });
     expect(resendPlan("refused")).toEqual({ notice: null, card: "keep" });
     expect(RUN_ERROR_WORDS.run_restarted_steered.body)

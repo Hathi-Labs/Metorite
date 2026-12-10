@@ -43,7 +43,7 @@ from uuid import uuid4
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
-from email_ingestion.import_window import DEFAULT_IMPORT_MONTHS, since_for_months
+from email_ingestion.import_window import DEFAULT_IMPORT_MONTHS, first_connect_columns
 from email_ingestion.providers.app_credentials import MICROSOFT_OAUTH_BASE, oauth_app
 from email_ingestion.providers.gmail import GMAIL_SCOPES
 from email_ingestion.providers.outlook import GRAPH_SCOPES
@@ -486,7 +486,8 @@ async def oauth_callback(
     # WS-CAL CE-10a (D215 point 2): the calendar flow shares this redirect URI.
     # A valid calendar state of this session's member goes to the calendar
     # module. Anything else runs the mail path below, unchanged.
-    handed = await _calendar_handover(provider, state, code, error, user)
+    handed = await _calendar_handover(
+        provider, state, code, error, user, error_description)
     if handed is not None:
         return handed
 
@@ -639,6 +640,24 @@ def _gmail_grant_refusal(token_data: dict[str, Any]) -> str | None:
         _log.warning("email.oauth_no_refresh_token", provider="gmail")
         return "token_exchange_failed"
     return None
+
+
+def is_admin_consent_error(error: str | None, error_description: str | None) -> bool:
+    """True when Microsoft says the company must approve the app first.
+
+    WS-CAL CE-10f. The calendar leg of the callback asks this. An
+    admin-consent ``AADSTS`` code, the ``error`` ``admin_consent_required``,
+    or ``consent_required`` with "admin" in its description all count. The
+    description is only searched. It never reaches a Location.
+    """
+    raw = (error or "").strip().lower()
+    if not raw:
+        return False
+    if _consent_error_reason(raw, error_description) == "admin_consent_required":
+        return True
+    if raw == "admin_consent_required":
+        return True
+    return raw == "consent_required" and "admin" in (error_description or "").lower()
 
 
 def _consent_error_reason(error: str, error_description: str | None) -> str:
@@ -811,7 +830,6 @@ async def _save_account(
         await enforce_mailbox_limit(db, member)
         # organization_id is set explicitly. The column default reads the same
         # GUC, but a write names its tenant (R5).
-        nothing_old = import_months == 0
         result = await db.execute(
             text(
                 # The first-mailbox test mirrors the partial unique index of
@@ -840,9 +858,7 @@ async def _save_account(
                 "color": "#6366f1",
                 "creds": encrypted_creds,
                 "org": org,
-                "import_since": since_for_months(import_months),
-                "initial_sync_done": nothing_old,
-                "import_phase": "done" if nothing_old else None,
+                **first_connect_columns(import_months),
             },
         )
         return str(result.fetchone()[0])
@@ -870,7 +886,7 @@ def _workbench_public_url() -> str:
 
 async def _calendar_handover(
     provider: str, state: str | None, code: str | None, error: str | None,
-    user: UserContext,
+    user: UserContext, error_description: str | None = None,
 ) -> RedirectResponse | None:
     """The calendar module's answer for a calendar state, else ``None``.
 
@@ -882,7 +898,8 @@ async def _calendar_handover(
     if word is None or not cal.is_calendar_state(state, word, user):
         return None
     return await cal.finish_consent(
-        user, word, code, state, error, base=_workbench_public_url())
+        user, word, code, state, error, base=_workbench_public_url(),
+        error_description=error_description)
 
 
 def _build_redirect_uri(provider: str) -> str:

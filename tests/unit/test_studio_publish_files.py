@@ -119,6 +119,12 @@ class FakeDB:
         if sql == store._VERSION_FILE_PATHS_SQL:
             self.log.append(f"paths:{p['v']}")
             return self._paths(p["v"])
+        if sql == store._ROLLBACK_TARGET_FILES_SQL:
+            self.log.append(f"target:{p['v']}")
+            if p["v"] not in self.versions:
+                return _Result([])
+            files = self.versions[p["v"]]
+            return _Result([(None, None) if files is None else (json.dumps(files), _sha(files))])
         if sql == store._VERSION_GET_SQL:
             self.log.append("get_version")
             return _Result([self._version_row(p["v"])] if p["v"] in self.versions else [])
@@ -153,7 +159,8 @@ class FakeDB:
         if sql == store._REVIEW_FILE_PATHS_SQL:
             self.log.append("review_paths")
             return self._paths(p["v"])
-        if sql == store._REVIEW_REQUESTER_SQL:
+        # STU-CF-1a: a reject locks the package row first. Its row is not read.
+        if sql in (store._REVIEW_REQUESTER_SQL, store._REVIEW_APP_LOCK_SQL):
             return _Result([(ANA,)])
         raise AssertionError(f"an unexpected statement: {sql}")
 
@@ -307,7 +314,7 @@ def test_is_tool_version_is_the_one_predicate() -> None:
         assert not store.holds_screen_files(no_screen), no_screen
     # A draft path can never be the marker, so a TS version is never a tool.
     with pytest.raises(store.PackageStoreError):
-        store.check_file_paths({"tool.json": "{}"})
+        store.check_draft_files({"tool.json": "{}"})
 
 
 def test_runnable_tool_files_ignores_a_version_that_is_not_a_tool() -> None:
@@ -404,8 +411,8 @@ def test_a_rollback_to_a_ts_version_writes_the_files_back(gate: dict[str, Any]) 
     db = FakeDB(live=2, versions={1: SCREEN, 2: None})
     new = _rollback(db, 1)
     assert new is not None and new.version == 3
-    assert db.log == ["lock", "get_version", "paths:1", "gate", "insert", "update:apps",
-                      "draft_rollback", "insert:app_audit"]
+    assert db.log == ["lock", "get_version", "paths:1", "gate", "target:1", "insert",
+                      "update:apps", "draft_rollback", "insert:app_audit"]
     params = next(w[1] for w in db.writes if w[0] == store._DRAFT_FILES_ROLLBACK_SQL)
     assert params == {"m": ANA, "id": PID, "from_v": 1}, "no file or hash from a caller"
     assert (db.draft, db.draft_sha) == (SCREEN, _sha(SCREEN))

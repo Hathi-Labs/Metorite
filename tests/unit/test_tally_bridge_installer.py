@@ -29,6 +29,13 @@ from tally_bridge import __main__ as cli  # noqa: E402
 from tally_bridge.windows import service  # noqa: E402
 
 ISS = (INSTALLER / "tally_bridge.iss").read_text(encoding="utf-8")
+# Each path as one string: the PR gate (scripts/affected_tests.py) runs this
+# suite for a changed file only when this text holds its path.
+WORKFLOW = ".github/workflows/tally-bridge-installer.yml"
+BUILD_FILES = (
+    "apps/connectors/tally_bridge/installer/build.ps1",
+    "apps/connectors/tally_bridge/installer/tally_bridge.iss",
+)
 
 
 def _section(name: str) -> list[str]:
@@ -104,6 +111,7 @@ def test_serve_until_starts_with_no_secret_and_the_product_stores(monkeypatch):
     """The installer starts the service before any key exists. ``serve``
     alone refuses that, so the service must ask for no secret."""
     seen = {}
+    monkeypatch.setenv("PROGRAMDATA", "C:\\ProgramData")  # TLY-3: the status folder
 
     def fake_serve(args, stop=None, need_secret=True):
         seen.update(windows=args.windows, stop=stop, need_secret=need_secret)
@@ -168,30 +176,41 @@ def test_the_install_steps_run_in_an_order_that_works():
     steps = [_step(ln) for ln in _section("Run")]
     order = ["--startup auto install", "failure TallyBridge", "failureflag TallyBridge 1",
              "apply-windows --windows", "start", "setup-link --windows --wait --url-file",
-             "{code:SetupUrl}"]
+             "--open-url"]
     found = [next(i for i, s in enumerate(steps) if s.startswith(o)) for o in order]
     assert found == sorted(found), steps
 
 
 def test_the_page_opens_as_the_person_who_signed_in():
     """Review finding 7: the elevated step only writes the address. The page
-    opens through the shell as the original user, never as the admin."""
-    last = _section("Run")[-1]
-    assert last.startswith('Filename: "{code:SetupUrl}"')
-    for flag in ("shellexec", "runasoriginaluser", "postinstall", "nowait"):
-        assert flag in last
+    opens as the original user, never as the admin. CONN-7g: the program
+    shows it in its own window (``--open-url``), not the shell's browser."""
+    run = _section("Run")
+    with_url, without = run[-2], run[-1]
+    exe = r'Filename: "{app}\tally_bridge_tray.exe"'
+    assert with_url.startswith(exe) and without.startswith(exe)
+    assert 'Parameters: "--open-url ""{code:SetupUrl}"""' in with_url
+    for line in (with_url, without):
+        for flag in ("runasoriginaluser", "postinstall", "nowait"):
+            assert flag in line
+        assert "shellexec" not in line
     assert "function SetupUrl" in ISS and r"{tmp}\setup-url.txt" in ISS
-    # Verifier note N1: no address file (the bridge did not start), no step.
-    assert last.endswith("Check: HasSetupUrl") and "function HasSetupUrl: Boolean" in ISS
-    assert not any("--open" in ln for ln in _section("Run"))
+    # Verifier note N1: no address file (the bridge did not start), so the
+    # program starts with no address.
+    assert with_url.endswith("Check: HasSetupUrl") and without.endswith("Check: not HasSetupUrl")
+    assert "function HasSetupUrl: Boolean" in ISS
+    assert not any("setup-link" in ln and "--open" in ln for ln in run)
 
 
 def test_the_uninstall_undoes_every_change():
     steps = [re.search(r'Parameters: "([^"]*)"', ln).group(1) for ln in _section("UninstallRun")]
-    assert steps == ["stop", "remove", "uninstall-windows --windows"]
+    # TLY-3: the icon ends first, so its files are free.
+    assert steps == ["/F /IM tally_bridge_tray.exe", "stop", "remove", "uninstall-windows --windows"]
     assert all("RunOnceId" in ln for ln in _section("UninstallRun"))
     assert _section("UninstallDelete") == [
-        r'Type: filesandordirs; Name: "{commonappdata}\TallyBridge"']
+        r'Type: filesandordirs; Name: "{commonappdata}\TallyBridge"',
+        r'Type: filesandordirs; Name: "{commonappdata}\TallyBridgeStatus"',
+    ]
 
 
 def test_the_installer_needs_an_administrator_and_a_64_bit_windows_10():
@@ -251,7 +270,10 @@ def test_the_data_folder_is_for_admins_and_system_only():
     # No right for Users anywhere. An upgrade removes the read right that an
     # earlier build gave, by name, before it resets the files.
     code = ISS.split("[Code]", 1)[1]
-    assert code.count("S-1-5-32-545") == 1
+    # TLY-3: the second one is the READ-ONLY right of Users on the separate
+    # status folder (no secret in it). The data folder gets no Users right.
+    assert code.count("S-1-5-32-545") == 2
+    assert "S-1-5-32-545:(OI)(CI)RX" in _pascal("function ProtectStatusDir: String;")
     upgrade = _pascal("function ProtectDataDir(Fresh: Boolean): String;").split("\n  end\n", 1)[1]
     assert upgrade.index("/remove:g *S-1-5-32-545") < upgrade.index("/reset /T /C")
     assert upgrade.index("GrantOnly") < upgrade.index("/remove:g *S-1-5-32-545")
@@ -281,7 +303,11 @@ def test_an_upgrade_refuses_a_link_and_closes_the_folder_before_its_items():
              "/setowner *S-1-5-32-544 /T /C", "\\*\" /reset /T /C"]
     at = [upgrade.index(x) for x in steps]
     assert at == sorted(at), upgrade
-    assert "FILE_ATTRIBUTE_REPARSE_POINT = $400;" in ISS
+    assert "BRIDGE_REPARSE_POINT = $400;" in ISS
+    assert "(Find.Attributes and BRIDGE_REPARSE_POINT) <> 0" in ISS
+    # Inno Setup 6.7 defines FILE_ATTRIBUTE_REPARSE_POINT, so a const of that name
+    # stops the compile (task 5221).
+    assert "FILE_ATTRIBUTE_REPARSE_POINT =" not in ISS
     assert "Result := 'The data folder is a link." in upgrade
 
 
@@ -314,3 +340,127 @@ def test_the_build_installs_only_the_locked_versions():
     assert project["dependency-groups"]["build"] == ["pyinstaller>=6,<7"]
     lock = (ROOT / "uv.lock").read_text(encoding="utf-8")
     assert '\nname = "pyinstaller"\n' in lock and '\nname = "pywin32"\n' in lock
+
+
+# --- CONN-4: one workflow builds both installers ---------------------------------
+
+
+def _workflow() -> dict:
+    # The Windows bridge job of pr-check installs no YAML library. The Linux
+    # shards run these cases.
+    yaml = pytest.importorskip("yaml")
+    return yaml.safe_load((REPO / WORKFLOW).read_text(encoding="utf-8"))
+
+
+def _scripts(job: dict) -> str:
+    return "\n".join(step.get("run", "") for step in job["steps"])
+
+
+def _artifact(job: dict) -> dict:
+    (step,) = [
+        s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")
+    ]
+    return step["with"]
+
+
+def test_one_hand_started_workflow_builds_for_both_systems():
+    flow = _workflow()
+    # YAML reads the key `on` as True.
+    assert list(flow[True]) == ["workflow_dispatch"]
+    assert set(flow[True]["workflow_dispatch"]["inputs"]) == {"brand", "link_url", "version"}
+    jobs = flow["jobs"]
+    assert {name: job["runs-on"] for name, job in jobs.items()} == {
+        "windows": "windows-latest",
+        "macos": "macos-15",
+        "checksums": "ubuntu-latest",
+    }
+    assert "installer/build.ps1" in _scripts(jobs["windows"])
+    assert "installer/macos/build_macos.sh" in _scripts(jobs["macos"])
+
+
+def test_each_build_has_a_sum_and_one_file_holds_both():
+    jobs = _workflow()["jobs"]
+    for name in ("windows", "macos"):
+        assert ".sha256" in _scripts(jobs[name]) and "GITHUB_STEP_SUMMARY" in _scripts(jobs[name])
+        assert _artifact(jobs[name])["name"] == f"connector-{name}"
+        assert ".sha256" in _artifact(jobs[name])["path"]
+    # A CRLF sum file breaks `sha256sum -c` on the Linux runner.
+    windows = _scripts(jobs["windows"])
+    assert "WriteAllText" in windows and "Out-File" not in windows
+    sums = jobs["checksums"]
+    assert sorted(sums["needs"]) == ["macos", "windows"]
+    assert "sha256sum --strict -c SHA256SUMS.txt" in _scripts(sums)
+    assert _artifact(sums)["path"].endswith("SHA256SUMS.txt")
+    for job in jobs.values():
+        assert _artifact(job)["retention-days"] == 7
+
+
+def test_the_installer_file_names_take_the_product_name():
+    from tally_bridge.brand import PRODUCT_NAMES
+
+    build, iss = ((REPO / path).read_text(encoding="utf-8") for path in BUILD_FILES)
+    assert "OutputBaseFilename={#SetupBase}-{#AppVersion}\n" in iss
+    assert '#ifndef SetupBase\n  #define SetupBase "MetoriteConnectorSetup"\n#endif' in iss
+    assert '& $iscc "/DSetupBase=${product}ConnectorSetup" installer\\tally_bridge.iss' in build
+    table = "; ".join(f'{key} = "{PRODUCT_NAMES[key]}"' for key in sorted(PRODUCT_NAMES))
+    for text in (build, _scripts(_workflow()["jobs"]["windows"])):
+        assert "@{ " + table + " }" in text
+
+
+def test_the_macos_job_names_the_package_of_the_brand():
+    from tally_bridge.brand import PRODUCT_NAMES
+
+    macos = _workflow()["jobs"]["macos"]
+    scripts = _scripts(macos)
+    assert 'case "$BRIDGE_BRAND" in aroh) product=Aroh ;; *) product=Metorite ;; esac' in scripts
+    assert set(PRODUCT_NAMES.values()) == {"Aroh", "Metorite"}
+    assert 'pkg="${product}Connector-${BRIDGE_VERSION}-arm64.pkg"' in scripts
+    assert 'app="$product Connector.app"' in scripts
+    assert _artifact(macos)["path"].split() == [
+        "apps/connectors/tally_bridge/dist/*Connector-${{",
+        "steps.ver.outputs.version",
+        "}}-arm64.pkg",
+        "apps/connectors/tally_bridge/dist/*Connector-${{",
+        "steps.ver.outputs.version",
+        "}}-arm64.pkg.sha256",
+    ]
+
+
+WINDOWS_PR_WORKFLOW = ".github/workflows/tally-bridge-windows.yml"
+
+
+def test_each_smoke_run_installs_a_file_that_the_build_makes():
+    """CONN-7f installs the built file. The old name makes no file now."""
+    for name in (WORKFLOW, WINDOWS_PR_WORKFLOW, "apps/connectors/tally_bridge/installer/smoke.ps1"):
+        assert "TallyBridgeSetup" not in (REPO / name).read_text(encoding="utf-8"), name
+    manual = (REPO / WORKFLOW).read_text(encoding="utf-8")
+    assert 'smoke.ps1 -Setup "apps/connectors/tally_bridge/dist/${product}ConnectorSetup-' in manual
+    # The step that installs reads the brand, so it can name the file.
+    smoke = manual[manual.index("- name: Install it") : manual.index("smoke.ps1 -Setup")]
+    assert "BRIDGE_BRAND: ${{ inputs.brand }}" in smoke
+    pr = (REPO / WINDOWS_PR_WORKFLOW).read_text(encoding="utf-8")
+    assert "build.ps1 -Version 0.0.1 -Brand aroh" in pr
+    assert "dist/ArohConnectorSetup-0.0.1.exe" in pr
+
+
+def test_both_builds_take_the_link_default_of_the_dispatch():
+    text = (REPO / WORKFLOW).read_text(encoding="utf-8")
+    assert "-LinkUrl $env:BRIDGE_LINK_URL" in text
+    assert '-b "$BRIDGE_BRAND" -l "$BRIDGE_LINK_URL"' in text
+    assert text.count("BRIDGE_LINK_URL: ${{ inputs.link_url }}") == 3
+
+
+def test_bj2_a_server_2022_job_installs_the_build_and_runs_the_bc_reader():
+    """BC-OP-BJ2 (task 5794): Bjain runs the connector on Windows Server 2022.
+    One job of the PR workflow runs on that image, checks the system, installs
+    the build, reads /health and runs the BC reader tests."""
+    yaml = pytest.importorskip("yaml")
+    flow = yaml.safe_load((REPO / WINDOWS_PR_WORKFLOW).read_text(encoding="utf-8"))
+    job = flow["jobs"]["server-2022"]
+    assert job["runs-on"] == "windows-2022"
+    run = "\n".join(step.get("run", "") for step in job["steps"])
+    assert "-notmatch 'Server 2022'" in run  # a run on another system fails
+    assert "build.ps1 -Version 0.0.1 -Brand aroh" in run
+    assert "smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe" in run
+    assert "tests/unit/test_bc_*.py" in run
+    assert "test_real_dpapi_round_trip_of_bc_bin" in run

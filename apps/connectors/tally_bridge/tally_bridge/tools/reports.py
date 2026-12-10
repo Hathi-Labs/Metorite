@@ -15,6 +15,9 @@ on the to-date, and the opening of the range is the closing less the movement.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any
@@ -24,22 +27,33 @@ from mcp.types import CallToolResult
 from pydantic import Field
 
 from tally_bridge.localcopy.store import CopyStore
-from tally_bridge.reader import TallyReader, envelope, records
-from tally_bridge.reader.values import Amount
+from tally_bridge.reader import (
+    TallyAnswerError,
+    TallyDown,
+    TallyReader,
+    TallyTimeout,
+    envelope,
+    records,
+)
+from tally_bridge.reader.heavy import heavy_post
 from tally_bridge.settings import Settings
+from tally_bridge.tools.books import Books, Window
 from tally_bridge.tools.common import (
     READ_ONLY,
     Refusal,
     amount,
     day,
     day_range,
+    fit_rows,
+    from_signed,
     fy_start,
     guarded,
     iso,
     pick_company,
     short,
+    signed,
 )
-from tally_bridge.tools.fromcopy import source_of, tally_or_copy
+from tally_bridge.tools.fromcopy import fresh_copy, source_of, statement_from_copy, tally_or_copy
 
 VOUCHER_DAYS = 31
 PL_DAYS = 366
@@ -49,17 +63,28 @@ Company = Annotated[str | None, Field(description="Company name. Optional with o
 Day = Annotated[str, Field(description="YYYY-MM-DD.")]
 
 
-def _signed(a: Amount) -> Decimal:
-    """Credit is plus and debit is minus, for a sum only. Never answered bare."""
-    if a.side is None:
-        return Decimal(0)
-    return a.value if a.side == "Cr" else -a.value
+# The one sign rule lives in tools/common.py, for the local copy too (TLY-4b).
+log = logging.getLogger("tally_bridge.tools")
+_signed = signed
+_from_signed = from_signed
 
 
-def _from_signed(total: Decimal) -> Amount:
-    if total == 0:
-        return Amount(Decimal(0), None)
-    return Amount(abs(total), "Cr" if total > 0 else "Dr")
+#: CONN-7d. The parties that ``outstanding`` lists with their totals.
+TOP_PARTIES = 25
+
+
+def _party_totals(bills: list[Any]) -> tuple[int, list[dict[str, Any]]]:
+    """The count of parties, and the TOP_PARTIES largest by amount, each
+    with its net total and its count of bills."""
+    sums: dict[str, Decimal] = {}
+    counts: dict[str, int] = {}
+    for b in bills:
+        sums[b.party] = sums.get(b.party, Decimal(0)) + _signed(b.amount)
+        counts[b.party] = counts.get(b.party, 0) + 1
+    top = sorted(sums, key=lambda p: (-abs(sums[p]), p))[:TOP_PARTIES]
+    return len(sums), [
+        {"party": p, "bill_count": counts[p], **amount(_from_signed(sums[p]))} for p in top
+    ]
 
 
 def _rows(items: list[Any], cap: int) -> tuple[list[Any], bool]:
@@ -67,15 +92,53 @@ def _rows(items: list[Any], cap: int) -> tuple[list[Any], bool]:
 
 
 def register_report_tools(
-    mcp: FastMCP, reader: TallyReader, settings: Settings, copy: CopyStore | None = None
+    mcp: FastMCP,
+    reader: TallyReader,
+    settings: Settings,
+    copy: CopyStore | None = None,
+    books: Books | None = None,
 ) -> None:
-    _balances(mcp, reader, settings)
-    _ledgers(mcp, reader, settings)
-    _vouchers(mcp, reader, settings, copy)
-    _stock(mcp, reader, settings)
+    books = books or Books(reader, settings)
+    _balances(mcp, reader, settings, books)
+    _ledgers(mcp, reader, settings, books, copy)
+    _vouchers(mcp, reader, settings, books, copy)
+    _stock(mcp, reader, settings, books)
 
 
-def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
+async def _window_or_down(
+    books: Books, company: str, first: date, last: date
+) -> tuple[Window, bool]:
+    """The window, and True when Tally was found closed while reading it.
+
+    A tool with a local copy goes to the copy at once then. On Windows a
+    closed port waits for the whole timeout, so a second request would pass
+    the call deadline before the copy answers (TLR-7).
+    """
+    try:
+        return await books.window(company, first, last), False
+    except TallyDown:
+        return Window(first, last), True
+
+
+def _read_unless_down(
+    down: bool, read: Callable[[], Awaitable[Any]]
+) -> Callable[[], Awaitable[Any]]:
+    async def run() -> Any:
+        if down:
+            raise TallyDown
+        return await read()
+
+    return run
+
+
+def _noted(body: dict[str, Any], w: Window) -> dict[str, Any]:
+    """Adds the note of a range that was clamped to the start of the books."""
+    if w.note:
+        body["range_note"] = w.note
+    return body
+
+
+def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books) -> None:
     cap = settings.max_rows
 
     @mcp.tool(
@@ -85,21 +148,28 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
     )
     async def trial_balance(as_of: Day, company: Company = None) -> CallToolResult:
         async def work() -> dict[str, Any]:
+            # TLY-4b: no copy fallback. A group total needs every ledger's
+            # closing and the group tree, and the copy keeps no tree.
             on = day(as_of, "as_of")
             name = pick_company(settings, company)
+            w = await books.window(name, fy_start(on), on)
             root = await reader.post(
-                envelope.report("Trial Balance", company=name, from_date=fy_start(on), to_date=on)
+                envelope.report("Trial Balance", company=name, from_date=w.first, to_date=w.last)
             )
             groups, cut = _rows(records.trial_balance(root), cap)
-            return {
-                "company": name,
-                "as_of": on.isoformat(),
-                "row_count": len(groups),
-                "truncated": cut,
-                "groups": [
-                    {"name": g.name, "debit": g.debit.text, "credit": g.credit.text} for g in groups
-                ],
-            }
+            return _noted(
+                {
+                    "company": name,
+                    "as_of": on.isoformat(),
+                    "row_count": len(groups),
+                    "truncated": cut,
+                    "groups": [
+                        {"name": g.name, "debit": g.debit.text, "credit": g.credit.text}
+                        for g in groups
+                    ],
+                },
+                w,
+            )
 
         return await guarded(settings, "trial_balance", work, company=company)
 
@@ -114,36 +184,45 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
         async def work() -> dict[str, Any]:
             first, last = day_range(from_date, to_date, PL_DAYS)
             name = pick_company(settings, company)
+            w = await books.window(name, first, last)
+            first, last = w.first, w.last
             root = await reader.post(
                 envelope.report("Profit and Loss", company=name, from_date=first, to_date=last)
             )
             lines = records.profit_and_loss(root)
             # Group rows only: a detail row is already inside its group row.
-            net = _from_signed(
-                sum((_signed(x.amount) for x in lines if not x.detail), Decimal(0))
-            )
+            net = _from_signed(sum((_signed(x.amount) for x in lines if not x.detail), Decimal(0)))
             shown, cut = _rows(lines, cap)
-            return {
-                "company": name,
-                "from": first.isoformat(),
-                "to": last.isoformat(),
-                "row_count": len(shown),
-                "truncated": cut,
-                "groups": [
-                    {"name": x.name, "level": "detail" if x.detail else "group", **amount(x.amount)}
-                    for x in shown
-                ],
-                # Credit over debit is a profit. The sign rule is not proven yet.
-                "net": {
-                    **amount(net),
-                    "result": {"Cr": "profit", "Dr": "loss"}.get(net.side or ""),
+            return _noted(
+                {
+                    "company": name,
+                    "from": first.isoformat(),
+                    "to": last.isoformat(),
+                    "row_count": len(shown),
+                    "truncated": cut,
+                    "groups": [
+                        {
+                            "name": x.name,
+                            "level": "detail" if x.detail else "group",
+                            **amount(x.amount),
+                        }
+                        for x in shown
+                    ],
+                    # Credit over debit is a profit. The sign rule is not proven yet.
+                    "net": {
+                        **amount(net),
+                        "result": {"Cr": "profit", "Dr": "loss"}.get(net.side or ""),
+                    },
                 },
-            }
+                w,
+            )
 
         return await guarded(settings, "profit_and_loss", work, company=company)
 
 
-def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
+def _ledgers(
+    mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books, copy: CopyStore | None
+) -> None:
     cap = settings.max_rows
 
     @mcp.tool(
@@ -161,6 +240,18 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
             short(ledger)
             first, last = day_range(from_date, to_date, settings.max_range_days)
             name = pick_company(settings, company)
+            w, down = await _window_or_down(books, name, first, last)
+            if down:
+                # TallyPrime is closed: the copy answers, or the sentence of
+                # fromcopy.fresh_copy refuses (too old), or TallyDown goes up.
+                snap = fresh_copy(copy, name, settings.copy_max_age_days)
+                if snap is None:
+                    raise TallyDown
+                body = statement_from_copy(snap, ledger, first, last, cap)
+                if body is None:
+                    raise Refusal(f"The company '{name}' has no ledger named '{ledger}'.")
+                return body
+            first, last = w.first, w.last
             # R06, the Ledger Vouchers report, answered <ENVELOPE></ENVELOPE>
             # (2026-12-02). That answer is the same for an empty month and
             # for a ledger name that Tally did not match, so the report
@@ -177,7 +268,11 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
             vouchers = [
                 v
                 for v in records.vouchers(
-                    await reader.post(envelope.ledger_vouchers(led.name, first, last, company=name))
+                    await heavy_post(
+                        reader,
+                        envelope.ledger_vouchers(led.name, first, last, company=name),
+                        timeout_s=settings.tally_timeout_s,
+                    )
                 )
                 if v.on is not None and first <= v.on <= last
             ]
@@ -208,18 +303,21 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
                 closing_out: Any = amount(closing)
             else:
                 opening = closing_out = None
-            return {
-                "company": name,
-                "ledger": led.name,
-                "from": first.isoformat(),
-                "to": last.isoformat(),
-                "opening": opening,
-                "closing": closing_out,
-                "row_count": len(rows),
-                "truncated": cut,
-                "rows": rows,
-                **({"note": "No entries in this range."} if not lines else {}),
-            }
+            return _noted(
+                {
+                    "company": name,
+                    "ledger": led.name,
+                    "from": first.isoformat(),
+                    "to": last.isoformat(),
+                    "opening": opening,
+                    "closing": closing_out,
+                    "row_count": len(rows),
+                    "truncated": cut,
+                    "rows": rows,
+                    **({"note": "No entries in this range."} if not lines else {}),
+                },
+                w,
+            )
 
         return await guarded(settings, "ledger_statement", work, company=company)
 
@@ -240,6 +338,7 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
             short(party)
             on = day(as_of, "as_of")
             name = pick_company(settings, company)
+            await books.window(name, on, on)
             report = "Bills Receivable" if side == "receivable" else "Bills Payable"
             root = await reader.post(envelope.report(report, company=name, to_date=on))
             found = [
@@ -249,32 +348,38 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
             ]
             total = _from_signed(sum((_signed(b.amount) for b in found), Decimal(0)))
             bills, cut = _rows(found, cap)
-            return {
+            body: dict[str, Any] = {
                 "company": name,
                 "side": side,
                 "as_of": on.isoformat(),
                 "row_count": len(bills),
                 "truncated": cut,
+                # Every bill, also the ones that the answer leaves out.
                 "total": amount(total),
-                "bills": [
-                    {
-                        "date": iso(b.on),
-                        "ref": b.ref,
-                        "party": b.party,
-                        "due": iso(b.due),
-                        "age_days": _age(b.due or b.on, on),
-                        "overdue_days": b.overdue_days,
-                        **amount(b.amount),
-                    }
-                    for b in bills
-                ],
             }
+            if party is None:
+                # CONN-7d: all parties. The largest parties first, so the
+                # answer is useful when the bills do not fit.
+                body["party_count"], body["parties"] = _party_totals(found)
+            rows = [
+                {
+                    "date": iso(b.on),
+                    "ref": b.ref,
+                    "party": b.party,
+                    "due": iso(b.due),
+                    "age_days": _age(b.due or b.on, on),
+                    "overdue_days": b.overdue_days,
+                    **amount(b.amount),
+                }
+                for b in bills
+            ]
+            return fit_rows(body, "bills", rows, cut)
 
         return await guarded(settings, "outstanding", work, company=company)
 
 
 def _vouchers(
-    mcp: FastMCP, reader: TallyReader, settings: Settings, copy: CopyStore | None
+    mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books, copy: CopyStore | None
 ) -> None:
     @mcp.tool(
         name="list_vouchers",
@@ -294,8 +399,27 @@ def _vouchers(
             start = _cursor(cursor)
             first, last = day_range(from_date, to_date, VOUCHER_DAYS)
             name = pick_company(settings, company)
+            w, down = await _window_or_down(books, name, first, last)
+            first, last = w.first, w.last
+            # CONN-7e: the small type list first, with its own short limit, so
+            # it never costs the rows of the heavy read below.
+            kinds, type_note, lost = await _kinds(reader, voucher_type, name, live=not down)
+            # A type read that found Tally closed or stuck means the heavy read
+            # would wait again and pass the call deadline before the local
+            # copy answers (books.py, TLR-7). So the copy answers at once. With
+            # no copy, a stuck or busy Tally is a timeout, never "not running".
+            if lost == "timeout" and not _usable_copy(copy, name, settings.copy_max_age_days):
+                raise TallyTimeout
+            down = down or bool(lost)
             root, snap = await tally_or_copy(
-                lambda: reader.post(envelope.vouchers_in_range(first, last, company=name)),
+                _read_unless_down(
+                    down,
+                    lambda: heavy_post(
+                        reader,
+                        envelope.vouchers_in_range(first, last, company=name),
+                        timeout_s=settings.tally_timeout_s,
+                    ),
+                ),
                 copy,
                 name,
                 settings.copy_max_age_days,
@@ -304,7 +428,7 @@ def _vouchers(
             found = [
                 v
                 for v in listed
-                if (voucher_type is None or v.voucher_type.casefold() == voucher_type.casefold())
+                if (kinds is None or v.voucher_type.casefold() in kinds)
                 and (party is None or v.party.casefold() == party.casefold())
             ]
             page = found[start : start + PAGE]
@@ -327,11 +451,12 @@ def _vouchers(
                     for v in page
                 ],
             }
+            _type_fields(body, kinds, found, type_note, from_copy=root is None)
             if more:
                 body["next_cursor"] = str(start + PAGE)
             if snap is not None:
                 body["source"] = source_of(snap)
-            return body
+            return _noted(body, w)
 
         return await guarded(settings, "list_vouchers", work, company=company)
 
@@ -398,7 +523,7 @@ def _vouchers(
         return await guarded(settings, "get_voucher", work, company=company)
 
 
-def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
+def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books) -> None:
     cap = settings.max_rows
 
     @mcp.tool(
@@ -415,6 +540,7 @@ def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
             short(item)
             on = day(as_of, "as_of")
             name = pick_company(settings, company)
+            await books.window(name, on, on)
             root = await reader.post(envelope.report("Stock Summary", company=name, to_date=on))
             found = [
                 s
@@ -440,6 +566,75 @@ def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
             }
 
         return await guarded(settings, "stock_summary", work, company=company)
+
+
+#: CONN-7e. The limit of the type list read, in seconds. The list is small.
+TYPES_TIMEOUT_S = 5.0
+TYPES_NOTE = (
+    "TallyPrime did not send its voucher types, so only the exact type name "
+    "matched. A child type, such as Sales GST under Sales, may be missing."
+)
+COPY_TYPES_NOTE = (
+    "This answer comes from the local copy, so only the exact type name matched. "
+    "A child type, such as Sales GST under Sales, may be missing."
+)
+
+
+def _usable_copy(copy: CopyStore | None, company: str, max_age_days: int) -> bool:
+    """CONN-7e. True when the local copy may answer. A copy that is too old
+    counts as none: its refusal says TallyPrime is not running, and after a
+    timeout Tally may run and only be busy."""
+    try:
+        return fresh_copy(copy, company, max_age_days) is not None
+    except Refusal:
+        return False
+
+
+def _type_fields(
+    body: dict[str, Any], kinds: set[str] | None, found: list[Any], note: str, from_copy: bool
+) -> None:
+    """CONN-7e. With a type: the matched types, and a note when only the
+    exact name could match (the type list failed, or the local copy)."""
+    if kinds is None:
+        return
+    body["types"] = sorted({v.voucher_type for v in found})
+    # The copy note only when the exact name alone matched: a type list that
+    # was read before Tally closed still covers the child types.
+    note = note or (COPY_TYPES_NOTE if from_copy and len(kinds) == 1 else "")
+    if note:
+        body["types_note"] = note
+
+
+async def _kinds(
+    reader: TallyReader, voucher_type: str | None, company: str, live: bool
+) -> tuple[set[str] | None, str, str]:
+    """CONN-7e. The casefolded voucher types that *voucher_type* covers: the
+    type and every child type, so "Sales" also finds "Sales GST". None with
+    no type. Returns (types, note, lost).
+
+    lost is "down" when Tally is closed, and "timeout" when it sent nothing
+    in TYPES_TIMEOUT_S (stuck, or busy with another call). Then the types are
+    the exact name, and the caller goes to the local copy at once. A refusal
+    or an unreadable list: the exact name, with a note, and Tally stays live
+    (lost is "")."""
+    if voucher_type is None:
+        return None, "", ""
+    exact = {voucher_type.casefold()}
+    if not live:
+        return exact, "", ""
+    request = envelope.collection("BridgeVoucherTypes", company=company)
+    try:
+        masters = await asyncio.wait_for(reader.post(request), TYPES_TIMEOUT_S)
+    except TallyDown:
+        log.warning("the voucher types did not read: TallyDown")
+        return exact, "", "down"
+    except (TimeoutError, TallyTimeout) as exc:
+        log.warning("the voucher types did not read: %s", type(exc).__name__)
+        return exact, "", "timeout"
+    except TallyAnswerError as exc:
+        log.warning("the voucher types did not read: %s", type(exc).__name__)
+        return exact, TYPES_NOTE, ""
+    return records.types_under(records.voucher_types(masters), voucher_type), "", ""
 
 
 def _listed(root: Any, snap: Any, first: date, last: date) -> list[Any]:

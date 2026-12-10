@@ -43,16 +43,21 @@ import {
   APPEARANCE_SCOPE_KEY,
   APPEARANCE_UNSENT_PREFIX,
   DEFAULT_MODE,
+  MODE_CHOICE_PAINTED_KEY,
+  MODE_CHOICE_PREFIX,
   MODE_STORAGE_KEY,
   SCOPED_KEYS,
   SCOPE_SEPARATOR,
   STORAGE_KEYS,
   isAppearancePassive,
+  markModeAsked,
+  modeAnswerHere,
   resumeAppearance,
   rawStorage,
   scopedKey,
   setTabAppearanceScope,
   tabAppearanceScope,
+  takeModeChoice,
   themeStorage,
 } from "./storage";
 import type { ThemeMode } from "./types";
@@ -94,14 +99,24 @@ export function appearanceScopeFor(
   return org ? chatScope(who, org) : null;
 }
 
-/** Copy the bare values into `scope` once, then delete the bare member keys. */
+/**
+ * Copy the bare values into `scope` once, then delete the bare member keys.
+ *
+ * THEME-1: a bare `theme` that the boot script copied from a sign-up answer
+ * (`MODE_CHOICE_PAINTED_KEY`) is not a legacy mode. The answer can belong to
+ * another email, so the bind does not adopt it. The answer of THIS email
+ * still comes in through `takeSignUpAnswer`.
+ */
 function adoptLegacy(scope: string): void {
+  const painted = rawStorage.read(MODE_CHOICE_PAINTED_KEY) !== null;
   for (const key of LEGACY_COPIED_KEYS) {
+    if (painted && key === MODE_STORAGE_KEY) continue;
     const value = rawStorage.read(key);
     const target = scopedKey(key, scope);
     if (value !== null && rawStorage.read(target) === null) rawStorage.write(target, value);
   }
   for (const key of LEGACY_MEMBER_KEYS) rawStorage.write(key, null);
+  if (painted) rawStorage.write(MODE_CHOICE_PAINTED_KEY, null);
   rawStorage.write(APPEARANCE_ADOPTED_KEY, "1");
 }
 
@@ -153,16 +168,107 @@ export function pointAppearanceAt(email: string | null | undefined): void {
  * The client half: bind the session's account, and when the tab's scope
  * moved, re-read the store and apply the scope's colour mode.
  * `ThemeProvider` calls it from an effect, once for each identity.
+ *
+ * THEME-1 (task 4966), with `fallbackMode` only (the design refresh flag):
+ *
+ * - The sign-up answer of THIS email (`MODE_CHOICE_PREFIX`) goes into the
+ *   account's saved mode, and `onChosen` hears it. An answer of another
+ *   email stays where it is.
+ * - A saved mode always wins.
+ * - An account with no saved mode takes the answer in the "asked" marker of
+ *   this email, when it holds one (`modeAnswerHere`). A sign-out deletes the
+ *   account's mode and keeps the marker, so the answer comes back at the next
+ *   sign-in. It saves only in this browser. `onChosen` does not hear it, so a
+ *   newer server copy (PKG-20) still wins at the read.
+ * - An account with no saved mode and no answer PAINTS `fallbackMode`
+ *   through `paintMode`.
+ *   It is not saved. The saved mode holds only an answer of the member or a
+ *   server copy. So a default from a failed read never stays.
+ *
+ * With no `fallbackMode`, the bind is the same as before THEME-1.
  */
 export function reconcileAppearanceScope(
   email: string | null | undefined,
   organizationId: string | null | undefined,
-  apply: { rehydrate: () => void; setMode: (mode: ThemeMode) => void },
+  apply: {
+    rehydrate: () => void;
+    setMode: (mode: ThemeMode) => void;
+    /**
+     * THEME-1: the mode of this member when the account has no saved mode
+     * (`defaultMode.ts`). Absent, as with the design refresh flag off, the
+     * bind is the same as before THEME-1.
+     */
+    fallbackMode?: ThemeMode;
+    /** THEME-1: show `fallbackMode` and do not save it. Absent, `setMode` shows it. */
+    paintMode?: (mode: ThemeMode) => void;
+    /** THEME-1: the bind took the sign-up answer of this email. */
+    onChosen?: (mode: ThemeMode) => void;
+  },
 ): boolean {
-  if (!bindAppearanceScope(email, organizationId)) return false;
-  apply.rehydrate();
-  apply.setMode(themeStorage.getMode() ?? DEFAULT_MODE);
-  return true;
+  const moved = bindAppearanceScope(email, organizationId);
+  if (!apply.fallbackMode) {
+    if (!moved) return false;
+    apply.rehydrate();
+    apply.setMode(themeStorage.getMode() ?? DEFAULT_MODE);
+    return true;
+  }
+  const chosen = takeSignUpAnswer(email, organizationId);
+  const restored = chosen ? null : restoreAnswer(email, organizationId);
+  if (moved) apply.rehydrate();
+  const saved = themeStorage.getMode();
+  if (saved !== null) {
+    if (moved || chosen || restored) apply.setMode(saved);
+  } else if (ownsScope(email, organizationId)) {
+    // THEME-1b: remember a light default, so the boot script paints it on the
+    // next load. A dark default is the page's own, so it needs no copy.
+    const cached = themeStorage.getFallbackMode();
+    const want = apply.fallbackMode === "light" ? "light" : null;
+    if (cached !== want) themeStorage.setFallbackMode(want);
+    (apply.paintMode ?? apply.setMode)(apply.fallbackMode);
+  } else if (moved) {
+    apply.setMode(DEFAULT_MODE);
+  }
+  if (chosen) apply.onChosen?.(chosen);
+  return moved;
+}
+
+/** True when this tab shows the account `email|organizationId` and may write it. */
+export function ownsScope(email: string | null | undefined, organizationId: string | null | undefined): boolean {
+  const scope = appearanceScopeFor(email, organizationId);
+  return !!scope && !isAppearancePassive() && tabAppearanceScope() === scope;
+}
+
+/**
+ * Take the sign-up answer of `email` into the bound account (THEME-1, task
+ * 4966). It saves the answer as the account's mode, and records that this
+ * person answered. It returns the answer, or null when this email has none.
+ * It does nothing when the tab is passive, or shows another scope.
+ */
+function takeSignUpAnswer(
+  email: string | null | undefined,
+  organizationId: string | null | undefined,
+): ThemeMode | null {
+  if (!ownsScope(email, organizationId)) return null;
+  const choice = takeModeChoice(email);
+  if (!choice) return null;
+  themeStorage.setMode(choice);
+  markModeAsked(email, choice);
+  return choice;
+}
+
+/**
+ * THEME-1 (P1 of review round 2): when the bound account has no saved mode,
+ * save the answer in the "asked" marker of `email` as the account's mode.
+ * It returns the mode, or null when it saved nothing.
+ */
+function restoreAnswer(
+  email: string | null | undefined,
+  organizationId: string | null | undefined,
+): ThemeMode | null {
+  if (!ownsScope(email, organizationId) || themeStorage.getMode() !== null) return null;
+  const answer = modeAnswerHere(email);
+  if (answer) themeStorage.setMode(answer);
+  return answer;
 }
 
 /**
@@ -181,13 +287,16 @@ export function clearAppearanceForAccounts(emails: readonly string[]): void {
     ...SCOPED_KEYS.map((k) => `${k}${SCOPE_SEPARATOR}${e}|`),
     `${APPEARANCE_UNSENT_PREFIX}${e}|`,
   ]);
+  // THEME-1: a sign-up answer of these emails that no bind took. The
+  // "asked" marker stays on purpose (`MODE_ASKED_PREFIX` in `storage.ts`).
+  const exact = who.map((e) => `${MODE_CHOICE_PREFIX}${e}`);
   const owns = (scope: string | null) => !!scope && who.some((e) => scope.startsWith(`${e}|`));
   try {
     const ls = window.localStorage;
     const doomed: string[] = [];
     for (let i = 0; i < ls.length; i++) {
       const k = ls.key(i);
-      if (k && prefixes.some((p) => k.startsWith(p))) doomed.push(k);
+      if (k && (prefixes.some((p) => k.startsWith(p)) || exact.includes(k))) doomed.push(k);
     }
     for (const k of doomed) ls.removeItem(k);
     for (const e of who) ls.removeItem(APPEARANCE_LAST_SCOPE_PREFIX + e);

@@ -94,6 +94,20 @@ OWNER_FILES: dict[str, str] = {
 #: fixed words of ``send_email``, ``update_account`` and ``sync_account``, and
 #: of ``draft_choice.report``. No value of a stranger reaches the answer in a
 #: new way, so each stays as it was classified.
+#: Task 5383 (HIST-3b, 2026-12-06) added the extend, Stop and estimate of the
+#: mail history to ``update_account``, and one sentence to the answer of the
+#: older-mail load of ``sync_account``. The answers hold fixed words, a count,
+#: a date and the mailbox label of the member, and the 409 and 422 words of the
+#: gateway route (first-party text). So each stays ``False``.
+#: Task 5225 (2026-12-05) added ``import_months`` to ``update_account``. The
+#: new answers hold fixed words, the count of months and the mailbox name of
+#: the member, as the other answers do. So it stays ``False``.
+#: CAPS-3 (task 5430, 2026-12-06) raised ``_LOAD_PAGES_MAX`` from 3 to 50, so
+#: ``sync_account`` may load up to 50 pages of 100 mails. Its answer still holds
+#: fixed words, counts and the member's own mailbox name. So it stays ``False``.
+#: Task 5536 (2026-12-07) changed the fixed words of ``_FORMATTED_NOTICE`` and
+#: the card form of ``send_email`` (a ``held`` flag). The answer still holds
+#: no outside text beyond what ``reply_to_email_id`` names, so the entry stays.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -121,11 +135,11 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "be9778e336cecef196d3c4648b09c2f42c0177a9a06bdeb253c5d1821bff1c02",
         (EA, "send_email"):
-            "763eca799f7e6076550f362d17797dbbc4631999ba2c9f96d7a87dd00aa4f452",
+            "31cec7b37cf5c1de720e6dbd554e7dbbb434cd0b5f9aeeefe89687c4fa50e0f8",
         (EA, "sync_account"):
-            "9e107343d051d12232e9f6ac6ed319b5712b1ef47efbbf779e4a2e7840f9b267",
+            "81913db52045ada3e9666f30a8042ee7553968b14c4454eb79d900e5feb774da",
         (EA, "update_account"):
-            "983e398fede0bcc5983f1bcf48cdd3584ee6a1b92b7fde4a02a0a95c3a6b771a",
+            "28374f956958a089adf48f6b9eb038fa4b9e09229fcabde4005974f38ba09255",
         (EA, "update_assistant_settings"):
             "86bf0ebd63fd6199cec423d0bc162ee3f31ac09d92caac8105fdbb296168b4b1",
     },
@@ -155,11 +169,11 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "ca686a6d9a4f8cd6fc488c21b6280368f0503676b75fc2316eaa82d3ebafb9ec",
         (EA, "send_email"):
-            "6787515849b6a8a7b9a5882717331dea1e5e210d2a20cb8bd06f468c87217e2c",
+            "1072b73904209037d8d93239819bd94bbd1e1f8a128ab9b490f54086be6f8087",
         (EA, "sync_account"):
-            "dcbe9acd04155aa8a4a25a3e95cbe3df7f19be8b94bd7438f4faf7e447a4df58",
+            "73f122ae5c7c0e59ce9bffbcd9209dd06d9e6675ff59313993105646d1768cce",
         (EA, "update_account"):
-            "7f5fe298d6166e456f232ffdc8d1231349596a3c28b25fd0af20152e6d0d6a1f",
+            "f0fa318608fd101372bbf0b6d1b9f8ec74a9b60a55a1c1a9b39f258d6e8e90a1",
         (EA, "update_assistant_settings"):
             "405bd6ab63a496d2c1d0ca912a15a2580f237130df64fe5ba08e011b077d4534",
     },

@@ -12,7 +12,9 @@ shows how much room each machine has.
 **What leaves the machine.** Numbers, the closed OS word, the display label
 and the version of this file. LIMIT-1b (§3.12.20) adds the open Claude
 limits of the lanes: the closed kind, two times, a masked account such as
-``a***@example.com`` and the lane names. Nothing else: no process list, no
+``a***@example.com`` and the lane names. FLEET-3 adds the kind
+``signed_out`` and its closed words ``claude`` and ``metorite``. Nothing
+else: no process list, no
 command line, no file name, no user name, no raw address, no token and no
 error text. :func:`collect` is pure, and it is the one place that builds the
 call, so a test reads exactly what leaves.
@@ -35,7 +37,10 @@ token is a box token with the scope ``box:runner`` only. The owner mints it
 4. One POST of a JSON-RPC ``tools/call`` to ``METORITE_MCP_URL``, with a
    bearer header and a timeout of 10 seconds. A redirect is refused, so the
    token never goes to a second address. The script tries at most once in
-   each minute of the clock, also after a failure.
+   each minute of the clock, also after a failure. FLEET-3 (D9) adds one
+   exception: when Metorite refuses a report that holds a ``signed_out``
+   item, the script sends the same report once more without that item. A
+   server from before FLEET-3 then still stores the report.
 
 **The label.** ``MACHINE_LABEL`` from the env file. With none,
 ``METORITE_HOST`` of ``~/.config/metorite/machine.env``, the name that a
@@ -50,6 +55,30 @@ character (Cc) and a format character (Cf), such as a bidi override.
 minutes adds no field, and the server then keeps what it has. An open limit
 also sets ``quota_state`` to ``limited``. An item that the server bounds
 would refuse drops out, so one bad item never fails the whole report.
+FLEET-3 (task 5083): a ``signed_out`` item does not set ``quota_state``.
+When its ``sign_in`` holds ``claude``, the report sets ``sign_in_state`` to
+``signed_out``.
+
+**The accounts (FLEET-8, task 5089, §3.14 rules F2 to F4).** When ``hub``
+(claude-hub) is on the PATH, the script runs ``hub status --json`` with a
+timeout of 20 seconds and adds ``accounts``: for each login, the 12-hex hub
+id, the provider, the plan, the live mark, the two use percents, the two
+reset times and one closed word for a usage error (:func:`clean_accounts`).
+An item with no good id drops out, and at most 8 go. No address, no token
+and no hub text leaves the machine. With no ``hub``, or a ``hub`` that fails,
+the report holds no ``accounts``, and the server keeps what it has.
+
+**The idle counts (MCAP-5b, task 5123).** The script reads
+``~/lanes/idle-work.tsv`` (``MACHINE_IDLE_REPORT`` names another place), the
+newest run of ``scripts/idle_work.py``, and adds ``idle_counts``: for each
+state S1 to S7 and UNKNOWN, how many lines `would` or `did`. A file that is
+absent, damaged or older than 2.5 hours adds no field. The rule equals the one
+of ``scripts/home_server/box_health.sh`` (a test holds them equal). The route
+sets every column from the newest report, so ONE script sends for a box.
+``box_health.sh`` sends nothing when ``machine-health.env`` exists and the
+sent-stamp ``machine-health.sent`` (beside the state file) is under 5 minutes
+old. The script writes the stamp after each accepted send. A fresh
+limit file also sets ``quota_state`` to ``ok`` when no limit is open.
 
 **Sessions.** The count of the processes named ``claude`` or ``claude.exe``.
 The Claude desktop app does not count: a process under its install folder,
@@ -96,9 +125,11 @@ import logging.handlers
 import math
 import os
 import re
+import shutil
 import socket
 import ssl
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -157,8 +188,13 @@ _NOT_IN_A_HOST_LABEL = ("\\", "/", "@")
 #: LIMIT-1b (§3.12.20). Copies of ``agent_oauth.BOX_LIMIT_*``: the kinds, the
 #: most items, the most lanes, the longest lane, and the shapes of a time and
 #: of a masked account.
-LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits")
-LIMITS_MAX = 2
+LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits", "signed_out")
+LIMITS_MAX = 3
+#: FLEET-3. Copies of ``agent_oauth.BOX_LIMIT_SIGNED_OUT`` and
+#: ``agent_oauth.BOX_LIMIT_SIGN_INS``: the kind that takes ``sign_in``, and
+#: its closed words.
+LIMIT_SIGNED_OUT = "signed_out"
+LIMIT_SIGN_INS: tuple[str, ...] = ("claude", "metorite")
 LIMIT_LANES_MAX = 32
 LIMIT_LANE_MAX = 40
 #: A lane with one of these drops out. A copy of
@@ -200,6 +236,7 @@ ENV_KEYS: tuple[str, ...] = (
     "METORITE_BOX_TOKEN",
     "MACHINE_LABEL",
     "MACHINE_LIMIT_STATE",
+    "MACHINE_IDLE_REPORT",
 )
 #: Hosts where a plain ``http`` address is allowed: the local dev stack only.
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
@@ -223,6 +260,19 @@ class Refusal(Exception):
 
 class SendFailed(Exception):
     """The one try did not land. The text never holds the token."""
+
+
+class ReportRefused(SendFailed):
+    """FLEET-3 (D9). Metorite refused a VALUE of the report: an input error of
+    the edge, the edge text of the gateway 422, or a JSON-RPC error of invalid
+    params. A server from before FLEET-3 refuses a ``signed_out`` item this
+    way. A busy or capped answer is NOT this class: a second report without
+    the item would read as a recovery."""
+
+
+#: The parts of the edge texts that refuse a value. The first starts each
+#: input error, and the second is in the text of the gateway 422.
+PAYLOAD_REFUSALS = ("The input ", "refused a value of the heartbeat")
 
 
 # ── The one line writer (token rule 3) ──────────────────────────────────────
@@ -657,8 +707,9 @@ def clean_limits(state: Any, now: float) -> list[dict[str, Any]] | None:
     server bounds would refuse drops out: a kind outside the list, a second
     item of one kind, or a ``since`` that is not a time. A bad ``resets_at``
     or ``account_masked`` goes as null, and a bad lane (one with an ``@``
-    too) drops out. At most
-    2 items and 32 lanes in each."""
+    too) drops out. At most 3 items and 32 lanes in each. FLEET-3: a
+    ``signed_out`` item keeps the closed words of its ``sign_in``, sorted
+    and each once. No other kind holds the key."""
     if not isinstance(state, dict) or state.get("version") != 1:
         return None
     updated = _limit_time(state.get("updated_at"))
@@ -689,20 +740,188 @@ def clean_limits(state: Any, now: float) -> list[dict[str, Any]] | None:
             and not text_refused(lane)
             and not any(c in lane for c in LIMIT_LANE_REFUSED)
         ]
-        out.append(
-            {
-                "kind": kind,
-                "since": since,
-                "resets_at": resets if _limit_time(resets) is not None else None,
-                "account_masked": (
-                    masked
-                    if isinstance(masked, str) and _ACCOUNT_MASKED.fullmatch(masked)
-                    else None
-                ),
-                "lanes": list(dict.fromkeys(good))[:LIMIT_LANES_MAX],
-            }
-        )
+        clean: dict[str, Any] = {
+            "kind": kind,
+            "since": since,
+            "resets_at": resets if _limit_time(resets) is not None else None,
+            "account_masked": (
+                masked if isinstance(masked, str) and _ACCOUNT_MASKED.fullmatch(masked) else None
+            ),
+            "lanes": list(dict.fromkeys(good))[:LIMIT_LANES_MAX],
+        }
+        signs = item.get("sign_in")
+        if kind == LIMIT_SIGNED_OUT and isinstance(signs, list):
+            words = sorted({w for w in signs if isinstance(w, str) and w in LIMIT_SIGN_INS})
+            if words:
+                clean["sign_in"] = words
+        out.append(clean)
     return out[:LIMITS_MAX]
+
+
+# ── The accounts (FLEET-8, agent_coordination.md §3.14 F2 to F4) ────────────
+#: Copies of ``agent_oauth.BOX_ACCOUNT*``: the most items, the shape of a hub
+#: id and of a plan, the providers and the closed words of a usage error.
+#: ``tests/unit/test_machine_health_report.py`` pins them equal.
+ACCOUNTS_MAX = 8
+ACCOUNT_ID_PATTERN = r"[0-9a-f]{12}"
+ACCOUNT_PLAN_PATTERN = r"[A-Za-z0-9 ._-]{1,40}"
+ACCOUNT_PROVIDERS: tuple[str, ...] = ("claude", "codex", "gemini")
+ACCOUNT_USAGE_ERRORS: tuple[str, ...] = (
+    "signed_out", "token_expired", "renewing", "unreachable", "unavailable")
+#: The texts of ``usageError`` of ``hub status --json``, each as its word.
+#: "Usage service answered NNN" and each other text read ``unavailable``.
+HUB_USAGE_ERROR_WORDS: Mapping[str, str] = {
+    "Not signed in": "signed_out",
+    "Sign in again": "signed_out",
+    "Token expired": "token_expired",
+    "Token renews on the next request": "renewing",
+    "Usage service unreachable": "unreachable",
+    "Usage unavailable": "unavailable",
+}
+#: The timeout of ``hub status --json``, in seconds.
+HUB_TIMEOUT_S = 20
+#: The most bytes of the hub answer that the script reads.
+HUB_ANSWER_MAX_BYTES = 1 << 20
+_ACCOUNT_ID = re.compile(ACCOUNT_ID_PATTERN)
+_ACCOUNT_PLAN = re.compile(ACCOUNT_PLAN_PATTERN)
+
+
+def _account_pct(window: Any) -> float | int | None:
+    """The ``pct`` of a hub window as a number from 0 to 100, else ``None``."""
+    pct = window.get("pct") if isinstance(window, dict) else None
+    if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+        return None
+    return pct if math.isfinite(pct) and 0 <= pct <= PCT_MAX else None
+
+
+def _account_reset(window: Any) -> str | None:
+    """The ``resetsAt`` of a hub window when it is a good time, else ``None``."""
+    when = window.get("resetsAt") if isinstance(window, dict) else None
+    return when if _limit_time(when) is not None else None
+
+
+def _usage_word(text: Any) -> str | None:
+    """The closed word of a hub ``usageError``, or ``None`` for no error."""
+    if text is None:
+        return None
+    return HUB_USAGE_ERROR_WORDS.get(text, "unavailable") if isinstance(text, str) \
+        else "unavailable"
+
+
+def clean_accounts(status: Any) -> list[dict[str, Any]] | None:
+    """The ``accounts`` of the report from ``hub status --json``, or ``None``
+    for no field. Pure.
+
+    An item with no good 12-hex id, an id seen before or a provider out of
+    the list drops out. At most 8 items, and only the first live one stays
+    live. A bad plan, use or time goes as null. ``usageError`` becomes one
+    closed word. No other key of the hub leaves, so an address or a token
+    of the hub never does."""
+    items = status.get("accounts") if isinstance(status, dict) else None
+    if not isinstance(items, list):
+        return None
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        if len(out) >= ACCOUNTS_MAX:
+            break
+        if not isinstance(item, dict):
+            continue
+        ident, provider, plan = item.get("id"), item.get("provider"), item.get("plan")
+        if not isinstance(ident, str) or not _ACCOUNT_ID.fullmatch(ident) or ident in seen:
+            continue
+        if not isinstance(provider, str) or provider not in ACCOUNT_PROVIDERS:
+            continue
+        seen.add(ident)
+        live = item.get("live") is True and not any(o["live"] for o in out)
+        session, weekly = item.get("session"), item.get("weekly")
+        out.append({
+            "id": ident,
+            "provider": provider,
+            "plan": plan if isinstance(plan, str) and _ACCOUNT_PLAN.fullmatch(plan) else None,
+            "live": live,
+            "session_pct": _account_pct(session),
+            "session_resets_at": _account_reset(session),
+            "weekly_pct": _account_pct(weekly),
+            "weekly_resets_at": _account_reset(weekly),
+            "usage_error": _usage_word(item.get("usageError")),
+        })
+    # Review: the hub listed accounts and each one dropped out, so its format
+    # is one this reporter does not know. Send no field, and the stored list
+    # stays. An empty list would say "no account" on the record.
+    if items and not out:
+        return None
+    return out
+
+
+def read_hub_accounts(
+    which: Callable[[str], str | None] = shutil.which,
+    run: Callable[..., Any] = subprocess.run,
+) -> list[dict[str, Any]] | None:
+    """The ``accounts`` of ``hub status --json``, by :func:`clean_accounts`.
+    ``None`` when ``hub`` is not on the PATH, fails, times out or prints no
+    JSON. The answer and the errors of the hub are never logged."""
+    hub = which("hub")
+    if not hub:
+        return None
+    try:
+        done = run([hub, "status", "--json"], capture_output=True, check=False,
+                   stdin=subprocess.DEVNULL, timeout=HUB_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if done.returncode != 0 or not isinstance(done.stdout, bytes):
+        return None
+    try:
+        status = json.loads(done.stdout[:HUB_ANSWER_MAX_BYTES].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    return clean_accounts(status)
+
+
+#: A copy of agent_oauth.BOX_IDLE_KEYS (test_machine_health_report.py holds them equal).
+IDLE_KEYS = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "UNKNOWN")
+#: idle_work.py runs every 2 hours. An older run is stale.
+IDLE_MAX_AGE_S = 9000
+IDLE_REPORT_ENV = "MACHINE_IDLE_REPORT"
+
+
+def idle_report_path(settings: Mapping[str, str], environ: Mapping[str, str] = os.environ) -> Path:
+    """The idle report: ``MACHINE_IDLE_REPORT``, else ``~/lanes/idle-work.tsv``."""
+    named = settings.get(IDLE_REPORT_ENV) or environ.get(IDLE_REPORT_ENV)
+    return Path(named) if named else Path.home() / "lanes" / "idle-work.tsv"
+
+
+def read_idle_counts(path: Path, now: float) -> dict[str, dict[str, int]] | None:
+    """The ``idle_counts`` of the newest run in *path*, or ``None`` when the
+    file is absent, damaged or stale. Counts only: no item leaves the box.
+    The same rule as ``record_body`` in ``box_health.sh``."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - (1 << 20)))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    if size > (1 << 20):
+        lines = lines[1:]
+    rows = [ln.split("\t") for ln in lines if ln.count("\t") >= 3]
+    if not rows:
+        return None
+    stamp = rows[-1][0]
+    try:
+        when = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc).timestamp()  # noqa: UP017 (old Python on a box)
+    except ValueError:
+        return None
+    if not -300 <= now - when <= IDLE_MAX_AGE_S:
+        return None
+    counts = {k: {"did": 0, "would": 0} for k in IDLE_KEYS}
+    for row in rows:
+        if (row[0] == stamp and row[2] in counts and row[3] in ("did", "would")
+                and len(row) > 4 and row[4] != "-"):
+            counts[row[2]][row[3]] = min(counts[row[2]][row[3]] + 1, 1_000_000)
+    return counts
 
 
 def limit_state_path(settings: Mapping[str, str], environ: Mapping[str, str] = os.environ) -> Path:
@@ -904,6 +1123,8 @@ def collect(
     now: float,
     label: str,
     limits: list[dict[str, Any]] | None = None,
+    idle_counts: dict[str, dict[str, int]] | None = None,
+    accounts: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The arguments of ``report_box_health``: the ONE dict that leaves the
     machine. Pure: no I/O and no clock. Each value is a number in its server
@@ -911,7 +1132,10 @@ def collect(
     goes as null, so one bad reading never fails the whole report.
 
     LIMIT-1b: *limits* of :func:`clean_limits` go as ``limits``, and an open
-    limit sets ``quota_state`` to ``limited``. ``None`` adds no field."""
+    limit sets ``quota_state`` to ``limited``. ``None`` adds no field.
+    FLEET-3 (D4): a ``signed_out`` item does not set ``quota_state``. When
+    its ``sign_in`` holds ``claude``, ``sign_in_state`` is ``signed_out``.
+    FLEET-8: *accounts* of :func:`clean_accounts` go as ``accounts``."""
     word = reading.os_word if reading.os_word in OS_WORDS else None
     mem_free = _mb(reading.mem_free_bytes)
     cpu_pct = _cpu_pct(reading, state, now)
@@ -939,9 +1163,45 @@ def collect(
     }
     if limits is not None:
         payload["limits"] = limits
-        if limits:
+        if any(item.get("kind") != LIMIT_SIGNED_OUT for item in limits):
             payload["quota_state"] = "limited"
+        elif not limits:
+            # MCAP-5b: a fresh limit file with no item reads ok. Only
+            # signed_out items send no quota_state (FLEET-3, D4).
+            payload["quota_state"] = "ok"
+        if any(
+            item.get("kind") == LIMIT_SIGNED_OUT and "claude" in (item.get("sign_in") or ())
+            for item in limits
+        ):
+            payload["sign_in_state"] = "signed_out"
+    if idle_counts is not None:
+        payload["idle_counts"] = idle_counts
+    if accounts is not None:
+        payload["accounts"] = accounts
     return payload
+
+
+def without_signed_out(payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """FLEET-3 (D9). *payload* with no ``signed_out`` item in ``limits``, for
+    the one second try. ``None`` when it holds no such item, so no second
+    try goes. Pure."""
+    limits = payload.get("limits")
+    if not isinstance(limits, list):
+        return None
+    kept = [item for item in limits if item.get("kind") != LIMIT_SIGNED_OUT]
+    if len(kept) == len(limits):
+        return None
+    return {**payload, "limits": kept}
+
+
+def without_new_keys(payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """FLEET-3 (D9) and FLEET-8. *payload* with no ``signed_out`` item and
+    no ``accounts``, for the one second try. A server from before either
+    slice refuses them. ``None`` when the payload holds neither, so no
+    second try goes. Pure."""
+    older = without_signed_out(payload) or dict(payload)
+    older.pop("accounts", None)
+    return None if older == dict(payload) else older
 
 
 def remember(
@@ -1304,6 +1564,10 @@ def _answer(raw: str) -> Any:
     return json.loads(data[-1]) if data else None
 
 
+#: The JSON-RPC code of invalid params: a schema refusal of the edge.
+JSONRPC_INVALID_PARAMS = -32602
+
+
 def send(
     url: str,
     token: str,
@@ -1341,7 +1605,8 @@ def send(
         raise SendFailed("Metorite gave no answer.")
     if "error" in message:
         code = (message.get("error") or {}).get("code")
-        raise SendFailed(f"Metorite refused the call (JSON-RPC error {code}).")
+        failed = ReportRefused if code == JSONRPC_INVALID_PARAMS else SendFailed
+        raise failed(f"Metorite refused the call (JSON-RPC error {code}).")
     result = message.get("result") or {}
     if result.get("isError"):
         # The answer is text of the server. Redact FIRST and cut after, so a
@@ -1351,7 +1616,11 @@ def send(
             for p in result.get("content") or []
             if isinstance(p, dict)
         ]
-        raise SendFailed("Metorite refused the report: " + " ".join(texts))
+        joined = " ".join(texts)
+        refused = any(part in joined for part in PAYLOAD_REFUSALS)
+        raise (ReportRefused if refused else SendFailed)(
+            "Metorite refused the report: " + joined
+        )
     content = result.get("structuredContent") or {}
     return str(content.get("reported_at") or "")
 
@@ -1403,6 +1672,27 @@ def _redacted_url(url: str) -> str:
     return f"{parts.scheme}://{parts.hostname or ''}{parts.path}"
 
 
+SENT_STAMP_NAME = "machine-health.sent"
+
+
+def sent_stamp_path(state_file: Path) -> Path:
+    """The sent-stamp lies beside the state file. box_health.sh reads its
+    mtime to know that this script sends for the box (MCAP-5b)."""
+    return state_file.parent / SENT_STAMP_NAME
+
+
+def write_sent_stamp(state_file: Path, now: float) -> None:
+    """The UTC time of an accepted send. No token and no payload."""
+    try:
+        path = sent_stamp_path(state_file)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        utc = datetime.timezone.utc  # noqa: UP017 (old Python on a box)
+        stamp = datetime.datetime.fromtimestamp(now, utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        path.write_text(stamp + "\n", encoding="utf-8")
+    except OSError:
+        _say(logging.WARNING, "The sent-stamp could not be written.")
+
+
 def run(
     *,
     debug: bool = False,
@@ -1415,6 +1705,7 @@ def run(
     env_reader: Callable[[Path, str], dict[str, str]] = read_env,
     sender: Callable[..., str] = send,
     host_reader: Callable[[], str | None] | None = None,
+    hub_reader: Callable[[], list[dict[str, Any]] | None] = read_hub_accounts,
 ) -> int:
     """One run. Each argument after *dry_run* is for a test."""
     word = word or os_word()
@@ -1444,7 +1735,18 @@ def run(
         declared=(host_reader or read_machine_host)(),
     )
     limits = read_limits(limit_state_path(settings), now)
-    payload = collect(reading, state, now=now, label=label, limits=limits)
+    try:
+        idle = read_idle_counts(idle_report_path(settings), now)
+    except Exception:
+        _say(logging.WARNING, "The idle report could not be read. The report goes without idle_counts.")
+        idle = None
+    try:
+        accounts = hub_reader()
+    except Exception:
+        _say(logging.WARNING, "The hub could not be read. The report goes without accounts.")
+        accounts = None
+    payload = collect(reading, state, now=now, label=label, limits=limits, idle_counts=idle,
+                      accounts=accounts)
     if dry_run:
         print(json.dumps(rpc_body(payload)["params"]["arguments"], indent=2, sort_keys=True))
         return EXIT_OK
@@ -1452,7 +1754,21 @@ def run(
     next_state["last_try"] = now
     save_state(state_file, next_state)
     _say(logging.DEBUG, f"POST {_redacted_url(url)} {json.dumps(rpc_body(payload))}")
-    reported = sender(url, token, payload)
+    try:
+        reported = sender(url, token, payload)
+    except ReportRefused:
+        # FLEET-3 (D9): a server from before FLEET-3 refuses the kind
+        # signed_out, and one from before FLEET-8 refuses accounts. Send the
+        # report once more without them, so the box still reports. Any other
+        # refusal fails as before.
+        older = without_new_keys(payload)
+        if older is None:
+            raise
+        _say(logging.INFO, "Metorite refused a new value. The script sends once more without it.")
+        reported = sender(url, token, older)
+    # MCAP-5b: the stamp follows an accepted send only, so box_health.sh
+    # skips its own send only while this reporter really reports.
+    write_sent_stamp(state_file, now)
     _say(logging.INFO, f"Metorite stored the report at {reported or 'an unknown time'}.")
     return EXIT_OK
 

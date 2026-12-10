@@ -55,3 +55,28 @@ def write_allowed(org: str | None, member: str | None = None) -> bool:
     return (read_allowed(org, member)
             and _named(get_settings().calendar_sync_write, org)
             and (member is None or _member_ok(member)))
+
+
+def rsvp_allowed(org: str | None, member: str | None = None) -> bool:
+    """True when ``CALENDAR_RSVP_ORGS`` names the org (CE-19) and the read sync
+    runs for the member. Off, no answer button shows and no reply is sent: a
+    reply reaches a real person. It does not need ``CALENDAR_SYNC_WRITE``."""
+    return (_named(get_settings().calendar_rsvp_orgs, org)
+            and read_allowed(org, member))
+
+
+def invites_allowed(org: str | None) -> bool:
+    """True when ``CALENDAR_INVITES_ORGS`` names the org (CE-16, CE-17).
+
+    Off, no mailed invite is read or shown, and no UID match runs. It does not
+    depend on the sync flags: an invite needs no synced calendar."""
+    return _named(get_settings().calendar_invites_orgs, org)
+
+
+def mail_rsvp_allowed(org: str | None, member: str | None = None) -> bool:
+    """True when a mailed invite may be answered by mail (CE-19b). It needs
+    ``CALENDAR_RSVP_ORGS`` and ``CALENDAR_INVITES_ORGS``, and no synced
+    calendar. Off, no reply is sent: a reply reaches a real person."""
+    return (_named(get_settings().calendar_rsvp_orgs, org)
+            and invites_allowed(org)
+            and (member is None or _member_ok(member)))

@@ -27,6 +27,9 @@ import path from "node:path";
 
 import { build, type BuildOptions, type Plugin } from "esbuild";
 
+import { KIT_PART_NAMES } from "./kit/partNames";
+import { SCREEN_RUNTIME_GLOBAL, SCREEN_TAILWIND_GLOBAL, SCREEN_TAILWIND_LIB, SCREEN_VENDOR_IMPORTS } from "./screenCompile";
+
 import {
   COLOUR_LITERAL,
   FRAME_COLOUR_ALIASES,
@@ -35,6 +38,12 @@ import {
   KIT_BLOCKS_SPECIFIER,
   KIT_ICON_SHIM,
   KIT_LINK_SHIM,
+  KIT_MARKDOWN_MODULE,
+  KIT_MARKDOWN_SHIM,
+  KIT_PICKER_MODULE,
+  KIT_PICKER_SHIM,
+  KIT_WRITES_MODULE,
+  KIT_WRITES_SHIM,
   frameAliasCss,
   refusedIn,
   refusedSpecifier,
@@ -56,15 +65,20 @@ export interface KitBuildOptions {
 }
 
 /**
- * The plugin of the kit build: the entry, the `next/link` shim, the icon shim
- * when asked, and the refusals. A refusal is a build error that names the file
- * or the specifier.
+ * The plugin of the kit build: the entry, the `next/link` shim, the Markdown
+ * of the Detail block, the picker of the Form block, the write switch of the
+ * Table and the Board, the icon shim when asked, and the refusals. A refusal
+ * is a build error that names the file or the specifier.
  */
 export function kitPlugin(root: string = ROOT, opts: KitBuildOptions = {}): Plugin {
   return {
     name: "cc-kit-frame",
     setup(b) {
       b.onResolve({ filter: /^@cc\/ui\/blocks$/ }, () => ({ path: path.join(root, KIT_BLOCKS_ENTRY) }));
+      // Always, and for the stylesheet too: `kitClosure` runs this plugin.
+      b.onResolve({ filter: new RegExp(`^${KIT_MARKDOWN_MODULE}$`) }, () => ({ path: path.join(root, KIT_MARKDOWN_SHIM) }));
+      b.onResolve({ filter: new RegExp(`^${KIT_PICKER_MODULE}$`) }, () => ({ path: path.join(root, KIT_PICKER_SHIM) }));
+      b.onResolve({ filter: new RegExp(`^${KIT_WRITES_MODULE}$`) }, () => ({ path: path.join(root, KIT_WRITES_SHIM) }));
       if (opts.iconShim) {
         b.onResolve({ filter: /^@\/lib\/icons$/ }, () => ({ path: path.join(root, KIT_ICON_SHIM) }));
       }
@@ -101,19 +115,70 @@ function kitOptions(root: string, opts: KitBuildOptions = {}): BuildOptions {
   };
 }
 
-/** The source files of the kit closure, relative to the root and sorted. node_modules is left out. */
-export async function kitClosure(root: string = ROOT): Promise<string[]> {
+/**
+ * STU-LAND review P1 of PR 4156. Main's kit names: each value export of `@cc/ui/blocks` that is not a part of
+ * the code-first kit (`KIT_PART_NAMES`), in source order. Today these are main's 13 names, and
+ * `test_studio_code_tools.py` holds the rules off the fact to them.
+ */
+export function mainKitNames(root: string = ROOT): string[] {
+  const parts = new Set(KIT_PART_NAMES);
+  return kitEntryExports(root).map((e) => e.name).filter((n) => !parts.has(n));
+}
+
+/** Each value export of the kit entry: its name, its clause (`default as X`) and the module that it comes from. */
+function kitEntryExports(root: string): { name: string; clause: string; from: string }[] {
+  const src = readFileSync(path.join(root, KIT_BLOCKS_ENTRY), "utf8");
+  const out: { name: string; clause: string; from: string }[] = [];
+  for (const m of src.matchAll(/^export \{([^}]*)\} from "([^"]+)";/gm)) {
+    for (const clause of m[1].split(",").map((c) => c.trim()).filter(Boolean)) {
+      out.push({ name: clause.split(/\s+as\s+/).pop() as string, clause, from: m[2] });
+    }
+  }
+  return out;
+}
+
+/**
+ * The source of an entry that re-exports main's kit names from their own modules, never through the
+ * barrel. So its closure holds the files that main's blocks draw with, and no file of a new kit part.
+ */
+export function mainKitEntry(root: string = ROOT): string {
+  const main = new Set(mainKitNames(root));
+  return kitEntryExports(root)
+    .filter((e) => main.has(e.name))
+    .map((e) => `export { ${e.clause} } from ${JSON.stringify(e.from)};`)
+    .join("\n");
+}
+
+/** The source files that `entry` (or the kit entry) reaches, relative to the root and sorted. node_modules is left out. */
+async function closureOf(root: string, entry?: string): Promise<string[]> {
+  const STDIN = "cc-main-kit-entry.ts";
   const result = await build({
     ...kitOptions(root),
-    entryPoints: [path.join(root, KIT_BLOCKS_ENTRY)],
+    ...(entry === undefined
+      ? { entryPoints: [path.join(root, KIT_BLOCKS_ENTRY)] }
+      : { stdin: { contents: entry, resolveDir: root, sourcefile: STDIN, loader: "ts" as const } }),
     format: "esm",
     // React is the runtime, not a file of the kit.
     external: ["react", "react-dom", "react/jsx-runtime"],
   });
   return Object.keys(result.metafile?.inputs ?? {})
-    .filter((p) => !p.includes("node_modules/"))
+    .filter((p) => !p.includes("node_modules/") && p !== STDIN)
     .map((p) => rel(path.resolve(root, p), root))
     .sort();
+}
+
+/**
+ * STU-LAND review P1 of PR 4156. The class closure of main's kit names (`mainKitEntry`). Main's sheet comes
+ * from these files, so a class that a later PR adds to Button, Input or a Studio block reaches it, and a file
+ * of a new kit part never does.
+ */
+export function mainKitClosure(root: string = ROOT): Promise<string[]> {
+  return closureOf(root, mainKitEntry(root));
+}
+
+/** The source files of the kit closure, relative to the root and sorted. node_modules is left out. */
+export function kitClosure(root: string = ROOT): Promise<string[]> {
+  return closureOf(root);
 }
 
 export interface FrameBundle {
@@ -186,13 +251,26 @@ export async function buildFrameCss(files: readonly string[], root: string = ROO
   return `${out.css}\n/* ${KIT_BLOCKS_SPECIFIER}: each app token reads a --cc-* value (frameRuntime.ts). */\n${frameAliasCss()}`;
 }
 
+/**
+ * Main's frame stylesheet, for an org off the code-first fact (STU-LAND review P0b and P1 of PR 4156). It is the
+ * sheet of `buildFrameCss` over the class closure of main's kit names (`mainKitClosure`), not over the whole
+ * kit. So a live screen of such an org keeps main's layout when the kit grows: `grid-cols-3` or `md:hidden`
+ * come only from the sheet of a code-first org. A class that a later PR adds to a shared block, such as
+ * Button, reaches both sheets, because `runtime.js` draws that block for every org.
+ */
+export async function buildMainFrameCss(root: string = ROOT): Promise<string> {
+  return buildFrameCss(await mainKitClosure(root), root);
+}
+
 /** The frame runtime of a custom screen (L1a D3), as the build step writes it. */
 export interface ScreenRuntimeBuild {
   /** The minified IIFE of `screenRuntime.ts`. */
   js: string;
-  /** The frame stylesheet of the kit closure. */
+  /** The frame stylesheet of the kit closure, for an org on the code-first fact. */
   css: string;
-  /** The first 16 hex of the SHA-256 of the JS and the CSS. Part of the compile cache key. */
+  /** Main's frame stylesheet (`buildMainFrameCss`), for an org off the code-first fact. */
+  mainCss: string;
+  /** The first 16 hex of the SHA-256 of the JS and the two sheets. Part of the compile cache key. */
   version: string;
   /** Every input of the runtime bundle, relative to the root. */
   inputs: string[];
@@ -206,12 +284,14 @@ export const SCREEN_WORKER_ENTRY = "src/lib/studio/screenCompile.worker.ts";
 
 /** Build the runtime asset: React 19.2.4, `react-dom/client`, the kit and the shims, minified. */
 export async function buildScreenRuntime(root: string = ROOT): Promise<ScreenRuntimeBuild> {
-  const [bundle, css] = await Promise.all([
+  const [bundle, css, mainCss] = await Promise.all([
     buildFrameBundle(`import "./${SCREEN_RUNTIME_ENTRY}";`, root, root, { iconShim: true, minify: true }),
     kitClosure(root).then((files) => buildFrameCss(files, root)),
+    buildMainFrameCss(root),
   ]);
-  const version = createHash("sha256").update(bundle.js).update("\u0000").update(css).digest("hex").slice(0, 16);
-  return { js: bundle.js, css, version, inputs: bundle.inputs };
+  const version = createHash("sha256").update(bundle.js).update("\u0000").update(css).update("\u0000").update(mainCss)
+    .digest("hex").slice(0, 16);
+  return { js: bundle.js, css, mainCss, version, inputs: bundle.inputs };
 }
 
 /**
@@ -236,6 +316,199 @@ export async function buildScreenCompileWorker(root: string = ROOT): Promise<str
     define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" },
     // The worker never reads the types of node esbuild at run time.
     external: ["esbuild"],
+    plugins: [
+      {
+        // STU-LAND review of PR 4156: Tailwind is its own asset (`buildScreenTailwind`). A copy in the worker
+        // grows the download of every org, so the build refuses it.
+        name: "cc-worker-no-tailwind",
+        setup(b) {
+          b.onResolve({ filter: /^tailwindcss(\/.*)?$/ }, (args) => ({
+            errors: [{ text: `The compile worker may not bundle ${args.path}. It loads ${SCREEN_TAILWIND_LIB} instead.` }],
+          }));
+        },
+      },
+    ],
   });
   return result.outputFiles?.[0]?.text ?? "";
+}
+
+/**
+ * The Tailwind asset of the compile worker (STU-LAND review of PR 4156): one minified classic script that puts
+ * `{ compile }` of the `tailwindcss` package on `self[SCREEN_TAILWIND_GLOBAL]`. The worker reads it with
+ * `importScripts` for a code-first org only.
+ */
+export async function buildScreenTailwind(root: string = ROOT): Promise<string> {
+  const result = await build({
+    absWorkingDir: root,
+    stdin: {
+      contents: `import { compile } from "tailwindcss";\nself.${SCREEN_TAILWIND_GLOBAL} = Object.freeze({ compile });\n`,
+      resolveDir: root,
+      sourcefile: "screen-tailwind-entry.js",
+      loader: "js",
+    },
+    bundle: true,
+    write: false,
+    format: "iife",
+    platform: "browser",
+    mainFields: ["browser", "module", "main"],
+    target: ["es2020"],
+    minify: true,
+    logLevel: "silent",
+    legalComments: "none",
+    define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" },
+  });
+  return result.outputFiles?.[0]?.text ?? "";
+}
+
+// ─── the curated libraries and the CSS of a screen's own classes (STU-CF-R1, task 5547) ───
+
+/** The blocks of `source` that open with `opener` at the start of a line, with their braces matched. A comment that names the opener is no block. */
+function cssBlocks(source: string, opener: string): string[] {
+  const out: string[] = [];
+  const next = (from: number): number => {
+    const m = new RegExp(`^${opener}\\s*\\{`, "m").exec(source.slice(from));
+    return m ? from + m.index : -1;
+  };
+  let at = next(0);
+  while (at !== -1) {
+    let depth = 0;
+    let end = at;
+    for (let i = source.indexOf("{", at); i < source.length; i++) {
+      if (source[i] === "{") depth++;
+      else if (source[i] === "}" && --depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+    out.push(source.slice(at, end));
+    at = next(end);
+  }
+  return out;
+}
+
+/**
+ * The input of the Tailwind compile of a screen. It holds the default theme of Tailwind, then it
+ * clears the colour palette, then it adds the `@theme inline` blocks of `globals.css`. So a colour
+ * class resolves to a token of the app (`bg-card`), which the frame stylesheet aliases to a `--cc-*`
+ * value, and `bg-red-500` makes no CSS. It has no preflight: the kit CSS has it.
+ */
+export function screenTailwindInput(root: string = ROOT): string {
+  const theme = readFileSync(path.join(root, "node_modules", "tailwindcss", "theme.css"), "utf8");
+  const globals = readFileSync(path.join(root, "src", "app", "globals.css"), "utf8");
+  const tokens = cssBlocks(globals, "@theme inline").join("\n");
+  if (!tokens) throw new Error("globals.css has no @theme inline block, so the screen CSS has no tokens.");
+  return [
+    "@layer theme, base, components, utilities;",
+    `@layer theme {\n${theme}\n}`,
+    "@theme { --color-*: initial; }",
+    tokens,
+    "@layer utilities { @tailwind utilities; }",
+  ].join("\n");
+}
+
+/** The runtime modules that a library file reads from the frame, and never bundles. */
+const FRAME_SHARED = ["react", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-dom/client"];
+
+export interface ScreenVendorBuild {
+  spec: string;
+  version: string;
+  js: string;
+  sha256: string;
+  /** Every input of the bundle, relative to the root. A test reads which package went in. */
+  inputs: string[];
+}
+
+/**
+ * One minified IIFE for each curated library. It registers the exports of the library into
+ * `__ccScreen.modules[spec]`. React and the libraries that it `needs` come from that table too,
+ * so the frame has one React and one `three`.
+ */
+export async function buildScreenVendors(root: string = ROOT, only?: readonly string[]): Promise<ScreenVendorBuild[]> {
+  const fromFrame = (spec: string) => `module.exports = globalThis.${SCREEN_RUNTIME_GLOBAL}.modules[${JSON.stringify(spec)}];\n`;
+  return Promise.all(
+    SCREEN_VENDOR_IMPORTS.filter((v) => !only || only.includes(v.spec)).map(async (v) => {
+      const shared = new Set([...FRAME_SHARED, ...SCREEN_VENDOR_IMPORTS.filter((o) => o.spec !== v.spec).map((o) => o.spec)]);
+      const result = await build({
+        absWorkingDir: root,
+        stdin: {
+          // An alias (`pkg`) is the package that goes in. The frame names the module `spec`.
+          contents: `import * as m from ${JSON.stringify(v.pkg ?? v.spec)};\nglobalThis.${SCREEN_RUNTIME_GLOBAL}.register(${JSON.stringify(v.spec)}, m);\n`,
+          resolveDir: root,
+          sourcefile: "vendor-entry.js",
+          loader: "js",
+        },
+        bundle: true,
+        write: false,
+        metafile: true,
+        format: "iife",
+        platform: "browser",
+        mainFields: ["browser", "module", "main"],
+        target: ["es2020"],
+        minify: true,
+        logLevel: "silent",
+        legalComments: "none",
+        define: { "process.env.NODE_ENV": '"production"' },
+        plugins: [
+          {
+            name: "cc-vendor-frame",
+            setup(b) {
+              // This library is not in `shared`, so its entry import reads the real package.
+              b.onResolve({ filter: /^[^./]/ }, (args) => (shared.has(args.path) ? { path: args.path, namespace: "cc-vendor-frame" } : null));
+              b.onLoad({ filter: /.*/, namespace: "cc-vendor-frame" }, (args) => ({ contents: fromFrame(args.path), loader: "js" }));
+            },
+          },
+        ],
+      });
+      const js = result.outputFiles?.[0]?.text ?? "";
+      const inputs = Object.keys(result.metafile?.inputs ?? {}).map((f) => rel(path.resolve(root, f), root));
+      return { spec: v.spec, version: v.version, js, sha256: createHash("sha256").update(js).digest("hex"), inputs };
+    }),
+  );
+}
+
+/**
+ * The selectors of a selector list. A comma splits the list only outside brackets and parentheses, and
+ * never when it is escaped: `.max-w-\[min\(100\%\,calc\(100vw-4rem\)\)\]` is one selector, and
+ * `.x:where(.dark, .dark *)` is one selector too (STU-LAND review P0b of PR 4156).
+ */
+function selectorList(list: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < list.length; i++) {
+    const ch = list[i];
+    if (ch === "\\") i++;
+    else if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      out.push(list.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(list.slice(start));
+  return out;
+}
+
+/**
+ * STU-CF-R3 (task 5554). Every class that the utilities layer of the kit stylesheet defines, sorted,
+ * with the CSS escapes undone (`.px-2\.5` is `px-2.5`, `.hover\:bg-x:hover` is `hover:bg-x`). The screen
+ * compile drops each of these from its own candidates. A screen block that defines a kit class again
+ * comes later in the sheet, and its copy would beat the kit's order of shorthand and longhand rules
+ * (`px-2.5` over `pl-8` on a search field with an icon).
+ */
+export function kitClassNames(css: string): string[] {
+  const out = new Set<string>();
+  const unescape = (raw: string) =>
+    raw
+      .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+      .replace(/\\(.)/g, "$1");
+  for (const block of cssBlocks(css, "@layer utilities")) {
+    for (const m of block.matchAll(/(?<=^|[{};])\s*([^{};]+)\{/g)) {
+      for (const sel of selectorList(m[1])) {
+        const lead = /^\s*\.((?:\\[0-9a-fA-F]{1,6}\s?|\\.|[^\\\s.:,>+~[{&])+)/.exec(sel);
+        if (lead) out.add(unescape(lead[1]));
+      }
+    }
+  }
+  return [...out].sort();
 }

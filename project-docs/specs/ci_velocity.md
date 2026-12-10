@@ -899,6 +899,20 @@ more. The target of about 3x stays a target. This slice does not meet it.
 - The rule needs no worker count. A uniform slowdown flags no scanner. A file
   that grew more than the run as a whole still crosses.
 
+**CIV-4e-1d: the xdist anchor (BUILT 2026-12-03, task 4905).** This block
+replaces the numbers of the rule above.
+
+- The anchor holds the median of 5 xdist FULL runs of merged PRs (3314, 3428,
+  3411, 3494 and 3505). It holds 593 files.
+- Every cost is now in xdist seconds. So `BUDGET_S` is 50 and `LEAVE_BELOW_S`
+  is 34. The old 30 and 20 were serial seconds, and xdist read 1.68 times
+  slower. The limit on `.test_durations` stays about the same (50.5 s before).
+- `BASIS_BAND` is 0.55 to 3.0. A serial run (about 0.6) still gives a basis.
+  A 0.5x hand edit still fails loud. Fence:
+  `test_a_serial_run_passes_the_band_and_a_halved_file_does_not`.
+- The five runs read 0.88 to 1.00 against the new anchor. One slow or fast
+  runner can still print `RE-ANCHOR DUE` for a day.
+
 *Why a fixed anchor (fix round).* The first build multiplied a stored basis by
 the slowdown of each run against the file before it. It picked the probe files
 by their old cost, so noisy files pulled the ratio low. The verifier measured
@@ -931,9 +945,7 @@ two weeks.
   and the count. `scanner_budget.reanchor_due` writes it.
 - Fence of the line:
   `test_refresh_test_durations.py::test_the_body_says_re_anchor_due_when_the_anchor_is_old`.
-- Re-anchor from xdist runs of merged PRs once CIV-4e-2 (PR 3176) lands. Its
-  xdist runs read about 1.35 against this serial anchor. So after it lands,
-  the refresh body says `RE-ANCHOR DUE` every day until someone re-anchors.
+- The first re-anchor from xdist runs is CIV-4e-1d (task 4905, below).
 - Do not lower the top of `BASIS_BAND` to 1.5 for this. The xdist runs would
   then come too near the band.
 
@@ -969,7 +981,7 @@ PR 3176 merges, a follow-up changes the comment to name the script.
     `test_a_re_anchor_names_the_median_ratio`.
 - `tests/unit/test_scanner_budget.py`:
   - `test_a_uniform_xdist_slowdown_flags_no_scanner` and
-    `test_a_real_60_s_scanner_is_still_flagged_under_xdist`.
+    `test_a_real_slow_scanner_is_still_flagged_under_xdist`.
   - `test_the_anchor_is_audited_and_names_its_source` and
     `test_a_basis_outside_the_band_fails_loud`.
 - A mutation that puts back the stored cumulative basis fails the chain fence
@@ -1218,6 +1230,20 @@ AGENT-SAFE. STANDARD tier.
   must fit in the 120 minutes of `test` on one runner, with a margin. Then
   `test` gets pr-check's two services, the two variables and the guard. The
   push batch then finds an R8 break within one run, not at the release.
+
+**Measured 2026-12-03 (task 1637).** The CRM and template slices are on main
+(PRs #1828, #1831, #1838, #1852, #1933). The wall time is not under 15 minutes
+yet. In release run 47043025303 the six R8 shards took 23 to 44 minutes, and
+the unit shards took 9 to 23 minutes.
+
+Two 50,000-row seeds took 371 s and 188 s there. The cause is old statistics:
+when autovacuum read `studio_records` while it was small, the foreign key
+check of each hot row takes a slow plan. A forced case of the rollup seed took
+184 s, and 12 s with an `ANALYZE` between the two inserts. Both fixtures now
+run it. This rule is advisory (R7): no test fails when a new seed omits it.
+
+**Left.** `r8-suite` runs each shard in one process. pytest-xdist there is the
+large lever, and it edits `deploy.yml` (HIGH: deploy path).
 
 **Files:** `tests/unit/_tenant_ladder.py`, `tests/unit/_customer_console_ladder.py`,
 `tests/unit/test_crm_field_studio_r8.py`, `.test_durations`.
@@ -1698,7 +1724,7 @@ Each rung ends in a demo (D211). Each slice of a rung blocks its demo task.
 | CIV-30 | 3055 | 1 | HIGH | The green pointer. A release ships green. CIV-30c BUILT 2026-11-14 (task 3121): the status `green/main` marks a batch when GitHub refuses the ref, and a slot run picks at its slot (§8.7). CIV-30b BUILT 2026-12-01 (task 3079): the batch readers (the bisect poller, stop the line and the weekly metrics) read the unit batch job, not the run, and the health check names a red main (§8.7) |
 | CIV-31 | 3056 | 1 | HIGH | Automatic revert, with a dry run first. **BUILT 2026-11-14**, dark (code default `off`, unit `dry`). §8.8 holds the design. CIV-31b BUILT 2026-11-14 (task 3212): the pass reads `main` until it holds still, closes an open revert PR when a fix lands, ends the watch of a PR that a person merged or closed, and stops at 14 hours. The merge bot merges a revert PR only after the pass tested the tip of `main`. The HIGH list covers the tenancy, RLS, grant, visibility, member, role, identity, money and sharing files. It must merge before `on`. CIV-31c BUILT 2026-11-14 (task 3228): four authorization files join the HIGH list. A merged revert waits for `DONE` only while the merge bot runs. The pass opens the culprit's task again with one `claude -p` call. A pure revert has `VERIFY: PASS`. The revert author is `Metorite auto-revert`. Fix round 1: a guard hook and the parsed tool calls hold the reopen to one task, the pass pins the MCP entry, the merge bot holds a revert PR while the mode is not `on`, and only the lock shows a live merge bot. CIV-31d BUILT 2026-11-15 (task 3307): the reopen has no allow list, so only the guard's allow output approves a call, and a slow or broken guard approves nothing. The guard lets `set_task_status` set only an `in_progress` status of the task's project. `auto_revert_mode.sh` is the one reader of the mode for the pass, the merge bot and lane-merge. `reopen-check` runs one supervised reopen before `on`. It must merge before `on`. CIV-31e BUILT 2026-11-15 (task 3359): the probe leaves out a failed test that is not in the probed tree, so the parent of a culprit that added the test passes, and so does the revert tree. CIV-31f BUILT 2026-11-15 (task 3379): a probe that ran no test is `absent`, not a pass. On a tip of `main` it goes to a person and never closes a revert PR. On the parent or the revert tree it makes the case vacuous, with no `VERIFY: PASS` and no hand-over. The helper judges each file, removes a trailing CR, and matches a node id exactly. It must merge before `on`. CIV-31g (task 3056, 2026-11-30): the probe runs in a private loopback with Python 3.12, as CI does (§8.8). CIV-31h BUILT 2026-11-30 (task 3389): a pytest plugin of the helper records the outcome of each node id, so a skipped test is `absent`, not a pass. The revert commit states only what the checks proved (§8.8) |
 | CIV-32 | 3057 | 2 | STANDARD | **BUILT 2026-11-13.** A repair round tests what failed and what the fix reaches (`ci_unit_guard.py repair`). CIV-4e-5 BUILT 2026-11-30 (task 4501): across a merge of main, the round compares the two tested trees |
-| CIV-33 | 3058 | 2 | STANDARD | Profile the shards, then a sharper selection. CIV-33a BUILT 2026-11-13 (task 3071): one `tests/unit` argument plus `scripts/pytest_only_selected.py`. CIV-33d BUILT 2026-11-13 (task 3074): the scan fences of six large files moved to `*_scan.py` files, and `test_scanner_budget.py` caps a scanner file at 30 s. The scanner set costs 1,748 s, down from 2,333 s. `test_affected_tests.py` (381 s) waits for PR 2205. CIV-33c-1 BUILT 2026-11-13 (task 3073): a hub selects its importers up to 20% of the test files, a flag-only diff of `settings.py` or `env_guard.py` selects the tests that name the flag, and `scripts/replay_gate.py` measures the FULL share. For a hub or a flag diff, an app entry, or a test helper that builds an app, selects its test importers. The closure over test imports starts from the import picks, not from the scanners or the SAFETY fences. CIV-33c-2 BUILT 2026-11-14 (task 3073): the R8 must-run, never-skip and disarmed lists moved from the two workflows to the `r8` key of `tests/fences.json`. A workflow or a composite action stays FULL. Any other file under `.github/` is not FULL. An edit of `tests/fences.json` selects the files it adds to a list and the guard's own tests, and a file that does not parse is FULL. The replay of 300 main commits shows 96 FULL (32.0%), and 38 of the 43 commits whose only FULL reason was `.github/` edited a list only. With those edits in `tests/fences.json`, the projected share is 58 of 300 (19.3%). `packages/acb_common/` is the next cause (37 commits). CIV-33c-3 BUILT 2026-11-14 (task 3073): an acb_common change selects each test that imports it at any depth, and the projected FULL share is 19.3%. The target of 15% is not met. CIV-33e BUILT 2026-11-14 (task 3075): `SHARD_TARGET_S` is 300 and `ALL_SHARDS` is 8, and `test_board_stats_r8.py` split into three files of 300 s or less. |
+| CIV-33 | 3058 | 2 | STANDARD | Profile the shards, then a sharper selection. CIV-33a BUILT 2026-11-13 (task 3071): one `tests/unit` argument plus `scripts/pytest_only_selected.py`. CIV-33d BUILT 2026-11-13 (task 3074): the scan fences of six large files moved to `*_scan.py` files, and `test_scanner_budget.py` caps a scanner file at 30 s. The scanner set costs 1,748 s, down from 2,333 s. `test_affected_tests.py` (381 s) waits for PR 2205. On 2026-12-04 the set cost 4,561 s in 419 files, so the target is not met. A cache of the scan-idiom search then cut `test_affected_tests.py` from 280 s to 83 s on the home box. CIV-33c-1 BUILT 2026-11-13 (task 3073): a hub selects its importers up to 20% of the test files, a flag-only diff of `settings.py` or `env_guard.py` selects the tests that name the flag, and `scripts/replay_gate.py` measures the FULL share. For a hub or a flag diff, an app entry, or a test helper that builds an app, selects its test importers. The closure over test imports starts from the import picks, not from the scanners or the SAFETY fences. CIV-33c-2 BUILT 2026-11-14 (task 3073): the R8 must-run, never-skip and disarmed lists moved from the two workflows to the `r8` key of `tests/fences.json`. A workflow or a composite action stays FULL. Any other file under `.github/` is not FULL. An edit of `tests/fences.json` selects the files it adds to a list and the guard's own tests, and a file that does not parse is FULL. The replay of 300 main commits shows 96 FULL (32.0%), and 38 of the 43 commits whose only FULL reason was `.github/` edited a list only. With those edits in `tests/fences.json`, the projected share is 58 of 300 (19.3%). `packages/acb_common/` is the next cause (37 commits). CIV-33c-3 BUILT 2026-11-14 (task 3073): an acb_common change selects each test that imports it at any depth, and the projected FULL share is 19.3%. The target of 15% is not met. CIV-33e BUILT 2026-11-14 (task 3075): `SHARD_TARGET_S` is 300 and `ALL_SHARDS` is 8, and `test_board_stats_r8.py` split into three files of 300 s or less. |
 | CIV-34 | 3059 | 2 | STANDARD | Conflict rules in the merge bot, tested on the merged tree. CIV-34a BUILT 2026-11-14 (§8.9): the rules, the checks on the merged tree, and the trailer. The fix round of the PR 2266 review (same day) removed `rerere`, `rebuild` and the markdown `union`, and added the ref checks and the `ls-remote` check. CIV-34b (a model proposal) is open |
 | CIV-35 | 3060 | 2 | LOW | A proposal: review depth by file class. It needs an owner decision |
 | CIV-SMOKE-TURN | 4061 | 0 | HIGH | **BUILT 2026-11-27, dark.** The release smoke runs one real model turn with tools on, in the smoke org. It checks the `done` event and a saved answer with text. A Traceback of the turn's own thread id is red with `LOG_FORMAT=json` only. Today T4 warns, and another Traceback is a warning. Two guards hold a monthly cap: the smoke's own count of turns, and the metered spend. `SMOKE_CHAT_TURN` is off, and the owner sets `SMOKE_CHAT_TURN_CAP_USD` before it goes on. `projects_ai_chat.md` §21.10 holds the design |

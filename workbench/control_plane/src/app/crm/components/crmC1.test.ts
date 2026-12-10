@@ -2,6 +2,7 @@
 // crm_platform.md §20.4). The runner has no DOM, so each component is
 // rendered to a string or called for its element tree, and a wiring rule is
 // a scan of the source.
+import { renameSave } from "../lib/pipelineSaves";
 import { readFileSync } from "node:fs";
 
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
@@ -84,7 +85,6 @@ function settings(
       onRemoveStatus: async () => true,
       onSaveLostReason: async () => true,
       onRemoveLostReason: async () => true,
-      onReorderLostReasons: async () => undefined,
     }),
   );
 }
@@ -309,7 +309,8 @@ describe("a click on a child row", () => {
   it("goes through the page's pushView, and closes the drawer on a phone", () => {
     const page = read("../page.tsx");
     expect(page).toMatch(
-      /function chooseSection\(section: SettingsSectionId\): void \{\s*const next = selectSection\(view, section\);\s*if \(next !== view\) go\(next\);\s*if \(isMobile\) closeDrawer\(\);\s*\}/,
+      // AH-6: on the dashboard, the row leaves it, also for the view on screen.
+      /function chooseSection\(section: SettingsSectionId\): void \{\s*const next = selectSection\(view, section\);\s*if \(next !== view \|\| showHome\) go\(next\);\s*if \(isMobile\) closeDrawer\(\);\s*\}/,
     );
     // Both rails: the phone drawer and the desktop column.
     expect(page.match(/settings=\{railSettings\}/g)?.length).toBe(2);
@@ -451,7 +452,7 @@ describe("a click on the section or the view on screen", () => {
   it("is checked by both rail handlers of the page", () => {
     const page = read("../page.tsx");
     expect(page).toMatch(
-      /function chooseView\(tab: CrmView\["tab"\]\): void \{[^}]*const next = selectTab\(view, tab\);\s*if \(next !== view\) go\(next\);/,
+      /function chooseView\(tab: CrmView\["tab"\]\): void \{[^}]*const next = selectTab\(view, tab\);\s*if \(next !== view \|\| showHome\) go\(next\);/,
     );
   });
 });
@@ -581,14 +582,36 @@ describe("a saved draft leaves the store (CRM-C1 re-review)", () => {
 
   it("each row clears its draft after a save that succeeds", () => {
     const saves = source.match(/if \(await onSave\(.*?\)\) clearDraft\(\);/g) ?? [];
-    expect(saves).toHaveLength(3);
-    for (const key of ["status:", "overlay:", "reason:"]) {
+    expect(saves).toHaveLength(2);
+
+    for (const key of ["status:", "overlay:"]) {
       const at = source.indexOf("= useSettingsDraft(`" + key);
       expect(at, key).toBeGreaterThan(0);
       // The line that takes the draft of this row also takes its clear.
       const line = source.slice(source.lastIndexOf("\n", at), at);
       expect(line, key).toContain("clearDraft]");
     }
+  });
+
+  // CRM-U17b-2b: the third row, a lost reason, clears in its rename save.
+  it("a lost reason row clears its draft after a rename that lands, and keeps newer text", async () => {
+    const run = async (typed: string) => {
+      useCrmStore.getState().setSettingsDraft("reason:r1", { base: "Price", value: typed });
+      const original = globalThis.fetch;
+      globalThis.fetch = (async () =>
+        ({ ok: true, status: 200, json: async () => [], text: async () => "[]" }) as Response) as typeof fetch;
+      try {
+        const current = { id: "r1", label: "Price", position: 0 };
+        await renameSave({ current, next: "Cost", written: {}, setWritten: () => {} }).write();
+      } finally {
+        globalThis.fetch = original;
+      }
+      return useCrmStore.getState().settingsDrafts["reason:r1"];
+    };
+    expect(await run("Cost ")).toBeUndefined();
+    expect(await run("Cost of it")).toMatchObject({ value: "Cost of it" });
+    useCrmStore.getState().setSettingsDraft("reason:r1", null);
+    expect(source).toContain("action.run(renameSave({ current, next: label.trim(), written, setWritten }))");
   });
 
   it("the hook's clear writes null for its key", () => {

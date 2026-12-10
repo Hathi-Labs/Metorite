@@ -54,6 +54,41 @@ with no flag and no migration.** `studio_install_package` joins the dark pack
 `studio-approvals`. It pays the install row, so the AI Studio ceiling goes from
 1 to 0. §6.4 holds the row.
 
+**PAR-13a (task 4928, the `device` kind) is BUILT, 2026-12-02, with no tool,
+no pack, no flag and no migration.** The owner answer cb7b2e30 added the
+exempt kind `device` (§2). The four push rows of the shell are `device`
+exemptions, so the shell ceiling goes from 9 to 5. §6.4 holds the row.
+
+**PAR-13c (task 5006, the `file-upload` kind) is BUILT, 2026-12-04, with no
+tool, no pack, no flag and no migration.** The owner answer 5072291e on task
+4920 added the exempt kind `file-upload` (§2). Seven upload rows are
+`file-upload` exemptions. The people ceiling goes from 5 to 1, the email
+ceiling from 2 to 1, and the chat ceiling from 3 to 1. §6.4 holds the row.
+
+**PAR-13b (task 4948, the `member-only` kind) is BUILT, 2026-12-04, with no
+tool, no pack, no flag and no migration.** Ruling 2 of the owner answer
+144a6c64 on task 4920 added the exempt kind `member-only` (§2). Two rows are
+`member-only` exemptions: the agent-access switch and the WhatsApp link code.
+The settings ceiling goes from 6 to 5, and the whatsapp ceiling from 6 to 5.
+§6.4 holds the row.
+
+**PAR-14 (task 5117, the profile deletes) is BUILT, 2026-12-04, dark, with no
+migration.** The owner answer cda8cbf1 (option a_allow_card) lets the chat
+delete the assistant profile. ONE card names the count of what goes. The new
+tool `profile_delete` of the pack `settings` pays five rows. They are Forget
+everything, the interview reset, the reset of one area, and the two summary
+deletes. The settings ceiling goes from 5 to 0.
+
+The flag `ASSISTANT_PROFILE_CHAT_DELETES_ORGS` is off by default. Off, the tool
+refuses, and the gateway answers each chat call of the five routes with 422.
+On, the gateway takes a chat call only with `X-Profile-Offer: 1`, the yes of
+the card. A WhatsApp call stays a 422. Each other route that refuses
+`X-Profile-Via` still refuses it. A held chat drops the tool
+(`egress.HELD_OFF_PACK_WRITES`).
+
+Fences: `tests/unit/test_profile_chat_delete.py` and
+`tests/unit/test_profile_chat_delete_r8.py` (R8). §6.4 holds the row.
+
 The tool reads the install terms of the consent screen first. It always shows
 them on one card, in every chat. Then it sends the POST with the
 `consent_hash` and the `version` of that read. An org install of a version
@@ -84,11 +119,12 @@ to the default look, the number system of the organization or the logo shows
 one card. Ten Settings rows stayed in the debt:
 
 - The guidance read and save stay with SW-31c (task 1531).
-- Forget everything, the interview reset and the summary deletes stay because
-  `personalization.md` makes each one a Settings act. The gateway refuses a
-  chat write of them with 422. The owner decides first.
-- The write of the agent switch stays because EA-6h says that only the member
-  sets it, in Metorite. The owner decides first.
+- Forget everything, the interview reset and the summary deletes stayed
+  because `personalization.md` made each one a Settings act. The gateway
+  refused a chat write of them with 422. The owner answer cda8cbf1 allowed
+  them behind one card, and PAR-14 (task 5117) paid all five.
+- The write of the agent switch stayed because EA-6h says that only the member
+  sets it, in Metorite. PAR-13b (task 4948) later exempted it as `member-only`.
 - `GET /auth/me` and `GET /settings/llm` were not in the slice. Task 4662
   paid them.
 
@@ -300,8 +336,9 @@ refusal and no request. The pack is in no `FOLLOWS` entry, so it stays off
 until the owner adds `chat-files` to `TOOL_PACKS`.
 
 The tools pay five chat rows, and three other rows are exempt. The two file
-uploads stay debt, as the uploads of P-5b-2 do. The chat ceiling goes from 11
-to 3. §6.4 holds the decision of each row.
+uploads stayed in the debt, as the uploads of P-5b-2 did. The chat ceiling went from 11
+to 3. PAR-13c (task 5006) later exempted the two uploads as `file-upload`, so
+the chat ceiling went from 3 to 1. §6.4 holds the decision of each row.
 
 The save card of `edit_chat_file` shows each character that the save writes.
 Its body starts with two lines that hold no `key: value` field. So the card of
@@ -346,6 +383,20 @@ new code of one agent, and `agent_registry_remove` removes one agent. Each
 always shows one card. They pay three rows, so the agents ceiling goes from 9
 to 6. Task 4835 builds the reject, the delete and the dismiss. §6.4 holds the
 block "PAR-10b-2a".
+
+**PAR-10b-2b (task 4835) is BUILT, 2026-12-03, dark, with no flag and no
+migration, and merged 2026-12-08 (PR 3554).** The owner decided §7 items 20 to 22 (answer e9ef8df1 on task
+4818). Four tools join the pack `agent-registry`.
+
+`agent_registry_reject_mutation` rejects one commit of the self-mutation queue.
+`agent_registry_remutate` clears one commit that failed its tests for a new
+try. `agent_registry_delete_mutation` deletes the row of one decided commit,
+and `agent_registry_dismiss_mutation` deletes the event rows of one run. Each
+always shows one card.
+
+The approve stays on the Agents page only, and the diff read is an
+`operator-ui` exemption. The agents ceiling goes from 5 to 1. §6.4 holds the
+block "PAR-10b-2b".
 
 **P-3, task 3954 (the CRM field map suggestions and the AI analysis) is BUILT,
 2026-11-25, in review, with no flag and no migration.** The CRM agent gets five
@@ -829,14 +880,16 @@ says how many rows exist, and how to see the rest.
   words drops `calendar-day` (107 to 92 tools). P-1a grew that pack, so this case
   is new. The other 13 cases keep their packs. Fence:
   `test_with_the_flag_on_three_cases_of_the_matrix_drop_a_pack`.
-- **Decide (b): five rows wait for a ruling on their kind.** No kind of §2
-  fits them, so they stay debt. `POST /api/shell/intent` is the model step of
-  the command bar, and in the chat the turn of the member does that job. Four
-  push routes subscribe, check or remove the browser of one device, and only
-  that browser holds the push address. A `device` kind and a ruling on the
-  intent row would take the shell debt to 2.
+- **Decide (b): one row waits for a ruling on its kind.** PAR-8b left five
+  rows that no kind of §2 fitted. Four push routes subscribe, check or remove
+  the browser of one device, and only that browser holds the push address.
+  The owner answer cb7b2e30 (task 4928) added the kind `device`. PAR-13a
+  exempts the four push rows as `device`, so the shell debt goes from 9 to 5.
+  Only `POST /api/shell/intent` still waits. It is the model step of the
+  command bar, and in the chat the turn of the member does that job. A ruling
+  on the intent row would take the shell debt to 4.
 - **Decide (a): two rows wait for §7, item 6.** They are the approval queue
-  and its decision. With (a) and (b), the shell debt goes to 0. The safety
+  and its decision. With (a), (b) and AP-10, the shell debt goes to 0. The safety
   fence `test_no_person_present.py` refuses a tool that names
   `/actions/pending`, a read too. The decision waits for §7, item 6.
   `pending_actions` has no requester column, so a tool cannot tell an action
@@ -895,12 +948,44 @@ sense. `EXEMPT_KINDS` holds the kinds:
 | `session` | Sign-in, sign-up, sign-out or a switch of account |
 | `chat` | The chat's own transport: a turn, a stop, an answer to a card |
 | `secret` | The member types a password, a key or a token |
+| `device` | An act of one device. Only the browser holds the push address and its key |
+| `file-upload` | The bytes of a file come from the member's device, through a file picker or the chat paperclip |
+| `member-only` | Only the member does this act, in Metorite, and never an agent. It sets the agent's own access or makes a credential |
+| `operator-ui` | An operator read that the owner keeps in the UI, because the chat cannot show it safely |
 
 A new kind needs the owner. Do not add a kind to make a row pass.
+`test_the_kinds_of_the_spec_are_the_kinds_of_the_table` holds this table equal
+to `EXEMPT_KINDS`.
+
+**The owner added `operator-ui`** (answer e9ef8df1 on task 4818, §7 item 22).
+It holds one row, the diff read of a pending commit. No pattern can prove that
+a code diff holds no secret, so the diff stays on the Agents page.
 
 **Secrets stay in the UI** (owner decision, 2026-11-01). A member types a
 password, a key or a token only in the form of the app. No chat tool takes
 one. So the `secret` kind stays, and its rows are not debt.
+
+**The `device` kind** (owner answer cb7b2e30, task 4928, 2026-12-02). A chat
+turn runs on the server. It cannot subscribe the browser of a device to push,
+because only that browser holds the push address and its key. The four push
+rows of the shell are `device` exemptions.
+
+**The `file-upload` kind** (owner answer 5072291e, task 4920, 2026-12-04). The
+bytes of an upload come from the member's device, through a file picker or the
+chat paperclip. A model cannot hold the bytes of a file. Seven rows are
+`file-upload` exemptions. They are the avatar upload and clear, the two resume
+uploads, the email signature image and the two file uploads of the chat.
+
+The avatar clear removes the picture that the member uploaded from the device. Its paired
+upload is an act of the UI, so the owner ruled that the clear goes with it.
+
+**The `member-only` kind** (ruling 2 of the owner answer 144a6c64, task 4920,
+2026-12-04). Only the member does this act, in Metorite, and never an agent.
+Two rows are `member-only` exemptions. `PUT /api/auth/me/agent-access` sets
+the agent-access switch (EA-6h), and a model must never change its own access.
+`POST /api/me/whatsapp-link/code` makes the link code of the phone, and that
+code is a credential. WhatsApp stays under the D115 freeze, so only the label
+of the row changes.
 
 ## 3. The fence and the ratchet (R7)
 
@@ -951,9 +1036,9 @@ Section 6 sets the order of the waves. Each wave moves its rows from
 `WAVES` lists the board tasks that build it, and a wave with no task fails.
 `P0_CEILING` keeps the debt of each app at P-0. A ceiling above its baseline
 names the task that pays it in its comment, as "Paid by task N", and N is a
-task of the wave of that app. Three ceilings are above P-0 now (calendar,
-settings, studio), and each one names its
-task. PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had no task,
+task of the wave of that app. On 2026-12-03 the calendar went one above P-0
+with the meeting answer of CE-19, and task 5000 pays it.
+PAR-11 part a (task 4012) took the chat below its baseline. The CRM wave P-3 had no task,
 so task 3678 is its task. Fence: `tests/unit/test_chat_parity.py`.
 
 P-6 (Workflows) paid its first parity rows through `ai_studio.md` rows E13a
@@ -997,19 +1082,19 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | projects | 7 | 7 | F3 | `projects_agent_parity.md` §6.4 owns it |
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
-| email | 13 | 2 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built) |
+| email | 13 | 1 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload`. HIST-3 added three rows of the mail history (1 to 4), and HIST-3b paid them with modes of `update_account` and `get_rules_and_settings` (4 to 1) |
 | crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
-| whatsapp | 25 | 25 | P-4 | 3113 |
-| people | 19 | 19 | P-5 | 3114 |
+| whatsapp | 25 | 25 | P-4 | 3113. PAR-13b exempted the link code as `member-only` |
+| people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload`. ACC-3b added `GET /api/me/integrations`, and ACC-3c (task 5235) paid it with `people_my_integrations` |
 | knowledge | 17 | 19 | P-5 | 3105 |
 | memory | 5 | 5 | P-5 | 3114 |
 | workflows | 24 | 0 | P-6 | 3115, 3903 (PAR-8a built) |
 | apps | 29 | 28 | P-6 | 3115, 3950 (PAR-9 built) |
 | agents | 20 | 20 | P-6 | 3115 |
-| chat | 25 | 28 | P-7 | 3115 |
-| shell | 15 | 9 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them |
-| settings | 21 | 30 | P-8 | 3108, 4662 |
+| chat | 25 | 1 | P-7 | 3115. PAR-13c exempted the two file uploads as `file-upload` |
+| shell | 15 | 5 | P-7 | 3115, 3903 (PAR-8b built). WS-AP AP-2a added two reads, and slice AP-10 pays them. PAR-13a exempted four push rows as `device` |
+| settings | 21 | 30 | P-8 | 3108, 4662. PAR-13b exempted the agent-access switch as `member-only`. PAR-14 (task 5117) paid the five profile deletes |
 | admin | 36 | 36 | P-8 | 3102, 3107 |
 | integrations | 19 | 22 | P-8 | 3109 |
 | studio | 0 | 3 | P-9 | 3115 |
@@ -1060,11 +1145,11 @@ off, each write keeps its card. Fences:
 
 **P-4b, the facts for the owner.**
 
-- **The link code stays debt.** `POST /api/me/whatsapp-link/code` returns a
-  single-use code. The person who sends it from a phone links that phone to the
-  member (`whatsapp_assistant_channel.md` §5.2). So it is a credential, and no
-  tool sends it. No kind of §2 fits a route that makes a credential. Decide: a
-  ruling that `secret` covers it, or a HIGH slice.
+- **The link code is a `member-only` exemption.** `POST /api/me/whatsapp-link/code`
+  returns a single-use code. The person who sends it from a phone links that
+  phone to the member (`whatsapp_assistant_channel.md` §5.2). So it is a
+  credential, and no tool sends it. PAR-13b (task 4948) exempted it as
+  `member-only` (§2), so the whatsapp ceiling went from 6 to 5.
 - **A category policy sends nothing today.** Only the rule preview reads the
   three policies. The card says so, and says what `holding` permits later. A test
   fails when a new reader appears.
@@ -1407,9 +1492,9 @@ block and the assignments of a secret-named key. It cannot remove a secret
 passed as an argument with no known shape.
 
 The chat shows no code diff of a pending commit. No pattern can prove that a
-diff holds no secret. So `GET /api/agent/mutations/{}/diff` stays debt for
-task 4018, and the queue read tells the member to read the diff on the Agent
-Registry page.
+diff holds no secret. So `GET /api/agent/mutations/{}/diff` is an
+`operator-ui` exemption since PAR-10b-2b (task 4835). The queue read tells the
+member to read the diff on the Agent Registry page.
 
 Agent names, descriptions, commit messages, config fields and run errors go in
 one untrusted frame.
@@ -1447,10 +1532,23 @@ J6b-2 took studio to 1, and PAR-9b took it back to 0.
 
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
-from 11 to 9. The total of `DEBT_CEILING` is 99, the sum of its rows on
-2026-12-02 at the merge of PAR-10b-2a (task 4834), after task 4727, task 4018,
-task 4816 (PAR-9b) and task 1531 (SW-31c). The code of main summed to 102 then.
-PAR-10b-2a took agents from 9 to 6, so its rows take 3 off. The "Today" column above does not show all of these changes.
+from 11 to 9.
+
+PAR-14 (task 5117) counted the total of `DEBT_CEILING` as 101 from the code
+on 2026-12-04. The code of main summed to 106 before PAR-14. So the total 93 of
+an earlier version of this sentence was wrong. PAR-14 took settings from 5
+to 0.
+
+Before PAR-14, eight tasks changed the total: 4727, 4018, 4816 (PAR-9b), 1531
+(SW-31c), 4834 (PAR-10b-2a), 4928 (PAR-13a), 5006 (PAR-13c) and 4948 (PAR-13b).
+PAR-13c took people from 5 to 1, email from 2 to 1, and chat from 3 to 1.
+PAR-13b took settings from 6 to 5 and whatsapp from 6 to 5.
+PAR-10b-2a took agents from 9 to 6.
+MCAP-4 (task 4491) took agents from 6 to 5. PAR-10b-2b (task 4835) took
+agents from 5 to 1. The total of `DEBT_CEILING` is 97, the sum of its rows on
+2026-12-08, when PAR-10b-2b merged main. The rows of main summed to 101, and
+PAR-10b-2b takes 4 off.
+The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
 
@@ -1468,6 +1566,10 @@ J6b-2 (task 1426) raised studio from 0 to 1. The Install button of the consent s
 click of the member, and no kind of exemption fits it. The consent read is a `stream`
 exemption. PAR-9b (task 4816) paid the install row with `studio_install_package`.
 Its card shows the same terms, and the ceiling went from 1 to 0.
+
+J7-UI (task 4868) raised studio from 4 to 8: the read, the save, the pause and the
+resume of the code right. J7 says that an agent never writes that list. A chat tool
+for the writes waits for an owner decision.
 
 ### 6.3 Rungs 0 to 3, slice by slice
 
@@ -1754,9 +1856,9 @@ uv run ruff check apps/skills/skill-my-tasks packages/acb_skills/acb_skills test
     the tool takes no member or organization from the model.
   - The file from the chat on a draft or a reply was built before, in task
     3812 (PRs 2607, 2633 and 2634).
-- **Next in P-2.** P-2b (below) and P-2c are BUILT. The signature image stays
-  with SG-6 (task 2182). The row `POST /api/email/rules/generate` stays debt
-  (P-2c).
+- **Next in P-2.** P-2b (below) and P-2c are BUILT. PAR-13c (task 5006)
+  exempted the signature image upload as `file-upload`. The row
+  `POST /api/email/rules/generate` stays debt (P-2c).
 
 **P-2b: three email writes, each on one card (task 3918, rung 4, HIGH).**
 
@@ -1944,7 +2046,8 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   a chat, in the same dark pack. The block below holds it.
 - **Rung 8, PAR-11c (task 4014).** It decides the ten rows of the files of a
   chat. Five rows go to the dark pack `chat-files`, and three rows are exempt
-  with a kind of `EXEMPT_KINDS`. The two file uploads stay debt. The table
+  with a kind of `EXEMPT_KINDS`. The two file uploads stayed in the debt, and
+  PAR-13c (task 5006) later exempted them as `file-upload`. The table
   below holds each row. The demo
   needs the owner to add `chat-files` to `TOOL_PACKS` (§7, item 1).
 - **Rung 8, PAR-10 part a (task 3970).** It pays 9 reads and the avatar
@@ -1954,6 +2057,27 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   `TOOL_PACKS` (§7, item 1).
 - **Rung 8, PAR-9b (task 4816).** It pays the install row of AI Studio with
   the dark pack `studio-approvals`. The block below holds it.
+- **PAR-13a (task 4928) is BUILT, 2026-12-02, with no tool, no pack, no flag
+  and no migration.** The owner answer cb7b2e30 added the exempt kind
+  `device`. The four push rows of the shell are `device` exemptions, and the
+  shell ceiling goes from 9 to 5. Fence: `test_chat_parity.py`.
+- **PAR-13c (task 5006) is BUILT, 2026-12-04, with no tool, no pack, no flag
+  and no migration.** The owner answer 5072291e on task 4920 added the exempt
+  kind `file-upload`. Seven upload rows are `file-upload` exemptions. People
+  goes from 5 to 1, email from 2 to 1, and chat from 3 to 1. Fence:
+  `test_chat_parity.py`.
+- **PAR-13b (task 4948) is BUILT, 2026-12-04, with no tool, no pack, no flag
+  and no migration.** Ruling 2 of the owner answer 144a6c64 on task 4920
+  added the exempt kind `member-only`. The agent-access switch and the
+  WhatsApp link code are `member-only` exemptions. Settings goes from 6 to 5,
+  and whatsapp from 6 to 5. Fence: `test_chat_parity.py`.
+- **PAR-14 (task 5117) is BUILT, 2026-12-04, dark, with no migration.** The
+  owner answer cda8cbf1 allowed the profile deletes behind one card.
+  `profile_delete` of the pack `settings` pays the five DELETE rows of
+  `/api/auth/me/assistant-profile`, and settings goes from 5 to 0. The flag is
+  `ASSISTANT_PROFILE_CHAT_DELETES_ORGS`, off by default. The demo needs the
+  owner to approve the card, then to add the org to the flag and `settings` to
+  `TOOL_PACKS`. Fences: `test_profile_chat_delete.py` and its R8 twin.
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
 - **The P-4g slice (rung 6, task 4727).** The demo is task 3906. The owner
@@ -1977,8 +2101,8 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   | `PUT /api/agent/workspace/{}/file` | COVERED, `edit_chat_file` | The Save of the viewer, text only, after one card that shows each character of the text |
   | `POST /api/agent/workspace/{}/promote` | COVERED, `promote_chat_file` | "Promote to Agent Data", after one card. The body holds `path` only |
   | `DELETE /api/agent/workspace/{}/file` | COVERED, `delete_chat_file` | The Delete of the panel, after one card that names the file |
-  | `POST /api/agent/workspace/{}/upload` | DEBT, P-7 | The paperclip of the composer. A file upload stays debt, as in P-5b-2 |
-  | `POST /api/agent/artifacts/upload` | DEBT, P-7 | The Upload of the email rule editor. A file upload stays debt, as in P-5b-2 |
+  | `POST /api/agent/workspace/{}/upload` | EXEMPT, `file-upload` | The paperclip of the composer. The bytes come from the device (PAR-13c, task 5006) |
+  | `POST /api/agent/artifacts/upload` | EXEMPT, `file-upload` | The Upload of the email rule editor. The bytes come from the device (PAR-13c, task 5006) |
   | `PATCH /api/agent/workspace/{}` | EXEMPT, `chat` | The app builder binds its own chat to the app folder when the page opens |
   | `POST /api/artifacts/compile` | EXEMPT, `download` | The preview of a React file. The workbench builds it, and no member click sends it |
   | `POST /api/documents/pdf` | EXEMPT, `download` | The Download PDF of a saved report. The browser saves the file |
@@ -2007,11 +2131,11 @@ for a decision of the owner in §7.
 | `POST /api/agent/register` | COVERED, `agent_registry_register`. BUILT, dark. §7 item 17 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |
 | `POST /api/agent/{}/pull` | COVERED, `agent_registry_pull`. BUILT, dark. §7 item 18 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |
 | `DELETE /api/agent/{}` | COVERED, `agent_registry_remove`. BUILT, dark. §7 item 19 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |
-| `POST /api/agent/mutations/{}/{}` | DEBT, P-6. Approve and reject are one path. It waits for §7 item 20 | OWNER-GATE | 4818 |
-| `DELETE /api/agent/mutations/{}/delete` | DEBT, P-6. It waits for §7 item 21 | OWNER-GATE | 4818 |
-| `DELETE /api/agent/mutations/{}/dismiss` | DEBT, P-6. It waits for §7 item 21 | OWNER-GATE | 4818 |
-| `GET /api/agent/mutations/{}/diff` | DEBT, P-6. It waits for §7 item 22 | OWNER-GATE | 4818 |
-| `POST /api/agent/mutations/{}/remutate` | DEBT, P-6. It is safe, but it waits with the reject decision of §7 item 20 | AGENT-SAFE, deferred | 4818 |
+| `POST /api/agent/mutations/{}/{}` | DEBT for good, P-6. Approve and reject are one action of the page. The approve stays on the page (§7 item 20 is decided). `agent_registry_reject_mutation` does the reject, and `DEBT_HALF_PAID` names it | AGENT-SAFE for the reject only | 4835 (PAR-10b-2b) |
+| `DELETE /api/agent/mutations/{}/delete` | COVERED, `agent_registry_delete_mutation`. BUILT, dark. §7 item 21 is decided | AGENT-SAFE | 4835 (PAR-10b-2b) |
+| `DELETE /api/agent/mutations/{}/dismiss` | COVERED, `agent_registry_dismiss_mutation`. BUILT, dark. §7 item 21 is decided | AGENT-SAFE | 4835 (PAR-10b-2b) |
+| `GET /api/agent/mutations/{}/diff` | EXEMPT, `operator-ui`. §7 item 22 is decided | OWNER-GATE, decided | 4835 (PAR-10b-2b) |
+| `POST /api/agent/mutations/{}/remutate` | COVERED, `agent_registry_remutate`. BUILT, dark. §7 item 20 is decided | AGENT-SAFE | 4835 (PAR-10b-2b) |
 
 **PAR-10b-1 (task 4018, HIGH) is BUILT, 2026-12-01, dark.** The two tools are
 in `acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
@@ -2223,6 +2347,195 @@ timeout 600 uv run pytest tests/unit/test_agent_registry_write_tools_r8.py -q -r
 PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
 ```
 
+**PAR-10b-2b (task 4835, HIGH) is BUILT, 2026-12-03, dark.** The owner decided
+§7 items 20 to 22 (answer e9ef8df1 on task 4818). The four tools are in
+`acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
+`org-admin`. The slice changed no route, and added no flag, pack or migration.
+
+The interaction: a member asks the chat to reject, clear, delete or dismiss a
+row of the self-mutation queue. The member sees ONE card that names the row.
+After the approve, the route changes the row, and the answer says so.
+
+- **The routes.** Each route of the queue has the gate `_MUTATION_QUEUE_GATE`:
+  `agents:manage`, then an org that may review (`_require_mutation_reviewer`).
+  Each route writes the tenant tables `pending_commit` and `audit_event`
+  through `_member_graph_session`, under FORCE RLS.
+  - The reject (`POST /agent/mutations/pending/{id}/reject`) takes a row that
+    reads `pending` or `eval_failed`. It resets the clone of the agent by one
+    commit when HEAD is that commit. The row then reads `rejected`, with the
+    reviewer.
+  - The re-mutate (`POST /agent/mutations/pending/{id}/remutate`) does the same,
+    with the reviewer `system:remutate`.
+  - The delete (`DELETE /agent/mutations/pending/{id}`) deletes the row in any
+    status, and writes an audit line.
+  - The dismiss (`DELETE /agent/mutations/audit/{run_id}`) deletes each
+    `system:mutation` event row of the run, and writes an audit line.
+- **The words of the member.** Each tool takes `agent` and `commit`. The member
+  gives the agent name, its display name, or the commit SHA that the Agents
+  page shows on the row. The tool reads the queue itself. A SHA or an id that
+  fits two rows gets no card. An agent with two rows that the rule allows gets
+  no card too.
+- **Each rule copies a button of the page.** The routes take more than the
+  page offers, so the chat follows the page (`PendingCommits` of
+  `app/agents/page.tsx`).
+  - The reject takes a commit that failed its tests, or the LATEST pending
+    commit of its agent ("Reject & Discard").
+  - The re-mutate takes a commit that failed its tests ("Re-mutate").
+  - The delete takes a decided commit, the X of a history row.
+  - The dismiss takes the event rows of one run, the X of an event row.
+- **The clone (round 2 of the review).** The reject and the re-mutate reset
+  the clone only when its last commit is the commit of the row. A newer commit
+  of the agent on top makes the route only mark the row. A later approve of the
+  newer commit then pushes the old commit too, as its parent. So the reject and
+  the re-mutate refuse a commit with a newer commit of the agent on top, unless
+  that newer commit was rejected. This is stricter than the page, which offers
+  Re-mutate on each failed commit. A rejected commit can still sit in the
+  clone, because its reject resets nothing when it is not the last commit. The
+  tool does not check that case. So the card says that the commit leaves the
+  clone only when it is the last commit there.
+- **The answer under a newer commit (round 3).** When the newer commit still
+  waits, the answer tells the member to decide it first. That commit is the
+  newest commit of the agent that is not rejected. So the chat can reject it
+  when the member names the agent alone. Only the Agents page approves it.
+  When it is decided already, such as a pull request that opened, the page has
+  no button for it. Then the answer says that the chat cannot reject or clear
+  the older commit while it is under that commit. For the agent alone, this
+  answer comes in place of "no commit fits", because that text is then false.
+  Without a SHA, the tool takes the newest commit of the agent that waits.
+- **The page reads fewer rows (round 4).** The Agents page reads the 50 newest
+  rows of the queue, the default of `list_mutations`. The tools read 200. So
+  no text sends the member to the page for a row, and no answer of a success
+  speaks of the page. A cut read says that an older row can fit and that the
+  chat cannot reach it. The read holds all rows again when fewer than 200 rows
+  stay. The chat can delete a decided commit, but its dismiss refuses a cut
+  read. So when too few decided commits are in the queue, the chat cannot make
+  it shorter, and the answer names the platform operator.
+- **Each answer is true in each state (round 5).** An answer gives a next step
+  only when the chat or the platform operator can take it in each state that
+  returns that answer. Where no step exists, the answer says that the chat
+  cannot do it, and it names no page and no tool.
+  - Two rows: the agent alone asks for one SHA. A short SHA asks for a longer
+    one, and a whole SHA in two rows names the platform operator.
+  - Two runs: a SHA names a run only when a row of the run has one. A run of a
+    sandbox failure has none, so the answer names the platform operator.
+  - A delete of a waiting commit asks for a reject first only when the reject
+    takes the commit. Else it gives the reason of the reject.
+  - After a lost answer, a new call can show a card of another row. So the
+    answer tells the member to check the commit SHA on that card.
+  - A cut read after the approve that does not hold the row says that the chat
+    could not find it. It does not say that the row is gone.
+- **The path.** The agent and the commit key never go into a path. Each path
+  carries one row id or one run id. `unsafe_segment` copies the BFF rule
+  `unsafeGatewayPath`.
+  It refuses an empty segment, a control character, a dot segment, a slash, an
+  encoded slash, and a query or fragment mark. A run id must also
+  start with a letter or a digit. The HTTP client removes a dot segment. So the
+  dismiss of a run id of two dots goes to `DELETE /agent/mutations`. The
+  gateway sends that
+  path to the remove of an agent for every org. Each refusal comes before the
+  card.
+- **A cut read.** The queue read holds the 200 newest rows. When the read is
+  cut, no answer says that no row fits, because an older row can fit.
+- **The card.** Each tool reads `agents:manage` in `GET /auth/me` first, and
+  the read fails closed. Then it reads `GET /agent/mutations`, which has the
+  gate of the routes. So a 403 of the reviewer gate comes before any card.
+  The card shows the row of that read that the route then writes. It names
+  the agent, the commit SHA, the status, the message and the tests. It also
+  names the reviewer, the time and the row id. The dismiss card counts each event row of the run and lists them.
+  It refuses a read of `MUTATIONS_CAP` rows, because the route can delete a row
+  that the read cut. After the approve, the tool reads the queue again, and
+  sends nothing when the row changed. Each card says that there is no undo.
+- **The approve.** No tool sends the approve. The reject card says "Only the
+  Agents page approves a commit." The row `POST /api/agent/mutations/{}/{}` is
+  the approve and the reject in one action of the page. It stays debt for
+  good, and the new table `DEBT_HALF_PAID` names the reject tool on it.
+  `test_chat_parity.py` checks that the tool sends the reject route. It also
+  checks that a BFF route of the action proxies to that route, and that no other
+  action of the UI sends it.
+- **A lost answer.** After no answer or a 5xx, the tool reads the queue again.
+  It answers the success only when the read shows the change. For the reject and
+  the re-mutate, the row reads `rejected` with the reviewer of that route. For
+  the delete and the dismiss, a whole read holds no row of the id or of the run.
+  Else the tool says that the change is not confirmed. It never says that
+  nothing changed.
+- **Held chats (decision of this slice).** None of the four is on
+  `egress.HELD_CARD_WRITE_TOOLS`, and none has the `card_write` mark.
+  `egress.py` does not change. Each says `open_world=False`, because each
+  writes rows of the org and the clone on the gateway, and reaches no outside
+  host. Each says `destructive=True`. The delete and the dismiss are deletes
+  (D131.7), and a commit that the chat rejects cannot come back. The four are
+  writes of `org-admin` (`egress.HELD_WRITE_OWNERS`). So a held chat drops them
+  where `HELD_CARD_WRITES_ORGS` is on, as it drops the remove. Production runs
+  the switch on, and a read of the pack marks the chat. So the rules and each
+  docstring tell the model to call the write at once, with the words of the
+  member. The reads inside each write mark nothing, and no text that the four
+  return names a tool.
+
+The acceptance criteria. Each has a test in
+`tests/unit/test_agent_registry_mutation_tools.py`, and M9 has its own R8 file.
+Run each command in the worktree, after `export UV_PYTHON=3.12`.
+
+- **M1.** Each tool sends its route as the verified member, with the internal
+  bearer, `X-User-Email`, no org and no body.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "as_the_member or one_request"`
+- **M2.** Each card shows the row that the route writes, and its id. The test
+  reads the id back from the card, and it equals the id of the send.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "card_row or card_says"`
+- **M3.** Each rule copies the button of the page. An earlier pending commit
+  cannot be rejected, and a commit that waits cannot be deleted. The reject and
+  the re-mutate refuse a commit under a newer commit that is not rejected. This
+  also holds for the agent alone. No text says that the commit always leaves
+  the clone.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "rule or earlier or waits or on_top or leaves_the_clone"`
+- **M4.** A SHA or an id that fits two rows gets no card. An agent with two
+  allowed rows, or two runs, gets no card. A display name finds one agent.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "two or display_name"`
+- **M5.** Each tool reads the queue again after the approve, and sends nothing
+  when the row changed or went.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "after_the_card"`
+- **M6.** A deny, a timeout, a run with no person and a run with no card
+  channel send nothing.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "deny or no_person or no_card_channel or may_not"`
+- **M7.** A member without `agents:manage` gets no card, and a failed read of
+  the rights fails closed. A 403 of the reviewer gate gets no card.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "manage or rights or reviewer"`
+- **M8.** After no answer or a 5xx, the tool reads the queue again. Only a read
+  that shows the change is a success. A cut read, a failed read and an
+  unchanged row give "not confirmed", and never "nothing changed".
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "lost or fault or proves"`
+- **M9.** `tests/unit/test_agent_registry_mutation_tools_r8.py` (R8) runs each
+  tool through the real routes on a real database with two orgs. The row of
+  the card is the row that changed, and the rows of org A with the same SHA and
+  run stay the same. A commit under a newer commit that waits gets no card.
+  `cd <worktree> && ~/lanes/r8run timeout 540 uv run pytest tests/unit/test_agent_registry_mutation_tools_r8.py -q -rs`
+- **M10.** The four say `destructive=True` and `open_world=False`, and none is
+  a held card write. With `HELD_CARD_WRITES_ORGS` on, a held chat drops them, and
+  a direct write in a clear chat shows its card and writes. No text that the
+  four return names a tool.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "annotations or held or switch or names_a_tool"`
+- **M11.** `test_chat_parity.py` passes. Three rows move from DEBT to COVERED,
+  the diff row moves to EXEMPT, and `DEBT_CEILING["agents"]` goes from 5 to 1.
+  `timeout 600 uv run pytest tests/unit/test_chat_parity.py -q`
+- **M12.** A row id or a run id that can leave its route gets no card, and
+  nothing goes out. `unsafe_segment` copies the BFF rule.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "leave_its_route or segment or httpx or empty_run"`
+- **M13.** A cut read never says that no row fits.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "cut"`
+- **M14.** Each answer is true. No text sends the member to the page for a
+  row. Each step that a text gives is true in each state that returns it. A
+  test calls each step that is an act of a tool.
+  `timeout 600 uv run pytest tests/unit/test_agent_registry_mutation_tools.py -q -k "page or step or rejected_commit or reason or repeat"`
+
+**Done when** each criterion above holds, the commands below pass with no R8
+skip, and the owner approves the card previews and the merge (D-PAR-4).
+
+```bash
+timeout 1800 uv run pytest tests/unit/test_agent_registry_mutation_tools.py tests/unit/test_agent_registry_read_tools.py tests/unit/test_agent_registry_write_tools.py tests/unit/test_agent_registry_lifecycle_tools.py tests/unit/test_chat_parity.py tests/unit/test_mutation_queue_operator_only.py tests/unit/test_held_card_writes.py tests/unit/test_resume_stored_call.py tests/unit/test_pack_requests.py tests/unit/test_skill_index.py tests/unit/test_brand_backend.py tests/unit/test_mail_handoff_incident.py -q -p no:cacheprovider --timeout=120
+eval "$(bash scripts/dev_db.sh --export)"
+~/lanes/r8run timeout 540 uv run pytest tests/unit/test_agent_registry_mutation_tools_r8.py tests/unit/test_agent_registry_write_tools_r8.py -q -rs -p no:cacheprovider
+PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
+```
+
 **PAR-11 part b: who is in a chat (task 4013, rung 8, HIGH).**
 
 - **Gate.** AGENT-SAFE to build, dark. The owner approves the card previews
@@ -2357,8 +2670,8 @@ data. The gate column names what the owner does before the slice is live.
 | Slice | Rows | Gate | State |
 |---|---|---|---|
 | P-5b-1 (task 3114): four reads. The directory, my row, the work of a person, the Reach preview | 6 people rows: `GET /api/people`, `GET /api/people/me`, `GET /api/people/me/work`, `GET /api/people/{}/work`, `GET /api/me/reach/status`, `GET /api/me/reach/preview`. 1 memory row: `POST /api/chat/memories` becomes an EXEMPT row of the kind `chat` (OD5 A) | Dark. The owner adds `people` to `TOOL_PACKS` | BUILT, 2026-11-25 |
-| P-5b-2 (task 3943): self writes of my own row, on one card each. Never `email` (OD1 B) | 5 people rows: `PATCH /api/people/{}`, `PUT /api/people/{}/skills`, `PUT /api/people/{}/credentials`, `POST /api/people/{}/absences`, `DELETE /api/people/{}/absences/{}`. The avatar and resume rows are file uploads, and they stay debt | Dark. The owner approves the preview of the card, then adds `people` to `TOOL_PACKS` | BUILT dark (task 3943), 2026-11-25 |
-| P-5b-3 (task 3944): admin writes of a person, on one card each. It waits for OD1 C | `PATCH /api/tasks/people/{}`, `POST /api/tasks/people/{}/resume`, and the admin half of the five P-5b-2 rows. `ADMIN_HALF_OPEN` in `chat_parity.py` names those five rows for task 3944 | Waits for the owner (OD1 C, a later decision) | Waits |
+| P-5b-2 (task 3943): self writes of my own row, on one card each. Never `email` (OD1 B) | 5 people rows: `PATCH /api/people/{}`, `PUT /api/people/{}/skills`, `PUT /api/people/{}/credentials`, `POST /api/people/{}/absences`, `DELETE /api/people/{}/absences/{}`. The avatar and resume rows are file uploads. PAR-13c (task 5006) exempted them as `file-upload` | Dark. The owner approves the preview of the card, then adds `people` to `TOOL_PACKS` | BUILT dark (task 3943), 2026-11-25 |
+| P-5b-3 (task 3944): admin writes of a person, on one card each. It waits for OD1 C | `PATCH /api/tasks/people/{}`, and the admin half of the five P-5b-2 rows. `ADMIN_HALF_OPEN` in `chat_parity.py` names those five rows for task 3944 | Waits for the owner (OD1 C, a later decision) | Waits |
 | P-5b-4 (task 3945): the work schedule of the company, on one card | `PUT /api/people/schedule` | The owner approves the preview of the card | BUILT, 2026-11-25. Dark in the `people` pack |
 | P-5b-5 (task 3946): send my brief now, on one card each time (OD7 A) | `POST /api/me/reach/brief` | The owner approves the preview of the card. Dark: the owner adds `people` to `TOOL_PACKS` | Built, 2026-11-26. `reach_send_brief` pays the row, so the people ceiling is 5. |
 | P-5b-6 (task 3947): delete the dead client code that creates a person (OD3 A) | `POST /api/tasks/people` leaves the UI, so its row goes | none | Built, 2026-11-25. `createPerson` and the create branch of `savePerson` are gone, so the people ceiling is 12. The gateway route stays. |
@@ -2708,13 +3021,45 @@ routes stay off the door. The owner decided it on task 4128 (activity
   `GET /crm/export/workbook.xlsx` or `GET /projects/export/workbook.xlsx`.
   Each route sits on the router of its app, so the access rules of that app
   hold.
-- A `rows` source (at most 500 rows) holds a small table that the model already
-  has. One file takes CRM sources, or task sources, or rows.
+- A `rows` source (at most 5,000 rows) holds a small table that the model
+  already has. One file takes CRM sources, or task sources, or rows and stored
+  sources.
+- **CAPS-4 PR 1 (task 5431): BUILT 2026-12-06.** A `stored` source names the
+  ref (`tr_…`) of a stored tool result, such as an `api_read` answer. The skill
+  reads the rows from the spill store with the spill's own owner key: the org,
+  the member and the thread of the run. A ref of another member, org or thread
+  gets the same "not found" as a ref that is gone. The model passes the ref
+  only, and the answer holds counts and the file, never the rows. A result
+  that is no JSON list of objects fails with the shape that it needs.
+- **The bound of one file (CAPS-4).** A file of a `stored` source holds up to
+  200,000 rows and 2,000,000 cells, when the stored entry fits. Today a stored
+  entry keeps at most 2,000,000 characters, about 10,000 rows of 10 columns.
+  A larger entry is not cut: the answer says that the data is too big for one
+  file, and it gives the number of characters. A `stored` source over the row
+  or cell bound is cut, and the answer says "the first N of M stored rows". A
+  build holds every row in memory, and these values fit a budget of 512 MB.
+  A build of more than 20,000 rows or 200,000 cells is large. The gateway
+  runs at most 2 large builds at once, and the thread of a build holds its
+  slot until the build ends, also when the chat stops waiting. A third large
+  build gets "Another large export is running. Try again in a minute." A
+  smaller file never waits. The gateway runs one uvicorn process, so the
+  bound of 2 holds for the whole gateway. With more workers, it holds for
+  each worker. The CRM page read takes no slot, because its size is known
+  only after it. The CRM row cap and the cell check before each page bound
+  that read. The `rows` sources of one file hold at most 10,000 rows in all,
+  and more is refused. Fences:
+  `test_xlsx_export.py` and `test_make_spreadsheet_stored.py`.
+- **Follow-ups (CAPS-4).** The CRM sources keep 10,000 rows and the task
+  sources keep 5,000 rows until a measured streaming read raises them. CAPS-2 (task 5429) raises the spill
+  store, and so the real size of a `stored` source. The cells and headers of
+  a `stored` source come from outside keys and reach the model with no frame,
+  as the output of `compute_run` does.
 - There is one XLSX writer, `gateway/xlsx_export.py`. Task 4139 (Excel in the
   Export menus) uses it. Its cell rule is the rule of the sandbox data engine.
-- **The cap.** A CRM file holds at most 10,000 rows. A task file holds at most
-  5,000 rows, the cap of the Projects export route. Over the cap, the answer
-  says so and gives no partial file.
+- **The cap.** A file of a core CRM entity holds at most 10,000 rows, the cap
+  of the CRM export route. A file of a CRM module holds at most the bound of
+  the writer. A task file holds at most 5,000 rows, the cap of the Projects
+  export route. Over the cap, the answer says so and gives no partial file.
 - A filter or a field that does not exist is refused by name. A filter is never
   dropped.
 
@@ -2723,6 +3068,9 @@ routes stay off the door. The owner decided it on task 4128 (activity
 - `tests/unit/test_xlsx_export.py`: the cell rule parity, the formula guard,
   the shape and the cap.
 - `tests/unit/test_make_spreadsheet.py`: the tool.
+- `tests/unit/test_make_spreadsheet_stored.py`: the `stored` source (CAPS-4).
+- `tests/unit/test_crm_spreadsheet_cell_bound.py`: the cell bound of the CRM
+  module route counts only the columns that the file writes (CAPS-4).
 - `tests/unit/test_make_spreadsheet_r8.py`: a member who cannot see a record
   never gets it.
 
@@ -2776,8 +3124,8 @@ he approves the merge.
     three chat list tools of PAR-11 part a and the eight room tools of PAR-11
     part b.
     Add `agent-registry` before the demo of rung 8 (task 3908). It holds the
-    seven tools of PAR-10 part a, the two writes of PAR-10b-1 and the three
-    writes of PAR-10b-2a.
+    seven tools of PAR-10 part a, the two writes of PAR-10b-1, the three
+    writes of PAR-10b-2a and the four queue writes of PAR-10b-2b.
     Add `studio-approvals` before the demo of rung 8 (task 3908). It holds the
     four approval tools of J2b-3a and the install tool of PAR-9b (task 4816).
 2. **The previews.** Approve the preview of each new card: the invite, the
@@ -2891,20 +3239,22 @@ he approves the merge.
     path. The remutate waits for this decision too.
     **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818).** The approve
     stays in the UI only. The chat may reject a commit with the remutate,
-    behind one card. Task 4835 (PAR-10b-2b) builds the reject and the
-    remutate.
+    behind one card. **BUILT, 2026-12-03 (task 4835, PAR-10b-2b).** The row of
+    the approve and the reject stays debt for good, and `DEBT_HALF_PAID` names
+    the reject tool on it.
 21. **PAR-10b: delete a pending commit and dismiss audit rows (task 4818).**
     May the chat delete a pending commit? May it dismiss, and so delete, rows
     of the audit?
     **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818): yes.** The
     chat may delete a pending commit and dismiss its audit rows, behind one
-    card. Task 4835 (PAR-10b-2b) builds it.
+    card. **BUILT, 2026-12-03 (task 4835, PAR-10b-2b).** The delete takes a
+    decided commit, as the X of the Agents page does.
 22. **PAR-10b: the diff read (task 4818).** Is the read of a diff UI-only for
     good, under a new kind of `EXEMPT_KINDS`? Or does it stay debt? No pattern
     can prove that a code diff holds no secret.
     **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818).** The diff
-    read becomes a new exempt kind, "operator UI only". Task 4835
-    (PAR-10b-2b) adds the kind and the row.
+    read becomes a new exempt kind, "operator UI only". **BUILT, 2026-12-03
+    (task 4835, PAR-10b-2b).** The kind is `operator-ui`, and §2 lists it.
 23. **PAR-10b: the mark of a registry read (task 4018).** Must a read of the
     operator's own Agent Registry mark the chat? Today each read of the pack
     `agent-registry` marks it. With `HELD_CARD_WRITES_ORGS` on, the skills

@@ -209,7 +209,7 @@ def bot(granted, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(bot_run, "_RUN_LOCK_USERS", {})
     monkeypatch.setattr(bot_run, "_THREAD_LOCKS", {})
 
-    async def _not_active(_thread_id: str) -> bool:
+    async def _not_active(_thread_id: str, *, organization_id) -> bool:
         return False
 
     monkeypatch.setattr(relay, "is_active", _not_active)
@@ -339,7 +339,7 @@ def _catalog(admin_engine) -> list:
                 "WHERE oid = 'whatsapp_bot_messages'::regclass")).one(),
             c.execute(text(
                 "SELECT policyname, qual, with_check FROM pg_policies "
-                "WHERE tablename = 'whatsapp_bot_messages' ORDER BY policyname"
+                "WHERE policyname <> 'r8_owner_parity' AND tablename = 'whatsapp_bot_messages' ORDER BY policyname"
             )).all(),
             c.execute(text(
                 "SELECT indexname, indexdef FROM pg_indexes "

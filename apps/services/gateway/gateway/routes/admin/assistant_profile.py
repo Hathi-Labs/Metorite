@@ -85,12 +85,23 @@ offer card of the web chat writes one: ``X-Profile-Via: chat`` and
 ``X-Profile-Offer: 1``, while ``ASSISTANT_PROFILE_CONCERNS_ORGS`` names the
 session's org (``concerns_for``). The relay builds its own headers, so a
 browser cannot send either one. A Settings write, a WhatsApp write and a
-PATCH are a 422. A PATCH never changes a stored concern, and an undo never
-brings one back. A DELETE and Forget all remove one. Off, a concern is a 422
+PATCH are a 422. A PATCH never makes a concern. Only the member's own text
+edit in Settings changes a stored concern ("What I watch", PZ-55): no
+``X-Profile-Via``, no agent, sandbox or run in the session, and the text only.
+A chat PATCH never changes one, and an undo never brings one back. A DELETE and Forget all remove one. Off, a concern is a 422
 as before PZ-54, byte for byte. Only the member's own GET and export show a
 concern. The block drops it (``without_concerns``). Fences:
 ``tests/unit/test_assistant_profile.py`` and
 ``tests/unit/test_assistant_profile_concern_r8.py`` (R8).
+
+**A delete from the chat** (PAR-14, ``chat_parity.md`` §6.2). Forget all,
+the interview reset, the reset of one area and the two summary deletes take
+``X-Profile-Via`` only through :func:`_chat_delete`. The call must be
+``X-Profile-Via: chat`` with ``X-Profile-Offer: 1``, the yes of the ONE card
+of ``profile_tools.profile_delete``, while
+``ASSISTANT_PROFILE_CHAT_DELETES_ORGS`` names the session's org
+(``chat_deletes_for``). Any other chat call of the five routes is a 422, as
+before PAR-14. No other route reads the yes for a delete.
 
 The member comes from the session and the tenant from the bound session,
 never from the body (R5, R11). Each body forbids an extra field. The routes
@@ -158,6 +169,7 @@ from acb_common.assistant_profile import (  # noqa: F401 — re-exported names
     _text,
     apply_interview_mark,
     area_has_answer,
+    chat_deletes_for,
     clean_app_prefs,
     concerns_for,
     empty_profile,
@@ -471,6 +483,16 @@ def _fact_update(expr: str) -> str:
 
 _PATCH_FACT_SQL = _fact_update(_PATCH_ITEM_EXPR)
 
+#: The one PATCH that may change a concern (PZ-55, §20.1 item 4): the text
+#: of a fact, from "What I watch" in Settings, by the member. Only
+#: :func:`_member_edits_text` picks it. The guard in the ``UPDATE`` lets the
+#: patch hold the text only, so the kind of a concern never changes here.
+#: Every chat PATCH keeps :data:`_NOT_A_CONCERN` (:data:`_PATCH_FACT_CHAT_SQL`).
+_PATCH_FACT_TEXT_SQL = _item_update(_PATCH_ITEM_EXPR).replace(
+    " RETURNING assistant_profile",
+    " AND (CAST(:patch AS jsonb) - 'text') = CAST('{}' AS jsonb)"
+    " RETURNING assistant_profile", 1)
+
 # ── The last chat change (PZ-6a fix round 1) ───────────────────────────────
 #
 # A write with ``X-Profile-Via`` records ONE ``last_change`` in the column,
@@ -613,8 +635,10 @@ VIA_VALUES: tuple[str, ...] = ("chat", "whatsapp")
 
 #: The header that ``profile_tools`` sends with a concern, only after the
 #: member's yes on the offer card (PZ-54). Its one value is
-#: :data:`OFFER_YES`. The web relay builds its own headers and forwards no
-#: header of the browser, so only the chat tool can send it.
+#: :data:`OFFER_YES`. ``profile_delete`` sends it too, only after the yes on
+#: its delete card (PAR-14, :func:`_chat_delete`). The web relay builds its
+#: own headers and forwards no header of the browser, so only the chat tool
+#: can send it.
 OFFER_HEADER = "X-Profile-Offer"
 OFFER_YES = "1"
 #: The 422 of a concern that does not come from the offer card (PZ-54).
@@ -686,6 +710,25 @@ def _check_caps(stored: Any) -> None:
 FORGET_ALL_IN_SETTINGS = "forget everything in Settings, not from the chat"
 #: The 422 of a summary delete from the chat (PZ-35).
 SUMMARIES_IN_SETTINGS = "delete chat summaries in Settings, not from the chat"
+
+
+def _chat_delete(user: UserContext, via: str | None, card: Any, refusal: str) -> None:
+    """Refuse a chat call of one of the five delete routes, unless the member
+    said yes on the card (PAR-14).
+
+    A Settings call (*via* ``None``) passes. A chat call passes only as
+    ``chat``, with :data:`OFFER_HEADER` at :data:`OFFER_YES`, the yes that
+    ``profile_tools.profile_delete`` sends after its ONE card, while
+    ``chat_deletes_for`` names the org of the server-side ``UserContext``
+    (R5). A WhatsApp call and a chat call with no yes are a 422 with
+    *refusal*, as before PAR-14. The relay builds its own headers, so a
+    browser cannot send the yes."""
+    if via is None:
+        return
+    if (via == "chat" and _offer_yes(card)
+            and chat_deletes_for(getattr(user, "organization_id", None))):
+        return
+    raise _refuse(refusal)
 
 
 def _last(record: dict[str, Any]) -> str:
@@ -962,6 +1005,10 @@ async def get_assistant_profile(
     # Like ``enabled``, the key is not part of the stored shape.
     out["summaries_enabled"] = chat_summary_for(getattr(user, "organization_id", None))
     out["apps"] = apps
+    # PZ-55: Settings shows "What I watch" only with the concerns on. With
+    # them off the answer has no such key, so its shape is as it was.
+    if concerns_for(getattr(user, "organization_id", None)):
+        out["concerns_enabled"] = True
     # PZ-43: Settings shows "Celebrations" only with the flag on. It holds
     # the list that the picker offers, and no festival while the list is empty.
     # With the flag off the answer has no such key, so its shape is as it was.
@@ -1222,13 +1269,14 @@ async def put_assistant_profile(
 async def delete_assistant_profile(
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> Response:
     """The member's words go: the column becomes NULL, or keeps only
     ``apps``, the app settings. The settings row and its other columns stay.
-    Forget-all is a Settings act: a chat write (``X-Profile-Via``) is a 422."""
+    A chat call is a 422 unless the member said yes on the card
+    (:func:`_chat_delete`, PAR-14)."""
     uid = _member(user)
-    if _via(x_profile_via) is not None:
-        raise _refuse(FORGET_ALL_IN_SETTINGS)
+    _chat_delete(user, _via(x_profile_via), x_profile_offer, FORGET_ALL_IN_SETTINGS)
 
     async def _run(db: Any) -> None:
         await db.execute(_sql(_FORGET_SQL), {"uid": uid})
@@ -1275,13 +1323,14 @@ async def delete_chat_summary(
     session_id: str,
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> Response:
     """The summary goes, and a new one may come after a new message (owner
     decision of 2026-11-02). A chat of another member answers 404 and stays
-    as it was. A chat write (``X-Profile-Via``) is a 422, as for Forget."""
+    as it was. A chat call is a 422 unless the member said yes on the card
+    (:func:`_chat_delete`, PAR-14)."""
     uid = _member(user)
-    if _via(x_profile_via) is not None:
-        raise _refuse(SUMMARIES_IN_SETTINGS)
+    _chat_delete(user, _via(x_profile_via), x_profile_offer, SUMMARIES_IN_SETTINGS)
 
     async def _run(db: Any) -> None:
         if not await clear_one_for_member(db, session_id, uid):
@@ -1297,12 +1346,12 @@ async def delete_chat_summary(
 async def delete_chat_summaries(
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> Response:
-    """Delete all: each summary goes, as Delete does for one. A chat write
-    (``X-Profile-Via``) is a 422."""
+    """Delete all: each summary goes, as Delete does for one. A chat call is
+    a 422 unless the member said yes on the card (:func:`_chat_delete`)."""
     uid = _member(user)
-    if _via(x_profile_via) is not None:
-        raise _refuse(SUMMARIES_IN_SETTINGS)
+    _chat_delete(user, _via(x_profile_via), x_profile_offer, SUMMARIES_IN_SETTINGS)
 
     async def _run(db: Any) -> None:
         await clear_for_member(db, uid)
@@ -1352,10 +1401,13 @@ async def _add(uid: str, key: str, item: dict[str, Any],
 
 
 async def _patch(uid: str, key: str, item_id: str, patch: dict[str, Any],
-                 via: str | None = None) -> dict[str, Any]:
+                 via: str | None = None, member_text: bool = False) -> dict[str, Any]:
     params = {"uid": uid, "lkey": key, "iid": item_id, "patch": json.dumps(patch)}
     fact = key == "facts"
     sql = _PATCH_FACT_SQL if fact else _PATCH_ITEM_SQL
+    if fact and member_text and via is None:
+        # PZ-55: the member edits the text in Settings. A concern may change.
+        sql = _PATCH_FACT_TEXT_SQL
     if via is not None:
         params["last"] = _last({"op": "patch", "list": key, "id": item_id})
         sql = _PATCH_FACT_CHAT_SQL if fact else _PATCH_ITEM_CHAT_SQL
@@ -1384,6 +1436,23 @@ async def _holds_concern(db: Any, uid: str, item_id: str) -> bool:
     items = raw.get("facts") if isinstance(raw, dict) else None
     return any(_is_concern(f) and f.get("id") == item_id
                for f in (items if isinstance(items, list) else []))
+
+
+def _member_edits_text(user: UserContext, via: str | None, patch: dict[str, Any]) -> bool:
+    """True when a fact PATCH is the member's own text edit in Settings, the
+    one write that may change a concern (PZ-55, §20.1 item 4).
+
+    All must hold. The org of the session has the concerns on
+    (:func:`concerns_for`). The call has no ``X-Profile-Via``, so it is not
+    the chat tool. The session is the member's own: no outside agent, no
+    sandbox run and no dispatched run (``UserContext`` fields that only the
+    server sets, R5). And the patch holds the text only. A chat call and a
+    model call keep :data:`_NOT_A_CONCERN`."""
+    return (via is None and set(patch) == {"text"}
+            and getattr(user, "agent", None) is None
+            and getattr(user, "sandbox", None) is None
+            and getattr(user, "run_agent", None) is None
+            and concerns_for(getattr(user, "organization_id", None)))
 
 
 def _offer_yes(value: Any) -> bool:
@@ -1463,7 +1532,8 @@ async def edit_fact(
     such fact. A change that names an area is an interview answer, so the
     server sets ``at`` again: the interview reads its time (fix of
     2026-10-27). The client never sends ``at``. A PATCH never writes a
-    concern, and never changes one (PZ-54): only the offer card writes it."""
+    concern (PZ-54): only the offer card writes it. Only the member's own
+    text edit in Settings changes one (:func:`_member_edits_text`, PZ-55)."""
     uid = _member(user)
     via = _via(x_profile_via)
     if (isinstance(body, dict) and body.get("kind") == CONCERN
@@ -1471,9 +1541,10 @@ async def edit_fact(
         # Off, :class:`FactPatch` refuses the kind as before PZ-54.
         raise _refuse(CONCERN_OFFER_ONLY)
     patch = _validate(FactPatch, body).model_dump(exclude_unset=True)
+    member_text = _member_edits_text(user, via, patch)
     if "area" in patch:
         patch["at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return await _patch(uid, "facts", fact_id, patch, via)
+    return await _patch(uid, "facts", fact_id, patch, via, member_text)
 
 
 @me_router.delete("/me/assistant-profile/facts/{fact_id}", status_code=204,
@@ -1715,16 +1786,17 @@ async def reset_assistant_interview_area(
     area: str,
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> Response:
-    """The area is open again. The facts stay. A Settings act: a chat call
-    (``X-Profile-Via``) is a 422. ``reset_at`` records the time, so a fact
-    from before the reset never answers the area again. A reset ends a stop,
-    and only this area opens (``reset_interview_area``, PZ-32 repair)."""
+    """The area is open again. The facts stay. A chat call is a 422 unless
+    the member said yes on the card (:func:`_chat_delete`, PAR-14).
+    ``reset_at`` records the time, so a fact from before the reset never
+    answers the area again. A reset ends a stop, and only this area opens
+    (``reset_interview_area``, PZ-32 repair)."""
     from acb_common.assistant_profile import reset_interview_area
 
     uid = _member(user)
-    if _via(x_profile_via) is not None:
-        raise _refuse(INTERVIEW_RESET_IN_SETTINGS)
+    _chat_delete(user, _via(x_profile_via), x_profile_offer, INTERVIEW_RESET_IN_SETTINGS)
     _area(area)
     await _interview_write(uid, None, lambda cur: reset_interview_area(cur, area, _now()))
     return Response(status_code=204)
@@ -1736,12 +1808,13 @@ async def reset_assistant_interview_area(
 async def reset_assistant_interview(
     user: UserContext = Depends(get_current_user),
     x_profile_via: str | None = Header(default=None),
+    x_profile_offer: str | None = Header(default=None),
 ) -> Response:
     """The key ``interview`` goes, so the offer can come again. The facts
-    stay. A Settings act: a chat call is a 422."""
+    stay. A chat call is a 422 unless the member said yes on the card
+    (:func:`_chat_delete`, PAR-14)."""
     uid = _member(user)
-    if _via(x_profile_via) is not None:
-        raise _refuse(INTERVIEW_RESET_IN_SETTINGS)
+    _chat_delete(user, _via(x_profile_via), x_profile_offer, INTERVIEW_RESET_IN_SETTINGS)
 
     async def _run(db: Any) -> None:
         await db.execute(_sql(_INTERVIEW_CLEAR_SQL), {"uid": uid})

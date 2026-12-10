@@ -34,7 +34,7 @@ import {
   sortSessions,
 } from "./agentMap";
 import { NOT_REPORTED } from "./agentPlace";
-import { AGENT_ENDED_WORDS, AGENT_LANES, type AgentWaitingOn, type PausedLimit, agentPillText, waitingText } from "./agentRuns";
+import { AGENT_ENDED_WORDS, AGENT_LANES, type AgentWaitingOn, type PausedLimit, agentPillText, steerNotRead, waitingText } from "./agentRuns";
 
 export type LensState = "you" | "failed" | "working" | "waiting" | "idle" | "done";
 
@@ -299,6 +299,8 @@ export interface LensSession {
   checks: { verifies: number; reviews: number };
   /** LIMIT-1c: it waits on the Claude limit of its machine. Absent: it does not. */
   pausedLimit?: PausedLimit;
+  /** SW-64b: its agent did not read a steer in 10 minutes. Absent: none waits. */
+  steerNotRead?: true;
 }
 
 /**
@@ -467,6 +469,8 @@ export interface LensViewer {
  * ⚠️ EA3-50: "Needs you" reads to the member of the session only. A session of
  * another member that waits for an answer is `waiting` on a person, and its
  * line names that member. With no viewer, no session needs "you".
+ * FLEET-3: a session whose `paused_limit` is `signed_out` needs "you" for its
+ * own member only. A person must sign in again.
  *
  * An orchestrator is a session with no dispatcher on the map that dispatched at
  * least one session. Its group holds each session of ITS OWN person below it in
@@ -485,8 +489,11 @@ export function buildLensModel(
     const runs = map.runs
       .filter((r) => r.session_id === s.id)
       .sort((a, b) => Number(a.quiet) - Number(b.quiet) || (a.age ?? 0) - (b.age ?? 0) || a.run_id.localeCompare(b.run_id));
+    // FLEET-3 (D7): a session that waits on a sign-in needs its own member, and
+    // only that member. Another viewer sees its usual state. The two limit kinds never do this.
+    const signIn = s.paused_limit === "signed_out" && me !== "" && s.person.trim().toLowerCase() === me;
     // SW-109: a quiet orchestrator with a live lane waits. It is never "lost".
-    const mapped: LensState = dispatch.waiting.has(s.id) ? "waiting" : STATE_OF_MAP[s.state];
+    const mapped: LensState = signIn ? "you" : dispatch.waiting.has(s.id) ? "waiting" : STATE_OF_MAP[s.state];
     const others = mapped === "you" && (!me || s.person.trim().toLowerCase() !== me);
     const state: LensState = others ? "waiting" : mapped;
     const asked = runs.find((r) => r.state === "awaiting" && questions.has(r.run_id));
@@ -526,6 +533,7 @@ export function buildLensModel(
       topology: s.topology ?? null,
       checks: checksOf(map.children.filter((c) => c.session_id === s.id)),
       ...(s.paused_limit ? { pausedLimit: s.paused_limit } : {}),
+      ...(steerNotRead(s.steer_unread) ? { steerNotRead: true as const } : {}),
     };
   });
   const byId = new Map(sessions.map((s) => [s.id, s]));

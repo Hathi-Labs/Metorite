@@ -6,6 +6,8 @@ built, dark behind `CHAT_CONSTRAINTS` (2026-10-25, "As built" below). OA-5
 is BUILT (2026-10-25): the report is `docs/one_assistant_measure_2026-10-25.md`.
 TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `search` arm, scripted only, in `evals/one_assistant_measure`. TS-5b is BUILT (2026-11-15, task 3289, stacked on TS-2a PR 3): the `find_tools` plans, the scripted pass of the `search` arm and the cap chat `stu_cap`. No live run, no spend.
 
+**CAPS-2 is BUILT (2026-12-06, task 5429, owner order).** It raises the spawn caps of §6.2 and the store caps of §7.1. The new values are in §6.2 and §7.1. The older "As built" notes keep the values of their date.
+
 **RSA (owner, 2026-11-30).** The owner retires the specialist assistants of CRM, Email and Projects. §10 holds the audit RSA-1 (task 4549) and the slices RSA-2 to RSA-4. It proposes a new gate in place of the gate of OA-10 (§4.3.4).
 
 RSA-2 is BUILT, dark behind `SPECIALISTS_RETIRED_ORGS` (2026-11-30, task 4550, "As built, RSA-2" in §10.7). It retires Email and Projects only. The flag flip is OWNER-GATE.
@@ -45,6 +47,8 @@ OA-8e RAN LIVE and is NOT MET (2026-10-28, `docs/one_assistant_measure_oa8e_2026
 OA-9b and the OA-9a worker half are BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-28, "As built, OA-9b" in §4.5). The flag flip is OWNER-GATE.
 
 OA-9b hardening is BUILT (2026-10-28, "As built, OA-9b hardening" in §4.5). It closes the seven faults of the Opus review. The flag flip stays OWNER-GATE.
+
+PERM-1b (task 5527, 2026-12-07, dark behind `PERM_READ_GRANT_ORGS`) amends the OA-7b hold. In a member's chat that read mail, a held pack keeps each platform read of its owner, and each write and send stays dropped. The owner said: "Those kinds of restrictions should not be there across the app." `agent_architecture.md` §12.2 item 35 owns the rule. D-number: requested in the PR.
 
 Task 2492 NARROWS the pack mark (2026-11-09, "Each call" in "As built, OA-7b"). Only a pack call whose answer can bring outside text marks the chat. A new `send_email` leaves the chat clear. `send_draft`, `schedule_send` and `manage_inbox` mark, because their answer can quote a draft or a mail. The map is `tool_packs.PACK_OUTSIDE_TEXT`, and the fence is `tests/unit/test_pack_outside_text.py`.
 
@@ -1009,6 +1013,7 @@ calls only.
 | The chat tool `read_attachment` (`attachment_tools.py`) | none: a tool call | yes |
 | The email text route `GET /email/attachments/{id}/text` (`attachment_text`), for `read_email_attachment` | 60 s | yes, inside a deadline of 55 s |
 | The reply drafter `draft_files._read_text`: the reply card, the composer and a rule draft | 10 s, 8 s and 20 s for all files | no (`ocr=False`) |
+| The viewer text preview `table_preview.text_response` (FV-4): an OpenDocument text, never a scan | the 20 s of the parse | no (`ocr=False`) |
 
 A no-OCR read also uses the flag-off cache name. So it never writes a "no
 text" answer where an OCR read looks, and it never reads an OCR answer.
@@ -1228,7 +1233,7 @@ The first build of a pack in a process imports the owner module once. A delegati
 - A load in the middle of a turn makes the next request miss. The next turn moves its rules into the persona, and that costs one more miss.
 - `find_tools` (PROPOSED, D222) has the same cost. A miss on a request of 30 thousand tokens costs about USD 0.019, 2 to 3 times a warm pack turn (audit of 2026-11-14). Layer (a′) exists for this reason: it moves most loads to the start of the turn. Found tools come after the pack tools, in their first-load order, so the list stays byte-stable.
 - A turn keeps one tier (`acb_skills/tier_policy.py:24-29`), so a load never changes the model.
-- On an Anthropic tier, the cache mark sits on the last tool (`llm_caching_memory.md:33`). DeepSeek caches a prefix with no mark (`:46`).
+- On an Anthropic tier, the cache marks sit on the stable system block, the last tool and the last message (`llm_caching_memory.md`, rows 3.2 to 3.4). A load in the middle of a turn loses all three. DeepSeek caches a prefix with no mark.
 
 **Native sessions.** `MAF_NATIVE_SESSIONS` is off by default (`acb_common/settings.py:1299`). With it on, a session stores messages and tool calls. It never stores the persona or the per-turn context (`maf_coding_engine.md:4752-4757`). A load changes neither the digest nor the fingerprint (`:4724-4737`, `:4758-4764`), so a load drops no session. A sticky pack keeps the tool of each stored call on offer.
 
@@ -1368,6 +1373,8 @@ OA-5 §7 named OA-4 as the home of the rule (report `:324-326`). The owner chose
 - **CAL-4: the two day flows in the `calendar-day` pack** (BUILT, 2026-11-07, task 1678). The pack holds sixteen tools now. The two new ones are `my_tasks_start_my_day(energy_note)` and `my_tasks_close_my_day()`. Each gathers the steps of the Calendar app in ONE reply and changes nothing, because it calls only `GET` routes and the `apply=False` proposals. Start my day follows `StartupRitual.tsx`: the digest of today (`GET /tasks/calendar/day-summary`), a rollover proposal (`rollover-today`), the unscheduled next actions to pick the One Thing from (`GET /projects/my/inbox`) and a rebuild proposal (`plan-today` with the energy note). Close my day follows `EndOfDayReview.tsx`: what got done and what did not (`day-summary`), the rollover proposal, and the tasks to seed tomorrow with. A step that fails shows "The rollover proposal is not available now: <reason>" and the other steps stay. Each reply ends with the next steps: the tools the model calls after the member agrees (`my_tasks_rollover`, `my_tasks_plan_day` and `my_tasks_set_one_thing`). The server keeps ONE pending proposal for the day, so the model proposes again before it applies. **Limit.** The planner tools plan TODAY only (`my_tasks_plan_day` has no date), so Close my day cannot fit tomorrow. It says so and offers the One Thing for tomorrow (`my_tasks_set_one_thing` with tomorrow's date). Both tools sit in `egress.HELD_OFF_PACK_WRITES`: the propose calls store a pending plan on the server. `REACH_MIN_TOOLS` stays 11. Fences: `tests/unit/test_day_flows_tools.py` and the rows of `test_calendar_day_pack.py`, `test_calendar_day_held.py` and `test_pack_requests.py`.
 - **PAR-5: the `settings` pack** (BUILT, 2026-11-22, task 3108, dark). Its nine tools read and change the member's settings in the main chat. The module `settings_tools` holds eight of them. The module `profile_tools` holds `profile_read`. The owner is `settings-keeper`, a pack-only owner such as `studio-builder`. It is in `PACK_ONLY_OWNERS`, `NO_PERSONA_BULLETS` and the owner list of the gateway, and it never runs. The pack has no surface, and it is in no `FOLLOWS` entry. It comes before the Studio packs in `PACKS`, so the cap drops the Studio packs first. It is on only where `TOOL_PACKS` names `settings`, and only the owner writes that line. Each tool sends its route as the verified member of the run. No tool takes a member or an org, as R5 says. A change to the member's own setting acts at once and names the old value for the undo (D-CF-5). A run where `egress.write_must_show_card` is true shows one card first. A change to an organization default or the logo always shows one card. Fence: `tests/unit/test_settings_tools.py`.
 - **CAL-6a: the saved day and the roll-over log in the `calendar-day-state` pack** (BUILT, 2026-11-08, task 1680. Own pack: owner, 2026-11-28). The two tools only read. `my_tasks_get_day_state(date)` reads `GET /tasks/calendar/day-state` (`day`, today when empty). It shows the One Thing (its title when the task is readable) and the seeded task ids, with a page line. `my_tasks_rollover_log(offset, limit)` reads `GET /tasks/calendar/rollover/log` (`limit`, 100 at most). It shows what the roll-over moved, from one day to another, newest first. The two tools have a pack of their own, and `calendar-day` keeps its twenty tools. With twenty-two tools, the turn "block two hours on my calendar for the task" lost the core `projects` pack. The pack follows `projects` (`FOLLOWS`), so `TOOL_PACKS` needs no new line. Its words are the day-state and roll-over-log phrases. Both tools are in `PACK_ONLY_TOOLS`, so the Tasks assistant does not change. `GET /api/tasks/calendar/day-state` moves from DEBT to COVERED, and the DEBT ceiling for the calendar goes from 2 to 1. Fences: `tests/unit/test_day_state_reads.py` and `tests/unit/test_my_tasks_p1b_tools.py`.
+- **CAL-6b, first part: "block the next hour"** (BUILT, 2026-12-03, task 1680). No new tool and no new pack, so no turn holds more tools. `my_tasks_schedule` takes `start="now"`, which is the next quarter hour from the server clock, and `minutes` (5 to 1440). With "now", an `end` needs its offset, and the reply states both times in UTC. The words "block the next hour" and four like it load `calendar-day`. The tool takes a task id, so the chat finds the task first. Still open after it: one card that blocks the next hour with short tasks. CAL-6c is the scripted eval. Fence: `tests/unit/test_calendar_block_time.py`.
+- **CAL-6c: the scripted eval of the calendar requests** (BUILT, 2026-12-03, task 1680). Fourteen requests of a member run through the real orchestrator with a scripted model and a fake gateway. Each case asserts that the words put the tool in the first model request. It also asserts the routes, the write bodies, the query of the event read and the reply line of the tool. The eval proves the path and never the choice of a real model. The audit did not record its full list of 14, so the cases cover the gaps that it names. Three requests loaded no pack, so `calendar-day` gains the phrases for "block 2 hours" (2 to 4), "my 3pm block" (each hour) and "buffer between meetings". Known limits: a turn that says a whole phrase in another sense, such as "block 2 hours of API access", also loads the pack. No tool finds a free time for a task ("find me a time for the report"). Fence: `tests/unit/test_calendar_chat_eval.py`.
 - **The gate** is OWNER-GATE in production, and `work_plan.md` §6 D4 names it. The flag moves the guards and the spend.
 - **`TOOL_SEARCH_ORGS`** (BUILT in TS-2a PR 3, dark, D222) lists the organization ids that get `find_tools`, or `*`. Layer (a′) joins it in TS-3. It is empty by default. It acts only where `packs_on` allows packs, and it searches only those packs.
   - **One reader**, `tool_packs.tool_search_on`, in the pattern of `packs_on`. It fails closed. The name ends in `_ORGS`, so a SIGHUP reloads it with no deploy (`docs/flag_reload.md`).
@@ -2721,7 +2728,7 @@ The registry marks the worker as internal, so it is never a specialist tool or a
 
 ```
 spawn_subagents(jobs: str) -> str
-jobs: a JSON array of 1 to 5 jobs:
+jobs: a JSON array of 1 to 10 jobs:
   {"job": "<the job, self-contained>",
    "packs": ["email"],                      # optional
    "tools": ["web_search", "fetch_page"],   # optional
@@ -2729,11 +2736,14 @@ jobs: a JSON array of 1 to 5 jobs:
 ```
 
 - **The result.** The tool returns one block for each job. A block holds the items of §6.4, or the error text of the job.
-- **The caps.**
-  - 5 children run at once.
-  - A turn makes at most 2 spawn calls, so a turn has at most 10 children.
-  - A child makes at most 4 model rounds.
-  - A job stops at 120 s. A fan-out stops at 180 s.
+- **The caps (CAPS-2, task 5429, 2026-12-06).**
+  - 10 children run at once (`MAX_JOBS`, equal to `agent_tools._PARALLEL_MAX`).
+  - A turn makes at most 4 spawn calls, so a turn has at most 40 children.
+  - A child makes at most 15 model calls (`MAX_CHILD_ROUNDS`). Its tool loop has 870 seconds (`CHILD_LOOP_BUDGET_S`).
+  - A job stops after 900 seconds, and a fan-out stops after 960 seconds.
+  - The loop budget is less than the job clock, and the job clock is less than the fan-out clock.
+  - Each `Job` holds its own `rounds` and `loop_budget_s`. A spawn job takes the values above. The headless AUTO round binds 4 calls and 90 seconds, because its turn clock is 120 seconds (`headless_turn.ROUND_CALLS`, `ROUND_LOOP_BUDGET_S`).
+  - Fences: `test_subagent_contract.py`, `test_spawn_subagents.py` (`test_a_headless_round_runs_at_most_four_calls_and_90_seconds`) and `test_spawn_hardening.py`.
   - `_SUB_AGENT_TIMEOUT` stays at 900 s for `call_agent` (`acb_skills/agent_tools.py:56`).
   - A timeout gives an error item, never an exception.
 - **No more tools than the parent.**
@@ -3042,8 +3052,14 @@ each later turn. A preview cuts the input tokens, so each call is faster.
    a native MAF run (core, injected, pack and MCP). The seam is
    `_auto_invoke_function` in MAF. The Copilot path and the Tier-2 shim are out
    of scope.
-2. The store is an in-process LRU with a TTL of 30 minutes and 128 entries. It
-   is NOT the WS-60 artifact store, because a lasting copy of mail breaks the
+2. The store is an in-process LRU with a TTL of 4 hours (CAPS-2, task 5429).
+   One owner keeps 256 entries and 20,000,000 chars. The process keeps 8,192
+   entries and 256 MiB, measured by `sys.getsizeof`. A running byte count
+   holds the total. A full store first evicts the owner's own oldest entry.
+   Then it evicts the oldest entry of the owner with the most bytes. Each
+   eviction pass logs one `tool_result.evicted` line. The line holds only the
+   reason, the count and the bytes. One result keeps 2,000,000 chars at most.
+   It is NOT the WS-60 artifact store, because a lasting copy of mail breaks the
    rule that `test_mail_copies_in_chat_stores.py` fences. The key is the run's
    org, member and thread plus a ref such as `tr_3f9c0a1b`. The run binding
    gives all three. No tool argument gives any of them. An expired ref answers
@@ -3052,7 +3068,12 @@ each later turn. A preview cuts the input tokens, so each call is faster.
    preview. The preview is the first `TOOL_RESULT_PREVIEW_CHARS` (4000)
    chars, cut at a line end, and never less than 2000 chars. Then come the
    END line of each open frame and one footer line. The footer holds the
-   ref, the size and the next offset.
+   ref, the size and the next offset. A sub-agent answer above that size goes
+   to the same store under the key of the PARENT's run (CAPS-2,
+   `executor._sub_agent_answer`). The parent reads the ref, and another owner
+   gets "not found". The spill applies only in `on`, and only for a parent
+   that holds `read_tool_result`. Else the answer is cut at 24,000 chars
+   (`SUB_AGENT_MAX_RESULT_CHARS`). Fence: `test_sub_agent_result_cap.py`.
 4. `read_tool_result(ref, offset=0)` returns pages of 16000 chars. With the
    setting `on`, it joins the core list of the orchestrator for the whole
    run. So the tool list stays the same across the turns of a chat. With
@@ -3108,6 +3129,31 @@ must stay green with `test_crm_answer_check.py`,
 `test_read_tool_paging.py`, `test_sub_agent_result_cap.py`,
 `test_tool_packs_off.py`, `test_core_tool_floor.py` and
 `test_tool_schema_diet.py`.
+
+### 7.2 CTX-2: a dataset handle beside the spill handle (task 5398)
+
+**Status: PROPOSED, not built.** `datasets.md` owns the design. This section
+owns what the model sees.
+
+- **Two tools.** `data_fetch` gives a `dset_<32 hex>` handle, the row count,
+  the state, the columns and a few preview rows. `data_query` gives the groups,
+  the totals of every matched row and a few rows. The file goes through
+  `make_document` with a dataset source. So no new tool makes a file.
+- **The sizes.** The size of each answer, and the life of a set, have one
+  home: the bounds table of `datasets.md` §11.2.
+- **The spill stays.** A `tr_` handle holds one result as text, in-process
+  (§7.1). A `dset_` handle holds typed rows in Postgres. A spilled JSON list
+  can become a dataset (DATA-5c).
+- **The words.** The footer of a spilled list and the "too large" refusal of
+  `api_read` name `data_fetch` (DATA-2f).
+- **The caps that stay.** Every cap that protects the context stays: the
+  spill threshold, the preview, the page, the sub-agent result and the answer
+  of one call. `datasets.md` §11 holds the inventory.
+- **Sub-agents.** A child of `spawn_subagents` (§6) gets `data_fetch` and
+  `data_query` under the grant of its parent (DATA-3b). The parent fetches
+  once, and the children query the same dataset.
+- **Fence.** `test_tool_schema_diet.py` counts the two new tools.
+  `test_subagent_contract.py` holds the child rule.
 
 ## 8. Out of scope
 
@@ -3723,7 +3769,7 @@ The token budget binds first when packs cost many tokens for each tool (`calenda
 
 **Can the top tier hold every tool? No.** Every pack costs about 93,600 tokens, so the prompt reaches about 136,000.
 - The window of Sonnet 5.5 holds it (1M at standard price [S10]), but the DeepSeek step of the chain may not.
-- Its cost with the cache off is about USD 0.27 for each Sonnet request. CS-2 says that 0 of 1,766 Claude requests read the cache, and its flag `CUSTOMER_CONSOLE_PROMPT_CACHE` is off.
+- Its cost with the cache off is about USD 0.27 for each Sonnet request. CS-2 said that 0 of 1,766 Claude requests read the cache. Since 2026-12-02 the cache marks are on by default (task 4961), but they cover only the system block and the tools. A larger tool array is still a full cache write each time it changes.
 - Accuracy falls with the count. Anthropic says that selection "degrades once you exceed 30–50 available tools" [S1]. OpenAI advises fewer than 20 functions at the start of a turn [S6]. RAG-MCP measured 43.13 percent with retrieval against 13.62 percent with every tool [S8]. Our own measure stops at 110.
 - So the index (about 1,000 tokens) and a silent load keep the reach to all 359 tools. A turn pays only for the packs that it uses.
 

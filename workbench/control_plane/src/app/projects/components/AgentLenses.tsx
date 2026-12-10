@@ -159,6 +159,7 @@ import { AgentGraphLens, EVERYONE, type GraphFocus, type NodeActions } from "./A
 import { NO_MATCH_COPY } from "./AgentSquares";
 import { AgentsOutline, type ListScrolled, type ScrollMemory } from "./AgentsOutline";
 import { AgentsPhone } from "./AgentsPhone";
+import { MachineRecords } from "./AgentSessionCard";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { MachinesAside, MachinesPanel } from "./MachinesPanel";
 import { type AgentMachine, MACHINES_BUTTON, limitsOfSessions, machinesButtonText } from "../lib/agentMachines";
@@ -418,6 +419,9 @@ export function AgentLenses({
   const limitsOn = map?.sessions.some((s) => "paused_limit" in s) ?? false;
   const ownMachines = useAgentMachines(machinesRead === undefined, limitsOn);
   const machines = machinesRead ? { read: machinesRead, reload: ownMachines.reload } : ownMachines;
+  /** MCAP-2 (task 4398): the records for the host chips and the dock. A 404 (flag off) or a failed read gives none. */
+  const machineRecordList = machines.read.kind === "ready" ? machines.read.data.machines : null;
+  const machineRecords = useMemo(() => ({ records: machineRecordList, nowMs }), [machineRecordList, nowMs]);
   const [machinesOpen, setMachinesOpen] = useState(false);
   const [machineId, setMachineId] = useState<string | null>(null);
   const questions = useQuestionTexts(map, projectId);
@@ -899,9 +903,17 @@ export function AgentLenses({
       if (!model || !board) return [];
       const inScope = scope ? model.sessions.filter((s) => s.person === scope) : model.sessions;
       // AMR-20c: on the whole map, the Health line names the machines of the sessions the map shows.
-      return programStrip(inScope, board, { nowMs, truncated: shown ? sessionsCut(shown) : false, mapSessions: shape?.sessions });
+      // AMR-16: the wait share counts everyone the viewer sees, so a People choice hides it.
+      return programStrip(inScope, board, {
+        nowMs,
+        truncated: shown ? sessionsCut(shown) : false,
+        mapSessions: shape?.sessions,
+        waitShare: map?.waitShare ?? null,
+        peopleFiltered: Boolean(scope),
+        admin: map?.viewer === "admin",
+      });
     },
-    [model, board, scope, nowMs, shown, shape],
+    [model, board, scope, nowMs, shown, shape, map?.waitShare, map?.viewer],
   );
   const actions = useMemo<Omit<NodeActions, "onHover" | "onPickId">>(
     () => ({
@@ -1133,6 +1145,8 @@ export function AgentLenses({
           onFind={setFind}
           advice={map?.advice ?? null}
           adviceOwner={projectId ? { email: mine, projectId } : null}
+          waitShare={map?.waitShare ?? null}
+          admin={map?.viewer === "admin"}
         />
         {truncated}
         {sheet}
@@ -1153,6 +1167,8 @@ export function AgentLenses({
     if (stops[next]) goToSession(stops[next]);
   };
   return (
+    // MCAP-2: the host chips and the dock read the machine records of the one read above.
+    <MachineRecords.Provider value={machineRecords}>
     <div data-agent-lenses="map" className="flex h-full min-h-0 flex-1">
       <div
         className="flex min-w-0 flex-1 flex-col"
@@ -1392,6 +1408,7 @@ export function AgentLenses({
       )}
       {docked ? null : machinesPanel}
     </div>
+    </MachineRecords.Provider>
   );
 }
 

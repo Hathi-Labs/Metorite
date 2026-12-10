@@ -124,10 +124,10 @@ def world(monkeypatch) -> World:
     async def _replay(thread_id, since_id="0-0", count=500, **_k):
         return list(w.stream.get(thread_id, []))[:count]
 
-    async def _head(thread_id, count=5):
+    async def _head(thread_id, count=5, *, organization_id):
         return list(w.stream.get(thread_id, []))[:count]
 
-    async def _is_active(thread_id):
+    async def _is_active(thread_id, *, organization_id):
         return w.active.get(thread_id, False)
 
     async def _was_stopped(_tid, *, organization_id):
@@ -637,7 +637,7 @@ async def test_a_stuck_redis_step_ends_in_busy_and_never_in_a_run(world, monkeyp
     await _first_run(world)
     monkeypatch.setattr(send_once, "STEP_TIMEOUT_SECONDS", 0.05)
 
-    async def _never(thread_id, count=5):
+    async def _never(thread_id, count=5, *, organization_id):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(stream_relay, "stream_head", _never)
@@ -795,7 +795,7 @@ async def test_a_redis_py_timeout_from_the_stream_head_is_busy(world, monkeypatc
 
     await _first_run(world)
 
-    async def _head_times_out(thread_id, count=5):
+    async def _head_times_out(thread_id, count=5, *, organization_id):
         raise RedisTimeout("socket timeout")
 
     monkeypatch.setattr(stream_relay, "stream_head", _head_times_out)
@@ -885,9 +885,10 @@ async def test_an_old_run_gets_finished_at_once(world) -> None:
     reads: list[str] = []
     real = send_once._stream_run_id
 
-    async def _counted(thread_id: str) -> str:
+    async def _counted(thread_id: str, *, organization_id) -> str:
         reads.append(thread_id)
-        return await real(thread_id)
+        assert organization_id == ORG_A  # slice 2b-2a: the bound org
+        return await real(thread_id, organization_id=organization_id)
 
     send_once._stream_run_id = _counted
     try:
@@ -1011,16 +1012,16 @@ def route(monkeypatch, world) -> Any:  # noqa: C901 — one fixture holds every 
     async def _noop(*_a, **_k):
         return None
 
-    async def _source(_tid):
+    async def _source(_tid, *, organization_id):
         return "chat"
 
-    async def _alive(_tid):
+    async def _alive(_tid, *, organization_id):
         return "alive"
 
     async def _false(*_a, **_k):
         return False
 
-    async def _dispatch(_tid, _cmd):
+    async def _dispatch(_tid, _cmd, **_k):
         return True
 
     async def _was_stopped(_tid, *, organization_id):
@@ -1072,7 +1073,7 @@ def route(monkeypatch, world) -> Any:  # noqa: C901 — one fixture holds every 
     async def _no_fold(*_a, **_k):
         return None
 
-    async def _stream_exists(thread_id):
+    async def _stream_exists(thread_id, *, organization_id):
         return thread_id in w.stream
 
     monkeypatch.setattr(send_once, "_client", _once_client)
@@ -1210,7 +1211,7 @@ def test_route_a_repeat_follows_the_replay_rule_of_reconnect(route, monkeypatch)
     first_run = headers["x-run-id"]
     seen: list[Any] = []
 
-    async def _withhold(thread_id: str, room: Any) -> bool:
+    async def _withhold(thread_id: str, room: Any, *, organization_id) -> bool:
         seen.append(room)
         return False
 
@@ -1426,7 +1427,7 @@ def test_route_a_refusal_of_another_members_run_releases_the_claim(route, monkey
     from fastapi import HTTPException
     from gateway.routes import agent
 
-    async def _refuse(thread_id, actor):
+    async def _refuse(thread_id, actor, *, organization_id):
         raise HTTPException(status_code=409, detail={"error": "run_in_progress"})
 
     monkeypatch.setattr(agent, "_refuse_if_another_run_is_active", _refuse)
@@ -1525,7 +1526,7 @@ def replay(monkeypatch, route) -> Any:
             events = events[seen.index(since_id) + 1:] if since_id in seen else []
         return events[:count]
 
-    async def _subscribe(thread_id, since_id="$", block_ms=0):
+    async def _subscribe(thread_id, since_id="$", block_ms=0, *, organization_id):
         for evt in route.live_tail:
             yield evt
 
@@ -1576,13 +1577,14 @@ def test_reconnect_reads_the_one_replay() -> None:
 
     src = inspect.getsource(agent.reconnect_agent_stream)
     # Task 4838 passes the read guard's verdict into the one replay.
-    assert "_replay_run_events(thread_id, since, room=room, checked=checked)" in src
+    assert "_replay_run_events(\n            thread_id, since, room=room, checked=checked,\n" in src
     assert "subscribe_events" not in src and "recover_dead_run" not in src
     assert "replay_events(" not in src.replace("_replay_run_events(", "")
     whole = inspect.getsource(agent)
-    assert whole.count("subscribe_events(thread_id, since_id=_cursor, **_sub_kw)") == 1
+    assert whole.count(
+        "subscribe_events(\n            thread_id, since_id=_cursor, organization_id=org, **_sub_kw,") == 1
     # RESUME-2d: the one replay keeps the withheld check of main.
-    assert whole.count("await _replay_ok(thread_id, room)") == 1
+    assert whole.count("await _replay_ok(thread_id, room, organization_id=org)") == 1
     # The repeat of a send passes the room of the stream door too.
     assert "replay=_once.kind == send_once.REPLAY, room=room," in whole
 
@@ -1598,7 +1600,8 @@ def test_the_replay_of_a_send_stops_at_a_newer_run(replay) -> None:
     ]
 
     async def _all(**kw):
-        return [line async for line in agent._replay_run_events(THREAD, "0-0", **kw)]
+        return [line async for line in agent._replay_run_events(
+            THREAD, "0-0", organization_id=ORG_A, **kw)]
 
     lines = asyncio.run(_all(expect_run_id=RUN))
     assert "newer" not in "".join(lines) and "mine" in "".join(lines)

@@ -73,7 +73,13 @@ from pathlib import Path
 MAX_SELECTION_CHARS = 200_000
 _SAFE_PATH = re.compile(r"^tests/[A-Za-z0-9_][A-Za-z0-9_./-]*\.py$")
 
-DISARMED = ("CUSTOMER_CONSOLE_DATABASE_URL unset", "TENANT_LADDER_DATABASE_URL unset")
+# Task 5796: pr-check, deploy.yml and the local lane start a Redis 7 for the
+# link suites, so "LINK_R8_REDIS_URL unset" is a disarmed gate too.
+DISARMED = (
+    "CUSTOMER_CONSOLE_DATABASE_URL unset",
+    "LINK_R8_REDIS_URL unset",
+    "TENANT_LADDER_DATABASE_URL unset",
+)
 
 
 def _cases(junit_dir: Path) -> list[ET.Element]:
@@ -1062,6 +1068,43 @@ def empty_report(out: Path) -> bool:
     return True
 
 
+#: The most failed tests that ``failures`` names as annotations. GitHub shows
+#: 10 annotations of a kind for each step, so more would be cut off anyway.
+FAILURES_SHOWN = 10
+
+
+def failures(report: Path, shown: int = FAILURES_SHOWN) -> list[str]:
+    """The failed tests of one JUnit report, as GitHub ``::error`` lines.
+
+    Task 5438. GitHub loses the tail of a long step log. On 2026-12-06 the log
+    of each unit shard ended at 28 to 78 percent, so the failure summary never
+    showed and a real red read as a freeze: pytest had finished and written
+    its report. An annotation is part of the job record, not of the step log,
+    so it shows whatever the log kept. A missing or unreadable report gives no
+    line, and the guard job reports that case."""
+    try:
+        cases = list(ET.parse(report).getroot().iter("testcase"))
+    except (OSError, ET.ParseError):
+        return []
+    lines: list[str] = []
+    bad = 0
+    for case in cases:
+        node = case.find("failure")
+        if node is None:
+            node = case.find("error")
+        if node is None:
+            continue
+        bad += 1
+        if bad > shown:
+            continue
+        name = f"{case.get('classname', '')}::{case.get('name', '')}"
+        why = " ".join((node.get("message") or "").split())[:300]
+        lines.append(f"::error title=Failed test::{name} | {why}".replace("\r", " "))
+    if bad > shown:
+        lines.append(f"::error title=Failed tests::{bad - shown} more failed tests. Read the junit artifact.")
+    return lines
+
+
 def _resolve_lists(args: argparse.Namespace) -> tuple[list[str], list[str], tuple[str, ...] | list[str]] | None:
     """The lists that ``check`` uses: the command line, a workflow step of the
     release commit (CIV-30), or the ``r8`` key of tests/fences.json (CIV-33c-2).
@@ -1101,6 +1144,16 @@ def _resolve_lists(args: argparse.Namespace) -> tuple[list[str], list[str], tupl
         disarmed = lists["--disarmed"] or DISARMED
         print(f"guard lists from {args.lists_from}: {len(must_run)} must-run, {len(never_skip)} never-skip")
     return must_run, never_skip, disarmed
+
+
+def _report_cmd(args: argparse.Namespace) -> int:
+    """The two commands that read or write one JUnit report."""
+    if args.cmd == "failures":
+        for line in failures(args.junit):
+            print(line)
+    else:
+        print("wrote an empty report" if empty_report(args.out) else "report exists")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1158,6 +1211,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     e = sub.add_parser("empty-report", help="write a zero-test JUnit report if none exists")
     e.add_argument("--out", type=Path, required=True)
+    f = sub.add_parser("failures", help="annotate the failed tests of a JUnit report (task 5438)")
+    f.add_argument("--junit", type=Path, required=True)
     r = sub.add_parser("r8-covered", help="every R8 skip of a no-database run is in the --r8 list")
     r.add_argument("--junit", type=Path, required=True)
     r.add_argument("--list", type=Path, required=True, help="the output of affected_tests.py --r8")
@@ -1219,9 +1274,8 @@ def main(argv: list[str] | None = None) -> int:
             print(line, file=sys.stderr, flush=True)
         print(f"splits={shard_count(mode, paths, secs) or ALL_SHARDS}")
         return 0
-    if args.cmd == "empty-report":
-        print("wrote an empty report" if empty_report(args.out) else "report exists")
-        return 0
+    if args.cmd in ("failures", "empty-report"):
+        return _report_cmd(args)
 
     if args.cmd == "durations":
         data = durations(args.junit)

@@ -77,6 +77,14 @@ STU-AF10b-3 (task 3292) added the dark pack ``studio-views`` of one tool, with
 no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
 leaves it out for the same reason, and no row of the golden file changed.
 
+WS-STU LOOK-4c-1 (task 5074) added the dark pack ``studio-look`` of one tool,
+with no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
+leaves it out for the same reason, and no row of the golden file changed.
+
+WS-STU STU-LOGO (task 5588) added the dark pack ``studio-logo`` of one tool, with
+no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed` leaves
+it out for the same reason, and no row of the golden file changed.
+
 AP-10a (task 4371) added the pack ``projects-waiting`` of two tools. It follows
 ``projects``, so :func:`_allowed` holds it. It has only its own narrow words,
 and no case of the matrix says them, so no case loads it. Each row whose
@@ -273,12 +281,13 @@ def _allowed(workflows: bool) -> frozenset[str]:
     FOLLOWS) is out for the same reason. The dark ``settings`` pack (PAR-5, task
     3108, no surface) is out for the same reason. The dark ``studio-code`` (WS-STU
     G16a, task 4787, two tools, no surface, not in FOLLOWS) is out for the same
-    reason."""
+    reason. The dark ``studio-look`` (WS-STU LOOK-4c-1, task 5074, one tool, no
+    surface, not in FOLLOWS) is out for the same reason."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",
-                                          "agent-registry",
+                                          "studio-look", "studio-logo", "agent-registry",
                                           "settings"}
     if workflows:
         return every

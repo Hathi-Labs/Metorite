@@ -95,3 +95,26 @@ describe("pluralOf", () => {
     expect(pluralOf("  ")).toBe("records");
   });
 });
+
+// STU-L1d done-when 3 (task 4879). Mutation: let `errorWords` change the default text -> the first case fails.
+describe("blockStateCopy with the words of one error (L1d D2)", () => {
+  const w = { noun: "visits" };
+  it("each other block keeps its general error text", () => {
+    expect(blockStateCopy("error", w)).toEqual({
+      icon: "TriangleAlert", message: "The visits did not load.", hint: "Your data is safe. Try again.", action: "Retry",
+    });
+    expect(blockStateCopy("error", { ...w, retryable: false }).message).toBe("The visits cannot be shown.");
+    expect(blockStateCopy("empty", { ...w, errorWords: { message: "X." } }).message).toBe("No visits yet.");
+  });
+
+  it("the words replace the general text, and Retry still follows retryable", () => {
+    const words = { message: "The screen is busy.", hint: "Try again in a few seconds." };
+    expect(blockStateCopy("error", { noun: "screen", errorWords: words })).toEqual({ icon: "TriangleAlert", ...words, action: "Retry" });
+    const refused = blockStateCopy("error", { noun: "screen", retryable: false, errorWords: { message: "M.", hint: "H." } });
+    expect(refused).toEqual({ icon: "TriangleAlert", message: "M.", hint: "H.", action: undefined });
+  });
+
+  it("an ended session keeps its own words over the words of the error", () => {
+    expect(blockStateCopy("error", { noun: "screen", signedOut: true, errorWords: { message: "M." } }).message).toBe("Your session ended.");
+  });
+});

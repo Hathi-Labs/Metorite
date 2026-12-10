@@ -19,6 +19,8 @@
  *   - drop `onFrameLoad` or the `key` from the SandboxedHtml of CustomScreen -> "counts the loads of each frame".
  *   - drop the removeChild of the SDK script -> "each script of the frame leaves the DOM".
  *   - let getFrame return a dead frame -> "counts the loads of each frame".
+ *   - drop `onFrameBeat` or the stale check from CustomScreen -> "kills a frame that stops its beat".
+ *   - drop the `watch.mount` calls from CustomScreen -> "starts the clock at the mount".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -98,8 +100,12 @@ describe("no credential enters the frame (S3, S4)", () => {
 describe("CustomScreen brokers through the one seam, and fills a cell", () => {
   it("brokers each call with the screen dispatcher, never the App Runtime methods", () => {
     expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bdispatcher\b[^}]*\}\)/);
-    expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate/);
-    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce })");
+    // STU-LAND (task 5554): the door of the bridge is the door, or the door with no vet off the code-first fact.
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate/);
+    // STU-LAND (task 5554): the SDK follows the code-first fact of the job. Off, it is main's script.
+    expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk })");
+    expect(SCREEN).toContain("const css = job.codeFirst && result.css ? ");
+    expect(SCREEN).toContain("icons: screenIconNames(files, job.codeFirst)");
     expect(SCREEN).not.toMatch(/buildAppSrcDoc|\/api\/apps|onToolConfirm/);
   });
 
@@ -114,6 +120,28 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(SANDBOXED).toContain("onLoad={(e) => onFrameLoad?.(e.currentTarget)}");
   });
 
+  // Fix round, review P2: a frame that moves before its first load has a clock too.
+  it("starts the clock at the mount, before the first load (L1b D6)", () => {
+    expect(SCREEN).toContain("if (frameRef.current) watch.mount(frameRef.current, Date.now());");
+    expect(SCREEN).toContain("const now = Date.now();\n      watch.mount(f, now);");
+  });
+
+  it("gives the frame a grace window when the tab shows again (STU-CF-R2)", () => {
+    expect(SCREEN).toContain('document.addEventListener("visibilitychange", onVisible)');
+    expect(SCREEN).toContain("watch.resume(f, Date.now())");
+    expect(SCREEN).toContain('document.removeEventListener("visibilitychange", onVisible)');
+  });
+
+  it("kills a frame that stops its beat, and stops its queue (L1b D6)", () => {
+    expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bonFrameBeat\b[^}]*\}\)/);
+    expect(SCREEN).toContain("watch.beat(f, Date.now())");
+    // The check runs every BEAT_CHECK_MS. A stale frame stops the dispatcher and dies.
+    expect(SCREEN).toMatch(/setInterval\(\(\) => \{[\s\S]*watch\.stale\(f, now\)\) \{\s*slot\.dispose\(\);\s*setDeadJob\(liveJob\);[\s\S]*\}, BEAT_CHECK_MS\)/);
+    expect(SCREEN).toMatch(/document\.hidden\) \{\s*watch\.rest\(f, now\);/);
+    // The SDK of the frame posts the beat: the frame doc holds the timer.
+    expect(screenDoc("void 0;")).toMatch(/event: "beat"[\s\S]*every\(beat, 2000\)/);
+  });
+
   it("each script of the frame leaves the DOM when it runs, so screen code never reads the nonce there", () => {
     const doc = screenDoc("void 0;");
     const scripts = [...doc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -121,6 +149,23 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     for (const sc of scripts.slice(0, 2)) expect(sc).toMatch(/currentScript[\s\S]*removeChild/);
     expect(scripts[0]).toContain("0123456789abcdef0123456789abcdef");
     expect(scripts[2]).not.toContain("0123456789abcdef0123456789abcdef");
+  });
+
+  // STU-L1c D4 and D6a (H4). Mutation: pass `onAsk` from the preview page -> this case fails.
+  // Mutation: draw the card inside CustomScreen or its frame -> the second half fails.
+  it("takes an optional ask handler, and only CodeScreenCell passes one (STU-L1c D6a)", () => {
+    expect(SCREEN).toMatch(/const ask: ScreenAskHandler \| undefined = canAsk/);
+    expect(SCREEN).toMatch(/screenDispatcher\(\{ door: bridgeDoor, navigate: \(href\) => navRef\.current\(href\), ask \}\)/);
+    expect(SCREEN).not.toMatch(/AppRequestCard|decideRequest|readRequest/);
+    const preview = read("app/studio/screen-preview/page.tsx");
+    expect(preview).toMatch(/<CustomScreen\b/);
+    expect(preview).not.toMatch(/onAsk|useScreenAsk/);
+    const cell = read("components/studio/CodeScreenCell.tsx");
+    expect(cell).toMatch(/<CustomScreen [\s\S]*?onAsk=\{ask\.onAsk\} \/>\s*\{ask\.card\}/);
+    // The card is the one card, drawn by the parent beside the frame.
+    const card = read("components/studio/ScreenAskCard.tsx");
+    expect(card).toMatch(/<AppRequestCard key=/);
+    expect(card).not.toMatch(/<iframe|SandboxedHtml|srcDoc/);
   });
 
   it("reads no network itself, and writes nothing to the device", () => {

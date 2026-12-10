@@ -80,6 +80,8 @@ PRINTED: dict[str, tuple[str, list[str]]] = {
     # member on the task. With several open asks it prints each ask_id and
     # takes no action, so the model reads the id before it gives one.
     "ask_id": ("ask_id: {a.get('id')}", ["skill_projects.guarded:withdraw_ask"]),
+    # SW-121c (task 5039): answer_stand_ins prints the id of each stand-in record.
+    "record_id": ("record_id: {r.get('id')}", ["skill_projects.stand_ins:_record_lines"]),
 }
 
 #: Ids that have their own resolver or a second reader. Each entry has a reason.
@@ -100,6 +102,12 @@ CRM_PRINTED: dict[str, tuple[str, list[str]]] = {
     "contact_id": ("(id=", ["_row_line"]),
     "activity_id": ("activity id", ["get_timeline"]),
     "pipeline_id": ("(id=", ["acb_skills.crm_tools:_pipeline_lines"]),
+    # CRM-FORMS S10b (task 5352): crm_create_form takes a lead pipeline, a deal
+    # pipeline and a deal stage. crm_list_pipelines prints each pipeline id and
+    # each stage id, the lead pipelines too.
+    "lead_pipeline_id": ("(id=", ["acb_skills.crm_tools:_pipeline_lines"]),
+    "deal_pipeline_id": ("(id=", ["acb_skills.crm_tools:_pipeline_lines"]),
+    "deal_stage_id": ("(id=", ["acb_skills.crm_tools:_pipeline_lines"]),
     # CRM-M2h (task 3955): crm_list_questions prints each question id.
     "question_id": ("• id {data(q.get('id'))}", ["_question_text"]),
     "question_ids": ("• id {data(q.get('id'))}", ["_question_text"]),

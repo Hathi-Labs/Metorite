@@ -18,6 +18,7 @@ copy (the member check and R8) are in `test_dev_up_prod_r8.py`.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -131,7 +132,11 @@ class TestOutboundStaysOff:
     def test_no_key_or_secret_reaches_the_stack(self, tmp_path):
         env = _print_env(tmp_path)
         # GATEWAY_URL (task 2455) is the loopback address of the stack's own gateway.
-        allowed = {"GATEWAY_INTERNAL_TOKEN", "DATABASE_URL", "REDIS_URL", "GATEWAY_BASE_URL", "GATEWAY_URL"}
+        # FORMS_PUBLIC_BASE_URL and GATEWAY_SESSION_SECRET (CRM-M10 S5 A, task
+        # 4938) are the stack's own loopback origin and a value made from its
+        # random token. tests/unit/test_forms_host.py holds both.
+        allowed = {"GATEWAY_INTERNAL_TOKEN", "DATABASE_URL", "REDIS_URL", "GATEWAY_BASE_URL", "GATEWAY_URL",
+                   "FORMS_PUBLIC_BASE_URL", "GATEWAY_SESSION_SECRET"}
         for section, values in env.items():
             for name in values:
                 if name in allowed:
@@ -153,6 +158,21 @@ class TestPreviewSwitches:
         gw = _print_env(tmp_path)["gateway"]
         assert "PUSH_PROMPT_ORGS" not in gw
         assert gw["DATABASE_URL"].startswith("postgresql+psycopg://acb_app:")
+
+    def test_a_mail_switch_is_held(self):
+        """CRM-FORMS S13a (task 5348). ``CRM_FORMS_MAIL_ORGS`` sends mail to a
+        real person, and its name holds no EMAIL. MAIL in the pattern holds
+        it. Mutation: drop MAIL from both copies. This test fails."""
+        held = re.compile(_held(BODY))
+        assert held.search("CRM_FORMS_MAIL_ORGS")
+        assert not held.search("CRM_FORMS_ORGS")
+
+    @needs_bash
+    def test_dev_up_orgs_on_skips_the_forms_mail_switch(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DEV_UP_ORGS_ON", "CRM_FORMS_MAIL_ORGS CRM_FORMS_ORGS")
+        gw = _print_env(tmp_path)["gateway"]
+        assert "CRM_FORMS_MAIL_ORGS" not in gw
+        assert gw["CRM_FORMS_ORGS"] == "*"
 
 
 class TestToolBuildSwitch:
@@ -432,7 +452,7 @@ class TestTheDataMode:
         mode = _fn("set_mode")
         assert ('if [ "$DATA" = prod ]; then PG_IMAGE="$PG_IMAGE_PROD"; '
                 'else PG_IMAGE="$PG_IMAGE_DEMO"; fi') in mode
-        assert '-p "127.0.0.1:$DB_PORT:5432" "$PG_IMAGE"' in _fn("start_containers")
+        assert '-p "$DB_BIND:$DB_PORT:5432" "$PG_IMAGE"' in _fn("start_containers")
 
     def test_the_state_records_the_data_mode(self):
         assert "DATA=%s" in _fn("new_state")
@@ -465,8 +485,11 @@ class TestTheDataMode:
         assert "--data takes demo or prod" in res.stderr
 
     def test_a_reset_keeps_the_mode_of_the_stack(self):
-        assert ('--reset|reset)    [ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"; '
-                'cmd_down; cmd_up ;;') in BODY
+        # Task 5594: the reset also keeps --model and --profile, so the arm
+        # spans several lines. The data mode is read before cmd_down.
+        reset = BODY[BODY.index("--reset|reset)"):]
+        reset = reset[:reset.index("cmd_down; cmd_up ;;")]
+        assert '[ -n "$DATA_ARG" ] || DATA_ARG="$(val DATA)"' in reset
 
 
 class TestTheProductionCopy:
@@ -667,7 +690,9 @@ class TestTheRestore:
         # After the restore branch, so it runs on every start, not only once.
         assert prod.index("\n  fi\n") < prod.index('pg_sql -c "DELETE FROM push_subscriptions"')
         up = _fn("cmd_up")
-        assert up.index("build_prod_database") < up.index("launch gateway")
+        # Task 5594: the launch moved into start_gateway, which cmd_up calls.
+        assert "launch gateway" in _fn("start_gateway")
+        assert up.index("build_prod_database") < up.index("start_gateway")
 
     def test_the_app_role_is_granted_then_the_branch_migrations_run(self):
         prod = _fn("build_prod_database")
@@ -678,7 +703,7 @@ class TestTheRestore:
 
     def test_the_member_is_checked_as_the_superuser_before_the_gateway(self):
         up = _fn("cmd_up")
-        assert up.index("check_as") < up.index("launch gateway")
+        assert up.index("check_as") < up.index("start_gateway")
         members = BODY[BODY.index('MEMBERS_SQL="'): BODY.index('ORDER BY 1"')]
         assert "u.status = 'active' AND m.status = 'active'" in members
         assert "$AS" not in members, "the email must never become SQL"
@@ -849,3 +874,83 @@ def test_the_screen_runtime_builds_before_next_dev_only_with_its_flag(tmp_path):
     assert res.returncode == 0, res.stderr
     assert marker.read_text(encoding="utf-8").strip() == "run build:screen"
     assert "building the custom screen runtime" in res.stdout
+
+
+# ── The dev container and the key template (task 5638, DEVX-LOCAL-2) ────────
+
+DEVCONTAINER = ROOT / ".devcontainer" / "devcontainer.json"
+KEY_EXAMPLE = ROOT / "scripts" / "dev_up" / "llm.env.example"
+
+
+class TestDevContainer:
+    def test_the_key_template_has_exactly_two_keys_and_no_value(self):
+        lines = [
+            ln.strip() for ln in KEY_EXAMPLE.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        assert lines == ["GEMINI_API_KEY=", "ANTHROPIC_API_KEY="]
+
+    def test_the_devcontainer_parses_and_forwards_the_stack_ports(self):
+        cfg = json.loads(DEVCONTAINER.read_text(encoding="utf-8"))
+        assert (DEVCONTAINER.parent / cfg["build"]["dockerfile"]).is_file()
+        assert {3440, 8440, 8490} <= set(cfg["forwardPorts"])
+        mounts = " ".join(cfg["mounts"])
+        assert "/var/run/docker.sock" in mounts
+        # Only the key file goes in. A developer folder can hold other secrets (task 5638 review).
+        assert re.search(r"\.metorite/secrets/llm\.env,target=[^,]+/llm\.env,type=bind,readonly", mounts)
+        assert not re.search(r"\.metorite/secrets,", mounts), "never mount the whole secrets folder"
+
+    def test_the_forwarded_ports_are_the_ports_of_the_pinned_slot(self):
+        docker = (DEVCONTAINER.parent / "Dockerfile").read_text(encoding="utf-8")
+        slot = int(re.search(r"DEV_UP_SLOT=(\d+)", docker).group(1))
+        cfg = json.loads(DEVCONTAINER.read_text(encoding="utf-8"))
+        assert {3400 + slot, 8400 + slot, 8450 + slot} <= set(cfg["forwardPorts"])
+        assert "DEV_UP_IN_CONTAINER=1" in docker and "DEV_UP_DB_HOST=host.docker.internal" in docker
+
+    def test_the_image_holds_the_tools_of_the_stack_and_the_robot(self):
+        docker = (DEVCONTAINER.parent / "Dockerfile").read_text(encoding="utf-8")
+        for needle in ("postgresql-client", "nodejs", "docker-ce-cli", "/uv", "playwright@", "install --with-deps chromium"):
+            assert needle in docker, needle
+
+    def test_no_key_message_names_the_example_file_and_no_value(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        res = _run(repo, "--model", extra={"DEV_MODEL_KEY_FILE": (tmp_path / "no.env").as_posix()})
+        assert res.returncode != 0
+        assert "llm.env.example" in res.stderr
+        assert "no.env" in res.stderr
+
+    def test_the_database_host_is_one_name_that_the_container_can_change(self, tmp_path):
+        res = _run(tmp_path / "repo", "--print-env", extra={"DEV_UP_DB_HOST": "host.docker.internal"})
+        assert res.returncode == 0, res.stderr
+        assert "@host.docker.internal:" in res.stdout and "@127.0.0.1:" not in res.stdout
+        plain = _run(tmp_path / "repo2", "--print-env")
+        assert "@127.0.0.1:" in plain.stdout
+
+    def test_in_a_container_the_files_go_in_by_copy_and_not_by_bind_mount(self):
+        assert "dk cp" in BODY and 'IN_CONTAINER" = 1' in BODY
+
+    def test_the_demo_seed_accepts_the_host_name_of_the_container_and_no_remote_host(self, monkeypatch):
+        # Behaviour, not text: host.docker.internal passes only with DEV_UP_IN_CONTAINER=1, and a remote host never.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("seed_demo_t", ROOT / "scripts" / "demo_seed" / "seed_demo.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        def verdict(dsn: str, in_container: bool) -> bool:
+            monkeypatch.setattr(mod, "DSN", dsn)
+            monkeypatch.setattr(mod, "GATEWAY", "http://127.0.0.1:8440")
+            if in_container:
+                monkeypatch.setenv("DEV_UP_IN_CONTAINER", "1")
+            else:
+                monkeypatch.delenv("DEV_UP_IN_CONTAINER", raising=False)
+            try:
+                mod.refuse_non_local()
+                return True
+            except SystemExit:
+                return False
+
+        assert verdict("postgresql://acb:acb@127.0.0.1:6440/acb_dev", False)
+        assert verdict("postgresql://acb:acb@host.docker.internal:6440/acb_dev", True)
+        assert not verdict("postgresql://acb:acb@host.docker.internal:6440/acb_dev", False)
+        assert not verdict("postgresql://acb:acb@db.example.com:5432/acb", True)

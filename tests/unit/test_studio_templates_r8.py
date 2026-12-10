@@ -380,7 +380,7 @@ def test_r8_the_retry_never_publishes_the_draft_of_another_member(world, monkeyp
 
 
 def test_r8_a_catalog_that_is_down_writes_nothing(world, monkeypatch) -> None:
-    async def down() -> Any:
+    async def down(**_k: Any) -> Any:
         raise RuntimeError("catalog down")
 
     monkeypatch.setattr(packages.actions, "catalog_rows", down)

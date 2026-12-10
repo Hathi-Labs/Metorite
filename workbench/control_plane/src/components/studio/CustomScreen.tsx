@@ -26,38 +26,60 @@
  * and the column. Fences: `lib/studio/customScreenFrame.test.ts` and
  * `e2e/studio-custom-screen.spec.ts`.
  *
+ * G16b-2 (task 5072). A draft screen names its `entry`, such as
+ * `screens/Visits.tsx`, and the compile cache key holds it. `onResult` gets the
+ * verdict of each compile of a live job, and never the output text.
+ *
  * A frame that leaves its document is dead (L1a fix round, P1-1). The block
  * counts the `load` events of the frame (`lib/studio/frameWatch.ts`): a srcdoc
  * frame loads once. At the second load, or at the `left` event of the SDK, the
  * block stops the dispatcher, drops each later reply, unmounts the frame and shows
  * `frame_left`. Each frame gets its own dispatcher, and the dispatcher stops when
  * its frame goes (P1-2).
+ *
+ * A write (STU-L1c D2 to D6a). `cc.door.run` goes to `onAsk`, the ask handler of the
+ * cell, which draws the one card outside the frame. With no `onAsk`, `door.run` gets
+ * `door_refused` and opens no request. When the dispatcher stops, it aborts the open
+ * ask, and the handler declines the request and spends nothing.
+ *
+ * The beat (L1b D6). The SDK posts `beat` every 2 s, and the block checks each
+ * second. A frame with no `beat` for longer than `BEAT_LIMIT_MS` dies the same way,
+ * so it goes within 10 s of its last `beat`. While the tab is hidden the browser
+ * slows the timers, so the block restarts the clock and kills nothing.
  */
 import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import SandboxedHtml from "@/components/SandboxedHtml";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import {
+  BridgeCallError,
+  NO_ASK_REASON,
   type BridgeCall,
   type BridgeDispatcher,
   type CcConsoleEvent,
+  type ScreenAskHandler,
   type ScreenDispatcher,
   buildScreenSdk,
   newBridgeNonce,
   screenDispatcher,
   useCcBridge,
 } from "@/app/build/apps/lib/ccBridge";
+import { useAccess } from "@/components/AccessProvider";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
-import { createFrameWatch } from "@/lib/studio/frameWatch";
-import type { ScreenCodeError, ScreenFiles } from "@/lib/studio/screenCompile";
-import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS } from "@/lib/studio/screenErrors";
+import { BEAT_CHECK_MS, createFrameWatch } from "@/lib/studio/frameWatch";
+import type { ScreenCodeError, ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
+import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS, screenFailureHint, screenViewerWords } from "@/lib/studio/screenErrors";
 
 export interface CustomScreenProps {
   /** The id of the screen. The broker answers only a message that names it. */
   screenId: string;
-  /** The source of the screen: each path to its text. `index.tsx` holds the default export. */
+  /** The source of the screen: each path to its text. `entry` holds the default export. */
   files: ScreenFiles;
+  /** The file whose default export is the screen. Default: `index.tsx` (`SCREEN_ENTRY`). */
+  entry?: string;
   /** The door of the viewer. Each `cc.door.read` of the screen runs on it. */
   door: StudioDataDoor;
   /** Opens an in-app href in this page, such as `router.push`. The broker passes nothing else. */
@@ -66,6 +88,22 @@ export interface CustomScreenProps {
   author?: boolean;
   /** Each console error of the frame, for the author. */
   onConsoleEvent?: (e: CcConsoleEvent) => void;
+  /** The verdict of each compile. A compile of an older job never reports. */
+  onResult?: (outcome: ScreenCompileOutcome) => void;
+  /** STU-CF-R2. The frame of the screen loaded its document once. The author check starts its quiet window here. */
+  onReady?: () => void;
+  /**
+   * STU-CF-R3. The frame says what its first paint held: `painted` is true when `#root` holds text, and false for a
+   * blank frame or a screen that threw while it drew. The line of the console never reaches `onConsoleEvent`.
+   */
+  onRendered?: (painted: boolean, note: string) => void;
+  /** Task 5761. The frame opens each view (each tab) once and writes the faults it finds with `console.error`. For the author check only. */
+  walkViews?: boolean;
+  /**
+   * STU-L1c D6a. The ask handler of the cell, for `cc.door.run`. With none, `door.run` gets
+   * `door_refused` and opens no request. Only `CodeScreenCell` passes one.
+   */
+  onAsk?: ScreenAskHandler;
 }
 
 type ScreenState =
@@ -76,15 +114,31 @@ type ScreenState =
 /** One compile: the inputs that start it. A state of an older job reads as compiling. */
 interface ScreenJob {
   files: ScreenFiles;
+  entry: string;
   screenId: string;
   nonce: string;
+  /**
+   * STU-CF-R4. The viewer for `cc.me`. A late session starts a new compile, so the frame holds the right member.
+   * Only on the code-first fact (STU-LAND review P2 of PR 4156). Off, it is absent, and the SDK is main's.
+   */
+  me?: ScreenMe;
+  /**
+   * STU-LAND (task 5554). The `studio_code_first` fact of the org. Off, the frame is main's: main's SDK with no `cc.me`,
+   * no CSS of the screen's own classes, main's icon list and a door with no `vet`. A flip starts a new compile.
+   */
+  codeFirst: boolean;
   attempt: number;
+  /** Task 5761. The author check walks each view of the screen. */
+  walk: boolean;
 }
 
 /** The words of a failed screen. The code and its sentence come from `codeErrors.ts`. */
-function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
+export function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
   // A second try helps only for a fact of the time or the network, never of the source.
   const retryable = RETRYABLE_SCREEN_ERRORS.has(error.code);
+  // L1d D2: the tile says what happened and who can act, in the words of the code. The author
+  // reads the D1 message with the hint "The reason is below.", and the golden sentence under the tile.
+  const words = screenViewerWords(error.code);
   return (
     <div data-screen-state="failed" data-screen-code={error.code} className="flex flex-col gap-2">
       <StudioBlockState
@@ -96,6 +150,8 @@ function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; aut
         rows={0}
         filtersActive={false}
         retryable={retryable}
+        refusedHint={screenFailureHint(author)}
+        errorWords={words ? { message: words.message, hint: author ? screenFailureHint(true) : words.hint } : undefined}
         onRetry={retryable ? onRetry : undefined}
       />
       {author ? (
@@ -141,15 +197,48 @@ function createDispatcherSlot() {
   };
 }
 
-export default function CustomScreen({ screenId, files, door, onNavigate, author = false, onConsoleEvent }: CustomScreenProps) {
+/**
+ * The door with no `vet` (STU-LAND, task 5554). Each other member stays, with its own `this`, so the door of an org off
+ * the code-first fact answers an unknown action as on main.
+ */
+export function withoutVet(door: StudioDataDoor): StudioDataDoor {
+  if (!door.vet) return door;
+  // A new object over the door: each member resolves on the door, and an own `vet` of undefined hides its vet. It is
+  // defined, not assigned, so it works on a frozen door too, where an assignment or a hiding Proxy would throw.
+  return Object.defineProperty(Object.create(door) as StudioDataDoor, "vet", { value: undefined, enumerable: true });
+}
+
+export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk, walkViews = false }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
-  const job = useMemo<ScreenJob>(() => ({ files, screenId, nonce, attempt }), [files, screenId, nonce, attempt]);
+  // STU-CF-R4: a preview door gives its sample member. The real door has none, so the member is the session.
+  const { access } = useAccess();
+  const sessionEmail = door.me ? door.me.email : access.email;
+  const sessionName = door.me ? door.me.name : "";
+  const me = useMemo<ScreenMe>(
+    () => (door.me ? { email: sessionEmail, name: sessionName } : meOf(sessionEmail)),
+    [door.me, sessionEmail, sessionName],
+  );
+  const codeFirst = useStudioCodeFirstOn();
+  // STU-LAND review P2 of PR 4156: the viewer is in the job only on the fact, so a frame off it does not
+  // reload when the access of the member resolves.
+  const frameMe = codeFirst ? me : undefined;
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, attempt, walk: walkViews }),
+    [files, entry, screenId, nonce, frameMe, codeFirst, attempt, walkViews]);
+  // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
+  // main's path (the door answers it) and never the loud refusal of STU-CF-R3.
+  const bridgeDoor = useMemo(() => (codeFirst ? door : withoutVet(door)), [codeFirst, door]);
+  // The callback of the render that started a job. A layout effect sets it before the compile effect runs.
+  const resultRef = useRef(onResult);
+  useLayoutEffect(() => {
+    resultRef.current = onResult;
+  });
   const [done, setDone] = useState<{ job: ScreenJob; state: ScreenState } | null>(null);
   const state: ScreenState = done && done.job === job ? done.state : { phase: "compiling" };
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   // One watch for the block. A dead frame stays dead, so the bridge never answers it again.
-  const [watch] = useState(createFrameWatch);
+  // STU-LAND review P0d of PR 4156: the longer first load and the grace of a shown tab only on the fact.
+  const watch = useMemo(() => createFrameWatch({ codeFirst }), [codeFirst]);
   const [deadJob, setDeadJob] = useState<ScreenJob | null>(null);
   const getFrame = useCallback(() => {
     const f = frameRef.current;
@@ -159,58 +248,147 @@ export default function CustomScreen({ screenId, files, door, onNavigate, author
   // One dispatcher for each frame, so the limits of the frame hold across renders,
   // and a queued read of a frame that went never runs.
   const [slot] = useState(createDispatcherSlot);
+  // STU-L1c: the latest ask handler. Only whether one exists makes a new dispatcher.
+  const askRef = useRef(onAsk);
+  const canAsk = !!onAsk;
   useEffect(() => {
     navRef.current = onNavigate;
+    askRef.current = onAsk;
   });
   const frameJob = state.phase === "ready" ? job : null;
   // A layout effect: the dispatcher exists before the srcdoc of the frame can run.
   useLayoutEffect(() => {
     if (!frameJob) return;
-    const d = screenDispatcher({ door, navigate: (href) => navRef.current(href) });
+    const ask: ScreenAskHandler | undefined = canAsk
+      ? (action, args, gone) => {
+          const handler = askRef.current;
+          return handler ? handler(action, args, gone) : Promise.reject(new BridgeCallError("door_refused", NO_ASK_REASON));
+        }
+      : undefined;
+    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask });
     slot.set(d);
     return () => {
       d.dispose();
       slot.clear(d);
     };
-  }, [door, frameJob, slot]);
+  }, [bridgeDoor, frameJob, slot, canAsk]);
   const die = () => {
     slot.dispose();
     setDeadJob(job);
   };
+  const readyRef = useRef(onReady);
+  useEffect(() => {
+    readyRef.current = onReady;
+  });
   const onFrameLoad = (frame: HTMLIFrameElement) => {
     if (watch.load(frame)) die();
+    else readyRef.current?.();
   };
   const onFrameLeft = () => {
     const f = frameRef.current;
     if (f && watch.left(f)) die();
   };
-  useCcBridge(screenId, { mode: "live", nonce, getFrame, dispatcher: slot.dispatcher, onConsoleEvent, onFrameLeft });
+  const onFrameBeat = () => {
+    const f = frameRef.current;
+    if (f) watch.beat(f, Date.now());
+  };
+  const renderedRef = useRef(onRendered);
+  useEffect(() => {
+    renderedRef.current = onRendered;
+  });
+  const onFrameConsole = useCallback(
+    (e: CcConsoleEvent) => {
+      if (e.level === "render") {
+        const painted = e.message.startsWith("painted");
+        renderedRef.current?.(painted, e.message.replace(/^(painted|blank):?\s*/, ""));
+        return;
+      }
+      onConsoleEvent?.(e);
+    },
+    [onConsoleEvent],
+  );
+  useCcBridge(screenId, { mode: "live", nonce, getFrame, dispatcher: slot.dispatcher, onConsoleEvent: onFrameConsole, onFrameLeft, onFrameBeat });
+  // L1b D6: a frame that stops its beat goes, and its queue stops with it.
+  const liveJob = frameJob && deadJob !== frameJob ? frameJob : null;
+  useEffect(() => {
+    if (!liveJob) return;
+    // The clock starts at the mount, so a frame that moves before its first load still goes.
+    if (frameRef.current) watch.mount(frameRef.current, Date.now());
+    const timer = setInterval(() => {
+      const f = frameRef.current;
+      if (!f) return;
+      const now = Date.now();
+      watch.mount(f, now);
+      if (typeof document !== "undefined" && document.hidden) {
+        watch.rest(f, now);
+      } else if (watch.stale(f, now)) {
+        slot.dispose();
+        setDeadJob(liveJob);
+      }
+    }, BEAT_CHECK_MS);
+    // STU-CF-R2: a tab that shows again gives the frame a grace window to beat, because the browser throttled
+    // its timers while the tab was hidden.
+    // Off the code-first fact the page adds no listener, as on main.
+    const onVisible = () => {
+      const f = frameRef.current;
+      if (f && typeof document !== "undefined" && !document.hidden) watch.resume(f, Date.now());
+    };
+    if (liveJob.codeFirst) document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      if (liveJob.codeFirst) document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [liveJob, watch, slot]);
 
   useEffect(() => {
     let live = true;
+    const { files, entry, screenId, nonce } = job;
+    const report = resultRef.current;
     const setState = (next: ScreenState) => {
       if (live) setDone({ job, state: next });
     };
-    const { files, screenId, nonce } = job;
+    const tell = (compiler: string, runtime: string | null, error: ScreenCodeError | null) => {
+      if (live) report?.({ entry, compiler, runtime, error });
+    };
     (async () => {
       // The compiler loads only when a code block mounts (D2).
       const mod = await import("@/lib/studio/screenCompile");
       let runtime;
       try {
-        runtime = await mod.loadScreenRuntime();
+        // STU-LAND review P0b of PR 4156: off the code-first fact the frame reads main's sheet.
+        runtime = await mod.loadScreenRuntime(undefined, job.codeFirst);
       } catch (err) {
         // A load failure is not a fact of the source: the viewer gets a second try (P2-1).
         const text = err instanceof Error ? err.message : String(err);
-        setState({ phase: "failed", error: mod.codeError("compiler_unavailable", [{ file: mod.SCREEN_ENTRY, line: 1, column: 1, text }]) });
+        const error = mod.codeError("compiler_unavailable", [{ file: entry, line: 1, column: 1, text }]);
+        tell(mod.COMPILER_VERSION, null, error);
+        setState({ phase: "failed", error });
         return;
       }
-      const result = await mod.screenCompiler().compile(files, runtime.version);
+      const result = await mod.screenCompiler().compile(files, runtime.version, entry, job.codeFirst);
+      tell(mod.COMPILER_VERSION, runtime.version, result.ok ? null : result.error);
       if (!result.ok) {
         setState({ phase: "failed", error: result.error });
         return;
       }
-      const html = buildScreenSdk({ slug: screenId, nonce }) + frameMarkup([runtime.js, result.js], runtime.css);
-      setState({ phase: "ready", html, icons: screenIconNames(files) });
+      // STU-CF-R1: the curated libraries that the screen imports. The parent reads each file from the
+      // app origin (the frame has no network) and inlines it between the runtime and the screen code.
+      let vendorJs: string[];
+      try {
+        vendorJs = await mod.loadScreenVendors(result.vendors);
+      } catch (err) {
+        const text = err instanceof Error ? err.message : String(err);
+        const error = mod.codeError("compiler_unavailable", [{ file: entry, line: 1, column: 1, text }]);
+        tell(mod.COMPILER_VERSION, runtime.version, error);
+        setState({ phase: "failed", error });
+        return;
+      }
+      // STU-LAND (task 5554): the CSS of the screen's own classes is for a code-first org. Off, the frame holds the
+      // kit CSS only, as on main, so a live screen with a class outside the kit draws as it did.
+      const css = job.codeFirst && result.css ? `${runtime.css}\n${result.css}` : runtime.css;
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk })
+        + frameMarkup([runtime.js, ...vendorJs, result.js], css);
+      setState({ phase: "ready", html, icons: screenIconNames(files, job.codeFirst) });
     })();
     return () => {
       live = false;
@@ -269,6 +447,7 @@ export class ScreenCellBoundary extends Component<BoundaryProps, { failed: boole
           rows={0}
           filtersActive={false}
           retryable={false}
+          refusedHint={screenFailureHint(false)}
         />
       </div>
     );

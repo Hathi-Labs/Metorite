@@ -29,6 +29,14 @@ from typing import Any
 from acb_common.app_manifests.base import OP_PATTERN
 from acb_common.brand import branded
 from acb_common.secret_shapes import KEY_SHAPES, PRIVATE_KEY_SHAPE
+from acb_common.studio_manifest import (
+    CONNECTION_NAME_RE,
+    MAX_CONNECTION_SCOPE_CHARS,
+    MAX_CONNECTION_SCOPES,
+    MAX_CONNECTIONS,
+    connection_item,
+    connection_scopes,
+)
 from gateway.routes.workflows.engine.handlers import MAX_WAIT_SECONDS
 from gateway.routes.workflows.engine.templating import (
     RESERVED_ROOTS,
@@ -83,6 +91,15 @@ NODE_TYPES = frozenset(
 #: assignee is a member email in the graph, never a ``{{ref}}``, so a trigger
 #: payload cannot choose who gets the task.
 HUMAN_STEP_KEYS = frozenset({"assignee", "title", "description"})
+
+#: WS-STU I1b. The issue code of a trigger whose ``connections`` the grammar of
+#: I1a refuses. A workflow names its connections in ``data.config.connections``
+#: of its ONE trigger node, so the canvas Save keeps them, and each version
+#: snapshot carries them. ⚠️ ``serialized.connections`` is the list of EDGES of
+#: the run model. A reader of the names reads the trigger config, never that key.
+CONNECTIONS_INVALID = "connections_invalid"
+#: WS-STU I9a. The keys of one item of ``connections`` that is an object.
+CONNECTION_ITEM_KEYS = frozenset({"name", "as", "scopes"})
 
 #: The config keys of a ``studio_write`` node, and no other (STU-B2c-2d).
 STUDIO_WRITE_KEYS = frozenset({"package_id", "action", "data", "record_id"})
@@ -779,11 +796,105 @@ def _flatten_strings(value: Any) -> list[str]:
     return []
 
 
-#: The config checks of the nodes that act on an internal app.
+def _scopes_ok(raw: dict[str, Any]) -> bool:
+    """True when the ``scopes`` of one item pass the grammar of I9a: a list of
+    at most :data:`MAX_CONNECTION_SCOPES` words with no space, each at most
+    :data:`MAX_CONNECTION_SCOPE_CHARS` characters, once each."""
+    scopes = connection_scopes(raw)
+    if scopes is None or len(scopes) > MAX_CONNECTION_SCOPES or len(set(scopes)) != len(scopes):
+        return False
+    return all(
+        s and len(s) <= MAX_CONNECTION_SCOPE_CHARS and s == "".join(s.split()) for s in scopes
+    )
+
+
+def _item_problem(i: int, raw: Any) -> str | None:
+    """The one sentence of what is wrong with item *i* of ``connections``, or
+    None (WS-STU I1b). Each cause has its own sentence: the name, a key, the
+    ``as`` and the ``scopes``. No sentence echoes a value."""
+    name = raw.get("name") if isinstance(raw, dict) else raw
+    if not isinstance(name, str) or not CONNECTION_NAME_RE.fullmatch(name):
+        return (f"connection {i} of the trigger is not mcp:<server> or a provider id, "
+                "such as zoho")
+    if not isinstance(raw, dict):
+        return None
+    if set(raw) - CONNECTION_ITEM_KEYS:
+        return f"connection {i} of the trigger has a key that is not name, as or scopes"
+    if connection_item(raw) is None:
+        return f"the as of connection {i} of the trigger must be org or member"
+    if not _scopes_ok(raw):
+        return (f"the scopes of connection {i} of the trigger must be a list of at most "
+                f"{MAX_CONNECTION_SCOPES} words with no space, each once")
+    return None
+
+
+def trigger_connection_issues(nid: str | None, config: Any) -> list[GraphIssue]:
+    """The grammar issues of the ``connections`` of one trigger config (WS-STU I1b).
+
+    It is the grammar of I1a (``studio_manifest._check_connections``) on the
+    same constants. Each name is ``mcp:<server>`` or a provider id, once each,
+    and at most :data:`MAX_CONNECTIONS` names. An item is a text, or an object
+    with the keys of :data:`CONNECTION_ITEM_KEYS` only. No config, and no
+    ``connections`` key, give no issue. A message never echoes a value, so a
+    hostile name cannot put its own text in a refusal. Pure.
+    """
+    if not isinstance(config, dict) or "connections" not in config:
+        return []
+    items = config["connections"]
+    if not isinstance(items, list):
+        return [GraphIssue(CONNECTIONS_INVALID,
+                           "the connections of a trigger must be a list of names", nid)]
+    if len(items) > MAX_CONNECTIONS:
+        return [GraphIssue(CONNECTIONS_INVALID,
+                           f"a trigger names at most {MAX_CONNECTIONS} connections — "
+                           "remove the extra ones", nid)]
+    issues: list[GraphIssue] = []
+    names: list[str] = []
+    for i, raw in enumerate(items, start=1):
+        problem = _item_problem(i, raw)
+        if problem is not None:
+            issues.append(GraphIssue(CONNECTIONS_INVALID, problem, nid))
+            continue
+        item = connection_item(raw)
+        if item is None:  # unreachable: _item_problem refuses an item with no name
+            continue
+        names.append(item[0])
+    if len(set(names)) != len(names):
+        issues.append(GraphIssue(CONNECTIONS_INVALID,
+                                 "the trigger names a connection twice — remove the copy", nid))
+    return issues
+
+
+def trigger_configs(graph: Any) -> list[tuple[str | None, Any]]:
+    """The id and the config of each trigger node of *graph* (WS-STU I1b).
+
+    It reads any graph shape, as :func:`retired_agent_nodes` does, so the
+    connection check of a rollback or an enable sees each trigger of an old
+    snapshot too. The config is the raw ``data.config``, so a value of a wrong
+    shape stays visible to :func:`trigger_connection_issues`.
+    """
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    found: list[tuple[str | None, Any]] = []
+    for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict) or _node_type(node) != "trigger":
+            continue
+        data = node.get("data")
+        config = data.get("config") if isinstance(data, dict) else None
+        found.append((str(node.get("id") or "") or None, config))
+    return found
+
+
+def _validate_trigger_config(nid: str, config: dict[str, Any], issues: list[GraphIssue]) -> None:
+    issues.extend(trigger_connection_issues(nid, config))
+
+
+#: The config checks of the nodes that act on an internal app, and of the
+#: trigger (its ``connections``, WS-STU I1b).
 _INTERNAL_VALIDATORS = {
     "pm_task": _validate_pm_task_config,
     "studio_write": _validate_studio_write_config,
     "human_step": _validate_human_step_config,
+    "trigger": _validate_trigger_config,
 }
 
 

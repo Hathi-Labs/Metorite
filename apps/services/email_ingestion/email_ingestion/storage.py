@@ -154,9 +154,10 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
 #: LOOP-19 (migration 496) added ``attachment_names``, a copy of the file names
 #: that ``email_attachments`` holds and the meter counts there already.
 MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = ("fts", "attachment_names")
+#: Task 5779 (migration 660) added ``provider_part_id``, the dedupe key.
 ATTACHMENT_COLUMNS: tuple[str, ...] = (
     "filename", "mime_type", "provider_attachment_id", "download_url",
-    "storage_path",
+    "storage_path", "provider_part_id",
 )
 EMBEDDING_COLUMNS: tuple[str, ...] = (
     "embedding", "model", "content_hash",
@@ -309,12 +310,18 @@ _DELETE_ORPHAN_AI_DRAFTS = text(
 #: step of EM-T6d again. Each SET expression reads the old row, so the
 #: ``CASE`` sees the old ``import_since``. A mailbox in its guided setup
 #: already has ``import_since``, and it keeps ``onboarding_done_at`` as it is.
+#: WS-17 HIST-2 (§14.4.5b end 4): a removal ends a history run. The same
+#: UPDATE writes ``import_phase = 'done'`` when the phase is ``history``, so
+#: the run reads no mail below the new floor. Each other phase stays.
 _ADVANCE_IMPORT_SINCE = text(
     """UPDATE email_accounts
           SET import_since = GREATEST(import_since, CAST(:before AS timestamptz)),
               onboarding_done_at = CASE
                   WHEN import_since IS NULL THEN COALESCE(onboarding_done_at, now())
                   ELSE onboarding_done_at END,
+              import_phase = CASE
+                  WHEN import_phase = 'history' THEN 'done'
+                  ELSE import_phase END,
               updated_at = now()
         WHERE id = :aid"""
 )
@@ -565,7 +572,8 @@ async def advance_import_since(db: Any, account_id: str, before: datetime) -> No
     The removal calls it in its first block, before any delete (G3). So a
     removal that fails part way still keeps a Resync from that mail. A
     mailbox with no ``import_since`` also gets ``onboarding_done_at``, so
-    the guided setup does not open for it (review round 1)."""
+    the guided setup does not open for it (review round 1). It ends a
+    history run too (WS-17 HIST-2)."""
     await db.execute(_ADVANCE_IMPORT_SINCE, {"aid": account_id, "before": before})
 
 

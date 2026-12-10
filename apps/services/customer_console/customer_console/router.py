@@ -40,7 +40,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from customer_console import vertex_identity
+from customer_console import litellm_gemini4, vertex_identity
 from customer_console.credits import RateCard, TierRate, UnpricedModel
 
 _log = logging.getLogger(__name__)
@@ -75,6 +75,7 @@ __all__ = [
     "resolve_tier_rate",
     "set_provider_call",
     "speech_audio",
+    "tier_windows",
     "usage_from_frame",
     "usage_from_response",
     "vendor_cost_per_unit_usd",
@@ -215,6 +216,82 @@ def resolve_chain(conn: Connection, tier: str, task: str = "chat") -> list[Resol
     if not rows:
         raise TierUnknown(f"no binding for tier {tier!r} on task {task!r}")
     return [ResolvedTier(tier=tier, model=r[0], task=task, rank=int(r[1])) for r in rows]
+
+
+# ── The window of each tier (task 5883) ──────────────────────────────────────
+
+
+def tier_windows(conn: Connection, task: str = CHAT_TASK) -> dict[str, dict[str, Any]]:
+    """The live chain of each tier of *task*, and the window that fits all of it.
+
+    Task 5883. The tenant side budgets a prompt against the window of a tier.
+    It must not guess the model that serves the tier, because this Router picks
+    the model from its own chain. So this function answers the question once,
+    from the same chain that serves the call.
+
+    For each tier, the answer holds:
+
+    * ``models``: the live chain, in rank order. :func:`resolve_chain` reads
+      it, so the newest set, the tombstone and a future date apply exactly as
+      they apply when the Router serves.
+    * ``context_window``: the LEAST ``model_profile.context_window`` over the
+      chain. A failover step can serve the call, so the prompt must fit the
+      smallest step. The whole chain counts, not only the first
+      ``MAX_CHAIN_ATTEMPTS`` steps, because the walk drops a step with no key
+      before it applies the cap.
+    * ``max_output``: the least ``model_profile.max_output`` over the chain,
+      or ``None`` when no step has one.
+    * ``partial``: True when a step has no profile window. That step is left
+      out of the minimum, and ``unprofiled`` names its model. The box then
+      takes a safe window for it (``acb_llm.model_limits``), because the step
+      can still serve the call.
+
+    A tier with no known window at all is left out. A NULL window means that
+    nobody told us (``012_model_profile.sql``), so it never reads as zero.
+    Read only. One query lists the tiers, one per tier reads its chain, and
+    one reads the profiles.
+    """
+    tiers = [
+        str(r[0])
+        for r in conn.execute(
+            text("SELECT DISTINCT tier FROM tier_binding WHERE task = :task ORDER BY tier"),
+            {"task": task},
+        ).all()
+    ]
+    chains: dict[str, list[str]] = {}
+    for tier in tiers:
+        try:
+            chains[tier] = [step.model for step in resolve_chain(conn, tier, task)]
+        except TierUnknown:
+            # Unbound now (a tombstone), or bound only from a future date.
+            continue
+    models = sorted({m for chain in chains.values() for m in chain})
+    profiles: dict[str, tuple[int | None, int | None]] = {}
+    if models:
+        for model, window, output in conn.execute(
+            text(
+                "SELECT model, context_window, max_output FROM model_profile "
+                "WHERE model = ANY(:models)"
+            ),
+            {"models": models},
+        ).all():
+            profiles[str(model)] = (window, output)
+    out: dict[str, dict[str, Any]] = {}
+    for tier, chain in chains.items():
+        windows = [profiles.get(m, (None, None))[0] for m in chain]
+        outputs = [profiles.get(m, (None, None))[1] for m in chain]
+        known = [int(w) for w in windows if w]
+        if not known:
+            continue
+        known_out = [int(o) for o in outputs if o]
+        out[tier] = {
+            "models": chain,
+            "context_window": min(known),
+            "max_output": min(known_out) if known_out else None,
+            "partial": len(known) < len(chain),
+            "unprofiled": [m for m, w in zip(chain, windows, strict=True) if not w],
+        }
+    return out
 
 
 # ── D-AI-2: an image follows the chat model when it can (§3.2) ──────────────
@@ -725,6 +802,9 @@ async def _litellm_call(**kwargs: Any) -> Any:
     """
     import litellm
 
+    # MOD-G4 (task 5552): Gemini 4 keeps its thought signatures on a tool turn.
+    # Once per process, and a no-op on a litellm that already names Gemini 4.
+    litellm_gemini4.apply()
     invocation = kwargs.pop("invocation", DEFAULT_INVOCATION)
     # ⚠️ A native name is in SERVING_INVOCATIONS, and litellm holds no such
     # attribute. :func:`_default_provider_call` sends it elsewhere first, so
@@ -1555,6 +1635,30 @@ def describe_failure(failed: UpstreamFailed) -> dict[str, Any]:
     }
 
 
+def find_schema_too_large(exc: BaseException | None) -> BaseException | None:
+    """The ``SchemaTooLarge`` inside *exc*, or None. It declares itself with
+    ``schema_too_large = True``, so the router imports nothing from the count
+    (``test_only_main_calls_the_count`` keeps that).
+
+    litellm wraps the original error for some vendors (Bedrock answers
+    ``APIConnectionError`` 500), so this walks ``__cause__`` and
+    ``__context__``. A visited set guards against a cycle. Read in
+    :func:`walk_chain` and in no other function, like ``terminal``.
+    """
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [exc]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if getattr(current, "schema_too_large", False) is True:
+            return current
+        pending.append(current.__cause__)
+        pending.append(current.__context__)
+    return None
+
+
 async def walk_chain(
     attempts: Sequence[ResolvedTier],
     attempt: Callable[[ResolvedTier], Awaitable[Any]],
@@ -1601,6 +1705,14 @@ async def walk_chain(
         try:
             answer = await attempt(step)
         except Exception as exc:
+            # 🔴 **A schema past the cap is the CUSTOMER's request, on every
+            # vendor** (AROH 4946). No other vendor can take it, and no vendor
+            # is at fault. So no refusal, no strike and no failover: the walk
+            # ends at once with a 400. The cause is the SchemaTooLarge itself,
+            # whose text is our rule and quotes nothing from the request.
+            too_large = find_schema_too_large(exc)
+            if too_large is not None:
+                raise UpstreamFailed(400, vendor=vendor) from too_large
             # ⚠️ The effective status, so a billing 400 reads as the 402 it is.
             status = effective_status(exc, vendor)
             if on_refusal is not None:

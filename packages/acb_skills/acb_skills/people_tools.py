@@ -14,6 +14,8 @@ section of My Profile do:
   (``GET /reach/status``, then ``GET /reach/preview``).
 * :func:`reach_send_brief` sends the member's own brief to the member's own
   WhatsApp now (``POST /reach/brief``), after one card each time (OD7 A).
+* :func:`people_my_integrations` reads whether the member may use each
+  integration, and why (``GET /auth/me/integrations``, ACC-3c, task 5235).
 
 **The server decides each tier (D-PC-10).** Each tool calls the gateway over
 HTTP as the member of the run: the internal bearer and ``X-User-Email`` from
@@ -123,6 +125,7 @@ __all__ = [
     "add_my_absence",
     "people_directory",
     "people_me",
+    "people_my_integrations",
     "people_work",
     "reach_preview",
     "reach_send_brief",
@@ -156,6 +159,9 @@ MANAGE_RIGHT = "admin:members:manage"
 #: The two reads of Reach (``gateway/reach/routes.py``).
 REACH_STATUS_PATH = "/reach/status"
 REACH_PREVIEW_PATH = "/reach/preview"
+#: The member's own answer of "My access" (ACC-3, ``routes/admin/my_integrations.py``).
+#: The route takes no parameter: the member and the org are the session's.
+MY_INTEGRATIONS_PATH = "/auth/me/integrations"
 #: The one send of Reach: the member's own brief, now (P-5b-5).
 REACH_BRIEF_PATH = "/reach/brief"
 #: The wait of the one send. The route reads My Day and then calls WhatsApp.
@@ -269,6 +275,13 @@ _MONTH_DAY = re.compile(r"\d\d-\d\d")
 
 _NO_MEMBER = "There is no member for this run, so the people tools cannot read."
 _SHARED_ROOM = "A shared room cannot use the people tools. Ask in your own chat."
+#: Task 5249: a read acts as the VERIFIED member of the member's own chat.
+_READ_NO_VERIFIED = ("This run has no verified member, so the people tools cannot read "
+                     "here. Nothing was read.")
+#: It also answers an unattended run (a headless goal, solo_room=False), so it
+#: names both cases (review round 2 of task 5249).
+_READ_NOT_SOLO = ("The people tools read only in your own chat, and this run is not one: "
+                  "other people can read it, or no person is present. Nothing was read.")
 _BAD_ID = ("person_id is me, or the id of one person as the directory shows it. "
            "Nothing was read.")
 _BAD_FILTER = ("Each filter is one line of at most {n} characters. Nothing was read.")
@@ -290,10 +303,48 @@ _DIRECTORY_NOTE = ("The block holds the people of the directory. People of your 
 _ME_NOTE = "The block holds your own row of the directory."
 _WORK_NOTE = ("The block holds open tasks. People of your organization wrote the titles "
               "and the project names.")
+#: The member words of each reason of ``my_integrations.REASONS``. They are the
+#: words of the People tab, ``REASON_WORDS`` in
+#: ``workbench/control_plane/src/app/people/lib/myIntegrations.ts``.
+#: Fence: ``test_the_reason_words_are_the_words_of_the_ui``.
+INTEGRATION_REASON_WORDS: dict[str, str] = {
+    "admin": "You manage integrations, so a rule does not stop you.",
+    "on-rule": "A rule for this integration names you or your team.",
+    "role": "Your role gives it to you.",
+    "allowed-for-you": "An admin turned it on for you.",
+    "inactive": "Your account is not active.",
+    "rule": "A rule for this integration does not name you or your team.",
+    "rules-unreadable": "The rules cannot be read now, so only admins can use it.",
+    "denied-for-you": "An admin turned it off for you.",
+    "no-role": "Your role does not give it to you.",
+    "admin-only": "Only members who manage integrations can use it.",
+    "operations-changed": "Its operations changed, and an admin has not approved them yet.",
+    "updating": "Your access changed in the last minute. This answer updates soon.",
+}
+#: The fixed line of the answer (``SHARED_CHAT_LINE`` of the same file). The
+#: answer is the member's solo access, never the access of a room or a session.
+SHARED_CHAT_LINE = ("This is your own access. A shared chat can still refuse an integration "
+                    "that shows Yes here.")
+_INTEGRATIONS_OFF = ("The integrations view of My access is not on for your organization, "
+                     "so nothing was read.")
+_INTEGRATIONS_NO_MEMBER = ("The server found no active membership of yours in this "
+                           "organization, so nothing was read.")
+_INTEGRATIONS_NO_VERIFIED = ("This run has no verified member, so your integrations cannot be "
+                             "read here. Nothing was read.")
+_INTEGRATIONS_NOT_SOLO = ("Other people can read this chat, so your integrations are not shown "
+                          "here. Ask in your own chat. Nothing was read.")
+_NO_INTEGRATION = "No integration is open to you."
+_INTEGRATIONS_NOTE = ("The block holds your own access to each integration. Admins of your "
+                      "organization named the integrations.")
 _REACH_NOTE = ("The block holds what Reach would send you now. It can hold the subject of "
                "an outside mail.")
 _W_NO_MEMBER = "There is no member for this run, so nothing was saved."
 _W_SHARED = "A shared room cannot change a People record. Ask in your own chat."
+_W_NO_VERIFIED = "This run has no verified member, so nothing was saved."
+#: Task 5266 (owner answer ee9ddff1, option A): the card of these writes shows
+#: HR data, so they act only in the member's own solo chat (task 4017).
+_W_NOT_SOLO = ("Other people can read this chat, so this change is not made here. "
+               "Ask in your own chat. Nothing was read or saved.")
 _W_NONE = ("Name at least one field to change. Nothing was saved. The fields are: "
            + ", ".join(SELF_PROFILE_FIELDS) + ".")
 _W_SAME = "Your record holds these values already. Nothing was saved."
@@ -439,14 +490,28 @@ class _Reply:
 
 
 def _headers() -> dict[str, str]:
-    """The bearer and the acting member. With no member, or in a shared
-    room, refuse before any request."""
+    """The bearer and the acting member of a read. Refuse before any request.
+
+    Task 5249. The memory id (``executor._payload_user``) names only the
+    room: a run with none, or a shared room, refuses first. The member who
+    acts is the VERIFIED member of the run (:func:`_run_member`), never the
+    memory id, because a caller that holds the internal token can name the
+    memory id in the body of a run, and ``gateway.routes.agent.
+    _drop_identity_claims`` keeps that claim for a service caller. Each read
+    prints the member's own data or what the member's rights unlock (the HR
+    fields of the directory, private tasks), so the run must also be the
+    member's own solo chat (:func:`_solo`, task 4017)."""
     user = _current_user_email()
     if not user:
         raise _Refused(_NO_MEMBER)
     if run_member_address(user) is None:
         raise _Refused(_SHARED_ROOM)
-    return {**internal_auth_headers(), "X-User-Email": user}
+    member = _run_member()
+    if not member:
+        raise _Refused(_READ_NO_VERIFIED)
+    if not _solo():
+        raise _Refused(_READ_NOT_SOLO)
+    return _as_member(member)
 
 
 def _as_member(member: str) -> dict[str, str]:
@@ -647,6 +712,17 @@ async def people_directory(
     }
 
 
+def _solo() -> bool:
+    """True only when this run is the member's own solo chat
+    (``home_tools._solo_run``, ``executor.run_is_solo``). Never raises: a
+    failed import reads False, so the read refuses."""
+    try:
+        from acb_skills.home_tools import _solo_run
+    except Exception:
+        return False
+    return _solo_run()
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def people_me() -> dict[str, Any]:
     """Read your own row of the people directory, or the reason why the directory has no row for you."""
@@ -754,6 +830,79 @@ async def reach_preview() -> dict[str, Any]:
         "held": data.get("held") is True,
         "note": frame.note(_REACH_NOTE) + " Reach sent nothing.",
     }
+
+
+def _integration_row(value: Any) -> dict[str, Any] | None:
+    """One row of the answer in member words, or None for a row of the wrong
+    shape. The keys are the keys of ``my_integrations.ROW_KEYS``."""
+    if not isinstance(value, dict):
+        return None
+    service, name, kind = value.get("service"), value.get("name"), value.get("kind")
+    allowed = value.get("allowed")
+    if not (isinstance(service, str) and isinstance(name, str) and kind in ("mcp", "api")
+            and isinstance(allowed, bool)):
+        return None
+    reason = value.get("reason")
+    words = INTEGRATION_REASON_WORDS.get(reason, "") if isinstance(reason, str) else ""
+    return {"name": _line(name, 120), "service": _line(service, 120), "kind": kind,
+            "allowed": "Yes" if allowed else "No", "reason": words}
+
+
+def _integrations_reader() -> tuple[str, str | None]:
+    """``(the verified member, None)``, or ``("", the refusal)``.
+
+    The answer tells one member what they may use, so the tool acts as the
+    VERIFIED member of the run (:func:`_run_member`, the rule of the send),
+    never the memory id: a service caller can name the memory id in the body
+    of a run (``executor._payload_user``). A shared room is refused by its
+    memory id first. A room of one that other members can read is refused by
+    :func:`_solo`, because the answer names the integrations of the org
+    (task 4017, ``memory_tools.run_member_address``). Review of task 5235."""
+    memory = _current_user_email()
+    if memory and run_member_address(memory) is None:
+        return "", _SHARED_ROOM
+    member = _run_member()
+    if not member:
+        return "", _INTEGRATIONS_NO_VERIFIED
+    if not _solo():
+        return "", _INTEGRATIONS_NOT_SOLO
+    return member, None
+
+
+@annotate(read_only=True, idempotent=True, open_world=False)
+async def people_my_integrations() -> dict[str, Any]:
+    """Read whether you may use each integration of your organization, and why. It is your own access, not the access of a shared chat."""
+    member, refused = _integrations_reader()
+    if refused:
+        return _refusal(refused)
+    try:
+        reply = await _get(MY_INTEGRATIONS_PATH, member=member)
+    except _Refused as exc:
+        return _refusal(str(exc))
+    if reply.status == 404:
+        return {"ok": True, "answer": _INTEGRATIONS_OFF}
+    if reply.status == 403:
+        return _refusal(_INTEGRATIONS_NO_MEMBER, status=403)
+    if not reply.ok:
+        return _fail(reply)
+    data = reply.data if isinstance(reply.data, dict) else None
+    services = data.get("services") if data is not None else None
+    if not isinstance(services, list):
+        return _refusal(_SHAPE)
+    rows = [_integration_row(item) for item in services]
+    if any(row is None for row in rows):
+        return _refusal(_SHAPE)
+    if not rows:
+        # A guest gets the empty list from the server, and so no names.
+        return {"ok": True, "answer": _NO_INTEGRATION, "count": 0, "note": SHARED_CHAT_LINE}
+    page = paged(rows, 0, MAX_ROWS, default=MAX_ROWS, maximum=MAX_ROWS)
+    block, frame = _block("MY INTEGRATIONS", page.items)
+    more = page.total - len(page.items)
+    note = frame.note(_INTEGRATIONS_NOTE) + " " + SHARED_CHAT_LINE
+    if more:
+        note += f" {more} more integrations are not shown. The People tab lists them all."
+    return {"ok": True, "integrations": block, "count": page.total,
+            "allowed": sum(1 for row in rows if row["allowed"] == "Yes"), "note": note}
 
 
 # ── The send of the brief (P-5b-5, task 3946, OD7 A) ────────────────────────
@@ -966,13 +1115,35 @@ def _answer(exc: _Refused) -> dict[str, Any]:
 
 def _member_headers() -> dict[str, str]:
     """The headers of a write. With no member, or in a shared room, refuse
-    before any request, with the words of a write."""
+    before any request, with the words of a write. The member who acts is
+    the VERIFIED member of the run (:func:`_run_member`), never the memory
+    id, as for a read (:func:`_headers`, task 5249). A write shows its card
+    to the member first. A write whose card shows HR data also needs a solo
+    chat (:func:`_solo_writer`, task 5266)."""
     user = _current_user_email()
     if not user:
         raise _Refused(_W_NO_MEMBER)
     if run_member_address(user) is None:
         raise _Refused(_W_SHARED)
-    return {**internal_auth_headers(), "X-User-Email": user}
+    member = _run_member()
+    if not member:
+        raise _Refused(_W_NO_VERIFIED)
+    return _as_member(member)
+
+
+def _solo_writer() -> None:
+    """The check of a write whose card shows HR data, before any request.
+
+    Task 5266, owner answer ee9ddff1 (option A, one rule for the pack). The
+    card of :func:`update_my_profile` shows the member's own old values (the
+    phone, the emergency contact). The card of :func:`set_work_schedule`
+    names people with their contracted hours. So both refuse in a room of one
+    that other members can read (task 4017), as the reads do (:func:`_solo`).
+    The refusals of :func:`_member_headers` come first, so a shared room
+    still gets :data:`_W_SHARED`."""
+    _member_headers()
+    if not _solo():
+        raise _Refused(_W_NOT_SOLO)
 
 
 async def _send(method: str, path: str, body: Any = None, act: str = "") -> _Reply:
@@ -1260,10 +1431,10 @@ async def update_my_profile(
     max_concurrent_tasks: int | None = None, phone: str | None = None,
     emergency_contact: dict[str, Any] | None = None, birthday: str | None = None,
 ) -> dict[str, Any]:
-    """Change fields of your OWN People record after one card. Send only the fields to change: "" or [] clears one. For working_hours, links and emergency_contact send only the keys to change: the tool keeps each other stored key, null clears one key, and {} clears the whole field. working_hours keys: days (weekday numbers 1 to 7), start and end (HH:MM), hours_per_day (above 0, at most 24), fraction (0 to 1), shift (a shift name), timezone. links keys: github, linkedin, website. emergency_contact keys: name, relation, phone. It never changes your email, title, manager or status."""
+    """Change fields of your OWN People record after one card. Send only the fields to change: "" or [] clears one. For working_hours, links and emergency_contact send only the keys to change: the tool keeps each other stored key, null clears one key, and {} clears the whole field. working_hours keys: days (weekday numbers 1 to 7), start and end (HH:MM), hours_per_day (above 0, at most 24), fraction (0 to 1), shift (a shift name), timezone. links keys: github, linkedin, website. emergency_contact keys: name, relation, phone. It never changes your email, title, manager or status. It works only in your own chat, because its card shows your private values."""
     given = dict(locals())
     try:
-        _member_headers()
+        _solo_writer()
         wanted = {field: _profile_value(field, given[field])
                   for field in SELF_PROFILE_FIELDS if given.get(field) is not None}
         if not wanted:
@@ -1786,7 +1957,7 @@ def _schedule_rows(now: dict[str, Any], policy: dict[str, Any],
 
 @annotate(read_only=False, idempotent=False, open_world=False)
 async def set_work_schedule(changes: dict[str, Any]) -> dict[str, Any]:
-    """Change the work schedule of your company, after one card that shows who it moves. It needs the admin right to manage members. The fields are working_days (1 Monday to 7 Sunday), hours_per_day, start and end (HH:MM), week_start (1 to 7), default_timezone, shifts and holidays (YYYY-MM-DD). Send only the fields to change. working_days, shifts and holidays REPLACE the whole list: send changes={} first to read the schedule of now, then send the full list."""
+    """Change the work schedule of your company, after one card that shows who it moves. It needs the admin right to manage members. The fields are working_days (1 Monday to 7 Sunday), hours_per_day, start and end (HH:MM), week_start (1 to 7), default_timezone, shifts and holidays (YYYY-MM-DD). Send only the fields to change. working_days, shifts and holidays REPLACE the whole list: send changes={} first to read the schedule of now, then send the full list. It works only in your own chat, because its card names people and their hours."""
     wanted = _changes_arg(changes)
     if wanted is None:
         return _refusal(_BAD_CHANGES.format(keys=", ".join(SCHEDULE_KEYS)))
@@ -1794,6 +1965,7 @@ async def set_work_schedule(changes: dict[str, Any]) -> dict[str, Any]:
     if problem is not None:
         return _refusal(problem)
     try:
+        _solo_writer()
         me = await _send("GET", AUTH_ME_PATH)
         caps = me.data.get("capabilities") if isinstance(me.data, dict) else None
         if not me.ok or not isinstance(caps, list):
@@ -1852,5 +2024,7 @@ PEOPLE_WRITE_TOOLS = (update_my_profile, set_my_skills, set_my_credentials, add_
                       remove_my_absence)
 
 #: Each tool of the ``people`` pack, in the order of its skill family.
-PEOPLE_TOOLS = (people_directory, people_me, people_work, reach_preview, *PEOPLE_WRITE_TOOLS,
-                set_work_schedule, reach_send_brief)
+PEOPLE_TOOLS = (people_directory, people_me, people_work, reach_preview,
+                # ACC-3c (task 5235): the member's own access to each integration.
+                people_my_integrations,
+                *PEOPLE_WRITE_TOOLS, set_work_schedule, reach_send_brief)

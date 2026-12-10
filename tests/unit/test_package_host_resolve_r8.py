@@ -589,6 +589,20 @@ def _row(world: Any, provider: str = TALLY, *, org: str = "a", member: str | Non
              "m": member.lower() if member else None, "s": status}).scalar_one())
 
 
+def _approve(world: Any, app: str, row_id: str, provider: str = TALLY, *,
+             org: str = "a") -> None:
+    """WS-STU I9b-2: an admin approved the org row *row_id* of *provider* for
+    each version of *app*, with the ``consent_id`` of the row now. The route
+    writes the same row (``test_studio_account_approval_r8.py``)."""
+    _admin(world, "INSERT INTO studio_org_account_approvals (organization_id, app_id, "
+                  "version, provider, connection_id, consent_id, approved_by) "
+                  "SELECT v.organization_id, v.app_id, v.version, :p, c.id, c.consent_id, "
+                  "'admin@x.test' FROM app_versions v JOIN integration_connections c "
+                  "ON c.id = CAST(:r AS uuid) WHERE v.app_id = CAST(:a AS uuid) "
+                  "AND v.organization_id = CAST(:o AS uuid) ON CONFLICT DO NOTHING",
+           {"p": provider, "r": row_id, "a": world.apps[app], "o": _org(world, org)})
+
+
 def _setup_of(world: Any, who: str, key: str, **kw: Any) -> bool:
     return _mine(_view(world, who, **kw).body)[key]["needs_setup"]
 
@@ -598,7 +612,10 @@ def test_r8_a_missing_connection_needs_setup_until_an_org_row_connects(conns) ->
     _connections(world, "a1", [TALLY])
     _install(world, "a1", "org", [_claim(_k("c1"))])
     assert [_setup_of(world, w, _k("c1")) for w in _ALL_A] == [True] * len(_ALL_A)
-    _row(world)
+    rid = _row(world)
+    # I9b-2: an org row with no approval of the account meets nothing.
+    assert [_setup_of(world, w, _k("c1")) for w in _ALL_A] == [True] * len(_ALL_A)
+    _approve(world, "a1", rid)
     # I9a round 2: the owner (Ana) runs the draft at the door, so an `org` need
     # stays `needs_setup` for her. Every other member sees it ready.
     assert [_setup_of(world, w, _k("c1")) for w in _ALL_A] == [w == ANA for w in _ALL_A]
@@ -609,6 +626,7 @@ def test_r8_a_row_that_is_not_connected_meets_nothing(conns) -> None:
     _connections(world, "a1", [TALLY])
     _install(world, "a1", "org", [_claim(_k("c2"))])
     rid = _row(world, status="needs_reconnect")
+    _approve(world, "a1", rid)                                  # I9b-2
     assert _setup_of(world, BEN, _k("c2")) is True
     for status in ("needs_reset", "disconnected"):
         _admin(world, "UPDATE integration_connections SET status = :s "
@@ -635,11 +653,14 @@ def test_r8_a_row_of_another_org_never_meets_the_need(conns) -> None:
     _connections(world, "b1", [TALLY])
     _install(world, "a1", "org", [_claim(_k("c4a"))])
     _install(world, "b1", "org", [_claim(_k("c4b"))], org="b", by=ZED)
-    _row(world, org="b")
+    rid_b = _row(world, org="b")
     _row(world, org="b", member=BEN)        # the address of Ben, in org B
+    _approve(world, "b1", rid_b, org="b")   # I9b-2
     assert _setup_of(world, BEN, _k("c4a")) is True
     assert _setup_of(world, ZED, _k("c4b"), org="b") is False
-    _row(world, org="a")
+    rid_a = _row(world, org="a")
+    assert _setup_of(world, BEN, _k("c4a")) is True     # I9b-2: not approved in org A
+    _approve(world, "a1", rid_a)
     assert _setup_of(world, BEN, _k("c4a")) is False
 
 
@@ -647,9 +668,9 @@ def test_r8_each_name_must_be_met(conns) -> None:
     world = conns
     _connections(world, "a1", [TALLY, f"zoho{TAG}"])
     _install(world, "a1", "org", [_claim(_k("c5"))])
-    _row(world)
+    _approve(world, "a1", _row(world))                          # I9b-2
     assert _setup_of(world, BEN, _k("c5")) is True
-    _row(world, f"zoho{TAG}")
+    _approve(world, "a1", _row(world, f"zoho{TAG}"), f"zoho{TAG}")
     assert _setup_of(world, BEN, _k("c5")) is False
 
 

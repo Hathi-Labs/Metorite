@@ -16,10 +16,18 @@
  *
  *   runtime.js          the frame runtime: React 19.2.4, react-dom/client,
  *                       @cc/ui/blocks and the shims, one minified IIFE
- *   kit.css             the frame stylesheet of the kit closure
+ *   kit.css             the frame stylesheet of the kit closure, for an org on the code-first fact
+ *   kit-main.css        main's frame stylesheet, from the class closure of main's kit names only
+ *                       (`mainKitClosure`), for an org off the fact (STU-LAND review P0b and P1)
  *   compile-worker.js   the compile worker, with the browser build of esbuild-wasm
  *   esbuild.wasm        the compiler, copied from node_modules/esbuild-wasm
  *   fixture.json        the fixture screen of the repo, for the dark preview page
+ *   kit-classes.json    every class that kit.css defines (the screen compile leaves them out of its own CSS)
+ *   screen-tailwind.css the Tailwind input of a screen's own classes (the worker compiles over it)
+ *   screen-tailwind.js  the compile() of Tailwind, which the worker reads with importScripts for a
+ *                       code-first org only. The worker bundle holds no copy of Tailwind.
+ *   vendor/             one prebuilt IIFE for each curated library, and manifest.json
+ *                       (name, version, sha256, bytes). STU-CF-R1, task 5547
  *   manifest.json       the version of the runtime, and the size of each file
  *
  * The swap is atomic. The script writes each file into
@@ -74,8 +82,13 @@ export async function frameBuild(root) {
     } finally {
       rmSync(near, { force: true });
     }
-    const [runtime, worker] = await Promise.all([mod.buildScreenRuntime(root), mod.buildScreenCompileWorker(root)]);
-    return { runtime, worker };
+    const [runtime, worker, vendors, tailwindLib] = await Promise.all([
+      mod.buildScreenRuntime(root),
+      mod.buildScreenCompileWorker(root),
+      mod.buildScreenVendors(root),
+      mod.buildScreenTailwind(root),
+    ]);
+    return { runtime, worker, vendors, tailwind: mod.screenTailwindInput(root), tailwindLib, kitClasses: mod.kitClassNames(runtime.css) };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -86,21 +99,51 @@ export async function frameBuild(root) {
  * parameters so that a test can run the write without the 28 s build.
  */
 export async function writeScreenAssets(root, dir, { build = frameBuild, wasm = path.join(root, "node_modules", "esbuild-wasm", "esbuild.wasm") } = {}) {
-  const { runtime, worker } = await build(root);
+  const { runtime, worker, vendors = [], tailwind = "", tailwindLib = "", kitClasses = [] } = await build(root);
   writeFileSync(path.join(dir, "runtime.js"), runtime.js);
   writeFileSync(path.join(dir, "kit.css"), runtime.css);
+  // STU-LAND review P0b of PR 4156: main's sheet, for an org off the code-first fact. A build with no
+  // `mainCss` (a test) writes none, and the manifest then names no `mainCss`.
+  const hasMainCss = typeof runtime.mainCss === "string";
+  if (hasMainCss) writeFileSync(path.join(dir, "kit-main.css"), runtime.mainCss);
   writeFileSync(path.join(dir, "compile-worker.js"), worker);
   copyFileSync(wasm, path.join(dir, "esbuild.wasm"));
+  writeFileSync(path.join(dir, "screen-tailwind.css"), tailwind);
+  // STU-LAND review of PR 4156: Tailwind is its own asset, so the worker of an org off the fact stays small.
+  writeFileSync(path.join(dir, "screen-tailwind.js"), tailwindLib);
+  writeFileSync(path.join(dir, "kit-classes.json"), JSON.stringify(kitClasses));
+  // STU-CF-R1 (task 5547): one prebuilt file for each curated library, with a manifest.
+  mkdirSync(path.join(dir, "vendor"), { recursive: true });
+  const vendorManifest = { vendors: {} };
+  for (const v of vendors) {
+    const file = `${v.spec.replace(/^@/, "").replace(/\//g, "__")}.js`;
+    writeFileSync(path.join(dir, "vendor", file), v.js);
+    vendorManifest.vendors[v.spec] = { file, version: v.version, sha256: v.sha256, bytes: Buffer.byteLength(v.js) };
+  }
+  writeFileSync(path.join(dir, "vendor", "manifest.json"), JSON.stringify(vendorManifest, null, 2));
   const fixture = readFileSync(path.join(root, "src", "lib", "studio", "kitScreenFixture.tsx"), "utf8");
   writeFileSync(path.join(dir, "fixture.json"), JSON.stringify({ "index.tsx": fixture }));
 
   const br = (buf) => brotliCompressSync(buf, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
   const sizes = {};
-  for (const name of ["runtime.js", "kit.css", "compile-worker.js", "esbuild.wasm"]) {
+  const named = ["runtime.js", "kit.css", ...(hasMainCss ? ["kit-main.css"] : []), "compile-worker.js", "esbuild.wasm", "screen-tailwind.css", "screen-tailwind.js", "kit-classes.json"];
+  for (const name of named) {
     const buf = readFileSync(path.join(dir, name));
     sizes[name] = { bytes: statSync(path.join(dir, name)).size, brotli: br(buf) };
   }
-  const manifest = { version: runtime.version, runtime: "runtime.js", css: "kit.css", sizes };
+  for (const v of vendors) {
+    const file = vendorManifest.vendors[v.spec].file;
+    sizes[`vendor/${file}`] = { bytes: vendorManifest.vendors[v.spec].bytes, brotli: br(readFileSync(path.join(dir, "vendor", file))) };
+  }
+  const manifest = {
+    version: runtime.version,
+    runtime: "runtime.js",
+    css: "kit.css",
+    ...(hasMainCss ? { mainCss: "kit-main.css" } : {}),
+    kitClasses: "kit-classes.json",
+    kitClassCount: kitClasses.length,
+    sizes,
+  };
   writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
   return manifest;
 }
@@ -143,7 +186,7 @@ export async function swapInto(out, write) {
  *
  * @param {string[]} argv
  * @param {Record<string, string | undefined>} [env]
- * @param {{ root?: string, out?: string, loadEnv?: boolean, build?: (root: string) => Promise<{ runtime: { js: string, css: string, version: string }, worker: string }>, wasm?: string }} [options]
+ * @param {{ root?: string, out?: string, loadEnv?: boolean, build?: (root: string) => Promise<{ runtime: { js: string, css: string, mainCss?: string, version: string }, worker: string }>, wasm?: string }} [options]
  */
 export async function main(argv, env = process.env, { root = ROOT, out = OUT, loadEnv = true, ...opts } = {}) {
   if (argv.includes("--if-flag")) {

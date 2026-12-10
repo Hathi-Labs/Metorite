@@ -1,6 +1,6 @@
 # Orchestration playbook — the know-how that Metorite ships to every organization that connects
 
-**Status: ACTIVE (PB-0, 2026-11-06). Built so far: PB-1, PB-2, PB-3a, PB-3b, PB-4, PB-5, KIT-0, KIT-1, KIT-2b, KIT-2c, KIT-2d, KIT-8, the KIT-6 tooling, KIT-4a and the UI half KIT-4b, with no live client run. The rest is not.** The decision is **D186** in `work_plan.md` §3, and task 1906 (SW-P10) planned this spec. Its slices are PB-1 to PB-10, and the kit slices KIT-0 to KIT-9 (§6a, epic 2547). Each has a task on the board.
+**Status: ACTIVE (PB-0, 2026-11-06). Built so far: PB-1, PB-2, PB-3a, PB-3b, PB-4, PB-5, KIT-0, KIT-1, KIT-2b, KIT-2c, KIT-2d, KIT-8, the KIT-6 tooling, KIT-4a and the UI half KIT-4b, with no live client run. KIT-SUB (task 5139), with no live client run. The rest is not.** The decision is **D186** in `work_plan.md` §3, and task 1906 (SW-P10) planned this spec. Its slices are PB-1 to PB-10, and the kit slices KIT-0 to KIT-9 (§6a, epic 2547). Each has a task on the board.
 
 **Board row:** **WS-MCP** in `work_plan.md` §2.1. **Owner direction (2026-11-06):** Metorite "not only becomes a place we use for orchestrating multiple agents". It "also contains the know-how and understanding in the system prompt to help set up multi-org orchestration systems for whoever connects the Metorite MCP." **Price:** part of the flat seat (`launch_surface.md` §4). No SKU and no add-on (D186.3).
 
@@ -70,6 +70,8 @@ Guidance comes in layers (D140.6, SW-31). P10 adds one at the bottom. The neares
 
 **An organization may switch the tips of the default layer off. It may not switch off a safety line.** The safety lines are the stopping rule, the one-disposition rule, `ask_on_task` for a question, and `record_outside_decision`.
 
+**A question that only its addressee answers (SW-121g).** Mark a question about a flag flip, a production act, money or identity. Send `giver_only` with the kind on `ask_on_task`. Name the person in `for`. Where the organization keeps addressed questions for the addressee, a stand-in cannot answer it.
+
 **The fence.** `tests/unit/test_playbook_org_neutral.py` (new, PB-1 creates it for the playbook files, PB-5 widens it) reads every file of the playbook, every default tip, the runtime strings `_ROUTINE_INSTRUCTIONS` and `_RUN_INSTRUCTIONS` of `agent_edge/mcp.py` (not its comments), the `work_on_task` text, the protocol block of SW-56 and the plugin package (SW-82). It fails on a match with an entry of `tests/fixtures/playbook_org_tokens.json` (new). An entry is a token or a regex. D numbers use a regex such as `\bD\d{2,3}(\.\d+)?\b`. A second test checks that each entry still matches text in `CLAUDE.md`, `work_plan.md` §1 or `docs/style_ste.md`, so the list cannot drift. The fence is a SAFETY fence and joins `tests/fences.json`. It blocks from the PB-1 merge, because D186.2 is an owner call. PB-1 adds the entry to `tests/fences.json`. The inputs also include the shipped policy defaults of SW-94, the default stage list of SW-71 and the seed data.
 
 **The HathiLabs layer in Metorite** (PB-10) is a pointer only: "Follow `CLAUDE.md` in the repository." It does not mirror the rules.
@@ -80,7 +82,7 @@ Guidance comes in layers (D140.6, SW-31). P10 adds one at the bottom. The neares
 
 | # | Place | What it holds | Mechanism |
 |---|---|---|---|
-| 1 | **MCP prompts** (slash commands) | `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`, `factory_protocol` (`software_factory.md` §5.4), and the session commands of SW-82 | `prompts/list` (EA3-39) |
+| 1 | **MCP prompts** (slash commands) | `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`, `factory_protocol` (`software_factory.md` §5.4), `run_my_fleet` (§6f), and the session commands of SW-82 | `prompts/list` (EA3-39) |
 | 2 | **MCP resources** | One resource for each topic: `metorite://playbook/{slug}`, such as `metorite://playbook/brief-contract` and `metorite://playbook/patterns/one-agent-first`. The slug is the path of the topic in `acb_playbook`. Each has a version | SW-34a, PB-3b |
 | 3 | **Tips in results** | At most 2 short lines in the result of `claim_task`, `my_work` and `delegate_task`. Example on `claim_task`: "Write a brief before you delegate." Each line names a playbook topic and shows once for each run | SW-56 |
 | 4 | **Guidance layers** | The Metorite default, then the organization, the space and the project | SW-31 |
@@ -127,6 +129,12 @@ The kit is the static part of the playbook. It is a set of files that a member p
 | GitHub Copilot | `.github/copilot-instructions.md` for the repository. `AGENTS.md` anywhere in the repository (the nearest file wins). Path files `.github/instructions/NAME.instructions.md`. Source: `https://docs.github.com/en/copilot/how-tos/configure-custom-instructions/add-repository-instructions` | VS Code: `.vscode/mcp.json` with a top-level `servers` key, and an entry with `"type": "http"` and `url`. A secret goes through `inputs`, never in the file. Source: `https://code.visualstudio.com/docs/agents/reference/mcp-configuration`. Coding agent on GitHub.com: the repository setting Copilot, MCP servers, holds one JSON with a top-level `mcpServers` key. Each server needs `type` and `tools`, and a remote one needs `url`. A secret name must start with `COPILOT_MCP_`. The agent reads `.github/copilot-instructions.md`. The docs imply `AGENTS.md` and do not name the coding agent, so the pack also ships `.github/copilot-instructions.md`. Source: `https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/extend-coding-agent-with-mcp` |
 | Gemini CLI | `GEMINI.md` in `~/.gemini` and in the workspace. The setting `context.fileName` adds `AGENTS.md` to the list of names. Source: `https://geminicli.com/docs/cli/gemini-md/` | The object `mcpServers` in `settings.json` (`~/.gemini/settings.json` or `.gemini/settings.json`). A remote entry uses `httpUrl` or `url`, with an optional `oauth` object. Source: `https://geminicli.com/docs/tools/mcp-server/` |
 | Google Antigravity | `AGENTS.md` or `GEMINI.md` in the workspace (no frontmatter). `~/.gemini/AGENTS.md` for the global level. Rule files in `.agents/rules/*.md` need a `trigger` frontmatter, or Antigravity drops them without a notice, so the kit uses none. Skills in `.agents/skills/<name>/SKILL.md`. Source: `https://antigravity.google/docs/rules` | `.agents/mcp_config.json` in a workspace, or `~/.gemini/config/mcp_config.json`. A remote entry is `{"mcpServers": {NAME: {"serverUrl": URL}}}` over Streamable HTTP. It does not take `httpUrl`, which Gemini CLI uses. Source: `https://antigravity.google/docs/mcp` |
+
+**KIT-SUB (task 5139, 2026-12-04), kit version 3.** The Claude zip also holds `.claude/settings.json.example`, with the `mcp_tool` hooks that call `report_subagent` on `SubagentStart` and `SubagentStop`. The core and the skill tell each client to send `set_run_plan`, and to report each sub-agent when it has no such event. The plugin of the plugin guide does not exist yet. Fence: `tests/unit/test_kit_zip.py` for the hooks. A live run on a fresh repository and on Codex is not done.
+
+**The Studio app kit (ONE-6, task 5278, 2026-12-05).** A second kit sits beside the client kits. It is for an agent that builds a Studio app in a folder (`ai_studio.md` §6.5). The same module builds it: `build_studio_kit_zip` in `kit_zip.py`. It is not a client of `CLIENTS`, so `kit_version` and its digest do not change.
+
+Its version is the version of the playbook topic `studio-app`, which is also its `AGENTS.md`. It holds no MCP address. `GET /agent-kit/studio/app.zip` serves it behind the gate of Studio, and the "Build outside Studio" button of the Studio IDE downloads it. Fence: `tests/unit/test_studio_outside_kit.py`.
 
 **Three layers.** The kit is static, neutral and versioned. The MCP holds the live text: prompts, `read_playbook` and resources. Company guidance (SW-31) holds the rules of one organization. The kit never copies the MCP text (PB-10).
 
@@ -262,6 +270,17 @@ Until LAD-4 ships, an agent applies the order of this section by hand, with the 
 
 ---
 
+### Keep the intent (D265)
+
+**Owner directive, 2026-12-10 (D265).** The owner asked if the intent of a plan gets lost once it is on the board. It did, because nothing checked the finished result against the plan. Four rules close that gap. They bind each feature with more than one slice, in every area.
+
+1. **A. One intent page.** Each feature has one committed page that says what a person gets. It sits in `project-docs/research/<topic>_<yyyy-mm>/`, with a `README.md` and a row in that folder's catalog. Each task of the feature starts with a **Why** line that says the reason and links the page. A small change on an existing screen needs no page, and it keeps the Why line.
+2. **B. A live walk closes a rung.** The last step of a demo task is a walk on production with real data, as the person in the story. Post what you saw on the demo task: what worked, what misled, and what is missing. A green test or a merged pull request does not close a rung. This adds to the "Done" rule above.
+3. **C. A dark list.** Each thing that ships dark gets a task on the day it ships. The task names the flag, who decides, what must be true first and a date. A feature with a dark flag and no such task is not done.
+4. **D. State lives on the board.** A spec and an intent page state rules and intent. They do not state progress. D118 is the same rule. A page may say what worked on its own date.
+
+**Fence.** Advisory. The reviewer of a plan checks A and C. The owner of the demo task checks B. Task 5903 builds the fence.
+
 ## 6e. Multi-agent topologies — the catalog and the pick rule
 
 **Task 4138, 2026-11-28.** This section owns the catalog of topologies, with when each one wins and what it costs. `agent_coordination.md` §3.12.10 owns how each topology shows on the map, and §3.12.11 owns the `topology` record. The names here are the eight values of that record. The evidence is in `research/multi_agent_topologies_2026-11.md`.
@@ -296,6 +315,55 @@ The cost column is a rough multiple, and only the figures for a chat and for a r
 **Where it ships.** The kit page `patterns/topologies` holds the product text of this section. The prompt `choose_topology` reads it, and the resource `metorite://playbook/patterns/topologies` serves it. The page follows the rule of §4, so it holds no rule of this repository. The record of the topology on a run is in `agent_coordination.md` §3.12.11. A default topology for each project is not built (task 4138, item 4).
 
 **Fence.** `tests/unit/test_playbook_topologies.py` proves that the kit page names each of the eight values and that the prompt lists them. `test_playbook_org_neutral.py` covers the neutral text. Neither test proves that a topology measurably helps. That stays advisory (R7).
+
+---
+
+## 6f. The fleet skill: machines and accounts (FLEET-10, task 5091)
+
+**Status: FLEET-10a built, dark behind `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`, 2026-12-04.** The page is the topic `fleet` of `packages/acb_playbook/`, and the prompt is `run_my_fleet`. The kit skill file is not built. The `hub` commands are planned (FLEET-7). `agent_coordination.md` §3.14 holds the rules. The text below is in the neutral layer.
+
+The switch steps are advisory (R7). A reader with no switch command skips the switch steps. It ships no switcher, so F8 of `agent_coordination.md` §3.14 does not change.
+
+**Two flags.** The page and the prompt need `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS` (empty by default, owner-only). `PLAYBOOK_ORGS` can already be open on production (`software_factory.md`, SF-0). So it alone does not keep a new text dark. To an organization off the second flag the page does not exist, and the index does not name it. A customer cannot get the health reporter or the lane keeper, so the page does not tell a reader to install them.
+
+**What waits.** The prompt reads the machine record as it is today. FLEET-8 is built, dark: the record holds each account of the box by its 12-hex hub id, with its provider, plan, use and reset time. FLEET-9 is built, dark. The page does not name its switch record yet, so it says only to record the switch on the run. The `hub` commands wait for FLEET-7.
+
+**Fence.** `tests/unit/test_mcp_edge_prompts.py` fails if the page or the prompt names a tool that the edge does not hold. `TestTheFleetGate` there and `test_mcp_edge_resources.py` fail if one flag alone serves the page.
+
+**Connect a machine.**
+
+1. A person installs the coding agent on the machine and signs in there.
+2. A person mints a box token in Metorite, and puts it on that machine only.
+3. If the machine already reports its health, check that it shows in Metorite.
+4. Give the orchestrator a key that the machine accepts for the status, switch and wake commands only.
+
+**Start and wake the lanes.**
+
+1. Give each lane one name, and send that name and the machine name with each claim.
+2. Start each lane with one task and a brief.
+3. Wake a stopped lane only after its cause is gone.
+
+**Switch an account and prove it.**
+
+1. Read the machine: `hub status --json`. Find the cause: a usage limit, no credits or no sign-in.
+2. For no sign-in, ask a person to sign in. Do not try to sign in.
+3. Pick an account that is already signed in on that machine and has room. Prefer an account that no other machine uses now.
+4. Switch: `hub switch <account>`.
+5. Prove it: `hub verify`. It makes one test call. If it fails, switch back and tell the person.
+6. Wake the lanes, and record the switch on your run with masked names only.
+7. Never copy a token, a key or a login file off the machine. Never print one.
+
+**Topology recipes.** §6e holds the catalog and the pick rule. The default of §6e stays one agent. When code needs a check, use `creator_critic`, also named maker-checker. The agent that verifies is never the agent that built.
+
+**FLEET-18 (task 5102), built, dark, 2026-12-05.** The topic `fleet/recipes` holds a recipe for each of the eight topologies in Claude Code, Codex and Antigravity. The gate of `fleet` covers it, so it needs `PLAYBOOK_ORGS` and `FLEET_PLAYBOOK_ORGS`. Each recipe says how to start the team, how each member reports and how the verifier stays independent.
+
+**The verifier and the claim.** One AI session may hold a task, so a verifier never claims the task of the builder. The claim does not always refuse it: two terminals on one connection can share one name. It works as a sub-agent under the run of the builder, or it claims its own check task.
+
+**Sources.** The page claims a sub-agent form only where it has a vendor source and a date. Until a source exists, Codex and Antigravity use one session for each member, and a person starts each session.
+
+**The pointer.** When the gate is open, the prompt `choose_topology` ends with one fixed sentence that sends the agent to the page. `get` adds the sentence, and the topic stays out of `topics`. With the gate closed, the text of `choose_topology` does not change.
+
+**Fence.** The FLEET-18 tests of `tests/unit/test_playbook_topologies.py`, `TestTheFleetGate` in `tests/unit/test_mcp_edge_prompts.py`, and `tests/unit/test_mcp_edge_resources.py`.
 
 ---
 
@@ -531,6 +599,8 @@ Each slice ships dark behind `LEARNING_ORGS`. Each slice that adds a rule names 
 | KIT-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_download_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
 | KIT-5 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_version.py tests/unit/test_agent_doctor_r8.py` (new file first) |
 | §6e (task 4138) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_topologies.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py` |
+| FLEET-10 (task 5091) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_content.py tests/unit/test_playbook_org_neutral.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py` |
+| FLEET-18 (task 5102) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_topologies.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py tests/unit/test_playbook_org_neutral.py` |
 | SF-11 (task 4319) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_factory_protocol.py tests/unit/test_kit_conformance.py tests/unit/test_mcp_edge_prompts.py` |
 | PB-0 (this file) | `node .claude/hooks/ste-lint.mjs project-docs/specs/orchestration_playbook.md` and `uv run pytest -q -p no:cacheprovider tests/unit/test_doc_names_resolve.py tests/unit/test_index_completeness.py` |
 
@@ -551,3 +621,4 @@ Each slice ships dark behind `LEARNING_ORGS`. Each slice that adds a rule names 
 - **2026-11-09.** Replan (task 2518). Adds §6a, the agent kit, and the slices KIT-0 to KIT-9 (epic 2547). Section 6a lists the sources of the vendor facts.
 - **2026-11-11.** KIT-0 (task 2548). The five open cells of the file map in §6a are settled from official docs, with a source for each.
 - **2026-11-28.** Task 4138. Adds §6e, the catalog of eight topologies with a pick rule, the kit page `patterns/topologies` and the prompt `choose_topology`. The research is in `research/multi_agent_topologies_2026-11.md`.
+- **2026-12-05.** FLEET-18 (task 5102). Adds the topic `fleet/recipes` behind the fleet gate, and the pointer of `choose_topology` (§6f).

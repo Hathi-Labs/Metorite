@@ -1672,13 +1672,15 @@ def test_the_reply_sorts_after_its_prompt_when_the_browser_clock_is_fast(
     _mint(sid, "a1", _ALICE)
     minted = _reply_stamp()
     assert minted < t
+    # The first content must come in a later millisecond than the mint.
+    time.sleep(0.01)
     _save_as(sid, _ALICE, [
         MessageRecord(id="a1", role="assistant", content="part",
                       timestamp=t + 1000),
     ])
     assert [m["id"] for m in _get_messages(sid, _BOB, organization_id=_ORG)] == ["q1", "a1"]
     first = _reply_stamp()
-    assert minted <= first < t
+    assert minted < first < t
     # Once the row has content, its time stays.
     _save_as(sid, _ALICE, [
         MessageRecord(id="a1", role="assistant", content="part and more",

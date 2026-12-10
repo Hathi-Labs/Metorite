@@ -12,8 +12,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { InstallConsentView } from "@/components/studio/InstallConsent";
-import { type ConsentAnswer, INITIAL_VIEW, type InstallView } from "@/lib/studio/installConsent";
+import { InstallConsentView, RunAsConsent, RunAsConsentView } from "@/components/studio/InstallConsent";
+import {
+  type ConsentAnswer, INITIAL_RUN_AS_VIEW, INITIAL_VIEW, type InstallView, type RunAsView,
+} from "@/lib/studio/installConsent";
 import { previewControls } from "@/lib/studio/packagePreview";
 
 const answer = (over: Partial<ConsentAnswer> = {}): ConsentAnswer => ({
@@ -27,7 +29,7 @@ const answer = (over: Partial<ConsentAnswer> = {}): ConsentAnswer => ({
     sensitive_fields: [],
     run_as: null,
   },
-  consent_hash: "a".repeat(64), widens: null, ...over,
+  consent_hash: "a".repeat(64), widens: null, files_sha256: null, ...over,
 });
 const view = (over: Partial<InstallView> = {}): InstallView => ({ ...INITIAL_VIEW, phase: "ready", answer: answer(), ...over });
 const draw = (v: InstallView, scope = "org") =>
@@ -126,6 +128,23 @@ describe("InstallConsent", () => {
     expect(html).not.toMatch(/Install<|Update<|Approve/);
   });
 
+  describe("the fold of the rows (task 5862)", () => {
+    const fold = (html: string) => html.slice(html.indexOf("What this app asks") - 400, html.indexOf("What this app asks"));
+    it("starts open before the install and shut after it", () => {
+      expect(fold(draw(view()))).toContain('aria-expanded="true"');
+      expect(fold(draw(view({ answer: answer({ installed_version: 2 }) })))).toContain('aria-expanded="false"');
+    });
+    // Base UI reads `defaultOpen` at the mount and warns when a later render changes it. The install ends
+    // with a new answer ("done"), so the value of that render must not come from the answer. The runner has
+    // no DOM, so this reads the source. The browser check of the flip is in the report of the task.
+    it("never takes defaultOpen of a Collapsible from the answer", () => {
+      const src = readFileSync(new URL("./InstallConsent.tsx", import.meta.url), "utf-8");
+      const given = [...src.matchAll(/defaultOpen=\{([^}]*)\}/g)].map((m) => m[1].trim());
+      expect(given.length).toBeGreaterThan(0);
+      for (const g of given) expect(g).toMatch(/^(true|false|first)$/);
+    });
+  });
+
   it("shows the note after a 409, the wait of a 202 and an error line", () => {
     expect(draw(view({ changed: true }))).toContain("The app changed after you read it.");
     expect(draw(view({ result: { kind: "pending" } }))).toContain("Sent for review.");
@@ -179,5 +198,41 @@ describe("the source", () => {
   it("holds no hex colour and no list of capabilities", () => {
     expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(src).not.toMatch(/"reads"|"writes"|"sends"/);
+  });
+});
+
+describe("RunAsConsent (STU-B6c-3)", () => {
+  const wait = { package_id: "p1", scope: "org", run_as: "m@x.io", set_by: "admin@x.io", consented: false, declined: false };
+  const rv = (over: Partial<RunAsView> = {}): RunAsView => ({ ...INITIAL_RUN_AS_VIEW, phase: "ready", wait, ...over });
+  const drawRunAs = (v: RunAsView) =>
+    renderToStaticMarkup(createElement(RunAsConsentView, { view: v, onConsent: () => {}, onWithdraw: () => {}, onRetry: () => {} }));
+
+  it("draws nothing while it loads, or when no one else named the member", () => {
+    expect(drawRunAs(INITIAL_RUN_AS_VIEW)).toBe("");
+    expect(drawRunAs(rv({ phase: "hidden", wait: null }))).toBe("");
+  });
+
+  it("names the setter with a Consent action, then a Withdraw action after a consent", () => {
+    const named = drawRunAs(rv());
+    expect(named).toContain("admin named you to run this app as you.");
+    expect(named).toContain("Consent");
+    // STU-B6c-3b: a named member can decline, so both buttons clear the item.
+    expect(named).toContain("Decline");
+    expect(named).not.toContain("Withdraw");
+    const declined = drawRunAs(rv({ wait: { ...wait, declined: true }, done: "declined" }));
+    expect(declined).toContain("You declined.");
+    expect(declined).not.toContain("Decline<");
+    // Review R4: the error phase draws one sentence and Retry.
+    const failed = drawRunAs(rv({ phase: "error", wait: null, problem: "Your consent for this app did not load. Try again." }));
+    expect(failed).toContain("did not load");
+    expect(failed).toContain("Retry");
+    const consented = drawRunAs(rv({ wait: { ...wait, consented: true }, done: "consented" }));
+    expect(consented).toContain("Withdraw");
+    expect(consented).toContain("You consented.");
+    expect(drawRunAs(rv({ done: "withdrawn" }))).toContain("You withdrew your consent.");
+  });
+
+  it("draws nothing with the flag off", () => {
+    expect(renderToStaticMarkup(createElement(RunAsConsent, { pkg: "p1", scope: "org", on: false }))).toBe("");
   });
 });

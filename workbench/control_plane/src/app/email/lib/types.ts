@@ -52,7 +52,8 @@ export interface Email {
   /** Outlook categories / Gmail user labels with optional colors. */
   categories: string[];
   folder: string;
-  receivedAt: string; // ISO 8601
+  /** ISO 8601, or null when the provider sent no date (DIG-3). The list shows "No date". */
+  receivedAt: string | null;
   syncedAt: string;
   /** When set and in the future, the conversation is snoozed out of the inbox
    *  until this time (ISO 8601). Null/absent for normal mail. */

@@ -41,6 +41,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.studio_manifest import manifest_hash
+from gateway.studio import objects_store
 from gateway.studio import packages_store as store
 
 from tests.unit import _r8_lists as r8_lists
@@ -118,6 +119,17 @@ def _fsha(files: dict[str, str]) -> str:
     return hashlib.sha256(store.files_text(files).encode("utf-8")).hexdigest()
 
 
+@pytest.fixture(autouse=True)
+def _no_published_parts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The queued fake answers rows in order, so the read of the published
+    parts of a revert (G17 routes, task 5293) answers none here. The rule has
+    its own tests: ``test_studio_revision_routes.py`` and its R8 half."""
+    async def none(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(objects_store, "removed_parts", none)
+
+
 def _run(coro: Any) -> Any:
     import asyncio
 
@@ -189,6 +201,8 @@ def test_each_product_caller_names_an_author_and_only_persist_tool_is_exempt() -
     calls = sorted(set(_writer_calls()))
     routes = "apps/services/gateway/gateway/routes/studio/packages.py"
     assert calls == sorted({
+        # STU-LOGO (task 5588): the logo route keeps the stamp in the draft, as the session member.
+        ("apps/services/gateway/gateway/routes/studio/logo.py", "_keep", "_draft_author(user)"),
         (routes, "_create_checked", "_draft_author(user)"),
         (routes, "save_draft", "_draft_author(user)"),
         (routes, "save_draft_files", "_draft_author(user)"),
@@ -649,7 +663,7 @@ def test_a_bad_author_is_refused_before_the_db(author: Any) -> None:
 
 @pytest.mark.parametrize("message", [
     "x" * (store.MAX_MESSAGE_CHARS + 1), "a\x00b", 7, "\ud800",
-    "token ghp_" + "A" * 36])
+    pytest.param("token ghp_" + "A" * 36, id="text-with-github-token")])
 def test_a_bad_message_is_refused_before_the_db(message: Any) -> None:
     db = _FakeDb()
     with pytest.raises(store.PackageStoreError) as exc:

@@ -20,7 +20,7 @@ Rules that bind:
    (``asyncio.gather``), so the stop binds from the next round. A call that
    answers at once, before it awaits, may already see the count in its own
    round.
-3. **The stop does not run the tool.** After 3 empty or refused answers from
+3. **The stop does not run the tool.** After 6 empty or refused answers from
    one tool, the next call gets ``watchdog.stop_text`` as its result.
 4. **Dark.** ``TOOL_TURN_BUDGET_ORGS`` (a comma list of organization ids, or
    ``*``) opens it. Empty is the default, and then

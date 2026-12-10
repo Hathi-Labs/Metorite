@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { NO_ACCESS, type Access } from "@/lib/access";
 import {
   appPills,
+  approvalLine,
   consoleAccess,
   detailRows,
   orgKeyConfigured,
@@ -108,6 +109,19 @@ describe("the panel", () => {
     expect(panelPlan(mcp, true).test).toBe(true);
     expect(panelPlan(mcp, false).test).toBe(false);
     expect(panelPlan(row(), true).test).toBe(false);
+  });
+
+  it("offers Test on a local connector row for a manager only", () => {
+    const link = row({ kind: "mcp", id: "mcp:tally-office", owning_app: "integrations", detail: { transport: "link" } });
+    expect(panelPlan(link, true).test).toBe(true);
+    expect(panelPlan(link, false).test).toBe(false);
+  });
+
+  it("shows plain text for each code of a local connector row", () => {
+    for (const code of ["link_source_down", "link_no_poll", "link_revoked"]) {
+      expect(errorMessage(code)).not.toMatch(/link_/);
+    }
+    expect(errorMessage("link_source_down")).toMatch(/TallyPrime is closed/);
   });
 
   it("tells who manages a member row, and where", () => {
@@ -294,6 +308,14 @@ describe("IN-2 visual fixes", () => {
     expect(testMessage({ ok: false, error: "token_expired" })).toBe(
       "The sign-in to this server has expired. Connect it again.",
     );
+    // LNK-4b part (d): each code of the Test of a local connector has its own line.
+    for (const code of ["link_source_down", "link_no_poll", "link_revoked", "link_off"]) {
+      const line = testMessage({ ok: false, error: code });
+      expect(line).not.toBe("The test failed.");
+      expect(line).not.toMatch(/link_/);
+    }
+    expect(testMessage({ ok: false, error: "link_source_down" })).toMatch(/TallyPrime is closed/);
+    expect(testMessage({ ok: true, error: null })).toBe("The server answered.");
     expect(testMessage({ ok: false, error: "request_failed" })).toBe("The test failed.");
     expect(testMessage({ ok: false, error: "weird" })).toBe("The test failed.");
     expect(testMessage({ ok: false, error: null })).toBe("The test failed.");
@@ -311,5 +333,25 @@ describe("IN-2 visual fixes", () => {
     expect(orgKeyConfigured(rows, "serpapi", true)).toBe(false);
     expect(orgKeyConfigured(null, "serpapi", true)).toBe(true);
     expect(orgKeyConfigured([], "apollo", true)).toBe(false);
+  });
+});
+
+describe("an API row whose template gained ops (API-10a)", () => {
+  const row: Connection = {
+    id: "api:zoho_books:1", kind: "oauth", provider: "api:zoho_books", label: "Zoho Books",
+    owning_app: "integrations", scope: "org", owner: null, status: "needs_reconnect",
+    last_sync_at: null, last_error: "operations_changed", setup_href: "/integrations",
+    can_disconnect: true, detail: {},
+  };
+
+  it("takes the one muted line, and a manager may connect again", () => {
+    expect(approvalLine(row)).toBe("Zoho Books has new reads. Connect again to approve them.");
+    expect(panelPlan(row, true).reconnect).toBe(true);
+    expect(panelPlan(row, false).reconnect).toBe(false);
+  });
+
+  it("says nothing for another code, or a row that is not an API", () => {
+    expect(approvalLine({ ...row, last_error: "invalid_grant" })).toBe("");
+    expect(approvalLine({ ...row, provider: "zoho" })).toBe("");
   });
 });

@@ -1,11 +1,15 @@
 "use client";
 
 /**
- * The editor of one form (CRM-FORMS-UI, task 4934).
+ * The editor of one form (CRM-M10, tasks 4934 and 4942).
  *
- * Two tabs, Edit and Embed. Edit has the settings on the left and the live
- * preview on the right (a Settings and Preview switch on a phone). A Save bar
- * pins to the bottom with Save and Discard and a mark for edits not saved.
+ * Three tabs, Edit, Share (the url key is `embed`) and Results. Edit has the settings on the left and the preview
+ * on the right (a Settings and Preview switch on a phone). A Save bar pins to
+ * the bottom with Save and Discard and a mark for edits not saved.
+ *
+ * The status changes only through Publish, Pause and Close. They are off while
+ * there are unsaved edits, so a status change never hides the work of another
+ * person. A form never goes back to draft, and a closed form cannot open again.
  * The rules are in `lib/forms/editorState.ts`. This file only draws them.
  */
 
@@ -23,11 +27,13 @@ import Switch from "@/components/ui/Switch";
 import {
   addField,
   blankModel,
+  CAP_DEFAULT,
   CAP_MAX,
   CAP_MIN,
   commonField,
   COMMON_FIELDS,
-  dealTarget,
+  dealPlace,
+  openStages,
   DEFAULT_THANKS,
   canSave,
   isDirty,
@@ -40,29 +46,37 @@ import {
   patchField,
   patchModel,
   removeField,
-  setKind,
   setMapping,
   setTarget,
+  setType,
   targetSentence,
-  toDraft,
+  toInput,
   URL_MAX,
   validate,
   type FormModel,
   type Issue,
   type IssueSection,
 } from "../../lib/forms/editorState";
-import { FormsApiError } from "../../lib/forms/formsApiError";
+import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
-import type { FormDef, FormDraft, FormStatus, FormsHost, FormsLists } from "../../lib/forms/types";
+import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
 import type { FormTab } from "../../lib/urlState";
 import { Card } from "../SettingsCards";
-import DomainsInput from "./DomainsInput";
+import ConsentWordingView from "./ConsentWordingView";
+import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
 import EmbedTab from "./EmbedTab";
+import LeadPipelinePicker, { PLACE_LOCKED } from "./LeadPipelinePicker";
+import ResultsTab from "./ResultsTab";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
 
 export const LIVE_WORDS = "Anyone with the link can send you a submission.";
+export const CLOSE_WORDS = "Closing is final. The form takes no more answers, and it cannot open again.";
+export const CLOSED_NOTE = "A closed form cannot open again.";
+export const SAVE_FIRST = "Save or discard your changes first.";
+export const PRIVACY_HINT = "Publish needs this address. The privacy notice tells visitors to write to it.";
+export type StatusAction = "publish" | "pause" | "close";
 const LIVE_ACK_KEY = "crm:forms:live-ack";
 
 function liveAcked(): boolean {
@@ -89,41 +103,68 @@ export default function FormEditor({
   form,
   lists,
   tab,
-  host,
   onTab,
   onSave,
   onStatus,
+  onReload,
+  onRotate,
   onBack,
+  contactRefused = false,
 }: {
   /** Null makes a new form. */
-  form: FormDef | null;
+  form: Form | null;
   lists: FormsLists;
   tab: FormTab;
-  host?: FormsHost;
   onTab: (tab: FormTab) => void;
-  onSave: (draft: FormDraft) => Promise<FormDef>;
-  onStatus: (status: FormStatus) => Promise<FormDef>;
+  /** `version` is null for a new form. */
+  onSave: (input: FormIn, version: number | null) => Promise<Form>;
+  onStatus: (action: StatusAction) => Promise<Form>;
+  /** Read the form again, after a version conflict. */
+  onReload: () => Promise<Form>;
+  /** Replace the public token, and answer the form after it. */
+  onRotate: () => Promise<Form>;
   onBack: () => void;
+  /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
+  contactRefused?: boolean;
 }) {
   const uid = useId();
   const initial = useMemo(() => (form ? modelOf(form) : blankModel(lists)), [form, lists]);
   const [baseline, setBaseline] = useState<FormModel>(initial);
   const [model, setModel] = useState<FormModel>(initial);
+  // Bumps when the model is replaced, so a field row drops its typed text.
+  const [generation, setGeneration] = useState(0);
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [clash, setClash] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const [mobilePreview, setMobilePreview] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [goLive, setGoLive] = useState(false);
+  const [asking, setAsking] = useState<"publish" | "close" | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<FormDef | null>(form);
+  const [changing, setChanging] = useState(false);
+  const [saved, setSaved] = useState<Form | null>(form);
+  // Counts the refusals that name the privacy contact. 0: none. Each new one moves the focus again.
+  const [contactAsk, setContactAsk] = useState(contactRefused ? 1 : 0);
 
   const dirty = isDirty(model, baseline);
   const issues = useMemo(() => validate(model, lists), [model, lists]);
   const bySection = (s: IssueSection) => (tried ? issues.filter((i) => i.section === s) : []);
-  const fieldIssues = (id: string) => (tried ? issues.filter((i) => i.fieldId === id).map((i) => i.message) : []);
-  const looseFieldIssues = bySection("fields").filter((i) => !i.fieldId);
+  const fieldIssues = (key: string) => (tried ? issues.filter((i) => i.fieldKey === key).map((i) => i.message) : []);
+  const looseFieldIssues = bySection("fields").filter((i) => !i.fieldKey);
+
+  /** Show the Edit settings, then the effect below moves to the field. */
+  function pointToContact(e: unknown) {
+    if (codeOfError(e) !== PRIVACY_CODE) return;
+    setContactAsk((n) => n + 1);
+    setMobilePreview(false);
+    if (tab !== "edit") onTab("edit");
+  }
+  useEffect(() => {
+    if (!contactAsk || tab !== "edit") return;
+    const input = document.getElementById(`${uid}-privacy`);
+    input?.scrollIntoView({ block: "center" });
+    input?.focus({ preventScroll: true });
+  }, [contactAsk, tab, uid]);
 
   useEffect(() => {
     setFormsDirty(dirty);
@@ -137,26 +178,32 @@ export default function FormEditor({
   }, [dirty]);
   // Browser Back from an edited form is not guarded. A router-level leave guard is a later slice.
 
-  const set = (patch: Partial<FormModel>) => {
-    setModel((m) => patchModel(m, patch));
-    setClash(false);
-  };
+  /** Take the form of the server as the new saved state. */
+  function replace(out: Form) {
+    const next = modelOf(out);
+    setSaved(out);
+    setBaseline(next);
+    setModel(next);
+    setGeneration((n) => n + 1);
+    setTried(false);
+    setError(null);
+    setContactAsk(0);
+  }
+
+  const set = (patch: Partial<FormModel>) => setModel((m) => patchModel(m, patch));
 
   async function save() {
     setTried(true);
     setError(null);
+    setStatusError(null);
     if (issues.length > 0) return;
     setSaving(true);
     try {
-      const out = await onSave(toDraft(model));
-      const next = modelOf(out);
-      setSaved(out);
-      setBaseline(next);
-      setModel(next);
-      setTried(false);
+      replace(await onSave(toInput(model), saved?.version ?? null));
     } catch (e) {
-      if (e instanceof FormsApiError && e.code === "name_clash") setClash(true);
-      else setError(e instanceof Error ? e.message : "The form was not saved.");
+      if (codeOfError(e) === "version_conflict") setConflict(true);
+      else setError(formsErrorMessage(e, "The form was not saved."));
+      pointToContact(e);
     } finally {
       setSaving(false);
     }
@@ -164,36 +211,58 @@ export default function FormEditor({
 
   function discard() {
     setModel(baseline);
+    setGeneration((n) => n + 1);
     setTried(false);
     setError(null);
-    setClash(false);
+    setStatusError(null);
+    setContactAsk(0);
   }
 
-  async function changeStatus(next: FormStatus, confirmed = false) {
-    if (!saved || next === model.status) return;
-    if (next === "live" && !confirmed && !liveAcked()) {
-      setGoLive(true);
-      return;
-    }
-    setStatusError(null);
+  async function reload() {
+    setConflict(false);
     try {
-      const out = await onStatus(next);
-      setSaved(out);
-      setModel((m) => ({ ...m, status: out.status }));
-      setBaseline((b) => ({ ...b, status: out.status }));
+      replace(await onReload());
     } catch (e) {
-      setStatusError(e instanceof Error ? e.message : "The status did not change.");
+      setError(formsErrorMessage(e, "The form did not load."));
     }
   }
+
+  /** Run a status change or a token change, and adopt what the server answers. */
+  async function act(run: () => Promise<Form>, ask: "publish" | null = null) {
+    setStatusError(null);
+    setChanging(true);
+    try {
+      replace(await run());
+      if (ask === "publish") {
+        try {
+          window.localStorage.setItem(LIVE_ACK_KEY, "1");
+        } catch {
+          /* A browser with no storage asks again. */
+        }
+      }
+    } catch (e) {
+      setStatusError(formsErrorMessage(e, "The status did not change."));
+      pointToContact(e);
+    } finally {
+      setChanging(false);
+    }
+  }
+
+  const publish = () => (liveAcked() ? void act(() => onStatus("publish")) : setAsking("publish"));
 
   const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
-  const target = model.target;
+  const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
-  const stages =
-    target.kind === "deal"
-      ? [...(pipelines.find((p) => p.id === target.pipeline_id)?.stages ?? [])].sort((a, b) => a.position - b.position)
-      : [];
+  const stages = openStages(pipelines.find((p) => p.id === model.deal_pipeline_id));
+  // The route answers 409 `form_live` to a move of the target or the pipeline once the form is not a draft or has answers.
+  const placeLocked = !!saved && (saved.status !== "draft" || saved.submissions_total > 0);
+
+  const staleContact = (model.privacy_contact?.trim() || null) !== (saved?.privacy_contact ?? null);
+
+  // Only the notice depends on the contact, so a typed change drops the notice alone.
+  const wording = saved?.consent_wording;
+  const previewWording = wording && staleContact ? { ...wording, notice: null } : wording;
 
   const settings = (
     <div className="space-y-4">
@@ -206,10 +275,9 @@ export default function FormEditor({
             maxLength={NAME_MAX}
             placeholder="Website contact form"
             aria-required
-            aria-invalid={clash || bySection("name").length > 0 ? true : undefined}
+            aria-invalid={bySection("name").length > 0 ? true : undefined}
             onChange={(e) => set({ name: e.target.value })}
           />
-          {clash ? <p className="text-xs text-destructive" role="alert">A form with this name already exists. Pick another name.</p> : null}
           <IssueLines issues={bySection("name")} />
         </div>
       </Card>
@@ -218,24 +286,39 @@ export default function FormEditor({
         <div className="space-y-3 p-4">
           <Tabs
             tabs={[
-              { id: "lead", label: "Lead" },
-              { id: "deal", label: "Deal" },
+              { id: "lead", label: "Lead", disabled: placeLocked },
+              { id: "deal", label: "Deal", disabled: !dealTargetDef || placeLocked },
             ]}
-            activeTab={model.target.kind}
-            onTabChange={(id) => setModel((m) => setTarget(m, id === "lead" ? { kind: "lead" } : dealTarget(lists)))}
+            activeTab={model.target}
+            onTabChange={(id) => {
+              if (placeLocked || (id === "deal" && !dealTargetDef)) return;
+              setModel((m) => setTarget(m, id, lists));
+            }}
             variant="segmented"
             chrome="inline"
           />
-          {target.kind === "deal" ? (
+          {!dealTargetDef ? <p className="text-xs text-muted-foreground">Deals are not available for forms yet.</p> : null}
+          {model.target === "lead" ? (
+            <LeadPipelinePicker
+              id={`${uid}-leadpipe`}
+              pipelines={lists.leadPipelines ?? []}
+              value={model.lead_pipeline_id}
+              locked={placeLocked}
+              onChange={(v) => set({ lead_pipeline_id: v })}
+            />
+          ) : null}
+          {placeLocked ? <p className="text-xs text-muted-foreground">{PLACE_LOCKED}</p> : null}
+          {model.target === "deal" ? (
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
                 <SelectButton
                   id={`${uid}-pipe`}
                   label="Pipeline"
-                  value={target.pipeline_id}
+                  value={model.deal_pipeline_id ?? ""}
                   options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
-                  onChange={(v) => setModel((m) => patchModel(m, { target: dealTarget(lists, v) }))}
+                  onChange={(v) => set(dealPlace(lists, v))}
+                  disabled={placeLocked}
                   widthClass="w-full"
                 />
               </div>
@@ -244,9 +327,10 @@ export default function FormEditor({
                 <SelectButton
                   id={`${uid}-stage`}
                   label="Stage"
-                  value={target.stage_id}
+                  value={model.deal_stage_id ?? ""}
                   options={stages.map((s) => ({ value: s.id, label: s.name }))}
-                  onChange={(v) => setModel((m) => patchModel(m, { target: { kind: "deal", pipeline_id: target.pipeline_id, stage_id: v } }))}
+                  onChange={(v) => set({ deal_stage_id: v })}
+                  disabled={placeLocked}
                   widthClass="w-full"
                 />
               </div>
@@ -262,18 +346,18 @@ export default function FormEditor({
           <ul className="space-y-3">
             {model.fields.map((f, i) => (
               <FieldRow
-                key={f.id}
+                key={`${generation}:${f.key}`}
                 field={f}
                 index={i}
                 count={model.fields.length}
                 target={model.target}
                 lists={lists}
-                issues={fieldIssues(f.id)}
-                onPatch={(patch) => setModel((m) => patchField(m, f.id, patch))}
-                onKind={(kind) => setModel((m) => setKind(m, f.id, kind, lists))}
-                onMap={(t) => setModel((m) => setMapping(m, f.id, t))}
-                onMove={(dir) => setModel((m) => moveField(m, f.id, dir))}
-                onRemove={() => setModel((m) => removeField(m, f.id))}
+                issues={fieldIssues(f.key)}
+                onPatch={(patch) => setModel((m) => patchField(m, f.key, patch))}
+                onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
+                onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
+                onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}
+                onRemove={() => setModel((m) => removeField(m, f.key))}
               />
             ))}
           </ul>
@@ -360,8 +444,32 @@ export default function FormEditor({
 
       <Card title="Where may the form show up?" note="Leave this empty to allow any website.">
         <div className="space-y-2 p-4">
-          <DomainsInput domains={model.allowed_domains} onChange={(allowed_domains) => set({ allowed_domains })} />
-          <IssueLines issues={bySection("domains")} />
+          <ChipsInput
+            label="Websites that may show the form"
+            listLabel="Allowed websites"
+            values={model.allowed_origins}
+            onChange={(allowed_origins) => set({ allowed_origins })}
+            take={takeOrigins}
+            placeholder="www.example.com"
+            hint="Press Enter or type a comma to add one. www and the bare name are two different websites."
+            emptyWarning={ANY_SITE_WARNING}
+          />
+          <IssueLines issues={bySection("origins")} />
+        </div>
+      </Card>
+
+      <Card title="Source tags" note="Optional. A tag tells you which link brought a lead, such as poster or newsletter.">
+        <div className="space-y-2 p-4">
+          <ChipsInput
+            label="Tags"
+            listLabel="Source tags"
+            values={model.source_tags}
+            onChange={(source_tags) => set({ source_tags })}
+            take={takeTags}
+            placeholder="poster"
+            hint="The Share tab gives a link and a QR code for each tag."
+          />
+          <IssueLines issues={bySection("tags")} />
         </div>
       </Card>
 
@@ -421,23 +529,48 @@ export default function FormEditor({
             />
           </div>
           <p className="text-xs text-muted-foreground">
-            The box starts unticked for the visitor. The privacy notice and the opt-in text come from your organization&apos;s settings.
+            The box starts unticked for the visitor. It shows only when the form has an Email field.
           </p>
           <div className="space-y-1">
-            <label htmlFor={`${uid}-cap`} className="block text-xs font-medium text-foreground">Daily cap (optional)</label>
+            <label htmlFor={`${uid}-cap`} className="block text-xs font-medium text-foreground">Daily cap</label>
             <Input
               id={`${uid}-cap`}
               type="number"
               min={CAP_MIN}
               max={CAP_MAX}
               value={model.daily_cap ?? ""}
-              placeholder="Server default"
+              placeholder={String(CAP_DEFAULT)}
               onChange={(e) => set({ daily_cap: e.target.value === "" ? null : Number(e.target.value) })}
               className="w-40"
             />
-            <p className="text-xs text-muted-foreground">The most submissions that this form takes in one day. {CAP_MIN} to {CAP_MAX}. Empty uses the default.</p>
+            <p className="text-xs text-muted-foreground">The most submissions that this form takes in one day. {CAP_MIN} to {CAP_MAX}. Empty uses {CAP_DEFAULT}.</p>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-privacy`} className="block text-xs font-medium text-foreground">Privacy contact email</label>
+            <Input
+              id={`${uid}-privacy`}
+              type="email"
+              value={model.privacy_contact ?? ""}
+              placeholder="privacy@example.com"
+              aria-invalid={contactAsk ? true : undefined}
+              aria-describedby={contactAsk ? `${uid}-privacy-refused ${uid}-privacy-hint` : `${uid}-privacy-hint`}
+              onChange={(e) => {
+                setContactAsk(0);
+                set({ privacy_contact: e.target.value || null });
+              }}
+              className="w-full sm:w-72"
+            />
+            {contactAsk ? (
+              <p id={`${uid}-privacy-refused`} className="text-xs text-destructive" role="alert">
+                {FORM_ERROR_WORDS[PRIVACY_CODE]}
+              </p>
+            ) : null}
+            <p id={`${uid}-privacy-hint`} className="text-xs text-muted-foreground">{PRIVACY_HINT}</p>
           </div>
           <IssueLines issues={bySection("consent")} />
+          {saved?.consent_wording ? (
+            <ConsentWordingView wording={saved.consent_wording} form={model} stale={staleContact} />
+          ) : null}
         </div>
       </Card>
     </div>
@@ -456,45 +589,61 @@ export default function FormEditor({
             setLeaving(true);
           }}
         />
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground" title={title}>{title}</h2>
+        <h2 className="min-w-0 flex-1 basis-40 truncate text-sm font-semibold text-foreground" title={title}>{title}</h2>
         {dirty ? <UnsavedMark /> : null}
-        {saved ? (
-          <Tabs
-            tabs={(["draft", "live", "closed"] as FormStatus[]).map((s) => ({ id: s, label: STATUS_WORDS[s] }))}
-            activeTab={model.status}
-            onTabChange={(id) => void changeStatus(id as FormStatus)}
-            variant="segmented"
-            chrome="inline"
-          />
-        ) : (
-          <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
-            <StatusChip accent={statusAccentOf("draft")} label={STATUS_WORDS.draft} />
-            Save the form to take it live.
-          </span>
-        )}
+        <span className="inline-flex flex-wrap items-center gap-2" data-forms-status="">
+          <StatusChip accent={statusAccentOf(saved?.status ?? "draft")} label={STATUS_WORDS[saved?.status ?? "draft"]} />
+          {saved && (saved.status === "draft" || saved.status === "paused") ? (
+            <Button variant="primary" size="sm" icon="Radio" disabled={dirty || changing} onClick={publish}>
+              {saved.status === "paused" ? "Resume" : "Publish"}
+            </Button>
+          ) : null}
+          {saved?.status === "live" ? (
+            <Button variant="secondary" size="sm" icon="CirclePause" disabled={dirty || changing} onClick={() => void act(() => onStatus("pause"))}>
+              Pause
+            </Button>
+          ) : null}
+          {saved && (saved.status === "live" || saved.status === "paused") ? (
+            <Button variant="ghost" size="sm" icon="CircleX" disabled={dirty || changing} onClick={() => setAsking("close")}>
+              Close
+            </Button>
+          ) : null}
+        </span>
       </header>
+      {!saved ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">Save the form to publish it.</p> : null}
+      {saved?.status === "closed" ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{CLOSED_NOTE}</p> : null}
+      {saved && dirty && saved.status !== "closed" ? (
+        <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{SAVE_FIRST} Then you can change the status.</p>
+      ) : null}
       {statusError ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{statusError}</p> : null}
       <div className="border-b border-border px-4">
         <Tabs
           tabs={[
             { id: "edit", label: "Edit" },
-            { id: "embed", label: "Embed", disabled: !saved, note: saved ? undefined : "Save the form first" },
+            { id: "embed", label: "Share", disabled: !saved, note: saved ? undefined : "Save the form first" },
+            { id: "results", label: "Results", disabled: !saved, note: saved ? undefined : "Save the form first" },
           ]}
           activeTab={tab}
           onTabChange={(id) => {
-            if (id === "embed" && !saved) return;
+            if ((id === "embed" || id === "results") && !saved) return;
             onTab(id as FormTab);
           }}
           variant="underline"
           chrome="inline"
         />
-        {!saved ? <p className="pb-2 text-xs text-muted-foreground">Save the form first. Then the Embed tab opens.</p> : null}
+        {!saved ? <p className="pb-2 text-xs text-muted-foreground">Save the form first. Then the Share and Results tabs open.</p> : null}
       </div>
 
       {tab === "embed" && saved ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <EmbedTab form={saved} host={host} />
+            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} lists={lists} />
+          </div>
+        </div>
+      ) : tab === "results" && saved ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="mx-auto max-w-3xl">
+            <ResultsTab form={saved} onShare={() => onTab("embed")} />
           </div>
         </div>
       ) : (
@@ -515,7 +664,7 @@ export default function FormEditor({
             <div className="mx-auto grid max-w-6xl items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
               <div className={mobilePreview ? "hidden lg:block" : ""}>{settings}</div>
               <div className={`${mobilePreview ? "" : "hidden lg:block"} lg:sticky lg:top-0`}>
-                <FormPreview form={model} />
+                <FormPreview form={model} wording={previewWording} />
               </div>
             </div>
           </div>
@@ -557,22 +706,39 @@ export default function FormEditor({
         onCancel={() => setLeaving(false)}
       />
       <ConfirmDialog
-        open={goLive}
+        open={asking === "publish"}
         title="Go live?"
         body={LIVE_WORDS}
         confirmLabel="Go live"
         confirmVariant="primary"
         icon="Radio"
         onConfirm={() => {
-          try {
-            window.localStorage.setItem(LIVE_ACK_KEY, "1");
-          } catch {
-            /* A browser with no storage asks again. */
-          }
-          setGoLive(false);
-          void changeStatus("live", true);
+          setAsking(null);
+          void act(() => onStatus("publish"), "publish");
         }}
-        onCancel={() => setGoLive(false)}
+        onCancel={() => setAsking(null)}
+      />
+      <ConfirmDialog
+        open={asking === "close"}
+        title="Close this form?"
+        body={CLOSE_WORDS}
+        confirmLabel="Close form"
+        icon="CircleX"
+        onConfirm={() => {
+          setAsking(null);
+          void act(() => onStatus("close"));
+        }}
+        onCancel={() => setAsking(null)}
+      />
+      <ConfirmDialog
+        open={conflict}
+        title="Reload this form?"
+        body={`${FORM_ERROR_WORDS.version_conflict} Reload to get their version. You then lose the changes on this screen.`}
+        confirmLabel="Reload"
+        cancelLabel="Keep editing"
+        icon="RefreshCw"
+        onConfirm={() => void reload()}
+        onCancel={() => setConflict(false)}
       />
     </div>
   );

@@ -101,6 +101,15 @@ RUN_ERROR_CODES: tuple[str, ...] = (
     # Task 4036, the browser's own: the same 409 with `by_you` true. The run
     # already took THIS member's answer, so the words stay out of the composer.
     "answered_by_you",
+    # STU-J3b-2b: a 403 whose reason is `build_cap_exceeded` (the Studio build
+    # used its credits) or `run_ceiling_exceeded`. Each other 403 stays
+    # `permission`.
+    "credit_cap",
+    # Task 4731 (WB-45), the browser's own: a 409 whose body names
+    # `forwarded_thread`. The thread holds a message that was forwarded on
+    # WhatsApp, so the gateway refuses each web run in it, and the card
+    # offers no Retry. Each other 409 stays `run_in_progress`.
+    "forwarded_thread",
 )
 
 #: The longest raw text a RUN_ERROR keeps. It is shown inside the fold only.
@@ -185,11 +194,32 @@ def _status_of(exc: BaseException) -> int | None:
     return None
 
 
+#: The 403 reasons that name the credit cap (STU-J3b-2b).
+_CREDIT_CAP_REASONS = frozenset({"build_cap_exceeded", "run_ceiling_exceeded"})
+
+
+def _reason_of(exc: BaseException) -> str | None:
+    """The ``reason`` slug in the body of a 403, or None with no body.
+
+    Reads ``exc.body`` (the OpenAI SDK), then ``exc.detail`` (FastAPI). A
+    reason sits at the top, under ``detail`` or under ``error``.
+    """
+    for raw in (getattr(exc, "body", None), getattr(exc, "detail", None)):
+        if not isinstance(raw, dict):
+            continue
+        for node in (raw, raw.get("detail"), raw.get("error")):
+            if isinstance(node, dict) and isinstance(node.get("reason"), str):
+                return node["reason"]
+    return None
+
+
 def _code_of(exc: BaseException) -> str | None:
     """The code ONE exception names by itself, or None when it names none."""
     if isinstance(exc, asyncio.CancelledError):
         return "cancelled"
     status = _status_of(exc)
+    if status == 403 and _reason_of(exc) in _CREDIT_CAP_REASONS:
+        return "credit_cap"
     if status is not None:
         return classify_status(status)
     if "ContentFilter" in type(exc).__name__:

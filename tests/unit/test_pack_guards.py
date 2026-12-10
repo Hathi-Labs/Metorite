@@ -41,6 +41,7 @@ import pytest
 
 pytest.importorskip("agent_framework", reason="MAF not installed")
 
+
 from acb_skills import agent_tools as at
 from acb_skills import egress as eg
 from acb_skills import skill_families as sf
@@ -62,6 +63,19 @@ from tests.unit.test_no_egress_tool_audit import (  # noqa: F401 - a fixture
     _in_repo_agents,
     _run_tools,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_forward_in_the_thread(monkeypatch):
+    """Task 5514: each store write asks first whether the run's chat holds a
+    forwarded WhatsApp turn. These chats hold none.
+    ``test_forward_store_write_guard.py`` holds the forward rule itself."""
+    from gateway.routes.whatsapp_channel import bot_run
+
+    async def _none(_org, _thread):
+        return False
+
+    monkeypatch.setattr(bot_run, "forward_blocks_memory", _none)
 
 EA = "email-assistant"
 EA_DIR = "apps/agents/agent-email-assistant"
@@ -462,7 +476,7 @@ async def test_the_card_row_names_the_runs_agent_as_for_a_delegation(monkeypatch
     async def client() -> Any:
         return _Redis()
 
-    async def actor(_thread: str) -> str:
+    async def actor(_thread: str, *, organization_id) -> str:
         return MEMBER
 
     async def bump(*_a: Any) -> None:
@@ -1249,7 +1263,9 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
                                      "project_authorities",  # SF-2: find_similar_tasks
                                      "triage_verdict",  # SF-5b: the verdict read
                                      # AGA-11: the agents at work and the runs of one
-                                     "agents_list", "agent_recent_runs"}),
+                                     "agents_list", "agent_recent_runs",
+                                     # SW-121c: who answers for the member
+                                     "answer_stand_ins"}),
     "projects-cycles": frozenset({"cycle_detail", "list_cycles"}),  # WS-39 SP-5a
     # WS-AP AP-10a: both tools write, so a child holds none of them.
     "projects-waiting": frozenset(),

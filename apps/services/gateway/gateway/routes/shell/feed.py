@@ -1368,7 +1368,8 @@ def _names(titles: list[str]) -> str:
 _NOTE_WORDS = {"assigned": "gave you this task", "mention": "mentioned you on this task",
                "comment": "commented on this task", "nudge": "nudged you about this task",
                "agent_question": "asked you a question on this task",
-               "decision": "asked you to decide on this task"}
+               "decision": "asked you to decide on this task",
+               "agent_review": "asked you to review its work on this task"}
 
 
 def _note_clause(facts: dict[str, Any], tz: ZoneInfo, today: date) -> tuple[str, str]:
@@ -1399,6 +1400,11 @@ def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         when = _when(at, tz, today)
         return "proposed", f"Proposed by {facts.get('proposer') or 'an agent'}" + (
             f" {when}." if when else ".")
+    if kind == "timer_soon":
+        # STU-E9c-1: the row's `at` is the end of the timer, read by the DB clock.
+        if _instant(at) is None:
+            return "timer_soon", "Its timer ends soon."
+        return "timer_ends", f"Its timer ends {_when(at, tz, today)} at {_clock(at, tz)}."
     if kind == "needs_reply":
         if _instant(at) is None:
             return "waiting", "It waits for your reply."
@@ -1524,6 +1530,13 @@ def _ask_line(_facts: dict[str, Any]) -> str:
     return "A member asked an admin to connect this. Open the connect page."
 
 
+def _broken_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``connection_broken`` (WS-STU I10a-2b). The source gives
+    no feed signal today, so no card uses it. A fixed sentence: it names no
+    member and no app."""
+    return "An app needs this connection, and it stopped working. Open the connect page."
+
+
 def _idle_work_line(facts: dict[str, Any]) -> str:
     """The why line of ``idle_work`` (IDLE-6d). A code template over two
     counts: never a word that a box wrote."""
@@ -1565,8 +1578,15 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "provider_alert": ("provider_alert", lambda f, _tz, _today: _provider_line(f)),
     # WS-STU I8b-1b: a member asks an admin to connect a provider.
     "connection_ask": ("connection_ask", lambda f, _tz, _today: _ask_line(f)),
+    # WS-STU I10a-2b: an org connection that an app needs broke.
+    "connection_broken": ("connection_broken", lambda f, _tz, _today: _broken_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
+    # CRM-FORMS S8: a record that holds an open form task of the member. The
+    # source gives no feed signal today, so no card uses it. A fixed
+    # sentence: never a word that a visitor wrote.
+    "form_record": ("form_record",
+                    lambda _f, _tz, _today: "A person sent a web form. A task waits for you."),
 }
 
 

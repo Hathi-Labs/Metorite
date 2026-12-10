@@ -97,9 +97,12 @@ from typing import Any
 #     skips an org that is not listed, and reads the token in
 #     `_tenant_session(org)`. The org is the org of the workflow row.
 #   * The event door (`triggers.dispatch_event`) reads `current_tenant()` once.
-#     Only a member request that emits an event binds one. With no tenant, or
-#     with an org that is not listed, it starts nothing. It never reads the
-#     org from the payload, and it never loops over each org.
+#     Two callers bind one: a member request that emits an event, and the
+#     WhatsApp hand-over consumer (WB-46a, rule 5a of
+#     `routes/whatsapp/org_handover.py`). The consumer binds each org of
+#     `WHATSAPP_BOTS_ORGS` from the org list, never from the message. With no
+#     tenant, or with an org that is not listed, the door starts nothing. It
+#     never reads the org from the payload, and it never loops over each org.
 #   * The manual door (`runs.run_workflow`) reads the row in the member's
 #     tenant and passes the org of that row. A person pressed Run, so it
 #     needs no list. A long wait refuses when the org is not listed, because
@@ -431,10 +434,11 @@ async def _workflow_organization(db: Any, workflow_id: str) -> str:
 
     ⚠️ **This is the old path (H-328).** A run that carries an organization
     never comes here. Under FORCE RLS an unbound session cannot read this join.
-    A fresh connection reads zero rows, so this function raises. A used
-    connection holds an empty ``app.tenant_id``, so the policy cast raises
-    ``DBAPIError`` (``invalid input syntax for type uuid: ""``). Either way,
-    that run fails its sweep or notify node. H4 slice 6c deletes this function
+    It reads zero rows, so this function raises. Before migration 597 (task
+    4420) a used connection, which holds an empty ``app.tenant_id``, raised
+    ``DBAPIError`` in the policy cast (``invalid input syntax for type uuid:
+    ""``). Now the policy reads that as no tenant too. Either way, that run
+    fails its sweep or notify node. H4 slice 6c deletes this function
     with its last caller.
 
     The owner goes through ``app_user``, as
@@ -686,6 +690,9 @@ def _studio_writer(
             )
         finally:
             release_tenant(token)
+        if result.get("code") == park.RECORD_GONE:
+            # WFC-4a-2b-2: the record went after the park. Plain words.
+            raise NodeExecutionError(_RECORD_GONE_ERROR)
         if not result.get("ok"):
             raise NodeExecutionError(
                 f"the Studio write did not run ({result.get('code') or result.get('outcome')})"
@@ -801,9 +808,10 @@ async def _run_session(organization_id: str | None) -> Any:
     The one exception is the read at the approval door (:func:`resume_run`).
 
     A run with no organization keeps the unbound ``_get_db()`` (the H4 note at
-    the top of this module). Under FORCE RLS that read finds no row on a fresh
-    connection, and raises ``DBAPIError`` on a used one (``invalid input syntax
-    for type uuid: ""``). That write fails on both. Since H-328 part (c), each
+    the top of this module). Under FORCE RLS that read finds no row, on a fresh
+    connection and, since migration 597 (task 4420), on a used one too. Before
+    597 a used one raised ``DBAPIError`` (``invalid input syntax for type uuid:
+    ""``). That write fails on both. Since H-328 part (c), each
     door passes an org, so no door reaches this path.
     """
     if organization_id:
@@ -879,6 +887,26 @@ def _member_blind_write_nodes(serialized: dict[str, Any]) -> list[str]:
     ]
 
 
+#: The node types that call a model (WB-46a, ``whatsapp_bots.md`` §14.3 WB-46
+#: decision 7). A run that an outside contact starts has no member, so
+#: ``_workflow_billing_member`` would bill the owner of the workflow.
+_MODEL_NODE_TYPES = frozenset({"agent"})
+
+
+def _model_nodes(serialized: dict[str, Any]) -> list[str]:
+    """Ids of the nodes in *serialized* that call a model. Pure.
+
+    The event door refuses such a version for the source ``whatsapp``
+    (``triggers.dispatch_event``), so a contact outside the org starts no
+    model call on the credits of the workflow owner. A step that needs a
+    model waits for the ``run_as`` of WB-2."""
+    return [
+        str(block.get("id"))
+        for block in serialized.get("blocks") or []
+        if str(block.get("type") or "") in _MODEL_NODE_TYPES
+    ]
+
+
 def _require_org(organization_id: str | None) -> str:
     """The explicit org of an F13 entry point, or :class:`TenantUnbound`.
 
@@ -911,6 +939,41 @@ async def load_version_serialized(
     return parse_jsonb(row.serialized, None) if row is not None else None
 
 
+def _change_link(link_record: str | None, change_id: Any) -> int | None:
+    """The history row of the write that caused a run (D22c-1 fix round 3),
+    or None. It raises ``ValueError`` for a change with no record link, or for
+    a value that is not a positive int (a bool is refused). Pure."""
+    if change_id is None:
+        return None
+    if link_record is None:
+        raise ValueError("a run names a change only with its record")
+    if type(change_id) is not int or change_id <= 0:
+        raise ValueError("the change of a run must be a positive whole number")
+    return change_id
+
+
+def _record_link(package_id: str | None, record_id: str | None) -> tuple[str | None, str | None]:
+    """The link of a run to a Studio record (STU-D22c-1): both ids in their
+    lower-case UUID form, or ``(None, None)``. It raises ``ValueError`` for
+    one id with no other, or for a value that is not a UUID. Pure."""
+    if package_id is None and record_id is None:
+        return None, None
+    if package_id is None or record_id is None:
+        raise ValueError("a run links to a record by its package and its record, or by neither")
+    out: list[str] = []
+    for value in (package_id, record_id):
+        if not isinstance(value, str):
+            raise ValueError("the link of a run must be two UUIDs")
+        try:
+            canon = str(uuid.UUID(value))
+        except ValueError:
+            raise ValueError("the link of a run must be two UUIDs") from None
+        if canon != value.lower():
+            raise ValueError("the link of a run must be two UUIDs")
+        out.append(canon)
+    return out[0], out[1]
+
+
 async def start_run(
     *,
     workflow_id: str,
@@ -924,6 +987,9 @@ async def start_run(
     organization_id: str | None = None,
     delivery_key: str | None = None,
     test_run: bool = False,
+    package_id: str | None = None,
+    record_id: str | None = None,
+    change_id: int | None = None,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -934,20 +1000,37 @@ async def start_run(
     timer scan (``scheduler.scan_due_timers``, STU-E9a) and the hook door
     (``hooks.workflow_hook``) pass the org of the workflow row, for a listed
     org only. The event door (``triggers.dispatch_event``) passes
-    the bound tenant of the emitter, for a listed org only. The manual door
+    the bound tenant of the emitter, for a listed org only. The emitter is a
+    member request, or the WhatsApp hand-over consumer, which binds the org
+    from its org list (WB-46a). The manual door
     (``runs.run_workflow``) passes the org of the row that the member read.
     Each caller refuses a node of :func:`_member_blind_write_nodes` first.
 
-    *delivery_key* is the delivery id of a webhook (H-328 part (c)), or the
-    breach of a timer (STU-E9a). A second start with the same key for the same
+    *delivery_key* is the delivery id of a webhook (H-328 part (c)), the
+    breach of a timer (STU-E9a), or ``wa_event:<ledger row id>`` of a
+    WhatsApp message (WB-46a, through ``triggers.dispatch_event``). A second start with the same key for the same
     workflow writes no row and starts no task. It raises
     :class:`DuplicateDelivery` with the id of the first run.
     ``None`` means no key, so the run is never a duplicate.
 
     *test_run* is True only for a Test of the draft (``runs.run_workflow``).
     A disable never stops that run (STU-J3c-1).
+
+    *package_id* and *record_id* link the run to the Studio record that
+    started it (STU-D22c-1, migration 625). Server code passes both or
+    neither, never a value of request input. Only two callers pass them:
+    ``scheduler.scan_due_timers`` (from its own read) and
+    ``triggers.dispatch_event`` (from the ContextVar of ``studio/preview.py``).
+    ``tests/unit/test_workflow_runs_record_link.py`` names them. A bad link
+    raises ``ValueError`` before the INSERT.
+
+    *change_id* is the history row of the write that caused the run (fix
+    round 3), from the same two callers: the door's write, or the last row
+    that the timer scan read. It needs the record link.
     """
     global _ACTIVE_TOTAL
+    link_package, link_record = _record_link(package_id, record_id)
+    link_change = _change_link(link_record, change_id)
     if _ACTIVE_TOTAL >= MAX_CONCURRENT_RUNS:
         raise RunRejected("the platform run concurrency limit is reached — retry shortly")
     if _ACTIVE_BY_WORKFLOW.get(workflow_id, 0) >= MAX_CONCURRENT_RUNS_PER_WORKFLOW:
@@ -959,9 +1042,12 @@ async def start_run(
             text(
                 """INSERT INTO workflow_runs
                    (id, workflow_id, workflow_name, version, trigger_kind,
-                    trigger_payload, status, started_by, delivery_key)
+                    trigger_payload, status, started_by, delivery_key,
+                    package_id, record_id, change_id)
                    VALUES (:id, :wid, :name, :v, :tk,
-                           :tp ::jsonb, 'running', :by, :dk)
+                           :tp ::jsonb, 'running', :by, :dk,
+                           CAST(:pkg AS uuid), CAST(:rec AS uuid),
+                           CAST(:chg AS bigint))
                    ON CONFLICT DO NOTHING
                    RETURNING id"""
             ),
@@ -974,6 +1060,9 @@ async def start_run(
                 "tp": json.dumps(trigger_payload, default=str),
                 "by": started_by,
                 "dk": delivery_key,
+                "pkg": link_package,
+                "rec": link_record,
+                "chg": link_change,
             },
         )
         # Only a set key can conflict: the partial unique index of migration
@@ -1652,11 +1741,42 @@ _WRITE_UNRESOLVED_ERROR = (
     "The approval step clears a Studio write that its owner cannot run: the app, "
     "the action or the owner's access is missing. Nothing was written."
 )
+#: WFC-4a-2b-2. The error of a run whose update names a record that is gone,
+#: at the park or at the write.
+_RECORD_GONE_ERROR = (
+    "The record that this step changes is gone. Nothing was written (record_gone)."
+)
+#: WFC-4a-2b-2 fix round. The errors of a run whose node the plan refuses.
+#: The keys are ``invoke.WORKFLOW_NO_DELETE`` and ``invoke.WORKFLOW_VERB_MISMATCH``.
+_DELETE_REFUSED_ERROR = (
+    "This step deletes a record, and a workflow cannot delete. Nothing was written "
+    "(workflow_delete_refused)."
+)
+_VERB_MISMATCH_ERROR = (
+    "This step's action and its record do not match. Nothing was written "
+    "(write_verb_mismatch)."
+)
 
 
-async def _fail_unresolved_write(run_id: str, organization_id: str) -> None:
+def _gate_fail_words(reason: str) -> str | None:
+    """The error of a park refusal that fails the run with no card, or None
+    for a refusal that takes the broker door (fix round 2, WFC-4a-2b-2)."""
+    from gateway.routes.studio.invoke import WORKFLOW_NO_DELETE, WORKFLOW_VERB_MISMATCH
+
+    return {
+        park.WRITE_UNRESOLVED: _WRITE_UNRESOLVED_ERROR,
+        park.RECORD_GONE: _RECORD_GONE_ERROR,
+        WORKFLOW_NO_DELETE: _DELETE_REFUSED_ERROR,
+        WORKFLOW_VERB_MISMATCH: _VERB_MISMATCH_ERROR,
+    }.get(reason)
+
+
+async def _fail_unresolved_write(
+    run_id: str, organization_id: str, error: str = _WRITE_UNRESOLVED_ERROR,
+) -> None:
     """End a paused run as ``failed`` before any pause row or card exists
-    (fix round 2). The guard on ``paused`` changes no other state."""
+    (fix round 2). The guard on ``paused`` changes no other state. *error*
+    comes from :func:`_gate_fail_words`."""
     try:
         async with _run_session(organization_id) as db:
             await db.execute(
@@ -1664,7 +1784,7 @@ async def _fail_unresolved_write(run_id: str, organization_id: str) -> None:
                     "UPDATE workflow_runs SET status = 'failed', error = :error, "
                     "finished_at = now() WHERE id = :id AND status = 'paused'"
                 ),
-                {"id": run_id, "error": _WRITE_UNRESOLVED_ERROR},
+                {"id": run_id, "error": error},
             )
     except Exception as exc:  # pragma: no cover - best effort persistence
         _log.warning("workflows.unresolved_fail_failed", run_id=run_id, error=str(exc)[:160])
@@ -1794,11 +1914,14 @@ async def _park_with_decision(
             run_id=run_id,
             reason=str(getattr(exc, "reason", "") or type(exc).__name__)[:80],
         )
-        if getattr(exc, "reason", "") == park.WRITE_UNRESOLVED:
+        words = _gate_fail_words(str(getattr(exc, "reason", "") or ""))
+        if words is not None:
             # STU-B2c-2d fix round 2: the gate clears a Studio write that the
             # owner cannot run. A broker card could only end in a failed
-            # write, so the run fails here and files no card.
-            await _fail_unresolved_write(run_id, organization_id)
+            # write, so the run fails here and files no card. WFC-4a-2b-2: a
+            # gone record, a delete and a verb mismatch take the same branch,
+            # each with its own words.
+            await _fail_unresolved_write(run_id, organization_id, words)
             return True
         return False
     _log.info("workflows.parked", run_id=run_id, decision_id=parked["decision_id"])
@@ -2107,6 +2230,15 @@ async def run_published_workflow(
             }
         row = rows[0]
         serialized = await load_version_serialized(db, str(row.id), int(row.latest_version))
+        # WS-STU I10b: the facts of the pause, in this same session. The late
+        # import: publish imports this module.
+        from gateway.routes.workflows import publish
+
+        facts = (
+            await publish.pause_facts(db, org, str(row.id), int(row.latest_version))
+            if serialized is not None
+            else None
+        )
     if serialized is None:
         return {"error": f"published version missing for workflow '{row.name}'"}
     if _member_blind_write_nodes(serialized):
@@ -2127,6 +2259,13 @@ async def run_published_workflow(
             f"run ({', '.join(long_waits)}). An agent cannot start it yet, "
             "because nothing can resume that pause for this organization."
         }
+    # WS-STU I10b: the check runs with no session open.
+    try:
+        paused = await publish.trigger_pause(org, facts)
+    except publish.PauseUnchecked:
+        return {"error": publish.PAUSE_CHECK_UNAVAILABLE}
+    if paused is not None:
+        return {"error": paused + publish.NOTHING_RAN}
     try:
         run_id = await start_run(
             workflow_id=str(row.id),

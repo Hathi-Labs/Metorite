@@ -45,7 +45,7 @@ Run::
   ``test_remove_task_link_removes_affects_and_relates_to``.
 * N11. ``G/tasks.py``: ``create_link`` loads no target for ``affects``.
   ``test_a_hidden_target_of_an_affects_link_reads_as_a_task_that_does_not_exist``.
-* N12. ``G/relations.py``: ``get_relations`` drops the ``_held_run_sql`` arm of
+* N12. ``G/relations.py``: ``get_relations`` drops the ``held_run_sql`` arm of
   the mark. ``test_the_context_read_of_another_agent_marks_nothing``.
 * N13. ``E/tools.py``: ``_affects_notes`` returns no failed mark on a 4xx.
   ``test_a_failed_read_is_loud_and_never_reads_as_no_notes`` and

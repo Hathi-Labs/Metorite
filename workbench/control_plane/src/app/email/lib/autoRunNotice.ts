@@ -10,7 +10,9 @@
  *
  * Who sees it: Gmail only (a missing row is ON for Outlook and IMAP), and only
  * with `auto_run_chosen === false`. A member who stored OFF sees nothing. The
- * read makes no write. Fence: `autoRunNotice.test.ts`.
+ * read makes no write. Task 5636: a server answer of `auto_run: true` (the
+ * org is in `EMAIL_DEFAULT_RULES_ORGS`) hides it too. Fence:
+ * `autoRunNotice.test.ts`.
  */
 import { setAutoRun, type RulesStepApi } from "./onboarding";
 import { onRulesChanged } from "./rulesChanged";
@@ -93,6 +95,10 @@ export async function loadAutoRunNotice(
     // Only an explicit "no stored choice". A stored OFF reads true, and an
     // older server that sends nothing reads as stored.
     if (settings.auto_run_chosen !== false) return null;
+    // Task 5636: where EMAIL_DEFAULT_RULES_ORGS lists the org, the server
+    // reads a missing Gmail row as ON. The rules sort new mail then, so the
+    // notice has nothing to say.
+    if (settings.auto_run === true) return null;
     const enabled = (await api.listRules(account.id)).filter((r) => r.enabled).length;
     return enabled >= 1 ? enabled : null;
   } catch {

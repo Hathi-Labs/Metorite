@@ -126,7 +126,7 @@ def test_org_b_cannot_stop_a_live_run_of_org_a(graph_as_app, fake_redis, cancel_
         await asyncio.sleep(0)
         state = (
             task.done(),
-            await stream_relay.is_active(tid),
+            await stream_relay.is_active(tid, organization_id=a),
             await fake_redis.hget(instance_runs_key(INSTANCE_ID), tid),
             record_before,
         )
@@ -143,6 +143,43 @@ def test_org_b_cannot_stop_a_live_run_of_org_a(graph_as_app, fake_redis, cancel_
     _no_row(graph_as_app, tid)
 
 
+def test_org_b_stop_leaves_the_holder_of_org_a(graph_as_app, fake_redis):  # noqa: F811
+    """MT-1e slice 2b-2b (task 4923), row B3, with NO forced verdict. After
+    the cutover org B reads none of A's run keys. A Stop of org B, at the
+    route and at ``cancel_run`` itself, is refused by the holder of design
+    G: it returns False, writes no Stop mark, and leaves A's holder, A's
+    flag and A's task. Red when the holder stops deciding, because the Stop
+    then reaches ``mark_inactive``, which deletes A's holder."""
+    from gateway.routes.agent import cancel_agent_run
+    from orchestrator.run_liveness import INSTANCE_ID, run_owner_key
+
+    a, b = graph_as_app.org_a, graph_as_app.org_b
+    tid = _tid()
+
+    async def _go():
+        task = await _start_run(tid, a)
+        with contextlib.suppress(HTTPException):
+            await cancel_agent_run(tid, user=_user(_CAROL, b))
+        direct = await stream_relay.cancel_run(tid, organization_id=b)
+        await asyncio.sleep(0)
+        state = (
+            direct, task.done(),
+            await fake_redis.get(run_owner_key(tid)),
+            await stream_relay.is_active(tid, organization_id=a),
+            [k for k in fake_redis.store if "steer-stopped" in k],
+        )
+        task.cancel()
+        return state
+
+    direct, done, holder, active, marks = asyncio.run(_go())
+    assert direct is False, "a Stop of org B stopped the run of org A"
+    assert done is False
+    assert holder == INSTANCE_ID, "a Stop of org B removed the holder of org A"
+    assert active is True
+    assert marks == [], "a refused Stop wrote a Stop mark"
+    _no_row(graph_as_app, tid)
+
+
 def test_a_member_of_the_runs_org_still_stops_it(graph_as_app, fake_redis, cancel_calls):  # noqa: F811
     from gateway.routes.agent import cancel_agent_run
 
@@ -152,7 +189,7 @@ def test_a_member_of_the_runs_org_still_stops_it(graph_as_app, fake_redis, cance
     async def _go():
         task = await _start_run(tid, a)
         answer = await cancel_agent_run(tid, user=_user(_BOB, a))
-        return answer, task.done(), await stream_relay.is_active(tid)
+        return answer, task.done(), await stream_relay.is_active(tid, organization_id=a)
 
     answer, done, active = asyncio.run(_go())
     assert answer == {"ok": True, "cancelled": True, "threadId": tid}
@@ -235,7 +272,8 @@ def test_org_b_cannot_supersede_on_a_live_run_of_org_a(graph_as_app, fake_redis,
     async def _go():
         task = await _start_run(tid, a)
         if actor_key == "expired":
-            await fake_redis.delete(stream_relay._run_actor_key(tid))
+            # MT-1e slice 2b-2b: the actor key of the run's org.
+            await fake_redis.delete(f"cc:{a}:runactor:{tid}")
         try:
             outcome: object = await supersede_message(
                 tid, SupersedeRequest(superseded_id="u-1"), user=_user(_CAROL, b),
@@ -259,11 +297,13 @@ def test_org_b_cannot_supersede_on_a_live_run_of_org_a(graph_as_app, fake_redis,
 # Task 4838: the reconnect route is a READ door on the same thread
 # ---------------------------------------------------------------------------
 #
-# ``GET /agent/run/{thread_id}/reconnect`` replays the relay stream
-# ``cc:stream:<thread>``. That key carries no tenant, and it lives
-# ``STREAM_TTL_SECONDS`` after the run ends, when no run record and no
-# live-run entry is left. Before task 4838, a member of org B who knew the
+# ``GET /agent/run/{thread_id}/reconnect`` replays the relay stream. Before
+# MT-1e slice 2b-2b, ``cc:stream:<thread>`` carried no tenant, and it lived
+# ``STREAM_TTL_SECONDS`` after the run ended, when no run record and no
+# live-run entry was left. Before task 4838, a member of org B who knew the
 # thread id read org A's transcript, during the run and for an hour after it.
+# Since slice 2b-2b (task 4923) the stream is ``cc:<org>:stream:<thread>``:
+# org B reads its own stream, and a live run of org A answers 404.
 
 _SECRET = "the-plan-of-org-a"
 
@@ -288,7 +328,7 @@ async def _start_run_that_ends(tid: str, org: str) -> tuple[asyncio.Task, asynci
     )
     # Let the drain task push the two events.
     for _ in range(50):
-        if len(await stream_relay.replay_events(tid, since_id="0-0")) >= 2:
+        if len(await stream_relay.replay_events(tid, since_id="0-0", organization_id=org)) >= 2:
             break
         await asyncio.sleep(0.01)
     return task, done
@@ -356,7 +396,10 @@ def test_org_b_cannot_read_a_live_run_of_org_a(graph_as_app, fake_redis):  # noq
 
 def test_org_b_cannot_read_a_run_of_org_a_after_it_ends(graph_as_app, fake_redis):  # noqa: F811
     """🔴 The defect, after the run. The run record and the live-run entry
-    are gone, and the stream stays for an hour: 404, and no event."""
+    are gone, and A's stream stays for an hour. Since slice 2b-2b (task 4923)
+    org B reads its OWN stream of the thread, which no run of B wrote. So
+    the read check answers ``idle``, and the route sends the end frame only:
+    no event of A (rows B4 and B5). Red when the read reaches A's stream."""
     from orchestrator.run_liveness import INSTANCE_ID, instance_runs_key
 
     a, b = graph_as_app.org_a, graph_as_app.org_b
@@ -366,16 +409,17 @@ def test_org_b_cannot_read_a_run_of_org_a_after_it_ends(graph_as_app, fake_redis
         task, done = await _start_run_that_ends(tid, a)
         await _end(task, done)
         gone = (
-            not await stream_relay.is_active(tid),
+            not await stream_relay.is_active(tid, organization_id=a),
             await fake_redis.hget(instance_runs_key(INSTANCE_ID), tid) is None,
-            await stream_relay.stream_exists(tid),
+            await stream_relay.stream_exists(tid, organization_id=a),
         )
         return gone, await _reconnect(tid, _user(_CAROL, b))
 
     (idle, no_record, stream_left), (status, lines) = asyncio.run(_go())
     assert (idle, no_record, stream_left) == (True, True, True)
     assert not _leaks(lines), f"org B read org A's ended run: {status} {lines}"
-    assert (status, lines) == (404, ["Session not found"]), (status, lines)
+    assert status == 200, (status, lines)
+    assert len(lines) == 1 and '"RUN_FINISHED"' in lines[0], lines
     _no_row(graph_as_app, tid)
 
 
@@ -408,20 +452,34 @@ def test_a_thread_with_no_stream_reconnects_as_before(graph_as_app, fake_redis):
         assert '"withheld"' not in lines[0], lines
 
 
-def test_a_stream_with_no_org_mark_fails_closed(graph_as_app, fake_redis):  # noqa: F811
-    """A stream of a run that ended before the deploy has no org mark. On a
-    thread with no row, it answers 404 to a member of every org."""
+def test_a_stream_with_no_org_mark_is_read_by_its_own_org_only(graph_as_app, fake_redis):  # noqa: F811
+    """MT-1e slice 2b-2b (task 4923): the read check reads no org mark. A
+    stream of org A with no mark is read by org A (its own key), and org B
+    reads nothing. A stream of the raw shape from before the cutover is read
+    by no org (no dual read). Red when the mark read comes back, or when a
+    reader falls back to the raw key."""
+    import json as _json
+
     a, b = graph_as_app.org_a, graph_as_app.org_b
-    tid = _tid()
+    tid, old = _tid(), _tid()
 
     async def _go():
-        await stream_relay.push_event(tid, {"type": "RUN_STARTED", "runId": "old"})
-        await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "delta": _SECRET})
-        return [await _reconnect(tid, _user(u, o)) for u, o in ((_BOB, a), (_CAROL, b))]
+        await stream_relay.push_event(tid, {"type": "RUN_STARTED", "runId": "old"}, organization_id=a)
+        await stream_relay.push_event(tid, {"type": "TEXT_MESSAGE_CONTENT", "delta": _SECRET}, organization_id=a)
+        await fake_redis.xadd(f"cc:stream:{old}", {"event": _json.dumps(
+            {"type": "TEXT_MESSAGE_CONTENT", "delta": _SECRET})})
+        return (
+            await _reconnect(tid, _user(_BOB, a)),
+            await _reconnect(tid, _user(_CAROL, b)),
+            [await _reconnect(old, _user(u, o)) for u, o in ((_BOB, a), (_CAROL, b))],
+        )
 
-    for status, lines in asyncio.run(_go()):
-        assert not _leaks(lines), (status, lines)
-        assert (status, lines) == (404, ["Session not found"]), (status, lines)
+    (s_a, own), (s_b, other), olds = asyncio.run(_go())
+    assert s_a == 200 and _leaks(own), (s_a, own)
+    assert s_b == 200 and not _leaks(other), (s_b, other)
+    assert len(other) == 1 and '"RUN_FINISHED"' in other[0], other
+    for status, lines in olds:
+        assert status == 200 and not _leaks(lines), (status, lines)
 
 
 # ---------------------------------------------------------------------------
@@ -476,7 +534,7 @@ async def _start_run_of(tid: str, org: str, secret: str, *, actor=_ALICE):
         organization_id=org, record={"runId": f"run-{org[:4]}-{tid}"},
     )
     for _ in range(50):
-        evs = await stream_relay.replay_events(tid, since_id="0-0")
+        evs = await stream_relay.replay_events(tid, since_id="0-0", organization_id=org)
         if any(secret in str(e) for e in evs):
             break
         await asyncio.sleep(0.01)
@@ -506,9 +564,9 @@ def test_a_reconnect_that_passed_on_idle_reads_no_later_run(graph_as_app, fake_r
 
 
 def test_an_own_reconnect_stops_when_another_run_resets_the_stream(graph_as_app, fake_redis):  # noqa: F811
-    """Org A's run ends, and its mark covers the stream. Bob (org A) opens a
-    reconnect: own. Then a run of org B resets the stream of the thread.
-    Bob's open reconnect sends no event of org B."""
+    """Org A's run ends. Bob (org A) opens a reconnect: own. Then a run of
+    org B starts on the thread. Since slice 2b-2b it writes its own stream,
+    ``cc:<B>:stream``, so Bob's open reconnect sends no event of org B."""
     a, b = graph_as_app.org_a, graph_as_app.org_b
     tid = _tid()
 
@@ -529,10 +587,28 @@ def test_an_own_reconnect_stops_when_another_run_resets_the_stream(graph_as_app,
     assert lines and '"RUN_FINISHED"' in lines[-1], lines
 
 
-def test_an_own_live_tail_stops_when_another_run_resets_the_stream(graph_as_app, fake_redis):  # noqa: F811
+def test_an_own_live_tail_stops_when_another_run_resets_the_stream(
+    graph_as_app, fake_redis, monkeypatch,  # noqa: F811
+):
     """Bob (org A) follows Alice's live run. A run of org B with no actor
-    resets the stream (``start_detached`` fails open for no actor). Bob's
-    reconnect stops at the reset, and sends no event of org B."""
+    starts on the thread (``start_detached`` fails open for no actor). Bob's
+    reconnect sends no event of org B. Since MT-1e slice 2b-2b (task 4923)
+    B's run writes ``cc:<B>:stream``, so its reset never touches A's stream,
+    and Bob's tail reads A's stream only.
+
+    Design G (task 4922, answer 70025e60) refuses that start in one process
+    (``test_run_org_guard_design_g.py``). A start in a second process can
+    still pass in the gap between its holder read and its holder write. The
+    test turns the design G check off to stand for that start, so the read
+    door is still fenced."""
+
+    async def _second_process_in_the_gap(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(
+        stream_relay, "_refuse_start_over_another_org", _second_process_in_the_gap,
+        raising=False,
+    )
     a, b = graph_as_app.org_a, graph_as_app.org_b
     tid = _tid()
 
@@ -553,4 +629,3 @@ def test_an_own_live_tail_stops_when_another_run_resets_the_stream(graph_as_app,
     lines, _a_done = asyncio.run(_go())
     assert _leaks(lines), f"Bob did not read his own run first: {lines}"
     assert not any(_SECRET_B in ln for ln in lines), f"org A read org B's run: {lines}"
-    assert '"RUN_FINISHED"' in lines[-1], lines

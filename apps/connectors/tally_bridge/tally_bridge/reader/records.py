@@ -25,6 +25,9 @@ class Ledger:
     # in the request) sent it empty for 3,390 of 4,012 ledgers, so an empty
     # text is "not given", never a proven zero (TLR-6).
     closing_given: bool = True
+    # False when Tally sent OPENINGBALANCE empty, or an old copy file holds no
+    # opening. The copy then gives no closing for the ledger (TLY-4b).
+    opening_given: bool = True
 
 
 def _text(el: ET.Element, tag: str) -> str:
@@ -64,6 +67,62 @@ def _objects(root: ET.Element, tag: str) -> list[ET.Element]:
     return [el for el in root.iter(tag) if id(el) not in counts]
 
 
+@dataclass(frozen=True)
+class Company:
+    name: str
+    books_from: date | None
+
+
+def companies(root: ET.Element) -> list[Company]:
+    """The open companies with BOOKSFROM, from ``BridgeCompanies`` (R02).
+
+    Recorded R02 (2026-12-02): ``<BOOKSFROM TYPE="Date">20260401</BOOKSFROM>``.
+    The ``CMPINFO`` count ``<COMPANY>61</COMPANY>`` is not a company.
+    """
+    counts = {id(el) for info in root.iter("CMPINFO") for el in info.iter()}
+    out = []
+    for el in root.iter("COMPANY"):
+        if id(el) in counts:
+            continue
+        name = _name(el)
+        if not name:
+            continue
+        try:
+            start = from_tally_date(_text(el, "BOOKSFROM"))
+        except ValueError:
+            start = None
+        out.append(Company(name, start))
+    return out
+
+
+def voucher_types(root: ET.Element) -> dict[str, str]:
+    """``{voucher type name: parent name}``, from ``BridgeVoucherTypes``."""
+    out: dict[str, str] = {}
+    for el in _objects(root, "VOUCHERTYPE"):
+        name = _name(el)
+        if name:
+            out[name] = _text(el, "PARENT")
+    return out
+
+
+def types_under(types: dict[str, str], asked: str) -> set[str]:
+    """The casefolded names of *asked* and of every type under it, at any
+    depth. A loop in the parents ends the walk."""
+    want = asked.casefold()
+    parents = {k.casefold(): v.casefold() for k, v in types.items()}
+    found = {want}
+    for name in parents:
+        seen: set[str] = set()
+        at = name
+        while at and at not in seen:
+            if at == want:
+                found.add(name)
+                break
+            seen.add(at)
+            at = parents.get(at, "")
+    return found
+
+
 def company_names(root: ET.Element) -> list[str]:
     """The open companies, from the answer to ``BridgeCompanies`` (R02)."""
     names = [_name(el) for el in _objects(root, "COMPANY")]
@@ -83,7 +142,16 @@ def ledgers(root: ET.Element) -> list[Ledger]:
         except ValueError as exc:
             raise TallyAnswerError(f"A balance of ledger {name!r} is not an amount.") from exc
         given = bool(_text(el, "CLOSINGBALANCE"))
-        out.append(Ledger(name, _text(el, "PARENT"), opening, closing, given))
+        out.append(
+            Ledger(
+                name,
+                _text(el, "PARENT"),
+                opening,
+                closing,
+                given,
+                bool(_text(el, "OPENINGBALANCE")),
+            )
+        )
     return out
 
 
@@ -332,6 +400,9 @@ class Voucher:
     # the vouchers whose AlterID is above the last one it holds. 0 when the
     # answer does not carry it.
     alter_id: int = 0
+    # A cancelled or an optional voucher moves no balance in TallyPrime (TLY-4b).
+    cancelled: bool = False
+    optional: bool = False
 
     @property
     def amount(self) -> Amount:
@@ -349,6 +420,16 @@ def _voucher(el: ET.Element) -> Voucher:
         Entry(_deep_text(e, "LEDGERNAME"), _parse(_deep_text(e, "AMOUNT"), "AMOUNT"))
         for tag in ("ALLLEDGERENTRIES.LIST", "LEDGERENTRIES.LIST")
         for e in el.findall(tag)
+    ]
+    # An item invoice keeps its sales or purchase ledger rows inside the
+    # inventory rows (ACCOUNTINGALLOCATIONS.LIST). Without them the voucher
+    # does not sum to zero (TLY-4b).
+    entries += [
+        Entry(name, _parse(_deep_text(a, "AMOUNT"), "AMOUNT"))
+        for tag in ("ALLINVENTORYENTRIES.LIST", "INVENTORYENTRIES.LIST")
+        for inv in el.findall(tag)
+        for a in inv.findall("ACCOUNTINGALLOCATIONS.LIST")
+        if (name := _deep_text(a, "LEDGERNAME"))
     ]
     stock = [
         StockEntry(
@@ -370,6 +451,8 @@ def _voucher(el: ET.Element) -> Voucher:
         entries,
         stock,
         _alter_id(_deep_text(el, "ALTERID")),
+        _deep_text(el, "ISCANCELLED").lower() == "yes",
+        _deep_text(el, "ISOPTIONAL").lower() == "yes",
     )
 
 

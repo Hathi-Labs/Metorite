@@ -237,7 +237,7 @@ def test_the_tools_list_stays_small():
 # --- TLR-6: the ledger list -------------------------------------------------------------
 
 
-def test_find_ledgers_asks_with_the_period_and_reads_the_list_once():
+def test_find_ledgers_reads_the_names_once_and_each_balance_alone():
     reader = FakeReader()
     server = build_read_server(reader, ONE)
     for query in ("alpha", "cash", "beta"):
@@ -247,15 +247,35 @@ def test_find_ledgers_asks_with_the_period_and_reads_the_list_once():
             )
         ).root
         assert result.isError is not True
-    # R03 sent 1.79 MB on each call. Now one read serves the calls that follow.
-    assert len(reader.sent) == 1
-    req = SafeET.fromstring(reader.sent[0])
-    assert req.findtext("HEADER/ID") == "BridgeLedgersToDate"
-    sv = req.find("BODY/DESC/STATICVARIABLES")
+    reqs = [SafeET.fromstring(x) for x in reader.sent]
+    ids = [r.findtext("HEADER/ID") for r in reqs]
+    # R03 sent 1.79 MB on each call, and R03b hung a real Tally (run 5). The
+    # names-only list is read once, and serves the calls that follow (TLR-11).
+    assert ids[0] == "BridgeLedgerNames" and ids.count("BridgeLedgerNames") == 1
+    assert "BridgeLedgersToDate" not in ids
+    names = reqs[0]
+    assert names.findtext(".//COLLECTION/FETCH") == "Name, Parent, OpeningBalance"
+    assert names.find("BODY/DESC/STATICVARIABLES/SVFROMDATE") is None
+    # Each balance is one ledger by its exact name, on the period of this year.
+    one = [r for r in reqs if r.findtext("HEADER/ID") == "BridgeOneLedger"]
+    assert one and set(ids) == {"BridgeLedgerNames", "BridgeOneLedger"}
+    sv = one[0].find("BODY/DESC/STATICVARIABLES")
     today = date.today()
     start = date(today.year if today.month >= 4 else today.year - 1, 4, 1)
     assert sv.findtext("SVFROMDATE") == start.strftime("%Y%m%d")
     assert sv.findtext("SVTODATE") == today.strftime("%Y%m%d")
+
+
+def test_find_ledgers_asks_at_most_balance_lookups_balances():
+    from tally_bridge.tools.server import BALANCE_LOOKUPS
+
+    reader = FakeReader()
+    body = _ok(_call(reader, ONE, "find_ledgers", {"query": "", "limit": 50}))
+    asked = [SafeET.fromstring(x).findtext("HEADER/ID") for x in reader.sent]
+    assert asked.count("BridgeOneLedger") == min(BALANCE_LOOKUPS, body["row_count"])
+    if body["row_count"] > BALANCE_LOOKUPS:
+        assert body["balances_for_first"] == BALANCE_LOOKUPS
+        assert all(r["closing"] is None for r in body["ledgers"][BALANCE_LOOKUPS:])
 
 
 def test_an_empty_closing_balance_is_not_given_not_zero():

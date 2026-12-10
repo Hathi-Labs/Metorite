@@ -27,13 +27,13 @@ Three properties carry this slice, and each has failed in this repo before:
    ``{"GET", "POST", "PATCH"}`` — and the check survived the widening, which is
    the part worth testing. Task 3994 (owner answer 47891971, "Allow DELETE and
    PUT on listed paths only") lets a ``DELETE`` or a ``PUT`` through on the
-   sixteen entries of ``_LISTED_WRITES`` only: three of task 3994, four of
+   seventeen entries of ``_LISTED_WRITES`` only: three of task 3994, four of
    the Field studio and the lead conversion map of task 3952, three of P-3e
    (task 3955), the delete of a business rule and of a saved view of P-3f
    (task 3956), the delete of a record and of a deal contact link of P-3g
    (task 3957), the hold of one module of the Zoho sync of P-3h (task
-   3958), and the names of the record types of P-3i (task 3959). Every
-   other ``DELETE`` or ``PUT``
+   3958), the names of the record types of P-3i (task 3959), and the delete
+   of a web form of CRM-M10 S10b (task 5352). Every other ``DELETE`` or ``PUT``
    still raises inside the one round-trip helper, before any network call.
    Asserted behaviourally (each mutated path raises), structurally (each write
    helper has a tool that calls it), and by observation (every call that the
@@ -73,6 +73,9 @@ from tests.unit._crm_agent_fakes import (
     fake_gateway,
     load_agent_module,
 )
+from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
+from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
+from tests.unit._crm_form_fakes import form_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
 from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
@@ -197,7 +200,7 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     assert getattr(agent, "_permission_handler", None) is None
     tools = (agent.default_options or {}).get("tools")
     assert tools, "built with no tools"
-    # 66 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
+    # 79 own tools: 11 before, the two set-up writes of CRM-M2e (task 3951),
     # the five of the suggestions and the AI analysis (P-3, task 3954), the
     # six of the Field map and its plan (CRM-M2f, CRM-M2i, task 3953), the
     # six of the setup questions (CRM-M2h, task 3955), the two deletes and
@@ -207,9 +210,12 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # the business rules, the saved views and the digests (P-3f, task 3956),
     # the five of the records (P-3g, task 3957), the five of the Zoho
     # connection and the sync (P-3h, task 3958), and the five of the cutover,
-    # the settings and the record names (P-3i, task 3959).
-    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 = 66.
-    assert len(tools) == len(_M._TOOLS) == 66 + len(_T.CRM_TOOLS)
+    # the settings and the record names (P-3i, task 3959), and the five reads
+    # of the web forms (CRM-M10 S10a, task 4943), and the seven writes of the
+    # web forms (CRM-M10 S10b, task 5352), and the test submit of a form
+    # (CRM-M10-UX-4, task 5014).
+    # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 = 79.
+    assert len(tools) == len(_M._TOOLS) == 79 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -267,6 +273,14 @@ def test_register_agent_tools_maps_names() -> None:
         # P-3i (task 3959): the cutover, the settings and the record names.
         "crm_cutover_preview", "crm_cutover_status", "crm_settings", "crm_record_counts",
         "crm_rename_records",
+        # CRM-M10 S10a (task 4943): the five reads of the web forms.
+        "crm_list_forms", "crm_form_targets", "crm_get_form", "crm_form_submissions",
+        "crm_form_embed",
+        # CRM-M10 S10b (task 5352): the seven writes of the web forms.
+        "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+        "crm_close_form", "crm_new_form_link", "crm_delete_form",
+        # CRM-M10-UX-4 (task 5014): the test submit of a form.
+        "crm_test_form",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -386,7 +400,7 @@ def _question_routes(call: dict) -> Any:
 #: and the cutover, the settings and the record names (P-3i, task 3959).
 _SHARED_FAKES = ((studio_answer, NOT_STUDIO), (rules_views_answer, NOT_MINE),
                  (record_answer, NOT_RECORD), (sync_answer, NOT_SYNC),
-                 (setup_answer, NOT_SETUP))
+                 (setup_answer, NOT_SETUP), (form_answer, NOT_FORM))
 
 
 def _shared_answer(call: dict) -> Any:
@@ -527,6 +541,24 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_record_counts": lambda: _M.crm_record_counts(),
     "crm_rename_records": lambda: said("rename deals to Projects", lambda: _M.crm_rename_records(
         "deals", "Projects")),
+    # CRM-M10 S10a (task 4943): the five reads of the web forms.
+    "crm_list_forms": lambda: _M.crm_list_forms(),
+    "crm_form_targets": lambda: _M.crm_form_targets(),
+    "crm_get_form": lambda: _M.crm_get_form(_ID),
+    "crm_form_submissions": lambda: _M.crm_form_submissions(_ID),
+    "crm_form_embed": lambda: _M.crm_form_embed(_ID),
+    # CRM-M10 S10b (task 5352): the seven writes of the web forms.
+    "crm_create_form": lambda: _M.crm_create_form("Demo request", [
+        {"key": "email", "label": "Email", "type": "email", "required": True,
+         "maps_to": {"target_id": "lead", "field_key": "email"}}]),
+    "crm_update_form": lambda: _M.crm_update_form(_FORM_ID, {"name": "Demo requests"}),
+    "crm_pause_form": lambda: _M.crm_pause_form(_FORM_ID),
+    "crm_publish_form": lambda: _M.crm_publish_form("Demo request"),
+    "crm_close_form": lambda: _M.crm_close_form(_FORM_ID),
+    "crm_new_form_link": lambda: _M.crm_new_form_link(_FORM_ID),
+    "crm_delete_form": lambda: _M.crm_delete_form(_FORM_ID),
+    # CRM-M10-UX-4 (task 5014): the test submit of a form.
+    "crm_test_form": lambda: _M.crm_test_form(_FORM_ID, {"email": "asha@shop.test"}),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),
@@ -648,6 +680,8 @@ _LISTED_PAIRS = (
     ("DELETE", "/crm/deals/{deal_id}/contacts/{contact_id}"),
     ("PUT", "/crm/sync/modules/{key}"),
     ("PUT", "/crm/settings/labels"),
+    # CRM-M10 S10b (task 5352): one web form.
+    ("DELETE", "/crm/forms/{form_id}"),
 )
 
 #: The four record types of the studio routes, as the pattern spells them.
@@ -663,15 +697,16 @@ _PICKED_IDS = ("revenue", "purpose:Invoices", "key:Fee_Receipts:amount",
                "term:Invoices:net-amount")
 
 
-def test_the_listed_writes_are_exactly_the_sixteen_entries() -> None:
-    """(a) The list holds sixteen entries, each anchored, each with its body
-    keys. Mutation: add a seventeenth entry, widen an alphabet, drop the UUID
+def test_the_listed_writes_are_exactly_the_seventeen_entries() -> None:
+    """(a) The list holds seventeen entries, each anchored, each with its body
+    keys. Mutation: add an eighteenth entry, widen an alphabet, drop the UUID
     shape from one, or widen a body -> red."""
     listed = _M._LISTED_WRITES
-    assert len(listed) == 16
+    assert len(listed) == 17
     assert [verb for verb, _, _ in listed] == [
         "DELETE", "DELETE", "PUT", "DELETE", "DELETE", "PUT", "PUT",
-        "DELETE", "DELETE", "PUT", "DELETE", "DELETE", "DELETE", "DELETE", "PUT", "PUT"]
+        "DELETE", "DELETE", "PUT", "DELETE", "DELETE", "DELETE", "DELETE", "PUT", "PUT",
+        "DELETE"]
     uuid = _M._UUID_SEGMENT
     assert [p.pattern for _, p, _ in listed] == [
         rf"/crm/statuses/(?:deal|lead)/{uuid}",
@@ -690,11 +725,18 @@ def test_the_listed_writes_are_exactly_the_sixteen_entries() -> None:
         rf"/crm/deals/{uuid}/contacts/{uuid}",
         rf"/crm/sync/modules/{_M._SYNC_HOLD_KEY}",
         r"/crm/settings/labels",
+        rf"/crm/forms/{uuid}",
     ]
     assert [sorted(keys) for _, _, keys in listed] == [
         [], [], ["ids"], [], [], ["fields", "sections"], ["rows"], [], [],
         ["amount", "date", "parent", "purpose", "revenue", "status"], [], [], [], [],
-        ["sync"], ["labels"]]
+        ["sync"], ["labels"], []]
+    # CRM-M10 S10b (task 5352): one web form by its id, with no body.
+    assert _M._is_listed_write("DELETE", f"/crm/forms/{_ID}", {})
+    assert not _M._is_listed_write("DELETE", f"/crm/forms/{_ID}", {"json": {}})
+    for bad in ("/crm/forms/targets", f"/crm/forms/{_ID}/submissions",
+                f"/crm/forms/{_ID.upper()}", "/crm/forms"):
+        assert not _M._is_listed_write("DELETE", bad, {}), bad
     # P-3i (task 3959): the one map of the names of the record types.
     assert _M._is_listed_write("PUT", "/crm/settings/labels", {"json": {"labels": {}}})
     # P-3h (task 3958): the hold of one fixed key or one generic module.
@@ -758,6 +800,7 @@ def test_each_listed_pair_is_a_row_that_its_tool_pays() -> None:
         "crm_remove_deal_contact",
         "crm_set_module_sync",
         "crm_rename_records",
+        "crm_delete_form",
     ], strict=True))
 
 
@@ -1115,6 +1158,7 @@ async def test_a_listed_pair_reaches_the_gateway_once(monkeypatch) -> None:
     await _M._request("DELETE", f"/crm/views/{_ID}")
     await _M._request("DELETE", f"/crm/organizations/{_ID}")
     await _M._request("DELETE", f"/crm/deals/{_ID}/contacts/{_STATUS_ID}")
+    await _M._request("DELETE", f"/crm/forms/{_ID}")
     assert [(c["method"], c["path"]) for c in calls] == [
         ("DELETE", f"/crm/statuses/lead/{_ID}"),
         ("DELETE", f"/crm/lost-reasons/{_ID}"),
@@ -1130,6 +1174,7 @@ async def test_a_listed_pair_reaches_the_gateway_once(monkeypatch) -> None:
         ("DELETE", f"/crm/views/{_ID}"),
         ("DELETE", f"/crm/organizations/{_ID}"),
         ("DELETE", f"/crm/deals/{_ID}/contacts/{_STATUS_ID}"),
+        ("DELETE", f"/crm/forms/{_ID}"),
     ]
 
 
@@ -1190,11 +1235,14 @@ def test_the_module_defines_only_the_write_helpers_its_tools_use() -> None:
     assert {name for name, called in calls.items() if "_delete" in called} <= tools
     assert {name for name, called in calls.items() if "_put" in called} <= tools
     source = agent_source()
+    # CRM-M10 S10b (task 5352): crm_delete_form sends its DELETE through
+    # ``_request`` itself, because the route answers 204 with no body.
     for verb in ('"DELETE"', '"PUT"'):
         sites = [name for name, node in ((n.name, n) for n in tree.body
                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))
                  if f"_request({verb}" in ast.unparse(node).replace("'", '"')]
-        assert sites == [{'"DELETE"': "_delete", '"PUT"': "_put"}[verb]], sites
+        assert sites == {'"DELETE"': ["_delete", "crm_delete_form"],
+                         '"PUT"': ["_put"]}[verb], sites
     assert "client.request(" in source and source.count("httpx.AsyncClient(") == 1
 
 
@@ -1240,6 +1288,9 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
     writers |= {"crm_sync_now", "crm_set_module_sync"}
     # P-3i (task 3959): the rename of a record type.
     writers |= {"crm_rename_records"}
+    # CRM-M10 S10b (task 5352): the seven writes of the web forms.
+    writers |= {"crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+                "crm_close_form", "crm_new_form_link", "crm_delete_form"}
     seen: set[str] = set()
     for fn in _M._TOOLS:
         hints = annotations.TOOL_ANNOTATIONS.get(fn.__name__)
@@ -1977,16 +2028,22 @@ async def test_a_record_answer_shows_labels_not_raw_keys(monkeypatch) -> None:
     assert "cf_region_x1" not in out and "cf_tags_x2" not in out
 
 
-async def test_a_long_list_holds_fifty_rows_and_says_more(monkeypatch) -> None:
-    """D1: 50 rows at most, and the next page is named."""
-    rows = [{"id": str(uuid4()), "name": f"Deal {i}"} for i in range(50)]
-    calls = _fake_gateway(monkeypatch, lambda _c: {"rows": rows, "total": 120})
-    out = await _T.crm_list_records("deals", page_size=500)
-    assert calls[0]["params"]["page_size"] == 50
-    assert out.count("\n- ") == 50
+async def test_a_long_list_holds_max_rows_in_route_pages_and_says_more(monkeypatch) -> None:
+    """CAPS-4: MAX_ROWS rows at most, read in route pages of ROUTE_PAGE_MAX,
+    and the next page is named. Short rows keep the answer under its bound."""
+    assert (_T.MAX_ROWS, _T.ROUTE_PAGE_MAX) == (500, 100)
+    monkeypatch.setattr(_T, "answer_chars", lambda: 10**6)
+    rows = [{"id": f"r{i}", "name": f"D{i}"} for i in range(_T.ROUTE_PAGE_MAX)]
+    calls = _fake_gateway(monkeypatch, lambda _c: {"rows": rows, "total": 1200})
+    out = await _T.crm_list_records("deals", page_size=5000)
+    lists = [c for c in calls if c["path"] == "/crm/deals"]
+    # Mutation: drop the clamp of _page_size, and a route page of 5000 goes out.
+    assert [c["params"]["page_size"] for c in lists] == [_T.ROUTE_PAGE_MAX] * 5
+    assert [c["params"]["page"] for c in lists] == [1, 2, 3, 4, 5]
+    assert out.count("\n- ") == _T.MAX_ROWS
     # The shared hint line (acb_common.paging), 2026-10-14.
-    assert out.rstrip().endswith("Showing 1-50 of 120. Call again with page=2 for the rest.")
-    last = await _T.crm_list_records("deals", page=3, page_size=50)
+    assert out.rstrip().endswith("Showing 1-500 of 1200. Call again with page=2 for the rest.")
+    last = await _T.crm_list_records("deals", page=3, page_size=500)
     assert "Call again" not in last
 
 

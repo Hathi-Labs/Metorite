@@ -626,6 +626,8 @@ async def _email(
         is_starred=None, has_attachments=None, sender_category=None,
         importance=None, hybrid=False, light=True, page=1, page_size=k,
         with_total=False, user=user, broaden=False,
+        # FS-2: no window read. A hit list of company search keeps the old read.
+        newest_first_budget_ms=0,
     )
     lexical = [_email_hit(m) for m in (answer.get("emails") or [])[:k]]
     if not vectors:
@@ -744,6 +746,14 @@ def crm_module_href(module: str, record_id: Any) -> str:
     # Not an f-string: the fence of ``crm_href`` counts one f-string link.
     return ("/crm?tab=module&module=" + quote(str(module))
             + "&mrec=" + quote(str(module) + ":" + str(record_id)))
+
+
+def crm_form_href(form_id: Any) -> str:
+    """The link that opens one web form in the CRM (CRM-M10-UX-1c, task
+    5558): the ``forms`` tab with ``form=<id>``, the view state of
+    ``app/crm/lib/urlState.ts``. The form notices of the bell call it."""
+    # Not an f-string, for the reason in ``crm_module_href``.
+    return "/crm?tab=forms&form=" + quote(str(form_id))
 
 
 def crm_reports_href() -> str:

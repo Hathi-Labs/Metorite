@@ -300,7 +300,10 @@ def test_the_pack_sits_before_the_share_pack_which_stays_the_last_studio_pack() 
     order = list(tp.PACKS)
     at = order.index("studio-views")
     # WS-STU G16a (task 4787): the code pack sits between this pack and the share pack.
-    assert order[at - 1:at + 3] == ["studio-apps", "studio-views", "studio-code", "studio-share"]
+    # WS-STU LOOK-4c-1 (task 5074): the look pack sits after the code pack.
+    # STU-LOGO (task 5588): the logo pack sits after the look pack.
+    assert order[at - 1:at + 5] == ["studio-apps", "studio-views", "studio-code", "studio-look",
+                                    "studio-logo", "studio-share"]
     owned = [s for s in tp.PACKS if tp.PACKS[s].owner == "studio-builder"]
     assert owned[-1] == "studio-share"
 

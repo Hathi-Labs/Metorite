@@ -47,6 +47,7 @@ import asyncio
 import dataclasses
 import json
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -396,7 +397,9 @@ async def test_r8_run_as_read_carries_no_names(world, monkeypatch) -> None:
         return await real_names(*a, **kw)
 
     install = str(uuid.uuid4())
-    row = host_store.RunAs(install_id=install, app_id=world.pkg, run_as=OWEN, state="active")
+    # B6c-2: Owen named himself, so the row has the stamp of his consent.
+    row = host_store.RunAs(install_id=install, app_id=world.pkg, run_as=OWEN, state="active",
+                           set_by=OWEN, consented_at=datetime.now(UTC))
 
     async def read_run_as(db: Any, *, install_id: str) -> Any:
         return row if install_id == install else None

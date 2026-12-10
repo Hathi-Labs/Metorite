@@ -130,9 +130,28 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/packages"),
     ("GET", "/studio/packages/{package_id}"),
     ("PUT", "/studio/packages/{package_id}/draft"),
+    # WS-STU ONE-3, the draft as a folder (behind STUDIO_FOLDER_ORGS).
+    ("GET", "/studio/packages/{package_id}/tree"),
+    ("PUT", "/studio/packages/{package_id}/tree"),
+    # STU-ONE-5, the two checks and the create from a folder (same flag).
+    ("POST", "/studio/packages/{package_id}/tree/check"),
+    ("POST", "/studio/folder/check"),
+    ("POST", "/studio/packages/tree"),
     # WS-STU G8a, the draft files of a package (behind the code-right gate).
     ("GET", "/studio/packages/{package_id}/files"),
     ("PUT", "/studio/packages/{package_id}/files"),
+    # WS-STU G16c-1, the compile results of the draft screens.
+    ("GET", "/studio/packages/{package_id}/files/check"),
+    ("PUT", "/studio/packages/{package_id}/files/check"),
+    # L1b D4: the screen files of the approved installed version that the caller sees.
+    ("GET", "/studio/packages/{package_id}/screen"),
+    # WS-STU LOOK-4c-1, the layout report of the first page of a draft.
+    ("GET", "/studio/packages/{package_id}/layout-report"),
+    ("PUT", "/studio/packages/{package_id}/layout-report"),
+    # STU-LOGO (task 5588): the logo of an app.
+    ("GET", "/studio/packages/{package_id}/logo"),
+    ("POST", "/studio/packages/{package_id}/logo"),
+    ("PUT", "/studio/packages/{package_id}/logo"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
@@ -141,6 +160,10 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions/{version}"),
+    # G17 routes (task 5293), the save history of a draft.
+    ("GET", "/studio/packages/{package_id}/revisions"),
+    ("GET", "/studio/packages/{package_id}/revisions/{seq}"),
+    ("POST", "/studio/packages/{package_id}/revisions/{seq}/revert"),
     # A5c-1, the package delete.
     ("GET", "/studio/packages/{package_id}/delete-preview"),
     ("DELETE", "/studio/packages/{package_id}"),
@@ -152,6 +175,11 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("DELETE", "/studio/packages/{package_id}/install"),
     # WS-STU B6a, the member of a run with no viewer.
     ("PUT", "/studio/packages/{package_id}/install/run-as"),
+    # WS-STU B6c-2, the consent of that member and its withdraw.
+    ("POST", "/studio/packages/{package_id}/install/run-as/consent"),
+    ("DELETE", "/studio/packages/{package_id}/install/run-as/consent"),
+    # STU-B6c-3b, the installs that name the session member in run_as.
+    ("GET", "/studio/run-as/consent"),
     # WS-STU J2b-2, the share with people.
     ("POST", "/studio/packages/{package_id}/share"),
     # WS-STU J2b-5, the per-person unshare.
@@ -165,6 +193,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval"),
     ("GET", "/studio/approvals"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/approve"),
+    # WS-STU I9b-2: the approval of the org account of one version.
+    ("POST", "/studio/packages/{package_id}/versions/{version}/approval/account"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/reject"),
     # SBX-6c, the approver's read of one pending version.
     ("GET", "/studio/approvals/{package_id}/versions/{version}"),
@@ -200,6 +230,8 @@ _PARAMS = {
     "package_id": str(uuid.uuid4()),
     "app_id": str(uuid.uuid4()),
     "version": "1",
+    # G17 routes, a draft revision.
+    "seq": "1",
     "action": "peek",
     "email": "ben@example.test",
     "view_id": str(uuid.uuid4()),

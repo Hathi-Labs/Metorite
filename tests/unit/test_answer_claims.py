@@ -60,6 +60,7 @@ A = ac.ACT_WITHOUT_OUTCOME
 B = ac.DOUBT_WITHOUT_OUTCOME
 C = ac.PROMISE_WITHOUT_FOLLOWUP
 E = ac.EARLIER_TURN_DOUBT
+F = ac.EARLIER_TURN_CAUSE
 
 
 @pytest.fixture
@@ -575,7 +576,7 @@ async def test_the_fixture_gives_the_exact_set(stream, flag_on, logged):
     count of retractions, not of false claims."""
     assert await _run(_seam(_turn_two(FIXTURE_ANSWER)), stream=stream) == FIXTURE_ANSWER
     [line] = _checked(logged)
-    assert {rule: line[rule] for rule in ac.RULES} == {A: 0, B: 0, C: 0, E: 1}
+    assert {rule: line[rule] for rule in ac.RULES} == {A: 0, B: 0, C: 0, E: 1, F: 0}
     assert line["rules"] == [E]
     assert line["passed"] == 2 and line["claims"] == 3 and line["abstained"] == 0
     assert line["not_acted"] == 3 and line["acted"] == 0 and line["tools"] == ["send_email"]
@@ -587,7 +588,7 @@ async def test_control_1_the_answer_without_the_retraction_gives_no_flag(stream,
     assert RETRACTION not in answer
     await _run(_seam(_turn_two(answer)), stream=stream)
     [line] = _checked(logged)
-    assert {rule: line[rule] for rule in ac.RULES} == {A: 0, B: 0, C: 0, E: 0}
+    assert {rule: line[rule] for rule in ac.RULES} == {A: 0, B: 0, C: 0, E: 0, F: 0}
     assert line["rules"] == [] and line["passed"] == 2
 
 

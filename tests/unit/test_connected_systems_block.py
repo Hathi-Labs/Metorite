@@ -133,7 +133,7 @@ async def test_a_mail_run_names_the_servers_it_could_use_and_never_a_refused_one
 
     calls: list[str] = []
 
-    async def enabled_meta(org: str) -> list[Any]:
+    async def enabled_meta(org: str, **_k: Any) -> list[Any]:
         calls.append(org)
         return _rows()
 
@@ -154,7 +154,7 @@ async def test_a_mail_run_names_the_servers_it_could_use_and_never_a_refused_one
 async def test_a_mail_run_reads_nothing_with_the_flag_off(monkeypatch) -> None:
     import gateway.connections.mcp as registry
 
-    async def boom(org: str) -> list[Any]:
+    async def boom(org: str, **_k: Any) -> list[Any]:
         raise AssertionError("the registry was read with the flag off")
 
     monkeypatch.setattr(registry, "enabled_meta", boom)
@@ -252,3 +252,136 @@ def test_a_run_with_no_bound_id_still_reads_its_briefs() -> None:
     structlog.contextvars.clear_contextvars()
     _attach("s")
     assert sb.attached_block() != ""
+
+
+# ── SEM-14b (task 4983): the approved model of each attached server ─────────
+
+_BODY = {"v": 1, "code": {"entities": [{"key": "invoices", "label": "Invoices"}]},
+         "ai": {}, "admin": {}}
+
+
+def _models_world(monkeypatch, *, models: dict, flag: bool = True, model_flag: bool = True):
+    """The two flags, a fake tenant session and a fake ``read_approved``. Each
+    value of *models* is ``untrusted_origin``, or an exception to raise."""
+    import contextlib
+
+    import acb_common.db as db_mod
+    from gateway.connections import semantic_model
+
+    seen: dict[str, list] = {"orgs": [], "reads": []}
+
+    class _Db:
+        @contextlib.asynccontextmanager
+        async def begin_nested(self):
+            yield
+
+    @contextlib.asynccontextmanager
+    async def session(org=None):
+        seen["orgs"].append(org)
+        yield _Db()
+
+    async def read(db, connection_id):
+        seen["reads"].append(connection_id)
+        value = models.get(connection_id)
+        if isinstance(value, Exception):
+            raise value
+        if value is None:
+            return None
+        return SimpleNamespace(body=_BODY, untrusted_origin=value)
+
+    _flag(monkeypatch, flag)
+    monkeypatch.setattr(semantic_model, "connection_model_allowed", lambda org: model_flag)
+    monkeypatch.setattr(semantic_model, "read_approved", read)
+    monkeypatch.setattr(db_mod, "tenant_session", session)
+    return seen
+
+
+def _stored(name: str) -> Any:
+    return SimpleNamespace(name=name, label=name.title(), description="d", connection_id=f"id-{name}")
+
+
+async def test_only_an_attached_server_is_read_and_in_the_session_of_the_run_org(monkeypatch) -> None:
+    seen = _models_world(monkeypatch, models={"id-ok": False, "id-refused": False})
+    out = await _tool_injection._mcp_models("org-a", [_stored("ok"), _stored("refused")], ["ok"])
+    assert out == {"ok": _BODY}
+    assert seen == {"orgs": ["org-a"], "reads": ["id-ok"]}
+
+
+async def test_an_untrusted_origin_or_no_approved_version_gives_no_model(monkeypatch) -> None:
+    _models_world(monkeypatch, models={"id-link": True, "id-odd": None, "id-none": None})
+    rows = [_stored("link"), _stored("odd"), _stored("none")]
+    assert await _tool_injection._mcp_models("org-a", rows, ["link", "odd", "none"]) == {}
+
+
+@pytest.mark.parametrize("flags", [(False, True), (True, False)])
+async def test_with_either_flag_off_nothing_is_read(monkeypatch, flags) -> None:
+    seen = _models_world(monkeypatch, models={"id-ok": False}, flag=flags[0], model_flag=flags[1])
+    assert await _tool_injection._mcp_models("org-a", [_stored("ok")], ["ok"]) == {}
+    assert seen == {"orgs": [], "reads": []}
+
+
+async def test_a_failed_read_gives_no_model_and_does_not_raise(monkeypatch) -> None:
+    _models_world(monkeypatch, models={"id-ok": RuntimeError("secret words")})
+    assert await _tool_injection._mcp_models("org-a", [_stored("ok")], ["ok"]) == {}
+
+
+async def test_a_failed_read_does_not_end_the_reads_after_it(monkeypatch) -> None:
+    seen = _models_world(
+        monkeypatch, models={"id-one": False, "id-bad": RuntimeError("x"), "id-two": False}
+    )
+    rows = [_stored("one"), _stored("bad"), _stored("two")]
+    out = await _tool_injection._mcp_models("org-a", rows, ["one", "bad", "two"])
+    assert out == {"one": _BODY, "two": _BODY}
+    assert seen["reads"] == ["id-one", "id-bad", "id-two"]
+
+
+async def test_a_slow_read_gives_no_model(monkeypatch) -> None:
+    import asyncio
+
+    from gateway.connections import semantic_model
+
+    _models_world(monkeypatch, models={})
+
+    async def slow(db, connection_id):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(semantic_model, "read_approved", slow)
+    monkeypatch.setattr(_tool_injection, "_MCP_MODELS_S", 0.05)
+    assert await _tool_injection._mcp_models("org-a", [_stored("ok")], ["ok"]) == {}
+
+
+async def test_the_attach_step_puts_the_model_into_the_brief_of_its_server(monkeypatch) -> None:
+    """The wire: ``_inject_mcp_servers`` reads the model of what attached and
+    gives it to the brief."""
+    import gateway.connections.mcp as registry
+
+    _models_world(monkeypatch, models={"id-ok": False})
+    rows = [_stored("ok"), _stored("down")]
+
+    async def stored(org, **kw):
+        return rows
+
+    async def attach(agent, servers, opened, **kw):
+        return ["ok"]
+
+    async def nothing(*a, **kw):
+        return {}
+
+    async def none_parked(*a, **kw):
+        return []
+
+    monkeypatch.setattr(registry, "servers_for_org", stored)
+    monkeypatch.setattr(_maf_mcp, "attach_mcp_tools", attach)
+    monkeypatch.setattr(_maf_mcp, "is_native_maf_agent", lambda a: True)
+    monkeypatch.setattr(_maf_mcp, "maf_mcp_org_allowed", lambda org: True)
+    monkeypatch.setattr(_tool_injection, "_keep_mcp_server", lambda s, a: True)
+    monkeypatch.setattr(_tool_injection, "_maf_servers", lambda s, a: list(s))
+    monkeypatch.setattr(_tool_injection, "_mcp_reasons", nothing)
+    monkeypatch.setattr(_tool_injection, "_reconnect_rows", none_parked)
+    monkeypatch.setattr(_tool_injection, "_count_left_out", nothing)
+
+    await _tool_injection._inject_mcp_servers(
+        SimpleNamespace(mcp_tools=[], tools=[]), "apis-config", organization_id="org-a")
+    text = sb.attached_block()
+    assert f"{sb.NOTES_HEADER} Records: Invoices." in text
+    assert "down" not in text

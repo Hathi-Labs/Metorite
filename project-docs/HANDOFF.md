@@ -1896,3 +1896,7 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** `git grep -n "no-offset\|without an offset" origin/main -- apps/services/gateway/gateway/routes/projects/due.py` prints nothing.
 - **Added:** 2026-10-27 · WS-64 session
 
+### H-451 · Draw the error lines of main's chat trail in terminal ink on the black block · [AGENT]
+- **Metorite:** metorite-78 files the task from task 5842 (STU-CHAT). The fix is one class per line. It touches `RunOutputView` in `ThinkingContainer.tsx` (stderr, refusal, notes), and `CheckTerminal` and `CodeBlock` in `StudioStepDetail.tsx`. Change `text-destructive` to `text-term-error`. Change `bg-success/15` to `bg-term-success/15`, and `bg-destructive/15` to `bg-term-error/15`. Then run `TRAIL_MAIN_WRITE=1 npx vitest run src/components/trailOffArm.test.tsx`, and say in the commit why main's markup changed.
+- **Check:** `git grep -n "text-destructive" origin/main -- workbench/control_plane/src/components/studio/StudioStepDetail.tsx` prints a line. The red is still dark on black in light mode.
+- **Added:** 2026-12-10 · STU-CHAT session (task 5842)

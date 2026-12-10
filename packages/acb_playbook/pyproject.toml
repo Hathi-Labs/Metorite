@@ -14,4 +14,6 @@ packages = ["acb_playbook"]
 include = [
   "acb_playbook/content/**/*.md",
   "acb_playbook/packs/**/*",
+  "acb_playbook/studio_kit/**/*",
+  "acb_playbook/studio_examples/**/*",
 ]

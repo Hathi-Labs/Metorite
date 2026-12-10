@@ -90,11 +90,14 @@ def conn():
 
 class TestTheTaskAllowlist:
     def test_the_nine_tasks_are_seeded(self, conn):
+        # The name stays, because `customer_console.md` cites it. The ladder
+        # seeds ten tasks now.
         # video and music joined in 015 (D67's slate), priced in seconds.
         # decide joined in 033 (D75, CP-13a), priced in tokens.
+        # sandbox joined in 039 (SBX-7a), priced in seconds of a lease.
         slugs = {r[0] for r in conn.execute(text("SELECT slug FROM task_catalog"))}
         assert slugs == {"chat", "embed", "vision", "transcribe", "speak",
-                         "image", "video", "music", "decide"}
+                         "image", "video", "music", "decide", "sandbox"}
 
     def test_each_task_records_the_unit_it_is_priced_in(self, conn):
         """An operator must not be able to price `transcribe` per 1k tokens."""
@@ -2369,7 +2372,12 @@ class TestTheEndpointHasNoTenantCaller:
         "/v1/audio/transcriptions": [
             "packages/acb_auth/acb_auth/console_resolve.py",
         ],
-        "/v1/images/generations": [],
+        # STU-LOGO (task 5588): the Studio logo is the one tenant caller of the image door, behind
+        # STUDIO_ORGS and STUDIO_LOGO_ORGS (customer_console.md §6A.10c clause 3, amended).
+        "/v1/images/generations": [
+            "packages/acb_auth/acb_auth/console_resolve.py",
+            "packages/acb_llm/acb_llm/routed.py",
+        ],
         "/v1/audio/speech": [],
     }
 
