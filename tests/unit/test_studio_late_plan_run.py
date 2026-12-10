@@ -84,7 +84,7 @@ def test_the_run_after_a_late_build_it_goes_on(store, monkeypatch) -> None:  # n
     args = json.dumps({"manifest": PLAN, "pieces": GAP})
     first = ts.drive(monkeypatch, "late", words="make the form blue", surface="studio",
                      turns=[tool_turn("studio_plan", args), text_turn("I wait.")])
-    assert _cards(first) == ["Build «Visits»?"], first["events"]
+    assert _cards(first) == ["Build «Visits»?"], [e for e in first["events"] if "RESULT" in str(e.get("type"))]
     stored = held["stored"]
     assert stored is not None, "the real wrapper gives the card its act keys and its arguments"
     assert (stored["tool"], stored["module"], stored["agent"]) == (
