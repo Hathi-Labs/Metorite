@@ -923,6 +923,59 @@ async def test_a_test_that_passes_closes_the_breaker(redis, monkeypatch):
     assert (await mcp_health.gate(ORG, ["shop"]))["shop"] == mcp_health.CLOSED
 
 
+async def test_a_link_row_gets_no_read_probe(redis, monkeypatch):
+    """A ``link`` row has no URL. A read probe would claim the 120 s lock,
+    send nothing, and keep a turn from trying the program again."""
+    from gateway.connections import mcp as mcp_registry
+    from gateway.connections import mcp_health_probe
+    from gateway.routes import integrations_connections as ic
+
+    srv = SimpleNamespace(
+        name="tally", transport="link", agent_scope=("*",), always_confirm=False,
+        read_only_key=False, description="", url="", connector={}, label="Tally",
+        status="connected", last_error=None, connected_by="admin@customer.example",
+        oauth=False, last_test=None, connection_id="", consent_id="", header_names=(),
+        enabled=True)
+
+    async def _list(org: str) -> list[Any]:
+        return [srv]
+
+    probed: list[list[str]] = []
+    monkeypatch.setattr(mcp_registry, "list_servers", _list)
+    monkeypatch.setattr(mcp_health_probe, "schedule",
+                        lambda _org, names: probed.append(list(names)) or 0)
+    await _fail(redis, "tally", n=3)
+    redis.now += mcp_health.OPEN_S
+    user = SimpleNamespace(organization_id=ORG, email="admin@customer.example",
+                           has_permission=lambda _p: True)
+    await ic._mcp_rows(ORG, user)
+    assert probed == [[]] and mcp_health_probe.live(srv) is False
+    assert (await mcp_health.gate(ORG, ["tally"]))["tally"].state == "probe"
+
+
+@pytest.mark.parametrize("ok", [True, False])
+async def test_a_link_test_closes_the_breaker_only_when_it_passes(redis, monkeypatch, ok):
+    from gateway.connections import mcp as mcp_registry
+    from gateway.routes import integrations_connections as ic
+
+    srv = SimpleNamespace(name="tally", transport=mcp_registry.LINK_TRANSPORT)
+
+    async def _get(org: str, name: str) -> Any:
+        return srv
+
+    async def _test(org: str, row: Any) -> Any:
+        return ic.McpTestOut(ok=ok, error=None if ok else "link_no_poll")
+
+    monkeypatch.setattr(mcp_registry, "get_one", _get)
+    monkeypatch.setattr(ic, "_link_test", _test)
+    monkeypatch.setattr(ic, "_org", lambda _u: ORG)
+    await _fail(redis, "tally", n=3)
+    out = await ic.run_stored_mcp_test("tally", SimpleNamespace(email="admin@customer.example"))
+    assert out.ok is ok
+    assert _hash(redis, "tally")["fails"] == ("0" if ok else "3")
+    assert (_notes(redis) == {}) is ok
+
+
 # ── H11: the probe on read (§3.6 rule 5) ────────────────────────────────────
 
 

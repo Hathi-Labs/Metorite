@@ -654,6 +654,8 @@ server. With `MCP_SERVER_HEALTH_ORGS` on for the org, these rules apply:
      waits on the task. A breaker younger than 2 minutes gives no try, and a
      second read in the same process starts no second task. Only an enabled,
      connected row gets a try. A disabled row never gets its stored headers.
+     A `link` row (a program that polls) gets no read try. It has no URL, so
+     the next turn tries it. A link Test that passes closes its breaker.
 
    A good try closes the breaker. A failed try opens it for 2 more minutes. A
    try that gets a sign-in error, a guard refusal or the tool cap writes

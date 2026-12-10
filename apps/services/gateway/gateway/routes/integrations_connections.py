@@ -1133,7 +1133,14 @@ async def run_stored_mcp_test(
     if srv is None:
         raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found.")
     if srv.transport == mcp_registry.LINK_TRANSPORT:
-        return await _link_test(org, srv)
+        out = await _link_test(org, srv)
+        if out.ok:
+            # CSY-12: a link row gets no read probe, so a Test that passes (a
+            # fresh poll) is how an admin closes its breaker and bell row.
+            from acb_common import mcp_health
+
+            await mcp_health.answered(org, srv.name)
+        return out
     url = srv.url
     if srv.transport == "stdio":
         return McpTestOut(ok=False, error="stdio_unsupported")

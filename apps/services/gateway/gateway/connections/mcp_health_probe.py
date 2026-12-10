@@ -57,8 +57,11 @@ _INFLIGHT: set[tuple[str, str]] = set()
 def live(srv: object) -> bool:
     """True when the registry row *srv* is enabled and connected. Only such a
     server gets a probe. A disabled row, a row in ``needs_reconnect`` and a
-    disconnected row get none, so no stored header goes to them."""
-    return bool(getattr(srv, "enabled", False)) and getattr(srv, "status", "") == "connected"
+    disconnected row get none, so no stored header goes to them. A ``link``
+    row (a program that polls) gets none: it has no URL, so a probe would
+    only hold the lock that the next turn needs."""
+    return (bool(getattr(srv, "enabled", False)) and getattr(srv, "status", "") == "connected"
+            and getattr(srv, "transport", "") != "link")
 
 
 def schedule(org: str, servers: Iterable[str]) -> int:

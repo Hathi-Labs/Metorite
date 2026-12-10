@@ -142,3 +142,9 @@ Add a section per feature as you build it. Example:
 | EOS5-3 | Read one clock for the age of a quiet row | The age reads `last_activity_at`, and the 30-minute rule reads the life clock | A linked event gives the same age in the row and in the bell |
 | EOS5-4 | Keep `pm_tasks.updated_at` still when the marker lands | The marker moves the If-Match token and the age rules that read it. The second-miss line does the same | The two sweep lines do not touch the task, or the spec accepts it |
 | EOS5-5 | Add a two-org test for the quiet rows | Tenant isolation of the new reads rests on RLS alone | An R8 test shows that org B gets no quiet row and no nudge of org A |
+
+### The health of an MCP server (CSY-12, task 5300)
+
+| # | Item | Why | Done when |
+|---|---|---|---|
+| CSY12-1 | Free the probe lock when a read probe is not counted | A 401, an expired token, a guard refusal or the tool cap keeps the 120 s lock. A turn can lose each window to a read, so the row stays "Not answering" and the turn does not find the sign-in fault | A read probe that is not counted leaves the next turn free to try, and a test proves it |
