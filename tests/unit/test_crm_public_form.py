@@ -28,6 +28,13 @@ What it pins:
   and at most 60 unknown keys.
 * The public secret gives no ``ft``, so each post reads as a fast fill.
 * The CRM agent fences the values of a form record, a note and a task (FX-62).
+* UX-1a (task 5011): the shape of the retry key, the replay that writes
+  nothing, the unique index backstop that is never a 503, no key in a log
+  line, and the page script that makes one key and sends it again after a
+  network failure (run in node).
+* UX-1b (task 5557): with ``JOB_QUEUE`` off, a failed write stays ``failed``
+  and the door runs no retry SQL. With it on, the job payload is the id only,
+  and a failed enqueue keeps ``failed``.
 """
 
 from __future__ import annotations
@@ -48,7 +55,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway import form_targets, public_door
 from gateway.routes import public_door as door_routes
-from gateway.routes.crm import form_page, forms, public_form
+from gateway.routes.crm import form_consent, form_page, forms, public_form
 
 from tests.unit.test_public_door import _FakeRedis
 
@@ -56,6 +63,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 ORG = str(uuid.uuid4())
 SECRET = "a-real-secret-for-the-form-tests-0123456789"
 NOW = 1_800_000_030.0
+ORG_NAME = "Shop Ltd"
 XSS = '</script><script>alert(1)</script>"\'><img src=x onerror=alert(2)>&\u2028'
 
 
@@ -89,7 +97,7 @@ def _form(**over: Any) -> SimpleNamespace:
         ],
         "owner_rule": {"kind": "member", "email": "rep@shop.test"}, "rr_cursor": 0,
         "allowed_origins": [], "thank_you": {"kind": "message", "text": "Thanks, we will call."},
-        "source_tags": ["stall"], "daily_cap": 500, "privacy_contact": "hello@shop.test",
+        "show_marketing_box": True, "source_tags": ["stall"], "daily_cap": 500, "privacy_contact": "hello@shop.test",
         "closes_at": None, "status": "live", "door_id": None, "created_by": "rep@shop.test",
         "deleted_at": None,
     }
@@ -101,6 +109,7 @@ def _form(**over: Any) -> SimpleNamespace:
 def world(monkeypatch):
     rows: dict[str, SimpleNamespace] = {}
     forms_by_door: dict[str, SimpleNamespace] = {}
+    forms_by_token: dict[str, SimpleNamespace] = {}
     stored: list[dict[str, Any]] = []
     state = {"open": True}
 
@@ -118,9 +127,12 @@ def world(monkeypatch):
     async def open_org(db: Any, org: str) -> bool:
         return state["open"]
 
-    async def store(req, form, fields, answers, body):
-        stored.append({"answers": answers, "body": body})
+    async def store(req, form, fields, answers, body, wording):
+        stored.append({"answers": answers, "body": body, "wording": wording})
         return public_form._thanks(form)
+
+    async def org_name(db: Any, org: str) -> str:
+        return ORG_NAME
 
     monkeypatch.setattr(public_door, "_door_for_token", door_for_token)
     monkeypatch.setattr(public_door, "tenant_session", tenant_session)
@@ -131,6 +143,7 @@ def world(monkeypatch):
     monkeypatch.setattr(public_form, "load_form", load_form)
     monkeypatch.setattr(public_form, "_open_org", open_org)
     monkeypatch.setattr(public_form, "_store", store)
+    monkeypatch.setattr(form_consent, "org_name", org_name)
     monkeypatch.setattr(public_form, "_now", lambda: NOW)
     monkeypatch.setitem(public_door._SURFACES, forms.DOOR_KIND, public_form.SURFACE)
 
@@ -142,13 +155,14 @@ def world(monkeypatch):
             allowed_origins=list(origins), status="live")
         form.door_id = door_id
         forms_by_door[door_id] = form
+        forms_by_token[token] = form
         return token
 
     app = FastAPI()
     app.include_router(door_routes.router)
     client = TestClient(app, client=("127.0.0.1", 50000))
     return SimpleNamespace(client=client, add=add, stored=stored, state=state,
-                           forms_by_door=forms_by_door)
+                           forms_by_door=forms_by_door, forms_by_token=forms_by_token)
 
 
 def _ft(world, token: str, age: float = 10.0) -> str:
@@ -161,9 +175,16 @@ def _post(world, token: str, body: dict[str, Any], **headers: str):
                              headers={"content-type": "application/json", **headers})
 
 
+def _version(world, token: str) -> str:
+    """The consent version of the page of *token* (S4)."""
+    form = world.forms_by_token[token]
+    return form_consent.render(ORG_NAME, form.privacy_contact or "").notice_version
+
+
 def _good(world, token: str, **over: Any) -> dict[str, Any]:
     body = {"fields": {"first_name": "Asha", "email": "Asha@Shop.test"}, "tag": "stall",
-            "hp": "", "ft": _ft(world, token), "context": {"page_url": "https://shop.test/a"}}
+            "hp": "", "ft": _ft(world, token), "context": {"page_url": "https://shop.test/a"},
+            "consent": {"marketing": False, "notice_version": _version(world, token)}}
     body.update(over)
     return body
 
@@ -174,7 +195,10 @@ def _good(world, token: str, **over: Any) -> dict[str, Any]:
 def test_the_surface_of_crm_form_is_registered() -> None:
     assert isinstance(public_door.surface_for(forms.DOOR_KIND), public_form.FormSurface)
     assert form_targets.target_for("lead").create is not None
-    assert form_targets.target_for("deal").create is None
+    # S7 (task 4940): the deal target has its create in ``form_deal.py``.
+    from gateway.routes.crm import form_deal
+
+    assert form_targets.target_for("deal").create is form_deal.create_deal_from_form
 
 
 def test_the_page_of_a_live_form(world) -> None:
@@ -344,10 +368,9 @@ def test_a_post_under_2_seconds_is_a_fast_fill(world) -> None:
     assert world.stored == []
 
 
-def test_a_fast_fill_with_no_contact_leaves_that_part_out(world) -> None:
-    token = world.add(_form(privacy_contact=None))
-    res = _post(world, token, _good(world, token, ft=None))
-    assert res.json()["message"] == "We could not send this. Please try again in a minute."
+def test_a_fast_fill_with_no_contact_leaves_that_part_out() -> None:
+    assert public_form.contact_line(None) == "We could not send this. Please try again in a minute."
+    assert public_form.contact_line("  ") == "We could not send this. Please try again in a minute."
 
 
 def test_a_page_older_than_a_day_asks_for_a_reload(world) -> None:
@@ -422,13 +445,13 @@ def test_a_body_that_is_not_an_object_or_holds_nul_is_400(world, body) -> None:
     {"fields": {"first_name": "a\ud800"}},
     {"fields": {"first_name": "Asha", "old_\udfff": "a"}},
     {"fields": {"first_name": "Asha", "note": "\udfff"}},
-    {"context": {"page_url": "https://shop.test/\ud83d"}},
-    {"context": {"utm": {"utm_source": "\udc00"}}},
     {"tag": "\ud800", "fields": {"first_name": "Asha"}},
 ])
 def test_a_lone_surrogate_anywhere_is_400(world, over) -> None:
     """A lone UTF-16 surrogate passes JSON and every value check, and then no
-    UTF-8 write takes it: each retry would be 503. It is 400, as a NUL is."""
+    UTF-8 write takes it: each retry would be 503. It is 400, as a NUL is.
+    The ``context`` is the exception: ``_context`` drops a bad value in it, so
+    it never blocks a submit (CRM-FORMS S6, B5, ``test_crm_form_embed.py``)."""
     token = world.add(_form())
     res = _post(world, token, _good(world, token, **over))
     assert (res.status_code, res.json()) == (400, {"error": "invalid", "fields": {}})
@@ -513,6 +536,424 @@ def test_the_publish_rule_needs_a_name_email_or_phone() -> None:
     assert not forms.names_the_person(lead, [field("company", True, "organization_name")])
 
 
+# ── S3b: the "form submitted" event (task 5009) ────────────────────────────
+
+LEAD_ID = str(uuid.uuid4())
+
+
+@pytest.fixture
+def events(monkeypatch):
+    """A recording sink on the real bus, the flag on for the org, and the
+    tenant that each event saw."""
+    from acb_common.db import current_tenant
+    from gateway import core_events
+    from ingestion import event_hooks
+
+    got: list[tuple[str, str, dict[str, Any], Any]] = []
+
+    async def _sink(source: str, event_type: str, payload: dict[str, Any]) -> None:
+        got.append((source, event_type, payload, current_tenant()))
+
+    monkeypatch.setattr(core_events, "get_settings",
+                        lambda: SimpleNamespace(core_events_orgs=ORG))
+    event_hooks.clear_event_sinks()
+    event_hooks.register_event_sink(_sink)
+    yield got
+    event_hooks.clear_event_sinks()
+
+
+def _store_as(monkeypatch, outcome: str, record_id: str | None = LEAD_ID) -> None:
+    """The store answers as the real one does for *outcome*: the thank-you,
+    through ``with_event``."""
+    async def store(req, form, fields, answers, body, wording):
+        made = form_targets.Made(outcome, "lead" if record_id else None, record_id)
+        return public_form.with_event(public_form._thanks(form), req.door.organization_id,
+                                      form, made, public_form._tag(body.get("tag"), form))
+
+    monkeypatch.setattr(public_form, "_store", store)
+
+
+@pytest.mark.parametrize("outcome", ["created", "linked", "needs_fix"])
+def test_a_stored_post_emits_one_event_after_the_answer(world, events, monkeypatch, outcome) -> None:
+    _store_as(monkeypatch, outcome)
+    form = _form()
+    token = world.add(form)
+    res = _post(world, token, _good(world, token, org="someone-else",
+                                    organization_id="someone-else"))
+    assert res.status_code == 200
+    ((source, event_type, payload, bound),) = events
+    assert (source, event_type) == ("crm", "crm.form.submitted")
+    assert payload == {"form_id": form.id, "target": "lead", "record_kind": "lead",
+                       "record_id": LEAD_ID, "outcome": outcome, "tag": "stall",
+                       "organization_id": ORG}
+    assert bound == ORG, "the task binds the org of the door row"
+    assert "Asha" not in repr(payload) and "shop.test" not in repr(payload)
+
+
+@pytest.mark.parametrize("outcome", ["duplicate", "failed"])
+def test_a_duplicate_or_failed_post_emits_nothing(world, events, monkeypatch, outcome) -> None:
+    _store_as(monkeypatch, outcome, None if outcome == "failed" else LEAD_ID)
+    token = world.add(_form())
+    assert _post(world, token, _good(world, token)).status_code == 200
+    assert events == []
+
+
+def test_the_answer_bytes_do_not_change_with_the_event(world, events, monkeypatch) -> None:
+    token = world.add(_form())
+    answers = []
+    for outcome in ("created", "duplicate", "linked", "failed", "needs_fix"):
+        _store_as(monkeypatch, outcome)
+        res = _post(world, token, _good(world, token))
+        answers.append((res.status_code, res.content, dict(res.headers)))
+    assert all(a == answers[0] for a in answers)
+    assert len(events) == 3
+
+
+def test_an_unchecked_tag_is_null_in_the_event(world, events, monkeypatch) -> None:
+    _store_as(monkeypatch, "created")
+    token = world.add(_form())
+    _post(world, token, _good(world, token, tag="<script>visitor text</script>"))
+    assert events[0][2]["tag"] is None
+
+
+def test_a_refusal_or_a_honeypot_hit_emits_nothing(world, events, monkeypatch) -> None:
+    _store_as(monkeypatch, "created")
+    token = world.add(_form())
+    _post(world, token, _good(world, token, hp="http://spam.example"))
+    _post(world, token, _good(world, token, ft=""))
+    _post(world, token, _good(world, token, fields={"email": "not-an-email"}))
+    _post(world, token, _good(world, token, consent={"notice_version": "v1:stale"}))
+    world.client.get(f"/f/{token}")
+    assert events == []
+
+
+def test_a_failed_commit_gives_the_flat_404_and_no_event(world, events, monkeypatch) -> None:
+    """B1: the door commits when its session closes. A commit that fails
+    sends the flat 404, which carries no task, so no event goes out."""
+    _store_as(monkeypatch, "created")
+
+    @asynccontextmanager
+    async def failing_session(org: str):
+        yield SimpleNamespace(org=org)
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(public_door, "tenant_session", failing_session)
+    token = world.add(_form())
+    res = _post(world, token, _good(world, token))
+    assert (res.status_code, res.content) == (404, b'{"error":"not_found"}')
+    assert events == []
+
+
+def test_the_flag_off_emits_nothing_and_thanks_the_same(world, events, monkeypatch) -> None:
+    from gateway import core_events
+
+    _store_as(monkeypatch, "created")
+    token = world.add(_form())
+    on = _post(world, token, _good(world, token))
+    monkeypatch.setattr(core_events, "get_settings", lambda: SimpleNamespace(core_events_orgs=""))
+    off = _post(world, token, _good(world, token))
+    assert (on.status_code, on.content) == (off.status_code, off.content)
+    assert len(events) == 1
+
+
+def test_finish_keeps_the_background_task() -> None:
+    from starlette.background import BackgroundTask
+
+    async def _noop() -> None:
+        return None
+
+    resp = public_form._thanks(_form())
+    resp.background = BackgroundTask(_noop)
+    assert public_door.finish(resp).background is resp.background
+
+
+def test_the_real_store_puts_the_event_on_the_thank_you() -> None:
+    """The one return of a stored post goes through ``with_event``."""
+    import inspect
+
+    src = inspect.getsource(public_form._store)
+    assert src.count("return with_event(_thanks(form), org, form, made, tag)") == 1
+    assert src.count("return _thanks(form)") == 0
+
+
+# ── UX-1a: the retry key (task 5011) ───────────────────────────────────────
+
+KEY = "Ab3_-" + "x" * 17  # 22 letters, the shortest key
+
+
+@pytest.mark.parametrize(("raw", "want"), [
+    (KEY, KEY), ("A" * 64, "A" * 64), ("a-b_c" * 5, "a-b_c" * 5),
+    (None, None), ("", None), ("A" * 21, None), ("A" * 65, None), (KEY + "\n", None),
+    (KEY[:-1] + "=", None), (KEY[:-1] + ".", None), (KEY[:-1] + "+", None), (KEY[:-1] + "/", None),
+    (12345678901234567890123, None), (["A" * 22], None), ({"k": KEY}, None),
+])
+def test_the_key_shape(raw, want) -> None:
+    """A value of the wrong shape is no key, never an error."""
+    assert public_form.idem_key(raw) == want
+
+
+class _Savepoint:
+    def __init__(self, log: list[str]) -> None:
+        self.log, self.is_active = log, True
+
+    async def rollback(self) -> None:
+        self.log.append("rollback")
+        self.is_active = False
+
+    async def commit(self) -> None:
+        self.log.append("commit")
+        self.is_active = False
+
+
+class _Result:
+    def __init__(self, first: Any = None, scalar: Any = None) -> None:
+        self._first, self._scalar = first, scalar
+
+    def first(self) -> Any:
+        return self._first
+
+    def scalar_one(self) -> Any:
+        return self._scalar
+
+
+class _StoreDb:
+    """A session for ``_store`` that records each statement in order."""
+
+    def __init__(self, *, seen: bool = False, insert_error: BaseException | None = None) -> None:
+        self.seen, self.insert_error = seen, insert_error
+        self.log: list[str] = []
+        self.params: dict[str, Any] = {}
+
+    async def begin_nested(self) -> _Savepoint:
+        self.log.append("savepoint")
+        return _Savepoint(self.log)
+
+    async def execute(self, stmt: Any, params: Any = None) -> _Result:
+        sql = str(stmt)
+        name = {public_form._IDEM_SQL: "idem", public_form._COUNTS_SQL: "counts",
+                public_form._INSERT_SQL: "insert", public_form._TOTAL_SQL: "total"}.get(sql, sql)
+        self.log.append(name)
+        self.params[name] = params
+        if name == "idem":
+            return _Result(first=(1,) if self.seen else None)
+        if name == "counts":
+            return _Result(first=SimpleNamespace(today=0, minute=0))
+        if name == "insert":
+            if self.insert_error is not None:
+                raise self.insert_error
+            return _Result(scalar=str(uuid.uuid4()))
+        return _Result()
+
+
+@pytest.fixture
+def store(monkeypatch):
+    """The real ``_store`` on a recording session. The target, the consent
+    rows and the mail queue are fakes that note each call."""
+    calls: list[str] = []
+
+    async def create(db, org, form, target, fields, answers, tag):
+        calls.append("create")
+        return form_targets.Made("created", "lead", LEAD_ID)
+
+    async def consent_rows(*_a: Any, **_k: Any) -> None:
+        calls.append("consent")
+
+    async def enqueue(*_a: Any, **_k: Any) -> None:
+        calls.append("mail")
+
+    form = _form(door_id=str(uuid.uuid4()))
+
+    async def load_form(db: Any, door: Any, *, lock: bool = False) -> Any:
+        return form
+
+    monkeypatch.setattr(public_form, "_create", create)
+    monkeypatch.setattr(public_form, "_consent_rows", consent_rows)
+    monkeypatch.setattr(public_form.form_mail, "enqueue", enqueue)
+    monkeypatch.setattr(public_form, "load_form", load_form)
+    wording = form_consent.render(ORG_NAME, form.privacy_contact)
+
+    def run(db: _StoreDb, body: dict[str, Any]) -> Any:
+        req = SimpleNamespace(db=db, door=SimpleNamespace(id=form.door_id, organization_id=ORG,
+                                                          ref_id=form.id), address="a" * 64)
+        return asyncio_run(public_form._store(req, form, form.fields, {"first_name": "Asha"},
+                                              body, wording))
+
+    return SimpleNamespace(run=run, calls=calls, form=form)
+
+
+def test_a_stored_key_is_a_replay_that_writes_nothing(store) -> None:
+    """Under the lock, before the counts: the thank-you, no row, no event."""
+    db = _StoreDb(seen=True)
+    res = store.run(db, {"idem": KEY, "fields": {"first_name": "Other answer"}})
+    assert (res.status_code, res.body) == (200, public_form._thanks(store.form).body)
+    assert res.background is None, "a replay emits no event"
+    assert db.log == ["savepoint", "idem", "rollback"]
+    assert db.params["idem"] == {"org": ORG, "f": store.form.id, "k": KEY}
+    assert store.calls == [], "no create, no consent row, no mail row"
+
+
+def test_a_new_key_is_stored_with_the_row(store) -> None:
+    db = _StoreDb()
+    res = store.run(db, {"idem": KEY})
+    assert res.status_code == 200 and res.background is not None
+    assert db.log == ["savepoint", "idem", "counts", "insert", "total", "commit"]
+    assert db.params["insert"]["idem"] == KEY
+    assert store.calls == ["create", "consent", "mail"]
+
+
+@pytest.mark.parametrize("raw", [None, "", "short", KEY + "=", 7])
+def test_no_key_works_as_before_and_stores_null(store, raw) -> None:
+    """An old cached page sends no key. The post never fails for it."""
+    db = _StoreDb(seen=True)
+    body = {} if raw is None else {"idem": raw}
+    res = store.run(db, body)
+    assert res.status_code == 200
+    assert "idem" not in db.log, "no key, no lookup"
+    assert db.params["insert"]["idem"] is None
+
+
+class _UniqueViolation(Exception):
+    """asyncpg's shape: the database's constraint name on the error."""
+    constraint_name = public_form.IDEM_INDEX
+
+
+class _PsycopgViolation(Exception):
+    """psycopg's shape: the constraint name on ``diag``."""
+    diag = SimpleNamespace(constraint_name=public_form.IDEM_INDEX)
+
+
+def test_a_clash_on_the_index_is_a_replay_never_a_503(store) -> None:
+    """The backstop: the unique index wins a race that the lookup lost."""
+    from sqlalchemy.exc import IntegrityError
+
+    wrapped = IntegrityError("INSERT INTO crm_form_submissions ...", {"idem": KEY},
+                             Exception("adapter"))
+    wrapped.orig.__cause__ = _UniqueViolation("duplicate key")
+    for err in (_UniqueViolation("duplicate key"), _PsycopgViolation("duplicate key"), wrapped):
+        db = _StoreDb(insert_error=err)
+        res = store.run(db, {"idem": KEY})
+        assert (res.status_code, res.body) == (200, public_form._thanks(store.form).body)
+        assert res.background is None
+        assert db.log[-1] == "rollback" and "total" not in db.log
+
+
+def test_another_insert_error_is_still_a_503(store) -> None:
+    db = _StoreDb(insert_error=RuntimeError('duplicate key on "crm_form_submissions_pkey"'))
+    res = store.run(db, {"idem": KEY})
+    assert (res.status_code, json.loads(res.body)) == (503, {"error": "unavailable"})
+    # A clash with no key of the post is not a replay either.
+    assert store.run(_StoreDb(insert_error=_UniqueViolation("x")), {}).status_code == 503
+
+
+def test_the_index_name_in_an_answer_is_never_a_clash(store) -> None:
+    """FX-72 regression: SQLAlchemy's error text holds the bound values. An
+    INSERT that fails for another reason, with the index name as an answer,
+    is 503 and never the thank-you."""
+    from sqlalchemy.exc import DataError
+
+    params = {"answers": json.dumps({"message": public_form.IDEM_INDEX}), "idem": KEY}
+    err = DataError("INSERT INTO crm_form_submissions ...", params,
+                    Exception(f'value too long: "{public_form.IDEM_INDEX}"'))
+    assert public_form.IDEM_INDEX in str(err), "the text holds the answer"
+    assert not public_form._idem_clash(err)
+    for raw in (err, RuntimeError(f'unique constraint "{public_form.IDEM_INDEX}"')):
+        res = store.run(_StoreDb(insert_error=raw), {"idem": KEY})
+        assert (res.status_code, json.loads(res.body)) == (503, {"error": "unavailable"})
+
+
+def test_the_store_never_logs_the_key(store, monkeypatch) -> None:
+    lines: list[tuple[str, dict[str, Any]]] = []
+
+    class _Log:
+        def __getattr__(self, _level: str) -> Any:
+            return lambda event, **kw: lines.append((event, kw))
+
+    monkeypatch.setattr(public_form, "_log", _Log())
+    store.run(_StoreDb(seen=True), {"idem": KEY})
+    store.run(_StoreDb(insert_error=_UniqueViolation("x")), {"idem": KEY})
+    store.run(_StoreDb(), {"idem": KEY})
+    assert lines and KEY not in repr(lines) and "Asha" not in repr(lines)
+    assert [e for e, _ in lines].count("crm.public_form.replayed") == 2
+
+
+def test_the_post_passes_the_key_to_the_store(world) -> None:
+    token = world.add(_form())
+    _post(world, token, _good(world, token, idem=KEY))
+    assert world.stored[0]["body"]["idem"] == KEY
+
+
+def test_a_honeypot_hit_with_a_key_writes_nothing(world) -> None:
+    token = world.add(_form())
+    good = _post(world, token, _good(world, token))
+    world.stored.clear()
+    hit = _post(world, token, _good(world, token, hp="http://spam.example", idem=KEY))
+    assert (hit.status_code, hit.content) == (good.status_code, good.content)
+    assert world.stored == []
+
+
+_KEY_HARNESS = r"""
+const src = require('fs').readFileSync(0, 'utf8');
+const bodies = [];
+let submit = null, calls = 0;
+const el = () => ({ hidden: false, disabled: false, textContent: '', value: '', checked: false,
+  setAttribute() {}, removeAttribute() {}, focus() {},
+  addEventListener(t, fn) { if (t === 'submit') submit = fn; } });
+const document = { getElementById: (id) => el(), querySelector: () => null };
+const window = { crypto: require('crypto').webcrypto };
+window.parent = window;
+const location = { pathname: '/f/TOKEN_A' };
+const fetch = (url, opt) => {
+  bodies.push(JSON.parse(opt.body));
+  calls += 1;
+  return calls === 1 ? Promise.reject(new TypeError('network'))
+    : Promise.resolve({ status: 200, json: () => Promise.resolve({ ok: true }) });
+};
+const loads = [];
+for (let n = 0; n < 2; n++) {
+  submit = null;
+  new Function('document', 'window', 'location', 'fetch', src)(document, window, location, fetch);
+  loads.push(submit);
+}
+loads[0]({ preventDefault() {} });
+setTimeout(() => {
+  loads[0]({ preventDefault() {} });
+  setTimeout(() => {
+    loads[1]({ preventDefault() {} });
+    setTimeout(() => process.stdout.write(JSON.stringify(bodies.map((b) => b.idem))), 20);
+  }, 20);
+}, 20);
+"""
+
+
+def test_the_page_makes_one_key_and_sends_it_again_after_a_network_failure() -> None:
+    """Two page loads: the first sends, fails on the network and sends again.
+    Both posts of the first load carry one key. The second load has its own."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not on PATH")
+    config = {"fields": [], "ft": "1.x", "tag": None, "context": {}, "pm": None,
+              "t": form_page.TEXTS, "nv": "v1:x", "codes": {}}
+    page = form_page.render_form("Contact", [], "n0nce", config).decode("utf-8")
+    script = page.split('<script nonce="n0nce">', 1)[1].rsplit("</script>", 1)[0]
+    out = subprocess.run([node, "-e", _KEY_HARNESS], input=script, capture_output=True,
+                         text=True, timeout=30, check=True)
+    first, retry, other = json.loads(out.stdout)
+    assert first == retry, "a retry sends the same key"
+    assert first != other, "each page load makes its own key"
+    for key in (first, other):
+        assert public_form.idem_key(key) == key and len(key) == 24
+
+
+def test_the_page_script_uses_the_crypto_random_source() -> None:
+    script = form_page._SCRIPT
+    assert "getRandomValues" in script and "Math.random" not in script
+    assert "if(ID)body.idem=ID;" in script
+    assert script.count("var ID=key();") == 1, "one key for each page load"
+
+
 # ── Static ──────────────────────────────────────────────────────────────────
 
 
@@ -529,6 +970,17 @@ def test_no_form_module_names_a_cookie_or_the_product() -> None:
         assert "set_cookie" not in src and ".cookies" not in src, name
         for word in ("Metorite", "Aroh"):
             assert word not in src.replace("metorite:crm-form-ft", ""), (name, word)
+
+
+def test_the_door_has_no_test_mode() -> None:
+    """CRM-M10-UX-4 (task 5014), criterion 11. The door is anonymous, so a test
+    key at the door is a key that any outsider can send. The door reads none,
+    and a post that sends one is a normal post (``test_crm_public_form_r8.py``
+    and ``test_crm_form_test_r8.py`` hold the rows). The member route
+    ``POST /crm/forms/{id}/test`` is the one test. Mutation: read a test key
+    in ``public_form.py`` -> red."""
+    src = (_ROOT / "apps/services/gateway/gateway/routes/crm/public_form.py").read_text(encoding="utf-8")
+    assert "is_test" not in src and "\"test\"" not in src
 
 
 def test_no_request_value_names_the_org() -> None:
@@ -639,3 +1091,65 @@ def asyncio_run(coro: Any) -> Any:
     import asyncio
 
     return asyncio.run(coro)
+
+
+# ── UX-1b (task 5557): the retry is dark while the job queue is off ─────────
+
+
+class _RecordingDb:
+    """A session that records each statement. Any statement raises when
+    *fail* is set, as a broken savepoint would."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.sql: list[str] = []
+        self.fail = fail
+
+    @asynccontextmanager
+    async def begin_nested(self) -> Any:
+        yield self
+
+    async def execute(self, statement: Any, params: Any = None) -> Any:
+        self.sql.append(str(statement))
+        if self.fail:
+            raise RuntimeError("the savepoint broke")
+        return SimpleNamespace(scalar_one_or_none=lambda: "job-1")
+
+
+def test_with_the_queue_off_a_failed_write_stays_failed_and_runs_no_sql(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "job_queue", False, raising=False)
+    db = _RecordingDb()
+    got = asyncio_run(public_form._queue_retry(db, ORG, str(uuid.uuid4()), "f"))
+    assert (got, db.sql) == ("failed", [])
+
+
+def test_with_the_queue_on_a_failed_enqueue_keeps_failed(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "job_queue", True, raising=False)
+    db = _RecordingDb(fail=True)
+    got = asyncio_run(public_form._queue_retry(db, ORG, str(uuid.uuid4()), "f"))
+    assert got == "failed" and db.sql, "it tried, failed and kept `failed`"
+
+
+def test_with_the_queue_on_the_row_is_retrying_and_the_payload_is_the_id(monkeypatch) -> None:
+    from gateway.jobs import queue
+
+    monkeypatch.setattr(get_settings(), "job_queue", True, raising=False)
+    seen: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+
+    async def enqueue(db: Any, kind: str, payload: dict[str, Any], **kw: Any) -> Any:
+        seen.append((kind, payload, kw))
+        return queue.Enqueued("job-1", True)
+
+    monkeypatch.setattr(queue, "enqueue", enqueue)
+    db = _RecordingDb()
+    sid = str(uuid.uuid4())
+    assert asyncio_run(public_form._queue_retry(db, ORG, sid, "f")) == "retrying"
+    ((kind, payload, kw),) = seen
+    assert (kind, payload) == ("crm.form_retry", {"submission_id": sid})
+    assert (kw["dedupe_key"], kw["max_attempts"]) == (f"form_retry:{sid}", 5)
+    assert any("outcome = 'retrying'" in s for s in db.sql)
+
+
+def test_the_stored_outcomes_are_the_create_outcomes_and_retrying() -> None:
+    assert (*form_targets.OUTCOMES, "retrying") == public_form.SUBMISSION_OUTCOMES
+    assert "retrying" not in form_targets.OUTCOMES, "a create never answers retrying"
+    assert timedelta(seconds=forms.RETRY_STUCK_SECONDS) == public_form.RETRY_STUCK

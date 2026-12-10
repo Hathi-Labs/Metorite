@@ -56,7 +56,10 @@ from acb_common.studio_fields import (
     NAME_PATTERN,
     FieldError,
     FieldSpec,
+    check_value,
+    is_blank,
     lines_problem,
+    notes_problem,
     off_list_target,
     parse_field_spec,
     validate_field_spec,
@@ -85,17 +88,18 @@ RECORD_OPS: tuple[str, ...] = ("list", "get", "create", "update", "delete")
 
 #: Each verb of an ``object:<name>.<op>`` action: the record verbs, the
 #: aggregate of C2b (STU-D4b), the tree read of C18 (STU-D18-2a), the change
-#: history of one record (C4a-2) and the render of one record into a PDF in its
-#: ``file`` field (STU-D13c). No action is added for the aggregate, the tree,
-#: the history or the render by itself, so a package declares it.
+#: history of one record (C4a-2), the render of one record into a PDF in its
+#: ``file`` field (STU-D13c) and the workflow runs of one record (STU-D22c-1).
+#: No action is added for the aggregate, the tree, the history, the render or
+#: the runs by itself, so a package declares it.
 #: :data:`RENDER_OP` names the render, so the door and the catalog read one name.
 RENDER_OP = "render"
-OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history", RENDER_OP)
+OBJECT_OPS: tuple[str, ...] = (*RECORD_OPS, "aggregate", "tree", "history", RENDER_OP, "runs")
 
 #: The class of each object verb (STU-B2a, ``ai_studio.md`` §3.2). It is the
 #: one source of the class of an ``object:<name>.<op>`` action. The B1 catalog
 #: (``catalog_rows``) gives the class of each other source. A read is A, and an
-#: aggregate, a tree and a history are reads. A create or an update is B, because the app can undo
+#: aggregate, a tree, a history and the runs (D22c-1) are reads. A create or an update is B, because the app can undo
 #: it. A delete is C. A render (D13c) is B: it reads one record and writes one
 #: field of that record. ``test_studio_action_door.py`` holds these keys equal to
 #: :data:`OBJECT_OPS`.
@@ -109,6 +113,7 @@ OBJECT_OP_CLASSES: dict[str, str] = {
     "tree": "A",
     "history": "A",
     "render": "B",
+    "runs": "A",
 }
 
 #: The head of the refusal of a view source that writes (STU-B2c-1, fix round 1).
@@ -166,6 +171,12 @@ MAX_STRING_CHARS = 20_000
 MAX_LIST_ITEMS = 500
 MAX_DEPTH = 20  # the same bound as `_GENUI_MAX_DEPTH` in `acb_skills/write_artifact.py`
 
+#: STU-CF-R3. The sample rows that an object may carry for the preview of the Studio IDE: at most this
+#: many rows for each object, and at most this many bytes of JSON for each object. The live door never
+#: reads them, and publish never writes them to the object store.
+MAX_SAMPLE_ROWS = 8
+MAX_SAMPLE_BYTES = 8 * 1024
+
 #: A key that v1 refuses, and the slice that lifts the refusal.
 # `rules` is an object key since C6 (a list beside `fields`). `state_machine` and `states`
 # stay refused, so a rule has one spelling. A formula is a rule of kind `formula` (C7a),
@@ -202,8 +213,9 @@ _NAME = NAME_PATTERN
 #: the same shape.
 LOGIC_NAME = _NAME
 _DASHED = r"[a-z][a-z0-9_-]{0,47}"
-#: L1b D1. The name of one custom screen: the `screen` of a `code` view, and the
-#: folder `screens/<name>/` of the files of a version. The gateway store reads it.
+#: L1b D1. The name of one custom screen: the `screen` of a `code` view. It names
+#: the file `screens/<Name>.tsx` of the files of a version, with the case of the
+#: letters ignored, or the old folder `screens/<name>/` (L1b-2 D9).
 SCREEN_NAME = _DASHED
 _OPS = "|".join(OBJECT_OPS)
 
@@ -386,6 +398,9 @@ class FieldDef(_Strict):
     reset: str | None = None
     #: C23a. The code system of a `coded` field, as `ICD-10`.
     system: str | None = None
+    #: D22b-1. The store fills the field on a create: a `person` with the author,
+    #: a `datetime` with the database clock. `studio_fields._check_fill` holds the rule.
+    fill: Literal["author", "created"] | None = None
 
 
 #: The cap of the tabs of a record page (STU-AF5b, §5.5). `lib/studio/manifest.ts` holds the same
@@ -422,6 +437,13 @@ class ObjectDef(_Strict):
     #: of the object. None means any path. The store checks it, and the
     #: database does not.
     writer: str | None = Field(default=None, pattern=rf"^{LOGIC_NAME}$")
+    #: D22b-1. The object holds the comments of the object that it names.
+    #: `_check_notes` holds the rules, with `studio_fields.notes_problem`.
+    notes_of: str | None = Field(default=None, pattern=rf"^{_NAME}$")
+    #: STU-CF-R3. The rows that the preview of the Studio IDE shows for this object. A row holds field
+    #: keys only, and the preview gives each row the id of its place (`s1`, `s2`, ...). Only the
+    #: preview reads them: publish and the live door never do. `_check_samples` holds the rules.
+    samples: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_SAMPLE_ROWS)
 
 
 class ActionDef(_Strict):
@@ -524,6 +546,9 @@ ROW_RESERVED_NAMES: frozenset[str] = frozenset({
 #: STU task 4849. The one shape of a row action arg: ``row.<field>``. The
 #: button sends the value of that field of the row that the member sees.
 ROW_BINDING_RE = re.compile(rf"row\.({_NAME})")
+#: OPM-1e-4. The longest question text of a row action. `manifest.ts` holds
+#: the same number.
+MAX_CONFIRM_TEXT_CHARS = 160
 
 
 class RowActionDef(_Strict):
@@ -541,6 +566,13 @@ class RowActionDef(_Strict):
         default_factory=dict, max_length=MAX_ROW_FIXED)
     #: The button asks before it runs. An action that writes must set it.
     confirm: bool = False
+    #: OPM-1e-4. The field that names the row in the question, as
+    #: ``row.<field>``. A relation names its record by its title, never its id.
+    subject: str | None = None
+    #: OPM-1e-4. The question text, in place of the default sentence. It says
+    #: what the act changes, such as the whole posting of a row. Plain text.
+    confirm_text: str | None = Field(default=None, min_length=1,
+                                     max_length=MAX_CONFIRM_TEXT_CHARS, pattern=r"\S")
 
 
 def _plain_text(v: str) -> str:
@@ -601,8 +633,8 @@ class ViewDef(_Strict):
     #: STU task 4849. A button on each row of a table view. `actions` stays a
     #: list of action ids, so this key is new and optional.
     row_actions: list[RowActionDef] = Field(default_factory=list, max_length=MAX_ROW_ACTIONS)
-    #: L1b D1. The custom screen of a `code` view: the folder `screens/<name>/` of the
-    #: files of the version. `_check_view` needs it on a `code` view and refuses it on each other.
+    #: L1b D1. The custom screen of a `code` view: the file `screens/<Name>.tsx` of the
+    #: files of the version (L1b-2 D9). `_check_view` needs it on a `code` view and refuses it on each other.
     screen: str | None = Field(default=None, pattern=rf"^{SCREEN_NAME}$")
     #: STU-LY-5a: the steps of a form of an object. Each field of the form sits in one step.
     #: None is a form with no steps. `_check_form_steps` allows them on such a form only.
@@ -1003,11 +1035,14 @@ def _scan(
             here = [*loc, k]
             lk = str(k).lower()
             in_object = k == "rules" and len(loc) == 2 and loc[0] == "objects"
+            # STU-CF-R3: a key of a sample row is a field key of its object, such as `colour`. `_check_samples`
+            # holds it to the declared fields, so this scan skips the key and the style names of its value.
+            in_sample = len(loc) == 4 and loc[0] == "objects" and loc[2] == "samples"
             if (isinstance(k, str) and k in RESERVED_KEYS and key not in _DATA_KEYS
                     and not in_object):
                 out.append(_err(_path(here), _reserved(k, RESERVED_KEYS[k], "Key ")))
                 continue
-            if lk in _COLOR_KEYS:
+            if lk in _COLOR_KEYS and not in_sample:
                 out.append(
                     _err(
                         _path(here),
@@ -1016,7 +1051,7 @@ def _scan(
                     )
                 )
                 continue
-            sub_key = key if key in _DATA_KEYS else lk
+            sub_key = "" if in_sample else key if key in _DATA_KEYS else lk
             _scan(v, here, out, sub_key, secret or is_secret_key(k), depth + 1)
     elif isinstance(node, list):
         for i, v in enumerate(node):
@@ -1242,7 +1277,7 @@ def _check_code_view(p: str, v: ViewDef, out: list[ManifestError]) -> None:
             out.append(_err(f"{p}.screen", "A screen sits on a code view. Remove it, or use a code view."))
         return
     if v.screen is None:
-        out.append(_err(f"{p}.screen", "A code view names its screen, the folder screens/<name>/ of the files."))
+        out.append(_err(f"{p}.screen", "A code view names its screen, the file screens/<Name>.tsx of the files."))
     for key, bad in (("source", v.source is not None), ("object", v.object is not None),
                      ("fields", bool(v.fields))):
         if bad:
@@ -1532,6 +1567,27 @@ def _check_row_fixed(rp: str, ra: RowActionDef, out: list[ManifestError]) -> Non
             out.append(_err(f"{fp}.{name}", "A constant number must be finite."))
 
 
+def _check_row_words(rp: str, ra: RowActionDef, fields: set[str] | None, obj: str,
+                     asks: bool, out: list[ManifestError]) -> None:
+    """OPM-1e-4. ``subject`` is ``row.<field>`` of the object. ``confirm_text``
+    is one line of plain text, on a button that asks first."""
+    if ra.subject is not None:
+        m = ROW_BINDING_RE.fullmatch(ra.subject)
+        if m is None:
+            out.append(_err(f"{rp}.subject", "The subject of a row action is row.<field>, a "
+                            "field of the row." + _got(ra.subject)))
+        elif fields is not None and m.group(1) != "id" and m.group(1) not in fields:
+            out.append(_err(f"{rp}.subject", f"Field `{_short(m.group(1))}` is not a field "
+                            f"of object `{_short(obj)}`."))
+    if ra.confirm_text is not None:
+        if not ra.confirm_text.isprintable():
+            out.append(_err(f"{rp}.confirm_text", "The question text is one line of plain "
+                            "text. Remove the line breaks and the control characters."))
+        elif not asks:
+            out.append(_err(f"{rp}.confirm_text", "Only a button that asks first shows a "
+                            "question. Set `confirm` to true, or remove the text."))
+
+
 def _check_row_actions(vi: int, v: ViewDef, objects: dict[str, set[str]],
                        uses_by_id: Mapping[str, str], catalog: Mapping[str, str] | None,
                        out: list[ManifestError]) -> None:
@@ -1562,6 +1618,8 @@ def _check_row_actions(vi: int, v: ViewDef, objects: dict[str, set[str]],
         if not ra.args:
             out.append(_err(f"{rp}.args", "A row action binds at least one arg to a field "
                             "of the row, as row.<field>."))
+        asks = ra.confirm or uses is None or _row_action_writes(uses, catalog)
+        _check_row_words(rp, ra, fields, obj, asks, out)
         for arg, binding in ra.args.items():
             ap = f"{rp}.args"
             if not _row_name_ok(ap, arg, out):
@@ -1860,6 +1918,123 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
         _check_rules(o, f"$.objects[{oi}].rules", out, parsed[oi], pairs)
     _check_lines(m, parsed, out)
     _check_access(m, parsed, out)
+    _check_notes(m, parsed, out)
+    _check_samples(m, out, parsed)
+
+
+def _check_samples(m: Manifest, out: list[ManifestError],
+                   parsed: _Parsed | None = None) -> None:
+    """STU-CF-R3. A sample row names fields of its own object, never `id`, and the rows of one object
+    fit :data:`MAX_SAMPLE_BYTES`. STU-CF-R4: each value meets the rule of its field type, the one that the
+    store and the preview (`fieldCheck.ts`) hold. A file field takes no sample value. A bad value is a
+    refusal with one line for each value, and never a row that the preview swaps in silence."""
+    for oi, o in enumerate(m.objects):
+        if not o.samples:
+            continue
+        base = f"$.objects[{oi}].samples"
+        keys = {f.key for f in o.fields}
+        for si, row in enumerate(o.samples):
+            for k in row:
+                if k == "id":
+                    out.append(_err(f"{base}[{si}].id", "A sample row has no `id`. The preview gives each row its own id."))
+                elif k not in keys:
+                    out.append(_err(f"{base}[{si}].{_short(k)}",
+                                    "A sample row names only fields of its object." + _got(k)))
+        specs = parsed[oi] if parsed is not None and oi < len(parsed) else None
+        if specs:
+            _check_sample_values(o.name, specs, o.samples, base, out)
+        size = len(json.dumps(o.samples, ensure_ascii=False).encode("utf-8"))
+        if size > MAX_SAMPLE_BYTES:
+            out.append(_err(base, f"The sample rows of one object hold at most {MAX_SAMPLE_BYTES // 1024} KiB. Shorten them."))
+
+
+#: What Mira reads for a phone that fails: the rule says E.164, and a sample is easy to write with spaces.
+_SAMPLE_PHONE_HINT = "use the international form with no spaces, such as +919876543210"
+
+
+def _check_sample_values(name: str, specs: list[FieldSpec], rows: list[dict[str, Any]],
+                         base: str, out: list[ManifestError]) -> None:
+    """One refusal for each bad value of a sample row, in the order of the fields (STU-CF-R4).
+    It never echoes a value. A key that is not a field has its own refusal in :func:`_check_samples`."""
+    for si, row in enumerate(rows):
+        for f in specs:
+            where = f"samples of {_short(name)}, row {si + 1}, {f.key}"
+            path = f"{base}[{si}].{f.key}"
+            value = row.get(f.key)
+            if f.lines is not None:
+                continue
+            if f.type == "file":
+                # No valid sample of a file exists, so a required file field is never a fault of a sample row.
+                if f.key in row and value is not None:
+                    out.append(_err(path, f"{where}: a file field takes no sample value. Leave `{f.key}` out."))
+                continue
+            # The order of `studio_fields.validate_record`, and of `validateRecord` in `fieldCheck.ts`: a blank
+            # required value fails, a missing value (None) is skipped, and any other value meets its type.
+            if is_blank(value):
+                if f.required:
+                    out.append(_err(path, f"{where}: this field is required. Give it a value."))
+                    continue
+                if value is None:
+                    continue
+            try:
+                check_value(f, value)
+            except FieldError as e:
+                why = _SAMPLE_PHONE_HINT if f.type == "phone" else e.message
+                out.append(_err(path, f"{where}: {why}"))
+
+
+def _check_notes(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> None:
+    """D22b-1. A notes object names another object of the app in `notes_of`.
+    It is append-only, it holds no rules, and neither it nor its parent holds
+    `access` (owner answer 744a80e5). Its four fields have the one shape of
+    `studio_fields.notes_problem`. Only a notes object holds a filled field.
+    *parsed* is the result of :func:`_object_fields`."""
+    index = {o.name: i for i, o in enumerate(m.objects)}
+    for oi, o in enumerate(m.objects):
+        base = f"$.objects[{oi}]"
+        if o.notes_of is None:
+            for fi, f in enumerate(o.fields):
+                if f.fill is not None:
+                    out.append(_err(f"{base}.fields[{fi}].fill",
+                                    "Only a notes object takes `fill`. Add `notes_of`, or remove it."))
+            continue
+        parent = index.get(o.notes_of)
+        if parent is None or o.notes_of == o.name:
+            out.append(_err(f"{base}.notes_of",
+                            "A notes object names another object of this app." + _got(o.notes_of)))
+            continue
+        if o.access is not None or m.objects[parent].access is not None:
+            out.append(_err(f"{base}.notes_of",
+                            "A notes object and its parent take no `access` yet. Remove the access."))
+        if not o.append_only:
+            out.append(_err(f"{base}.append_only",
+                            'A notes object is append-only. Set `"append_only": true`.'))
+        if o.rules:
+            out.append(_err(f"{base}.rules", "A notes object takes no rules. Remove them."))
+        specs = parsed[oi]
+        problem = notes_problem(o.notes_of, specs) if specs is not None else None
+        if problem is not None:
+            out.append(_err(f"{base}.fields", problem))
+
+
+def _check_notes_actions(m: Manifest, out: list[ManifestError]) -> None:
+    """D22b-1. A note never changes and never goes, so no action updates or
+    deletes a record of a notes object. A `set` names no filled field, because
+    the store fills it and refuses a sent value."""
+    notes = {o.name for o in m.objects if o.notes_of is not None}
+    filled = {o.name: {f.key for f in o.fields if f.fill is not None} for o in m.objects}
+    for ai, a in enumerate(m.actions):
+        ref = parse_uses(a.uses)
+        if ref is None or ref.source != "object" or ref.object is None:
+            continue
+        if ref.object in notes and ref.op in ("update", "delete"):
+            out.append(_err(f"$.actions[{ai}].uses",
+                            f"Records of notes object `{ref.object}` never change or go. "
+                            "Remove this action."))
+        for key in a.set or {}:
+            if key in filled.get(ref.object, ()):
+                out.append(_err(f"$.actions[{ai}].set.{key}",
+                                f"Field `{key}` is filled by the store. Remove it from `set`."))
 
 
 def _check_writers(m: Manifest, out: list[ManifestError]) -> None:
@@ -2230,6 +2405,7 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
     _dupes([w.id for w in m.workflows], "$.workflows", "workflow id", out)
     _check_objects(m, objects, out, held)
     _check_writers(m, out)
+    _check_notes_actions(m, out)
     for ai, a in enumerate(m.actions):
         bad = _check_uses(a, f"$.actions[{ai}].uses", objects, catalog)
         if bad:

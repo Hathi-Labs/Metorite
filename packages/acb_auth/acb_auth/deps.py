@@ -85,6 +85,7 @@ from collections.abc import Collection
 from typing import Annotated
 
 from acb_common import app_manifests, bind_run_context, db_busy, get_logger, tenant_redis
+from acb_common.api_connections_flag import sandbox_door_api_allowed
 from acb_common.brand import branded
 from acb_common.db import bind_tenant, clear_tenant
 from acb_common.settings import (
@@ -603,16 +604,17 @@ def _writes_disabled() -> HTTPException:
 
 
 async def _count_write(client: tenant_redis.TenantRedis, counter: tenant_redis.TenantKey,
-                       cap: int, window: int) -> int | None:
-    """One ``INCR`` of one counter of the cap (EA3-30, MCP-G28a). The
-    seconds left in the window when the count is over *cap*, else ``None``.
+                       cap: int, window: int, amount: int = 1) -> int | None:
+    """One ``INCR`` of one counter of the cap by *amount* (EA3-30, MCP-G28a,
+    MCP-G28e). The seconds left in the window when the count is over *cap*,
+    else ``None``.
 
     The counter's life starts at its first count of the window. A counter
     whose expire was lost gets one again, so it never pins a connection for
     good. The caller binds the organization of the ROW first.
     """
-    count = int(await client.incr(counter))
-    if count == 1:
+    count = int(await client.incr(counter, amount))
+    if count == amount:
         await client.expire(counter, window)
     if count <= cap:
         return None
@@ -642,7 +644,7 @@ async def _drop_unpaid_batch(client: tenant_redis.TenantRedis, organization_id: 
 
 async def _claim_write(
     connection: agent_tokens.LiveConnection, nonce: str, scope: str,
-    batch: str | None = None,
+    batch: str | None = None, rows: int = 1,
 ) -> str | None:
     """Steps 5b to 5d of branch 0, for a write (EA-6a, EA3-28 to EA3-30).
 
@@ -672,6 +674,12 @@ async def _claim_write(
       gives no free rows.
     * The ROW counter (``write_row_cap``) counts 1 for each write that the
       call counter let through, with or without a batch key.
+    * MCP-G28e (task 4124): *rows* is what the write costs on the row counter
+      (``agent_oauth.rows_of_write``), 1 unless ``agent_write_move_rows`` is
+      on. A write of N rows pays N rows, and its calls by the same rule as a
+      batch: one call for the first row and one more for each further
+      ``WRITE_ROWS_PER_CALL`` rows, of the request or of its batch key. A
+      write of 0 rows (the move preview) pays one call and no row.
 
     Raises the 503 of a Redis outage or of a client that cannot be built
     (``Retry-After: 2``), never a 401 or a 500, and the 429 of the counter
@@ -699,30 +707,39 @@ async def _claim_write(
             # MCP-G20: the live caps and window, read at each write
             # (`AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP`, `AGENT_WRITE_WINDOW_S`).
             window = agent_oauth.write_window_s()
-            charge_call = True
+            # MCP-G28e: the rows that decide the calls. A write of 0 rows
+            # still pays its first call.
+            per_call = agent_oauth.WRITE_ROWS_PER_CALL
+            weight = max(rows, 1)
+            # The rows of this call before this write, and after it.
+            before, after = 0, weight
             if batch is not None:
                 batch_key = tenant_redis.key(
                     agent_oauth.WRITE_BATCH_NAMESPACE, connection_id, batch)
                 # Fix round 1: from here until the charge, the key may hold a
                 # row that has not paid its call. The `except` drops it.
                 unpaid = batch_key
-                rows_of_call = int(await client.incr(batch_key))
-                if rows_of_call == 1:
+                after = int(await client.incr(batch_key, weight))
+                if after == weight:
                     await client.expire(batch_key, window)
-                charge_call = (rows_of_call - 1) % agent_oauth.WRITE_ROWS_PER_CALL == 0
-                if not charge_call:
-                    unpaid = None
-            if charge_call:
+                before = after - weight
+            # One call for the first row and one for each further `per_call`
+            # rows: the starts of a block of `per_call` that this write
+            # crosses. With 1 row it is the rule of MCP-G28a.
+            calls = (after - 1) // per_call - (before - 1) // per_call
+            if calls == 0:
+                unpaid = None
+            else:
                 over = await _count_write(
                     client, tenant_redis.key(agent_oauth.WRITE_CAP_NAMESPACE, connection_id),
-                    agent_oauth.write_cap(), window)
+                    agent_oauth.write_cap(), window, calls)
                 if over is not None and unpaid is not None:
                     await client.delete(unpaid)
                 unpaid = None
-            if over is None:
+            if over is None and rows > 0:
                 over = await _count_write(
                     client, tenant_redis.key(agent_oauth.WRITE_ROW_CAP_NAMESPACE, connection_id),
-                    agent_oauth.write_row_cap(), window)
+                    agent_oauth.write_row_cap(), window, rows)
                 if over is not None:
                     detail = WRITE_ROW_CAP_DETAIL
     except Exception as exc:
@@ -841,10 +858,16 @@ async def _claim_call(
     connection: agent_tokens.LiveConnection, door: app_manifests.DoorOp | None,
     nonce: str | None, via: str, pair: tuple[str, str | None],
     *, approval: tuple[str, str | None] | None = None, batch: str | None = None,
+    rows: int = 1,
 ) -> str | None:
     """Steps 5a to 5e of branch 0: :func:`_door_gate` for a door pair, else
     :func:`_claim_write` for a write of ``MCP_WRITE_ROUTES``. A read of
     ``MCP_ROUTES`` needs neither. A refusal reason (401), or ``None``.
+
+    STU-ONE-5 (``ai_studio.md`` §6.5 rule 11): each pair of
+    ``agent_oauth.STUDIO_ROUTES``, a read too, needs ``studio:write`` on the
+    connection row, else ``"write_scope"``. A write of those pairs needs it
+    IN PLACE of ``projects:write``.
 
     A write of ``MCP_WRITE_ROUTES`` needs ``projects:write``. The ask of
     ``app_write`` (MCP-P1b-2, AD-4) needs any ``<app>:write`` of an app that
@@ -886,13 +909,19 @@ async def _claim_call(
         raise _box_only(agent_oauth.BOX_RUNNER_ONLY_CODE)
     if door is not None:
         return await _door_gate(connection, door, nonce, via, approval)
+    studio = pair in agent_oauth.STUDIO_ROUTES
+    if studio and agent_oauth.STUDIO_WRITE not in connection.scopes:
+        # STU-ONE-5: each pair of the Studio folder tools, a read too.
+        return "write_scope"
     if nonce is not None:
         scope: str | None = agent_oauth.PROJECTS_WRITE
         if pair == agent_oauth.REQUEST_ASK_ROUTE:
             scope = agent_oauth.request_write_scope(connection.scopes)
+        elif studio:
+            scope = agent_oauth.STUDIO_WRITE
         if scope is None:
             return "write_scope"
-        return await _claim_write(connection, nonce, scope, batch)
+        return await _claim_write(connection, nonce, scope, batch, rows)
     return None
 
 
@@ -935,6 +964,9 @@ _SPEND_REFUSALS: dict[str, tuple[int, str]] = {
     "expired": (409, agent_oauth.APPROVAL_USED_CODE),
     "awaiting": (403, agent_oauth.APPROVAL_REQUIRED_CODE),
     "not_found": (403, agent_oauth.APPROVAL_REQUIRED_CODE),
+    # Task 5267: the connection died after step 4 read it. The 401 of a
+    # dead connection, as branch 0 answers it.
+    "signed_out": (401, "Authentication required"),
 }
 
 
@@ -957,7 +989,9 @@ async def _spend_approval(
     for another call (the request stays approved), 409 ``approval_used`` for
     a spent, declined or expired request, and 403 ``approval_required`` for
     a request with no decision or one that this member, app and connection
-    do not hold. Each refusal writes its audit row. A failure of the
+    do not hold. Task 5267: a connection that step 4 read live, and that a
+    revoke or an expiry killed before the spend, answers the 401 of a dead
+    connection (``signed_out``). Each refusal writes its audit row. A failure of the
     database is the ONE 503 of :func:`_identity_unavailable`, never a 401.
     """
     from acb_common.db import tenant_session
@@ -991,8 +1025,9 @@ async def _spend_approval(
                   connection_id=connection.connection_id)
         return
     status, code = _SPEND_REFUSALS.get(why, (403, agent_oauth.APPROVAL_REQUIRED_CODE))
-    _audit_door(connection, door, via, code, request_id)
-    _log.info("auth.agent_refused", reason=code, why=why,
+    # The audit row names the refusal. A 401 detail is not a decision code.
+    _audit_door(connection, door, via, why if status == 401 else code, request_id)
+    _log.info("auth.agent_refused", reason=why if status == 401 else code, why=why,
               connection_id=connection.connection_id)
     raise HTTPException(status_code=status, detail=code)
 
@@ -1238,7 +1273,8 @@ async def _agent_user(request: Request) -> UserContext:
     # batch key of a bulk call counts the call once, and each write still
     # counts its row.
     refused = await _claim_call(connection, door, nonce, expected_via, pair,
-                                 approval=approval, batch=batch)
+                                 approval=approval, batch=batch,
+                                 rows=agent_oauth.rows_of_write(pair, body))
     if refused is not None:
         return _refuse_agent(refused, **ids)
 
@@ -1395,12 +1431,23 @@ def _sandbox_gate(
     batch handler checks each of its rows. A request with a live ticket
     (*ticketed*) passes step 5. Its step 6 is ``SANDBOX_WRITE_ROUTES``, and
     its step 7 is the write scope of the pair's app.
+
+    SBX-2d (§12.2, the slice SBX-2d). Step 5 admits a POST read with no
+    ticket only for a pair of the hand-held set
+    ``app_manifests.SANDBOX_POST_READ_PAIRS``. That pair is 404
+    ``sandbox_route_unknown`` unless ``SANDBOX_DOOR_API_ORGS`` holds the
+    ROW's organization. Steps 6 to 8 then run as for a GET read.
     """
-    # 5. Reads only, the batch pair, or one approved write.
+    # 5. Reads only, the batch pair, a POST read of the hand-held set, or one
+    # approved write.
     if not ticketed and (method, template) == app_manifests.SANDBOX_BATCH_PAIR:
         return
-    if method != "GET" and not ticketed:
+    post_read = not ticketed and (method, template) in app_manifests.SANDBOX_POST_READ_PAIRS
+    if method != "GET" and not ticketed and not post_read:
         raise _refuse_sandbox(403, sandbox_capabilities.READ_ONLY, capability, method,
+                              template)
+    if post_read and not sandbox_door_api_allowed(capability.organization_id):
+        raise _refuse_sandbox(404, sandbox_capabilities.ROUTE_UNKNOWN, capability, method,
                               template)
     # 6. The pair is on the allowlist of the manifests.
     if ticketed:
@@ -1500,10 +1547,12 @@ async def _sandbox_user(request: Request) -> UserContext:
        body reader), and the ticket taken once
        (:func:`_take_sandbox_ticket`). Else 403 ``sandbox_ticket``.
     5. The method is GET, or the pair is the batch pair, or a ticket was
-       taken. Else 403 ``sandbox_read_only``. The batch pair skips steps 6
-       to 8.
-    6. The pair is in ``SANDBOX_ROUTES``, or with a ticket in
-       ``SANDBOX_WRITE_ROUTES``. A class X row of ``SANDBOX_APPS`` gets 403
+       taken, or the pair is in ``SANDBOX_POST_READ_PAIRS`` (SBX-2d). Else
+       403 ``sandbox_read_only``. The batch pair skips steps 6 to 8. A POST
+       read pair is 404 ``sandbox_route_unknown`` unless
+       ``SANDBOX_DOOR_API_ORGS`` holds the ROW's organization.
+    6. The pair is in ``SANDBOX_ROUTES`` or ``SANDBOX_POST_READ_PAIRS``, or
+       with a ticket in ``SANDBOX_WRITE_ROUTES``. A class X row of ``SANDBOX_APPS`` gets 403
        ``sandbox_route_excluded``, and any other pair 404
        ``sandbox_route_unknown``.
     7. The row's read scopes, or with a ticket its write scopes, hold the

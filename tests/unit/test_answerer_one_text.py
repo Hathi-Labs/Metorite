@@ -27,6 +27,9 @@ This file is the structural fence (R7). It needs no database.
   ``test_the_routes_call_answer_right``.
 * M5. ``steers_sql`` reads the flag of today, not ``rule_bound``.
   ``test_steers_reads_the_stamp``.
+* M6 (SW-121e). A reader of For me, Waiting on me or the bell keeps its own
+  text, not ``answer_right_sql``, or the write test and the reader test of a
+  stand-in hold two texts. ``test_the_readers_read_the_reader_twin``.
 """
 
 from __future__ import annotations
@@ -71,7 +74,8 @@ _ACTOR_HELPERS = {"_member_wrote_sql"}
 MEMBER_COMPARE_ALLOWED: dict[str, str] = {
     "filters.py:_member_wrote_sql": "The helper of the two answerer texts.",
     "filters.py:agent_state_sql": "The display name of the member (a directory lookup).",
-    "filters.py:agent_focus_clause": "Waiting on me with the flag off. SW-121e moves it.",
+    "filters.py:agent_focus_clause": (
+        "Waiting on me with AGENT_QUESTIONS_ORGS off: the run's own member or an assignee."),
     "agent_runs.py:_RUN_SELECT": "The display name of the member (a directory lookup).",
     "agent_runs.py:_HOLDER_SQL": "The display name of the holder (a directory lookup).",
     "agent_runs.py:_SESSION_PLACE_SQL": "The own runs of a session. No answer.",
@@ -86,9 +90,13 @@ MEMBER_COMPARE_ALLOWED: dict[str, str] = {
     "agent_runs.py:list_my_agent_runs": "The runs of the caller. A list, no answer.",
     "agent_runs.py:_earlier_archive_request": "A typed archive request: only the member.",
     "agent_runs.py:person_may_end_sql": "Who may END a run (Release, Resume). No answer.",
-    "agent_runs.py:answer_reason_sql": "For me and the bell: SW-121e moves it to the rule.",
-    "agent_runs.py:listed_question_sql": "For me: SW-121e moves it to the rule.",
-    "agent_runs.py:question_reason_sql": "For me: SW-121e moves it to the rule.",
+    # SW-121e: answer_right_sql reads these three under the rule. Each keeps the
+    # arm of main for the flag off and for a question with no `for`.
+    "agent_runs.py:answer_reason_sql": "The `my_agent` reason of D-EA-14 (the arm of main).",
+    "agent_runs.py:listed_question_sql": "A typed archive request: only the member.",
+    "agent_runs.py:question_reason_sql": "A typed archive request reads `my_agent`.",
+    "agent_runs.py:_stand_in_reader_sql": (
+        "Q24h: a stand-in is not the run's member. The reader twin of _stand_in_test."),
 }
 
 AO = filters.ADDRESSEE_ONLY_PARAM
@@ -254,9 +262,51 @@ class TestTheOneText:
         assert "_refuse_a_taker(" in inspect.getsource(agent_runs.withdraw_agent_answer)
         assert "_refuse_a_taker(" in inspect.getsource(agent_runs.replace_agent_answer)
         assert "_addressed_to_another(" in inspect.getsource(agent_runs.record_outside_decision)
-        # The role test and For me stay as on main (SW-121e).
+        # The route keeps the arm of main: SW-121e moved only the readers.
         assert "answer_reason_sql(" in inspect.getsource(agent_runs._answer_right_of)
+        assert "answer_right_sql(" not in inspect.getsource(agent_runs._answer_right_of)
         assert "holds_answer_role(" in inspect.getsource(agent_runs.answer_right)
+
+    def test_the_readers_read_the_reader_twin(self) -> None:
+        """SW-121e (§5.13.8, Q24d). For me, ``can_answer``, Waiting on me and
+        the bell read ``answer_right_sql``, the reader twin of
+        ``answer_right``. With the rule of main each text is the text of
+        ``main``. The write test and the reader test of a stand-in share one
+        WHERE of an active record."""
+        main = agent_runs.MAIN_READ
+        assert agent_runs.answer_right_sql("r", rule=main) == agent_runs.answer_reason_sql("r")
+        assert agent_runs.person_may_answer_sql("r") == (
+            f"({agent_runs.answer_reason_sql('r')} IS NOT NULL)")
+        on = agent_runs.ReaderRule(addressee_only=True, stand_ins=True, stand_in_role="TRUE")
+        twin = agent_runs.answer_right_sql("r", rule=on)
+        # A question with no `for` reads the arm of main.
+        assert f"ELSE {agent_runs.answer_reason_sql('r')} END)" in twin
+        assert agent_runs.asked_you_sql("r.id", also_for=True) in twin
+        assert "THEN 'stand_in'" in twin
+        assert agent_runs._active_stand_in_where(filters.addressee_sql("fn"), ":me", "sis") in twin
+        assert agent_runs._active_stand_in_where(":giver", ":me") in agent_runs._ACTIVE_STAND_IN_SQL
+        assert f"'{agent_runs.GIVER_ONLY_KEY}'" in twin
+        assert agent_runs.person_may_answer_sql("r", rule=on) == f"({twin} IS NOT NULL)"
+        # No stand-in arm without its flag. The bell leaves `also_for` out (D249).
+        alone = agent_runs.answer_right_sql("r", rule=agent_runs.ReaderRule(addressee_only=True))
+        assert "pm_answer_stand_ins" not in alone and "'stand_in'" not in alone
+        bell = agent_runs.answer_right_sql("r", rule=agent_runs.ReaderRule(
+            addressee_only=True, also_for=False))
+        assert agent_runs.asked_you_sql("r.id") in bell
+        assert f"'{filters.ALSO_FOR_KEY}'" in twin and f"'{filters.ALSO_FOR_KEY}'" not in bell
+        # Each reader names the twin, and passes its rule.
+        assert "answer_right_sql(" in inspect.getsource(agent_runs.person_may_answer_sql)
+        assert "answer_right_sql(" in inspect.getsource(agent_runs.question_reason_sql)
+        assert "rule=rule" in inspect.getsource(agent_runs.waits_on_sql)
+        audience = inspect.getsource(agent_runs.question_audience)
+        assert "_bell_rule(" in audience and "person_may_answer_sql(" in audience
+        assert "ranked_sql(" in inspect.getsource(agent_runs._bell_rule)
+        assert "reader_rule(" in inspect.getsource(filters.agent_focus_clause)
+        from gateway.routes.projects import agent_questions
+
+        assert "session_reader_rule(" in inspect.getsource(agent_questions.list_agent_questions)
+        assert "session_reader_rule(" in inspect.getsource(agent_questions.read_mine)
+        assert agent_runs.ranked_sql() == agent_runs.RANKED_SQL
 
     def test_the_flag_has_one_reader(self) -> None:
         """Only ``filters.answer_addressee_only`` reads the setting."""

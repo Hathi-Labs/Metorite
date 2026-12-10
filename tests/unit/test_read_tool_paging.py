@@ -126,6 +126,9 @@ ALLOWED: dict[str, str] = {
         'Text, not rows: the cut shortens one string.',
     'packages/acb_skills/acb_skills/ask_tools.py::clip_words::t[:room]':
         'Text, not rows: the cut shortens one string.',
+    'packages/acb_skills/acb_skills/ask_tools.py::skipped_call_line::entries[:SKIP_LINE_MAX]':
+        "PERM-1 (task 5527): the 'Not run' line names five calls. It ends with "
+        "'N more', and no call runs.",
     'apps/agents/agent-email-assistant/agents.py::_card_files::items[:cap]':
         "A confirm card's file line. It ends with '+N more', and the files are the member's own.",
     'apps/agents/agent-email-assistant/agents.py::_card_targets::addrs[:cap]':
@@ -186,8 +189,8 @@ ALLOWED: dict[str, str] = {
         'Snippets inside one hit. Not rows.',
     "packages/acb_skills/acb_skills/web_tools.py::_serpapi_search::(data.get('organic_results') or [])[:max_results]":
         'The web, not company data. max_results asks for more.',
-    'apps/agents/agent-email-assistant/agents.py::search_emails::emails[:10]':
-        "Not a tool: it is not in _TOOLS, so no model calls it. It prints '… and N more'.",
+    'apps/agents/agent-email-assistant/agents.py::_offset_page::rows[:size]':
+        'CAPS-3: the route cut the page with OFFSET. The tool asked for one row more, to tell that a next page exists.',
     'apps/services/orchestrator/orchestrator/agents.py::spawn_copilot_agent::run_id[:8]':
         'Text, not rows: the cut shortens one string.',
     "apps/skills/skill-my-tasks/skill_my_tasks/core.py::my_tasks_people::(p.get('skills') or [])[:6]":
@@ -327,6 +330,9 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/guidance_tools.py::_one_line::text[:cap - 1]":
         "One string, not rows: the name of a scope or a writer on a card or in a read, "
         "cut to NAME_MAX with an ellipsis. No row is behind the cut (SW-31c).",
+    "packages/acb_skills/acb_skills/integrations_admin_tools.py::_users_rows::names[:shown]":
+        "No row is lost to the model: this cut trims the names on the human disconnect card "
+        "to 1200 characters and adds 'and K more.' The tool result keeps the full framed used_by list (IN-10b).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -369,7 +375,8 @@ ALLOWED: dict[str, str] = {
 #: SW-31c added one: the name of a scope on a guidance card, cut as one string (100).
 #: Task 4902 (G16c-1) added one: the error lines of studio_check_screen, at most 20
 #: with a last line that counts the rest (101).
-ALLOWED_CEILING = 101
+#: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
+ALLOWED_CEILING = 103  # PERM-1 (task 5527): the skipped-call line
 
 
 def _stringy(node: ast.AST) -> bool:
@@ -978,21 +985,54 @@ def test_find_urgent_names_the_total(monkeypatch, ea) -> None:
 
 def test_find_needs_reply_pages_past_fifteen(monkeypatch, ea) -> None:
     rows = [{"message_id": f"m{k}", "from": "x", "subject": f"s{k}"} for k in range(1, 36)]
-    seen = _gw(monkeypatch, ea, lambda p, q: {"threads": rows[: int(q["limit"])]})
+    seen = _gw(monkeypatch, ea, lambda p, q: {
+        "threads": rows[int(q["offset"]): int(q["offset"]) + int(q["limit"])]})
     first = asyncio.run(ea.find_priority("a1"))
     assert "Call again with offset=15 for the rest." in first
     last = asyncio.run(ea.find_priority("a1", offset=30))
-    assert seen[-1][1]["limit"] == "46"
+    assert seen[-1][1]["limit"] == "16" and seen[-1][1]["offset"] == "30"
     assert "id=m31 " in last and "id=m35 " in last and "This is the last page." in last
 
 
 def test_important_emails_page(monkeypatch, ea) -> None:
     rows = [{"message_id": f"m{k}", "from": "x", "subject": "s", "reason": "r"}
             for k in range(1, 26)]
-    _gw(monkeypatch, ea, lambda p, q: {"emails": rows[: int(q["limit"])]})
+    _gw(monkeypatch, ea, lambda p, q: {
+        "emails": rows[int(q["offset"]): int(q["offset"]) + int(q["limit"])]})
     first = asyncio.run(ea.find_priority("a1", kind="important"))
     assert "Call again with offset=20 for the rest." in first
     assert "id=m25 " in asyncio.run(ea.find_priority("a1", kind="important", offset=20))
+
+
+def test_search_emails_pages_fifty_and_names_the_next_offset(monkeypatch, ea) -> None:
+    """CAPS-3 (R7): the page was 10, and it had no offset."""
+    rows = _messages(120)
+
+    def answer(path, q):
+        size, page = int(q["page_size"]), int(q["page"])
+        return {"emails": rows[(page - 1) * size: page * size], "total": 120}
+
+    async def labels():
+        return {}
+
+    monkeypatch.setattr(ea, "_account_labels", labels)
+    seen = _gw(monkeypatch, ea, answer)
+    first = asyncio.run(ea.search_emails("x"))
+    assert seen[-1][1]["page_size"] == "50" and "id=m50 " in first
+    assert "id=m51 " not in first and "Call again with offset=50 for the rest." in first
+    last = asyncio.run(ea.search_emails("x", offset=100))
+    assert seen[-1][1]["page"] == "3" and "id=m120 " in last
+    assert "This is the last page." in last
+
+
+def test_the_caps_of_caps_3_are_pinned(monkeypatch, ea) -> None:
+    from gateway.routes.email.automation import replyzero
+    from gateway.routes.email.transport import messages
+
+    assert replyzero.REPLY_ZERO_MAX_LIMIT == 2000
+    assert messages.PRIORITY_MAX_LIMIT == 1000
+    assert ea._INSIGHT_LIMIT_MAX == 500 and ea._LOAD_PAGES_MAX == 50
+    assert ea._SEARCH_PAGE == 50
 
 
 def test_list_senders_pages_through_the_route(monkeypatch, ea) -> None:
@@ -1352,7 +1392,7 @@ def test_crm_timeline_clamps_a_deep_offset_and_says_so(monkeypatch, crm_agent) -
 # ── 9. The shared tools: the parallel join and the attachment listing ──────
 
 def test_call_agents_parallel_names_the_tasks_it_did_not_run(monkeypatch) -> None:
-    """Five run in one call. Tasks 6 and 7 used to vanish from the join."""
+    """Ten run in one call (CAPS-2). Tasks 11 and 12 used to vanish from the join."""
     import json
 
     executor = pytest.importorskip("orchestrator.executor")
@@ -1362,11 +1402,11 @@ def test_call_agents_parallel_names_the_tasks_it_did_not_run(monkeypatch) -> Non
         return f"done: {message}"
 
     monkeypatch.setattr(executor, "_run_sub_agent_streaming", fake_run)
-    tasks = [{"agent": f"agent-{k}", "message": f"task {k}"} for k in range(1, 8)]
+    tasks = [{"agent": f"agent-{k}", "message": f"task {k}"} for k in range(1, 13)]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(tasks)))
-    assert "done: task 5" in out and "done: task 6" not in out
-    assert "Ran 5 of 7 tasks" in out
-    assert "agent-6" in out and "agent-7" in out
+    assert "done: task 10" in out and "done: task 11" not in out
+    assert "Ran 10 of 12 tasks" in out
+    assert "agent-11" in out and "agent-12" in out
 
 
 def test_call_agents_parallel_counts_only_the_tasks_that_ran(monkeypatch) -> None:
@@ -1382,10 +1422,10 @@ def test_call_agents_parallel_counts_only_the_tasks_that_ran(monkeypatch) -> Non
 
     monkeypatch.setattr(executor, "_run_sub_agent_streaming", fake_run)
     tasks = [{"agent": "a", "message": "m"}, {"agent": "b"}, *(
-        {"agent": f"x{k}", "message": "m"} for k in range(3, 8))]
+        {"agent": f"x{k}", "message": "m"} for k in range(3, 13))]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(tasks)))
-    assert "Ran 4 of 7 tasks" in out and "x6, x7" in out
-    bad = [{"agent": f"b{k}"} for k in range(5)] + [{"agent": "late", "message": "m"}]
+    assert "Ran 9 of 12 tasks" in out and "x11, x12" in out
+    bad = [{"agent": f"b{k}"} for k in range(10)] + [{"agent": "late", "message": "m"}]
     out = asyncio.run(agent_tools.call_agents_parallel(json.dumps(bad)))
     assert "late" in out and "did not run" in out
 

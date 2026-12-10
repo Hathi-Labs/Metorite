@@ -41,6 +41,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.studio_manifest import manifest_hash
+from gateway.studio import objects_store
 from gateway.studio import packages_store as store
 
 from tests.unit import _r8_lists as r8_lists
@@ -116,6 +117,17 @@ def _latest(seq: int, manifest: dict[str, Any],
 
 def _fsha(files: dict[str, str]) -> str:
     return hashlib.sha256(store.files_text(files).encode("utf-8")).hexdigest()
+
+
+@pytest.fixture(autouse=True)
+def _no_published_parts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The queued fake answers rows in order, so the read of the published
+    parts of a revert (G17 routes, task 5293) answers none here. The rule has
+    its own tests: ``test_studio_revision_routes.py`` and its R8 half."""
+    async def none(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(objects_store, "removed_parts", none)
 
 
 def _run(coro: Any) -> Any:

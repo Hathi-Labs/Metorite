@@ -50,17 +50,45 @@ export const KIT_MARKDOWN_MODULE = "@/components/studio/detailMarkdown";
 export const KIT_MARKDOWN_SHIM = "src/lib/studio/kitMarkdown.tsx";
 
 /**
+ * The record picker of the Form block (task 5070). The app resolves this module to the picker of
+ * `relationPick.ts`, which reaches the network. The kit build resolves it to `KIT_PICKER_SHIM`,
+ * which picks nothing, so a relation is read-only in the frame.
+ */
+export const KIT_PICKER_MODULE = "@/components/studio/formPicker";
+export const KIT_PICKER_SHIM = "src/lib/studio/kitFormPicker.ts";
+
+/**
+ * May the Table and the Board write (STU-L4c-2, task 5076)? The app resolves this module to
+ * `true`. The kit build resolves it to `KIT_WRITES_SHIM`, which is `false`, so both blocks only
+ * show rows in the frame.
+ */
+export const KIT_WRITES_MODULE = "@/components/studio/gridWrites";
+export const KIT_WRITES_SHIM = "src/lib/studio/kitGridWrites.ts";
+
+/**
  * The icon names that the kit blocks draw by themselves: the spinner of `Button`,
  * the arrows of `StudioStat`, the states of `StudioBlockState`, the arrow of the
- * `Select` in `Input.tsx`, the glyphs of a toast and the marks of a `StudioDetail`
- * (its links, task lists, images, and its tag and agent pills). The parent adds
- * them to the icon map of each screen. `frameRuntime.test.ts` holds the list
- * equal to the names in the kit closure, plus the pill names of the Detail.
+ * `Select` in `Input.tsx`, the glyphs of a toast, the marks of a `StudioDetail`
+ * (its links, task lists, images, and its tag and agent pills), the marks of a
+ * `StudioForm` (the arrow of its `SelectButton`, "Add line" and the picker box) and the grid of a
+ * `StudioTable` (its title mark and its "more columns" arrow). The last five names are in files of
+ * the Table and the Board (the edit mark, the move button, the confirm dialog and the parent
+ * crumb). The frame draws none of them, because both blocks only show rows there. The parent adds
+ * these names to the icon map of each screen. `frameRuntime.test.ts` holds the list
+ * equal to the names in the kit closure, plus the names that a table or a function picks.
  */
 export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
   "Loader2", "ArrowUp", "ArrowDown", "CircleCheck", "CalendarX", "Inbox", "SearchX", "Lock", "TriangleAlert",
   "ChevronDown", "CheckCircle2", "AlertCircle", "X",
   "ExternalLink", "SquareCheck", "Square", "ImageOff", "Tag", "Bot",
+  "Plus", "Search", "ChevronsUpDown",
+  // The studio kit (STU-CF-R1): the pager of `DataTable` and the box of `FileDrop`.
+  "ChevronLeft", "ChevronRight", "Upload",
+  // The parent caps the icon map of a screen, so the names that the frame draws come first.
+  "Table2", "ArrowRight",
+  "Pencil", "ArrowRightLeft", "Play", "Info", "CornerDownRight",
+  // The app patterns of the kit (STU-CF-R1 KIT2): the view tabs, the sort menu, the steps and the feed.
+  "ArrowUpDown", "Calendar", "Check", "Circle", "Columns3",
 ]);
 
 const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
@@ -71,15 +99,21 @@ const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
  * names that the kit blocks draw by themselves. A name computed at run time is
  * not seen. `files` maps each path of the screen to its source.
  */
-export function screenIconNames(files: Readonly<Record<string, string>>): string[] {
+export function screenIconNames(files: Readonly<Record<string, string>>, codeFirst = true): string[] {
   const out = new Set<string>();
   for (const src of Object.values(files)) {
     for (const n of iconsUsedIn(src)) out.add(n);
     for (const m of src.matchAll(ICON_PROP_RE)) out.add(m[1]);
   }
-  for (const n of KIT_ICON_NAMES) out.add(n);
+  // STU-LAND (task 5554): off the code-first fact, the frame gets main's icon list, with no icon of the studio kit.
+  for (const n of KIT_ICON_NAMES) if (codeFirst || !STUDIO_KIT_ICON_NAMES.has(n)) out.add(n);
   return [...out];
 }
+
+/** The icons that the studio kit added to {@link KIT_ICON_NAMES} (STU-CF-R1 and KIT2). Off the code-first fact, none. */
+export const STUDIO_KIT_ICON_NAMES: ReadonlySet<string> = new Set([
+  "ChevronLeft", "ChevronRight", "Upload", "ArrowUpDown", "Calendar", "Check", "Circle", "Columns3",
+]);
 
 /**
  * Text that a file of the kit closure may not hold. The frame has no network
@@ -140,6 +174,10 @@ export const FRAME_COLOUR_ALIASES: Readonly<Record<string, string>> = Object.fre
   "--info-foreground": "--cc-info-fg",
   "--violet": "--cc-violet",
   "--violet-foreground": "--cc-violet-fg",
+  // The tip surface of `AnchoredPanel`, which `SelectButton` of the Form brings (task 5070).
+  // The `--cc-*` contract has no tooltip pair, so a tip is the inverted page: ink as the fill.
+  "--tooltip": "--cc-fg",
+  "--tooltip-foreground": "--cc-bg",
   // The category ramp (`categorical.ts`), which a tag pill of the Detail reads.
   // The `--cc-*` contract has no category hue, so in the frame each slot reads
   // the muted ink. The word of the tag stays the signal (task 4884).

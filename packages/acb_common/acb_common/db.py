@@ -186,6 +186,21 @@ def background_slots() -> int:
     return max(1, min(settings.db_background_max, total - 1))
 
 
+class BackgroundSlotTimeout(TimeoutError):
+    """No background slot came free in time (task 5528).
+
+    It is a ``TimeoutError``, so each ``except TimeoutError`` still catches
+    it. Its text names the slot count and the wait, so a job that logs
+    ``str(exc)`` never logs an empty error."""
+
+    def __init__(self, slots: int, wait_seconds: float) -> None:
+        self.slots = slots
+        self.wait_seconds = wait_seconds
+        super().__init__(
+            f"no background database slot came free: all {slots} slots "
+            f"held for {wait_seconds:g} s (db_background_max, db_pool_timeout)")
+
+
 def _background_gate() -> Any:
     import asyncio
 
@@ -215,7 +230,18 @@ async def _background_slot() -> AsyncIterator[None]:
     gate = _background_gate()
     # Waiting here costs nothing from the pool. The wait is bounded like the
     # pool's own, so a stuck job fails instead of waiting for ever.
-    await asyncio.wait_for(gate.acquire(), timeout=get_settings().db_pool_timeout * 3)
+    wait = get_settings().db_pool_timeout * 3
+    try:
+        await asyncio.wait_for(gate.acquire(), timeout=wait)
+    except TimeoutError:
+        # Task 5528: ``wait_for`` raises a TimeoutError with no text, and each
+        # job then logged an empty error. Name the gate and the wait.
+        slots = background_slots()
+        from acb_common._log import get_logger
+
+        get_logger("acb_common.db").warning(
+            "db.background_slot_timeout", slots=slots, wait_seconds=wait)
+        raise BackgroundSlotTimeout(slots, wait) from None
     token = _BACKGROUND_HELD.set(task)
     try:
         yield
@@ -227,6 +253,72 @@ async def _background_slot() -> AsyncIterator[None]:
             _BACKGROUND_HELD.reset(token)
         except ValueError:
             pass
+
+
+# ── Background work of the lowest rank (task 5595) ──────────────────────────
+#
+# Some background work can wait for hours with no loss: the mail history run
+# is the first. It must never take a connection that a chat or a request
+# needs. So before each session it asks :func:`pool_pressure`, with NO
+# session open, and waits while the answer is not None. This is not a second
+# gate. It reads the ONE background gate above, the ONE pool, and the ONE
+# record of a refused connect (``db_busy``).
+
+
+def pool_pressure() -> str | None:
+    """Why work of the lowest rank must not open a session now, or None.
+
+    * ``"refused"``: the pooler refused a connect in the last
+      ``db_busy.BUSY_WINDOW_S`` seconds (EMAXCONNSESSION).
+    * ``"gate"``: every background slot is held.
+    * ``"pool"``: the pool has ``background_slots()`` or more connections
+      out. One more would cut into the share that members keep.
+
+    It opens no connection and never raises.
+    """
+    import asyncio
+
+    from acb_common import db_busy
+
+    if db_busy.recently_busy():
+        return "refused"
+    try:
+        gate = _GATES.get(asyncio.get_running_loop())
+    except RuntimeError:
+        gate = None
+    if gate is not None and gate.locked():
+        return "gate"
+    pool = getattr(_ENGINE, "pool", None) if _ENGINE is not None else None
+    checkedout = getattr(pool, "checkedout", None)
+    if callable(checkedout):
+        try:
+            if int(checkedout()) >= background_slots():
+                return "pool"
+        except Exception:  # a pool with no count: no answer, never a failure
+            return None
+    return None
+
+
+async def wait_for_quiet_pool(max_wait: float, *, poll: float = 0.5) -> str | None:
+    """Wait until :func:`pool_pressure` is None, for *max_wait* seconds at most.
+
+    Call it with NO session open. A wait that holds a connection takes the
+    very thing it waits for. It returns None when the pool is quiet, else
+    the last reason when the wait ran out. The caller then stops its share
+    and tries again later. It never raises.
+    """
+    import asyncio
+    import time
+
+    deadline = time.monotonic() + max(0.0, max_wait)
+    while True:
+        reason = pool_pressure()
+        if reason is None:
+            return None
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return reason
+        await asyncio.sleep(min(poll, left))
 
 
 def get_engine() -> Any:

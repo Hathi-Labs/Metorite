@@ -73,8 +73,8 @@ builds. ``T`` is ``tests/unit/test_answerer_one_text.py``, and ``A`` is
   ``TestTheFlag.test_the_flag_needs_agent_questions``.
 * M21. Any of M7 to M18 with the flag off.
   ``test_with_the_addressee_flag_off_each_case_is_as_on_main``.
-* M22. ``agent_questions`` or ``_comment`` read the new flag.
-  ``test_for_me_and_the_bell_are_as_on_main_in_both_states``.
+* M22. ``agent_questions`` or ``_comment`` ignore the flag (SW-121e).
+  ``test_for_me_and_the_bell_follow_the_rule_in_both_states``.
 * M23. ``R`` ``_stamp_answer`` drops the refusal, so a door that writes a
   prompt with no rule of its own answers for the member.
   ``test_rule_the_member_start_on_an_addressed_question_gets_403``.
@@ -83,6 +83,15 @@ builds. ``T`` is ``tests/unit/test_answerer_one_text.py``, and ``A`` is
   ``test_a_flag_off_answer_stays_live_after_the_flip``.
 * M25. ``A`` ``analytics_waiting._questions`` drops ``person``.
   ``test_analytics_waiting_names_the_addressee_with_the_flag_on``.
+
+**SW-121f (task 5042, Q24g choice (d)).** A question may name a second person
+in ``also_for``. With the flag on, both named people answer as ``addressee``.
+
+* M26. ``R`` ``_answer_right_of`` drops the ``also_for`` arm.
+  ``test_rule_both_named_people_answer_with_the_stamp``.
+* M27. ``R`` ``_answer_right_of`` gives the ``also_for`` arm with the flag off.
+  ``test_with_the_flag_off_also_for_is_as_on_main`` and
+  ``test_agent_ask_for_r8.py::TestAlsoFor::test_with_the_flag_off_also_for_gives_no_answer_right``.
 """
 
 from __future__ import annotations
@@ -108,9 +117,11 @@ from tests.unit.test_agent_ask_for_r8 import (  # noqa: F401 — fixtures
     LEAD,
     MEMBER,
     OUTSIDER,
+    SECOND,
     _ask_for,
     _bells,
     _mine,
+    watch,
     world,
 )
 from tests.unit.test_agent_ask_for_r8 import w as ask_for_w  # noqa: F401 — a fixture
@@ -330,9 +341,9 @@ async def _send(call: Any, user: Any, run: str, **body: Any) -> Any:
     return await _act(call, user, run, type="prompt", selected=["pg"], **body)
 
 
-async def _asked(w: Any, call: Any, named: str | None, *, task: str | None = None
-                 ) -> tuple[str, str]:
-    run, asked = await _ask_for(w, call, named, task=task)
+async def _asked(w: Any, call: Any, named: str | None, *, task: str | None = None,
+                 also: str | None = None) -> tuple[str, str]:
+    run, asked = await _ask_for(w, call, named, task=task, also=also)
     assert asked.status_code == 201, asked.text
     return run, asked.json()["activity"]["id"]
 
@@ -729,18 +740,107 @@ async def test_with_the_addressee_flag_off_each_case_is_as_on_main(loose) -> Non
 
 @_DB_GATE
 @pytest.mark.parametrize("flag_on", [False, True], ids=["flag_off", "flag_on"])
-async def test_for_me_and_the_bell_are_as_on_main_in_both_states(
+async def test_for_me_and_the_bell_follow_the_rule_in_both_states(
         on, monkeypatch, flag_on: bool) -> None:
-    """SW-121e owns the narrowed lists. Here For me and the bell read as on
-    ``main`` in both states: the member and the addressee each get the row
-    and the bell, and the unnamed admin gets neither."""
+    """SW-121e (Q24d). With the flag off, For me and the bell read as on
+    ``main``: the member and the addressee each get the row and the bell.
+    With the flag on, only the addressee gets them on an addressed question.
+    The unnamed admin gets neither in both states."""
     _flag(monkeypatch, flag_on)
     async with _session(on.p) as call:
         run, _q = await _asked(on, call, LEAD)
         for_member = [r["run_id"] for r in await _mine(call, on.member)]
         for_lead = [r["run_id"] for r in await _mine(call, on.lead)]
         for_admin = [r["run_id"] for r in await _mine(call, on.named_admin)]
-    assert run in for_member and run in for_lead and run not in for_admin
+    assert run in for_lead and run not in for_admin
+    assert (run in for_member) is not flag_on
     bells = _bells(on)
-    assert MEMBER in bells and LEAD in bells
-    assert on.named_admin.email not in bells
+    assert LEAD in bells and on.named_admin.email not in bells
+    assert (MEMBER in bells) is not flag_on
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SW-121f (task 5042): a second named person (also_for)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@_DB_GATE
+async def test_rule_both_named_people_answer_with_the_stamp(strict) -> None:
+    """M26. The question names :data:`LEAD` in ``for`` and :data:`SECOND` (a
+    watcher with no role) in ``also_for``. Each answers with 201, the stamp
+    ``addressee`` and ``steers`` true, and the answer is the run's answer."""
+    w = strict
+    watch(w, SECOND)
+    got: dict[str, Any] = {}
+    async with _session(w.p) as call:
+        for name, user in (("for", w.lead), ("also_for", w.second)):
+            _clear_runs(w)
+            run, q = await _asked(w, call, LEAD, also=SECOND)
+            sent = await _send(call, user, run)
+            assert sent.status_code == 201, (name, sent.text)
+            # Read the row before the next step clears the run.
+            stored = _row(w, sent.json()["activity"]["id"])
+            got[name] = (q, sent, (await _run(w, call, run))["run"], stored)
+    for name, who in (("for", LEAD), ("also_for", SECOND)):
+        q, sent, the_run, stored = got[name]
+        activity = sent.json()["activity"]
+        assert activity["in_reply_to"] == q
+        assert activity["content"]["answered_as"] == "addressee", name
+        assert activity["content"]["rule_bound"] is True
+        assert activity["steers"] is True
+        assert stored["answered_as"] == "addressee" and stored["rule_bound"] is True
+        assert "on_behalf_of" not in stored and "stand_in_id" not in stored
+        answer = the_run["answer"]
+        assert answer is not None and answer["id"] == activity["id"], (name, answer)
+        assert (answer["by"], answer["answered_as"], answer["steers"]) == (
+            who, "addressee", True)
+
+
+@_DB_GATE
+async def test_rule_others_still_get_403_with_also_for(strict) -> None:
+    """An assignee who is not named, the run's member and an unnamed admin
+    still get the 403 of the rule table."""
+    w = strict
+    watch(w, SECOND)
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD, also=SECOND)
+        with _assignee(w, OUTSIDER):
+            by_assignee = await _send(call, w.outsider, run)
+        by_member = await _send(call, w.member, run)
+        by_admin = await _send(call, w.named_admin, run)
+        status, _state = await _status(call, w.agent, run)
+    for sent in (by_assignee, by_member, by_admin):
+        _refused_as_addressee_only(sent)
+    assert status == "awaiting" and _prompts(w, run) == 0
+
+
+@_DB_GATE
+@pytest.mark.parametrize("flag_on", [False, True], ids=["flag_off", "flag_on"])
+async def test_for_me_lists_both_named_people(on, monkeypatch, flag_on: bool) -> None:
+    """For me lists the question for both named people, with ``why``
+    ``asked_you``, in both states of the flag."""
+    _flag(monkeypatch, flag_on)
+    watch(on, SECOND)
+    async with _session(on.p) as call:
+        run, _q = await _asked(on, call, LEAD, also=SECOND)
+        rows = {who.email: await _mine(call, who) for who in (on.lead, on.second)}
+    for email, mine in rows.items():
+        assert [(r["run_id"], r["why"]) for r in mine] == [(run, "asked_you")], email
+
+
+@_DB_GATE
+async def test_with_the_flag_off_also_for_is_as_on_main(loose) -> None:
+    """M27. The dark rule of SW-121f. With the flag off, ``also_for`` gives no
+    right: the second person (a watcher, in no group of D-EA-14) gets the old
+    403, and the member still answers as ``member`` with ``steers`` null."""
+    w = loose
+    watch(w, SECOND)
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD, also=SECOND)
+        refused = await _send(call, w.second, run)
+        mine = await _send(call, w.member, run)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == ANSWER_REFUSED_FOR.format(named=LEAD, name=MEMBER)
+    assert mine.status_code == 201, mine.text
+    assert mine.json()["activity"]["content"]["answered_as"] == "member"
+    assert mine.json()["activity"]["steers"] is None

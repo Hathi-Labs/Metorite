@@ -27,7 +27,9 @@ and the real ``/crm`` router:
    their text with 200, and the submit is the flat 404.
 6. Round robin gives two posts two owners and skips a member who left
    (FX-11, FX-12). A member rule whose member left uses the maker of the
-   form. With the maker gone too, the lead has no owner and no task.
+   form. With the maker gone too, the owner is the earliest active member
+   with ``admin:access:manage`` (UX-1c, FX-10), and the cursor stays. With no
+   active admin, the lead has no owner and no task.
 7. A mapping to a custom field that was retired keeps the answer on the
    submission, and the lead is ``needs_fix`` (FX-7).
 8. A failed full write makes a minimal lead, ``needs_fix``. A failed lead
@@ -36,6 +38,11 @@ and the real ``/crm`` router:
 9. The member preview of the real router: a sandbox page with no script for
    a member of the org, and 404 for company B.
 10. The page escapes a stored script after a real round trip.
+11. S3b (task 5009): a stored post that makes or links a record emits ONE
+    ``crm.form.submitted`` after the commit. The record and the submission
+    row are visible to a second connection when the event goes out, and the
+    task binds the org of the door. A duplicate, a honeypot hit and a 503
+    emit nothing. The real dispatcher starts the workflow of org A only.
 
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
@@ -124,7 +131,9 @@ def ns(promoted, monkeypatch):  # noqa: F811 — a fixture
     with promoted.admin_engine.begin() as c:
         for org in (promoted.org_a, promoted.org_b):
             o = {"o": org}
-            for table in ("crm_form_submissions", "crm_forms", "public_doors", "crm_activities",
+            for table in ("crm_form_mails", "crm_consents", "crm_form_submissions", "crm_forms",
+                          "public_doors",
+                          "crm_activities",
                           "crm_leads", "crm_contacts", "crm_lead_pipeline_stages",
                           "crm_pipeline_stages", "crm_pipelines", "crm_lead_statuses",
                           "crm_field_defs", "crm_settings"):
@@ -192,8 +201,19 @@ def _ft(p: Any, form: dict[str, Any], age: float = 10.0) -> str:
     return public_form.issue_ft(_door_id(p, form["id"]), now=time.time() - age)
 
 
+def _notice_version(p: Any, form: dict[str, Any]) -> str:
+    """The consent version that the page of *form* shows now (S4, B3)."""
+    from gateway.routes.crm import form_consent
+
+    row = _q(p, "SELECT o.display_name, f.privacy_contact FROM crm_forms f "
+                "JOIN organization o ON o.id = f.organization_id WHERE f.id = CAST(:f AS uuid)",
+             f=form["id"])[0]
+    return form_consent.render(row.display_name, row.privacy_contact or "").notice_version
+
+
 def _post_body(p: Any, form: dict[str, Any], fields: dict[str, Any], **over: Any) -> dict[str, Any]:
     body = {"fields": fields, "tag": "stall", "hp": "", "ft": _ft(p, form),
+            "consent": {"marketing": False, "notice_version": _notice_version(p, form)},
             "context": {"page_url": "https://shop.test/contact", "referrer": "https://ads.test/",
                         "utm": {"utm_source": "poster"}}}
     body.update(over)
@@ -223,6 +243,26 @@ def _member(p: Any, org: str, email: str, status: str = "active") -> None:
 def _set_status(p: Any, org: str, email: str, status: str) -> None:
     _exec(p, "UPDATE app_user SET status = :s WHERE lower(email) = :e "
              "AND organization_id = CAST(:o AS uuid)", s=status, e=email, o=org)
+
+
+def _grant(p: Any, org: str, email: str, permission: str = "admin:access:manage", *,
+           effect: str = "allow", joined: str | None = None) -> None:
+    """A grant override of a member of *org*, and the join date when given."""
+    _exec(p, "INSERT INTO user_permission_override (user_id, permission, effect, organization_id) "
+             "SELECT id, :perm, :f, organization_id FROM app_user WHERE lower(email) = :e "
+             "AND organization_id = CAST(:o AS uuid)", perm=permission, f=effect, e=email, o=org)
+    if joined:
+        _exec(p, "UPDATE app_user SET joined_at = CAST(:j AS timestamptz) WHERE lower(email) = :e",
+              j=joined, e=email)
+
+
+def _owned(p: Any, org: str) -> list[tuple[str | None, list[str]]]:
+    """Each lead of *org*, oldest first, with its owner and its task owners."""
+    return [(r.owner_email, list(r.tasks)) for r in _q(
+        p, "SELECT l.owner_email, ARRAY(SELECT t.created_by FROM crm_activities t "
+           "WHERE t.lead_id = l.id AND t.type = 'task' ORDER BY t.created_at, t.id) AS tasks "
+           "FROM crm_leads l WHERE l.organization_id = CAST(:o AS uuid) "
+           "ORDER BY l.created_at, l.id", o=org)]
 
 
 # ── Static ──────────────────────────────────────────────────────────────────
@@ -538,7 +578,7 @@ class TestTheOwner:
             ns, "SELECT owner_email FROM crm_leads WHERE organization_id = CAST(:o AS uuid)", o=a))
         assert owners == sorted([one, two])
 
-    async def test_the_maker_is_the_fallback_and_then_no_owner(self, ns) -> None:
+    async def test_the_maker_is_the_fallback_and_with_no_admin_no_owner(self, ns) -> None:
         a = ns.org_a
         owner = f"owner.{a[:8]}@s3-r8.test"
         _member(ns, a, owner)
@@ -551,6 +591,126 @@ class TestTheOwner:
                       "WHERE t.lead_id = l.id) AS tasks FROM crm_leads l "
                       "WHERE l.organization_id = CAST(:o AS uuid) ORDER BY l.created_at, l.id", o=a)
         assert [(r.owner_email, r.tasks) for r in rows] == [(_rep_email(a), 1), (None, 0)]
+
+
+@_DB_GATE
+class TestTheFallbackOwner:
+    """UX-1c (task 5558, FX-10 and FX-11): the earliest active admin."""
+
+    async def _left(self, ns, org: str, **over: Any) -> dict[str, Any]:
+        """A live form whose rule member and whose maker left."""
+        gone = f"gone.{org[:8]}@s3-r8.test"
+        _member(ns, org, gone)
+        form = await _form(ns, org, **{"owner_rule": {"kind": "member", "email": gone}, **over})
+        _set_status(ns, org, gone, "removed")
+        _set_status(ns, org, _rep_email(org), "removed")
+        return form
+
+    def _people(self, ns, org: str) -> dict[str, str]:
+        names = ("reader", "denied", "away", "first", "second")
+        out = {n: f"{n}.{org[:8]}@s3-r8.test" for n in names}
+        for email in out.values():
+            _member(ns, org, email, "suspended" if email.startswith("away.") else "active")
+        # Each of these joined before `second`, and none but `first` may own.
+        _grant(ns, org, out["reader"], "admin:members:read", joined="2020-01-01T00:00:00+00:00")
+        _grant(ns, org, out["denied"], "admin:*", joined="2020-01-02T00:00:00+00:00")
+        _grant(ns, org, out["denied"], effect="deny")
+        _grant(ns, org, out["away"], joined="2020-01-03T00:00:00+00:00")
+        _grant(ns, org, out["first"], joined="2021-01-01T00:00:00+00:00")
+        _grant(ns, org, out["second"], joined="2022-01-01T00:00:00+00:00")
+        return out
+
+    async def test_the_earliest_active_admin_of_this_org_gets_the_lead_and_the_task(
+        self, ns,
+    ) -> None:
+        a, b = ns.org_a, ns.org_b
+        theirs = f"boss.{b[:8]}@s3-r8.test"
+        _member(ns, b, theirs)
+        _grant(ns, b, theirs, joined="2000-01-01T00:00:00+00:00")
+        who = self._people(ns, a)
+        form = await self._left(ns, a)
+        res = await _submit(ns, form, {"first_name": "F1", "email": "f1@shop.test"})
+        assert res.status_code == 200, res.text
+        assert _owned(ns, a) == [(who["first"], [who["first"]])]
+        assert _owned(ns, b) == []
+
+    async def test_a_role_that_grants_everything_counts(self, ns) -> None:
+        a = ns.org_a
+        boss = f"boss.{a[:8]}@s3-r8.test"
+        _member(ns, a, boss)
+        slug = f"ux1c-{uuid.uuid4().hex[:8]}"
+        role = _exec(ns, "INSERT INTO org_role (organization_id, slug, display_name) VALUES "
+                         "(CAST(:o AS uuid), :s, :s) RETURNING id", o=a, s=slug).scalar()
+        try:
+            _exec(ns, "INSERT INTO org_role_permission (role_id, permission, organization_id) "
+                      "VALUES (CAST(:r AS uuid), '*', CAST(:o AS uuid))", r=str(role), o=a)
+            _exec(ns, "INSERT INTO user_role (user_id, role_id, organization_id) "
+                      "SELECT id, CAST(:r AS uuid), organization_id FROM app_user WHERE lower(email) = :e", r=str(role), e=boss)
+            form = await self._left(ns, a)
+            await _submit(ns, form, {"first_name": "F1", "email": "f1@shop.test"})
+            assert _owned(ns, a) == [(boss, [boss])]
+        finally:
+            _exec(ns, "DELETE FROM org_role WHERE id = CAST(:r AS uuid)", r=str(role))
+
+    async def test_an_active_maker_still_comes_before_an_admin(self, ns) -> None:
+        a = ns.org_a
+        self._people(ns, a)
+        gone = f"gone.{a[:8]}@s3-r8.test"
+        _member(ns, a, gone)
+        form = await _form(ns, a, owner_rule={"kind": "member", "email": gone})
+        _set_status(ns, a, gone, "removed")
+        await _submit(ns, form, {"first_name": "F1", "email": "f1@shop.test"})
+        assert _owned(ns, a) == [(_rep_email(a), [_rep_email(a)])]
+
+    async def test_a_fallback_never_moves_the_round_robin_cursor(self, ns) -> None:
+        a = ns.org_a
+        who = self._people(ns, a)
+        one, two = f"one.{a[:8]}@s3-r8.test", f"two.{a[:8]}@s3-r8.test"
+        for email in (one, two):
+            _member(ns, a, email)
+        form = await _form(ns, a, owner_rule={"kind": "round_robin", "emails": [one, two]})
+        _exec(ns, "UPDATE crm_forms SET rr_cursor = 1 WHERE id = CAST(:f AS uuid)", f=form["id"])
+        for email in (one, two, _rep_email(a)):
+            _set_status(ns, a, email, "removed")
+        for n in (1, 2):
+            await _submit(ns, form, {"first_name": f"F{n}", "email": f"f{n}@shop.test"})
+        assert _owned(ns, a) == [(who["first"], [who["first"]])] * 2
+        cursor = _q(ns, "SELECT rr_cursor FROM crm_forms WHERE id = CAST(:f AS uuid)",
+                    f=form["id"])[0].rr_cursor
+        assert cursor == 1
+
+    async def test_a_match_keeps_its_active_owner_and_else_takes_the_fallback(self, ns) -> None:
+        a = ns.org_a
+        who = self._people(ns, a)
+        for name, owner in (("kept", who["second"]), ("orphan", who["away"])):
+            _exec(ns, "INSERT INTO crm_contacts (organization_id, first_name, email, owner_email) "
+                      "VALUES (CAST(:o AS uuid), :n, :e, :w)",
+                  o=a, n=name, e=f"{name}@shop.test", w=owner)
+        form = await self._left(ns, a)
+        for name in ("kept", "orphan"):
+            await _submit(ns, form, {"first_name": name, "email": f"{name}@shop.test"})
+        tasks = [r.created_by for r in _q(
+            ns, "SELECT created_by FROM crm_activities WHERE organization_id = CAST(:o AS uuid) "
+                "AND type = 'task' ORDER BY created_at, id", o=a)]
+        assert tasks == [who["second"], who["first"]]
+
+    async def test_a_failed_fallback_read_stores_the_lead_with_no_owner(
+        self, ns, monkeypatch,
+    ) -> None:
+        from gateway.routes.crm import public_form
+
+        a = ns.org_a
+        self._people(ns, a)
+        form = await self._left(ns, a)
+        monkeypatch.setattr(public_form, "_ADMIN_CANDIDATES_SQL",
+                            "SELECT no_such_column FROM app_user WHERE organization_id = "
+                            "CAST(:org AS uuid)")
+        res = await _submit(ns, form, {"first_name": "F1", "email": "f1@shop.test"})
+        assert res.status_code == 200, res.text
+        assert _owned(ns, a) == [(None, [])]
+        assert [r.outcome for r in _q(
+            ns, "SELECT outcome FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid)",
+            f=form["id"])] == ["created"]
 
 
 # ── 7 and 8. A broken mapping and a failed write ────────────────────────────
@@ -583,6 +743,58 @@ class TestTheFailures:
                   l=str(lead.id))[0]
         assert "Budget: 5 lakh" in task.body and "not for the task" not in task.body
 
+    async def test_a_choice_is_stored_as_the_option_value_and_a_gone_one_still_posts(self, ns) -> None:
+        """FX-6 (task 5559). A choice names an option by its label, and the lead
+        holds the value. When the option leaves the list, the live form still
+        takes the post: the lead is ``needs_fix`` and holds no such value."""
+        a = ns.org_a
+        _exec(ns, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, options) "
+                  "VALUES (CAST(:o AS uuid), 'lead', 'tier', 'Tier', 'select', CAST(:v AS jsonb))",
+              o=a, v=json.dumps([{"label": "Gold plan", "value": "gold-plan"}]))
+        form = await _form(ns, a, fields=_fields(
+            {"key": "tier", "label": "Tier", "type": "select", "options": ["Gold plan"],
+             "maps_to": {"target_id": "lead", "field_key": "custom.tier"}}))
+        res = await _submit(ns, form, {"first_name": "Ana", "email": "ana@buyer.test",
+                                       "tier": "Gold plan"})
+        assert res.status_code == 200, res.text
+        lead = _q(ns, "SELECT custom FROM crm_leads WHERE email = 'ana@buyer.test'")[0]
+        assert lead.custom["tier"] == "gold-plan"
+        _exec(ns, "UPDATE crm_field_defs SET options = CAST(:v AS jsonb) WHERE key = 'tier' "
+                  "AND organization_id = CAST(:o AS uuid)", o=a,
+              v=json.dumps([{"label": "Gold plan", "value": "gold-plan", "retired": True}]))
+        res = await _submit(ns, form, {"first_name": "Bo", "email": "bo@buyer.test",
+                                       "tier": "Gold plan"})
+        assert res.status_code == 200, res.text
+        lead = _q(ns, "SELECT custom FROM crm_leads WHERE email = 'bo@buyer.test'")[0]
+        assert "tier" not in (lead.custom or {})
+        row = _q(ns, "SELECT outcome FROM crm_form_submissions WHERE organization_id = "
+                     "CAST(:o AS uuid) ORDER BY created_at DESC LIMIT 1", o=a)[0]
+        assert row.outcome == "needs_fix"
+
+    async def test_a_choice_that_now_names_two_options_is_not_written(self, ns) -> None:
+        """FX-6. The option "11-50" is renamed and a new option takes its old
+        label. The live form still takes the post, and the lead takes neither
+        option. The other answers are written."""
+        a = ns.org_a
+        one = {"label": "11-50", "value": "11-50"}
+        _exec(ns, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, options) "
+                  "VALUES (CAST(:o AS uuid), 'lead', 'size', 'Size', 'select', CAST(:v AS jsonb))",
+              o=a, v=json.dumps([one]))
+        form = await _form(ns, a, fields=_fields(
+            {"key": "size", "label": "Size", "type": "select", "options": ["11-50"],
+             "maps_to": {"target_id": "lead", "field_key": "custom.size"}}))
+        _exec(ns, "UPDATE crm_field_defs SET options = CAST(:v AS jsonb) WHERE key = 'size' "
+                  "AND organization_id = CAST(:o AS uuid)", o=a,
+              v=json.dumps([{**one, "label": "11-100"}, {"label": "11-50", "value": "11-50-2"}]))
+        res = await _submit(ns, form, {"first_name": "Cy", "email": "cy@buyer.test",
+                                       "size": "11-50"})
+        assert res.status_code == 200, res.text
+        lead = _q(ns, "SELECT first_name, custom FROM crm_leads WHERE email = 'cy@buyer.test'")[0]
+        assert lead.first_name == "Cy" and "size" not in (lead.custom or {})
+        row = _q(ns, "SELECT outcome, answers FROM crm_form_submissions "
+                     "WHERE organization_id = CAST(:o AS uuid)", o=a)[0]
+        assert row.outcome == "needs_fix" and row.answers["size"] == "11-50"
+
     async def test_a_failed_full_write_makes_a_minimal_lead(self, ns, monkeypatch) -> None:
         """A statement error inside the full write aborts only its savepoint."""
         from gateway.routes.crm import form_lead
@@ -611,6 +823,23 @@ class TestTheFailures:
                      "WHERE form_id = CAST(:f AS uuid)", f=form["id"])[0]
         assert (sub.outcome, str(sub.record_id)) == ("needs_fix", str(lead[0].id))
         assert _count(ns, "crm_activities", ns.org_a) == 1
+
+    async def test_a_test_key_at_the_door_is_a_normal_post(self, ns) -> None:
+        """CRM-M10-UX-4 (task 5014), criterion 11. The key at the top level and
+        as an answer: the normal lead, task and submission row."""
+        a = ns.org_a
+        form = await _form(ns, a)
+        res = await _submit(ns, form, {"first_name": "Ty", "email": "ty@shop.test",
+                                       "is_test": True}, is_test=True)
+        assert res.status_code == 200, res.text
+        sub = _q(ns, "SELECT outcome, record_kind, record_id, answers FROM crm_form_submissions "
+                     "WHERE form_id = CAST(:f AS uuid)", f=form["id"])
+        assert [(s.outcome, s.record_kind) for s in sub] == [("created", "lead")]
+        assert sub[0].answers["is_test"] is True, "an unknown answer stays on the submission"
+        lead = _q(ns, "SELECT email, source FROM crm_leads WHERE id = CAST(:l AS uuid)",
+                  l=str(sub[0].record_id))
+        assert [(r.email, r.source) for r in lead] == [("ty@shop.test", "form")]
+        assert _count(ns, "crm_activities", a) == 1
 
     async def test_a_lone_surrogate_is_400_and_writes_nothing(self, ns) -> None:
         """No UTF-8 write takes a lone surrogate. Before the door refused it,
@@ -675,3 +904,161 @@ class TestThePreview:
         assert 'for="f_first_name"' in page.text
         other = await _call(ns, _rep(ns.org_b), "GET", f"/forms/{form['id']}/preview")
         assert other.status_code == 404
+
+
+# ── 11. S3b: the "form submitted" event ─────────────────────────────────────
+
+
+@pytest.fixture
+def events(ns, monkeypatch):
+    """A sink on the real bus that reads, at emit time, the record and the
+    submission row through the ADMIN engine: a second connection, which sees
+    only committed rows. It also notes the bound tenant. The flag is on for
+    each org."""
+    from types import SimpleNamespace
+
+    from acb_common.db import current_tenant
+    from gateway import core_events
+    from ingestion import event_hooks
+
+    monkeypatch.setattr(core_events, "get_settings",
+                        lambda: SimpleNamespace(core_events_orgs="*"))
+    got: list[tuple[str, str, dict[str, Any], Any, Any]] = []
+
+    async def _sink(source: str, event_type: str, payload: dict[str, Any]) -> None:
+        rid = payload.get("record_id")
+        lead = _q(ns, "SELECT id FROM crm_leads WHERE id = CAST(:r AS uuid)", r=rid) if rid else []
+        sub = _q(ns, "SELECT outcome FROM crm_form_submissions WHERE form_id = CAST(:f AS uuid) "
+                     "AND record_id = CAST(:r AS uuid) ORDER BY created_at",
+                 f=payload["form_id"], r=rid) if rid else []
+        got.append((source, event_type, payload, current_tenant(),
+                    (len(lead), [r.outcome for r in sub])))
+
+    event_hooks.clear_event_sinks()
+    event_hooks.register_event_sink(_sink)
+    yield got
+    event_hooks.clear_event_sinks()
+
+
+@_DB_GATE
+class TestTheEvent:
+
+    async def test_a_new_lead_emits_once_after_the_commit(self, ns, events) -> None:
+        a = ns.org_a
+        form = await _form(ns, a)
+        res = await _submit(ns, form, {"first_name": "Asha", "email": "asha@event.test",
+                                       "message": "visitor words"})
+        assert res.status_code == 200, res.text
+        lead_id = str(_q(ns, "SELECT id FROM crm_leads WHERE organization_id = CAST(:o AS uuid)",
+                         o=a)[0].id)
+        ((source, event_type, payload, bound, visible),) = events
+        assert (source, event_type) == ("crm", "crm.form.submitted")
+        assert payload == {"form_id": form["id"], "target": "lead", "record_kind": "lead",
+                           "record_id": lead_id, "outcome": "created", "tag": "stall",
+                           "organization_id": a}
+        assert bound == a, "the task binds the org of the door row"
+        assert visible == (1, ["created"]), "the record and the row are committed at emit time"
+        assert "visitor words" not in repr(payload) and "asha" not in repr(payload)
+
+    async def test_a_match_links_and_emits_and_a_duplicate_does_not(self, ns, events) -> None:
+        form = await _form(ns, ns.org_a)
+        fields = {"first_name": "Asha", "email": "asha@event.test"}
+        await _submit(ns, form, fields)
+        await _submit(ns, form, {**fields, "message": "second"})
+        await _submit(ns, form, {**fields, "message": "second"})
+        outcomes = [e[2]["outcome"] for e in events]
+        assert outcomes == ["created", "linked"], outcomes
+        assert events[1][4][0] == 1
+
+    async def test_a_honeypot_hit_and_a_503_emit_nothing(self, ns, events, monkeypatch) -> None:
+        from gateway.routes.crm import public_form
+
+        form = await _form(ns, ns.org_a)
+        hit = await _submit(ns, form, {"first_name": "Bot", "email": "bot@event.test"},
+                            hp="http://spam.example")
+        assert hit.status_code == 200
+        monkeypatch.setattr(public_form, "_INSERT_SQL",
+                            public_form._INSERT_SQL.replace("address_hash)", "no_such_column)"))
+        res = await _submit(ns, form, {"first_name": "Zed", "email": "zed@event.test"})
+        assert res.status_code == 503
+        assert events == []
+
+    async def test_the_flag_off_emits_nothing(self, ns, events, monkeypatch) -> None:
+        from types import SimpleNamespace
+
+        from gateway import core_events
+
+        monkeypatch.setattr(core_events, "get_settings",
+                            lambda: SimpleNamespace(core_events_orgs=""))
+        form = await _form(ns, ns.org_a)
+        res = await _submit(ns, form, {"first_name": "Off", "email": "off@event.test"})
+        assert res.status_code == 200
+        assert events == []
+
+    async def test_the_real_dispatcher_starts_the_workflow_of_org_a_only(self, ns, monkeypatch) -> None:
+        """The demo of S3b, on the app role: a published workflow of each org
+        listens for the event. A post to a form of org A starts the run of
+        org A, with the ids and the tag, and org B starts nothing."""
+        from types import SimpleNamespace
+
+        import httpx
+        from gateway import core_events
+        from gateway.routes.workflows import triggers, unattended
+        from ingestion import event_hooks
+
+        from tests.unit.test_workflows_triggers_r8 import _drain_runs, _trivial
+
+        monkeypatch.setattr(core_events, "get_settings",
+                            lambda: SimpleNamespace(core_events_orgs="*"))
+        monkeypatch.setattr(unattended, "get_settings", lambda: SimpleNamespace(
+            workflow_unattended_orgs=f"{ns.org_a},{ns.org_b}"))
+        monkeypatch.delenv("WORKFLOW_SCHEDULER_ENABLED", raising=False)
+        wf: dict[str, str] = {}
+        graph = json.dumps(_trivial())
+        for tag, org in (("A", ns.org_a), ("B", ns.org_b)):
+            wid = str(uuid.uuid4())
+            _exec(ns, "INSERT INTO workflows (id, name, description, owner_email, status, "
+                      "latest_version, hook_token, organization_id) VALUES (CAST(:id AS uuid), :n, "
+                      "'', :o, 'published', 1, :t, CAST(:org AS uuid))",
+                  id=wid, n=f"Form in {tag}", o=_rep_email(org), t=f"s3b-{uuid.uuid4().hex}", org=org)
+            _exec(ns, "INSERT INTO workflow_versions (workflow_id, version, serialized, "
+                      "published_by, organization_id) VALUES (CAST(:w AS uuid), 1, "
+                      "CAST(:s AS jsonb), 'seed', CAST(:org AS uuid))", w=wid, s=graph, org=org)
+            _exec(ns, "INSERT INTO workflow_triggers (workflow_id, kind, config, enabled, "
+                      "organization_id) VALUES (CAST(:w AS uuid), 'event', CAST(:c AS jsonb), "
+                      "true, CAST(:org AS uuid))", w=wid, org=org,
+                  c=json.dumps({"source": "crm", "event_type": "crm.form.submitted"}))
+            wf[tag] = wid
+        event_hooks.clear_event_sinks()
+        event_hooks.register_event_sink(triggers.dispatch_event)
+        try:
+            form = await _form(ns, ns.org_a)
+            body = _post_body(ns, form, {"first_name": "Run", "email": "run@event.test"})
+            async with tenant_engine_scope(_app_dsn(ns)):
+                transport = httpx.ASGITransport(app=_app())
+                async with httpx.AsyncClient(transport=transport, base_url="https://forms.test",
+                                             headers={"X-Real-IP": "198.51.100.30"}) as client:
+                    res = await client.post(f"/f/{form['token']}/submit",
+                                            content=json.dumps(body).encode())
+                await _drain_runs()
+            assert res.status_code == 200, res.text
+            lead_id = str(_q(ns, "SELECT id FROM crm_leads WHERE organization_id = CAST(:o AS uuid)",
+                             o=ns.org_a)[0].id)
+            runs_a = _q(ns, "SELECT status, trigger_kind, started_by, trigger_payload, "
+                            "CAST(organization_id AS text) AS org FROM workflow_runs "
+                            "WHERE workflow_id = CAST(:w AS uuid)", w=wf["A"])
+            assert len(runs_a) == 1
+            run = runs_a[0]
+            assert (run.status, run.trigger_kind, run.started_by, run.org) == (
+                "succeeded", "event", "event:crm", ns.org_a)
+            payload = run.trigger_payload
+            assert (payload["form_id"], payload["record_id"], payload["tag"], payload["outcome"]) == (
+                form["id"], lead_id, "stall", "created")
+            assert _q(ns, "SELECT 1 FROM workflow_runs WHERE workflow_id = CAST(:w AS uuid)",
+                      w=wf["B"]) == []
+        finally:
+            event_hooks.clear_event_sinks()
+            ids = list(wf.values())
+            for table, col in (("workflow_runs", "workflow_id"), ("workflow_triggers", "workflow_id"),
+                               ("workflow_versions", "workflow_id"), ("workflows", "id")):
+                _exec(ns, f"DELETE FROM {table} WHERE {col} = ANY(CAST(:ids AS uuid[]))", ids=ids)

@@ -16,9 +16,11 @@ This file pins the shapes that need no database:
   ``GET /crm/mode`` names ``forms`` beside ``pipeline_create``.
 * The checks of a save: the origin rule, the redirect rule, the field spec
   (``textarea`` as ``longText``, no ``placeholder`` and no ``maps_to``), the
-  mapping rules (FX-2) and the required rule of publish (FX-1).
-* The registry of form targets: ``lead`` is ready to publish and ``deal`` is
-  not, a second target of one id raises, and a bad id raises.
+  mapping rules (FX-2), the picklist rule (FX-6) and the required rule of
+  publish (FX-1).
+* The registry of form targets: ``lead`` and ``deal`` are ready to publish
+  (``deal`` since S7, task 4940), a second target of one id raises, and a bad
+  id raises.
 * Migration 612 (found by content): FORCE RLS on both tables, ``lock_timeout``,
   the NOT VALID and VALIDATE steps, and no DROP of a table.
 * ``core.SOURCES`` holds ``form``, and the start over keeps the two tables.
@@ -50,7 +52,8 @@ S2_ROUTES = {
 }
 #: S3 (task 4937) adds the preview page. S6 adds ``/embed`` and ``/qr.svg``.
 S3_ROUTES = {("GET", "/crm/forms/{form_id}/preview")}
-ADMIN_ACTS = ("publish_form", "pause_form", "close_form", "rotate_form_token")
+ADMIN_ACTS = ("publish_form", "pause_form", "close_form", "rotate_form_token",
+              "approve_confirmation_mail")
 
 
 def _form_routes() -> list[object]:
@@ -69,10 +72,17 @@ def _migration() -> str:
 # ── The routes ──────────────────────────────────────────────────────────────
 
 
-def test_the_router_serves_the_routes_of_s2_and_s3_and_no_other() -> None:
+#: CRM-FORMS S6 (task 4939): the codes and the QR image, in ``form_embed.py``.
+S6_ROUTES = {("GET", "/crm/forms/{form_id}/embed"), ("GET", "/crm/forms/{form_id}/qr.svg")}
+#: CRM-FORMS S13b (task 5349): the approval of the thank-you mail.
+S13B_ROUTES = {("POST", "/crm/forms/{form_id}/confirmation-mail/approve")}
+#: CRM-M10-UX-4 (task 5014): the test submit, in ``form_test.py``.
+UX4_ROUTES = {("POST", "/crm/forms/{form_id}/test")}
+
+
+def test_the_router_serves_the_routes_of_s2_s3_s6_s13b_and_ux4_and_no_other() -> None:
     served = {(m, r.path) for r in _form_routes() for m in r.methods if m not in ("HEAD",)}
-    assert served == S2_ROUTES | S3_ROUTES
-    assert not any(p.endswith(("/embed", "/qr.svg")) for _, p in served)
+    assert served == S2_ROUTES | S3_ROUTES | S6_ROUTES | S13B_ROUTES | UX4_ROUTES
 
 
 def test_the_targets_route_comes_before_the_form_id_route() -> None:
@@ -257,6 +267,122 @@ async def test_a_type_that_the_crm_field_does_not_take_is_refused() -> None:
     assert err.value.detail["code"] == "invalid_field_spec"
 
 
+#: Two active options and one retired option, as the field studio stores them.
+_TIERS = [{"label": "Gold", "value": "gold"}, {"label": "Silver plan", "value": "silver-plan"},
+          {"label": "Bronze", "value": "bronze", "retired": True}]
+
+
+class _Defs:
+    """A session that answers the field read with one picklist and one text field."""
+
+    def __init__(self) -> None:
+        from types import SimpleNamespace
+
+        self._rows = [
+            SimpleNamespace(key="tier", label="Tier", type="select", options=_TIERS,
+                            required=False, is_system=False),
+            SimpleNamespace(key="city", label="City", type="text", options=None,
+                            required=False, is_system=False),
+        ]
+
+    async def execute(self, _sql: object) -> object:
+        rows = self._rows
+
+        class _Result:
+            def fetchall(self) -> list[object]:
+                return rows
+
+        return _Result()
+
+
+def _choice_field(field_key: str, *options: str, target: str = "lead") -> forms.FormFieldIn:
+    return _field(key="tier", label="Tier", type="select", options=list(options),
+                  maps_to={"target_id": target, "field_key": field_key})
+
+
+@pytest.mark.parametrize(("target", "key"), [(crm_targets.LEAD, "custom.tier"),
+                                              (crm_targets.DEAL, "deal.custom.tier")])
+async def test_a_choice_that_the_crm_list_has_not_is_refused(target: FormTarget, key: str) -> None:
+    """FX-6. Mutation: drop the picklist check of ``check_mappings`` -> red.
+    A retired option is not in the list, and the match is exact."""
+    from fastapi import HTTPException
+
+    for bad in (["Platinum"], ["Bronze"], ["bronze"], ["GOLD"], ["Gold "]):
+        field = _choice_field(key, "Gold", *bad, target=target.target_id)
+        with pytest.raises(HTTPException) as err:
+            await forms.check_mappings(_Defs(), target, [field])
+        assert err.value.status_code == 422
+        assert err.value.detail == {
+            "code": "choice_not_in_list", "field": 0, "field_key": key, "choices": bad,
+            "message": f"Choice '{bad[0]}' is not in the CRM list. Add it or remove it."}
+
+
+async def test_a_choice_names_an_option_by_its_label_or_its_value() -> None:
+    good = _choice_field("custom.tier", "Gold", "silver-plan", "Silver plan", "gold")
+    by_key = await forms.check_mappings(_Defs(), crm_targets.LEAD, [good])
+    tier = by_key["custom.tier"]
+    assert [tier.stored(a) for a in good.options or []] == [
+        "gold", "silver-plan", "silver-plan", "gold"]
+    # An answer that names no option stays, so the record write refuses it.
+    assert tier.stored("Bronze") == "Bronze" and tier.stored(None) is None
+    assert "choices" not in tier.out()
+
+
+async def test_a_field_with_no_picklist_is_not_checked() -> None:
+    """A text custom field, a fixed column and a dropdown that saves nowhere."""
+    fields = [_choice_field("custom.city", "Pune", "Anywhere"),
+              _field(key="src", type="select", options=["Anything"],
+                     maps_to={"target_id": "lead", "field_key": "lead_source"}),
+              _field(key="free", type="select", options=["Whatever"], maps_to=None)]
+    by_key = await forms.check_mappings(_Defs(), crm_targets.LEAD, fields)
+    assert by_key["custom.city"].choices is None and by_key["lead_source"].choices is None
+
+
+#: The two lists of the review: a renamed option whose value is the label of a
+#: new option, and two options with one label.
+_RENAMED = [{"label": "1-10", "value": "1-10"}, {"label": "11-100", "value": "11-50"},
+            {"label": "11-50", "value": "11-50-2"}]
+_TWINS = [{"label": "Gold", "value": "gold"}, {"label": "Gold", "value": "gold-2"}]
+
+
+@pytest.mark.parametrize(("options", "choice", "fine"), [
+    (_RENAMED, "11-50", {"1-10": "1-10", "11-100": "11-50", "11-50-2": "11-50-2"}),
+    (_TWINS, "Gold", {"gold": "gold", "gold-2": "gold-2"}),
+])
+async def test_a_text_that_names_two_options_is_refused(
+        options: list[dict[str, str]], choice: str, fine: dict[str, str]) -> None:
+    """Mutation: let a value or the first label win in ``option_choices`` -> red."""
+    from fastapi import HTTPException
+    from gateway.routes.crm.field_studio import option_choices
+
+    assert option_choices(options) == {**fine, choice: None}
+    tier = TargetField("custom.tier", "Tier", ("select",), choices=option_choices(options))
+    assert tier.ambiguous(choice) and tier.stored(choice) is None
+    assert not any(tier.ambiguous(word) for word in fine)
+
+    async def _fields(_db: object) -> list[TargetField]:
+        return [tier]
+
+    target = FormTarget(target_id="lead", label="Lead", fields=_fields, dedupe_keys=())
+    with pytest.raises(HTTPException) as err:
+        await forms.check_mappings(None, target, [_choice_field("custom.tier", choice, *fine)])
+    assert err.value.detail == {
+        "code": "choice_ambiguous", "field": 0, "field_key": "custom.tier", "choices": [choice],
+        "message": f"Choice '{choice}' matches two options in the CRM list. "
+                   "Rename an option in the CRM, or change the form choice."}
+
+
+def test_one_option_by_its_value_and_its_label_is_not_ambiguous() -> None:
+    from gateway.routes.crm.field_studio import option_choices
+
+    assert option_choices([{"label": "Gold", "value": "Gold"}]) == {"Gold": "Gold"}
+    # A retired option takes no part, so its label and value are free.
+    assert option_choices([{"label": "Gold", "value": "gold"},
+                           {"label": "Gold", "value": "old", "retired": True}]) \
+        == {"Gold": "gold", "gold": "gold"}
+    assert option_choices(None) == {}
+
+
 async def test_a_required_crm_field_needs_a_required_form_field() -> None:
     by_key = {f.field_key: f for f in await _lead_fields(None)}
     loose = _field(key="ln", type="text", maps_to={"target_id": "lead", "field_key": "last_name"})
@@ -297,12 +423,13 @@ def test_the_body_refuses_a_server_key_and_a_bad_tag() -> None:
 # ── The registry ────────────────────────────────────────────────────────────
 
 
-def test_lead_is_ready_to_publish_and_deal_is_not() -> None:
+def test_lead_and_deal_are_ready_to_publish() -> None:
     assert [t.target_id for t in form_targets.targets()][:2] == ["lead", "deal"]
     lead, deal = form_targets.target_for("lead"), form_targets.target_for("deal")
-    assert lead.publish_ready and not deal.publish_ready
-    # S3 (task 4937) gives the lead its create. S7 gives the deal its create.
-    assert lead.create is not None and deal.create is None
+    assert lead.publish_ready and deal.publish_ready
+    # S3 (task 4937) gives the lead its create. S7 (task 4940) gives the deal its create.
+    assert lead.create is not None and deal.create is not None
+    assert deal.name_keys == ("contact.email", "contact.phone", "contact.mobile")
     assert lead.dedupe_keys == ("email", "phone", "mobile")
     assert deal.dedupe_keys == ("contact.email", "contact.phone", "contact.mobile")
 

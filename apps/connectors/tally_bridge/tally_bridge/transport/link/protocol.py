@@ -24,6 +24,8 @@ LINK_POLL = "/connectors/link/poll"
 LINK_REPLY = "/connectors/link/reply"
 LINK_REVOKE = "/connectors/link/revoke"
 
+#: The kind that a ``LinkApi`` sends when its caller names none. ``serve`` and
+#: ``pair`` pass ``settings.kind`` (CONN-2).
 KIND = "tally"
 
 #: §3.8.5 step 7: Metorite fails a request after 30 s.

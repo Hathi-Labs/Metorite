@@ -1255,6 +1255,17 @@ class ListResponse(BaseModel):
     total: int
 
 
+#: A uuid in the one form that both Python and Postgres read the same way
+#: (task 4513). ASCII hex only, so no full-width digit and no newline passes.
+_PLAIN_UUID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+#: The largest row offset that a paged read sends (task 4513). Far past any
+#: real table, and inside a Postgres bigint.
+MAX_OFFSET = 2**62
+
+
 class Page:
     """Pagination, declared once and bound by every paginated route.
 
@@ -1284,7 +1295,10 @@ class Page:
 
     @property
     def offset(self) -> int:
-        return (self.page - 1) * self.page_size
+        """A page past the last one is empty. The cap keeps the offset in a
+        Postgres bigint, so a huge ``page`` is an empty page and not a 500
+        (task 4513)."""
+        return min((self.page - 1) * self.page_size, MAX_OFFSET)
 
 
 #: The deterministic tail EVERY sort ends with (WS-27w item 4, P-6). Without
@@ -2109,7 +2123,17 @@ async def load_visible_project(
     404 and not 403 (R5): "no such project" and "not yours" must be the same
     answer, or the error code becomes an oracle for what exists in another
     department.
+
+    An id that is not a uuid names no project, so it is 404 too (task 4513).
+    Without this check the database refuses the cast, and the answer is 500.
+    The check is stricter than ``UUID()``, which also takes "urn:uuid:", a
+    trailing newline, full-width digits and "0x". Postgres refuses those, so
+    only the plain ASCII 8-4-4-4-12 form passes here.
     """
+    if isinstance(project_id, UUID):
+        project_id = str(project_id)
+    if not isinstance(project_id, str) or not _PLAIN_UUID.fullmatch(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
     row = (await db.execute(
         text(
             f"SELECT * FROM pm_projects "
@@ -4653,6 +4677,32 @@ async def lift_subtasks_to_grandparent(db: Any, task_id: str) -> list[str]:
 
 # ── The activity spine ──────────────────────────────────────────────────────
 
+def activity_stamp(
+    created_by: str, meta: dict[str, Any] | None, *, automation: bool = False,
+) -> tuple[str, dict[str, Any] | None]:
+    """The actor and the meta of one timeline row, as the row stores them.
+
+    :func:`record_activity` and :func:`record_field_changes` (MCP-G28b) both
+    call it, so the one row and the set of rows get the same stamp.
+    """
+    if automation:
+        meta = {**(meta or {}), "automation": True}
+    # D-PM-36 — through what the member acted, when a caller said so. The
+    # caller's word wins if it set `meta.via` itself; the header fills the gap.
+    via = ACTOR_VIA.get("")
+    if via and not (meta or {}).get("via"):
+        meta = {**(meta or {}), "via": via}
+    # H-444 gap 5 (D-PM-9) — a write of a dispatched run is the agent's write,
+    # for the member who assigned the task. Only a member's address moves: an
+    # ``agent:`` or ``system:`` actor that a caller names stays as it is.
+    if via.startswith(DISPATCH_VIA_PREFIX) and "@" in created_by:
+        agent = via[len(DISPATCH_VIA_PREFIX):]
+        if agent:
+            meta = {**(meta or {}), "on_behalf_of": created_by}
+            created_by = f"agent:{agent}"
+    return created_by, meta
+
+
 async def record_activity(
     db: Any,
     *,
@@ -4693,21 +4743,7 @@ async def record_activity(
             status_code=422,
             detail=f"Unknown activity type '{activity_type}'.",
         )
-    if automation:
-        meta = {**(meta or {}), "automation": True}
-    # D-PM-36 — through what the member acted, when a caller said so. The
-    # caller's word wins if it set `meta.via` itself; the header fills the gap.
-    via = ACTOR_VIA.get("")
-    if via and not (meta or {}).get("via"):
-        meta = {**(meta or {}), "via": via}
-    # H-444 gap 5 (D-PM-9) — a write of a dispatched run is the agent's write,
-    # for the member who assigned the task. Only a member's address moves: an
-    # ``agent:`` or ``system:`` actor that a caller names stays as it is.
-    if via.startswith(DISPATCH_VIA_PREFIX) and "@" in created_by:
-        agent = via[len(DISPATCH_VIA_PREFIX):]
-        if agent:
-            meta = {**(meta or {}), "on_behalf_of": created_by}
-            created_by = f"agent:{agent}"
+    created_by, meta = activity_stamp(created_by, meta, automation=automation)
     # WS-27ae / P-27 — the satellite bump, at the ONE choke point rather than at
     # thirty call sites. An activity naming a task IS the statement "this task
     # changed", so anything that earns a timeline entry earns a bump: comments,
@@ -4879,20 +4915,32 @@ async def _coalescible_prior(
         ),
         {"target": str(target)},
     )).fetchone()
-    if row is None or getattr(row, "type", None) != "field_change":
-        return None
-    prior_actor = str(getattr(row, "created_by", "") or "").strip().lower()
-    if prior_actor != (created_by or "").strip().lower():
-        return None
-    meta = from_jsonb(getattr(row, "meta", None))
-    if not isinstance(meta, dict) or set(meta) - {"automation"} != {"changes"}:
-        return None
-    if bool(meta.get("automation")) != automation:
-        return None
-    prior = [c for c in (meta.get("changes") or []) if isinstance(c, dict)]
-    if len(prior) != 1 or str(prior[0].get("field") or "") != str(changes[0]["field"]):
+    if row is None or not _folds_into(
+        row, created_by=created_by, field=str(changes[0]["field"]), automation=automation,
+    ):
         return None
     return row
+
+
+def _folds_into(row: Any, *, created_by: str, field: str, automation: bool) -> bool:
+    """True when a lone change of *field* by *created_by* folds into *row*,
+    the newest activity row of its task (WS-27w item 3).
+
+    The one rule of :func:`_coalescible_prior` and of the set form
+    :func:`record_field_changes` (MCP-G28b). It reads no database.
+    """
+    if getattr(row, "type", None) != "field_change":
+        return False
+    prior_actor = str(getattr(row, "created_by", "") or "").strip().lower()
+    if prior_actor != (created_by or "").strip().lower():
+        return False
+    meta = from_jsonb(getattr(row, "meta", None))
+    if not isinstance(meta, dict) or set(meta) - {"automation"} != {"changes"}:
+        return False
+    if bool(meta.get("automation")) != automation:
+        return False
+    prior = [c for c in (meta.get("changes") or []) if isinstance(c, dict)]
+    return len(prior) == 1 and str(prior[0].get("field") or "") == field
 
 
 async def record_field_change(
@@ -4963,6 +5011,93 @@ async def record_field_change(
         task_id=task_id, project_id=project_id, meta=meta,
         automation=automation,
     )
+
+
+#: MCP-G28b. The newest activity row of each task of a set, for the fold of
+#: :func:`record_field_changes`. The order is the order of
+#: :func:`_coalescible_prior`.
+_NEWEST_ACTIVITY_SQL = (
+    "SELECT DISTINCT ON (task_id) id, task_id, type, created_by, meta"
+    "  FROM pm_activities"
+    " WHERE task_id = ANY(CAST(:fold_ids AS uuid[])) AND deleted_at IS NULL"
+    " ORDER BY task_id, created_at DESC, seq DESC"
+)
+_FOLD_SQL = (
+    "UPDATE pm_activities a SET meta = v.meta, created_at = now(), updated_at = now()"
+    "  FROM jsonb_to_recordset(CAST(:fold_rows AS jsonb)) AS v(id uuid, meta jsonb)"
+    " WHERE a.id = v.id"
+)
+_APPEND_SQL = (
+    "INSERT INTO pm_activities (type, task_id, meta, created_by)"
+    " SELECT 'field_change', v.task_id, v.meta, :append_by"
+    "   FROM jsonb_to_recordset(CAST(:append_rows AS jsonb)) AS v(task_id uuid, meta jsonb)"
+)
+
+
+async def record_field_changes(
+    db: Any, *, created_by: str, items: list[tuple[str, list[dict]]],
+) -> None:
+    """The set form of :func:`record_field_change`, for many tasks of one
+    actor in one transaction (MCP-G28b, task 2541).
+
+    *items* holds ``(task_id, changes)``, and an empty ``changes`` writes
+    nothing. The rules of the one door hold:
+
+    * Labels. The set form takes plain fields only. A field of
+      :data:`FK_LABEL_FIELDS` raises ``ValueError``, so it must go through
+      :func:`record_field_change`, which reads its labels.
+    * The fold. A lone change of a :data:`COALESCED_FIELDS` field folds into
+      the newest row of its task by :func:`_folds_into`, and a write of a
+      dispatched run never folds.
+    * The stamp. Each row gets the stamp of :func:`activity_stamp`, and the
+      set bumps each task once (:func:`touch_task`).
+
+    The statements do not grow with the set: one read of the newest rows, one
+    UPDATE of the folded rows and ONE ``INSERT`` of the appended rows.
+    """
+    work = [(str(task_id), list(changes)) for task_id, changes in items if changes]
+    if not work:
+        return
+    for _, changes in work:
+        for change in changes:
+            if str(change.get("field") or "") in FK_LABEL_FIELDS:
+                raise ValueError(
+                    "record_field_changes takes plain fields only. A field with a"
+                    " label goes through record_field_change.")
+    folds: dict[str, Any] = {}
+    lone = [
+        task_id for task_id, changes in work
+        if len(changes) == 1 and str(changes[0].get("field") or "") in COALESCED_FIELDS
+    ]
+    if lone and not ACTOR_VIA.get("").startswith(DISPATCH_VIA_PREFIX):
+        newest = (await db.execute(
+            text(_NEWEST_ACTIVITY_SQL), {"fold_ids": sorted(set(lone))},
+        )).fetchall()
+        lone_field = {task_id: str(changes[0]["field"]) for task_id, changes in work}
+        folds = {
+            str(row.task_id): row for row in newest
+            if _folds_into(row, created_by=created_by,
+                           field=lone_field[str(row.task_id)], automation=False)
+        }
+    folded: list[dict[str, Any]] = []
+    appended: list[dict[str, Any]] = []
+    stamped_by = created_by
+    for task_id, changes in work:
+        prior = folds.get(task_id)
+        if prior is not None:
+            first = ((from_jsonb(prior.meta) or {}).get("changes") or [{}])[0]
+            folded.append({"id": str(prior.id),
+                           "meta": {"changes": [{**changes[0], "old": first.get("old")}]}})
+            continue
+        stamped_by, meta = activity_stamp(created_by, {"changes": changes})
+        appended.append({"task_id": task_id, "meta": meta})
+    if folded:
+        await db.execute(text(_FOLD_SQL), {"fold_rows": json.dumps(folded)})
+    if appended:
+        await db.execute(text(_APPEND_SQL), {
+            "append_rows": json.dumps(appended), "append_by": stamped_by,
+        })
+    await touch_task(db, *(task_id for task_id, _ in work))
 
 
 # ── Events (§6.3) ───────────────────────────────────────────────────────────

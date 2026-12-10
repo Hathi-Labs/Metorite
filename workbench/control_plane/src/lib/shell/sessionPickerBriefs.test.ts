@@ -9,7 +9,7 @@
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChatSession } from "@/lib/sessions";
 
@@ -23,7 +23,17 @@ import { readFileSync } from "node:fs";
 import { BRIEFS_GROUP, type BriefsOpenState, foldBriefs, isFoldedBrief, nextBriefsOpen } from "./chatHistory";
 import { SessionPicker } from "./SessionPicker";
 
-const NOW = Date.now();
+// Task 5876: one fixed instant, local noon, so the test and the picker read the same
+// clock. A `Date.now()` at import is the module-instant shape: a run that crosses
+// midnight imports at 23:59 and renders at 00:03, and "now minus 60 s" has changed day.
+const NOW = new Date(2026, 11, 10, 12, 0, 0).getTime();
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 const iso = (ms: number) => new Date(NOW - ms).toISOString();
 
 function chat(id: string, over: Partial<ChatSession> = {}): ChatSession {

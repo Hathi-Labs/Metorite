@@ -139,6 +139,14 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       "NEXT_PUBLIC_STUDIO_CODE_SCREENS",
       // WS-STU G8c: the Files branch and the Files tab of the Studio IDE, dark until the owner approves.
       "NEXT_PUBLIC_STUDIO_FILES",
+      // ONE-1a (task 5273): the one Studio IDE (App and file tabs, the Files fold), dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_ONE_IDE",
+      // ONE-1d (task 5273): the back row of the phone sheet, dark until the owner approves.
+      "NEXT_PUBLIC_SHELL_SHEET_BACK",
+      // ONE-2 (task 5274): the app pane of the Studio IDE draws the real app frame on sample rows, dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_IDE_APP",
+      // STORE-1 (task 5573): All apps is the one app store, and /studio links to it. Dark until the owner approves.
+      "NEXT_PUBLIC_STUDIO_STORE",
       // AROH-8 (task 4947): the design refresh, stage by stage, dark until the owner approves.
       "NEXT_PUBLIC_DESIGN_REFRESH",
       // WS-54 IN-9b: the console draws the result card after an MCP connect.

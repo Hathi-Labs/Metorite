@@ -40,6 +40,13 @@ _ALICE = "alice@recover.test"
 _ORG = "11111111-1111-4111-8111-111111111111"
 
 
+def _k(namespace: str, tid: str, org: str = _ORG) -> str:
+    """The wire key of a run key of *org* (MT-1e slice 2b-2b, task 4923):
+    ``cc:<org>:<namespace>:<thread>``. The holder and the ``cc:instance*``
+    keys stay raw (design G)."""
+    return f"cc:{org}:{namespace}:{tid}"
+
+
 # ---------------------------------------------------------------------------
 # A fake raw Redis
 # ---------------------------------------------------------------------------
@@ -49,13 +56,18 @@ class _FakePubSub:
         self.r = r
         self.channels: list[str] = []
 
-    async def subscribe(self, channel: str) -> None:
-        self.channels.append(channel)
-        self.r.subscribers[channel] = self.r.subscribers.get(channel, 0) + 1
+    async def subscribe(self, *channels: str) -> None:
+        for channel in channels:
+            self.channels.append(channel)
+            self.r.subscribers[channel] = self.r.subscribers.get(channel, 0) + 1
 
-    async def unsubscribe(self, channel: str) -> None:
-        if self.r.subscribers.get(channel):
-            self.r.subscribers[channel] -= 1
+    async def unsubscribe(self, *channels: str) -> None:
+        """No argument leaves every channel, as redis-py does."""
+        for channel in channels or tuple(self.channels):
+            if self.r.subscribers.get(channel):
+                self.r.subscribers[channel] -= 1
+            if channel in self.channels:
+                self.channels.remove(channel)
 
     async def listen(self):
         while True:  # a listener that never hears a command
@@ -63,9 +75,29 @@ class _FakePubSub:
             yield {}
 
     async def aclose(self) -> None:
-        for c in self.channels:
+        for c in list(self.channels):
             await self.unsubscribe(c)
         self.channels = []
+
+
+class _FakePipeline:
+    """A pipeline of the fake: each command waits for ``execute``, and then
+    runs in order on the fake (MT-1e slice 2b-2b: ``push_event`` and
+    ``touch_active`` send their commands through one pipeline)."""
+
+    def __init__(self, r: _FakeRedis) -> None:
+        self.r = r
+        self.ops: list[tuple[str, tuple, dict]] = []
+
+    def __getattr__(self, name: str):
+        def _queue(*args: Any, **kwargs: Any) -> _FakePipeline:
+            self.ops.append((name, args, kwargs))
+            return self
+        return _queue
+
+    async def execute(self) -> list[Any]:
+        ops, self.ops = self.ops, []
+        return [await getattr(self.r, n)(*a, **kw) for n, a, kw in ops]
 
 
 class _FakeRedis:
@@ -218,6 +250,9 @@ class _FakeRedis:
     def pubsub(self):
         return _FakePubSub(self)
 
+    def pipeline(self, transaction: bool = False):
+        return _FakePipeline(self)
+
     async def aclose(self):
         return None
 
@@ -275,6 +310,8 @@ def test_the_executor_prologue_keeps_the_run_facts(fake_redis, monkeypatch):
     seen: dict[str, Any] = {}
 
     async def _no_subscriber(*_a, **_kw):
+        # B9 (slice 2b-2b): the reader names the run's org.
+        assert _kw.get("organization_id") == _ORG, _kw
         if False:  # pragma: no cover - an async generator that yields nothing
             yield {}
 
@@ -293,9 +330,9 @@ def test_the_executor_prologue_keeps_the_run_facts(fake_redis, monkeypatch):
             run_id="run-p1", thread_id=tid,
         ):
             if '"RUN_STARTED"' in line and "actor" not in seen:
-                seen["actor"] = await stream_relay.get_run_actor(tid)
-                seen["source"] = await stream_relay.get_run_source(tid)
-                seen["floor"] = await stream_relay.get_run_floor(tid)
+                seen["actor"] = await stream_relay.get_run_actor(tid, organization_id=_ORG)
+                seen["source"] = await stream_relay.get_run_source(tid, organization_id=_ORG)
+                seen["floor"] = await stream_relay.get_run_floor(tid, organization_id=_ORG)
             yield line
 
     async def _go():
@@ -322,12 +359,13 @@ def test_a_fresh_run_still_drops_the_previous_runs_facts(fake_redis):
     async def _go():
         await stream_relay.mark_active(
             tid, reset=True, actor=_ALICE, source="schedule", floor=[_ALICE],
+            organization_id=_ORG,
         )
-        await stream_relay.mark_active(tid, reset=True)
+        await stream_relay.mark_active(tid, reset=True, organization_id=_ORG)
         return (
-            await stream_relay.get_run_actor(tid),
-            await stream_relay.get_run_source(tid),
-            await stream_relay.get_run_floor(tid),
+            await stream_relay.get_run_actor(tid, organization_id=_ORG),
+            await stream_relay.get_run_source(tid, organization_id=_ORG),
+            await stream_relay.get_run_floor(tid, organization_id=_ORG),
         )
 
     assert _run(_go()) == (None, "", None)
@@ -352,9 +390,13 @@ def liveness(fake_redis, monkeypatch):
     return fake_redis
 
 
-def _seed_run(r: _FakeRedis, tid: str, owner: str | None, *, record=None) -> None:
-    """A run another process marked active: what survives a restart."""
-    r.store[f"cc:active:{tid}"] = "1"
+def _seed_run(
+    r: _FakeRedis, tid: str, owner: str | None, *, record=None, org: str | None = None,
+) -> None:
+    """A run another process marked active: what survives a restart. The
+    flag is the flag of *org*, else of the record's org, else of ``_ORG``
+    (slice 2b-2b: ``cc:<org>:active:<thread>``)."""
+    r.store[_k("active", tid, org or (record or {}).get("org") or _ORG)] = "1"
     if owner:
         r.store[f"cc:runowner:{tid}"] = owner
         r.store.setdefault("cc:instances", set()).add(owner)
@@ -362,20 +404,58 @@ def _seed_run(r: _FakeRedis, tid: str, owner: str | None, *, record=None) -> Non
             r.store.setdefault(f"cc:instance-runs:{owner}", {})[tid] = json.dumps(record)
 
 
-def _seed_events(r: _FakeRedis, tid: str, events: list[dict]) -> None:
+def _seed_events(r: _FakeRedis, tid: str, events: list[dict], *, org: str = _ORG) -> None:
+    """Events of a run of *org* in ``cc:<org>:stream:<thread>`` (slice 2b-2b)."""
     for e in events:
-        _run(r.xadd(f"cc:stream:{tid}", {"event": json.dumps(e)}))
+        _run(r.xadd(_k("stream", tid, org), {"event": json.dumps(e)}))
+
+
+@pytest.mark.parametrize("record_org", ["rec", None])
+def test_interrupt_run_names_the_record_org_at_each_call(liveness, monkeypatch, record_org):
+    """Review F4 and N5 of slice 2b-2a. ``interrupt_run`` takes the org of
+    the dead run's record, not the caller's org, for each call it makes: the
+    actor read, the marker, ``RUN_FINISHED`` (its steer give-back writes
+    under that org) and ``mark_inactive``. With no record org, each call
+    takes the caller's org. Red when the caller's org wins over the record
+    org."""
+    run_org = "dddddddd-dddd-4ddd-8ddd-ddddddddf4f4" if record_org else None
+    session_org = "eeeeeeee-eeee-4eee-8eee-eeeeeeeef4f4"
+    tid = "t-f4-interrupt"
+    record = dict(_record(tid), org=run_org) if run_org else {
+        k: v for k, v in _record(tid).items() if k != "org"}
+    _seed_run(liveness, tid, _DEAD, record=record)
+    seen: list[tuple[str, Any]] = []
+
+    async def _actor(_tid: str, *, organization_id: Any) -> str:
+        seen.append(("get_run_actor", organization_id))
+        return _ALICE
+
+    async def _push(_tid: str, event: dict, *, organization_id: Any) -> str:
+        seen.append((str(event.get("type")), organization_id))
+        return "1-0"
+
+    async def _inactive(_tid: str, *, organization_id: Any) -> None:
+        seen.append(("mark_inactive", organization_id))
+
+    monkeypatch.setattr(stream_relay, "get_run_actor", _actor)
+    monkeypatch.setattr(stream_relay, "push_event", _push)
+    monkeypatch.setattr(stream_relay, "mark_inactive", _inactive)
+    _run(run_liveness.interrupt_run(tid, organization_id=session_org))
+    want = run_org or session_org
+    assert [name for name, _org in seen] == [
+        "get_run_actor", "CUSTOM", "RUN_FINISHED", "mark_inactive"], seen
+    assert all(org == want for _name, org in seen), seen
 
 
 def test_a_run_whose_owner_has_no_heartbeat_is_dead(liveness):
     _seed_run(liveness, "t-dead", _DEAD)
-    assert _run(run_liveness.run_liveness("t-dead")) == "dead"
+    assert _run(run_liveness.run_liveness("t-dead", organization_id=_ORG)) == "dead"
 
 
 def test_a_run_whose_owner_beats_is_live(liveness):
     _seed_run(liveness, "t-live", _LIVE_SIBLING)
     liveness.store[f"cc:instance:{_LIVE_SIBLING}"] = "1"
-    assert _run(run_liveness.run_liveness("t-live")) == "live"
+    assert _run(run_liveness.run_liveness("t-live", organization_id=_ORG)) == "live"
 
 
 def test_an_unheard_steer_alone_never_makes_a_live_run_dead(liveness, no_persist):
@@ -389,7 +469,7 @@ def test_an_unheard_steer_alone_never_makes_a_live_run_dead(liveness, no_persist
     liveness.store[f"cc:instance:{_LIVE_SIBLING}"] = "1"
 
     async def _go():
-        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X")
+        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X", organization_id=_ORG)
         return await agent_routes._apply_turn_decision(
             decision, _req(tid, "also X"), "projects-assistant", _ALICE, None,
             organization_id=_ORG,
@@ -398,16 +478,16 @@ def test_an_unheard_steer_alone_never_makes_a_live_run_dead(liveness, no_persist
     out = _run(_go())
     assert out is not None and out.status_code == 202
     assert json.loads(out.body)["pendingReplay"] is True
-    assert liveness.store["cc:active:t-subscribing"] == "1"
+    assert liveness.store[_k("active", "t-subscribing")] == "1"
     assert no_persist == []
 
 
 def test_this_process_answers_from_its_own_runs(liveness):
     async def _go():
-        await stream_relay.mark_active("t-mine", reset=True, actor=_ALICE)
-        live = await run_liveness.run_liveness("t-mine")
+        await stream_relay.mark_active("t-mine", reset=True, actor=_ALICE, organization_id=_ORG)
+        live = await run_liveness.run_liveness("t-mine", organization_id=_ORG)
         run_liveness._LOCAL_RUNS.discard("t-mine")  # a flag this process leaked
-        leaked = await run_liveness.run_liveness("t-mine")
+        leaked = await run_liveness.run_liveness("t-mine", organization_id=_ORG)
         return live, leaked
 
     assert _run(_go()) == ("live", "dead")
@@ -418,11 +498,11 @@ def test_this_process_answers_from_its_own_runs(liveness):
 def test_a_run_from_an_older_build_reads_live(liveness):
     """No recorded owner: nothing proves it dead, so the old behaviour holds."""
     _seed_run(liveness, "t-legacy", None)
-    assert _run(run_liveness.run_liveness("t-legacy")) == "live"
+    assert _run(run_liveness.run_liveness("t-legacy", organization_id=_ORG)) == "live"
 
 
 def test_no_active_flag_is_idle(liveness):
-    assert _run(run_liveness.run_liveness("t-none")) == "idle"
+    assert _run(run_liveness.run_liveness("t-none", organization_id=_ORG)) == "idle"
 
 
 def test_an_unreadable_redis_reads_live(liveness, monkeypatch):
@@ -431,7 +511,7 @@ def test_an_unreadable_redis_reads_live(liveness, monkeypatch):
         raise RuntimeError("redis down")
 
     monkeypatch.setattr(stream_relay, "_get_client", _boom)
-    assert _run(run_liveness.run_liveness("t-any")) == "live"
+    assert _run(run_liveness.run_liveness("t-any", organization_id=_ORG)) == "live"
 
 
 def test_a_clean_stop_deletes_the_heartbeat_key(liveness):
@@ -486,23 +566,106 @@ def test_the_sweep_closes_only_the_dead_processes_active_runs(liveness, monkeypa
     assert [c["threadId"] for c in closed] == ["t-cut"]
     assert closed[0]["messageId"] == "asst-t-cut"
     assert handed == [closed]
-    assert "cc:active:t-cut" not in liveness.store
-    assert liveness.store["cc:active:t-sibling"] == "1"
+    assert _k("active", "t-cut") not in liveness.store
+    assert liveness.store[_k("active", "t-sibling")] == "1"
     assert "t-cut" not in (liveness.store.get(index) or {})
     assert _DEAD not in liveness.store.get("cc:instances", set())
     assert f"cc:instance-runs:{_DEAD}" not in liveness.store
     names = [
         json.loads(f["event"]).get("name")
-        for _eid, f in liveness.store["cc:stream:t-cut"]
+        for _eid, f in liveness.store[_k("stream", "t-cut")]
     ]
     assert run_liveness.INTERRUPTED_EVENT in names
+
+
+_ORG_B = "22222222-2222-4222-8222-222222222222"
+
+
+def _seed_old_shape_run(r: _FakeRedis, tid: str, owner: str) -> None:
+    """A run that the deploy of slice 2b-2b killed: the keys of the build
+    before the cutover. Its ACTIVE flag and its stream carry no org. Its
+    holder and its record (with the org) are the raw keys of design G."""
+    r.store[f"cc:active:{tid}"] = "1"
+    r.store[f"cc:runactor:{tid}"] = _ALICE
+    r.store[f"cc:stream:{tid}"] = [("1700000000001-0", {"event": json.dumps(
+        {"type": "TEXT_MESSAGE_CONTENT", "delta": "old half"})})]
+    r.store[f"cc:runowner:{tid}"] = owner
+    r.store.setdefault("cc:instances", set()).add(owner)
+    r.store.setdefault(f"cc:instance-runs:{owner}", {})[tid] = json.dumps(_record(tid))
+
+
+def test_a_dead_run_of_the_old_shape_does_not_block_its_thread(liveness, monkeypatch):
+    """Slice 2b-2b (task 4923), row B6 and the stale-holder rule C6.
+
+    Across the cutover, the sweep reads the ACTIVE flag of the record's org,
+    which the old build never wrote. So it skips the dead run (no fold, the
+    accepted "skipped fold" of answer 70025e60), and its record goes with the
+    hash. The holder still names the dead process. Without C6 it refused
+    every start on the thread, the same org too, for up to one hour. Now the
+    holder of a dead process with no record counts as no holder, so the next
+    start of the SAME org passes. The old keys are never read. Red when the
+    rule C6 is gone, or when a reader falls back to a raw key."""
+    tid = "t-old-shape"
+    _seed_old_shape_run(liveness, tid, _DEAD)
+    folded: list[Any] = []
+
+    async def _persist(records):
+        folded.append(records)
+
+    monkeypatch.setattr(run_liveness, "_ON_INTERRUPTED", _persist)
+    assert _run(run_liveness.sweep_dead_instances()) == []
+    assert folded == [], "no fold of a run with the old keys"
+    assert f"cc:instance-runs:{_DEAD}" not in liveness.store, "its record went"
+    assert liveness.store[f"cc:runowner:{tid}"] == _DEAD, "the stale holder stays"
+
+    # The new keys of the org: nothing of the old run is read.
+    assert _run(stream_relay.is_active(tid, organization_id=_ORG)) is False
+    assert _run(stream_relay.replay_events(tid, organization_id=_ORG)) == []
+    assert _run(stream_relay.get_run_actor(tid, organization_id=_ORG)) is None
+    assert _run(run_liveness.run_control_verdict(tid, _ORG)) == run_liveness.RUN_IDLE
+
+    async def _gen():
+        yield 'data: {"type": "RUN_FINISHED"}\n\n'
+
+    async def _no_listener(_tid, *, organization_id):
+        assert organization_id == _ORG
+
+    monkeypatch.setattr(stream_relay, "_control_listener", _no_listener)
+
+    async def _start():
+        task = await stream_relay.start_detached(
+            tid, _gen(), tee=True, actor=_ALICE, organization_id=_ORG,
+            record={"runId": "run-new", "messageId": "asst-new"},
+        )
+        await asyncio.wait_for(task, timeout=5)
+
+    _run(_start())
+    events = _run(stream_relay.replay_events(tid, organization_id=_ORG))
+    assert [e["type"] for e in events] == ["RUN_FINISHED"], "the new run ran"
+    assert liveness.store[f"cc:stream:{tid}"][0][1], "the old stream is untouched"
+
+
+def test_a_dead_holder_with_a_record_still_refuses_another_org(liveness):
+    """The other half of C6: a holder of a dead process whose record is still
+    there names the org of its run, until the sweep folds it. A start of
+    another org refuses, and the run's own org may supersede."""
+    tid = "t-dead-with-record"
+    _seed_run(liveness, tid, _DEAD, record=_record(tid))
+
+    async def _gen():
+        yield 'data: {"type": "RUN_FINISHED"}\n\n'
+
+    with pytest.raises(stream_relay.SupersedeRefused):
+        _run(stream_relay.start_detached(tid, _gen(), organization_id=_ORG_B))
+    assert _run(run_liveness.run_control_verdict(tid, _ORG_B)) == run_liveness.RUN_FOREIGN
+    assert _run(run_liveness.run_control_verdict(tid, _ORG)) == run_liveness.RUN_OWN
 
 
 def test_one_sweeper_per_dead_process(liveness):
     _seed_run(liveness, "t-cut", _DEAD, record=_record("t-cut"))
     liveness.store[f"cc:instance-sweep:{_DEAD}"] = "another-live-process"
     assert _run(run_liveness.sweep_dead_instances()) == []
-    assert liveness.store["cc:active:t-cut"] == "1"
+    assert liveness.store[_k("active", "t-cut")] == "1"
 
 
 def test_the_saved_reply_keeps_the_partial_answer_and_the_marker(liveness):
@@ -515,7 +678,7 @@ def test_the_saved_reply_keeps_the_partial_answer_and_the_marker(liveness):
         {"type": "TEXT_MESSAGE_CONTENT", "delta": "Here is the first half"},
     ])
     _run(run_liveness.sweep_dead_instances())
-    events = _run(stream_relay.replay_events("t-cut", drain=True))
+    events = _run(stream_relay.replay_events("t-cut", drain=True, organization_id=_ORG))
     folded = fold_run_events(events)
     assert folded is not None
     assert folded["content"] == "Here is the first half"
@@ -587,7 +750,7 @@ def test_a_message_to_a_dead_run_engages_and_replays_the_lost_steers(
     _store_steer(liveness, tid, "Continue. I think you stopped midway.")
 
     async def _go():
-        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "Continue")
+        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "Continue", organization_id=_ORG)
         req = _req(tid, "Continue")
         out = await agent_routes._apply_turn_decision(
             decision, req, "projects-assistant", _ALICE, None,
@@ -602,7 +765,7 @@ def test_a_message_to_a_dead_run_engages_and_replays_the_lost_steers(
     assert req.payload["message"] == (
         f"[steer from {_ALICE}] Continue. I think you stopped midway.\n\nContinue"
     )
-    assert "cc:active:t-incident" not in liveness.store
+    assert _k("active", "t-incident") not in liveness.store
     assert no_persist == [f"asst-{tid}"], "the partial reply is saved first"
 
 
@@ -623,13 +786,15 @@ def test_a_steer_no_process_hears_falls_back_to_a_fresh_run(
     _store_steer(liveness, tid, "an earlier note")
 
     async def _publish_as_owner_dies(_tid, _cmd, **_k):
+        # B9 (slice 2b-2b): the relay names the session's org.
+        assert _k.get("organization_id") == _ORG, _k
         liveness.store.pop(f"cc:instance:{_LIVE_SIBLING}", None)
         return 0
 
     monkeypatch.setattr(stream_relay, "publish_control", _publish_as_owner_dies)
 
     async def _go():
-        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "Continue")
+        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "Continue", organization_id=_ORG)
         req = _req(tid, "Continue")
         out = await agent_routes._apply_turn_decision(
             decision, req, "projects-assistant", _ALICE, None,
@@ -641,7 +806,7 @@ def test_a_steer_no_process_hears_falls_back_to_a_fresh_run(
     assert decision.route is Route.STEER
     assert out is None, "a steer nobody heard must start a run, not answer 202"
     assert req.payload["message"] == f"[steer from {_ALICE}] an earlier note\n\nContinue"
-    assert "cc:active:t-window" not in liveness.store
+    assert _k("active", "t-window") not in liveness.store
     assert liveness.store.get(f"cc:{_ORG}:steer:t-window") in (None, [])
 
 
@@ -652,11 +817,11 @@ def test_a_steer_a_live_run_heard_still_answers_202(liveness, no_persist):
     tid = "t-alive"
 
     async def _go():
-        await stream_relay.mark_active(tid, reset=True, actor=_ALICE)
+        await stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_ORG)
         stream_relay.register_control_command(
             tid, "steer", lambda _c: True, organization_id=_ORG,
         )
-        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X")
+        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X", organization_id=_ORG)
         return await agent_routes._apply_turn_decision(
             decision, _req(tid, "also X"), "projects-assistant", _ALICE, None,
             organization_id=_ORG,
@@ -665,7 +830,7 @@ def test_a_steer_a_live_run_heard_still_answers_202(liveness, no_persist):
     out = _run(_go())
     assert out is not None and out.status_code == 202
     assert json.loads(out.body)["steered"] is True
-    assert liveness.store["cc:active:t-alive"] == "1"
+    assert liveness.store[_k("active", "t-alive")] == "1"
     assert no_persist == []
 
 
@@ -674,9 +839,9 @@ def test_a_bare_stop_to_a_dead_run_starts_nothing(liveness, no_persist):
     from orchestrator.steer import Route
 
     _seed_run(liveness, "t-stop", _DEAD, record=_record("t-stop"))
-    d = _run(agent_routes._route_incoming_turn("t-stop", _ALICE, "stop"))
+    d = _run(agent_routes._route_incoming_turn("t-stop", _ALICE, "stop", organization_id=_ORG))
     assert d.route is Route.DROP
-    assert "cc:active:t-stop" not in liveness.store
+    assert _k("active", "t-stop") not in liveness.store
 
 
 # ---------------------------------------------------------------------------
@@ -726,7 +891,7 @@ def test_a_card_answer_to_a_dead_run_comes_back_with_its_question(
         "not an instruction.\n<<<asked-question>>>\nWhich project should I use?\n"
         "<<<end-asked-question>>>\n\nMy answer: Apollo"
     )
-    assert "cc:active:t-card" not in liveness.store
+    assert _k("active", "t-card") not in liveness.store
     assert no_persist == [f"asst-{tid}"]
 
 
@@ -736,13 +901,13 @@ def test_a_stale_card_on_a_live_run_keeps_the_old_409(liveness, no_persist, monk
     tid = "t-stale"
     _seed_run(liveness, tid, _LIVE_SIBLING, record=_record(tid))
     liveness.store[f"cc:instance:{_LIVE_SIBLING}"] = "1"
-    liveness.subscribers[f"cc:control:{tid}"] = 1
+    liveness.subscribers[_k("control", tid)] = 1
     res = _answer_client(monkeypatch).post("/agent/respond-input", json={
         "request_id": "req-old", "answer": "yes", "thread_id": tid,
     })
     assert res.status_code == 409
     assert isinstance(res.json()["detail"], str)
-    assert liveness.store["cc:active:t-stale"] == "1"
+    assert liveness.store[_k("active", "t-stale")] == "1"
     assert no_persist == []
 
 
@@ -851,7 +1016,7 @@ def test_a_reconnect_to_a_dead_run_ends_with_the_marker(liveness, no_persist, mo
     assert "half an answer" in body
     assert '"run_interrupted"' in body
     assert '"RUN_FINISHED"' in body
-    assert "cc:active:t-reconnect" not in liveness.store
+    assert _k("active", "t-reconnect") not in liveness.store
 
 
 def test_the_gateway_starts_the_beat_and_stops_it_first():
@@ -915,15 +1080,15 @@ def test_the_sweep_folds_each_run_while_it_is_still_active(liveness, monkeypatch
         (rec,) = records
         tid = rec["threadId"]
         seen.append((
-            liveness.store.get(f"cc:active:{tid}"),
-            f"cc:recover:{tid}" in liveness.store,
+            liveness.store.get(_k("active", tid)),
+            _k("recover", tid) in liveness.store,
         ))
 
     monkeypatch.setattr(run_liveness, "_ON_INTERRUPTED", _persist)
     closed = _run(run_liveness.sweep_dead_instances())
     assert len(closed) == 2
     assert seen == [("1", True), ("1", True)], "fold first, then inactive"
-    assert "cc:recover:t-a" not in liveness.store, "the sweep releases its claim"
+    assert _k("recover", "t-a") not in liveness.store, "the sweep releases its claim"
 
 
 def test_the_fold_refuses_another_runs_stream(liveness, monkeypatch):
@@ -989,7 +1154,7 @@ def test_a_message_during_the_sweeps_fold_waits_and_starts_no_second_run(
         async def _hook(records):
             # The new message lands in the middle of the fold.
             task = asyncio.get_running_loop().create_task(
-                agent_routes._route_incoming_turn(tid, _ALICE, "Continue"),
+                agent_routes._route_incoming_turn(tid, _ALICE, "Continue", organization_id=_ORG),
             )
             await asyncio.sleep(0.3)
             order.append("fold-still-running" if not task.done() else "engaged-early")
@@ -1019,12 +1184,12 @@ def test_two_requests_on_a_dead_run_recover_it_once(liveness, no_persist):
 
     async def _go():
         loop = asyncio.get_running_loop()
-        first = loop.create_task(agent_routes._route_incoming_turn(tid, _ALICE, "one"))
-        second = loop.create_task(agent_routes._route_incoming_turn(tid, _ALICE, "two"))
+        first = loop.create_task(agent_routes._route_incoming_turn(tid, _ALICE, "one", organization_id=_ORG))
+        second = loop.create_task(agent_routes._route_incoming_turn(tid, _ALICE, "two", organization_id=_ORG))
         done, _ = await asyncio.wait({first, second}, return_when=asyncio.FIRST_COMPLETED)
         winner = done.pop()
         # The winner's new run starts, and that releases the claim.
-        await stream_relay.mark_active(tid, reset=True, actor=_ALICE)
+        await stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_ORG)
         loser = second if winner is first else first
         return winner.result(), await loser
 
@@ -1038,6 +1203,7 @@ def test_the_instance_record_holds_no_member_email(fake_redis, monkeypatch):
     """The process-keyed record carries ids only. The sweep reads the actor
     from cc:runactor, beside cc:active."""
     async def _no_sub(*_a, **_kw):
+        assert _kw.get("organization_id") == _ORG, _kw  # B9 (slice 2b-2b)
         if False:  # pragma: no cover
             yield {}
 
@@ -1068,12 +1234,12 @@ async def _noop_forget(_tid):
 def test_the_recovery_claim_is_taken_once(liveness):
     """P2. SET NX: the second party gets no token until the first lets go."""
     async def _go():
-        first = await run_liveness.claim_recovery("t-claim")
-        second = await run_liveness.claim_recovery("t-claim")
-        await run_liveness.release_recovery("t-claim", "not-the-token")
-        still = await run_liveness.recovery_in_progress("t-claim")
-        await run_liveness.release_recovery("t-claim", first)
-        third = await run_liveness.claim_recovery("t-claim")
+        first = await run_liveness.claim_recovery("t-claim", organization_id=_ORG)
+        second = await run_liveness.claim_recovery("t-claim", organization_id=_ORG)
+        await run_liveness.release_recovery("t-claim", "not-the-token", organization_id=_ORG)
+        still = await run_liveness.recovery_in_progress("t-claim", organization_id=_ORG)
+        await run_liveness.release_recovery("t-claim", first, organization_id=_ORG)
+        third = await run_liveness.claim_recovery("t-claim", organization_id=_ORG)
         return first, second, still, third
 
     first, second, still, third = _run(_go())

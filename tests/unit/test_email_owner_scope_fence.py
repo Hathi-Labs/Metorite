@@ -70,6 +70,13 @@ _OWNER_PREDICATE = re.compile(
 #: EM-T3d added the fourteenth, and EM-G7 added ``oauth_providers``. A new
 #: entry needs a reason that a reviewer can check against the code.
 OWNER_SCOPE_EXEMPT: dict[str, str] = {
+    "preview_markdown": (
+        "Task 5536. Reads no table and no mailbox. It converts the body that "
+        "the request carries with markdown_mail.mail_bodies and answers the two "
+        "parts to the same member, so it shows nobody else's data. The router "
+        "keeps the member and the email feature gate. Fence: "
+        "test_email_markdown_preview.py."
+    ),
     "mark_done_state": (
         "Task 3995 (§6.6). Reads no table and no mailbox, and takes no value "
         "from the request. It answers whether EMAIL_MARK_DONE_ORGS names the "
@@ -140,6 +147,11 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "A thin wrapper. _load_mail reads the mail with REPLY_ROW_SQL, whose "
         "join holds ea.user_id = :uid, and _save_draft opens provider_session "
         "for the caller (EM-CR)."
+    ),
+    "new_mail_card_act": (
+        "A thin wrapper (task 5642). act_new_mail, the one act of the card, "
+        "calls _assert_account_owner with level send before any send or save. "
+        "The late Send of a parked card calls the same act."
     ),
     "reply_card_draft_state": (
         "A thin wrapper (task 1526, 2026-11-03). draft_in_drafts reads the one "
@@ -233,6 +245,14 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
 #: and why its read is scoped. A key that ends in ``/`` is a package. Paths
 #: are relative to the repository root.
 OUTSIDE_EMAIL_READERS: dict[str, str] = {
+    "apps/services/gateway/gateway/mail_health.py": (
+        "The hourly mail health check (DIG-2, D254), behind MAIL_HEALTH_ORGS. "
+        "A system job with no member: it reads every mailbox of ONE org on "
+        "purpose, inside tenant_session(org), so RLS binds each statement. "
+        "It reads counts, ids and the folder name only, and no mail field "
+        "leaves it: the task text holds the class, the provider, the count "
+        "and a hash ref. Fence: test_mail_health_r8.py."
+    ),
     "apps/services/gateway/gateway/calendar_sync/invites.py": (
         "The mail invite writer (CE-16a), behind CALENDAR_INVITES_ORGS. It "
         "asks only whether the sender of one invite is known to the OWNER of "

@@ -46,6 +46,7 @@ import {
   unfoldTrailingAnswer,
   groupReasoningBlocks,
 } from "@/lib/chatStream";
+import { stepNarrationOn, stripStepLines } from "@/lib/stepNarration";
 import { assistantCheckpointRow, checkpointAgent, checkpointIsEmpty } from "@/lib/assistantCheckpoint";
 import { isDefaultAgent } from "@/lib/chatMemorySave";
 import { wholeToolArgs } from "@/lib/toolArgs";
@@ -566,6 +567,10 @@ async function translateAndPersistStream(
                 }
               }
               assistantContent = joined;
+              // Task 5843: a run with the step-line label keeps its marked
+              // step lines in `segments` only. The flat content holds the
+              // answer. The twin is `chat_fold.py`.
+              if (stepNarrationOn(customEvents)) assistantContent = stripStepLines(assistantContent);
             }
           }
           out = { type: "done", run_id: ev.runId || ev.run_id };
@@ -1021,7 +1026,7 @@ export async function POST(req: NextRequest): Promise<Response> {
 
         if (!gatewayRes.ok) {
           const text = await gatewayRes.text().catch(() => `status ${gatewayRes.status}`);
-          controller.enqueue(sseEvent({ type: "error", content: `Gateway error: ${text}`, code: codeForStatus(gatewayRes.status) }));
+          controller.enqueue(sseEvent({ type: "error", content: `Gateway error: ${text}`, code: codeForGatewayRefusal(gatewayRes.status, text) }));
           controller.close();
           return;
         }

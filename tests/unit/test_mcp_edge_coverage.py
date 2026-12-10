@@ -142,6 +142,49 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
     ),
 }
 
+#: STU-ONE-5 (``ai_studio.md`` §6.5, ``external_agent_access.md`` §9.5). The
+#: six pairs of the three Studio folder tools. No Studio route is a pair of
+#: the Projects manifest, so each is a named exception of rule 2.
+STUDIO_EXCEPTIONS: dict[tuple[str, str], str] = {
+    ("GET", "/studio/packages"): (
+        "STU-ONE-5. `studio_pull` lists the drafts of the member. It is not a"
+        " Projects route (ai_studio.md §6.5)."
+    ),
+    ("GET", "/studio/packages/{package_id}/tree"): (
+        "STU-ONE-5. `studio_pull` reads one draft as a folder. Only the owner reads"
+        " it (ai_studio.md §6.5)."
+    ),
+    ("PUT", "/studio/packages/{package_id}/tree"): (
+        "STU-ONE-5. `studio_push` saves the changed files of a draft as one"
+        " revision. It never publishes (ai_studio.md §6.5)."
+    ),
+    ("POST", "/studio/packages/tree"): (
+        "STU-ONE-5. `studio_push` makes a new private draft from a folder. It"
+        " shares, installs and publishes nothing (ai_studio.md §6.5 rule 3)."
+    ),
+    ("POST", "/studio/packages/{package_id}/tree/check"): (
+        "STU-ONE-5. `studio_check` checks the changed files of a draft. It writes"
+        " nothing (ai_studio.md §6.5 rule 1)."
+    ),
+    ("POST", "/studio/folder/check"): (
+        "STU-ONE-5. `studio_check` checks a whole folder. It writes nothing"
+        " (ai_studio.md §6.5 rule 1)."
+    ),
+}
+NAMED_EXCEPTIONS.update(STUDIO_EXCEPTIONS)
+
+#: STU-ONE-5 (§6.5 rule 11, owner answer 0b9c93d6). The tools whose scope is
+#: ``studio:write`` in place of ``projects:write``. The one exception of
+#: rule 3. A new entry needs a spec amendment.
+STUDIO_TOOLS = frozenset({"studio_pull", "studio_check", "studio_push"})
+
+#: STU-ONE-5. The two check routes of ``studio_check``. Each is a POST that
+#: writes nothing, and it is not a route of the Projects manifest.
+STUDIO_READ_ONLY_POSTS = frozenset({
+    ("POST", "/studio/packages/{package_id}/tree/check"),
+    ("POST", "/studio/folder/check"),
+})
+
 #: SW-77a. The tools whose scope is a box scope (``agent_oauth.BOX_SCOPES``),
 #: each with that scope. Rule 3 reads the scope from here, not from
 #: ``RESOURCE_SCOPES``. A new entry needs a spec amendment.
@@ -200,6 +243,12 @@ CLASS_X_WRITES: dict[tuple[str, str], str] = {
         "SW-108b-1. The MCP door only: an orchestrator records a task that it"
         " gives out through dispatch_task, from its own open run. The chat gives"
         " out no task, and a person gets 403."
+    ),
+    # WS-55 MCP-G28b (external_agent_access.md §9.2, task 2541).
+    ("POST", "/projects/tasks/batch"): (
+        "MCP-G28b. The MCP door only: update_tasks sends its whole call as one"
+        " signed write, up to 50 items of the seven plain fields. The chat"
+        " edits many tasks through bulk_edit and its card."
     ),
 }
 
@@ -326,6 +375,13 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/projects/reservations/{reservation_id}/mark"),
         # WS-MCP SW-77a: `report_box_health`, for a box token with box:runner.
         ("POST", "/agent-box-health"),
+        # STU-ONE-5: `studio_push` and `studio_check` (ai_studio.md §6.5).
+        ("PUT", "/studio/packages/{package_id}/tree"),
+        ("POST", "/studio/packages/tree"),
+        ("POST", "/studio/packages/{package_id}/tree/check"),
+        ("POST", "/studio/folder/check"),
+        # WS-55 MCP-G28b: `update_tasks` (spec §9.2). One write of the call.
+        ("POST", "/projects/tasks/batch"),
     }
     assert expected == set(MCP_WRITE_ROUTES)
 
@@ -359,6 +415,26 @@ NEVER_ON_THE_EDGE = (
     # work. The setting is a key of `POST /agent-policies`, which refuses a
     # signed agent (SW-94).
     ("POST", "/projects/tasks/{task_id}/agent-review"),
+    # WS-MCP SW-121c (agent_coordination.md §5.13.8, Q24f): who may answer for a
+    # member is an identity write of that member. Only a person writes it, in
+    # the panel or on one chat card. The routes refuse an agent caller too.
+    ("GET", "/projects/answer-stand-ins"),
+    ("GET", "/projects/answer-stand-ins/candidates"),
+    ("POST", "/projects/answer-stand-ins"),
+    ("DELETE", "/projects/answer-stand-ins/{record_id}"),
+    # STU-ONE-5 (ai_studio.md §6.5 rules 4 and 5): no MCP tool publishes,
+    # installs, shares, keeps or restores a Studio app, and no tool writes the
+    # code files of a draft past the folder join.
+    ("POST", "/studio/packages/{package_id}/versions"),
+    ("POST", "/studio/packages/{package_id}/versions/{version}/approval"),
+    ("POST", "/studio/packages/{package_id}/install"),
+    ("DELETE", "/studio/packages/{package_id}/install"),
+    ("PUT", "/studio/packages/{package_id}/install/run-as"),
+    ("POST", "/studio/packages/{package_id}/share"),
+    ("DELETE", "/studio/packages/{package_id}/share/{email}"),
+    ("POST", "/studio/packages/{package_id}/keep"),
+    ("POST", "/studio/packages/{package_id}/restore"),
+    ("PUT", "/studio/packages/{package_id}/files"),
 )
 
 
@@ -555,6 +631,10 @@ READ_ONLY_POST_TOOLS: dict[str, str] = {
         "MCP-G1. It posts the move preview, which writes nothing. Branch 0 admits"
         " a POST only for a pair of MCP_WRITE_ROUTES, so it needs projects:write."
     ),
+    "studio_check": (
+        "STU-ONE-5. It posts a folder to a check route, which writes nothing. Its"
+        " routes are STUDIO_READ_ONLY_POSTS, and it needs studio:write."
+    ),
 }
 
 
@@ -679,8 +759,25 @@ def _scope_faults(tool, box_scope: str | None, resource_scopes) -> list[str]:
     return []
 
 
+def _write_scope_faults(tool: object, *, write: bool, box_scope: object) -> list[str]:
+    """A write needs ``projects:write``. STU-ONE-5: the three Studio folder
+    tools need ``studio:write`` and the Studio flag, and no other tool
+    needs ``studio:write``."""
+    from acb_auth.agent_oauth import PROJECTS_WRITE, STUDIO_WRITE
+
+    if tool.name in STUDIO_TOOLS:
+        if tool.required_scope != STUDIO_WRITE or not tool.studio:
+            return [f"{tool.name}: a Studio folder tool needs {STUDIO_WRITE}"]
+        return []
+    if tool.required_scope == STUDIO_WRITE:
+        return [f"{tool.name}: studio:write, and not a named Studio tool"]
+    if write and box_scope is None and tool.required_scope != PROJECTS_WRITE:
+        return [f"{tool.name}: a write needs {PROJECTS_WRITE}"]
+    return []
+
+
 def test_rule_3_each_tool_declares_its_scope_hints_and_schemas():
-    from acb_auth.agent_oauth import PROJECTS_WRITE, RESOURCE_SCOPES
+    from acb_auth.agent_oauth import RESOURCE_SCOPES
 
     wrong: list[str] = []
     for tool in _tools():
@@ -697,14 +794,14 @@ def test_rule_3_each_tool_declares_its_scope_hints_and_schemas():
             hints = DESTRUCTIVE_WRITES[tool.name]
         if write and tool.name in READ_ONLY_POST_TOOLS:
             hints = READ_HINTS
-            if (tool.method, tool.route) not in m.READ_ONLY_POSTS:
+            posts = set(m.READ_ONLY_POSTS) | STUDIO_READ_ONLY_POSTS
+            if not {(tool.method, tool.route), *tool.alt_writes} <= posts:
                 wrong.append(f"{tool.name}: {tool.route} is not a read-only POST")
         if tool.annotations.get("destructiveHint") and tool.name not in DESTRUCTIVE_WRITES:
             wrong.append(f"{tool.name}: destructive, and not a named exception")
         if dict(tool.annotations) != hints:
             wrong.append(f"{tool.name}: annotations {dict(tool.annotations)}")
-        if write and box_scope is None and tool.required_scope != PROJECTS_WRITE:
-            wrong.append(f"{tool.name}: a write needs {PROJECTS_WRITE}")
+        wrong.extend(_write_scope_faults(tool, write=write, box_scope=box_scope))
         for name in ("input_schema", "output_schema"):
             schema = getattr(tool, name, None)
             if not isinstance(schema, dict) or schema.get("type") != "object":
@@ -782,9 +879,9 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     ("move_tasks", "preview_id"),
     # CIV-14c. The edge picks the page size and pages the timeline itself.
     ("get_task_context", "comments"),
-    # MCP-G20. The edge unpacks the list and sends each item as one call of
-    # `update_task`. No route takes a list. Each item is the input of
-    # `update_task`, so rule 4 holds for it through that record
+    # MCP-G20, MCP-G28b. The edge sends the list as the `items` of the batch
+    # route, one item for each entry. Each entry holds the task, its version
+    # and the seven plain fields, each with the rule of `update_task`
     # (`test_rule_4_each_item_of_update_tasks_is_an_update_task_input`).
     ("update_tasks", "updates"),
     # MCP-G9. The slot of `add_comment`, keyed by the tool name. The comment
@@ -797,6 +894,18 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     # CIV-14b (spec §12.9). The slot of `add_comment`, keyed by the tool name.
     # The upload route takes a form with one file and no key.
     ("upload_task_image", "idempotency_key"),
+    # STU-ONE-5 (ai_studio.md §6.5, spec §9.5 rule 4). The slot of
+    # `add_comment` keeps the key of `studio_push`, with the tool name. The
+    # edge picks the route from `package_id` and `new_name`. `PUT .../tree`
+    # and the check routes read a raw body and no model, so rule 4 cannot read
+    # `base` and `files` from the route.
+    ("studio_push", "idempotency_key"),
+    ("studio_push", "package_id"),
+    ("studio_push", "new_name"),
+    ("studio_push", "base"),
+    ("studio_push", "files"),
+    ("studio_check", "package_id"),
+    ("studio_check", "files"),
 })
 
 #: The reads of EA-15 (§12.4). Each composes routes that are already in
@@ -1107,13 +1216,15 @@ def test_rule_4_only_update_task_sends_a_write_in_place_of_its_own():
     move for ``parent_task_id``, because the PATCH refuses that field. SP-8a:
     it sends the PUT of the epic contract for ``epic_contract``. MCP-G20:
     ``update_tasks`` sends the same writes for an item, the move and the PUT
-    of a contract, because each item is a call of ``update_task``. Mutation:
+    of a contract. MCP-G28b removes them: ``update_tasks`` sends one batch
+    write, and the edge refuses a parent or a contract in an item. Mutation:
     give ``set_assignees`` an alt write, and this test fails."""
     declared = {(tool.name, pair) for tool in _tools() for pair in tool.alt_writes}
     assert declared == {("update_task", ("POST", "/projects/tasks/{task_id}/move")),
                         ("update_task", ("PUT", "/projects/tasks/{task_id}/epic-contract")),
-                        ("update_tasks", ("POST", "/projects/tasks/{task_id}/move")),
-                        ("update_tasks", ("PUT", "/projects/tasks/{task_id}/epic-contract"))}
+                        # STU-ONE-5: the edge picks the route from the inputs.
+                        ("studio_check", ("POST", "/studio/folder/check")),
+                        ("studio_push", ("POST", "/studio/packages/tree"))}
     params = _route_parameters()
     assert {"parent_task_id", "If-Match"} <= params[("POST", "/projects/tasks/{task_id}/move")]
     assert {"epic_contract", "If-Match"} <= (
@@ -1122,20 +1233,28 @@ def test_rule_4_only_update_task_sends_a_write_in_place_of_its_own():
 
 
 def test_rule_4_each_item_of_update_tasks_is_an_update_task_input():
-    """MCP-G20 (§9.2). ``update_tasks`` adds no write path and no input of
-    its own: its one input ``updates`` is a list of the input of
-    ``update_task``, and it writes through the routes of ``update_task``. So
-    rule 4 of ``update_task`` covers each item. Mutation: add a key to the
-    item schema, or give the tool another route, and this test fails."""
-    from agent_edge.tools import TOOLS
+    """MCP-G20, MCP-G28b (§9.2). Its one input ``updates`` is a list of
+    items. Each item holds the task, its version and the seven plain fields,
+    each the same rule as in the input of ``update_task``. It writes through the batch route only, and
+    each field that an item sends is one of the seven plain fields, each a
+    field of the PATCH of ``update_task``. Mutation: add a key to the item
+    schema, give the tool another route, or add a field to
+    ``BATCH_FIELDS``, and this test fails."""
+    from agent_edge.tools import BATCH_FIELDS, BATCH_ROUTE, TOOLS
 
     bulk, one = TOOLS["update_tasks"], TOOLS["update_task"]
-    assert bulk.input_schema["properties"]["updates"]["items"] is one.input_schema
+    item = bulk.input_schema["properties"]["updates"]["items"]
+    assert set(item["properties"]) == {"task_id", "expected_version", *BATCH_FIELDS}
+    assert all(rule is one.input_schema["properties"][name]
+               for name, rule in item["properties"].items())
+    # Decisions 2 and 6: another key fails its own item in the tool.
+    assert item["additionalProperties"] is True
     assert set(bulk.input_schema["properties"]) == {"updates"}
-    assert (bulk.method, bulk.route) == (one.method, one.route)
-    assert bulk.routes == one.routes and bulk.alt_writes == one.alt_writes
-    assert bulk.params == {} and bulk.prior_writes == ()
+    assert (bulk.method, bulk.route) == ("POST", BATCH_ROUTE)
+    assert bulk.alt_writes == () and bulk.prior_writes == () and bulk.params == {}
     assert bulk.required_scope == one.required_scope
+    assert set(BATCH_FIELDS) <= set(one.input_schema["properties"])
+    assert set(BATCH_FIELDS) <= _route_parameters()[("PATCH", "/projects/tasks/{task_id}")]
 
 
 def test_the_sequence_name_rule_is_one_rule():

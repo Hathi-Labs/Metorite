@@ -74,6 +74,12 @@ _CAROL = "carol@as-b.test"
 # A fake raw Redis. It answers the relay's keys, and it RECORDS every scan.
 # ---------------------------------------------------------------------------
 
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file named.
+#: Since slice 2b-2b (task 4923) the ACTIVE flag is ``cc:<org>:active``, so
+#: each run-key call names the org of its index entry. A wrong org then turns
+#: a test red (row B9).
+
+
 class _FakeRedis:
     def __init__(self) -> None:
         self.store: dict[str, Any] = {}
@@ -164,7 +170,7 @@ def _user(email: str, org: str | None):
 def _start(tid: str, org: str, actor: str) -> None:
     """What a run start does: the active flag, then the org index entry."""
     async def _go() -> None:
-        await stream_relay.mark_active(tid, reset=True, actor=actor)
+        await stream_relay.mark_active(tid, reset=True, actor=actor, organization_id=org)
         await stream_relay.register_live_run(
             tid, organization_id=org, actor=actor, token=f"tok-{tid}",
         )
@@ -206,7 +212,7 @@ def test_an_ended_run_is_pruned_from_the_index(fake_redis):
     org = str(uuid.uuid4())
     _start("t-live", org, _ALICE)
     _start("t-dead", org, _ALICE)
-    asyncio.run(stream_relay.mark_inactive("t-dead"))  # no index finally ran
+    asyncio.run(stream_relay.mark_inactive("t-dead", organization_id=org))  # no index finally ran
 
     live = asyncio.run(stream_relay.list_live_runs(org))
     assert [r["threadId"] for r in live] == ["t-live"]
@@ -388,21 +394,29 @@ def test_run_detached_indexes_the_run_under_its_server_side_org(monkeypatch):
         calls.append(("unregister", {"tid": tid, **kw}))
 
     async def _noop(*_a, **_kw):
+        # B9 (slice 2b-2b): each run-key fake asserts the org it gets.
+        assert _kw.get("organization_id") == "org-a", _kw
         return None
 
-    async def _sub(_tid, since_id="0"):
+    async def _sub(_tid, since_id="0", *, organization_id):
+        assert organization_id == "org-a", organization_id
         yield {"type": "RUN_FINISHED"}
 
     async def _gen():
         if False:  # pragma: no cover - a generator that yields nothing
             yield ""
 
+    from orchestrator import run_liveness
+
+    # Slice 2b-2a: the design G holder read fails closed, so this test
+    # answers it. No other process holds the thread.
+    monkeypatch.setattr(run_liveness, "_dead_run_snapshot", _noop)
     monkeypatch.setattr(stream_relay, "register_live_run", _reg)
     monkeypatch.setattr(stream_relay, "unregister_live_run", _unreg)
     monkeypatch.setattr(stream_relay, "mark_active", _noop)
     monkeypatch.setattr(stream_relay, "mark_inactive", _noop)
     monkeypatch.setattr(stream_relay, "subscribe_events", _sub)
-    monkeypatch.setattr(stream_relay, "_start_control_listener", lambda _t: None)
+    monkeypatch.setattr(stream_relay, "_start_control_listener", _listener_of("org-a"))
     stream_relay._DETACHED_TASKS.clear()
 
     async def _go() -> None:
@@ -639,7 +653,7 @@ def test_a_first_register_writes_fresh_facts(fake_redis):
 
 def test_the_route_sends_the_run_id(fake_redis, db_down):
     org = str(uuid.uuid4())
-    asyncio.run(stream_relay.mark_active("t-r", reset=True, actor=_ALICE))
+    asyncio.run(stream_relay.mark_active("t-r", reset=True, actor=_ALICE, organization_id=org))
     asyncio.run(stream_relay.register_live_run(
         "t-r", organization_id=org, actor=_ALICE, token="tok", run_id="run-r",
     ))
@@ -656,7 +670,7 @@ def _start_continuation(tid: str, org: str, actor: str, run_id: str, mid: str) -
     """What a continuation start does: the active flag, then an entry with
     the run's reply row (``start_detached(continuation=True)``)."""
     async def _go() -> None:
-        await stream_relay.mark_active(tid, reset=False, actor=actor)
+        await stream_relay.mark_active(tid, reset=False, actor=actor, organization_id=org)
         await stream_relay.register_live_run(
             tid, organization_id=org, actor=actor, token=f"tok-{tid}",
             run_id=run_id, message_id=mid,
@@ -686,7 +700,7 @@ def test_a_continuation_entry_names_its_reply_row(fake_redis):
 def test_a_plain_entry_names_no_reply_row(fake_redis):
     """A plain run's entry and its listed row are the shape of before."""
     org = str(uuid.uuid4())
-    asyncio.run(stream_relay.mark_active("t-p", reset=True, actor=_ALICE))
+    asyncio.run(stream_relay.mark_active("t-p", reset=True, actor=_ALICE, organization_id=org))
     for mid in (None, "", "   "):
         asyncio.run(stream_relay.register_live_run(
             "t-p", organization_id=org, actor=_ALICE, token="tok", run_id="run-p",
@@ -740,6 +754,9 @@ def test_start_detached_names_the_reply_row_only_for_a_continuation(fake_redis, 
     async def _noop(*_a, **_kw):
         return None
 
+    async def _noop_org(*_a, **_kw):
+        assert _kw.get("organization_id") == "org-a", _kw  # B9 (slice 2b-2b)
+
     async def _gen():
         if False:  # pragma: no cover - a generator that yields nothing
             yield ""
@@ -747,11 +764,11 @@ def test_start_detached_names_the_reply_row_only_for_a_continuation(fake_redis, 
     from orchestrator import run_liveness
 
     monkeypatch.setattr(stream_relay, "register_live_run", _reg)
-    monkeypatch.setattr(stream_relay, "unregister_live_run", _noop)
-    monkeypatch.setattr(stream_relay, "mark_active", _noop)
-    monkeypatch.setattr(stream_relay, "mark_inactive", _noop)
+    monkeypatch.setattr(stream_relay, "unregister_live_run", _noop_org)
+    monkeypatch.setattr(stream_relay, "mark_active", _noop_org)
+    monkeypatch.setattr(stream_relay, "mark_inactive", _noop_org)
     monkeypatch.setattr(stream_relay, "is_active", lambda *_a, **_kw: _false())
-    monkeypatch.setattr(stream_relay, "_start_control_listener", lambda _t: None)
+    monkeypatch.setattr(stream_relay, "_start_control_listener", _listener_of("org-a"))
     monkeypatch.setattr(run_liveness, "record_instance_run", _noop)
     monkeypatch.setattr(run_liveness, "forget_instance_run", _noop)
     stream_relay._DETACHED_TASKS.clear()
@@ -777,6 +794,15 @@ def test_start_detached_names_the_reply_row_only_for_a_continuation(fake_redis, 
 
 async def _false() -> bool:
     return False
+
+
+def _listener_of(org: str):
+    """A stand-in for ``_start_control_listener`` that asserts the run's org
+    (slice 2b-2b: the listener hears the channel of that org only)."""
+    def _start(_tid: str, *, organization_id: str) -> None:
+        assert organization_id == org, organization_id
+
+    return _start
 
 
 @pytest.mark.parametrize(("resume", "late"), [("", ""), ("*", ""), ("", "*")])

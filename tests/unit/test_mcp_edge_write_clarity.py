@@ -256,6 +256,20 @@ class TestAnEpicOnARealDatabase:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+def _replay(body: bytes) -> Any:
+    """An ASGI ``receive`` that gives *body* once, as one message."""
+    sent = False
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent
+        if sent:
+            return {"type": "http.disconnect"}
+        sent = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return receive
+
+
 class _CapGateway:
     """The REAL write cap of branch 0 (``deps._claim_write``) in front of the
     fake gateway. A write past the cap gets the real 429 and its header.
@@ -276,10 +290,21 @@ class _CapGateway:
                 organization_id=w.ORG, connection_id=self.connection)
             batch = headers.get(agent_signing.HEADER_BATCH.lower())
             self.batches.append(batch)
+            # MCP-G28b: branch 0 counts the rows of a write from its signed
+            # body (`rows_of_write`). The body is read here and given to the
+            # fake gateway again.
+            body = b""
+            while True:
+                message = await receive()
+                body += message.get("body", b"")
+                if not message.get("more_body"):
+                    break
+            receive = _replay(body)
+            rows = agent_oauth.rows_of_write((scope["method"], scope["path"]), body)
             try:
                 refused = await deps._claim_write(
                     connection, headers[agent_signing.HEADER_NONCE.lower()],
-                    agent_oauth.PROJECTS_WRITE, batch)
+                    agent_oauth.PROJECTS_WRITE, batch, rows)
                 error = None if refused is None else HTTPException(401, refused)
             except HTTPException as exc:
                 error = exc

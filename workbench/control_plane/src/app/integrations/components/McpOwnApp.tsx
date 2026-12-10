@@ -51,8 +51,13 @@ export function McpOwnAppFields({
       <div data-testid="mcp-own-app" className="flex flex-col gap-3 pt-1">
         <p className="text-xs text-muted-foreground">{copy.intro}</p>
         <Field label="Redirect URI">
-          <span className="flex items-center gap-2">
-            <Input readOnly value={form.redirectUri} className="min-w-0 flex-1" aria-label="Redirect URI" />
+          <span className="flex items-start gap-2">
+            <code
+              data-testid="mcp-redirect-uri"
+              className="min-w-0 flex-1 select-all break-all rounded-lg border border-border bg-secondary px-3 py-2 font-mono text-xs text-foreground"
+            >
+              {form.redirectUri}
+            </code>
             <Button size="sm" variant="secondary" icon="Copy" onClick={copyUri}>
               Copy
             </Button>

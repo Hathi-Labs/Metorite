@@ -132,3 +132,13 @@ Add a section per feature as you build it. Example:
 | LK-1 | Review the loop refusal of `assert_no_block_cycle` under a pin | ACCEPTED, do not change it before the review. The walk in `relations.py` reads `pm_task_links` with no visibility check, so "would make a loop" can tell an agent that a hidden chain exists. The refusal shows no id and no title, and a correct loop check must see the whole graph (SW-16a verify, 2026-11-08) | The harden pass keeps the acceptance, or a test shows a narrower refusal that still stops every loop |
 | LK-2 | Take `created` of `add_task_link` from the gateway | The edge reads the links before the POST, so two adds at one time can both answer `created: true`, or both false. The row count and the timeline stay right. Only the flag can be wrong (SW-16a review, 2026-11-08) | The route returns `inserted` from `insert_task_link`, the edge sends it as `created`, and a concurrent R8 test shows one true and one false |
 | LK-3 | Measure how long a large merge holds the link lock | `merge.py` takes the per-organization lock of `assert_no_block_cycle` for the whole merge, and `MAX_BULK` is 500. Each waiting `blocks` add holds a pooled connection, and `db.py` sets only an idle-in-transaction timeout (SW-16a final check, 2026-11-08). The duration is not measured | A test or a measurement gives the hold time of a 500-task merge. Either the time is acceptable and the entry says so, or the merge takes the lock later |
+
+### The early nudge of a quiet blocking run (EOS-5, task 5465)
+
+| # | Item | Why | Done when |
+|---|---|---|---|
+| EOS5-1 | Shorten the quiet hint of the stalled group | It takes 8 lines at 390 px. It says "connection ended" where the row says "revoked or expired". It says "ask the owner" when the owner is the reader (verify, 2026-12-08) | The hint takes at most 4 lines at 390 px and agrees with the row |
+| EOS5-2 | Give the chat read the same words as the row | `skill_projects/reads.py` still says "sent nothing" and gives hours for a quiet row | A test reads a 35-minute quiet row and gets minutes |
+| EOS5-3 | Read one clock for the age of a quiet row | The age reads `last_activity_at`, and the 30-minute rule reads the life clock | A linked event gives the same age in the row and in the bell |
+| EOS5-4 | Keep `pm_tasks.updated_at` still when the marker lands | The marker moves the If-Match token and the age rules that read it. The second-miss line does the same | The two sweep lines do not touch the task, or the spec accepts it |
+| EOS5-5 | Add a two-org test for the quiet rows | Tenant isolation of the new reads rests on RLS alone | An R8 test shows that org B gets no quiet row and no nudge of org A |

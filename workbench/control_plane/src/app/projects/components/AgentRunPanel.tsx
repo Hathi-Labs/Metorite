@@ -73,6 +73,9 @@ import {
   archiveRequestOf,
   canReleaseRun,
   strandedLine,
+  STEER_NOT_READ_TEXT,
+  steerNotRead,
+  steerNotReadTitle,
   clientName,
   heldByLine,
   RELEASE_ADMIN_PERMISSION,
@@ -100,6 +103,7 @@ import {
 } from "../lib/agentRuns";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
+import { hostSourceWord } from "../lib/agentPlace";
 import { type VerifiedBy, keepVerifiedBy, verifiedByOf, verifiedByText } from "../lib/runRole";
 import { ASK_COPY, hasOpenRunOf } from "../lib/askAgent";
 import { AgentImageStrip } from "./AgentImageStrip";
@@ -140,6 +144,20 @@ interface Props {
   onTaskChanged?: (task: TaskRow) => void;
   /** A write added a comment row. The host reads its discussion again. */
   onActivity?: () => void;
+}
+
+
+/**
+ * SW-64b (task 5620). "Steer not read" on the run panel: the agent did not
+ * read a steer or a pause of a person in 10 minutes. A count of 0, a bad
+ * value or no key draws nothing. The line holds no body and no sender.
+ */
+export function SteerNotReadLine({ value }: { value: unknown }) {
+  return steerNotRead(value) ? (
+    <p className="min-w-0 break-words text-xs text-warning" data-agent-steer-unread="" title={steerNotReadTitle(value)}>
+      {STEER_NOT_READ_TEXT}
+    </p>
+  ) : null;
 }
 
 export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }: Props) {
@@ -652,6 +670,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         </div>
       ) : null}
 
+      {/* SW-64b: the agent did not read a steer in 10 minutes. */}
+      <SteerNotReadLine value={run.steer_unread} />
+
       {/* EA-14a: who holds the task, and the Release control. The holder
           wraps and never truncates. A strand takes a second row, and Release
           sits at its end, so the narrow panel clips nothing (task 1045c). */}
@@ -691,7 +712,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
 
       {/* SW-106: where the session runs, and on which model. It shows only when
           the session reported a machine, a kind or a model, so a run with none
-          adds no line. */}
+          adds no line. Task 3887: the mark of the machine follows its name, as
+          on the Map, and it does not truncate. */}
       {placeLook.none ? null : (
         <p
           className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
@@ -699,7 +721,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           title={placeLook.line}
         >
           <Icon name={placeLook.icon} size={12} className="shrink-0" aria-hidden />
-          <span className="min-w-0 truncate">{placeLook.line}</span>
+          <span className="min-w-0 truncate">{`Machine: ${placeLook.machine}`}</span>
+          {placeLook.source ? (
+            <span data-agent-place-source={placeLook.source} className="shrink-0">
+              {hostSourceWord(placeLook.source)}
+            </span>
+          ) : null}
+          <span className="min-w-0 truncate">{`\u00b7 Model: ${placeLook.model}`}</span>
         </p>
       )}
 

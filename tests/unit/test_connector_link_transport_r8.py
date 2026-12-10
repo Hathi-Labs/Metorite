@@ -31,7 +31,11 @@ What this proves:
   of org A, never takes or answers a request of org A;
 - D12: ``mcp.remove`` of a ``link`` row deletes its queue, its health and
   its pending markers, and no key of another connection;
-- an org off ``LINK_CONNECTOR_ORGS`` gets no ``link`` row in a run.
+- an org off ``LINK_CONNECTOR_ORGS`` gets no ``link`` row in a run;
+- LNK-4b part a: a program revoke deletes the health key of its connection,
+  so the next run read leaves the row out at once;
+- LNK-4b part b: ``enabled_meta`` drops a stale ``link`` row in full mode,
+  keeps it in flag mode, and writes no row.
 
 Run::
 
@@ -199,6 +203,49 @@ async def test_the_first_poll_moves_the_row_to_connected_through_the_store(run) 
     assert abs(row["last_sync_at"].timestamp() - time.time()) < 30
 
 
+async def test_the_console_test_of_a_waiting_row_moves_it_to_connected(run) -> None:
+    """Task 5860: the Test of a waiting row applies the row write of the run
+    read to that one row. No run read happens here. A row with no poll says
+    ``link_no_poll`` and stays in ``needs_reconnect``."""
+    from gateway.connections import mcp
+    from gateway.routes import integrations_connections as routes
+
+    name = _name("consoletest")
+    credential, _, _ = await _pair(run, run.org_a, name)
+
+    async def _test() -> Any:
+        [srv] = [s for s in await mcp.list_servers(run.org_a) if s.name == name]
+        return await routes._link_test(run.org_a, srv)
+
+    out = await _test()
+    assert (out.ok, out.error) == (False, "link_no_poll")
+    assert _row(run, run.org_a, name)["status"] == "needs_reconnect"
+    assert (await _poll_once(credential)).status_code == 200
+    out = await _test()
+    assert (out.ok, out.error) == (True, None)
+    row = _row(run, run.org_a, name)
+    assert (row["status"], row["last_error"]) == ("connected", None)
+    assert row["last_sync_at"] is not None
+
+
+async def test_the_console_test_of_a_waiting_row_with_no_live_credential_waits(run) -> None:
+    """Task 5860: a fresh poll with the credential revoked leaves the row in
+    ``needs_reconnect``. The Test answers ``link_no_poll`` and writes nothing."""
+    from gateway.connections import mcp
+    from gateway.routes import integrations_connections as routes
+
+    name = _name("consolenocred")
+    credential, connection_id, _ = await _pair(run, run.org_a, name)
+    assert (await _poll_once(credential)).status_code == 200
+    _end_credential(run, connection_id, "revoke")
+    before = _row(run, run.org_a, name)
+    [srv] = [s for s in await mcp.list_servers(run.org_a) if s.name == name]
+    out = await routes._link_test(run.org_a, srv)
+    assert (out.ok, out.error) == (False, "link_no_poll")
+    assert _row(run, run.org_a, name) == before
+    assert before["status"] == "needs_reconnect"
+
+
 async def test_tally_down_and_no_poll_write_their_codes(run) -> None:
     name = _name("codes")
     credential, connection_id, _ = await _pair(run, run.org_a, name)
@@ -239,6 +286,96 @@ async def test_a_program_revoke_moves_the_row_back_to_needs_reconnect(run) -> No
     assert (row["status"], row["last_error"]) == ("needs_reconnect", "link_revoked")
 
 
+async def test_a_program_revoke_leaves_the_row_out_of_the_next_read_at_once(run) -> None:
+    """LNK-4b part a (§3.8.12 row (j)): the door deletes the health key of
+    the revoked connection, so the next run read leaves the row out with no
+    wait of 60 s. Another connection of org A stays in the run, and its key
+    stays."""
+    from acb_auth import connector_link as link
+
+    name, other = _name("revnow"), _name("revkeep")
+    credential, connection_id, _ = await _pair(run, run.org_a, name)
+    other_cred, other_id, _ = await _pair(run, run.org_a, other)
+    await _poll_once(credential)
+    await _poll_once(other_cred)
+    assert {name, other} <= set(await _names(run.org_a))
+    assert (await _revoke(credential)).status_code == 200
+    assert await link.read_health(run.org_a, connection_id) is None
+    assert await link.read_health(run.org_a, other_id) is not None
+    names = await _names(run.org_a)
+    assert name not in names and other in names
+    row = _row(run, run.org_a, name)
+    assert (row["status"], row["last_error"]) == ("needs_reconnect", "link_revoked")
+
+
+def _end_credential(p: Any, connection_id: str, how: str) -> None:
+    """End the credential of one connection in the database: a revoke, or
+    91 idle days (``live_credential_at``)."""
+    from sqlalchemy import text
+
+    sql = {
+        "revoke": "UPDATE connector_link_credential SET revoked_at = now() "
+                  "WHERE connection_id = CAST(:id AS uuid)",
+        "idle": "UPDATE connector_link_credential SET created_at = now() - interval '91 days', "
+                "last_used_at = now() - interval '91 days' "
+                "WHERE connection_id = CAST(:id AS uuid)",
+    }[how]
+    with p.admin_engine.begin() as c:
+        c.execute(text(sql), {"id": connection_id})
+
+
+async def _no_poll_row(p: Any, name: str) -> tuple[str, str]:
+    """Pair, poll, age the health, and read, so the row holds ``link_no_poll``."""
+    credential, connection_id, _ = await _pair(p, p.org_a, name)
+    await _poll_once(credential)
+    assert name in await _names(p.org_a)
+    await _age_health(p.org_a, connection_id)
+    assert name not in await _names(p.org_a)
+    row = _row(p, p.org_a, name)
+    assert (row["status"], row["last_error"]) == ("connected", "link_no_poll")
+    return credential, connection_id
+
+
+@pytest.mark.parametrize("how", ["revoke", "idle"])
+async def test_an_ended_credential_moves_a_no_poll_row_to_link_revoked(run, how: str) -> None:
+    """LNK-4b part c (§3.8.12 row (j)): a ``connected`` row that holds
+    ``link_no_poll`` already reads its credential. An ended one moves it to
+    ``needs_reconnect`` with ``link_revoked``."""
+    name = _name(f"end{how[:2]}")
+    _, connection_id = await _no_poll_row(run, name)
+    _end_credential(run, connection_id, how)
+    assert name not in await _names(run.org_a)
+    row = _row(run, run.org_a, name)
+    assert (row["status"], row["last_error"]) == ("needs_reconnect", "link_revoked")
+    assert _row(run, run.org_a, name) == row
+
+
+async def test_a_live_credential_keeps_the_no_poll_row_and_reads_once_in_60_s(run) -> None:
+    """A live credential writes nothing. The marker holds the read to once
+    in 60 s for each connection, so a credential that ends within the 60 s
+    shows at the first read after the marker ends."""
+    name = _name("live")
+    _, connection_id = await _no_poll_row(run, name)
+    before = _row(run, run.org_a, name)
+    assert name not in await _names(run.org_a)
+    assert _row(run, run.org_a, name) == before
+    with tenant_redis.organization_scope(run.org_a):
+        marker = tenant_redis.key("lnk", "c", connection_id)
+    wrapper = tenant_redis.get_tenant_redis()
+    with tenant_redis.organization_scope(run.org_a):
+        assert await wrapper.exists(marker) == 1
+        assert 0 < await wrapper.ttl(marker) <= 60
+    _end_credential(run, connection_id, "revoke")
+    # The marker holds: no read, and the row stays as it is.
+    assert name not in await _names(run.org_a)
+    assert _row(run, run.org_a, name) == before
+    with tenant_redis.organization_scope(run.org_a):
+        await wrapper.delete(marker)
+    assert name not in await _names(run.org_a)
+    row = _row(run, run.org_a, name)
+    assert (row["status"], row["last_error"]) == ("needs_reconnect", "link_revoked")
+
+
 async def test_a_read_of_org_a_changes_no_row_of_org_b(run) -> None:
     name_a, name_b = _name("ra"), _name("rb")
     cred_a, _, _ = await _pair(run, run.org_a, name_a)
@@ -260,6 +397,32 @@ async def test_an_org_off_the_flag_gets_no_link_row(run, monkeypatch) -> None:
     assert name not in await _names(run.org_a)
     # The read wrote nothing either: the row still waits.
     assert _row(run, run.org_a, name)["status"] == "needs_reconnect"
+
+
+async def test_the_metadata_read_drops_a_stale_link_row_in_full_mode_only(
+        run, monkeypatch) -> None:
+    """LNK-4b part b (§3.8.12 row (j)): ``enabled_meta`` in full mode keeps a
+    ``link`` row only with a fresh health. In flag mode it keeps the row of an
+    org on the flag. Neither mode writes the row."""
+    from gateway.connections import mcp
+
+    async def _meta(link_filter: str) -> list[str]:
+        return [s.name for s in await mcp.enabled_meta(run.org_a, link_filter=link_filter)]
+
+    name = _name("meta")
+    credential, connection_id, _ = await _pair(run, run.org_a, name)
+    await _poll_once(credential)
+    assert name in await _names(run.org_a)
+    assert name in await _meta("fresh") and name in await _meta("flag")
+    before = _row(run, run.org_a, name)
+    assert (before["status"], before["last_error"]) == ("connected", None)
+    await _age_health(run.org_a, connection_id)
+    assert name not in await _meta("fresh")
+    assert name in await _meta("flag")
+    # The metadata read writes no row: the code stays clear.
+    assert _row(run, run.org_a, name) == before
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", run.org_b, raising=False)
+    assert name not in await _meta("flag")
 
 
 # ── The round trip ──────────────────────────────────────────────────────────

@@ -12,9 +12,17 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``GET /packages/{id}``                   one package, its manifest and objects;
                                          a viewer reads the installed version
 ``PUT /packages/{id}/draft``             replace the draft manifest
+``GET /packages/{id}/tree``              the draft as a folder (ONE-3)
+``PUT /packages/{id}/tree``              save changed files of the folder
+``POST /packages/{id}/tree/check``       check changed files, write nothing
+``POST /packages/tree``                  a new private draft from a folder
+``POST /folder/check``                   check a whole folder, write nothing
 ``POST /packages/{id}/versions``         publish the draft, project its objects
 ``GET /packages/{id}/versions``          a page of 100 versions, no manifest
 ``GET /packages/{id}/versions/{n}``      one version, its manifest and hash
+``GET /packages/{id}/revisions``         a page of 100 draft revisions (G17)
+``GET /packages/{id}/revisions/{seq}``   one revision, its manifest and diff
+``POST .../revisions/{seq}/revert``      revert the draft to a revision (G17)
 ``GET /packages/{id}/delete-preview``    what a delete removes, and its token
 ``DELETE /packages/{id}``                delete the package (200 or 202)
 ``GET /packages/{id}/install/consent``   what an install at a scope asks the
@@ -39,6 +47,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
                                          pending version (holders, SBX-6c)
 ``POST .../approval/approve``            a holder approves one version (200)
 ``POST .../approval/reject``             a holder rejects one version (200)
+``POST .../approval/account``            a holder approves the org account of
+                                         one version (200, WS-STU I9b-2)
 =======================================  ======================================
 
 **The switch.** The first line of each handler reads ``STUDIO_ORGS``. An org
@@ -66,7 +76,8 @@ FULL manifest. Each other caller gets 403. A holder approves or rejects one
 version with ``POST .../approval/approve`` or ``.../reject``. The handler
 passes ``user.has_permission(SHARE_RIGHT)`` to the store, and the store
 refuses the rest (403). The publisher and the owner cannot approve (403,
-PKG-Q10). A version that nobody asked for (``auto``), another org and an id
+PKG-Q10). The one exception is the org install of STU-CF-1a (``_org_gate``,
+``STUDIO_SELF_INSTALL_ORGS``). A version that nobody asked for (``auto``), another org and an id
 that names nothing get 404, so a holder learns nothing of a private package.
 Another state is 409 ``review_conflict``. The store writes the audit row in
 the same transaction. The chat twins of these four routes are J2b-3a
@@ -389,6 +400,32 @@ only, and the gate must answer None. The store is
 ``studio/screen_checks.py``, a hash in the tenant Redis. The server never
 compiles (D202.4).
 
+**The layout report of the first page (LOOK-4c-1).** ``PUT
+/packages/{id}/layout-report`` keeps one report that the browser of the owner
+measured, and ``GET`` of the same path gives the report of the current
+``manifest_hash``. Only the owner stores or reads, and the code right is not
+necessary. The store is ``studio/layout_reports.py``, a key in the tenant
+Redis. ``studio_layouts.md`` §11.7 owns it.
+
+**The save history of a draft (G17 routes, task 5293,
+``ai_studio_rows/G17.md``).** Three routes read the revisions of
+``store.list_revisions`` and ``store.get_revision``, and call
+``store.revert_to_revision``. Each handler reads ``STUDIO_ORGS`` first, then
+``STUDIO_REVISIONS_ORGS`` (``flags.revisions_allowed``), and answers 404 with
+no session when either is off. Only the owner reaches them, and each other
+caller gets the one 404 body. The cursor ``before`` and ``seq`` are whole
+numbers from 1, else 422. A revert needs ``?based_on`` (422
+``based_on_required`` without it, 409 ``draft_changed`` when stale). The
+optional ``?files_based_on`` is the ``draft_files_sha256`` of the read, and a
+stale value is 409 ``draft_changed`` (task 5361). A read of no files gives
+null, so the client sends ``store.EMPTY_FILES_SHA`` (the SHA-256 of ``{}``).
+It takes the author from ``_draft_author``, and asks
+``members_holding_studio`` before its session (``studio_held``). A revert
+that would remove a published record type or field is 409
+``revert_drops_live``. A revert that passes writes
+one ``app_audit`` row (op ``package.revert``) through
+``record_app_audit_bound``.
+
 **Create.** There is no idempotency key. A second create with the same
 manifest id by the same member answers 409 ``package_exists`` with the id of
 the first. Two creates at the same moment can both pass, and that is
@@ -447,6 +484,7 @@ partial audit row of the earlier steps.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -454,14 +492,24 @@ import re
 import uuid
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.studio_consent import consent, consent_hash, widens
+from acb_common.studio_flags import code_first_on
+from acb_common.studio_folder import (
+    FolderRefused,
+    file_sha,
+    folder_path,
+    join_folder,
+    other_paths,
+    place_errors,
+    tree_sha,
+)
 from acb_common.studio_limits import ERROR_CODES
-from acb_common.studio_manifest import manifest_hash
+from acb_common.studio_manifest import held_targets, manifest_hash
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from gateway.db import tenant_session as _tenant_session
@@ -474,10 +522,11 @@ from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via, resolve_o
 from gateway.routes.studio import actions, flags, invoke
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
+from gateway.studio import account_approvals, layout_reports, objects_store, screen_checks
 from gateway.studio import catalog as studio_catalog
-from gateway.studio import objects_store, screen_checks
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
+from gateway.studio import screen_imports as screen_import_check
 from gateway.studio.access import members_holding_studio
 
 __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHANGED",
@@ -534,6 +583,11 @@ CATALOG_UNAVAILABLE = "catalog_unavailable"
 STORE_BUSY = "store_busy"
 BODY_TOO_LARGE = "body_too_large"
 DRAFT_CHANGED = "draft_changed"
+#: G17 routes (task 5293): the 422 of a revert with no ``?based_on``.
+BASED_ON_REQUIRED = "based_on_required"
+#: G17 routes: the 409 of a revert that would remove a published record type
+#: or field (``store.RevertDropsLive``, the rule of the G5 undo).
+REVERT_DROPS_LIVE = "revert_drops_live"
 #: The ``reason`` of a 409 ``draft_changed`` when a publish of a draft with
 #: files names no ``files_based_on`` (G16a, task 4887). The code stays
 #: ``draft_changed``. A race has no ``reason``.
@@ -621,6 +675,9 @@ NO_PRIVATE_INSTALL = ("Keep and Restore act only on your own private install, an
 #: The 409 of a review move that the state of the version does not allow
 #: (J2b-1). The answer names the state that the store read.
 REVIEW_CONFLICT = "review_conflict"
+#: WS-STU I9b-2: the 409 of an account approval whose org row has a new
+#: consent id since the read of the admin. Nothing was written.
+ACCOUNT_CHANGED = "account_changed"
 #: The one state that ``GET /approvals`` reads (J2b-1).
 PENDING = "pending"
 BAD_STATE = "state is pending, the one state that this list reads. Send it, or leave it out."
@@ -632,9 +689,15 @@ NO_REVIEW_RIGHT = ("Only a holder of studio:publish reads the apps that wait for
 #: or a share with people of a code package whose live version is not
 #: approved. The answer names the live version and its state.
 APPROVAL_REQUIRED = "approval_required"
-NEEDS_APPROVAL = ("This app runs code, so another holder of studio:publish must approve its "
-                  "live version first. Nothing was installed or shared. Ask for the approval, "
-                  "then try again.")
+#: STU-CF-1a (review P3): true with the flag on too. There, the owner approves
+#: the live version in the org install, so the text names no approver.
+NEEDS_APPROVAL = ("This app runs code, so its live version needs an approval for your "
+                  "organization first. Nothing was installed or shared. Ask for the approval, "
+                  "or install the app for your organization, then try again.")
+#: STU-CF-1a: the 403 of a self approval that an agent, a dispatched run or a
+#: sandbox call asks for. Only the person who owns the app approves it.
+SELF_INSTALL_AGENT = ("An agent or a run cannot approve this app for your organization, so "
+                      "nothing was installed. Open the app in Studio and install it yourself.")
 
 
 def _not_found() -> HTTPException:
@@ -680,15 +743,16 @@ def _origin(raw: object) -> str:
     raise _unprocessable(BAD_ORIGIN, [{"path": "$.origin", "message": BAD_ORIGIN}])
 
 
-def _cursor(raw: str | None) -> int | None:
-    """The ``before`` cursor of the versions list: a version number from 1 to
-    the most that the store holds, or None. Any other value is 422, before a
-    read of the database. It says nothing about the package."""
+def _cursor(raw: str | None, message: str = BAD_CURSOR) -> int | None:
+    """The ``before`` cursor of the versions list, or of the revisions list
+    (G17): a number from 1 to the most that the store holds, or None. Any
+    other value is 422 with *message*, before a read of the database. It says
+    nothing about the package."""
     if raw is None:
         return None
     if _DIGITS.fullmatch(raw) and 1 <= int(raw) <= store.MAX_VERSION:
         return int(raw)
-    raise _unprocessable(BAD_CURSOR, [{"path": "before", "message": BAD_CURSOR}])
+    raise _unprocessable(message, [{"path": "before", "message": message}])
 
 
 @contextlib.contextmanager
@@ -709,7 +773,8 @@ def _store_errors() -> Iterator[None]:
             "Nothing was published.",
             "problems": [
                 {"kind": p.kind, "object": p.object, "field": p.field, "rule": p.rule,
-                 "message": p.message} for p in exc.problems[:MAX_PROBLEMS]],
+                 "message": p.message, "budget": bool(p.budget)}
+                for p in exc.problems[:MAX_PROBLEMS]],
         }) from None
     except store.DraftChanged as exc:
         detail = {"code": DRAFT_CHANGED, "message": str(exc)}
@@ -719,9 +784,19 @@ def _store_errors() -> Iterator[None]:
     except store.ToolPublishRefused as exc:
         raise HTTPException(status_code=409, detail={
             "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None
+    except FolderRefused as exc:  # ONE-3 rule 4: a path that no round trip keeps
+        raise HTTPException(status_code=409, detail=_encodable({
+            "code": exc.code, "message": str(exc), "path": exc.path})) from None
     except store.ModuleReadOnly as exc:  # CE-3a: a member save keeps each module
         raise HTTPException(status_code=409, detail={
             "code": exc.code, "message": str(exc)}) from None
+    except store.RevertDropsLive as exc:  # G17 routes: the rule of the G5 undo
+        raise HTTPException(status_code=409, detail={
+            "code": REVERT_DROPS_LIVE, "message": str(exc),
+            "problems": [
+                {"kind": p.kind, "object": p.object, "field": p.field, "message": p.message}
+                for p in exc.problems[:MAX_PROBLEMS]],
+        }) from None
     except store.CodeRefused as exc:  # G8a: the code-right gate, nothing written
         raise HTTPException(status_code=403, detail={
             "code": exc.code, "message": ERROR_CODES[exc.code]}) from None
@@ -923,49 +998,78 @@ def _draft_author(user: UserContext) -> store.Author:
     return store.member_author(user.email)
 
 
-async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
-                          resume: bool = False) -> dict[str, Any]:
-    """Create a private draft package of the caller from *manifest*. The create
-    route and the template route both call it, so the checks (a repeat manifest
-    id is 409 ``package_exists``, the per-member limit) stay in one place.
+def _dark_keys_open(user: UserContext) -> dict[str, dict[str, bool]]:
+    """The flags of the session org for the keys that an org off them may not add (STU-LAND, task 5554).
+    The org is the session's, never input (R5). ``store.dark_key_errors`` holds the rule.
+    ``samples`` follows ``STUDIO_CODE_FIRST_ORGS``.
+    """
+    org = user.organization_id
+    keys: dict[str, bool] = {}
+    keys["samples"] = code_first_on(org)
+    return {"open_keys": keys}
+
+
+async def _create_checked(db: Any, user: UserContext, manifest: dict[str, Any], *,
+                          resume: bool = False) -> tuple[store.Package, bool]:
+    """Create a private draft package of the caller from *manifest*, in the
+    open session *db*. Answers the package, and True when this call made it.
+    The create route, the template route and the folder create route
+    (STU-ONE-5) call it, so the checks (a repeat manifest id is 409
+    ``package_exists``, the per-member limit) stay in one place. The caller
+    runs ``store.check_manifest`` first, and it writes the audit row of a
+    made package (:func:`_audit_create`).
 
     With *resume* (the template route only, STU-K1a), the session first takes
     the create lock of the member and the manifest id, so a parallel call
     waits. A draft of the caller with that manifest id and no live version is
     the trace of a call whose publish failed. The answer is that draft, and
-    no new package. The create route sends no *resume*, so its answers do not
-    change."""
-    with _store_errors():
-        encoded = store.check_manifest(manifest)
-    async with _tenant_session() as db:
-        with _store_errors():
-            if resume:
-                await store.lock_create(db, user.email, manifest["id"])
-            held = await store.list_summaries(db, user.email)
-            for found in held:
-                if found.manifest_id == manifest["id"]:
-                    if resume and found.live_version is None:
-                        draft = await store.get_package(db, user.email, found.id)
-                        if draft is None:
-                            raise _not_found()
-                        if manifest_hash(draft.manifest) != manifest_hash(manifest):
-                            # A hand-made or changed draft is not the template.
-                            raise _package_exists(found.id)
-                        return {"package": _package_out(draft)}
+    no new package. The other routes send no *resume*, so their answers do
+    not change."""
+    if resume:
+        await store.lock_create(db, user.email, manifest["id"])
+    held = await store.list_summaries(db, user.email)
+    for found in held:
+        if found.manifest_id == manifest["id"]:
+            if resume and found.live_version is None:
+                draft = await store.get_package(db, user.email, found.id)
+                if draft is None:
+                    raise _not_found()
+                if manifest_hash(draft.manifest) != manifest_hash(manifest):
+                    # A hand-made or changed draft is not the template.
                     raise _package_exists(found.id)
-            if len(held) >= MAX_PACKAGES_PER_MEMBER:
-                raise HTTPException(status_code=409, detail={
-                    "code": PACKAGE_LIMIT,
-                    "message": f"You hold {MAX_PACKAGES_PER_MEMBER} packages, the most "
-                    "that one member holds."})
-            # The author comes from the session and the bound stamp (G17, R5).
-            package = await store.create_package(db, user.email, manifest,
-                                                 author=_draft_author(user))
+                return draft, False
+            raise _package_exists(found.id)
+    if len(held) >= MAX_PACKAGES_PER_MEMBER:
+        raise HTTPException(status_code=409, detail={
+            "code": PACKAGE_LIMIT,
+            "message": f"You hold {MAX_PACKAGES_PER_MEMBER} packages, the most "
+            "that one member holds."})
+    # The author comes from the session and the bound stamp (G17, R5).
+    package = await store.create_package(db, user.email, manifest, author=_draft_author(user),
+                                         **_dark_keys_open(user))
+    return package, True
+
+
+async def _audit_create(user: UserContext, package: store.Package, encoded: str) -> None:
+    """The audit row of a package that :func:`_create_checked` made."""
     await record_app_audit_bound(
         app_id=package.id, user_email=user.email, kind="action",
         detail={"op": "package.create",
                 "sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
                 "bytes": len(encoded.encode("utf-8"))})
+
+
+async def _create_draft(user: UserContext, manifest: dict[str, Any], *,
+                        resume: bool = False) -> dict[str, Any]:
+    """The create of the create route and the template route: the checks of
+    the manifest, :func:`_create_checked` in one session, and the audit row."""
+    with _store_errors():
+        encoded = store.check_manifest(manifest)
+    async with _tenant_session() as db:
+        with _store_errors():
+            package, created = await _create_checked(db, user, manifest, resume=resume)
+    if created:
+        await _audit_create(user, package, encoded)
     return {"package": _package_out(package)}
 
 
@@ -978,7 +1082,7 @@ async def create_package(
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     manifest = await _json_body(request)
-    return await _create_checked(user, manifest)
+    return await _create_draft(user, manifest)
 
 
 def _template_served(template_id: object, organization_id: str | None) -> bool:
@@ -1034,7 +1138,7 @@ async def create_from_template(
         raise _unprocessable(UNKNOWN_TEMPLATE, [{"path": "$.template", "message": UNKNOWN_TEMPLATE}])
     # The catalog first: a catalog that is down answers 503 and writes nothing.
     known = await _catalog(user)
-    created = await _create_checked(user, manifest, resume=True)
+    created = await _create_draft(user, manifest, resume=True)
     pid = created["package"]["id"]
     published = await _publish_draft(user, pid, "", None, ORIGIN_IDE, known=known,
                                      first_of=manifest["id"], template_manifest=manifest)
@@ -1065,11 +1169,22 @@ async def list_packages(
     return out
 
 
+def _without_samples(manifest: dict[str, Any]) -> dict[str, Any]:
+    """*manifest* with no ``samples`` of an object. The sample rows fill the preview of the owner's draft
+    (STU-CF-R3), so a viewer never reads them (STU-LAND review P2.6, ``studio_consent.NO_REACH``)."""
+    objects = manifest.get("objects")
+    if not isinstance(objects, list) or not any(isinstance(o, dict) and "samples" in o for o in objects):
+        return manifest
+    return {**manifest, "objects": [{k: v for k, v in o.items() if k != "samples"} if isinstance(o, dict)
+                                    else o for o in objects]}
+
+
 def _viewer_out(app: viewer.InstalledApp) -> dict[str, Any]:
     """The app as a member who does not own it reads it (J2a): the installed
-    version and its manifest. It names no owner, no slug and no draft."""
+    version and its manifest, with no sample rows. It names no owner, no slug
+    and no draft. The hash is the hash of the installed version."""
     return {"id": app.id, "name": app.name, "description": app.description,
-            "access": viewer.VIEWER, "version": app.version, "manifest": app.manifest,
+            "access": viewer.VIEWER, "version": app.version, "manifest": _without_samples(app.manifest),
             "manifest_hash": manifest_hash(app.manifest)}
 
 
@@ -1129,7 +1244,7 @@ async def save_draft(
             # The author comes from the session and the bound stamp (G17, R5).
             package = await store.update_manifest(db, user.email, pid, manifest,
                                                   author=_draft_author(user),
-                                                  expected_hash=expected)
+                                                  expected_hash=expected, **_dark_keys_open(user))
         if package is None:
             raise _not_found()
     return {"package": _package_out(package),
@@ -1191,8 +1306,9 @@ async def get_screen_files(
     """The screen files of the installed version that the caller sees (L1b D4).
 
     The answer is ``{"files": {...}, "files_sha256": "<hex>"}``: the paths of
-    ``store.is_screen_path`` only, and the stored hash of the version, an
-    opaque id. The checks, in order: the two flags, then the install of the
+    ``store.is_screen_source`` only (L1b-2 D9: each ``.ts`` and ``.tsx`` file
+    outside ``modules/`` with no segment that starts with ``.``), and the stored hash of the version. The hash covers
+    each file of the version, so the approver read each file of the answer. The checks, in order: the two flags, then the install of the
     caller, then the org pause (a fault of its read is a pause too), then the
     approval, then a screen file. Each miss is the one 404 body. The org is the
     bound session, and the version comes from the install, never from request
@@ -1260,6 +1376,422 @@ async def save_draft_files(
     return _draft_files_out(found)
 
 
+# --- ONE-3, the draft as a folder (ai_studio.md §6.5) --------------------------
+
+#: ONE-3. The cap of the body of a folder save: the files of the draft and the
+#: parts of the manifest, with room for a client that escapes each character.
+MAX_TREE_BODY_BYTES = 4 * store.MAX_FILES_BYTES
+#: ONE-3. The refusal of a folder save body that is not ``{base, files}``.
+BAD_TREE_BODY = ("The body is {\"base\": the tree_sha that you read, \"files\": {path: text or "
+                 "null}}. null deletes a file. Send only the files that changed.")
+BAD_TREE_BASE = ("base is the tree_sha of the folder that you read: 64 hexadecimal digits. "
+                 "Read the folder again, then send it.")
+FOLDER_NOT_VALID = "The folder is not valid. Nothing was saved."
+NOT_UTF8 = "A file or a path holds text that is not valid UTF-8."
+
+
+def _tree_out(found: store.DraftTree) -> dict[str, Any]:
+    files = [{"path": p, "text": t, "sha": file_sha(t)} for p, t in sorted(found.folder.items())]
+    return {"files": files, "tree_sha": found.tree_sha}
+
+
+def _tree_body(payload: dict[str, Any]) -> tuple[str, dict[str, str | None]]:
+    """The base and the changed files of a folder save. Each other shape is 422."""
+    base, files = payload.get("base"), payload.get("files")
+    if not isinstance(base, str) or not _HASH.fullmatch(base.strip().lower()):
+        raise _unprocessable(BAD_TREE_BASE, [{"path": "$.base", "message": BAD_TREE_BASE}])
+    if (not isinstance(files, dict) or set(payload) - {"base", "files"}
+            or not all(isinstance(k, str) and (v is None or isinstance(v, str))
+                       for k, v in files.items())):
+        raise _unprocessable(BAD_TREE_BODY, [{"path": "$.files", "message": BAD_TREE_BODY}])
+    if not all(_is_utf8(k) and (v is None or _is_utf8(v)) for k, v in files.items()):
+        # A lone surrogate. The answer names no path and no text, so it never echoes one.
+        raise _folder_refused([{"file": None, "line": None, "path": "$.files",
+                                "message": NOT_UTF8}])
+    return base.strip().lower(), files
+
+
+def _is_utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _encodable(value: Any) -> Any:
+    """*value* with each text that UTF-8 cannot hold written with backslash
+    escapes, so the JSON answer always encodes. A text of a problem or of a
+    409 may echo a name of the member's folder, such as a lone surrogate
+    that a JSON escape made (ONE-3 review round 2)."""
+    if isinstance(value, str):
+        return value if _is_utf8(value) else value.encode("utf-8", "backslashreplace").decode(
+            "utf-8")
+    if isinstance(value, dict):
+        return {_encodable(k): _encodable(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_encodable(v) for v in value]
+    return value
+
+
+def _folder_refused(problems: list[dict[str, Any]]) -> HTTPException:
+    return HTTPException(status_code=422, detail=_encodable({
+        "message": FOLDER_NOT_VALID, "errors": problems[:MAX_PROBLEMS]}))
+
+
+@router.get("/packages/{package_id}/tree")
+async def get_draft_tree(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The draft of a package of the caller as a folder (ONE-3, §6.5):
+    ``files``, a list of ``{path, text, sha}``, and ``tree_sha``, the base of
+    a save. Only the owner reads it, and each other caller gets the one 404
+    body. ``STUDIO_FOLDER_ORGS`` opens it. A stored path that the folder
+    cannot show is 409 ``path_collision``."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.folder_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    async with _tenant_session() as db:
+        with _store_errors():
+            found = await store.get_draft_tree(db, user.email, pid)
+    if found is None:
+        raise _not_found()
+    return _tree_out(found)
+
+
+#: STU-ONE-5. The refusal of a whole-folder body that is not ``{files}`` or
+#: ``{name, files}``.
+BAD_FOLDER_BODY = ("The body is {\"files\": {path: text}}, the whole folder, with app.json. "
+                   "A new draft also sends \"name\". No file is null.")
+BAD_FOLDER_NAME = "name is the name of the new app: 1 to 120 characters of text."
+#: STU-ONE-5. The longest ``name`` of a new draft from a folder.
+MAX_FOLDER_NAME_CHARS = 120
+
+
+def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
+                  name: str | None = None, stored: Mapping[str, str] | None = None
+                  ) -> tuple[dict[str, Any] | None, dict[str, str], list[dict[str, Any]]]:
+    """The ONE join and the checks of the four folder routes (ONE-3, STU-ONE-5,
+    ``ai_studio.md`` §6.5 rule 1). ``PUT /tree``, ``POST /tree/check``,
+    ``POST /studio/folder/check`` and ``POST /studio/packages/tree`` call it.
+
+    It joins *folder* with ``studio_folder.join_folder``, runs the record
+    actions of ``PUT /draft`` (STU-BETA-2) into *record*, and then the
+    checks of the store that need no database: ``check_manifest`` with the
+    held targets of the manifest, and ``check_draft_files`` for a file map
+    that is not empty. *stored* is the stored file map of a draft: when the
+    folder leaves it as it is, ``check_draft_files`` does not run, as in
+    ``store.save_draft_tree``. So a stored file that a newer rule refuses
+    does not block a save of the manifest. *name* (the create from a
+    folder) replaces the name of ``app.json`` before the validator.
+
+    Answers ``(manifest, files, problems)``. Each problem is ``{file, line,
+    path, message}``, and the manifest is None when a problem exists. A path
+    that no round trip keeps raises ``FolderRefused``. The checks of the
+    store that read the database run in the save, under its row lock, and
+    :func:`_placed_save` places their refusals the same way."""
+
+    def complete(manifest: dict[str, Any]) -> dict[str, Any]:
+        if name is not None:
+            manifest = {**manifest, "name": name}
+        # The record actions of each object (STU-BETA-2), as ``PUT /draft`` adds them.
+        done, added, skipped = complete_record_actions(manifest)
+        record.update(added=[a["id"] for a in added], skipped=skipped)
+        return done
+
+    manifest, files, problems = join_folder(folder, finish=complete)
+    if problems or manifest is None:
+        return None, files, problems
+    try:
+        store.check_manifest(manifest, held=held_targets(manifest))
+        if files and (stored is None or dict(files) != dict(stored)):
+            store.check_draft_files(files)
+    except store.PackageStoreError as exc:
+        return None, files, place_errors(folder, exc.errors, manifest)
+    return manifest, files, []
+
+
+@contextlib.contextmanager
+def _placed_save(folder: Mapping[str, str], manifest: Mapping[str, Any]) -> Iterator[None]:
+    """A refusal of the store in a folder save, placed in the folder as the
+    422 of :func:`_folder_refused`."""
+    try:
+        yield
+    except store.PackageStoreError as exc:
+        raise _folder_refused(place_errors(folder, exc.errors, manifest)) from None
+
+
+def _record() -> dict[str, Any]:
+    return {"added": [], "skipped": []}
+
+
+def _folder_gate(user: UserContext) -> None:
+    """The 404 of the four folder routes while ``STUDIO_FOLDER_ORGS`` leaves
+    the org out (§6.5 rule 6). Each handler checks ``STUDIO_ORGS`` first,
+    as ``test_studio_package_routes.py`` holds. It opens no session."""
+    if not flags.folder_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+
+
+def _changed_folder(current: store.DraftTree, changes: Mapping[str, str | None]
+                    ) -> dict[str, str]:
+    """The folder of the stored draft with the changed files of a save. A null deletes."""
+    folder = dict(current.folder)
+    for path, body in changes.items():
+        if body is None:
+            folder.pop(path, None)
+        else:
+            folder[path] = body
+    return folder
+
+
+def _whole_folder(payload: dict[str, Any], *, named: bool) -> tuple[str | None, dict[str, str]]:
+    """The name and the whole folder of a body of ``POST /studio/folder/check``
+    (no name) or of ``POST /studio/packages/tree`` (a name). A null file, a
+    missing key or another key is 422 (§6.5 rule 2)."""
+    allowed = {"name", "files"} if named else {"files"}
+    files = payload.get("files")
+    if (set(payload) - allowed or not isinstance(files, dict)
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items())):
+        raise _unprocessable(BAD_FOLDER_BODY, [{"path": "$.files", "message": BAD_FOLDER_BODY}])
+    if not all(_is_utf8(k) and _is_utf8(v) for k, v in files.items()):
+        raise _folder_refused([{"file": None, "line": None, "path": "$.files",
+                                "message": NOT_UTF8}])
+    if not named:
+        return None, files
+    name = payload.get("name")
+    if (not isinstance(name, str) or not name.strip() or len(name) > MAX_FOLDER_NAME_CHARS
+            or not _is_utf8(name)):
+        raise _unprocessable(BAD_FOLDER_NAME, [{"path": "$.name", "message": BAD_FOLDER_NAME}])
+    return name.strip(), files
+
+
+def _code_problems(refused: str | None, files: Mapping[str, str],
+                   stored: Mapping[str, str]) -> list[dict[str, Any]]:
+    """The code-right gate of a save, as a problem of a check route (STU-ONE-5
+    review P2b). A push answers 403 for it. A check asks the same gate
+    (``store.tree_code_refusal``), so a check and a push agree. The problem
+    names the first code file that the save changes, and carries the code.
+    PUB-2a: ``listing.json`` needs no right (``store.code_paths``), so the
+    problem names it only when no code file changed."""
+    if refused is None:
+        return []
+    changed = sorted(p for p in {*files, *stored} if files.get(p) != stored.get(p))
+    named = store.code_paths(changed) or changed
+    return [{"file": folder_path(str(named[0])), "line": None, "path": "$",
+             "message": ERROR_CODES[refused], "code": refused}]
+
+
+#: PR 4172 re-review (advisory): at most two import checks of a worker run at
+#: once. Each one holds a thread of the shared default executor, so a flood of
+#: checks waits here and leaves the other threads to the other routes.
+#: ``test_studio_screen_imports.py`` holds the check inside it.
+IMPORT_CHECK_SLOTS = asyncio.Semaphore(2)
+
+
+async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
+                     record: Mapping[str, Any], files: Mapping[str, str], *,
+                     joined: bool, code_first: bool) -> dict[str, Any]:
+    """The answer of a check route: ``ok``, ``problems``, ``other_paths`` and
+    the record actions that a save would add.
+
+    STU-STORE-3 (task 5574): only the two check routes add the import check of
+    the screens (``gateway.studio.screen_imports``) to *problems*, after the
+    checks of the join. The compile of the browser refuses the same imports.
+    A save does not run it, as a save of the IDE does not.
+
+    PR 4172 review P1-1: the check runs only when the join took the folder
+    (*joined*), so the store held the files to their cap first. It reads text
+    of the member, so it runs in a thread, and the loop serves the other
+    requests meanwhile. The caller calls it after its session closes.
+
+    P1-2: *code_first* is ``code_first_on`` of the org of the session (R5).
+    Off, a curated library is refused, as the compile of the browser refuses it."""
+    if joined:
+        async with IMPORT_CHECK_SLOTS:
+            found = await asyncio.to_thread(screen_import_check.screen_import_problems, files,
+                                            code_first=code_first)
+        problems = [*problems, *found]
+    return _encodable({"ok": not problems, "problems": problems[:MAX_PROBLEMS],
+                       "other_paths": other_paths(folder), "record_actions": dict(record)})
+
+
+@router.put("/packages/{package_id}/tree", dependencies=[Depends(capture_actor_via)])
+async def save_draft_tree(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Save the changed files of the folder of a draft of the caller (ONE-3,
+    §6.5). The body is ``{"base": tree_sha, "files": {path: text or null}}``,
+    and null deletes a file. The server joins the folder with
+    :func:`_join_checked`, the one join of the four folder routes, and runs
+    the record actions of ``PUT /draft``. The store saves the manifest and
+    the files under one row lock, with one revision (``store.save_draft_tree``).
+
+    A stale base is 409 ``draft_changed``. A folder that does not join or
+    does not pass the validator is 422, with problems of the shape ``{file,
+    line, path, message}``. A changed file under ``logic/`` is 409
+    ``module_read_only``. A path that no round trip keeps is 409
+    ``path_collision``. The code-right gate runs only when the file set
+    changed (403). A key that the org may not add off its flag is 422, as in
+    ``PUT /draft`` (``_dark_keys_open``, STU-LAND). Each refusal writes nothing.
+    Only the owner saves, and each other caller gets the one 404 body. Answers
+    the new ``tree_sha``."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    _folder_gate(user)
+    pid = _package_id(package_id)
+    raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
+    record = _record()
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            current = await store.get_draft_tree(db, user.email, pid)
+            if current is None:
+                raise _not_found()
+            base, changes = _tree_body(_parse_json(raw))
+            if base != current.tree_sha:
+                raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
+            folder = _changed_folder(current, changes)
+            manifest, files, problems = _join_checked(folder, record, stored=current.files)
+            if problems or manifest is None:
+                raise _folder_refused(problems)
+            with _placed_save(folder, manifest):
+                saved = await store.save_draft_tree(
+                    db, user.email, pid, manifest, files, base=base,
+                    author=_draft_author(user), **_dark_keys_open(user), studio_held=held)
+        if saved is None:
+            raise _not_found()
+    return {"tree_sha": saved.tree_sha, "record_actions": record}
+
+
+def _check_body(payload: dict[str, Any]) -> tuple[str | None, dict[str, str | None]]:
+    """The body of ``POST /tree/check``: the body of ``PUT /tree``. ``base``
+    may be left out, and then the check reads the stored draft as it is now
+    (STU-ONE-5: ``studio_check`` takes no base)."""
+    if "base" in payload:
+        return _tree_body(payload)
+    _, files = _tree_body({**payload, "base": "0" * 64})
+    return None, files
+
+
+@router.post("/packages/{package_id}/tree/check")
+async def check_draft_tree(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Check the changed files of the folder of a draft of the caller, and
+    write nothing (STU-ONE-5, ``ai_studio.md`` §6.5 rule 1). The body is the
+    body of ``PUT /tree``, and ``base`` may be left out. A base that is not
+    the stored ``tree_sha`` is 409 ``draft_changed``. The join and the checks
+    are those of ``PUT /tree`` (:func:`_join_checked`). Answers ``ok``,
+    ``problems`` (each ``{file, line, path, message}``), ``other_paths`` and
+    ``record_actions``. Only the owner checks, and each other caller gets the
+    one 404 body. The session reads and never writes."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    _folder_gate(user)
+    pid = _package_id(package_id)
+    raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
+    record = _record()
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            current = await store.get_draft_tree(db, user.email, pid)
+            if current is None:
+                raise _not_found()
+            base, changes = _check_body(_parse_json(raw))
+            if base is not None and base != current.tree_sha:
+                raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
+            folder = _changed_folder(current, changes)
+            _manifest, files, problems = _join_checked(folder, record, stored=current.files)
+            if not problems:
+                refused = await store.tree_code_refusal(
+                    db, user.email, files, current.files, studio_held=held)
+                problems = _code_problems(refused, files, current.files)
+    return await _check_out(folder, problems, record, files, joined=_manifest is not None,
+                            code_first=code_first_on(user.organization_id))
+
+
+@router.post("/folder/check")
+async def check_folder(
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Check a whole folder that is no draft yet, and write nothing
+    (STU-ONE-5, §6.5 rule 1). The body is ``{"files": {path: text}}``, with
+    ``app.json``. The join and the checks are those of ``PUT /tree``
+    (:func:`_join_checked`), and the code-right gate of the create runs as a
+    problem (:func:`_code_problems`). Answers as ``POST /tree/check``. It
+    opens a session only for a folder with files."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    _folder_gate(user)
+    raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
+    record = _record()
+    _, folder = _whole_folder(_parse_json(raw), named=False)
+    with _store_errors():
+        _manifest, files, problems = _join_checked(folder, record)
+    if not problems and files:
+        # The code-right gate of the create from a folder. It opens a session
+        # only for a folder with files.
+        held = await _studio_held(user)
+        async with _tenant_session() as db:
+            refused = await store.tree_code_refusal(
+                db, user.email, files, {}, studio_held=held)
+        problems = _code_problems(refused, files, {})
+    return await _check_out(folder, problems, record, files, joined=_manifest is not None,
+                            code_first=code_first_on(user.organization_id))
+
+
+@router.post("/packages/tree", status_code=201, dependencies=[Depends(capture_actor_via)])
+async def create_package_from_folder(
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """A new private draft of the caller from a whole folder (STU-ONE-5,
+    ``ai_studio.md`` §6.5 rule 3). The body is ``{"name": text, "files":
+    {path: text}}``. The server joins the folder with :func:`_join_checked`
+    and sets the name of ``app.json`` to ``name``. Then, in ONE session,
+    :func:`_create_checked` (a repeat manifest id is 409 ``package_exists``
+    with the id of the draft that holds it, and the member limit) and
+    ``store.save_draft_tree`` with the files. The code-right gate runs when
+    the folder holds files. Each refusal writes nothing.
+
+    The route shares nothing, installs nothing and publishes nothing.
+    Answers ``package_id``, ``tree_sha`` and ``record_actions``."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    _folder_gate(user)
+    raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
+    record = _record()
+    name, folder = _whole_folder(_parse_json(raw), named=True)
+    with _store_errors():
+        manifest, files, problems = _join_checked(folder, record, name=name)
+    if problems or manifest is None:
+        raise _folder_refused(problems)
+    with _store_errors():
+        encoded = store.check_manifest(manifest)
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            package, _made = await _create_checked(db, user, manifest)
+            base = tree_sha(manifest_hash(package.manifest), None)
+            with _placed_save(folder, manifest):
+                saved = await store.save_draft_tree(
+                    db, user.email, package.id, manifest, files, base=base,
+                    author=_draft_author(user), studio_held=held)
+        if saved is None:
+            raise _not_found()
+    await _audit_create(user, package, encoded)
+    return {"package_id": package.id, "tree_sha": saved.tree_sha, "record_actions": record}
+
+
 async def _checked_draft(user: UserContext, pid: str) -> store.DraftFiles:
     """The draft files of the package *pid* of the caller, for the two check
     routes (G16c-1). Only the owner reads them: each other caller gets the one
@@ -1302,8 +1834,11 @@ async def save_screen_check(
     pid = _package_id(package_id)
     raw = await _raw_body(request, screen_checks.MAX_CHECK_BODY_BYTES,
                           screen_checks.CHECK_BODY_OVER_CAP)
+    # STU-LAND (task 5554): the folder screen of STU-CF-R2 is for an org on STUDIO_CODE_FIRST_ORGS. Each
+    # other org keeps main's one shape and main's words.
+    folder = code_first_on(user.organization_id)
     try:
-        check = screen_checks.parse_check(_parse_json(raw))
+        check = screen_checks.parse_check(_parse_json(raw), folder=folder)
     except screen_checks.CheckRefused as exc:
         raise _unprocessable(exc.message, [{"path": exc.path, "message": exc.message}]) from None
     found = await _checked_draft(user, pid)
@@ -1312,8 +1847,8 @@ async def save_screen_check(
             "code": DRAFT_CHANGED,
             "message": "The draft files changed after the compile. Nothing was stored."})
     if check.entry not in found.files:
-        raise _unprocessable(screen_checks.CHECK_NOT_A_SCREEN, [
-            {"path": "$.entry", "message": screen_checks.CHECK_NOT_A_SCREEN}])
+        raise _unprocessable(screen_checks.not_a_screen(folder), [
+            {"path": "$.entry", "message": screen_checks.not_a_screen(folder)}])
     try:
         await screen_checks.store_check(str(user.organization_id), user.email, pid, check)
     except screen_checks.CheckUnavailable:
@@ -1336,15 +1871,84 @@ async def get_screen_checks(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
     found = await _checked_draft(user, pid)
-    screens = screen_checks.screen_paths(found.files)
+    folder = code_first_on(user.organization_id)
+    screens = screen_checks.screen_paths(found.files, folder=folder)
     results: dict[str, dict[str, Any]] = {}
     if found.sha256 is not None and screens:
         try:
             results = await screen_checks.read_checks(
-                str(user.organization_id), user.email, pid, found.sha256, screens)
+                str(user.organization_id), user.email, pid, found.sha256, screens, folder=folder)
         except screen_checks.CheckUnavailable:
             raise _check_unavailable() from None
     return {"based_on": found.sha256, "screens": screens, "results": results}
+
+
+async def _owned_draft_hash(user: UserContext, pid: str) -> str:
+    """The ``manifest_hash`` of the draft of the package *pid* of the caller,
+    for the two layout-report routes (LOOK-4c-1). Only the owner reads it:
+    each other caller gets the one 404 body. The code right is not necessary,
+    because a block page holds no code."""
+    async with _tenant_session() as db:
+        package = await store.get_package(db, user.email, pid)
+    if package is None:
+        raise _not_found()
+    return manifest_hash(package.manifest)
+
+
+def _report_unavailable() -> HTTPException:
+    return HTTPException(status_code=503, detail={
+        "code": "report_unavailable", "message": layout_reports.REPORT_UNAVAILABLE})
+
+
+@router.put("/packages/{package_id}/layout-report")
+async def save_layout_report(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Keep the layout report of the first page of the draft, from the
+    browser of the owner (LOOK-4c-1). The body is ``{based_on, report}``, at
+    most 16 KiB. ``based_on`` must be the current ``manifest_hash`` of the
+    draft, or the answer is 409 ``draft_changed``. An extra key or a hidden
+    character is 422. Only the owner stores, and each refusal stores nothing."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    raw = await _raw_body(request, layout_reports.MAX_REPORT_BODY_BYTES,
+                          layout_reports.REPORT_BODY_OVER_CAP)
+    try:
+        found = layout_reports.parse_report(_parse_json(raw))
+    except layout_reports.ReportRefused as exc:
+        raise _unprocessable(exc.message, [{"path": exc.path, "message": exc.message}]) from None
+    if found.based_on != await _owned_draft_hash(user, pid):
+        raise HTTPException(status_code=409, detail={
+            "code": DRAFT_CHANGED,
+            "message": "The draft changed after the page was measured. Nothing was stored."})
+    try:
+        await layout_reports.store_report(str(user.organization_id), user.email, pid, found)
+    except layout_reports.ReportUnavailable:
+        raise _report_unavailable() from None
+    return {"based_on": found.based_on, "stored": True}
+
+
+@router.get("/packages/{package_id}/layout-report")
+async def get_layout_report(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The layout report of the current draft (LOOK-4c-1): ``based_on`` (the
+    current ``manifest_hash``) and ``report`` (the stored report of that hash,
+    or null). It never reads the report of an older draft. The owner and flag
+    rules are the rules of the PUT. A Redis fault is 503."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    sha = await _owned_draft_hash(user, pid)
+    try:
+        report = await layout_reports.read_report(str(user.organization_id), user.email, pid, sha)
+    except layout_reports.ReportUnavailable:
+        raise _report_unavailable() from None
+    return {"based_on": sha, "report": report}
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
@@ -1492,6 +2096,144 @@ async def get_version(
         raise _not_found()
     return {"version": {**_version_out(found), "manifest": found.manifest},
             "manifest_hash": manifest_hash(found.manifest)}
+
+
+# ── The save history of a draft (G17 routes, task 5293) ────────────────────
+
+#: The most revisions in one page of the revisions list.
+REVISIONS_PAGE = store.MAX_REVISIONS_PAGE
+BAD_REVISION_CURSOR = ("The cursor before is a revision number, so send a whole number "
+                       "from 1.")
+BAD_REVISION = ("The revision is a whole number from 1, so send a revision that the list "
+                "names.")
+NO_BASED_ON = ("A revert needs based_on: the manifest_hash of the draft that you read. Read "
+               "the draft, then send its hash.")
+
+
+def _revisions_off() -> HTTPException:
+    return HTTPException(status_code=404, detail=NOT_FOUND)
+
+
+def _revision_seq(raw: str) -> int:
+    """The revision number of the path: a whole number from 1. Any other
+    value is 422, before a read of the database."""
+    if _DIGITS.fullmatch(raw) and 1 <= int(raw) <= store.MAX_VERSION:
+        return int(raw)
+    raise _unprocessable(BAD_REVISION, [{"path": "seq", "message": BAD_REVISION}])
+
+
+def _revision_out(found: store.DraftRevision) -> dict[str, Any]:
+    """The metadata of one revision. No manifest, no diff and no files."""
+    return {
+        "seq": found.seq, "manifest_hash": found.manifest_hash, "message": found.message,
+        "author_kind": found.author_kind, "author": found.author,
+        "on_behalf_of": found.on_behalf_of, "restores": found.restores,
+        "created_at": found.created_at, "files_sha256": found.files_sha256,
+    }
+
+
+@router.get("/packages/{package_id}/revisions")
+async def list_draft_revisions(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+    before: str | None = None,
+) -> dict[str, Any]:
+    """One page of the draft revisions of a package of the caller, newest
+    first, with no manifest: at most :data:`REVISIONS_PAGE`. The cursor
+    ``before`` is a revision number, and the page holds the revisions older
+    than it. ``next_before`` is the cursor of the next page, or None."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.revisions_allowed(user.organization_id):
+        raise _revisions_off()
+    pid = _package_id(package_id)
+    cursor = _cursor(before, BAD_REVISION_CURSOR)
+    async with _tenant_session() as db:
+        if await store.get_package(db, user.email, pid) is None:
+            raise _not_found()
+        found = await store.list_revisions(db, user.email, pid, limit=REVISIONS_PAGE,
+                                           before=cursor)
+    # Revision 1 is the oldest, so a full page that ends at it has no next page.
+    more = len(found) == REVISIONS_PAGE and found[-1].seq > 1
+    return {"revisions": [_revision_out(r) for r in found],
+            "next_before": found[-1].seq if more else None}
+
+
+@router.get("/packages/{package_id}/revisions/{seq}")
+async def get_draft_revision(
+    package_id: str,
+    seq: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """One draft revision of a package of the caller, with its manifest, its
+    diff and its files. It writes nothing. A revision of another package, of
+    another member or of another org answers 404."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.revisions_allowed(user.organization_id):
+        raise _revisions_off()
+    pid = _package_id(package_id)
+    number = _revision_seq(seq)
+    async with _tenant_session() as db:
+        if await store.get_package(db, user.email, pid) is None:
+            raise _not_found()
+        found = await store.get_revision(db, user.email, pid, number)
+    if found is None or found.manifest is None:
+        raise _not_found()
+    return {"revision": {**_revision_out(found), "manifest": found.manifest,
+                         "diff": found.diff, "files": found.files}}
+
+
+@router.post("/packages/{package_id}/revisions/{seq}/revert",
+             dependencies=[Depends(capture_actor_via)])
+async def revert_draft_revision(
+    package_id: str,
+    seq: str,
+    user: UserContext = Depends(get_current_user),
+    based_on: str | None = None,
+    files_based_on: str | None = None,
+) -> dict[str, Any]:
+    """Set the draft of a package of the caller to revision *seq*, as a NEW
+    revision that ``restores`` *seq*. ``?based_on=`` is the ``manifest_hash``
+    of the draft that the caller read, and it is required (422
+    ``based_on_required``). A stale hash is 409 ``draft_changed``. The
+    optional ``?files_based_on=`` is the ``draft_files_sha256`` of the read
+    (task 5361). A stale value is 409 ``draft_changed`` too. GET ``/files``
+    gives null for a draft with no files. The client then sends
+    ``store.EMPTY_FILES_SHA``, the SHA-256 of ``{}``, so a save of files
+    after its read is seen. A revision
+    with files asks the code-right gate (403). A revert that would remove a
+    published record type or field is 409 ``revert_drops_live``. Each refusal
+    writes nothing."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not flags.revisions_allowed(user.organization_id):
+        raise _revisions_off()
+    pid = _package_id(package_id)
+    number = _revision_seq(seq)
+    if based_on is None:
+        raise HTTPException(status_code=422, detail={
+            "code": BASED_ON_REQUIRED, "message": NO_BASED_ON,
+            "errors": [{"path": "?based_on", "message": NO_BASED_ON}]})
+    expected = _based_on(based_on, "?based_on")
+    files_expected = _based_on(files_based_on, "?files_based_on")
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            # The author comes from the session and the bound stamp (G17, R5).
+            done = await store.revert_to_revision(db, user.email, pid, number,
+                                                  author=_draft_author(user),
+                                                  files_expected_hash=files_expected,
+                                                  expected_hash=expected, studio_held=held)
+        if done is None:
+            raise _not_found()
+    package, revision = done
+    await record_app_audit_bound(
+        app_id=pid, user_email=user.email, kind="action",
+        detail={"op": "package.revert", "restores": number, "revision": revision.seq,
+                "manifest_hash": revision.manifest_hash,
+                "files_sha256": revision.files_sha256})
+    return {"package": _package_out(package), "revision": _revision_out(revision)}
 
 
 # ── The delete (A5c-1) ─────────────────────────────────────────────────────
@@ -1783,31 +2525,77 @@ async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subjec
     return agreed
 
 
+def _acting_agent(user: UserContext) -> bool:
+    """True when an agent, a dispatched run or a sandbox call acts, and not
+    the person (STU-CF-1a). The pattern of ``invoke._run_live``."""
+    return (user.agent is not None or user.sandbox is not None
+            or bool(user.run_agent) or getattr(user, "is_agent", False) is True)
+
+
+class _OrgGate(NamedTuple):
+    """The answer of :func:`_org_gate`. *asked* is the 202 body, or None when
+    the install may go on. *self_moved* is True only when the store made the
+    self move of STU-CF-1a in this call (``SelfApproval.moved``)."""
+
+    asked: dict[str, Any] | None
+    self_moved: bool = False
+
+
 async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallTarget,
-                    version: store.PackageVersion) -> dict[str, Any] | None:
+                    version: store.PackageVersion, *, seen_version: int | None = None,
+                    files_sha256: str | None = None,
+                    can_publish: bool = False) -> _OrgGate:
     """The gate of an org install (J2b-1, path A), in the session of the
-    install and after the row lock. None when the install may go on.
+    install and after the row lock. ``asked`` is None when the install may
+    go on.
 
     A paused package is 423 ``package_paused``, the code of the door of J3a,
     even with an approval. A live version that is not ``approved`` makes the
     call ask for the approval (``store.request_org_approval``), and the
     answer is the 202 body: no install. A rejected live version, and a live
-    version that holds TS files (G8b decision 5), is 409 ``review_conflict``."""
+    version that holds TS files (G8b decision 5), is 409 ``review_conflict``.
+
+    STU-CF-1a: while ``STUDIO_SELF_INSTALL_ORGS`` holds the org, the owner
+    approves the version here (``store.self_approve_for_org``), with
+    *seen_version* and *files_sha256* of the body, and the install goes on.
+    *can_publish* is the one read of ``studio:publish`` that the install made.
+    An agent, a run or a sandbox call is 403, and nothing is written. A tool
+    version, and a package under the reject guard of the store, take no self
+    move, so the call asks for the approval as above."""
     if target.paused:
         raise HTTPException(status_code=PAUSED_STATUS, detail={
             "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
     if version.review_status == "approved":
-        return None
+        return _OrgGate(None)
+    code_approval = flags.code_approval_allowed(user.organization_id)
+    code_screens = flags.code_screens_allowed(user.organization_id)
+    if flags.self_install_allowed(user.organization_id):
+        if _acting_agent(user):
+            raise _forbidden(SELF_INSTALL_AGENT)
+        with _review_errors():
+            try:
+                moved = await store.self_approve_for_org(
+                    db, user.email, pid, version.version,
+                    can_publish=can_publish, seen_version=seen_version,
+                    files_sha256=files_sha256, code_approval=code_approval,
+                    code_screens=code_screens)
+            except store.SelfApproveClosed:
+                moved = False
+        if moved is None:
+            raise _not_found()
+        if moved is not False:
+            # The route logs ``studio.packages.self_approved`` after the commit,
+            # and only when the store says that this call made the move.
+            return _OrgGate(None, self_moved=moved.moved is True)
     with _review_errors():
         asked = await store.request_org_approval(
             db, user.email, pid, version.version,
-            code_approval=flags.code_approval_allowed(user.organization_id),
-            code_screens=flags.code_screens_allowed(user.organization_id))
+            code_approval=code_approval, code_screens=code_screens)
     if asked is None:
         raise _not_found()
     _log.info("studio.packages.install_asked", package_id=pid, version=asked.version)
-    return {"install": None, "created": False, "review_status": asked.review_status,
-            "version": asked.version}
+    return _OrgGate({"install": None, "created": False, "review_status": asked.review_status,
+                     "version": asked.version})
 
 
 def _approval_gate(pid: str, target: store.InstallTarget) -> None:
@@ -1818,9 +2606,8 @@ def _approval_gate(pid: str, target: store.InstallTarget) -> None:
     no install, no grant and no audit row. A declarative package passes.
 
     A live version with code files gets the text ``store.SCREEN_REVIEW_WAITS``.
-    It names the approval, and it says that a screen cannot be approved
-    before L1b. CE-4a opens only a version of modules, behind its flag. The code
-    stays :data:`APPROVAL_REQUIRED` (G8.md decision 1, fail closed)."""
+    It names the approval, the code flags and the folders of a code file.
+    The code stays :data:`APPROVAL_REQUIRED` (G8.md decision 1, fail closed)."""
     if not target.approval_required:
         return
     message = store.SCREEN_REVIEW_WAITS if target.live_screen else NEEDS_APPROVAL
@@ -1854,7 +2641,12 @@ async def install_package(
     J6b-1: the body holds ``consent_hash`` from ``GET .../install/consent``.
     A first install and a move that widens need it. A missing or another
     hash there is 409 ``consent_changed``, before the approval ask. A hash
-    that the body sends must be the hash of the live consent."""
+    that the body sends must be the hash of the live consent.
+
+    STU-CF-1a: the body also holds ``version`` and ``files_sha256`` from the
+    consent read. While ``STUDIO_SELF_INSTALL_ORGS`` holds the org, the owner
+    approves the live version with them in ``_org_gate``. A missing or
+    another value there is 409 ``review_conflict``, and nothing is written."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -1869,6 +2661,8 @@ async def install_package(
         raise _refused(user, exc) from None
     approved = _approved(body.get("version"))
     sent = _consent_sent(body.get("consent_hash"))
+    # STU-CF-1a: the files hash of the consent read, for a self approval.
+    files_sha = _files_sha_sent(body.get("files_sha256"))
     # D180.3: the share verb gates each install for other people. Fail closed.
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_SHARE_RIGHT)
@@ -1895,11 +2689,17 @@ async def install_package(
         # J6b-1: the consent comes before the approval ask, so its 409 asks
         # for nothing and writes nothing.
         agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, sent)
+        # STU-CF-1a: True only when the store made the self move in this call.
+        self_approved = False
         if kind == "org":
-            asked = await _org_gate(db, user, pid, target, version)
-            if asked is not None:
+            gate = await _org_gate(db, user, pid, target, version, seen_version=approved,
+                                   files_sha256=files_sha,
+                                   # STU-CF-1a: the one read of the right, above, held.
+                                   can_publish=True)
+            if gate.asked is not None:
                 response.status_code = 202
-                return asked
+                return gate.asked
+            self_approved = gate.self_moved
         else:
             # SBX-6c: a code package goes to a group only at an approved version.
             _approval_gate(pid, target)
@@ -1916,6 +2716,9 @@ async def install_package(
                     "version": kept.version, "created": made, "consent_hash": agreed})
     if not made:
         response.status_code = 200
+    if self_approved:
+        # After the commit, so the line never names a move that rolled back.
+        _log.info("studio.packages.self_approved", package_id=pid, version=kept.version)
     _log.info("studio.packages.installed", package_id=pid, scope_kind=kind,
               version=kept.version, created=made)
     return {"install": _install_out(kept), "created": made}
@@ -1939,7 +2742,9 @@ async def install_consent(
     ``version``, the ``installed_version``, the ``consent`` with the
     ``run_as`` member of the install, the ``consent_hash`` that the install
     takes, and ``widens``: what the live version adds to the installed one,
-    or null when the scope holds no install. A read: no audit row."""
+    or null when the scope holds no install. STU-CF-1a: ``files_sha256`` is
+    the hash of the files of the live version, or null for a version with no
+    files. The install sends it back. A read: no audit row."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -1967,6 +2772,7 @@ async def install_consent(
             version = await store.get_version(db, user.email, pid, found.live_version)
             if version is None or version.manifest is None:
                 raise _not_found()
+            files_sha = await store.version_files_sha256(db, user.email, pid, version.version)
         try:
             installed, lines = await _installed_consent(
                 db, user, pid, kind, subject, version.manifest)
@@ -1978,7 +2784,8 @@ async def install_consent(
     return {"scope_kind": kind, "scope": subject, "version": version.version,
             "installed_version": None if installed is None else installed.version,
             "consent": consent(version.manifest, run_as=member),
-            "consent_hash": consent_hash(version.manifest), "widens": lines}
+            "consent_hash": consent_hash(version.manifest), "widens": lines,
+            "files_sha256": files_sha}
 
 
 # ── The org and group uninstall (WS-PKG PKG-8e) ────────────────────────────
@@ -2367,8 +3174,11 @@ async def share_package(
             raise _share_refused(user, exc) from None
         # The audit row commits with the share, or neither does. It holds
         # the addresses and their count, and no manifest or record value.
+        # SBX-F14: it names the live version, the version of the private
+        # install that a publish moves, under the row lock above.
         await record_app_audit_in(
             db, app_id=pid, user_email=user.email, kind="action",
+            app_version=target.live_version,
             detail={"op": "package.share", "install_id": install_id,
                     "count": len(people), "people": list(people)})
     _log.info("studio.packages.shared", package_id=pid, count=len(people))
@@ -2409,7 +3219,7 @@ async def unshare_package(
     async with _tenant_session() as db:
         # The apps row FOR KEY SHARE first, then the org lock of the unshare:
         # the lock order of a publish (``package_host.md`` §5.5).
-        _target, install_id = await _owned_private_install(db, user, pid)
+        target, install_id = await _owned_private_install(db, user, pid)
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
@@ -2420,8 +3230,10 @@ async def unshare_package(
             raise _share_refused(user, exc) from None
         # The audit row commits with the unshare, or neither does. It holds
         # the address and the result, and no manifest or record value.
+        # SBX-F14: it names the live version, as the share row does.
         await record_app_audit_in(
             db, app_id=pid, user_email=user.email, kind="action",
+            app_version=target.live_version,
             detail={"op": "package.unshare", "install_id": install_id,
                     "removed": removed, "person": person})
     _log.info("studio.packages.unshared", package_id=pid, removed=removed)
@@ -2676,7 +3488,9 @@ async def read_approval(
 ) -> dict[str, Any]:
     """The files, the ``tool.json`` scopes, the ``runtime.packages`` and the
     last 5 runs of one ``pending`` version of the bound org, for its approver
-    (SBX-6c, ``agent_sandbox.md`` §12.7 decision 11).
+    (SBX-6c, ``agent_sandbox.md`` §12.7 decision 11). STU-CF-1a: also of an
+    ``approved`` version that only its owner approved, so a second holder
+    reads its files before ``.../approval/account``.
 
     Only a holder of ``studio:publish`` reads it, and each other caller gets
     403 with no session. A version in another state, another org and an id
@@ -2751,6 +3565,73 @@ async def approve_approval(
     sent = _files_sha_sent(body.get("files_sha256"))
     return await _decide(user, package_id, version, "approve",
                          user.has_permission(SHARE_RIGHT), sent)
+
+
+@router.post("/packages/{package_id}/versions/{version}/approval/account")
+async def approve_account_approval(
+    package_id: str,
+    version: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """A holder of ``studio:publish`` approves the org ACCOUNT of one version
+    (WS-STU I9b-2, ``ai_studio_rows/I9b-2.md``). The body is
+    ``{"provider": <name>, "connection_id": <uuid>, "consent_id": <uuid>}``.
+    One org can hold more than one org row of a provider, so the body names
+    the row. ``consent_id`` is the one that the admin read
+    (``GET /integrations/connections``). A connect after that read writes a
+    new one, so the route answers 409 ``account_changed`` and writes nothing.
+
+    The store (``studio/account_approvals.approve_account``) does it in ONE
+    transaction: the right (the answer of ``user.has_permission`` goes to
+    the store as ``can_publish``), the version row ``FOR UPDATE OF v``, the
+    refusal of the publisher and the owner (403), the read of the connected
+    org row, the review move with ONE audit row, and the upsert of the
+    approval. A ``pending`` version moves to ``approved``. An ``approved``
+    version keeps its state, and the route writes the record again, so an
+    admin can approve a reconnected account. A ``rejected`` version is 409
+    ``review_conflict``. A version that nobody asked for (``auto``), another
+    org and an id that names nothing get 404, as for the approve (review P3
+    of J2b-1). A body that names no connected org row of the provider is
+    422, and nothing is written. The handler reads the body after the
+    switches, before any session.
+
+    STU-CF-1a (review P2-2): a version that only its owner approved, in the
+    org install, holds code that no second holder read. The body then also
+    carries ``files_sha256`` from ``GET /approvals/{id}/versions/{n}``, which
+    serves such a version. A missing or another hash is 409
+    ``review_conflict``, and nothing is written."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    body = _parse_json(await _raw_body(request, MAX_APPROVE_BODY_BYTES))
+    sent = _files_sha_sent(body.get("files_sha256"))
+    pid = _package_id(package_id)
+    v = _path_version(version)
+    can = user.has_permission(SHARE_RIGHT)
+    async with _tenant_session() as db:
+        with _store_errors(), _review_errors():
+            try:
+                found = await account_approvals.approve_account(
+                    db, user.email, pid, v, org=str(user.organization_id),
+                    provider=body.get("provider"), connection_id=body.get("connection_id"),
+                    consent_id=body.get("consent_id"), can_publish=can,
+                    code_approval=flags.code_approval_allowed(user.organization_id),
+                    files_sha256=sent,
+                    code_screens=flags.code_screens_allowed(user.organization_id))
+            except account_approvals.AccountChanged as exc:
+                raise HTTPException(status_code=409, detail={
+                    "code": ACCOUNT_CHANGED, "message": str(exc)}) from None
+        if found is None:
+            raise _not_found()
+    _log.info("studio.packages.account_approved", package_id=pid, version=v,
+              provider=found.provider)
+    return {"package_id": found.package_id, "version": found.version,
+            "review_status": found.review_status, "provider": found.provider,
+            "connection_id": found.connection_id, "consent_id": found.consent_id,
+            "approved_scopes": list(found.approved_scopes),
+            "approved_by": found.approved_by, "approved_at": _iso(found.approved_at)}
 
 
 @router.post("/packages/{package_id}/versions/{version}/approval/reject")

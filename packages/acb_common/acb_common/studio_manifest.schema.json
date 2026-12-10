@@ -178,6 +178,22 @@
           "default": null,
           "title": "Critical"
         },
+        "fill": {
+          "anyOf": [
+            {
+              "enum": [
+                "author",
+                "created"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fill"
+        },
         "format": {
           "anyOf": [
             {
@@ -787,6 +803,19 @@
           "title": "Name",
           "type": "string"
         },
+        "notes_of": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes Of"
+        },
         "record": {
           "anyOf": [
             {
@@ -804,6 +833,15 @@
             "type": "object"
           },
           "title": "Rules",
+          "type": "array"
+        },
+        "samples": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxItems": 8,
+          "title": "Samples",
           "type": "array"
         },
         "writer": {
@@ -993,6 +1031,21 @@
           "title": "Confirm",
           "type": "boolean"
         },
+        "confirm_text": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirm Text"
+        },
         "fixed": {
           "additionalProperties": {
             "anyOf": [
@@ -1021,6 +1074,18 @@
           "pattern": "\\S",
           "title": "Label",
           "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
         }
       },
       "required": [

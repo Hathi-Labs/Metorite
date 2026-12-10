@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 from acb_common.invite import SIZE_MAX as INVITE_SIZE_MAX
 
+from ..sender_auth import first_header
 from .app_credentials import MICROSOFT_OAUTH_BASE, OAuthApp, token_fields
 from .base import (
     Attachment,
@@ -38,7 +39,9 @@ from .base import (
     FolderCheckIncomplete,
     InlineImage,
     InlineRead,
+    MailInvite,
     ProviderAttachmentFailed,
+    ProviderListRefused,
     ProviderMailTooLarge,
     ProviderRateLimited,
     ProviderSignInUnchecked,
@@ -135,7 +138,8 @@ _MESSAGE_SELECT = ("id,internetMessageId,subject,from,toRecipients,"
                    "ccRecipients,bccRecipients,receivedDateTime,isRead,"
                    "hasAttachments,flag,bodyPreview,categories,"
                    "parentFolderId,conversationId,importance,"
-                   "internetMessageHeaders")
+                   "internetMessageHeaders,isDraft,lastModifiedDateTime,"
+                   "createdDateTime")
 
 #: The Graph path of each folder key that is not a folder id.
 _WELL_KNOWN_PATHS: dict[str, str] = {
@@ -162,6 +166,26 @@ _INVITE_TYPES = frozenset({
 INVITE_MIME_MAX = 2 * 1024 * 1024
 #: The most MIME parts that the invite read looks at.
 _INVITE_PARTS_MAX = 100
+#: The page size of the one-time list of meeting mail (CE-16h2).
+INVITE_LIST_TOP = 500
+#: The most pages of that list: 20 000 mails of the window, newest first.
+INVITE_LIST_MAX_PAGES = 40
+#: The answers of Graph to the list that do not change on a second try.
+_LIST_REFUSED = frozenset({400, 403, 404})
+
+
+def _mail_invite(raw: bytes) -> MailInvite | None:
+    """The calendar part and the first ``Authentication-Results`` header of the
+    raw mail *raw* (CE-16i item 1). It runs in a worker thread, because a
+    stranger's mail of 2 MiB takes about 0.5 s to parse (item 2)."""
+    data = _calendar_text(raw)
+    if data is None:
+        return None
+    try:
+        found = message_from_bytes(raw).get_all("Authentication-Results") or []
+    except (RecursionError, ValueError, TypeError, LookupError):
+        found = []
+    return MailInvite(data, first_header([str(v) for v in found]))
 
 
 def _calendar_text(raw: bytes) -> str | None:
@@ -1333,6 +1357,15 @@ class OutlookProvider(BaseEmailProvider):
         for msg_data in data.get("value", []):
             msg = self._parse_graph_message(msg_data)
             msg.folder = canon
+            if msg.update_only:
+                # Task 5248: names the read that sent a stub. It logs the key
+                # names and the id alphabet, and no value of the mail.
+                logger.warning(
+                    "email.outlook_partial_item folder=%s reason=%s keys=%s "
+                    "id_form=%s page=%s", canon, partial_item_reason(msg_data),
+                    ",".join(sorted(str(k) for k in msg_data)),
+                    _id_form(msg.provider_message_id),
+                    "next" if page_token else "first")
             messages.append(msg)
 
         # The page cursor is the full @odata.nextLink URL (None when exhausted),
@@ -2635,18 +2668,77 @@ class OutlookProvider(BaseEmailProvider):
         window = _received_filter(since, until)
         total = 0
         for stream in streams:
-            params: dict[str, Any] = {"$count": "true", "$top": 1, "$select": "id"}
-            if window:
-                params["$filter"] = window
             try:
-                resp = await client.get(
-                    f"/me/mailFolders/{_folder_path(stream.folder)}/messages",
-                    params=params, headers={"ConsistencyLevel": "eventual"})
-                resp.raise_for_status()
-                count = resp.json().get("@odata.count")
+                count = await self._folder_count(client, stream.folder, window)
             except Exception:
                 return None
-            if not isinstance(count, int) or isinstance(count, bool):
+            if count is None:
+                return None
+            total += count
+        return total
+
+    @staticmethod
+    async def _folder_count(
+        client: Any, folder: str, window: str | None,
+    ) -> int | None:
+        """The ``$count`` of one folder in *window*, or None when the answer
+        has no count. A failed request raises.
+
+        The one count of a folder, for the import estimate and for
+        :meth:`estimate_window` (WS-17 EM-S7). It sends ``$count=true``,
+        ``$top=1``, ``$select=id`` and ``ConsistencyLevel: eventual``."""
+        params: dict[str, Any] = {"$count": "true", "$top": 1, "$select": "id"}
+        if window:
+            params["$filter"] = window
+        resp = await client.get(
+            f"/me/mailFolders/{_folder_path(folder)}/messages",
+            params=params, headers={"ConsistencyLevel": "eventual"})
+        resp.raise_for_status()
+        count = resp.json().get("@odata.count")
+        if not isinstance(count, int) or isinstance(count, bool):
+            return None
+        return count
+
+    async def _estimate_folders(self) -> list[tuple[str, str | None]] | None:
+        """The folders of an import, read once for each provider object.
+
+        ``SWEEP_SYSTEM_FOLDERS`` and ``_user_sweep_folders()``, as
+        :meth:`import_batches` reads them. None when the folder list failed
+        or was partial, because a count without some folders is wrong. The
+        lock makes the counts of one estimate share one folder list."""
+        lock = self.__dict__.setdefault("_estimate_lock", asyncio.Lock())
+        async with lock:
+            if "_estimate_folder_list" not in self.__dict__:
+                users, complete = await self._user_sweep_folder_list()
+                self._estimate_folder_list = (
+                    [(f, None) for f in SWEEP_SYSTEM_FOLDERS] + list(users)
+                    if complete else None)
+            return self._estimate_folder_list
+
+    async def estimate_window(
+        self, since: datetime, until: datetime | None = None,
+    ) -> int | None:
+        """The sum of ``$count`` over the folders of an import (WS-17 EM-S7).
+
+        The folders are ``SWEEP_SYSTEM_FOLDERS`` and the user folders, and
+        the window is the filter of the import (``_received_filter``). A 403
+        or a 404 skips Archive or a user folder, as the import does
+        (``_skips_folder``). Any other failure raises. A folder answer with
+        no count, or a failed folder list, gives None."""
+        folders = await self._estimate_folders()
+        if folders is None:
+            return None
+        client = await self._get_client()
+        window = _received_filter(since, until)
+        total = 0
+        for folder, canon in folders:
+            try:
+                count = await self._folder_count(client, folder, window)
+            except Exception as exc:
+                if _skips_folder(folder, canon, exc):
+                    continue
+                raise
+            if count is None:
                 return None
             total += count
         return total
@@ -2665,7 +2757,61 @@ class OutlookProvider(BaseEmailProvider):
         return base64.b64decode(data.get("contentBytes", ""))
 
     async def get_calendar_text(self, provider_message_id: str) -> str | None:
-        """The text of the calendar part of one mail (CE-16c). One read of the
+        """The text of the calendar part of one mail, or None (CE-16c)."""
+        found = await self.get_calendar_invite(provider_message_id)
+        return None if found is None else found.text
+
+    async def list_invite_ids(
+        self, since: datetime, until: datetime,
+    ) -> list[str]:
+        """The ids of the meeting mail received from *since* to *until*, newest
+        first (CE-16h2).
+
+        Graph keeps the calendar data of an ``eventMessage`` out of the
+        attachments, so a stored row of old Outlook mail has no ``.ics`` row.
+        This list is the only way to find that mail. It reads ``/me/messages``
+        (every folder) with ``$select=id``. Graph gives the ``@odata.type`` of a
+        derived message with every ``$select``, and the type decides, as in
+        :meth:`_parse_graph_message`. It needs only Mail.Read. The caller
+        applies the exact bounds and the folder rules to the stored rows.
+
+        The read stops after :data:`INVITE_LIST_MAX_PAGES` pages. A 429 raises
+        ``ProviderRateLimited``. A 400, 403 or 404 of Graph raises
+        ``ProviderListRefused``. Each other failure raises, a refused token
+        refresh too. A next link that
+        is not a Graph link raises before any request goes to it."""
+        client = await self._get_client()
+        params: dict[str, Any] | None = {
+            "$filter": _received_filter(since, until),
+            "$orderby": "receivedDateTime desc",
+            "$select": "id",
+            "$top": INVITE_LIST_TOP,
+        }
+        url = "/me/messages"
+        found: list[str] = []
+        for _ in range(INVITE_LIST_MAX_PAGES):
+            resp = await client.get(url, params=params)
+            if resp.status_code == 429:
+                raise ProviderRateLimited("Graph refused the list for a rate limit")
+            if resp.status_code in _LIST_REFUSED:
+                raise ProviderListRefused(f"Graph refused the list: {resp.status_code}")
+            resp.raise_for_status()
+            body = resp.json()
+            for item in body.get("value") or []:
+                mid = item.get("id") if isinstance(item, dict) else None
+                if isinstance(mid, str) and item.get("@odata.type") in _INVITE_TYPES:
+                    found.append(mid)
+            link = body.get("@odata.nextLink")
+            if not link:
+                return found
+            url, params = _graph_link(link, "next"), None
+        logger.warning("email.outlook_invite_list_capped pages=%d found=%d",
+                       INVITE_LIST_MAX_PAGES, len(found))
+        return found
+
+    async def get_calendar_invite(self, provider_message_id: str) -> MailInvite | None:
+        """The calendar part of one mail (CE-16c), with its sender check
+        (CE-16i). One read of the
         raw mail (``$value``). None means that there is no invite to read: no
         calendar part, a mail over ``INVITE_MIME_MAX`` or a part over the size
         bound of the parser. A rate limit raises ``ProviderRateLimited``, and
@@ -2688,7 +2834,8 @@ class OutlookProvider(BaseEmailProvider):
                 raw += chunk
                 if len(raw) > INVITE_MIME_MAX:
                     return None
-        return _calendar_text(bytes(raw))
+        # CE-16i item 2: the parse runs off the loop of the sync.
+        return await asyncio.to_thread(_mail_invite, bytes(raw))
 
     async def get_inline_images(
         self, provider_message_id: str, *, max_count: int, max_bytes: int,
@@ -2809,6 +2956,33 @@ class OutlookProvider(BaseEmailProvider):
         except (ValueError, TypeError):
             return None
 
+    def _graph_date(self, raw: dict[str, Any]) -> tuple[datetime | None, bool]:
+        """The date of one Graph item, and True when it is an estimate.
+
+        DIG-4a (task 5378), class ``no_date`` of §24.2: each row has a date,
+        the received time or the last change of a draft.
+
+        1. ``receivedDateTime`` when Graph sends one that parses.
+        2. A draft (``isDraft``) takes ``lastModifiedDateTime``, its last
+           change. Its row moves when the member edits it.
+        3. A draft with no last change takes ``createdDateTime``, else the
+           time of this read. Each is an ESTIMATE, and the upsert never
+           writes an estimate over a stored date (``persist._SYNCED_COLUMNS``).
+
+        An item that is no draft gets no date here. Then ``refusal_class``
+        can still refuse an empty shell (task 5252), and a stub
+        (``partial_item_reason``, task 5248) still inserts no row.
+        """
+        received = self._parse_received_datetime(raw.get("receivedDateTime"))
+        if (received is not None or raw.get("isDraft") is not True
+                or partial_item_reason(raw) is not None):
+            return received, False
+        changed = self._parse_received_datetime(raw.get("lastModifiedDateTime"))
+        if changed is not None:
+            return changed, False
+        created = self._parse_received_datetime(raw.get("createdDateTime"))
+        return created or datetime.now(UTC), True
+
     def _parse_graph_message(self, raw: dict[str, Any]) -> EmailMessage:
         """Parse a Microsoft Graph message into our normalized EmailMessage."""
 
@@ -2861,6 +3035,8 @@ class OutlookProvider(BaseEmailProvider):
         if not unsubscribe_link:
             unsubscribe_link = find_unsubscribe_link_in_html(body_html)
 
+        received_at, estimated = self._graph_date(raw)
+
         return EmailMessage(
             provider_message_id=raw["id"],
             internet_message_id=raw.get("internetMessageId"),
@@ -2891,10 +3067,54 @@ class OutlookProvider(BaseEmailProvider):
             categories=categories,
             categories_authoritative=True,
             unsubscribe_link=unsubscribe_link,
-            received_at=self._parse_received_datetime(raw.get("receivedDateTime")),
+            received_at=received_at,
+            received_at_estimated=estimated,
             raw=raw,
             has_invite_part=raw.get("@odata.type") in _INVITE_TYPES,
+            update_only=partial_item_reason(raw) is not None,
+            known_state=_known_state(raw),
         )
+
+
+def partial_item_reason(raw: dict[str, Any]) -> str | None:
+    """Why the Graph item *raw* may not add a row, or None (task 5248).
+
+    * ``id_not_rest``: the id holds ``/`` or ``+``. A Graph REST id uses the
+      URL-safe alphabet (``-`` and ``_``). An id in the standard alphabet is
+      the EWS form, and ``/me/messages/{id}`` answers 400 for it. The code
+      does not convert it, because no Graph contract says that the two forms
+      name one item.
+    * ``no_date_no_message_id``: the item has no ``receivedDateTime`` and no
+      ``internetMessageId``. The read selects both, and Graph sets both on a
+      real mail and on a draft (the draft gets its creation time). So such
+      an item is a stub of a message, not a message.
+    """
+    pid = str(raw.get("id") or "")
+    if "/" in pid or "+" in pid:
+        return "id_not_rest"
+    if not raw.get("receivedDateTime") and not raw.get("internetMessageId"):
+        return "no_date_no_message_id"
+    return None
+
+
+def _known_state(raw: dict[str, Any]) -> dict[str, bool]:
+    """The state fields that the Graph item *raw* carries (task 5248)."""
+    out: dict[str, bool] = {}
+    if isinstance(raw.get("isRead"), bool):
+        out["is_read"] = raw["isRead"]
+    flag = raw.get("flag")
+    if isinstance(flag, dict) and flag.get("flagStatus"):
+        out["is_flagged"] = flag.get("flagStatus") == "flagged"
+    return out
+
+
+def _id_form(pid: str) -> str:
+    """The alphabet of a Graph id, for a log line. It never logs the id."""
+    if "/" in pid or "+" in pid:
+        return "standard"
+    if "-" in pid or "_" in pid:
+        return "urlsafe"
+    return "plain"
 
 
 #: The Graph types of a part that holds no bytes of its own: an attached
@@ -2948,6 +3168,7 @@ def _outlook_attachments(raw: dict) -> list[Attachment]:
             mime_type=att.get("contentType", "application/octet-stream"),
             size_bytes=att.get("size", 0),
             provider_attachment_id=att["id"],
+            provider_part_id=att["id"],
         ))
     return out
 

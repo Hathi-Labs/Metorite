@@ -119,7 +119,7 @@ function wait(seconds: number | null): string {
 /** The refusals that the lookup and the approve share. Null for another. */
 function shared(status: number, code: string | null, retryAfter: number | null): Failure | null {
   if (status === 404) {
-    return { kind: "off", text: "Local connectors are not on for your organization." };
+    return { kind: "off", text: "Connecting a computer is not on for your organization." };
   }
   if (status === 429 && code === "paused") {
     return {
@@ -180,7 +180,7 @@ export function approveFailure(
     // accept a notice that the admin never read.
     return {
       kind: "notice_changed",
-      text: "The data notice changed. Reload the page to read the new text, then pair again.",
+      text: "The data notice changed. Reload the page to read the new text, then connect again.",
     };
   }
   if (status === 409 && code === "name_taken") {
@@ -230,15 +230,67 @@ export function nameProblem(name: string): string | null {
   return NAME_RE.test(name) ? null : NAME_HELP;
 }
 
-/** A name that passes the rule, from the machine name. */
-export function suggestName(machine: string): string {
+// ── The kind of program (BC-OP-4a, spec §3.8.15.6) ─────────────────────────
+
+/** The kind of the Business Central on-premises program (`CONNECTOR_KINDS`). */
+export const BC_KIND = "business-central";
+
+/** The words of a kind. A kind with no entry shows as the server sent it. */
+const KIND_LABEL: Record<string, string> = {
+  tally: "TallyPrime",
+  [BC_KIND]: "Business Central (on-premises)",
+};
+
+/** The member word for the kind of a local connector (UX_RUBRIC U2: not "Kind"). */
+export const KIND_FACT_LABEL = "Connects to";
+
+export function isBcKind(kind: string | null | undefined): boolean {
+  return (kind ?? "").trim().toLowerCase() === BC_KIND;
+}
+
+/**
+ * The short word of a kind, for a title: "Connect Tally from OFFICE-PC".
+ * `KIND_LABEL` says "TallyPrime" and "Business Central (on-premises)", which
+ * is longer than the owner's title, so this small table stays beside it.
+ */
+const KIND_SHORT: Record<string, string> = { tally: "Tally", [BC_KIND]: "Business Central" };
+
+/**
+ * LCJ-2 (task 5679): the title of the approval step. The kind comes from the
+ * kind table, and the product from the brand layer. A kind with no entry
+ * shows as the server sent it. With no kind, the title is the plain default.
+ */
+export function connectTitle(kind: string | null | undefined, machine: string | null | undefined): string {
+  const k = (kind ?? "").trim();
+  if (!k) return "Connect a computer";
+  const what = KIND_SHORT[k.toLowerCase()] ?? k;
+  const where = (machine ?? "").trim();
+  return where ? `Connect ${what} from ${where}` : `Connect ${what}`;
+}
+
+/** The kind in words, for the approval screen and the connection sheet. */
+export function kindLabel(kind: string | null | undefined): string {
+  const k = (kind ?? "").trim();
+  return KIND_LABEL[k.toLowerCase()] ?? k;
+}
+
+/** The placeholders of the Name and the Label fields, by kind. */
+export function namePlaceholders(kind: string | null | undefined): { name: string; label: string } {
+  return isBcKind(kind)
+    ? { name: "bc-office", label: "Office BC" }
+    : { name: "tally-office", label: "Office Tally" };
+}
+
+/** A name that passes the rule, from the machine name: `bc-<machine>` for the BC kind. */
+export function suggestName(machine: string, kind?: string | null): string {
+  const prefix = isBcKind(kind) ? "bc" : "tally";
   const slug = machine
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
-  const name = `tally-${slug}`.replace(/-+$/g, "");
-  return NAME_RE.test(name) ? name : "tally";
+  const name = `${prefix}-${slug}`.replace(/-+$/g, "");
+  return NAME_RE.test(name) ? name : prefix;
 }
 
 // ── Who may use it ─────────────────────────────────────────────────────────
@@ -325,10 +377,15 @@ export interface ApproveForm {
 }
 
 /** The first state of the approval: Only these people, with the admin chosen. */
-export function defaultForm(adminEmail: string, machine: string, access: AccessState): ApproveForm {
+export function defaultForm(
+  adminEmail: string,
+  machine: string,
+  access: AccessState,
+  kind?: string | null,
+): ApproveForm {
   const email = adminEmail.trim().toLowerCase();
   return {
-    name: suggestName(machine),
+    name: suggestName(machine, kind),
     label: "",
     mode: access === "on" ? "chosen" : access === "no_manage" ? "admins" : "everyone",
     groups: [],
@@ -355,7 +412,7 @@ export function nameClash(name: string, rows: readonly Connection[]): NameClash 
 
 export function replaceWarning(clash: { kind: "link"; machine: string }, name: string): string {
   return (
-    `This replaces the connector on ${clash.machine || name}. The program there stops until you pair it again. ` +
+    `This replaces the connector on ${clash.machine || name}. The program there stops until you connect it again. ` +
     "This form sets who may use it again."
   );
 }

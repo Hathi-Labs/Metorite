@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   type AgentMap,
   adviceOf,
+  waitShareOf,
   CHILD_STEP,
   CHILD_OFFSET,
   CHILD_GAP,
@@ -1107,6 +1108,42 @@ describe("AMR-18: the advice of the map read", () => {
       expect(adviceOf(bad)).toBeNull();
     }
     expect(parseAgentMap(body({ advice: good }))?.advice).toEqual({ ...good, numbers: { held: 5, total: 5, share: 1 } });
+  });
+});
+
+describe("AMR-16: the wait share of the map read", () => {
+  const good = { share: 0.62, person_s: 620, agent_s: 380, runs: 8, finished_tasks: 5, window: "today_utc", asks_only: true };
+  const body = (extra: Record<string, unknown>) => ({ sessions: [], runs: [], ...extra });
+  it("parses a good figure, and keeps only the five numbers", () => {
+    expect(parseAgentMap(body({ wait_share: good }))?.waitShare).toEqual({
+      share: 0.62,
+      person_s: 620,
+      agent_s: 380,
+      runs: 8,
+      finished_tasks: 5,
+    });
+    expect(waitShareOf({ ...good, share: 0, person_s: 0 })?.share).toBe(0);
+  });
+  it("an absent key stays absent, and a bad figure parses to null", () => {
+    expect(parseAgentMap(body({}))?.waitShare).toBeUndefined();
+    expect(parseAgentMap(body({ wait_share: null }))?.waitShare).toBeNull();
+    for (const bad of [
+      "x",
+      [],
+      { ...good, share: 1.2 },
+      { ...good, share: -0.1 },
+      { ...good, share: "0.6" },
+      { ...good, share: Number.NaN },
+      { ...good, runs: 2.5 },
+      { ...good, finished_tasks: -1 },
+      { ...good, person_s: null },
+      { ...good, window: "last_7_days" },
+      { ...good, asks_only: false },
+      { ...good, asks_only: undefined },
+    ]) {
+      expect(parseAgentMap(body({ wait_share: bad }))?.waitShare).toBeNull();
+      expect(waitShareOf(bad)).toBeNull();
+    }
   });
 });
 

@@ -1044,6 +1044,7 @@ must go through the meter before it ships, or it is free forever.
 | `search` | `crm`. A server provider that searches the four entities in the caller's tenant |
 | `needs` | `crm`. Stale deals, deals assigned to me, a connection that needs a reconnect (admins only) |
 | `cards` | Pipeline summary for Home (later) |
+| `home` | `/crm/home`, behind `APP_HOME_ORGS`. `navigation_shell.md` §4.6.9a owns the CRM Home. AH-4 built its read, `GET /crm/home`. AH-5 draws the page |
 | `agent` | `crm-assistant` |
 
 The jobs go into both lists, `src/lib/shell/registry.ts` and
@@ -8547,8 +8548,9 @@ round for one module. They also made 9 `crm_get_module_record` and 7
   keeps `RunReads`.
 - A second `crm_list_fields` of one module and one page reads nothing. It
   answers the first list and the line `FIELDS_CACHED_NOTE`.
-- The budget: 8 `crm_aggregate` calls (`AGGREGATE_BUDGET`) and 20 CRM reads
-  of all the read tools together (`READ_BUDGET`). A read past it reads
+- The budget: 50 `crm_aggregate` calls (`AGGREGATE_BUDGET`) and 200 CRM
+  reads of all the read tools together (`READ_BUDGET`). CAPS-4 (task 5431)
+  raised them from 8 and 20. A read past it reads
   nothing and answers "Answer with what you have, and state the
   assumption".
 - A run with no holder (a batch run off the answer-first list) has no
@@ -12381,7 +12383,17 @@ No agent gets SQL. `acb_skills/history_tools.py` records that rule.
    | `crm_stage_dwell` | `GET /crm/aggregate/stage-dwell` (new) | Item 2 |
 
 2. **One row cap.** A list tool takes `page` and `page_size`, and
-   `page_size` is 50 at most. A tool answer holds 50 rows at most. When
+   `page_size` is 500 at most (CAPS-4, task 5431, raised it from 50). The
+   tool reads route pages of 100, the route cap. A tool answer holds 500
+   rows and `TOOL_RESULT_SPILL_CHARS` (24,000) characters at most. A cut
+   answer ends with one CUT line, which names the rows shown and the file
+   path for every row. Only a tool with `page_size` takes the 24,000
+   bound. A tool with no `page_size` keeps its whole answer. A list that a
+   tool pages itself keeps pages of 50 (`LIST_PAGE`). The route pages by
+   offset, with no snapshot and no cursor. So a write between two route
+   reads can move a page edge by one row. Each route read runs its own
+   count. `READ_BUDGET` counts tool calls and not route reads, so a run
+   makes at most 200 x 6 = 1,200 route reads. When
    more rows exist, it ends with "More: page=N". `search_crm` and
    `get_pipeline` take the same cap of 50, in place of 25.
 3. **The aggregate routes.** New `routes/crm/aggregate.py`. Any member that
@@ -12535,7 +12547,7 @@ build follows the resolutions D1 to D11 of the dispatch.
 
 - **The tools.** `packages/acb_skills/acb_skills/crm_tools.py` holds the 12
   read tools. An answer holds 50 rows at most, and `page_size` goes up to 50
-  (D1). `search_crm` caps at 50. A 404 from the kill switch and a 403 from
+  (D1). CAPS-4 (task 5431) later raised `page_size` to 500 (item 2 above). `search_crm` caps at 50. A 404 from the kill switch and a 403 from
   the access rule each come back as a sentence (D3). A missing record is
   still an error.
 - **The family.** `crm` is `scope_governed` and in `DEFAULT_PROFILE` (D2).

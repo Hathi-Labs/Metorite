@@ -122,6 +122,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `app/projects/lib/projectsHome.ts` holds each rule of its figures, and the
    page computes nothing. Fences: `projectsHome.test.ts` and
    `home/page.test.tsx`.
+   **The CRM Home is `app/crm/home/page.tsx`** (AH-5). `app/crm/lib/crmHome.ts`
+   holds each rule, and the page computes nothing. `homeGate` in
+   `components/appHome/model.ts` is the one gate of each Home. Fences:
+   `crmHome.test.ts` and `app/crm/home/page.test.tsx`.
    **A report section draws with its Analytics panel** (WS-27bn R2b).
    `app/projects/lib/reportPanels.ts` maps a section to the panel's props
    and computes nothing. `Stat` in `AnalyticsPanels.tsx` is the one tile.
@@ -276,6 +280,15 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
      Each `generative_ui` event carries `segmentCutoff`, and `genUiFlow`
      draws the text that came after a card below it. The live hook, the
      chat proxy and `chat_fold.py` stamp it the same way.
+   - A step line of a long turn has one rule, `lib/stepNarration.ts`
+     (task 5843, `projects_ai_chat.md` §24.13). Only a turn with the
+     `step_narration` mark has step lines, and only a line that the model
+     marks `[step]` is one. Unmarked text is always the answer. Never guess
+     a step line from the shape of a text. `splitStepLines` takes each
+     marked line out of the body and keeps each segment index, because the
+     cutoffs count the segments. `MessageBubble` draws the lines in the flow while the turn
+     works, and in the trail after it. Fences: `stepNarration.test.ts` and
+     `e2e/chat-step-narration.spec.ts`.
    - `components/RecommendedBadge.tsx` is the one mark of a recommended
      option. Do not draw a star for it. Fences: `genUITemplates.test.ts`
      and `elicitationCard.test.ts`.
@@ -348,6 +361,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `genui/templateFrame.tsx`. The Table of a custom screen draws them too, so
    they and `ValueChip.tsx` import no chat renderer, router or fetch. Fence:
    `lib/studio/studioKitClosure.test.ts`.
+   In the frame of a custom screen, `StudioTable` and `StudioBoard` only show
+   rows. The kit build puts `lib/studio/kitGridWrites.ts` in the place of
+   `components/studio/gridWrites.ts`. A new write control in either block
+   must check `BLOCK_WRITES`. Import that module by its `@/` path only. Fences:
+   `lib/studio/kitGridWrites.test.ts` and `lib/studio/studioKitClosure.test.ts`.
    ⚠️ **The BOM trap binds at every hop, and "keep it a `Blob` in the client" is only
    half of it.** `Response.text()` is a UTF-8 *decode* and a UTF-8 decode strips a
    leading byte order mark, so **a BFF proxy that does `await res.text()` and rebuilds
@@ -480,6 +498,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    Fences: `dataCache.test.ts` (including a source grep for the storage APIs)
    and `useCachedResource.test.ts`. **Advisory:** nothing tests that a NEW
    surface adopts the cache instead of a cold fetch.
+   **A timed read goes through the cache too** (STU-G16c-2, task 5162). The
+   screen preview reads the draft files again each 10 s with `refresh` of
+   `useCachedResource`. It reads only while the tab shows, and never over a
+   read in flight. `startDraftPoll` in `lib/studio/draftScreens.ts` holds the timer,
+   and the unmount removes it. Fence: `draftScreens.test.ts`.
    **The chat caches in `localStorage` live in one namespace per account**
    (PR #652). Build every chat key with `chatKey` in `lib/sessions.ts`. A
    switch of accounts deletes nothing, and a sign-out clears that account
@@ -642,6 +665,14 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    The "Visual review line" step of the Frontend job in `pr-check.yml` fails
    a PR body with no such line. `tests/unit/test_fence_lists.py` keeps that
    step in the required job.
+
+   **The UX review** (task 5593). `UX_RUBRIC.md` holds the UX rules U1 to
+   U11 and the judgement lines, each with its rank and fence. The rig runs
+   the UX lint on each capture. A reviewer who did not build the change
+   scores the captures, and a P0 or P1 finding blocks. Write the result on a
+   "UX review:" line of the PR body. The "UX review line" step warns in build
+   and blocks with the `harden` label. Rule fences:
+   `src/lib/theme/uxLint.test.ts`.
 15. **A new UI action needs a chat tool, or a row in the parity table**
    (owner rule, 2026-11-01). The table is
    `packages/acb_skills/acb_skills/chat_parity.py`, and the spec is

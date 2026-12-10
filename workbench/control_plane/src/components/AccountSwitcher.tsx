@@ -42,6 +42,7 @@ import ThemeToggle, { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
 import { ProductMark } from "@/components/ProductMark";
 import { productName } from "@/lib/brand";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
 import { categoricalAccent } from "@/lib/categorical";
 import { useDismiss } from "@/hooks/useDismiss";
@@ -306,6 +307,7 @@ function Avatar({ email, name, size = "md" }: { email: string; name?: string | n
     <span
       aria-hidden
       className={`flex shrink-0 items-center justify-center rounded-full border font-semibold ${box} ${categoricalAccent(email).chip}`}
+      {...(DESIGN_REFRESH ? { "data-account-avatar": "" } : {})}
     >
       {initial(name, email)}
     </span>

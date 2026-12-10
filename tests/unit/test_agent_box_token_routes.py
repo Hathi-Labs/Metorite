@@ -111,7 +111,12 @@ from sqlalchemy.engine import make_url
 
 from tests.unit import test_mcp_edge_task_writes as tw
 from tests.unit import test_mcp_edge_writes as w
-from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit._tenant_ladder import (
+    apply_ladder,
+    create_scratch_db,
+    owner_parity,
+    tenant_engine_scope,
+)
 
 _DB_GATE = w._DB_GATE
 KEY = w.KEY
@@ -242,6 +247,30 @@ class TestTheScopesBySource:
         with pytest.raises(ValueError):
             agent_access._box_name_ok(name)
 
+    @pytest.mark.parametrize("name", [
+        "mbt_" + "A" * 43,                       # a whole token
+        "prod box mbt_" + "a1B2-_c3" * 6,        # a token after other words
+        "MBT_abcdEFGH",                          # the start, in any case
+        "box mbt_abcd\u200befgh",               # split by a zero-width space
+        "box mbt_abcd\u202eefgh",               # split by a bidi override
+    ])
+    def test_a_name_that_holds_a_box_token_is_refused(self, name):
+        """BOX-ON-3 (task 5302): the mint refuses a token, or its start, as a
+        box name. The clean runs first, so a split token is whole again. The
+        message names no part of the value."""
+        with pytest.raises(ValueError) as caught:
+            agent_access._box_name_ok(name)
+        assert "mbt_" not in str(caught.value).lower()
+
+    @pytest.mark.parametrize("name", [
+        "metorite-home-builder-lane-2",          # a long run: shown hidden, not refused
+        "ubuntu-s-2vcpu-4gb-blr1-01",
+        "mbt_short",                             # 5 token characters: no start
+        "build box mbt",
+    ])
+    def test_a_name_with_no_token_shape_is_kept(self, name):
+        assert agent_access._box_name_ok(name) == name
+
     def test_the_new_address_id_is_one_for_each_mark(self):
         cid = str(uuid.uuid4())
         at = datetime(2026, 11, 7, 1, 2, 3, 456789, tzinfo=UTC)
@@ -286,7 +315,7 @@ def world():
     dedicated = f"{admin_url.database}_boxroutes"
     w._drop_database(admin_url, dedicated)
     with create_engine(admin_url, isolation_level="AUTOCOMMIT").connect() as c:
-        c.execute(text(f'CREATE DATABASE "{dedicated}"'))
+        create_scratch_db(c, dedicated)
     ded_admin_url = admin_url.set(database=dedicated)
     eng = create_engine(ded_admin_url, future=True)
     with eng.begin() as conn:
@@ -296,6 +325,8 @@ def world():
         with eng.begin() as conn, open(os.path.join(w._GENERATED, phase),
                                        encoding="utf-8") as fh:
             w._exec_sql_file(conn, fh.read())
+    with eng.begin() as conn:
+        owner_parity(conn)  # the login seeds below with no tenant bound
     with create_engine(ded_admin_url, isolation_level="AUTOCOMMIT").connect() as c:
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
@@ -552,6 +583,14 @@ class TestTheMint:
         for name in ("", "  ", "a\x01b", "x" * 101):
             r = await _as(live, MEMBER, "POST", CHECK, _box(name))
             assert r.status_code == 422, name
+        # BOX-ON-3 (task 5302): a box token as the name is 422 at the check,
+        # and the answer echoes no part of it.
+        token = "mbt_" + "Zq9-_x7W" * 5 + "abc"
+        for name in (token, f"box {token}", "box mbt_abcd\u200befgh1234"):
+            r = await _as(live, MEMBER, "POST", CHECK, _box(name))
+            assert r.status_code == 422, r.text
+            assert "mbt_" not in r.text.lower()
+            assert "Zq9-_x7W" not in r.text
         r = await _as(live, MEMBER, "POST", CHECK, raw=b"{" + b" " * 20_000 + b"}")
         assert r.status_code == 413
         r = await _as(live, MEMBER, "POST", CHECK, _box(days=366))

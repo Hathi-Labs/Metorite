@@ -114,7 +114,7 @@ async def _approve_real(p: Any, servers: dict[str, list[str]], tools: Any) -> No
             for name, url in names:
                 for t in tools(url):
                     await mcp_approvals.upsert(db, server=name, tool=t["name"],
-                                               text_hash=mcp_actions.tool_text_hash(t),
+                                               text_hash=mcp_actions.tool_text_hash_v2(t),
                                                member="r8-seed@example.test")
 
 
@@ -342,9 +342,13 @@ async def test_r8_a_refresh_needs_the_grant_and_the_scope(two_orgs) -> None:
 
 
 
-async def test_r8_a_draft_never_meets_the_mcp_need_on_real_rows(two_orgs) -> None:
-    """I9a on the real registry: org A holds a connected ``mcp:<reg_a>`` row,
-    and the rule of a draft preview still finds the need unmet."""
+async def test_r8_the_owner_rule_of_a_draft_on_real_rows(two_orgs, monkeypatch) -> None:
+    """I9a and I9c on the real registry: org A holds a connected
+    ``mcp:<reg_a>`` row. With no grant, and with the switch off, the rule of
+    a draft preview finds the need unmet (``org_approval``). The owner with
+    the grant and the switch on counts the real row, which has an id. A row
+    that only org B holds gives ``missing``."""
+    from acb_common import get_settings
     from gateway.db import tenant_session
     from gateway.package_host import resolve
     from gateway.routes.studio import invoke
@@ -353,5 +357,15 @@ async def test_r8_a_draft_never_meets_the_mcp_need_on_real_rows(two_orgs) -> Non
     async with tenant_session(w.p.org_a) as db:
         met = await resolve.met_connections(db, viewer=ANA)
     name = f"mcp:{w.names['reg_a']}"
+    other = f"mcp:{w.names['reg_b']}"
+    grant = lambda _p: True  # noqa: E731
     assert name in met.org
-    assert invoke._live_unmet({"connections": [name]}, met) == (name, "org", "org_approval")
+    monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "")
+    assert invoke._live_unmet({"connections": [name]}, met, org=w.p.org_a, may_use=grant) == (
+        name, "org", "org_approval")
+    monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
+    assert invoke._live_unmet({"connections": [name]}, met, org=w.p.org_a) == (
+        name, "org", "org_approval")
+    assert invoke._live_unmet({"connections": [name]}, met, org=w.p.org_a, may_use=grant) is None
+    assert invoke._live_unmet({"connections": [other]}, met, org=w.p.org_a, may_use=grant) == (
+        other, "org", "missing")

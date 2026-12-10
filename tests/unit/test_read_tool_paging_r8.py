@@ -393,6 +393,63 @@ async def test_the_priority_inbox_breaks_a_tie_by_id(db) -> None:
     assert rows[11] == rows[30][:11], "a bigger LIMIT must begin with the smaller one"
 
 
+async def test_reply_zero_reads_past_the_old_cap_with_an_offset(db) -> None:
+    """CAPS-3 (R7): 260 threads, and the page past the old cap of 200."""
+    from fastapi import BackgroundTasks
+    from gateway.routes.email.automation import replyzero
+
+    assert replyzero.REPLY_ZERO_MAX_LIMIT == 2000
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    threads = [uuid.uuid4().hex for _ in range(260)]
+    with db.admin_engine.begin() as c:
+        ids = _messages(c, box, db.org_b, [(t, "x@y.io") for t in threads])
+        for thread, mid in zip(threads, ids, strict=True):
+            c.execute(text(
+                "INSERT INTO email_thread_status (account_id, thread_id, status, "
+                "last_message_id, last_message_at, organization_id) VALUES "
+                "(CAST(:a AS uuid), :t, 'NEEDS_REPLY', CAST(:m AS uuid), :at, "
+                "CAST(:o AS uuid))"),
+                {"a": box, "t": thread, "m": mid, "at": T0, "o": db.org_b})
+    user = _user(db.org_b, "feature:email")
+    async with _as_member(db, db.org_b):
+        whole = await _direct(replyzero.reply_zero, background=BackgroundTasks(),
+                              account_id=box, limit=2000, user=user)
+        rest = await _direct(replyzero.reply_zero, background=BackgroundTasks(),
+                             account_id=box, limit=200, offset=200, user=user)
+        old = await _direct(replyzero.reply_zero, background=BackgroundTasks(),
+                            account_id=box, limit=11, user=user)
+    ordered = sorted(threads, reverse=True)
+    assert [t["thread_id"] for t in whole["threads"]] == ordered
+    assert [t["thread_id"] for t in rest["threads"]] == ordered[200:]
+    assert len(rest["threads"]) == 60
+    assert [t["thread_id"] for t in old["threads"]] == ordered[:11]
+
+
+async def test_the_priority_inbox_reads_past_the_old_cap_with_an_offset(db) -> None:
+    """CAPS-3 (R7): 130 threads, and the page past the old cap of 100."""
+    from gateway.routes.email.transport import messages
+
+    assert messages.PRIORITY_MAX_LIMIT == 1000
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    threads = [uuid.uuid4().hex for _ in range(130)]
+    with db.admin_engine.begin() as c:
+        ids = _messages(c, box, db.org_b, [(t, "x@y.io") for t in threads],
+                        at="now() - interval '1 day'")
+    user = _user(db.org_b, "feature:email")
+    async with _as_member(db, db.org_b):
+        whole = await _direct(messages.priority_inbox, account_id=box, limit=1000,
+                              user=user)
+        rest = await _direct(messages.priority_inbox, account_id=box, limit=100,
+                             offset=100, user=user)
+        old = await _direct(messages.priority_inbox, account_id=box, limit=11,
+                            user=user)
+    order = _sorted_desc(ids)
+    assert [e["message_id"] for e in whole["emails"]] == order
+    assert [e["message_id"] for e in rest["emails"]] == order[100:]
+    assert len(rest["emails"]) == 30
+    assert [e["message_id"] for e in old["emails"]] == order[:11]
+
+
 async def test_the_whatsapp_search_breaks_a_tie_by_id(db) -> None:
     from gateway.routes.whatsapp.transport import messages
 

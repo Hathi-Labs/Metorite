@@ -32,6 +32,7 @@ persist.py         — the message upsert
 reconcile.py       — the reconcile of rows that the provider deleted
 post_sync.py       — the hooks after a sync, and their flag readers
 import_window.py   — the import floor: the ceiling, the range and the floor
+window_policy.py   — the one owner of `max_days`, and the one reader of `EMAIL_SYNC_WINDOW_CHOICE` and `EMAIL_HISTORY_EXTEND`
 storage.py         — the storage meter, the limit, and the removal of older mail
 html_tier.py       — the HTML hot window and its two flags
 llm_cap.py         — the cap and the daily budget of the email model calls
@@ -48,6 +49,7 @@ All providers implement the `BaseEmailProvider` abstract interface:
 - `send_message()`, `modify_message()`, `trash_message()`, `get_attachment()`
 - `sync_messages(history_id)` — incremental sync. It returns `SyncResult` with a `messages` list. It takes `catch_up`, the watermark after a pause, and `delta_shadow`.
 - `import_batches(since, until, size)` — the import in lists, newest first across every folder.
+- `estimate_window(since, until)` — the count of the mail of an import window, for `GET /email/accounts/{id}/import/estimate`. It reads no database row. Gmail and IMAP set `ESTIMATE_EXACT = False`.
 - `get_inline_images(...)` — the parts of one message with a Content-ID, for the `cid:` pictures of the reading pane. It answers `InlineRead`, and IMAP gives none.
 
 ## Key Contracts
@@ -60,11 +62,14 @@ All providers implement the `BaseEmailProvider` abstract interface:
 3. **history_id format is provider-specific:**
    - Gmail: the historyId as ASCII digits, or `{"held_cycles": <n>, "history_id": <id>, "v": 1}` while a failed fetch holds it. Other text is no cursor.
    - Outlook: NULL, or the JSON cursor of the delta shadow. The sweep never reads it.
-   - IMAP: `"{last_uid}:{uidvalidity}"`. A UIDVALIDITY change forces a full resync.
+   - IMAP: `"{last_uid}:{uidvalidity}"`. A UIDVALIDITY change reads the newest mails and the mail since the catch-up point.
 4. **Credentials** are AES-256-GCM encrypted JSONB in `email_accounts.credentials_encrypted`, decrypted at sync time through `acb_llm.key_store`.
    - The blob holds the member's tokens only. The OAuth app credentials come from settings through `oauth_app`, and `build_provider` passes them in.
    - Do not add a fallback to the blob, because that keeps a revoked secret alive. The Microsoft authority for mail is always `common`. Fence: `test_email_connect_backend.py`.
 5. **received_at** must be a timezone-aware datetime. Never leave it `None`, because it is the main sort key of the message list.
+   - Task 5248: `outlook.partial_item_reason` marks a Graph item as `EmailMessage.update_only`. That is an item with no `receivedDateTime` and no `internetMessageId`, or an id with `/` or `+`. `persist.upsert_message` inserts no such item, and it writes only `known_state` on a stored row. Do not convert an id from `/+` to `-_`. Fence: `test_email_outlook_stub_rows.py` (R8).
+   - DIG-1 (task 5252): `persist.refusal_class` is the one rule of an empty shell, for every provider. `upsert_message` refuses such a message after the `update_only` branch and before the reclaim. It returns False and writes no row. A recipient or an attachment keeps a message, and the label learner gets no refused message. Do not add a provider or an id form to the rule. Fence: `test_email_persist_refuse.py` (R8).
+   - Task 5528: `scheduler._write_messages` writes a batch in ONE savepoint, never one for each mail. `persist.strip_nul` removes NUL and each lone surrogate before the bind, through `acb_common.pg_text.storable`. Only a batch that Postgres refuses runs again with a savepoint for each mail (`_upsert_isolated`). Fence: `test_email_batch_write.py` (R8).
 6. **The bearer goes on each request.** Gmail and Outlook pass `auth=RefreshingBearer(self)` and set no `Authorization` header.
    - On a 401 it refreshes once under `_refresh_lock` and sends the request once more. A second 401 goes back to the caller.
    - When the token endpoint refuses a refresh (`_refresh_refused`), that token gets no second refresh. Fence: `test_email_provider_401_retry.py`.
@@ -118,6 +123,18 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - ⚠️ Only the capture does this. The mail list, the conversation view and the CRM timeline still show the display name alone.
    - A body charset that Python does not know reads as UTF-8 with each bad byte replaced (`imap._decode_body`), so the sync stores that mail. Fence: `test_email_imap_body_charset.py`.
 
+21. **The IMAP import by date** (task 5225, `email_app_master_plan.md` §10.4.18). `IMAPProvider.import_batches` plans INBOX and Sent with `UID SEARCH SINCE`, orders them by `INTERNALDATE`, and reads newest first.
+   - A UID order is not a date order. Do not read the newest N UIDs as an import.
+   - Each UID search says `UID <set>`. A bare set names sequence numbers.
+   - A change of UIDVALIDITY plans the rest again by date. A read uses `BODY.PEEK[]`.
+   - The sweep cursor never passes a mail that the sweep did not read.
+   - `list_messages` pages down to the ceiling. Its token holds the UIDVALIDITY and the lowest UID.
+   - A Sent mail has the id `<mailbox>:<uid>`. The sweep reads INBOX only, because its cursor covers one folder.
+   - Do not import IMAP Drafts. The send and the edit of an IMAP draft row can lose data (§10.4.18).
+   - Fences: `test_email_imap_import.py`, `test_email_imap_import_r8.py` (R8).
+22. **The IMAP reply headers.** `imap._reply_header_id` gives the value of `In-Reply-To` and `References`, for a send and for a draft.
+   - A UID is a provider id and never a Message-ID, so it never goes into a header. Fence: `test_email_imap_reply_headers.py`.
+
 ## Inbound SMTP Server
 
 `inbound.py` runs an aiosmtpd SMTP server that accepts inbound emails and
@@ -135,6 +152,9 @@ persists them directly to `email_messages`. The gateway lifespan starts and stop
 - ⚠️ **No session across an external call.** Read in one block, call the provider or the model with no session open, then write in a second block.
 - ⚠️ **The error path keeps refreshed credentials.** Microsoft can rotate a refresh token on use. Fence: `test_email_provider_401_retry.py`.
 - ⚠️ **The import floor binds every sync, and the ceiling binds every path.** `import_window.py` is the one owner of the ceiling (180 days), the range and the floor. Do not write a second date rule. Fence: `test_email_import_floor.py`.
+  - **The window of a mailbox (WS-17 HIST-1).** `window_policy.window_max_days(row)` is the one source of `max_days` for `sync_floor`. It gives 180 days while `EMAIL_SYNC_WINDOW_CHOICE` is off, while `html_tier.hot_only()` is false, or for a row with `window_chosen_at` NULL. Else it gives the chosen window, at most `MAX_WINDOW_DAYS` (730).
+  - The scheduler passes it to `sync_floor` and sets `provider.window_max_days`, which the IMAP import reads. Never pass a literal `max_days`. Fence: `test_email_import_floor.py` (section 10 and the R8 section 11).
+  - **The history run (WS-17 HIST-2).** A cycle in the phase `history` reads one share below `import_reached_at` with `history=True`, then sweeps new mail. Each statement of the run holds `WHERE import_phase = 'history'`, so Stop wins. ⚠️ The recurring sweep takes `import_window.sweep_floor`, never a floor below `history_before`. The run never writes `initial_sync_done` or the phase `limit`. Fences: `test_email_history_extend.py`, `test_email_history_extend_r8.py` (R8).
 - ⚠️ **The import runs in batches.** `_write_messages` is the one write of phase (c). A failure never stops new mail: the recurring sweep runs after each import. Fence: `test_email_import_batches.py`.
 - ⚠️ **A sweep folder that stops short keeps the watermark.** Only a cycle of the loop (`from_loop=True`) counts a miss. After `CATCH_UP_MAX_MISSES` misses the watermark moves on.
 - ⚠️ `_skips_folder` in `providers/outlook.py` is the one rule for a 403 or a 404 on a folder. An Outlook import pages by time, never by `$skip`.

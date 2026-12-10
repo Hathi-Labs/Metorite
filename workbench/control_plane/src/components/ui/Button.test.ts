@@ -20,9 +20,31 @@
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import Button, { pressedFor } from "./Button";
+
+// A Next <Link> draws a marked <a>, so a test sees which of the two links the Button drew.
+vi.mock("next/link", () => ({
+  default: ({ children, ...props }: Record<string, unknown>) =>
+    createElement("a", { ...props, "data-next-link": "" }, children as never),
+}));
+
+describe("a Button with download is a plain link (ONE-6)", () => {
+  const html = (props: Record<string, unknown>) => renderToStaticMarkup(createElement(Button, props as never, "Get"));
+
+  it("draws a plain <a download> that no router prefetches", () => {
+    const out = html({ href: "/api/agent-kit/studio-app.zip", download: "kit.zip", variant: "ghost" });
+    expect(out).toMatch(/^<a\b/);
+    expect(out).toContain('download="kit.zip"');
+    expect(out).toContain('href="/api/agent-kit/studio-app.zip"');
+    expect(out).not.toContain("data-next-link");
+  });
+
+  it("keeps a Next link for a link with no download", () => {
+    expect(html({ href: "/calendar" })).toContain("data-next-link");
+  });
+});
 
 describe("a Button with href is a link (MD-1b visual review)", () => {
   // A link act must stay a real link (`<a href>`), and it must wear the
@@ -92,5 +114,22 @@ describe("when a Button says it is pressed", () => {
     expect(
       pressedFor({ selected: true, role: "radio", ariaPressed: "mixed" }),
     ).toBe("mixed");
+  });
+});
+
+describe("a Button marks its variant in the DOM (task 5593, UX lint U7)", () => {
+  // The UX lint counts the primary buttons of a view by `data-variant`, so the
+  // mark must be on each of the three things a Button can draw.
+  const html = (props: Record<string, unknown>) => renderToStaticMarkup(createElement(Button, props as never, "Go"));
+
+  it("marks a button, a link and a download link", () => {
+    expect(html({})).toContain('data-variant="primary"');
+    expect(html({ variant: "secondary" })).toContain('data-variant="secondary"');
+    expect(html({ href: "/calendar", variant: "ghost" })).toContain('data-variant="ghost"');
+    expect(html({ href: "/a.zip", download: "a.zip" })).toContain('data-variant="primary"');
+  });
+
+  it("keeps the variant mark when a caller passes its own data-variant", () => {
+    expect(html({ variant: "text", "data-variant": "primary" })).toContain('data-variant="text"');
   });
 });

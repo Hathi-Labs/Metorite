@@ -132,8 +132,10 @@ class _Redis:
                     entries.extend(tail)
                     after = list(tail)
                 else:
-                    tid = key.split(":", 2)[2]
-                    self.store.pop(f"cc:active:{tid}", None)
+                    # ``cc:<org>:stream:<thread>`` (MT-1e slice 2b-2b): the
+                    # run of that org ends.
+                    _cc, org, _ns, tid = key.split(":", 3)
+                    self.store.pop(f"cc:{org}:active:{tid}", None)
             if count:
                 after = after[:count]
             if after:
@@ -148,7 +150,7 @@ def redis(monkeypatch):
     async def _client():
         return r
 
-    async def _live(_tid):
+    async def _live(_tid, *, organization_id):
         return "live"
 
     monkeypatch.setattr(stream_relay, "_get_client", _client)
@@ -156,10 +158,11 @@ def redis(monkeypatch):
     return r
 
 
-def _seed(r: _Redis, tid: str, events: list[tuple[int, dict]], *,
+def _seed(r: _Redis, org: str, tid: str, events: list[tuple[int, dict]], *,
           live: bool = False, tail: list[tuple[int, dict]] | None = None) -> None:
-    """Entries at ``_START + offset`` ms. *live* sets the active flag."""
-    key = f"cc:stream:{tid}"
+    """Entries at ``_START + offset`` ms, in the stream of *org* (MT-1e slice
+    2b-2b: ``cc:<org>:stream:<thread>``). *live* sets the active flag."""
+    key = f"cc:{org}:stream:{tid}"
     seq: dict[int, int] = {}
     for off, evt in events:
         ms = _START + off
@@ -170,13 +173,13 @@ def _seed(r: _Redis, tid: str, events: list[tuple[int, dict]], *,
         r.live_tail[key] = [(f"{_START + off}-9", {"event": json.dumps(evt)})
                             for off, evt in tail]
     if live:
-        r.store[f"cc:active:{tid}"] = "1"
+        r.store[f"cc:{org}:active:{tid}"] = "1"
 
 
-def _frames(r: _Redis, tid: str) -> str:
+def _frames(r: _Redis, org: str, tid: str) -> str:
     """The golden bytes: one ``data:`` frame for each entry, with its id."""
     out = []
-    for eid, fields in r.streams.get(f"cc:stream:{tid}", []):
+    for eid, fields in r.streams.get(f"cc:{org}:stream:{tid}", []):
         evt = json.loads(fields["event"])
         evt["_stream_id"] = eid
         out.append(f"data: {json.dumps(evt)}\n\n")
@@ -282,21 +285,21 @@ def _get(tid: str, email: str, org: str) -> tuple[int, str]:
 
 def test_a_solo_reader_replays_the_same_bytes_of_an_ended_run(db, redis):
     tid = _room(db, visibility="private")
-    _seed(redis, tid, _ENDED)
+    _seed(redis, db.org_a, tid, _ENDED)
     status, body = _get(tid, _ALICE, db.org_a)
     assert status == 200
-    assert body == _frames(redis, tid) + _end(tid)
+    assert body == _frames(redis, db.org_a, tid) + _end(tid)
     assert "withheld" not in body
     assert redis.xrange_calls == 0  # a solo reconnect reads no stream head
 
 
 def test_a_solo_reader_replays_the_same_bytes_of_a_live_run(db, redis):
     tid = _room(db, visibility="private")
-    _seed(redis, tid, _RUN, live=True, tail=_TAIL)
+    _seed(redis, db.org_a, tid, _RUN, live=True, tail=_TAIL)
     status, body = _get(tid, _ALICE, db.org_a)
     assert status == 200
     # The replay, then the live tail, and no extra end: the tail holds it.
-    assert body == _frames(redis, tid)
+    assert body == _frames(redis, db.org_a, tid)
     assert redis.xrange_calls == 0
     assert body.count("live tail") == 1 and body.endswith(
         f"data: {json.dumps({'type': 'RUN_FINISHED', 'runId': 'run-1', '_stream_id': f'{_START + 21_000}-9'})}\n\n")
@@ -305,8 +308,8 @@ def test_a_solo_reader_replays_the_same_bytes_of_a_live_run(db, redis):
 def test_a_solo_chat_with_no_participant_row_still_replays(db, redis):
     """A legacy chat: the creator owns it through the fallback."""
     tid = _room(db, visibility="private", rows=())
-    _seed(redis, tid, _ENDED)
-    assert _get(tid, _ALICE, db.org_a) == (200, _frames(redis, tid) + _end(tid))
+    _seed(redis, db.org_a, tid, _ENDED)
+    assert _get(tid, _ALICE, db.org_a) == (200, _frames(redis, db.org_a, tid) + _end(tid))
     assert redis.xrange_calls == 0
 
 
@@ -316,8 +319,8 @@ def test_a_solo_chat_with_no_participant_row_still_replays(db, redis):
 
 def test_the_owner_and_an_early_member_replay_the_whole_run(db, redis):
     tid = _room(db, rows=((_ALICE, "owner", None), (_BOB, "member", -60_000)))
-    _seed(redis, tid, _ENDED)
-    whole = _frames(redis, tid) + _end(tid)
+    _seed(redis, db.org_a, tid, _ENDED)
+    whole = _frames(redis, db.org_a, tid) + _end(tid)
     assert _get(tid, _ALICE, db.org_a) == (200, whole)
     assert _get(tid, _BOB, db.org_a) == (200, whole)
 
@@ -326,9 +329,9 @@ def test_the_owner_and_an_early_member_replay_the_whole_run(db, redis):
 def test_a_late_joiner_gets_no_event_and_the_normal_end(db, redis, shape):
     tid = _room(db, rows=((_ALICE, "owner", None), (_BOB, "member", 60_000)))
     if shape == "live":
-        _seed(redis, tid, _RUN, live=True, tail=_TAIL)
+        _seed(redis, db.org_a, tid, _RUN, live=True, tail=_TAIL)
     else:
-        _seed(redis, tid, _PARKED if shape == "parked" else _ENDED)
+        _seed(redis, db.org_a, tid, _PARKED if shape == "parked" else _ENDED)
     status, body = _get(tid, _BOB, db.org_a)
     assert status == 200
     assert body == _withheld(tid)
@@ -341,7 +344,7 @@ def test_a_late_joiner_gets_no_event_and_the_normal_end(db, redis, shape):
 def test_a_late_joiner_of_a_since_join_room_gets_none_too(db, redis):
     tid = _room(db, history="since_join",
                 rows=((_ALICE, "owner", None), (_BOB, "viewer", 4000)))
-    _seed(redis, tid, _ENDED)
+    _seed(redis, db.org_a, tid, _ENDED)
     assert _get(tid, _BOB, db.org_a) == (200, _withheld(tid))
 
 
@@ -349,24 +352,24 @@ def test_a_late_joiner_of_a_since_join_room_gets_none_too(db, redis):
                                                  (3000, False)])
 def test_the_margin_is_2s_after_the_start(db, redis, offset, replays):
     tid = _room(db, rows=((_ALICE, "owner", None), (_BOB, "member", offset)))
-    _seed(redis, tid, _ENDED)
+    _seed(redis, db.org_a, tid, _ENDED)
     body = _get(tid, _BOB, db.org_a)[1]
-    assert body == (_frames(redis, tid) + _end(tid) if replays else _withheld(tid))
+    assert body == (_frames(redis, db.org_a, tid) + _end(tid) if replays else _withheld(tid))
 
 
 def test_a_passer_by_of_an_org_visible_room_gets_none(db, redis):
     tid = _room(db, visibility="org")
-    _seed(redis, tid, _ENDED)
+    _seed(redis, db.org_a, tid, _ENDED)
     status, body = _get(tid, _DAN, db.org_a)
     assert status == 200  # Dan may read the room, so no 403
     assert body == _withheld(tid)
     # The owner of the same room still replays it.
-    assert _get(tid, _ALICE, db.org_a)[1] == _frames(redis, tid) + _end(tid)
+    assert _get(tid, _ALICE, db.org_a)[1] == _frames(redis, db.org_a, tid) + _end(tid)
 
 
 def test_org_b_never_reads_org_a_stream(db, redis):
     tid = _room(db, rows=((_ALICE, "owner", None), (_CAROL, "member", -60_000)))
-    _seed(redis, tid, _ENDED)
+    _seed(redis, db.org_a, tid, _ENDED)
     status, body = _get(tid, _CAROL, db.org_b)
     assert status == 403
     assert "secret part one" not in body
@@ -374,8 +377,8 @@ def test_org_b_never_reads_org_a_stream(db, redis):
 
 def test_a_null_join_reads_as_from_the_start(db, redis):
     tid = _room(db, rows=((_ALICE, "owner", None), (_BOB, "member", None)))
-    _seed(redis, tid, _ENDED)
-    assert _get(tid, _BOB, db.org_a) == (200, _frames(redis, tid) + _end(tid))
+    _seed(redis, db.org_a, tid, _ENDED)
+    assert _get(tid, _BOB, db.org_a) == (200, _frames(redis, db.org_a, tid) + _end(tid))
 
 
 # ---------------------------------------------------------------------------
@@ -397,11 +400,11 @@ def test_a_continuation_gives_a_joiner_after_part_one_no_event(db, redis):
     The start of the run is part one's start, so he gets none of it."""
     tid = _room(db, rows=((_ALICE, "owner", None), (_BOB, "member", 1_800_000),
                           (_DAN, "member", -1000)))
-    _seed(redis, tid, _TWO_PARTS)
+    _seed(redis, db.org_a, tid, _TWO_PARTS)
     assert _get(tid, _BOB, db.org_a) == (200, _withheld(tid))
     # Dan was there before part one, so he reads both parts.
     body = _get(tid, _DAN, db.org_a)[1]
-    assert body == _frames(redis, tid) + _end(tid)
+    assert body == _frames(redis, db.org_a, tid) + _end(tid)
     assert "secret part one" in body and "part two" in body
 
 
@@ -413,7 +416,7 @@ def test_a_trimmed_head_is_the_known_residual(db, redis):
     test pins the behaviour, so a change to it is a choice."""
     tid = _room(db, rows=((_ALICE, "owner", None), (_BOB, "member", 30_000)))
     # The true start was at _START. A trim took everything before +60 s.
-    _seed(redis, tid, [(60_000, {"type": "TEXT_MESSAGE_CONTENT", "delta": "late"}),
+    _seed(redis, db.org_a, tid, [(60_000, {"type": "TEXT_MESSAGE_CONTENT", "delta": "late"}),
                        (61_000, {"type": "RUN_FINISHED", "runId": "run-1"})])
     body = _get(tid, _BOB, db.org_a)[1]
     assert "late" in body

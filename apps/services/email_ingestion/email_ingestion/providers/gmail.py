@@ -36,6 +36,7 @@ from acb_common.invite import SIZE_MAX as INVITE_SIZE_MAX
 
 from ..addresses import NO_SENDER, parse_address_list, parse_sender
 from ..persist import MAX_BODY_HTML_BYTES, MAX_BODY_TEXT_BYTES
+from ..sender_auth import first_header
 from .app_credentials import OAuthApp, token_fields
 from .base import (
     Attachment,
@@ -46,6 +47,7 @@ from .base import (
     EstimateCallback,
     InlineImage,
     InlineRead,
+    MailInvite,
     ProviderMailTooLarge,
     ProviderRateLimited,
     ProviderSignInThrottled,
@@ -198,6 +200,8 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
                 mime_type=p.get("mimeType", "application/octet-stream"),
                 size_bytes=int(body.get("size", 0) or 0),
                 provider_attachment_id=att_id,
+                # Task 5779: the partId is stable, the attachmentId is not.
+                provider_part_id=p.get("partId") or None,
             ))
     return out
 
@@ -1314,6 +1318,9 @@ class GmailProvider(BaseEmailProvider):
 
     # Gmail can list message ids per label, so labels really can be read back.
     SUPPORTS_LABEL_READBACK = True
+
+    #: ``resultSizeEstimate`` is rough, so the estimate says "about" (EM-S7).
+    ESTIMATE_EXACT = False
 
     def __init__(
         self, credentials: dict[str, Any], *, app: OAuthApp | None = None,
@@ -3201,6 +3208,24 @@ class GmailProvider(BaseEmailProvider):
         return ([(label, None) for label in _SWEEP_FIRST] + users
                 + [(label, None) for label in _SWEEP_LAST])
 
+    async def estimate_window(
+        self, since: datetime, until: datetime | None = None,
+    ) -> int | None:
+        """The ``resultSizeEstimate`` of the import list (WS-17 EM-S7).
+
+        One ``messages.list`` with ``maxResults=1`` and the ``q`` of the
+        import (``_import_query``), so the count covers the mail that
+        :meth:`import_batches` reads. Gmail gives a rough number, so
+        ``ESTIMATE_EXACT`` is False. A failed request raises."""
+        client = await self._get_client()
+        params: dict[str, Any] = {"maxResults": 1, "includeSpamTrash": "true"}
+        query = _import_query(since, until)
+        if query:
+            params["q"] = query
+        resp = await client.get("/users/me/messages", params=params)
+        resp.raise_for_status()
+        return _estimate_of(resp.json())
+
     async def import_batches(
         self,
         since: datetime | None,
@@ -3349,7 +3374,13 @@ class GmailProvider(BaseEmailProvider):
         return base64.urlsafe_b64decode(data["data"])
 
     async def get_calendar_text(self, provider_message_id: str) -> str | None:
-        """The text of the calendar part of one mail (CE-16b). Two reads at
+        """The text of the calendar part of one mail, or None (CE-16b)."""
+        found = await self.get_calendar_invite(provider_message_id)
+        return None if found is None else found.text
+
+    async def get_calendar_invite(self, provider_message_id: str) -> MailInvite | None:
+        """The calendar part of one mail (CE-16b), with its sender check
+        (CE-16i): the first ``Authentication-Results`` header. Two reads at
         most. None means that there is no invite to read: no such mail, no
         calendar part, a part over the size bound of the parser, or data that
         does not decode. Each other failure raises, so the caller tries again.
@@ -3361,9 +3392,13 @@ class GmailProvider(BaseEmailProvider):
         try:
             resp = await client.get(url, params={"format": "full"})
             resp.raise_for_status()
-            part = _gmail_calendar_part((resp.json() or {}).get("payload") or {})
+            payload = (resp.json() or {}).get("payload") or {}
+            part = _gmail_calendar_part(payload)
             if part is None:
                 return None
+            results = first_header([
+                str(h.get("value") or "") for h in payload.get("headers") or []
+                if str(h.get("name") or "").lower() == "authentication-results"])
             body = part.get("body") or {}
             data = body.get("data")
             if not data:
@@ -3380,9 +3415,11 @@ class GmailProvider(BaseEmailProvider):
         if len(data) > INVITE_SIZE_MAX * 4 // 3 + 4:
             return None
         try:
-            return _decode_gmail_part(part, data)
+            # CE-16i item 2: the decode runs off the loop of the sync.
+            found = await asyncio.to_thread(_decode_gmail_part, part, data)
         except ValueError:  # data that is not base64
             return None
+        return MailInvite(found, results)
 
     async def get_inline_images(
         self, provider_message_id: str, *, max_count: int, max_bytes: int,

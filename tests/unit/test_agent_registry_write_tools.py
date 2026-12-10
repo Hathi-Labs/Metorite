@@ -220,8 +220,9 @@ def test_the_two_rows_are_covered_by_the_two_tools() -> None:
     assert cp.COVERED["PATCH /api/agent/{}"] == "agent_registry_rename"
     for row in ("PUT /api/agent/{}/skills", "PATCH /api/agent/{}"):
         assert row not in cp.DEBT and row not in cp.EXEMPT
-    # PAR-10b-2a (task 4834) took the ceiling on from 9 to 6.
-    assert cp.DEBT_CEILING["agents"] == 6
+    # PAR-10b-2a (task 4834) took the ceiling on from 9 to 6, MCAP-4 (task 4491)
+    # from 6 to 5, and PAR-10b-2b (task 4835) from 5 to 1.
+    assert cp.DEBT_CEILING["agents"] == 1
     assert 4018 in cp.WAVES["P-6"][2]
 
 
@@ -1155,6 +1156,9 @@ def test_the_pack_rules_name_the_two_writes_and_nothing_more() -> None:
     for name in WRITES:
         assert name in rules
     assert "have no tool yet" not in rules
-    assert re.search(r"To review a commit, tell the member to use the", rules)
+    # PAR-10b-2b (task 4835): the chat may reject, but the approve and the diff
+    # stay on the page (chat_parity.md section 7, items 20 and 22).
+    assert re.search(r"To approve a commit or to read its diff, tell the member to use\s+the",
+                     rules)
     text = sf.SKILL_FAMILIES["agent-registry"]["description"]
-    assert "No tool reviews a commit" in text
+    assert "No tool approves a commit or reads a diff" in text

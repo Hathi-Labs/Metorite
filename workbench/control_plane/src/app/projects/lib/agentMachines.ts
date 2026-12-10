@@ -44,6 +44,45 @@ export interface MachineLimit {
   sign_in?: LimitSignIn[];
 }
 
+/** FLEET-9: the word of the test call of a switch. */
+export type SwitchTest = "passed" | "failed" | "not_run";
+
+/**
+ * FLEET-9b (task 5157, §3.14 rule F7): the newest account switch of a machine.
+ * The server masks `from` and `to`. The page shows them as they come.
+ */
+export interface LastSwitch {
+  at: string | null;
+  from: string | null;
+  to: string;
+  /** `null`: a word that this page does not know. */
+  test: SwitchTest | null;
+  state: "passed" | "failed" | null;
+}
+
+/** FLEET-8: the providers of an account. */
+export type AccountProvider = "claude" | "codex" | "gemini";
+
+/** FLEET-8: the closed words of a use that the box could not read. */
+export type AccountUsageError = "signed_out" | "token_expired" | "renewing" | "unreachable" | "unavailable";
+
+/**
+ * FLEET-8 (task 5089, §3.14 rule F4): one account of a machine. `id` is the
+ * 12-hex hub id, the one key across machines. No address and no token.
+ * A figure that the box does not know is `null`.
+ */
+export interface MachineAccount {
+  id: string;
+  provider: AccountProvider;
+  plan: string | null;
+  live: boolean;
+  session_pct: number | null;
+  session_resets_at: string | null;
+  weekly_pct: number | null;
+  weekly_resets_at: string | null;
+  usage_error: AccountUsageError | null;
+}
+
 /**
  * One row of the read. The MCAP-1 fields and the MCAP-4 fields are optional:
  * an old server sends none of them.
@@ -79,6 +118,11 @@ export interface AgentMachine {
   room_limit?: RoomLimit | null;
   // LIMIT-1b. Absent: the flag is off. `null`: none to show. An empty list: no limit.
   limits?: MachineLimit[] | null;
+  // FLEET-9. Absent or `null`: no switch to show.
+  last_switch?: LastSwitch | null;
+  // FLEET-8. `null`: the box sent no list, or the list is older than 30 minutes. An empty list: no login.
+  accounts?: MachineAccount[] | null;
+  accounts_at?: string | null;
 }
 
 export interface AgentMachines {
@@ -118,6 +162,69 @@ function parseLimits(raw: unknown): MachineLimit[] | null {
       account_masked: str(r.account_masked),
       lanes: Array.isArray(r.lanes) ? r.lanes.filter((lane): lane is string => typeof lane === "string" && lane !== "") : [],
       ...(kind === "signed_out" ? { sign_in: parseSignIn(r.sign_in) } : {}),
+    });
+  }
+  return out;
+}
+
+const SWITCH_TESTS: readonly string[] = ["passed", "failed", "not_run"];
+
+/** FLEET-9. The switch record of one row. A record with no `to` reads `null`. */
+function parseLastSwitch(raw: unknown): LastSwitch | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const to = str(r.to);
+  if (to === null) return null;
+  const at = str(r.at);
+  const test = str(r.test);
+  return {
+    at: at !== null && !Number.isNaN(Date.parse(at)) ? at : null,
+    from: str(r.from),
+    to,
+    test: test !== null && SWITCH_TESTS.includes(test) ? (test as SwitchTest) : null,
+    state: r.state === "passed" || r.state === "failed" ? r.state : null,
+  };
+}
+
+const ACCOUNT_PROVIDERS: readonly string[] = ["claude", "codex", "gemini"];
+const USAGE_ERRORS: readonly string[] = ["signed_out", "token_expired", "renewing", "unreachable", "unavailable"];
+const HUB_ID = /^[0-9a-f]{12}$/;
+
+const validTime = (v: unknown): string | null => {
+  const t = str(v);
+  return t !== null && !Number.isNaN(Date.parse(t)) ? t : null;
+};
+/** A use percent: a number from 0 to 100, else `null`. */
+const usePct = (v: unknown): number | null => {
+  const n = num(v);
+  return n !== null && n >= 0 && n <= 100 ? n : null;
+};
+
+/**
+ * FLEET-8. The accounts of one row. No list reads `null`. An item with no
+ * 12-hex id or with an unknown provider is dropped, and an id counts once.
+ */
+function parseAccounts(raw: unknown): MachineAccount[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: MachineAccount[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const r = item as Record<string, unknown>;
+    const id = str(r.id);
+    const provider = str(r.provider);
+    if (id === null || !HUB_ID.test(id) || provider === null || !ACCOUNT_PROVIDERS.includes(provider)) continue;
+    if (out.some((a) => a.id === id)) continue;
+    const error = str(r.usage_error);
+    out.push({
+      id,
+      provider: provider as AccountProvider,
+      plan: str(r.plan),
+      live: r.live === true,
+      session_pct: usePct(r.session_pct),
+      session_resets_at: validTime(r.session_resets_at),
+      weekly_pct: usePct(r.weekly_pct),
+      weekly_resets_at: validTime(r.weekly_resets_at),
+      usage_error: error !== null && USAGE_ERRORS.includes(error) ? (error as AccountUsageError) : null,
     });
   }
   return out;
@@ -168,6 +275,9 @@ function parseMachine(raw: unknown): AgentMachine | null {
     room_limit: limit && ROOM_LIMITS.includes(limit) ? (limit as RoomLimit) : null,
     // The key stays distinct: the reread of the hook starts only when it is there.
     ...("limits" in r ? { limits: parseLimits(r.limits) } : {}),
+    last_switch: parseLastSwitch(r.last_switch),
+    accounts: parseAccounts(r.accounts),
+    accounts_at: validTime(r.accounts_at),
   };
 }
 
@@ -250,6 +360,40 @@ export function sortMachines(machines: readonly AgentMachine[]): AgentMachine[] 
     const label = machineName(a).localeCompare(machineName(b), undefined, { sensitivity: "base" });
     return label !== 0 ? label : a.connection_id.localeCompare(b.connection_id);
   });
+}
+
+/* ── The last switch (FLEET-9b) ──────────────────────────────────────────── */
+
+/** "Last switch at 09:30". Another day names the day too, by `resetClock`. */
+export function switchTimeWords(s: Pick<LastSwitch, "at">, nowMs: number, timeZone?: string): string {
+  const at = resetClock(s.at, nowMs, timeZone);
+  return at === null ? "Last switch, time not reported" : `Last switch at ${at}`;
+}
+
+/** The two account names, as the server masked them. */
+export function switchAccountWords(s: Pick<LastSwitch, "from" | "to">): string {
+  return `From ${s.from ?? "an account not reported"} to ${s.to}`;
+}
+
+/** The words of the test call. */
+export function switchTestWords(test: SwitchTest | null): string {
+  if (test === "passed") return "Test call passed";
+  if (test === "failed") return "Test call failed";
+  if (test === "not_run") return "Test call not run";
+  return "Test result unknown";
+}
+
+/**
+ * The badge of the switch. A failed switch can hold a passed test call, so the
+ * state decides the words. The success tone needs both to pass.
+ */
+export function switchStateBadge(s: Pick<LastSwitch, "state" | "test">): {
+  text: string;
+  tone: "success" | "destructive" | "neutral";
+} {
+  if (s.state === "failed") return { text: "Switch failed", tone: "destructive" };
+  if (s.state === "passed") return { text: "Switch passed", tone: s.test === "passed" ? "success" : "neutral" };
+  return { text: "Switch state unknown", tone: "neutral" };
 }
 
 /* ── The Claude limit (LIMIT-1c) ─────────────────────────────────────────── */
@@ -348,4 +492,91 @@ export function toneAccent(tone: MachineTone): StatusAccent | null {
   if (tone === "critical") return accentForHue("red");
   if (tone === "warning") return accentForHue("amber");
   return null;
+}
+
+/* ── MCAP-2 (task 4398): the hover card of the host chip ─────────────────── */
+
+/**
+ * MCAP-2. The machine record of one session: the record of the same member
+ * with the same label, by THE match (`sessionsOfMachine`, B6). `null` when no
+ * record matches, as for "Machine not named".
+ */
+export function machineOfSession(
+  machines: readonly AgentMachine[] | null | undefined,
+  session: Pick<LensSession, "person" | "host">,
+): AgentMachine | null {
+  return machines?.find((m) => sessionsOfMachine([session], m).length > 0) ?? null;
+}
+
+/** MCAP-2. The words of the limit that binds "room for N". Offline and "not reported" add none. */
+const ROOM_LIMIT_WORDS: Partial<Record<RoomLimit, string>> = {
+  ram: "limited by RAM",
+  cpu: "limited by CPU",
+  disk: "limited by disk",
+  quota: "limited by quota",
+};
+
+/** MCAP-2. "Room for 2 more agents (limited by RAM)", or "Not reported". The server decides N and the limit (MCAP-4). */
+export function roomRowWords(m: Pick<AgentMachine, "room_for" | "room_limit">): string {
+  if (m.room_for === null || m.room_for === undefined) return MACHINE_NOT_REPORTED;
+  const base = `Room for ${m.room_for} more ${m.room_for === 1 ? "agent" : "agents"}`;
+  const limit = m.room_limit ? ROOM_LIMIT_WORDS[m.room_limit] : undefined;
+  return limit ? `${base} (${limit})` : base;
+}
+
+const pct = (v: number): string => `${Math.round(v)}%`;
+const gb = (mb: number): string => `${(mb / 1024).toFixed(1)} GB`;
+
+/** MCAP-2. "34%, peak 71% in 15 min". */
+function cpuWords(m: AgentMachine): string {
+  const now = m.cpu_pct;
+  if (now === null || now === undefined) return MACHINE_NOT_REPORTED;
+  const peak = m.cpu_pct_peak_15m;
+  return peak === null || peak === undefined ? pct(now) : `${pct(now)}, peak ${pct(peak)} in 15 min`;
+}
+
+/** MCAP-2. "9.8 GB of 16.0 GB (61%)". */
+function ramWords(m: AgentMachine): string {
+  const used = ramUsedPct(m);
+  const total = m.mem_total_mb;
+  if (used === null || total === null || total === undefined || m.mem_free_mb === null) return MACHINE_NOT_REPORTED;
+  return `${gb(total - m.mem_free_mb)} of ${gb(total)} (${pct(used)})`;
+}
+
+/** MCAP-2. The quota row: the words of the panel's quota chip, else "Not reported". */
+function quotaWords(state: QuotaState | null): string {
+  return state === null || state === "unknown" ? MACHINE_NOT_REPORTED : quotaChip(state).text;
+}
+
+/** MCAP-2. "1 min ago", or "Offline since 12 min". */
+export function lastReportWords(m: Pick<AgentMachine, "reported_at" | "offline">, nowMs: number): string {
+  const age = reportAgeS(m, nowMs);
+  if (m.offline) return age === null ? "Offline" : `Offline since ${ageWords(age)}`;
+  return age === null ? MACHINE_NOT_REPORTED : `${ageWords(age)} ago`;
+}
+
+/** MCAP-2. One row of the hover card and of the dock's Health line. */
+export interface MachineRow {
+  term: string;
+  value: string;
+}
+
+/** MCAP-2. The terms of the rows, in order. */
+export const MACHINE_ROW_TERMS = ["CPU", "RAM", "Disk busy", "Quota", "Agents", "Last report", "Room"] as const;
+
+/**
+ * MCAP-2 (§3.12.19 MCAP-2 rule 2). The rows of the hover card, in order. A
+ * field that the machine does not send reads "Not reported", never zero.
+ */
+export function machineRows(m: AgentMachine, nowMs: number): MachineRow[] {
+  const disk = m.disk_busy_pct;
+  return [
+    { term: "CPU", value: cpuWords(m) },
+    { term: "RAM", value: ramWords(m) },
+    { term: "Disk busy", value: disk === null || disk === undefined ? MACHINE_NOT_REPORTED : pct(disk) },
+    { term: "Quota", value: quotaWords(m.quota_state) },
+    { term: "Agents", value: m.sessions === null || m.sessions < 0 ? MACHINE_NOT_REPORTED : String(m.sessions) },
+    { term: "Last report", value: lastReportWords(m, nowMs) },
+    { term: "Room", value: roomRowWords(m) },
+  ];
 }

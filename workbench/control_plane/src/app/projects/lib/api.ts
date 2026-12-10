@@ -3635,6 +3635,19 @@ export const agentRunsApi = {
     ),
 
   /**
+   * Task 5284 ("Send to me"). The session member takes an open question that
+   * names nobody. The request has no body: the server reads the person from
+   * the session. 201 on the first send, 200 on a repeat. 409 when the
+   * question is not open or names a person now, 403 for a person outside the
+   * circle with no role owner, admin or manager, and 404 while the flag is off.
+   */
+  takeQuestion: (runId: string, questionId: string) =>
+    call<{ run: AgentRun; activity: AgentActivity; created: boolean }>(
+      `agent-runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/take`,
+      { method: "POST" },
+    ),
+
+  /**
    * SW-43. The run's member takes back an answer that no agent has read.
    * 404 while the gateway flag is off, 403 for any other caller, 409 when the
    * agent already has the answer. A retry with the same key writes once.
@@ -3829,6 +3842,20 @@ export const attentionApi = {
  * and later the My Day card and the Approvals tab. The words are in
  * `agentQuestions.ts`.
  */
+/**
+ * The routes of "Who answers for me" (SW-121). `lib/answerStandIns.ts` reads
+ * the replies. The calls sit here, so the UI action fence holds them.
+ */
+export const answerStandInsApi = {
+  list: () => call<unknown>("answer-stand-ins"),
+  candidates: () =>
+    call<{ rows?: { email?: unknown; display_name?: unknown }[] }>("answer-stand-ins/candidates"),
+  add: (body: Record<string, unknown>) =>
+    call<unknown>("answer-stand-ins", { method: "POST", body: JSON.stringify(body) }),
+  remove: (id: string) =>
+    call<unknown>(`answer-stand-ins/${encodeURIComponent(id)}`, { method: "DELETE" }),
+};
+
 export const questionsApi = {
   /**
    * One page. `null` means the route is OFF: `AGENT_QUESTIONS_ORGS` does not
@@ -3859,7 +3886,15 @@ export interface NotificationRow {
   id: string;
   /** `agent_question`: an outside agent asks on a task (WS-55 EA-12c).
    *  `decision`: one person decides (WS-ALN ALN-2a). */
-  kind: "assigned" | "mention" | "comment" | "nudge" | "agent_question" | "decision";
+  kind:
+    | "assigned"
+    | "mention"
+    | "comment"
+    | "nudge"
+    | "agent_question"
+    | "decision"
+    // SW-18c: an agent's done waits for this member to review it.
+    | "agent_review";
   task_id: string;
   actor: string;
   excerpt?: string | null;

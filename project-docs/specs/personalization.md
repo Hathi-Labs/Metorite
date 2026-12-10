@@ -3876,6 +3876,8 @@ so every CORE rule still binds the answer itself. Plain keeps every rule.
 
 ## 18. Setup health: a nudge in the chat, then a score (ACCEPTED 2026-11-08)
 
+**D257.4 (2026-12-05).** A company-model session that the member starts holds up to 8 questions. Outside a session, a model question counts inside the daily budget of this section. Model questions also have a cap of 2 a week (`company_model.md` §4.5). A setup-coach question keeps D-PZ-13 as it is. A coverage gap of the company model becomes a setup item (ONT-5e).
+
 **Status: ACCEPTED 2026-11-08 (D196).** The owner answered Q1 to Q7 on
 task 945 at 15:02 UTC: "Approve all 7 recommended defaults". The owner
 answered Q8 at 15:07 UTC: the nudge state lives in `my_day_prefs`.
@@ -4662,7 +4664,7 @@ date, and no text.
 | Slice | Task | What | Fence (R7) | Gate · tier |
 |---|---|---|---|---|
 | **PZ-54** | 4188 | The kind `concern` in `FACT_KINDS`, the offer card of D-PZ-22 for it, and the rules of §20.1 items 1, 2 and 5 | `test_assistant_profile.py` (extended), `test_assistant_profile_concern_r8.py` (new: member B and an admin route read no concern of member A), `test_profile_concern.py` (new: the tool and the persona) | AGENT-SAFE, dark · HIGH (personal data). **BUILT DARK 2026-11-29, flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** The flip is gate `enforcement-flip` |
-| **PZ-55** | 4189 | "What I watch" in Assistant settings, with Edit and Delete | Vitest of the settings section (extended) | Owner preview (a new section) · STANDARD UI |
+| **PZ-55** | 4189 | "What I watch" in Assistant settings, with Edit and Delete | Vitest of the settings section (extended), `test_assistant_profile.py` (extended), `test_assistant_profile_concern_r8.py` C6 (new: only the member edits the text, member B and org B get a 404, the chat stays refused) | Owner preview (a new section) · STANDARD UI. **BUILT DARK 2026-12-05, flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** It waits on the owner preview |
 | **PZ-56** | 4190 | `valid_to` and the append-only history of §20.2. A migration, number at build time. It builds on PZ-22 | `test_assistant_profile_history_r8.py` (new: a replace writes one history row, forget leaves a tombstone with no text, org B reads no row of org A) | AGENT-SAFE, dark, after PZ-22 · HIGH (migration) |
 | **PZ-57** | 4191 | My Day and the answer read the concerns through one function. A concern moves the order and the lead, and never the set of records | `test_concern_reads_no_access.py` (new: the same member with and without a concern sees the same set of cards, in a different order) | AGENT-SAFE, dark · STANDARD. **BUILT DARK 2026-11-29 (My Day only), flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** PZ-57b builds the lead of an answer |
 | **PZ-57b** | 4288 | The lead of an answer. The member's own chat gets one block "Topics you watch", read through the one reader of PZ-57 | `test_chat_concern_block.py` (new: one test for each reach, flag off byte for byte, the cap, the frame, one reader), `test_memory_isolation_r8.py` (extended: org B and member B2 read no concern of another) | AGENT-SAFE, dark · HIGH (personal data in a prompt). **BUILT DARK 2026-11-29, flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** The flip is gate `enforcement-flip` |
@@ -4694,9 +4696,30 @@ in `user_settings.assistant_profile`, with the kind `concern`.
   (`test_assistant_profile_private.py`). The MCP allowlist holds no route of
   the profile, so an outside agent reads no fact.
 - **The cap (item 5).** A concern counts in the 40 facts.
-- **Left for later.** The Settings list shows a concern with no label of its
-  own until PZ-55 adds "What I watch". PZ-57 decides how a concern reaches
+- **Left for later.** PZ-55 adds "What I watch" (below). PZ-57 decides how a concern reaches
   My Day and an answer.
+
+**As built (PZ-55, 2026-12-05, dark).** No migration and no new flag.
+
+- **The section.** Settings → Assistant settings shows "What I watch" below
+  "What the assistant remembers". The gateway adds `concerns_enabled` to
+  the read only for an org of `ASSISTANT_PROFILE_CONCERNS_ORGS`. With it,
+  each topic has Edit and Delete.
+- **After the flag goes off.** The section still shows when the member has
+  a stored topic. Each topic then has Delete only, and one line says that
+  editing is off, because the gateway refuses the edit. So the member can
+  always see and delete each topic that counts in the cap.
+- **The list of facts holds no concern.** The pane splits the stored list.
+  A concern goes only to "What I watch", so no kind Select draws for it. A
+  concern still counts in the cap of 40.
+- **Edit.** A fact PATCH changes a concern only for the member's own text
+  edit in Settings (`_member_edits_text`). All of these must hold: no
+  `X-Profile-Via`, no agent, sandbox or run agent in the session, the text
+  only, and the flag on. The route then uses `_PATCH_FACT_TEXT_SQL`. Its
+  `UPDATE` holds a guard that the patch has the text only. Every chat PATCH
+  keeps `_NOT_A_CONCERN`, in the route and in the SQL.
+- **Delete.** Delete uses the one fact DELETE. Settings cannot add a topic
+  back, so the pane asks first and offers no undo.
 
 **As built (PZ-57, 2026-11-29, dark).** No migration and no new flag.
 

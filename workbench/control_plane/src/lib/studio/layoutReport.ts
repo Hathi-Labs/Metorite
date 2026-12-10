@@ -170,6 +170,59 @@ export function buildViewportReport(root: LNode, m: Measure, emptyStates: EmptyP
   };
 }
 
+/** The mark of one view in the empty pass (LOOK-4b-3). The app frame sets it only in that pass. */
+export const VIEW_ATTR = "data-probe-view";
+/** The mark of the shared empty box (`components/EmptyState.tsx`). */
+export const EMPTY_ATTR = "data-empty-state";
+
+/** True when any element carries the view mark. A frame with none opened no view. */
+export function hasViewMark(root: LNode): boolean {
+  return [root, ...descendants(root)].some((n) => VIEW_ATTR in n.attrs);
+}
+
+/**
+ * The empty states of a page that the empty pass drew (LOOK-4b-3). Each marked view gives the
+ * first empty box inside it. A view that draws no empty box, such as a form, gives no row. A view
+ * id that the page draws twice gives one row.
+ */
+export function emptyProbes(root: LNode): EmptyProbe[] {
+  const out: EmptyProbe[] = [];
+  const seen = new Set<string>();
+  for (const v of [root, ...descendants(root)]) {
+    const id = v.attrs[VIEW_ATTR];
+    if (id === undefined || seen.has(id)) continue;
+    const box = descendants(v).find((n) => EMPTY_ATTR in n.attrs);
+    if (!box) continue;
+    seen.add(id);
+    out.push({ viewId: id, node: box });
+  }
+  return out;
+}
+
+/** The server caps (`gateway/studio/layout_reports.py`). `layoutSend.test.ts` holds each pair equal. */
+export const MAX_REPORT_BODY_BYTES = 16 * 1024;
+export const MAX_EMPTY_STATES = 40;
+export const MAX_FIRST_TEXT_CHARS = 300;
+
+/**
+ * LOOK-4c-2. The report inside the server caps, as a copy. A viewport with more than
+ * `MAX_EMPTY_STATES` empty states says that it did not probe them. A cut list could pass check 6
+ * on the rows that stayed. The first text is cut by code points, as the server counts them.
+ */
+export function capReport(report: LayoutReport): LayoutReport {
+  const cap = (v: ViewportReport): ViewportReport => {
+    const over = v.empty_states.length > MAX_EMPTY_STATES;
+    const text = v.first_element.text;
+    return {
+      ...v,
+      first_element: { ...v.first_element, text: text === null ? null : Array.from(text).slice(0, MAX_FIRST_TEXT_CHARS).join("") },
+      empty_states_probed: over ? false : v.empty_states_probed,
+      empty_states: over ? [] : v.empty_states,
+    };
+  };
+  return { mobile_390: cap(report.mobile_390), desktop: cap(report.desktop) };
+}
+
 export function buildLayoutReport(mobile: ViewportReport, desktop: ViewportReport): LayoutReport {
   return { mobile_390: mobile, desktop };
 }

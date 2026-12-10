@@ -15,20 +15,43 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
+_KEY_ORG = "0b2a0b2a-0000-4000-8000-00000000b2a1"
+
+
 @pytest.mark.asyncio
 async def test_push_event_refreshes_active_flag_without_resurrecting():
     """P0-2: every push refreshes cc:active TTL — but only when it still
     exists (xx=True), so a cancelled run isn't marked active again."""
     from orchestrator import stream_relay
 
+    # MT-1e slice 2b-2b (task 4923): the XADD, the stream EXPIRE and the
+    # ACTIVE SET go in ONE pipeline of the wrapper, under the run's org.
+    sets: list[tuple[str, dict]] = []
+
+    class _Pipe:
+        def xadd(self, *_a, **_kw):
+            return self
+
+        def expire(self, *_a, **_kw):
+            return self
+
+        def set(self, key, _value, **kw):
+            sets.append((key, kw))
+            return self
+
+        async def execute(self):
+            return ["1-1", True, None]
+
     r = MagicMock()
-    r.xadd = AsyncMock(return_value="1-1")
+    r.pipeline = lambda transaction=False: _Pipe()
     r.expire = AsyncMock()
-    r.set = AsyncMock()
     with patch.object(stream_relay, "_get_client", AsyncMock(return_value=r)):
-        await stream_relay.push_event("t1", {"type": "X"})
-    r.set.assert_awaited_once()
-    _, kwargs = r.set.await_args
+        eid = await stream_relay.push_event("t1", {"type": "X"}, organization_id=_KEY_ORG)
+    assert eid == "1-1"
+    assert len(sets) == 1
+    key, kwargs = sets[0]
+    assert key == f"cc:{_KEY_ORG}:active:t1"
     assert kwargs.get("xx") is True, "active refresh must not resurrect a finished run"
     assert kwargs.get("ex") == stream_relay.STREAM_TTL_SECONDS
 

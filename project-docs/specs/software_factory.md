@@ -26,6 +26,10 @@ SF-12 (task 4321) is BUILT as a pure module (§6.2). AMR-18 (task 4301) is its
 first caller, built and dark. The write half of SF-10 (task 4318) is BUILT
 (§5.3). Apart from the slices below, nothing else in §3 to §8 is built.
 
+**SF-10c (task 4387) is BUILT, dark behind `AGENT_PERSON_REVIEW_ORGS`
+(2026-12-06, not merged).** A member records a review verdict under an open
+run of that member, through the SF-10 route (§5.3). It adds no migration.
+
 **SF-11 (task 4319) is BUILT (2026-11-30, §5.4).** It adds the kit page
 `kit/factory-protocol`, the prompt `factory_protocol`, their fence and the
 conformance scenario `factory`. Both texts sit behind `PLAYBOOK_ORGS`. No live
@@ -43,6 +47,11 @@ derives the stage times at read time and adds no table.
 **SF-10b (task 4386) is BUILT, behind the map flags (§5.3, 2026-11-30).** It
 reads the review records: the rounds of a PR, and the share of PRs that passed
 the first review.
+
+**AMR-16 (task 4299) is BUILT, dark behind `WAIT_SHARE_ORGS` (§5.1a,
+2026-12-09, not merged).** The summary read and the tree read of the map give
+the share of today's run time that waited on an ask to a person. The program
+strip draws one fact. It adds no table and no migration.
 
 The owner took the five decisions of §10 on 2026-11-29 (D237). The plan task
 is 4291. Its comments hold the research notes ("Research notes, 2026-11-29
@@ -1766,7 +1775,7 @@ decided the additions in reply `13a9cd98` under the program-view brief
 | AMR-13 (4296) | Intake and Triage stations before the agents, Watch after Live. A station shows only when its source exists | The intake queue. WS-TOF and SW-72 for Watch |
 | AMR-14 (4297) | Flow per station, in the tooltip and the filtered view only | SF-9 |
 | AMR-15 (4298) | One constraint badge, never below 5 items | AMR-14 |
-| AMR-16 (4299) | The share of cycle time that waits on people, never below 5 tasks | None new |
+| AMR-16 (4299) | The share of run time that waits on people, never below 5 finished tasks. BUILT, dark (§5.1a) | None new. Its own flag, `WAIT_SHARE_ORGS` |
 | AMR-17 (4300) | "Blocked by quota" as its own state | SW-77 (1923) |
 | AMR-18 (4301) | One suggestion chip | SF-12 |
 | AMR-8b (4302) | Line kinds inside a recorded topology frame only | AMR-8 (4209), and the writers SW-118 and SW-59a |
@@ -1774,6 +1783,79 @@ decided the additions in reply `13a9cd98` under the program-view brief
 
 The forecast to a rung demo does not go on the map. It is ORD-7 (task 4304), a
 proposal under WS-ORD.
+
+### 5.1a The wait share (AMR-16, task 4299)
+
+**Status: BUILT, dark behind `WAIT_SHARE_ORGS` (2026-12-09, not merged).** The
+owner approved seven picks on 2026-12-09 (answer `77cafcb2`). This section
+records them.
+
+**The interaction.** A member opens the Agents view of a project. The Flow
+today group of the program strip reads "Wait share 62% of run time
+today". A tap or a click on its help control shows the rule and the counts.
+
+**The rules.**
+
+1. **Person time counts asks only.** It is the time from each ask
+   (`elicitation`) of a run to its answer, `w.wait_s` of
+   `analytics_agents.run_time_joins_sql`. A member wait with no ask does not
+   count.
+2. **The share** is person time / (person time + agent time), over the same
+   runs. Agent time is `RUN_AGENT_SECONDS_SQL`, only where `RUN_MEASURED_SQL`
+   holds. The words say "of run time", never "of cycle time".
+3. **The window** is today, the UTC day (`_TODAY_UTC`). A run counts when
+   `coalesce(ended_at, last_activity_at)` is today. A measured run has an
+   `ended_at`, so that is the day it ended. A run counts when it ended today, and it counts in full.
+4. **The floor.** The figure is absent when fewer than 5 finished tasks have a
+   measured run in the window (`capacity_advice.FLOOR_ITEMS`). A finished task
+   is one that `analytics.cycle_cte_sql` counts as done, with its finish today. A task that was done earlier this week counts on its first finish, as `cycle_cte_sql` counts it, so it does not count again today.
+   The figure is also absent with no measured run, and when the two times add
+   up to 0.
+5. **A People choice hides the fact.** The UI hides it, and the server read
+   does not change with the choice.
+6. **Reach.** ONE statement over the ONE `seen` text of the map
+   (`_SEEN_RUNS_SQL`, `task_visibility_clause`, `_reach_sql`), through
+   `_map_sql`. So a project scope holds, and a member who is not an admin counts
+   only the runs in their reach. The help says so to that member. The read
+   sends `viewer`, as before.
+7. **Rollout.** `WAIT_SHARE_ORGS`, empty by default. Its one reader is
+   `gateway.wait_share_flag.wait_share_allowed`. Off, the key is not in the
+   answer. Before the flag flips, run EXPLAIN ANALYZE of the statement on a
+   reduced copy of production. An index on (organization_id, ended_at) is a
+   later slice if the cost is high.
+
+**The shape.** `wait_share` on `detail=summary` and `detail=tree`, in the
+order of `agent_summary.WAIT_SHARE_KEYS`:
+
+```json
+{"share": 0.3214, "person_s": 900, "agent_s": 1900, "runs": 5,
+ "finished_tasks": 5, "window": "today_utc", "asks_only": true}
+```
+
+`share` runs from 0 to 1, with 4 places. The two times are whole seconds. The
+plain map and `session=` never hold the key, so `MAP_KEYS` does not change. The
+client parses it in `lib/agentMap.ts` (`waitShareOf`). A different `window`, or
+`asks_only` that is not true, parses to null, so the words never claim a rule
+that the server did not use.
+
+**The strip.** `waitShareFact` in `lib/agentProgram.ts` builds the fact, after
+the release fact of Flow today. With no figure the fact is absent, never "—".
+The share rounds to a whole percent. `AgentProgramStrip` draws the rule in an
+`InfoTip`, so a tap and a key reach it. The phone has no People choice, so it
+shows the fact whenever the read sends it.
+
+**Fences.** `tests/unit/test_agent_map_wait_share_r8.py` (R8),
+`lib/agentProgram.test.ts`, `lib/agentMap.test.ts` and
+`components/AgentProgramStrip.test.ts`. These stay green:
+`tests/unit/test_agent_map_r8.py`, `tests/unit/test_capacity_advice_map_r8.py`
+and `tests/unit/test_flag_reload.py`.
+
+**Verify.**
+
+```bash
+uv run pytest -q tests/unit/test_agent_map_wait_share_r8.py tests/unit/test_agent_map_r8.py tests/unit/test_flag_reload.py
+cd workbench/control_plane && npx vitest run src/app/projects/lib/agentProgram.test.ts src/app/projects/lib/agentMap.test.ts src/app/projects/components/AgentProgramStrip.test.ts
+```
 
 ### 5.2 Stage entry times (SF-9, task 4317)
 
@@ -1891,18 +1973,43 @@ round order. A verifier verdict is not a review record, because the map reads a
 **Other tasks.**
 
 - SF-10b (task 4386): the read, below. It gates AMR-19.
-- SF-10c (task 4387): a record from a person. The route refuses a person today.
+- SF-10c (task 4387): a record from a person. The owner chose A on 2026-12-06. Built, dark behind `AGENT_PERSON_REVIEW_ORGS`, not merged. See "A record from a person (SF-10c)" below.
 
-**Fences.** `test_agent_review_record_r8.py` (R8),
-`test_agent_label_fence.py` (`TestTheReviewRecordGrantsNothing`) and
+#### A record from a person (SF-10c, task 4387)
+
+**Status: the owner chose A on 2026-12-06 (answer 3fdf2257). Built, dark behind `AGENT_PERSON_REVIEW_ORGS`, branch `sf10c-spec`, not merged.** Option B (read the review events of GitHub) stays an owner-gated alternative. Nothing builds it.
+
+**The gap.** Before SF-10c, `report_job` refused a person with 422 `JOB_PERSON_REFUSED`. So a person who reviewed a PR could not record the verdict.
+
+**The design.**
+
+1. The route and the body do not change. A member sends the SF-10 body to `POST /projects/agent-runs/{run_id}/jobs` with the web session, not with an agent token.
+2. No new route, table, column or migration. The door tables, the chat manifest and the MCP edge do not change. The edge still sends only agent calls.
+3. Dark. While `AGENT_PERSON_REVIEW_ORGS` or `AGENT_MAP_ORGS` leaves out the org, a person gets the one 404 before any read. The agent arm does not read the new flag.
+4. A person sends only kind `review` with `verdict`, `round` and `pr`. Any other body is 422 `JOB_PERSON_REFUSED`. The body takes no member, connection or org field (422).
+5. The member comes from the session. The run must be a task run of that member. A run of another member, of another org, or no run is the one 404.
+6. A first report needs the run open, holding its task, on a task that the member sees. A run that ended is the one 404.
+7. The row is the SF-10 row. It carries the member, the connection and the stamp of the parent run. `started_by` holds the member. Only SQL tells a person record from an agent's by that column. No API read shows it.
+8. A person record ends at its first report. A person never moves a row. The key of an open job (always the agent's) is 409 `JOB_PERSON_OPEN_JOB`. The key of an ended job answers the row, 200, and changes nothing.
+   A person who no longer sees the task gets the one 404 for every key. No job row is read first.
+9. A later report of the agent on the key of a person record meets an ended row. It changes nothing.
+10. The record grants nothing. The read of SF-10b counts a person record as it counts an agent's.
+
+**No screen in SF-10c.** The route is the deliverable. A member reaches it only through the web session until a later slice adds a screen. That screen must send job ids in a key space of its own, with a fixed prefix. Then the hook of an agent never sends the key of a person record. An agent report on such a key answers `moved: false` and drops the verdict with no other signal.
+
+**Fences.** `test_agent_review_record_person_r8.py` (R8, the person arm),
+`test_agent_review_record_r8.py` (R8), `test_agent_run_jobs_r8.py` (R8),
+`test_agent_label_fence.py` (`TestTheReviewRecordGrantsNothing`),
+`test_flag_reload.py` (the reader of the flag) and
 `test_mcp_edge_report_job.py`.
 
 **Verify.**
 
 ```bash
 eval "$(bash scripts/dev_db.sh --export)"
-uv run pytest -q -rs tests/unit/test_agent_review_record_r8.py \
-  tests/unit/test_agent_run_jobs_r8.py tests/unit/test_agent_label_fence.py \
+uv run pytest -q -rs tests/unit/test_agent_review_record_person_r8.py \
+  tests/unit/test_agent_review_record_r8.py tests/unit/test_agent_run_jobs_r8.py \
+  tests/unit/test_agent_review_read_r8.py tests/unit/test_agent_label_fence.py \
   tests/unit/test_mcp_edge_report_job.py tests/unit/test_mcp_edge_coverage.py
 ```
 
@@ -2100,7 +2207,9 @@ fires wins:
 3. **One person holds most of the open approvals.** Route the approvals for
    this project to a second person.
 4. **Ready work waits, and a machine is idle.** Start a lane on that machine.
-   The member's harness starts it.
+   The member's harness starts it. MCAP-4 (task 4491, built 2026-12-05) names
+   the idle machine with the largest room for N. A machine with no N comes
+   last. The rule of "idle" does not change.
 5. **The first-pass rate is low.** Improve the briefs before you add agents.
 
 A rule with no source never fires. Each rule has a floor of 5 items. The
@@ -2133,6 +2242,7 @@ FLOOR_ITEMS = 5
 class StationConstraint: station: str; waiting: int     # AMR-15
 @dataclass(frozen=True)
 class Machine: connection_id: str; label: str; offline: bool; sign_in_state: str; account_state: str; quota_state: str; sessions: int   # SW-77b
+    # MCAP-4: mem_free_mb, mem_free_min_15m_mb, mem_total_mb, cpu_count, load_1m, cpu_pct, disk_busy_pct, each optional
 @dataclass(frozen=True)
 class PersonWaits: member: str; open_waits: int           # SW-117
 @dataclass(frozen=True)
@@ -2432,7 +2542,7 @@ the gaps as "not found", not "does not exist".
 | SF-9 | F3 | Stage entry times, derived at read time (BUILT) | AGENT-SAFE · STANDARD | 4317 |
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
 | SF-10b | F3 | The read: the rounds of a PR and the first-pass share (BUILT, §5.3) | AGENT-SAFE · STANDARD | 4386 |
-| SF-10c | F3 | A review record from a person | HIGH | 4387 |
+| SF-10c | F3 | A review record from a person. BUILT, dark (2026-12-06, not merged, §5.3) | HIGH | 4387 |
 | SF-11 | F3 | The factory protocol in the kit (BUILT, §5.4) | AGENT-SAFE · STANDARD | 4319 |
 | SF-12 | F4 | The capacity advisor (BUILT, pure module; AMR-18 is its first caller) | AGENT-SAFE · STANDARD | 4321 |
 | SF-13 | F4 | A paste-in per person | STANDARD | 4322 |

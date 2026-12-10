@@ -8,6 +8,9 @@
     python -m tally_bridge delete-copy # delete every local copy (TLY-4)
     python -m tally_bridge apply-windows --windows      # TLY-5: sign-in task, firewall
     python -m tally_bridge uninstall-windows --windows  # TLY-5: undo every change
+    python -m tally_bridge set-installer-sid --windows --from-session  # CONN-7h: the installer
+    python -m tally_bridge apply-macos      # CONN-3a: the LaunchAgent, then the setup page
+    python -m tally_bridge uninstall-macos  # CONN-3a: undo every change on macOS
     python -m tally_bridge pair --domain <domain>   # link mode (TLY-2): see linkcli.py
     python -m tally_bridge confirm-link --company "<name>"
     python -m tally_bridge unlink
@@ -34,7 +37,6 @@ from tally_bridge import __version__
 from tally_bridge.brand import product_name
 from tally_bridge.calllog import open_call_log
 from tally_bridge.localcopy import CopyStore, DevFileKeyProvider
-from tally_bridge.reader import TallyClient
 from tally_bridge.secret_store import (
     DevFileSecretStore,
     EnvSecretStore,
@@ -66,10 +68,14 @@ def main(argv: list[str] | None = None) -> int:
             "delete-copy",
             "apply-windows",
             "uninstall-windows",
+            "apply-macos",
+            "uninstall-macos",
             "pair",
             "confirm-link",
             "unlink",
             "tray",
+            "set-installer-sid",
+            "setup-pipe-check",
         ],
     )
     parser.add_argument("folder", nargs="?", help="record-requests: where to write the requests")
@@ -81,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--domain", help="pair: the company domain, such as example.com")
     parser.add_argument(
         "--dev-link-file", help="pair, serve: DEV ONLY, a file that holds the link credential"
+    )
+    parser.add_argument(
+        "--dev-bc-file",
+        help="BC-OP-2: DEV ONLY, a file that holds the Business Central user and key",
     )
     parser.add_argument("--ledger", help="record-requests: a busy ledger with a known Dr balance")
     for flag, what in (
@@ -107,6 +117,18 @@ def main(argv: list[str] | None = None) -> int:
         help="setup-link: write the address to this file and print nothing (the installer)",
     )
     parser.add_argument(
+        "--from-session",
+        action="store_true",
+        help="set-installer-sid: record the person signed in to this session (the installer)",
+    )
+    parser.add_argument(
+        "--sid", help="set-installer-sid: record this SID of a person (an administrator)"
+    )
+    parser.add_argument(
+        "--open-url",
+        help="tray: show this local setup address in the window at start (the installer)",
+    )
+    parser.add_argument(
         "--status-file",
         help="serve: write the tray status file here every few seconds (TLY-3). Off by default",
     )
@@ -115,6 +137,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="The product stores of a customer's machine: the settings, the DPAPI hashes"
         " and the DPAPI copy key under %%ProgramData%%\\TallyBridge (TLY-5)",
+    )
+    parser.add_argument(
+        "--macos",
+        action="store_true",
+        help="The product stores of a Mac: the settings, and the hashes and the copy key"
+        " with their key in the login Keychain, under ~/Library/Application Support (CONN-3a)",
     )
     args = parser.parse_args(argv)
 
@@ -128,10 +156,20 @@ def main(argv: list[str] | None = None) -> int:
         return _apply_windows(args)
     if args.command == "uninstall-windows":
         return _uninstall_windows(args)
+    if args.command == "apply-macos":
+        return _apply_macos(args)
+    if args.command == "uninstall-macos":
+        return _uninstall_macos(args)
     if args.command in ("pair", "confirm-link", "unlink"):
         return _link_command(args)
     if args.command == "tray":
         return _tray(args)
+    small = {
+        "set-installer-sid": lambda: _set_installer_sid(args),
+        "setup-pipe-check": _setup_pipe_check,
+    }
+    if args.command in small:
+        return small[args.command]()
 
     if args.command == "version":
         print(__version__)
@@ -143,7 +181,29 @@ def main(argv: list[str] | None = None) -> int:
         print("Its SHA-256 (set TALLY_BRIDGE_READ_TOKEN_SHA256 to this):")
         print(token_sha256(token))
         return 0
+    if getattr(args, "macos", False):
+        return _serve_macos(args)
     return _serve(args)
+
+
+def _serve_macos(args: argparse.Namespace) -> int:
+    """CONN-3a: ``serve --macos``, which the LaunchAgent runs.
+
+    ``KeepAlive`` restarts the program after an exit that is not 0. So it
+    serves with no secret yet, like the Windows service, and a refused
+    Keychain ends it with 0: ``launchd`` then does not loop, and does not
+    ask for the Keychain again and again."""
+    from tally_bridge.macos import macos_product_name
+    from tally_bridge.protected import ProtectError
+
+    try:
+        return _serve(args, need_secret=False)
+    except ProtectError:
+        logging.getLogger("tally_bridge").error(
+            "The Keychain refused the key. Open the %s Connector menu to try again.",
+            macos_product_name(),
+        )
+        return 0
 
 
 def _record(args: argparse.Namespace) -> int:
@@ -186,6 +246,8 @@ def _record(args: argparse.Namespace) -> int:
 
 
 def _stores(args: argparse.Namespace) -> tuple[SettingsStore, SecretStore]:
+    if getattr(args, "macos", False):
+        return _macos_stores()
     if getattr(args, "windows", False):
         from tally_bridge.windows import stores
         from tally_bridge.windows.dpapi import DpapiProtector
@@ -204,11 +266,22 @@ def _stores(args: argparse.Namespace) -> tuple[SettingsStore, SecretStore]:
     return settings, secrets
 
 
+def _macos_stores() -> tuple[SettingsStore, SecretStore]:
+    """CONN-3a: the product stores of a Mac, in the data folder of the person."""
+    from tally_bridge.macos import stores
+
+    return FileSettingsStore(stores.data_dir() / "settings.json"), stores.secret_store()
+
+
 def _copy_store(args: argparse.Namespace, settings: Settings) -> CopyStore | None:
     """The local copy, or None when COPY_DIR is empty. Step 4 adds the DPAPI
     key on Windows. Until then the copy needs the DEV ONLY key file."""
     if not settings.copy_dir:
         return None
+    if getattr(args, "macos", False):
+        from tally_bridge.macos import stores as macos_stores
+
+        return CopyStore(settings.copy_dir, macos_stores.key_provider())
     if getattr(args, "windows", False):
         from tally_bridge.windows import stores
         from tally_bridge.windows.dpapi import DpapiProtector
@@ -391,6 +464,8 @@ def _uninstall_windows(args: argparse.Namespace, runner: Any = None) -> int:
     _unlink_quietly(args, settings_store)
     if getattr(args, "windows", False):
         (stores.data_dir() / stores.COPY_KEY_FILE).unlink(missing_ok=True)
+        # BC-OP-2: the BC credential goes with the program (§3.8.15.3).
+        (stores.data_dir() / stores.BC_FILE).unlink(missing_ok=True)
     try:
         copy_dir = settings_store.load().copy_dir
     except SettingsError as exc:
@@ -402,6 +477,87 @@ def _uninstall_windows(args: argparse.Namespace, runner: Any = None) -> int:
     if copy_dir:
         CopyStore(copy_dir, DevFileKeyProvider("")).delete_all()
     print("Removed the sign-in task, the firewall rule, the stored secrets and the local copy.")
+    return 0
+
+
+#: CONN-3a: the words of a macOS command that runs as root.
+MACOS_ROOT_REFUSED = "Run this command as the person who uses the Mac, without sudo."
+
+
+def _macos_as_root(euid: int | None) -> bool:
+    """True, with one sentence on stderr, when a macOS command runs as root.
+
+    The LaunchAgent, the data folder and the Keychain item belong to the
+    person (CONN-D6). As root, they go to the wrong home and Keychain."""
+    if (os.geteuid() if euid is None else euid) != 0:
+        return False
+    print(MACOS_ROOT_REFUSED, file=sys.stderr)
+    return True
+
+
+def _apply_macos(
+    args: argparse.Namespace, runner: Any = None, opener: Any = None, euid: int | None = None
+) -> int:
+    """CONN-3a: the steps after the install on a Mac. The ``.pkg`` runs it as
+    the person, never as root. It writes and loads the LaunchAgent, then it
+    opens the setup page once, in the browser of that person.
+
+    The browser gets the address through the system, not through a command
+    line of this program, so no other process sees the setup key in ``ps``."""
+    import webbrowser
+
+    from tally_bridge.macos import launchagent
+
+    if _macos_as_root(euid):
+        return 2
+    args.macos = True
+    # The stores and the setup secret go first: ``serve --macos`` exits when
+    # it finds no secret, and the bootstrap starts it at once.
+    settings_store, secrets = _stores(args)
+    key = new_token()
+    secrets.set_setup_secret_sha256(token_sha256(key))
+    port = settings_store.load().bind_port
+    if launchagent.install(runner or launchagent.run) != 0:
+        print("The LaunchAgent did not load. Run apply-macos again.", file=sys.stderr)
+        return 1
+    if not _wait_up(f"http://127.0.0.1:{port}/health"):
+        print("The connector did not start. Run setup-link --macos later.", file=sys.stderr)
+        return 1
+    # CONN-3c: the menu-bar icon is an extra. A failure keeps the install whole.
+    try:
+        menubar_code = launchagent.install_menubar(runner or launchagent.run)
+    except OSError:
+        menubar_code = 1
+    if menubar_code != 0:
+        print("The menu-bar icon did not load. The connector runs without it.", file=sys.stderr)
+    (opener or webbrowser.open)(f"http://127.0.0.1:{port}/setup?k={key}")
+    print("Applied. The setup page is open in your browser.")
+    return 0
+
+
+def _uninstall_macos(args: argparse.Namespace, runner: Any = None, euid: int | None = None) -> int:
+    """CONN-3a: undo every change on a Mac. It revokes the link while the
+    link is up, then it unloads the LaunchAgent and removes the plist, the
+    Keychain item, the data folder and the local copy."""
+    from tally_bridge.macos import launchagent
+
+    if _macos_as_root(euid):
+        return 2
+    args.macos = True
+    settings_store, _secrets = _stores(args)
+    _unlink_quietly(args, settings_store)
+    try:
+        copy_dir = settings_store.load().copy_dir
+    except SettingsError:
+        copy_dir = ""
+    keychain_left = launchagent.uninstall(runner or launchagent.run)
+    if copy_dir:
+        CopyStore(copy_dir, DevFileKeyProvider("")).delete_all()
+    if keychain_left:
+        print("Removed the LaunchAgent, the data folder and the local copy.")
+        print(keychain_left, file=sys.stderr)
+        return 1
+    print("Removed the LaunchAgent, the Keychain item, the data folder and the local copy.")
     return 0
 
 
@@ -431,13 +587,122 @@ def _unlink_quietly(args: argparse.Namespace, settings_store: SettingsStore) -> 
 
 
 def _tray(args: argparse.Namespace) -> int:  # pragma: no cover - Windows
-    """TLY-3: the tray icon of the signed-in person. It reads the status file
-    and starts ``setup-link`` beside it, with a consent prompt."""
+    """TLY-3: the tray icon of the signed-in person. It reads the status file.
+    Open asks the setup pipe of the service first (CONN-7h). When the pipe
+    fails, it starts ``setup-link`` beside it, with a consent prompt. CONN-7g:
+    with the WebView2 runtime, the setup page opens in the window of the
+    program. Without it, Open starts the browser as before. CONN-3c:
+    ``--macos`` shows the menu-bar icon, with no consent prompt."""
+    if getattr(args, "macos", False):
+        from tally_bridge.macos import stores as macos_stores
+        from tally_bridge.tray.app import macos_launch, run_tray_macos
+
+        return run_tray_macos(macos_stores.status_path(), macos_launch())
     from tally_bridge.tray.app import elevated_launch, run_tray
+    from tally_bridge.tray.window import run_window_tray, webview2_version
     from tally_bridge.windows import stores
 
     exe = Path(sys.executable).parent / "tally_bridge.exe"
-    return run_tray(stores.status_path(), elevated_launch(exe))
+    launch = elevated_launch(exe)
+    if webview2_version() is not None:
+        return run_window_tray(stores.status_path(), launch, getattr(args, "open_url", None))
+    logging.getLogger("tally_bridge.tray").warning(
+        "WebView2 is not on this PC, so the setup page opens in the browser"
+    )
+    return run_tray(stores.status_path(), launch, getattr(args, "open_url", None))
+
+
+def _setup_pipe_check(request: Any = None) -> int:
+    """CONN-7i: ask the setup pipe of the installed service for a setup key,
+    the way the tray does, and say only whether it worked. The installer
+    smoke test runs it. It never prints the address or the key."""
+    try:
+        if request is None:
+            from tally_bridge.tray.app import request_setup_key as request
+        answer = request()
+    except Exception as exc:
+        print(f"The setup pipe check failed ({type(exc).__name__}).")
+        return 1
+    if answer is None:
+        print("The setup pipe check failed (NoAnswer).")
+        return 1
+    print("PIPE OK")
+    return 0
+
+
+#: CONN-7h: the words of ``set-installer-sid``.
+INSTALLER_SID_NOBODY = "Nobody is signed in to this session. The recorded person stays as it is."
+INSTALLER_SID_LOOKUP = (
+    "The person of this session could not be found ({cause}). The recorded person stays as it is."
+)
+INSTALLER_SID_BAD = "set-installer-sid needs the SID of a person, such as S-1-5-21-...-1001."
+INSTALLER_SID_WRITE = "The SID file could not be written ({cause}). Run this command again."
+
+
+def _set_installer_sid(
+    args: argparse.Namespace, folder: Path | None = None, session_sid: Any = None
+) -> int:
+    """CONN-7h: record the person who installed the program, for the setup
+    pipe of the service. The installer runs it elevated with
+    ``--from-session``, before it starts the service. ``--sid`` records a SID
+    that an administrator names. Only SYSTEM and the administrators may write
+    the data folder, so a user cannot change it."""
+    from tally_bridge.windows import setup_pipe
+
+    if folder is None:
+        if not getattr(args, "windows", False):
+            print("set-installer-sid needs --windows.", file=sys.stderr)
+            return 2
+        from tally_bridge.windows import stores
+
+        folder = stores.data_dir()
+    if getattr(args, "from_session", False):
+        try:
+            raw = (session_sid or setup_pipe.session_user_sid)()
+        except Exception as exc:
+            # Only the class: a message of the system could hold anything.
+            cause = type(exc).__name__
+            logging.getLogger("tally_bridge").warning("The session lookup failed (%s).", cause)
+            print(INSTALLER_SID_LOOKUP.format(cause=cause), file=sys.stderr)
+            return 1
+        if not raw:
+            # A silent install as SYSTEM, such as an update: no person.
+            print(INSTALLER_SID_NOBODY)
+            return 0
+    else:
+        raw = getattr(args, "sid", None) or ""
+    sid = setup_pipe.valid_sid(raw)
+    if sid is None:
+        print(INSTALLER_SID_BAD, file=sys.stderr)
+        return 2
+    try:
+        setup_pipe.write_installer_sid(folder, sid)
+    except PermissionError:
+        print("Run this command as an administrator.", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(INSTALLER_SID_WRITE.format(cause=type(exc).__name__), file=sys.stderr)
+        return 2
+    print(f"Recorded {sid}. The service reads it when it starts.")
+    return 0
+
+
+def _setup_pipe(args: argparse.Namespace, settings: Settings, folder: Path | None = None) -> Any:
+    """CONN-7h: the setup pipe of the Windows service, or None. Only the
+    service asks for it (``serve_until``). A failure here gives None, and the
+    HTTP server starts without the pipe."""
+    if not getattr(args, "setup_pipe", False):
+        return None
+    try:
+        from tally_bridge.windows import setup_pipe, stores
+
+        sid = setup_pipe.read_installer_sid(folder if folder is not None else stores.data_dir())
+        return setup_pipe.SetupPipe(settings.bind_port, sid)
+    except Exception as exc:
+        logging.getLogger("tally_bridge").error(
+            "The setup pipe is off (%s). The tray asks for consent instead.", type(exc).__name__
+        )
+        return None
 
 
 def _setup_link(args: argparse.Namespace) -> int:
@@ -516,6 +781,8 @@ def serve_until(stop: Any) -> None:
         dev_copy_key_file=None,
         # TLY-3: the icon of the signed-in person reads this file.
         status_file=status_file,
+        # CONN-7h: the setup pipe gives a setup key with no consent prompt.
+        setup_pipe=True,
     )
     code = _serve(args, stop=stop, need_secret=False)
     if code != 0:
@@ -527,11 +794,11 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
 
     from tally_bridge.transport import build_address_app
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    # Link mode (TLY-2): one httpx line per poll and per request is noise.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
     store, secrets = _stores(args)
     settings = store.load()
+    _configure_logging(settings.log_dir or _service_log_dir(args))
+    # Link mode (TLY-2): one httpx line per poll and per request is noise.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     open_call_log(settings.log_dir)
     if isinstance(secrets, DevFileSecretStore):
         logging.getLogger("tally_bridge").warning(
@@ -547,28 +814,47 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
             file=sys.stderr,
         )
         return 2
+    # CONN-2 (§3.8.16.2): the plug-in of the kind gives the local source and
+    # the MCP app. No site here names a kind.
+    from tally_bridge.plugins import factories
+
     try:
-        copy = _copy_store(args, settings)
+        plugin = factories.for_kind(settings.kind)
+    except factories.PluginError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    try:
+        # The local copy reads through the Tally reader (TLY-4). A kind with
+        # no local copy serves with none.
+        copy = _copy_store(args, settings) if plugin.local_copy else None
     except SettingsError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    reader = TallyClient(settings.tally_url, settings.tally_timeout_s)
     live = LiveSettings(settings)
     from tally_bridge import linkcli
 
-    controller = linkcli.link_controller(args, live, reader, copy)
+    # BC-OP-4b: the store of the BC credential. The setup page saves to it on
+    # each kind, and the source signs in with it. The source reads the live
+    # settings, so a save on the setup page holds from the next read.
+    credentials = linkcli.bc_store(args)
+    source = plugin.source(live, credentials)
+    controller = linkcli.link_controller(args, live, source.is_up, copy)
     from tally_bridge.windows.system import KeepAwake
 
     awake = KeepAwake()
+    pipe = _setup_pipe(args, settings)
     app = build_address_app(
         live,
         secrets,
-        reader,
+        source,
         store,
         copy,
         link=controller,
         on_machine_saved=_machine_applier(getattr(args, "windows", False), awake),
         machine_check=_machine_check(getattr(args, "windows", False)),
+        build_mcp=plugin.build_mcp,
+        credentials=credentials,
+        setup_key_check=pipe.issuer.matches if pipe is not None else None,
     )
     if getattr(args, "windows", False):
         _signin_guard_at_start(settings)
@@ -587,24 +873,35 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
             return str(controller.state().get("mode", "off")) if controller is not None else "off"
 
         def status(stop_event: Any) -> Any:
-            return status_loop(Path(args.status_file), reader.is_up, link_mode, stop_event)
-
-    _awake_while(
-        settings.keep_awake,
-        lambda: asyncio.run(
-            _serve_with_copy(
-                server,
-                reader,
-                copy,
-                live,
-                stop,
-                link,
-                controller.copy_allowed if controller is not None else None,
-                status,
+            return status_loop(
+                Path(args.status_file), source.is_up, link_mode, stop_event, kind=settings.kind
             )
-        ),
-        awake=awake,
-    )
+
+    import threading
+
+    # CONN-7h: the pipe ends with the service stop, or when the server ends.
+    pipe_done = threading.Event()
+    if pipe is not None:
+        pipe.start(lambda: pipe_done.is_set() or (stop is not None and stop.is_set()))
+    try:
+        _awake_while(
+            settings.keep_awake,
+            lambda: asyncio.run(
+                _serve_with_copy(
+                    server,
+                    source,
+                    copy,
+                    live,
+                    stop,
+                    link,
+                    controller.copy_allowed if controller is not None else None,
+                    status,
+                )
+            ),
+            awake=awake,
+        )
+    finally:
+        pipe_done.set()
     return 0
 
 
@@ -626,7 +923,52 @@ def _server_options(settings: Settings) -> dict[str, Any]:
         # key never reaches a log file.
         "access_log": False,
         "timeout_graceful_shutdown": GRACEFUL_SHUTDOWN_S,
+        # CONN-7a: no uvicorn logging config. Its default formatter calls
+        # sys.stdout.isatty(), and a Windows service has no sys.stdout, so
+        # the service crashed at every start. The uvicorn loggers reach the
+        # root handler of _configure_logging instead.
+        "log_config": None,
     }
+
+
+#: CONN-7a. The file of the bridge log in LOG_DIR, when there is no console.
+BRIDGE_LOG = "bridge.log"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
+
+
+def _service_log_dir(args: argparse.Namespace) -> str:
+    """The log folder of ``--windows`` when LOG_DIR is empty:
+    ``%ProgramData%\\TallyBridge\\logs``. Empty off Windows."""
+    if not getattr(args, "windows", False):
+        return ""
+    from tally_bridge.windows import stores
+
+    try:
+        return str(stores.data_dir() / "logs")
+    except RuntimeError:
+        return ""
+
+
+def _configure_logging(log_dir: str) -> None:
+    """Send the log to stderr in a console. A Windows service has no
+    stderr (``sys.stderr is None``), so there the log goes to
+    LOG_DIR/bridge.log, rotated daily and kept 14 days. With no console and
+    no LOG_DIR, the log is dropped and nothing writes to a None stream."""
+    from logging.handlers import TimedRotatingFileHandler
+
+    handler: logging.Handler
+    if sys.stderr is not None:
+        handler = logging.StreamHandler(sys.stderr)
+    elif log_dir:
+        folder = Path(log_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        handler = TimedRotatingFileHandler(
+            folder / BRIDGE_LOG, when="midnight", backupCount=14, encoding="utf-8", utc=True
+        )
+    else:
+        handler = logging.NullHandler()
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
 
 
 def _awake_while(keep_awake: bool, run: Any, awake: Any = None) -> None:

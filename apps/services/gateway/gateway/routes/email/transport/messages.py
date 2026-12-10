@@ -17,6 +17,11 @@ from acb_common.tool_refusals import strip_id_label
 from email_ingestion import html_tier
 from email_ingestion import storage as ingest_storage
 from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.persist import (
+    ATTACHMENT_UPSERT_BY_ID,
+    attachment_params,
+    strip_nul,
+)
 from email_ingestion.providers.base import (
     canonical_folder,
     local_folder_after_move,
@@ -49,8 +54,8 @@ from gateway.routes.email.core import (
     _provider_for_message,
     _row_to_message,
     _savepoint,
-    _tenant_session,
     _stored_message_id_before_trash,
+    _tenant_session,
     _truncate_body,
     folder_scope,
     router,
@@ -71,12 +76,18 @@ from gateway.routes.email.provider_errors import (
 )
 from gateway.routes.email.quoting import strip_for_reading
 from gateway.routes.email.transport.attachments import _canonical_uuid
+from gateway.routes.email.transport.fts_index import narrow_to_index
 from gateway.routes.email.transport.recipient_filters import (
     attachment_name_clause,
     recipient_clause,
 )
+from gateway.routes.email.transport.windows import read_windowed, windows_allowed
 from pydantic import BaseModel, Field
 from sqlalchemy import text
+
+#: The tsquery of the keyword match of :func:`list_messages` (FS-5b gives it
+#: to ``email_search_ids``). The page SQL writes the same call.
+_LIST_TSQUERY = "websearch_to_tsquery('english', :query)"
 
 
 class MessageUpdateModel(BaseModel):
@@ -286,6 +297,9 @@ async def list_messages(
     # Only the chat's `query_inbox` sends it. The Mail UI never does, so its
     # list keeps the exact sender filter.
     near_sender: bool = False,
+    # FS-2 (task 5829). A plain default again. Only the chat's `query_inbox`
+    # sends it, and only an org of MAIL_SEARCH_WINDOWS_ORGS takes the path.
+    newest_first_budget_ms: int = 0,
 ):
     """List/search emails across accounts.
 
@@ -306,6 +320,13 @@ async def list_messages(
 
     ``near_sender`` (HRD-18b) opts in to the near spelling of a sender filter
     that finds no mail. It acts only when ``FIND_ORGS`` holds the org too.
+
+    ``newest_first_budget_ms`` (FS-2, task 5829) reads a full-text query in
+    windows of ``received_at``, newest first, within that time budget
+    (``transport/windows.py``). It acts only for a chat read (the parameter is
+    set), a ``query``, ``sort=newest``, no collapse and no thread, and only
+    when ``MAIL_SEARCH_WINDOWS_ORGS`` holds the org. The answer then carries
+    ``total_exact`` and ``searched_back_to``. Any other read is unchanged.
     """
     # Chat speed (2026-10-25): the assistant's `query_inbox` waited a median
     # 7.5 s on this route, and the page itself reads in about 0.1 s. One log
@@ -425,6 +446,21 @@ async def list_messages(
             # FACT. The stored thread status is a classification, and it can
             # read AWAITING before any reply, so the filter does not use it.
             where_clauses.append(f"NOT {_ANSWERED_LATER_SQL}")
+        # FS-5b (task 5873, D264): with MAIL_SEARCH_INDEX_ORGS, a keyword read
+        # takes its candidates from the GIN index of migration 671, through
+        # the one SECURITY DEFINER function of 670. The page SQL below stays
+        # as it is, with one more clause, so RLS and the mailbox predicate
+        # check each row again. A cut or failed list keeps the old read. The
+        # clause goes LAST: the near retry rewrites the clause at `from_at`.
+        # The scope is the one of `_mailbox_clause`: a thread load with no
+        # mailbox keeps the owner scope only.
+        indexed = await narrow_to_index(
+            db, where_clauses, params,
+            organization_id=getattr(user, "organization_id", None),
+            uid=user.email or "anonymous", account_id=account_id,
+            pooled_only=not thread_id,
+            tsquery_sql=_LIST_TSQUERY if query else None,
+            received_after=dt_after, received_before=dt_before)
 
         where_sql = " AND ".join(where_clauses)
         # Collapse to one row per conversation for the mailbox browse, but never
@@ -442,30 +478,54 @@ async def list_messages(
         # Every order ends on the id, so two mails at one instant keep one
         # order across pages. Without it OFFSET may repeat or skip one
         # (review of #1014: the chat pages this route).
+        # DIG-3 (task 5254): a DESC order says NULLS LAST. Postgres puts NULL
+        # first in a plain DESC, so a mail with no date took the top of each
+        # folder (incident 5248). Migration 635 holds the matching index.
+        # tests/unit/test_order_nulls_last.py is the fence.
         if thread_id or sort == "oldest":
             order_sql, order_plain = "em.received_at ASC, em.id ASC", "received_at ASC, id ASC"
         elif sort == "importance":
             # Most-important first: high → normal → low, then unread, then recent.
             imp = ("CASE LOWER(COALESCE({p}importance, 'normal')) "
                    "WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, "
-                   "{p}is_read ASC, {p}received_at DESC, {p}id DESC")
+                   "{p}is_read ASC, {p}received_at DESC NULLS LAST, {p}id DESC")
             order_sql = imp.format(p="em.")
             order_plain = imp.format(p="")
         else:
-            order_sql, order_plain = "em.received_at DESC, em.id DESC", "received_at DESC, id DESC"
+            order_sql = "em.received_at DESC NULLS LAST, em.id DESC"
+            order_plain = "received_at DESC NULLS LAST, id DESC"
 
         # Count total — conversations when collapsing, else messages.
         count_sql = functools.partial(_count_sql, conv_key=conv_key, collapse=do_collapse)
-        count_result = await db.execute(text(count_sql(where_sql)), params)
-        total = count_result.scalar() or 0
-        # HRD-18b: a sender filter that found no mail tries the near spelling
-        # of the sender, when the caller asks (`near_sender`) and FIND_ORGS is
-        # on. The answer names the spelling.
-        where_sql, total, near = await _near_sender_retry(
-            db, user, from_email, account_id, clauses=where_clauses, at=from_at,
-            params=params, where_sql=where_sql, total=total, count_sql=count_sql,
-            listing=near_sender is True and not thread_id, scope=scope,
-        )
+        # Task 5808: a full-text read tests every row of the mailbox, because
+        # FORCE RLS gives the app role no index for `@@`. On a mailbox of 56k
+        # mails the COUNT and the page took about 20 s each, and the chat's
+        # query_inbox timed out at 30 s. So a full-text read pages first, and
+        # it counts only when the page cannot give the total. The near retry
+        # of a sender needs the count first, so it keeps the old order.
+        listing = near_sender is True and not thread_id
+        page_first = bool(query) and not (listing and from_email)
+        # FS-2: the windows serve a chat read that is a plain newest-first
+        # full-text query. The near retry of a sender keeps the count first.
+        # FS-5b: a read with the full list of index ids needs no windows.
+        windowed = (
+            page_first and newest_first_budget_ms > 0 and not thread_id
+            and not do_collapse and sort not in ("oldest", "importance")
+            and not indexed
+            and windows_allowed(getattr(user, "organization_id", None)))
+        total: int | None = None
+        near: dict[str, Any] = {}
+        if not page_first:
+            count_result = await db.execute(text(count_sql(where_sql)), params)
+            total = count_result.scalar() or 0
+            # HRD-18b: a sender filter that found no mail tries the near
+            # spelling of the sender, when the caller asks (`near_sender`) and
+            # FIND_ORGS is on. The answer names the spelling.
+            where_sql, total, near = await _near_sender_retry(
+                db, user, from_email, account_id, clauses=where_clauses, at=from_at,
+                params=params, where_sql=where_sql, total=total, count_sql=count_sql,
+                listing=listing, scope=scope,
+            )
         _counted = time.monotonic()
 
         _COLS = """em.id, em.provider_message_id, em.thread_id,
@@ -477,30 +537,43 @@ async def list_messages(
                    em.is_read, em.is_starred, em.is_flagged,
                    em.importance, em.categories,
                    em.received_at, em.synced_at, em.snoozed_until"""
-        if do_collapse:
-            # DISTINCT ON keeps the newest message per conversation IN THIS VIEW
-            # (so a thread appears represented by its latest matching message);
-            # the outer query then paginates/orders those representatives.
-            page_sql = (
-                f"""SELECT * FROM (
-                        SELECT DISTINCT ON ({conv_key}) {_COLS}
+        window_meta: dict[str, Any] = {}
+        if windowed:
+            # FS-2 (task 5829): the full-text read goes in windows of
+            # received_at, newest first, so each window uses the index.
+            rows, total, window_meta = await _read_windowed(
+                db, cols=_COLS, where_sql=where_sql, order_sql=order_sql,
+                params=params, offset=params["offset"], page_size=page_size,
+                budget_ms=newest_first_budget_ms)
+        else:
+            if do_collapse:
+                # DISTINCT ON keeps the newest message per conversation IN THIS VIEW
+                # (so a thread appears represented by its latest matching message);
+                # the outer query then paginates/orders those representatives.
+                page_sql = (
+                    f"""SELECT * FROM (
+                            SELECT DISTINCT ON ({conv_key}) {_COLS}
+                            FROM email_messages em
+                            JOIN email_accounts ea ON em.account_id = ea.id
+                            WHERE {where_sql}
+                            ORDER BY {conv_key}, em.received_at DESC NULLS LAST
+                        ) conv
+                        ORDER BY {order_plain}
+                        LIMIT :limit OFFSET :offset""")
+            else:
+                page_sql = (
+                    f"""SELECT {_COLS}
                         FROM email_messages em
                         JOIN email_accounts ea ON em.account_id = ea.id
                         WHERE {where_sql}
-                        ORDER BY {conv_key}, em.received_at DESC
-                    ) conv
-                    ORDER BY {order_plain}
-                    LIMIT :limit OFFSET :offset""")
-        else:
-            page_sql = (
-                f"""SELECT {_COLS}
-                    FROM email_messages em
-                    JOIN email_accounts ea ON em.account_id = ea.id
-                    WHERE {where_sql}
-                    ORDER BY {order_sql}
-                    LIMIT :limit OFFSET :offset""")
-        result = await db.execute(text(page_sql), params)
-        rows = result.fetchall()
+                        ORDER BY {order_sql}
+                        LIMIT :limit OFFSET :offset""")
+            result = await db.execute(text(page_sql), params)
+            rows = result.fetchall()
+            if total is None:
+                total = total_from_page(params["offset"], page_size, len(rows))
+            if total is None:
+                total = (await db.execute(text(count_sql(where_sql)), params)).scalar() or 0
         _paged = time.monotonic()
 
         messages = [_row_to_message(row) for row in rows]
@@ -578,6 +651,7 @@ async def list_messages(
             # Thread counts, "also in" and the row models.
             rest_ms=round((_done - _paged) * 1000),
             total_ms=round((_done - _started) * 1000),
+            windows=window_meta.pop("windows_run", None),
         )
         return {
             "emails": emails_out,
@@ -585,7 +659,41 @@ async def list_messages(
             "page": page,
             "page_size": page_size,
             **near,
+            **window_meta,
         }
+
+
+async def _read_windowed(
+    db: Any, *, cols: str, where_sql: str, order_sql: str, params: dict[str, Any],
+    offset: int, page_size: int, budget_ms: int,
+) -> tuple[list[Any], int, dict[str, Any]]:
+    """The page of a full-text read, read in windows of ``received_at`` (FS-2).
+
+    The loop, the time limit and the meta of the answer live in
+    :func:`windows.read_windowed`. This builds the SQL of one window.
+    """
+    def sql_for(extra: str) -> str:
+        return (f"SELECT {cols} FROM email_messages em "
+                f"JOIN email_accounts ea ON em.account_id = ea.id "
+                f"WHERE {where_sql} AND {extra} "
+                f"ORDER BY {order_sql} LIMIT :limit OFFSET :offset")
+
+    return await read_windowed(
+        db, sql_for=sql_for, params=params, offset=offset,
+        page_size=page_size, budget_ms=budget_ms)
+
+
+def total_from_page(offset: int, limit: int, rows: int) -> int | None:
+    """The total of a list read that its page alone gives, else None (task 5808).
+
+    A page that holds fewer rows than *limit* is the last page, so the total
+    is *offset* plus its rows. An empty first page is a total of 0. A full
+    page, or an empty page after the first, cannot say the total, so the
+    caller runs the COUNT.
+    """
+    if 0 < rows < limit or (rows == 0 and offset == 0):
+        return offset + rows
+    return None
 
 
 def _count_sql(where_sql: str, *, conv_key: str, collapse: bool) -> str:
@@ -716,11 +824,17 @@ _PRIORITY_EXCLUDE_CATEGORIES = ("newsletter", "marketing", "cold email",
                                 "notification")
 
 
+#: CAPS-3 (task 5430): the most rows of one /priority page. It was 100.
+PRIORITY_MAX_LIMIT = 1000
+
+
 @router.get("/priority")
 async def priority_inbox(
     account_id: str = Query(...),
     days: int = Query(30, ge=1, le=365),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(20, ge=1, le=PRIORITY_MAX_LIMIT),
+    # CAPS-3: the page starts here. Zero keeps the old answer.
+    offset: int = Query(0, ge=0),
     user: UserContext = Depends(get_current_user),
 ):
     """The emails that most need the user's attention — answers "what are the most
@@ -732,6 +846,8 @@ async def priority_inbox(
     Bulk/automated senders (Newsletter / Marketing / Cold Email / Notification)
     are excluded so the list stays high-signal. Returns one row per thread with
     the reason it ranked, newest-first within score."""
+    # A direct call that leaves offset out holds the Query default (an object).
+    offset = offset if isinstance(offset, int) else 0
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
@@ -755,7 +871,7 @@ async def priority_inbox(
                    AND COALESCE(LOWER(se.category), '') NOT IN
                        ('newsletter', 'marketing', 'cold email', 'notification')
                  -- The id chooses one message when two share the instant.
-                 ORDER BY em.thread_id, em.received_at DESC, em.id DESC
+                 ORDER BY em.thread_id, em.received_at DESC NULLS LAST, em.id DESC
                )
                SELECT *, (
                    (CASE WHEN reply_status = 'NEEDS_REPLY' THEN 100 ELSE 0 END)
@@ -772,9 +888,9 @@ async def priority_inbox(
                FROM latest
                -- The id breaks a tie, so a bigger LIMIT begins with the
                -- smaller one (the chat pages by a bigger LIMIT).
-               ORDER BY score DESC, received_at DESC, id DESC
-               LIMIT :limit"""
-        ), {"aid": account_id, "days": days, "limit": limit,
+               ORDER BY score DESC, received_at DESC NULLS LAST, id DESC
+               LIMIT :limit OFFSET :offset"""
+        ), {"aid": account_id, "days": days, "limit": limit, "offset": offset,
             "human_cats": HUMAN_SENDER_CATEGORIES_LOWER})).fetchall()
 
         out = []
@@ -808,25 +924,15 @@ async def priority_inbox(
 
 
 async def _insert_attachments(db: Any, message_id: str, attachments: Any) -> None:
-    """Store the attachment metadata of one fetched message. A repeat is a no-op."""
+    """Store the attachment metadata of one fetched message. A repeat is a no-op.
+
+    Task 5779: the one upsert of ``email_ingestion.persist`` keys on the part
+    of the mail, so a Gmail re-fetch with a new ``attachmentId`` keeps ONE row
+    and refreshes its download handle."""
     for att in attachments:
         await db.execute(
-            text(
-                """INSERT INTO email_attachments
-                   (message_id, filename, mime_type, size_bytes,
-                    provider_attachment_id)
-                   VALUES (:mid, :filename, :mime_type, :size_bytes,
-                           :provider_attachment_id)
-                   ON CONFLICT (message_id, provider_attachment_id)
-                       DO NOTHING"""
-            ),
-            {
-                "mid": message_id,
-                "filename": att.filename,
-                "mime_type": att.mime_type,
-                "size_bytes": att.size_bytes,
-                "provider_attachment_id": att.provider_attachment_id,
-            },
+            text(ATTACHMENT_UPSERT_BY_ID),
+            {"message_id": message_id, **attachment_params(att)},
         )
 
 
@@ -1038,8 +1144,8 @@ async def _hydrate_opened_body(
                     ),
                     {
                         "id": message_id,
-                        "bt": body_text,
-                        "bh": body_html,
+                        "bt": strip_nul(body_text),
+                        "bh": strip_nul(body_html),
                         "html_cold_before": html_tier.cold_before(),
                         "ha": full.has_attachments,
                     },

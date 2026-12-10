@@ -22,6 +22,10 @@
  * The frame is a page under the app's `AppTopBar`, so its title is an `<h2>`
  * (`PageHeader`) and each region title is an `<h3>`.
  *
+ * AH-6 (§4.6.9b): the frame draws in the canvas of its app's own page, beside
+ * the app's side navigation (`appHomeView.tsx`). Its title is
+ * "<App> dashboard".
+ *
  * Fence: `appHome.test.tsx`.
  */
 import Link from "next/link";
@@ -36,6 +40,7 @@ import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import { StatTile } from "@/components/ui/StatTile";
 
 import {
+  dashboardName,
   HOME_LIMITS,
   HOME_LIST_ANCHOR,
   NEEDS_CLEAR,
@@ -130,8 +135,11 @@ function Region({
 // ── Header ──────────────────────────────────────────────────────────────────
 
 export interface HomeHeaderProps {
-  /** The app name. */
-  title: string;
+  /**
+   * The app name. The header says "<app> dashboard" (`dashboardName`, AH-6),
+   * so no app names its Home in its own words.
+   */
+  app: string;
   /** One sentence about the state of the app for this member, from a read. */
   sentence?: string;
   /** True while the sentence's read runs and there is no sentence yet. */
@@ -144,7 +152,7 @@ export interface HomeHeaderProps {
   aside?: ReactNode;
 }
 
-export function HomeHeader({ title, sentence, loading = false, error = null, job, aside }: HomeHeaderProps) {
+export function HomeHeader({ app, sentence, loading = false, error = null, job, aside }: HomeHeaderProps) {
   let subtitle: ReactNode = sentence;
   // Words, not a skeleton bar: `PageHeader` draws the subtitle in a `<p>`,
   // and a bar is a `<div>`, which a `<p>` may not hold.
@@ -153,7 +161,7 @@ export function HomeHeader({ title, sentence, loading = false, error = null, job
   return (
     <div data-home-region="header">
       <PageHeader
-        title={title}
+        title={dashboardName(app)}
         subtitle={subtitle}
         className="mb-0"
         actions={
@@ -317,6 +325,7 @@ function RowRegion({
   all,
   empty,
   tone,
+  door,
 }: {
   id: "needs" | "recent" | "list";
   title: string;
@@ -325,6 +334,12 @@ function RowRegion({
   all: string;
   empty: HomeEmpty;
   tone?: "muted" | "success";
+  /**
+   * A door to the page that owns the full answer, shown in each state in the
+   * place of "See all" (AH-5: "Full reports"). Its page lists more than the
+   * region, so it carries no count.
+   */
+  door?: { label: string; href: string };
 }) {
   const view = regionView(read, limit);
   let body: ReactNode;
@@ -343,8 +358,9 @@ function RowRegion({
         ) : null}
       </>
     );
+  const more = door ?? (view.kind === "ready" && view.more ? { label: "See all", href: all } : null);
   return (
-    <Region id={id} title={title} more={view.kind === "ready" && view.more ? { label: "See all", href: all } : null}>
+    <Region id={id} title={title} more={more}>
       {body}
     </Region>
   );
@@ -354,8 +370,19 @@ export function HomeNeeds({ read, all, empty = NEEDS_CLEAR }: { read: RegionRead
   return <RowRegion id="needs" title="Needs me" read={read} limit={HOME_LIMITS.needs} all={all} empty={empty} tone="success" />;
 }
 
-export function HomeRecent({ read, all, empty }: { read: RegionRead<HomeRow>; all: string; empty: HomeEmpty }) {
-  return <RowRegion id="recent" title="Recent" read={read} limit={HOME_LIMITS.recent} all={all} empty={empty} />;
+export function HomeRecent({
+  read,
+  all,
+  empty,
+  door,
+}: {
+  read: RegionRead<HomeRow>;
+  all: string;
+  empty: HomeEmpty;
+  /** A fixed door in the place of "See all", such as "Full reports" (AH-5). */
+  door?: { label: string; href: string };
+}) {
+  return <RowRegion id="recent" title="Recent" read={read} limit={HOME_LIMITS.recent} all={all} empty={empty} door={door} />;
 }
 
 /**
@@ -386,7 +413,7 @@ export interface AppHomeFrameProps {
   /** An optional short list under the places (AH-3), such as "Need attention". */
   list?: HomeListProps;
   needs: { read: RegionRead<HomeRow>; all: string; empty?: HomeEmpty };
-  recent: { read: RegionRead<HomeRow>; all: string; empty: HomeEmpty };
+  recent: { read: RegionRead<HomeRow>; all: string; empty: HomeEmpty; door?: { label: string; href: string } };
 }
 
 /**

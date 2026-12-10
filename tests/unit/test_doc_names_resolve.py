@@ -96,12 +96,7 @@ BASELINE: frozenset[str] = frozenset(
 )
 
 #: Rooted paths that were already missing on 2026-10-29. Same rule.
-BASELINE_PATHS: frozenset[str] = frozenset(
-    {
-        # The planned member guide of specs/agent_sandbox.md:782.
-        "docs/agent_sandbox.md",
-    }
-)
+BASELINE_PATHS: frozenset[str] = frozenset()
 
 _MENTION = re.compile(r"(?<![\w/.:@-])((?:\.\./|\./)*[A-Za-z0-9_][\w./-]*\.md)(?![\w])")
 _URL_BEFORE = re.compile(r"https?://\S*$")

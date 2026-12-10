@@ -182,7 +182,7 @@ from acb_common.brand import branded
 from acb_common.capacity_advice import FLOOR_ITEMS
 from fastapi import Depends, HTTPException
 from gateway.agent_lenses_flag import agent_lenses_allowed
-from gateway.routes.projects import limit_pause
+from gateway.routes.projects import agent_notices, limit_pause
 from gateway.routes.projects.agent_runs import (
     AGENT_HOST_KINDS,
     AGENT_RUN_ROLES,
@@ -190,10 +190,21 @@ from gateway.routes.projects.agent_runs import (
     REVIEW_PR_MAX,
     REVIEW_PR_PATTERN,
     RUN_TOPOLOGIES,
+    holds_stand_in_role,
     may_end_any,
+)
+from gateway.routes.projects.analytics import cycle_cte_sql
+from gateway.routes.projects.analytics_agents import (
+    _TODAY_UTC,
+    RUN_AGENT_SECONDS_SQL,
+    RUN_MEASURED_SQL,
+    run_time_joins_sql,
 )
 from gateway.routes.projects.authority import led_projects
 from gateway.routes.projects.core import (
+    CLOSING_CATEGORIES,
+    COMPLETED_CATEGORY,
+    STARTED_CATEGORY,
     _tenant_session,
     actor,
     load_visible_project,
@@ -212,10 +223,13 @@ from gateway.routes.projects.filters import (
     WORKING_STATES,
     agent_focus_clause,
     agent_runs_enabled,
+    box_checked_sql,
     connection_gone_sql,
+    host_source_of,
     run_life_at_sql,
     waiting_of,
 )
+from gateway.wait_share_flag import wait_share_allowed
 from sqlalchemy import text
 
 #: ``scope`` is the CTE of the visible tasks. Each count is the number of
@@ -265,7 +279,9 @@ async def agent_summary(
         sql = _SUMMARY_SQL.format(
             visible=task_visibility_clause(vis),
             triage=triage_exclusion_clause(),
-            **{focus: agent_focus_clause(focus) for focus in AGENT_FOCI},
+            # SW-121e: the role test of a stand-in comes from the session.
+            **{focus: agent_focus_clause(focus, stand_in_role=holds_stand_in_role(user))
+               for focus in AGENT_FOCI},
         )
         row = (await db.execute(text(sql), {
             **vis.params,
@@ -333,6 +349,25 @@ def agent_bulk_release_allowed(organization_id: str | None) -> bool:
     return "*" in listed or org in listed
 
 
+def agent_person_review_allowed(organization_id: str | None) -> bool:
+    """True when ``AGENT_PERSON_REVIEW_ORGS`` holds the org, or holds ``*``.
+    Default OFF.
+
+    The one reader of the flag of a review record from a person (SF-10c,
+    task 4387, ``software_factory.md`` §5.3). Off, a person's call of
+    ``POST /projects/agent-runs/{run_id}/jobs`` answers the one 404 before
+    any read. The agent arm of the route does not read it. The org comes
+    from the session, never from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload applies a change.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "agent_person_review_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
 #: The label of an agent that Metorite ships to each organization (§4).
 SHARED_LABEL = branded("shared by Metorite")
 
@@ -366,7 +401,8 @@ _BUSY = ", ".join(f"'{s}'" for s in ("queued", *WORKING_STATES))
 #: machine, its kind and the model (``agent_host``, ``agent_host_kind`` and
 #: ``agent_model``) are display data. ``box_checked`` is True when the
 #: connection of the run is a box token (``credential = 'box'``), the one
-#: proof of a machine (``agent_coordination.md`` §3.12.3). SW-59a: ``role``
+#: proof of a machine (``agent_coordination.md`` §3.12.3). The run reads
+#: share the text (``filters.box_checked_sql``, task 3887). SW-59a: ``role``
 #: is the role of the session, display data too. SW-115: ``topology`` is
 #: the topology record of a team, display data too. No ``WHERE`` arm reads
 #: any of them. Fence: ``test_agent_label_fence.py``. SW-117: the holder
@@ -378,9 +414,7 @@ _SEEN_RUNS_SQL = """
            r.member_email, r.connection_id, r.agent_label, r.session_key,
            r.agent_host, r.agent_host_kind, r.agent_model, r.role, r.topology,
            r.waiting_on, r.waiting_until, r.waiting_ref_kind, r.waiting_ref_target,
-           EXISTS (SELECT 1 FROM agent_connection bc WHERE bc.id = r.connection_id
-                      AND bc.organization_id = r.organization_id
-                      AND bc.credential = 'box') AS box_checked,
+           """ + box_checked_sql("r") + """ AS box_checked,
            r.dispatched_by_run_id,
            """ + run_life_at_sql("r") + """ AS life_at,
            {state} AS state,
@@ -455,7 +489,7 @@ SELECT ar.run_id AS id, ar.status, ar.started_at, ar.ended_at, ar.duration_ms
  WHERE ar.organization_id = CAST(:vis_org AS uuid)
    AND ar.agent_name = :name
    AND {reach}
- ORDER BY ar.started_at DESC, ar.run_id DESC
+ ORDER BY ar.started_at DESC NULLS LAST, ar.run_id DESC
  LIMIT :cap
 """
 
@@ -1085,7 +1119,7 @@ _MAP_CUR_CTE = "{head}seen AS (" + _SEEN_RUNS_SQL + """), cur AS (
 
 #: The status of the newest ended run of a node.
 _END_STATUS_SQL = (
-    "(array_agg(status ORDER BY ended_at DESC, id DESC) FILTER (WHERE NOT is_open))[1]"
+    "(array_agg(status ORDER BY ended_at DESC NULLS LAST, id DESC) FILTER (WHERE NOT is_open))[1]"
 )
 
 #: The newest run of a node: an open run before an ended one.
@@ -1594,11 +1628,10 @@ def _place_of(row: Any) -> dict[str, str | None]:
     :data:`AGENT_HOST_KINDS`, or ``None``. The source is ``checked`` when a
     box token proves the machine (``box_checked``), ``reported`` when the
     agent named it, and ``None`` when the run has no machine and no kind."""
-    host = _line(row.agent_host) or None
+    # BOX-ON-3: a stored host that holds a box token, or its start, shows none.
+    host = _line(agent_oauth.host_shown(row.agent_host)) or None
     kind = row.agent_host_kind if row.agent_host_kind in AGENT_HOST_KINDS else None
-    source = None
-    if host is not None or kind is not None:
-        source = "checked" if row.box_checked is True else "reported"
+    source = host_source_of(host, kind, row.box_checked)
     return {"host": host, "host_kind": kind, "host_source": source,
             "model": _line(row.agent_model) or None}
 
@@ -1908,6 +1941,27 @@ async def _paused_words(db: Any, rows: list[Any]) -> dict[str, str]:
     return await limit_pause.paused_of(db, ids) if ids else {}
 
 
+def _steer_node(node: dict[str, Any], row: Any,
+                steer: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
+    """SW-64b (task 5620). *node* with ``steer_unread``, only while
+    ``AGENT_NOTICES_ORGS`` holds the org (*steer* is not None): the count and
+    the oldest time of the unread steers of the newest open run of the node,
+    the run of :func:`_paused_node`. A node with no open run reads 0. Display
+    data only. It holds no body and no sender name."""
+    if steer is not None:
+        node[agent_notices.STEER_UNREAD_KEY] = steer.get(
+            str(getattr(row, "newest_run_id", None) or ""), {"count": 0, "oldest_at": None})
+    return node
+
+
+async def _steer_marks(db: Any, rows: list[Any]) -> dict[str, dict[str, Any]] | None:
+    """SW-64b. :func:`agent_notices.steer_unread_of` for the newest run of
+    each node of *rows*, or None while the flag is off. ``seen`` gave the
+    viewer each run, so the line adds no visibility."""
+    ids = [str(r.newest_run_id) for r in rows if getattr(r, "newest_run_id", None)]
+    return await agent_notices.steer_unread_of(db, ids)
+
+
 def _run_row(row: Any, view: _RefView) -> dict[str, Any]:
     """One listed run of an answer (:data:`MAP_RUN_KEYS`). SW-117: *view*
     decides the target of the holder of its wait (:func:`_wait_ref_out`)."""
@@ -2064,6 +2118,11 @@ async def _agent_map_summary(
     ``:nodes`` of the lines, so a lane keeps its line and its team. With a
     ``project_id``, a node that step 3 of :func:`_outside_project` lists stays
     a context row, and is not kept.
+
+    AMR-16 (task 4299): while :func:`wait_share_allowed` holds the org, the
+    answer may hold ``wait_share`` (:data:`WAIT_SHARE_KEYS`), from ONE more
+    statement over the same ``seen`` text and the same scope
+    (:data:`_WAIT_SHARE_SQL`). :func:`wait_share_out` decides when it is absent.
     """
     me = actor(user).strip().lower()
     async with _tenant_session() as db:
@@ -2126,6 +2185,10 @@ async def _agent_map_summary(
         # LIMIT-1b (§3.12.20): the paused word of each listed node, as the map.
         limits_on = limit_pause.limits_on()
         paused = await _paused_words(db, kept) if limits_on else {}
+        steer = await _steer_marks(db, [*kept, *stays])
+        # AMR-16: the wait share of today, through the same ``seen`` and scope.
+        share_rows = await read(_WAIT_SHARE_SQL, **_WAIT_SHARE_BINDS) if wait_share_allowed(
+            getattr(user, "organization_id", None)) else []
 
     counts = {str(c.node_id): c for c in counted}
     job_counts = {str(c.node_id): c for c in jobs_counted}
@@ -2147,6 +2210,10 @@ async def _agent_map_summary(
     shown_lines = pairs[:MAP_SUMMARY_SESSIONS_MAX]
     teams = _teams(shown_lines, line_at)
     extra: dict[str, Any] = {}
+    # AMR-16: absent with the flag off, under the floor, or with no run time.
+    share = wait_share_out(share_rows[0]) if share_rows else None
+    if share is not None:
+        extra["wait_share"] = share
     if tree:
         # The sub-agents that the counts hold and the rows left out, so the map says so.
         held_kids = sum(int(c.total or 0) for c in counted)
@@ -2165,15 +2232,17 @@ async def _agent_map_summary(
     return {
         "people": _people_of([*kept, *stays]),
         "sessions": [{
-            **_paused_node(_session_row(s, _summary_state(s), teams.get(str(s.node_id))),
-                           s, paused, limits_on),
+            **_steer_node(_paused_node(
+                _session_row(s, _summary_state(s), teams.get(str(s.node_id))),
+                s, paused, limits_on), s, steer),
             "subagents": _subagent_counts(counts.get(str(s.node_id))),
             # SW-116: the jobs of the node, apart from its sub-agents.
             "jobs": _job_counts(job_counts.get(str(s.node_id))),
             "tasks": tasks.get(str(s.node_id), []),
         } for s in kept]
         # SW-107c: the kept nodes come after the listed ones, with no run row.
-        + [_paused_node(_kept_row(k, teams.get(k.node_id)), k, paused, limits_on)
+        + [_steer_node(_paused_node(_kept_row(k, teams.get(k.node_id)), k, paused, limits_on),
+                       k, steer)
            for k in stays]
         + (outside.contexts if outside else []),
         "runs": [_run_row(r, view)
@@ -2192,6 +2261,104 @@ async def _agent_map_summary(
                       or any(extra.get("truncated_counts", {}).values())),
         "viewer": viewer,
         **extra,
+    }
+
+
+# ── WS-MCP AMR-16: the wait share of the program strip (software_factory.md §5.1) ──
+
+#: The keys of ``wait_share`` on the summary read and the tree read, in this
+#: order. ``share`` is ``person_s / (person_s + agent_s)``, from 0 to 1, with 4
+#: places. ``person_s`` and ``agent_s`` are whole seconds. ``runs`` counts the
+#: measured runs of the window, and ``finished_tasks`` the tasks done today
+#: that hold one of them. ``window`` is :data:`WAIT_SHARE_WINDOW`, and
+#: ``asks_only`` is always true: only an ask to a person counts as person time.
+WAIT_SHARE_KEYS: tuple[str, ...] = (
+    "share", "person_s", "agent_s", "runs", "finished_tasks", "window", "asks_only",
+)
+
+#: The window of the wait share: today, as the UTC day (``_TODAY_UTC`` of
+#: ``analytics_agents``, the day of the pulse).
+WAIT_SHARE_WINDOW = "today_utc"
+
+#: The least number of finished tasks with a measured run in the window. Under
+#: it the figure is absent, never 0. It is the one floor of the map advisor.
+WAIT_SHARE_FLOOR = FLOOR_ITEMS
+
+#: AMR-16 (owner picks of 2026-12-09, answer 77cafcb2). ONE statement over the
+#: ONE ``seen`` text, so the reach (``task_visibility_clause`` and
+#: :func:`_reach_sql`) and the project scope (``{only}``) are those of the map.
+#: It adds no second rule of reach.
+#:
+#: * ``measured``: each run of ``seen`` that has an agent time
+#:   (``RUN_MEASURED_SQL``) and that ended today, by the run test of
+#:   ``analytics_agents.failed_today_sql``. ``person_s`` is ``w.wait_s`` of
+#:   ``run_time_joins_sql``: the waits on the asks (``elicitation``) of the run,
+#:   to their answers. A member wait with no ask does not count.
+#:   ``agent_s`` is ``RUN_AGENT_SECONDS_SQL``, the agent time of the KPI tile.
+#: * ``finished``: the tasks of ``measured`` that the cycle text of the
+#:   analytics reads (``analytics.cycle_cte_sql``, one window of 1 week) counts
+#:   as done, with the finish today. It is no second rule of "done".
+#:
+#: The org predicate is defence in depth beside FORCE RLS, which the session
+#: binds. It binds ``:weeks``, ``:closing``, ``:done_cat`` and ``:started_cat``
+#: (:data:`_WAIT_SHARE_BINDS`).
+_WAIT_SHARE_SQL = "{head}seen AS (" + _SEEN_RUNS_SQL + """), measured AS (
+    SELECT r.id, r.task_id,
+           coalesce(w.wait_s, 0) AS person_s,
+           """ + RUN_AGENT_SECONDS_SQL + """ AS agent_s
+      FROM seen
+      JOIN pm_agent_runs r ON r.id = seen.id AND r.task_id IS NOT NULL
+     """ + run_time_joins_sql() + """
+     WHERE r.organization_id = CAST(:vis_org AS uuid)
+       AND """ + RUN_MEASURED_SQL + """
+       AND coalesce(r.ended_at, r.last_activity_at) >= """ + _TODAY_UTC + """
+), finished AS (
+""" + cycle_cte_sql("t.id IN (SELECT task_id FROM measured)") + """
+    SELECT c.task_id FROM cyc c
+     WHERE c.to_category = :done_cat
+       AND c.finished_at >= """ + _TODAY_UTC + """
+)
+SELECT count(*) AS runs,
+       coalesce(sum(person_s), 0) AS person_s,
+       coalesce(sum(agent_s), 0) AS agent_s,
+       (SELECT count(*) FROM finished) AS finished_tasks
+  FROM measured
+"""
+
+#: The binds of the cycle text in :data:`_WAIT_SHARE_SQL`. One week holds
+#: today, because the week of the window starts on the Monday of today.
+_WAIT_SHARE_BINDS: dict[str, Any] = {
+    "weeks": 1,
+    "closing": sorted(CLOSING_CATEGORIES),
+    "done_cat": COMPLETED_CATEGORY,
+    "started_cat": STARTED_CATEGORY,
+}
+
+
+def wait_share_out(row: Any) -> dict[str, Any] | None:
+    """The ``wait_share`` value (:data:`WAIT_SHARE_KEYS`) of one row of
+    :data:`_WAIT_SHARE_SQL`, or None when the figure is absent.
+
+    It is absent with no measured run, with fewer than
+    :data:`WAIT_SHARE_FLOOR` finished tasks, and when the person time and the
+    agent time add up to 0. A run with no ask adds agent time only, so a
+    share of 0 is a real figure above the floor.
+    """
+    runs = int(getattr(row, "runs", 0) or 0)
+    finished = int(getattr(row, "finished_tasks", 0) or 0)
+    person = max(0.0, float(getattr(row, "person_s", 0) or 0))
+    agent = max(0.0, float(getattr(row, "agent_s", 0) or 0))
+    total = person + agent
+    if runs == 0 or finished < WAIT_SHARE_FLOOR or total <= 0:
+        return None
+    return {
+        "share": round(person / total, 4),
+        "person_s": round(person),
+        "agent_s": round(agent),
+        "runs": runs,
+        "finished_tasks": finished,
+        "window": WAIT_SHARE_WINDOW,
+        "asks_only": True,
     }
 
 
@@ -2408,11 +2575,13 @@ async def _agent_map_session(
         # node has no open run, so it reads null.
         limits_on = limit_pause.limits_on()
         paused = await _paused_words(db, sessions) if limits_on else {}
+        steer = await _steer_marks(db, sessions)
 
     return {
         "people": _people_of(sessions),
         # SW-115: the read lists one node, so its team is its own id.
-        "sessions": [_paused_node(_session_row(s, _summary_state(s)), s, paused, limits_on)
+        "sessions": [_steer_node(_paused_node(_session_row(s, _summary_state(s)), s, paused,
+                                              limits_on), s, steer)
                      for s in sessions],
         "runs": [_run_row(r, view) for r in runs[:MAP_RUNS_MAX]],
         "lines": [],
@@ -2577,18 +2746,20 @@ async def _agent_map(
         # node, which `seen` gave the viewer. Only while the flag holds the org.
         limits_on = limit_pause.limits_on()
         paused = await _paused_words(db, kept) if limits_on else {}
+        steer = await _steer_marks(db, [*kept, *stays])
 
     # SW-115: the kind of each line, and the team of each node.
     pairs = [(str(x.from_id), str(x.to_id)) for x in lines[:MAP_RUNS_MAX]]
     teams = _teams(pairs, {(str(x.from_id), str(x.to_id)): x.last_at for x in lines})
     return {
         "people": _people_of([*kept, *stays]),
-        "sessions": [_paused_node(_session_row(s, _session_state(s), teams.get(str(s.node_id))),
-                                  s, paused, limits_on)
+        "sessions": [_steer_node(_paused_node(
+            _session_row(s, _session_state(s), teams.get(str(s.node_id))),
+            s, paused, limits_on), s, steer)
                      for s in kept]
         # SW-107c: the kept nodes come after every node with an open run.
-        + [_paused_node(_session_row(k, _summary_state(k), teams.get(k.node_id)),
-                        k, paused, limits_on) for k in stays],
+        + [_steer_node(_paused_node(_session_row(k, _summary_state(k), teams.get(k.node_id)),
+                                    k, paused, limits_on), k, steer) for k in stays],
         "runs": [_run_row(r, view) for r in listed],
         # SW-107: who dispatched whom, from session node to session node.
         "lines": _line_rows(pairs, {str(s.node_id): s.role for s in [*kept, *stays]}),

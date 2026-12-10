@@ -176,7 +176,7 @@ def test_r8_an_agent_question_pushes_each_device_within_one_tick(ask, monkeypatc
         assert payload["title"] == "Ship the Acme deal"
         assert payload["body"] == (f"{push_message.INTERRUPT_WORDS['agent_question']} · "
                                    f"{_org_name(ask, ask.p.org_b)}")
-        assert payload["url"] == f"/projects?task={ask.task_b}"
+        assert payload["url"] == f"/projects?task={ask.task_b}&org={ask.p.org_b}"
         assert payload["tag"] == f"interrupt-{bell}"
         assert QUESTION not in str(payload) and "helper" not in str(payload)
     # Bob, who was not asked, gets nothing.

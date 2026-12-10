@@ -12,8 +12,12 @@
  * - A text of the Code tab that does not parse is a `fault`. It never reaches the working copy, and
  *   a save is refused with its line.
  * - A working copy equal to the stored draft is no edit: the state returns to clean.
+ * - ONE-4: the code side of a form tab sends a text of ONE part that the draft cannot take (`hold`).
+ *   `part` then names that part, and `code` holds its text. It is a fault like a text of the Code tab
+ *   that does not parse: the forms lock, a save is refused, and Revert drops it.
  */
 import { stableJson } from "./dataDoor";
+import { partItem, partOfKey } from "./fileForms";
 import type { PackageDraft } from "./packageDraft";
 import type { Problem } from "./draftProblems";
 import { parseManifestText, saveDraft, type JsonFault } from "./draftSave";
@@ -33,13 +37,16 @@ export interface EditState {
   notice: Notice | null;
   /** The refusals of the server check (422), at their JSON paths. */
   server: Problem[];
+  /** ONE-4: the key of the form part whose text `code` holds, or null when `code` is the whole manifest. */
+  part?: string | null;
 }
 
-export const CLEAN: EditState = { working: null, base: null, code: null, fault: null, saving: false, notice: null, server: [] };
+export const CLEAN: EditState = { working: null, base: null, code: null, fault: null, saving: false, notice: null, server: [], part: null };
 
 export type EditAction =
   | { type: "edit"; manifest: unknown; draft: PackageDraft }
   | { type: "code"; text: string; draft: PackageDraft }
+  | { type: "hold"; part: string; text: string; fault: JsonFault; draft: PackageDraft }
   | { type: "saving" }
   | { type: "settled"; notice: Notice; server?: Problem[]; fault?: JsonFault | null }
   | { type: "saved"; notice: Notice }
@@ -61,17 +68,22 @@ export function reduce(s: EditState, a: EditAction): EditState {
       // An edit while a save is in flight would be lost when the answer comes, so the tabs are locked then too.
       if (s.fault || s.saving) return s;
       if (same(a.manifest, a.draft.manifest)) return CLEAN;
-      return { ...s, working: a.manifest, base: baseFor(s, a.draft), code: null, notice: null, server: [] };
+      return { ...s, working: a.manifest, base: baseFor(s, a.draft), code: null, part: null, notice: null, server: [] };
     }
     case "code": {
       if (s.saving) return s;
       const parsed = parseManifestText(a.text);
       if (!parsed.ok) {
-        return { ...s, code: a.text, fault: parsed.fault, base: baseFor(s, a.draft), notice: null, server: [] };
+        return { ...s, code: a.text, part: null, fault: parsed.fault, base: baseFor(s, a.draft), notice: null, server: [] };
       }
       // The same manifest in other words is no edit. The text stays, so the cursor does not jump.
       if (same(parsed.value, a.draft.manifest)) return { ...CLEAN, code: a.text, base: a.draft.manifestHash };
-      return { ...s, code: a.text, fault: null, working: parsed.value, base: baseFor(s, a.draft), notice: null, server: [] };
+      return { ...s, code: a.text, part: null, fault: null, working: parsed.value, base: baseFor(s, a.draft), notice: null, server: [] };
+    }
+    case "hold": {
+      // ONE-4: a part text that the draft cannot take. The working copy stays as it was.
+      if (s.saving) return s;
+      return { ...s, code: a.text, part: a.part, fault: a.fault, base: baseFor(s, a.draft), notice: null, server: [] };
     }
     case "saving":
       return { ...s, saving: true, notice: null };
@@ -120,6 +132,8 @@ function savedLine(added: readonly string[], skipped: readonly string[]): string
 export async function commitSave(
   pkg: string, s: EditState, draft: PackageDraft, fetchImpl: typeof fetch = fetch,
 ): Promise<{ action: EditAction; adopt?: PackageDraft }> {
+  // A held fault is refused first: a part text (ONE-4) may parse, and it is never the whole manifest.
+  if (s.fault) return { action: { type: "settled", notice: { kind: "json", text: s.fault.message }, fault: s.fault } };
   let manifest = s.working;
   if (s.code !== null) {
     const parsed = parseManifestText(s.code);
@@ -145,7 +159,7 @@ export function editLocked(s: EditState): boolean {
 
 /** The text that the Code tab shows: the member's own text while an edit is open or the draft is the one it began from. */
 export function codeValue(s: EditState, draft: PackageDraft | null): string | null {
-  if (s.code === null) return null;
+  if (s.code === null || heldPart(s) !== null) return null;
   if (isOpen(s)) return s.code;
   return draft && s.base === draft.manifestHash ? s.code : null;
 }
@@ -179,4 +193,30 @@ export function countChanges(a: unknown, b: unknown): number {
 export function changeCount(s: EditState, draft: PackageDraft | null): number {
   const n = countChanges(draft?.manifest, shownManifest(s, draft));
   return s.fault ? Math.max(1, n) : n;
+}
+
+/** ONE-4: the key of the form part whose text the state holds as a fault, or null. */
+export function heldPart(s: EditState): string | null {
+  return s.part ?? null;
+}
+
+/**
+ * The text for "Copy my JSON": the whole edit. While a form part holds its own text (ONE-4), the copy
+ * is the whole working manifest with that part as the member typed it, so nothing typed is lost.
+ */
+export function editTextOf(s: EditState, draft: PackageDraft | null): string {
+  const shown = shownManifest(s, draft);
+  const key = heldPart(s);
+  if (s.code === null) return JSON.stringify(shown, null, 2);
+  if (key === null) return s.code;
+  const p = partOfKey(key);
+  const item = p ? partItem(shown, p) : null;
+  if (item === null) return s.code;
+  const mark = "\u0000ONE4-PART\u0000";
+  const whole = JSON.stringify(shown, (_k, v: unknown) => (v === item ? mark : v), 2);
+  const at = whole.indexOf(JSON.stringify(mark));
+  if (at < 0) return s.code;
+  const indent = whole.slice(whole.lastIndexOf("\n", at) + 1, at);
+  const text = s.code.split("\n").map((l, i) => (i === 0 ? l : `${indent}${l}`)).join("\n");
+  return `${whole.slice(0, at)}${text}${whole.slice(at + JSON.stringify(mark).length)}`;
 }

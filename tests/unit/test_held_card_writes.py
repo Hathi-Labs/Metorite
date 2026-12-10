@@ -134,6 +134,10 @@ OFF_CRM = frozenset({
     "crm_sync_now", "crm_set_module_sync",
     # P-3i (task 3959): no owner decision keeps the rename of a record type.
     "crm_rename_records",
+    # CRM-M10 S10b (task 5352): no owner decision keeps a write of a web form.
+    # Publish, close, the new link and the delete always ask (D164).
+    "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
+    "crm_close_form", "crm_new_form_link", "crm_delete_form",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but
@@ -159,8 +163,14 @@ OFF_PROJECTS = frozenset({
     # SW-43c: the member's own answer to an agent. Mail that a held chat read
     # must not steer the answer that an agent acts on.
     "change_agent_answer",
+    # SW-18c: the review of agent work. Mail that a held chat read must not
+    # steer an approve or the comment that an agent acts on.
+    "approve_agent_work",
     # WS-AP AP-10a: an ask reaches a person, so a held chat does not hold it.
     "ask_person", "withdraw_ask",
+    # SW-121c (task 5039): a stand-in is a grant. It lets an admin answer for
+    # the member, so D169 holds it off, as it holds grant_access off.
+    "add_answer_stand_in", "remove_answer_stand_in",
 })
 
 #: The class A Projects tools that write a file of the chat. They stay.

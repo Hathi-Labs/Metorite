@@ -11,6 +11,7 @@
  */
 import { text } from "@/lib/genUiText";
 import { type RelationNames, fieldGrid, parseFields } from "./blocks";
+import type { ScreenMe } from "./screenMe";
 
 /** One row of a source. The block reads the keys it needs. */
 export type Row = Record<string, unknown>;
@@ -148,6 +149,17 @@ export interface StudioDataDoor {
   /** The app id plus "draft" or "live". It scopes the cache keys of this door. */
   scope: string;
   read(source: StudioSource): Promise<Row[]>;
+  /**
+   * ONE-2. True for a door of SAMPLE rows that may reach no live data (the app pane of the Studio
+   * IDE). A relation picker of a CRM or core target then offers sample names and reads nothing
+   * (`relationPick.ts` `pickerOf`). Absent: the picker reads its live list, as before.
+   */
+  sample?: boolean;
+  /**
+   * STU-CF-R4. The member of a PREVIEW door, for `cc.me` of a custom screen: a sample member, never the real one.
+   * Absent on the real door, so the screen reads the signed-in member from the session (`CustomScreen.tsx`).
+   */
+  me?: ScreenMe;
   /** The image address of a file, for the Gallery. Optional: a door with none draws no image. */
   fileAddress?: FileAddress;
   /**
@@ -161,7 +173,45 @@ export interface StudioDataDoor {
    * ignores it.
    */
   run(action: string, args?: Record<string, unknown>, opts?: RunOptions): Promise<ActionResult>;
+  /**
+   * STU-L1c D3. Ask the member to approve one write of a custom screen: the door posts with `ask=1`,
+   * and the gateway opens ONE request (a card) and runs nothing. It takes only
+   * `object:<name>.create`, `.update` and `.delete`. Optional, because only the real door asks.
+   */
+  ask?(action: string, args?: Record<string, unknown>): Promise<AskAnswer>;
+  /**
+   * STU-L1c D3. Spend one approved request: the door posts no body with `request_id=<id>`, and the
+   * gateway runs the stored write once. Only the parent calls it, with an id from its own ask.
+   */
+  spend?(action: string, requestId: string): Promise<DoorAnswer>;
+  /**
+   * STU-CF-R3. The sentence of an action that this door does not know (`doorVet.ts`), or null. The
+   * dispatcher of a screen asks it before a read and before a write. A sentence refuses the call with
+   * the sentence as its reason, and the frame writes it with `console.error`, so the render check of
+   * the draft fails a screen that invents an action. Optional: a door with none vets nothing.
+   */
+  vet?(action: string): string | null;
 }
+
+/**
+ * STU-L1c D3. An answer of `ask` or `spend` that is not a card: the `ActionResult` of `mapAnswer`,
+ * with the HTTP status and the refusal code of the door. `status` is 0 when no network call ran.
+ */
+export interface DoorAnswer extends ActionResult {
+  state?: undefined;
+  status: number;
+  code?: string;
+}
+
+/** STU-L1c D3. A request that waits for the member, from a 202 of the door. */
+export interface AskAwaiting {
+  state: "awaiting";
+  requestId: string;
+  expiresAt: string | null;
+}
+
+/** STU-L1c D3. The answer of `ask`: a card that waits, or the answer of the door. */
+export type AskAnswer = AskAwaiting | DoorAnswer;
 
 /** STU-E3-2a. The options of one `run`. */
 export interface RunOptions {

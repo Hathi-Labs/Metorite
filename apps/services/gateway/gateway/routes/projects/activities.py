@@ -56,6 +56,7 @@ from gateway.routes.projects.notifications import (
 from gateway.routes.projects.relations import drop_unseen_link_targets
 from gateway.routes.projects.text_links import link_from_text
 from gateway.routes.projects.watchers import ensure_watchers
+from gateway.routes.projects.write_fence import check_comment
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -291,7 +292,10 @@ async def add_comment(
         )
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        await load_visible_task(db, vis, task_id)
+        seen = await load_visible_task(db, vis, task_id)
+        # SW-16b: a fenced agent session comments inside its fence, or on the
+        # direct parent of a task that it holds.
+        await check_comment(db, user, seen.id)
         await assert_task_id_project_open(db, task_id)
         # ⚠️ AFTER the visibility check, never before. Asked first, the parent
         # lookup would answer 404 or 422 for a task the caller may not see,
@@ -653,6 +657,8 @@ async def edit_comment(
         else:
             comment = await _load_agent_comment(
                 db, activity_id, user, agent.actor_via)
+            # SW-16b: the comment rule of the write fence.
+            await check_comment(db, user, comment.task_id)
             await assert_task_id_project_open(db, str(comment.task_id))
         row = await update_row(db, "pm_activities", activity_id, {"body": body})
         task_id = str(comment.task_id)
@@ -727,6 +733,8 @@ async def delete_comment(
         else:
             comment = await _load_agent_comment(
                 db, activity_id, user, agent.actor_via)
+            # SW-16b: the comment rule of the write fence.
+            await check_comment(db, user, comment.task_id)
         await assert_task_id_project_open(db, str(comment.task_id))
         await update_row(
             db, "pm_activities", activity_id,
@@ -827,6 +835,12 @@ async def revert_change(
                 ),
             )
 
+        # WS-MCP EOS-4. The fields whose text moves back, read before the write.
+        moved_back = [
+            f for f in ("title", "description")
+            if f in restore
+            and (getattr(task, f, None) or "") != (restore[f] or "")
+        ]
         await update_row(db, "pm_tasks", str(task.id), restore)
         # The ONE field_change door (WS-27w). `extra_meta` marks this as a
         # revert, which also exempts it from description coalescing — undoing
@@ -852,5 +866,11 @@ async def revert_change(
             ]
         )
 
+    # WS-MCP EOS-4. A revert of the title or the description is an edit of it,
+    # so the open run hears of it, AFTER the commit. Imported here, as `tasks`
+    # does.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(user, [(task_id, moved_back)])
     await emit("pm.task.updated", {"task_id": task_id})
     return {"task_id": task_id, "reverted": reverted, "skipped": skipped}

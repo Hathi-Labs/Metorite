@@ -507,6 +507,12 @@ that is *currently running*:
 - The contract half (drop, tighten) is a **separate, later** migration. Two
   releases, never one.
 
+**Seed an RLS table one org at a time** (owner 2026-12-05, task 5207, answer
+a372dadf). A migration that seeds rows for every org into an RLS table loops
+over `organization` in a `DO` block. Each pass calls
+`set_config('app.tenant_id', org::text, true)` before its `INSERT ... SELECT`.
+The fence is `tests/unit/test_migration_backfill_binds_tenant.py`.
+
 **Rollback: we cannot, and should stop implying we can.** A forward-only numbered
 ladder with no blue/green means recovery is **roll forward or restore from
 backup** — not `git revert`. That is an acceptable choice at this scale, and it
@@ -670,6 +676,11 @@ A change is done when **all** of these hold — not when CI is green:
    ledger lines, the deployed SHA, the log line. "The deploy job passed" has been
    wrong four times in one day.
 6. The owning spec's status header is updated in the same PR (R4).
+7. **A sync or connector feature reads zero on its health check.** Its health
+   check reads zero on a live canary 24 hours after the release (D254). The lane
+   posts that evidence on the task before it moves the task to done. Advisory
+   until DIG-6 adds `tests/unit/test_data_health_coverage.py`.
+   `email_app_master_plan.md` §24.5 owns the rule.
 
 ## 7a. Two-speed delivery: build first, harden when the feature is done
 
@@ -686,6 +697,20 @@ them. A real bug in the PR caused 9. Each red run cost about 30 minutes.
   money, and the deploy and CI path.
 - The PROCESS fences are advisory. They guard naming, docs, registries, the
   design system and source-string pins. CI shows a warning and goes on.
+- **The process-fence ratchet.** The owner chose it on 2026-12-08 (D260,
+  task 5619, option A). A process fence that passes on the PR base and fails
+  on the PR is NEW. A NEW failure blocks `pr-check`, with no `harden` label. An OLD
+  failure fails on the base too, and stays a warning. The base is the first
+  parent of the merge commit that CI tests. When the base run gives no verdict, the ratchet
+  fails open: CI shows a warning and goes on. A renamed fence that already
+  fails counts NEW, because the base does not hold the new path. An ERROR
+  line counts as a failure on each side. So a fence that does not collect
+  on the PR, and collects on the base, is NEW. When a fence file does not
+  collect on the base, its failures count OLD. No test of that file passed
+  there.
+- `scripts/process_fence_ratchet.py` holds the ratchet, and `premerge.sh`
+  step 0c prints the same verdicts. Fence:
+  `tests/unit/test_process_fence_ratchet.py`.
 - STE lint is advisory. The hook reports an error and goes on. The
   hardening pass sets `STE_LINT_BLOCK=1`, and then it blocks.
 - The agent loop is implement, then verify (`/next-ticket` step 1d). The

@@ -28,6 +28,13 @@ the name, the email, the phone, and every answer in ``description``, with
 its task. The outcome is ``needs_fix``. If that fails too, the error goes up,
 and the pipeline stores the submission as ``failed``.
 
+**The twin of a minimal write** (:func:`minimal_twin`, task 5569). Before the
+minimal lead, ``ctx.twins`` names the records that the same answers reached
+from this form in the window. A lead that is not converted, or a contact, that
+still exists gives ``duplicate``, and nothing is written. The check runs in its
+own savepoint. When it fails, the minimal lead goes in. A post with no email
+and no phone has no check, because the full write never calls it a twin.
+
 **The lead.** ``core.insert_row`` (the one write path, with the Mirror guard
 of the bound org), ``core.compute_lead_name`` and
 ``field_studio.custom_for_create(system=True)``. A post with a phone and no
@@ -78,6 +85,13 @@ DESCRIPTION_MAX = 8000
 
 _DIGITS = re.compile(r"\D")
 
+#: The record of a twin that still counts, by kind: the records that
+#: :func:`find_match` reads.
+_TWIN_SQL: dict[str, str] = {
+    "lead": "SELECT 1 FROM crm_leads WHERE id = CAST(:r AS uuid) AND converted_at IS NULL",
+    "contact": "SELECT 1 FROM crm_contacts WHERE id = CAST(:r AS uuid)",
+}
+
 _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"
 
 _LEAD_BY_EMAIL_SQL = (
@@ -110,13 +124,14 @@ _FIRST_OPEN_STATUS_SQL = (
 )
 
 _ACTIVITY_SQL = (
-    "INSERT INTO crm_activities (type, subject, body, due_at, lead_id, contact_id, "
+    "INSERT INTO crm_activities (type, subject, body, due_at, lead_id, contact_id, deal_id, "
     "created_by, meta) VALUES (:type, :subject, :body, :due_at, CAST(:lead AS uuid), "
-    "CAST(:contact AS uuid), :created_by, CAST(:meta AS jsonb)) RETURNING id"
+    "CAST(:contact AS uuid), CAST(:deal AS uuid), :created_by, CAST(:meta AS jsonb)) RETURNING id"
 )
 
-#: The record table and the activity column of a match kind.
-_KINDS: dict[str, tuple[str, str]] = {"lead": ("crm_leads", "lead"), "contact": ("crm_contacts", "contact")}
+#: The record table of each record kind that a form activity goes on. The
+#: deal target (S7, ``form_deal.py``) puts its task on the deal.
+_KINDS: dict[str, str] = {"lead": "crm_leads", "contact": "crm_contacts", "deal": "crm_deals"}
 
 
 def phone_key(value: Any) -> str:
@@ -132,7 +147,10 @@ def today_utc() -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-async def _lock(db: Any, org: str, kind: str, key: str) -> None:
+async def lock_key(db: Any, org: str, kind: str, key: str) -> None:
+    """``pg_advisory_xact_lock`` on the org, a kind and a key. The lead target
+    and the deal target take the same ``email`` and ``phone`` keys, so a lead
+    post and a deal post of one person run one after the other (S7, B6)."""
     await db.execute(text(_LOCK_SQL), {"k": f"crm-form:{org}:{kind}:{key}"})
 
 
@@ -157,21 +175,21 @@ async def find_match(db: Any, email: str | None, phone: str | None) -> tuple[str
 async def add_activity(db: Any, org: str, *, kind: str, record_kind: str, record_id: str,
                        subject: str, body: str, created_by: str, due_at: datetime | None,
                        form_id: str) -> str:
-    """One note or task on a lead or a contact. ``meta`` names the form, so a
-    reader can tell a form activity (FX-62)."""
+    """One note or task on a lead, a contact or a deal. ``meta`` names the
+    form, so a reader can tell a form activity (FX-62)."""
     import json
 
     values = {
         "type": kind, "subject": subject, "body": body, "due_at": due_at,
         "lead": record_id if record_kind == "lead" else None,
         "contact": record_id if record_kind == "contact" else None,
+        "deal": record_id if record_kind == "deal" else None,
         "created_by": created_by.strip().lower(),
         "meta": json.dumps({"source": "form", "form_id": form_id}),
     }
     await assert_writable(db, org, "crm_activities", values, creating=True)
     activity_id = (await db.execute(text(_ACTIVITY_SQL), values)).scalar_one()
-    table, _ = _KINDS[record_kind]
-    await bump_last_activity(db, table, record_id)
+    await bump_last_activity(db, _KINDS[record_kind], record_id)
     return str(activity_id)
 
 
@@ -198,7 +216,7 @@ def lead_name(values: dict[str, Any]) -> str:
     return compute_lead_name(values)
 
 
-def _task_subject(form_name: str) -> str:
+def task_subject(form_name: str) -> str:
     return f"Follow up a form submission: {form_name}"[:200]
 
 
@@ -227,7 +245,7 @@ async def _first_task(ctx: SubmitContext, record_kind: str, record_id: str, owne
     if not owner:
         return
     await add_activity(ctx.db, ctx.org, kind="task", record_kind=record_kind, record_id=record_id,
-                       subject=_task_subject(ctx.form_name), body=ctx.summary,
+                       subject=task_subject(ctx.form_name), body=ctx.summary,
                        created_by=owner, due_at=today_utc(), form_id=ctx.form_id)
 
 
@@ -253,9 +271,9 @@ async def _full(ctx: SubmitContext) -> Made:
     email = columns.get("email") or None
     phone = phone_key(columns.get("phone") or columns.get("mobile"))
     if email:
-        await _lock(ctx.db, ctx.org, "email", email)
+        await lock_key(ctx.db, ctx.org, "email", email)
     if phone:
-        await _lock(ctx.db, ctx.org, "phone", phone)
+        await lock_key(ctx.db, ctx.org, "phone", phone)
     match = await find_match(ctx.db, email, phone or None)
     if match is not None:
         kind, record_id, match_owner = match
@@ -274,10 +292,38 @@ async def _full(ctx: SubmitContext) -> Made:
     return Made("needs_fix" if ctx.broken else "created", "lead", lead_id)
 
 
+async def minimal_twin(ctx: SubmitContext, live: dict[str, str],
+                       **params: Any) -> Made | None:
+    """``duplicate`` for the newest twin of the post whose record still
+    exists, else None (task 5569). *live* maps each record kind of the target
+    to the SQL that finds the record ``:r``.
+
+    It never raises. A minimal write exists so that no lead is lost, so a
+    failed check gives None, and its savepoint keeps the transaction usable."""
+    if ctx.twins is None:
+        return None
+    try:
+        async with ctx.db.begin_nested():
+            for kind, record_id in await ctx.twins():
+                sql = live.get(kind)
+                if sql and (await ctx.db.execute(
+                        text(sql), {"r": record_id, **params})).first() is not None:
+                    return Made("duplicate", kind, record_id)
+    except Exception as exc:  # the record matters more than the check
+        _log.warning("crm.form.twin_check_failed", form_id=ctx.form_id,
+                     error_class=type(exc).__name__)
+    return None
+
+
 async def _minimal(ctx: SubmitContext) -> Made:
     """A lead with the name, the email, the phone and every answer in
-    ``description``, and its task. The outcome is ``needs_fix``."""
+    ``description``, and its task. The outcome is ``needs_fix``. A twin of the
+    post gives ``duplicate`` instead (:func:`minimal_twin`)."""
     columns, _ = _split(dict(ctx.values))
+    if columns.get("email") or phone_key(columns.get("phone") or columns.get("mobile")):
+        twin = await minimal_twin(ctx, _TWIN_SQL)
+        if twin is not None:
+            return twin
     keep = {k: columns.get(k) for k in ("first_name", "last_name", "email", "phone", "mobile")
             if isinstance(columns.get(k), str) and columns.get(k)}
     keep["description"] = ctx.summary[:DESCRIPTION_MAX]
@@ -306,6 +352,9 @@ __all__ = [
     "find_match",
     "lead_name",
     "lead_status",
+    "lock_key",
+    "minimal_twin",
     "phone_key",
+    "task_subject",
     "today_utc",
 ]

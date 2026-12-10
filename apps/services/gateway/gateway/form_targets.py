@@ -14,19 +14,21 @@ registers here.
 
 **Who registers.** ``routes/crm/form_targets.py`` registers ``lead`` and
 ``deal`` when the CRM routes import. S2 registers the fields and the dedupe
-keys and no ``create``. S3 adds the lead ``create`` and S7 the deal
-``create``. ``publish_ready`` says whether a form of the target may go live
-now. S2 sets it for ``lead`` only, so a deal form gives 422
-``target_not_ready`` on publish until S7.
+keys and no ``create``. S3 adds the lead ``create`` and S7 (task 4940) the
+deal ``create``. ``publish_ready`` says whether a form of the target may go
+live now. Both CRM targets are ready since S7. A later target that is not
+ready gives 422 ``target_not_ready`` on publish.
 
 **The create contract (S3).** The submit pipeline
 (``routes/crm/public_form.py``) calls ``create(ctx)`` with one
 :class:`SubmitContext`, inside a savepoint. ``create`` finds or makes the
 record of one post and returns a :class:`Made`. It never commits. The
-pipeline gives it three callbacks, so a target holds no SQL of the form
+pipeline gives it four callbacks, so a target holds no SQL of the form
 store: ``owner`` (the owner by the form's rule, with ``advance`` for a new
-record only), ``active`` (is an address an active member) and ``recent``
-(did the same answers reach the same record within 10 minutes). An error
+record only), ``active`` (is an address an active member), ``recent``
+(did the same answers reach the same record within 10 minutes) and
+``twins`` (which records the same answers reached in that window, for a
+write whose match failed, task 5569). An error
 that ``create`` raises makes the outcome ``failed``. The submission row
 stays, and the visitor still gets the thank-you.
 
@@ -84,6 +86,24 @@ class TargetField:
     #: The target needs a value here: publish refuses a form with no
     #: required form field mapped to it (422 ``required_unmapped``).
     required: bool = False
+    #: The picklist of the CRM field: each text that names an option → the
+    #: value that the record stores, or None for a text that names two options.
+    #: A ``choices`` of None means no picklist, so a form choice is not checked
+    #: (FX-6). Not part of :meth:`out`.
+    choices: Mapping[str, str | None] | None = None
+
+    def ambiguous(self, answer: Any) -> bool:
+        """*answer* names two options of the picklist."""
+        return (self.choices is not None and isinstance(answer, str)
+                and answer in self.choices and self.choices[answer] is None)
+
+    def stored(self, answer: Any) -> Any:
+        """*answer* as the record stores it. An answer that names no option
+        stays as it is, and the record write refuses it. An ambiguous answer
+        is None, so no record takes the wrong option."""
+        if self.choices is None or not isinstance(answer, str):
+            return answer
+        return self.choices.get(answer, answer)
 
     def out(self) -> dict[str, Any]:
         """The shape of ``GET /crm/forms/targets``."""
@@ -156,6 +176,20 @@ class SubmitContext:
     #: ``recent(kind, record_id)``: the same answers reached this record
     #: from this form within 10 minutes.
     recent: Callable[[str, str], Awaitable[bool]]
+    #: The deal pipeline and stage of the form (S7, B1). The deal target reads
+    #: them, and the lead target does not.
+    deal_pipeline_id: str | None = None
+    deal_stage_id: str | None = None
+    #: The anchor of the duplicate window (UX-1b). None at the door: the
+    #: window counts from now. A retry passes the ``created_at`` of its
+    #: submission, so a late try sees the twin that the door saw. A target
+    #: that reads its own candidates by age (the deal) counts from it too.
+    window_since: Any = None
+    #: ``twins()``: ``(record_kind, record_id)`` of each record that the same
+    #: answers reached from this form within the window, newest first (task
+    #: 5569). It needs no match of the person. The record can be gone now, so
+    #: the target checks it. None means no twin check.
+    twins: Callable[[], Awaitable[Sequence[tuple[str, str]]]] | None = None
 
 
 _TARGETS: dict[str, FormTarget] = {}

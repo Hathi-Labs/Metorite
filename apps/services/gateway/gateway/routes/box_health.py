@@ -57,6 +57,12 @@ version refuse each control character (Cc) and each format character (Cf),
 such as a bidi override, in the model (``agent_oauth.box_text_refused``) and
 in the CHECK ``agent_box_health_labels``.
 
+**Room for N (MCAP-4, ``agent_coordination.md`` §3.12.19).** Each row of the
+read holds ``room_for`` (an int or null) and ``room_limit`` (the limit that
+binds). ``acb_common.capacity_advice.machine_room`` computes both, once, on
+the server. No client copies the formula. Fence:
+``tests/unit/test_capacity_advice.py`` and ``test_agent_box_health_r8.py``.
+
 **The limits (LIMIT-1b, ``agent_coordination.md`` §3.12.20).** A report may
 hold ``limits``: the Claude capacity that the machine ran out of. Each item
 holds a kind, the time it started, the time it resets, a masked account and
@@ -89,8 +95,25 @@ see (``notifications.deliverable``). A kind goes into ``limits_notified``
 only when one recipient got its bell. A kind that leaves the list sends one
 "back" bell and leaves ``limits_notified``.
 
+**The accounts (FLEET-8, ``agent_coordination.md`` §3.14 rules F2 to F4).**
+A report may hold ``accounts``: the provider logins on the machine, from
+``hub status --json`` of claude-hub (``BoxAccountIn``). An account is keyed
+by its 12-hex hub id, never by an address (owner, answer 79b874eb,
+2026-12-06). Each item holds the provider, the plan, the live mark, two use
+percents, two reset times and a closed word for a usage error. No item holds
+a token or an address. ``agent_oauth.box_accounts_ok`` is the ONE rule, and
+the edge calls it too. A report with ``accounts`` stores the list, sorted by
+id, and sets ``accounts_at`` in the transaction of the upsert. A report
+without it (or with null) keeps both. An empty list means no account. The
+read returns ``accounts_at``, and ``accounts`` only while ``accounts_at`` is
+at most ``agent_oauth.BOX_LIMIT_FRESH_S`` old, else null. The use percents
+go stale as the limits do, and a box that stops to send the list must not
+show an old use as the use of now. The flag of the route gates it, with no
+flag of its own. A refused body is a 422 that never echoes its input.
+
 Fence: ``tests/unit/test_agent_box_health_r8.py`` (R8, two orgs), and
 ``tests/unit/test_agent_limit_alerts_r8.py`` (R8) for the limits.
+``tests/unit/test_agent_box_health_no_secret.py`` holds F2 to F4.
 """
 
 from __future__ import annotations
@@ -103,8 +126,11 @@ from typing import Annotated, Any
 from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.brand import product_name
+from acb_common.capacity_advice import machine_of, machine_room
 from acb_common.db import current_tenant
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.projects import limit_pause
 from gateway.routes.projects.notifications import deliverable, excerpt_of, notify
@@ -139,11 +165,37 @@ async def require_box_health(user: UserContext = Depends(get_current_user)) -> N
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+#: FLEET-8. The keys of a 422 error item that this route sends back. The
+#: ``input`` and the ``ctx`` are left out, so a refused value (an account, a
+#: note) never comes back in the answer.
+_ERROR_KEYS: tuple[str, ...] = ("type", "loc", "msg")
+
+
+class _NoEchoRoute(APIRoute):
+    """FLEET-8. The route class of the write: a 422 of the body keeps
+    :data:`_ERROR_KEYS` only. The body stays a typed :class:`BoxHealthIn`,
+    so the docs and the edge fence of rule 4 still read its fields."""
+
+    def get_route_handler(self) -> Any:
+        handler = super().get_route_handler()
+
+        async def run(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                raise RequestValidationError([
+                    {key: error[key] for key in _ERROR_KEYS if key in error}
+                    for error in exc.errors()]) from None
+
+        return run
+
+
 #: The flag first, so a dark route answers 404 for every caller. Then the
 #: feature gate of the Projects router, as the other agent routes have.
 router = APIRouter(
     prefix=agent_oauth.BOX_HEALTH_ROUTE, tags=["agent-box-health"],
     dependencies=[Depends(require_box_health), require_feature_router("projects")],
+    route_class=_NoEchoRoute,
 )
 
 
@@ -243,6 +295,33 @@ class BoxLimitIn(BaseModel):
         return value
 
 
+class BoxAccountIn(BaseModel):
+    """FLEET-8. One account of the box (§3.14). ⚠️ ``extra="forbid"``. The
+    keys are ``agent_oauth.BOX_ACCOUNT_KEYS``, and
+    ``agent_oauth.box_accounts_ok`` checks each value first (the ``accounts``
+    validator of :class:`BoxHealthIn`). No key holds a token or an address."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr
+    provider: StrictStr
+    plan: StrictStr | None = None
+    live: StrictBool
+    session_pct: float | None = Field(default=None, ge=0, le=agent_oauth.BOX_PCT_MAX,
+                                      allow_inf_nan=False)
+    session_resets_at: StrictStr | None = None
+    weekly_pct: float | None = Field(default=None, ge=0, le=agent_oauth.BOX_PCT_MAX,
+                                     allow_inf_nan=False)
+    weekly_resets_at: StrictStr | None = None
+    usage_error: StrictStr | None = None
+
+    @field_validator(*agent_oauth.BOX_ACCOUNT_TIME_KEYS)
+    @classmethod
+    def _time(cls, value: str | None) -> str | None:
+        """A reset time is stored in UTC, as a limit time is."""
+        return None if value is None else limit_time(value).isoformat()
+
+
 class BoxHealthIn(BaseModel):
     """One report. ⚠️ ``extra="forbid"``: a body cannot name an org, a member
     or a connection. Each field is optional, so a report with no field still
@@ -285,6 +364,19 @@ class BoxHealthIn(BaseModel):
     # stored state does not change. An empty list means no limit.
     limits: list[BoxLimitIn] | None = Field(default=None,
                                             max_length=agent_oauth.BOX_LIMITS_MAX)
+    # FLEET-8: the accounts of the box. Absent (or null) means unknown, and
+    # the stored list does not change. An empty list means no account.
+    accounts: list[BoxAccountIn] | None = None
+
+    @field_validator("accounts", mode="before")
+    @classmethod
+    def _accounts(cls, value: Any) -> Any:
+        """FLEET-8. The ONE rule of the edge and the route
+        (``agent_oauth.box_accounts_ok``), before each item is parsed. The
+        text names no value, so the 422 echoes nothing."""
+        if not agent_oauth.box_accounts_ok(value):
+            raise ValueError("accounts holds a value that is not valid")
+        return value
 
     @field_validator("limits")
     @classmethod
@@ -460,6 +552,25 @@ UPDATE agent_box_health
  WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:connection_id AS uuid)
    AND (limits IS NOT NULL OR limits_at IS NOT NULL OR limits_notified IS NOT NULL)
 """
+
+
+#: FLEET-8. The store of a report that holds ``accounts``, in the
+#: transaction of the upsert.
+_SET_ACCOUNTS_SQL = """
+UPDATE agent_box_health
+   SET accounts = CAST(:accounts AS jsonb), accounts_at = now()
+ WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:connection_id AS uuid)
+"""
+
+
+def _accounts_of(payload: BoxHealthIn) -> list[dict[str, Any]] | None:
+    """FLEET-8. The accounts of a report as stored: sorted by id, with the
+    keys of ``agent_oauth.BOX_ACCOUNT_KEYS`` only. ``None`` when the report
+    holds no ``accounts``."""
+    if payload.accounts is None:
+        return None
+    return [{key: getattr(item, key) for key in agent_oauth.BOX_ACCOUNT_KEYS}
+            for item in sorted(payload.accounts, key=lambda one: one.id)]
 
 
 def _limits_of(payload: BoxHealthIn) -> list[dict[str, Any]] | None:
@@ -673,8 +784,10 @@ async def _store_limits(
 async def report_box_health(
     payload: BoxHealthIn, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Store the report of the calling box. 403 for any other caller."""
+    """Store the report of the calling box. 403 for any other caller. A 422
+    echoes no input (:class:`_NoEchoRoute`)."""
     connection_id, member = _box_caller(user)
+    accounts = _accounts_of(payload)
     idle = {key: payload.idle_counts[key].model_dump()
             for key in agent_oauth.BOX_IDLE_KEYS if key in payload.idle_counts}
     org = str(current_tenant())
@@ -721,6 +834,10 @@ async def report_box_health(
             await _store_limits(db, org=org, connection_id=connection_id, member=member,
                                 host=payload.host_label, limits=limits, admins=admins,
                                 need=need)
+        if accounts is not None:
+            await db.execute(text(_SET_ACCOUNTS_SQL), {
+                "org": org, "connection_id": connection_id,
+                "accounts": json.dumps(accounts)})
     _log.info("box_health.reported", connection_id=connection_id)
     return {"reported_at": row.reported_at.isoformat()}
 
@@ -761,6 +878,10 @@ SELECT CAST(h.connection_id AS text) AS connection_id, h.member_email, h.reporte
                  AND h.limits_at >= COALESCE(CAST(:now AS timestamptz), now())
                                     - CAST(:fresh_s AS integer) * interval '1 second'
             THEN h.limits END AS limits,
+       CASE WHEN h.accounts_at >= COALESCE(CAST(:now AS timestamptz), now())
+                                  - CAST(:fresh_s AS integer) * interval '1 second'
+            THEN h.accounts END AS accounts,
+       h.accounts_at,
        ls.switch_at, ls.switch_from, ls.switch_to, ls.switch_test, ls.switch_status
   FROM agent_box_health h
   LEFT JOIN last_switch ls
@@ -780,6 +901,11 @@ _SWITCH_STATE: dict[str, str] = {"completed": "passed", "failed": "failed"}
 _fixed_now: datetime | None = None
 
 
+def _iso_or_none(value: Any) -> str | None:
+    """A TIMESTAMPTZ column as an ISO time, or ``None``."""
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
 def _number(value: Any) -> float | None:
     """A NUMERIC column as a float, or ``None``."""
     return None if value is None else float(value)
@@ -791,6 +917,15 @@ def _limits_out(value: Any) -> list[dict[str, Any]] | None:
     if not isinstance(value, list):
         return None
     return [{key: item.get(key) for key in agent_oauth.BOX_LIMIT_KEYS}
+            for item in value if isinstance(item, dict)]
+
+
+def _accounts_out(value: Any) -> list[dict[str, Any]] | None:
+    """FLEET-8. The stored accounts of a box with the keys of
+    ``agent_oauth.BOX_ACCOUNT_KEYS`` only, or ``None``."""
+    if not isinstance(value, list):
+        return None
+    return [{key: item.get(key) for key in agent_oauth.BOX_ACCOUNT_KEYS}
             for item in value if isinstance(item, dict)]
 
 
@@ -819,7 +954,10 @@ def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
     adds ``limits`` only while ``AGENT_LIMIT_ALERTS_ORGS`` holds the org
     (*limits_on*): the fresh open limits, or ``None`` for no fresh state. An
     empty list means no limit. Off, the key is absent, so a flag-off wire is
-    unchanged."""
+    unchanged. MCAP-4 adds ``room_for`` and ``room_limit``
+    (``capacity_advice.machine_room``), computed here once for each row.
+    FLEET-8 adds ``accounts`` (the fresh list, or ``None``) and
+    ``accounts_at``, with no flag of their own."""
     out = {
         "connection_id": row.connection_id,
         "member_email": row.member_email,
@@ -847,7 +985,15 @@ def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
         "reporter_version": row.reporter_version,
         # FLEET-9: the newest switch of this machine, or None.
         "last_switch": _last_switch(row),
+        # FLEET-8: the fresh accounts of the box, or None, and when the
+        # server stored the list.
+        "accounts": _accounts_out(getattr(row, "accounts", None)),
+        "accounts_at": _iso_or_none(getattr(row, "accounts_at", None)),
     }
+    # MCAP-4: room for N more agents, from the ONE pure function.
+    room = machine_room(machine_of(out))
+    out["room_for"] = room.room_for
+    out["room_limit"] = room.room_limit
     if limits_on:
         out["limits"] = _limits_out(getattr(row, "limits", None))
     return out
@@ -912,6 +1058,7 @@ def idle_would(machines: list[dict[str, Any]]) -> tuple[int, int]:
 
 __all__ = [
     "LIMIT_ACTOR",
+    "BoxAccountIn",
     "BoxHealthIn",
     "BoxLimitIn",
     "IdleCount",

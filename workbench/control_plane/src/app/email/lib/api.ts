@@ -11,6 +11,7 @@ import {
   OlderMailPreview, RemoveOlderResult,
 } from "./types";
 import {
+  isImportMonths,
   mapMailAppInfo,
   mapProviderAvailability,
   type ConnectProviderId,
@@ -18,9 +19,11 @@ import {
   type ProviderAvailability,
 } from "./connect";
 import type { ForwardBody } from "./forward";
+import { HISTORY_PROBE_BODY, historyProbeOn, type ImportEstimate } from "./mailHistory";
 import type { PreviousState } from "./markDone";
 import { announceDraftLeft } from "@/lib/draftLeftEvent";
 import { announceRulesChanged } from "./rulesChanged";
+import { detailText } from "@/lib/apiError";
 
 /** The answer of `POST /email/forward`. */
 export interface ForwardResult {
@@ -35,6 +38,25 @@ export interface ForwardResult {
 // through the Next BFF at /api/**, which is the only path that carries the
 // caller's identity to the gateway. A browser-side gateway URL only ever
 // produced unauthenticated requests.
+
+/**
+ * The words of a failed call whose answer holds no readable detail.
+ *
+ * A draft save and a send say what failed. Each other call keeps
+ * "Gateway error N", which `forward.ts`, `connect.ts` and `storage.ts` read as
+ * "no detail". A 5xx of a send can come after the mail left, so it says so.
+ */
+function noDetailText(path: string, method: string, status: number): string {
+  if (path === "/email/drafts" && method === "PUT") {
+    return `Couldn't save the draft (status ${status})`;
+  }
+  if (path === "/email/send" || path === "/email/drafts/send") {
+    return status >= 500
+      ? `Couldn't confirm the send (status ${status}). Check Sent before you send again`
+      : `Couldn't send the email (status ${status})`;
+  }
+  return `Gateway error ${status}`;
+}
 
 async function gatewayFetch<T>(
   path: string,
@@ -54,14 +76,18 @@ async function gatewayFetch<T>(
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    const err = new Error(body.detail || `Gateway error ${res.status}`) as Error & {
+    // A 422 detail is a list and a 409 or 412 detail can be an object, so the
+    // message comes from `detailText`, never from the value itself.
+    const err = new Error(
+      detailText(body.detail) || noDetailText(path, init?.method ?? "GET", res.status),
+    ) as Error & {
       status?: number;
       retryAfter?: number;
       detail?: unknown;
     };
     err.status = res.status;
-    // The raw detail. An object detail, such as the 409 of a Gmail send
-    // (EM-G3a-f7, `isHtmlUnavailable`), reads "[object Object]" as a message.
+    // The raw detail. `isHtmlUnavailable` (EM-G3a-f7) and `historyProbeOn`
+    // read it, and the message above holds only the words.
     err.detail = body.detail;
     // The seconds of `Retry-After`, when the answer sends a number. The
     // prefetch of the pane waits that long after a 503 (WS-17 EM-S2).
@@ -204,7 +230,8 @@ export function mapEmail(raw: Record<string, unknown>): Email {
           (l) => !/^[A-Z_]+$/.test(l)
         ),
     folder: String(raw.folder ?? "INBOX"),
-    receivedAt: raw.received_at ? String(raw.received_at) : new Date().toISOString(),
+    // DIG-3 (task 5254): no date stays null, never "now" (incident 5248).
+    receivedAt: raw.received_at ? String(raw.received_at) : null,
     syncedAt: raw.synced_at ? String(raw.synced_at) : new Date().toISOString(),
     snoozedUntil: raw.snoozed_until != null ? String(raw.snoozed_until) : null,
     // Present only on /email/search results.
@@ -532,6 +559,8 @@ export interface CreateEmailAccountParams {
   emailAddress: string;
   label?: string;
   credentials: Record<string, unknown>;
+  /** The import range, 0 to 6 months (D-EM-10, task 5225). */
+  importMonths?: number;
 }
 
 export async function createEmailAccount(
@@ -543,6 +572,7 @@ export async function createEmailAccount(
     label: params.label ?? "",
     credentials: params.credentials,
   };
+  if (isImportMonths(params.importMonths)) body.import_months = params.importMonths;
   const raw = await gatewayFetch<Record<string, unknown>>(
     "/email/accounts",
     { method: "POST", body: JSON.stringify(body) }
@@ -621,7 +651,10 @@ export async function getSentFrom(emails: string[]): Promise<Record<string, stri
 
 export async function updateEmailAccount(
   id: string,
-  updates: Partial<Pick<EmailAccount, "label" | "syncEnabled" | "onboardingDone" | "colorSlot" | "inAllInboxes">>
+  updates: Partial<Pick<EmailAccount, "label" | "syncEnabled" | "onboardingDone" | "colorSlot" | "inAllInboxes">> & {
+    /** IMAP only, 1 to 6: import older mail. It goes alone (task 5225). */
+    importMonths?: number;
+  }
 ): Promise<EmailAccount> {
   // Map camelCase → snake_case for the backend PATCH
   const body: Record<string, unknown> = {};
@@ -636,6 +669,7 @@ export async function updateEmailAccount(
   // EM-T8g-2: false keeps the mailbox separate, and true puts it back in All
   // inboxes (D-EM-28). The gateway takes a strict boolean.
   if (updates.inAllInboxes !== undefined) body.in_all_inboxes = updates.inAllInboxes;
+  if (updates.importMonths !== undefined) body.import_months = updates.importMonths;
   const raw = await gatewayFetch<Record<string, unknown>>(
     `/email/accounts/${id}`,
     { method: "PATCH", body: JSON.stringify(body) }
@@ -704,6 +738,80 @@ export async function removeOlderMail(accountId: string, before: string): Promis
     removed: requiredCount(raw, "removed"),
     storedBytes: optionalCount(raw?.stored_bytes) ?? null,
     storageLimitBytes: requiredCount(raw, "storage_limit_bytes"),
+  };
+}
+
+// ── The mail history of a mailbox (HIST-3, task 5264, spec §14.4.5b) ──────
+
+/**
+ * True when the extend act is on for this mailbox and this member. It sends
+ * `HISTORY_PROBE_BODY` (`{}`) to the extend route. That body names no start,
+ * so the route never writes: it answers 404 while `EMAIL_HISTORY_EXTEND` is
+ * off or for a mailbox that the member does not manage, else 422 with
+ * `ONE_START_DETAIL`. `historyProbeOn` reads the answer. A failure reads as
+ * off, so a dark feature stays dark.
+ */
+export async function probeMailHistory(accountId: string): Promise<boolean> {
+  try {
+    await gatewayFetch<unknown>(
+      `/email/accounts/${encodeURIComponent(accountId)}/import/extend`,
+      { method: "POST", body: JSON.stringify(HISTORY_PROBE_BODY) },
+    );
+  } catch (e) {
+    const err = e as { status?: number; detail?: unknown };
+    return historyProbeOn(err.status, err.detail);
+  }
+  return false;
+}
+
+/** Extend the window of a mailbox to an earlier start (HIST-2). A refusal
+ *  throws with the `detail` of the route as its message. */
+export async function extendMailHistory(
+  accountId: string,
+  body: { months: number } | { since: string },
+): Promise<void> {
+  await gatewayFetch<unknown>(
+    `/email/accounts/${encodeURIComponent(accountId)}/import/extend`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+/** Stop the run of older mail of a mailbox (HIST-2, end 2). */
+export async function stopMailHistory(accountId: string): Promise<void> {
+  await gatewayFetch<unknown>(
+    `/email/accounts/${encodeURIComponent(accountId)}/import/stop`,
+    { method: "POST" },
+  );
+}
+
+/**
+ * The estimate of each window (HIST-1, EM-S7), with `since` as the custom
+ * choice. Null when the route answers 404, because its flag is off. Each
+ * other failure throws. `signal` ends the request at the client timeout.
+ */
+export async function fetchImportEstimate(
+  accountId: string,
+  since: string,
+  signal?: AbortSignal,
+): Promise<ImportEstimate | null> {
+  let raw: Record<string, unknown>;
+  try {
+    raw = await gatewayFetch<Record<string, unknown>>(
+      `/email/accounts/${encodeURIComponent(accountId)}/import/estimate?since=${encodeURIComponent(since)}`,
+      { signal },
+    );
+  } catch (e) {
+    if ((e as { status?: number }).status === 404) return null;
+    throw e;
+  }
+  const choices = Array.isArray(raw?.choices) ? (raw.choices as Array<Record<string, unknown>>) : [];
+  return {
+    maxDays: optionalCount(raw?.max_days) ?? 180,
+    choices: choices.map((c) => ({
+      months: typeof c.months === "number" ? c.months : null,
+      since: String(c.since ?? ""),
+      messages: optionalCount(c.messages) ?? null,
+    })),
   };
 }
 
@@ -1134,6 +1242,19 @@ export interface SendEmailParams {
   artifacts?: ArtifactAttachmentRef[];
 }
 
+/**
+ * The ONE mapper of a picked file to the wire shape of the gateway model
+ * `SendAttachment`. `sendEmail` and `saveDraft` both use it. Task 4965: the
+ * draft save sent the names of this app, so each file answered 422.
+ */
+function toWireAttachment(a: SendAttachment) {
+  return {
+    filename: a.filename,
+    mime_type: a.mimeType || "application/octet-stream",
+    content_b64: a.contentB64,
+  };
+}
+
 export async function sendEmail(params: SendEmailParams): Promise<{ id: string }> {
   // Map camelCase → snake_case for the backend
   const body: Record<string, unknown> = {
@@ -1147,11 +1268,7 @@ export async function sendEmail(params: SendEmailParams): Promise<{ id: string }
   if (params.bodyHtml) body.body_html = params.bodyHtml;
   if (params.replyToMessageId) body.reply_to_message_id = params.replyToMessageId;
   if (params.attachments?.length) {
-    body.attachments = params.attachments.map((a) => ({
-      filename: a.filename,
-      mime_type: a.mimeType,
-      content_b64: a.contentB64,
-    }));
+    body.attachments = params.attachments.map(toWireAttachment);
   }
   if (params.artifacts?.length) {
     body.artifacts = params.artifacts.map((a) => ({
@@ -1176,7 +1293,8 @@ export function fileToSendAttachment(file: File): Promise<SendAttachment> {
       resolve({
         filename: file.name,
         mimeType: file.type || "application/octet-stream",
-        contentB64: comma >= 0 ? result.slice(comma + 1) : result,
+        // An empty file can read as "data:" with no comma: it has no bytes.
+        contentB64: comma >= 0 ? result.slice(comma + 1) : "",
       });
     };
     reader.onerror = () => reject(reader.error);
@@ -1278,7 +1396,7 @@ export async function saveDraft(params: SaveDraftParams): Promise<DraftSaveResul
       bcc: params.bcc ?? [],
       subject: params.subject ?? "",
       body: params.body ?? "",
-      attachments: params.attachments ?? [],
+      attachments: (params.attachments ?? []).map(toWireAttachment),
       artifacts: params.artifacts ?? [],
       // Only a Gmail save that keeps the HTML sends the key, so each other
       // save sends the body of main (D-G3a-f7-5).
@@ -1632,7 +1750,7 @@ export async function uploadEmailArtifacts(
   );
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || body.detail || `Upload failed ${res.status}`);
+    throw new Error(body.error || detailText(body.detail) || `Upload failed ${res.status}`);
   }
   const data = (await res.json()) as { path: string; name: string }[];
   return data.map((d) => ({ path: d.path, name: d.name }));

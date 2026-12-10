@@ -516,9 +516,13 @@ def test_the_walk_sees_every_writer() -> None:
         ("DELETE", "/integrations/github"),
         ("GET", "/integrations/oauth/{service}/authorize"),
         ("POST", "/integrations/oauth/{service}/refresh"),
+        # SEM-16a (task 3746): the three writes of the model panel.
+        ("POST", "/integrations/mcp/{name}/model/{version}/part"),
+        ("POST", "/integrations/mcp/{name}/model/{version}/approve"),
+        ("POST", "/integrations/mcp/{name}/model/read-again"),
     ]:
         assert expected in paths, expected
-    assert len(WRITERS) == 18, WRITERS
+    assert len(WRITERS) == 21, WRITERS
 
 
 def _client(permissions: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, list[str]]:

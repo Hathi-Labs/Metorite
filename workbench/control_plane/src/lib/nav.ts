@@ -42,8 +42,18 @@ import { isInAppPath } from "@/lib/inAppLink";
 const PROJECTS_HOME_HREF = "/projects/home";
 const PROJECTS_HOME: PaneHome = {
   href: PROJECTS_HOME_HREF,
-  // No card component yet: `app/projects/home/page.tsx` draws each region.
+  // No card component yet: `app/projects/components/ProjectsHome.tsx` draws
+  // each region, in the canvas of the Projects page (AH-6).
   // The company Home (Rung 5) names the cards that it reuses here.
+  regions: {},
+};
+
+/** AH-5 (task 5136, navigation_shell.md §4.6.9a): the CRM Home, by the same rule. */
+const CRM_HOME_HREF = "/crm/home";
+const CRM_HOME: PaneHome = {
+  href: CRM_HOME_HREF,
+  // No card component yet: `app/crm/components/CrmHome.tsx` draws each
+  // region, in the canvas of the CRM page (AH-6).
   regions: {},
 };
 
@@ -461,6 +471,10 @@ export const NAV_SECTIONS: NavSection[] = [
         // assistant counts on the CRM, not on Chat. The shell's assistant
         // dock (NS-6 slice 6b) is not built, so nothing docks it yet.
         agent: "crm-assistant",
+        // AH-5 (task 5136, navigation_shell.md §4.6.9a): the CRM Home. The
+        // sidebar opens it only while APP_HOME_ORGS holds the org
+        // (`paneOpenHref`). `/crm` keeps its route (R6).
+        home: CRM_HOME,
       },
       {
         href: "/people",

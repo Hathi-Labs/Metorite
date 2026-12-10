@@ -209,6 +209,13 @@ suite("describe", () => {
       "Claude Code asked you about #12 Fix the extruder",
     );
   });
+
+  it("names the agent that asks a person to review its work", () => {
+    // SW-18c: the same words as `routes/shell/needs.py` `_VERB`.
+    expect(describe(row({ kind: "agent_review", actor: "mcp:claude.ai:claude-code" }))).toBe(
+      "Claude Code asked you to review its work on #12 Fix the extruder",
+    );
+  });
 });
 
 suite("taskLabel", () => {

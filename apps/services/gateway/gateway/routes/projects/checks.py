@@ -68,6 +68,7 @@ from gateway.routes.projects.filters import (
     connection_gone_sql,
     lease_held_sql,
 )
+from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
@@ -215,7 +216,7 @@ def _holder_sql() -> str:
         f"   AND r.status IN ({open_list})"
         f"   AND {lease_held_sql('r')}"
         f"   AND NOT {connection_gone_sql('r')}"
-        " ORDER BY r.last_activity_at DESC"
+        " ORDER BY r.last_activity_at DESC NULLS LAST"
     )
 
 
@@ -317,6 +318,8 @@ async def report_check(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         before = await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, before.id)
         # ARC-2b: a Check result writes the task, so an archived project refuses it.
         await assert_task_project_open(db, before)
         require_precondition(before, if_match, row_to_dict(before, TaskModel))

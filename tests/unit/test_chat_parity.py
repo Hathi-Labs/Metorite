@@ -398,6 +398,108 @@ def test_every_also_tool_sends_the_route_of_its_action() -> None:
     assert not bad, "these ALSO claims are false:\n  " + "\n  ".join(bad)
 
 
+def false_half_paid_claims(
+    acts: dict[str, r.Action], tables: dict[str, dict[str, Any]],
+    half: dict[str, tuple[tuple[str, str], ...]],
+) -> list[str]:
+    """Each ``DEBT_HALF_PAID`` claim that the code does not bear out (PAR-10b-2b,
+    task 4835). A key must be a DEBT row that the UI sends. Each tool must be a
+    registered tool whose own source sends the named gateway route. A BFF route
+    that serves the action must proxy to that route, so the tool does an act of
+    THIS action and not of another."""
+    registered = r.registered_tools()
+    routes = r.bff_routes()
+    bad: list[str] = []
+    for key, claims in sorted(half.items()):
+        if key not in tables["DEBT"]:
+            bad.append(f"{key}: a DEBT_HALF_PAID row needs a DEBT row of the same action")
+            continue
+        act = acts.get(key)
+        if act is None:
+            bad.append(f"{key}: the UI does not send this action")
+            continue
+        if not claims:
+            bad.append(f"{key}: a DEBT_HALF_PAID row names no tool")
+        segs = act.path.strip("/").split("/")
+        for tool, gateway in claims:
+            verb, path = gateway.split(" ", 1)
+            if tool not in registered:
+                bad.append(f"{key}: {tool} is not a registered chat tool")
+            elif r.tool_routes(tool) is None:
+                bad.append(f"{key}: no file of TOOL_SOURCES defines {tool}")
+            elif not r.reaches(tool, verb, path):
+                bad.append(f"{key}: {tool} does not send {gateway}")
+            if verb != act.verb or not any(
+                    r._seg_match(b.template.strip("/").split("/"), segs)
+                    and path in b.gateway.get(verb, ()) for b in routes):
+                bad.append(f"{key}: no BFF route of {act.path} proxies to {gateway}")
+            # A ``{}`` segment of the UI matches each static BFF segment, so the
+            # check above also takes the route of a sibling action. A route
+            # that another action of the UI sends is that action's act.
+            others = sorted(k for k, a in acts.items() if k != key and a.verb == verb
+                            and path in (a.gateway or ()))
+            if others:
+                bad.append(f"{key}: {gateway} is the route of {', '.join(others)}")
+    return bad
+
+
+def test_every_half_paid_tool_sends_an_act_of_its_debt_row() -> None:
+    """PAR-10b-2b (task 4835). The approve and the reject of a commit are ONE
+    action of the Agents page. The approve stays on the page (chat_parity.md
+    section 7, item 20), so the row stays debt, and DEBT_HALF_PAID names the
+    reject tool. Mutation: name a tool that sends the approve, move the row out
+    of DEBT, or name a tool that does not send the route -> red."""
+    acts, _ = _read()
+    assert cp.DEBT_HALF_PAID == {"POST /api/agent/mutations/{}/{}": (
+        ("agent_registry_reject_mutation", "POST /agent/mutations/pending/{}/reject"),)}
+    assert cp.DEBT["POST /api/agent/mutations/{}/{}"] == "P-6"
+    bad = false_half_paid_claims(acts, _tables(), cp.DEBT_HALF_PAID)
+    assert not bad, "these DEBT_HALF_PAID claims are false:\n  " + "\n  ".join(bad)
+
+
+def test_a_false_half_paid_claim_fails() -> None:
+    acts, _ = _read()
+    tables = _tables()
+    key = "POST /api/agent/mutations/{}/{}"
+    half = {
+        key: (("agent_registry_reject_mutation", "POST /agent/mutations/pending/{}/approve"),
+              ("agent_registry_list", "POST /agent/mutations/pending/{}/reject"),
+              ("zz_no_such_tool", "POST /agent/mutations/pending/{}/reject"),
+              ("agent_registry_remutate", "POST /agent/mutations/pending/{}/remutate"),
+              ("agent_registry_dismiss_mutation", "DELETE /agent/mutations/audit/{}")),
+        "POST /api/agent/mutations/{}/remutate": (
+            ("agent_registry_remutate", "POST /agent/mutations/pending/{}/remutate"),),
+    }
+    assert false_half_paid_claims(acts, tables, half) == [
+        "POST /api/agent/mutations/{}/remutate: a DEBT_HALF_PAID row needs a DEBT row of "
+        "the same action",
+        f"{key}: agent_registry_reject_mutation does not send "
+        "POST /agent/mutations/pending/{}/approve",
+        f"{key}: agent_registry_list does not send POST /agent/mutations/pending/{{}}/reject",
+        f"{key}: zz_no_such_tool is not a registered chat tool",
+        f"{key}: POST /agent/mutations/pending/{{}}/remutate is the route of "
+        "POST /api/agent/mutations/{}/remutate",
+        f"{key}: no BFF route of /api/agent/mutations/{{}}/{{}} proxies to "
+        "DELETE /agent/mutations/audit/{}",
+        f"{key}: DELETE /agent/mutations/audit/{{}} is the route of "
+        "DELETE /api/agent/mutations/{}/dismiss",
+    ]
+
+
+def test_the_kinds_of_the_spec_are_the_kinds_of_the_table() -> None:
+    """Section 2 of the spec lists each kind of ``EXEMPT_KINDS``, and a new kind
+    needs the owner. PAR-10b-2b (task 4835) added ``operator-ui`` by owner
+    answer e9ef8df1 on task 4818. Mutation: add a kind to one side only -> red."""
+    spec = (r.REPO_ROOT / "project-docs" / "specs" / "chat_parity.md").read_text(encoding="utf-8")
+    start = spec.index("## 2. Exemptions are few, and of a fixed kind")
+    section = spec[start:spec.index("## 3.", start)]
+    kinds = re.findall(r"^\| `([\w-]+)` \|", section, re.M)
+    assert kinds == list(cp.EXEMPT_KINDS)
+    assert "operator-ui" in cp.EXEMPT_KINDS
+    assert [k for k, (kind, _r) in cp.EXEMPT.items() if kind == "operator-ui"] == [
+        "GET /api/agent/mutations/{}/diff"]
+
+
 def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     """STU-A5c-2 pays the two delete requests of the app page (BETA-1): the
     preview and the DELETE are ``COVERED`` by ``studio_delete_package``, whose
@@ -422,7 +524,29 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # G8c (task 4859) added the draft files read and save of the Files branch (0 to 2). G16a pays them.
     # B1b-4 (task 3374) added the refresh and the approve of /studio/mcp-tools, paid by P-9 (2 to 4).
     # STU-B6c-3 (task 5025) added the run-as consent read and write, paid by P-9 (8 to 10).
-    assert cp.DEBT_CEILING["studio"] == 10
+    # STU-G16c-2 (task 5162) added the check PUT (10 to 11), and paid the files read and save (11 to 9). SBX-6d (4802) added one read (9 to 10).
+    assert cp.DEBT_CEILING["studio"] == 13  # STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
+
+
+def test_g16c2_the_files_rows_are_covered_and_the_check_put_is_debt() -> None:
+    """STU-G16c-2 (task 5162): the files read and save of the Files branch name
+    ``studio_files`` and ``studio_file_save``, whose sources send each route. The
+    check PUT of the screen preview is a DEBT row of P-9, because only a browser
+    compiles. The UI sends no GET of the check, so no row names it. Mutation:
+    point ``_read_draft`` at another path -> red."""
+    acts, _ = _read()
+    pairs = {
+        "GET /api/studio/packages/{}/files": ("studio_files", "GET", "/studio/packages/{}/files"),
+        "PUT /api/studio/packages/{}/files": ("studio_file_save", "PUT", "/studio/packages/{}/files"),
+    }
+    for key, (tool, verb, path) in pairs.items():
+        assert key in acts, key
+        assert cp.COVERED[key] == tool and key not in cp.DEBT, key
+        assert r.reaches(tool, verb, path), (key, verb, path)
+    check = "PUT /api/studio/packages/{}/files/check"
+    assert check in acts and cp.DEBT[check] == "P-9" and check not in cp.COVERED
+    assert "GET /api/studio/packages/{}/files/check" not in acts
+    assert 5162 in cp.WAVES["P-9"][2]
 
 
 def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
@@ -458,7 +582,7 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     assert cp.COVERED[key] == "studio_install_package" and key not in cp.DEBT
     assert r.reaches("studio_install_package", "POST", "/studio/packages/{}/install")
     assert cp.EXEMPT["GET /api/studio/packages/{}/install/consent"][0] == "stream"
-    assert cp.DEBT_CEILING["studio"] == 10 and cp.P0_CEILING["studio"] == 0  # G8c (4859) and B1b-4 (3374) added two rows each
+    assert cp.DEBT_CEILING["studio"] == 13 and cp.P0_CEILING["studio"] == 0  # G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
     assert 4816 in cp.WAVES["P-9"][2]
 
 
@@ -489,7 +613,7 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
         assert key in acts, key
         assert cp.COVERED[key] == "studio_connection_ask" and key not in cp.DEBT, key
         assert r.reaches("studio_connection_ask", verb, "/studio/packages/{}/connections/ask"), key
-    assert cp.DEBT_CEILING["studio"] == 10  # G8c (4859) and B1b-4 (3374) hold the rows. I8b-2 adds no debt.
+    assert cp.DEBT_CEILING["studio"] == 13  # STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
@@ -592,7 +716,7 @@ def test_par13a_the_push_rows_are_exempt_as_device(monkeypatch: pytest.MonkeyPat
     ]
 
 
-#: PAR-13c (task 5006, owner answer 5072291e on task 4920): the seven rows whose
+#: PAR-13c (task 5006, owner answer 5072291e on task 4920): the rows whose
 #: bytes come from the member's device, and the app of each.
 UPLOAD_ROWS = {
     "POST /api/people/{}/avatar": "people",
@@ -602,16 +726,23 @@ UPLOAD_ROWS = {
     "POST /api/email/signature/images": "email",
     "POST /api/agent/artifacts/upload": "chat",
     "POST /api/agent/workspace/{}/upload": "chat",
+    # STORE-2 (task 5573): the zip of an app folder that the member picks on the device.
+    "POST /api/studio/folder/check": "studio",
+    "POST /api/studio/packages/tree": "studio",
 }
 
 
 def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Mutation: drop ``file-upload`` from EXEMPT_KINDS -> the seven rows fail by name."""
+    """Mutation: drop ``file-upload`` from EXEMPT_KINDS -> each of these rows fails by name."""
     assert "file-upload" in cp.EXEMPT_KINDS
     for key, app in UPLOAD_ROWS.items():
         assert cp.EXEMPT[key][0] == "file-upload" and key not in cp.DEBT, key
         assert key not in cp.COVERED, key
         assert cp.app_of(key.split(" ", 1)[1]) == app, key
+    # ACC-3b (task 4093) added one People read, GET /api/me/integrations (1 to 2).
+    # ACC-3c (task 5235) paid it with people_my_integrations (2 to 1).
+    # HIST-3 (task 5264) added three Email rows of the mail history (1 to 4).
+    # HIST-3b (task 5383) paid them with tool modes (4 to 1).
     ceilings = (cp.DEBT_CEILING["people"], cp.DEBT_CEILING["email"], cp.DEBT_CEILING["chat"])
     assert ceilings == (1, 1, 1)
     kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "file-upload"}

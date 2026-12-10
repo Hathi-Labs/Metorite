@@ -720,17 +720,30 @@ the coding evals and an owner list for business documents and analysis.
 | `lxml` | `lxml` | second | XML and HTML. `python-docx` and `python-pptx` need it |
 | `jinja2` | `jinja2` | second | Templates for HTML and Markdown reports |
 | `duckdb` | `duckdb` | data toolkit | The SQL engine of `sandbox/data_engine.py` (§7.10, WS-43y1a). No other module imports it (WS43-F26) |
+| `segno` | `segno` | third | QR codes as PNG or SVG, with no other package |
+| `qrcode` | `qrcode` | third | QR codes. A member asked for it by name. It writes a PNG with `pillow` |
+| `python-barcode` | `barcode` | third | Barcodes such as Code 128 and EAN. It writes a PNG with `pillow` |
+| `trimesh` | `trimesh` | third | Reads an STL file and gives its volume. It needs `numpy` only |
+| `sympy` | `sympy` | third | Symbolic math |
+| `plotly` | `plotly` | third | Interactive charts as HTML. It has no PNG export, because `kaleido` stays out |
+| `scikit-learn` | `sklearn` | third | Small models: a fit, a cluster, a score. About 34 MB, because `scipy` is there already |
+
+**The third set (2026-12-08, task 5546)** takes `plotly` and `scikit-learn`
+off the list below. The chat said that a package was not there, and then it
+offered to hand-write it. **A limit of `plotly`:** `compute_run` skips an
+output file over 1 MB. A chart with inline JavaScript is about 4.6 MB. So a
+script writes it with `include_plotlyjs="cdn"`, or it makes a PNG with
+matplotlib.
 
 **Left out, and why.**
 
 | Package | Why |
 |---|---|
-| `plotly` | 69 MB, the largest item of the owner list after `scipy`. Its only offline output is an HTML file with its own look and about 4.6 MB of inline JavaScript. The chat has its own chart kit for an interactive chart. matplotlib and seaborn make the PNG |
 | `kaleido` | plotly's static export. Version 1 drives a Chrome that it downloads, and version 0.2 bundles a Chromium. Both are a browser engine |
 | `playwright`, `selenium` | A browser engine. No agent needs one in the sandbox |
 | `markitdown` | It brings `magika`, and `magika` brings `onnxruntime`, an ML runtime. `pdfplumber`, `python-docx` and `openpyxl` read the same files |
 | `pdf2image`, `pytesseract` | They need the Poppler and Tesseract binaries. `pypdfium2` renders a page, and OCR is not a need today |
-| `torch`, `tensorflow`, `scikit-learn` | GPU or ML scale. No agent uses one |
+| `torch`, `tensorflow` | GPU or ML scale. No agent uses one |
 | LibreOffice, Pandoc, npm `docx` and `pptxgenjs` | The mirrored `docx`, `pptx` and `xlsx` skills ask for them. The mirror was removed on 2026-10-27, and LibreOffice alone is about 400 MB |
 
 `pip-audit` found no known vulnerability in the lock on 2026-10-05, against
@@ -755,6 +768,24 @@ WS-43y1a added `duckdb` and the engine. Measured locally on 2026-10-06:
 | Image content (compressed) | 257 MB | 280 MB |
 | `site-packages` | 394 MB | 453 MB |
 
+Task 5546 added the third set. Measured locally on 2026-12-08:
+
+| | Before | After |
+|---|---|---|
+| Image on disk | 1.15 GB | 1.36 GB |
+| Image content (compressed) | 283 MB | 322 MB |
+| `site-packages` | 453 MB | 612 MB |
+
+The largest items are `plotly` (60 MB), `sympy` (40 MB) and `scikit-learn`
+(33 MB). Each added package and dependency has an MIT, BSD or Apache-2.0
+licence. The `scikit-learn` wheel also holds `libgomp`, under GPL-3 with the
+GCC Runtime Library Exception.
+
+**Open (2026-12-08).** `pip-audit` finds known vulnerabilities in `pillow`
+12.3.0, `pypdf` 6.19.0, `soupsieve` 2.10 and `certifi` 2026.7.22. These pins
+were in the lock before task 5546, and the third set adds none. A later task
+moves them.
+
 **To add a package.** Open a reviewed pull request. Do not install a package
 at run time, because the container has no network.
 
@@ -762,8 +793,9 @@ at run time, because the container has no network.
    network, no GPU and no browser.
 2. Add its name to `requirements.in`.
 3. Run the `uv pip compile` command in the header of `requirements.in`.
-4. Add the name and its import name to `_SANDBOX_MODULES` in
-   `tests/unit/test_coding_sandbox_packages.py`.
+4. Add the name and its import name to `SANDBOX_MODULES` in
+   `packages/acb_common/acb_common/studio_runtime.py`. The text of
+   `compute_run` reads the same map.
 5. Add a row to the table above.
 6. Run `pip-audit` on the lock, and give the image size before and after.
 
@@ -4730,7 +4762,8 @@ On the host, 60,000 more rows with a shared string each cost Python about
    UTF-8 only, with no DTD. It keeps the `xl/` path rule, and reads each part
    once.
 3. **The numbers are those of §7.10.** The engine reads every row, and the
-   shared reader stops at 5,000 rows. So the shared reader has smaller caps:
+   shared reader stops at 200,000 rows or 250,000 cells (CAPS-4, task 5431,
+   raised it from 5,000 rows). So the shared reader has smaller caps:
    5,000 entries and 20 MB for a part.
 4. **The end record gives the count of entries.** zipfile makes an object
    for each entry at open. A directory of 500,000 entries would cost hundreds

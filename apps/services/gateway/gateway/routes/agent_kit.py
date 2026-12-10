@@ -12,17 +12,31 @@ same 404. The tenant comes from the session (R5), never from the request. The
 zip holds no token and no organization data. The routes write nothing, so they
 write no audit row. The Claude Code kit reads one slug (task 5120).
 
-Fence: ``tests/unit/test_kit_download_route.py`` and ``tests/unit/test_kit_zip.py``.
+ONE-6 (task 5278, ``ai_studio.md`` §6.5) adds a sibling router in this file:
+
+* ``GET /agent-kit/studio/app.zip`` — the outside kit of a Studio app, built by
+  :func:`acb_playbook.build_studio_kit_zip`. The "Build outside Studio" button of
+  the Studio IDE downloads it.
+
+It has the gate of Studio, not of the playbook: ``feature:studio`` (403), then
+``STUDIO_ORGS`` for the bound tenant (404). It holds no token, no MCP address
+and no organization data. PR 4172 review P1-2: ``kit.json`` holds one fact of
+the bound tenant, ``code_first_on``, so the kit follows the contract of its
+org. Each other byte is the same for each organization.
+
+Fence: ``tests/unit/test_kit_download_route.py``, ``tests/unit/test_kit_zip.py``
+and ``tests/unit/test_studio_outside_kit.py``.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
 from acb_common.brand import current_brand
 from acb_common.db import current_tenant, tenant_session
-from acb_playbook import CLIENTS, build_kit_zip, kit_version
+from acb_common.studio_flags import code_first_on
+from acb_playbook import CLIENTS, build_kit_zip, build_studio_kit_zip, kit_version
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import text
 
@@ -79,6 +93,46 @@ async def kit_download(client: str) -> Response:
         headers={
             # AROH-3e: the name starts with the brand key, "metorite" by default.
             "Content-Disposition": f'attachment; filename="{current_brand().key}-agent-kit-{client}-v{kit_version()}.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+# ── ONE-6: the outside kit of a Studio app ─────────────────────────────────
+
+STUDIO_NOT_FOUND = "The Studio app kit is not available."
+
+
+async def require_studio_kit(user: UserContext = Depends(get_current_user)) -> None:
+    """404 while ``STUDIO_ORGS`` does not hold the bound tenant. The router checks the feature first.
+
+    The import is here, so a fault of the Studio package never stops the agent kit.
+    """
+    from gateway.routes.studio import flags as studio_flags
+
+    org = current_tenant() or getattr(user, "organization_id", None)
+    if not studio_flags.studio_allowed(org):
+        raise HTTPException(status_code=404, detail=STUDIO_NOT_FOUND)
+
+
+studio_router = APIRouter(
+    prefix="/agent-kit/studio",
+    tags=["agent-kit"],
+    dependencies=[require_feature_router("studio"), Depends(require_studio_kit)],
+)
+
+
+@studio_router.get("/app.zip")
+async def studio_kit_download(user: UserContext = Depends(get_current_user)) -> Response:
+    """The zip of the Studio app kit. ``kit.json`` holds ``code_first_on`` of
+    the bound tenant (R5: never a value of the request). Each other byte is the
+    same for each organization."""
+    org = current_tenant() or getattr(user, "organization_id", None)
+    return Response(
+        content=build_studio_kit_zip(code_first=code_first_on(org)),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{current_brand().key}-studio-app-kit.zip"',
             "Cache-Control": "no-store",
         },
     )

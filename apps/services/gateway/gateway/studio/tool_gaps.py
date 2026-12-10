@@ -25,6 +25,17 @@ UPDATE. Only ``packages_store.persist_tool`` calls it, in the transaction
 that creates the package and its version 1. A call for ``built`` with no
 package id raises :class:`ToolGapError` (``outcome``).
 
+**The core-tool candidate mark (SBX-22, task 4173, §12 cohesion rule 3).**
+:func:`gap_summary` counts, for the need of each row, the distinct
+``app_id`` of the ``built`` rows of the bound org in the same window. Two
+needs are the same need when :func:`normalise_need` gives the same text for
+both: a Unicode casefold, one space for each run of white space, and a strip.
+No model, no embedding and no other column take part. The count is done in
+Python over the ``built`` rows of the bound org, and not in SQL, because
+``lower()`` of Postgres is not a Unicode casefold, and one function must
+decide both sides. A need with :data:`CORE_CANDIDATE_MIN` builds or more is a
+core-tool candidate. The mark is read-only. It builds no core tool.
+
 **The text of a row.** ``need`` is the query of the model, 1 to
 :data:`NEED_MAX` characters, and it stays in the tenant. Each other column
 holds an id, a category key or a fixed word. :func:`record_gap` checks each
@@ -82,8 +93,11 @@ ID_MAX = 200
 SUMMARY_DAYS = 30
 #: The most rows of :func:`gap_summary`.
 SUMMARY_ROWS = 50
+#: The builds of one need that make it a core-tool candidate (SBX-22).
+CORE_CANDIDATE_MIN = 2
 
 _CATEGORY = re.compile(r"[a-z0-9-]{1,40}")
+_SPACES = re.compile(r"\s+")
 _CANDIDATE = re.compile(r"\S{1,200}")
 
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
@@ -118,6 +132,15 @@ _ROWS_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} "
     "AND created_at > now() - make_interval(days => :days) "
     "ORDER BY created_at DESC, id DESC LIMIT :limit"
+)
+
+#: The need and the package of each ``built`` row of the last *days* days. A
+#: package that two rows name, or that one row names twice, is one build.
+_BUILT_SQL = (
+    "SELECT DISTINCT need, app_id FROM tool_gaps "
+    f"WHERE organization_id = {_BOUND_ORG} AND outcome = '{BUILT}' "
+    "AND app_id IS NOT NULL "
+    "AND created_at > now() - make_interval(days => :days)"
 )
 
 
@@ -164,6 +187,10 @@ class GapRow:
     category: str
     outcome: str
     created_at: datetime
+    #: The distinct built tools that answer the same need (SBX-22).
+    built_count: int = 0
+    #: True when ``built_count`` is :data:`CORE_CANDIDATE_MIN` or more.
+    core_candidate: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,6 +214,13 @@ class GapSummary:
     by_outcome: dict[str, int]
     by_category: dict[str, int]
     rows: tuple[GapRow, ...]
+
+
+def normalise_need(need: str) -> str:
+    """The key of a need: a Unicode casefold, one space for each run of white
+    space, and a strip. Pure. Two gap rows ask for the same need when their
+    keys are equal (SBX-22)."""
+    return _SPACES.sub(" ", str(need).casefold()).strip()
 
 
 def _short(value: object, limit: int, code: str) -> str:
@@ -257,7 +291,8 @@ async def gap_summary(
     of the last *days* days, and the *limit* newest rows of those days.
 
     *db* is a session that the caller opened with ``tenant_session()``. A
-    row holds the need, the category, the outcome and the time only."""
+    row holds the need, the category, the outcome, the time, and the build
+    count and the core-tool mark of its need (SBX-22)."""
     days = max(1, min(int(days), 366))
     limit = max(1, min(int(limit), SUMMARY_ROWS))
     by_outcome: dict[str, int] = {}
@@ -265,10 +300,16 @@ async def gap_summary(
     for kind, key, count in (await db.execute(text(_COUNTS_SQL), {"days": days})).all():
         (by_outcome if kind == "outcome" else by_category)[str(key)] = int(count)
     rows = (await db.execute(text(_ROWS_SQL), {"days": days, "limit": limit})).all()
+    builds: dict[str, set[str]] = {}
+    for need, app in (await db.execute(text(_BUILT_SQL), {"days": days})).all():
+        builds.setdefault(normalise_need(need), set()).add(str(app))
+    counts = [len(builds.get(normalise_need(r[0]), ())) for r in rows]
     return GapSummary(
         days=days, by_outcome=by_outcome, by_category=by_category,
         rows=tuple(GapRow(need=str(r[0]), category=str(r[1]), outcome=str(r[2]),
-                          created_at=r[3]) for r in rows))
+                          created_at=r[3], built_count=n,
+                          core_candidate=n >= CORE_CANDIDATE_MIN)
+                   for r, n in zip(rows, counts, strict=True)))
 
 
 def _gap_uuid(gap_id: object) -> str | None:

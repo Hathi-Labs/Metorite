@@ -47,6 +47,12 @@ describe("startFromTemplate", () => {
     answer(409, { detail: { code: "package_exists", package_id: "p9", message: "You have it." } });
     expect(await startFromTemplate("x")).toEqual({ ok: true, href: "/studio/package-preview?pkg=p9" });
   });
+  it("opens the Studio IDE of the copy for the app store, for a new copy and on a 409 (STORE-1 review, P1-3)", async () => {
+    answer(201, { package: { id: "p1" } });
+    expect(await startFromTemplate("x", "builder")).toEqual({ ok: true, href: "/studio/build?pkg=p1" });
+    answer(409, { detail: { code: "package_exists", package_id: "p9" } });
+    expect(await startFromTemplate("x", "builder")).toEqual({ ok: true, href: "/studio/build?pkg=p9" });
+  });
   it("shows the one sentence of the server on an error", async () => {
     answer(503, { detail: { code: "store_busy", message: "Studio is busy. Try again soon." } });
     expect(await startFromTemplate("x")).toEqual({ ok: false, message: "Studio is busy. Try again soon." });

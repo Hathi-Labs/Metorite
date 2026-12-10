@@ -6,6 +6,8 @@ built, dark behind `CHAT_CONSTRAINTS` (2026-10-25, "As built" below). OA-5
 is BUILT (2026-10-25): the report is `docs/one_assistant_measure_2026-10-25.md`.
 TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `search` arm, scripted only, in `evals/one_assistant_measure`. TS-5b is BUILT (2026-11-15, task 3289, stacked on TS-2a PR 3): the `find_tools` plans, the scripted pass of the `search` arm and the cap chat `stu_cap`. No live run, no spend.
 
+**CAPS-2 is BUILT (2026-12-06, task 5429, owner order).** It raises the spawn caps of §6.2 and the store caps of §7.1. The new values are in §6.2 and §7.1. The older "As built" notes keep the values of their date.
+
 **RSA (owner, 2026-11-30).** The owner retires the specialist assistants of CRM, Email and Projects. §10 holds the audit RSA-1 (task 4549) and the slices RSA-2 to RSA-4. It proposes a new gate in place of the gate of OA-10 (§4.3.4).
 
 RSA-2 is BUILT, dark behind `SPECIALISTS_RETIRED_ORGS` (2026-11-30, task 4550, "As built, RSA-2" in §10.7). It retires Email and Projects only. The flag flip is OWNER-GATE.
@@ -45,6 +47,8 @@ OA-8e RAN LIVE and is NOT MET (2026-10-28, `docs/one_assistant_measure_oa8e_2026
 OA-9b and the OA-9a worker half are BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-28, "As built, OA-9b" in §4.5). The flag flip is OWNER-GATE.
 
 OA-9b hardening is BUILT (2026-10-28, "As built, OA-9b hardening" in §4.5). It closes the seven faults of the Opus review. The flag flip stays OWNER-GATE.
+
+PERM-1b (task 5527, 2026-12-07, dark behind `PERM_READ_GRANT_ORGS`) amends the OA-7b hold. In a member's chat that read mail, a held pack keeps each platform read of its owner, and each write and send stays dropped. The owner said: "Those kinds of restrictions should not be there across the app." `agent_architecture.md` §12.2 item 35 owns the rule. D-number: requested in the PR.
 
 Task 2492 NARROWS the pack mark (2026-11-09, "Each call" in "As built, OA-7b"). Only a pack call whose answer can bring outside text marks the chat. A new `send_email` leaves the chat clear. `send_draft`, `schedule_send` and `manage_inbox` mark, because their answer can quote a draft or a mail. The map is `tool_packs.PACK_OUTSIDE_TEXT`, and the fence is `tests/unit/test_pack_outside_text.py`.
 
@@ -1009,6 +1013,7 @@ calls only.
 | The chat tool `read_attachment` (`attachment_tools.py`) | none: a tool call | yes |
 | The email text route `GET /email/attachments/{id}/text` (`attachment_text`), for `read_email_attachment` | 60 s | yes, inside a deadline of 55 s |
 | The reply drafter `draft_files._read_text`: the reply card, the composer and a rule draft | 10 s, 8 s and 20 s for all files | no (`ocr=False`) |
+| The viewer text preview `table_preview.text_response` (FV-4): an OpenDocument text, never a scan | the 20 s of the parse | no (`ocr=False`) |
 
 A no-OCR read also uses the flag-off cache name. So it never writes a "no
 text" answer where an OCR read looks, and it never reads an OCR answer.
@@ -2723,7 +2728,7 @@ The registry marks the worker as internal, so it is never a specialist tool or a
 
 ```
 spawn_subagents(jobs: str) -> str
-jobs: a JSON array of 1 to 5 jobs:
+jobs: a JSON array of 1 to 10 jobs:
   {"job": "<the job, self-contained>",
    "packs": ["email"],                      # optional
    "tools": ["web_search", "fetch_page"],   # optional
@@ -2731,11 +2736,14 @@ jobs: a JSON array of 1 to 5 jobs:
 ```
 
 - **The result.** The tool returns one block for each job. A block holds the items of §6.4, or the error text of the job.
-- **The caps.**
-  - 5 children run at once.
-  - A turn makes at most 2 spawn calls, so a turn has at most 10 children.
-  - A child makes at most 4 model rounds.
-  - A job stops at 120 s. A fan-out stops at 180 s.
+- **The caps (CAPS-2, task 5429, 2026-12-06).**
+  - 10 children run at once (`MAX_JOBS`, equal to `agent_tools._PARALLEL_MAX`).
+  - A turn makes at most 4 spawn calls, so a turn has at most 40 children.
+  - A child makes at most 15 model calls (`MAX_CHILD_ROUNDS`). Its tool loop has 870 seconds (`CHILD_LOOP_BUDGET_S`).
+  - A job stops after 900 seconds, and a fan-out stops after 960 seconds.
+  - The loop budget is less than the job clock, and the job clock is less than the fan-out clock.
+  - Each `Job` holds its own `rounds` and `loop_budget_s`. A spawn job takes the values above. The headless AUTO round binds 4 calls and 90 seconds, because its turn clock is 120 seconds (`headless_turn.ROUND_CALLS`, `ROUND_LOOP_BUDGET_S`).
+  - Fences: `test_subagent_contract.py`, `test_spawn_subagents.py` (`test_a_headless_round_runs_at_most_four_calls_and_90_seconds`) and `test_spawn_hardening.py`.
   - `_SUB_AGENT_TIMEOUT` stays at 900 s for `call_agent` (`acb_skills/agent_tools.py:56`).
   - A timeout gives an error item, never an exception.
 - **No more tools than the parent.**
@@ -3044,8 +3052,14 @@ each later turn. A preview cuts the input tokens, so each call is faster.
    a native MAF run (core, injected, pack and MCP). The seam is
    `_auto_invoke_function` in MAF. The Copilot path and the Tier-2 shim are out
    of scope.
-2. The store is an in-process LRU with a TTL of 30 minutes and 128 entries. It
-   is NOT the WS-60 artifact store, because a lasting copy of mail breaks the
+2. The store is an in-process LRU with a TTL of 4 hours (CAPS-2, task 5429).
+   One owner keeps 256 entries and 20,000,000 chars. The process keeps 8,192
+   entries and 256 MiB, measured by `sys.getsizeof`. A running byte count
+   holds the total. A full store first evicts the owner's own oldest entry.
+   Then it evicts the oldest entry of the owner with the most bytes. Each
+   eviction pass logs one `tool_result.evicted` line. The line holds only the
+   reason, the count and the bytes. One result keeps 2,000,000 chars at most.
+   It is NOT the WS-60 artifact store, because a lasting copy of mail breaks the
    rule that `test_mail_copies_in_chat_stores.py` fences. The key is the run's
    org, member and thread plus a ref such as `tr_3f9c0a1b`. The run binding
    gives all three. No tool argument gives any of them. An expired ref answers
@@ -3054,7 +3068,12 @@ each later turn. A preview cuts the input tokens, so each call is faster.
    preview. The preview is the first `TOOL_RESULT_PREVIEW_CHARS` (4000)
    chars, cut at a line end, and never less than 2000 chars. Then come the
    END line of each open frame and one footer line. The footer holds the
-   ref, the size and the next offset.
+   ref, the size and the next offset. A sub-agent answer above that size goes
+   to the same store under the key of the PARENT's run (CAPS-2,
+   `executor._sub_agent_answer`). The parent reads the ref, and another owner
+   gets "not found". The spill applies only in `on`, and only for a parent
+   that holds `read_tool_result`. Else the answer is cut at 24,000 chars
+   (`SUB_AGENT_MAX_RESULT_CHARS`). Fence: `test_sub_agent_result_cap.py`.
 4. `read_tool_result(ref, offset=0)` returns pages of 16000 chars. With the
    setting `on`, it joins the core list of the orchestrator for the whole
    run. So the tool list stays the same across the turns of a chat. With
@@ -3110,6 +3129,31 @@ must stay green with `test_crm_answer_check.py`,
 `test_read_tool_paging.py`, `test_sub_agent_result_cap.py`,
 `test_tool_packs_off.py`, `test_core_tool_floor.py` and
 `test_tool_schema_diet.py`.
+
+### 7.2 CTX-2: a dataset handle beside the spill handle (task 5398)
+
+**Status: PROPOSED, not built.** `datasets.md` owns the design. This section
+owns what the model sees.
+
+- **Two tools.** `data_fetch` gives a `dset_<32 hex>` handle, the row count,
+  the state, the columns and a few preview rows. `data_query` gives the groups,
+  the totals of every matched row and a few rows. The file goes through
+  `make_document` with a dataset source. So no new tool makes a file.
+- **The sizes.** The size of each answer, and the life of a set, have one
+  home: the bounds table of `datasets.md` §11.2.
+- **The spill stays.** A `tr_` handle holds one result as text, in-process
+  (§7.1). A `dset_` handle holds typed rows in Postgres. A spilled JSON list
+  can become a dataset (DATA-5c).
+- **The words.** The footer of a spilled list and the "too large" refusal of
+  `api_read` name `data_fetch` (DATA-2f).
+- **The caps that stay.** Every cap that protects the context stays: the
+  spill threshold, the preview, the page, the sub-agent result and the answer
+  of one call. `datasets.md` §11 holds the inventory.
+- **Sub-agents.** A child of `spawn_subagents` (§6) gets `data_fetch` and
+  `data_query` under the grant of its parent (DATA-3b). The parent fetches
+  once, and the children query the same dataset.
+- **Fence.** `test_tool_schema_diet.py` counts the two new tools.
+  `test_subagent_contract.py` holds the child rule.
 
 ## 8. Out of scope
 

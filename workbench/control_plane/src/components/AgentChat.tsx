@@ -8,6 +8,7 @@
  * or dismiss the banner and configure later in the Integrations page.
  */
 
+import { useFileDrop } from "@/lib/useFileDrop";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useState, useRef, useEffect, useCallback, useId, useMemo, useReducer, useSyncExternalStore } from "react";
@@ -34,7 +35,6 @@ import {
   composeMessage,
   editStart,
   hasFailed,
-  hasFiles,
   isUploading,
   readyFiles,
 } from "@/lib/chatAttachments";
@@ -55,8 +55,12 @@ import { DELETE_EARLIER_ANSWER } from "@/lib/replyCard";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import AskPin from "@/components/AskPin";
 import { scrollToEnd } from "@/lib/scrollWithin";
-import { HITL_TARGET, pendingAsk, waitingTargets } from "@/lib/askPin";
+import { HITL_TARGET, PIN_LEAD, pendingAsk, waitingTargets } from "@/lib/askPin";
+import { receiptHome, textSegments } from "@/lib/receiptPlace";
+import { ANSWERED_BY_YOU_TEXT, ANSWERED_ONCE_TEXT } from "@/lib/respondInput";
+import { cardInTurn, cardSlot, foldedCardDrawsTurn, newestShown, type TurnPlace } from "@/lib/cardSlots";
 import {
+  cardAnswerOf,
   genUiAnswersFromTurns,
   parseCardAnswerEnvelope,
   resendOutcomeOfSteer,
@@ -96,6 +100,7 @@ import {
   type FormEdit,
   type FormEdits,
   type PendingConfirmation,
+  type ConfirmationReceipt,
 } from "@/lib/confirmationQueue";
 import {
   UNCHANGED_CLOSE_MS,
@@ -106,6 +111,7 @@ import {
   type SentVersion,
 } from "@/lib/redraftCard";
 import { answeredGivesBack, resendsAnswer, sendRespondInputResult, type AnsweredBy } from "@/lib/respondInput";
+import { mailActOf, type CardActResult } from "@/lib/cardSend";
 import { createRejectHold } from "@/lib/rejectHold";
 import {
   CONFIRMATION_UNDO,
@@ -117,7 +123,7 @@ import type { UndoEntry } from "@/lib/undo";
 import { cardsToRestore, cardsToSettle, fetchPendingAsksOrNull } from "@/lib/pendingAsks";
 import { refreshLiveRuns } from "@/lib/liveRuns";
 import { goesOnInParkedReply, receiptAnchorBeforeRun, waitingCardIds } from "@/lib/chatResume";
-import { planCardRedraw } from "@/lib/cardReplay";
+import { knownCardIds, missingWaitingCards, planCardRedraw, statusWaitsWithNoCard } from "@/lib/cardReplay";
 import { identity as boundIdentity } from "@/lib/dataCache";
 import { useChatOpen, useThreadNeedsInput } from "@/hooks/useActiveSessions";
 import { CONTINUE_TEXT, interruptedTurn } from "@/lib/chatRecovery";
@@ -143,6 +149,7 @@ import { PHONE_MAX_WIDTH, composerCap, composerHeight, offerExpand } from "@/lib
 import { PROJECTS_AGENT } from "@/lib/projectsAgent";
 import { saveConversationOnUnmount } from "@/lib/chatMemorySave";
 import MessageBubble from "@/components/MessageBubble";
+import type { TurnCard } from "@/components/MessageBubble";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import PushPromptSheet from "@/components/PushPromptSheet";
 import ChatMoreMenu from "@/components/ChatMoreMenu";
@@ -179,6 +186,8 @@ import { missingAgentIntegrations, missingIntegrationsText } from "@/lib/missing
 import { EMPTY_BOX, composerTyped, edited, filled, type ComposerMark } from "@/lib/typedMark";
 import { useSkillOfferOn } from "@/lib/shell/shellPrefs";
 import { offerSolo, promptBefore } from "@/lib/studio/skillOffer";
+import { confirmInTrail } from "@/lib/studio/codingTrail";
+import { CodingTrailContext, useCodingTrail } from "@/lib/studio/codingTrailContext";
 import type { AskOutcome } from "@/lib/shell/assistant";
 import {
   composerControls,
@@ -445,8 +454,24 @@ interface AgentChatProps {
 /** The `answer` of a resolved card that closed with no answer. */
 const CARD_CLOSED_UNANSWERED: ReadonlySet<string> = new Set(["TIMEOUT", "CANCELLED"]);
 
+/** How long a notice that only informs stays (task 5553). */
+const PASSING_NOTICE_MS = 8000;
+
 /** The one line a member reads when compaction fails. Nothing was removed. */
 const COMPACT_FAILED_NOTICE = "Could not shorten this chat. Every message is kept.";
+
+/** Task 5553: the place of a receipt line of a card answered now: the reply
+ *  that the run writes into, and how much text it holds. */
+function receiptPlaceNow(threadId: string): { afterId: string | null; cutoff?: number; answeredAt: number } {
+  const st = getSessionState(threadId);
+  const afterId = receiptAnchorBeforeRun(st.messages, st.run.messageId, true);
+  const reply = st.messages.find((m) => m.id === afterId && m.role === "assistant");
+  return {
+    afterId,
+    ...(reply ? { cutoff: textSegments(reply.segments, reply.content).length } : {}),
+    answeredAt: Date.now(),
+  };
+}
 
 /** RESUME-3a: where the "Approved" line of a card that another device
  *  approved draws: under the last message before the reply that goes on.
@@ -952,6 +977,14 @@ export default function AgentChat({
   // One plain note under the box: a steer the server refused, or a model
   // that cannot take one. The words are back in the box when it shows.
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
+  // A notice that only informs goes by itself (task 5553).
+  const passingRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const showPassingNotice = useCallback((text: string) => {
+    setComposerNotice(text);
+    clearTimeout(passingRef.current);
+    passingRef.current = setTimeout(
+      () => setComposerNotice((now) => (now === text ? null : now)), PASSING_NOTICE_MS);
+  }, []);
 
   // A run is "active" while the ONE run state says it may still run
   // (`lib/runStatus.ts`, owner report 2026-10-19): starting, working, waiting
@@ -1025,7 +1058,6 @@ export default function AgentChat({
   const att = useChatAttachments(sessionId);
   const attRef = useRef(att);
   attRef.current = att;
-  const [dragOver, setDragOver] = useState(false);
   const hasReadyFiles = readyFiles(att.items).length > 0;
 
   // ── The composer's height (owner request, 2026-10-09) ─────────────────────
@@ -1317,6 +1349,15 @@ export default function AgentChat({
     /** The member pressed "Not now" (`lib/declineAnswer.ts`). The card
      *  locks and reads "Not answered". The run's end clears it. */
     declined?: boolean;
+    /** Task 5535: the message the card was answered (or declined) under.
+     *  The folded card stays there, at its place in time, and a newer card
+     *  draws below it (`cardSlots`). */
+    at?: string;
+    /** Task 5538: the reply it was answered inside (`cardInTurn`). */
+    replyId?: string;
+    cutoff?: number;
+    /** The member's picks, so a card that mounts again shows them. */
+    picks?: ElicitationAnswers;
   } | null>(null);
 
   // ── Native ask_user state (Copilot SDK on_user_input_request) ────────
@@ -1331,6 +1372,12 @@ export default function AgentChat({
     answered?: string;
     /** As for `elicitation`: the member pressed "Not now". */
     declined?: boolean;
+    /** As for `elicitation`: the message it was answered under. */
+    at?: string;
+    /** As for `elicitation` (task 5538). */
+    replyId?: string;
+    cutoff?: number;
+    picks?: ElicitationAnswers;
   } | null>(null);
 
   // The words of each answer this session sent to a blocking generative-UI
@@ -1377,7 +1424,7 @@ export default function AgentChat({
           dispatchConfirmation({
             type: "resolved", requestId: String(rid),
             ...(typeof answer === "string" ? { answer } : {}),
-            ...(elsewhere ? { elsewhere: true, afterId: lineAnchorBeforeRun(sessionId) } : {}),
+            ...(elsewhere ? { elsewhere: true, afterId: lineAnchorBeforeRun(sessionId), answeredAt: Date.now() } : {}),
           });
         }
         // An answer from anywhere (another tab, another member of a room)
@@ -1551,7 +1598,7 @@ export default function AgentChat({
       if (c.waiting) waiting.add(c.requestId);
       emit(c.kind === "elicitation" ? "elicitation_requested" : "user_input_requested", c.value);
       if (c.waiting) continue;
-      const settled = { answered: c.declined ? undefined : c.answer, declined: c.declined || undefined };
+      const settled = { answered: c.declined ? undefined : c.answer, declined: c.declined || undefined, ...c.kept };
       if (c.kind === "elicitation") {
         setElicitation((prev) => (prev?.requestId === c.requestId ? { ...prev, ...settled } : prev));
       } else {
@@ -1684,7 +1731,11 @@ export default function AgentChat({
     (
       payload: { request_id: string; answer: string; was_freeform: boolean; declined?: boolean },
       restoreCard: (reason?: string) => void,
-      settle?: (outcome: "ok" | "drop" | "resent" | "answered", reason?: string, answeredBy?: AnsweredBy) => void,
+      settle?: (
+        outcome: "ok" | "drop" | "resent" | "answered", reason?: string, answeredBy?: AnsweredBy,
+        /** Task 5642: what the gateway did with a Send on a parked email card. */
+        card?: CardActResult,
+      ) => void,
       /** A held Reject sends for the session that held it (`lib/rejectHold.ts`). */
       sessionOverride?: string,
       /** The card draws its own "someone answered it" line, so no notice. */
@@ -1694,7 +1745,7 @@ export default function AgentChat({
       // The account this tab drew the card for. The route refuses the answer
       // when the browser is signed in to another account now (WS-51 S2).
       const drawnFor = boundIdentity();
-      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed, answeredBy }) => {
+      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed, answeredBy, card }) => {
         // RESUME-3a: the late Approve started a continuation run. The run
         // state of its thread hears it, and the run list is asked at once, so
         // the attach starts. No envelope goes and no notice draws.
@@ -1721,17 +1772,10 @@ export default function AgentChat({
         // refusal has its own notice above.
         if (outcome === "retry") { restoreCard(otherAccount ? undefined : reason); return; }
         if (outcome === "answered") {
-          if (!answeredLine) {
-            setMessages((prev) => [...prev.filter((m) => m.id !== `answered-once-${payload.request_id}`), {
-              id: `answered-once-${payload.request_id}`,
-              role: "system",
-              content: `__ERROR__${JSON.stringify(answeredBy === "you"
-                ? { code: "answered_by_you", ref: null, raw: "" }
-                : { code: "answered_once", ref: null, raw: "" })}`,
-              timestamp: Date.now(),
-            }]);
-          }
-          settle?.("answered", reason, answeredBy);
+          // Task 5553: the notice says it and goes. It was a message at the end
+          // of the thread, under the answer, for good.
+          if (!answeredLine) showPassingNotice(answeredBy === "you" ? ANSWERED_BY_YOU_TEXT : ANSWERED_ONCE_TEXT);
+          settle?.("answered", reason, answeredBy, card);
           return;
         }
         if (resend) {
@@ -1781,10 +1825,10 @@ export default function AgentChat({
           });
           return;
         }
-        settle?.(outcome, reason);
+        settle?.(outcome, reason, undefined, card);
       });
     },
-    [setMessages],
+    [setMessages, showPassingNotice],
   );
 
 
@@ -1890,7 +1934,7 @@ export default function AgentChat({
   // a covered run. See lib/chatMemorySave.ts.
   useEffect(() => {
     return () => {
-      saveConversationOnUnmount({ memoryUserId, messages: messagesRef.current });
+      saveConversationOnUnmount({ memoryUserId, threadId: sessionIdRef.current, messages: messagesRef.current });
     };
   }, [memoryUserId]);
 
@@ -2546,6 +2590,9 @@ export default function AgentChat({
     // Task 3978: a Discard that also deletes the earlier draft is a REJECT, with
     // the same Undo, so a slip of the finger trashes nothing.
     const rejecting = answer === "REJECT" || answer === DELETE_EARLIER_ANSWER;
+    // Task 5642: Send or Save draft on an email card. Its line never reads
+    // "Approved" before the send is known (`lib/cardSend.ts`).
+    const mail = !rejecting && card.reply ? mailActOf(answer) : null;
     // The card leaves with a word: one line says "Applying", then what
     // became of the answer (UXD-3). It draws under the newest message.
     dispatchConfirmation({
@@ -2555,8 +2602,9 @@ export default function AgentChat({
       // Task 3978: "Delete it" says that the member asked for the delete.
       ...(answer === DELETE_EARLIER_ANSWER ? { label: answerReceiptLabel(card, answer) } : {}),
       intent: rejecting ? "rejected" : "approved",
-      afterId: visibleMessages.length ? visibleMessages[visibleMessages.length - 1].id : null,
+      ...receiptPlaceNow(sessionId),
       ...(rejecting ? { undo: true } : {}),
+      ...(mail ? { mail } : {}),
     });
     const heldFor = sessionId;
     const send = () => {
@@ -2568,8 +2616,8 @@ export default function AgentChat({
         // "resent": the run died with an update and the answer went out as a
         // message. The card leaves, as on any answer no run can take, and its
         // line goes with it: the notice of the resend says what happened.
-        (outcome, reason) => dispatchConfirmation(
-          outcome === "resent" ? settleAnswer(card, "drop") : settleAnswer(card, outcome, reason)),
+        (outcome, reason, _by, acted) => dispatchConfirmation(
+          outcome === "resent" ? settleAnswer(card, "drop") : settleAnswer(card, outcome, reason, acted)),
         heldFor,
         // HRD-16: the receipt line says "someone answered it" for this card.
         true,
@@ -2608,7 +2656,7 @@ export default function AgentChat({
   // card, a draft and a question card each draw in the thread, at the foot
   // of the live turn, and scroll with it. A pin above the box hid the chat
   // on a phone, and an answered card stayed stuck there. `AskPin` brings a
-  // waiting card back into view, and `hitlAnchorId` keeps the newest card
+  // waiting card back into view, and `lib/cardSlots.ts` keeps the newest card
   // below the member's latest message.
 
   // A question card that the run took an answer for waits no more. It
@@ -2618,6 +2666,17 @@ export default function AgentChat({
   // A card's answer, from its own Submit or from the composer.
   // `giveBack` puts typed words back in the box when the answer did not
   // reach the run, so they are never lost (review of this change, P2).
+  // Task 5535: the message a card is answered under. It is the message the
+  // card draws under at that moment (`cardSlots`), so the card does not move.
+  // Task 5538 adds the reply the run writes into, and how far it had written.
+  const answeredPlace = (): { at: string | undefined } & TurnPlace => {
+    const { afterId, cutoff } = receiptPlaceNow(sessionId);
+    return {
+      at: visibleMessages.length ? visibleMessages[visibleMessages.length - 1].id : undefined,
+      replyId: afterId ?? undefined,
+      cutoff,
+    };
+  };
   const answerElicitation = (answers: ElicitationAnswers, giveBack?: () => void) => {
     if (!elicitation) return;
     if (elicitation.requestId) {
@@ -2626,8 +2685,9 @@ export default function AgentChat({
       const card = elicitation;
       const reqId = card.requestId!;
       const summary = answerSummary(card.questions, answers);
-      setElicitation({ ...card, answered: summary });
-      noteCardAnswered(sessionId, reqId, summary);
+      const place = answeredPlace();
+      setElicitation({ ...card, answered: summary, ...place, picks: answers });
+      noteCardAnswered(sessionId, reqId, summary, false, { replyId: place.replyId, cutoff: place.cutoff, picks: answers });
       postRespondInput(
         { request_id: reqId, answer, was_freeform: wasFreeform },
         () => { setElicitation(card); giveBack?.(); },
@@ -2636,7 +2696,9 @@ export default function AgentChat({
         // does, so it is never lost (2026-10-09). The message
         // carries the answer, so the card leaves.
         (outcome, _reason, answeredBy) => {
-          if (outcome === "ok") return;
+          // Task 5535 item 5: a late answer went as the next message of the
+          // thread. The card stays folded to "Answered", with no notice.
+          if (outcome === "ok" || outcome === "resent") return;
           setElicitation((prev) => (prev?.requestId === reqId ? null : prev));
           // A card redrawn from the log may be one the run already
           // took an answer for: a refusal then is no lost answer,
@@ -2658,13 +2720,15 @@ export default function AgentChat({
     if (!userInput) return;
     const { answer, wasFreeform } = userInputAnswer(answers);
     const card = userInput;
-    setUserInput({ ...card, answered: answer });
-    noteCardAnswered(sessionId, card.requestId, answer);
+    const place = answeredPlace();
+    setUserInput({ ...card, answered: answer, ...place, picks: answers });
+    noteCardAnswered(sessionId, card.requestId, answer, false, { replyId: place.replyId, cutoff: place.cutoff, picks: answers });
     postRespondInput(
       { request_id: card.requestId, answer, was_freeform: wasFreeform },
       () => { setUserInput(card); giveBack?.(); },
       (outcome, _reason, answeredBy) => {
-        if (outcome === "ok") return;
+        // Task 5535 item 5: a late answer keeps the card folded, as above.
+        if (outcome === "ok" || outcome === "resent") return;
         setUserInput((prev) => (prev?.requestId === card.requestId ? null : prev));
         // HRD-16: "answered" sends nothing. Task 4036: the words go back
         // only when another member answered, so they never act twice.
@@ -2690,79 +2754,99 @@ export default function AgentChat({
     else return false;
     return true;
   };
-  const renderHitlCards = (): React.ReactNode => {
-    if (!hasConfirmations && !elicitation && !userInput) return null;
-    // One mark for the group: the pin above the composer scrolls here
-    // while a card waits (`lib/askPin.ts`, spec §24 rule 1). It is a card of
-    // the transcript too: its arrival rolls up the long cards above it, and
-    // it never rolls up itself (`components/RollupCard.tsx`). The group
-    // draws no title row of its own. Each card in it draws its own, and an
-    // answered question card folds by itself (`ElicitationCard`).
+  // The two question cards. The slot after a message draws them, and so does
+  // the reply that went on after the answer (task 5538).
+  const questionCard = (): React.ReactNode =>
+    elicitation && (
+      <ElicitationCard
+        // A new question is a new card (review of #945, P1). The answered
+        // card stays mounted, so with no key the next question took its
+        // picks and its typed text. A retry keeps its id, and its picks.
+        key={elicitation.requestId ?? "questions"}
+        id={`ask:${elicitation.requestId ?? "questions"}`}
+        questions={elicitation.questions}
+        answered={elicitation.answered}
+        declined={elicitation.declined}
+        initial={elicitation.picks}
+        // Only a blocking card parks a run, so only it can be declined.
+        // A decline that cannot pass now opens the card again. A 4xx
+        // keeps it declined: no run waits, and nothing goes as a message.
+        onDecline={elicitation.requestId ? () => {
+          const card = elicitation;
+          const place = answeredPlace();
+          setElicitation({ ...card, declined: true, ...place });
+          noteCardAnswered(sessionId, card.requestId!, "", true, { replyId: place.replyId, cutoff: place.cutoff });
+          postRespondInput(declineBody(card.requestId!), () => setElicitation(card));
+        } : undefined}
+        onSubmit={answerElicitation}
+      />
+    );
+  const inputCard = (): React.ReactNode =>
+    userInput && (
+      <ElicitationCard
+        key={userInput.requestId}
+        id={`ask:${userInput.requestId}`}
+        questions={[{
+          header: ASK_USER_HEADER,
+          question: userInput.question,
+          multiSelect: false,
+          allowFreeformInput: userInput.allowFreeform,
+          options: userInput.choices.length > 0
+            ? userInput.choices.map((c) => ({ label: c }))
+            : null,
+        }]}
+        answered={userInput.answered}
+        declined={userInput.declined}
+        initial={userInput.picks}
+        onDecline={() => {
+          const card = userInput;
+          const place = answeredPlace();
+          setUserInput({ ...card, declined: true, ...place });
+          noteCardAnswered(sessionId, card.requestId, "", true, { replyId: place.replyId, cutoff: place.cutoff });
+          postRespondInput(declineBody(card.requestId), () => setUserInput(card));
+        }}
+        onSubmit={answerUserInput}
+      />
+    );
+  // The approval cards that wait. AgentChat draws them after a turn, or (STU-CHAT, task 5842) the
+  // coding trail of a build turn holds them at its foot (`codingTrail.confirmInTrail`).
+  const confirmCard = (): React.ReactNode => (
+    <RollupCard id={HITL_TARGET} title="Waiting for you" pending>
+    <ConfirmationQueue
+      cards={confirmations.cards}
+      errors={confirmations.errors}
+      onAnswer={answerConfirmation}
+      onSuggest={suggestToComposer}
+      onDraftChange={onCardDraft}
+      carriesEdits={steerOpen}
+      savedEdits={savedFormEdits}
+      onEdits={onFormEdits}
+    />
+    </RollupCard>
+  );
+  const renderCardsAt = (slot: string | null): React.ReactNode => {
+    const askHere = !!elicitation && elicitationSlot === slot;
+    const inputHere = !!userInput && userInputSlot === slot;
+    const confirmHere = hasConfirmations && confirmSlot === slot && !confirmTrail;
+    if (!askHere && !inputHere && !confirmHere) return null;
+    // Task 5535: one slot per message (`lib/cardSlots.ts`). A card that
+    // waits draws after the newest message. An answered question card stays
+    // under the message it was answered under, folded, at its place in time,
+    // so a newer card draws below it. In this slot the question cards come
+    // first: they asked before a card that arrived after their answer. The
+    // question card keeps its place in this slot when it is answered, so it
+    // folds in place and does not remount (the WD guardrail, task 4087).
+    // The pin above the composer scrolls to the slot that holds a card that
+    // waits (`lib/askPin.ts`, spec §24 rule 1).
+    const waitsHere = confirmHere || (askHere && elicitationWaits) || (inputHere && userInputWaits);
     return (
-      <RollupCard id={HITL_TARGET} title="Waiting for you" pending>
-      <div data-chat-ask={HITL_TARGET} className="space-y-2 outline-none">
-        {hasConfirmations && (
-          <ConfirmationQueue
-            cards={confirmations.cards}
-            errors={confirmations.errors}
-            onAnswer={answerConfirmation}
-            onSuggest={suggestToComposer}
-            onDraftChange={onCardDraft}
-            carriesEdits={steerOpen}
-            savedEdits={savedFormEdits}
-            onEdits={onFormEdits}
-          />
-        )}
+      <div data-chat-ask={waitsHere ? HITL_TARGET : undefined} className="space-y-2 outline-none">
+        {askHere && questionCard()}
 
-        {elicitation && (
-          <ElicitationCard
-            // A new question is a new card (review of #945, P1). The answered
-            // card stays mounted, so with no key the next question took its
-            // picks and its typed text. A retry keeps its id, and its picks.
-            key={elicitation.requestId ?? "questions"}
-            id={`ask:${elicitation.requestId ?? "questions"}`}
-            questions={elicitation.questions}
-            answered={elicitation.answered}
-            declined={elicitation.declined}
-            // Only a blocking card parks a run, so only it can be declined.
-            // A decline that cannot pass now opens the card again. A 4xx
-            // keeps it declined: no run waits, and nothing goes as a message.
-            onDecline={elicitation.requestId ? () => {
-              const card = elicitation;
-              setElicitation({ ...card, declined: true });
-              noteCardAnswered(sessionId, card.requestId!, "", true);
-              postRespondInput(declineBody(card.requestId!), () => setElicitation(card));
-            } : undefined}
-            onSubmit={answerElicitation}
-          />
-        )}
+        {inputHere && inputCard()}
+        {confirmHere && confirmCard()}
 
-        {userInput && (
-          <ElicitationCard
-            key={userInput.requestId}
-            id={`ask:${userInput.requestId}`}
-            questions={[{
-              header: ASK_USER_HEADER,
-              question: userInput.question,
-              multiSelect: false,
-              allowFreeformInput: userInput.allowFreeform,
-              options: userInput.choices.length > 0
-                ? userInput.choices.map((c) => ({ label: c }))
-                : null,
-            }]}
-            answered={userInput.answered}
-            declined={userInput.declined}
-            onDecline={() => {
-              const card = userInput;
-              setUserInput({ ...card, declined: true });
-              noteCardAnswered(sessionId, card.requestId, "", true);
-              postRespondInput(declineBody(card.requestId), () => setUserInput(card));
-            }}
-            onSubmit={answerUserInput}
-          />
-        )}
       </div>
-      </RollupCard>
     );
   };
 
@@ -2807,9 +2891,46 @@ export default function AgentChat({
   // A card that waits on the member is the run's "waiting for you"
   // (`lib/runStatus.ts`). The run state, not the card, decides the status.
   const cardWaits = !!waiting;
+  // The status names the kind of card that waits (task 5535): an answered
+  // question stops reading "Waiting for your answer" when a draft waits next.
+  const cardLabel = waiting ? PIN_LEAD[waiting.kind] : undefined;
   useEffect(() => {
-    dispatchRun(sessionId, { type: "card", at: Date.now(), open: cardWaits });
-  }, [sessionId, cardWaits]);
+    dispatchRun(sessionId, { type: "card", at: Date.now(), open: cardWaits, label: cardLabel });
+  }, [sessionId, cardWaits, cardLabel]);
+
+  // Task 5535 item 7 (owner, 2026-12-07, a phone): the status read "Waiting
+  // for your answer", and no card showed until a reload. The status also
+  // comes from the server's run list, so a card event that the live stream
+  // missed leaves the two in disagreement. When the status waits and no card
+  // waits here, draw the cards that a reload draws: the waiting cards of the
+  // stream's card log, then the server's pending asks. A card that shows, or
+  // that the member answered here, never draws again (`knownCardIds`).
+  const noCardShows = statusWaitsWithNoCard(run.phase, cardWaits);
+  useEffect(() => {
+    if (!sessionId || !noCardShows) return;
+    let stale = false;
+    const forSession = sessionId;
+    const emit = (name: string, value: unknown) =>
+      hitlRef.current.onCustomEvent?.({ name, value, threadId: forSession });
+    const log = getCardLog(forSession);
+    const known = knownCardIds(log, [
+      ...confirmations.cards.map((c) => c.requestId),
+      elicitation?.requestId,
+      userInput?.requestId,
+    ]);
+    for (const c of missingWaitingCards(log, known)) {
+      redrawnRef.current.all.add(c.requestId);
+      redrawnRef.current.waiting.add(c.requestId);
+      known.add(c.requestId);
+      emit(c.name, c.value);
+    }
+    void fetchPendingAsksOrNull(forSession).then((asks) => {
+      if (stale || sessionIdRef.current !== forSession) return;
+      for (const card of cardsToRestore(asks ?? [], known, true)) emit(card.name, card.value);
+    });
+    return () => { stale = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the cards are read when the status and the chat disagree, not watched
+  }, [sessionId, noCardShows]);
 
   // The transcript's cards, for the roll-up (`lib/cardRollup.ts`): which one
   // is the newest, and which ones wait. Keyed on the targets' text, so the
@@ -2841,15 +2962,54 @@ export default function AgentChat({
     [rollupRegistry, waitingKey, onManualToggle],
   );
 
-  // The assistant turn the HITL card anchors to = the last assistant message
-  // (the parked run streams into it). Used to render the card inline there.
-  // The cards draw after the LAST message of the thread, so a steer the
-  // member sent while a card waits sits above it, never below it (owner
-  // report, 2026-10-22). Before any message, they draw at the list tail.
-  const hitlAnchorId = (() => {
-    if (!hasConfirmations && !elicitation && !userInput) return null;
-    return visibleMessages.length ? visibleMessages[visibleMessages.length - 1].id : null;
-  })();
+  // Task 5553: each answered approval line, under the turn it belongs to.
+  const receiptsByHome = new Map<string | null, ConfirmationReceipt[]>();
+  for (const r of confirmations.receipts) {
+    const home = receiptHome(r, messages);
+    receiptsByHome.set(home, [...(receiptsByHome.get(home) ?? []), r]);
+  }
+  // The cards that park a run draw after a message (`lib/cardSlots.ts`).
+  // A card that waits draws after the LAST message of the thread, so a steer
+  // the member sent while a card waits sits above it, never below it (owner
+  // report, 2026-10-22). An answered question card stays under the message
+  // it was answered under (task 5535). Before any message, the slot is the
+  // list tail (`null`).
+  const shownIds = visibleMessages.map((m) => m.id);
+  const lastShownId = newestShown(shownIds);
+  // Task 5538: a folded card that its reply went past draws inside the reply.
+  const elicitationTurn = cardInTurn(elicitation && { ...elicitation, waits: elicitationWaits }, visibleMessages);
+  const userInputTurn = cardInTurn(userInput && { ...userInput, waits: userInputWaits }, visibleMessages);
+  const elicitationSlot = elicitationTurn
+    ? undefined
+    : cardSlot(elicitation && { waits: elicitationWaits, at: elicitation.at }, shownIds);
+  const userInputSlot = userInputTurn
+    ? undefined
+    : cardSlot(userInput && { waits: userInputWaits, at: userInput.at }, shownIds);
+  const turnCardsOf = (messageId: string): TurnCard[] | undefined => {
+    const out: TurnCard[] = [];
+    if (elicitation && elicitationTurn?.messageId === messageId) {
+      out.push({
+        key: `ask-${elicitation.requestId}-${elicitation.declined ? "declined" : elicitation.answered}`,
+        at: elicitationTurn.cutoff,
+        node: questionCard(),
+      });
+    }
+    if (userInput && userInputTurn?.messageId === messageId) {
+      out.push({
+        key: `input-${userInput.requestId}-${userInput.declined ? "declined" : userInput.answered}`,
+        at: userInputTurn.cutoff,
+        node: inputCard(),
+      });
+    }
+    return out.length ? out : undefined;
+  };
+  const confirmSlot = hasConfirmations ? lastShownId : undefined;
+  // Task 5535 item 5: the cards this chat draws folded. A late answer to one
+  // of them draws as the card, not as a second turn.
+  const foldedCardIds = [
+    elicitation && !elicitationWaits ? elicitation.requestId : undefined,
+    userInput && !userInputWaits ? userInput.requestId : undefined,
+  ];
 
   // ── The room layer ────────────────────────────────────────────────────
   // A conversation with nobody else in it costs one request and renders
@@ -2876,6 +3036,15 @@ export default function AgentChat({
   // A watcher reads the room and cannot drive its agents. The composer says so
   // instead of failing the send with a 403 after they have typed a paragraph.
   const canSend = room ? room.you.canSend : true;
+  // Task 5783: the shared drop zone of the chat and of the mail composers.
+  const drop = useFileDrop({
+    enabled: canSend,
+    onFiles: (files, via) => {
+      att.add(files, via === "paste" ? { pasted: true } : undefined);
+      if (via === "drop") focusAfterPress();
+    },
+  });
+  const dragOver = drop.over;
   // Stop while a run is live and the box is empty, else Send (lib/chatSteer.ts).
   const primary = primaryAction({ runActive: isRunActive && !loadingHistory, hasText: !!input.trim() || hasReadyFiles });
   const uploadingFiles = isUploading(att.items);
@@ -2903,8 +3072,14 @@ export default function AgentChat({
   // above it (CO-0, owner 2026-11-02). Two equal spaces, one above the
   // greeting and one under the composer, hold it there.
   const emptyHero = !loadingHistory && messages.length === 0 && !compact && !phoneChrome;
+  // STU-CHAT (task 5842): a build thread of a Studio app draws the coding trail (`codingTrail.ts`).
+  const codingTrail = useCodingTrail(sessionId);
+  // Its last turn holds the approval cards that wait, at the foot of its trail. Off the gate, never.
+  const confirmTrail = confirmInTrail(
+    codingTrail, hasConfirmations, visibleMessages.find((m) => m.id === lastShownId) ?? null);
 
   return (
+    <CodingTrailContext.Provider value={codingTrail}>
     <div className="flex h-full bg-background glass:bg-card" {...(DESIGN_REFRESH ? { "data-chat-surface": "" } : {})}>
     <div className="flex flex-col h-full flex-1 min-w-0 bg-background glass:bg-card" {...(DESIGN_REFRESH ? { "data-chat-surface": "" } : {})}>
       {/* Agent header — VS Code-style minimal bar (hidden in compact embeds,
@@ -3083,6 +3258,8 @@ export default function AgentChat({
                   packSwitchesOf(msg.customEvents).map((label, k) => (
                     <PackSwitchMark key={`psw-${msg.id}-${k}`} label={label} />
                   ))}
+                {/* Task 5535 item 5: the folded card stands for its late answer. */}
+                {!foldedCardDrawsTurn(msg.role === "user" ? cardAnswerOf(msg)?.requestId : undefined, foldedCardIds) &&
                 <MessageBubble message={msg} sessionId={sessionId} onChoice={handleChoice}
                   onHitlRespond={handleGenUiHitl}
                   onHitlDecline={handleGenUiDecline}
@@ -3101,7 +3278,15 @@ export default function AgentChat({
                   skillOfferOf={msg.role === "assistant"
                     ? { prompt: promptBefore(visibleMessages, i), solo: soloForOffer }
                     : undefined}
-                  onRetryMessage={prevUserMsg ? handleRetryMessage : undefined} />
+                  // Task 5553: the answered approval lines draw inside the turn.
+                  receipts={msg.role === "assistant" ? receiptsByHome.get(msg.id) : undefined}
+                  turnCards={turnCardsOf(msg.id)}
+                  trailWaiting={confirmTrail && msg.id === lastShownId
+                    ? { key: "confirm", node: <div data-chat-ask={HITL_TARGET} className="space-y-2">{confirmCard()}</div> }
+                    : undefined}
+                  onUndo={undoReject}
+                  onUndoArchive={undoArchive}
+                  onRetryMessage={prevUserMsg ? handleRetryMessage : undefined} />}
                 {/* Mailbox switch — everything below this line is about a
                     different inbox, and the assistant's per-account
                     instructions changed with it. */}
@@ -3111,18 +3296,21 @@ export default function AgentChat({
                     <MailboxMark key={`mbx-${msg.id}-${k}`} label={mk.label} />
                   ))}
                 {/* What became of each answered approval card (UXD-3). */}
-                <ConfirmationReceipts
-                  receipts={confirmations.receipts.filter((r) => r.afterId === msg.id)}
-                  onUndo={undoReject}
-                  onUndoArchive={undoArchive}
-                />
+                {/* A turn that draws no body (redacted) keeps its lines here. */}
+                {(msg.role !== "assistant" || msg.redacted) && (
+                  <ConfirmationReceipts
+                    receipts={receiptsByHome.get(msg.id) ?? []}
+                    onUndo={undoReject}
+                    onUndoArchive={undoArchive}
+                  />
+                )}
                 {/* WT-2: the server marked this held turn, and the shell can open
                     the fresh chat. Under the newest marked turn only. */}
                 {onContinueHeld && msg.id === continueOfferId && (
                   <ContinueOffer sessionId={sessionId} onOpened={onContinueHeld} />
                 )}
                 {/* Inline HITL card — anchored to the asking assistant turn. */}
-                {msg.id === hitlAnchorId && renderHitlCards()}
+                {renderCardsAt(msg.id)}
               </div>
             );
           })}
@@ -3130,17 +3318,14 @@ export default function AgentChat({
           {/* Fallback: a HITL prompt arrived before any assistant bubble exists
               (rare — e.g. a tool asks before any text streamed). Render at the
               list tail so the card is never lost. */}
-          {/* A line whose message is gone (a reload or a checkpoint swap gave
-              it a new id) draws at the tail, so it is never lost (UXD-3). A
-              message above the shown slice keeps its line in the history. */}
+          {/* A line with no message at all (an empty chat) draws here. A line
+              whose message is gone goes back to its turn (`receiptHome`). */}
           <ConfirmationReceipts
             onUndo={undoReject}
             onUndoArchive={undoArchive}
-            receipts={confirmations.receipts.filter(
-              (r) => !r.afterId || !messages.some((m) => m.id === r.afterId),
-            )}
+            receipts={receiptsByHome.get(null) ?? []}
           />
-          {hitlAnchorId === null && renderHitlCards()}
+          {lastShownId === null && renderCardsAt(null)}
 
           {/* No follow-up pills under a cut answer or during an update: the
               notice below is the next step, and it sits right under the answer. */}
@@ -3321,15 +3506,7 @@ export default function AgentChat({
             <div className="glass:glass-glow-ring" />
           </div>
           <div data-guide="chat.message-field" data-chat-composer data-drop={dragOver ? "over" : undefined}
-            onDragOver={(e) => { if (canSend && hasFiles(e.dataTransfer?.types)) { e.preventDefault(); setDragOver(true); } }}
-            onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false); }}
-            onDrop={(e) => {
-              setDragOver(false);
-              if (!canSend || !hasFiles(e.dataTransfer?.types)) return;
-              e.preventDefault();
-              att.add(Array.from(e.dataTransfer.files));
-              focusAfterPress();
-            }}
+            {...drop.zoneProps}
             // Task 2867: a press anywhere in the composer notes whether the
             // box had focus, before the press can move it.
             onPointerDownCapture={() => { pressFocusRef.current = boxHadFocus(inputRef.current); }}
@@ -3351,10 +3528,7 @@ export default function AgentChat({
                 if (ghostBase) setGhostHidden(ghostBase.key);
                 // A pasted image goes the same way as an attach. Pasted text
                 // stays text: a copy from a page can carry a picture as well.
-                const cd = e.clipboardData;
-                if (!cd || !hasFiles(cd.types) || cd.getData("text/plain")) return;
-                e.preventDefault();
-                att.add(Array.from(cd.files), { pasted: true });
+                drop.onPaste(e);
               }}
               onKeyDown={handleKeyDown} rows={1}
               disabled={loadingHistory}
@@ -3724,5 +3898,6 @@ export default function AgentChat({
       </>
     )}
     </div>
+    </CodingTrailContext.Provider>
   );
 }

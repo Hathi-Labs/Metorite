@@ -215,6 +215,17 @@ EXPECTED_SCOPED = {
     # WS-STU C23c (2026-12-04, task 3349): migration 619, the favourite codes
     # of each member for a code list, keyed at CREATE time, FORCE RLS.
     "studio_code_favourites",
+    # WS-DATA DATA-2a (2026-12-06, task 5408): migration 646, the dataset
+    # store, keyed at CREATE time, FORCE RLS. A row of a set keys its set by
+    # `(organization_id, data_set_id)`.
+    "data_sets",
+    "data_set_rows",
+    # WS-MCP SW-121a (2026-12-06, task 5037): migration 653, the stand-in
+    # record of an addressed agent question, keyed at CREATE time, FORCE RLS.
+    "pm_answer_stand_ins",
+    # WS-MCP SW-64 (2026-12-08, task 5462): migration 655, the notices to a
+    # running agent, keyed at CREATE time, FORCE RLS.
+    "pm_agent_run_notices",
 }
 
 #: ⚠️ FROZEN at 113 — it was 114 until 2026-09-21, when `people`
@@ -243,7 +254,7 @@ BASELINE_UNSCOPED = {
     "agent_skill_setting",
 # app_*
     "app_audit", "app_data", "app_files", "app_grants", "app_pins",
-    "app_tool_grants", "app_versions",
+    "app_tool_grants",
 # audit_*
     "audit_event",
 # chat_*
@@ -537,6 +548,9 @@ def test_the_frozen_count_matches_the_baseline() -> None:
     Putting it here as well was the first attempt, and
     `test_every_table_lands_in_exactly_one_bucket` rejected it — correctly.
     """
+    # 85 since 2026-12-04: `app_versions` left with migration 620 (WS-STU
+    # I9b-2). It adds the cascading tenant key where a fresh ladder lacks it,
+    # the target of the version key of `studio_org_account_approvals`.
     # 86 since 2026-11-30: `custom_api_definitions` left with migration 563
     # (INT-FIX-1, the per-org key of a custom API).
     # 87 since 2026-11-23: `calendar_day_state`, `calendar_rollover_log` and
@@ -556,4 +570,4 @@ def test_the_frozen_count_matches_the_baseline() -> None:
     # one settings row for each organization of a member).
     # 105 since 2026-10-09: `org_settings` left with migration 234 (the logo
     # and the default look, keyed per organization).
-    assert len(BASELINE_UNSCOPED) == 86
+    assert len(BASELINE_UNSCOPED) == 85

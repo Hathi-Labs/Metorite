@@ -15,6 +15,7 @@ from the server (R5). Each statement also names the org.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,6 +25,7 @@ from sqlalchemy import text
 from gateway.calendar_sync.provider import (
     METORITE_CALENDAR_NAME,
     OWNING_APP,
+    CalendarInfo,
     CalendarProvider,
 )
 from gateway.connections import shared_token, store
@@ -43,6 +45,19 @@ META_ACCOUNT_ID = "account_id"
 #: blob's meta back into the column.
 META_PUSH_TASKS = "push_tasks"
 META_RETRY_AT = "retry_at"
+#: CE-10e (§8.1a point 6). One cursor for each calendar that the sync reads,
+#: as a JSON object ``{calendar_id: cursor}`` in ONE string, so the blob
+#: rule above never sees a nested value. ``META_CURSOR`` is the old single
+#: cursor of the primary calendar. The new code never reads it: a row with no
+#: map reads each calendar in full once.
+META_CURSORS = "sync_cursors"
+#: CE-10e. The calendars that the sync may read, as listed at the last full
+#: read: a JSON list of ``{"id", "name", "primary"}``, primary first. Empty or
+#: absent means "list again at the next sync".
+META_CALENDARS = "calendars"
+#: CE-10e. The ids that the member UNticked in settings, as a JSON list. A
+#: calendar is read unless it is here, so a new calendar shows by default.
+META_CALENDARS_OFF = "calendars_off"
 
 #: Provider names on the connection row, and the word the API uses.
 PROVIDER_ROWS = {"google": "google_calendar", "outlook": "outlook_calendar"}
@@ -117,6 +132,74 @@ async def fresh_credential(
 def cursor(conn: store.Connection) -> str | None:
     value = conn.provider_meta.get(META_CURSOR)
     return value if isinstance(value, str) and value else None
+
+
+#: The most calendars of one connection that the sync reads.
+MAX_CALENDARS = 25
+
+
+def _json(raw: Any) -> Any:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def cursors(conn: store.Connection) -> dict[str, str]:
+    """The cursor of each calendar (CE-10e). A bad value reads as no cursor."""
+    data = _json(conn.provider_meta.get(META_CURSORS))
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def dump_cursors(value: dict[str, str]) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+def stored_calendars(conn: store.Connection) -> list[dict[str, Any]] | None:
+    """The calendars of the last list, or ``None`` when the sync must list."""
+    data = _json(conn.provider_meta.get(META_CALENDARS))
+    if not isinstance(data, list) or not data:
+        return None
+    out = []
+    for item in data:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
+            out.append({"id": item["id"], "name": str(item.get("name") or ""),
+                        "primary": item.get("primary") is True})
+    return out or None
+
+
+def calendars_off(conn: store.Connection) -> set[str]:
+    data = _json(conn.provider_meta.get(META_CALENDARS_OFF))
+    if not isinstance(data, list):
+        return set()
+    return {x for x in data if isinstance(x, str) and x}
+
+
+def readable_calendars(
+    listed: list[CalendarInfo], metorite_id: str | None,
+) -> list[dict[str, Any]]:
+    """The calendars that the sync may read (§8.1a point 6), primary first.
+
+    The primary calendar, and each calendar that the member owns or may edit.
+    Never a holiday or birthday calendar, and never the calendar "Metorite"
+    (by its stored id, and by its name while no id is stored).
+    """
+    out: list[dict[str, Any]] = []
+    for cal in listed:
+        if not cal.id or cal.id == metorite_id:
+            continue
+        if not cal.primary and (cal.special or not cal.writable
+                                or cal.name == METORITE_CALENDAR_NAME):
+            continue
+        out.append({"id": cal.id, "name": cal.name[:200], "primary": cal.primary})
+    out.sort(key=lambda c: (not c["primary"], c["name"].lower(), c["id"]))
+    seen: set[str] = set()
+    unique = [c for c in out if not (c["id"] in seen or seen.add(c["id"]))]
+    return unique[:MAX_CALENDARS]
 
 
 def full_sync_at(conn: store.Connection) -> datetime | None:
@@ -200,7 +283,8 @@ async def disconnect_connection(db: Any, org: str, conn: store.Connection) -> in
     await db.execute(text(_CLEAR_OWN_SQL), params)
     await store.disconnect(db, org, conn.id)
     await store.remove_meta_keys(
-        db, org, conn.id, (META_CURSOR, META_FULL_AT, META_CALENDAR_ID))
+        db, org, conn.id, (META_CURSOR, META_FULL_AT, META_CALENDAR_ID,
+                           META_CURSORS, META_CALENDARS, META_CALENDARS_OFF))
     return int(removed)
 
 

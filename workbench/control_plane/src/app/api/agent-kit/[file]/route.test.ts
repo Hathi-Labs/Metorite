@@ -66,6 +66,13 @@ describe("/api/agent-kit/[file]", () => {
     },
   );
 
+  it("relays the Studio app kit from its own gateway path (ONE-6)", async () => {
+    stubGateway(() => new Response(new Uint8Array([80, 75]), { status: 200 }));
+    const res = await get("studio-app.zip");
+    expect(res.status).toBe(200);
+    expect(asked).toEqual(["http://gw.test/agent-kit/studio/app.zip"]);
+  });
+
   it("keeps the status of a dark gateway and echoes no input", async () => {
     stubGateway(() => new Response("{}", { status: 404 }));
     const res = await get("gemini.zip");

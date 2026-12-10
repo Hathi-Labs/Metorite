@@ -491,8 +491,12 @@ and the trade-off.
 
 `call_agent` returns the final text of the sub-agent, and never its whole
 transcript. `call_agents_parallel` joins the replies as `[agent-name]` blocks.
-`_run_sub_agent_streaming` cuts each reply at 8000 characters
-(`SUB_AGENT_MAX_RESULT_CHARS`).
+`_run_sub_agent_streaming` cuts each reply at 24,000 characters
+(`SUB_AGENT_MAX_RESULT_CHARS`). CAPS-2 (task 5429) adds one case. When
+`TOOL_RESULT_SPILL` is `on` and the parent holds `read_tool_result`, a longer
+reply goes to the spill store under the parent's key. Then the parent gets
+the preview and a handle. In production the spill is `shadow`, so the cut
+applies.
 
 That shape makes it easy for a model to paste the blocks one after another.
 Before 2026-10-13, the instructions of the orchestrator also said "relay its
@@ -677,3 +681,44 @@ turns it off for a vendor that refuses an unknown key.
 |---|---|
 | `test_orchestrator_voice.py` | A brevity marker goes. The cap reaches the cap of the eval. An example goes, passes the cap, breaks the voice, or reaches another agent. The plain agent block or the sub-agent block changes |
 | `test_orchestrator_cos_eval.py` | A live overrun leaves the bad answers, or stops failing `length`. `results.json` fills the `after` arm. A replayed tool turn has no `reasoning_content`. The switch does not reach the run |
+
+## 12. The step lines of a long chat turn (task 5843, 2026-12-09)
+
+**Status.** Built dark behind `CHAT_STEP_NARRATION_ORGS`, task 5843, branch
+`chat-narration-5843`. With the flag off, no prompt changes. Amended by fix
+round 2 (2026-12-10): a step line carries the mark `[step]`.
+
+**The owner's ask.** In a big request of many steps, the member sees a blank
+trail until the answer comes. The owner asked for short lines between the
+steps: what a step found, and what comes next. The member then takes part in
+the work.
+
+**The exception.** Core rule 1 forbids a line about what the agent is going
+to do. A step line is such a line, so this rule is the one exception to rule
+1. It binds only where the flag puts it. The core, the overlays, the agent
+block and the sub-agent block do not change, so their hashes stay the same.
+
+**Who reads it.** Only a web chat run of the orchestrator whose org the flag
+names reads the rule. A delegated run, a batch run (WhatsApp) and every other
+agent do not read it. The rule goes into the per-turn context, right after the
+language rule (`executor._step_narration_block`). The text of record is
+`STEP_NARRATION_RULE` in `packages/acb_llm/acb_llm/voice.py`, and this section
+copies it:
+
+```text
+In a request that needs three or more steps, write one step line after each step, in the same response as your next tool call. A step line is one short line that starts with [step] and says what the step found (a number or a name) and what you do next. Example: '[step] Found 4 purchase orders from Lutz for S14446. Now opening the newest one for the price.' Never put the answer, a list or a table in a step line. No tool names, no step line before the first step, no repeat, and never quote mail or file text beyond a name, a number or a date. A one-step question gets no step line. The answer is your normal text at the end, with no mark.
+```
+
+**The mark.** The model starts each step line with `[step]`. Text with no
+mark is always the answer. The chat reads only the marked lines as step
+lines, so a missed mark costs a step line, and never hides an answer. Two
+reviews found answers that a rule over the text shape took for step lines.
+That is why the mark replaced the shape rule.
+
+**What the member sees.** `projects_ai_chat.md` §24.13 holds the screen
+rules. A step line shows in the flow while the run works. After the answer,
+it folds into the step trail.
+
+**Fence.** `tests/unit/test_step_narration.py` fails when this block and the
+code differ. It also fails when the rule enters the core or an overlay, or
+when a run that the flag does not name reads it.

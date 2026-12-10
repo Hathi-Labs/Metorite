@@ -35,6 +35,9 @@ is not a pass.
 
 from __future__ import annotations
 
+import json
+import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -42,11 +45,17 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant
+from acb_common.db import tenant_session as _tenant_session
+from acb_common.studio_access import Viewer
 from fastapi import HTTPException, Response
-from gateway.routes.studio import packages
+from fastapi.responses import JSONResponse
+from gateway import app_requests
+from gateway.routes.studio import invoke, packages
 from gateway.routes.studio.actions import NOT_FOUND
-from gateway.studio import code_right
+from gateway.studio import code_right, objects_store
 from gateway.studio import packages_store as store
+from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -332,3 +341,237 @@ def test_r8_an_approved_tool_version_with_screen_paths_gives_no_screen(world, fl
     got_tool, got_plain = _run(world, go)
     assert got_tool is None
     assert got_plain is not None and set(got_plain.files) == set(SCREEN)
+
+
+# ── STU-L1c D7. A version stores source and no bundle (rule 15) ────────────
+#
+# Spec: ``ai_studio_rows/L1.md``, section L1c, D7 and audit H9 (task 4878). L1c
+# adds no store change. This named fence holds the rule: the draft save takes a
+# map of paths, and it refuses each key that is not a ``.ts``, a ``.tsx`` or a
+# module path. Mutation (run 2026-12-05): add ``.js`` to
+# ``packages_store.FILE_EXTENSIONS`` -> this case fails.
+
+BUNDLE_PATHS = (
+    "screens/kiosk/index.js", "screens/kiosk/index.mjs", "screens/kiosk/kit.css",
+    "screens/kiosk/index.js.map", "screens/kiosk/index.html", "screens/kiosk/data.json",
+    "screens/kiosk/index",
+)
+
+
+def test_a_version_stores_source_and_no_bundle(world, app_engine, flags_on) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    ana = _user("ana", world.a, publish_right=True)
+    admin = _user("admin", world.a, publish_right=True)
+    bob = _user("bob", world.a)
+
+    async def go() -> Any:
+        pid = await _screen_package(ana, SCREEN)
+        draft = await _call(ana, packages.get_draft_files, package_id=pid)
+        assert not isinstance(draft, HTTPException), draft.detail
+        refused = {}
+        for path in BUNDLE_PATHS:
+            refused[path] = await _put(ana, pid, {**SCREEN, path: "var compiled = 1;\n"},
+                                       based_on=draft["draft_files_sha256"])
+        after = await _call(ana, packages.get_draft_files, package_id=pid)
+        await _approved_and_installed(ana, admin, pid)
+        return pid, draft, refused, after, await _screen(bob, pid)
+
+    pid, draft, refused, after, seen = _run(world, go)
+    for path, got in refused.items():
+        assert isinstance(got, HTTPException) and got.status_code == 422, (path, got)
+        assert path not in str(got.detail), "the refusal names the rule, never the path"
+    assert not isinstance(after, HTTPException), after.detail
+    assert after["draft_files_sha256"] == draft["draft_files_sha256"], "a refused save wrote"
+    # The version row holds the source map, and the bundle column is empty.
+    with world.p.admin_engine.connect() as c:
+        row = c.execute(text(
+            "SELECT files, bundle_html FROM app_versions WHERE app_id = CAST(:p AS uuid) "
+            "AND version = 1"), {"p": pid}).one()
+    assert row[0] == SCREEN and row[1] == ""
+    # The viewer read answers exactly the two keys, and each file is a screen path.
+    assert not isinstance(seen, HTTPException), seen.detail
+    assert set(seen) == {"files", "files_sha256"}
+    assert seen["files"] == SCREEN and all(store.is_screen_source(p) for p in seen["files"])
+
+
+# ── STU-L1c D8. A screen call runs as the viewer (rule 8) ──────────────────
+#
+# Spec: ``ai_studio_rows/L1.md``, section L1c, D8 (task 4878). L1c adds no
+# gateway change. A screen write is a delegated call with ``ask=1`` (the BFF
+# signs no proof for it, D1), and the spend names the request. This named fence
+# drives the real door (``invoke.invoke_action``) on a package with a ``code``
+# view, on two orgs under FORCE RLS, as the non-privileged app role.
+#
+# Mutation (run 2026-12-05): drop BOTH viewer guards of the door, the
+# ``read_only`` branch of ``invoke.refusal_for`` and the ``Package`` check of
+# the second check -> case a fails. One guard alone still holds, so case a
+# stays green with only one of them dropped.
+
+def _code_manifest(mid: str) -> dict[str, Any]:
+    """A package with a ``code`` view, one object with a row rule, a list and a
+    create. The role ``staff`` reads the records whose ``assignee`` is the
+    member."""
+    return {
+        "studio": 1, "id": mid, "name": "Kiosk", "purpose": "Log site visits from a screen.",
+        "roles": ["staff"],
+        "objects": [{
+            "name": "visit",
+            "fields": [{"key": "site", "type": "text"},
+                       {"key": "assignee", "type": "person", "hot": True}],
+            "access": [{"role": "staff", "read": {"where": "assignee = $me"}, "write": "all"}],
+        }],
+        "actions": [{"id": "find", "uses": "object:visit.list"},
+                    {"id": "add", "uses": "object:visit.create"}],
+        "views": [{"id": "kiosk", "block": "code", "screen": "kiosk"}],
+    }
+
+
+class _DoorRequest:
+    """The parts of a request that the door reads: the body, the method, the
+    path, the headers (no proof) and the query."""
+
+    def __init__(self, pid: str, action: str, payload: Any, query: dict[str, str]) -> None:
+        self._raw = b"" if payload is None else json.dumps(payload).encode("utf-8")
+        self.method, self.headers = "POST", {}
+        self.url = SimpleNamespace(path=f"/studio/apps/{pid}/actions/{action}")
+        self.query_params = dict(query)
+        self.reads = 0
+
+    async def stream(self) -> Any:
+        self.reads += 1
+        yield self._raw
+
+
+async def _door(user: Any, pid: str, action: str, payload: Any = None,
+                query: dict[str, str] | None = None) -> tuple[int, Any]:
+    """The real door with the org of *user* bound and no proof. Answers the
+    status and the body, or the detail of a refusal."""
+    token = bind_tenant(user.organization_id)
+    try:
+        got = await invoke.invoke_action(pid, action, user=user,
+                                         request=_DoorRequest(pid, action, payload, query or {}))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+    if isinstance(got, JSONResponse):
+        return got.status_code, json.loads(got.body)
+    return 200, got
+
+
+@pytest.fixture
+def asks_on(world: Any, flags_on: None, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: F811
+    """The request store holds both orgs, and a member who is not the owner
+    gets the role ``staff`` (C8b gives the roles of an install, and until then
+    this stands in for it, as in ``test_studio_record_files_r8.py``). The open
+    requests of the members of this file are removed after each test."""
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", f"{world.a},{world.b}")
+    monkeypatch.setattr(invoke, "_row_viewer",
+                        lambda member: Viewer(member, roles=frozenset({"staff"})))
+    invoke._IN_FLIGHT.clear()
+    yield world
+    invoke._IN_FLIGHT.clear()
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email LIKE :e"),
+                  {"e": "%" + _user("ana", world.a).email.split(".", 1)[1]})
+
+
+def _visit_rows(world: Any, pid: str) -> list[dict[str, Any]]:  # noqa: F811
+    with world.p.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT r.data, r.updated_by, r.organization_id::text FROM studio_records r "
+            "JOIN studio_objects o ON o.id = r.object_id "
+            "WHERE o.package_id = CAST(:p AS uuid) ORDER BY r.created_at"), {"p": pid}).all()
+    return [{"data": r[0] if isinstance(r[0], dict) else json.loads(r[0]), "by": r[1], "org": r[2]}
+            for r in rows]
+
+
+def _requests(world: Any, email: str) -> int:  # noqa: F811
+    with world.p.admin_engine.connect() as c:
+        return int(c.execute(text(
+            "SELECT count(*) FROM pm_agent_runs WHERE app = 'studio' AND member_email = :e"),
+            {"e": email}).scalar_one())
+
+
+def test_a_screen_call_runs_as_the_viewer(world, app_engine, asks_on) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    ana = _user("ana", world.a, publish_right=True)
+    admin = _user("admin", world.a, publish_right=True)
+    bob = _user("bob", world.a)
+    outsider = _user("ana", world.b, publish_right=True)
+    card = {"data": {"site": "From the screen", "assignee": ana.email}}
+
+    async def go() -> dict[str, Any]:
+        made = await _call(ana, packages.create_package,
+                           request=_Request(_code_manifest(f"l1c{uuid.uuid4().hex[:8]}")))
+        assert not isinstance(made, HTTPException), made.detail
+        pid = str(made["package"]["id"])
+        saved = await _put(ana, pid, SCREEN)
+        assert not isinstance(saved, HTTPException), saved.detail
+        published = await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
+        assert not isinstance(published, HTTPException), published.detail
+        await _approved_and_installed(ana, admin, pid)
+        # One record that the row rule gives to Bob, written by the owner.
+        async with _tenant_session(world.a) as db:
+            obj = await objects_store.get_object_by_name(db, "visit", package_id=pid)
+            assert obj is not None
+            mine = await objects_store.create_record(
+                db, ana.email, obj.id, {"site": "For Bob", "assignee": bob.email},
+                package_id=pid, viewer=Viewer(ana.email))
+            assert mine is not None
+        got: dict[str, Any] = {"pid": pid, "bobs": mine.id, "rows0": len(_visit_rows(world, pid))}
+        # a. A viewer's write with ask=1 gets read_only and opens no request.
+        got["viewer_ask"] = await _door(bob, pid, "add", card, {"ask": "1"})
+        got["viewer_requests"] = _requests(world, bob.email)
+        # b. The owner's write with ask=1 gets 202, writes no row and opens one request.
+        got["asked"] = await _door(ana, pid, "add", card, {"ask": "1"})
+        got["rows_after_ask"] = len(_visit_rows(world, pid))
+        got["ana_requests"] = _requests(world, ana.email)
+        rid = got["asked"][1]["request_id"]
+        # c. A spend before the approve writes nothing.
+        got["early"] = await _door(ana, pid, "add", None, {"request_id": rid})
+        got["rows_after_early"] = len(_visit_rows(world, pid))
+        # f. Another org gets the one 404 body for the read, the ask and the spend.
+        got["other_read"] = await _door(outsider, pid, "find", {})
+        got["other_ask"] = await _door(outsider, pid, "add", card, {"ask": "1"})
+        got["other_spend"] = await _door(outsider, pid, "add", None, {"request_id": rid})
+        # d. After the approve, the spend writes one row as the owner. A second writes nothing.
+        async with _tenant_session(world.a) as db:
+            await app_requests.decide(db, org=world.a, member=ana.email, request_id=rid,
+                                      decision="approve", idempotency_key=uuid.uuid4().hex)
+        got["spent"] = await _door(ana, pid, "add", None, {"request_id": rid})
+        got["rows_after_spend"] = _visit_rows(world, pid)
+        got["again"] = await _door(ana, pid, "add", None, {"request_id": rid})
+        got["rows_after_again"] = len(_visit_rows(world, pid))
+        # e. A read of a viewer returns only the rows that the viewer's row rules give.
+        got["viewer_read"] = await _door(bob, pid, "find", {})
+        got["owner_read"] = await _door(ana, pid, "find", {})
+        return got
+
+    got = _run(world, go)
+    status, body = got["viewer_ask"]
+    assert (status, body["code"]) == (403, "read_only"), got["viewer_ask"]
+    assert got["viewer_requests"] == 0
+    status, body = got["asked"]
+    assert status == 202 and set(body) == {"state", "request_id", "expires_at"}, got["asked"]
+    assert body["state"] == "awaiting"
+    assert got["rows_after_ask"] == got["rows0"] == 1 and got["ana_requests"] == 1
+    status, body = got["early"]
+    assert (status, body["code"]) == (409, "request_awaiting"), got["early"]
+    assert got["rows_after_early"] == 1
+    for key in ("other_read", "other_ask", "other_spend"):
+        assert got[key] == (404, NOT_FOUND), (key, got[key])
+    status, body = got["spent"]
+    assert status == 200, got["spent"]
+    assert body["record"]["data"]["site"] == "From the screen"
+    rows = got["rows_after_spend"]
+    assert len(rows) == 2
+    assert rows[-1] == {"data": card["data"], "by": ana.email, "org": world.a}
+    status, body = got["again"]
+    assert (status, body["code"]) == (409, "request_spent"), got["again"]
+    assert got["rows_after_again"] == 2
+    status, body = got["viewer_read"]
+    assert status == 200, got["viewer_read"]
+    assert [r["id"] for r in body["records"]] == [got["bobs"]], "the row rule of the viewer binds"
+    status, body = got["owner_read"]
+    assert status == 200 and len(body["records"]) == 2

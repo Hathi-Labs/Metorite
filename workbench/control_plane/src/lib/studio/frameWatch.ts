@@ -30,6 +30,17 @@
 export const BEAT_EVERY_MS = 2_000;
 /** A frame with no `beat` for longer than this dies. */
 export const BEAT_LIMIT_MS = 9_000;
+/**
+ * STU-CF-R2. A frame that has not loaded yet gets this long with no `beat`. The runtime, three, fiber and recharts
+ * are about 2 MB of JS that the frame evaluates before its `load` event, and the evaluation blocks the timer of the
+ * SDK. A slow machine can need more than {@link BEAT_LIMIT_MS}. So the first load has its own, longer limit.
+ */
+export const BEAT_FIRST_LOAD_LIMIT_MS = 30_000;
+/**
+ * STU-CF-R2. After the tab shows again, the page waits this long for the next `beat`. A hidden tab throttles the
+ * timers of the frame, so its last `beat` can be old by minutes. The parent check can run before the frame beats.
+ */
+export const BEAT_GRACE_MS = 6_000;
 /** The page checks each frame this often. With the limit, a frame goes within 10 s (L1b D6). */
 export const BEAT_CHECK_MS = 1_000;
 
@@ -48,6 +59,11 @@ export interface FrameWatch {
    */
   rest(frame: object, now: number): void;
   /**
+   * The tab shows again at `now`. The frame gets {@link BEAT_GRACE_MS} to beat before the limit counts, and it never
+   * counts the time that the tab was hidden (STU-CF-R2).
+   */
+  resume(frame: object, now: number): void;
+  /**
    * True only at the moment `frame` dies: its clock started (mount, load or beat),
    * and no `beat` came for {@link BEAT_LIMIT_MS} before `now`. A load is not needed.
    */
@@ -56,7 +72,13 @@ export interface FrameWatch {
   isDead(frame: object): boolean;
 }
 
-export function createFrameWatch(): FrameWatch {
+/**
+ * The watch of the frames of one page. With `codeFirst` (the fact of the org, STU-LAND review P0d of PR 4156) the
+ * first load gets {@link BEAT_FIRST_LOAD_LIMIT_MS} and a tab that shows again gets {@link BEAT_GRACE_MS}. Off, each
+ * frame keeps main's {@link BEAT_LIMIT_MS}, and `resume` changes nothing.
+ */
+export function createFrameWatch(opts: { codeFirst?: boolean } = {}): FrameWatch {
+  const firstLoad = opts.codeFirst ? BEAT_FIRST_LOAD_LIMIT_MS : BEAT_LIMIT_MS;
   const loads = new WeakMap<object, number>();
   const lastBeat = new WeakMap<object, number>();
   const dead = new WeakSet<object>();
@@ -84,10 +106,16 @@ export function createFrameWatch(): FrameWatch {
     rest(frame, now) {
       if (!dead.has(frame) && lastBeat.has(frame)) later(frame, now);
     },
+    resume(frame, now) {
+      if (!opts.codeFirst) return;
+      if (!dead.has(frame) && lastBeat.has(frame)) lastBeat.set(frame, Math.max(now + BEAT_GRACE_MS, lastBeat.get(frame) ?? 0));
+    },
     stale(frame, now) {
       if (dead.has(frame)) return false;
       const last = lastBeat.get(frame);
-      return last !== undefined && now - last > BEAT_LIMIT_MS ? kill(frame) : false;
+      // Before its first load the frame may be busy with the evaluation of its scripts.
+      const limit = loads.has(frame) ? BEAT_LIMIT_MS : firstLoad;
+      return last !== undefined && now - last > limit ? kill(frame) : false;
     },
     isDead: (frame) => dead.has(frame),
   };

@@ -128,6 +128,37 @@ const EARLY = {
   ].join("\n"),
 };
 
+/**
+ * STU-L1c done-when 8: a screen that calls `cc.door.run` when it loads. The cell must draw
+ * the one card outside the frame, and no row may change before the click on Approve.
+ */
+const ASKER = {
+  "index.tsx": [
+    'import { useEffect, useState } from "react";',
+    'import { type StudioDataDoor } from "@cc/ui/blocks";',
+    "",
+    "export default function Asker({ door }: { door: StudioDataDoor }) {",
+    '  const [out, setOut] = useState("waiting");',
+    "  useEffect(() => {",
+    '    door.run("object:visit.create", { data: { site: "At load" } })',
+    '      .then((r) => setOut(r.ok ? "saved " + JSON.stringify(r.data) : "refused " + (r.message || "")));',
+    "  }, [door]);",
+    '  return <p data-asker={out} className="p-3">{out}</p>;',
+    "}",
+    "",
+  ].join("\n"),
+};
+
+/** The request id that the stubbed door answers, and the request that the stubbed route reads. */
+const ASK_RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+const ASK_REQUEST = {
+  request_id: ASK_RID, run_id: "run-1", state: "awaiting", decision: null, source: "studio", app: "studio",
+  subject: null, op: "add", class: "B", client_via: null,
+  card: { app_name: "Visits", title: "Add a visit", class_line: "This change writes a record." },
+  call: { method: "POST", body: { data: { site: "At load" } } },
+  expires_at: "2099-01-01T00:00:00Z", created_at: null, decided_at: null,
+};
+
 /** S1 and D5: `<!--<script>` in a string, a template, a u-flag regex and a comment, and three links. */
 const HOSTILE = {
   "index.tsx": [
@@ -159,7 +190,10 @@ const HARNESS = `
 import { createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { ThemeProvider } from "next-themes";
-import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
+import CustomScreen, { ScreenCellBoundary, ScreenFailure } from "@/components/studio/CustomScreen";
+import { AppRequestCardView } from "@/components/AppRequestCard";
+import { codeError } from "@/lib/studio/screenCompile";
+import { useScreenAsk } from "@/components/studio/ScreenAskCard";
 import { StudioStat } from "@/components/studio/StudioStat";
 import { SAMPLE_ROWS, makeSampleDoor, sampleAggregate } from "@/lib/studio/sampleDoor";
 import { screenCompiler } from "@/lib/studio/screenCompile";
@@ -172,17 +206,44 @@ w.__stats = () => screenCompiler().stats();
 const base = makeSampleDoor(undefined, undefined, 20);
 const door = { ...base, read: (s) => { w.__reads += 1; return base.read(s); } };
 const navigate = (href) => { w.__nav.push(href); };
+// STU-L1c: a stubbed write door. The ask opens a card and writes nothing. Only a spend adds a row.
+w.__rows = 0;
+w.__asks = [];
+w.__spends = [];
+const writeDoor = {
+  ...door,
+  ask: async (action, args) => { w.__asks.push([action, args]); return { state: "awaiting", requestId: H.askRid, expiresAt: null }; },
+  spend: async (action, rid) => { w.__spends.push([action, rid]); w.__rows += 1; return { ok: true, data: { record: { id: "r-new" } }, status: 200 }; },
+};
+function Asker({ files }) {
+  const ask = useScreenAsk(writeDoor);
+  return h("div", null, h(CustomScreen, { screenId: "asker", files, door: writeDoor, onNavigate: navigate, onAsk: ask.onAsk }), ask.card);
+}
 const cell = (id, child) => h("section", { id, className: "rounded-xl border border-border bg-card p-3" }, h(ScreenCellBoundary, null, child));
 const stat = [sampleAggregate(SAMPLE_ROWS, { measures: [{ op: "count" }] })];
 
+// STU-L1d: the failed cell of each state, as a member and as the author, and the card of a screen.
+function L1dPage() {
+  const fail = (code, author) => h("section", { id: "f-" + code + "-" + (author ? "author" : "member"), className: "rounded-xl border border-border bg-card p-3" },
+    h(ScreenFailure, { error: codeError(code, code === "compile_failed" ? [{ file: "index.tsx", line: 2, column: 22, text: 'may not import "date-fns"' }] : undefined), author, onRetry: () => undefined }));
+  return h("div", { className: "grid gap-3 p-3", style: { gridTemplateColumns: H.width < 600 ? "1fr" : "1fr 1fr" } },
+    ...["frame_left", "code_paused", "compile_failed"].flatMap((code) => [fail(code, false), fail(code, true)]),
+    h("section", { id: "f-card", className: "rounded-xl border border-border bg-card p-3" },
+      h(AppRequestCardView, { request: H.askRequest, onDecide: () => undefined, armed: true, asker: "app" })),
+  );
+}
+
 function Page() {
+  if (H.l1d) return h(L1dPage);
   return h("div", { className: "grid gap-3 p-3", style: { gridTemplateColumns: H.width < 600 ? "1fr" : "1fr 1fr" } },
     cell("c-fixture", h(CustomScreen, { screenId: "kit-fixture", files: H.fixture, door, onNavigate: navigate, author: true })),
     cell("c-again", h(CustomScreen, { screenId: "kit-again", files: { ...H.fixture }, door, onNavigate: navigate })),
     cell("c-broken", h(CustomScreen, { screenId: "broken", files: H.broken, door, onNavigate: navigate, author: true })),
     cell("c-hostile", h(CustomScreen, { screenId: "hostile", files: H.hostile, door, onNavigate: navigate })),
     cell("c-app", h(StudioStat, { data: { label: "Visits", measure: 0 }, rows: stat })),
-    ...(H.extra || []).map(([id, files]) => cell("c-" + id, h(CustomScreen, { screenId: id, files, door, onNavigate: navigate }))),
+    ...(H.extra || []).map(([id, files]) => cell("c-" + id, id === "asker"
+      ? h(Asker, { files })
+      : h(CustomScreen, { screenId: id, files, door, onNavigate: navigate }))),
   );
 }
 
@@ -212,10 +273,12 @@ test.beforeAll(async () => {
     }),
   ]);
   harness = host.outputFiles[0].text;
-  const manifest = { version: runtime.version, runtime: "runtime.js", css: "kit.css" };
+  // STU-LAND review P0b of PR 4156: the frame of an org off the code-first fact reads main's sheet.
+  const manifest = { version: runtime.version, runtime: "runtime.js", css: "kit.css", mainCss: "kit-main.css" };
   assets["/studio/screen/manifest.json"] = { body: JSON.stringify(manifest), type: "application/json" };
   assets["/studio/screen/runtime.js"] = { body: runtime.js, type: "text/javascript" };
   assets["/studio/screen/kit.css"] = { body: runtime.css, type: "text/css" };
+  assets["/studio/screen/kit-main.css"] = { body: runtime.mainCss, type: "text/css" };
   assets["/studio/screen/compile-worker.js"] = { body: worker, type: "text/javascript" };
   assets["/studio/screen/esbuild.wasm"] = {
     body: fs.readFileSync(path.join(ROOT, "node_modules/esbuild-wasm/esbuild.wasm")),
@@ -233,7 +296,7 @@ interface Seen {
 
 async function open(
   page: Page, mode: "dark" | "light" = "dark", width = 1100, extra: [string, Record<string, string>][] = [],
-  beforeGo?: () => Promise<unknown>,
+  beforeGo?: () => Promise<unknown>, l1d = false,
 ): Promise<Seen[]> {
   const seen: Seen[] = [];
   page.on("request", (r: Request) => {
@@ -250,7 +313,7 @@ async function open(
   await page.route(`${ORIGIN}/**`, async (route) => {
     const u = new URL(route.request().url());
     if (u.pathname === "/") {
-      const data = JSON.stringify({ fixture: { "index.tsx": FIXTURE }, broken: BROKEN, hostile: HOSTILE, extra, mode, width }).replace(/</g, "\\u003c");
+      const data = JSON.stringify({ fixture: { "index.tsx": FIXTURE }, broken: BROKEN, hostile: HOSTILE, extra, mode, width, askRid: ASK_RID, l1d, askRequest: ASK_REQUEST }).replace(/</g, "\\u003c");
       const html =
         `<!doctype html><html class="${mode === "light" ? "light" : ""}"><head><meta charset="utf-8">` +
         `<link rel="stylesheet" href="/host.css"><style>:root{color-scheme:${mode};\n${appTokenCss(THEME, mode, "  ", "classic")}\n}</style></head><body class="bg-background text-foreground"><div id="root"></div>` +
@@ -293,7 +356,8 @@ const ALLOWED = new Set([
   "/host.css",
   "/studio/screen/manifest.json",
   "/studio/screen/runtime.js",
-  "/studio/screen/kit.css",
+  // STU-LAND review P0b of PR 4156: off the code-first fact the frame reads main's sheet, never kit.css.
+  "/studio/screen/kit-main.css",
   "/studio/screen/compile-worker.js",
   "/studio/screen/esbuild.wasm",
 ]);
@@ -311,6 +375,7 @@ test("1, 4: the fixture compiles in a worker, the cache serves the second copy, 
   expect(paths.some((p) => p.includes("/api/"))).toBe(false);
   expect(paths.filter((p) => p === "/studio/screen/compile-worker.js")).toHaveLength(1);
   expect(paths.filter((p) => p === "/studio/screen/esbuild.wasm")).toHaveLength(1);
+  expect(paths).toContain("/studio/screen/kit-main.css");
   const stats = await page.evaluate(() => (window as unknown as { __stats: () => { jobs: number; hits: number } }).__stats());
   // Three distinct screens: the fixture, the broken one and the hostile one. The second fixture is a hit.
   expect(stats).toEqual({ jobs: 3, hits: 1 });
@@ -520,7 +585,7 @@ test("P1-1 b, d: a screen that moves its frame to another origin gets no bridge,
   const dead = page.locator("#c-leave [data-screen-state=failed]");
   await expect(dead).toHaveAttribute("data-screen-code", "frame_left", { timeout: 10_000 });
   // StudioBlockState words the error for a viewer (D7, L1d). A frame that left has no Retry.
-  await expect(dead.getByRole("alert")).toContainText("cannot be shown");
+  await expect(dead.getByRole("alert")).toContainText("The page stopped this screen, because it tried to leave its frame.");
   await expect(dead.getByRole("button", { name: /try again|retry/i })).toHaveCount(0);
   await expect(page.locator("#c-leave iframe")).toHaveCount(0);
 
@@ -704,6 +769,64 @@ test("9: the Stat follows --cc-* in light mode, at compact density and under a c
   expect(compact.statBg).toBe(compact.cc.card);
 });
 
+// STU-L1c done-when 8. Mutation: let `CodeScreenCell`'s handler spend at once (no card) -> the
+// row count is 1 before the click, and the case fails. Mutation: draw the card in the frame -> the
+// card is not in the parent, and the case fails.
+test("L1c 8: a screen that calls cc.door.run at load draws a card in the cell, and no row changes before Approve", async ({ page }) => {
+  const decided: string[] = [];
+  const reads: string[] = [];
+  const seen = await open(page, "dark", 1100, [["asker", ASKER]], async () => {
+    await page.route(`${ORIGIN}/api/agent-access/requests/**`, async (route) => {
+      const u = new URL(route.request().url());
+      if (u.pathname.endsWith("/decision")) {
+        const body = route.request().postDataJSON() as { decision: string };
+        decided.push(body.decision);
+        return route.fulfill({ status: 200, contentType: "application/json",
+          body: JSON.stringify({ state: body.decision === "approve" ? "approved" : "declined" }) });
+      }
+      reads.push(u.pathname);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(ASK_REQUEST) });
+    });
+  });
+  const cell = page.locator("#c-asker");
+  const card = cell.locator(`[data-app-request-card="${ASK_RID}"]`);
+  // A slow box compiles the screen late, so wait for its frame first.
+  await expect(cell.locator("iframe")).toHaveCount(1, { timeout: 60_000 });
+  const frame = await frameOf(page, "c-asker");
+  await expect(frame.locator("[data-asker]")).toBeVisible({ timeout: 60_000 });
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  // The card draws in the parent, under the frame, and the frame holds none.
+  expect(await frame.locator("[data-app-request-card]").count()).toBe(0);
+  await expect(frame.locator("[data-asker]")).toHaveAttribute("data-asker", "waiting");
+  const before = await page.evaluate(() => {
+    const w = window as unknown as { __rows: number; __asks: unknown[]; __spends: unknown[] };
+    return { rows: w.__rows, asks: w.__asks, spends: w.__spends };
+  });
+  expect(before).toEqual({ rows: 0, asks: [["object:visit.create", { data: { site: "At load" } }]], spends: [] });
+  expect(decided).toEqual([]);
+  expect(reads).toEqual([`/api/agent-access/requests/${ASK_RID}`]);
+  // STU-L1d done-when 5: the card of a screen uses the app's words, the Studio app icon and the app mark.
+  await expect(card).toContainText("This app asks to change Visits.");
+  await expect(card).toContainText("Text from the app. Check it.");
+  await expect(card).not.toContainText("Text from the agent");
+  await expect(card.locator("svg.lucide-hammer")).toHaveCount(1);
+  await expect(card.locator("svg.lucide-bot")).toHaveCount(0);
+  if (SHOTS) await cell.screenshot({ path: path.join(SHOTS, "l1c-card-dark.png") });
+  // A new card ignores a click for ARM_MS (400 ms), so the member sees it first.
+  await page.waitForTimeout(500);
+  await cell.locator("[data-app-request-approve]").click();
+  await expect(frame.locator("[data-asker]")).toHaveAttribute("data-asker", /^saved /, { timeout: 10_000 });
+  await expect(card).toHaveCount(0);
+  const after = await page.evaluate(() => {
+    const w = window as unknown as { __rows: number; __spends: unknown[] };
+    return { rows: w.__rows, spends: w.__spends };
+  });
+  expect(after).toEqual({ rows: 1, spends: [["object:visit.create", ASK_RID]] });
+  expect(decided).toEqual(["approve"]);
+  // The frame asked the network for nothing.
+  expect(seen.filter((r) => r.fromFrame)).toEqual([]);
+});
+
 test("captures for the visual review", async ({ page }) => {
   test.skip(!SHOTS, "set CUSTOM_SCREEN_SHOTS to write the captures");
   const dir = SHOTS as string;
@@ -736,4 +859,44 @@ test("captures for the visual review", async ({ page }) => {
   await shot("dark-390");
   await fixture.getByRole("tab", { name: "Quotes" }).click();
   await shot("dark-390-quotes");
+});
+
+// STU-L1d done-when 6: the owner preview. Set `CUSTOM_SCREEN_SHOTS=<dir>` to write the captures of the failed
+// cell (frame_left, code_paused, compile_failed, as a member and as the author) and of the card of a
+// screen, in light mode, at compact density, under a changed accent and at 390 px.
+test("L1d captures: the failed cell of each state and the card of a screen", async ({ page }) => {
+  const dir = SHOTS;
+  test.skip(!dir, "set CUSTOM_SCREEN_SHOTS to write the captures");
+  fs.mkdirSync(dir as string, { recursive: true });
+  const ids = ["frame_left", "code_paused", "compile_failed"].flatMap((c) => [`f-${c}-member`, `f-${c}-author`]).concat("f-card");
+  const style = async (compact: boolean, accent: boolean) => {
+    await page.evaluate(([c, a]) => {
+      const root = document.documentElement.style;
+      if (c) root.setProperty("--ui-scale", "0.875");
+      if (a) for (const k of ["--primary", "--cc-primary", "--ring", "--cc-ring"]) root.setProperty(k, "hsl(268 70% 50%)");
+    }, [compact, accent] as const);
+    await page.waitForTimeout(300);
+  };
+  for (const [name, width, compact, accent] of [
+    ["light-1100", 1100, false, false],
+    ["light-compact-1100", 1100, true, false],
+    ["light-compact-accent-1100", 1100, true, true],
+    ["light-compact-accent-390", 390, true, true],
+  ] as const) {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    page.removeAllListeners("request");
+    await open(page, "light", width, [], undefined, true);
+    for (const id of ids) await expect(page.locator(`#${id}`)).toBeVisible({ timeout: 20_000 });
+    await style(compact, accent);
+    await page.screenshot({ path: path.join(dir as string, `l1d-${name}.png`), fullPage: true });
+    if (width === 390) {
+      for (const id of ids) await page.locator(`#${id}`).screenshot({ path: path.join(dir as string, `l1d-390-${id}.png`) });
+    }
+  }
+  // The words that the owner reads in the captures.
+  await expect(page.locator("#f-frame_left-member")).toContainText("The page stopped this screen, because it tried to leave its frame.");
+  await expect(page.locator("#f-code_paused-member")).toContainText("Ask an admin to turn them on again.");
+  await expect(page.locator("#f-compile_failed-author")).toContainText('may not import "date-fns"');
+  await expect(page.locator("#f-compile_failed-member")).not.toContainText("date-fns");
+  await expect(page.locator("#f-card")).toContainText("This app asks to change Visits.");
 });

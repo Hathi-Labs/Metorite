@@ -165,7 +165,7 @@ export interface ViewRecordPdf {
 }
 
 /**
- * The code block (L1b D1). The view names its screen, the folder `screens/<name>/` of the files of the
+ * The code block (L1b D1). The view names its screen, the file `screens/<Name>.tsx` (L1b-2 D9) of the files of the
  * version. `CodeScreenCell` reads the files and draws them through `CustomScreen`. It reads no object.
  */
 export interface ViewCode {
@@ -377,7 +377,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       }
       const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;
       // STU task 4849: a button on each row, for a member who may run it. A viewer sees none.
-      const rowActions = rowActionsFor(view, ctx, object.fields.map((f) => f.key));
+      const rowActions = rowActionsFor(view, ctx, object.fields.map((f) => f.key), specs);
       // STU-LY-2b: the bulk bar, on the main table of a table workspace only.
       const bulk = ctx.bulk?.view === view.id ? bulkActionsFor(ctx.bulk.ids, ctx, name) : [];
       return {
