@@ -178,7 +178,7 @@ describe("2 · the setup check proposes and never writes", () => {
   it("writes nothing on open: the card reads counts and the buttons write", () => {
     const card = read("./StageTidyCard.tsx");
     // The only call to the api outside a button is a read of a page of records.
-    expect(card.match(/api\.\w+/g)).toEqual(["api.listRecords"]);
+    expect((card.match(/\bapi\s*\.\s*\w+/g) ?? []).map((m) => m.replace(/\s+/g, ""))).toEqual(["api.listRecords"]);
     for (const verb of ["patchStatus", "createStatus", "deleteStatus", "orderStatuses"]) {
       expect(card, verb).not.toContain(verb);
     }
