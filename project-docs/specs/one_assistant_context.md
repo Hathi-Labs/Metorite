@@ -1233,7 +1233,7 @@ The first build of a pack in a process imports the owner module once. A delegati
 - A load in the middle of a turn makes the next request miss. The next turn moves its rules into the persona, and that costs one more miss.
 - `find_tools` (PROPOSED, D222) has the same cost. A miss on a request of 30 thousand tokens costs about USD 0.019, 2 to 3 times a warm pack turn (audit of 2026-11-14). Layer (a′) exists for this reason: it moves most loads to the start of the turn. Found tools come after the pack tools, in their first-load order, so the list stays byte-stable.
 - A turn keeps one tier (`acb_skills/tier_policy.py:24-29`), so a load never changes the model.
-- On an Anthropic tier, the cache mark sits on the last tool (`llm_caching_memory.md:33`). DeepSeek caches a prefix with no mark (`:46`).
+- On an Anthropic tier, the cache marks sit on the stable system block, the last tool and the last message (`llm_caching_memory.md`, rows 3.2 to 3.4). A load in the middle of a turn loses all three. DeepSeek caches a prefix with no mark.
 
 **Native sessions.** `MAF_NATIVE_SESSIONS` is off by default (`acb_common/settings.py:1299`). With it on, a session stores messages and tool calls. It never stores the persona or the per-turn context (`maf_coding_engine.md:4752-4757`). A load changes neither the digest nor the fingerprint (`:4724-4737`, `:4758-4764`), so a load drops no session. A sticky pack keeps the tool of each stored call on offer.
 

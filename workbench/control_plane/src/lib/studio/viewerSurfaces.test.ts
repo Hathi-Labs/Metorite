@@ -93,7 +93,7 @@ function packagePaths(): Map<string, string[]> {
  * that `getPackage` keeps for an owner answer (LOOK-4c-2).
  */
 // `revisions` (G17, ONE-1c): the history of a draft is owner-only.
-const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|layout-report$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
+const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|layout-report$|logo$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the
@@ -109,7 +109,7 @@ const OWNER_ROUTES = /^\/(draft\?|files$|files\/check$|layout-report$|versions|v
  * sees, behind `STUDIO_CODE_SCREENS_ORGS`. `screenFiles.ts` reads it only for a viewer answer, and
  * reads the owner route `files` for the owner.
  */
-const VIEWER_ROUTES = /^\/(install\/run-as\/consent$|views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$|screen$)/;
+const VIEWER_ROUTES = /^\/(install\/run-as\/consent$|views(\?object=|\/\$\{[^}]+\}$|$)|objects\/\$\{[^}]+\}\/records\/\$\{[^}]+\}\/files\/\$\{[^}]+\}$|screen$|logo\?size=\$\{[^}]+\}&v=\$\{[^}]+\}$)/;
 
 describe("each workbench caller of a package path", () => {
   it("each reader of the route reads packageAccess", () => {
@@ -128,9 +128,9 @@ describe("each workbench caller of a package path", () => {
       for (const tail of tails.filter((t) => t !== "" && !VIEWER_ROUTES.test(t))) expect(tail, file).toMatch(OWNER_ROUTES);
     }
   });
-  it("only the views door, the file link of the recordPdf block, the run_as consent and the screen read send a route that a viewer reaches", () => {
+  it("only the views door, the file link of the recordPdf block, the run_as consent, the screen read and the logo picture send a route that a viewer reaches", () => {
     const users = [...packagePaths()].filter(([, tails]) => tails.some((t) => VIEWER_ROUTES.test(t))).map(([f]) => f);
-    expect(users.sort()).toEqual(["lib/studio/installConsent.ts", "lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts", "lib/studio/screenFiles.ts"]);
+    expect(users.sort()).toEqual(["lib/studio/installConsent.ts", "lib/studio/logoApi.ts", "lib/studio/recordPdfModel.ts", "lib/studio/savedViewsDoor.ts", "lib/studio/screenFiles.ts"]);
   });
   it("only the app page mounts the app delete, behind the owner guard", () => {
     const users = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("<DeletePackageButton"))

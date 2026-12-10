@@ -131,6 +131,12 @@ _FORM_PAGE = (
     "its link."
 )
 
+#: The preview of a form with edits that are not saved (WF-1a, task 5891).
+_FORM_DRAFT = (
+    "A page for the browser: the form as the member types it, before the save. "
+    "The chat has no unsaved form. Its card shows each value before the write."
+)
+
 #: The exempt kind ``download`` of the chat parity table.
 _DOWNLOAD = (
     "The ZIP file of every CRM record is a download for the browser. The chat "
@@ -447,6 +453,9 @@ CRM = App(
         # of the hosted page. S10b (task 5352) makes it class X: crm_get_form
         # gives its link.
         Route("GET", "/crm/forms/{form_id}/preview", "", "X", reason=_FORM_PAGE),
+        # CRM-FORMS WF-1a (task 5891): the same page for the edits that the
+        # member did not save yet. It reads only, so it is class X too.
+        Route("POST", "/crm/forms/preview", "", "X", reason=_FORM_DRAFT),
         # CRM-FORMS S6 (task 4939): the codes, the links and the QR image of a
         # form. S10b (task 5352) makes the QR image class X: crm_form_embed
         # gives its address.

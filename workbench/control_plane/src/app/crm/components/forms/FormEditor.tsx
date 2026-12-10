@@ -3,7 +3,7 @@
 /**
  * The editor of one form (CRM-M10, tasks 4934 and 4942).
  *
- * Two tabs, Edit and Embed. Edit has the settings on the left and the preview
+ * Three tabs, Edit, Share (the url key is `embed`) and Results. Edit has the settings on the left and the preview
  * on the right (a Settings and Preview switch on a phone). A Save bar pins to
  * the bottom with Save and Discard and a mark for edits not saved.
  *
@@ -18,6 +18,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import UnsavedMark from "@/components/UnsavedMark";
 import { StatusChip } from "@/components/StatusChip";
 import Tabs from "@/components/Tabs";
+import { useOrgBranding } from "@/components/OrgBrandLockup";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -67,8 +68,12 @@ import { Card } from "../SettingsCards";
 import ConsentWordingView from "./ConsentWordingView";
 import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInput";
 import EmbedTab from "./EmbedTab";
+import LeadPipelinePicker, { PLACE_LOCKED } from "./LeadPipelinePicker";
+import ResultsTab from "./ResultsTab";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
+import LookCard from "./LookCard";
+import { ThankYouMailSection } from "./ThankYouMailCard";
 import NewerVersionNotice from "./NewerVersionNotice";
 
 export const LIVE_WORDS = "Anyone with the link can send you a submission.";
@@ -76,6 +81,8 @@ export const CLOSE_WORDS = "Closing is final. The form takes no more answers, an
 export const CLOSED_NOTE = "A closed form cannot open again.";
 export const SAVE_FIRST = "Save or discard your changes first.";
 export const PRIVACY_HINT = "Publish needs this address. The privacy notice tells visitors to write to it.";
+export const NAME_HIDDEN = "Your page shows the headline, not this name.";
+export const NAME_SHOWS = "Visitors read this name until you write a headline.";
 export type StatusAction = "publish" | "pause" | "close";
 const LIVE_ACK_KEY = "crm:forms:live-ack";
 
@@ -108,6 +115,7 @@ export default function FormEditor({
   onStatus,
   onReload,
   onRotate,
+  onApproveMail,
   onBack,
   contactRefused = false,
 }: {
@@ -123,11 +131,14 @@ export default function FormEditor({
   onReload: () => Promise<Form>;
   /** Replace the public token, and answer the form after it. */
   onRotate: () => Promise<Form>;
+  /** Approve the saved thank-you mail (S13d). It answers the form after it. */
+  onApproveMail?: (version: number) => Promise<Form>;
   onBack: () => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
 }) {
   const uid = useId();
+  const branding = useOrgBranding();
   const initial = useMemo(() => (form ? modelOf(form) : blankModel(lists)), [form, lists]);
   const [baseline, setBaseline] = useState<FormModel>(initial);
   const [model, setModel] = useState<FormModel>(initial);
@@ -143,6 +154,8 @@ export default function FormEditor({
   const [statusError, setStatusError] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [saved, setSaved] = useState<Form | null>(form);
+  // The server answered 409 `mail_off`: the thank-you mail is off for the org (S13d).
+  const [mailOff, setMailOff] = useState(false);
   // Counts the refusals that name the privacy contact. 0: none. Each new one moves the focus again.
   const [contactAsk, setContactAsk] = useState(contactRefused ? 1 : 0);
 
@@ -212,6 +225,11 @@ export default function FormEditor({
     } catch (e) {
       if (codeOfError(e) === "version_conflict") setConflict(true);
       else setError(formsErrorMessage(e, "The form was not saved."));
+      // The rest of the form must still save, so the mail goes back to what is saved.
+      if (codeOfError(e) === "mail_off") {
+        setMailOff(true);
+        setModel((m) => patchModel(m, { confirmation_mail: baseline.confirmation_mail }));
+      }
       pointToContact(e);
     } finally {
       setSaving(false);
@@ -264,6 +282,8 @@ export default function FormEditor({
   const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
   const stages = openStages(pipelines.find((p) => p.id === model.deal_pipeline_id));
+  // The route answers 409 `form_live` to a move of the target or the pipeline once the form is not a draft or has answers.
+  const placeLocked = !!saved && (saved.status !== "draft" || saved.submissions_total > 0);
 
   const staleContact = (model.privacy_contact?.trim() || null) !== (saved?.privacy_contact ?? null);
 
@@ -273,7 +293,15 @@ export default function FormEditor({
 
   const settings = (
     <div className="space-y-4">
-      <Card title="Name" note="Only you see this name.">
+      <LookCard noLogo={branding !== null && !branding.logo}
+        design={model.design ?? {}}
+        formName={model.name}
+        onChange={(patch) => setModel((m) => patchModel(m, { design: { ...m.design, ...patch } }))}
+      >
+        <IssueLines issues={bySection("look")} />
+      </LookCard>
+
+      <Card title="Name" note={model.design?.headline?.trim() ? NAME_HIDDEN : NAME_SHOWS}>
         <div className="space-y-1 p-4">
           <label htmlFor={`${uid}-name`} className="block text-xs font-medium text-foreground">Form name</label>
           <Input
@@ -293,18 +321,28 @@ export default function FormEditor({
         <div className="space-y-3 p-4">
           <Tabs
             tabs={[
-              { id: "lead", label: "Lead" },
-              { id: "deal", label: "Deal", disabled: !dealTargetDef },
+              { id: "lead", label: "Lead", disabled: placeLocked },
+              { id: "deal", label: "Deal", disabled: !dealTargetDef || placeLocked },
             ]}
             activeTab={model.target}
             onTabChange={(id) => {
-              if (id === "deal" && !dealTargetDef) return;
+              if (placeLocked || (id === "deal" && !dealTargetDef)) return;
               setModel((m) => setTarget(m, id, lists));
             }}
             variant="segmented"
             chrome="inline"
           />
           {!dealTargetDef ? <p className="text-xs text-muted-foreground">Deals are not available for forms yet.</p> : null}
+          {model.target === "lead" ? (
+            <LeadPipelinePicker
+              id={`${uid}-leadpipe`}
+              pipelines={lists.leadPipelines ?? []}
+              value={model.lead_pipeline_id}
+              locked={placeLocked}
+              onChange={(v) => set({ lead_pipeline_id: v })}
+            />
+          ) : null}
+          {placeLocked ? <p className="text-xs text-muted-foreground">{PLACE_LOCKED}</p> : null}
           {model.target === "deal" ? (
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
@@ -315,6 +353,7 @@ export default function FormEditor({
                   value={model.deal_pipeline_id ?? ""}
                   options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
                   onChange={(v) => set(dealPlace(lists, v))}
+                  disabled={placeLocked}
                   widthClass="w-full"
                 />
               </div>
@@ -326,6 +365,7 @@ export default function FormEditor({
                   value={model.deal_stage_id ?? ""}
                   options={stages.map((s) => ({ value: s.id, label: s.name }))}
                   onChange={(v) => set({ deal_stage_id: v })}
+                  disabled={placeLocked}
                   widthClass="w-full"
                 />
               </div>
@@ -462,7 +502,7 @@ export default function FormEditor({
             onChange={(source_tags) => set({ source_tags })}
             take={takeTags}
             placeholder="poster"
-            hint="The Embed tab gives a link and a QR code for each tag."
+            hint="The Share tab gives a link and a QR code for each tag."
           />
           <IssueLines issues={bySection("tags")} />
         </div>
@@ -512,6 +552,22 @@ export default function FormEditor({
           <IssueLines issues={bySection("thanks")} />
         </div>
       </Card>
+
+      <ThankYouMailSection
+        mail={model.confirmation_mail ?? null}
+        saved={saved}
+        fields={model.fields}
+        formName={model.name}
+        dirty={dirty}
+        unavailable={mailOff}
+        issues={bySection("mail").map((i) => i.message)}
+        onChange={(confirmation_mail) => set({ confirmation_mail })}
+        onApprove={async (version) => {
+          if (!onApproveMail) return;
+          replace(await onApproveMail(version));
+        }}
+        onUnavailable={() => setMailOff(true)}
+      />
 
       <Card title="Consent and limits">
         <div className="space-y-3 p-4">
@@ -618,23 +674,30 @@ export default function FormEditor({
         <Tabs
           tabs={[
             { id: "edit", label: "Edit" },
-            { id: "embed", label: "Embed", disabled: !saved, note: saved ? undefined : "Save the form first" },
+            { id: "embed", label: "Share", disabled: !saved, note: saved ? undefined : "Save the form first" },
+            { id: "results", label: "Results", disabled: !saved, note: saved ? undefined : "Save the form first" },
           ]}
           activeTab={tab}
           onTabChange={(id) => {
-            if (id === "embed" && !saved) return;
+            if ((id === "embed" || id === "results") && !saved) return;
             onTab(id as FormTab);
           }}
           variant="underline"
           chrome="inline"
         />
-        {!saved ? <p className="pb-2 text-xs text-muted-foreground">Save the form first. Then the Embed tab opens.</p> : null}
+        {!saved ? <p className="pb-2 text-xs text-muted-foreground">Save the form first. Then the Share and Results tabs open.</p> : null}
       </div>
 
       {tab === "embed" && saved ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
-            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} />
+            <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} lists={lists} />
+          </div>
+        </div>
+      ) : tab === "results" && saved ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="mx-auto max-w-3xl">
+            <ResultsTab form={saved} onShare={() => onTab("embed")} />
           </div>
         </div>
       ) : (
@@ -652,7 +715,7 @@ export default function FormEditor({
             />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-4">
-            <div className="mx-auto grid max-w-6xl items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
+            <div className="mx-auto grid max-w-6xl items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,28rem)]">
               <div className={mobilePreview ? "hidden lg:block" : ""}>{settings}</div>
               <div className={`${mobilePreview ? "" : "hidden lg:block"} lg:sticky lg:top-0`}>
                 <FormPreview form={model} wording={previewWording} />

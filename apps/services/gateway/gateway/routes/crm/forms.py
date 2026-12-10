@@ -17,10 +17,13 @@ FX-51 and FX-56. Task 4936, epic 4933. migration 612.
     DELETE /crm/forms/{form_id}                 204
     GET    /crm/forms/{form_id}/submissions     {items:[...], next_cursor}
     GET    /crm/forms/{form_id}/preview         text/html (S3)
+    POST   /crm/forms/preview                   text/html of unsaved edits (WF-1a)
     POST   /crm/forms/{form_id}/confirmation-mail/approve   Form (S13b)
 
 S3 (task 4937) adds ``/preview``: the page of ``form_page.render_form`` with
-submit off, no script, and a CSP with ``sandbox``. S6 (task 4939) adds
+submit off, no script, and a CSP with ``sandbox``. WF-1a (task 5891) adds the
+preview of edits that are not saved, and ``routes/crm/form_preview.py`` holds
+both. S6 (task 4939) adds
 ``/embed`` and ``/qr.svg`` in ``routes/crm/form_embed.py``. The hosted page and the submit route are
 ``routes/crm/public_form.py``.
 
@@ -110,6 +113,10 @@ and read. The submissions stay (the key from a submission to its form keeps
 them). A live or paused form gives 409 ``form_live`` (Forms UX, Decision 3).
 A closed form needs a CRM admin. A member deletes a draft.
 
+**The look** (WF-1a and UX-6, tasks 5891 and 5016, migration 679). ``design`` is
+a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
+reader and writer, and ``form_page`` draws with it.
+
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
 statement runs in the one ``tenant_session``, so RLS binds it.
@@ -125,7 +132,6 @@ import base64
 import binascii
 import json
 import re
-import secrets
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -136,9 +142,8 @@ from acb_common import get_logger
 from acb_common.studio_fields import validate_field_spec
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_consent, form_mail, form_page
+from gateway.routes.crm import flags, form_consent, form_design, form_mail
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -179,9 +184,6 @@ DEFAULT_THANK_YOU: dict[str, str] = {"kind": "message", "text": "Thank you. We g
 MIRROR_TEXT = "Forms are not available while your CRM is synced from Zoho."
 ADMIN_TEXT = "Ask a CRM admin."
 NOT_FOUND_TEXT = "Form not found"
-#: The ``{contact}`` of the preview of a form with no ``privacy_contact``.
-#: Only a member sees the preview. A visitor sees no form until it has one.
-PREVIEW_NO_CONTACT = "(add a privacy contact)"
 
 
 # ── The body ────────────────────────────────────────────────────────────────
@@ -264,6 +266,8 @@ class FormIn(BaseModel):
     closes_at: datetime | None = None
     #: The thank-you mail (S13b). The approval keys are the server's.
     confirmation_mail: form_mail.ConfirmationMailIn | None = None
+    #: The words and the look of the page (WF-1a).
+    design: form_design.FormDesign | None = None
 
     @field_validator("name")
     @classmethod
@@ -321,7 +325,8 @@ async def _read_json(request: Request) -> Any:
         raise HTTPException(status_code=413, detail="The body is too large.")
     try:
         return json.loads(raw or b"null")
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    # ValueError: no JSON, no UTF-8, or a number with too many digits.
+    except (ValueError, RecursionError):
         raise RequestValidationError([{"type": "json_invalid", "loc": ("body",),
                                        "msg": "The body is not JSON."}]) from None
 
@@ -423,6 +428,7 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
         "closes_at": _iso(row.closes_at),
         "confirmation_mail": form_mail.input_of(mail),
         "confirmation_mail_approval": form_mail.approval_out(mail),
+        "design": form_design.design_of(getattr(row, "design", None)),
         "status": row.status,
         "version": int(row.version),
         "token": row.token if row.status == "live" else None,
@@ -678,6 +684,7 @@ async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         "privacy_contact": contact or None,
         "campaign_id": body.campaign_id,
         "closes_at": body.closes_at,
+        "design": json.dumps(form_design.stored_design(body.design)),
     }
 
 
@@ -768,18 +775,19 @@ _COLUMNS = (
     "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, "
     "owner_rule, allowed_origins, thank_you, show_marketing_box, source_tags, "
     "daily_cap, privacy_contact, campaign_id, closes_at, status, version, door_id, "
-    "token, submissions_total, created_by, created_at, updated_at, confirmation_mail"
+    "token, submissions_total, created_by, created_at, updated_at, confirmation_mail, design"
 )
 
 _INSERT_SQL = (
     "INSERT INTO crm_forms (name, target, lead_pipeline_id, deal_pipeline_id, "
     "deal_stage_id, fields, owner_rule, allowed_origins, thank_you, show_marketing_box, "
     "source_tags, daily_cap, privacy_contact, campaign_id, closes_at, created_by, "
-    "confirmation_mail) VALUES (:name, :target, CAST(:lead_pipeline_id AS uuid), CAST(:deal_pipeline_id AS uuid), "
+    "confirmation_mail, design) VALUES (:name, :target, CAST(:lead_pipeline_id AS uuid), CAST(:deal_pipeline_id AS uuid), "
     "CAST(:deal_stage_id AS uuid), CAST(:fields AS jsonb), CAST(:owner_rule AS jsonb), "
     "CAST(:allowed_origins AS text[]), CAST(:thank_you AS jsonb), :show_marketing_box, "
     "CAST(:source_tags AS text[]), :daily_cap, :privacy_contact, CAST(:campaign_id AS uuid), "
-    f":closes_at, :created_by, CAST(:confirmation_mail AS jsonb)) RETURNING {_COLUMNS}"
+    ":closes_at, :created_by, CAST(:confirmation_mail AS jsonb), CAST(:design AS jsonb)) "
+    f"RETURNING {_COLUMNS}"
 )
 
 _UPDATE_SQL = (
@@ -792,6 +800,7 @@ _UPDATE_SQL = (
     "source_tags = CAST(:source_tags AS text[]), daily_cap = :daily_cap, "
     "privacy_contact = :privacy_contact, campaign_id = CAST(:campaign_id AS uuid), "
     "closes_at = :closes_at, confirmation_mail = CAST(:confirmation_mail AS jsonb), "
+    "design = CAST(:design AS jsonb), "
     "version = version + 1, updated_at = now() "
     f"WHERE id = CAST(:id AS uuid) RETURNING {_COLUMNS}"
 )
@@ -853,11 +862,19 @@ STUCK_FAILED_SQL = (
 
 _SUBMISSIONS_SQL = (
     f"SELECT s.id, s.created_at, {STUCK_FAILED_SQL} AS outcome, s.tag, s.utm, "
-    "s.record_kind, s.record_id "
+    "s.record_kind, s.record_id, s.page_url, s.answers "
     "FROM crm_form_submissions s WHERE s.form_id = CAST(:id AS uuid) "
     "AND (CAST(:after_at AS timestamptz) IS NULL "
     "     OR (s.created_at, s.id) < (CAST(:after_at AS timestamptz), CAST(:after_id AS uuid))) "
     "ORDER BY s.created_at DESC, s.id DESC LIMIT :limit"
+)
+
+
+#: The count of the stored submissions of one form for each source tag. The
+#: Results tab reads it with ``?detail=1`` (CRM-M10-UX-2).
+_SUBMISSION_COUNTS_SQL = (
+    "SELECT s.tag, count(*) AS n FROM crm_form_submissions s "
+    "WHERE s.form_id = CAST(:id AS uuid) GROUP BY s.tag"
 )
 
 
@@ -1252,46 +1269,41 @@ async def delete_form(form_id: str, user: UserContext = Depends(get_current_user
 async def list_submissions(
     form_id: str,
     cursor: str | None = Query(default=None, max_length=200),
+    detail: bool = Query(default=False),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """One page of the submissions of one form, newest first. The answers are
-    not in the list."""
+    not in the list, so the chat tool never reads them. The Results tab sends
+    ``detail=1``. Then each item also holds ``page_url`` and ``answers`` (by
+    field key, outside data), and the answer holds ``counts``: the ``total``
+    and one count for each source tag. ``counts`` is the whole form, never the
+    page."""
     fid = _form_id(form_id)
     after_at, after_id = decode_cursor(cursor)
+    counts: list[Any] = []
     async with _tenant_session() as db:
         await _load(db, fid)
         rows = (await db.execute(text(_SUBMISSIONS_SQL), {
             "id": fid, "after_at": after_at, "after_id": after_id, "limit": PAGE_SIZE + 1,
         })).fetchall()
+        if detail:
+            counts = list((await db.execute(text(_SUBMISSION_COUNTS_SQL), {"id": fid})).fetchall())
     page = rows[:PAGE_SIZE]
     items = [{
         "id": str(r.id), "created_at": _iso(r.created_at), "outcome": r.outcome, "tag": r.tag,
         "utm": _json(r.utm),
         "record": ({"kind": r.record_kind, "id": str(r.record_id)}
                    if r.record_id is not None else None),
+        **({"page_url": r.page_url, "answers": _json(r.answers) or {}} if detail else {}),
     } for r in page]
     more = len(rows) > PAGE_SIZE
-    return {"items": items,
-            "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
-
-
-@router.get("/forms/{form_id}/preview", dependencies=_GATE)
-async def preview_form(form_id: str, user: UserContext = Depends(get_current_user)) -> Response:
-    """The page of one form, as a visitor sees it, with submit off (S3). The
-    renderer is the one of the hosted page. The page runs no script, and its
-    CSP is a ``sandbox`` that shows only inside the product. A member with
-    CRM access reads it, in any state."""
-    fid = _form_id(form_id)
-    async with _tenant_session() as db:
-        row = await _load(db, fid)
-        name = await form_consent.org_name(db, current_tenant())
-    nonce = secrets.token_urlsafe(16)
-    fields = list(_json(row.fields) or [])
-    wording = form_consent.render(name, str(row.privacy_contact or "").strip() or PREVIEW_NO_CONTACT)
-    box = wording.box if form_consent.box_shows(fields, row.show_marketing_box) else None
-    page = form_page.render_form(row.name, fields, nonce, None, notice=wording.notice, box=box)
-    return HTMLResponse(page, headers={
-        "Content-Security-Policy": form_page.page_csp(nonce, (), script=False, preview=True),
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-    })
+    out: dict[str, Any] = {
+        "items": items,
+        "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
+    if detail:
+        out["counts"] = {
+            "total": sum(int(c.n) for c in counts),
+            "by_tag": sorted(({"tag": c.tag, "count": int(c.n)} for c in counts),
+                             key=lambda c: (-c["count"], str(c["tag"] or ""))),
+        }
+    return out

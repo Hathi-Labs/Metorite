@@ -267,6 +267,7 @@ export interface DataTableColumn {
     width?: number | string;
     minWidth?: number | string;
     truncate?: boolean;
+    pin?: "end";
     nowrap?: boolean;
 }
 
@@ -578,6 +579,7 @@ export type KitAvatarImageProps = ImgHTMLAttributes<HTMLImageElement>;
 export interface KitBadgeProps {
     variant?: KitBadgeVariant;
     className?: string;
+    title?: string;
     children?: ReactNode;
 }
 

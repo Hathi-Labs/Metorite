@@ -1118,3 +1118,7 @@ ALTER TABLE studio_draft_revisions
 ALTER TABLE studio_org_account_approvals
     ADD COLUMN IF NOT EXISTS organization_id UUID
     DEFAULT current_setting('app.tenant_id', true)::uuid;
+
+ALTER TABLE studio_package_logos
+    ADD COLUMN IF NOT EXISTS organization_id UUID
+    DEFAULT current_setting('app.tenant_id', true)::uuid;

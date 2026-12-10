@@ -1570,13 +1570,14 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # WS-STU G16a (task 4787): studio-code, the two code tools, sits before studio-share.
     # WS-STU LOOK-4c-1 (task 5074): studio-look, the look check, sits after studio-code.
     # WF-6a (task 5905): crm-forms, the other pack of the CRM assistant, sits after crm-records.
-    assert list(tp.PACKS)[-32:] == [
+    # STU-LOGO (task 5588): studio-logo, the app logo, sits after studio-look.
+    assert list(tp.PACKS)[-33:] == [
         "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state", "settings",
         "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
-        "studio-views", "studio-code", "studio-look", "studio-share",
+        "studio-views", "studio-code", "studio-look", "studio-logo", "studio-share",
         "org-admin", "people", "calendar-connections", "notes", "chat-threads",
         "chat-files", "agent-registry"]
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")

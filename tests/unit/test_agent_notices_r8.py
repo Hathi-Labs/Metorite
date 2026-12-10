@@ -1038,6 +1038,7 @@ class TestTargetKinds:
 
 
 
+@_DB_GATE
 class TestNoticeLocks:
     """EOS-3b (task 5756): the cap of a call, the lock of a many-run call, the
     replay of an ended run, and the visibility rule of the private task."""

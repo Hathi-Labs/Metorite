@@ -1650,7 +1650,7 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - HOUSE PATTERN FIRST. A multi-page app uses AppShell, the left sidebar of pages.
   Work that moves through stages is a KanbanBoard. A record opens in a
   RecordPanel. Table, Board and Calendar views switch with ViewSwitcher and
-  FilterBar. KPIs are StatTile. Lists are DataTable with a search. Charts are
+  FilterBar. KPIs are StatTile. Lists are DataTable. Charts are
   BarChartCard, LineChartCard, AreaChartCard or DonutChartCard; for another
   chart, import recharts and take colours from chartTheme(). Dates use
   CalendarMonth. Empty states use EmptyState. StudioTable, StudioBoard, StudioForm and StudioDetail stay for quick
@@ -1670,9 +1670,11 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - SAVES. A files based_on comes from studio_files or your last file save, never
   the manifest hash. A refusal holds the fresh based_on: retry with it, and never
   ask the member to refresh.
-- ONE TITLE. Inside AppShell the shell names the page, so add no PageHeader with
-  the same words and no repeated section title. Each view has one primary action,
-  placed in the AppShell actions.
+- ONE TITLE. AppShell title is the app name, never a page label. The header shows
+  the page label once, so add no PageHeader or section title with the same words.
+  One search box per view: the FilterBar search, and no filterable DataTable. The
+  check fails on a repeated heading and on two search boxes. Each view has one
+  primary action, placed in the AppShell actions.
 - FIGURES. A computed figure agrees with the data: the on-time rate, totals and
   counts. Show money with formatMoney and numbers with formatNumber from
   @cc/ui/blocks, never by hand. Wrap text that may be cut in OverflowTip.
@@ -1764,6 +1766,26 @@ _STUDIO_LOOK_WORDS = (
     "look of my app", "look of my studio app", "check the look", "check how my app looks",
     "how my studio app looks", "layout report", "first screen of my studio app",
     "app looks good",
+)
+
+#: The rules of the ``studio-logo`` pack (WS-STU STU-LOGO, task 5588). The one tool that it names
+#: is the tool of this pack.
+_STUDIO_LOGO_RULES = """STUDIO LOGO TOOL. You hold studio_logo, the tool that makes the logo of a Studio app. Use it yourself.
+- Call it with the package id, and with a short hint when the member asks for a look.
+- Make the logo ONCE, after the member approved the plan and the app is saved. Make it again
+  only when the member asks for a new one, because each picture is charged.
+- The house style is flat, geometric, a rounded square, no text and the colours of the brand.
+  Put a wish of the member in the hint. Never put a name, a number or a word to draw in it.
+- A logo does not change the hash of the draft, so the plan card and the next save still count.
+- When the result says that nothing was made, tell the member the reason in plain words.
+- Never name a tool to the member. Say what it does in product words.
+"""
+
+#: The words of the ``studio-logo`` pack (STU-LOGO). Each names the logo of a Studio app. A bare
+#: "logo" is out: the settings pack holds the logo of the organization.
+_STUDIO_LOGO_WORDS = (
+    "logo for my studio app", "logo of my studio app", "logo for my app", "logo of my app",
+    "new logo for my studio app", "new logo for the app", "make a logo for the app", "app logo", "regenerate the logo",
 )
 
 #: The rules of the ``studio-apps`` pack (PAR-9, task 3950): the Custom Apps of
@@ -2726,6 +2748,16 @@ PACKS: dict[str, Pack] = {
         words=_STUDIO_LOOK_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
     ),
+    # WS-STU STU-LOGO (task 5588): the one tool of the logo of an app. As ``studio-look``: no
+    # surface and NOT in FOLLOWS, so a Studio turn holds no new tool and it stays off until the
+    # owner adds a TOOL_PACKS line. It sits before ``studio-share``.
+    "studio-logo": Pack(
+        slug="studio-logo",
+        when="Load to make or replace the logo of a Studio app.",
+        rules=_STUDIO_LOGO_RULES,
+        words=_STUDIO_LOGO_WORDS,
+        delegation_refusal=_STUDIO_DELEGATION_REFUSED,
+    ),
     # WS-STU J2d (TOF-4b): the share of a skill with the org, one tool. As
     # ``studio-workflows``: no surface, so a plain Studio turn holds no new tool,
     # and NOT in FOLLOWS, so it stays off until the owner adds a TOOL_PACKS line.
@@ -2990,6 +3022,8 @@ FOLLOWS: dict[str, str] = {
     # (:data:`CODE_FIRST_FOLLOWS`, :func:`with_followers` with the org).
     # WS-STU LOOK-4c-1: ``studio-look`` is NOT here. It ships dark until the
     # owner's TOOL_PACKS line (studio_layouts.md §11.7).
+    # WS-STU STU-LOGO: ``studio-logo`` is NOT here for the same reason. A Studio turn is at its
+    # 110-tool budget (the golden split matrix), and a logo costs a picture.
 }
 
 
