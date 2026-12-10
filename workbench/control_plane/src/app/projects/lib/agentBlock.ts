@@ -12,12 +12,13 @@
  * from the run, and the rest of the file holds the facts of each.
  */
 
-import { agentHost, type AgentConnection } from "@/app/integrations/lib/agents";
+import type { AgentConnection } from "@/app/integrations/lib/agents";
 import { prChipTone, type PrChipTone } from "@/lib/statusAccent";
 
 import type { AgentResultFile, AgentResultLink, AgentResults, AgentRun } from "./agentRuns";
 import { isOpenRun } from "./agentRuns";
-import { askableConnections, cleanInstruction, connectionLabel } from "./askAgent";
+import { offeredPlaces, placeOf } from "./agentPlaces";
+import { askableConnections, cleanInstruction } from "./askAgent";
 import { BLOCK_COPY } from "./agentBlockCopy";
 import { placeText } from "./agentPlace";
 import { readableSize } from "./preview";
@@ -41,62 +42,30 @@ export interface BlockPlace {
   order: number;
 }
 
-/** The `place` field that FORGE-W3 adds to a connection row. */
-interface WirePlace {
-  name?: string | null;
-  detail?: string | null;
-  starts?: string | null;
-  starts_text?: string | null;
-  offer?: boolean | null;
-  order?: number | null;
-}
-
 const STARTS: readonly PlaceStarts[] = ["now", "when_open", "offline"];
 
 function startsOf(value: unknown): PlaceStarts {
   return STARTS.includes(value as PlaceStarts) ? (value as PlaceStarts) : "when_open";
 }
 
-/** One row as a place, or null when the row is not offered. */
-export function placeOf(
-  row: AgentConnection,
-  all: readonly AgentConnection[],
-  index: number,
-): BlockPlace | null {
-  const wire = (row as AgentConnection & { place?: WirePlace | null }).place ?? null;
-  if (wire) {
-    if (wire.offer === false) return null;
-    const name = (wire.name ?? "").trim();
+/**
+ * The places of a member, in the order of §11.4. FORGE-W3 owns the name, the
+ * order and the offer (`agentPlaces.ts`), so this makes none of its own. Rows
+ * that may not write to Projects are out. A gateway that sends no `place`
+ * gives the plain reading of W3: a row that starts when the member opens it.
+ */
+export function placesOf(rows: readonly AgentConnection[] | null | undefined): BlockPlace[] {
+  return offeredPlaces(askableConnections(rows)).map((row, index) => {
+    const view = placeOf(row);
     return {
       id: row.id,
-      name: name || connectionLabel(row, all),
-      detail: wire.detail?.trim() || null,
-      starts: startsOf(wire.starts),
-      startsText: (wire.starts_text ?? "").trim(),
-      order: typeof wire.order === "number" ? wire.order : index,
+      name: view.name,
+      detail: view.detail,
+      starts: row.place ? startsOf(row.place.starts) : "when_open",
+      startsText: view.startsText ?? "",
+      order: index,
     };
-  }
-  // A gateway from before §11.4: a box answers at once, an editor when opened.
-  const box = row.credential === "box";
-  return {
-    id: row.id,
-    name: connectionLabel(row, all),
-    detail: box ? "Server" : agentHost(row),
-    starts: box ? "now" : "when_open",
-    startsText: box ? "Starts right away" : "Starts when you open it",
-    order: index,
-  };
-}
-
-/** The places of a member, in the order of §11.4. Rows that may not write are out. */
-export function placesOf(rows: readonly AgentConnection[] | null | undefined): BlockPlace[] {
-  const usable = askableConnections(rows);
-  const out: BlockPlace[] = [];
-  usable.forEach((row, index) => {
-    const place = placeOf(row, usable, index);
-    if (place) out.push(place);
   });
-  return out.sort((a, b) => a.order - b.order);
 }
 
 /**

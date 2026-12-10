@@ -164,7 +164,8 @@ describe("the places", () => {
   it("falls back to a plain place while a gateway sends no `place`", () => {
     const got = placesOf([row({ credential: "box", client_name: "box-1" })]);
     expect(got).toHaveLength(1);
-    expect(got[0].starts).toBe("now");
+    expect(got[0].starts).toBe("when_open");
+    expect(got[0].name).toBe("box-1, signed in 1 Dec 2026");
   });
 
   // Mutation caught: the last machine is ignored.
