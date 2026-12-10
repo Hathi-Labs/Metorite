@@ -145,7 +145,8 @@ _CANCEL_INVITE_SQL = (
 _CANCEL_SENT_SQL = (
     "UPDATE calendar_entries SET status = 'cancelled', updated_at = now() "
     "WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:conn AS uuid) "
-    "AND external_id = :external_id AND kind = 'event' AND status <> 'cancelled'")
+    "AND external_id = :external_id AND kind = 'event' AND status <> 'cancelled' "
+    "AND " + _OF_CALENDAR)
 
 _PRUNE_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
@@ -226,7 +227,7 @@ async def apply_changes(
     for ev in result.changes:
         if ev.deleted:
             await db.execute(text(_CANCEL_SENT_SQL), {
-                "org": org, "conn": conn.id, "external_id": ev.external_id})
+                "org": org, "conn": conn.id, "external_id": ev.external_id, **scope})
             gone = (await db.execute(text(_DELETE_SQL), {
                 "org": org, "conn": conn.id, "external_id": ev.external_id,
                 **scope})).fetchall()

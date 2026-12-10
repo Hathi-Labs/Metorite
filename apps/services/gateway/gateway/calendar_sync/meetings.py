@@ -146,7 +146,7 @@ _CLAIM_SQL = (
 #: The codes of a send that failed BEFORE any provider request. Nothing went
 #: out, so the member may delete such a meeting (review P2).
 NOTHING_SENT = frozenset({"needs_permission", "not_connected", "not_configured",
-                          "no_teams", "needs_reconnect"})
+                          "no_teams"})
 
 #: Rule 5. The meetings that a member sent in the last 24 hours.
 COUNT_SQL = (
