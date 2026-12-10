@@ -1043,7 +1043,8 @@ export function AccountFootMenu({
         return (
           <div data-current-account="" aria-current="true" className="px-4 pb-3 pt-4">
             <div className="flex items-center gap-3">
-              <Avatar email={active.email} name={active.name} size="lg" />
+              {/* Aroh: the same disc as the member row above, for the same person. */}
+              <Avatar email={active.email} name={active.name} size="lg" brand={aroh} />
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium text-foreground">{active.name ?? active.email}</div>
                 {active.name && <div className="truncate text-xs text-muted-foreground">{active.email}</div>}

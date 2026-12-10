@@ -425,9 +425,11 @@ describe("the member row (§8.1)", () => {
     // box of the Metorite account panel and menu stays 40px.
     expect(avatar).toMatch(/size === "lg"\s*\? "h-10 w-10 text-base"/);
     expect(brandForm).toMatch(/\$\{size === "lg" \? "h-11 w-11 text-base" : box\}/);
-    // One caller asks for the brand form: the member row at the head placement.
-    expect(SWITCHER.match(/\sbrand=/g) ?? []).toHaveLength(1);
+    // Two callers ask for the brand form: the member row at the head
+    // placement, and the current account in the menu of that row.
+    expect(SWITCHER.match(/\sbrand=/g) ?? []).toHaveLength(2);
     expect(SWITCHER).toMatch(/brand=\{head\}/);
+    expect(SWITCHER).toMatch(/size="lg" brand=\{aroh\}/);
     expect(brandForm.slice(0, brandForm.indexOf("return (", brandForm.indexOf("return (") + 1))).not.toMatch(/data-account-avatar/);
   });
 
