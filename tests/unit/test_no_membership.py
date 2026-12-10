@@ -32,7 +32,7 @@ import acb_auth.deps as deps
 from acb_auth import UserContext
 from acb_auth.permissions import NO_ACCESS, build_access
 from acb_auth.roles import UserRole
-from acb_common.db import TenantUnbound, bind_tenant
+from acb_common.db import TenantUnbound
 from fastapi.testclient import TestClient
 from gateway import membership
 from gateway.routes import agent
@@ -68,7 +68,9 @@ _DOORS = [
 def _reset_identity_flag():
     """The ContextVar outlives one test inside a worker."""
     token = access_mod._identity_read_failed.set(False)
+    fact = access_mod._identity_no_org.set(None)
     yield
+    access_mod._identity_no_org.reset(fact)
     access_mod._identity_read_failed.reset(token)
 
 
@@ -178,6 +180,60 @@ class TestAnOutageKeepsIts503:
         assert r.status_code == 503, r.text
 
 
+#: The routes that catch each fault. The run doors take the organization as a
+#: value, so a lost bind does not reach them.
+_CAUGHT = [d for d in _DOORS if not d[1].startswith("/agent/")]
+
+
+class TestAMemberIsNeverAStranger:
+    """A bug of ours that forgets to bind the tenant of a REAL member.
+
+    ``resolve_identity`` names their organization, and nothing binds it. The
+    route sees the same ``TenantUnbound`` as for a person in no organization.
+    Only the fact of the identity read tells the two apart.
+    """
+
+    @pytest.fixture
+    def member(self, identity, monkeypatch) -> list[str]:
+        import gateway.main as gw_main
+
+        identity["org"] = _ORG
+        identity["access"] = build_access(["feature:chat"], roles=["member"])
+        monkeypatch.setattr(deps, "bind_tenant", lambda *_a: None)
+        lost: list[str] = []
+        monkeypatch.setattr(
+            gw_main, "_log_lost_tenant", lambda r: lost.append(r.url.path))
+        return lost
+
+    @pytest.mark.parametrize(
+        ("method", "path", "body"), _CAUGHT, ids=[f"{m} {p}" for m, p, _b in _CAUGHT])
+    def test_it_is_our_503_and_one_line_in_the_log(
+        self, client, member, method, path, body,
+    ) -> None:
+        r = _call(client, method, path, body)
+        assert r.status_code == 503, r.text
+        assert "no_membership" not in r.text
+        assert "not a member" not in r.text
+        assert member == [path]
+
+    def test_the_workbench_keeps_their_app(self, client, member) -> None:
+        body = client.get("/auth/me", headers=_HEADERS).json()
+        assert body["no_membership"] is False
+
+    @pytest.mark.parametrize(
+        ("method", "path", "body"), _CAUGHT, ids=[f"{m} {p}" for m, p, _b in _CAUGHT])
+    def test_a_person_with_none_logs_no_bug(
+        self, client, monkeypatch, method, path, body,
+    ) -> None:
+        import gateway.main as gw_main
+
+        lost: list[str] = []
+        monkeypatch.setattr(
+            gw_main, "_log_lost_tenant", lambda r: lost.append(r.url.path))
+        assert _call(client, method, path, body).status_code == 403
+        assert lost == []
+
+
 class TestTheOneHandler:
     """``gateway.main._http_refusal``, alone."""
 
@@ -191,9 +247,7 @@ class TestTheOneHandler:
         app.add_exception_handler(TenantUnbound, _tenant_unbound)
 
         @app.get("/caught")
-        async def caught(status: int = 503, bound: bool = False, plain: bool = False) -> None:
-            if bound:
-                bind_tenant(_ORG)
+        async def caught(status: int = 503, plain: bool = False) -> None:
             try:
                 raise RuntimeError("pool") if plain else TenantUnbound("no tenant bound")
             except RuntimeError as exc:
@@ -202,18 +256,24 @@ class TestTheOneHandler:
         return TestClient(app, raise_server_exceptions=False)
 
     def test_a_caught_fault_is_the_final_403(self, app) -> None:
+        access_mod._identity_no_org.set(_STRANGER)
         r = app.get("/caught", headers=_HEADERS)
         assert (r.status_code, r.json()["code"]) == (403, "no_membership")
 
     @pytest.mark.parametrize(
         "query",
-        ["plain=true", "bound=true", "status=404"],
-        ids=["another fault", "a member", "a 404"],
+        ["plain=true", "status=404"],
+        ids=["another fault", "a 404"],
     )
     def test_every_other_answer_is_unchanged(self, app, query) -> None:
+        access_mod._identity_no_org.set(_STRANGER)
         r = app.get(f"/caught?{query}", headers=_HEADERS)
         assert r.status_code == (404 if "404" in query else 503)
         assert r.json() == {"detail": "unavailable"}
+
+    def test_without_the_fact_it_stays_the_503_of_the_route(self, app) -> None:
+        r = app.get("/caught", headers=_HEADERS)
+        assert (r.status_code, r.json()) == (503, {"detail": "unavailable"})
 
     def test_a_service_call_is_unchanged(self, app) -> None:
         r = app.get("/caught")
@@ -275,6 +335,22 @@ class TestWhoAmI:
         body = client.get("/auth/me", headers=_HEADERS).json()
         assert body["organization"] == {}
         assert body["no_membership"] is False
+
+
+class TestTheFact:
+    """``acb_auth.identity_has_no_org``, one person in one request."""
+
+    @pytest.mark.parametrize(
+        ("org", "failed", "fact"),
+        [(None, False, True), (_ORG, False, False), (None, True, False)],
+        ids=["none found", "a member", "not read"],
+    )
+    def test_it_is_a_read_that_worked_and_found_none(self, org, failed, fact) -> None:
+        access_mod._identity_read_failed.set(failed)
+        access_mod.note_identity(" Stranger@Nowhere.example ", org)
+        assert access_mod.identity_has_no_org(_STRANGER) is fact
+        assert access_mod.identity_has_no_org("other@nowhere.example") is False
+        assert access_mod.identity_has_no_org(None) is False
 
 
 class TestLacksMembership:

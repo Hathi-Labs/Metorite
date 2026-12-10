@@ -108,6 +108,7 @@ from acb_auth.access import (
     IdentityUnavailable,
     identity_cutover_enabled,
     identity_read_failed,
+    note_identity,
     resolve_access,
     resolve_identity,
     role_read_failed,
@@ -354,6 +355,8 @@ async def _resolve_and_bind(user: UserContext) -> UserContext:
         )
         if enriched.organization_id:
             bind_tenant(enriched.organization_id)
+    # Task 6025: the one fact behind "you are not a member of any organization".
+    note_identity(user.email, organization_id)
 
     # Keep the legacy coarse role consistent with the org model, so a member
     # promoted to `admin` in the members UI immediately passes the

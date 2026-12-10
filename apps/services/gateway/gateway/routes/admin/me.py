@@ -340,8 +340,9 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
         "user_id": user.user_id or "",
         "authenticated": bool(user.email),
         "is_active": access.is_active,
-        # Task 6025: True only for a person who the directory says is in no
-        # organization. An empty `organization` can also be a failed read.
+        # Task 6025: True only for a person who the directory says has no ACTIVE
+        # membership, so a suspended or an invited account is here too. An empty
+        # `organization` can also be a failed read.
         "no_membership": no_membership,
         "organization": organization,
         "roles": sorted(access.roles),

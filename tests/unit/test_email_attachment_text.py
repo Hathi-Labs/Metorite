@@ -1181,6 +1181,10 @@ class TestTheSessionFaultsReachTheHandlers:
     def test_no_organization_is_the_403_of_main(
         self, monkeypatch, handlers_client, route,
     ) -> None:
+        import gateway.main as gw_main
+
+        # The directory says that this person has no organization (task 6025).
+        monkeypatch.setattr(gw_main, "identity_has_no_org", lambda _email: True)
         h = _Harness(monkeypatch, filename="notes.txt", payload=b"words")
         h.on_enter = TenantUnbound("no tenant bound")
         res = _get(handlers_client, route)

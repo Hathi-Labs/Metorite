@@ -363,6 +363,12 @@ export const CHAT_REFUSAL_WORDS = {
       "organization, switch to it, or start a new chat.",
     retry: true,
   },
+  /** The gateway's 403 `no_membership` (task 6025): the no-company screen's words. */
+  noMembership: {
+    title: "This address is not a member of any company here",
+    body: "Sign in with another address, or ask an admin to invite this one.",
+    retry: false,
+  },
   unavailable: {
     title: "Could not reach this chat",
     body: "We could not reach this chat just now. Try again in a moment.",
@@ -393,6 +399,7 @@ export function refusalWordsFor(view: RunErrorView): RunErrorWords | null {
   const status = view.status;
   if (typeof status !== "number") return null;
   if (status === 403) {
+    if (/\bno_membership\b/.test(view.raw)) return CHAT_REFUSAL_WORDS.noMembership;
     return view.code === "permission" && !isRoomRoleRefusal(view.raw) ? CHAT_REFUSAL_WORDS.forbidden : null;
   }
   if (status === 503) return view.code === "connection" ? CHAT_REFUSAL_WORDS.unavailable : null;

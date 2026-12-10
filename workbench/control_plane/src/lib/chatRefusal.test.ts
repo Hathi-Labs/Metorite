@@ -135,6 +135,15 @@ describe("the words of a refusal", () => {
     expect(text).toMatch(/\bRetry\b/);
   });
 
+  // Task 6025: no retry and no "switch to it" for a person in no company.
+  it("draws the no-company words for the 403 no_membership, with no Retry", () => {
+    const v = view(403, JSON.stringify({ detail: "This account is not a member of any organization.", code: "no_membership" }));
+    expect(refusalWordsFor(v)).toBe(CHAT_REFUSAL_WORDS.noMembership);
+    const text = textOf(renderToStaticMarkup(createElement(ErrorCardView, { error: v, onRetry: () => {} })));
+    expect(text).toContain("This address is not a member of any company here");
+    expect(text).not.toMatch(/switch to it|\bRetry\b/);
+  });
+
   it("leaks nothing about another organization in the 403 words", () => {
     const text = `${CHAT_REFUSAL_WORDS.forbidden.title} ${CHAT_REFUSAL_WORDS.forbidden.body}`;
     expect(text).not.toMatch(/@|participant|owner|member|spending/i);

@@ -6,6 +6,8 @@ retry fixes a missing membership, so the answer must be final.
 
 The answer has ONE home, the ``TenantUnbound`` handler of ``gateway.main``: 403
 ``no_membership`` for a person, or 503 when the directory could not be read.
+The 403 needs the fact ``acb_auth.identity_has_no_org``, so a bug that loses
+the tenant of a real member never tells them that they are a stranger.
 Two things bring every route to it:
 
 * A route that catches each fault and answers 5xx is covered already.
