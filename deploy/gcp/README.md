@@ -121,6 +121,7 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 | `resend-api-key` | operator, optional | Email sign-in by a code. It works only when `aroh-email-otp` is `on` (§5) |
 | `gmail-oauth-id` | operator, optional | Gmail mailbox connect: the client ID of the OAuth client of the mail app (task 5935). Its redirect URI is `https://app.<base>/api/email/oauth/gmail/callback`. Its scopes are `gmail.modify` and `gmail.settings.basic`. It works only when `aroh-gmail-connect-members` names a member (§5) |
 | `gmail-oauth-secret` | operator, optional | Gmail mailbox connect: the client secret of the same OAuth client |
+| `cc-org-key` | operator, optional | The AI Router: the organization key (`cc_live_`) that "New customer" on the operator console shows once (task 5952). It becomes `CUSTOMER_CONSOLE_ORG_KEY` of the gateway. It works only when `aroh-router-serving` is `on` (§5). One key names one organization, so a box with a second customer needs the deployment key instead |
 
 To add an operator secret, pipe the value in, so that no shell history holds it:
 
@@ -145,6 +146,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-sql-sslmode` | `verify-ca` | `require` if `verify-ca` fails on Cloud SQL |
 | `aroh-demo-email` | `dev@fracktal.in` | The seeded executive, as in `dev_up.sh` |
 | `aroh-email-otp` | `off` (always written) | `on` arms email sign-in, if `resend-api-key` exists. Set `AROH_EMAIL_OTP` in the conf file. The sender is `no-reply@<base host>`, so Resend must verify that domain first |
+| `aroh-router-serving` | `off` (always written) | `on` renders `ROUTER_SERVING_ENABLED=true`: the gateway sends each AI call through the AI Router of this box (task 5952). Set `AROH_ROUTER_SERVING` in the conf file. It needs the secret `cc-org-key`, and the operator console needs a vendor key and tiers. Off, or with no key, each AI call fails, because a box that is not `ACB_ENV=dev` has no direct model arm. ⚠️ The Router meters each call. An unpriced tier bills nothing |
 | `aroh-gmail-connect-members` | `none` (always written) | The members who may connect Gmail, separated by `;`. Set `AROH_GMAIL_CONNECT_MEMBERS` in the conf file. A list renders `EMAIL_GMAIL_CONNECT=true`, `EMAIL_GMAIL_CONNECT_MEMBERS` and `EMAIL_SYNC_ENABLED=true`. `none` renders all three off. No value turns Gmail on for every member (task 5935). ⚠️ `EMAIL_SYNC_ENABLED` applies to the whole box: it starts the sync of every mailbox of every organization at gateway start. An empty list stops that start sweep for all of them |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a

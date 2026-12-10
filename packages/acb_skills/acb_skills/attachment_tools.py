@@ -123,7 +123,7 @@ __all__ = [
 _log = get_logger("acb_skills.attachment_tools")
 
 #: The text that one call returns. A longer file reads on with ``offset``.
-MAX_OUTPUT_CHARS = 40_000
+MAX_OUTPUT_CHARS = 48_000
 #: Parses that may run at one time, in the whole process.
 MAX_PARSES = 2
 _SLOTS = threading.BoundedSemaphore(MAX_PARSES)
