@@ -1,6 +1,8 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-10, a file of an IMAP mailbox reads (task 6029, Rung 0, §10.4.12).** Built on branch `imap-files-6029`, not merged. No flag and no migration. The IMAP fetch read the stored ordinal of a file as a MIME section, so each IMAP file was wrong and the text route refused it. The fetch now walks the mail as the import does, checks the name and the size, and gives the decoded bytes. A forward from an IMAP mailbox carries its files. Fence: `tests/unit/test_email_imap_files.py`.
+> **Dated 2026-12-10, a file of an IMAP mailbox reads (task 6029, Rung 0, §10.4.12).** Built on branch `imap-files-6029`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_files.py`.
+
+> The IMAP fetch read the stored ordinal of a file as a MIME section. So each IMAP file was wrong, and the text route refused it. The fetch now walks the mail as the import does. It checks the name and the size, and it gives the decoded bytes. A forward from an IMAP mailbox carries its files.
 
 > **Dated 2026-12-08, the default rules run by default (task 5636, D-EM-75, §12.3.13.7).** Owner 2026-12-08: "Have the default rules run by default." Built on branch `mailrules-5636`, not merged. Dark behind `EMAIL_DEFAULT_RULES_ORGS` (empty). Migration 656 adds `email_accounts.preset_rules_seeded_at`. For a listed org, a mailbox gets the preset rules once after its first sync, and a Gmail mailbox with no settings row reads Auto-run ON. `scripts/seed_default_email_rules.py` seeds the mailboxes with no rules (a dry run by default, `--apply` writes). Fences: `tests/unit/test_email_default_rules.py` and its `_r8` half.
 
@@ -5340,7 +5342,7 @@ summarise a PDF that came in a mail. Each chat must quote the file.
 
 1. **The id.** The import numbers the files of a mail in `imap._file_parts`: the parts of `walk()` whose Content-Disposition holds "attachment", from 1. The read walks the mail with the same function, so the two never drift.
 2. **The guard.** `base.file_checked` passes the stored name, size and Message-ID. The part at the ordinal must have the name and the size. Else the one part that has both is the file. With none or several, the route answers 404 with words, and never gives another file.
-3. **The size.** The import decodes a mail as UTF-8, so the stored size of a file with raw 8-bit bytes is not its size. The read compares in that view, and it gives the bytes of a second parse.
+3. **The size.** The import decodes a mail as UTF-8. So a file with raw 8-bit bytes has a wrong stored size. The read compares in that view, and it gives the bytes of a second parse.
 4. **A moved mail.** The mail at the UID must have the stored Message-ID. Else the read looks for that Message-ID in the folders of the account, for 10 s at most. With no such mail it answers 404, "This mail moved or was deleted".
 5. **The cap.** The read asks `RFC822.SIZE` first. A mail over 35 MB (`FILE_MAIL_MAX_BYTES`) answers 413, and is never fetched.
 6. **The cache.** The bytes of an IMAP file have the namespace `email-att-imap`, so the old encoded bytes in `email-att` are never served.
