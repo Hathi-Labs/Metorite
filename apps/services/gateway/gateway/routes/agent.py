@@ -5162,13 +5162,15 @@ async def _resume_or_late_send(
 async def _call_of_late_no(org: str, request_id: str) -> dict[str, Any] | None:
     """The stored call of a card that the member turns down late, read BEFORE
     its row moves, because the move clears it. None with no stored call, and
-    after a fault. With ``CHAT_RESUME_ORGS`` off it reads nothing."""
+    after a fault. With ``CHAT_RESUME_ORGS`` or ``CHAT_LATE_APPROVE_ORGS`` off
+    for *org* it reads nothing, as :func:`_resumable_row`."""
     import asyncio
 
+    from acb_skills.late_approve import late_approve_on
     from acb_skills.stored_call import chat_resume_on
     from orchestrator import pending_ask
 
-    if not chat_resume_on(org):
+    if not chat_resume_on(org) or not late_approve_on(org):
         return None
     try:
         return await asyncio.to_thread(pending_ask.read_stored_call, org, request_id)
