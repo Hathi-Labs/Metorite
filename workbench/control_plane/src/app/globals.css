@@ -574,8 +574,10 @@ html[data-look="glass"].light {
    a brand that is not Metorite (`brandAttributes()` in lib/brand.ts). A
    Metorite page has no such attribute, so these blocks never match it.
 
-   A brand changes the accent and nothing else: no surface, no gradient and
-   no font. These blocks set the same five tokens that a member's accent sets
+   A brand sets the accent, its surfaces, its ink and (AROH-9c) its type and
+   weights, and nothing else: no layout, no spacing and no radius. The owner
+   widened the rule from "the accent only" on 2026-12-10 (answer B, epic
+   4236). The accent blocks set the same tokens that a member's accent sets
    (ACCENT_PROPERTIES and ACCENT_INK_PROPERTIES in lib/theme/storage.ts). A
    member's or an organization's accent is an inline style on <html>, so it
    still wins over these blocks.
@@ -584,47 +586,54 @@ html[data-look="glass"].light {
    glass light block and comes after it. The light block below (0,3,1) wins
    in light mode.
 
-   The values are the Aroh tokens (AROH-3e, task 4689): Living Leaf #19b036
-   in dark mode and Evergreen #1f6e4b in light mode. The source is
-   Dewin-Solutions/aroh-web, brand/palette/tokens.json. Change them here, and
-   nowhere else. A brand colour may
-   appear only between the two markers. Fence: lib/brandLayer.test.ts. */
+   The values are the Aroh tokens of the 2026-12 brand guide (AROH-9, task
+   5940): Growth Green #61c961 in dark mode and Forest Green #254619 in light
+   mode. The guide REPLACES Living Leaf, Evergreen, sage and amber. The
+   source is Dewin-Solutions/aroh-web, brand/palette/tokens.json. Change them
+   here, and nowhere else. A brand colour may appear only between the two
+   markers. Fence: lib/brandLayer.test.ts.
+
+   CONTRAST DECIDES THE ROLE, NOT THE NAME. Growth on Warm Ivory is 1.87 : 1,
+   so Growth is a fill, and the text of the light accent is Forest (9.5 : 1).
+   On the dark canvas Growth is 9 : 1 and carries text and the ring. Soft Lime
+   is a highlight on the dark canvas only: on ivory it is 1.1 : 1, so the
+   light dot takes Lime-500. Sky Blue is a status tint and never text. */
 html[data-look="glass"][data-brand="aroh"] {
-  /* Ink by accentInk(): Living Leaf is light, so the ink is black. */
-  --primary: #19b036;
+  /* Ink by accentInk(): Growth Green is light, so the ink is Aroh ink
+     (9.5 : 1 on Growth). */
+  --primary: #61c961;
   --primary-fill: var(--primary);
-  --primary-foreground: #000000;
-  --ring: #19b036;
-  --sidebar-primary: #19b036;
-  --sidebar-primary-foreground: #000000;
+  --primary-foreground: #050c05;
+  --ring: #61c961;
+  --sidebar-primary: #61c961;
+  --sidebar-primary-foreground: #050c05;
   /* UI-INK-2: the brand colour is its own text, as it was. */
   --primary-text: var(--primary-text-on-dark, var(--primary));
 }
 html[data-look="glass"][data-brand="aroh"].light {
-  --primary: #1f6e4b;
+  --primary: #254619;
   --primary-fill: var(--primary);
   --primary-foreground: #ffffff;
-  --ring: #1f6e4b;
-  --sidebar-primary: #1f6e4b;
+  --ring: #254619;
+  --sidebar-primary: #254619;
   --sidebar-primary-foreground: #ffffff;
   /* UI-INK-2: the same, light mode. */
   --primary-text: var(--primary-text-on-light, var(--primary));
 }
 /* The design refresh frame (AROH-8, task 4947), Aroh light. The frame is
    always light (`components/onboarding/ForcedLight.tsx`), so only the light
-   block exists. The page is the warm sage canvas, the field surface is the
-   warm card, and the text is Evergreen. Every value comes from aroh-web
-   `brand/palette/tokens.json`: canvas = sage-100 toward amber-50, card =
-   warm off-white, ink = evergreen-950, second ink = sage-700, line =
-   sage-200. Evergreen is the text, never the mark. The shared tokens
+   block exists. The page is Warm Ivory, the field surface is the lighter
+   ivory card, and the text is Aroh ink. Every value comes from aroh-web
+   `brand/palette/tokens.json`: canvas = Warm Ivory, card = surface, ink =
+   ink, second ink = forest-700, line = ivory line. The shared tokens
    are set too, so a field or a card inside the frame takes the same paper.
    The accent tokens stay the brand block's, and a member's accent still wins. */
 html[data-brand="aroh"].light .rf-frame {
-  --rf-paper: #eef0e3;
-  --rf-surface: #fbfbf6;
-  --rf-ink: #0a2116;
-  --rf-ink-2: #426848;
-  --rf-line: #d0e5d2;
+  --rf-paper: #f5f2e8;
+  --rf-surface: #fcfaf4;
+  --rf-ink: #050c05;
+  --rf-ink-2: #47683d;
+  --rf-line: #dedbd1;
   --background: var(--rf-paper);
   --card: var(--rf-surface);
   --foreground: var(--rf-ink);
@@ -632,32 +641,33 @@ html[data-brand="aroh"].light .rf-frame {
   --muted-foreground: var(--rf-ink-2);
   --border: var(--rf-line);
 }
-/* The design refresh shell (AROH-8 stage 8b, task 4947), warm earth. The
-   layout sets `data-refresh` on <html> only when NEXT_PUBLIC_DESIGN_REFRESH=1,
-   so with the flag off these two blocks match nothing. Sunlit and unhurried:
-   a warm sage parchment canvas, off-white cards, evergreen ink, one calm
-   sage sidebar. Depth comes from tone, never from glow. Light is the default.
-   The values are aroh-web `brand/palette/tokens.json`:
-     canvas   sage-100 toward amber-50    card     warm off-white
-     line     sage-200                     ink      evergreen-950
-     ink-2    evergreen-900 (body)         ink-3    sage-700 (second text)
-     leaf     leaf-500 (done, progress)    amber    amber-400 (warmth)
-     sidebar  sage-100                     active   evergreen-700, white ink
-   Dark is a calm evergreen: evergreen-950 canvas, evergreen-900 cards, sage
-   text. The accent tokens stay the brand block's above, so a member's or an
+/* The design refresh shell (AROH-8 stage 8b, task 4947; AROH-9, task 5940),
+   Warm Ivory and Forest. The layout sets `data-refresh` on <html> only when
+   NEXT_PUBLIC_DESIGN_REFRESH=1, so with the flag off these two blocks match
+   nothing. Clear and unhurried: a Warm Ivory canvas, lighter ivory cards,
+   Aroh ink, one ivory-100 sidebar. Depth comes from tone, never from glow.
+   Light is the default. The values are aroh-web `brand/palette/tokens.json`:
+     canvas   Warm Ivory #f5f2e8          card     surface #fcfaf4
+     line     ivory line #dedbd1          ink      #050c05
+     ink-2    forest-800 (body)           ink-3    forest-700 (second text)
+     leaf     growth-500 (done)           amber    lime-500 (the dot)
+     sidebar  ivory-100
+   `--rf-leaf` and `--rf-amber` keep their names because the shell and the
+   fence know them. The colours are the brand's: Growth and Lime.
+   Dark is Forest: forest-950 canvas, forest-900 cards, ivory text. The accent tokens stay the brand block's above, so a member's or an
    organization's accent still wins. The `--rf-*` names are the palette. The
    shared tokens below them take the palette, so every card, border and text
    class of the app follows. Fence: lib/brandLayer.test.ts. */
 html[data-refresh][data-brand="aroh"].light {
-  --rf-canvas: #eef0e3;
-  --rf-card: #fbfbf6;
-  --rf-card-line: #d0e5d2;
-  --rf-ink: #0a2116;
-  --rf-ink-2: #1d3427;
-  --rf-ink-3: #426848;
-  --rf-leaf: #19b036;
-  --rf-amber: #dba24e;
-  --rf-sidebar: #e3f4e5;
+  --rf-canvas: #f5f2e8;
+  --rf-card: #fcfaf4;
+  --rf-card-line: #dedbd1;
+  --rf-ink: #050c05;
+  --rf-ink-2: #374c30;
+  --rf-ink-3: #47683d;
+  --rf-leaf: #38ad3c;
+  --rf-amber: #949a03;
+  --rf-sidebar: #f2eee4;
   --rf-card-shadow: 0 1px 2px color-mix(in srgb, var(--rf-ink) 6%, transparent), 0 10px 28px -14px color-mix(in srgb, var(--rf-ink) 22%, transparent);
   --background: var(--rf-canvas);
   --background-grouped: var(--rf-canvas);
@@ -675,15 +685,15 @@ html[data-refresh][data-brand="aroh"].light {
   --sidebar-border: var(--rf-card-line);
 }
 html[data-refresh][data-brand="aroh"]:not(.light) {
-  --rf-canvas: #0a2116;
-  --rf-card: #1d3427;
-  --rf-card-line: #215039;
-  --rf-ink: #e3ffee;
-  --rf-ink-2: #e3f4e5;
-  --rf-ink-3: #b4d2b7;
-  --rf-leaf: #19b036;
-  --rf-amber: #dba24e;
-  --rf-sidebar: #131f15;
+  --rf-canvas: #151f11;
+  --rf-card: #263123;
+  --rf-card-line: #374c30;
+  --rf-ink: #f5f2e8;
+  --rf-ink-2: #e1ded4;
+  --rf-ink-3: #b7d2af;
+  --rf-leaf: #61c961;
+  --rf-amber: #f5fe83;
+  --rf-sidebar: #0f1a0c;
   --rf-card-shadow: 0 0 0 0.5px color-mix(in srgb, var(--rf-ink) 10%, transparent);
   --background: var(--rf-canvas);
   --background-grouped: var(--rf-canvas);
@@ -706,18 +716,18 @@ html[data-refresh][data-brand="aroh"]:not(.light) {
    shell blocks above (canvas, card, line, second ink, text). Fence:
    lib/brandLayer.test.ts. */
 html[data-refresh][data-brand="aroh"] [data-mode-preview="light"] {
-  --background: #eef0e3;
-  --card: #fbfbf6;
-  --border: #d0e5d2;
-  --foreground: #1d3427;
-  --muted-foreground: #426848;
+  --background: #f5f2e8;
+  --card: #fcfaf4;
+  --border: #dedbd1;
+  --foreground: #374c30;
+  --muted-foreground: #47683d;
 }
 html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
-  --background: #0a2116;
-  --card: #1d3427;
-  --border: #215039;
-  --foreground: #e3f4e5;
-  --muted-foreground: #b4d2b7;
+  --background: #151f11;
+  --card: #263123;
+  --border: #374c30;
+  --foreground: #e1ded4;
+  --muted-foreground: #b7d2af;
 }
 /* BRAND-LAYER-END */
 
@@ -4137,7 +4147,7 @@ div[data-design-refresh] #my-day-capture-hint {
 
 /* The sidebar: a calm sage tone, bold 16 px labels in the ink, rows about
    44 px, more room between sections, and icons on one line. The open row is
-   filled (Evergreen in Aroh) with its own ink. Every entry stays. */
+   filled (Forest in Aroh) with its own ink. Every entry stays. */
 aside[data-design-refresh][data-collapsed="false"] [data-nav-section] {
   padding-top: 0.625rem;
   padding-bottom: 0.625rem;
@@ -4165,7 +4175,7 @@ aside[data-design-refresh] nav a svg {
   height: 1.25rem;
 }
 /* The active row takes the accent, so a member's or an org's accent still
-   recolours it. Under Aroh the default accent is Evergreen. The surface is
+   recolours it. Under Aroh the default accent is Forest. The surface is
    `--primary-fill`, the shade that carries `--primary-foreground` (UI-INK).
    The raw tint gave 3.65 : 1 in dark glass with the default blue (task 5645). */
 aside[data-design-refresh] .glass\:bg-sidebar-accent {

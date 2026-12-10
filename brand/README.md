@@ -89,18 +89,18 @@ The source is the repo `Dewin-Solutions/aroh-web` at `cbb796d`. Its
 
 | File | Use |
 |---|---|
-| `aroh-logo.svg` | The figure, in Evergreen (`#1f6e4b`), for **light** surfaces. The mark is never black or near-black (Ishaan, 2026-12-02). |
+| `aroh-logo.svg` | The mark (rising bars in a circle) in the Forest, Growth and Sky gradient, for **light** surfaces. The mark is never black or near-black (Ishaan, 2026-12-02). |
 | `aroh-logo-dark.svg` | The same path in white, for **dark** surfaces. |
-| `aroh-logo.png` | The raster master (830×1200), rendered from `aroh-logo.svg`. `make_icons.py aroh` reads its alpha. |
+| `aroh-logo.png` | The raster master (1056×1040), rendered from `aroh-logo.svg`. `make_icons.py aroh` reads its alpha. |
 
-- In the app, `components/ArohMark.tsx` draws the figure. `ProductMark`
-  picks it under `BRAND=aroh`. The figure is portrait, so its viewBox pads it
+- In the app, `components/ArohMark.tsx` draws the mark. `ProductMark`
+  picks it under `BRAND=aroh`. The mark is nearly square, so its viewBox pads it
   to a square.
 - `uv run --with pillow python brand/make_icons.py aroh` writes the ten icon
   files into `workbench/control_plane/public/brand/aroh/`. Each raster icon is
-  a white figure on an Evergreen (`#1f6e4b`) tile, so it reads on a light and
+  a white mark on a Forest (`#254619`) tile, so it reads on a light and
   a dark tab strip. The three SVG icons follow the colour mode.
-- The accent in the brand blocks is Living Leaf `#19b036` in dark mode and
-  Evergreen `#1f6e4b` in light mode.
-- The operator console draws the figure in its text colour in place of the
+- The accent in the brand blocks is Growth Green `#61c961` in dark mode and
+  Forest Green `#254619` in light mode (the 2026-12 brand guide).
+- The operator console draws the mark in its text colour in place of the
   letter tile (`operator_console/src/app/ProductMark.tsx`).

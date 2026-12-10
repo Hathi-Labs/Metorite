@@ -1,10 +1,11 @@
 /**
- * The Aroh figure (AROH-3e, Metorite task 4689).
+ * The Aroh mark (AROH-9, Metorite task 5940).
  *
  * These checks fail on the wrong builds that look right:
  *   1. A figure path that drifted from `brand/`, or a second copy of it.
  *   2. A fill that ignores the colour mode, or the wrong master's.
- *   3. A viewBox that squashes the portrait figure into the square box.
+ *   3. A viewBox that squashes or crops the mark in the square box.
+ *   4. A gradient that two marks on one page share, so one hides the other's.
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -14,33 +15,33 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { AROH_MARK_VIEWBOX, ArohMark } from "./ArohMark";
+import { AROH_GRADIENT_STOPS, AROH_MARK_VIEWBOX, ArohMark } from "./ArohMark";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const BRAND = fileURLToPath(new URL("../../../../brand/", import.meta.url));
 const master = (name: string) => readFileSync(join(BRAND, name), "utf8");
 
 const pathOf = (svg: string) => /<path\b[^>]*\sd="([^"]+)"/.exec(svg)?.[1] ?? "";
-const fillOf = (svg: string) => /<path\b[^>]*\sfill="(#[0-9a-fA-F]{6})"/.exec(svg)?.[1].toLowerCase() ?? "";
+const fillOf = (svg: string) => /<path\b[^>]*\sfill="([^"]+)"/.exec(svg)?.[1].toLowerCase() ?? "";
+const pathsOf = (out: string) => [...out.matchAll(/<path\b[^>]*>/g)].map((m) => m[0]);
+const classOf = (tag: string) => (/class="([^"]*)"/.exec(tag)?.[1] ?? "").replace(/&amp;/g, "&");
 const html = (props: Parameters<typeof ArohMark>[0] = {}) => renderToStaticMarkup(createElement(ArohMark, props));
-const pathClass = (out: string) => (/<path\b[^>]*class="([^"]*)"/.exec(out)?.[1] ?? "").replace(/&amp;/g, "&");
 
-describe("the figure is the brand master's, once", () => {
+describe("the mark is the brand master's, once", () => {
   it("draws the path of both masters, verbatim", () => {
     const light = pathOf(master("aroh-logo.svg"));
     const dark = pathOf(master("aroh-logo-dark.svg"));
     expect(light.length).toBeGreaterThan(1000);
     expect(dark).toBe(light);
-    expect(pathOf(html())).toBe(light);
+    for (const tag of pathsOf(html())) expect(/\sd="([^"]+)"/.exec(tag)?.[1]).toBe(light);
   });
 
-  it("pads the 200 x 289 figure to a centred square", () => {
-    expect(master("aroh-logo.svg")).toContain('viewBox="0 0 200 289"');
+  it("pads the 264 x 260 mark to a centred square", () => {
+    expect(master("aroh-logo.svg")).toContain('viewBox="658 410 264 260"');
     const [x, y, w, h] = AROH_MARK_VIEWBOX.split(" ").map(Number);
     expect(w).toBe(h);
-    expect(h).toBe(289);
-    expect(y).toBe(0);
-    expect(x * -2 + 200).toBe(w);
+    expect(x).toBe(658);
+    expect(y).toBe(410 - (w - 260) / 2);
     expect(html()).toContain(`viewBox="${AROH_MARK_VIEWBOX}"`);
   });
 
@@ -58,15 +59,41 @@ describe("the figure is the brand master's, once", () => {
     const holders = files.filter((f) => readFileSync(f, "utf8").includes(head)).map((f) => relative(SRC, f).split(sep).join("/"));
     expect(holders).toEqual(["components/ArohMark.tsx"]);
   });
+
+  it("takes the gradient stops of the light master, in order", () => {
+    const stops = [...master("aroh-logo.svg").matchAll(/<stop offset="([\d.]+)" stop-color="(#[0-9a-fA-F]{6})"\/>/g)].map(
+      (m) => [Number(m[1]), m[2].toLowerCase()],
+    );
+    expect(stops.length).toBe(AROH_GRADIENT_STOPS.length);
+    expect(AROH_GRADIENT_STOPS.map(([o, c]) => [o, c])).toEqual(stops);
+  });
 });
 
 describe("the fill follows the colour mode", () => {
-  it("takes each master's fill: Evergreen in light mode, white in dark mode", () => {
-    expect(fillOf(master("aroh-logo.svg"))).toBe("#1f6e4b");
+  it("takes each master's fill: the gradient in light mode, white in dark mode", () => {
+    expect(fillOf(master("aroh-logo.svg"))).toMatch(/^url\(#/);
     expect(fillOf(master("aroh-logo-dark.svg"))).toBe("#ffffff");
-    expect(pathClass(html({ mode: "light" }))).toBe("[fill:#1f6e4b]");
-    expect(pathClass(html({ mode: "dark" }))).toBe("[fill:#ffffff]");
-    expect(pathClass(html())).toBe("[fill:#ffffff] [.light_&]:[fill:#1f6e4b]");
+    const light = pathsOf(html({ mode: "light" }));
+    expect(light).toHaveLength(1);
+    expect(fillOf(light[0])).toMatch(/^url\(#aroh-g-/);
+    const dark = pathsOf(html({ mode: "dark" }));
+    expect(dark).toHaveLength(1);
+    expect(fillOf(dark[0])).toBe("#ffffff");
+  });
+
+  it("in auto mode draws both, and the page's .light class swaps them", () => {
+    const [white, gradient] = pathsOf(html());
+    expect(fillOf(white)).toBe("#ffffff");
+    expect(classOf(white)).toBe("[.light_&]:hidden");
+    expect(fillOf(gradient)).toMatch(/^url\(#aroh-g-/);
+    expect(classOf(gradient)).toBe("hidden [.light_&]:inline");
+  });
+
+  it("gives each mark its own gradient id", () => {
+    const two = renderToStaticMarkup(createElement("div", null, createElement(ArohMark), createElement(ArohMark)));
+    const ids = [...two.matchAll(/<linearGradient id="([^"]+)"/g)].map((m) => m[1]);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
   });
 
   it("is decorative unless a label names it", () => {
@@ -74,9 +101,5 @@ describe("the fill follows the colour mode", () => {
     const named = html({ label: "Aroh" });
     expect(named).toContain('role="img"');
     expect(named).toContain('aria-label="Aroh"');
-  });
-
-  it("has no gradient", () => {
-    expect(html()).not.toMatch(/Gradient|url\(#/);
   });
 });
