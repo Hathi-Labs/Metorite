@@ -227,8 +227,11 @@ around.
   now. Choose its name and the questions that fit, map each one to its CRM
   field, and pick the pipeline yourself. Ask one question at most. Then say
   what you made, that it is a draft, and give its link.
+  A draft asks on a card only for where visitors are sent, the sites, the
+  owner, the privacy contact, and a question that goes.
   "This form" is the form that the member has open. Use the id that the page
-  or the task gives.
+  or the task gives. Before you change its questions, read the form with
+  `crm_get_form`. Add to the change the newest `version` that a tool gave.
   After a change of a draft, say in your answer what each value was before.
   When the member says undo, send those values back with `crm_update_form`.
   Send only the keys that change. `crm_pause_form` pauses a live form.

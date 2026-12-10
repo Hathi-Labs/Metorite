@@ -761,13 +761,22 @@ async def test_email_parity_a_pack_call_after_a_setup_hand_off_still_runs(
 CRM_TOOLS = tuple(sf.SKILL_FAMILIES["crm-records"]["tools"])
 
 
+@pytest.mark.parametrize(("words", "held"), [
+    ("log a call on the deal", ("crm-records",)),
+    ("log a call on the deal, then pause the web form", ("crm-records", "crm-forms")),
+    ("log a call on the deal, then reply to the mail", ("email", "crm-records")),
+    ("log a call on the deal, then add a task to the project", ("crm-records", "projects")),
+])
 async def test_crm_parity_the_write_is_recorded_and_the_pack_refusal_keeps_its_text(
-    store, agents, monkeypatch,
+    words: str, held: tuple[str, ...], store, agents, monkeypatch, email_owner,
 ) -> None:
-    """A run that holds both CRM packs (``crm-records`` and, since WF-6a, task
-    5905, ``crm-forms``) refuses the hand-off already. A write is recorded, and
-    the older refusal keeps its text. A read records nothing. Mutation: put the
-    OA-8i answer before the pack refusal in ``PackRun.refusal`` -> red."""
+    """A run that holds ``crm-records`` refuses the hand-off already, with mail
+    or Projects beside it too. WF-6a (task 5905) gave the CRM assistant a second
+    pack, ``crm-forms``, and for a time the hand-off opened while that pack was
+    out, also after ``log_activity`` wrote. A write is recorded, and the older
+    refusal keeps its text. A read records nothing. Mutations: put the OA-8i
+    answer before the pack refusal in ``PackRun.refusal``, or empty
+    ``CLOSES_WITH_ONE_PACK`` -> red."""
     _owner_stub(monkeypatch, CRM, (*CRM_TOOLS, *tp.PACKS["crm-forms"].tools))
     monkeypatch.setattr(ti, "_load_disabled_skill_families", lambda _name: frozenset())
 
@@ -777,17 +786,20 @@ async def test_crm_parity_the_write_is_recorded_and_the_pack_refusal_keeps_its_t
     monkeypatch.setattr("acb_skills.crm_tools.crm_mode", native)
     monkeypatch.setitem(ta.TOOL_ANNOTATIONS, "get_pipeline", dict(_READ_ONLY))
     monkeypatch.setitem(ta.TOOL_ANNOTATIONS, "log_activity", dict(_WRITE))
-    applied = await _apply_on(agents, "log a call on the deal, then pause the web form", "crm",
-                              frozenset({"crm-records", "crm-forms"}))
+    applied = await _apply_on(agents, words, "crm",
+                              frozenset({"crm-records", "crm-forms", *held}))
     assert applied is not None
-    assert applied.record.slugs == ("crm-records", "crm-forms"), "non-vacuity"
+    assert applied.record.slugs == held, "non-vacuity"
     with L._in_run(applied):
         await _tool(agents, "get_pipeline")()
         assert applied.record.wrote == {}
         await _tool(agents, "log_activity")(deal_id="d-1")
         refused = tp.delegation_refusal(CRM)
+        ran = L._fake_run_agent(monkeypatch)
+        out = await L.agent_tools.call_agent(CRM, "Log the call, then pause the web form.")
     assert applied.record.wrote == {CRM: "log_activity"}
-    assert refused == tp.PACKS["crm-records"].delegation_refusal
+    assert refused == out == tp.PACKS["crm-records"].delegation_refusal
+    assert ran == []
 
 
 # ── 6. The order of the answers ─────────────────────────────────────────────

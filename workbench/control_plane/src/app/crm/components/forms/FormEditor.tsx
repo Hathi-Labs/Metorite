@@ -62,6 +62,7 @@ import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "
 import { followRead, keepEdits, takeRead, type Held } from "../../lib/forms/followServer";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
+import { publishAsks, publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
 import type { FormTab } from "../../lib/urlState";
 import { Card } from "../SettingsCards";
@@ -76,7 +77,6 @@ import LookCard from "./LookCard";
 import { ThankYouMailSection } from "./ThankYouMailCard";
 import NewerVersionNotice from "./NewerVersionNotice";
 
-export const LIVE_WORDS = "Anyone with the link can send you a submission.";
 export const CLOSE_WORDS = "Closing is final. The form takes no more answers, and it cannot open again.";
 export const CLOSED_NOTE = "A closed form cannot open again.";
 export const SAVE_FIRST = "Save or discard your changes first.";
@@ -126,7 +126,8 @@ export default function FormEditor({
   onTab: (tab: FormTab) => void;
   /** `version` is null for a new form. */
   onSave: (input: FormIn, version: number | null) => Promise<Form>;
-  onStatus: (action: StatusAction) => Promise<Form>;
+  /** `version` is the one that the member saw, for a publish. */
+  onStatus: (action: StatusAction, version: number) => Promise<Form>;
   /** Read the form again, after a version conflict. */
   onReload: () => Promise<Form>;
   /** Replace the public token, and answer the form after it. */
@@ -150,7 +151,8 @@ export default function FormEditor({
   const [conflict, setConflict] = useState(false);
   const [mobilePreview, setMobilePreview] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [asking, setAsking] = useState<"publish" | "close" | null>(null);
+  // A publish holds the form that its question shows, so a newer save of the chat does not go live unseen (WF-6a).
+  const [asking, setAsking] = useState<"close" | { publish: Form } | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [saved, setSaved] = useState<Form | null>(form);
@@ -268,15 +270,21 @@ export default function FormEditor({
         }
       }
     } catch (e) {
-      setStatusError(formsErrorMessage(e, "The status did not change."));
+      if (codeOfError(e) === "version_conflict") setConflict(true);
+      else setStatusError(formsErrorMessage(e, "The status did not change."));
       pointToContact(e);
     } finally {
       setChanging(false);
     }
   }
 
-  const publish = () => (liveAcked() ? void act(() => onStatus("publish")) : setAsking("publish"));
+  function publish() {
+    if (!saved) return;
+    if (publishAsks(saved, liveAcked())) setAsking({ publish: saved });
+    else void act(() => onStatus("publish", saved.version));
+  }
 
+  const asked = asking !== null && asking !== "close" ? asking.publish : null;
   const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
   const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
@@ -650,7 +658,7 @@ export default function FormEditor({
             </Button>
           ) : null}
           {saved?.status === "live" ? (
-            <Button variant="secondary" size="sm" icon="CirclePause" disabled={dirty || changing} onClick={() => void act(() => onStatus("pause"))}>
+            <Button variant="secondary" size="sm" icon="CirclePause" disabled={dirty || changing} onClick={() => void act(() => onStatus("pause", saved.version))}>
               Pause
             </Button>
           ) : null}
@@ -760,15 +768,15 @@ export default function FormEditor({
         onCancel={() => setLeaving(false)}
       />
       <ConfirmDialog
-        open={asking === "publish"}
+        open={asked !== null}
         title="Go live?"
-        body={LIVE_WORDS}
+        body={asked ? publishWords(asked) : ""}
         confirmLabel="Go live"
         confirmVariant="primary"
         icon="Radio"
         onConfirm={() => {
           setAsking(null);
-          void act(() => onStatus("publish"), "publish");
+          if (asked) void act(() => onStatus("publish", asked.version), "publish");
         }}
         onCancel={() => setAsking(null)}
       />
@@ -780,7 +788,7 @@ export default function FormEditor({
         icon="CircleX"
         onConfirm={() => {
           setAsking(null);
-          void act(() => onStatus("close"));
+          void act(() => onStatus("close", saved?.version ?? 0));
         }}
         onCancel={() => setAsking(null)}
       />

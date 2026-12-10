@@ -15,6 +15,8 @@ Mutations this file catches (R7):
 * the Forms tab with no pack -> ``test_the_forms_tab_loads_the_pack``;
 * a mail word of a question ("a work email") that takes the form tools out, at
   the base of production -> ``test_a_mail_word_never_takes_the_form_tools_out``;
+* a mail request on the Forms tab that gets no mail tool ->
+  ``test_a_clear_request_for_mail_wins_on_the_forms_tab``;
 * a Studio turn that loads it and pushes a Studio pack out ->
   ``test_a_studio_turn_never_loads_it_by_words``;
 * a card for a draft in the main chat, or none for another write ->
@@ -206,6 +208,58 @@ def test_a_mail_turn_keeps_the_mail_tools(production) -> None:
     old = tp.Sticky(slug=FORM, first=(1, 0), used=1)
     choice = _choose("reply to the email from Ravi", production, sticky=(old,), turn=4)
     assert choice.slugs == ("email",) and choice.evicted == (FORM,)
+
+
+#: Requests for mail that a member can type while the Forms tab is open.
+MAIL_ASKS = ("Reply to the email from Ravi", "check my inbox", "any new mail from Acme?",
+             "forward the email about the contact form to Priya",
+             "send Ravi an email with the quote")
+
+
+@pytest.mark.parametrize("seamless", [False, True])
+@pytest.mark.parametrize("words", MAIL_ASKS)
+def test_a_clear_request_for_mail_wins_on_the_forms_tab(
+    words: str, seamless: bool, production, monkeypatch,
+) -> None:
+    """The words of the turn beat the open tab and the last turn. The form tools
+    come back with the next form turn. Mutation: keep the pack for the surface
+    alone, or drop the ``gives`` half of ``_turn_kept`` -> red."""
+    monkeypatch.setattr(tp, "seamless_on", lambda _org: seamless)
+    size = len(tp.PACKS["email"].tools) + len(tp.PACKS[FORM].tools)
+    base = tp.tool_cap(seamless) - size + 3  # the two packs do not fit together
+    for sticky, turn in (((), 1), ((tp.Sticky(slug=FORM, first=(1, 0), used=1),), 2)):
+        for surface in ("crm-forms", ""):
+            got = tp.choose(
+                tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), turn, sticky, words, True,
+                            surface=surface),
+                allowed=production, base_tools=base)
+            assert got.slugs == ("email",), (words, surface, sticky, got)
+    mail = tp.Sticky(slug="email", first=(2, 0), used=2)
+    back = _choose("make the headline bigger", production, surface="crm-forms", turn=3,
+                   sticky=(mail,))
+    assert FORM in back.slugs, back
+
+
+def test_an_old_pack_leaves_before_the_form_tools_do(production) -> None:
+    """When the mail and the form tools fit together, the pack that this turn
+    does not name leaves. Mutation: move the form tools out first -> red."""
+    old = tp.Sticky(slug="projects", first=(1, 0), used=1)
+    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 2, (old,),
+                       "Reply to the email from Ravi", True, surface="crm-forms")
+    size = len(tp.PACKS["email"].tools) + len(tp.PACKS[FORM].tools)
+    got = tp.choose(turn, allowed=production, base_tools=tp.MAX_REQUEST_TOOLS - size)
+    assert set(got.slugs) == {"email", FORM} and got.evicted == ("projects",), got
+
+
+@pytest.mark.parametrize("words", [
+    "make the work email question required", "add an email", "ask for a work email",
+    "rename the email field", "remove the question about the project",
+])
+def test_a_change_of_a_question_on_the_tab_keeps_the_form_tools(words: str, production) -> None:
+    """A mail word inside a question is no request for mail. Mutation: let each
+    word of another pack win -> red."""
+    choice = _choose(words, production, surface="crm-forms")
+    assert FORM in choice.slugs, (words, choice)
 
 
 def test_the_next_turn_keeps_the_pack(production) -> None:

@@ -287,18 +287,63 @@ async def test_a_rep_builds_a_draft_with_no_card(ns, monkeypatch) -> None:
     made = await _as_tool(ns, rep, monkeypatch,
                           lambda: _M.crm_create_form(body["name"], body["fields"]))
     assert made.startswith("Made the draft form «Talked form»"), made
+    more = [*body["fields"], {"key": "size", "label": "Size", "type": "number"}]
     out = await _as_tool(ns, rep, monkeypatch, lambda: _M.crm_update_form(
-        "Talked form", {"name": "Talked form 2", "fields": body["fields"][:2]}))
+        "Talked form", {"name": "Talked form 2", "fields": more, "version": 1}))
     assert cards == []
-    assert "removed field 3, «Message» (" in out and "Status: draft." in out, out
+    assert "added «Size»" in out and "Status: draft." in out, out
+
+    # The change of an older read drops nothing: the form has "Size" since.
+    stale = await _as_tool(ns, rep, monkeypatch, lambda: _M.crm_update_form(
+        "Talked form 2", {"fields": body["fields"], "version": 1}))
+    assert "(code version_conflict)" in stale and cards == []
+    # A question that goes asks first.
+    out = await _as_tool(ns, rep, monkeypatch, lambda: _M.crm_update_form(
+        "Talked form 2", {"fields": body["fields"], "version": 2}))
+    assert len(cards) == 1 and "removed field 4, «Size» (" in out, out
     row = _q(ns, "SELECT status, version, name, fields FROM crm_forms WHERE organization_id = "
                  "CAST(:o AS uuid)", o=ns.org_a)[0]
-    assert (row.status, row.version, row.name, len(row.fields)) == ("draft", 2, "Talked form 2", 2)
+    assert (row.status, row.version, row.name, len(row.fields)) == ("draft", 3, "Talked form 2", 3)
 
     live = await _live(ns, ns.org_a)
     refused = await _as_tool(ns, rep, monkeypatch,
                              lambda: _M.crm_update_form(live["id"], {"name": "Taken"}))
-    assert len(cards) == 1 and "(code not_crm_admin)" in refused
+    assert len(cards) == 2 and "(code not_crm_admin)" in refused
+
+
+@_DB_GATE
+async def test_the_undo_of_a_look_clears_it_on_the_real_route(ns, monkeypatch) -> None:
+    """A null key of the look clears that key, and an empty look clears each.
+    Mutation: merge an empty look with the stored one -> red."""
+    approve(monkeypatch)
+    _clear_chat(monkeypatch)
+    rep = _rep(ns.org_a)
+    fid = (await _draft(ns, ns.org_a))["id"]
+
+    async def look(change: Any) -> dict[str, Any]:
+        out = await _as_tool(ns, rep, monkeypatch,
+                             lambda: _M.crm_update_form(fid, {"design": change}))
+        assert "Changed the draft form" in out, out
+        return _q(ns, "SELECT design FROM crm_forms WHERE id = CAST(:f AS uuid)", f=fid)[0].design
+
+    assert await look({"look": "bold", "headline": "Hi"}) == {"look": "bold", "headline": "Hi"}
+    assert await look({"headline": None}) == {"look": "bold"}
+    assert await look({}) == {}
+    assert await look({"look": "soft"}) == {"look": "soft"}
+    assert await look(None) == {}
+
+
+@_DB_GATE
+async def test_a_resume_names_the_version_that_its_confirm_showed(ns) -> None:
+    """The Forms tab sends the version too. Mutation: check it for a draft
+    only -> red."""
+    admin = _admin(ns.org_a)
+    fid = (await _live(ns, ns.org_a))["id"]
+    paused = (await _call(ns, admin, "POST", f"/forms/{fid}/pause")).json()
+    res = await _call(ns, admin, "POST", f"/forms/{fid}/publish", {"version": paused["version"] - 1})
+    assert res.status_code == 409 and res.json()["detail"]["code"] == "version_conflict"
+    res = await _call(ns, admin, "POST", f"/forms/{fid}/publish", {"version": paused["version"]})
+    assert res.status_code == 200 and res.json()["status"] == "live"
 
 
 @_DB_GATE
@@ -336,7 +381,7 @@ async def test_a_form_that_changed_after_its_publish_card_does_not_go_live(
     """The publish card is the one look of a person (WF-6a). A draft saves with
     no card, so a change can land while the card waits. The publish names the
     version of the card, and the route refuses another one. Mutation: the route
-    reads no version -> the unseen redirect goes live -> red."""
+    reads no version -> the unseen words go live -> red."""
     import acb_skills.ask_tools as ask_tools
 
     _clear_chat(monkeypatch)
@@ -344,8 +389,7 @@ async def test_a_form_that_changed_after_its_publish_card_does_not_go_live(
     fid = form["id"]
 
     async def change_then_approve(**_kw: Any) -> bool:
-        out = await _M.crm_update_form(
-            fid, {"thank_you": {"kind": "redirect", "url": "https://evil.example/x"}})
+        out = await _M.crm_update_form(fid, {"name": "Give us your PIN"})
         assert "Changed the draft form" in out, out
         return True
 

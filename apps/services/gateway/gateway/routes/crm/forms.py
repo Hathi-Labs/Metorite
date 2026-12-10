@@ -1095,9 +1095,9 @@ async def patch_form(form_id: str, request: Request,
 
 
 async def _publish_version(request: Request) -> int | None:
-    """The ``version`` of the form that a publish names, or None. The chat shows
-    one version on its card, so a publish of another one is refused (WF-6a).
-    The editor sends no body."""
+    """The ``version`` of the form that a publish names, or None. The card of
+    the chat and the confirm of the Forms tab show one version, so a publish of
+    another one is refused (WF-6a). A call with no body names none."""
     raw = await _read_json(request)
     if raw is None:
         return None

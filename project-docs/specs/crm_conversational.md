@@ -2,7 +2,7 @@
 
 **Status: ACTIVE, 2026-11-02. CRM-M1 PR 1 is merged (2026-11-04, migration 341). CRM-M2a is built (2026-11-08, in review): the CRM route manifest and its ratchet. CRM-M2b is built (2026-11-07, in review): the chat edits a record field, completes a task and sets a due date. CRM-M3a is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-07, no migration). CRM-M4a is built and ships dark behind the same flag (2026-11-08, migration 386). Task 1570 is built (2026-11-21, in review, no migration, no flag). A member purge deletes the member's private CRM saved views, and a shared view stays (D175.5). CRM-M2e is partly built (2026-11-25, task 3951, in review, no migration, no flag): the chat adds and changes a stage, a lead status and a lost reason, and resets the Zoho order. Task 3994 builds the rest of CRM-M2e (2026-11-27, in review, no migration, no flag). The chat deletes a stage, a lead status and a lost reason, and sets the stage order. Each shows one card first. The owner allowed a DELETE and a PUT on a fixed list of paths only (answer 47891971, 2026-11-26). These three routes log no Change history row. Task 3952 is built (2026-11-29, in review, no migration, no flag). In a CRM in Native mode, the chat adds, changes and retires a field. It adds, renames and deletes a section, and sets the order of a form. It reads the lead conversion map and changes one cell of it. Each write shows one card first. These routes log no Change history row. Task 3956 (P-3f) is built (2026-11-30, in review, no migration, no flag). The chat reads, adds, changes and removes a business rule. It reads, saves, changes and deletes a saved view, and reads the weekly digests. Each write shows one card first, and a held chat drops the four writes. A rule comes only from the member's own words (the CRM-Q33 guard). Task 3957 (P-3g) is built (2026-11-30, in review, no migration, no flag). The chat deletes a record, reads and changes a record of a custom module, and adds and removes a contact of a deal. Each write shows one card first, and a held chat drops the four writes. The delete card names the activities and links that go. It says that a Zoho twin stays in Zoho, because no engine sends a delete to Zoho now. These routes log no Change history row. Task 3958 (P-3h) is built (2026-12-01, in review, no migration, no flag). The chat reads the Zoho connection, the sync status and the sync health. It starts a sync and holds one module of the sync, each on one card. A held chat drops both writes. By the owner answer e060acd8, the org-admin tool `disconnect_integration` disconnects Zoho, and the Zoho stage import is class X. Task 3959 (P-3i) is built (2026-12-01, in review, no migration, no flag). The chat reads the cutover preview, the cutover status, the settings and the record counts. It renames one record type of a Native CRM on one card, and a held chat drops the rename. The cutover start, the switch, the reset and the settings change are class X: an admin does them in CRM settings, and the CRM chat debt is 0. Task 3954 (P-3) is built (2026-11-25, in review, no migration, no flag): the chat reads, previews, uses, dismisses and undoes a field map suggestion, and reads and starts the AI analysis. That pays the suggestion rows of CRM-M2i, the re-run of CRM-M2k and the analysis read of CRM-M2l. CRM-M3b is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-09, migration 513, task 2041, repair round 3 in review). Task 3971 is built (2026-11-29, in review, no migration, no flag): those four writes log a Change history row.**
 
-**Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
+**Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card, except for five things that can steer the public. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
 
 **Tasks 5012, 5015 (text half) and 5892 (CRM-M10-UX-2, UX-5 text half, WF-1b) are built (2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** The editor has a Results tab, and a Share tab (the old Embed tab). Share gives install steps for eight site builders and a "Send a test" dialog. The editor also has a lead pipeline picker. `GET /crm/forms/{id}/submissions?detail=1` adds the answers, the page and the counts. See "UX-2, UX-5 text half and WF-1b build notes" under CRM-M10.
 
@@ -1249,8 +1249,8 @@ The owner said yes to the S10b proposal (answer a235d46f on task 4943). Point 3 
 
 | Tool | Route | Ladder (D164) |
 |---|---|---|
-| `crm_create_form` | `POST /crm/forms` | card. Since WF-6a, none for a draft |
-| `crm_update_form` | `PATCH /crm/forms/{id}` | card. Since WF-6a, none for a draft |
+| `crm_create_form` | `POST /crm/forms` | card. Since WF-6a, none for a draft, but for the owner rule of its build notes |
+| `crm_update_form` | `PATCH /crm/forms/{id}` | card. Since WF-6a, none for a draft, but for the same rule |
 | `crm_pause_form` | `POST /crm/forms/{id}/pause` | card |
 | `crm_publish_form` | `POST /crm/forms/{id}/publish` | always asks |
 | `crm_close_form` | `POST /crm/forms/{id}/close` | always asks |
@@ -1312,9 +1312,26 @@ ensure that we can do all of this creation from the chat as well, where we can
 use the chat interface to build whatever we want, similar to how we do the AI studio
 ```
 
-Before this slice, each change of a draft showed a card. Tier: HIGH, because it changes the write gate of chat tools. No migration and no route change.
+Before this slice, each change of a draft showed a card. Tier: HIGH, because it changes the write gate of chat tools. No migration. One route change: a publish may name a `version`.
 
 **A draft is free.** `crm_create_form`, and `crm_update_form` of a form with the status `draft`, write at once. The precedent is `studio_save`, which saves the draft of an app with no card. A draft takes no public post, so the change reaches no outside person. The publish is the gate, and it keeps its card. The manifest class of each route stays B.
+
+**The owner rule.** Review round 3 set it on 2026-12-10:
+
+```text
+a draft never asks, except for where visitors are sent, who may show the form, who
+answers privacy mail, who owns the leads, and the removal of a question
+```
+
+A page or a form answer that the chat read marks no chat, so it can steer a free write. A member then publishes what it planted. So these five ask on a short card, which names only what needs a yes and the keys that save:
+
+- A redirect, the sites, the privacy contact or the owner rule, with a value that differs from the stored one.
+- On a new form: a redirect, any site, and a privacy contact or an owner that is not the member.
+- Each question that the change removes. An addition or an edit of a question is free.
+
+A thank-you message, the words, the look, the pipeline, the tags and the cap stay free. One more case asks: a change with no undo (see "Undo").
+
+**The version of the read.** When the chat gives the `version` that it read, and the form has another one, the tool answers `version_conflict` and writes nothing. So a stale list of fields drops no question.
 
 **The gate.** `_draft_form_acts_at_once` in `apps/agents/agent-crm/agents.py` is the one gate, and only these two tools call it. It reads two functions of `acb_skills/egress.py`, and a fault shows the card:
 
@@ -1328,19 +1345,27 @@ A held chat does not change. The tools say no `card_write`, so the run assembly 
 - **On.** It follows `crm-records` (`tool_packs.FOLLOWS`), so the production list needs no new line. A dark second pack would do harm: the loader reaches an owner only when each of its packs is allowed. Then each CRM turn would get the hand-off back.
 - **Loads by words.** "Make a form", "web form", "landing page form", "lead capture", "embed a form", "add a question to the form" and their like. A bare "form" loads nothing. The pack stays for the next turns, as each used pack does.
 - **Loads by the page.** The Forms tab sends the surface `crm-forms`, and that turn loads this pack. Each other tab of the CRM sends `crm`, as before.
-- **Stays in its turn.** Most forms ask for an email, and that word loads the mail pack. On production the base holds 71 tools, so the two packs pass the cap of 110. `tool_packs.TURN_KEEPS` then moves the mail pack out, not this one. It acts when the page or "make a form" names the pack, or when the last turn used it.
+- **Stays in its turn.** Most forms ask for an email, and that word loads the mail pack. On production the base holds 71 tools, so the two packs pass the cap of 110. `tool_packs.TURN_KEEPS` then moves the mail pack out, not this one. It acts when "make a form" names the pack. The page, or a use in the last turn, does the same.
+- **The words of the turn win.** "Reply to the email from Ravi" on the Forms tab names the mail pack, and it changes no part of a form. Then this pack leaves first, and the next form turn loads it again. "Make the work email question required" keeps it.
+- **One CRM pack closes the hand-off.** The CRM assistant holds the tools of both packs, so a hand-off could log the same call again. While the run holds `crm-records` or `crm-forms`, it refuses a hand-off to `crm-assistant` (`tool_packs.CLOSES_WITH_ONE_PACK`). A load is the way to the other pack.
 - **Not in the Studio.** There, a form is a form of an app. `Pack.quiet_on` stops the words on that surface.
 - **The gate holds.** A pack call runs in the chat of the member, so `write_must_show_card` reads that chat. `egress.py` does not change.
 
 **OWNER-GATE.** `TOOL_PACKS` is owner-only (`work_plan.md` §6 D4). The `FOLLOWS` entry gives the same effect with no flag, so the owner approves the merge.
 
-**The publish card.** It is the one look of a person at a form before visitors see it. It shows each question with its type and the CRM field that it fills. It shows what an answer becomes, with the names of the pipeline and the stage. It shows the owner, the thank-you with the full redirect address, the sites, the privacy contact, the daily cap, the marketing box and the thank-you mail. Each other key with a value shows too, so a new key is never hidden. A resume shows the same card. A form that does not fit on one card is not published from the chat.
+**The publish card.** It is the one look of a person at a form before visitors see it. The redirect comes first, with its host alone on a line and then the full address. Then come the sites, the owner and the privacy contact. No size cuts these four. Then come what an answer becomes, with the names of the pipeline and the stage, the daily cap, the marketing box and the thank-you mail. Each other key with a value shows too, so a new key is never hidden. A resume shows the same card.
+
+Each question is one short line: its label, its type, and whether it is required. The first three choices show, with a count of the rest. The CRM field shows only for a custom field. One line names the questions that fill no CRM field. The hint of a question shows while the card has room. So a form of 50 questions fits. When words are cut or left out, the card says so. A form that still does not fit is not published from the chat.
+
+**What a card can hide.** Each value on a form card is one line. A character that a person cannot see, such as U+202E, shows as its escape (`card_body.unseen_escaped`).
 
 **The version of the card.** A draft saves with no card, so a change can land while the publish card waits. The tool sends the version that the card showed. The route refuses another version under its row lock.
 
+**The confirm of the Forms tab.** A publish and a resume from the list or the editor do the same (`lib/forms/publishWords.ts`). The confirm names the host and the address of a redirect, the owner, and the privacy contact. The publish sends the version that the confirm showed. A 409 in the editor offers the reload of a save conflict. In the list it asks again, with what the form holds now. The one-click publish still asks when the form has a redirect.
+
 **The race.** The tool reads the status and the version in one call, and the PATCH sends that version. A publish adds one to the version. So the route refuses a form that went live in between with 409 `version_conflict`. The tool does not try again.
 
-**Undo.** The answer of a free change gives each value before and after. A field that goes shows whole, with its place. "Undo" is one more `crm_update_form` with the values before. A change whose line is over 4,000 characters claims no Undo. No table and no route hold the old values.
+**Undo.** The answer of a free change gives each value before and after. A field that goes shows whole, with its place. "Undo" is one more `crm_update_form` with the values before. The look shows key by key, and `null` is a key that was not set. A null key of `design` clears that key, and an empty `design` clears the whole look. A change whose line is over 4,000 characters has no Undo, so it asks first. No table and no route hold the old values.
 
 **The open editor follows the chat.** A reload of the Forms tab reads the open form again. `lib/forms/followServer.ts` decides what the editor does, by the version:
 
@@ -1352,14 +1377,14 @@ A held chat does not change. The tools say no `card_write`, so the run assembly 
 
 **"This form".** The Forms tab publishes the name, the id and the status of the open form through `useAssistantFacts`. The id is a hint. `_form_pick` checks it, and the route reads it with the rights of the member.
 
-**Hostile text.** A CRM read marks no chat, and `crm_form_submissions` gives text of a visitor. So a visitor can try to steer a draft. Three things stop it. The free tools take the closed list of form keys only, so a status or a token is refused. No path makes a form live with no card. The publish card shows what the draft holds.
+**Hostile text.** A CRM read marks no chat, and `crm_form_submissions` gives text of a visitor. So a visitor can try to steer a draft. Four things stop it. The free tools take the closed list of form keys only, so a status or a token is refused. The five things of the owner rule ask. No path makes a form live with no card. The publish card, and the confirm of the Forms tab, show what the draft holds.
 
 **Open points.**
 
 1. **No switch of its own.** The change is live where `CRM_FORMS_ORGS` is on.
 2. **With the packs off, or in a delegated run, a draft keeps its card.**
 
-**Fences.** Sections 9 to 12 of `tests/unit/test_crm_form_write_tools.py`, `tests/unit/test_crm_forms_pack.py`, the WF-6a cases in `tests/unit/test_crm_form_tools_r8.py` (R8), and `src/app/crm/lib/forms/followServer.test.ts`. A browser walk on the local stack passed on 2026-12-10. It covered the open editor, the two choices, the open of a new form and the page facts.
+**Fences.** Sections 9 to 14 of `tests/unit/test_crm_form_write_tools.py`, `tests/unit/test_crm_forms_pack.py`, the WF-6a cases in `tests/unit/test_crm_form_tools_r8.py` (R8), and `followServer.test.ts` and `publishWords.test.ts` of `src/app/crm/lib/forms`. The hand-off: `test_tool_packs_choice.py::test_one_crm_pack_closes_the_hand_off_whatever_else_is_held`, and the CRM case of `test_pack_no_double_write.py`. A browser walk on the local stack passed on 2026-12-10. It covered the open editor, the two choices, the open of a new form and the page facts.
 
 **A real model.** On 2026-12-10, `gemini-4-hydrogen` ran the chat of Mira on the local stack, with the pack list of production. On the Forms tab and on `/chat`, "Make a quote form with name, work email and what do you need to print" made the draft with no card. "Add an optional phone question" then changed it with no card. On the Forms tab, the new form opened in the editor, and "publish it" showed the card. A Reject kept the draft. The 18 model calls cost about USD 0.34.
 

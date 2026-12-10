@@ -48,13 +48,14 @@ agent-whatsapp-assistant.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 import httpx
@@ -65,9 +66,11 @@ from acb_common.card_body import (
     CUT_MARK,
     CardWontFit,
     card_body,
+    cut_line,
     cut_refusal,
     is_cut,
     one_line,
+    unseen_escaped,
 )
 from acb_common.paging import bounds, page_line, paged
 from acb_common.settings import internal_auth_headers
@@ -9375,7 +9378,8 @@ async def crm_form_embed(form: str) -> str:
 # card. Only ``crm_create_form`` and ``crm_update_form`` ask
 # :func:`_draft_form_acts_at_once`, the one gate. A draft takes no public post,
 # so no outside person is reached, and a publish keeps its card. Each doubt
-# shows the card.
+# shows the card. Outside text can steer a free write, so five things ask:
+# :func:`_form_create_asks` and :func:`_form_draft_asks`.
 #
 # ⚠️ The route is the one gate. No tool checks a role, a field, a target or an
 # origin itself. A tool relays each refusal of the route in words, with its
@@ -9582,14 +9586,15 @@ def _form_key_card(key: str, value: Any) -> str:
     """The value of one key of a form on a card, whole."""
     if key == "fields" and isinstance(value, list):
         return "; ".join(_form_field_card(f) for f in value) or "none"
-    if key == "owner_rule" and isinstance(value, dict):
-        return _owner_words(value)
+    if key == "owner_rule" and (value is None or isinstance(value, dict)):
+        return _owner_words(value) if value else "you"
     if key == "thank_you" and isinstance(value, dict):
         return _thank_words(value)
     if key == "design":
         return _look_words(value)
-    if key in ("allowed_origins", "source_tags") and isinstance(value, list):
-        return ", ".join(data(v) for v in value) or "none"
+    if key in ("allowed_origins", "source_tags") and (value is None or isinstance(value, list)):
+        none = "any site" if key == "allowed_origins" else "none"
+        return ", ".join(data(v) for v in value or []) or none
     return _form_value(value)
 
 
@@ -9633,9 +9638,46 @@ async def _form_card(title: str, detail: str, card: dict[str, Any]) -> dict[str,
     """The keywords of ``request_confirmation`` for one form card. A tool
     passes no ``non_interactive_default``, so a run with no card writes
     nothing. Each caller passes ``close_on_steer=True`` as a literal keyword,
-    so the steer fence of task 2494 reads it."""
-    return {"title": title, "detail": detail,
-            "context": await _held_fields_block(card, note=_FORM_CARD_NOTE)}
+    so the steer fence of task 2494 reads it.
+
+    WF-6a: each value is one line, and a character that a person cannot see,
+    such as a bidi override or a zero-width space, shows as its escape. So a
+    label or an address cannot draw as another one."""
+    shown = {key: _form_seen(value) for key, value in card.items()}
+    return {"title": _form_seen(title), "detail": _form_seen(detail),
+            "context": await _held_fields_block(shown, note=_FORM_CARD_NOTE)}
+
+
+def _form_seen(value: Any) -> str:
+    """*value* as one line of a card, with each unseen character escaped."""
+    return unseen_escaped(one_line(value))
+
+
+def _form_cut(value: Any, room: int) -> str:
+    """*value* as :func:`_form_seen`, in at most *room* characters. A cut shows
+    as "…" (``card_body.cut_line``)."""
+    line = _form_seen(value)
+    return line if len(line) <= room else cut_line(line, room)
+
+
+def _form_sends_visitors(thank: Any) -> bool:
+    """True when a form sends its visitors to another page. Only no value and
+    a plain message do not, so a shape that nobody knows asks the member."""
+    return bool(thank) and not (isinstance(thank, dict) and thank.get("kind") == "message")
+
+
+def _form_redirect_card(thank: Any) -> dict[str, Any]:
+    """The two card lines of a page that visitors go to: its host alone, then
+    the whole address. Empty for a message."""
+    if not _form_sends_visitors(thank):
+        return {}
+    url = str(thank.get("url") or "") if isinstance(thank, dict) else str(thank)
+    try:
+        host = urlsplit(url.strip()).hostname or ""
+    except ValueError:
+        host = ""
+    return {"field Visitors go to": data(host) if host else "a page that the chat cannot read",
+            "field Full address": data(url)}
 
 
 async def _draft_form_acts_at_once() -> bool:
@@ -9663,6 +9705,56 @@ _FORM_DRAFT_NOTE = "It is a draft, so it takes no answer until a CRM admin publi
 _FORM_BEFORE_MAX = 4000
 
 
+def _form_removed(before: Any, after: Any) -> list[tuple[int, dict[str, Any]]]:
+    """Each question that a new list of fields leaves out, with its place."""
+    kept = {str(f.get("key")) for f in _rows_of(after)}
+    return [(n, f) for n, f in enumerate(_rows_of(before), start=1)
+            if str(f.get("key")) not in kept]
+
+
+def _form_create_asks(body: dict[str, Any]) -> dict[str, Any]:
+    """The card lines of a new draft that needs a yes (WF-6a), else {}: where
+    visitors are sent, who may show the form, who owns the leads and who
+    answers privacy mail. The member's own address needs none. A page that the
+    chat read can steer these, and a form that goes live then acts on them."""
+    me = _current_user_email().strip().casefold()
+
+    def mine(email: Any) -> bool:
+        return bool(me) and str(email or "").strip().casefold() == me
+
+    card = _form_redirect_card(body.get("thank_you"))
+    rule = body.get("owner_rule")
+    if rule and not (isinstance(rule, dict) and rule.get("kind") == "member"
+                     and mine(rule.get("email"))):
+        card[_form_card_key("owner_rule")] = _form_key_card("owner_rule", rule)
+    if body.get("allowed_origins"):
+        card[_form_card_key("allowed_origins")] = _form_key_card(
+            "allowed_origins", body["allowed_origins"])
+    contact = body.get("privacy_contact")
+    if contact and not mine(contact):
+        card[_form_card_key("privacy_contact")] = data(contact)
+    return card
+
+
+def _form_draft_asks(row: dict[str, Any], sent: dict[str, Any], before: str) -> dict[str, Any]:
+    """The card lines of a change of a draft that needs a yes (WF-6a), else {}.
+
+    The keys of :func:`_form_create_asks`, with a value that differs from the
+    stored one, and each question that the change removes. A change whose values
+    *before* are too long for the answer has no undo, so it asks too."""
+    card = _form_redirect_card(sent.get("thank_you"))
+    for key in ("allowed_origins", "owner_rule", "privacy_contact"):
+        if key in sent:
+            card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
+                                         f"{_form_key_card(key, sent[key])}")
+    if "fields" in sent:
+        for n, field in _form_removed(row.get("fields"), sent["fields"]):
+            card[f"field Removes question {n}"] = _form_question(field, 60, 20)
+    if not before:
+        card["field Undo"] = "The values before are too long to show, so the chat cannot undo this."
+    return card
+
+
 def _form_field_changes(before: Any, after: list[Any]) -> list[str]:
     """What changed in the list of fields, by key. A field that goes shows
     whole with its place, so the chat can put it back."""
@@ -9680,22 +9772,55 @@ def _form_field_changes(before: Any, after: list[Any]) -> list[str]:
     return out or ["the fields"]
 
 
+def _form_look_changes(before: Any, after: dict[str, Any]) -> list[str]:
+    """What changed in the look, by key. A key that was not set is ``null``
+    before the arrow, and a null key of ``design`` clears it."""
+    old = before if isinstance(before, dict) else {}
+
+    def said(look: dict[str, Any], key: str) -> str:
+        return _form_value(look[key]) if look.get(key) is not None else "null"
+
+    return [f"design {key if key in _FORM_LOOK_WORDS else data(key)}: {said(old, key)} "
+            f"→ {said(after, key)}"
+            for key in dict.fromkeys([*old, *after]) if old.get(key) != after.get(key)]
+
+
 def _form_draft_change(row: dict[str, Any], sent: dict[str, Any]) -> str:
-    """What a change of a draft did, in one line: each value before and after.
-    It is the Undo of WF-6a: the chat sends a value before the arrow back."""
+    """What a change of a draft does, in one line: each value before and after.
+    It is the Undo of WF-6a: the chat sends a value before the arrow back. It
+    is "" when the line is too long to show, so the change has no undo."""
     bits: list[str] = []
     for key, value in sent.items():
         if key == "fields" and isinstance(value, list):
             bits += _form_field_changes(row.get("fields"), value)
+        elif key == "design" and isinstance(value, dict):
+            bits += _form_look_changes(row.get("design"), value)
         else:
             bits.append(f"{_FORM_KEY_WORDS[key].lower()}: {_form_key_card(key, row.get(key))} "
                         f"→ {_form_key_card(key, value)}")
     line = "; ".join(bits)
     if len(line) > _FORM_BEFORE_MAX:
-        return (", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
-                + ". The values before are too long to show, so the chat cannot undo this change.")
+        return ""
+    null = " Send null for a design key that was null." if "design" in sent else ""
     return (f"{line}. To undo it, send the values before the change back with "
-            "crm_update_form.")
+            f"crm_update_form.{null}")
+
+
+def _form_sent(row: dict[str, Any], given: dict[str, Any]) -> dict[str, Any]:
+    """The keys of *given* that change the form *row*. The route replaces the
+    whole look, so "make it bold" keeps the headline that the form has. A null
+    key of ``design`` clears that key, and an empty ``design`` clears each."""
+    out = dict(given)
+    stored = dict(row)
+    if "design" in out:
+        stored["design"] = row["design"] if isinstance(row.get("design"), dict) else {}
+        look = out["design"]
+        if not look:
+            out["design"] = {}
+        elif isinstance(look, dict):
+            out["design"] = {k: v for k, v in {**stored["design"], **look}.items()
+                             if v is not None}
+    return {k: v for k, v in out.items() if k not in stored or stored[k] != v}
 
 
 async def _show_form_in_page(record: str) -> None:
@@ -9720,32 +9845,48 @@ async def _form_status_card(row: dict[str, Any], form: str, act: str,
         {"name": data(title), "status": str(row.get("status") or ""), "what changes": effect})
 
 
-#: The keys that the card of a publish shows also when they are empty (WF-6a).
-_FORM_LIVE_KEYS = ("owner_rule", "thank_you", "allowed_origins", "privacy_contact",
-                   "daily_cap", "show_marketing_box")
+#: The keys that the card of a publish shows first and never cuts (WF-6a).
+_FORM_LIVE_FIRST = ("allowed_origins", "owner_rule", "privacy_contact")
+
+#: The keys that the card of a publish shows also when they are empty.
+_FORM_LIVE_KEYS = ("daily_cap", "show_marketing_box")
 
 #: The keys that the card of a publish shows in words of their own.
 _FORM_LIVE_OWN_WORDS = frozenset({"name", "fields", "target", "lead_pipeline_id",
-                                  "deal_pipeline_id", "deal_stage_id"})
+                                  "deal_pipeline_id", "deal_stage_id", "thank_you",
+                                  *_FORM_LIVE_FIRST})
+
+#: The sizes that the card of a publish tries, the widest first: the characters
+#: of a label, of a choice, of a longer value and of a hint. A choice of 0 shows
+#: the count, and a hint of 0 shows nothing.
+_FORM_LIVE_ROOMS = ((122, 60, 600, 122), (122, 24, 400, 0), (60, 24, 200, 0), (36, 12, 120, 0),
+                    (24, 0, 80, 0), (14, 0, 60, 0))
+
+#: How many choices of a question the card of a publish shows.
+_FORM_LIVE_CHOICES = 3
 
 
-def _form_question(field: dict[str, Any]) -> str:
-    """One question on the card of a publish: the words that a visitor reads,
-    its type and where its answer goes. Each value is fenced."""
+def _form_question(field: dict[str, Any], label: int, choice: int, hint: int = 0) -> str:
+    """One question on a card, in one short line: the words that a visitor
+    reads, its type, whether it is required and its first choices. Each value is
+    fenced. *label*, *choice* and *hint* are the most characters of each."""
     kind = str(field.get("type") or "")
-    bits = [kind if kind.isalpha() else f"type {data(kind)}",
+    bits = [kind if kind.isalpha() else f"type {_form_cut(data(kind), 24)}",
             "required" if field.get("required") is True else "optional"]
-    if field.get("placeholder"):
-        bits.append(f"hint {data(field.get('placeholder'))}")
+    if hint and field.get("placeholder"):
+        bits.append(f"hint {_form_cut(data(field.get('placeholder')), hint)}")
     options = field.get("options")
     if isinstance(options, list) and options:
-        bits.append("choices " + ", ".join(data(o) for o in options))
+        first = [o for n, o in enumerate(options) if choice and n < _FORM_LIVE_CHOICES]
+        rest = len(options) - len(first)
+        shown = ", ".join(_form_cut(data(o), choice) for o in first)
+        more = (f" and {rest} more" if first else f"{rest}") if rest else ""
+        bits.append(f"choices {shown}{more}" if first else f"{more} choices")
     maps = field.get("maps_to")
-    if isinstance(maps, dict):
-        bits.append(f"saves to {data(maps.get('target_id'))} field {data(maps.get('field_key'))}")
-    else:
-        bits.append("saves to no CRM field")
-    return f"{data(field.get('label'))}: {', '.join(bits)}"
+    key = str(maps.get("field_key") or "") if isinstance(maps, dict) else ""
+    if "custom." in key:
+        bits.append(f"saves to {_form_cut(data(key), 48)}")
+    return f"{_form_cut(data(field.get('label')), label)}: {', '.join(bits)}"
 
 
 async def _form_answer_becomes(row: dict[str, Any]) -> str:
@@ -9770,32 +9911,59 @@ async def _form_answer_becomes(row: dict[str, Any]) -> str:
     return out
 
 
+async def _form_live_rest(row: dict[str, Any], title: str) -> dict[str, Any]:
+    """The lines of the card of a publish after the first ones: each key of
+    :data:`_FORM_KEY_WORDS` that holds a value."""
+    rest: dict[str, Any] = {
+        "name": data(title), "status": str(row.get("status") or ""),
+        "what changes": "The public link takes posts from now on.",
+        "field Each answer becomes": await _form_answer_becomes(row)}
+    if not _form_sends_visitors(row.get("thank_you")):
+        rest[_form_card_key("thank_you")] = _thank_words(row.get("thank_you"))
+    for key in (*_FORM_LIVE_KEYS, *_FORM_KEY_WORDS):
+        value = row.get(key)
+        if key not in _FORM_LIVE_OWN_WORDS and (
+                key in _FORM_LIVE_KEYS or value not in (None, "", [], {})):
+            rest[_form_card_key(key)] = _form_key_card(key, value)
+    mail = row.get("confirmation_mail")
+    if isinstance(mail, dict) and mail.get("enabled"):
+        rest["field Thank-you mail"] = f"on, with the subject {data(mail.get('subject'))}"
+    return rest
+
+
 async def _form_live_card(row: dict[str, Any], form: str) -> dict[str, Any]:
     """The card of a publish or a resume: everything that goes live (WF-6a).
 
     A draft saves with no card, so this card is the one look of a person at
-    the form before visitors see it. A redirect, a site and each question show
-    whole, and each key of :data:`_FORM_KEY_WORDS` that holds a value shows. It
-    raises ``CardWontFit`` for a form that no card can hold."""
+    the form before visitors see it. Where visitors are sent, the sites, the
+    owner and the privacy contact come first, and no size cuts them. Then each
+    question is one short line, so a form of 50 questions fits. It raises
+    ``CardWontFit`` for a form that no card can hold."""
     title = str(row.get("name") or form)
-    card: dict[str, Any] = {
-        "name": data(title), "status": str(row.get("status") or ""),
-        "what changes": "The public link takes posts from now on.",
-        "field Each answer becomes": await _form_answer_becomes(row)}
-    keys = [*_FORM_LIVE_KEYS, *(k for k in _FORM_KEY_WORDS if k not in _FORM_LIVE_KEYS)]
-    for key in keys:
-        value = row.get(key)
-        if key in _FORM_LIVE_OWN_WORDS or (
-                key not in _FORM_LIVE_KEYS and value in (None, "", [], {})):
-            continue
-        card[_form_card_key(key)] = ("any site" if key == "allowed_origins" and not value
-                                     else _form_key_card(key, value))
-    mail = row.get("confirmation_mail")
-    if isinstance(mail, dict) and mail.get("enabled"):
-        card["field Thank-you mail"] = f"on, with the subject {data(mail.get('subject'))}"
-    for n, field in enumerate(_rows_of(row.get("fields")), start=1):
-        card[f"field Question {n}"] = _form_question(field)
-    return await _form_card(f"Publish the form {data(title)}?", f"{data(title)} · publish", card)
+    first = _form_redirect_card(row.get("thank_you"))
+    first.update({_form_card_key(k): _form_key_card(k, row.get(k)) for k in _FORM_LIVE_FIRST})
+    rest = await _form_live_rest(row, title)
+    fields = _rows_of(row.get("fields"))
+    loose = [str(n) for n, f in enumerate(fields, start=1) if not isinstance(f.get("maps_to"), dict)]
+    if loose:
+        rest["field Saved in no CRM field"] = "question " + ", ".join(loose)
+
+    def lines(label: int, choice: int, value: int, hint: int) -> dict[str, Any]:
+        return {**first, **{k: _form_cut(v, value) for k, v in rest.items()},
+                **{f"field Question {n}": _form_question(f, label, choice, hint)
+                   for n, f in enumerate(fields, start=1)}}
+
+    def sized(size: tuple[int, int, int, int]) -> dict[str, Any]:
+        card = lines(*size)
+        if card != lines(CARD_CLIP, CARD_CLIP, CARD_CLIP, CARD_CLIP):
+            card["field Words"] = "Some words are cut or left out here. The editor shows them all."
+        return card
+
+    words = (f"Publish the form {data(title)}?", f"{data(title)} · publish")
+    for size in _FORM_LIVE_ROOMS[:-1]:
+        with contextlib.suppress(CardWontFit):
+            return await _form_card(*words, sized(size))
+    return await _form_card(*words, sized(_FORM_LIVE_ROOMS[-1]))
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
@@ -9817,8 +9985,10 @@ async def crm_create_form(
     design: dict[str, Any] | None = None,
 ) -> str:
     """Make a new web form of the CRM, as a draft. It saves at once. A draft
-    takes no answer until a CRM admin publishes it (crm_publish_form). A chat
-    that read outside text shows a card first, or does not offer this tool.
+    takes no answer until a CRM admin publishes it (crm_publish_form). A card
+    shows first for a redirect, for sites, and for an owner or a privacy contact
+    who is not you. A chat that read outside text shows a card first, or does
+    not offer this tool.
 
     Build the form yourself: choose the questions that fit, map each one to
     its CRM field and pick the pipeline. Ask one question at most. The member
@@ -9856,18 +10026,26 @@ async def crm_create_form(
         "closes_at": closes_at, "design": design,
     }
     body.update({k: v for k, v in optional.items() if v not in (None, "", [], {})})
+    asks = _form_create_asks(body)
+    # WF-6a: a new form is a draft, so a clear chat with a member needs no card,
+    # except for the lines of *asks*. Then the card shows those lines only.
+    clear = await _draft_form_acts_at_once()
     card: dict[str, Any] = {"name": data(name)}
-    for key in _FORM_KEY_WORDS:
-        if key != "name" and key in body:
-            card[_form_card_key(key)] = _form_key_card(key, body[key])
-    if "owner_rule" not in body:
-        card[_form_card_key("owner_rule")] = "you"
+    if clear:
+        card.update(asks)
+    else:
+        for key in _FORM_KEY_WORDS:
+            if key == "thank_you":
+                card.update(_form_redirect_card(body.get(key)))
+            if key != "name" and key in body:
+                card[_form_card_key(key)] = _form_key_card(key, body[key])
+        if "owner_rule" not in body:
+            card[_form_card_key("owner_rule")] = "you"
     card["what changes"] = ("The CRM keeps a new draft form. It takes no answer until a "
                             "CRM admin publishes it.")
     from acb_skills.ask_tools import request_confirmation
 
-    # WF-6a: a new form is a draft, so a clear chat with a member needs no card.
-    answer = await _draft_form_acts_at_once() or await request_confirmation(
+    answer = (clear and not asks) or await request_confirmation(
         close_on_steer=True,
         **await _form_card(f"Make the form {data(name)}?", f"{data(name)} · new form", card))
     if not answer:
@@ -9887,8 +10065,10 @@ async def crm_create_form(
 async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     """Change one web form of the CRM. A change of a draft saves at once. Its
     answer gives each value before the change. To undo, send those values
-    back. Only a CRM admin changes a form that is not a draft, and that
-    change shows a card first. A held chat does not offer this tool.
+    back. A card shows first for a change that sends visitors to a page, for
+    the sites, the owner or the privacy contact, and for a question that goes.
+    Only a CRM admin changes a form that is not a draft, and that change shows
+    a card first. A held chat does not offer this tool.
 
     ``form`` is the id from crm_list_forms, or the exact name of the form.
     "This form" is the form that the member has open, with the id that the
@@ -9896,9 +10076,11 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     the shape of crm_create_form: name, target, lead_pipeline_id,
     deal_pipeline_id, deal_stage_id, fields, owner_rule, allowed_origins,
     thank_you, show_marketing_box, source_tags, daily_cap, privacy_contact,
-    campaign_id, closes_at or design. ``fields`` is the whole new list of
-    fields. ``design`` holds only the look keys that change, and null clears
-    one. The CRM checks each value and names what it refuses."""
+    campaign_id, closes_at or design. With ``fields``, which is the whole new
+    list, read crm_get_form first, and add the newest ``version`` that an answer
+    gave. So a change of another person is not lost. ``design`` holds only the look keys that change. Null clears one,
+    and {} clears the whole look. The CRM checks each value and names what it
+    refuses."""
     row, record, refusal = await _form_for_write(form)
     if row is None:
         return refusal
@@ -9907,37 +10089,44 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     # a key such as the token is never read back onto a card. Any other key
     # refuses the whole change, so a typo is never dropped in silence.
     given = dict(changes) if isinstance(changes, dict) else {}
-    given.pop("version", None)
+    read = given.pop("version", None)
     if any(k in _FORM_KEYS_OUTSIDE_CHAT for k in given):
         return _FORM_MAIL_OUTSIDE_CHAT
     if not given or any(k not in _FORM_KEY_WORDS for k in given):
         return (f"Nothing was changed. Give only keys of a form to change the form "
                 f"{data(title)}: " + ", ".join(_FORM_KEY_WORDS) + ".")
-    look = given.get("design")
-    if isinstance(look, dict):
-        # The route replaces the whole look. So "make it bold" keeps the
-        # headline that the form has. A null key takes it away.
-        kept = row.get("design") if isinstance(row.get("design"), dict) else {}
-        given["design"] = {k: v for k, v in {**kept, **look}.items() if v is not None}
-    asked = given
-    sent = {k: v for k, v in asked.items() if k not in row or row.get(k) != v}
+    if read is not None and str(read).strip() != str(row.get("version")):
+        # WF-6a: the chat built its change on an older read. A list of fields
+        # of that read can drop a question that the form has now.
+        return f"Nothing was changed. {_FORM_CODE_WORDS['version_conflict']} (code version_conflict)"
+    sent = _form_sent(row, given)
     if not sent:
         return f"The form {data(title)} has those values already. Nothing was changed."
     refusal = _form_required_refusal(sent.get("fields"))
     if refusal:
         return refusal
-    card: dict[str, Any] = {"name": data(title)}
-    for key, value in sent.items():
-        card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
-                                     f"{_form_key_card(key, value)}")
-    card["what changes"] = "Only the values above."
     changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
+    before = _form_draft_change(row, sent)
+    # WF-6a: a draft in a clear chat needs no card, except for the lines of
+    # *asks*. Then the card shows those lines only, and it names each key that
+    # saves. The PATCH sends the version of this read. So the route refuses a
+    # form that went live since (409).
+    clear = row.get("status") == "draft" and await _draft_form_acts_at_once()
+    asks = _form_draft_asks(row, sent, before)
+    card: dict[str, Any] = {"name": data(title)}
+    if clear:
+        card.update(asks)
+        card["what changes"] = f"The draft saves: {changed}."
+    else:
+        for key, value in sent.items():
+            if key == "thank_you":
+                card.update(_form_redirect_card(value))
+            card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
+                                         f"{_form_key_card(key, value)}")
+        card["what changes"] = "Only the values above."
     from acb_skills.ask_tools import request_confirmation
 
-    # WF-6a: a draft in a clear chat needs no card. The PATCH sends the version
-    # of this read. So the route refuses a form that went live since (409).
-    free = row.get("status") == "draft" and await _draft_form_acts_at_once()
-    answer = free or await request_confirmation(
+    answer = (clear and not asks) or await request_confirmation(
         close_on_steer=True,
         **await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
                            card))
@@ -9947,9 +10136,10 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
         done = await _patch(f"/crm/forms/{record}", {**sent, "version": row.get("version")})
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
-    if free:
-        return _form_done(done, record, f"Changed the draft form {data(title)}: "
-                                        f"{_form_draft_change(row, sent)} {_FORM_DRAFT_NOTE}")
+    if clear:
+        said = before or f"{changed}. The values before are too long to show, so it has no undo."
+        return _form_done(done, record, f"Changed the draft form {data(title)}: {said} "
+                                        f"{_FORM_DRAFT_NOTE}")
     return _form_done(done, record, f"Changed the form {data(title)}: {changed}.")
 
 
