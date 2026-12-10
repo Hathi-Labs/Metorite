@@ -559,6 +559,118 @@ def test_a_repair_does_not_publish_the_draft(world: Any) -> None:
     assert all(doc(m).get("name") != edited_name for _v, _f, m in after["versions"])
 
 
+# ── SBX-12b1 D8: the repair of a tool that writes keeps its contract ────────
+
+
+def _write_tool_files() -> tuple[dict[str, str], dict[str, str]]:
+    """The five files of a tool that writes (``crm:write``), and the same
+    files with a new ``main.py``."""
+    from tests.unit.test_user_tool_build import _texts, _tool, package_files
+
+    one = _texts(package_files(main_py=b"print('BROKEN')\n", lock=b"",
+                               tool_json=_tool(write_scopes=["crm:write"])))
+    return one, {**one, "main.py": "print('fixed')\n"}
+
+
+def _persist_gates(ute: Any, monkeypatch: pytest.MonkeyPatch, *, writes_on: bool) -> None:
+    """The switches and the reads of ``_repair_persist`` that are not the
+    store: the mark, the 5xx count, the package check and the catalog."""
+    from acb_auth import sandbox_capabilities
+    from gateway.studio import catalog as studio_catalog
+
+    async def not_marked(org: str, run_id: str) -> bool:
+        return False
+
+    async def no_faults(org: str, token: str) -> int:
+        return 0
+
+    async def package_ok(copy: Any) -> Any:
+        return {}, None
+
+    async def catalog(may_use: Any = None) -> Any:
+        return CATALOG
+
+    monkeypatch.setattr(sandbox_capabilities, "refusal_marked", not_marked)
+    monkeypatch.setattr(ute, "_read_faults", no_faults)
+    monkeypatch.setattr(ute, "_package_refusal", package_ok)
+    monkeypatch.setattr(studio_catalog, "load_catalog", catalog)
+    monkeypatch.setattr(ute, "build_tool_open", lambda org: True)
+    monkeypatch.setattr(ute, "inline_on", lambda org: True)
+    monkeypatch.setattr(ute, "_repairs_on", lambda: True)
+    monkeypatch.setattr(ute, "_repair_writes_on", lambda: writes_on)
+
+
+async def _write_repair_persist(w: Any, ute: Any, one: dict[str, str],
+                                fixed: dict[str, str]) -> dict[str, Any]:
+    """Store a tool that writes at version 1, read it as ``run_tool`` does,
+    and run ``_repair_persist`` for a repair build that holds *fixed*."""
+    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
+
+    pid = await _tool(w.a, files=one)
+    copy1, v1, why1 = await ute._stored_tool(w.a, ANA, pid)
+    assert why1 is None and v1 == 1 and copy1 is not None
+    package = ute._check_files({n: t.encode() for n, t in fixed.items()},
+                               SANDBOX_READ_SCOPES, frozenset(copy1.package.write_scopes))
+    checked = ute.CheckedCopy(package=package, files=fixed, sha256=ute.files_sha256(fixed))
+    build = SimpleNamespace(member=ANA, org=w.a, run_id=RUN, smoke_token="s", run_token="r",
+                            checked=checked)
+    failed = SimpleNamespace(row_id=str(uuid.uuid4()))
+    stored, outcome = await ute._repair_persist(
+        build, org=w.a, member=ANA, package_id=pid, version=1, copy=copy1, failed=failed)
+    copy2, v2, why2 = await ute._stored_tool(w.a, ANA, pid)
+    async with tenant_session(w.a) as db:
+        live = await store.runnable_tool_files(db, ANA, pid)
+    return {"copy1": copy1, "stored": stored, "outcome": outcome, "copy2": copy2, "v2": v2,
+            "why2": why2, "live": live, "state": await _state(w.a, pid)}
+
+
+@_DB_GATE
+def test_a_write_repair_persists_the_same_contract(
+        world: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """SBX-12b1 D8, as the NOBYPASSRLS role. A repair of a tool that writes
+    persists version 2 with the ``tool.json`` of version 1, byte for byte.
+    ``live_version`` moves to 2. The read of ``run_tool`` (``_stored_tool``,
+    which reads ``runnable_tool_files`` and checks the hash) gives version 2
+    with the same write scopes and the same contract files as version 1.
+
+    Mutation: store a ``tool.json`` that differs, drop the write scopes in
+    ``_repair_persist``, or read the old version after the move -> red."""
+    ute = _engine_fakes(monkeypatch, tmp_path)
+    _persist_gates(ute, monkeypatch, writes_on=True)
+    one, fixed = _write_tool_files()
+    out = _go(world, lambda: _write_repair_persist(world, ute, one, fixed))
+    assert out["outcome"] == "repaired" and out["stored"].version == 2, out["outcome"]
+    state = out["state"]
+    assert state["live"] == 2
+    assert [(v[0], v[1]["tool.json"]) for v in state["versions"]] == [
+        (1, one["tool.json"]), (2, one["tool.json"])]
+    assert state["versions"][1][1] == fixed
+    assert out["live"].version == 2 and out["live"].via == store.VIA_OWNER
+    assert out["why2"] is None and out["v2"] == 2
+    copy1, copy2 = out["copy1"], out["copy2"]
+    assert copy1.package.write_scopes == copy2.package.write_scopes == ("crm:write",)
+    assert copy1.package.read_scopes == copy2.package.read_scopes
+    assert ute._same_contract(copy1.files, copy2.files)
+    assert copy2.files["main.py"] == "print('fixed')\n"
+
+
+@_DB_GATE
+def test_a_write_repair_persist_follows_the_setting(
+        world: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """SBX-12b1 D6, the persist gate, as the NOBYPASSRLS role. With
+    ``user_tool_repair_writes`` off at the persist, a repair of a tool that
+    writes stores no version, and ``live_version`` stays 1.
+
+    Mutation: drop the setting from ``gates`` of ``_repair_persist`` -> red."""
+    ute = _engine_fakes(monkeypatch, tmp_path)
+    _persist_gates(ute, monkeypatch, writes_on=False)
+    one, fixed = _write_tool_files()
+    out = _go(world, lambda: _write_repair_persist(world, ute, one, fixed))
+    assert out["stored"] is None and out["outcome"] == "repair_persist_refused"
+    assert out["state"]["live"] == 1 and [v[0] for v in out["state"]["versions"]] == [1]
+    assert out["v2"] == 1
+
+
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     """An R8 suite that CI does not list still skips in silence when the
     database gate is disarmed. Match the argument line, not a mention."""
