@@ -1459,12 +1459,13 @@ class TestTheEditWords:
         assert shown[0]["body"] == {"untrusted_text": agent_notices.task_changed_words(["title"])}
 
     def test_each_write_path_calls_the_one_writer_after_its_commit(self) -> None:
-        """The seam. Five paths write the three fields, and each calls the one
+        """The seam. Six paths write the three fields, and each calls the one
         function. None writes the table itself. The call stands after the
         ``async with`` block of the session, so it runs after the commit."""
-        from gateway.routes.projects import activities, bulk, epic_contract, merge, tasks
+        from gateway.routes.projects import activities, batch, bulk, epic_contract, merge, tasks
 
         for module, name in ((tasks, "patch_task"), (bulk, "bulk_edit"),
+                             (batch, "batch_edit"),
                              (epic_contract, "put_epic_contract"),
                              (activities, "revert_change"), (merge, "merge_tasks")):
             source = inspect.getsource(getattr(module, name))
@@ -1588,6 +1589,19 @@ class TestEditNotice:
             await _edit(call, n.s2, n.task, title=f"Other session {uuid.uuid4()}")
             got = await _thought(call, n.s1, run)
         assert [x["body"] for x in got["notices"]] == [_words("title")]
+
+    async def test_an_update_tasks_edit_by_another_session_writes_one_notice(self, n) -> None:
+        """Task 5872. ``update_tasks`` of the MCP edge writes through the batch
+        path, so the batch path tells the run as the PATCH does."""
+        async with _session(n.p) as call:
+            run = await _open(n, call, agent=n.s1)
+            got = await call(n.s2, "POST", "/projects/tasks/batch", {"items": [
+                {"task_id": n.task, "fields": {"title": f"Batch {uuid.uuid4()}"}}]})
+            assert got.status_code == 200, got.text
+            assert got.json()["changed"] == 1, got.text
+            read = await _thought(call, n.s1, run)
+        assert [x["body"] for x in read["notices"]] == [_words("title")]
+        assert len(_edits(n, run)) == 1
 
     async def test_an_edit_of_a_task_with_no_open_run_writes_nothing(self, n) -> None:
         async with _session(n.p) as call:
