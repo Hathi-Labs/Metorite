@@ -42,6 +42,8 @@ interface Props {
   /** The Details fold, or null. */
   details: React.ReactNode;
   error: string | null;
+  /** The status of the session, kept on `data-agent-run-panel`. */
+  status?: string;
 }
 
 export function AgentFinished({
@@ -57,6 +59,7 @@ export function AgentFinished({
   onAskAgain,
   details,
   error,
+  status,
 }: Props) {
   const [changing, setChanging] = useState(false);
   const [text, setText] = useState("");
@@ -72,6 +75,7 @@ export function AgentFinished({
   return (
     <AgentBlockFrame
       state={failed ? "failed" : "finished"}
+      status={status}
       tone={failed ? "warn" : "ok"}
       label={BLOCK_COPY.askLabel}
       foot={

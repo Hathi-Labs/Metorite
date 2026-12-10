@@ -349,7 +349,10 @@ test("the card renders the agent's options, with the recommended one marked", as
   const panel = page.locator("[data-agent-run-panel]");
   await expect(panel.getByText("Which database should the migration target?")).toBeVisible();
   await expect(panel.locator("[data-elicitation-option]")).toHaveCount(2);
-  await expect(panel.getByText("Recommended", { exact: true })).toBeVisible();
+  // FORGE-W5: a plain card marks the recommended answer as the primary button.
+  await expect(panel.locator("[data-elicitation-option][data-recommended]")).toHaveText("Postgres");
+  // The link to the session sits behind the Details fold.
+  await panel.getByRole("button", { name: "Details" }).click();
   await expect(panel.getByRole("link", { name: /claude\.ai/ })).toBeVisible();
 });
 
@@ -359,8 +362,8 @@ test("an answer collapses the card, and the pill reads Answered", async ({ page 
   await openTask(page);
   const panel = page.locator("[data-agent-run-panel]");
 
+  // FORGE-W5: one tap on an answer sends it. There is no Submit to press.
   await panel.locator("[data-elicitation-option]").filter({ hasText: "Postgres" }).click();
-  await panel.locator("[data-elicitation-submit]").click();
 
   await expect(panel.locator("[data-agent-answered]")).toHaveText(/Answered by you: Postgres/i, {
     timeout: 10_000,
@@ -383,7 +386,6 @@ test("a lost race reads the run again and offers no retry", async ({ page }) => 
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
 
   await panel.locator("[data-elicitation-option]").filter({ hasText: "Postgres" }).click();
-  await panel.locator("[data-elicitation-submit]").click();
 
   await expect(panel.getByText("This question already has an answer.")).toBeVisible({
     timeout: 10_000,
@@ -461,7 +463,7 @@ async function openAskable(page: Page) {
   await expect(page.locator("[data-ask-agent]")).toBeVisible({ timeout: 15_000 });
 }
 
-test("Ask an agent: pick a connection, send, and the run reads Queued", async ({ page }) => {
+test("Ask an agent: pick a machine, send, and the block reads Starting", async ({ page }) => {
   test.setTimeout(120_000);
   const vscode = {
     ...CONNECTION,
@@ -493,25 +495,22 @@ test("Ask an agent: pick a connection, send, and the run reads Queued", async ({
   await openAskable(page);
   await expect(page.locator("[data-agent-run-panel]")).toHaveCount(0);
 
+  // FORGE-W5: one line in the block. A press opens the text box, no dialog.
   await page.locator("[data-ask-agent]").click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("Ask an agent").first()).toBeVisible();
-  const send = dialog.getByRole("button", { name: "Send to agent" });
-  // The instruction is required.
-  await expect(send).toBeDisabled();
-  // The first connection is picked for the member, who picks the other.
-  const picker = dialog.getByRole("button", { name: "Agent", exact: true });
-  await expect(picker).toContainText("VS Code on Ingenuity");
-  await picker.click();
-  await page.getByRole("option", { name: /Claude Code on VJ laptop/ }).click();
-  await expect(picker).toContainText("Claude Code on VJ laptop");
-  await dialog.getByRole("textbox").fill("Write the tests for the runner.");
-  await send.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const block = page.locator("[data-agent-block]");
+  await block.getByRole("textbox", { name: "What should the agent do?" }).fill("Write the tests for the runner.");
+  // The first place is picked for the member, who changes it to the other.
+  await expect(block.locator("[data-agent-place-name]")).toContainText("VS Code on Ingenuity");
+  await block.locator("[data-agent-change-place]").click();
+  await block.getByRole("button", { name: /Claude Code on VJ laptop/ }).click();
+  await expect(block.locator("[data-agent-place-name]")).toContainText("Claude Code on VJ laptop");
+  await block.locator("[data-agent-start]").click();
 
-  await expect(dialog).toHaveCount(0, { timeout: 10_000 });
   const panel = page.locator("[data-agent-run-panel]");
-  await expect(panel).toBeVisible();
-  await expect(panel.locator('[data-agent-pill="queued"]')).toHaveText("Queued for Claude Code");
+  await expect(panel).toBeVisible({ timeout: 10_000 });
+  // A place that starts when the member opens it says so, with no clock.
+  await expect(panel.locator("[data-agent-starting]")).toHaveText(/Waits until you open Claude Code on VJ laptop/);
   // The caller now has an open run, so the task offers no second ask.
   await expect(page.locator("[data-ask-agent]")).toHaveCount(0);
 
@@ -520,21 +519,27 @@ test("Ask an agent: pick a connection, send, and the run reads Queued", async ({
   expect(typeof starts[0].idempotency_key).toBe("string");
 });
 
+test("Ask an agent with no text sends Work on this task", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { starts } = await stub(page, "none");
+  await openAskable(page);
+  await page.locator("[data-agent-start]").click();
+  await expect(page.locator("[data-agent-run-panel]")).toBeVisible({ timeout: 10_000 });
+  expect(starts).toHaveLength(1);
+  expect(starts[0]).toMatchObject({ connection_id: "c1", body: "Work on this task" });
+});
+
 test("Ask an agent with no connected agent links to the AI agents view", async ({ page }) => {
   test.setTimeout(120_000);
   // A read-only connection cannot pick a run up, so it is not offered.
   const { starts } = await stub(page, "none", {
     connections: [{ ...CONNECTION, scopes: ["projects:read"] }],
   });
-  await openAskable(page);
-  await page.locator("[data-ask-agent]").click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.locator("[data-ask-agent-empty]")).toBeVisible();
-  await expect(dialog.getByRole("link", { name: "Connect an agent" })).toHaveAttribute(
-    "href",
-    "/integrations?view=agents",
-  );
-  await expect(dialog.getByRole("button", { name: "Send to agent" })).toHaveCount(0);
+  await page.getByText(TASK.title, { exact: true }).first().click();
+  // No place to start on: the block says Connect a machine, and has no Start.
+  await expect(page.locator("[data-agent-connect]")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator("[data-agent-connect]")).toHaveAttribute("href", "/integrations?view=agents");
+  await expect(page.locator("[data-agent-start]")).toHaveCount(0);
   expect(starts).toHaveLength(0);
 });
 
@@ -543,11 +548,11 @@ test("Ask an agent shows the server's text for a 409", async ({ page }) => {
   const { starts } = await stub(page, "none", { startStatus: 409 });
   await openAskable(page);
   await page.locator("[data-ask-agent]").click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("textbox").fill("And this too.");
-  await dialog.getByRole("button", { name: "Send to agent" }).click();
-  await expect(dialog.getByRole("alert")).toHaveText(START_409);
-  await expect(dialog.getByText(/Try again/)).toHaveCount(0);
+  const block = page.locator("[data-agent-block]");
+  await block.getByRole("textbox", { name: "What should the agent do?" }).fill("And this too.");
+  await block.locator("[data-agent-start]").click();
+  await expect(block.getByRole("alert")).toHaveText(START_409);
+  await expect(block.getByText(/Try again/)).toHaveCount(0);
   expect(starts).toHaveLength(1);
 });
 

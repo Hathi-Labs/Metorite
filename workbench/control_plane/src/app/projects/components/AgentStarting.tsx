@@ -29,17 +29,20 @@ interface Props {
   onChange: () => void;
   /** The place has more than one machine to pick from. */
   canChange: boolean;
+  /** The status of the session, kept on `data-agent-run-panel`. */
+  status?: string;
   /** The strand line, outside the fold, or null. */
   strand?: ReactNode;
   /** The Details fold, or null. */
   details?: ReactNode;
 }
 
-export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canChange, strand = null, details = null }: Props) {
+export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canChange, status, strand = null, details = null }: Props) {
   const stalled = view.kind === "stalled";
   return (
     <AgentBlockFrame
       state={view.kind}
+      status={status}
       tone={stalled ? "warn" : "plain"}
       label={BLOCK_COPY.askLabel}
       foot={

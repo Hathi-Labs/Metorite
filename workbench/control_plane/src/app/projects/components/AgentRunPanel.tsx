@@ -847,6 +847,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           onCancel={() => void stop()}
           onTryAgain={() => void startOver(false)}
           onChange={() => void startOver(true)}
+          status={live.status}
           strand={strandNode}
           details={details}
         />
@@ -887,6 +888,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           }}
           details={details}
           error={error}
+          status={live.status}
         />
         {confirms}
       </>
@@ -901,7 +903,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         tone={asking ? "warn" : "plain"}
         label={`Agent session of ${client}`}
         foot={
-          canReply && !asking ? (
+          canReply ? (
             <AgentReplyBox
               value={reply}
               onChange={setReply}

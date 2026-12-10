@@ -252,6 +252,7 @@ export default function ElicitationCard({
                   selected={multi ? on : undefined}
                   disabled={locked}
                   data-elicitation-option=""
+                  data-recommended={opt.recommended ? "" : undefined}
                   title={opt.description || undefined}
                   onClick={() =>
                     multi
