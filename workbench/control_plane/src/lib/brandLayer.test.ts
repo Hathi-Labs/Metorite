@@ -669,6 +669,21 @@ describe("8. the gradients and the motion (aroh_look.md §7)", () => {
     expect(fade).toBeGreaterThanOrEqual(150);
     expect(fade).toBeLessThanOrEqual(200);
   });
+
+  it("keeps the waves on the right edge of the banner at each end of the drift", () => {
+    // The layer scales from its left edge. At each keyframe it must reach
+    // the right edge of its box, or a strip with no wave opens there (found
+    // by the Home lane at 1440 px, 2026-12-11).
+    const wave = layerRules.find((r) => r.head.includes(".aroh-banner::before") && r.body.includes("transform-origin"))!;
+    expect(wave.body).toMatch(/transform-origin:\s*0% /);
+    const frames = CP.layer.slice(CP.layer.indexOf("@keyframes aroh-wave-drift"));
+    const steps = [...frames.slice(0, frames.indexOf("@keyframes aroh-page-in")).matchAll(/translate3d\((-?[\d.]+)%?,[^)]*\)\s*scale\(([\d.]+)\)/g)];
+    expect(steps).toHaveLength(2);
+    for (const [, x, scale] of steps) {
+      const pastRightEdge = (parseFloat(scale) - 1) * 100 + parseFloat(x);
+      expect(pastRightEdge, `translate ${x}% scale ${scale}`).toBeGreaterThanOrEqual(0);
+    }
+  });
 });
 
 describe("the refresh blocks under the look (AROH-8, task 4947)", () => {
@@ -677,7 +692,11 @@ describe("the refresh blocks under the look (AROH-8, task 4947)", () => {
   });
 
   it("has one shell block, which sets the second text of the shell and no second palette", () => {
-    expect(block(CP.layer, SHELL_HEAD)).toEqual({ "--rf-ink-3": "var(--muted-foreground)" });
+    // A shell card has its own line, so its shadow holds no second line ring.
+    expect(block(CP.layer, SHELL_HEAD)).toEqual({
+      "--rf-ink-3": "var(--muted-foreground)",
+      "--rf-card-shadow": "var(--aroh-shadow-card)",
+    });
     // The shell palette is the shared tokens (`html[data-refresh]`, outside the
     // layer). A remap of a shared token to the palette here would be a cycle.
     const generic = block(CP.rest, "html[data-refresh]");
