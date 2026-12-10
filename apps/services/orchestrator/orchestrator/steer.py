@@ -41,6 +41,7 @@ from __future__ import annotations
 import contextlib
 import itertools
 import json
+import re
 import time
 import uuid
 from collections.abc import Sequence
@@ -493,9 +494,24 @@ _CLOSED: set[str] = set()
 _SEEN_STEER_IDS: dict[str, set[str]] = {}
 
 
+def clean_card_picks(raw: Any) -> dict[str, str] | None:
+    """The picks of a question card that ride a steer (ASK-1), or None.
+
+    ``{"request_id": <32 hex>, "answer": <text>}``. Any other shape is None.
+    Only a question wait reads them (``ask_tools.watch_question``), and only
+    for its own request id, so they can never answer an approval card."""
+    if not isinstance(raw, dict):
+        return None
+    rid = str(raw.get("request_id") or "")
+    answer = " ".join(str(raw.get("answer") or "").split())[:4000]
+    if not re.fullmatch(r"[0-9a-f]{32}", rid) or not answer:
+        return None
+    return {"request_id": rid, "answer": answer}
+
+
 def buffer_guidance(
     thread_id: str, author: str, text: str, *, signal_id: str = "",
-    typed: bool = False,
+    typed: bool = False, card_picks: Any = None,
 ) -> bool:
     """Queue one attributed note, as a user turn of the run's next model call.
 
@@ -525,6 +541,9 @@ def buffer_guidance(
     entry: dict[str, Any] = {
         "note": note, "id": signal_id, "author": who, "text": text.strip(),
         "typed": typed is True,
+        # ASK-1: the picks of a question card that the member made before
+        # writing. Only the question wait of that request id reads them.
+        "card_picks": clean_card_picks(card_picks),
         # A number that is never used twice in this process. A waiting card
         # compares two reads of these (:func:`guidance_marks`).
         "seq": next(_GUIDANCE_SEQ),
@@ -600,6 +619,15 @@ def guidance_texts(thread_id: str) -> dict[int, str]:
     (``ask_tools._steer_target``)."""
     return {int(e.get("seq", -1)): str(e.get("text") or "")
             for e in _PENDING_GUIDANCE.get(thread_id or "", [])}
+
+
+def guidance_picks(thread_id: str) -> dict[int, dict[str, str]]:
+    """The card picks of each waiting note of *thread_id*, by its mark (ASK-1).
+
+    Only a note that carries picks is in it. Nothing is taken."""
+    return {int(e.get("seq", -1)): dict(e["card_picks"])
+            for e in _PENDING_GUIDANCE.get(thread_id or "", [])
+            if isinstance(e.get("card_picks"), dict)}
 
 
 def clear_guidance(thread_id: str) -> None:
@@ -1019,7 +1047,7 @@ def without_replayed(
 
 async def send_steer(
     thread_id: str, author: str, text: str, *, organization_id: str | None,
-    run_id: str | None = None, typed: bool = False,
+    run_id: str | None = None, typed: bool = False, card_picks: Any = None,
 ) -> dict[str, Any]:
     """Persist a steer and deliver it to whichever worker owns the run.
 
@@ -1037,6 +1065,11 @@ async def send_steer(
 
     *organization_id* is the org of the session that sent the steer, never a
     request field. With no org, nothing is stored, and ``stored`` is False.
+
+    *card_picks* (ASK-1) are the picks of a question card that the member made
+    before writing (:func:`clean_card_picks`). The caller passes them only when
+    the sender is the run's member. They ride the command, not the store: a
+    replayed steer starts a new run, where no card waits.
     """
     signal = make_signal(
         thread_id=thread_id, author=author, text=text, run_id=run_id,
@@ -1052,6 +1085,9 @@ async def send_steer(
         "text": text,
         "typed": signal["typed"],
     }
+    _picks = clean_card_picks(card_picks)
+    if _picks is not None:
+        command["card_picks"] = _picks
     try:
         from orchestrator.stream_relay import dispatch_control  # noqa: PLC0415
 

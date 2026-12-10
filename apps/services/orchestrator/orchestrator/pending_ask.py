@@ -388,6 +388,47 @@ def close_thread_asks(
     return int(result.rowcount or 0)
 
 
+#: The kinds of a question card (ASK-1). An approval card is not one:
+#: typed words never approve anything, so a message never closes it here.
+QUESTION_KINDS: tuple[str, ...] = ("questions", "ask_user", "generative_ui")
+
+
+def close_parked_questions(
+    organization_id: str, thread_id: str, actor_email: str,
+) -> list[str]:
+    """Close each PARKED question of *thread_id* that *actor_email* was asked.
+
+    ASK-1 (task 5887): after ``CHAT_ASK_PARK_SECONDS`` the run parked, and a
+    message that the member types then starts a new run. That run reads the
+    words, so the parked card closes, and a late answer finds no waiting row:
+    the card is never answered twice. Only the member that the card asks
+    closes it, and only a question card closes. Returns the closed request
+    ids, so the new run can close each card in each tab. Runs in the caller's
+    tenant. Sync: callers run it in a thread. R8 fence:
+    ``tests/unit/test_question_closes_on_steer_db.py``.
+    """
+    from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
+    from sqlalchemy import text
+
+    who = (actor_email or "").strip().lower()
+    if not organization_id or not thread_id or not who:
+        return []
+    with tenant_session(organization_id) as s:
+        rows = s.execute(
+            text(
+                "UPDATE chat_pending_ask SET state = 'closed', "
+                "  answered_at = COALESCE(answered_at, now()), stored_call = NULL "
+                "WHERE organization_id = CAST(:org AS uuid) AND thread_id = :tid "
+                "  AND state = 'parked' AND actor_email = :who "
+                "  AND kind = ANY(:kinds) "
+                "RETURNING request_id"
+            ),
+            {"org": organization_id, "tid": thread_id, "who": who,
+             "kinds": list(QUESTION_KINDS)},
+        ).all()
+    return [str(r[0]) for r in rows]
+
+
 def read_ask(organization_id: str, request_id: str) -> dict[str, Any] | None:
     """One row of the caller's tenant that still waits, or None."""
     from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]

@@ -1,0 +1,185 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * ASK-1 (task 5887), owner report of 2026-12-10, in a real browser. A card
+ * asked which address to use, with options and no text box. The owner typed
+ * the answer in the message box. The bubble read "Added to the reply", but
+ * the card stayed open and the run stayed parked. Only "Not now" moved it on.
+ *
+ * Now the words never sit unread:
+ * - a card of several questions: the words go as a steer, with the picks made
+ *   so far (`cardPicks`). The server closes the card on that steer
+ *   (`ask_tools.watch_question`) and sends `question_resolved`. This stub
+ *   plays the server's part. The card folds, and the run goes on with no
+ *   click.
+ * - a card of one question that offered only picks: the words answer it.
+ *
+ * The server's half is `tests/unit/test_question_closes_on_steer.py`.
+ */
+
+const RID = "a".repeat(32);
+const RID_ONE = "b".repeat(32);
+
+type Card = { rid: string; questions: Record<string, unknown>[] };
+
+const TWO: Card = {
+  rid: RID,
+  questions: [
+    { header: "Address", question: "Which address do I use?", allowFreeformInput: true,
+      options: [{ label: "Home" }, { label: "Office" }] },
+    { header: "Time", question: "What time?", allowFreeformInput: true,
+      options: [{ label: "9 am" }, { label: "10 am" }] },
+  ],
+};
+
+const ONE_PICKS_ONLY: Card = {
+  rid: RID_ONE,
+  questions: [
+    { header: "Address", question: "Which address do I use?", allowFreeformInput: false,
+      options: [{ label: "Home" }, { label: "Office" }] },
+  ],
+};
+
+async function install(page: Page, card: Card) {
+  await page.addInitScript(({ card }) => {
+    window.localStorage.clear();
+    const w = window as unknown as Record<string, unknown>;
+    const chat: Record<string, unknown>[] = [];
+    const respond: Record<string, unknown>[] = [];
+    w.__chat = chat;
+    w.__respond = respond;
+    let wake: ((why: string) => void) | null = null;
+    const woken = new Promise<string>((r) => { wake = r; });
+    const enc = new TextEncoder();
+    const frame = (e: unknown) => enc.encode(`data: ${JSON.stringify(e)}\n\n`);
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const orig = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/api/agent/respond-input")) {
+        respond.push(JSON.parse(String(init?.body ?? "{}")));
+        setTimeout(() => wake?.("answered"), 50);
+        return json({ ok: true });
+      }
+      if (url.includes("/api/chat/active-sessions")) return json([]);
+      if (url.includes("/api/auth/me")) {
+        return json({
+          email: "dev@e2e.test", user_id: "dev", authenticated: true, is_active: true,
+          organization: { id: "00000000-0000-0000-0000-0000000000e2", slug: "e2e" },
+          roles: ["owner"], legacy_role: "executive", features: ["chat"],
+          features_denied: [], agents: ["orchestrator"], permissions: ["*"],
+          capabilities: [], denied: [], is_admin: true,
+        });
+      }
+      if (url.includes("/api/health")) return json({ gateway: "up", build: "e2e" });
+      if (url.includes("/api/chat/sessions")) {
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.includes("/room")) return json({ detail: "not a room" }, 404);
+        return method === "GET" ? json([]) : json({ ok: true, saved: 1, unchanged: [] });
+      }
+      if (url.includes("/api/agent/chat")) {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.reconnect) return json({}, 404);
+        if (body.steerFollowUp) return json({ steered: false, followUp: false, reason: "nothing_pending" }, 202);
+        chat.push(body);
+        if (chat.length > 1) {
+          // The steer: the server buffers it, and the question wait sees it.
+          setTimeout(() => wake?.("steered"), 50);
+          return json({ steered: true, delivered: true, pendingReplay: false, reason: "folded_into_live_run" }, 202);
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          async start(c) {
+            c.enqueue(frame({ type: "message_start", messageId: "m-1" }));
+            c.enqueue(frame({ type: "delta", content: "One thing first.", messageId: "m-1" }));
+            c.enqueue(frame({
+              type: "custom", name: "elicitation_requested",
+              value: { request_id: card.rid, questions: card.questions },
+            }));
+            const why = await woken;
+            c.enqueue(frame({
+              type: "custom", name: "question_resolved",
+              value: { request_id: card.rid, answer: why === "steered" ? "CLOSED_BY_MESSAGE" : "ANSWERED" },
+            }));
+            await new Promise((r) => setTimeout(r, 200));
+            c.enqueue(frame({ type: "message_start", messageId: "m-2" }));
+            c.enqueue(frame({ type: "delta", content: "Booked at the office.", messageId: "m-2" }));
+            c.enqueue(frame({ type: "message_end", messageId: "m-2" }));
+            c.enqueue(frame({ type: "done" }));
+            c.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      return orig(input, init);
+    };
+  }, { card });
+  await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
+  await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
+  await page.route(/.*\/api\/integrations\/status.*/, (r) => r.fulfill({ json: [] }));
+  await page.route("**/api/memory/**", (r) => r.fulfill({ json: [] }));
+}
+
+async function startTurn(page: Page) {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto("/chat");
+  const picker = page.getByText("New session", { exact: true });
+  const box = page.getByRole("textbox", { name: /^Message / });
+  await expect(picker.or(box)).toBeVisible({ timeout: 60_000 });
+  if (await picker.isVisible()) {
+    await page.getByRole("button", { name: /General-purpose AI company brain/i }).click();
+  }
+  await expect(box).toBeEnabled({ timeout: 30_000 });
+  await box.fill("Book the meeting room");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  return box;
+}
+
+const chatBodies = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __chat: Record<string, unknown>[] }).__chat);
+const respondBodies = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __respond: Record<string, unknown>[] }).__respond);
+
+test.describe("words typed while a question card waits never sit unread", () => {
+  test.describe.configure({ timeout: 120_000 });
+
+  test("a card of several questions: the words steer with the picks, the card folds, the run goes on", async ({ page }) => {
+    await install(page, TWO);
+    const box = await startTurn(page);
+
+    const card = page.locator('[data-elicitation-card="open"]');
+    await expect(card).toContainText("Which address do I use?", { timeout: 15_000 });
+    await card.getByRole("button", { name: "Office" }).click();
+
+    await box.fill("Not sure about the time yet, ask me later");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+
+    // The card folds with no click on it, and the run writes on.
+    await expect(page.locator('[data-elicitation-card="open"]')).toHaveCount(0);
+    await expect(page.getByText("Booked at the office.").first()).toBeVisible();
+    expect(await respondBodies(page)).toEqual([]);
+
+    const steer = (await chatBodies(page))[1];
+    expect(steer.message).toBe("Not sure about the time yet, ask me later");
+    expect(steer.cardPicks).toEqual({ request_id: RID, answer: "[Address]\nSelected: Office" });
+  });
+
+  test("a card of one question that offered only picks: the words answer it", async ({ page }) => {
+    await install(page, ONE_PICKS_ONLY);
+    const box = await startTurn(page);
+
+    const card = page.locator('[data-elicitation-card="open"]');
+    await expect(card).toContainText("Which address do I use?", { timeout: 15_000 });
+    await box.fill("The office on the 4th floor");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+
+    await expect.poll(async () => (await respondBodies(page)).length).toBe(1);
+    expect((await respondBodies(page))[0]).toMatchObject({
+      request_id: RID_ONE, answer: "The office on the 4th floor", was_freeform: true,
+    });
+    await expect(page.locator('[data-elicitation-card="open"]')).toHaveCount(0);
+    await expect(page.getByText("Booked at the office.").first()).toBeVisible();
+    // Nothing went as a steer.
+    expect((await chatBodies(page)).length).toBe(1);
+  });
+});

@@ -279,6 +279,8 @@ export const CARD_EVENTS: ReadonlySet<string> = new Set([
   "confirmation_resolved",
   "elicitation_requested",
   "user_input_requested",
+  // ASK-1: a question card that the server closed (`lib/typedAnswer.ts`).
+  "question_resolved",
 ]);
 const CARD_LOG_MAX = 50;
 const _cardLog = new Map<string, CardLogEntry[]>();

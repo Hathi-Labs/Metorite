@@ -172,3 +172,21 @@ describe("a waiting status with no card draws the card (task 5535 item 7)", () =
     expect(chat).toContain("cardsToRestore(asks ?? [], known, true)");
   });
 });
+
+describe("planCardRedraw: question_resolved (ASK-1)", () => {
+  const resolved = (id: string, answer: string): CardLogEntry => ({
+    name: "question_resolved", value: { request_id: id, answer },
+  });
+
+  it("a question that the server closed never redraws as waiting", () => {
+    for (const answer of ["ANSWERED", "DECLINED", "CLOSED_BY_MESSAGE"]) {
+      expect(planCardRedraw([quest("q1"), resolved("q1", answer)])[0].waiting).toBe(false);
+      expect(planCardRedraw([ask("q2"), resolved("q2", answer)])[0].waiting).toBe(false);
+    }
+  });
+
+  it("a timeout leaves the question as it was, and an approval card ignores the event", () => {
+    expect(planCardRedraw([quest("q1"), resolved("q1", "TIMEOUT")])[0].waiting).toBe(true);
+    expect(planCardRedraw([confirm("c1"), resolved("c1", "CLOSED_BY_MESSAGE")])[0].waiting).toBe(true);
+  });
+});

@@ -78,7 +78,10 @@ import PackSwitchMark from "@/components/PackSwitchMark";
 import { packSwitchesOf } from "@/lib/packSwitch";
 import ContinueOffer from "@/components/ContinueOffer";
 import { newestOfferId, type ContinueOpened } from "@/lib/chatContinue";
-import { ANSWER_CAPTION, typedAnswers, typedAnswerTarget } from "@/lib/typedAnswer";
+import {
+  ANSWER_CAPTION, ANSWERED_IN_CHAT, type CardPicks, cardPicksOf, QUESTION_RESOLVED, questionResolvedFold,
+  typedAnswers, typedAnswerTarget,
+} from "@/lib/typedAnswer";
 import { RollupRegistry, TURN_ATTR, turnThenArrival } from "@/lib/cardRollup";
 import { attachStickToBottom, nearAfterScroll, showJumpToBottom } from "@/lib/stickToBottom";
 import { segmentsForCache } from "@/lib/chatPlacement";
@@ -740,6 +743,7 @@ export default function AgentChat({
   // newest one. The queue is declared below the hook, so its cards and its
   // dispatch reach the steer through refs.
   const cardDraftsRef = useRef(new Map<string, KeptDraft>());
+  const cardPicksGetterRef = useRef<() => CardPicks | null>(() => null);
   const draftSeqRef = useRef(0);
   const cardsRef = useRef<readonly PendingConfirmation[]>([]);
   const markSentRef = useRef<(key: string, version: SentVersion) => void>(() => {});
@@ -774,6 +778,9 @@ export default function AgentChat({
     onRunCapped: restoreCappedText,
     // §18.11: a steer carries the member's version of each open new-mail card.
     cardDraft: takeCardDraft,
+    // ASK-1 (task 5887): a steer carries the picks made so far on a waiting
+    // question card. The getter is set below, where the card state lives.
+    cardPicks: () => cardPicksGetterRef.current(),
     onSessionRefused,
     // Load the FULL persisted history into memory so the context sent to the
     // model and the context-usage estimate are both accurate.  We only window
@@ -1439,6 +1446,20 @@ export default function AgentChat({
       if (name === CONFIRMATION_UNDO) {
         const offer = archiveUndoFromEvent(value);
         if (offer) dispatchConfirmation({ type: "undoOffered", ...offer });
+      }
+      // ASK-1 (task 5887): the server closed a question card. It folds in
+      // each tab, so no tab keeps a card that the run moved past.
+      if (name === QUESTION_RESOLVED && value && typeof value === "object") {
+        const rid = String((value as Record<string, unknown>).request_id ?? "");
+        const fold = questionResolvedFold((value as Record<string, unknown>).answer);
+        if (rid && fold) {
+          const shut = <T extends { requestId?: string; answered?: string; declined?: boolean }>(prev: T | null): T | null =>
+            !prev || prev.requestId !== rid || prev.answered !== undefined || prev.declined ? prev
+              : fold === "declined" ? { ...prev, declined: true }
+                : { ...prev, answered: fold === "chat" ? ANSWERED_IN_CHAT : "Answered" };
+          setElicitation(shut);
+          setUserInput(shut);
+        }
       }
       if (name === "elicitation_requested" && value && typeof value === "object") {
         const v = value as Record<string, unknown>;
@@ -2742,6 +2763,13 @@ export default function AgentChat({
   // A message typed while one question waits answers it
   // (`lib/typedAnswer.ts`, owner report 2026-10-23). Else it steers.
   const typedTarget = typedAnswerTarget({ userInput, elicitation });
+  // ASK-1: the picks on the waiting card, so a steer can carry them.
+  const cardPicksRef = useRef<{ requestId?: string; answers: ElicitationAnswers } | null>(null);
+  cardPicksGetterRef.current = () =>
+    elicitation && elicitation.answered === undefined && !elicitation.declined
+      && cardPicksRef.current?.requestId === elicitation.requestId
+      ? cardPicksOf(elicitation.requestId, elicitation.questions, cardPicksRef.current?.answers)
+      : null;
   const answerTyped = (text: string): boolean => {
     // D-PZ-37: the words go back with the mark that the box had.
     const was = boxMarkRef.current;
@@ -2768,6 +2796,7 @@ export default function AgentChat({
         answered={elicitation.answered}
         declined={elicitation.declined}
         initial={elicitation.picks}
+        onPicksChange={(answers) => { cardPicksRef.current = { requestId: elicitation.requestId, answers }; }}
         // Only a blocking card parks a run, so only it can be declined.
         // A decline that cannot pass now opens the card again. A 4xx
         // keeps it declined: no run waits, and nothing goes as a message.

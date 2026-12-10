@@ -46,6 +46,9 @@ export interface ElicitationQuestion {
    * a default that the member saw (review of #1152).
    */
   default?: string;
+  /** The id of a CRM question (`ask_tools.crm_card_tag`). Its pick saves a
+   *  CRM rule, so typed words never answer it (ASK-1). */
+  crm_question?: string;
 }
 
 /** The key of the "Use the default" option of a CRM card (`ask_tools`). */

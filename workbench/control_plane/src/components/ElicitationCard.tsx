@@ -148,6 +148,11 @@ interface ElicitationCardProps {
    * card that mounts again shows what the member sent.
    */
   initial?: ElicitationAnswers;
+  /**
+   * ASK-1 (task 5887): the card's picks and typed text as they change. The
+   * chat sends them with words that the member writes in the message box.
+   */
+  onPicksChange?: (answers: ElicitationAnswers) => void;
 }
 
 export default function ElicitationCard({
@@ -162,6 +167,7 @@ export default function ElicitationCard({
   title: openTitle,
   retryToken = 0,
   initial,
+  onPicksChange,
 }: ElicitationCardProps) {
   const [answers, setAnswers] = useState<ElicitationAnswers>(() => initial ?? {});
   const [freeformTexts, setFreeformTexts] = useState<Record<string, string>>(() =>
@@ -194,6 +200,11 @@ export default function ElicitationCard({
     },
     [locked],
   );
+
+  useEffect(() => {
+    onPicksChange?.(collectAnswers(questions, answers, freeformTexts));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answers, freeformTexts]);
 
   const unanswered = unansweredQuestions(questions, answers, freeformTexts);
   const canSubmit = unanswered.length === 0;

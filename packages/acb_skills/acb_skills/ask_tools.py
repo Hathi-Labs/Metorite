@@ -241,6 +241,9 @@ def _record_crm_pick(cleaned: list[dict], result: Any) -> None:
     nothing, so a pick then saves nothing."""
     if not any(crm_card_tag(q) for q in cleaned):
         return
+    # ASK-1: typed words close a CRM card with no pick. They never save a rule.
+    if question_closed_by_message(result):
+        return
     # An empty answer is no pick. A decline ("Not now") goes on, so a
     # CRM card that offers the default can keep it (record_card_answer).
     if not is_declined(result) and not str(
@@ -402,10 +405,189 @@ def answer_text(result: Any, questions: Any = None) -> str:
     """
     if is_declined(result):
         return declined_text(questions)
+    if question_closed_by_message(result):
+        return closed_question_text(result)
     answer = str((result or {}).get("answer", "") or "").strip() if isinstance(result, dict) else ""
     if not answer:
         return "User provided an empty response."
     return f"User response: {answer}"
+
+
+# ── ASK-1: words typed while a question card waits (task 5887) ───────────────
+#
+# Owner report, 2026-12-10. A card asked which address to use, with four
+# options. The owner typed the answer in the message box. The chat sent the
+# words as a steer, and a steer is read only at the next tool result. The
+# question card was that tool, so the run never read the words, and only
+# "Not now" moved it on.
+#
+# **The rule.** Words that a member types while a question card waits never
+# sit unread. They answer the card (the chat sends them as the answer), or a
+# NEW steer closes the card here, on the server. The tool then returns
+# :data:`QUESTION_CLOSED_TEXT`, and the steer reaches the model as a user turn
+# of its next call (``orchestrator.steer.SteerTurns``), with its typed mark,
+# its paste frame and its files. The server holds the rule, so a second tab,
+# a message with files, the phone and an old client all get it.
+#
+# **Each blocking question.** :func:`ask_questions` (its three waits),
+# ``ask_user`` (``executor._make_user_input_handler``) and a generative-UI
+# card with a request id (``write_artifact``) call :func:`watch_question`.
+# An approval card never does: typed words never approve anything. That card
+# keeps ``close_on_steer`` of :func:`request_confirmation`.
+#
+# **Picks made so far.** A card of several questions can hold picks when the
+# member writes. The chat sends them with the steer (``cardPicks`` of the chat route, ``card_picks`` of the run
+# body). The gateway keeps them only when the sender is the run's member, and
+# the steer carries them (``steer.guidance_picks``). The tool result then
+# holds them, so the model asks again only for what is missing.
+#
+# **The event.** :data:`QUESTION_RESOLVED` closes a question card in each open
+# tab and on a replay, as ``confirmation_resolved`` closes an approval card.
+# Fence: ``tests/unit/test_question_closes_on_steer.py``.
+
+#: The event that closes a question card in each tab. ``answer`` is one of
+#: :data:`QUESTION_OUTCOMES`.
+QUESTION_RESOLVED = "question_resolved"
+#: The member answered on the card (here or in another tab).
+QUESTION_ANSWERED = "ANSWERED"
+#: The member chose "Not now".
+QUESTION_DECLINED = "DECLINED"
+#: The member wrote in the chat, and the words closed the card.
+QUESTION_CLOSED_BY_MESSAGE = "CLOSED_BY_MESSAGE"
+QUESTION_OUTCOMES: frozenset[str] = frozenset({
+    QUESTION_ANSWERED, QUESTION_DECLINED, QUESTION_CLOSED_BY_MESSAGE,
+    "TIMEOUT", "CANCELLED",
+})
+
+#: What the model reads when the member's chat message closed a question.
+QUESTION_CLOSED_TEXT = (
+    "The member answered in the chat. Their words are the next message.")
+
+#: The key of a Future result that a steer closed.
+QUESTION_CLOSED_KEY = "closed_by_message"
+
+
+def question_closed_by_message(result: Any) -> bool:
+    """True when a steer closed the question card (:func:`watch_question`)."""
+    return isinstance(result, dict) and result.get(QUESTION_CLOSED_KEY) is True
+
+
+def closed_question_text(result: Any) -> str:
+    """The tool result of a question that the member's message closed.
+
+    With picks that the member made before writing, the text holds them, so
+    the model asks again only for what is still missing."""
+    picks = ""
+    if isinstance(result, dict):
+        picks = " ".join(str(result.get("picks") or "").split())[:QUESTION_TEXT_MAX * 4]
+    if not picks:
+        return QUESTION_CLOSED_TEXT
+    return (f"{QUESTION_CLOSED_TEXT} Before they wrote, they picked on the card: "
+            f"{picks} Ask again only for what is still missing.")
+
+
+def question_outcome(result: Any) -> str:
+    """The :data:`QUESTION_RESOLVED` answer of a settled question wait."""
+    if question_closed_by_message(result):
+        return QUESTION_CLOSED_BY_MESSAGE
+    if is_declined(result):
+        return QUESTION_DECLINED
+    return QUESTION_ANSWERED
+
+
+def question_resolved_event(request_id: str, outcome: str) -> dict[str, Any]:
+    """The CUSTOM event that closes the question card *request_id*."""
+    return {
+        "type": "CUSTOM",
+        "name": QUESTION_RESOLVED,
+        "value": {"request_id": request_id,
+                  "answer": outcome if outcome in QUESTION_OUTCOMES else QUESTION_ANSWERED},
+    }
+
+
+def question_baseline(thread_id: str | None = None) -> tuple[str, frozenset[int]] | None:
+    """The thread and its waiting steer notes, or None with no steer seam.
+
+    Read it BEFORE the card can reach the member, so a fast message is never
+    in it. A note in it waited before the card, and the model reads it at its
+    next call, so it never closes this card."""
+    tid = thread_id or ""
+    if not tid:
+        try:
+            from orchestrator.executor import resolve_relay_thread_id  # noqa: PLC0415
+            tid = resolve_relay_thread_id() or ""
+        except Exception:  # noqa: BLE001 - no orchestrator: nothing can steer
+            return None
+    marks = _steer_marks(tid)
+    return None if marks is None else (tid, marks)
+
+
+def _steer_picks(thread_id: str) -> dict[int, dict[str, str]]:
+    """The card picks that rode each waiting steer note, by its mark."""
+    try:
+        from orchestrator.steer import guidance_picks  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 - no orchestrator: no picks
+        return {}
+    return guidance_picks(thread_id)
+
+
+async def _close_question_on_steer(fut: Any, thread_id: str, before: frozenset[int],
+                                   request_id: str) -> None:
+    """Close the question *fut* when a NEW steer for *thread_id* arrives.
+
+    A question closes on each new steer, unlike an approval card, which
+    closes only on a steer that is about it (:func:`_close_on_new_steer`): a
+    question that the member wrote past is answered in those words, and no
+    words may wait behind it. The check and the set run with no await between
+    them, on the run's loop, so an answer that arrives at the same time wins
+    or loses whole: the card is never answered twice."""
+    import asyncio as _asyncio
+
+    while not fut.done():
+        await _asyncio.sleep(_STEER_POLL_S)
+        new = (_steer_marks(thread_id) or frozenset()) - before
+        if not new or fut.done():
+            continue
+        picks = ""
+        for mark, sent in sorted(_steer_picks(thread_id).items()):
+            if mark in new and sent.get("request_id") == request_id:
+                picks = str(sent.get("answer") or "")
+        result: dict[str, Any] = {
+            "answer": "", "wasFreeform": True, QUESTION_CLOSED_KEY: True,
+        }
+        if picks:
+            result["picks"] = picks
+        fut.set_result(result)
+        return
+
+
+def watch_question(fut: Any, baseline: tuple[str, frozenset[int]] | None,
+                   request_id: str) -> Any:
+    """Start the watch that closes the question *fut* on a new steer.
+
+    Returns the task, which the caller cancels when the wait ends, or None
+    with no steer seam. Never raises."""
+    if baseline is None or not request_id:
+        return None
+    try:
+        import asyncio as _asyncio
+
+        return _asyncio.ensure_future(
+            _close_question_on_steer(fut, baseline[0], baseline[1], request_id))
+    except Exception:  # noqa: BLE001 - a card is never lost to the watch
+        return None
+
+
+def stop_question_watch(watch: Any) -> None:
+    """Cancel a watch of :func:`watch_question`. Never raises."""
+    if watch is not None:
+        with __import__("contextlib").suppress(Exception):
+            watch.cancel()
+
+
+def question_was_parked(request_id: str) -> bool:
+    """True when the run parked on *request_id*: its card stays open."""
+    return _was_parked(request_id)
 
 
 def _crm_follow_up(cleaned: list[dict]) -> tuple[float | None, list[dict]]:
@@ -438,6 +620,36 @@ def _member_waits() -> None:
     member_wait()
 
 
+async def _wait_question(fut: Any, request_id: str,
+                         baseline: tuple[str, frozenset[int]] | None,
+                         publish: Any, **wait_kw: Any) -> dict | None:
+    """Wait on a question card, and close it in each tab when the wait ends.
+
+    The one wait of the three paths of :func:`ask_questions` (ASK-1). A new
+    steer closes the card (:func:`watch_question`). Returns the Future's
+    result, or None on a timeout. A park raises ``CancelledError`` as before,
+    and its card stays open (WS-51 S2), so no event goes."""
+    import asyncio as _asyncio
+    import contextlib as _contextlib
+
+    from orchestrator.executor import wait_user_future  # noqa: PLC0415
+
+    watch = watch_question(fut, baseline, request_id)
+    outcome = "CANCELLED"
+    try:
+        result = await wait_user_future(fut, 3600, **wait_kw)
+        outcome = question_outcome(result)
+        return result
+    except _asyncio.TimeoutError:
+        outcome = "TIMEOUT"
+        return None
+    finally:
+        stop_question_watch(watch)
+        with _contextlib.suppress(Exception):
+            if not question_was_parked(request_id):
+                await publish(question_resolved_event(request_id, outcome))
+
+
 async def ask_questions(questions: str) -> str:
     """Ask the user one or more clarifying questions before proceeding.
 
@@ -454,8 +666,8 @@ async def ask_questions(questions: str) -> str:
     Args:
         questions: JSON string. ``header`` and ``question`` are required;
             ``options`` is optional (each needs ``label``);
-            ``allowFreeformInput`` defaults to true only when there are no
-            options. Every question needs an answer. Set
+            the member can always type an answer, and their words
+            answer the card. Every question needs an answer. Set
             ``"required": false`` on one the user may skip. Set
             ``"default"`` only to what you use with no answer. Shape:
             {
@@ -464,7 +676,6 @@ async def ask_questions(questions: str) -> str:
                   "header": "Short label (max 50 chars)",
                   "question": "The full question text (aim for 200 chars)",
                   "multiSelect": false,
-                  "allowFreeformInput": true,
                   "options": [
                     {"label": "Option A", "description": "What this means",
                      "recommended": true},
@@ -475,7 +686,8 @@ async def ask_questions(questions: str) -> str:
             }
 
     Returns:
-        ``"Questions displayed to the user. Waiting for response."`` Then stop.
+        The member's answer. When the member wrote in the chat instead, the
+        result says so, and their words are the next message.
     """
     if cards_refused():
         # WS-47 WAC-3: no card channel. Answer at once, push and park nothing.
@@ -537,9 +749,12 @@ async def ask_questions(questions: str) -> str:
             "header": header,
             "question": question,
             "multiSelect": bool(q.get("multiSelect", False)),
+            # ASK-1 (task 5887): every question card takes typed text, so
+            # the model cannot turn the box off. Only a CRM question card
+            # keeps the model's choice: its pick saves a CRM rule.
             "allowFreeformInput": bool(q.get(
                 "allowFreeformInput", not has_options,
-            )),
+            )) if crm_card_tag(q) else True,
             "options": options if has_options else None,
         }
         # A question the member may skip never blocks the card's Submit
@@ -604,18 +819,20 @@ async def ask_questions(questions: str) -> str:
             # The note of the answer goes before the card, because a parked
             # run never reaches the add before RUN_FINISHED.
             await queue.put(_note)
+        # ASK-1: read the steers BEFORE the card can reach the member.
+        _baseline = question_baseline()
         await queue.put({
             "type": "CUSTOM",
             "name": "elicitation_requested",
             "value": {"questions": cleaned, "request_id": _request_id},
         })
 
-        try:
-            # Heartbeating wait (audit R3): touches the relay ACTIVE flag
-            # between 60s slices so a long park doesn't lapse the stream.
-            from orchestrator.executor import wait_user_future  # noqa: PLC0415
-            _result = await wait_user_future(_fut, 3600, park_after=_park_after)
-        except _asyncio.TimeoutError:
+        async def _publish_a(event: dict) -> None:
+            await queue.put(event)
+
+        _result = await _wait_question(
+            _fut, _request_id, _baseline, _publish_a, park_after=_park_after)
+        if _result is None:
             _pending_user_input.pop(_request_id, None)
             return "User did not respond in time."
 
@@ -664,13 +881,22 @@ async def ask_questions(questions: str) -> str:
             _fut = _pending_user_input.get(_req_id)
             if _fut is not None:
                 # ── B1: blocking bridge ──────────────────────────
-                import asyncio as _asyncio
-                try:
+                # ASK-1: the executor drew this card from the call, so the
+                # baseline is read now. A steer of the first poll of the
+                # bridge can be in it: the model reads that note at its next
+                # call, after the card closes.
+                _baseline_b = question_baseline()
+
+                async def _publish_b(event: dict) -> None:
                     from orchestrator.executor import (  # noqa: PLC0415
-                        wait_user_future,
+                        _push_sse_to_stream as _push_b,
                     )
-                    _result = await wait_user_future(_fut, 3600, park_after=_park_after)
-                except _asyncio.TimeoutError:
+                    if _baseline_b is not None:
+                        await _push_b(_baseline_b[0], f"data: {_json.dumps(event)}\n\n")
+
+                _result = await _wait_question(
+                    _fut, _req_id, _baseline_b, _publish_b, park_after=_park_after)
+                if _result is None:
                     return "User did not respond in time."
                 _record_crm_pick(cleaned, _result)
                 return answer_text(_result, cleaned)
@@ -714,19 +940,21 @@ async def ask_questions(questions: str) -> str:
             _line = f"data: {_payload}\n\n"
             for _note in _notes:
                 await _push_sse_to_stream(_tid, f"data: {_json.dumps(_note)}\n\n")
+            # ASK-1: read the steers BEFORE the card can reach the member.
+            _baseline_c = question_baseline(_tid)
             await _push_sse_to_stream(_tid, _line)
 
+            async def _publish_c(event: dict) -> None:
+                await _push_sse_to_stream(_tid, f"data: {_json.dumps(event)}\n\n")
+
             try:
-                from orchestrator.executor import (  # noqa: PLC0415
-                    wait_user_future,
-                )
-                _result = await wait_user_future(_fut, 3600, thread_id=_tid,
-                                                 park_after=_park_after)
-            except _asyncio.TimeoutError:
-                _pending_user_input.pop(_request_id, None)
-                return "User did not respond in time."
+                _result = await _wait_question(
+                    _fut, _request_id, _baseline_c, _publish_c,
+                    thread_id=_tid, park_after=_park_after)
             finally:
                 _pending_user_input.pop(_request_id, None)
+            if _result is None:
+                return "User did not respond in time."
 
             _record_crm_pick(cleaned, _result)
             return answer_text(_result, cleaned)

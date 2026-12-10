@@ -12,6 +12,7 @@
  * entry and streams independently.
  */
 
+import type { CardPicks } from "@/lib/typedAnswer";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import {
@@ -108,6 +109,9 @@ const HITL_CONTROL_EVENTS = new Set([
   // A card the server closed (`lib/confirmationQueue.ts`). It drives the
   // queue, and is no data to draw.
   "confirmation_resolved",
+  // ASK-1: a question card the server closed (`lib/typedAnswer.ts`). It
+  // folds the card, and is no data to draw.
+  "question_resolved",
   // A refused approve (task 3827). It turns a receipt line into "Not done",
   // and is no data to draw.
   "confirmation_not_done",
@@ -260,6 +264,12 @@ interface UseAgentChatOptions {
    * as `cardDraft`. A send that starts a run never carries it.
    */
   cardDraft?: () => CardDraft[];
+  /**
+   * ASK-1 (task 5887): the picks made so far on a waiting question card
+   * (`lib/typedAnswer.ts` `cardPicksOf`). Each steer asks it once, and
+   * carries the answer as `cardPicks`. A send that starts a run never does.
+   */
+  cardPicks?: () => CardPicks | null;
 }
 
 interface UseAgentChatReturn {
@@ -320,11 +330,14 @@ export function useAgentChat({
   onSessionRefused,
   onRunCapped,
   cardDraft,
+  cardPicks,
 }: UseAgentChatOptions): UseAgentChatReturn {
   const onArtifactRef = useRef(onArtifact);
   useEffect(() => { onArtifactRef.current = onArtifact; }, [onArtifact]);
   const cardDraftRef = useRef(cardDraft);
   useEffect(() => { cardDraftRef.current = cardDraft; }, [cardDraft]);
+  const cardPicksRef = useRef(cardPicks);
+  useEffect(() => { cardPicksRef.current = cardPicks; }, [cardPicks]);
   const onSessionRefusedRef = useRef(onSessionRefused);
   useEffect(() => { onSessionRefusedRef.current = onSessionRefused; }, [onSessionRefused]);
   const onRunCappedRef = useRef(onRunCapped);
@@ -1092,6 +1105,8 @@ export function useAgentChat({
     const card = opts?.cardAnswer ?? null;
     // §18.11 step 1: the member's own version of an open new-mail card.
     const draft = cardDraftRef.current?.() ?? [];
+    // ASK-1: a card answer is no steer past the card, so it sends no picks.
+    const picks = card ? null : (cardPicksRef.current?.() ?? null);
     const out = await sendSteer({
       threadId,
       text: content,
@@ -1115,6 +1130,8 @@ export function useAgentChat({
         userMessageTs,
         ...(card ? { cardAnswer: card } : {}),
         ...(draft.length ? { cardDraft: draft } : {}),
+        // ASK-1: the picks of a waiting question card, made before the words.
+        ...(picks ? { cardPicks: picks } : {}),
         // WS-63 D-PZ-37: a steer carries the typed mark the same way a send
         // does. Only the composer sets it (`lib/typedMark.ts`).
         ...typedField(opts?.typed),

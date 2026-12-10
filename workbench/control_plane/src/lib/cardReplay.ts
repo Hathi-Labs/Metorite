@@ -18,6 +18,7 @@
  * Pure. Fence (R7): `cardReplay.test.ts`.
  */
 
+import { QUESTION_RESOLVED, questionResolvedFold } from "./typedAnswer";
 import type { CardKept } from "./cardSlots";
 
 /** One entry of the log. `moved`: the run sent an event after it. */
@@ -78,6 +79,10 @@ export function planCardRedraw(log: readonly CardLogEntry[]): CardRedraw[] {
     const card = out.get(id);
     if (!card) continue;
     if (e.name === "confirmation_resolved") card.waiting = false;
+    // ASK-1: a question card that the server closed (answered here or in
+    // another tab, declined, or closed by the member's message).
+    if (e.name === QUESTION_RESOLVED && card.kind !== "confirmation"
+      && questionResolvedFold((e.value as { answer?: unknown }).answer)) card.waiting = false;
     if (e.name === CARD_ANSWERED) {
       const v = e.value as { answer?: unknown; declined?: unknown };
       card.waiting = false;
