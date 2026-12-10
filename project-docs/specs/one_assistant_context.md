@@ -1140,20 +1140,25 @@ Fence: `tests/unit/test_attachment_ocr.py`. Its Linux class
 `strace -f -qq -o trace.txt env -i OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MALLOC_ARENA_MAX=2 .venv/bin/python -I attachment_ocr_worker.py '<spec>' < file | cat > out.txt`
 
 - **Trap.** Stdout must be a pipe. `RLIMIT_FSIZE` is 0, so a file on stdout fails. Both reads answered "Total 1200 INR".
-- **The union after `PR_SET_SECCOMP` is 45 calls.** They are: access, brk, clone3, close, dup2, epoll_create1, execve, exit, exit_group, fcntl, fstat, futex, getdents64, getpid, getrandom, getrusage, gettid, getuid, ioctl, lseek, lstat, madvise, mbind, mmap, mprotect, mremap, munmap, newfstatat, openat, pipe2, prctl, pread64, prlimit64, read, rseq, rt_sigaction, rt_sigprocmask, sched_getaffinity, set_robust_list, socket, stat, statx, sysinfo, uname, wait4 and write.
+- **The union after `PR_SET_SECCOMP` is 46 calls.** They are: access, brk, clone3, close, dup2, epoll_create1, execve, exit, exit_group, fcntl, fstat, futex, getdents64, getpid, getrandom, getrusage, gettid, getuid, ioctl, lseek, lstat, madvise, mbind, mmap, mprotect, mremap, munmap, newfstatat, openat, pipe2, prctl, pread64, prlimit64, read, rseq, rt_sigaction, rt_sigprocmask, sched_getaffinity, set_robust_list, socket, stat, statx, sysinfo, uname, wait4 and write.
 - **Arguments.** `ioctl` is TCGETS and FIOCLEX. `prctl` is PR_CAPBSET_READ. `prlimit64` acts on pid 0.
 - **Two refused calls.** The deny list refused one call, `socket(AF_INET6)`, with EPERM. OCR still worked. During `_preload`, a library forks `/bin/sh` with `-c "echo \`blkid; hostname\`"`. Landlock refuses it with EACCES. The library then opens an IPv6 socket, and seccomp refuses it. The library is probably onnxruntime. This is not proven. The allow list must leave out `socket` and `execve`.
 - **Dangerous calls that neither list refuses.** This comes from reasoning. Prove it with a probe in slice 3b. The calls are `keyctl`, `add_key`, `request_key`, `bpf`, `perf_event_open`, `userfaultfd`, `unshare`, `setns`, `mount`, `move_pages`, `migrate_pages`, `kcmp`, `process_madvise`, `shmget`, `shmat`, `msgget`, `semget`, `personality` and `modify_ldt`. `mbind` is in the trace, so the allow list keeps it.
 - **`clone3`.** Seccomp cannot read the flags of `clone3`. One known fix is ENOSYS for `clone3`, then a flag check on `clone`.
-- **Kernel caveat.** The trace ran on 7.0.0-1018-gcp. This spec says 6.8. Re-run the trace on 6.8 before the flip.
+- **Kernel caveat.** The trace box (aroh-dev-1) runs kernel 7.0.0-1018-gcp. The target box runs 6.8, as §4.1 says. Re-run the trace on a 6.8 kernel before the flip.
+- **Raw files.** The raw strace files lived only in `/tmp` of aroh-dev-1. The command above makes them again.
 - **Seam.** The filter lives in the shared `child_confine.py` (WEB-2b). Five other children use it. The allow list must be an opt-in parameter, such as `seccomp_program(allow=...)`. No second filter.
 
 **Corrections of the status above, 2026-12-11.** Section 4.1 keeps its history. These lines replace what it gets wrong.
 
 - Correction 2026-12-11: the confinement and the deny list live in the shared `child_confine.py` (WEB-2b). The worker does not hold them.
-- Correction 2026-12-11: condition 2 is wrong about `ATTACHMENT_FAILURE_RULE`. That rule has no image words, and it is true with the flag on and off. The false texts were these four. The two docstrings of `read_email_attachment` and of the consolidated `read_email` tool in `agents.py`. The line in `instructions.md` ("such as an image"). The silent docstring of `read_attachment` in `attachment_tools.py`. Slice 2 changes all four, and the new fence is `tests/unit/test_attachment_ocr_texts.py`. The `addendum.py` sections name only the kinds of `_ATTACHMENT_KINDS`. They are true both ways, so slice 2 leaves them.
+- Correction 2026-12-11: condition 2 is wrong about `ATTACHMENT_FAILURE_RULE`. That rule has no image words. It is true with the flag on and off.
+- The false texts were four. Two are the docstrings in `agents.py`: `read_email_attachment` and its `save_file` form. The `save_file` form is `_read_or_save_email_attachment`. Under `EMAIL_SAVE_ATTACHMENT_ORGS`, `agents.py` renames it to `read_email_attachment`.
+- The other two are the line in `instructions.md` ("such as an image") and the silent docstring of `read_attachment`.
+- Slice 2 changes the first three and leaves `read_attachment` as it is on purpose. With OCR off and image analysis on, an OCR sentence would send the model to the free tool before `analyze_image`.
+- The new fence is `tests/unit/test_attachment_ocr_texts.py`. The `addendum.py` sections name only the kinds of `_ATTACHMENT_KINDS`. They are true both ways, so slice 2 leaves them.
 - Correction 2026-12-11: section 4.1 does not know `analyze_image` (VOX-3). `IMAGE_CALL_RULE` sends "to read its text" to the paid `analyze_image`. With OCR on, that routes a scan to a paid tool when `read_attachment` could read it. This is a routing conflict, not a false statement. Settle it in the flip task.
-- Correction 2026-12-11: the box runs kernel 7.0.0-1018-gcp, not 6.8.
+- Correction 2026-12-11: the trace box (aroh-dev-1) runs kernel 7.0.0-1018-gcp. The target box runs 6.8.
 - Correction 2026-12-11: while confined, the preload forks `/bin/sh` and tries an IPv6 socket. The kernel refuses both, and OCR still works.
 
 ### 4.2 OA-7: the email tool pack, and the pack mechanism

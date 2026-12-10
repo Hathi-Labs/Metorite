@@ -873,14 +873,11 @@ class Settings(FlagRegistry):
     # `read_attachment` and the email text route both get it, because both
     # call `acb_skills.attachment_tools.parse_bounded`. OFF leaves both paths
     # byte-identical: a scan answers "no text" and an image is refused. The
-    # one reader is `acb_skills.attachment_ocr.ocr_enabled`. The flip is the
-    # agent's under the dev-phase `enforcement-flip` grant. It spends CPU on
-    # the box and no money, and it sends nothing to a third party. ⚠️ Before
-    # the flip, meet the three conditions of `one_assistant_context.md` §4.1:
-    # a share of the one OCR slot for each organization (or the owner accepts
-    # one slot in writing), the three prompt texts that still say "no image",
-    # and a review of the seccomp deny list against an allow list from a
-    # syscall trace of a real OCR read on the box. Fence:
+    # one reader is `acb_skills.attachment_ocr.ocr_enabled`.
+    # The tool texts are fixed (task 6040).
+    # The flip reaches every customer, so it is the OWNER's gate (Vijay).
+    # Condition C1 is done in its own PR. C3 (allow list) is not built: see
+    # `one_assistant_context.md` §4.1a. Fence:
     # tests/unit/test_attachment_ocr.py.
     attachment_ocr: bool = False
 
