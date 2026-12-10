@@ -2771,6 +2771,42 @@ async def test_a_start_that_fails_before_the_confirm_still_removes_the_evicted(
     await multi.stop()
 
 
+@pytest.mark.parametrize("path", ["mounted", "compute"])
+async def test_a_grant_of_another_org_after_the_confirm_still_refuses_at_the_gate(
+    multi: sb.SandboxBroker, daemon: OneOrgDaemon, monkeypatch: pytest.MonkeyPatch,
+    remote_tools: dict[str, Any], path: str,
+) -> None:
+    """SBX-MULTI point 3 (review P2, 2026-12-10). The eviction is confirmed,
+    and then, before the start gate, a grant of org A appears. The second
+    ``_eviction_blocked`` check under the gate refuses B, and no ``docker
+    run`` of B goes. Mutation: delete that check in ``_start`` (mounted) or in
+    ``_compute_start`` (compute) -> that case is red."""
+    s = remote_tools["settings"]
+    monkeypatch.setattr(s, "maf_coding_scope", "code_task:*,tools:*,compute:*")
+    monkeypatch.setattr(s, "compute_run_orgs", f"{ORG},{ORG_B}")
+    await _idle_a(multi)
+    runs_before = len(daemon.sandbox_runs())
+    confirm = multi._confirm_eviction
+    grant = _grant_of(ORG)
+
+    async def confirm_then_grant(handle: Any) -> None:
+        await confirm(handle)
+        multi._grants[grant.key] = grant
+
+    monkeypatch.setattr(multi, "_confirm_eviction", confirm_then_grant)
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy, match="one organization"):
+        if path == "mounted":
+            await asyncio.wait_for(multi.acquire(), WAIT_S)
+        else:
+            await asyncio.wait_for(
+                multi.run_compute({"main.py": b"print(1)"}, timeout_s=5), WAIT_S,
+            )
+    assert len(daemon.sandbox_runs()) == runs_before
+    multi._grants.clear()
+    await asyncio.wait_for(multi.settle(), WAIT_S)
+    await asyncio.wait_for(multi.stop(), WAIT_S)
+
+
 async def test_after_a_restart_a_container_no_registry_knows_still_refuses(
     multi: sb.SandboxBroker, daemon: OneOrgDaemon,
 ) -> None:
