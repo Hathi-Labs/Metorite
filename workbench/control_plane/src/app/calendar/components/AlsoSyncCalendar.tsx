@@ -153,17 +153,17 @@ export function OfferLineView({ offers, onOpen, onLater, className = "" }: Offer
       data-calendar-offer-line={offers.length}
     >
       {onOpen ? (
-        <Button type="button" variant="text" size="sm" icon="Calendar" onClick={onOpen} className="min-w-0 truncate">
-          {nudgeLine(offers.length)}
+        <Button type="button" variant="text" size="sm" onClick={onOpen} className="min-w-0 justify-start px-1 text-[11px]!">
+          <span className="truncate" title={nudgeLine(offers.length)}>{nudgeLine(offers.length)}</span>
         </Button>
       ) : (
-        <Button variant="text" size="sm" icon="Calendar" href={OFFER_SETTINGS_HREF} className="min-w-0 truncate">
-          {nudgeLine(offers.length)}
+        <Button variant="text" size="sm" href={OFFER_SETTINGS_HREF} className="min-w-0 justify-start px-1 text-[11px]!">
+          <span className="truncate" title={nudgeLine(offers.length)}>{nudgeLine(offers.length)}</span>
         </Button>
       )}
       <span aria-hidden="true" className="text-muted-foreground">·</span>
       <Button type="button" variant="text" size="sm" onClick={onLater} aria-label={`${LATER_LABEL}: hide the calendar sync line`}
-        className="text-muted-foreground">
+        className="shrink-0 px-1 text-[11px]! text-muted-foreground">
         {LATER_LABEL}
       </Button>
     </div>

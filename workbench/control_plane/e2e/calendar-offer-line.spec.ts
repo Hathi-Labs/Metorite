@@ -1,0 +1,127 @@
+import { expect, test, type Page, type Route } from "@playwright/test";
+
+import { CONTEXTS } from "./visual/harness";
+
+/**
+ * CE-10h (task 5908, owner 2026-12-10): the calendar sync cards leave the
+ * mail sidebar. Three mailboxes that can sync their calendar draw ONE line,
+ * "Sync your calendars · Later". Later is saved on the server (the member
+ * pref `calendar_offer_later`), so it holds after a reload. A mailbox that
+ * the member connects after a Later shows the line again. The mailbox menu
+ * keeps "Sync its calendar…", also after Later.
+ *
+ * `CAPTURE_5908=<dir>` also writes the captures of the line in the five
+ * contexts of `visual/harness.ts`.
+ */
+
+const acct = (id: string, provider: string, email: string, label: string) => ({
+  id, provider, email_address: email, label, avatar_color: "#6366f1",
+  unread_count: 0, sync_enabled: true, sync_status: "idle",
+});
+const ACCOUNTS = [
+  acct("a1", "gmail", "ada@example.com", "Personal"),
+  acct("a2", "microsoft", "bo@contoso.com", "Work"),
+  acct("a3", "microsoft", "cy@contoso.com", "Sales"),
+];
+const offer = (provider: string, address: string) => ({ provider, address });
+const THREE = [offer("google", "ada@example.com"), offer("outlook", "bo@contoso.com"), offer("outlook", "cy@contoso.com")];
+const FOLDERS = [{ provider_folder_id: "inbox", name: "Inbox", type: "system", message_count: 3, unread_count: 0 }];
+
+interface Server { offers: { provider: string; address: string }[]; prefs: Record<string, unknown>; puts: unknown[] }
+
+async function install(page: Page, server: Server) {
+  const json = (route: Route, body: unknown) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route("**/api/health", (r) => json(r, { gateway: "up" }));
+  await page.route("**/api/email/accounts", (r) => json(r, ACCOUNTS));
+  await page.route(/.*\/api\/email\/accounts\/[^/]+\/folders.*/, (r) => json(r, FOLDERS));
+  await page.route(/.*\/api\/email\/accounts\/[^/]+\/labels.*/, (r) => json(r, []));
+  await page.route(/.*\/api\/email\/messages\/facets.*/, (r) => json(r, { folder: "inbox", total: 0, unread: 0, labels: {} }));
+  await page.route(/.*\/api\/email\/(messages|search)\?.*/, (r) => json(r, { emails: [], total: 0, page: 1, page_size: 50 }));
+  await page.route("**/api/calendar/connections", (r) => json(r, {
+    enabled: true,
+    providers: { google: { available: true }, outlook: { available: true } },
+    connections: [],
+    mailbox_offers: server.offers,
+  }));
+  // The member's prefs: the server holds them, so a reload reads them again.
+  await page.route("**/api/shell/feed/prefs", async (r) => {
+    if (r.request().method() === "PUT") {
+      const body = r.request().postDataJSON() as { key: string; value: unknown };
+      server.puts.push(body);
+      server.prefs = { ...server.prefs, [body.key]: body.value };
+    }
+    return json(r, server.prefs);
+  });
+}
+
+const line = (page: Page) => page.locator("[data-calendar-offer-line]");
+
+test.describe("the calendar offer line in the mail sidebar (CE-10h)", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  test.describe.configure({ timeout: 120_000 });
+
+  test("three offers draw one line, Later holds after a reload, a new mailbox shows it again", async ({ page }) => {
+    const server: Server = { offers: THREE, prefs: {}, puts: [] };
+    await install(page, server);
+    await page.goto("/email");
+    await expect(line(page)).toHaveCount(1, { timeout: 60_000 });
+    await expect(line(page)).toHaveAttribute("data-calendar-offer-line", "3");
+    await expect(line(page)).toContainText("Sync your calendars");
+    // No card for each mailbox.
+    await expect(page.getByText("Also sync its calendar?")).toHaveCount(0);
+    await expect(line(page).getByRole("link", { name: "Sync your calendars" })).toHaveAttribute("href", "/calendar?settings=1");
+
+    const out = process.env.CAPTURE_5908;
+    if (out) {
+      const side = page.locator("[data-calendar-offer-line]").locator("xpath=ancestor::*[self::aside or self::nav][1]");
+      for (const ctx of CONTEXTS) {
+        await page.setViewportSize({ width: ctx.width, height: ctx.height });
+        if (ctx.apply) await ctx.apply(page);
+        await page.waitForTimeout(400);
+        const target = (await side.count()) && (await side.first().isVisible()) ? side.first() : page;
+        await target.screenshot({ path: `${out}/line-${ctx.name}.png` });
+        if (ctx.undo) await ctx.undo(page);
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
+
+    // The mailbox menu keeps the item.
+    await page.getByRole("button", { name: "Account menu for bo@contoso.com" }).click();
+    await expect(page.getByRole("menuitem", { name: "Sync its calendar…" })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await line(page).getByRole("button", { name: /^Later/ }).click();
+    await expect(line(page)).toHaveCount(0);
+    await expect.poll(() => server.puts.length).toBe(1);
+    expect(server.puts[0]).toEqual({
+      key: "calendar_offer_later",
+      value: ["google:ada@example.com", "outlook:bo@contoso.com", "outlook:cy@contoso.com"],
+    });
+
+    // A reload (or a second browser) reads the server: the line stays away.
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Account menu for bo@contoso.com" })).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(1500);
+    await expect(line(page)).toHaveCount(0);
+    // The menu ignores Later.
+    await page.getByRole("button", { name: "Account menu for bo@contoso.com" }).click();
+    await expect(page.getByRole("menuitem", { name: "Sync its calendar…" })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // A mailbox connected after the Later shows the line again, for it alone.
+    server.offers = [...THREE, offer("google", "di@example.com")];
+    await page.reload();
+    await expect(line(page)).toHaveCount(1, { timeout: 60_000 });
+    await expect(line(page)).toHaveAttribute("data-calendar-offer-line", "1");
+    await expect(line(page)).toContainText("Sync your calendar");
+  });
+
+  test("a member with no offer sees nothing", async ({ page }) => {
+    await install(page, { offers: [], prefs: {}, puts: [] });
+    await page.goto("/email");
+    await expect(page.getByRole("button", { name: "Account menu for bo@contoso.com" })).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(1500);
+    await expect(line(page)).toHaveCount(0);
+  });
+});
