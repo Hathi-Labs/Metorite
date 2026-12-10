@@ -20,7 +20,9 @@ What it never does:
   run acts on mail that arrives after the first rule, and never on history
   mail (``runner._NEW_MAIL_ONLY``, ``import_window.history_sql``).
 - It never touches a mailbox that has a rule, or one that has the mark. A
-  mailbox with a rule run in its log and no rule now gets the mark only.
+  mailbox with a rule run in its log and no rule now gets the mark only
+  (``rules.ran_rules_before``, which leaves out the Email Cleaner rows). The
+  dry run prints "would mark only" for it.
 - It skips an org that ``EMAIL_DEFAULT_RULES_ORGS`` does not list. So the
   seed and the Auto-run read agree, and an org outside the flag gets no rule.
 - It prints no address and no mail text.
@@ -71,6 +73,7 @@ async def run_org(org: str, *, apply: bool) -> dict[str, Any]:
     from gateway.routes.email.automation.rules import (
         auto_run_on,
         default_rules_on,
+        ran_rules_before,
         seed_presets_once,
     )
     from sqlalchemy import text
@@ -81,6 +84,10 @@ async def run_org(org: str, *, apply: bool) -> dict[str, Any]:
     async with tenant_session(org) as db:
         rows = (await db.execute(text(_MAILBOXES))).fetchall()
         reads = {str(r.id): await auto_run_on(db, str(r.id)) for r in rows}
+        # The dry run reads what the seed reads (task 5759), so "would seed"
+        # names only a mailbox that the seed gives rules.
+        ran = {str(r.id): await ran_rules_before(db, str(r.id)) for r in rows
+               if int(r.rules) == 0 and r.preset_rules_seeded_at is None}
     for r in rows:
         aid = str(r.id)
         out["mailboxes"] += 1
@@ -90,7 +97,7 @@ async def run_org(org: str, *, apply: bool) -> dict[str, Any]:
         elif not flag:
             act = "flag off"
         elif not apply:
-            act = "would seed"
+            act = "would mark only" if ran.get(aid) else "would seed"
         else:
             async with tenant_session(org) as db:
                 installed = await seed_presets_once(db, aid)
