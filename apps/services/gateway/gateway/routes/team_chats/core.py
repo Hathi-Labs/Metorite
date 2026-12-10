@@ -73,8 +73,10 @@ def no_chat() -> HTTPException:
 
 
 def busy() -> HTTPException:
-    """An import of the org runs, or another write holds the group."""
-    return refuse(409, "busy", "An import of a team chat runs now. Try again in a minute.")
+    """An import of the org runs, or another write holds a row that this one
+    needs."""
+    return refuse(409, "busy", "Another change to your team chats runs now. "
+                               "Try again in a minute.")
 
 
 #: The sentence of each refusal of the store, the parser and the form.

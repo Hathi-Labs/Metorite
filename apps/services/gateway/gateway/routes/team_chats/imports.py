@@ -44,7 +44,7 @@ from gateway.routes.team_chats.core import (
 from gateway.routes.team_chats.upload import UploadForm, read_form
 from gateway.team_channels import chat_admin, store
 from gateway.team_channels.ingest import IngestCounts, from_export, ingest_messages, record_import
-from gateway.team_channels.store import TeamChannelError
+from gateway.team_channels.store import ReaderError, TeamChannelError
 from gateway.team_channels.whatsapp_export import ExportError, ParsedExport, parse_export
 
 #: The orgs with an import that runs now, in this process.
@@ -126,14 +126,19 @@ async def _add(request: Request, user: UserContext) -> dict[str, Any]:
     form = await read_form(request)
     keep_days = _keep_days(form.one("keep_days"))
     title, readers, tz = form.one("title") or "", form.every("readers"), form.one("tz")
+    if not any(r.strip() for r in readers):
+        raise ReaderError("no_readers", "a group needs one reader or more")
     parsed = await _parse(form, tz)
     token = mark_background()
     try:
         async with write_session(turn=True) as db:
             await title_free(db, title)
             made = await store.create_channel(
-                db, title=title, created_by=by, readers=readers, keep_days=keep_days)
+                db, title=title, created_by=by, readers=None, keep_days=keep_days)
             counts = await _store(db, made.id, parsed, tz=str(tz), by=by)
+            # The readers come LAST. A naming locks the row of each member
+            # until the commit, and a suspension must not wait for an import.
+            await store.set_readers(db, made.id, readers, changed_by=by)
             chat = await chat_row(db, user, made.id)
     finally:
         release_background(token)
@@ -147,9 +152,10 @@ async def _add(request: Request, user: UserContext) -> dict[str, Any]:
 async def _add_file(chat_id: str, request: Request, user: UserContext) -> dict[str, Any]:
     by = user.email or ""
     async with tenant_session() as db:
-        stored_tz = await chat_admin.first_import_tz(db, chat_id)
+        last_tz = await chat_admin.last_import_tz(db, chat_id)
     form = await read_form(request)
-    tz = stored_tz or form.one("tz")
+    # The phone of this person can be in another zone than the last one (§5).
+    tz = form.one("tz") or last_tz
     parsed = await _parse(form, tz)
     token = mark_background()
     try:

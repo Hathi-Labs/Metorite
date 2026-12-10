@@ -472,7 +472,7 @@ async def create_channel(
     *,
     title: str,
     created_by: str,
-    readers: Iterable[str],
+    readers: Iterable[str] | None,
     keep_days: int | None = DEFAULT_KEEP_DAYS,
 ) -> TeamChannel:
     """Make the record of one WhatsApp group that comes from a file.
@@ -485,15 +485,20 @@ async def create_channel(
     ``bad_actor``) and :class:`ReaderError` (``no_readers``,
     ``unknown_reader``, ``inactive_reader``). Each one comes before the first
     write.
+
+    With ``readers`` None the caller names them with :func:`set_readers` in the
+    SAME transaction. A naming locks the row of each member until the commit,
+    so an import names the readers after its messages.
     """
     name, keep, by = _title(title), _keep(keep_days), _actor(created_by)
-    people = await _people(db, readers)
+    people = {} if readers is None else await _people(db, readers)
     row = (await db.execute(text(_INSERT_CHANNEL_SQL), {
         "provider": f"{IMPORT_PREFIX}{uuid.uuid4()}", "title": name, "by": by, "keep": keep,
     })).one()
     channel = _channel(row)
-    await db.execute(text(_ADD_READERS_SQL),
-                     {"cid": channel.id, "ids": list(people), "by": by})
+    if people:
+        await db.execute(text(_ADD_READERS_SQL),
+                         {"cid": channel.id, "ids": list(people), "by": by})
     return channel
 
 

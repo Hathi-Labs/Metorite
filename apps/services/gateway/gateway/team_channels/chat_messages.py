@@ -10,10 +10,10 @@ Rules that must stay true:
 * **Each read takes a ``ReadableChannel``.** Only
   ``chat_read.readable_channels`` makes one, so no read here can skip the one
   read rule (§4). No function takes a bare channel id.
-* **The order is ``sent_at DESC, id``**, newest first. It is the order of
-  ``idx_team_channel_messages_newest``, so a read needs no sort. An Android
-  file holds minutes only, so many rows share one ``sent_at``. Each cursor is
-  the pair ``(sent_at, id)``, so a page is stable.
+* **The order is ``chat_read.NEWEST_FIRST``**, by ``sent_at`` and then by
+  ``seq``. It is the order of ``idx_team_channel_messages_newest``, so a read
+  needs no sort. An Android file holds minutes only, so many rows share one
+  ``sent_at``. Each cursor is the pair ``(sent_at, seq)``, so a page is stable.
 * **The same message from two sources shows once** (§5): the same minute, kind
   and text. The row that came in first shows, so a link to it stays good. Two
   equal messages of ONE source are two messages, and both show.
@@ -35,7 +35,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from gateway.team_channels.chat_read import ReadableChannel
+from gateway.team_channels.chat_read import NEWEST_FIRST, ReadableChannel
 from gateway.team_channels.store import _BOUND_ORG, clean_text
 
 #: The rows of one page.
@@ -51,9 +51,9 @@ SEARCH_TIMEOUT_MS = 3_000
 MAX_WORDS = 8
 MAX_QUERY = 200
 
-#: The last id in the order. No row holds it (``gen_random_uuid`` and the ids
-#: of ``ingest`` set the version bits), so it stands for "no row at this time".
-_LAST_ID = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+#: A ``seq`` before each one. With a time, it is the place just before the
+#: first message at that time.
+_FIRST_SEQ = 0
 
 
 @dataclass(frozen=True)
@@ -97,14 +97,14 @@ class Found:
 
 @dataclass(frozen=True)
 class _Cursor:
-    """A place in the order ``sent_at DESC, id``."""
+    """A place in the order of :data:`NEWEST_FIRST`."""
 
     sent_at: datetime
-    id: str
+    seq: int
 
 
 #: The columns of a message, and the minute that holds it.
-_COLUMNS = """m.id, m.channel_id, m.sent_at, m.kind, m.sender_label, m.sender_address,
+_COLUMNS = """m.id, m.seq, m.channel_id, m.sent_at, m.kind, m.sender_label, m.sender_address,
          m.body, m.media_name, m.edited, m.source, m.created_at, m.organization_id,
          date_trunc('minute', m.sent_at) AS minute"""
 
@@ -127,6 +127,11 @@ _FIRST = """(
           LIMIT 1)"""
 
 
+#: The other way around, for the messages after a place. The index gives it
+#: too, read backward.
+_OLDEST_FIRST = "sent_at, seq"
+
+
 def _walk_sql(where: str, order: str) -> str:
     """The rows of one group from a place in the order. ``first_id`` is set on
     a row that another source gave first."""
@@ -144,18 +149,18 @@ WITH raw AS MATERIALIZED (
 )
 SELECT p.*, {_FIRST} AS first_id
   FROM p
- ORDER BY {order.replace("m.", "p.")}
+ ORDER BY {order}
 """
 
 
 _OLDER_SQL = _walk_sql(
-    "m.sent_at <= :at AND (m.sent_at < :at OR m.id > CAST(:id AS uuid))",
-    "m.sent_at DESC, m.id")
+    "m.sent_at <= :at AND (m.sent_at < :at OR m.seq < CAST(:seq AS bigint))",
+    NEWEST_FIRST)
 _NEWER_SQL = _walk_sql(
-    "m.sent_at >= :at AND (m.sent_at > :at OR m.id < CAST(:id AS uuid))",
-    "m.sent_at, m.id DESC")
-_NEWEST_SQL = _walk_sql("true", "m.sent_at DESC, m.id")
-_ONE_SQL = _walk_sql("m.id = CAST(:id AS uuid)", "m.sent_at DESC, m.id")
+    "m.sent_at >= :at AND (m.sent_at > :at OR m.seq > CAST(:seq AS bigint))",
+    _OLDEST_FIRST)
+_NEWEST_SQL = _walk_sql("true", NEWEST_FIRST)
+_ONE_SQL = _walk_sql("m.id = CAST(:id AS uuid)", NEWEST_FIRST)
 
 
 def search_sql(scan: str) -> str:
@@ -169,14 +174,14 @@ WITH raw AS MATERIALIZED (
    WHERE (n.body || ' ' || COALESCE(n.media_name, '')) ILIKE ALL (CAST(:words AS text[]))
      AND (CAST(:sender AS text) IS NULL
           OR COALESCE(n.sender_label, '+' || n.sender_address, '') ILIKE CAST(:sender AS text))
-   ORDER BY n.sent_at DESC, n.id
+   ORDER BY {NEWEST_FIRST}
    LIMIT CAST(:n AS integer)
 ), p AS MATERIALIZED (
   SELECT raw.*, raw.minute + interval '1 minute' AS next_minute FROM raw
 )
 SELECT p.*, {_FIRST} AS first_id
   FROM p
- ORDER BY p.sent_at DESC, p.id
+ ORDER BY {NEWEST_FIRST}
 """
 
 
@@ -189,7 +194,7 @@ def _scan_sql(*, columns: str, after: bool, before: bool, limit: str) -> str:
        AND m.channel_id = g.id
        {"AND m.sent_at >= :after" if after else ""}
        {"AND m.sent_at < :before" if before else ""}
-     ORDER BY m.sent_at DESC, m.id
+     ORDER BY {NEWEST_FIRST}
      {limit}"""
 
 
@@ -236,13 +241,13 @@ async def _walk(db: Any, sql: str, channel_id: str, cursor: _Cursor | None,
     while True:
         params: dict[str, Any] = {"cid": channel_id, "n": size}
         if cursor is not None:
-            params.update(at=cursor.sent_at, id=cursor.id)
+            params.update(at=cursor.sent_at, seq=cursor.seq)
         rows = (await db.execute(text(sql), params)).all()
         out.extend(_message(r) for r in rows if r._mapping["first_id"] is None)
         if len(out) > want or len(rows) < size:
             return out[:want], len(out) > want
         last = rows[-1]._mapping
-        cursor = _Cursor(last["sent_at"], str(last["id"]))
+        cursor = _Cursor(last["sent_at"], int(last["seq"]))
         if sql is _NEWEST_SQL:
             sql = _OLDER_SQL
 
@@ -306,8 +311,8 @@ async def read_page(
         older, more = await _walk(db, _NEWEST_SQL, cid, None, limit)
         return Page(tuple(reversed(older)), more, False)
 
-    place = (_Cursor(row._mapping["sent_at"], str(row._mapping["id"])) if row is not None
-             else _Cursor(at, _LAST_ID))
+    place = (_Cursor(row._mapping["sent_at"], int(row._mapping["seq"])) if row is not None
+             else _Cursor(at, _FIRST_SEQ))
     if before is not None:
         older, more = await _walk(db, _OLDER_SQL, cid, place, limit)
         return Page(tuple(reversed(older)), more, True)

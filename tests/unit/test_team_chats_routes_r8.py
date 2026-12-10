@@ -67,6 +67,7 @@ from gateway.team_channels.chat_read import readable_channels
 from gateway.team_channels.ingest import IngestError, SourceMessage, ingest_messages
 from gateway.team_channels.store import create_channel
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -222,18 +223,6 @@ async def test_dw8_the_sweep_starts_once_and_stops(monkeypatch) -> None:
 
 def test_the_escape_of_a_like_pattern() -> None:
     assert chat_messages.like("50%_a\\b") == "%50\\%\\_a\\\\b%"
-
-
-def test_the_ids_of_one_import_fall() -> None:
-    """``ORDER BY sent_at DESC, id`` gives the messages of one minute in the
-    order of the file only when each id is less than the one before."""
-    now = datetime.now(UTC)
-    ids = ingest._falling_ids(now)
-    first = [uuid.UUID(next(ids)) for _ in range(5000)]
-    later = uuid.UUID(next(ingest._falling_ids(now + timedelta(milliseconds=1))))
-    assert first == sorted(first, reverse=True) and len(set(first)) == 5000
-    assert later < first[-1]
-    assert {u.version for u in first} == {8}
 
 
 # ── R8: the world ───────────────────────────────────────────────────────────
@@ -640,16 +629,27 @@ async def test_dw4_the_same_file_adds_nothing_and_a_later_one_adds_what_is_new(n
 
 
 @_DB_GATE
-async def test_dw4_a_later_import_uses_the_time_zone_of_the_first(ns) -> None:
-    """Another zone changes each minute, so each key, and it would add each
-    message again."""
-    r = await _add(ns, tz="Asia/Kolkata")
-    chat = r.json()["chat"]["id"]
-    r = await _later(ns, chat, _export(*_day(3)), tz="America/New_York")
-    assert r.status_code == 200, r.text
-    assert (r.json()["counts"]["added"], r.json()["counts"]["skipped"]) == (0, 3)
-    assert _rows(ns.p, ns.a, "SELECT DISTINCT tz FROM team_channel_imports") == [
-        ("Asia/Kolkata",)]
+async def test_dw4_each_import_gives_its_time_zone_and_the_last_one_is_the_default(ns) -> None:
+    """A second person's phone can be in another zone. The right zone gives
+    each message the same key, and a wrong one doubles the history."""
+    kolkata = _noon()
+    utc = kolkata - timedelta(hours=5, minutes=30)
+
+    async def again(at: datetime, tz: str | None) -> tuple[int, int]:
+        r = await _later(ns, chat, _export(*_day(3, at=at)), tz=tz)
+        assert r.status_code == 200, r.text
+        return r.json()["counts"]["added"], r.json()["counts"]["skipped"]
+
+    chat = (await _add(ns, _export(*_day(3, at=kolkata)), tz="Asia/Kolkata")).json()[
+        "chat"]["id"]
+    assert await again(utc, "UTC") == (0, 3), "the same messages, from a phone in UTC"
+    # The form names no zone, so the zone of the last import counts.
+    assert await again(utc, None) == (0, 3)
+    assert await again(kolkata, "Asia/Kolkata") == (0, 3)
+    assert await again(kolkata, None) == (0, 3)
+    assert await again(utc, None) == (3, 0), "the wrong zone: each message has another key"
+    assert _rows(ns.p, ns.a, "SELECT tz FROM team_channel_imports ORDER BY created_at") == [
+        ("Asia/Kolkata",), ("UTC",), ("UTC",), *[("Asia/Kolkata",)] * 3]
 
 
 @_DB_GATE
@@ -895,6 +895,41 @@ async def test_a_second_group_with_the_title_is_refused(ns) -> None:
 
 
 @_DB_GATE
+async def test_the_readers_are_named_after_the_import(ns, monkeypatch) -> None:
+    """A naming locks the row of the member until the commit. So a suspension
+    of the member must not wait for the import."""
+    held: list[bool] = []
+    real = imports.ingest_messages
+
+    def locked() -> bool:
+        try:
+            _admin(ns.p, ns.a, "SELECT 1 FROM app_user WHERE id = CAST(:u AS uuid) "
+                               "FOR UPDATE NOWAIT", u=ns.uid["asha"])
+        except OperationalError:
+            return True
+        return False
+
+    async def _spy(db: Any, *a: Any, **k: Any) -> Any:
+        counts = await real(db, *a, **k)
+        held.append(locked())
+        return counts
+
+    real_readers = imports.store.set_readers
+
+    async def _named(db: Any, *a: Any, **k: Any) -> Any:
+        change = await real_readers(db, *a, **k)
+        held.append(locked())
+        return change
+
+    monkeypatch.setattr(imports, "ingest_messages", _spy)
+    monkeypatch.setattr(imports.store, "set_readers", _named)
+    r = await _add(ns)
+    assert (r.status_code, [x["email"] for x in r.json()["chat"]["readers"]]) == (
+        201, [_email("asha")])
+    assert held == [False, True], "free during the import, and held from the naming on"
+
+
+@_DB_GATE
 async def test_the_import_runs_in_the_background_lane_and_gives_it_back(ns, monkeypatch) -> None:
     from acb_common import db as shared
 
@@ -937,7 +972,8 @@ async def test_dw6_a_failure_in_the_middle_leaves_no_group_and_no_row(ns, monkey
     monkeypatch.setattr(imports, "record_import", _broken)
     assert (await _add(ns)).status_code == 500
     assert (await _later(ns, chat, _export(*_day(9)))).status_code == 500
-    assert inside == [(2, 6, 2, 1), (1, 9, 1, 1)], "the rows were there"
+    # The new group has no reader yet: an import names the readers last.
+    assert inside == [(2, 6, 1, 1), (1, 9, 1, 1)], "the rows were there"
     assert _all(ns) == before
     assert ns.audit == []
 
@@ -1068,7 +1104,7 @@ async def test_the_paging_is_stable_when_many_messages_share_one_time(ns) -> Non
     ahead = await _walk(ns, chat, "after", first, 33)
     assert want[:10] + [b for page in ahead for b in page] == want
 
-    middle = newest["messages"][0]  # "same 81"
+    middle = newest["messages"][0]
     around = (await _http(ns, "asha", "GET", f"{path}?limit=11&around={middle['id']}")).json()
     assert [m["body"] for m in around["messages"]] == [f"same {i}" for i in range(76, 87)]
     assert (around["has_older"], around["has_newer"]) == (True, True)
@@ -1115,9 +1151,11 @@ async def test_the_same_message_from_two_sources_shows_once(ns) -> None:
         _msg("e3", minutes[2], "only export"),
         _msg("e4", minutes[3], "photo", kind="media"),
         _msg("e5", minutes[4], "late")])
+    # A later file of the same source can add the same words to a minute.
+    await _fill(ns, chat, [_msg("e6", minutes[4], "late")])
     ids = dict(_rows(ns.p, ns.a, "SELECT source_key, id::text FROM team_channel_messages"))
     path = f"/team-chats/{chat}/messages"
-    alone = ["hello", "ok", "ok", "only export", "photo", "late"]
+    alone = ["hello", "ok", "ok", "only export", "photo", "late", "late"]
     assert await _texts(ns, "asha", path) == alone
     await _fill(ns, chat, [
         _msg("t0", minutes[0] + timedelta(seconds=42), "hello"),   # the same
@@ -1126,8 +1164,8 @@ async def test_the_same_message_from_two_sources_shows_once(ns) -> None:
         _msg("t4", minutes[3] + timedelta(seconds=9), "photo"),    # another kind
         _msg("t5", minutes[5] + timedelta(seconds=9), "late"),     # another minute
     ], source="trial")
-    want = ["hello", "ok", "ok", "only export", "only trial", "photo", "photo", "late", "late"]
-    assert _count(ns) == 11, "the store keeps both"
+    want = [*alone[:4], "only trial", "photo", "photo", "late", "late", "late"]
+    assert _count(ns) == 12, "the store keeps both"
     assert await _texts(ns, "asha", path) == want
     # The page edge changes nothing: one message for each page.
     newest = (await _http(ns, "asha", "GET", f"{path}?limit=1")).json()
@@ -1258,7 +1296,8 @@ async def test_dw7_a_search_that_takes_too_long_is_a_typed_503(ns) -> None:
     with ns.p.admin_engine.begin() as c:
         c.execute(text("LOCK TABLE team_channel_messages IN ACCESS EXCLUSIVE MODE"))
         start = time.monotonic()
-        r = await _http(ns, "asha", "GET", "/team-chats/search?q=price")
+        r = await asyncio.wait_for(
+            _http(ns, "asha", "GET", "/team-chats/search?q=price"), timeout=30)
         took = time.monotonic() - start
     assert (r.status_code, _code(r)) == (503, "search_timeout")
     assert 2.9 < took < 30, took
@@ -1288,7 +1327,7 @@ async def test_dw7_the_statements_of_the_reads_use_the_index(ns, app_engine) -> 
     month = datetime.now(UTC) - timedelta(days=5)
     scan = {"ids": ids, "scan": 20_000}
     rare = {**scan, "n": 101, "words": ["%24999%"], "sender": None}
-    place = {"cid": ids[0], "at": month, "id": MISSING, "n": 51}
+    place = {"cid": ids[0], "at": month, "seq": 1, "n": 51}
     statements = {
         "found": (chat_messages.found_sql(), rare),
         "found in the dates": (chat_messages.found_sql(after=True, before=True), {
@@ -1455,7 +1494,8 @@ async def test_a_write_that_an_import_holds_is_busy(ns, monkeypatch) -> None:
     with ns.p.admin_engine.begin() as c:
         c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": ns.a})
         c.execute(text("SELECT 1 FROM team_channels FOR NO KEY UPDATE"))
-        r = await _http(ns, "admin", "DELETE", f"/team-chats/{chat}")
+        r = await asyncio.wait_for(
+            _http(ns, "admin", "DELETE", f"/team-chats/{chat}"), timeout=30)
         assert (r.status_code, _code(r)) == (409, "busy")
     assert (await _http(ns, "admin", "DELETE", f"/team-chats/{chat}")).status_code == 200
 

@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/team_chats.md`` §4 and §7.2. The routes are in
 ``routes/team_chats``. ``store`` writes the groups, and ``chat_read`` says who
 reads one. This module holds the rest: the list that an admin sees, the one
-title of a group, the turn of an import, and the time zone of the first one.
+title of a group, the turn of an import, and the time zone of the last one.
 
 Rules that must stay true:
 
@@ -103,14 +103,13 @@ SELECT g.id::text AS id, s.n, s.first_at, s.last_at
           AND m.channel_id = g.id) s
 """
 
-#: The first import of an active group. Each later one uses its time zone, so
-#: each message keeps its key (§5). ``tz`` is NULL for a group with no import.
-_FIRST_IMPORT_SQL = f"""
+#: The last import of an active group. ``tz`` is NULL for a group with none.
+_LAST_IMPORT_SQL = f"""
 SELECT (SELECT i.tz
           FROM team_channel_imports i
          WHERE i.organization_id = c.organization_id
            AND i.channel_id = c.id
-         ORDER BY i.created_at, i.id
+         ORDER BY i.created_at DESC, i.id
          LIMIT 1) AS tz
   FROM team_channels c
  WHERE c.organization_id = {_BOUND_ORG}
@@ -163,13 +162,14 @@ async def extents(db: Any, ids: Iterable[str]) -> dict[str, Extent]:
             for m in (r._mapping for r in rows)}
 
 
-async def first_import_tz(db: Any, channel_id: str) -> str | None:
-    """The time zone of the first import of an active group, or None when it
-    has no import. Raises ``no_channel``."""
+async def last_import_tz(db: Any, channel_id: str) -> str | None:
+    """The time zone of the last import of an active group, or None when it
+    has no import. It is the default of the next one, and no more: the phone
+    of a second person can be in another zone (§5). Raises ``no_channel``."""
     cid = _channel_uuid(channel_id)
     row = None
     if cid is not None:
-        row = (await db.execute(text(_FIRST_IMPORT_SQL), {"cid": cid})).first()
+        row = (await db.execute(text(_LAST_IMPORT_SQL), {"cid": cid})).first()
     if row is None:
         raise TeamChannelError("no_channel", "the org holds no such active channel")
     return row._mapping["tz"]
