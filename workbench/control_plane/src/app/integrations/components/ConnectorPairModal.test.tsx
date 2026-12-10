@@ -140,10 +140,10 @@ describe("the approval step", () => {
 });
 
 describe("the replace confirm, the countdown and the stale notice", () => {
-  const link = { kind: "link", machine: "OFFICE-PC" } as const;
   it("shows the replace warning and a tick for a link row of the same name", () => {
-    const html = approve({ clash: link });
-    expect(html).toContain(`This replaces the ${programName()} on OFFICE-PC.`);
+    const html = approve({ clash: { kind: "link", machine: "OLD-PC" }, lookup: { ...LOOKUP, machine: "NEW-PC" } });
+    expect(html).toContain("Replace OLD-PC with NEW-PC?");
+    expect(html).toContain(`The ${programName()} on OLD-PC stops until you connect it again.`);
     expect(html).toContain(`I understand the ${programName()} there stops`);
   });
   it("shows a stop line for a URL row of the same name", () => {
