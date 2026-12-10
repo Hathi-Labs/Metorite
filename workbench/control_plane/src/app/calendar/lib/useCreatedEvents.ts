@@ -63,6 +63,16 @@ export function mergeCreated(
   );
 }
 
+/** The pending rows seen for 2 minutes or more, not counting a row that is being tried again. */
+export function stuckIds(
+  pending: readonly string[],
+  since: Readonly<Record<string, number>>,
+  now: number,
+  inFlight: ReadonlySet<string>,
+): Set<string> {
+  return new Set(pending.filter((id) => !inFlight.has(id) && since[id] !== undefined && now - since[id] >= STUCK_AFTER_MS));
+}
+
 export function useCreatedEvents(server: ExternalView[], refresh: () => void, say: Say) {
   const [local, setLocal] = useState<Record<string, ExternalView>>({});
   const counter = useRef(0);
@@ -111,12 +121,26 @@ export function useCreatedEvents(server: ExternalView[], refresh: () => void, sa
   // A meeting that the server still holds as pending: read again in a few
   // seconds, for 2 minutes. After that it is "stuck": one line and Try again,
   // and no more reads (review P2).
-  const pendingSince = useRef(new Map<string, number>());
+  const pendingIds = useMemo(
+    () => server.filter((v) => v.meeting?.state === "pending" && !v.id.startsWith(LOCAL)).map((v) => v.id),
+    [server],
+  );
+  const pendingKey = pendingIds.join(",");
+  // When this page first saw each pending row: stamped in an effect, with the clock of that moment.
+  const [pendingSince, setPendingSince] = useState<Readonly<Record<string, number>>>({});
   const [now, setNow] = useState(() => Date.now());
-  const pendingIds = server.filter((v) => v.meeting?.state === "pending" && !v.id.startsWith(LOCAL)).map((v) => v.id);
-  for (const id of pendingIds) if (!pendingSince.current.has(id)) pendingSince.current.set(id, now);
-  for (const id of [...pendingSince.current.keys()]) if (!pendingIds.includes(id)) pendingSince.current.delete(id);
-  const stuck = new Set(pendingIds.filter((id) => now - (pendingSince.current.get(id) ?? now) >= STUCK_AFTER_MS));
+  useEffect(() => {
+    const at = Date.now();
+    setPendingSince((m) => {
+      const next: Record<string, number> = {};
+      for (const id of pendingKey ? pendingKey.split(",") : []) next[id] = m[id] ?? at;
+      const same = Object.keys(next).length === Object.keys(m).length && Object.keys(next).every((id) => m[id] === next[id]);
+      return same ? m : next;
+    });
+    setNow(at);
+  }, [pendingKey]);
+  // A row that is being tried again is not stuck while it runs.
+  const stuck = stuckIds(pendingIds, pendingSince, now, inFlight);
   const waiting = pendingIds.some((id) => !stuck.has(id));
   useEffect(() => {
     if (!waiting) return;

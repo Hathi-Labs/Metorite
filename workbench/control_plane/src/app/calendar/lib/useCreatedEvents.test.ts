@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import { readExternal, type ExternalView } from "./externalEntries";
-import { draftView, mergeCreated } from "./useCreatedEvents";
+import { draftView, mergeCreated, STUCK_AFTER_MS, stuckIds } from "./useCreatedEvents";
 
 const body = {
   title: "Plan",
@@ -48,6 +48,17 @@ describe("the drawn event", () => {
   it("draws an all-day event", () => {
     const v = draftView("local-3", { title: "Away", tz: "UTC", start_date: "2026-12-14", end_date: "2026-12-15" });
     expect(v).toMatchObject({ allDay: true, startDate: "2026-12-14", endDate: "2026-12-15" });
+  });
+});
+
+describe("a send that takes long", () => {
+  it("is stuck only 2 minutes after this page first saw it, and never while it is tried again (review P1)", () => {
+    const t0 = 1_000_000;
+    // A row first seen now, on a page open for an hour, is not stuck.
+    expect(stuckIds(["e1"], { e1: t0 }, t0 + 4000, new Set())).toEqual(new Set());
+    expect(stuckIds(["e1"], {}, t0 + STUCK_AFTER_MS * 30, new Set())).toEqual(new Set());
+    expect(stuckIds(["e1"], { e1: t0 }, t0 + STUCK_AFTER_MS, new Set())).toEqual(new Set(["e1"]));
+    expect(stuckIds(["e1"], { e1: t0 }, t0 + STUCK_AFTER_MS, new Set(["e1"]))).toEqual(new Set());
   });
 });
 
