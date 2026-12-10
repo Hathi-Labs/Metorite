@@ -12,6 +12,12 @@
  * logo key moves the hash of the draft. A refusal shows as one line beside the
  * logo.
  *
+ * **A logo that is still on its way** (PR 4187 re-review). When the BFF stops waiting at 300 s,
+ * the gateway still makes the logo. The answer `logo_pending` shows `LOGO_PENDING` with a spinner,
+ * not a failure, and the menu stays off. The draft poll of the page (`draftWatch`, each 5 s) reads
+ * the new stamp, and the line goes. After `LOGO_PENDING_LIMIT_MS`, longer than each bound of the
+ * gateway, a logo that never came shows `LOGO_FAILED`.
+ *
  * **A replace asks first** (§12 beat 4, PR 4187 review P1-2). The store keeps
  * one logo, and no revision keeps an old one, so Regenerate and an upload over
  * a logo cannot be undone. Each one opens the one `ConfirmDialog` with the words
@@ -21,14 +27,14 @@
  * does. The file input is hidden behind a menu item (AGENTS rule 3).
  * Fence: `LogoMenu.test.tsx`.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { ContextMenu } from "@/components/ContextMenu";
 import Icon, { themedIcon } from "@/components/Icon";
 import { PackageLogo } from "@/components/studio/PackageLogo";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
-import { makeLogo, uploadLogo, type LogoResult } from "@/lib/studio/logoApi";
+import { LOGO_FAILED, LOGO_PENDING, makeLogo, uploadLogo, type LogoResult } from "@/lib/studio/logoApi";
 
 export interface LogoMenuProps {
   pkg: string;
@@ -41,6 +47,9 @@ export interface LogoMenuProps {
 
 /** The names of the menu items. The first changes with the state of the app. */
 export const LOGO_MENU = { make: "Generate logo", again: "Regenerate", upload: "Upload image" } as const;
+
+/** How long the menu waits for a logo that is still on its way: longer than the gateway (750 s). */
+export const LOGO_PENDING_LIMIT_MS = 15 * 60_000;
 
 /** The two acts of the menu. */
 export type LogoAct = "make" | "upload";
@@ -87,6 +96,14 @@ export default function LogoMenu({ pkg, name, stamp, onChanged }: LogoMenuProps)
   const [problem, setProblem] = useState<string | null>(null);
   // The act that waits for the answer of the dialog, with the file of an upload.
   const [asking, setAsking] = useState<{ act: LogoAct; file: Blob | null } | null>(null);
+  // A generate that the BFF stopped waiting for: the stamp of before. A new stamp ends the wait.
+  const [waiting, setWaiting] = useState<{ from: string | null } | null>(null);
+  const pending = waiting !== null && waiting.from === stamp;
+  useEffect(() => {
+    if (!pending) return undefined;
+    const timer = window.setTimeout(() => { setWaiting(null); setProblem(LOGO_FAILED); }, LOGO_PENDING_LIMIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [pending]);
 
   const close = () => {
     setAt(null);
@@ -94,15 +111,18 @@ export default function LogoMenu({ pkg, name, stamp, onChanged }: LogoMenuProps)
   };
   const toggle = () => {
     const rect = trigger.current?.getBoundingClientRect();
-    if (busy || at || !rect) { setAt(null); return; }
+    if (busy || pending || at || !rect) { setAt(null); return; }
     setAt({ x: Math.max(4, Math.min(rect.left, window.innerWidth - MENU_WIDTH - 4)), y: rect.bottom + 4 });
   };
   const run = async (act: LogoAct, job: () => Promise<LogoResult>) => {
+    const before = stamp;
     setBusy(act);
     setProblem(null);
+    setWaiting(null);
     const result = await job();
     setBusy(null);
     if (result.ok) onChanged();
+    else if (result.pending) setWaiting({ from: before });
     else setProblem(result.message);
   };
   const go = (act: LogoAct, file: Blob | null) => {
@@ -120,8 +140,8 @@ export default function LogoMenu({ pkg, name, stamp, onChanged }: LogoMenuProps)
     <span ref={trigger} className="mr-2 inline-flex items-center gap-2 align-text-bottom">
       <button
         type="button" data-logo-menu aria-label={`Logo of ${name}`} aria-haspopup="menu" aria-expanded={at !== null}
-        aria-busy={busy !== null} disabled={busy !== null} onClick={toggle}
-        className={`inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${busy ? "opacity-50" : ""}`}
+        aria-busy={busy !== null || pending} disabled={busy !== null || pending} onClick={toggle}
+        className={`inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${busy || pending ? "opacity-50" : ""}`}
       >
         <PackageLogo pkg={pkg} stamp={stamp} name={name} size="sm" />
       </button>
@@ -138,6 +158,13 @@ export default function LogoMenu({ pkg, name, stamp, onChanged }: LogoMenuProps)
         <span role="status" data-logo-busy className="inline-flex items-center gap-1 text-[11px] font-normal text-muted-foreground">
           <Icon name="Loader2" size={12} className="animate-spin" />
           {LOGO_BUSY[busy]}
+        </span>
+      ) : null}
+      {pending ? (
+        <span role="status" data-logo-pending title={LOGO_PENDING}
+          className="inline-flex items-center gap-1 text-[11px] font-normal text-muted-foreground">
+          <Icon name="Loader2" size={12} className="animate-spin" />
+          <span className="max-w-[22ch] truncate">{LOGO_PENDING}</span>
         </span>
       ) : null}
       {problem ? <span role="alert" title={problem} className="max-w-[20ch] truncate text-[11px] font-normal text-destructive">{problem}</span> : null}
