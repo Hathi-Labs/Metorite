@@ -18,6 +18,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import UnsavedMark from "@/components/UnsavedMark";
 import { StatusChip } from "@/components/StatusChip";
 import Tabs from "@/components/Tabs";
+import { useOrgBranding } from "@/components/OrgBrandLockup";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -57,9 +58,12 @@ import {
   type Issue,
   type IssueSection,
 } from "../../lib/forms/editorState";
+import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, routingIssues, rulesSentence } from "../../lib/forms/routing";
 import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
+import { followRead, keepEdits, takeRead, type Held } from "../../lib/forms/followServer";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
+import { publishAsks, publishWords } from "../../lib/forms/publishWords";
 import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
 import type { FormTab } from "../../lib/urlState";
 import { Card } from "../SettingsCards";
@@ -68,15 +72,21 @@ import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInpu
 import EmbedTab from "./EmbedTab";
 import LeadPipelinePicker, { PLACE_LOCKED } from "./LeadPipelinePicker";
 import ResultsTab from "./ResultsTab";
+import RoutingRules from "./RoutingRules";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
+import LookCard from "./LookCard";
 import { ThankYouMailSection } from "./ThankYouMailCard";
+import NewerVersionNotice from "./NewerVersionNotice";
 
-export const LIVE_WORDS = "Anyone with the link can send you a submission.";
 export const CLOSE_WORDS = "Closing is final. The form takes no more answers, and it cannot open again.";
 export const CLOSED_NOTE = "A closed form cannot open again.";
 export const SAVE_FIRST = "Save or discard your changes first.";
 export const PRIVACY_HINT = "Publish needs this address. The privacy notice tells visitors to write to it.";
+export const NAME_HIDDEN = "Your page shows the headline, not this name.";
+export const NAME_SHOWS = "Visitors read this name until you write a headline.";
+export const MOVE_TITLE = "Change where answers go?";
+export const MOVE_NOTE = "The link and the code on your website stay the same.";
 export type StatusAction = "publish" | "pause" | "close";
 const LIVE_ACK_KEY = "crm:forms:live-ack";
 
@@ -113,14 +123,15 @@ export default function FormEditor({
   onBack,
   contactRefused = false,
 }: {
-  /** Null makes a new form. */
+  /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
   lists: FormsLists;
   tab: FormTab;
   onTab: (tab: FormTab) => void;
   /** `version` is null for a new form. */
   onSave: (input: FormIn, version: number | null) => Promise<Form>;
-  onStatus: (action: StatusAction) => Promise<Form>;
+  /** `version` is the one that the member saw, for a publish. */
+  onStatus: (action: StatusAction, version: number) => Promise<Form>;
   /** Read the form again, after a version conflict. */
   onReload: () => Promise<Form>;
   /** Replace the public token, and answer the form after it. */
@@ -132,6 +143,7 @@ export default function FormEditor({
   contactRefused?: boolean;
 }) {
   const uid = useId();
+  const branding = useOrgBranding();
   const initial = useMemo(() => (form ? modelOf(form) : blankModel(lists)), [form, lists]);
   const [baseline, setBaseline] = useState<FormModel>(initial);
   const [model, setModel] = useState<FormModel>(initial);
@@ -143,7 +155,8 @@ export default function FormEditor({
   const [conflict, setConflict] = useState(false);
   const [mobilePreview, setMobilePreview] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [asking, setAsking] = useState<"publish" | "close" | null>(null);
+  // A publish holds the form that its question shows, so a newer save of the chat does not go live unseen (WF-6a).
+  const [asking, setAsking] = useState<"close" | "move" | { publish: Form } | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const [saved, setSaved] = useState<Form | null>(form);
@@ -153,7 +166,8 @@ export default function FormEditor({
   const [contactAsk, setContactAsk] = useState(contactRefused ? 1 : 0);
 
   const dirty = isDirty(model, baseline);
-  const issues = useMemo(() => validate(model, lists), [model, lists]);
+  const ruleIssues = useMemo(() => routingIssues(model, lists), [model, lists]);
+  const issues = useMemo(() => [...validate(model, lists), ...ruleIssues], [model, lists, ruleIssues]);
   const bySection = (s: IssueSection) => (tried ? issues.filter((i) => i.section === s) : []);
   const fieldIssues = (key: string) => (tried ? issues.filter((i) => i.fieldKey === key).map((i) => i.message) : []);
   const looseFieldIssues = bySection("fields").filter((i) => !i.fieldKey);
@@ -184,25 +198,36 @@ export default function FormEditor({
   }, [dirty]);
   // Browser Back from an edited form is not guarded. A router-level leave guard is a later slice.
 
+  function hold(next: Held) {
+    setSaved(next.saved);
+    setBaseline(next.baseline);
+    setModel(next.model);
+  }
+
   /** Take the form of the server as the new saved state. */
   function replace(out: Form) {
-    const next = modelOf(out);
-    setSaved(out);
-    setBaseline(next);
-    setModel(next);
+    hold(takeRead(out));
     setGeneration((n) => n + 1);
     setTried(false);
     setError(null);
     setContactAsk(0);
   }
 
+  // WF-6a: the chat saved a newer version of this form. With no edits it shows at once, in the same
+  // tab and place. A save or a status change of this editor answers with its own version.
+  const follow = saving || changing ? "none" : followRead({ saved, baseline, model }, form);
+  if (form && follow === "take") replace(form);
+  else if (form && follow === "keep") hold(keepEdits({ saved, baseline, model }, form));
+
   const set = (patch: Partial<FormModel>) => setModel((m) => patchModel(m, patch));
 
-  async function save() {
+  /** Save the edits. A save that moves a form in use asks first (WF-2a). */
+  async function save(moveAgreed = false) {
     setTried(true);
     setError(null);
     setStatusError(null);
     if (issues.length > 0) return;
+    if (!moveAgreed && asksBeforeMove(saved, model, baseline)) return setAsking("move");
     setSaving(true);
     try {
       replace(await onSave(toInput(model), saved?.version ?? null));
@@ -252,22 +277,28 @@ export default function FormEditor({
         }
       }
     } catch (e) {
-      setStatusError(formsErrorMessage(e, "The status did not change."));
+      if (codeOfError(e) === "version_conflict") setConflict(true);
+      else setStatusError(formsErrorMessage(e, "The status did not change."));
       pointToContact(e);
     } finally {
       setChanging(false);
     }
   }
 
-  const publish = () => (liveAcked() ? void act(() => onStatus("publish")) : setAsking("publish"));
+  function publish() {
+    if (!saved) return;
+    if (publishAsks(saved, liveAcked())) setAsking({ publish: saved });
+    else void act(() => onStatus("publish", saved.version));
+  }
 
+  const asked = asking !== null && typeof asking === "object" ? asking.publish : null;
   const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
   const dealTargetDef = lists.targets.some((t) => t.target_id === "deal");
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
   const stages = openStages(pipelines.find((p) => p.id === model.deal_pipeline_id));
-  // The route answers 409 `form_live` to a move of the target or the pipeline once the form is not a draft or has answers.
-  const placeLocked = !!saved && (saved.status !== "draft" || saved.submissions_total > 0);
+  // A closed form takes no answers, so the route refuses a move of it (WF-2a).
+  const placeLocked = saved?.status === "closed";
 
   const staleContact = (model.privacy_contact?.trim() || null) !== (saved?.privacy_contact ?? null);
 
@@ -277,7 +308,15 @@ export default function FormEditor({
 
   const settings = (
     <div className="space-y-4">
-      <Card title="Name" note="Only you see this name.">
+      <LookCard noLogo={branding !== null && !branding.logo}
+        design={model.design ?? {}}
+        formName={model.name}
+        onChange={(patch) => setModel((m) => patchModel(m, { design: { ...m.design, ...patch } }))}
+      >
+        <IssueLines issues={bySection("look")} />
+      </LookCard>
+
+      <Card title="Name" note={model.design?.headline?.trim() ? NAME_HIDDEN : NAME_SHOWS}>
         <div className="space-y-1 p-4">
           <label htmlFor={`${uid}-name`} className="block text-xs font-medium text-foreground">Form name</label>
           <Input
@@ -303,51 +342,62 @@ export default function FormEditor({
             activeTab={model.target}
             onTabChange={(id) => {
               if (placeLocked || (id === "deal" && !dealTargetDef)) return;
-              setModel((m) => setTarget(m, id, lists));
+              setModel((m) => retarget(setTarget(m, id, lists), lists));
             }}
             variant="segmented"
             chrome="inline"
           />
           {!dealTargetDef ? <p className="text-xs text-muted-foreground">Deals are not available for forms yet.</p> : null}
-          {model.target === "lead" ? (
-            <LeadPipelinePicker
-              id={`${uid}-leadpipe`}
-              pipelines={lists.leadPipelines ?? []}
-              value={model.lead_pipeline_id}
-              locked={placeLocked}
-              onChange={(v) => set({ lead_pipeline_id: v })}
-            />
-          ) : null}
           {placeLocked ? <p className="text-xs text-muted-foreground">{PLACE_LOCKED}</p> : null}
-          {model.target === "deal" ? (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
-                <SelectButton
-                  id={`${uid}-pipe`}
-                  label="Pipeline"
-                  value={model.deal_pipeline_id ?? ""}
-                  options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
-                  onChange={(v) => set(dealPlace(lists, v))}
-                  disabled={placeLocked}
-                  widthClass="w-full"
-                />
+          <RoutingRules
+            key={generation}
+            model={model}
+            lists={lists}
+            locked={placeLocked}
+            issues={ruleIssues}
+            onStart={setModel}
+            onChange={(routing) => set({ routing })}
+            onAddQuestion={() => setModel((m) => addSwitchQuestion(m, lists))}
+          >
+            {model.target === "lead" ? (
+              <LeadPipelinePicker
+                id={`${uid}-leadpipe`}
+                pipelines={lists.leadPipelines ?? []}
+                value={model.lead_pipeline_id}
+                locked={placeLocked}
+                onChange={(v) => set({ lead_pipeline_id: v })}
+              />
+            ) : null}
+            {model.target === "deal" ? (
+              <div className="grid gap-3 @md:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
+                  <SelectButton
+                    id={`${uid}-pipe`}
+                    label="Pipeline"
+                    value={model.deal_pipeline_id ?? ""}
+                    options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
+                    onChange={(v) => set(dealPlace(lists, v))}
+                    disabled={placeLocked}
+                    widthClass="w-full"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
+                  <SelectButton
+                    id={`${uid}-stage`}
+                    label="Stage"
+                    value={model.deal_stage_id ?? ""}
+                    options={stages.map((s) => ({ value: s.id, label: s.name }))}
+                    onChange={(v) => set({ deal_stage_id: v })}
+                    disabled={placeLocked}
+                    widthClass="w-full"
+                  />
+                </div>
               </div>
-              <div className="space-y-1">
-                <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
-                <SelectButton
-                  id={`${uid}-stage`}
-                  label="Stage"
-                  value={model.deal_stage_id ?? ""}
-                  options={stages.map((s) => ({ value: s.id, label: s.name }))}
-                  onChange={(v) => set({ deal_stage_id: v })}
-                  disabled={placeLocked}
-                  widthClass="w-full"
-                />
-              </div>
-            </div>
-          ) : null}
-          <p className="text-sm text-muted-foreground">{targetSentence(model, lists)}</p>
+            ) : null}
+          </RoutingRules>
+          <p className="break-words text-sm text-muted-foreground">{model.routing ? rulesSentence(model, lists) : targetSentence(model, lists)}</p>
           <IssueLines issues={bySection("target")} />
         </div>
       </Card>
@@ -364,7 +414,7 @@ export default function FormEditor({
                 target={model.target}
                 lists={lists}
                 issues={fieldIssues(f.key)}
-                onPatch={(patch) => setModel((m) => patchField(m, f.key, patch))}
+                onPatch={(patch) => setModel((m) => followChoices(m, patchField(m, f.key, patch)))}
                 onType={(type) => setModel((m) => setType(m, f.key, type, lists))}
                 onMap={(mapping) => setModel((m) => setMapping(m, f.key, mapping))}
                 onMove={(dir) => setModel((m) => moveField(m, f.key, dir))}
@@ -420,7 +470,7 @@ export default function FormEditor({
                 value={model.owner_rule.email}
                 options={lists.owners.map((o) => ({ value: o.email, label: o.name ?? o.email }))}
                 onChange={(email) => set({ owner_rule: { kind: "member", email } })}
-                widthClass="w-full sm:w-72"
+                widthClass="w-full @md:w-72"
               />
             </div>
           ) : (
@@ -585,7 +635,7 @@ export default function FormEditor({
                 setContactAsk(0);
                 set({ privacy_contact: e.target.value || null });
               }}
-              className="w-full sm:w-72"
+              className="w-full @md:w-72"
             />
             {contactAsk ? (
               <p id={`${uid}-privacy-refused`} className="text-xs text-destructive" role="alert">
@@ -626,7 +676,7 @@ export default function FormEditor({
             </Button>
           ) : null}
           {saved?.status === "live" ? (
-            <Button variant="secondary" size="sm" icon="CirclePause" disabled={dirty || changing} onClick={() => void act(() => onStatus("pause"))}>
+            <Button variant="secondary" size="sm" icon="CirclePause" disabled={dirty || changing} onClick={() => void act(() => onStatus("pause", saved.version))}>
               Pause
             </Button>
           ) : null}
@@ -641,6 +691,9 @@ export default function FormEditor({
       {saved?.status === "closed" ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{CLOSED_NOTE}</p> : null}
       {saved && dirty && saved.status !== "closed" ? (
         <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{SAVE_FIRST} Then you can change the status.</p>
+      ) : null}
+      {form && follow === "ask" ? (
+        <NewerVersionNotice onShow={() => replace(form)} onKeep={() => hold(keepEdits({ saved, baseline, model }, form))} />
       ) : null}
       {statusError ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{statusError}</p> : null}
       <div className="border-b border-border px-4">
@@ -662,36 +715,39 @@ export default function FormEditor({
       </div>
 
       {tab === "embed" && saved ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
             <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} lists={lists} />
           </div>
         </div>
       ) : tab === "results" && saved ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
             <ResultsTab form={saved} onShare={() => onTab("embed")} />
           </div>
         </div>
       ) : (
         <>
-          <div className="flex items-center gap-2 border-b border-border px-4 py-2 lg:hidden">
-            <Tabs
-              tabs={[
-                { id: "settings", label: "Settings" },
-                { id: "preview", label: "Preview" },
-              ]}
-              activeTab={mobilePreview ? "preview" : "settings"}
-              onTabChange={(id) => setMobilePreview(id === "preview")}
-              variant="segmented"
-              chrome="inline"
-            />
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
-            <div className="mx-auto grid max-w-6xl items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
-              <div className={mobilePreview ? "hidden lg:block" : ""}>{settings}</div>
-              <div className={`${mobilePreview ? "" : "hidden lg:block"} lg:sticky lg:top-0`}>
-                <FormPreview form={model} wording={previewWording} />
+          {/* The pane decides, not the window: the docked chat can leave the editor 500 px wide on a 1440 px screen. */}
+          <div className="@container flex min-h-0 flex-1 flex-col">
+            <div className="flex items-center gap-2 border-b border-border px-4 py-2 @4xl:hidden">
+              <Tabs
+                tabs={[
+                  { id: "settings", label: "Settings" },
+                  { id: "preview", label: "Preview" },
+                ]}
+                activeTab={mobilePreview ? "preview" : "settings"}
+                onTabChange={(id) => setMobilePreview(id === "preview")}
+                variant="segmented"
+                chrome="inline"
+              />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="mx-auto grid max-w-6xl items-start gap-6 @4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]">
+                <div className={`@container ${mobilePreview ? "hidden @4xl:block" : ""}`}>{settings}</div>
+                <div className={`${mobilePreview ? "" : "hidden @4xl:block"} @4xl:sticky @4xl:top-0`}>
+                  <FormPreview form={model} wording={previewWording} />
+                </div>
               </div>
             </div>
           </div>
@@ -733,15 +789,29 @@ export default function FormEditor({
         onCancel={() => setLeaving(false)}
       />
       <ConfirmDialog
-        open={asking === "publish"}
+        open={asked !== null}
         title="Go live?"
-        body={LIVE_WORDS}
+        body={asked ? publishWords(asked) : ""}
         confirmLabel="Go live"
         confirmVariant="primary"
         icon="Radio"
         onConfirm={() => {
           setAsking(null);
-          void act(() => onStatus("publish"), "publish");
+          if (asked) void act(() => onStatus("publish", asked.version), "publish");
+        }}
+        onCancel={() => setAsking(null)}
+      />
+      <ConfirmDialog
+        open={asking === "move"}
+        title={MOVE_TITLE}
+        body={moveWords(model, lists, saved?.submissions_total ?? 0)}
+        note={MOVE_NOTE}
+        confirmLabel="Send new answers there"
+        confirmVariant="primary"
+        icon="GitBranch"
+        onConfirm={() => {
+          setAsking(null);
+          void save(true);
         }}
         onCancel={() => setAsking(null)}
       />
@@ -753,7 +823,7 @@ export default function FormEditor({
         icon="CircleX"
         onConfirm={() => {
           setAsking(null);
-          void act(() => onStatus("close"));
+          void act(() => onStatus("close", saved?.version ?? 0));
         }}
         onCancel={() => setAsking(null)}
       />

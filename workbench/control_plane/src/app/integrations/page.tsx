@@ -64,9 +64,11 @@ import PluginsView from "./components/PluginsView";
 import SkillsView from "./components/SkillsView";
 import {
   RECONNECT_PARAM,
+  TALLY_JOB,
   guideEntries,
   guideKindOf,
   reconnectTarget,
+  tallyJobOn,
   withoutReconnect,
   type GuideKind,
 } from "./lib/connectGuide";
@@ -113,8 +115,6 @@ function IntegrationsPageInner() {
   const [addingMcp, setAddingMcp] = useState(false);
   // LNK-4: the pairing dialog of a local connector.
   const [pairing, setPairing] = useState(false);
-  // LCJ-6: "Add another office" on a link row. The name of the row it adds to.
-  const [anotherOf, setAnotherOf] = useState<string | null>(null);
   // The server says whether LINK_CONNECTOR_ORGS holds this org. A failed read is off.
   const linkFlag = useCachedResource(canRead && canManage ? "integrations:link-flag" : null, api.getLinkConnectorsFlag);
   const linkOn = mcpOpen && linkFlag.data === true;
@@ -262,7 +262,6 @@ function IntegrationsPageInner() {
                   setGuide(guideKindOf(row));
                   setGuideAgain(row.detail?.name ?? null);
                 }}
-                onAddOffice={linkOn ? setAnotherOf : undefined}
               />
             ) : (
               <EmptyState icon="Lock" message={READ_DENIED} />
@@ -320,18 +319,19 @@ function IntegrationsPageInner() {
         />
       )}
 
-      {(pairing || anotherOf !== null) && (
+      {/* LCJ-1e: the guide `integrations.connect-tally` opens the dialog with
+          `?do=connect-tally`. The job mounts only when the Add menu holds
+          Connect Tally, so the same gate applies. The command bar has no row
+          for it, so it does not wait for the shell bar flag (`ungated`). */}
+      {tallyJobOn(guides) && (
+        <ShellJob id={TALLY_JOB} ungated onOpen={() => setGuide("tally")} />
+      )}
+
+      {pairing && (
         <ConnectorPairModal
           rows={list.data ?? null}
-          anotherOf={anotherOf}
-          {...(anotherOf !== null
-            ? { title: "Add another office", description: "Approve the program on the other computer. It gets a new name." }
-            : {})}
           download={linkOn && downloadFlag.data === true}
-          onClose={() => {
-            setPairing(false);
-            setAnotherOf(null);
-          }}
+          onClose={() => setPairing(false)}
           onPaired={() => {
             invalidateConnections();
             if (view !== "connections") router.push(viewHref("connections", {}, catalog));

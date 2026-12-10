@@ -940,6 +940,13 @@ The flip is owner-only.
 `/projects/my/focus-sessions` route answers 404 before any database work. A
 reload applies it. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
+in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
+`PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
+reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
+calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
+reload applies a change.
+
 `GITHUB_APP_ORGS` turns the Metorite GitHub App on for each named org
 (`agent_coordination.md` SW-53). `GITHUB_APP_ENABLED` stays the master, and a
 reload does not apply the master. With the master on, an empty list turns
@@ -1493,6 +1500,8 @@ change, and the flip stays OWNER-GATE (`enforcement-flip`).
 `studio-code` pack follows `studio` and has the Studio surface. So each Studio
 turn of a code writer holds the code tools. A file save of a draft shows no
 card there. The code right still decides who may save. `*` lists every org.
+Each publish of Mira shows its own card with what changed, and an approved plan
+card opens no publish there.
 
 The default is empty. Empty means that the pack has no surface and follows no
 pack. Only a `TOOL_PACKS` line turns it on, and each file save shows its card.
@@ -1583,6 +1592,21 @@ org, and the default is empty. Its one reader is
 `gateway.routes.studio.flags.door_ops_allowed`, and each request asks it. The
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
+Studio record (`ai_studio_rows/STU-FILE.md`). For each listed org, a member who
+may write the object sends the bytes to
+`POST /studio/packages/{id}/objects/{name}/files`. `*` lists every org, and the
+default is empty. Empty means the route answers 404 with no session and no read
+of the body. Its one reader is
+`gateway.routes.studio.flags.file_upload_allowed`, and each request asks it.
+
+The route also needs `STUDIO_ORGS` and the object store. With
+`OBJECT_STORE_ENABLED` off, it answers 503 `files_off`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`). Do not flip it
+before the bucket of MT-1g-2 exists and the sweep of removed files runs. The
+switch of that sweep is `STUDIO_FILE_SWEEP_ENABLED` (task 5773). It does not
+reload, and only a restart changes it.
 
 `STUDIO_FOLDER_ORGS` opens the draft of a Studio app as a folder
 (`ai_studio.md` §6.5, ONE-3). For each listed org, the owner of a draft reads it
@@ -1779,6 +1803,16 @@ reads `absent` and sends no SQL. Its one reader is
 `gateway.routes.studio.flags.timer_bell_allowed`, and it also needs
 `STUDIO_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`), after the owner preview.
+
+`SUBAGENT_DATA_TOOLS_ORGS` lets a spawn job of each listed org name
+`data_query` (`datasets.md` §9, DATA-3b-1). The worker attaches the tool
+with the parent's org, member and folded check. `*` lists every org, and
+the default is empty. Empty means that no job names a data tool.
+
+The flag also needs `DATASETS_ORGS` and `SPAWN_SUBAGENTS_ORGS`. No value opens
+`data_fetch` to a sub-agent. Its one reader is
+`gateway.datasets.store.subagent_data_tools_allowed`. A reload applies a
+change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `TASK_VECTORS_ORGS` turns on the task vectors of each listed org
 (`software_factory.md` §3.1, SF-1). A create, an edit or a move of a task

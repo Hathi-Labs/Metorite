@@ -21,6 +21,7 @@ import {
   TOUR_GUIDE_ID,
   createGuideRunner,
   guideFromSearch,
+  namesJob,
   nextLabel,
   parseStored,
   tourChips,
@@ -167,6 +168,46 @@ describe("the states and moves", () => {
     runner.next();
     expect(runner.get().phase).toBe("pointing");
     expect(runner.get().push).toBeNull();
+  });
+
+  it("open: a job link is pushed in place, so the page runs the job (LCJ-1e)", () => {
+    const JOB: Guide = {
+      ...TOUR,
+      id: "t.job",
+      steps: [
+        { kind: "open", say: "Open Connections.", path: "/integrations?view=connections" },
+        { kind: "open", say: "The dialog opens.", path: "/integrations?view=connections&do=connect-tally" },
+      ],
+    };
+    const { runner } = rig([JOB]);
+    runner.routeChanged("/integrations");
+    runner.start("t.job", "agent");
+    // The first step has no job: a member already there gets no push.
+    expect(runner.get()).toMatchObject({ phase: "pointing", push: null });
+    runner.next();
+    // The pathname stays the same, so the step points at once and pushes the job link.
+    expect(runner.get()).toMatchObject({
+      phase: "pointing",
+      step: 1,
+      push: "/integrations?view=connections&do=connect-tally",
+    });
+    runner.pushed();
+    expect(runner.get().push).toBeNull();
+    // From another page, the job link waits for its route as any open step does.
+    const other = rig([JOB]).runner;
+    other.routeChanged("/crm");
+    other.start("t.job", "agent");
+    other.routeChanged("/integrations");
+    other.next();
+    expect(other.get().push).toBe("/integrations?view=connections&do=connect-tally");
+  });
+
+  it("namesJob reads only a non-empty do parameter", () => {
+    expect(namesJob("/integrations?do=connect-tally")).toBe(true);
+    expect(namesJob("/integrations?view=connections&do=connect-tally#x")).toBe(true);
+    expect(namesJob("/integrations?view=connections")).toBe(false);
+    expect(namesJob("/integrations?do=")).toBe(false);
+    expect(namesJob("/integrations")).toBe(false);
   });
 
   it("open: a path that is not an app path is a missing step and is never pushed", () => {

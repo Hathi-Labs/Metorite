@@ -55,7 +55,7 @@ import {
   namePlaceholders,
   nameProblem,
   normaliseCode,
-  freeName,
+  programName,
   replaceWarning,
   successLine,
   type AccessState,
@@ -163,7 +163,7 @@ export function CodeStep({
         body={
           <>
             {intro}
-            <Field label="Code from the program" hint="The program on the customer's machine shows it. Case and the dash do not matter.">
+            <Field label={`Code from the ${programName()}`} hint={`The ${programName()} on that computer shows it. Case and the dash do not matter.`}>
               <Input
                 value={code}
                 onChange={(e) => onCode(formatCode(e.target.value))}
@@ -180,10 +180,10 @@ export function CodeStep({
             {downloadHref ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
                 <p className="min-w-0 text-xs text-muted-foreground">
-                  The program is not on the customer&apos;s machine yet? Install it first. It then shows the code.
+                  {`Is the ${programName()} not on that computer yet? Install it first. It then shows the code.`}
                 </p>
                 <Button variant="secondary" size="sm" icon="Download" href={downloadHref} target="_blank" rel="noopener noreferrer">
-                  Download the program
+                  {`Download the ${programName()}`}
                 </Button>
               </div>
             ) : null}
@@ -245,8 +245,8 @@ const BLOCK_NOTE: Record<ApproveBlock, string> = {
   rows_unknown: "Could not read the connections. Try again.",
   notice_stale: "Reload the page to read the new data notice.",
   name_url: URL_CLASH_TEXT,
-  replace: "Confirm that you replace the connector.",
-  name: "Give the connector a valid name.",
+  replace: `Confirm that you replace the ${programName()}.`,
+  name: "Give the connection a valid name.",
   nobody: "Pick one team or person, or choose another option.",
   other_domain: "Confirm that you know this company.",
   notice: "Accept the data notice to approve.",
@@ -303,7 +303,7 @@ export function ApproveStep({
       body={
         <>
       <dl className="flex flex-col gap-1 rounded-lg border border-border px-3 py-2">
-        <Fact label="Machine" value={lookup.machine} />
+        <Fact label="Computer" value={lookup.machine} />
         <Fact label={KIND_FACT_LABEL} value={kindLabel(lookup.kind)} />
         <Fact label="Version" value={lookup.version} />
         {isBcKind(lookup.kind) ? null : <Fact label="Tally release" value={lookup.tally_release} />}
@@ -328,7 +328,7 @@ export function ApproveStep({
           <p className="flex items-start gap-2">
             <Icon name="AlertTriangle" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
             <span>
-              The program named the company domain {lookup.domain}. Your organization is{" "}
+              The {programName()} named the company domain {lookup.domain}. Your organization is{" "}
               {lookup.org_domain ?? "not set"}. Approve only if you know this company.
             </span>
           </p>
@@ -350,10 +350,10 @@ export function ApproveStep({
 
       {clash.kind === "link" ? (
         <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground">
-          <p>{replaceWarning(clash, form.name, lookup.machine)}</p>
+          <p>{replaceWarning(clash, form.name)}</p>
           <label className="flex items-center gap-2">
             <Checkbox checked={form.confirmReplace} onChange={(e) => set({ confirmReplace: e.target.checked })} />
-            <span>I understand the program there stops</span>
+            <span>{`I understand the ${programName()} there stops`}</span>
           </label>
         </div>
       ) : null}
@@ -380,12 +380,12 @@ export function ApproveStep({
         ))}
         {access === "off" ? (
           <p className="text-[11px] text-muted-foreground">
-            Your organization has no per-person access rules. Each member whose role allows integrations can use this connector.
+            Your organization has no per-person access rules. Each member whose role allows integrations can use this connection.
           </p>
         ) : null}
         {access === "no_manage" ? (
           <p className="text-[11px] text-muted-foreground">
-            Choosing people needs the permission admin:access:manage. You do not hold it. An admin who holds it can open this connector to chosen people after you approve.
+            Choosing people needs the permission admin:access:manage. You do not hold it. An admin who holds it can open this connection to chosen people after you approve.
           </p>
         ) : null}
       </div>
@@ -485,14 +485,13 @@ export default function ConnectorPairModal({
   rows,
   download = false,
   title = "Connect a computer",
-  description = "Approve the program that runs on the computer.",
+  description = `Approve the ${programName()} that runs on the computer.`,
   size = "md",
   intro = null,
   outro = null,
   codeFocus = false,
   reconnectName = null,
   doneLine,
-  anotherOf = null,
   onClose,
   onPaired,
 }: {
@@ -515,8 +514,6 @@ export default function ConnectorPairModal({
   reconnectName?: string | null;
   /** LCJ-1: the line after the approval, from the approved name and machine. */
   doneLine?: (done: { machine: string; name: string; priorStamp: string | null }) => React.ReactNode;
-  /** LCJ-6: "Add another office". The name of the row it adds to. The suggested name never equals a row name. */
-  anotherOf?: string | null;
   onClose: () => void;
   /** The connection list reads again after an approval. */
   onPaired: () => void;
@@ -570,8 +567,8 @@ export default function ConnectorPairModal({
       setEnded(false);
       setNoticeStale(false);
       const first = defaultForm(who.email ?? "", found.machine, access, found.kind);
-      // LCJ-6: another office takes a free name. LCJ-5: Connect again keeps the name of its row.
-      setForm(anotherOf ? { ...first, name: freeName(first.name, rows) } : reconnectForm(first, rows, reconnectName, found.kind));
+      // LCJ-5: Connect again keeps the name of its row.
+      setForm(reconnectForm(first, rows, reconnectName, found.kind));
     } catch (err) {
       if (err instanceof PairError && err.failure.kind === "off") setOff(true);
       setError(err instanceof Error ? err.message : "The request failed.");

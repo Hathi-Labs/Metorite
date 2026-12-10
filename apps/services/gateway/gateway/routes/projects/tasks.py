@@ -46,6 +46,9 @@ from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
     attach_review_wait,
+    close_review_bells_many,
+    end_waits_out_of_lane,
+    restore_review_bell,
     review_target,
     settle_review,
 )
@@ -102,7 +105,6 @@ from gateway.routes.projects.core import (
     assert_holds_tasks,
     assert_move_keeps_privacy,
     assert_no_task_cycle,
-    assert_not_archived,
     assert_project_open_for_writes,
     assert_task_is_epic,
     assert_task_project_open,
@@ -2088,6 +2090,12 @@ async def move_task_in(
         return unchanged
 
     row = await update_row(db, "pm_tasks", task_id, values) if values else task
+    # WS-MCP SW-18e (task 5932). A move across two status sets writes
+    # `status_id` with no `apply_status_transition`. A wait that the new set
+    # leaves out of its review lane ends here, with its bells, and the row is
+    # read again so the answer shows no wait.
+    if "status_id" in values and await end_waits_out_of_lane(db, [task_id]):
+        row = await require_row(db, "pm_tasks", task_id, "Task")
     # WS-27ae / P-27 — SUBTASK MEMBERSHIP is a satellite of the PARENT, and
     # it is the one satellite that lives on the child's own row. Re-parenting
     # changes what both parents contain (`attach_relation_counts` draws
@@ -2751,6 +2759,15 @@ async def archive_task_in(
         await archive_subtree(db, vis, task_id, by=actor(user))
         if include_subtasks else None
     )
+    # WS-MCP SW-18e (task 5932). No person decides the review of an archived
+    # task (both decisions refuse it), so its bell asks no more. The wait
+    # stays: a restore puts the task back, and `unarchive_task` sends the
+    # bell again (SW-18f). SW-18f: ONE close for the task and the subtasks it
+    # shelved, in one lock order. The recipients move their My Day after the
+    # commit, with the members of the closed runs.
+    shelved = ([] if was_archived else [task_id]) + (cascade.ids if cascade else [])
+    closed = await close_review_bells_many(db, shelved)
+    runs_cleared = sorted({*runs_cleared, *closed})
     result = row_to_dict(row, TaskModel)
     await attach_agent_state(db, [result])
     return ArchiveOutcome(result, was_archived, cascade, tuple(runs_cleared))
@@ -2892,7 +2909,7 @@ async def unarchive_task(
         # WS-SF SF-1. An unarchive opens the vector row again. Fence:
         # `test_task_vectors.py`.
         await enqueue_embed(db, task_id, current_tenant(), row=row)
-        await record_activity(
+        line = await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id,
             body=(
@@ -2902,6 +2919,10 @@ async def unarchive_task(
             ),
         )
         bells = await _reopen_after_unarchive(db, row, user)
+        # SW-18f (task 5946). The archive closed the review bell and kept the
+        # wait. The wait asks again now, so its bell goes out again, once.
+        bells = sorted({*bells, *await restore_review_bell(
+            db, task_id, user=user, line=line)})
         result = await _with_agent_state(db, row_to_dict(row, TaskModel))
 
     await _bump_closed_runs(user, bells)

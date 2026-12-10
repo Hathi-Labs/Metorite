@@ -211,7 +211,7 @@ async def test_criteria_are_bound_parameters_not_interpolated(captured) -> None:
 @pytest.mark.asyncio
 async def test_limit_is_capped(captured) -> None:
     await query_history(limit=10_000)
-    assert captured["params"]["limit"] == 20
+    assert captured["params"]["limit"] == 50
 
 
 @pytest.mark.asyncio

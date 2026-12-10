@@ -162,6 +162,7 @@ OUT: dict[str, str] = {
     "POST /crm/connection/disconnect": "the connection, not a set-up value",
     "POST /crm/sync/zoho": "starts a sync run; it changes no set-up value",
     "POST /crm/mapping/preview": "a READ ONLY preview; it writes nothing",
+    "POST /crm/forms/preview": "a READ that uses POST for its size (task 5891): it draws a page and writes nothing",
     "POST /crm/forms/{form_id}/test": "the test submit of a form (task 5014): it rolls its savepoint back and keeps nothing",
     "POST /crm/verified-queries/match": "a READ that uses POST so the member's words stay out of URLs; it writes nothing (SEM-8)",
     "POST /crm/rules/propose": "holds a rule in Redis; it saves nothing",

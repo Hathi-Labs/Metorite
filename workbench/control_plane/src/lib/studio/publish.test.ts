@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  guardedClose, PUBLISH_BUSY, PUBLISH_STALE, PUBLISH_TOOL_REFUSED, PUBLISH_UNKNOWN, getVersionManifest, publishBlock, publishDraft, publishedWords, syncProblems,
+  codeFilesLine, filesSeenFor, PUBLISH_FILES_UNNAMED, guardedClose, PUBLISH_BUSY, PUBLISH_STALE, PUBLISH_TOOL_REFUSED, PUBLISH_UNKNOWN, getVersionManifest, publishBlock, publishDraft, publishedWords, syncProblems,
 } from "./publish";
 import { StudioOff } from "./realDoor";
 
@@ -16,41 +16,60 @@ describe("publishDraft", () => {
       seen = { url, init };
       return new Response(JSON.stringify({ version: { version: 3 }, sync: { objects_created: ["a"], fields_added: [["a", "x"], ["a", "y"]] } }), { status: 201 });
     }) as unknown as typeof fetch;
-    const r = await publishDraft("pkg", "  hi  ", HASH, f);
+    const r = await publishDraft("pkg", "  hi  ", HASH, null, f);
     expect(seen!.url).toBe("/api/studio/packages/pkg/versions");
     expect(JSON.parse(String(seen!.init?.body))).toEqual({ notes: "hi", based_on: HASH });
     expect(r).toEqual({ kind: "published", version: 3, created: ["a"], fieldsAdded: 2 });
     expect(publishedWords(r as never)).toBe("Published version 3. Studio added 1 new table and 2 new fields to your organization.");
   });
+
+  it("sends files_based_on with the hash of the files that the member saw (STU-IDE-PUB)", async () => {
+    let body: Record<string, unknown> = {};
+    const f = (async (_u: string, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ version: { version: 4 }, sync: {} }), { status: 201 });
+    }) as unknown as typeof fetch;
+    const FILES = "b".repeat(64);
+    await publishDraft("pkg", "", HASH, FILES, f);
+    expect(body).toEqual({ notes: "", based_on: HASH, files_based_on: FILES });
+    // A draft with no files names none: the store compares with null, and the hash of "{}" would not match.
+    await publishDraft("pkg", "", HASH, null, f);
+    expect(body).not.toHaveProperty("files_based_on");
+  });
   it("says the draft changed on 409 draft_changed", async () => {
-    expect(await publishDraft("p", "", HASH, reply(409, { detail: { code: "draft_changed", message: "x" } }))).toEqual({ kind: "stale", message: PUBLISH_STALE });
+    expect(await publishDraft("p", "", HASH, null, reply(409, { detail: { code: "draft_changed", message: "x" } }))).toEqual({ kind: "stale", message: PUBLISH_STALE });
+  });
+  it("says files_unnamed apart from a moved draft, because a reload cannot help (STU-IDE-PUB)", async () => {
+    const r = await publishDraft("p", "", HASH, null, reply(409, { detail: { code: "draft_changed", reason: "files_unnamed" } }));
+    expect(r).toEqual({ kind: "failed", message: PUBLISH_FILES_UNNAMED });
+    expect(r).not.toEqual({ kind: "stale", message: PUBLISH_STALE });
   });
   it("says a stored tool gets its next version from a build, not a publish", async () => {
-    const r = await publishDraft("p", "", HASH, reply(409, { detail: { code: "sandbox_tool_publish_refused", message: "x" } }));
+    const r = await publishDraft("p", "", HASH, null, reply(409, { detail: { code: "sandbox_tool_publish_refused", message: "x" } }));
     expect(r).toEqual({ kind: "failed", message: PUBLISH_TOOL_REFUSED });
     expect(r).not.toEqual({ kind: "stale", message: PUBLISH_STALE });
     expect(PUBLISH_TOOL_REFUSED).toMatch(/Nothing was published\..*build it again\.$/);
   });
   it("sends an out-of-sync refusal to the Problems", async () => {
-    const r = await publishDraft("p", "", HASH, reply(409, { detail: { code: "objects_out_of_sync", problems: [{ object: "units", field: "site", message: "Type differs." }] } }));
+    const r = await publishDraft("p", "", HASH, null, reply(409, { detail: { code: "objects_out_of_sync", problems: [{ object: "units", field: "site", message: "Type differs." }] } }));
     expect(r.kind).toBe("problems");
     expect((r as { problems: { path: string }[] }).problems[0].path).toBe("$.objects[units].fields[site]");
   });
   it("sends a 422 to the Problems at its path", async () => {
-    const r = await publishDraft("p", "", HASH, reply(422, { detail: { message: "bad", errors: [{ path: "$.views[0]", message: "No object." }] } }));
+    const r = await publishDraft("p", "", HASH, null, reply(422, { detail: { message: "bad", errors: [{ path: "$.views[0]", message: "No object." }] } }));
     expect(r).toMatchObject({ kind: "problems", problems: [{ path: "$.views[0]", message: "No object." }] });
     expect((r as { message: string }).message).toMatch(/Nothing was published/);
   });
   it("says busy on 503, and may-have-worked on a network failure", async () => {
-    expect(await publishDraft("p", "", HASH, reply(503, {}))).toEqual({ kind: "busy", message: PUBLISH_BUSY });
+    expect(await publishDraft("p", "", HASH, null, reply(503, {}))).toEqual({ kind: "busy", message: PUBLISH_BUSY });
     const down = (async () => { throw new TypeError("x"); }) as unknown as typeof fetch;
-    expect(await publishDraft("p", "", HASH, down)).toEqual({ kind: "unknown", message: PUBLISH_UNKNOWN });
+    expect(await publishDraft("p", "", HASH, null, down)).toEqual({ kind: "unknown", message: PUBLISH_UNKNOWN });
   });
   it("throws StudioOff on 404", async () => {
-    await expect(publishDraft("p", "", HASH, reply(404, {}))).rejects.toBeInstanceOf(StudioOff);
+    await expect(publishDraft("p", "", HASH, null, reply(404, {}))).rejects.toBeInstanceOf(StudioOff);
   });
   it("reads a 500 as a failure that published nothing", async () => {
-    expect((await publishDraft("p", "", HASH, reply(500, {}))).kind).toBe("failed");
+    expect((await publishDraft("p", "", HASH, null, reply(500, {}))).kind).toBe("failed");
   });
 });
 
@@ -77,6 +96,7 @@ describe("publishBlock", () => {
     expect(publishBlock({ ...ok, errors: 2 })).toMatch(/2 errors/);
     expect(publishBlock({ ...ok, fault: true })).toMatch(/does not parse/);
     expect(publishBlock({ ...ok, hash: null })).toMatch(/Reload/);
+    expect(publishBlock({ ...ok, filesUnknown: true })).toMatch(/code files/);
   });
 });
 
@@ -87,5 +107,27 @@ describe("guardedClose", () => {
     expect(closed).toBe(0);
     guardedClose(false, () => { closed++; });
     expect(closed).toBe(1);
+  });
+});
+
+describe("filesSeenFor and codeFilesLine (STU-IDE-PUB)", () => {
+  const loaded = { sha: "c".repeat(64), files: { "screens/b.tsx": "x", "listing.json": "{}", "screens/a.tsx": "y" } };
+  it("names the hash and the code paths of the read, with no listing.json", () => {
+    expect(filesSeenFor(true, "ok", loaded)).toEqual({ known: true, sha: "c".repeat(64), paths: ["screens/a.tsx", "screens/b.tsx"] });
+  });
+  it("sends no hash for a draft with no files, and never the hash of an empty map", () => {
+    expect(filesSeenFor(true, "ok", { sha: null, files: {} })).toEqual({ known: true, sha: null, paths: [] });
+  });
+  it("is unknown while the read loads or after it failed, and known-empty when the branch is off", () => {
+    expect(filesSeenFor(true, "loading", null).known).toBe(false);
+    expect(filesSeenFor(true, "failed", null).known).toBe(false);
+    expect(filesSeenFor(false, "loading", null)).toEqual({ known: true, sha: null, paths: [] });
+    expect(filesSeenFor(true, "off", null)).toEqual({ known: true, sha: null, paths: [] });
+  });
+  it("names the files in plain words", () => {
+    expect(codeFilesLine([])).toBeNull();
+    expect(codeFilesLine(["screens/a.tsx"])).toBe("This code file goes live too: screens/a.tsx.");
+    expect(codeFilesLine(Array.from({ length: 8 }, (_, i) => `f${i}.ts`))).toMatch(/These 8 code files go live too: f0.ts, .*f5.ts and 2 more\.$/);
+    expect(codeFilesLine(["a.ts"])).not.toMatch(/hash|files_based_on/i);
   });
 });

@@ -1395,6 +1395,15 @@ class FlagRegistry(BaseSettings):
     # section 9.3.
     focus_log_orgs: str = ""
 
+    # FORGE-2 (task 5953, `metorite_forge.md` section 14.1): the second flag of
+    # the topic `foreman` and of its text in the prompt `set_up_agent_team`.
+    # It needs PLAYBOOK_ORGS too, as FLEET_PLAYBOOK_ORGS does. Ids with a comma
+    # between them, or `*`. Empty, the default, keeps the topic dark. The one
+    # reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the
+    # edge calls it. A SIGHUP reload applies a change (docs/flag_reload.md).
+    # Fence: tests/unit/test_mcp_edge_prompts.py, tests/unit/test_flag_reload.py.
+    forge_playbook_orgs: str = ""
+
     # ── The App for each organization (WS-MCP SW-53, agent_coordination.md) ─
     #
     # A comma list of organization ids, or `*` for each one. The master
@@ -2289,6 +2298,19 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 14 B2b-2.
     studio_door_ops_orgs: str = ""
 
+    # STU-FILE (task 5770): STUDIO_FILE_UPLOAD_ORGS lists the org ids where a
+    # member uploads a file to a `file` field of a Studio record
+    # (POST /studio/packages/{id}/objects/{name}/files). `*` opens every org.
+    # Empty opens none, and the route answers 404 with no session and no body
+    # read. The route also needs the object store: with OBJECT_STORE_ENABLED
+    # off it answers 503 `files_off`. Reader:
+    # `gateway.routes.studio.flags.file_upload_allowed`, which also needs
+    # STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md). A
+    # flip in production is the gate `enforcement-flip`, after MT-1g-2 (the
+    # bucket) and the sweep of removed files (task 5773). Spec:
+    # ai_studio_rows/STU-FILE.md.
+    studio_file_upload_orgs: str = ""
+
     # STU-ONE-3: STUDIO_FOLDER_ORGS lists the org ids where the owner of a
     # Studio draft reads and saves it as a folder (GET and PUT
     # /studio/packages/{id}/tree). `*` opens every org. Empty opens none, and
@@ -2469,6 +2491,22 @@ class FlagRegistry(BaseSettings):
     # A flip in production is the gate `enforcement-flip`, after the owner
     # preview. Spec: ai_studio_rows/E9c.md.
     studio_timer_bell_orgs: str = ""
+
+    # ── The data tools of a sub-agent (WS-DATA DATA-3b-1, task 5416) ────────
+    #
+    # `subagent_data_tools_orgs` lists the organization ids, or `*` for each
+    # one, whose spawn job may name `data_query`. Empty means off, the default.
+    # The worker then attaches `data_query` with the parent's org, member and
+    # folded check. It also needs DATASETS_ORGS and SPAWN_SUBAGENTS_ORGS. No
+    # value opens `data_fetch` to a sub-agent. The one reader is
+    # `gateway.datasets.store.subagent_data_tools_allowed`, and a SIGHUP reload
+    # applies a change (`docs/flag_reload.md`).
+    #
+    # 🔴 OWNER-ONLY on a box: any value other than empty (`work_plan.md` §6
+    # D4). It moves which tools a sub-agent holds.
+    # Fences: tests/unit/test_spawn_api_tools.py,
+    # tests/unit/test_data_query_r8.py (R8), tests/unit/test_flag_reload.py.
+    subagent_data_tools_orgs: str = ""
 
     # ── Task vectors (WS-SF SF-1, task 4307, software_factory.md §3.1) ──────
     #
@@ -2801,6 +2839,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     decide_feature_modes
     due_push_orgs
     fleet_playbook_orgs
+    forge_playbook_orgs
     github_app_orgs
     github_writeback_orgs
     headless_turn_orgs
@@ -2830,6 +2869,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs
+    subagent_data_tools_orgs
     team_channels_orgs
     teams_orgs
     today_rule_orgs
