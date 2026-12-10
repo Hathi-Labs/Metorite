@@ -38,6 +38,8 @@ export type CrmModule = {
   singular_label: string | null;
   /** The records that the mirror holds. */
   count: number;
+  /** CRX-1b: true for a module that the company made. Absent for an imported one. */
+  own?: boolean;
 };
 
 /** One record of a generic module. `fields` holds each value by API name. */
@@ -108,7 +110,14 @@ export function moduleIcon(apiName: string): string {
 }
 
 /** One rail row of a generic module. */
-export type ModuleRailRow = { module: string; label: string; icon: string; count: number };
+export type ModuleRailRow = {
+  module: string;
+  label: string;
+  icon: string;
+  count: number;
+  /** CRX-1b: a module of the company. */
+  own?: boolean;
+};
 
 /**
  * The rail rows of the generic modules (section 18.4): one for each module, in
@@ -122,8 +131,9 @@ export function moduleRailRows(modules: readonly CrmModule[] | null | undefined)
     .map((m) => ({
       module: m.api_name,
       label: m.label || humanizeKey(m.api_name),
-      icon: moduleIcon(m.api_name),
+      icon: m.own ? "LayoutList" : moduleIcon(m.api_name),
       count: m.count,
+      ...(m.own ? { own: true } : {}),
     }));
 }
 
