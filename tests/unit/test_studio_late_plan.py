@@ -558,6 +558,23 @@ async def test_an_answer_of_a_question_opens_the_plan_again(gw, card, redis) -> 
         assert (await st.studio_plan(m, GAP))["decision"] == "approved"
 
 
+def test_the_run_of_a_late_answer_is_only_a_click() -> None:
+    """``test_profile_typed_words_route.py`` drives the route for a message. A continuation has no message."""
+    import inspect
+
+    from acb_common.assistant_profile import only_a_click
+    from gateway.routes import agent
+
+    src = inspect.getsource(agent.run_agent_stream_endpoint)
+    assert "with member_typed(_typed, sent=_sent_text, click=True), surface_scope(None)" in src
+    assert only_a_click() is False, "a frame with no run"
+    with member_typed("", click=True):
+        assert only_a_click() is True
+        with member_typed("x"):
+            assert only_a_click() is False
+        assert only_a_click() is True
+
+
 async def test_thanks_shows_no_card(gw, card, redis, monkeypatch) -> None:  # noqa: F811
     """After a "Not now", the first call of a run is refused, so Mira reads the last message. A second call in
     that run is her decision that the member asks for the app. Mutation: drop ``_ASKED_AGAIN`` -> red."""
