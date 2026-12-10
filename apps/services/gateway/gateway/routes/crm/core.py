@@ -2993,8 +2993,8 @@ async def assert_writable(
     if table in MIRROR_NATIVE_ONLY:
         raise _conflict(
             "mirror_mode_module",
-            "Your CRM shows the records of Zoho, so it takes no module of your own. "
-            "Switch the CRM to Metorite first.",
+            "Your CRM shows a copy of Zoho, so it takes no module of your own. "
+            "Move the CRM here first.",
         )
     if table in MIRROR_SETTINGS_TABLES:
         # The overlay is Metorite-only, so a Mirror admin may edit it. A create
