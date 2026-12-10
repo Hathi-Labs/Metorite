@@ -147,6 +147,16 @@ class _BadAnswer(Exception):
 _NO_CALL_REASONS = frozenset({"mode_off", "cooldown", "no_question", "cap", "disabled"})
 
 
+#: The reasons of ``decide_features.last_no_answer`` that come from the org
+#: or the Console, never from this mail: no credits, a refusal, the Router
+#: down, a rate limit, no tier bound. The mail waits, and its busy clock does
+#: not run (review of 105955bc65, P1: a week with no credits must not use up
+#: the tries of each mail).
+_PAUSE_REASONS = frozenset({
+    "insufficient_credits", "forbidden", "unavailable", "tier_unknown",
+    "HTTP 401", "HTTP 402", "HTTP 403", "HTTP 429"})
+
+
 def _screen_outcome(reason: str | None) -> str:
     """What a screen with no decision means for the message.
 
@@ -156,6 +166,8 @@ def _screen_outcome(reason: str | None) -> str:
     ``wait``: the Router did not answer (a timeout, an outage, an HTTP
     refusal). No try, but the call stays counted, so ``max_calls`` stays a
     hard cap and the daily check sees it.
+    ``pause``: the org or the Console refused or is down (no credits, a
+    refusal, a rate limit, no tier). No try, and the busy clock does not run.
     ``budget``: the decide budget is spent. The batch stops.
     """
     if reason is None or reason == "request_invalid" or reason.startswith("unreadable"):
@@ -164,6 +176,8 @@ def _screen_outcome(reason: str | None) -> str:
         return "budget"
     if reason in _NO_CALL_REASONS or reason.startswith("build_failed"):
         return "no_call"
+    if reason in _PAUSE_REASONS or "Unavailable" in reason:
+        return "pause"
     return "wait"
 
 
@@ -188,6 +202,14 @@ _TRANSIENT_STATUS = frozenset({401, 402, 403, 408, 425, 429})
 #: errors (``ProviderSignInUnchecked`` holds a 5xx of the probe as text only).
 _TRANSIENT_NAMES = ("Timeout", "Unavailable", "RefreshError", "Busy", "SignIn",
                     "TransportError", "ConnectError", "NetworkError")
+#: The statuses and the class names that come from the mailbox or the org,
+#: never from this mail: a sign-in (401, 403), no credits (402), a rate limit
+#: (429), the Router down. Such a wait does not run the busy clock, so a
+#: mailbox that stays disconnected, or an org with no credits, loses no try
+#: (review of 105955bc65, P1).
+_ORG_STATUS = frozenset({401, 402, 403, 429})
+_ORG_NAMES = ("SignIn", "Unavailable", "RefreshError", "Busy")
+
 #: The HTTP statuses that say a file is gone for good.
 _GONE_STATUS = frozenset({404, 410})
 
@@ -228,6 +250,19 @@ def _transient(exc: BaseException) -> bool:
     return False
 
 
+def _org_wide(exc: BaseException) -> bool:
+    """True when the error comes from the mailbox or the org (a sign-in, no
+    credits, a rate limit, the Router down), not from this mail."""
+    for cur in _chain(exc):
+        status = _status_of(cur)
+        if status is not None:
+            return status in _ORG_STATUS
+        name = type(cur).__name__
+        if any(n in name for n in _ORG_NAMES):
+            return True
+    return False
+
+
 def _file_gone(exc: BaseException) -> bool:
     """True only when the provider says that the file is gone for good: a
     404 or a 410, or a "not found" answer (IMAP). Each other fetch error
@@ -237,7 +272,7 @@ def _file_gone(exc: BaseException) -> bool:
         status = _status_of(cur)
         if status is not None:
             return status in _GONE_STATUS
-        if isinstance(cur, (FileNotFoundError, LookupError)):
+        if isinstance(cur, FileNotFoundError):
             return True
         if isinstance(cur, ValueError) and "not found" in str(cur).lower():
             return True
@@ -349,6 +384,12 @@ _BUSY_SQL = text(
     "RETURNING insights_busy_since < now() - make_interval(hours => :hours) AS over")
 
 
+_CLEAR_BUSY_SQL = text(
+    "UPDATE email_messages SET insights_busy_since = NULL "
+    "WHERE account_id = CAST(:aid AS uuid) AND id = CAST(:mid AS uuid) "
+    "AND insights_busy_since IS NOT NULL")
+
+
 def _suffix(name: Any) -> str:
     name = str(name or "")
     return ("." + name.rsplit(".", 1)[1].lower()) if "." in name else ""
@@ -426,12 +467,13 @@ async def _read_file(account_id: str, att: Any) -> tuple[str, str, str, bool] | 
             return None
         _log.info("email.insights.file_busy", account_id=account_id,
                   error_type=type(exc).__name__)
-        raise _Busy from exc
+        raise _Busy(counted=not _org_wide(exc)) from exc
     if got is None or not got.content:
         return None
     parsed = await parse_bounded(got.content, _suffix(att.filename), ocr=False)
     if isinstance(parsed, ReaderBusy):
-        raise _Busy
+        # The shared reader of the process is busy: no fault of the mail.
+        raise _Busy(counted=False)
     if isinstance(parsed, str) or text_state(parsed) != "words":
         return None
     return str(att.id), str(att.filename or ""), parsed.text, bool(parsed.stopped)
@@ -463,7 +505,7 @@ async def _extract(source: Source, domains: tuple[str, ...], stats: BatchStats) 
         # call stays counted, so max_calls stays a hard cap.
         stats.screen["extract_wait"] += 1
         _log.info("email.insights.extract_busy", error_type=type(exc).__name__)
-        raise _Busy from exc
+        raise _Busy(counted=not _org_wide(exc)) from exc
     checked = check_answer(data, source, domains=domains)
     stats.drops.update(checked.drops)
     if data is None or checked.drops.get("bad_answer"):
@@ -479,6 +521,9 @@ async def _write(account_id: str, message_id: str, attachment_id: str | None,
     async with _tenant_session() as db:
         result = await write_facts(db, account_id, message_id, attachment_id,
                                    VERSION, facts)
+        if result.refused is None:
+            # The mail is read: its wait, if any, is over.
+            await db.execute(_CLEAR_BUSY_SQL, {"aid": account_id, "mid": message_id})
     if result.refused == "not_opted_in":
         raise _OptedOut
     stats.facts += result.written
@@ -521,7 +566,7 @@ async def _one_message(account_id: str, row: Any, files: list[Any],
             if outcome == "no_call":
                 stats.calls -= 1
             stats.screen[outcome] += 1
-            raise _Busy(counted=outcome != "no_call")
+            raise _Busy(counted=outcome == "wait")
         stats.screen["undecided"] += 1
         await _add_try(account_id, mid)
         return
