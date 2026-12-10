@@ -282,7 +282,7 @@ class TestTheKinds:
     def test_the_finance_job_reads_no_spreadsheet_kind(self) -> None:
         from gateway.routes.email.automation import insights_extract as x
 
-        assert not {".xlsx", ".csv", ".ods", ".tsv"} & x.EXTRACT_SUFFIXES
+        assert not {".xlsx", ".csv", ".ods", ".tsv", ".eml"} & x.EXTRACT_SUFFIXES
         assert {".pptx", ".odt", ".rtf"} <= x.EXTRACT_SUFFIXES
 
     @pytest.mark.parametrize(("suffix", "app", "new"), [
@@ -441,6 +441,7 @@ MAKERS = {
     ".pdf": _pdf_of,
     ".html": lambda t: f"<p>{t}</p>".encode(),
     ".htm": lambda t: f"<p>{t}</p>".encode(),
+    ".eml": lambda t: f"From: a@contoso.test\r\nSubject: s\r\n\r\n{t}\r\n".encode(),
     **{s: (lambda t: t.encode()) for s in (
         ".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".log")},
 }

@@ -138,6 +138,9 @@ All providers implement the `BaseEmailProvider` abstract interface:
    - ⚠️ The import and the read of a file share `_file_parts`. A change of its rule gives a stored id to another file, so it needs a migration of the stored ids.
    - `IMAPProvider.get_files` reads some files of one mail in one fetch. It uses `BODY.PEEK[]`, after `RFC822.SIZE` passes `FILE_MAIL_MAX_BYTES`. `get_attachment` refuses, because an ordinal alone can name another file.
    - The part must have the stored name and size, and the mail must have the stored Message-ID. Else it is a `ProviderFileRefused`, and never another file. A search for a moved mail leaves out Junk, Trash and Drafts. Fence: `test_email_imap_files.py`.
+24. **An inline file and an attached mail** (task 6040, `email_app_master_plan.md` §10.4.12).
+   - `base.inline_document` is the ONE rule for an inline part that is a file. Gmail, Outlook and IMAP use it. An inline picture is not in it.
+   - ⚠️ An IMAP inline file has its own ids (`i` and its place in `walk()`). Never count it with the attachments. Fence: `test_email_imap_files.py`.
 
 ## Inbound SMTP Server
 

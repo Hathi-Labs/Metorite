@@ -163,6 +163,7 @@ not write a second copy of that seam. A bare test file name is under
    - Fences: `test_run_command_tool.py`, `test_maf_code_session.py` (R8), `test_projects_sandbox_tools.py`, `test_generated_addendum.py`, `test_app_builder_engine.py`.
 5f. attachment_text.py + attachment_tools.py -- `read_attachment` (spec `projects_ai_chat.md` §22).
    - `attachment_text` parses bytes only, with no subprocess and no code. Every cap is a module constant there. No regex may run over a whole line of HTML.
+   - `attachment_mail` reads an attached mail (`.eml`). Put each cap in front of the standard library parser. Fence: `test_attachment_mail.py`.
    - `attachment_tools` takes the workspace and the thread from `artifact_context()`, and only a file name from the model. `agent_paths.upload_dir_rel` is the ONE rule for where an upload lands.
    - Do not add a second reader of an attachment. `attachment_tools.parse_bounded` is the ONE bounded parse of the process. `read_attachment` is a core floor tool in `_FLOOR_KEEP`.
    - Fences: `test_read_attachment.py`, `test_chat_upload_every_agent.py`, `test_email_attachment_text.py`, `test_attachment_xlsx.py`.

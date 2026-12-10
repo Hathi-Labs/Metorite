@@ -39,6 +39,7 @@ exact test runs on the internal date.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import email as email_lib
 import imaplib
@@ -77,6 +78,7 @@ from .base import (
     SyncResult,
     canonical_folder,
     find_unsubscribe_link_in_html,
+    inline_document,
     received_key,
     sign_in_fault,
 )
@@ -1629,38 +1631,71 @@ _FILE_MAIL_TOO_LARGE = (
 
 
 class _FilePart(NamedTuple):
-    """One file of a parsed mail. ``index`` is its place in ``walk()``."""
+    """One file of a parsed mail. ``index`` is its place in ``walk()``, and
+    ``place`` is the stored id of the file."""
 
     index: int
     part: Any
     filename: str
     size: int
+    place: str
+
+
+#: The least bytes of an inline picture that the import stores as a file. A
+#: smaller one is a logo of a signature (task 6040). IMAP shows no inline
+#: picture in the body, so a member sees a larger one only as a file.
+INLINE_PICTURE_MIN_BYTES = 50 * 1024
 
 
 def _is_file_part(part: Any) -> bool:
-    """True when the import stores this part as a file.
+    """True when the import stores this part as an attachment.
 
     ⚠️ Each stored ordinal comes from this test. A change of it gives a stored
-    ordinal to another file."""
+    ordinal to another file. So an inline file has its own test
+    (:func:`_inline_file`) and its own ids."""
     return "attachment" in str(part.get("Content-Disposition", ""))
+
+
+def _inline_file(part: Any) -> tuple[str, int] | None:
+    """The name and the size of a part that is no attachment and is still a
+    file (task 6040): a named document (``base.inline_document``), or a named
+    picture that is too large for the logo of a signature.
+
+    It never raises: a part with a broken name is no file, and the mail still
+    imports."""
+    with contextlib.suppress(Exception):
+        name, kind = part.get_filename(), part.get_content_type()
+        document = inline_document(name, kind)
+        if document or (name and kind.startswith("image/")):
+            size = len(part.get_payload(decode=True) or b"")
+            if size >= (1 if document else INLINE_PICTURE_MIN_BYTES) or (
+                    kind == "message/rfc822"):
+                return name, size
+    return None
 
 
 def _file_parts(parsed: Any) -> list[_FilePart]:
     """The files of a parsed mail, in the order of the import (task 6029).
 
     The import and the read of a file share it, so the two never drift. The
-    stored id of a file is its place in this list, from 1. ``walk()`` also
-    enters an attached mail, so the files of that mail count too."""
+    stored id of an attachment is its place among the attachments, from 1. The
+    id of an inline file is ``i`` and its place in ``walk()``, so it moves no
+    ordinal that is stored, and a change of :func:`_inline_file` moves no
+    id at all (task 6040). ``walk()`` also enters an attached mail, so the
+    files of that mail count too."""
     found: list[_FilePart] = []
     if not parsed.is_multipart():
         return found
+    attached = 0
     for index, part in enumerate(parsed.walk()):
-        if not _is_file_part(part):
-            continue
-        payload = part.get_payload(decode=True)
-        found.append(_FilePart(
-            index, part, part.get_filename() or f"attachment-{len(found)}",
-            len(payload) if payload else 0))
+        if _is_file_part(part):
+            payload = part.get_payload(decode=True)
+            name = part.get_filename() or f"attachment-{attached}"
+            attached += 1
+            found.append(_FilePart(
+                index, part, name, len(payload) if payload else 0, f"{attached}"))
+        elif (inline := _inline_file(part)) is not None:
+            found.append(_FilePart(index, part, *inline, f"i{index}"))
     return found
 
 
@@ -1678,20 +1713,42 @@ def _one_file(
 
     The part at the stored place must have the stored name and size. Else the
     one part that has both is the file. With none or several it refuses, and
-    never gives a wrong file. An attached mail has no bytes of its own and
-    gives ``b""``, as an attached mail of Outlook does."""
+    never gives a wrong file. The stored size of an attached mail is 0, and
+    its bytes are its mail (:func:`_mail_bytes`)."""
     def _fits(f: _FilePart) -> bool:
         return (f.filename.replace("\x00", "") == want.filename
                 and (want.size is None or f.size == want.size))
 
-    ordinal = re.fullmatch(r"[0-9]{1,6}", want.attachment_id or "")
-    place = int(ordinal.group()) - 1 if ordinal else -1
-    at_place = files[place:place + 1] if place >= 0 else []
+    at_place = [f for f in files if f.place == want.attachment_id]
     fits = [f for f in at_place if _fits(f)] or [f for f in files if _fits(f)]
     if len(fits) != 1:
         return ProviderFileRefused("mismatch" if not fits else "ambiguous", _FILE_NOT_FOUND)
     part = exact[fits[0].index] if exact is not None else fits[0].part
+    if part.get_content_type() == "message/rfc822" and part.is_multipart():
+        return _mail_bytes(part)
     return part.get_payload(decode=True) or b""
+
+
+#: How an attached mail is written. The first policy writes each header as it
+#: came in. A header that it cannot write, the second one can.
+_MAIL_POLICIES = (
+    email_lib.policy.SMTP.clone(refold_source="none", cte_type="8bit"),
+    email_lib.policy.compat32.clone(linesep="\r\n"),
+)
+
+
+def _mail_bytes(part: Any) -> bytes:
+    """The mail inside an attached mail, the bytes of an ``.eml`` file (task
+    6040). RFC 2046 gives such a part no base64, and some senders use it. The
+    parser then reads the base64 text as the body of a mail."""
+    mail = part.get_payload(0)
+    if str(part.get("Content-Transfer-Encoding", "")).strip().lower() == "base64":
+        with contextlib.suppress(ValueError):
+            return base64.b64decode("".join(str(mail.get_payload()).split()))
+    for policy in _MAIL_POLICIES:
+        with contextlib.suppress(Exception):
+            return mail.as_bytes(policy=policy)
+    return b""
 
 
 def _files_of_mail(
@@ -2000,14 +2057,14 @@ def _parse_imap_raw_message(
 
     # Task 6029: the id of a file is its place in this walk, and the read of
     # the file walks the mail again with the same function.
-    for place, found in enumerate(_file_parts(parsed), start=1):
+    for found in _file_parts(parsed):
         attachments.append(Attachment(
-            id=f"{uid}_{place}",
+            id=f"{uid}_{found.place}",
             filename=found.filename,
             mime_type=found.part.get_content_type(),
             size_bytes=found.size,
-            provider_attachment_id=f"{place}",
-            provider_part_id=f"{place}",
+            provider_attachment_id=found.place,
+            provider_part_id=found.place,
         ))
 
     if parsed.is_multipart():

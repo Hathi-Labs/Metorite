@@ -2220,7 +2220,7 @@ _MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per file
 #: ``tests/unit/test_attachment_formats.py``.
 _ALLOWED_EXTENSIONS = {
     ".md", ".txt", ".pdf", ".docx", ".pptx", ".xlsx", ".csv", ".tsv",
-    ".odt", ".ods", ".odp", ".rtf",
+    ".odt", ".ods", ".odp", ".rtf", ".eml",
     ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".css", ".js", ".ts",
     ".py", ".sh", ".ps1", ".toml", ".ini", ".cfg",
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",

@@ -65,6 +65,9 @@ The rules, each with a test in ``tests/unit/test_read_attachment.py``,
 * **RTF is a small control-word stripper** (:func:`_rtf_text`). It skips
   pictures, objects, field codes and each ``{\\*\\...}`` group, skips the
   bytes of ``\\binN``, and caps the open groups (:data:`MAX_RTF_DEPTH`).
+* **An attached mail goes through** :mod:`acb_skills.attachment_mail` (task
+  6040). It gives the headers, the names of the files and the body, and it
+  holds the caps in front of the standard library parser.
 * **A text kind is never parsed.** ``.json``, ``.xml``, ``.yaml`` and the
   rest are lines of text, so an ``.xml`` file loads no DTD and expands no
   entity.
@@ -218,19 +221,22 @@ _TEXT_SUFFIXES = frozenset({
     ".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".log",
 })
 _HTML_SUFFIXES = frozenset({".html", ".htm"})
+#: An attached mail. ``attachment_mail`` reads it (task 6040).
+_MAIL_SUFFIXES = frozenset({".eml"})
 #: The OpenDocument kinds. Each reads ``content.xml`` only.
 _ODF_SUFFIXES = frozenset({".odt", ".ods", ".odp"})
 #: The kinds that are a zip package. Their bytes start with :data:`_ZIP_MAGIC`.
 _ZIP_SUFFIXES = frozenset({".docx", ".xlsx", ".pptx"}) | _ODF_SUFFIXES
 SUPPORTED_SUFFIXES = (
     _ZIP_SUFFIXES | frozenset({".pdf", ".rtf"}) | _HTML_SUFFIXES | _TEXT_SUFFIXES
+    | _MAIL_SUFFIXES
 )
 #: The ONE sentence that lists the kinds. ``attachment_tools`` and the email
 #: text route of the gateway say it too. A test parses it, and it must name
 #: each suffix of :data:`SUPPORTED_SUFFIXES` and no other.
 SUPPORTED_SENTENCE = (
     "I read .docx, .xlsx, .pptx, .pdf, .odt, .ods, .odp, .rtf, .html, .htm, "
-    ".txt, .md, .csv, .tsv, .json, .xml, .yaml, .yml and .log files."
+    ".txt, .md, .csv, .tsv, .json, .xml, .yaml, .yml, .log and .eml files."
 )
 #: The name of each kind, by ``Extracted.kind``. The chat tool and the email
 #: assistant show it in the head line of the text.
@@ -253,6 +259,7 @@ KIND_NAMES = {
     "yaml": "YAML file",
     "yml": "YAML file",
     "log": "log file",
+    "eml": "mail",
 }
 #: The older binary Office kinds. No reader takes them: an OLE parser is a
 #: large attack surface, and the app saves each one again in its new kind.
@@ -538,6 +545,10 @@ def _dispatch(data: bytes, kind: str, deadline: _Deadline) -> Extracted:
         return _rtf_text(data, deadline)
     if kind in _HTML_SUFFIXES:
         return _html_text(data, deadline)
+    if kind in _MAIL_SUFFIXES:
+        from acb_skills.attachment_mail import mail_text
+
+        return mail_text(data, deadline)
     return _plain_text(data, kind, deadline)
 
 
@@ -909,21 +920,28 @@ def _html_text(data: bytes, deadline: _Deadline) -> Extracted:
     a deadline check before each one (:func:`_feed_bounded`).
     """
     text = _decode(data)
+    try:
+        lines, stopped = html_to_lines(text, deadline)
+    except AttachmentRefused:
+        raise
+    except Exception:  # every parser failure is one clean refusal
+        raise AttachmentRefused(_NOT_HTML) from None
+    return Extracted(
+        text="\n".join(lines)[:MAX_EXTRACT_CHARS], kind="html", unit="line",
+        read=len(lines), total=None if stopped else len(lines), stopped=stopped,
+    )
+
+
+def html_to_lines(text: str, deadline: _Deadline) -> tuple[list[str], bool]:
+    """The lines of the HTML *text*, and whether a cap stopped the read. The
+    HTML of an attached mail goes through it too (``attachment_mail``)."""
     page = _Html()
     try:
         _feed_bounded(page, text, deadline)
         page.end_line()
     except _Stop:
         pass
-    except AttachmentRefused:
-        raise
-    except Exception:  # every parser failure is one clean refusal
-        raise AttachmentRefused(_NOT_HTML) from None
-    return Extracted(
-        text="\n".join(page.lines)[:MAX_EXTRACT_CHARS], kind="html", unit="line",
-        read=len(page.lines), total=None if page.stopped else len(page.lines),
-        stopped=page.stopped,
-    )
+    return page.lines, page.stopped
 
 
 # ── .docx ───────────────────────────────────────────────────────────────────

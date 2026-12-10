@@ -341,6 +341,35 @@ class TestUpsert:
         assert [(r.provider_part_id, r.provider_attachment_id)
                 for r in _rows(private_db, m)] == [("P1", "H3")]
 
+    def test_an_inline_file_of_a_stored_imap_mail_adds_one_row(self, private_db):
+        """Task 6040: the mail was stored before the import knew inline files.
+        A new read of it keeps each row, its id and its file, and adds the
+        inline file once."""
+        def _part(name: str, how: str) -> str:
+            return ("--B\r\nContent-Type: application/pdf\r\n"
+                    f'Content-Disposition: {how}; filename="{name}"\r\n\r\n%PDF {name}\r\n')
+
+        raw = ("From: a@b.test\r\nTo: c@d.test\r\nSubject: s\r\nMessage-ID: <x@y>\r\n"
+               'Content-Type: multipart/mixed; boundary="B"\r\n\r\n'
+               + _part("inline.pdf", "inline") + _part("a.pdf", "attachment")
+               + _part("b.pdf", "attachment") + "--B--\r\n")
+        msg = _parse_imap_raw_message(raw, "42", [], "")
+        assert msg is not None and msg.has_attachments
+        m = _message(private_db, _tenant(private_db, "imap"))
+        for att in msg.attachments:
+            if att.filename != "inline.pdf":
+                _sync_store(private_db, m, att)
+        old = {r.filename: (r.id, r.provider_part_id) for r in _rows(private_db, m)}
+        assert {n: part for n, (_i, part) in old.items()} == {"a.pdf": "1", "b.pdf": "2"}
+        for _ in range(2):
+            for att in msg.attachments:
+                _sync_store(private_db, m, att)
+                _hydrate_store(private_db, m, att)
+        rows = {r.filename: (r.id, r.provider_part_id) for r in _rows(private_db, m)}
+        assert {n: rows[n] for n in old} == old
+        assert len(_rows(private_db, m)) == 3
+        assert rows["inline.pdf"][1] == "i1"
+
     def test_two_real_files_stay_two_rows(self, private_db):
         m = _message(private_db, _tenant(private_db, "gmail"))
         for _ in range(2):

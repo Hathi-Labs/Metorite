@@ -22,6 +22,7 @@ Run: ``uv run pytest tests/unit/test_email_imap_files.py -q -rs``
 from __future__ import annotations
 
 import asyncio
+import base64
 import email.policy
 import imaplib
 import threading
@@ -134,8 +135,44 @@ def _attached_mail() -> EmailMessage:
     """A forwarded mail with a PDF of its own, and then a PDF. ``walk()``
     enters the attached mail, so its PDF has ordinal 2 and the other has 3."""
     msg = _mail()
-    msg.add_attachment(_add(_mail("inner"), "inner.pdf", PDF_2))
+    msg.add_attachment(_inner())
     return _add(msg, "outer.pdf", PDF)
+
+
+PHOTO = b"\x89PNG photo" + bytes(60_000)
+
+
+def _inline_files() -> EmailMessage:
+    """What Apple Mail and a scanner send (task 6040): a PDF with an inline
+    disposition before the attachment, a document with a name and no
+    disposition, a large picture, a logo, a text part and a signed part."""
+    msg = _mail()
+    msg.add_alternative("<p>The body.</p>", subtype="html")
+    msg.make_mixed()
+
+    def _part(data: bytes, main: str, sub: str, name: str, how: str | None) -> None:
+        part = EmailMessage(policy=email.policy.SMTP)
+        part.set_content(data, maintype=main, subtype=sub, filename=name)
+        del part["Content-Disposition"]
+        if how:
+            part["Content-Disposition"] = f'{how}; filename="{name}"'
+        else:
+            part.set_param("name", name)
+        msg.attach(part)
+
+    _part(PDF_2, "application", "pdf", "inline.pdf", "inline")
+    _add(msg, "quote.pdf", PDF)
+    _part(b"PK sheet", "application", "vnd.ms-excel", "scan.xls", None)
+    _part(PHOTO, "image", "png", "photo.png", "inline")
+    _part(b"\x89PNG logo", "image", "png", "logo.png", "inline")
+    _part(b"-----BEGIN", "application", "pgp-signature", "signature.asc", "inline")
+    return _add(msg, "last.pdf", PDF[::-1])
+
+
+def _inner() -> EmailMessage:
+    inner = _add(_mail("inner"), "inner.pdf", PDF_2)
+    inner.set_boundary("INNER")
+    return inner
 
 
 MAILS: dict[str, tuple[Any, list[tuple[str, bytes]]]] = {
@@ -148,7 +185,10 @@ MAILS: dict[str, tuple[Any, list[tuple[str, bytes]]]] = {
     "names": (_names, [("Angebot für Düse.pdf", PDF), ("Preis ₹ 東京.pdf", PDF_2),
                        ("attachment-2", PDF_2)]),
     "attached-mail": (_attached_mail, [
-        ("attachment-0", b""), ("inner.pdf", PDF_2), ("outer.pdf", PDF)]),
+        ("attachment-0", _inner().as_bytes()), ("inner.pdf", PDF_2), ("outer.pdf", PDF)]),
+    "inline-files": (_inline_files, [
+        ("inline.pdf", PDF_2), ("quote.pdf", PDF), ("scan.xls", b"PK sheet"),
+        ("photo.png", PHOTO), ("last.pdf", PDF[::-1])]),
 }
 
 
@@ -315,10 +355,10 @@ async def test_each_file_comes_back_byte_for_byte(monkeypatch, name, shape) -> N
     assert [r.filename for r in rows] == [file for file, _data in want]
     for row, (file, data) in zip(rows, want, strict=True):
         box.forget()
-        if data:
-            assert await box.download(row) == data, file
-        else:  # an attached mail has no bytes of its own
-            assert (await box.refused(row)).status_code == 422
+        got = await box.download(row)
+        if row.mime_type == "message/rfc822":  # the last line end is the boundary's
+            got, data = got.rstrip(), data.rstrip()
+        assert got == data, file
 
 
 async def test_the_text_route_reads_the_pdf_of_an_imap_mail(monkeypatch) -> None:
@@ -331,7 +371,6 @@ async def test_the_text_route_reads_the_pdf_of_an_imap_mail(monkeypatch) -> None
 
 
 @pytest.mark.parametrize(("filename", "mime", "kind"), [
-    ("Fwd quote.eml", "message/rfc822", "unsupported"),
     ("tool.exe", "application/octet-stream", "unsupported"),
     ("photo.heic", "image/heic", "no_text"),
 ])
@@ -342,6 +381,55 @@ async def test_the_other_rules_still_bind_an_imap_file(
     got = await _text()
     assert (got.kind, got.text) == (kind, "")
     assert h.provider_calls == 0
+
+
+@pytest.mark.parametrize("encoding", ["", "base64"])
+@pytest.mark.parametrize("odd", ["", "Subject: \udcfcber 8 bit\r\n", "X-A: =?x?q?\r\n ?=\r\n"])
+async def test_the_chat_reads_the_text_of_an_attached_mail(
+    monkeypatch, encoding, odd,
+) -> None:
+    """Task 6040: an IMAP file of type message/rfc822 had no bytes at all."""
+    inner = (f"From: ravi@contoso.test\r\n{odd}Subject: Order 4471\r\n\r\nTen nozzles.\r\n"
+             ).encode("utf-8", "surrogateescape")
+    cte = b"Content-Transfer-Encoding: base64\r\n" if encoding else b""
+    raw = (b"From: sender@contoso.test\r\nSubject: Mail A\r\nMessage-ID: <A@test>\r\n"
+           b'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="B"\r\n\r\n'
+           b"--B\r\nContent-Type: text/plain\r\n\r\nSee below.\r\n"
+           b'--B\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; '
+           b'filename="order.eml"\r\n' + cte + b"\r\n"
+           + (base64.encodebytes(inner) if encoding else inner) + b"\r\n--B--\r\n")
+    box = _Mailbox(monkeypatch, SimpleNamespace(as_bytes=lambda: raw))
+    [row] = await box.rows()
+    assert (row.filename, row.mime_type, row.size_bytes) == ("order.eml", "message/rfc822", 0)
+    got = await _text(att=row.id)
+    assert got.kind == "eml", got
+    assert "From: ravi@contoso.test" in got.text and got.text.endswith("Ten nozzles.")
+
+
+@pytest.mark.parametrize("name", list(MAILS))
+def test_an_inline_file_moves_no_stored_ordinal(name) -> None:
+    """The stored id is the dedupe key of migration 660. Mutation caught: an
+    inline file that counts as an attachment gives a stored id to another
+    file, and each synced mail gets a second row."""
+    parsed = imap_mod._parse_as_import(MAILS[name][0]().as_bytes())
+    parts = list(parsed.walk())
+    before = [i for i, p in enumerate(parts)
+              if "attachment" in str(p.get("Content-Disposition", ""))]
+    files = imap_mod._file_parts(parsed)
+    assert [(f.place, f.index) for f in files if f.place.isdigit()] == [
+        (str(n), i) for n, i in enumerate(before, start=1)]
+    assert [f.place for f in files if not f.place.isdigit()] == [
+        f"i{f.index}" for f in files if f.index not in before]
+
+
+def test_a_part_with_a_broken_name_is_no_file_and_never_raises(monkeypatch) -> None:
+    """A mail that does not parse is lost, so the inline test never raises."""
+    def _fails(*_a: Any) -> str:
+        raise ValueError("a broken RFC 2231 name")
+
+    monkeypatch.setattr("email.message.Message.get_filename", _fails)
+    part = imap_mod._parse_as_import(b"Content-Type: application/pdf\r\n\r\nx")
+    assert imap_mod._inline_file(part) is None
 
 
 async def test_the_mail_stays_unread_and_no_command_blocks_the_loop(monkeypatch) -> None:

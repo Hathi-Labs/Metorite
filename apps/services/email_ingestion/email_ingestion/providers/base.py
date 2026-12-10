@@ -11,6 +11,7 @@ import contextlib
 import json
 import logging
 import math
+import mimetypes
 import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator
@@ -614,6 +615,42 @@ class InlineRead:
 
     images: list[InlineImage] = field(default_factory=list)
     complete: bool = True
+
+
+#: The types of an inline part that are the mail itself or its proof, and
+#: never a file of the member: its text, an invite, a signature, a report.
+_INLINE_NO_FILE_TYPES = frozenset({
+    "text/plain", "text/html", "text/enriched", "text/x-amp-html",
+    "text/calendar", "application/ics", "application/pgp-signature",
+    "application/pgp-encrypted", "application/pkcs7-signature",
+    "application/x-pkcs7-signature", "text/rfc822-headers",
+})
+
+#: The image types that hold a drawing or a scan, and never a logo.
+_DRAWING_TYPES = frozenset({
+    "image/tiff", "image/vnd.dwg", "image/vnd.dxf", "image/x-dwg", "image/x-dxf",
+})
+
+
+def inline_document(filename: str | None, mime_type: str | None) -> bool:
+    """True when an inline part is a file that a member wants, and no picture
+    and no text of the mail. The ONE rule of the three providers (task 6040).
+
+    Apple Mail and many scanners send a PDF or an Office file with
+    ``Content-Disposition: inline``, or with a name and no disposition. The
+    part must have a name. A picture is not here: Gmail and Outlook show it
+    in the body, and IMAP has its own rule (``imap._inline_file``).
+    """
+    name = str(filename or "").strip()
+    kind = str(mime_type or "").split(";", 1)[0].strip().lower()
+    if kind in ("", "application/octet-stream"):
+        kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    main = kind.partition("/")[0]
+    if not name or kind in _INLINE_NO_FILE_TYPES:
+        return False
+    if main == "multipart" or (main == "image" and kind not in _DRAWING_TYPES):
+        return False
+    return main != "message" or kind == "message/rfc822"
 
 
 def normalize_content_id(value: str | None) -> str:

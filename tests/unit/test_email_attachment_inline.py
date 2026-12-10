@@ -3,11 +3,21 @@
 Inline ``cid:`` body images (signature logos, pasted screenshots) carry a
 filename like a real file, so a naive "any part with a filename" rule turns a
 one-line signature email into "3 attachments" and floods the reading pane.
-Gmail and Outlook both used to do that; these tests pin the fix. (IMAP and the
-inbound SMTP path already filter on ``Content-Disposition: attachment``.)
+Gmail and Outlook both used to do that; these tests pin the fix. (The inbound
+SMTP path already filters on ``Content-Disposition: attachment``.)
+
+Task 6040: an inline part that is no picture, such as the PDF that Apple Mail
+sends inline, IS a file. ``base.inline_document`` is the one rule of the three
+providers. The IMAP cases are in ``test_email_imap_files.py``.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from email_ingestion.providers.base import inline_document
 from email_ingestion.providers.gmail import _collect_gmail_attachments
 from email_ingestion.providers.outlook import (
     OutlookProvider,
@@ -125,3 +135,75 @@ def test_outlook_list_fetch_trusts_graph_flag() -> None:
     msg = _outlook_provider()._parse_graph_message(raw)
     assert msg.attachments == []
     assert msg.has_attachments is True
+
+
+# ── An inline document is a file (task 6040) ─────────────────────────────
+
+
+@pytest.mark.parametrize(("name", "mime", "want"), [
+    ("quote.pdf", "application/pdf", True),
+    ("quote.pdf", "application/pdf; name=x", True),
+    ("sheet.xlsx", "application/octet-stream", True),
+    ("plan.dwg", "", True),
+    ("plan.dwg", "image/vnd.dwg", True),
+    ("scan.tif", "image/tiff", True),
+    ("data.csv", "text/csv", True),
+    ("fwd.eml", "message/rfc822", True),
+    ("", "application/pdf", False),
+    (None, None, False),
+    ("logo.png", "image/png", False),
+    ("logo.png", "application/octet-stream", False),
+    ("logo.png", None, False),
+    ("body.txt", "text/plain", False),
+    ("body.html", "text/html", False),
+    ("invite.ics", "text/calendar", False),
+    ("signature.asc", "application/pgp-signature", False),
+    ("smime.p7s", "application/pkcs7-signature", False),
+    ("report", "message/delivery-status", False),
+    ("x", "multipart/mixed", False),
+])
+def test_the_one_rule_of_an_inline_document(name, mime, want) -> None:
+    assert inline_document(name, mime) is want
+
+
+def test_gmail_lists_an_inline_pdf_and_no_inline_picture() -> None:
+    payload = {"parts": [
+        _gmail_part("apple.pdf", "att-pdf", disposition="inline", mime="application/pdf"),
+        _gmail_part("cid.pdf", "att-cid", content_id="<x>", mime="application/pdf"),
+        _gmail_part("logo.png", "att-logo", disposition="inline", content_id="<logo>"),
+    ]}
+    assert [a.filename for a in _collect_gmail_attachments(payload, "m1")] == [
+        "apple.pdf", "cid.pdf"]
+
+
+def test_outlook_lists_an_inline_pdf_and_gives_an_attached_mail_its_type() -> None:
+    pdf = {**_graph_att("a-pdf", "apple.pdf", is_inline=True), "contentType": "application/pdf"}
+    item = {"id": "a-item", "name": "Order 4471", "contentType": None, "size": 9,
+            "@odata.type": "#microsoft.graph.itemAttachment"}
+    atts = _outlook_attachments({"attachments": [
+        pdf, item, _graph_att("a-logo", "logo.png", is_inline=True)]})
+    assert [(a.filename, a.mime_type) for a in atts] == [
+        ("apple.pdf", "application/pdf"), ("Order 4471", "message/rfc822")]
+
+
+@pytest.mark.parametrize(("answer", "want", "paths"), [
+    ({"@odata.type": "#microsoft.graph.itemAttachment"}, b"Subject: s\r\n\r\nx",
+     ["/me/messages/m1/attachments/a1", "/me/messages/m1/attachments/a1/$value"]),
+    ({"@odata.type": "#microsoft.graph.fileAttachment", "contentBytes": "eA=="}, b"x",
+     ["/me/messages/m1/attachments/a1"]),
+    ({"@odata.type": "#microsoft.graph.referenceAttachment", "contentBytes": None}, b"",
+     ["/me/messages/m1/attachments/a1"]),
+], ids=["attached-mail", "file", "cloud-link"])
+async def test_outlook_reads_the_bytes_of_an_attached_mail(answer, want, paths) -> None:
+    asked: list[str] = []
+
+    async def _get(path: str) -> Any:
+        asked.append(path)
+        return SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: answer,
+            content=b"Subject: s\r\n\r\nx")
+
+    p = _outlook_provider()
+    p._get_client = AsyncMock(return_value=SimpleNamespace(get=_get))  # type: ignore[method-assign]
+    assert await p.get_attachment("m1", "a1") == want
+    assert asked == paths

@@ -382,8 +382,8 @@ async def fetch_attachment_for_account(
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
 _NO_BYTES = (
-    "The mail provider gave no bytes for this file. It can be an attached "
-    "mail or a link to a cloud file. Open it in the mail app."
+    "The mail provider gave no bytes for this file. It can be a link to a "
+    "cloud file. Open it in the mail app."
 )
 
 
@@ -432,6 +432,9 @@ async def download_attachment(
     # A hit keeps the octet-stream default, and a miss sends the row's type
     # as it is, exactly as the route did before EM-T11.
     media_type = (row.mime_type or "application/octet-stream") if got.cached else row.mime_type
+    name = row.filename or "attachment"
+    if _mime_base(row.mime_type) == _ATTACHED_MAIL and _name_suffix(name) != ".eml":
+        name += ".eml"  # Outlook names it after its subject
     content, step = got.content, DOWNLOAD_CHUNK_BYTES
     return StreamingResponse(
         (content[i:i + step] for i in range(0, len(content), step)),
@@ -440,7 +443,7 @@ async def download_attachment(
             # A sender chooses the name. The one builder drops the quotes and
             # the line breaks, and it carries a name outside Latin-1, which
             # answered 500 before task 6029.
-            "Content-Disposition": attachment_disposition(row.filename or "attachment"),
+            "Content-Disposition": attachment_disposition(name),
             "Content-Length": str(len(got.content)),
             "X-Cache": "HIT" if got.cached else "MISS",
         },
@@ -484,6 +487,8 @@ _SUFFIX_OF_MIME = {
     "application/vnd.ms-excel": ".xls",
     "application/vnd.ms-powerpoint": ".ppt",
 }
+#: The type of an attached mail. It wins over the suffix of the name.
+_ATTACHED_MAIL = "message/rfc822"
 _IMAGE_SUFFIXES = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic",
 })
@@ -494,17 +499,14 @@ _UUID_TEXT = re.compile(r"[0-9A-Fa-f-]+")
 #: database, and the text route never blames the mail provider for it.
 _DB_LIBRARIES = frozenset({"sqlalchemy", "asyncpg", "psycopg", "psycopg_pool"})
 
-_ATTACHED_MAIL_REASON = (
-    "This attachment is a mail, and I cannot read an attached mail yet. Ask "
-    "the member to open it in the Email app."
-)
 _IMAGE_REASON = (
     "This attachment is an image. I cannot read the text of an image, "
     "because I have no OCR."
 )
 _EMPTY_REASON = (
-    "The mail provider gave no bytes for this attachment. It can be an "
-    "attached mail or a link to a cloud file, and I cannot read those."
+    "The mail provider gave no bytes for this attachment. It can be a link "
+    "to a cloud file. Ask the member to open it in the mail app, and to attach "
+    "the file here."
 )
 _NO_TEXT_REASON = (
     "This file holds no text that I can read. A scanned page is an image, "
@@ -564,23 +566,25 @@ def _name_suffix(filename: str | None) -> str:
 
 def _text_suffix(filename: str | None, mime: str | None) -> str:
     """The suffix of the file name, lower case. With none, the suffix of the
-    type, else ``""``."""
+    type, else ``""``. An attached mail is ``.eml`` whatever its name is,
+    because Outlook names it after its subject, which can end in ``.pdf``."""
+    if _mime_base(mime) == _ATTACHED_MAIL:
+        return ".eml"
     return _name_suffix(filename) or _SUFFIX_OF_MIME.get(_mime_base(mime), "")
 
 
 def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
     """``(kind, reason)`` when the route answers without the bytes, else None.
 
-    The owned row decides it, before the cache and the provider: an attached
-    mail, an image, and a type that the shared reader does not read. Never a
-    guess: an unknown type is never decoded as text. A file of an IMAP mailbox
-    has the same rules as each other file (task 6029).
+    The owned row decides it, before the cache and the provider: an image, and
+    a type that the shared reader does not read. Never a guess: an unknown
+    type is never decoded as text. A file of an IMAP mailbox has the same
+    rules as each other file (task 6029).
 
     A name with a suffix decides by the suffix alone (departure 2), so an
     image type does not override ``.txt`` or ``.pdf`` (review round 1). The
-    one type that wins over a suffix is ``message/rfc822``. It only refuses,
-    and Outlook names an attached mail after its subject, which can end in
-    ``.pdf``.
+    one type that wins over a suffix is ``message/rfc822``, an attached mail
+    (:func:`_text_suffix`). The route reads one since task 6040.
 
     *ocr* ``False`` answers as with ``ATTACHMENT_OCR`` off (fix round 2): the
     reply drafter reads with no OCR.
@@ -588,9 +592,9 @@ def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
     use_ocr = ocr and attachment_ocr.ocr_enabled()
     named = _name_suffix(row.filename)
     mime = _mime_base(row.mime_type)
-    suffix = named or _SUFFIX_OF_MIME.get(mime, "")
-    if suffix == ".eml" or mime == "message/rfc822":
-        return "unsupported", _ATTACHED_MAIL_REASON
+    suffix = _text_suffix(row.filename, row.mime_type)
+    if suffix == ".eml":
+        return None
     if suffix in _IMAGE_SUFFIXES or (not named and mime.startswith("image/")):
         # WS-67 OA-3: with ATTACHMENT_OCR on, a .png, .jpg or .jpeg image
         # is fetched and read by OCR. Any other image kind says so.
