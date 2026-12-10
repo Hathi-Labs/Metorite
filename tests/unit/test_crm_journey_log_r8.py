@@ -549,11 +549,13 @@ class TestOff:
 
 
 async def _numbers(p: Any, org: str) -> dict[str, Any]:
-    """Every answer that reads the stage log."""
+    """Every answer that reads the stage log, and the reports beside them."""
     user = _rep(org)
-    return {path: await _ok(p, user, "GET", path) for path in (
+    told = {path: await _ok(p, user, "GET", path) for path in (
         "/reports/funnel", "/reports/pipeline", "/reports/win-loss", "/reports/owners",
         "/aggregate/stage-dwell", "/home")}
+    told["/reports/win-loss"].pop("since")  # the clock of the call
+    return told
 
 
 async def _busy(p: Any, org: str) -> list[str]:
