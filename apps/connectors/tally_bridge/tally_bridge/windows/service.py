@@ -18,8 +18,10 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+from tally_bridge.brand import build_connector_name
+
 SERVICE_NAME = "TallyBridge"
-DISPLAY_NAME = "Tally Bridge"
+DISPLAY_NAME = build_connector_name()
 DESCRIPTION = "Reads TallyPrime on this machine for the AI assistant of your company."
 
 #: Restart after 5 s, then 15 s, then 60 s. The count resets after a day with

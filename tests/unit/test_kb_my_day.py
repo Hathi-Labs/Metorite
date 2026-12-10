@@ -326,7 +326,8 @@ class TestTheCards:
         # `connection_ask`, 34 since IDLE-6d added `idle_work`, and 35 since STU-E9c-1
         # added `timer_soon`. 36 since WS-STU I10a-2b added `connection_broken`,
         # and 37 since CRM-FORMS S8 added `form_record`.
-        assert prefs.MAX_KINDS == 37 == len(prefs.feed_kinds())
+        # 38 since LCJ-5 added `connection_attention`.
+        assert prefs.MAX_KINDS == 38 == len(prefs.feed_kinds())
 
 
 # ── The bump after the commit (A6) ──────────────────────────────────────────

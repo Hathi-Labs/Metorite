@@ -44,7 +44,7 @@ CODE_WAIT_S = 15.0
 #: While no confirmed link exists, the controller looks at the store this
 #: often, so a ``confirm-link`` from the command line starts the poll too.
 RECHECK_S = 30.0
-UNREADABLE = "The link state of this computer cannot be read now. Try again in a minute."
+UNREADABLE = "The state of this computer cannot be read now. Try again in a minute."
 
 
 Result = tuple[dict[str, Any], str | None]
@@ -126,15 +126,15 @@ class LinkController:
         """Start the pairing. Returns the state, and an error text or None."""
         url = self._link_url()
         if not url:
-            return self.state(), "Link mode is off. Set LINK_URL first."
+            return self.state(), "Connecting is off on this computer. Ask your administrator for help."
         if self._starting or (self._pair_task is not None and not self._pair_task.done()):
-            return self.state(), "A pairing runs already. Wait for it, or cancel it."
+            return self.state(), "A connection is starting already. Wait for it, or cancel it."
         try:
             old = self._store.load()
         except Exception:  # an unreadable link may be a live one
             return self.state(), UNREADABLE
         if old is not None and old.confirmed:
-            return self.state(), f"This machine is linked to {old.company_name}. Unlink first."
+            return self.state(), f"This computer is connected to {old.company_name}. Disconnect it first."
         # Busy from here until the task exists: the revoke below awaits.
         self._starting = True
         try:
@@ -164,7 +164,7 @@ class LinkController:
                 self._error = str(exc)
             except Exception as exc:
                 log.warning("the pairing failed (%s)", type(exc).__name__)
-                self._error = f"The pairing failed. Check the address of {product_name()}, then try again."
+                self._error = f"The connection failed. Check the address of {product_name()}, then try again."
             finally:
                 self._code = None
                 shown.set()
@@ -185,10 +185,10 @@ class LinkController:
         except Exception:
             return self.state(), UNREADABLE
         if stored is None:
-            return self.state(), "This machine has no pairing. Pair it first."
+            return self.state(), "This computer is not connected. Connect it first."
         if company.strip() != stored.company_name:
             return self.state(), (
-                f"Type the company name that the pairing showed: {stored.company_name}"
+                f"Type the company name that this page showed: {stored.company_name}"
             )
         if not stored.confirmed:
             self._store.save(stored.confirm())
@@ -201,7 +201,7 @@ class LinkController:
         if self._starting:
             # A pairing is between its checks and its task: a cancel now
             # would not reach it. Say so; the next click reaches the task.
-            return self.state(), "A pairing is starting. Click Cancel again in a moment."
+            return self.state(), "A connection is starting. Click Cancel again in a moment."
         if self._pair_task is not None and not self._pair_task.done():
             self._pair_task.cancel()
             # Wait for the cancel, so the state below is final (no code box).

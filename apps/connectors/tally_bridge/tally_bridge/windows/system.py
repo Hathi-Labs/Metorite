@@ -28,8 +28,25 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Protocol
 from xml.sax.saxutils import escape as xml_escape
 
-TASK_NAME = "Tally Bridge - Start TallyPrime"
-FIREWALL_RULE = "Tally Bridge - block network access"
+from tally_bridge.brand import build_connector_name
+
+
+def task_name(brand: str | None = None) -> str:
+    """CONN-9b: "<brand> Connector - Start TallyPrime" (Task Scheduler)."""
+    return f"{build_connector_name(brand)} - Start TallyPrime"
+
+
+def firewall_rule(brand: str | None = None) -> str:
+    """CONN-9b: "<brand> Connector - block network access" (the firewall)."""
+    return f"{build_connector_name(brand)} - block network access"
+
+
+TASK_NAME = task_name()
+FIREWALL_RULE = firewall_rule()
+#: The names of the builds before CONN-9b. An upgrade removes them, so the
+#: machine never shows two tasks or two rules.
+LEGACY_TASK_NAME = "Tally Bridge - Start TallyPrime"
+LEGACY_FIREWALL_RULE = "Tally Bridge - block network access"
 BLOCKED_PORTS = "9000,8765"
 
 # SetThreadExecutionState flags.
@@ -116,6 +133,21 @@ def write_startup_xml(tally_exe: str, folder: str | None = None) -> str:
 
 def startup_off() -> list[str]:
     return ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"]
+
+
+def legacy_startup_off() -> list[str]:
+    return ["schtasks", "/Delete", "/TN", LEGACY_TASK_NAME, "/F"]
+
+
+def legacy_firewall_off() -> list[str]:
+    return ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={LEGACY_FIREWALL_RULE}"]
+
+
+def remove_legacy(runner: Runner = run) -> None:
+    """Remove the task and the rule of an older build (CONN-9b). Each delete
+    answers non-zero when nothing is there, so the exit codes say nothing."""
+    runner(legacy_startup_off())
+    runner(legacy_firewall_off())
 
 
 def firewall_on() -> list[str]:

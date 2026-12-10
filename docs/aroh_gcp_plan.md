@@ -462,7 +462,7 @@ Every resource takes the name `aroh-*`, the label `app=aroh` and the region
 | B6 | The OAuth consent screen and clients (§7.4 item 5) | Khan, or our account after a test | AROH-5 |
 | B7 | The SMTP relay and a sender address (§6.3) | Dewin's Workspace admin | AROH-6 live mail |
 | B8 | The `postgres` role facts (§4.4) | the AROH-1 lane | the RLS proof |
-| B9 | The domain, the Dewin repo, the go-live grant | Vijay | go-live |
+| B9 | The domain and the Dewin repo. The go-live grant is given (D269, 2026-12-10) | Vijay | nothing now |
 | B10 | A live model run over USD 0.50 | Vijay | AROH-4 measurements |
 
 ---
