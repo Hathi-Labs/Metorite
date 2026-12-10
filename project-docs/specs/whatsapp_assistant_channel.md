@@ -2257,7 +2257,7 @@ The Opus audit of task 4448 (2026-12-04, GO-NARROWED) proposed these decisions. 
 - **D-CHT-5. The 1:1 hand-off sends a reference with no content.** A part outside the policy goes to the asker in the 1:1 chat as a link to the record, with no title and no field. The asker's own 1:1 turn then reads it with the asker's rights (`front_office_apps.md` §2.7 rule 3b). The system starts no 1:1 turn, because only the owner writes `HEADLESS_TURN_ORGS` (`packages/acb_common/acb_common/env_guard.py`).
 - **D-CHT-6. The non-goals** of §19.1a.
 
-**The rule of the bound group (owner, answer `d3653868`).** Only the members of the bound `group:<slug>` read the messages of a bound channel (FO-46, FO-75). `data:org:read` does not widen that read (D241.11).
+**The rule of the bound group (owner, answer `d3653868`).** D271 replaced this answer for a READ on 2026-12-10: only the people that the admin names read the messages of a channel (`team_chats.md` §4). `data:org:read` does not widen that read. The bound group still decides a POST.
 
 **The read of the bound group.** Rule 2 of `front_office_apps.md` §2.7 names "what the bound `group:<slug>` can read". This spec defines it in two parts:
 
@@ -2698,7 +2698,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 
 **Amended by D241.6 and D241.11 (2026-11-30).** `front_office_apps.md` §2.7 holds the rules.
 
-- Item 4 (D241.11): the window is the retention period that the admin sets, not 24 hours. The rows are O7 channel events that the bound `group:<slug>` reads. The audit still checks `whatsapp_bot_messages` (migration 238) first, and FO-46 adds no table.
+- Item 4 (D241.11): the window is the retention period that the admin sets, not 24 hours. The rows are O7 channel events that the bound `group:<slug>` reads. D271 gave the store to `team_chats.md` §3 (`team_channel_messages`), and the named people read it.
 - Item 5 (D241.11): a task or a decision from the group is a suggestion that a member accepts (C21). Memory, Knowledge, a profile and a summary still keep no group message.
 - Item 6 (D241.6, D241.11): the notice says that Metorite keeps the messages of the group for the period that the admin sets. It shares what the admin's policy for the group allows. It no longer says "the last 24 hours" or "only what everyone here can open".
 - Item 7 (D241.6): the answer stays inside the policy. A part outside it goes to the asker's own 1:1 run.
@@ -2747,7 +2747,7 @@ The gate imports the read inside the function, as it imports `rules_name_group`.
 
 What the slices must change:
 
-- **FO-74 (done, dark).** Its readback reads `wa_messages` only. Keep that. Do not promise history from before the join. The 7-day cap and the 500-message cap need the history sync to give that depth, so say "what the store holds". A quoted message that the store lacks falls back to `QuotedMessage`, and then to one on-demand request of 50. Re-read FO-74 against this before the flag flips.
+- **FO-74 (done, dark).** Its readback reads `wa_messages` only. D271 moves the store, so it gets a reader of `team_channel_messages` before the flag flips. Do not promise history from before the join. The 7-day cap and the 500-message cap need the history sync to give that depth, so say "what the store holds". A quoted message that the store lacks falls back to `QuotedMessage`, and then to one on-demand request of 50. Re-read FO-74 against this before the flag flips.
 - **FO-71.** The transport must read `MentionedJID` and compare with both the JID and the LID of the bot. It must pass `StanzaID` and `QuotedMessage` on. It must store the sender as a LID and a phone JID, and never build a phone from a LID. The bridge helper `phoneOf` shows the rule.
 - **FO-77.** Build the unmatched list from the participant list, with the LID to phone pair as the key. A participant with no phone is always unmatched, and the admin must approve or match that person by name.
 
