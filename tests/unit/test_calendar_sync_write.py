@@ -784,7 +784,8 @@ async def test_r8_a_412_with_only_an_answer_changed_sends_once_more(on) -> None:
     (_, _, first), (_, _, second) = fake.requests("PATCH")
     assert first["If-Match"] != answered and second["If-Match"] == answered
     assert fake.events[event_id]["summary"] == "After the answer"
-    assert fake.events[event_id]["attendees"][0]["responseStatus"] == "accepted"
+    answers = {a["email"]: a["responseStatus"] for a in fake.events[event_id]["attendees"]}
+    assert answers["guest.one@example.com"] == "accepted"  # the answer is kept
 
 
 @pytest.mark.asyncio

@@ -612,11 +612,15 @@ class GoogleCalendar:
         raises ``gone``. The call link is not sent, so Google keeps it."""
         if not can_send(cred.scopes):
             raise ProviderError("needs_permission")
+        body = _meeting_fields(meeting)
+        # A place or notes that the member cleared is cleared at Google too.
+        body.setdefault("location", "")
+        body.setdefault("description", "")
         try:
             answer = await self._call(
                 cred, "PATCH", self._meeting_path(event_id),
                 params={"conferenceDataVersion": "1", "sendUpdates": "all"},
-                body=_meeting_fields(meeting), if_match=etag)
+                body=body, if_match=etag)
         except ProviderError as exc:
             if exc.code == "not_found":
                 raise ProviderError("gone") from None
