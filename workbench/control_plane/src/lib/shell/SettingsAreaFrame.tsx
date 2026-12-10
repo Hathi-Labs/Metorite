@@ -16,7 +16,8 @@
  *   group, "More", holds Assistant settings and Agents, under the
  *   conditions of the account menu.
  * - **A phone has no left list** (§8.5). The area page is the list there, and
- *   each other page gets one row back to it.
+ *   each other page gets one row back to it. A page that draws its own way
+ *   back in its title bar gets no row, so no page has two ways back.
  * - **The page keeps its own title bar.** The frame draws no heading, and it
  *   mounts no ⌘K handler, bell or assistant rail (rules 10 and 11).
  *
@@ -38,7 +39,7 @@ import { visibleSections } from "@/lib/nav";
 import {
   SETTINGS_AREA_HREF,
   SETTINGS_AREA_LABEL,
-  isSettingsAreaHome,
+  settingsAreaBackRow,
   settingsAreaGroups,
   settingsAreaOn,
   settingsAreaRowFor,
@@ -70,7 +71,7 @@ function SettingsArea({ children }: { children: ReactNode }) {
   if (isMobile) {
     return (
       <div data-settings-area="phone" className="flex h-full min-h-0 flex-col">
-        {isSettingsAreaHome(pathname) ? null : (
+        {!settingsAreaBackRow(pathname) ? null : (
           <Link
             href={SETTINGS_AREA_HREF}
             data-settings-back=""

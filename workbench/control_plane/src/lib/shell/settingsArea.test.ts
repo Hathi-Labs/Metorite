@@ -13,7 +13,7 @@
  *
  * The runner is `environment: "node"`, so the components render to a string.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -60,9 +60,11 @@ import {
   SETTINGS_AREA_HREF,
   SETTINGS_AREA_ORDER,
   SETTINGS_AREA_TEAM,
+  SETTINGS_PAGES_WITH_BACK,
   SETTINGS_SUB_PAGES,
   inSettingsArea,
   isSettingsAreaHome,
+  settingsAreaBackRow,
   settingsAreaGroups,
   settingsAreaItems,
   settingsAreaMore,
@@ -250,6 +252,52 @@ describe("the second group holds the pages that left the member menu", () => {
   });
 });
 
+describe("one way back on a phone", () => {
+  /** Each page.tsx under `dir`, as [route, source]. A `[param]` folder keeps its name. */
+  function pages(dir: string, route: string): [string, string][] {
+    const out: [string, string][] = [];
+    for (const entry of readdirSync(join(SRC, dir), { withFileTypes: true })) {
+      if (entry.isDirectory()) out.push(...pages(`${dir}/${entry.name}`, `${route}/${entry.name}`));
+      else if (entry.name === "page.tsx") out.push([route, read(`${dir}/page.tsx`)]);
+    }
+    return out;
+  }
+  const all = [...pages("app/settings", "/settings"), ...pages("app/integrations", "/integrations"), ...pages("app/approvals", "/approvals")];
+  const listed = (route: string) => SETTINGS_PAGES_WITH_BACK.some((r) => route === r || route.startsWith(`${r}/`));
+
+  it("finds the pages of the area", () => {
+    expect(all.length).toBeGreaterThanOrEqual(10);
+    expect(all.map(([route]) => route)).toEqual(expect.arrayContaining(["/settings", "/integrations", "/approvals"]));
+  });
+
+  it("a page that draws its own way back is in the list, and the frame draws none there", () => {
+    for (const [route, source] of all) {
+      if (!/<AppTopBar[^>]*\sback=/s.test(code(source))) continue;
+      expect(listed(route), `${route} passes back to AppTopBar: add it to SETTINGS_PAGES_WITH_BACK`).toBe(true);
+      expect(settingsAreaBackRow(route), route).toBe(false);
+    }
+  });
+
+  it("a page in the list draws its own way back, or it sends the member on", () => {
+    for (const [route, source] of all) {
+      if (!listed(route)) continue;
+      expect(code(source), route).toMatch(/<AppTopBar[^>]*\sback=|redirect\(/s);
+    }
+    for (const route of SETTINGS_PAGES_WITH_BACK) {
+      expect(all.some(([r]) => r === route || r.startsWith(`${route}/`)), route).toBe(true);
+    }
+  });
+
+  it("each other page of the area gets the row, and the area page gets none", () => {
+    expect(settingsAreaBackRow("/settings")).toBe(false);
+    expect(settingsAreaBackRow(null)).toBe(false);
+    for (const path of ["/settings/organization", "/settings/appearance", "/settings/assistant", "/integrations", "/approvals"]) {
+      expect(settingsAreaBackRow(path), path).toBe(true);
+    }
+    expect(settingsAreaBackRow("/settings/rolesx")).toBe(true);
+  });
+});
+
 describe("where a path is in the area", () => {
   const items = settingsAreaItems(visibleSections(ALL, true));
 
@@ -353,6 +401,18 @@ describe("the frame of an Aroh build", () => {
     expect(html).toContain(renderToStaticMarkup(PAGE));
   });
 
+  it("on a phone a page with its own way back gets no second one", () => {
+    aroh();
+    for (const path of ["/settings/roles", "/settings/agents", "/settings/members/asha@example.com"]) {
+      as(member(ALL, true), path, true);
+      expect(frame(), path).not.toContain("data-settings-back");
+    }
+    for (const path of ["/settings/organization", "/settings/appearance", "/settings/assistant", "/approvals"]) {
+      as(member(ALL, true), path, true);
+      expect(frame().match(/data-settings-back/g), path).toHaveLength(1);
+    }
+  });
+
   it("on a phone the area page gets no row back to itself", () => {
     aroh();
     as(member(ALL, true), "/settings", true);
@@ -394,7 +454,7 @@ describe("the area page", () => {
     const html = home();
     expect(html.match(/data-card-tile="row"/g)).toHaveLength(4);
     expect(html.match(/bg-primary\/10 text-primary/g)).toHaveLength(4);
-    expect(html).toContain("Members &amp; roles · seat assignments · branding");
+    expect(html).toContain("Members, roles, seats and your brand");
   });
 });
 

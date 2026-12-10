@@ -68,6 +68,21 @@ export const SETTINGS_SUB_PAGES: Readonly<Record<string, string>> = {
   "/settings/assistant": "/settings/appearance",
 };
 
+/**
+ * The pages of the area that draw their own way back in their title bar
+ * (`AppTopBar`, `back`). On a phone the frame draws no row back on them, so
+ * a page never has two ways back. Fence: `settingsArea.test.ts` reads each
+ * page of the area and fails when this list and the pages disagree.
+ */
+export const SETTINGS_PAGES_WITH_BACK: readonly string[] = [
+  "/settings/members",
+  "/settings/groups",
+  "/settings/roles",
+  "/settings/agents",
+  "/settings/layout",
+  "/settings/billing",
+];
+
 /** Whether this build has the Settings area: an Aroh build only. */
 export function settingsAreaOn(b: Brand = brand()): boolean {
   return arohLook(b);
@@ -81,6 +96,10 @@ function within(pathname: string, href: string): boolean {
  * The items of the area for one member: the held panes of team `admin`, in
  * the order of §8.4. `sections` is the answer of `visibleSections()`, so an
  * unresolved member gets no item, and nobody gets a pane they do not hold.
+ *
+ * A member who sees the preview apps also gets the preview panes of the team
+ * (Agent Registry, Live Activity), after the four. Their pages are outside
+ * the area, so a click on one leaves the left list. That is for preview only.
  */
 export function settingsAreaItems(sections: readonly NavSection[]): NavPane[] {
   const held = sections.flatMap((s) => s.items).filter((p) => p.team === SETTINGS_AREA_TEAM);
@@ -90,6 +109,16 @@ export function settingsAreaItems(sections: readonly NavSection[]): NavPane[] {
   };
   // `sort` is stable, so the panes that the order does not name keep `nav.ts` order.
   return [...held].sort((a, b) => rank(a) - rank(b));
+}
+
+/**
+ * Whether the frame draws its row back to the area page on a phone. It does
+ * not on the area page, and it does not on a page that draws its own way
+ * back.
+ */
+export function settingsAreaBackRow(pathname: string | null): boolean {
+  if (!pathname || isSettingsAreaHome(pathname)) return false;
+  return !SETTINGS_PAGES_WITH_BACK.some((route) => within(pathname, route));
 }
 
 /** One row of the area: where it goes, its name, its glyph and its one line. */
@@ -144,8 +173,10 @@ export function settingsAreaGroups(
   sections: readonly NavSection[],
   opts: { assistant?: boolean; agents?: boolean } = {},
 ): SettingsAreaGroup[] {
+  // `blurb` is the line for members, and `note` is the older line for
+  // operators. The sidebar, the launcher and the command bar read them so.
   const items = settingsAreaItems(sections).map(
-    (p): SettingsAreaRow => ({ href: p.href, label: p.label, icon: p.icon, line: p.note }),
+    (p): SettingsAreaRow => ({ href: p.href, label: p.label, icon: p.icon, line: p.blurb ?? p.note }),
   );
   const groups: SettingsAreaGroup[] = [
     { id: "settings", label: SETTINGS_AREA_LABEL, rows: items },
