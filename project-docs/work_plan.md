@@ -7344,11 +7344,13 @@ D271 (2026-12-10, owner, in chat, recorded on task 6030). Owning spec: **`specs/
 ```
 
 1. **A source for the chat.** A member may search and ask about the groups that the member reads, in the member's own run. D251 gave only a summary.
-2. **Who reads.** Only the people that the admin names for the group. An owner or an admin who is not named reads no message. This keeps the answer `d3653868`.
+2. **Who reads.** Only the people that the admin names for the group. An owner or an admin who is not named reads no message. The list names people, and it is not a `group:<slug>`. So it replaces the answer `d3653868` for a read. The bound group still decides a post.
 3. **What stays.** Memory, Knowledge, the graph and a profile keep no group message. Each post to a group stays under `specs/whatsapp_assistant_channel.md` §19.
 4. **The store.** One new table keyed on `team_channels`. It replaces "FO-46 adds no table".
 
-Fence: `tests/unit/test_team_chats_r8.py` (planned, TC-2). Until TC-2 lands, the rule is advisory (R7). **Re-check this number at merge.**
+5. **D115.** The freeze no longer stops the rows of `specs/team_chats.md` §7. Each flag flip stays an owner act.
+
+Fence: `tests/unit/test_team_chats_r8.py` (planned, TC-2a). Until TC-2a lands, the rule is advisory (R7). **Re-check this number at merge.**
 
 ## 4. Single-owner registry (who owns duplicated work)
 
