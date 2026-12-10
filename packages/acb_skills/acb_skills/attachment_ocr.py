@@ -319,7 +319,12 @@ async def _take_slot(wait: float, org: str | None) -> _Held | None:
     share is busy at once, with no wait. The count of *org* is given back on
     every way out, a cancel of the wait too.
     """
-    if org is None or not _org_take(org):
+    if org is None:
+        # No bound tenant: a plumbing gap, not a busy slot. The caller still
+        # answers busy (fail closed), so this line tells an operator the cause.
+        _log.warning("attachment_ocr.no_tenant")
+        return None
+    if not _org_take(org):
         return None
     taken = False
     try:

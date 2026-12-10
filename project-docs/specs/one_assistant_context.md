@@ -1142,7 +1142,14 @@ organization answers busy at once. It does not wait the 3 s.
 
 **Capacity note for the flip task.** Two children can take both cores of the
 2-core box for 28 s. The box has no swap. Each child peaks near 874 MB and is
-capped at 1.5 GB. The flip task must check the memory and the load of the box.
+capped at 1.5 GB. Each child is a child process of the gateway, so systemd counts
+its memory in the cgroup of `acb-gateway`. That unit has no `MemoryMax`. The
+`RLIMIT_AS` of 1.5 GB caps each child and does not cap the sum. When
+`MemAvailable` falls under `MEM_PRESSURE_PCT` (10 %), the watchdog
+(`deploy/hostinger/health-watchdog.sh`, task 5675) restarts the `acb-*` unit with
+the largest `MemoryCurrent`. That is the gateway, and the restart cuts the
+requests in flight of every organization. The flip task must measure the memory
+of the gateway cgroup with two children at work, and not only the load.
 
 **Fence.** `TestTheShare` in `tests/unit/test_attachment_ocr.py` (R7). Four
 mutations make it fail. They drop the share for each organization, read the
