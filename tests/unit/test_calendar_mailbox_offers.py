@@ -87,7 +87,7 @@ class FakeProv:
     def __init__(self) -> None:
         self.hints: list[str] = []
 
-    def consent_url(self, *, state: str, login_hint: str) -> str:
+    def consent_url(self, *, state: str, login_hint: str, send: bool = False) -> str:
         self.hints.append(login_hint)
         return f"https://consent.test/?state={state}&login_hint={login_hint}"
 
