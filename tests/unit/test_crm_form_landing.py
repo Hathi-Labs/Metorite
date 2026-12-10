@@ -24,12 +24,14 @@ Mutations this file catches (R7):
 from __future__ import annotations
 
 import ast
+import hashlib
 import html
 import itertools
 import json
 import os
 import re
 import uuid
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,7 +46,6 @@ from fastapi import HTTPException
 from gateway.routes.crm import flags, form_design, form_landing, form_page, form_preview, forms
 from pydantic import ValidationError
 
-from tests.unit import _crm_form_plain_pages as plain
 from tests.unit._crm_fakes import crm_switch_on
 from tests.unit.test_crm_public_form import (  # noqa: F401 — the fixture `world`
     ORG,
@@ -87,44 +88,117 @@ def _body(page: str) -> str:
 
 
 # ── 1. The golden of the plain page ─────────────────────────────────────────
+#
+# A landing page is a form with parts around it. So the page of each OTHER form
+# must stay byte for byte as it was before landing pages existed. The golden
+# holds the SHA-256, the length and the CSP of each case. It came from commit
+# 3233edb444, before the first change of a renderer. The nonce and the fill time
+# differ on each read, so :func:`_row_of` writes one letter in their place.
+#
+# A change of the plain page changes the public form of each customer. When it
+# is a decision, write the golden again in the same commit:
+#
+#     CRM_FORM_PLAIN_WRITE=1 uv run pytest tests/unit/test_crm_form_landing.py -k no_landing
+
+GOLDEN = Path(__file__).parent / "golden" / "crm_form_plain_pages.json"
+
+#: The design of the cases that have one. The look is a key of the case.
+DESIGN = {"headline": "Get a <quote>", "intro": "We answer in a day.", "button": "Ask us",
+          "corners": "round", "color": "#1a7f5a"}
+PNG = "data:image/png;base64,iVBORw0KGgo="
+
+#: name -> (the keys of the form, the query). Each is read through the door.
+DOOR_CASES: dict[str, tuple[dict[str, Any], str]] = {
+    "plain": ({}, ""),
+    **{f"look-{look}": ({"design": {**DESIGN, "look": look}}, "") for look in form_design.LOOKS},
+    "two-columns": ({"design": {**DESIGN, "columns": 2}}, ""),
+    "clear": ({"design": {"background": "clear"}}, ""),
+    "logo": ({"design": {"logo": True, "look": "soft"}}, ""),
+    "tag": ({}, "?tag=stall&utm_source=x&page_url=https://shop.test/p"),
+    "embed": ({"design": DESIGN}, "?embed=1&origin=https://shop.test"),
+    "embed-listed": ({"allowed_origins": ["https://shop.test"]},
+                     "?embed=1&origin=https://shop.test"),
+    "closed": ({"status": "closed", "design": DESIGN}, ""),
+    "past": ({"closes_at": datetime(2020, 1, 1, tzinfo=UTC)}, ""),
+    "paused": ({"status": "paused"}, ""),
+    "no-contact": ({"privacy_contact": None}, ""),
+    "closed-embed": ({"status": "closed"}, "?embed=1"),
+}
+#: The cases where a landing page never shows, with the flag on too.
+NEVER = ("embed", "embed-listed", "closed", "past", "paused", "no-contact", "closed-embed")
 
 
-@pytest.mark.parametrize("case", plain.DOOR_CASES)
+def _row_of(page: str, csp: str) -> dict[str, Any]:
+    """The row of the golden of one page, with no nonce and no fill time."""
+    page = re.sub(r'nonce="[^"]+"', 'nonce="N"', page)
+    page = re.sub(r"nonce-[^&']+(&#x27;|')", r"nonce-N\1", page)
+    page = re.sub(r'"ft":"[^"]*"', '"ft":"F"', page)
+    data = page.encode("utf-8", "replace")
+    return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+            "csp": re.sub(r"nonce-[^']+'", "nonce-N'", csp)}
+
+
+def _door_case(door: Any, monkeypatch: Any, name: str, **over: Any) -> dict[str, Any]:
+    """The row of one case, read through the door. *over* adds keys to the form."""
+    async def logo(_db: Any, _org: Any, alt: str, design: Any) -> Any:
+        return form_design.Logo(PNG, alt) if design.get("logo") else None
+
+    monkeypatch.setattr(form_design, "read_logo", logo)
+    keys, query = DOOR_CASES[name]
+    res = door.client.get(f"/f/{door.add(_form(**keys, **over))}{query}")
+    assert res.status_code == 200, res.text
+    return _row_of(res.text, res.headers["content-security-policy"])
+
+
+def _draft_case(**over: Any) -> dict[str, Any]:
+    """The row of the preview of edits that are not saved."""
+    raw = {"name": "Inside", "design": {**DESIGN, "look": "bold"}, "privacy_contact": "a@b.test",
+           "fields": [{"key": "f1", "label": "Your email", "type": "email", "required": True}],
+           **over}
+    page = form_preview.draft_page(raw, ORG_NAME, "n0nce")
+    return _row_of(page.decode(), form_page.page_csp("n0nce", (), script=False, preview=True))
+
+
+def _golden() -> dict[str, Any]:
+    return json.loads(GOLDEN.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", DOOR_CASES)
 def test_golden_a_form_with_no_landing(world, monkeypatch, on, case: str) -> None:  # noqa: F811
     """The flag is on. A form with no landing page is the page of before."""
-    got = plain.door_case(world, monkeypatch, case, landing=None)
+    got = _door_case(world, monkeypatch, case, landing=None)
     if os.environ.get("CRM_FORM_PLAIN_WRITE"):
-        stored = plain.golden() if plain.GOLDEN.exists() else {}
-        stored[case], stored["draft"] = got, plain.draft_case()
-        plain.GOLDEN.write_text(json.dumps(stored, indent=1, sort_keys=True) + "\n",
+        stored = _golden() if GOLDEN.exists() else {}
+        stored[case], stored["draft"] = got, _draft_case()
+        GOLDEN.write_text(json.dumps(stored, indent=1, sort_keys=True) + "\n",
                                 encoding="utf-8", newline="\n")
-    assert got == plain.golden()[case]
+    assert got == _golden()[case]
 
 
-@pytest.mark.parametrize("case", plain.DOOR_CASES)
+@pytest.mark.parametrize("case", DOOR_CASES)
 def test_golden_with_the_flag_off(world, monkeypatch, on, case: str) -> None:  # noqa: F811
     """Mutation: draw the landing with no read of the flag -> red."""
     monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "", raising=False)
-    assert plain.door_case(world, monkeypatch, case, landing=PAGE) == plain.golden()[case]
+    assert _door_case(world, monkeypatch, case, landing=PAGE) == _golden()[case]
 
 
-@pytest.mark.parametrize("case", plain.NEVER)
+@pytest.mark.parametrize("case", NEVER)
 def test_golden_where_a_landing_page_never_shows(world, monkeypatch, on, case) -> None:  # noqa: F811
     """The flag is on and the form holds a landing page. An embed, and a form
     that is not open, are the page of before."""
-    assert plain.door_case(world, monkeypatch, case, landing=PAGE) == plain.golden()[case]
+    assert _door_case(world, monkeypatch, case, landing=PAGE) == _golden()[case]
 
 
 def test_golden_the_preview_of_unsaved_edits(on, monkeypatch) -> None:
-    want = plain.golden()["draft"]
-    assert plain.draft_case() == want and plain.draft_case(landing=None) == want
+    want = _golden()["draft"]
+    assert _draft_case() == want and _draft_case(landing=None) == want
     # No bound org, and an org off the flag, see no landing page.
-    assert plain.draft_case(landing=PAGE) == want
+    assert _draft_case(landing=PAGE) == want
 
 
 def test_golden_is_not_vacuous(world, monkeypatch, on) -> None:  # noqa: F811
-    for case in set(plain.DOOR_CASES) - set(plain.NEVER):
-        assert plain.door_case(world, monkeypatch, case, landing=PAGE) != plain.golden()[case], case
+    for case in set(DOOR_CASES) - set(NEVER):
+        assert _door_case(world, monkeypatch, case, landing=PAGE) != _golden()[case], case
 
 
 # ── 2. The migration ────────────────────────────────────────────────────────
@@ -357,14 +431,14 @@ def test_the_page_holds_each_part_and_the_whole_form(world, on) -> None:  # noqa
 
 
 def test_the_top_of_the_page(on) -> None:
-    logo = form_design.Logo(plain.PNG, ORG_NAME)
+    logo = form_design.Logo(PNG, ORG_NAME)
     live = {"t": {}}
     page = _draw(design={"button": "Ask us"}, config=live)
     assert page.count('href="#form"') == 2 and page.count(">Ask us</a>") == 2
     assert f'<p class="l-org" dir="auto">{ORG_NAME}</p>' in page and "<img" not in page
     assert f">{form_landing.GO_WORD}</a>" in _draw(config=live), "never 'Send' at the top"
     with_logo = _draw(design={"logo": True}, logo=logo, config=live)
-    assert f'<img class="logo" src="{plain.PNG}" alt="{ORG_NAME}">' in with_logo
+    assert f'<img class="logo" src="{PNG}" alt="{ORG_NAME}">' in with_logo
     assert 'class="l-org"' not in with_logo
     # A page that starts with the form shows it beside the headline.
     beside = _draw({"parts": [FORM, TEXT]}, config=live)
