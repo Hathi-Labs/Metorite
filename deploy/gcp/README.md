@@ -385,6 +385,9 @@ Three checks stay, because a migration cannot roll back:
   `green/main` is the newest commit that passed the full suite.
 - **The evidence after.** A command that ends is not a release.
 
+**Who may approve it.** Ishaan or the owner (D270, `project-docs/work_plan.md`
+§3). That covers the settings, flags, secrets and Console keys of this stack.
+
 **Who can run it.** An account with rights in the project `aroh-prod`. The login
 of `aroh-dev-1` has none: it was refused on 2026-12-10.
 
