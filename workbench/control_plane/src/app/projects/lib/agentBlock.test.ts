@@ -531,7 +531,7 @@ describe("the open states keep the rare parts", () => {
     const panel = source("components", "AgentRunPanel.tsx");
     expect(panel).toContain("strand={strandNode}");
     expect(panel).toContain("details={details}");
-    expect(panel.match(/\{strandNode\}/g)).toHaveLength(1);
+    expect(panel.match(/\{strandNode\}/g)).toHaveLength(2);
     expect(source("components", "AgentStarting.tsx")).toContain("{details}");
   });
 

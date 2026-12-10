@@ -152,7 +152,7 @@ describe("a question that nobody can answer (SW-121e2)", () => {
       fileURLToPath(new URL("./AgentRunPanel.tsx", import.meta.url)),
       "utf8",
     );
-    expect(panel).toContain("goneAddressee(run.open_elicitation, elicitation, activities)");
+    expect(panel).toContain("goneAddressee(live.open_elicitation, elicitation, activities)");
     expect(panel).toContain("addresseeGone={");
   });
 });
