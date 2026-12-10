@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/crm_complete.md`` §7, "4a. H1, the journey log".
 Code: ``gateway/routes/crm/pipeline.py`` (``record_entry``), ``flags.py`` and
-``reports.py``. Migration 692, found by CONTENT. The real-database half is
+``reports.py``. The migration is found by CONTENT. The real-database half is
 ``test_crm_journey_log_r8.py``.
 
 1. The flag ships OFF, and off means off: a create sends no statement to the
@@ -42,7 +42,7 @@ MOVE_SQL = (
     "changed_by, changed_at, dwell_seconds) VALUES (:entity_type, :entity_id, "
     ":from_status, :to_status, :changed_by, :changed_at, :dwell_seconds) RETURNING *"
 )
-#: The columns that migration 692 adds.
+#: The columns that the migration adds.
 NEW_COLUMNS = ("event", "pipeline_id", "from_status_id", "to_status_id", "to_kind", "origin")
 
 

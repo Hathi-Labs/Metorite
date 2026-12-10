@@ -213,7 +213,7 @@ forecast on the CRM Home.
 ## 7. Rung 4: see where leads drop off
 
 ### What the log is today (verified)
-This is the log before 4a. The build notes of 4a name what migration 692 adds.
+This is the log before 4a. The 4a section says what its migration adds.
 
 `crm_status_changes` (`infra/postgres/144_crm.sql:461-474`, tenant key added by
 `241_crm_tenancy.sql:104`, policy by `608`) has these columns, and no others:
@@ -303,7 +303,7 @@ entry-row path. H1b covers the imported records.
   The existing reports give the same numbers as before.
 
 **Build notes of 4a (task 6058, 2026-12-11).** The code is `record_entry` and `_move_ids`
-in `routes/crm/pipeline.py`. The migration is 692.
+in `routes/crm/pipeline.py`. The migration is the one `*_crm_journey_log.sql` file.
 
 - **B1. The clock.** A live entry row takes the `created_at` of its record. So the first
   dwell of a lead reads the clock of before.

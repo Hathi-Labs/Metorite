@@ -1,9 +1,9 @@
-"""R8 — the journey log of the CRM (CRX rung 4a, task 6058, migration 692).
+"""R8 — the journey log of the CRM (CRX rung 4a, task 6058).
 
 Spec: ``project-docs/specs/crm_complete.md`` §7, "4a. H1, the journey log".
 Code: ``gateway/routes/crm/pipeline.py`` (``record_entry`` and ``_move_ids``),
 its four callers, and the readers ``reports.py``, ``aggregate.py``,
-``home.py`` and ``activities.py``. Migration 692 (found by CONTENT).
+``home.py`` and ``activities.py``. The migration is found by CONTENT.
 
 What this proves against a REAL Postgres, as the role with no BYPASSRLS,
 through the real ``/crm`` router, the real form door and the real job worker,

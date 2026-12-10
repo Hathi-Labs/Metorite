@@ -104,7 +104,7 @@ ENTITY_TYPES: dict[str, str] = {"leads": "lead", "deals": "deal"}
 # ── The journey log (CRX rung 4a, task 6058) ────────────────────────────────
 #
 # Spec: ``project-docs/specs/crm_complete.md`` §7, "4a. H1, the journey log".
-# Migration 692 gave ``crm_status_changes`` its ids. This module stays the one
+# Its migration gave ``crm_status_changes`` its ids. This module stays the one
 # writer of that table. Dark behind ``CRM_JOURNEY_LOG_ORGS``: off, a move
 # writes the seven columns of before, and a create writes no row.
 

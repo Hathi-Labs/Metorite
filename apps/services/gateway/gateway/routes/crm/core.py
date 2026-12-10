@@ -691,7 +691,7 @@ ENTITIES: dict[str, Entity] = {
 }
 
 #: ``crm_status_changes.event`` of the birth of a record in its first stage
-#: (CRX 4a, migration 692). It is no stage change, so each reader of moves
+#: (CRX 4a). It is no stage change, so each reader of moves
 #: leaves it out. The other event is ``move``, the column default, so a writer
 #: that names no event writes a move.
 EVENT_ENTERED = "entered"
@@ -2752,7 +2752,7 @@ NOT_NULL_DEFAULTED: dict[str, frozenset[str]] = {
     # Platform-written only (pipeline.apply_status_transition), and named here
     # anyway: the map is keyed by table, so a table left out is silently
     # unguarded rather than loudly wrong.
-    # `event` came with migration 692 (CRX 4a). No request body names it.
+    # `event` came with the journey log (CRX 4a). No request body names it.
     "crm_status_changes": frozenset({"changed_at", "event"}),
 }
 
