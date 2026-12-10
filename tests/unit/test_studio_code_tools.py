@@ -1903,6 +1903,40 @@ def test_the_one_title_rule_names_the_app_name_and_one_search_box() -> None:
     assert "ONE TITLE" not in tp._STUDIO_CODE_RULES
 
 
+async def test_a_hostile_file_save_does_not_freeze_the_event_loop(gw: Gateway) -> None:
+    """Task 5988: the diff of a save runs in a thread. On main this pair froze the loop
+    for seconds. A task that ticks every 10 ms must never wait more than half a second."""
+    import asyncio
+    import time
+
+    old = []
+    for i in range(628):
+        old += ["x", f"u{i}"]  # alternating with unique lines
+    best = 9.0
+
+    async def tick(state: dict[str, Any]) -> None:
+        last = time.perf_counter()
+        while not state["stop"]:
+            await asyncio.sleep(0.01)
+            now = time.perf_counter()
+            state["gaps"].append(now - last)
+            last = now
+
+    for _ in range(3):  # the best of three: one stalled runner is not a freeze
+        gw.files["screens/App.tsx"] = "\n".join(old)
+        state: dict[str, Any] = {"stop": False, "gaps": []}
+        task = asyncio.create_task(tick(state))
+        await asyncio.sleep(0.05)
+        out = await st.studio_file_save(
+            PID, _sha(gw.files), [_write("screens/App.tsx", "\n".join(["x"] * 199))])
+        state["stop"] = True
+        await task
+        assert out["ok"] is True, out
+        best = min(best, max(state["gaps"]))
+    print(f"LONGEST GAP {best:.3f} s")
+    assert best < 0.5, best
+
+
 @pytest.mark.parametrize("module", [st, tp])
 def test_no_function_is_defined_twice(module) -> None:
     """A second function of one name takes the place of the first, with no error. A card of the file save

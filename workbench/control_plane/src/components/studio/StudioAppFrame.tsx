@@ -58,6 +58,11 @@ export interface StudioAppFrameProps {
    * title opens a sheet of pages inside the frame, and never the shell's drawer.
    */
   contained?: boolean;
+  /**
+   * Task 6001. The name of the app shows once, in the bar of the Studio IDE. With no rail (one page) and no action, the
+   * frame draws no bar. With a rail or an action, the bar stays as it was.
+   */
+  untitled?: boolean;
   children: ReactNode;
 }
 
@@ -87,7 +92,7 @@ function RailRows({ rail, onChoose }: { rail: StudioAppRail; onChoose: (page: st
   );
 }
 
-export default function StudioAppFrame({ title, back, actions, rail, subtitle, floor = false, contained = false, children }: StudioAppFrameProps) {
+export default function StudioAppFrame({ title, back, actions, rail, subtitle, floor = false, contained = false, untitled = false, children }: StudioAppFrameProps) {
   const { isMobile } = useViewMode();
   const { open: openDrawer, close: closeDrawer } = useMobileDrawer();
   const fold = useRailFold();
@@ -147,13 +152,15 @@ export default function StudioAppFrame({ title, back, actions, rail, subtitle, f
     <FloorContext.Provider value={floor}>
     <div data-floor={floor ? "" : undefined}
       className={`flex h-full w-full flex-col overflow-hidden bg-background${contained ? " relative" : ""}`}>
-      <AppTopBar
-        title={barTitle}
-        subtitle={subtitle}
-        back={back}
-        actions={actions}
-        rail={rail ? { open: fold.open, onToggle: fold.toggle, noun: "the pages" } : undefined}
-      />
+      {untitled && !rail && !actions && !back && !subtitle ? null : (
+        <AppTopBar
+          title={barTitle}
+          subtitle={subtitle}
+          back={back}
+          actions={actions}
+          rail={rail ? { open: fold.open, onToggle: fold.toggle, noun: "the pages" } : undefined}
+        />
+      )}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {rail && !isMobile && fold.open ? (
           <nav aria-label="Pages" className={`w-56 shrink-0 overflow-y-auto border-r border-border bg-card p-2 ${railClass(fold.settled)}`}>

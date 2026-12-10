@@ -1599,6 +1599,15 @@ class Settings(FlagRegistry):
     # user_tool_repairs_per_run above 0 too. A fault reads as off. A change
     # needs a restart. Fence: tests/unit/test_user_tool_repair.py.
     user_tool_repair_writes: bool = False
+    # SBX-12c (agent_sandbox.md §12.12, SBX-12c D1; owner answer q3a,
+    # 2026-12-10). A platform setting, default OFF. True lets a member who
+    # runs a tool of another member (by an install or by a pin) get one
+    # repair of it: version N+1 goes in the package of the owner, and a
+    # private pin runs it for that member only. It needs
+    # user_tool_repairs_per_run above 0 too, and it never covers a tool with a
+    # write scope (q4a). A fault reads as off. A change needs a restart.
+    # Fence: tests/unit/test_user_tool_repair.py.
+    user_tool_repair_others: bool = False
     user_tool_max_total: int = 1
     user_tool_step_seconds_build: int = 600
     # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the

@@ -20,7 +20,8 @@ import type { ScreenAskHandler } from "@/app/build/apps/lib/ccBridge";
 import { decideRequest, readRequest } from "@/app/integrations/lib/appRequests";
 import AppRequestCard from "@/components/AppRequestCard";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
-import { type OpenAskCard, nextCard, runScreenAsk } from "./screenAskModel";
+import { isTestDoor } from "@/lib/studio/sampleRows";
+import { type OpenAskCard, nextCard, runScreenAsk, runTestAsk } from "./screenAskModel";
 
 export interface ScreenAsk {
   /** The ask handler for `CustomScreen`. Its identity stays the same for the life of the cell. */
@@ -41,7 +42,8 @@ export function useScreenAsk(door: StudioDataDoor): ScreenAsk {
   }, []);
   const onAsk = useCallback<ScreenAskHandler>(
     (action, args, gone) =>
-      runScreenAsk(
+      // Task 6001: a test door of the Studio IDE runs the write on memory, with no card.
+      isTestDoor(doorRef.current) ? runTestAsk(doorRef.current, action, args, gone) : runScreenAsk(
         { door: doorRef.current, readRequest, decideRequest, newKey: () => crypto.randomUUID(), show },
         action, args, gone,
       ),
