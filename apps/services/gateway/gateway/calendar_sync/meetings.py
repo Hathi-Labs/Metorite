@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.5.
 
 The route saves the event first, as ``pending``, with ``push_connection_id``
-(migration 675), and commits. Then :func:`send` makes ONE provider create, with
+(migration 679), and commits. Then :func:`send` makes ONE provider create, with
 NO database session open during the call. The answer goes on the SAME row:
 ``connection_id``, ``external_id``, ``etag``, ``external_url``, the call link,
 and ``sent``. A failure puts ``failed`` and a short code, and keeps the event.

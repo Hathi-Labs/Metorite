@@ -69,7 +69,7 @@ _DELETE_EXTERNAL_SQL = (
     "AND connection_id = CAST(:id AS uuid) AND kind = 'external'")
 
 #: Step 2 of §8.1 item 3. A meeting that waits to send names the account in
-#: ``push_connection_id`` only (MEET-1, migration 675), so the step also
+#: ``push_connection_id`` only (MEET-1, migration 679), so the step also
 #: matches it, and clears it (§8.5 rule 12).
 _CLEAR_OWN_SQL = (
     "UPDATE calendar_entries SET connection_id = NULL, external_id = NULL, "
