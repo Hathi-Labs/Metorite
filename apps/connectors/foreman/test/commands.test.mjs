@@ -23,12 +23,12 @@ const mine = (name, body) => test(name, { timeout: 120000 }, async () => {
   try { await body(sb); } finally { sb.cleanup(); }
 });
 
-mine('with no clear yes, an agent edits files, may not delete them and gets no commands', async (sb) => {
+mine('with no clear yes, an agent edits files and gets no shell, whatever the project allows', async (sb) => {
   const r = sb.run(['allow', sb.work]);
   assert.equal(r.out.trim(), `Allowed: ${sb.work}\nAgents may edit files there, and they may not run commands. To let them, run: foreman allow "${sb.work}" --commands`);
   const argv = await argvOf(sb, sb.work);
   assert.equal(mode(argv), 'acceptEdits');
-  for (const t of ['Bash(rm *)', 'Bash(rmdir *)', 'Bash(del *)', 'PowerShell(Remove-Item *)']) assert.ok(denied(argv).includes(t), t);
+  assert.deepEqual(denied(argv).slice(0, 3), ['Bash', 'PowerShell', 'Monitor'], 'the whole tools, so no rule of a project brings one back');
   assert.deepEqual(sb.run(['allow', '--list', '--json']).json, { allowed: [sb.work], commands: [] });
 });
 

@@ -77,13 +77,18 @@ In a git project, each task gets its own copy of the project, with its own branc
 | | `foreman allow <folder>` | with `--commands` |
 |---|---|---|
 | Edit files | Yes | Yes |
-| Delete files with `rm`, `rmdir`, `del` or `Remove-Item` | No | Claude Code checks it |
-| Run commands, commit, push | No | Claude Code checks each command (its auto mode) |
+| Run commands, delete files, commit, push | No, the agent gets no shell | Claude Code checks each command (its auto mode) |
 
-- The rules of the folder (`.claude/settings.json`) also apply. They can allow more commands.
+- The rules of the project (`.claude/settings.json`) also apply. They cannot give a shell to a job with no `--commands`.
 - With `--commands`, Claude Code lets an agent push to any branch of the project. So protect the main branch on the server.
 - When Claude Code has no auto mode on this machine, the job ends and says so. It never goes on in a wider mode.
 - The choice applies to Claude Code. Another agent keeps its own rules.
+
+### What you agree to
+
+- The hooks and the settings of the project run on this PC, as they do when you open the project yourself.
+- An agent with `--commands` acts as you. It has your git and SSH sign-ins.
+- A setting that it writes to `.git/config` stays there after the job.
 
 ### When no agent could take a task
 

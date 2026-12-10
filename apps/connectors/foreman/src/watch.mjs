@@ -23,7 +23,7 @@ import { FINAL, listJobs, loadJob, readJob, runningCount, startJob, stopJob } fr
 import { createReader, MetoriteError } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
 import { MODE_ERROR } from './safety.mjs';
-import { allowedFolders, commandsAllowed, homeDir, jobFolder, readJson, settings, testOn, writeFileAtomic, writeJson } from './store.mjs';
+import { allowedFolders, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, writeFileAtomic, writeJson } from './store.mjs';
 import { busy, copiesHere, copyFor, isProject, worksIn } from './worktree.mjs';
 
 /** A run is left alone this long after its last activity, so a live session acts first. A new press has no wait. */
@@ -432,8 +432,9 @@ function gaveUp(w, c, last) {
 async function placeFor(w, c) {
   const folder = jobFolder(w.folder); // the list of the person may have changed
   const commands = commandsAllowed(folder);
+  ownProject(folder);
   if (!isProject(folder)) return { folder, branch: null, folderName: path.basename(folder), commands };
-  const copy = await copyFor(folder, c.taskId);
+  const copy = await copyFor(folder, c.taskId, w.say);
   return { ...copy, folderName: path.join(path.basename(path.dirname(copy.folder)), path.basename(copy.folder)), commands };
 }
 
@@ -482,12 +483,12 @@ export function backoffMs(e, fails) {
 function folderFor(given) {
   if (given !== undefined) {
     if (typeof given !== 'string') throw new Error('Give a path after --folder.');
-    return jobFolder(given);
+    return ownProject(jobFolder(given));
   }
   const allowed = allowedFolders();
   if (!allowed.length) throw new Error('No folder is allowed. Run: foreman allow <folder>');
   if (allowed.length > 1) throw new Error('More than one folder is allowed. Run: foreman watch --folder <path>');
-  return jobFolder(allowed[0]);
+  return ownProject(jobFolder(allowed[0]));
 }
 
 /** The agent of the jobs. It must be able to reach Metorite as this machine. @param {string} id */

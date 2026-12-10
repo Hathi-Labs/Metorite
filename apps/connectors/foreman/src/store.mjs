@@ -164,9 +164,22 @@ export function commandsAllowed(real) {
   return nearest !== undefined && commandFolders().includes(nearest);
 }
 
+/**
+ * A folder below a git project is not a project of its own: an agent there would
+ * work in the files of the person, and not in a copy. Names the folder to use.
+ * @param {string} real @returns {string}
+ */
+export function ownProject(real) {
+  if (fs.existsSync(path.join(real, '.git'))) return real;
+  for (let at = path.dirname(real); at !== path.dirname(at); at = path.dirname(at)) {
+    if (fs.existsSync(path.join(at, '.git'))) throw new Error(`Run foreman allow "${at}", because "${real}" is a part of that git project.`);
+  }
+  return real;
+}
+
 /** Allow a folder. The choice on commands is always the one of this call. @param {string} folder @param {{commands?:boolean}} [o] */
 export function allowFolder(folder, { commands = false } = {}) {
-  const real = clearOfForeman(realFolder(folder));
+  const real = ownProject(clearOfForeman(realFolder(folder)));
   const list = allowedFolders();
   if (!list.includes(real)) list.push(real);
   const rest = commandFolders().filter((x) => x !== real);

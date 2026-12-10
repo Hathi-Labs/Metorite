@@ -10,22 +10,31 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { findProgram, launchable } from './resolve.mjs';
 import { isInside, overlaps, withoutTokens } from './safety.mjs';
-import { clearOfForeman, copies, homeDir, saveCopy, settings } from './store.mjs';
+import { clearOfForeman, copies, homeDir, saveCopy, settings, testOn } from './store.mjs';
 
 const WIN = process.platform === 'win32';
-const FETCH_MS = 30000;
+const fetchMs = () => (testOn() && Number(process.env.FOREMAN_FETCH_MS)) || 30000;
 const ADD_MS = 600000;
 
 /** True when a folder is the top of a git project. */
 export const isProject = (folder) => fs.existsSync(path.join(folder, '.git'));
 
+/** End a git of ours and everything below it. @param {import('node:child_process').ChildProcess} child */
+function endTree(child) {
+  try {
+    if (WIN) spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, shell: false, timeout: 5000, stdio: 'ignore' });
+    else if (child.pid) process.kill(-child.pid, 'SIGKILL');
+  } catch { /* gone */ }
+}
+
 /**
  * Run git. It never asks a question. Returns the exit code, the output and the last line of its errors.
+ * The time limit is our own timer: a child of git can hold the pipes open for long after git ended.
  * @param {string} repo @param {string[]} args @param {number} [ms]
- * @returns {Promise<{code:number,out:string,err:string}>}
+ * @returns {Promise<{code:number,out:string,err:string,late?:boolean}>}
  */
 function git(repo, args, ms = 30000) {
   const program = findProgram('git');
@@ -33,15 +42,21 @@ function git(repo, args, ms = 30000) {
   const { command, prefix } = launchable(program);
   const env = Object.fromEntries(Object.entries(withoutTokens(process.env)).filter(([k]) => !/^GIT_/i.test(k)));
   Object.assign(env, { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', LC_ALL: 'C' });
-  const safe = ['-C', repo, '-c', `core.hooksPath=${path.join(homeDir(), 'no-hooks')}`, '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', ...(WIN ? ['-c', 'core.longpaths=true'] : [])];
+  const safe = ['-C', repo, '-c', `core.hooksPath=${path.join(homeDir(), 'no-hooks')}`, '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', '-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=20', ...(WIN ? ['-c', 'core.longpaths=true'] : [])];
   return new Promise((resolve) => {
     let out = '';
     let err = '';
-    const child = spawn(command, [...prefix, ...safe, ...args], { env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: ms, cwd: repo });
+    const child = spawn(command, [...prefix, ...safe, ...args], { env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], cwd: repo, detached: !WIN });
+    const end = (r) => { clearTimeout(timer); resolve(r); };
+    const timer = setTimeout(() => {
+      endTree(child);
+      child.stdout.destroy(); child.stderr.destroy(); child.unref();
+      resolve({ code: -1, out, err: 'git took too long', late: true });
+    }, ms);
     child.stdout.on('data', (d) => { if (out.length < 1048576) out += d; });
     child.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
-    child.on('error', () => resolve({ code: -1, out, err: 'git did not start' }));
-    child.on('close', (code) => resolve({ code: code ?? -1, out, err: err.trim().split(/[\r\n]+/).pop() || '' }));
+    child.on('error', () => end({ code: -1, out, err: 'git did not start' }));
+    child.on('close', (code) => end({ code: code ?? -1, out, err: err.trim().split(/[\r\n]+/).pop() || '' }));
   });
 }
 
@@ -81,10 +96,10 @@ async function startPoint(repo) {
 /**
  * The copy of a project for one task. It makes the copy, or it finds the one
  * that an earlier job of the same task left.
- * @param {string} repo the real path of an allowed project @param {string} taskId a UUID
+ * @param {string} repo the real path of an allowed project @param {string} taskId a UUID @param {(text:string)=>void} [say]
  * @returns {Promise<{folder:string,branch:string}>}
  */
-export async function copyFor(repo, taskId) {
+export async function copyFor(repo, taskId, say = () => {}) {
   const m = /^([0-9a-f]{8})-[0-9a-f-]{27}$/.exec(taskId);
   if (!m) throw new Error('The task id is not valid.');
   const branch = `agent/${m[1]}`;
@@ -104,7 +119,8 @@ export async function copyFor(repo, taskId) {
     return { folder, branch };
   }
 
-  await git(repo, ['fetch', '--quiet', 'origin'], FETCH_MS); // with no network, the copy starts at what is here
+  const news = await git(repo, ['fetch', '--quiet', 'origin'], fetchMs());
+  if (news.late) say('Git got no answer from the origin of the project in time. The copy starts at what is here.'); // also with no network
   const known = (await git(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
   // With --no-track, a plain push can never go to the main branch.
   const add = known ? ['worktree', 'add', folder, branch] : ['worktree', 'add', '--no-track', '-b', branch, folder, await startPoint(repo)];

@@ -2,9 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { until, WIN } from './helpers.mjs';
-import { answered, asks, ended, git, once, project, run, world } from './forge-helpers.mjs';
+import { answered, asks, ended, forge, git, once, project, run, world } from './forge-helpers.mjs';
 import { copyFor } from '../src/worktree.mjs';
 
 const real = (p) => fs.realpathSync.native(p);
@@ -104,6 +105,44 @@ world('with no origin, the copy starts where the project is', {}, async (f) => {
   const r = f.add(run());
   assert.equal(once(f).json.started.length, 1, f.log());
   assert.equal(git(p.copy(r), 'rev-parse', 'HEAD'), git(p.repo, 'rev-parse', 'mine'));
+});
+
+test('an origin that takes the call and never answers does not hold up a start', { timeout: 120000 }, async () => {
+  // A port that takes a call. Nothing here ever answers it.
+  const silent = net.createServer((s) => s.on('error', () => {})); // git ends in the middle of the call
+  await new Promise((r) => silent.listen(0, '127.0.0.1', r));
+  const f = await forge({ extraEnv: { FOREMAN_FETCH_MS: '2000' } });
+  try {
+    const p = project(f);
+    git(p.repo, 'remote', 'set-url', 'origin', `http://127.0.0.1:${silent.address().port}/x.git`);
+    const r = f.add(run());
+    const at = Date.now();
+    const w = f.start(['watch', '--once', '--json']);
+    await w.ended;
+    const ms = Date.now() - at;
+    assert.equal(JSON.parse(w.out).started.length, 1, w.out + f.log());
+    assert.ok(ms > 2000 && ms < 19000, `${ms} ms`);
+    assert.equal(f.log().match(/Git got no answer from the origin of the project in time/g).length, 1);
+    assert.equal(git(p.copy(r), 'rev-parse', 'HEAD'), p.started);
+  } finally { await f.cleanup(); silent.close(); }
+});
+
+world('a folder below a git project is refused, and the answer names the project', {}, async (f) => {
+  const p = project(f);
+  const sub = path.join(p.repo, 'apps', 'x');
+  fs.mkdirSync(sub, { recursive: true });
+  const says = `Run foreman allow "${p.repo}", because "${sub}" is a part of that git project.`;
+  assert.equal(f.run(['allow', sub, '--json']).json.error, says);
+  f.add(run());
+  // The project is allowed, and the watcher may not work in a part of it either.
+  assert.equal(f.run(['watch', '--once', '--folder', sub, '--json']).json.error, says);
+  // An older Foreman allowed the part.
+  fs.writeFileSync(path.join(f.home, 'allowed.json'), JSON.stringify([sub]));
+  assert.equal(once(f).json.error, says);
+  assert.equal(asks(f).length, 0);
+  // A git project inside another one is a project.
+  git(sub, 'init', '-q', '-b', 'main');
+  assert.equal(f.run(['allow', sub]).code, 0);
 });
 
 world('a copy that a person removed comes back with the work of its branch', {}, async (f) => {

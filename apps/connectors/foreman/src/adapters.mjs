@@ -151,14 +151,14 @@ const claudeMcp = { if: 'mcp', args: ['--mcp-config', '{mcp}', '--strict-mcp-con
 /**
  * What Claude Code may do without a person to ask. A folder that a person allowed
  * with `--commands` gives `auto`: Claude Code checks each command before it runs
- * it. Any other folder gives `acceptEdits`: files only. That mode also lets `rm`
- * and its kind pass inside the folder, so those are refused by name. Foreman
- * never passes a mode that skips the checks.
+ * it. Any other folder gives `acceptEdits`, with no shell at all: the settings of
+ * a project can allow commands, and a refused tool wins over them. Foreman never
+ * passes a mode that skips the checks.
  */
-const CLAUDE_NO_DELETE = ['Bash(rm *)', 'Bash(rmdir *)', 'Bash(del *)', 'PowerShell(Remove-Item *)', 'PowerShell(del *)', 'PowerShell(rmdir *)'];
+const CLAUDE_SHELLS = ['Bash', 'PowerShell', 'Monitor'];
 const claudeModes = [
   { if: 'commands', args: ['--permission-mode', 'auto'] },
-  { if: 'edits', args: ['--permission-mode', 'acceptEdits', '--disallowedTools', ...CLAUDE_NO_DELETE] },
+  { if: 'edits', args: ['--permission-mode', 'acceptEdits', '--disallowedTools', ...CLAUDE_SHELLS] },
 ];
 
 /** @type {Adapter[]} */
