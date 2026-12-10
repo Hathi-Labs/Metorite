@@ -1212,7 +1212,8 @@ def member_typed(text: Any, *, sent: Any = None) -> Iterator[None]:
 def member_sent() -> bool:
     """True when the member sent words in this turn, typed or tapped
     (:data:`MEMBER_SENT`, D-PZ-37). It grounds nothing. It only lets a
-    profile write ask the confirm card. Never raises."""
+    profile write ask the confirm card, and (task 6012) lets a plan card that
+    the member turned down show again. Never raises."""
     return bool(MEMBER_SENT.get().strip())
 
 

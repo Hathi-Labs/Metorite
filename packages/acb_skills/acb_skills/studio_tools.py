@@ -4515,11 +4515,11 @@ async def close_late_plan(org: str, member: str, stored: Any) -> bool:
 def _member_speaks() -> bool:
     """True when the run holds words of the member, or runs a card that the member approved late. A run of a
     late answer holds none, so Mira cannot show there the plan that the member turned down."""
-    from acb_common.assistant_profile import sent_words
+    from acb_common.assistant_profile import member_sent, typed_words
 
     from acb_skills.stored_call import resuming_now
 
-    return bool(sent_words().strip()) or resuming_now()
+    return member_sent() or bool(typed_words()) or resuming_now()
 
 
 async def _build_card(at: str | None, doc: dict[str, Any], added: list[dict[str, str]], skipped: list[str],
