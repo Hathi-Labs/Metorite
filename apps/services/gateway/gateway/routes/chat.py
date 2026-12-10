@@ -1163,6 +1163,16 @@ MONOTONIC_MESSAGE_COLUMNS = ("tool_events", "progress_lines", "custom_events")
 #: save can neither set the mark nor clear it. ``RETURNING`` also says
 #: whether the row is new (``xmax = 0``), so the seam can move the chat's
 #: ``updated_at`` (``_TOUCH_SESSION_SQL``).
+#:
+#: 🔴 **No save takes the forward mark off a member turn** (WB-45, task 4733).
+#: ``bot_run._write_turn`` marks the turn of a WhatsApp forward with the
+#: custom event ``forwarded``. The guards of tasks 4732 and 5514 read that
+#: mark with no flag, and so do the act and CRM checks of ``bot_run``. A
+#: client names the events of its save, so a plain overwrite would take the
+#: mark off. So a write that does not carry the mark gets it appended. The
+#: rule is in the SQL and not in ``save_messages``, because
+#: ``agent._write_prompt_row`` reaches the same row with an id that the
+#: client chose. Fence: ``tests/unit/test_chat_write_under_rls.py`` (R8).
 _MESSAGE_UPSERT_SQL = """
     INSERT INTO chat_message
         (id, session_id, role, content, timestamp_ms,
@@ -1209,6 +1219,12 @@ _MESSAGE_UPSERT_SQL = """
         reasoning      = COALESCE(EXCLUDED.reasoning, chat_message.reasoning),
         agent_state    = COALESCE(EXCLUDED.agent_state, chat_message.agent_state),
         custom_events  = CASE
+            WHEN jsonb_array_length(COALESCE(EXCLUDED.custom_events, '[]'::jsonb)) > 0
+                 AND chat_message.role = 'user'
+                 AND chat_message.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
+                 AND NOT EXCLUDED.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
+            THEN EXCLUDED.custom_events
+                 || CAST('[{"name": "forwarded", "value": {}}]' AS jsonb)
             WHEN jsonb_array_length(COALESCE(EXCLUDED.custom_events, '[]'::jsonb)) > 0
             THEN EXCLUDED.custom_events ELSE chat_message.custom_events END
     WHERE NOT CAST(:mint AS boolean)
@@ -2032,6 +2048,13 @@ async def supersede_message(
     # Task 4831: an edit stops the run that it replaces. A thread with no row
     # whose live run is of another org answers 404, before that stop.
     await refuse_run_of_another_org(room, session_id, user.organization_id)
+    # WB-45 (task 4733): an edit deletes the row that holds the forward mark.
+    # Then the web door would open on the edited text. So for an org of
+    # WHATSAPP_FORWARD_GUARD_ORGS this answers 409 ``forwarded_thread``, as
+    # the run doors do. With the flag off, it reads no row.
+    from gateway.routes.agent import _refuse_forward_thread
+
+    await _refuse_forward_thread(session_id, user.organization_id)
     try:
         plan = await supersede_turn(
             session_id, req.superseded_id,

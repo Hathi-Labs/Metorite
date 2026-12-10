@@ -1602,7 +1602,9 @@ def test_tier_2_reuses_the_loaded_session_and_saves_once(
 def test_tier_1_saves_only_a_run_that_finished() -> None:
     """The Tier 1 save sits in the branch that emits RUN_FINISHED: not on an
     idle timeout, and not after a loop trip. ``run_agent_stream`` has exactly
-    two saves, one per tier."""
+    two saves, one per tier. The one failed run that saves is the run that
+    used its credits (RUN-CEIL-1), through ``_answer_cap_end``. Its fence is
+    ``test_answer_cap.py``."""
     import ast
     import inspect
     import textwrap

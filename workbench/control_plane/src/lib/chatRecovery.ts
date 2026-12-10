@@ -13,7 +13,8 @@
  * 1. **The app is updating.** A send that the gateway did not answer (502,
  *    503, 504, or no response at all) is held ONCE, and sent when
  *    `/api/health` says the gateway is back. `isUpdateOutage` decides,
- *    `queueOnce` holds, and `waitUntilBack` polls with backoff.
+ *    `queueOnce` holds, and `waitUntilBack` polls with backoff. It goes out
+ *    by itself `RESEND_WAITS_MS.length` times at the most (`mayHold`).
  * 2. **No message twice.** A send of the words that already wait is
  *    collapsed (`isRepeatWhilePending`).
  * 3. **A run a restart ended.** Its saved reply carries the
@@ -47,6 +48,18 @@ export const STALE_RUN_MS = 45_000;
 
 /** The waits between two health probes. The last one repeats. */
 export const HEALTH_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 10_000];
+
+/**
+ * The wait before each automatic re-send of a held send. Its length is the
+ * most times that one goes out by itself.
+ *
+ * Task 6025 (production, 2026-12-10). The gateway was up, and it refused each
+ * run with a 503. Every refusal held the send again, and a new wait began at
+ * one second. One browser sent 269 runs in 15 minutes. Now the third refused
+ * re-send is the last one. Then the chat shows its error card, and only the
+ * member's Retry sends again.
+ */
+export const RESEND_WAITS_MS: readonly number[] = [0, 5_000, 15_000];
 
 /**
  * Did the APP fail to take this send, rather than the run fail?
@@ -293,6 +306,26 @@ export type Sender = (text: string, opts?: SendOptions) => Promise<void>;
 
 const senders = new Map<string, Sender>();
 const loops = new Map<string, AbortController>();
+/** The automatic re-sends since the member's last act, by thread. */
+const resends = new Map<string, number>();
+/** The threads whose held sends go out now (`flushHeld`). */
+const flushing = new Set<string>();
+
+/** May a send that the app did not take be held, and go out by itself again? */
+export function mayHold(threadId: string): boolean {
+  return (resends.get(threadId) ?? 0) < RESEND_WAITS_MS.length;
+}
+
+/** The member acted, or the app took a send: the count starts again. */
+export function resetResends(threadId: string): void {
+  resends.delete(threadId);
+}
+
+/** A send starts. One that the member sent, and not `flushHeld`, starts the
+ *  count again. */
+export function noteSend(threadId: string): void {
+  if (!flushing.has(threadId)) resetResends(threadId);
+}
 
 const defaultDeps = {
   probe: () => probeGatewayUp(),
@@ -394,7 +427,12 @@ export async function flushHeld(threadId: string): Promise<void> {
       ...(typed ? { typed: true } : {}),
       ...(edit ? { supersedes: edit.supersedes, onEditOutcome: edit.onEditOutcome, fromHold: true } : {}),
     };
-    await send(next, Object.keys(opts).length ? opts : undefined);
+    flushing.add(threadId);
+    try {
+      await send(next, Object.keys(opts).length ? opts : undefined);
+    } finally {
+      flushing.delete(threadId);
+    }
     if (getSessionState(threadId).outage) return;
   }
 }
@@ -404,14 +442,21 @@ export function startRecoveryLoop(threadId: string): void {
   if (loops.has(threadId)) return;
   const ctrl = new AbortController();
   loops.set(threadId, ctrl);
+  const tried = resends.get(threadId) ?? 0;
   void (async () => {
     let back = false;
     try {
+      const wait = RESEND_WAITS_MS[Math.min(tried, RESEND_WAITS_MS.length - 1)];
+      if (wait > 0) await deps.sleep(wait);
       back = await waitUntilBack({ probe: deps.probe, sleep: deps.sleep, signal: ctrl.signal });
     } finally {
       if (loops.get(threadId) === ctrl) loops.delete(threadId);
     }
-    if (back) await flushHeld(threadId);
+    if (!back) return;
+    // Counted BEFORE the send, because a refused one holds itself again and
+    // starts the next wait from inside `flushHeld` (task 6025).
+    resends.set(threadId, tried + 1);
+    await flushHeld(threadId);
   })();
 }
 
@@ -419,6 +464,7 @@ export function startRecoveryLoop(threadId: string): void {
 export function retryHeldNow(threadId: string): Promise<void> {
   loops.get(threadId)?.abort();
   loops.delete(threadId);
+  resetResends(threadId);
   return flushHeld(threadId);
 }
 

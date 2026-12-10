@@ -78,6 +78,7 @@ SW-115 adds the kind of each line and of each child, the ``team`` and the
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -487,7 +488,9 @@ class TestTheMap:
         assert node["name"] == LABEL_1 and node["run_count"] == 2
         assert node["client"] == "acme"
         unnamed = _sessions(body)[by_run[w.r_sub]]
-        assert unnamed["name"] == "Unnamed session"
+        # FORGE-W3: no label, so the name is worked out on the read from the
+        # task of its newest run. The node is still keyed on its session key.
+        assert re.fullmatch(r"#\d+ Fix the extruder", unnamed["name"]), unnamed["name"]
 
     async def test_admin_b_sees_none_of_org_a(self, w):
         status, body, raw = await _get(w, w.admin_b)
@@ -528,7 +531,8 @@ class TestTheMap:
         by_name = {s["name"]: s for s in body["sessions"]}
         assert by_name["led-sleeper"]["quiet_count"] == 1
         assert by_name[LABEL_1]["quiet_count"] == 0
-        assert by_name["Unnamed session"]["quiet_count"] == 0
+        task_named = [n for k, n in by_name.items() if k.endswith("Fix the extruder")]
+        assert task_named and all(n["quiet_count"] == 0 for n in task_named)
         assert "sleeper" not in by_name
 
     async def test_the_run_count_of_each_node_of_a_lead_is_its_open_visible_runs(self, w):
@@ -682,6 +686,44 @@ class TestThePlaceOfASession:
         _, body, _ = await _get(w, w.admin_a, MAP + f"&project_id={w.led['id']}")
         assert _place_of_node(_node(body, LABEL_1)) == (
             "led-server", "server", "reported", "Opus 5.5")
+
+class TestTheNameOfASessionLeaksNoTitle:
+    """FORGE-W3 (spec §11.4). A session with no label is named ``#<number> <title>``
+    on the read. The title must come only from a task that THIS reader sees."""
+
+    async def test_a_reader_who_cannot_see_the_task_gets_no_title(self, w):
+        title = "SEKRIT-TITLE-XYZ"
+        tid = b.task(w.p, w.p.org_a, OTHER_A, w.private, title=title)
+        rid = b.run(w.p, w.p.org_a, tid, OTHER_A, "in_progress", via=VIA)
+        _label(w.p, rid, label=None, key=_session_key(), conn=w.conn)
+        try:
+            for who in (w.member_a, w.lead_a):
+                _, _, raw = await _get(w, who)
+                assert title not in raw and "SEKRIT" not in raw
+            _, admin, _ = await _get(w, w.admin_a)
+            node = _sessions(admin)[{r["run_id"]: r["session_id"] for r in admin["runs"]}[rid]]
+            assert node["name"].startswith("#") and "SEKRIT-TITLE-XYZ"[:6] in node["name"]
+        finally:
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("DELETE FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"), {"r": rid})
+                c.execute(text("DELETE FROM pm_tasks WHERE id = CAST(:t AS uuid)"), {"t": tid})
+
+    async def test_the_name_is_not_a_key_of_the_node(self, w):
+        """Two runs with no label of one session key stay one node, whatever
+        their tasks are called."""
+        _, body, _ = await _get(w, w.admin_a)
+        ids = {s["id"] for s in body["sessions"]}
+        assert len(ids) == len(body["sessions"])
+        by_run = {r["run_id"]: r["session_id"] for r in body["runs"]}
+        assert by_run[w.r_own] == by_run[w.r_led]
+
+
+
+def _unlabelled(name: str) -> str:
+    """FORGE-W3: a session with no label reads ``#<n> <task title>``. These
+    tests ask which sessions are there, so they read it as the old word."""
+    return "Unnamed session" if re.fullmatch(r"#\d+ Fix the extruder", name) else name
+
 
 def _node_of(body: dict[str, Any], run_id: str) -> str:
     return next(r["session_id"] for r in body["runs"] if r["run_id"] == run_id)
@@ -1655,7 +1697,7 @@ class TestTheSummary:
     async def test_a_lead_and_another_org_see_their_own(self, lenses):
         _, led, raw = await _get(lenses, lenses.lead_a, SUMMARY)
         assert led["viewer"] == "lead"
-        assert set(_named(led)) == {LABEL_1, "led-sleeper", "Unnamed session"}
+        assert {_unlabelled(n) for n in _named(led)} == {LABEL_1, "led-sleeper", "Unnamed session"}
         assert _node(led, LABEL_1)["subagents"]["names"] == ["led-sub"]
         assert CHILD_OWN not in raw
         _, body_b, raw_b = await _get(lenses, lenses.admin_b, SUMMARY)
@@ -1774,7 +1816,7 @@ class TestTheSummary:
 
     async def test_the_project_scope(self, lenses):
         _, body, _ = await _get(lenses, lenses.admin_a, SUMMARY + f"&project_id={lenses.led['id']}")
-        assert set(_named(body)) == {LABEL_1, "led-sleeper", "Unnamed session"}
+        assert {_unlabelled(n) for n in _named(body)} == {LABEL_1, "led-sleeper", "Unnamed session"}
         assert _node(body, LABEL_1)["subagents"]["total"] == 1
         # AMR-5b: the unnamed lane of the sub-project was dispatched from the
         # private project, which the admin sees. Its orchestrator is a context row.

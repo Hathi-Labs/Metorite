@@ -141,6 +141,10 @@ def _load_room_state(
             {"sid": session_id},
         ).first()
 
+        # `org_group` has no row level security, so the join names the
+        # organization. A slug is unique only inside one organization, so
+        # without it a group of another company gives the name, or a second
+        # row. Fence: test_org_group_reads_name_the_org.py.
         parts = s.execute(
             text(
                 "SELECT p.subject, p.role, p.added_by, p.added_at, "
@@ -150,10 +154,11 @@ def _load_room_state(
                 "FROM chat_session_participant p "
                 "LEFT JOIN app_user u ON u.email = p.subject "
                 "LEFT JOIN org_group g ON ('group:' || g.slug) = p.subject "
+                "                     AND g.organization_id = CAST(:org AS uuid) "
                 "WHERE p.session_id = :sid "
                 "ORDER BY p.added_at"
             ),
-            {"sid": session_id},
+            {"sid": session_id, "org": organization_id},
         ).fetchall()
 
         agents = s.execute(
@@ -945,15 +950,19 @@ def _directory(q: str, organization_id: str | None) -> dict[str, Any]:
             ),
             {"q": like},
         ).fetchall()
+        # `org_group` has no row level security, so the statement names the
+        # organization. The brackets keep the OR inside it. A NULL matches no
+        # group. Fence: test_org_group_reads_name_the_org.py.
         groups = s.execute(
             text(
                 "SELECT g.slug, g.display_name, "
                 "       (SELECT count(*) FROM org_group_member m WHERE m.group_id = g.id) AS n "
                 "FROM org_group g "
-                "WHERE lower(g.slug) LIKE :q OR lower(g.display_name) LIKE :q "
+                "WHERE g.organization_id = CAST(:org AS uuid) "
+                "  AND (lower(g.slug) LIKE :q OR lower(g.display_name) LIKE :q) "
                 "ORDER BY g.display_name LIMIT 50"
             ),
-            {"q": like},
+            {"q": like, "org": organization_id},
         ).fetchall()
 
     return {
