@@ -461,7 +461,9 @@ No CRM agent exists to hand a task to.
 #: a", and, at most three words later, "form". ``_FORM_EDIT`` is a change of a
 #: question of a form ("add a question to the form"). ``_FORM_LIVE`` is an act on
 #: a form as a whole ("publish the form"). ``_LANDING_ACT`` is "make a landing
-#: page", or "turn this form into one" (WF-4, task 5900). So "fill in this form", "make the form
+#: page", or "turn this form into one" (WF-4, task 5900). Its verbs leave out
+#: "write", and no word of a mail or a note may stand before the page, because
+#: "draft an email about landing pages" asks for mail. So "fill in this form", "make the form
 #: blue" and "create a task to send the form" load nothing. The last pattern is
 #: the in-app link of a form. Fence: ``test_crm_forms_pack.py``.
 _FORM_ACT = re.compile(
@@ -478,8 +480,9 @@ _FORM_LIVE = re.compile(
     r"(?:\s+[\w'\u2019-]+){0,3}?\s+(?:(?:web\s?)?forms?|(?:landing|launch)\s+pages?)\b"
 )
 _LANDING_ACT = re.compile(
-    r"(?i)\b(?:make|build|create|design|draft|write|set\s+up|do|add|needs?|want)\s+(?:me\s+|us\s+)?"
-    r"(?:a|an|another|one|new|my|our)(?:\s+[\w'\u2019-]+){0,2}?\s+(?:landing|launch)\s+pages?\b"
+    r"(?i)\b(?:make|build|create|design|draft|set\s+up|do|add|needs?|want)\s+(?:me\s+|us\s+)?"
+    r"(?:a|an|another|one|new|my|our)(?:\s+(?!(?:e-?mails?|mails?|messages?|notes?|posts?|tasks?|docs?|"
+    r"documents?|about|on|of|for|with|to)\b)[\w'\u2019-]+){0,2}?\s+(?:landing|launch)\s+pages?\b"
     r"|\b(?:make|turn)\s+(?:this|that|the|my|our|it)\b[^.?!\n]{0,40}?\ba\s+landing\s+page\b"
 )
 _FORM_LINK = re.compile(r"/crm\?(?:[^\s()\[\]]*&)?form=[^\s&()\[\]]+")

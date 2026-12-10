@@ -2,7 +2,7 @@
 
 **Status: ACTIVE, 2026-11-02. CRM-M1 PR 1 is merged (2026-11-04, migration 341). CRM-M2a is built (2026-11-08, in review): the CRM route manifest and its ratchet. CRM-M2b is built (2026-11-07, in review): the chat edits a record field, completes a task and sets a due date. CRM-M3a is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-07, no migration). CRM-M4a is built and ships dark behind the same flag (2026-11-08, migration 386). Task 1570 is built (2026-11-21, in review, no migration, no flag). A member purge deletes the member's private CRM saved views, and a shared view stays (D175.5). CRM-M2e is partly built (2026-11-25, task 3951, in review, no migration, no flag): the chat adds and changes a stage, a lead status and a lost reason, and resets the Zoho order. Task 3994 builds the rest of CRM-M2e (2026-11-27, in review, no migration, no flag). The chat deletes a stage, a lead status and a lost reason, and sets the stage order. Each shows one card first. The owner allowed a DELETE and a PUT on a fixed list of paths only (answer 47891971, 2026-11-26). These three routes log no Change history row. Task 3952 is built (2026-11-29, in review, no migration, no flag). In a CRM in Native mode, the chat adds, changes and retires a field. It adds, renames and deletes a section, and sets the order of a form. It reads the lead conversion map and changes one cell of it. Each write shows one card first. These routes log no Change history row. Task 3956 (P-3f) is built (2026-11-30, in review, no migration, no flag). The chat reads, adds, changes and removes a business rule. It reads, saves, changes and deletes a saved view, and reads the weekly digests. Each write shows one card first, and a held chat drops the four writes. A rule comes only from the member's own words (the CRM-Q33 guard). Task 3957 (P-3g) is built (2026-11-30, in review, no migration, no flag). The chat deletes a record, reads and changes a record of a custom module, and adds and removes a contact of a deal. Each write shows one card first, and a held chat drops the four writes. The delete card names the activities and links that go. It says that a Zoho twin stays in Zoho, because no engine sends a delete to Zoho now. These routes log no Change history row. Task 3958 (P-3h) is built (2026-12-01, in review, no migration, no flag). The chat reads the Zoho connection, the sync status and the sync health. It starts a sync and holds one module of the sync, each on one card. A held chat drops both writes. By the owner answer e060acd8, the org-admin tool `disconnect_integration` disconnects Zoho, and the Zoho stage import is class X. Task 3959 (P-3i) is built (2026-12-01, in review, no migration, no flag). The chat reads the cutover preview, the cutover status, the settings and the record counts. It renames one record type of a Native CRM on one card, and a held chat drops the rename. The cutover start, the switch, the reset and the settings change are class X: an admin does them in CRM settings, and the CRM chat debt is 0. Task 3954 (P-3) is built (2026-11-25, in review, no migration, no flag): the chat reads, previews, uses, dismisses and undoes a field map suggestion, and reads and starts the AI analysis. That pays the suggestion rows of CRM-M2i, the re-run of CRM-M2k and the analysis read of CRM-M2l. CRM-M3b is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-09, migration 513, task 2041, repair round 3 in review). Task 3971 is built (2026-11-29, in review, no migration, no flag): those four writes log a Change history row.**
 
-**Task 5900 (CRM-M10 WF-4, slice LP-1, built 2026-12-10, in review, migration 687, dark behind `CRM_FORM_LANDING_ORGS`).** A form can be a landing page, and a person makes one by talking to Mira. The draft saves with no card, and the open editor shows it. LP-2 (the Page card of the editor) and LP-3 (pictures) are not built. See "WF-4 build notes".
+**Task 5900 (CRM-M10 WF-4, slice LP-1, built 2026-12-10, in review, migration 690, dark behind `CRM_FORM_LANDING_ORGS`).** A form can be a landing page, and a person makes one by talking to Mira. The draft saves with no card, and the open editor shows it. LP-2 (the Page card of the editor) and LP-3 (pictures) are not built. See "WF-4 build notes".
 
 **Task 5905 (CRM-M10 WF-6a, built 2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A person builds a web form by talking to Mira. The `crm-forms` tool pack gives the normal chat the 13 form tools. The chat makes and changes a DRAFT form with no card, except for five things that can steer the public. The publish card shows all that goes live. The open editor follows the chat, and the chat knows which form is open. **OWNER-GATE:** the merge turns the pack on in production. See "WF-6a build notes" under CRM-M10.
 
@@ -2451,14 +2451,22 @@ The top of the page takes `design.headline`, `design.intro` and `design.button`.
 **The rules.**
 
 1. **No part takes an address.** No part takes HTML, CSS or a script. So the five asks of WF-6a stay five, and the CSP does not change.
-2. **Each text is escaped.** `form_landing.py` is the one reader, writer and renderer of `landing`. `landing_of` never raises, because a public page calls it.
+2. **Each text is escaped,** and the marks U+202A to U+202E and U+2066 to U+2069 go out of it, so no text reads in another order. `form_landing.py` is the one reader, writer and renderer of `landing`. `landing_of` never raises, because a public page calls it.
 3. **The foot is fixed.** The server writes the name of the organization, and "Never type a password or a card number here."
 4. **The plain page stays.** With the flag off, with `embed=1`, or with a closed or paused form, the page and its CSP are the bytes of before.
 5. **The version of the read.** A change of a stored page from the chat needs the `version` of the read, as `fields` does.
-6. **The flag stops a change.** With the flag off, a new page or a change of a page is 409 `landing_off`. A save that keeps the page or removes it passes.
+6. **With the flag off, a form reads as a plain form.** No answer of a route holds the key `landing`, and no check reads the page. So the preview, the editor, the chat and its publish card show a plain form. A save that does not name the key keeps the stored page, because the member cannot see it. Null removes it, and a new page is 409 `landing_off`.
 7. **No made-up facts.** The tool tells the model to write from what the member said. A `quote` part holds only words that the member gave.
 
 **The flag.** `CRM_FORM_LANDING_ORGS`, empty, in `OWNER_ONLY_FLAGS`. `GET /crm/mode` gives `form_landing`. OWNER-GATE: the owner flips it after a preview, and for named organizations only.
+
+**What a flip back does.** It shows the stored page of each live form at once, with no new approval. That holds also for a form that went live, or changed, while the flag was off. The label check did not run then. So the owner reads this list before a flip back. A form that must not show its page is paused first, or its page is cleared with null.
+
+```sql
+SELECT o.display_name, f.name, f.status, f.landing FROM crm_forms f
+  JOIN organization o ON o.id = f.organization_id
+ WHERE f.landing IS NOT NULL AND f.deleted_at IS NULL AND f.status IN ('live', 'paused');
+```
 
 **LP-1 is done when:**
 
@@ -2467,7 +2475,7 @@ The top of the page takes `design.headline`, `design.intro` and `design.button`.
 3. R8: a PATCH with no `landing` keeps it, and org B never reads it.
 4. "Make me a landing page for the launch" loads the pack `crm-forms`, and the draft saves with no card.
 5. The publish card names each part.
-6. A publish of a landing page is 422 `asks_for_secret` when a label asks for a password, an OTP, a CVV or a card number. "PIN code" passes.
+6. A publish of a landing page is 422 `asks_for_secret` when a label asks for a password, an OTP, a CVV, a bank PIN or a card number. "PIN code", "PAN card number" and "Loyalty card number" pass.
 
 **LP-2 is done when:** `serverParity.test.ts` holds the limits equal, the flag off hides the card, and a browser walk passes at 360 px.
 
@@ -2479,10 +2487,12 @@ The top of the page takes `design.headline`, `design.intro` and `design.button`.
 - **The button at the top** says the button words of the form, or "Go to the form". In a preview it is no link, because a link there opens the app in the frame.
 - **After a post** the form hides. The CSS then hides each other part, so the thank-you is on the screen.
 - **A stored value** is checked again on each read. A part that is not valid is left out, and a page with no form gets one. So a public page never fails for its parts.
-- **The label check** reads the labels and the hints of the questions. It runs for a publish, a resume and a PATCH of a live form, with the flag on or off. A label that is no landing page is not checked, as before.
+- **The label check** reads the labels and the hints of the questions. It runs for a publish, a resume and a PATCH of a live form that is a landing page. A plain form is not checked, as before. The number of an identity card, a loyalty card or a job card is no secret. "UPI PIN", "MPIN", "O.T.P." and "Passw0rd" are. The refusal says to change the words, to remove the question, or to make the form a plain form.
 - **The chat.** The key `landing` of `crm_create_form` and `crm_update_form`. A list is the parts, and `{}` or null is a plain form. An answer says that the member must read each fact, price and quote on the page.
 - **The undo** goes part by part. A change of one text shows that text before and after. A change whose line is over 4,000 characters asks on a card, as each other change does.
-- **The publish card** has one line for each part, "Page part 1" and so on. When the card has no room, the words are cut and the card says so. Each part stays on it.
+- **The publish card** has one line for each part, "Page part 1" and so on. It never cuts a word of a page: each part, and the look with the headline. A page that does not fit has no card, and the chat sends the member to the editor.
+- **The confirm of the Forms tab** says "This is a landing page with N parts. Read it in the preview first." A publish of a landing page asks each time.
+- **On a phone,** a number in a text is no link. The tag `format-detection` stops it.
 - **The editor** only carries the key. It draws the page through `POST /crm/forms/preview`.
 - **The fences.** `test_crm_form_landing.py` (safety) and `test_crm_form_landing_r8.py` (R8), section 15 of `test_crm_form_write_tools.py`, and the landing cases of `test_crm_forms_pack.py`, `followServer.test.ts` and `livePreview.test.ts`. The golden `tests/unit/golden/crm_form_plain_pages.json` holds the page of each other form.
 - **No real model** ran the chat. The tests use the fake paths.

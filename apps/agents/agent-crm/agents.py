@@ -9497,8 +9497,8 @@ _FORM_CODE_WORDS: dict[str, str] = {
         "Landing pages are not on for this company yet. The chat can make a plain "
         "form with the same questions."),
     "asks_for_secret": (
-        "A landing page never asks for a password, a one-time code or a card "
-        "number. Take that question off, then publish."),
+        "A landing page must not ask for a password, a one-time code, a PIN or a "
+        "card number. Change the words of that question or remove it. Then publish."),
     "mail_off": "The thank-you mail is off for this company. Ask the owner of the company.",
     "not_mailbox_owner": (
         "Only a CRM admin who owns that private mailbox can pick it for the "
@@ -10261,24 +10261,28 @@ async def _form_live_card(row: dict[str, Any], form: str) -> dict[str, Any]:
     A draft saves with no card, so this card is the one look of a person at
     the form before visitors see it. Where visitors are sent, the sites, the
     owner, the privacy contact and the rules of an answer come first, and no
-    size cuts them. Then each part of a landing page (WF-4) and each question is
-    one short line, so a form of 50 questions fits. It raises ``CardWontFit`` for a form that no card can hold."""
+    size cuts them. Then each question is one short line, so a form of 50
+    questions fits. The words of a landing page (WF-4) are never cut: its look,
+    which holds the headline, and each part. It raises ``CardWontFit`` for a form
+    that no card can hold."""
     title = str(row.get("name") or form)
     first = _form_redirect_card(row.get("thank_you"))
     first.update({_form_card_key(k): _form_key_card(k, row.get(k)) for k in _FORM_LIVE_FIRST})
     if row.get("routing"):
         first[_form_card_key("routing")] = await _form_live_rules(row)
     rest = await _form_live_rest(row, title)
-    parts = [_landing_part_words(p) for p in _landing_parts(row.get("landing"))]
+    page = {f"field Page part {n}": _landing_part_words(p)
+            for n, p in enumerate(_landing_parts(row.get("landing")), start=1)}
+    look = _form_card_key("design")
+    if page and look in rest:
+        page = {look: rest.pop(look), **page}
     fields = _rows_of(row.get("fields"))
     loose = [str(n) for n, f in enumerate(fields, start=1) if not isinstance(f.get("maps_to"), dict)]
     if loose:
         rest["field Saved in no CRM field"] = "question " + ", ".join(loose)
 
     def lines(label: int, choice: int, value: int, hint: int, saves: int) -> dict[str, Any]:
-        return {**first, **{k: _form_cut(v, value) for k, v in rest.items()},
-                **{f"field Page part {n}": _form_cut(p, value)
-                   for n, p in enumerate(parts, start=1)},
+        return {**first, **{k: _form_cut(v, value) for k, v in rest.items()}, **page,
                 **{f"field Question {n}": _form_question(f, label, choice, hint, saves)
                    for n, f in enumerate(fields, start=1)}}
 
@@ -10443,7 +10447,7 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     sends each answer to one place. A live form may change where its answers
     go: the old ones stay. The CRM checks each value and names what it refuses."""
     row, record, refusal = await _form_for_write(
-        form, changes.get("landing") if isinstance(changes, dict) else None)
+        form, isinstance(changes, dict) and "landing" in changes)
     if row is None:
         return refusal
     title = str(row.get("name") or form)
@@ -10522,7 +10526,8 @@ async def crm_publish_form(form: str) -> str:
         card = await _form_live_card(row, form)
     except CardWontFit:
         return (f"Nothing was changed. The form {data(title)} is too long to show on one card, "
-                f"so the chat cannot publish it. Publish it in the editor: {_form_link(record)}.")
+                "so the chat cannot publish it. Read it in the editor, and publish it there: "
+                f"{_form_link(record)}.")
     answer = await request_confirmation(close_on_steer=True, **card)
     if not answer:
         return _not_written(answer, unchanged=f"The form {data(title)} did not change.")

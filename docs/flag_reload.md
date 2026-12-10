@@ -750,8 +750,10 @@ each call. A reload applies a change. The flip is the owner's act (CRM-M10
 CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public page
 of a form that holds a landing page shows its parts around the form. `*` lists
 every org, and the default is empty. Empty keeps each public page byte for byte.
-A new landing page is then 409 `landing_off`, and `GET /crm/mode` leaves out
-`form_landing`. It acts only where `CRM_FORMS_ORGS` names the org too.
+A new landing page is then 409 `landing_off`, each form reads as a plain form, and
+`GET /crm/mode` leaves out `form_landing`. It acts only where `CRM_FORMS_ORGS`
+names the org too. ⚠️ A flip back shows the stored page of each live form at once,
+with no new approval.
 
 Its one reader is `gateway.routes.crm.flags.form_landing_allowed`. The page, the
 preview and each save ask it on each call. A reload applies a change. The flip is

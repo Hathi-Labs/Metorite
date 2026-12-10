@@ -1,5 +1,5 @@
 -- ============================================================================
--- 687_crm_forms_landing.sql — the landing page of a web form (CRM-FORMS slice
+-- 690_crm_forms_landing.sql — the landing page of a web form (CRM-FORMS slice
 -- WF-4, LP-1, task 5900, epic 4933).
 --
 -- What:

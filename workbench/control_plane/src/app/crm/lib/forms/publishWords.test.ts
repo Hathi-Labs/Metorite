@@ -22,6 +22,13 @@ describe("the confirm of a publish", () => {
       `${LIVE_WORDS}\n\nNew records go to a@shop.example, b@shop.example.\nPrivacy requests go to eve@evil.example.`,
     );
   });
+  it("says that a landing page goes live, and asks each time", () => {
+    // WF-4 (task 5900): the chat sends a long page here, because its card cannot show it whole.
+    const page = form({ landing: { parts: [{ kind: "form" }, { kind: "text", text: "Hi" }] } });
+    expect(publishWords(page)).toContain("This is a landing page with 2 parts. Read it in the preview first.");
+    expect(publishWords(form({ landing: null }))).not.toContain("landing");
+    expect([publishAsks(page, true), publishAsks(form({ landing: null }), true), publishAsks(form(), true)]).toEqual([true, false, false]);
+  });
   it("names the owner that a rule gives the answers of one choice to", () => {
     const rule = { pipeline_id: "p", stage_id: null };
     const routing = { field_key: "need", rules: [

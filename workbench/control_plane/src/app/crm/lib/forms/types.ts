@@ -112,7 +112,7 @@ export type FormIn = {
   campaign_id: string | null;
   closes_at: string | null;
   design?: FormDesign;
-  /** Null: a plain form (WF-4). */
+  /** Null: a plain form (WF-4). The server leaves the key out while landing pages are off. */
   landing?: Landing | null;
   /** Null: one place (WF-2b). */
   routing?: Routing | null;

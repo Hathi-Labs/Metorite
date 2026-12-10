@@ -1,7 +1,7 @@
 """CRM · the landing page of a web form (CRM-FORMS WF-4, slice LP-1, task 5900).
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-4 build
-notes". Column: ``crm_forms.landing`` (migration 687). Epic 4933.
+notes". Column: ``crm_forms.landing`` (migration 690). Epic 4933.
 
 A landing page is a form with parts around it. It is the same row, the same
 token, the same answers and the same submit route. This module is the one
@@ -30,7 +30,9 @@ A page that starts with ``form`` shows it beside the headline on a wide screen.
 
 **When it shows** (:func:`shown`). The org is on ``CRM_FORM_LANDING_ORGS``, the
 form is open, and the page is not inside the frame of a website (``embed=1``).
-Else the page is the plain form, byte for byte.
+Else the page is the plain form, byte for byte. With the flag off, the member
+routes read a plain form too, and a save keeps the stored page
+(``forms.landing_value``).
 
 **After a post** the form hides. The CSS then hides each other part, so the
 thank-you is on the screen.
@@ -77,7 +79,7 @@ POINTS_MIN = 2
 POINTS_MAX = 6
 QUESTIONS_MAX = 8
 #: The most letters of the whole value as Postgres writes it. The CHECK of
-#: migration 687 stops at 16384, and this stops first.
+#: migration 690 stops at 16384, and this stops first.
 LANDING_MAX = 16000
 
 #: The fixed line at the foot of each landing page.
@@ -87,6 +89,9 @@ GO_WORD = "Go to the form"
 
 #: A control character but the line feed, or a lone UTF-16 surrogate.
 _BAD_TEXT_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f\ud800-\udfff]")
+#: The marks that turn the letters around a text. They go out of each text, so a
+#: part of a page reads in the order that a person typed it.
+_BIDI_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
 _BAD_TEXT = "This text has a character that a page cannot show."
 _EMPTY = "This text is empty."
 
@@ -96,7 +101,7 @@ _EMPTY = "This text is empty."
 
 def _line(value: str) -> str:
     """*value* as one line."""
-    value = " ".join(value.split())
+    value = " ".join(_BIDI_RE.sub("", value).split())
     if _BAD_TEXT_RE.search(value):
         raise ValueError(_BAD_TEXT)
     return value
@@ -104,7 +109,7 @@ def _line(value: str) -> str:
 
 def _lines(value: str) -> str:
     """*value* as paragraphs: one line feed is a new line, two are a new one."""
-    value = re.sub(r"\r\n?", "\n", value)
+    value = re.sub(r"\r\n?", "\n", _BIDI_RE.sub("", value))
     value = "\n".join(" ".join(line.split()) for line in value.split("\n"))
     value = re.sub(r"\n{3,}", "\n\n", value).strip("\n")
     if _BAD_TEXT_RE.search(value):
@@ -260,27 +265,51 @@ def shown(raw: Any, org: str | None, *, embedded: bool = False) -> dict[str, Any
 
 # ── The words that a landing page must not ask for ──────────────────────────
 
-#: A password, a one-time code, the code of a card or its number. "PIN code" is
-#: a postal code in India, so it passes.
+#: A password, a one-time code, a PIN of a bank, the code of a card or its
+#: number. "PIN code" is a postal code in India, so it passes, and so does "PWD",
+#: a person with a disability.
 _SECRET_RE = re.compile(
-    r"\bpass ?(?:word|code|phrase|key)s?\b|\bpwd\b|\botps?\b|\bone ?time (?:pass\w*|pin|code)s?\b"
-    r"|\bcv[vc]2?s?\b|\bcard ?(?:numbers?|nos?|num)\b"
+    r"\bpass ?(?:word|code|phrase|key)s?\b|\botps?\b|\bone ?time (?:pass\w*|pin|code)s?\b"
+    r"|\b[mt] ?pins?\b|\b(?:upi|atm|bank|card|debit|credit|wallet|net ?banking|login) pins?\b"
+    r"|\bcv[vc]2?s?\b"
+    r"|(?P<kind>\b[a-z]+ )?\bcard ?(?:numbers?|num|nos?(?= ?$| [0-9]| (?:on|of|as|in)\b))\b"
 )
+#: The kinds of a card that is no payment card, so a form may ask for its number.
+_SAFE_CARDS = frozenset((
+    "pan", "aadhaar", "aadhar", "adhaar", "adhar", "id", "identity", "loyalty", "member",
+    "membership", "rewards", "business", "visiting", "employee", "student", "voter", "ration",
+    "health", "library", "job", "sim", "warranty"))
+#: The digits and the signs that stand for a letter, as in "Passw0rd". Only the
+#: word password is read so, because a "7 pin socket" is no T-PIN.
+_LEET = str.maketrans("013457@$!", "oieastasi")
+_LEET_RE = re.compile(r"\bpass ?(?:word|code|phrase)s?\b")
 
 
 def _plain(value: Any) -> str:
     """*value* in small letters, with one space for each run of other
-    characters, no accent and no character that a person cannot see."""
+    characters, no accent and no character that a person cannot see. Letters
+    that stand alone, as in "O.T.P.", make one word."""
     folded = unicodedata.normalize("NFKD", str(value or ""))
     seen = "".join(c for c in folded if unicodedata.category(c) not in ("Cf", "Mn"))
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", seen.casefold()).split())
+    words = " ".join(re.sub(r"[^a-z0-9]+", " ", seen.casefold()).split())
+    return re.sub(r"\b[a-z](?: [a-z]\b){2,}", lambda m: m.group().replace(" ", ""), words)
+
+
+def _asks_for_secret(value: Any) -> bool:
+    """True when a text asks for a secret. The number of an identity card or of
+    a loyalty card is no secret."""
+    raw = str(value or "")
+    if _LEET_RE.search(_plain(raw.translate(_LEET))):
+        return True
+    return any((found.group("kind") or "").strip() not in _SAFE_CARDS
+               for found in _SECRET_RE.finditer(_plain(raw)))
 
 
 def secret_label(fields: Sequence[Mapping[str, Any]]) -> str | None:
     """The first label or hint of *fields* that asks for a secret, or None."""
     for field in fields:
         for key in ("label", "placeholder"):
-            if _SECRET_RE.search(_plain(field.get(key))):
+            if _asks_for_secret(field.get(key)):
                 return str(field.get(key))
     return None
 
@@ -550,6 +579,15 @@ def _questions(part: Mapping[str, Any]) -> str:
     return _section("l-q l-half" if head else "l-q", f"{head}<div>{rows}</div>")
 
 
+def _meta(look: Mapping[str, Any]) -> str:
+    """The tags of the head. The line under the headline describes the page. A
+    phone must not turn a number, a date or a place in a text into a link."""
+    out = '<meta name="format-detection" content="telephone=no, date=no, address=no, email=no">'
+    if look.get("intro"):
+        out += f'<meta name="description" content="{esc(look["intro"])}">'
+    return out
+
+
 #: How each kind draws. The form draws in :meth:`Page.draw`.
 _DRAW = {"points": _points, "text": _words, "quote": _quote, "questions": _questions}
 
@@ -599,7 +637,7 @@ class Page:
         hero = "l-hero l-with" if beside else "l-hero"
         page = (
             form_page._head(title, nonce, look, preview=not live, image=logo is not None,
-                            css=page_css(look), description=str(look.get("intro") or ""))
+                            css=page_css(look), tags=_meta(look))
             + f'<body class="l"><header class="l-top"><div class="l-in">{brand}{top}</div></header>'
             + f'<main><section class="{hero}"><div class="l-in">{first}</div></section>{body}</main>'
             + f'<footer class="l-foot"><div class="l-in">{_tag("p", self.org_name)}'

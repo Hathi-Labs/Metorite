@@ -210,6 +210,18 @@ def test_a_mail_word_never_takes_a_landing_page_out(words: str, production) -> N
     assert FORM in choice.slugs and "email" in choice.skipped, choice
 
 
+@pytest.mark.parametrize("words", [
+    "Write an email about landing pages to Ravi", "Draft an email about landing page ideas",
+    "draft a mail on landing pages and send it to Priya", "create a task about a landing page",
+    "add a note on landing pages to my inbox",
+])
+def test_a_mail_about_landing_pages_is_mail(words: str, production) -> None:
+    """Mutation: let "write" or a word of a mail stand before the page -> the
+    mail tools leave the turn -> red."""
+    choice = _choose(words, production)
+    assert FORM not in choice.slugs and "email" not in choice.skipped, choice
+
+
 @pytest.mark.parametrize("surface", ["", "crm-forms"])
 def test_a_mail_word_in_the_next_turn_keeps_the_form_tools(surface: str, production) -> None:
     """Turn 2 of the same chat. A sticky pack leaves before a new one, so the word

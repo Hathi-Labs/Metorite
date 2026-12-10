@@ -33,7 +33,7 @@ export const FORM_ERROR_WORDS: Record<string, string> = {
   forms_host_missing: "Forms have no public address yet. Ask your admin to set one.",
   unknown_tag: "This form has no such source tag.",
   landing_off: "Landing pages are off for your company. Ask the owner to turn them on.",
-  asks_for_secret: "A landing page never asks for a password, a one-time code or a card number. Take that question off.",
+  asks_for_secret: "A landing page must not ask for a password, a one-time code, a PIN or a card number. Change the words of that question or remove it.",
   mail_off: "Thank-you mail is off for your company. Ask the owner to turn it on.",
   mailbox_required: "Pick the mailbox that sends the thank-you mail, then save.",
   not_mailbox_owner: "Only the owner of this mailbox can pick it or approve its mail. Ask the owner.",
