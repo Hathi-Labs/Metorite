@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team chats: your company's WhatsApp groups in Metorite (task 6030)</title>
+<style>
+  :root{
+    --bg:#f6f8fa;--card:#fff;--ink:#0b1220;--muted:#64748b;--line:#e2e8f0;
+    --pri:#0a74a8;--pri-soft:#e7f4fb;--ok:#14753b;--ok-soft:#e6f5ec;
+    --warn:#8e5a06;--warn-soft:#fdf4e3;--bad:#c52020;--bad-soft:#fdecec;
+    --vio:#7326d9;--vio-soft:#f2eafd;--wa:#e7ddd3;--wa-me:#d9fdd3;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15.5px/1.6 "Geist",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+  header.top{padding:44px 0 26px}
+  header.top h1{margin:0 0 10px;font-size:34px;line-height:1.15;letter-spacing:-.02em;max-width:18em;text-wrap:balance}
+  header.top p{margin:0;max-width:64ch;font-size:17px}
+  header.top p.meta{color:var(--muted);font-size:13.5px;margin-top:14px}
+  nav{position:sticky;top:0;z-index:5;background:rgba(255,255,255,.95);border-block:1px solid var(--line)}
+  nav .wrap{display:flex;gap:2px;overflow-x:auto;padding-block:7px}
+  nav a{white-space:nowrap;color:var(--muted);text-decoration:none;font-size:13.5px;padding:4px 10px;border-radius:8px}
+  nav a:hover{background:var(--pri-soft);color:var(--pri)}
+  section{padding:38px 0 4px;scroll-margin-top:44px}
+  h2{font-size:24px;margin:0 0 6px;letter-spacing:-.015em;text-wrap:balance}
+  h3{font-size:16.5px;margin:26px 0 6px}
+  p{max-width:72ch;margin:8px 0}
+  .sub{color:var(--muted)}
+  .three{display:grid;grid-template-columns:repeat(3,1fr);gap:26px;margin:22px 0 6px}
+  .three b{display:block;font-size:16px;margin-bottom:2px}
+  .tbl{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:#fff;margin:14px 0}
+  table{border-collapse:collapse;width:100%;font-size:14px}
+  th,td{padding:9px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+  tr:last-child td{border-bottom:0}
+  th{background:#f1f5f9;font-weight:600;font-size:13px}
+  .grp td{background:#f8fafc;font-weight:600}
+  .r{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--pri);font-weight:600}
+  .tag{display:inline-block;font-size:12px;font-weight:600;padding:1px 8px;border-radius:6px;white-space:nowrap}
+  .t-ok{background:var(--ok-soft);color:var(--ok)} .t-warn{background:var(--warn-soft);color:var(--warn)}
+  .t-bad{background:var(--bad-soft);color:var(--bad)} .t-pri{background:var(--pri-soft);color:var(--pri)} .t-vio{background:var(--vio-soft);color:var(--vio)}
+  .call{background:var(--warn-soft);border:1px solid #efd9ad;border-radius:10px;padding:12px 16px;margin:16px 0}
+  .call p{margin:2px 0}
+  figure{margin:20px 0 34px}
+  figcaption{margin-top:10px;max-width:72ch;color:var(--muted);font-size:14.5px}
+  figcaption b{color:var(--ink)}
+  /* the app */
+  .app{border:1px solid #d5dde6;border-radius:12px;overflow:hidden;background:#fff;box-shadow:0 10px 30px rgba(11,18,32,.07);font-size:14px;line-height:1.5}
+  .app .bar{height:40px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 14px;gap:10px;font-weight:600;font-size:13.5px}
+  .app .bar span{color:var(--muted);font-weight:400}
+  .btn{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:4px 11px;font-size:13px;background:#fff;white-space:nowrap}
+  .btn.p{background:var(--pri);border-color:var(--pri);color:#fff}
+  .src{display:inline-flex;align-items:center;gap:5px;font-size:12px;background:#f1f5f9;border-radius:6px;padding:0 7px;color:#334155;white-space:nowrap}
+  .src::before{content:"";width:7px;height:7px;border-radius:50%;background:#25a55a}
+  .chat{max-width:760px;margin:0 auto;padding:22px 24px 24px}
+  .you{margin-left:auto;background:var(--pri-soft);border-radius:14px;padding:8px 14px;width:fit-content;max-width:80%}
+  .ans{margin-top:16px} .ans p{margin:0 0 10px} .ans ul{margin:0 0 12px;padding-left:18px} .ans li{margin:6px 0}
+  .box{border:1px solid var(--line);border-radius:12px;padding:10px 14px;color:var(--muted);margin-top:16px;display:flex;justify-content:space-between}
+  .day{max-width:700px;margin:0 auto;padding:22px 24px 26px}
+  .day h4{margin:0 0 2px;font-size:15.5px}
+  .item{border-top:1px solid var(--line);padding:12px 0;display:grid;grid-template-columns:1fr auto;gap:4px 18px;align-items:start}
+  .item:first-of-type{border-top:0}
+  .item q{color:var(--muted);display:block;margin-top:2px}
+  .item .act{display:flex;gap:6px}
+  .two{display:grid;grid-template-columns:250px 1fr;min-height:330px}
+  .side{background:#fafbfc;border-right:1px solid var(--line);padding:12px 8px}
+  .g{padding:8px 10px;border-radius:8px;display:grid;grid-template-columns:1fr auto;gap:0 8px}
+  .g.on{background:#e9f1f7}
+  .g small{color:var(--muted);grid-column:1/-1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .g i{font-style:normal;font-size:12px;color:var(--pri);font-weight:600}
+  .main{padding:16px 22px 18px}
+  .tabs{display:flex;gap:18px;border-bottom:1px solid var(--line);margin:8px 0 14px;font-size:13.5px}
+  .tabs b{padding-bottom:7px;border-bottom:2px solid var(--pri)} .tabs span{color:var(--muted)}
+  .line{display:grid;grid-template-columns:92px 1fr;gap:12px;padding:7px 0}
+  .line .k{color:var(--muted);font-size:13px}
+  .gap{border-block:1px dashed #cbd5e1;color:var(--warn);font-size:13px;padding:5px 0;margin:10px 0;text-align:center}
+  .phones{display:grid;grid-template-columns:1fr 1fr;gap:26px;align-items:start}
+  .ph{border:9px solid #111827;border-radius:32px;overflow:hidden;max-width:360px;width:100%;margin:0 auto;background:var(--wa);font-size:14px;line-height:1.42}
+  .ph .hd{background:#0b6156;color:#fff;padding:12px 14px;font-weight:600}
+  .ph .hd small{display:block;font-weight:400;opacity:.8;font-size:12px}
+  .ph .pin{background:#fff;padding:7px 14px;font-size:12.5px;color:#475569;border-bottom:1px solid #e5e7eb}
+  .ph .ms{padding:12px 10px 18px;display:flex;flex-direction:column;gap:7px}
+  .m{background:#fff;border-radius:9px;padding:6px 9px;max-width:86%;width:fit-content}
+  .m.me{background:var(--wa-me);align-self:flex-end}
+  .m b{display:block;font-size:12.5px;color:#0b6156} .m.mira b{color:var(--vio)}
+  .m .q{border-left:3px solid #94a3b8;background:#f1f5f9;border-radius:4px;padding:2px 7px;font-size:12.5px;color:#475569;margin-bottom:3px}
+  .m .lk{color:#0a66c2}
+  .m.re{margin-bottom:9px;position:relative}
+  .m .rx{position:absolute;right:8px;bottom:-11px;background:#fff;border:1px solid #e5e7eb;border-radius:999px;font-size:12px;padding:0 6px}
+  .m .bt{display:block;border-top:1px solid #e5e7eb;margin-top:5px;padding-top:4px;text-align:center;color:#0a66c2}
+  .m .bt + .bt{margin-top:4px}
+  .dlg{max-width:560px;margin:0 auto;padding:22px 26px 24px}
+  .opt{border:1px solid var(--line);border-radius:10px;padding:11px 14px;margin:8px 0}
+  .opt.on{border-color:var(--pri);box-shadow:inset 0 0 0 1px var(--pri)}
+  .opt b{display:block} .opt span{color:var(--muted);font-size:13.5px}
+  .f{display:grid;grid-template-columns:170px 1fr;gap:10px;padding:8px 0;align-items:center}
+  .f i{font-style:normal;border:1px solid var(--line);border-radius:8px;padding:5px 11px}
+  ol.ladder{list-style:none;padding:0;margin:18px 0}
+  ol.ladder li{display:grid;grid-template-columns:78px 1fr 360px;gap:18px;padding:16px 0;margin:0;max-width:none;border-top:1px solid var(--line)}
+  ol.ladder .no{font-weight:700;color:var(--pri)}
+  ol.ladder h4{margin:0 0 2px;font-size:16px}
+  ol.ladder p{margin:2px 0;font-size:14.5px}
+  .need{font-size:13.5px;color:var(--muted)}
+  .q4{border-top:1px solid var(--line);padding:16px 0}
+  .q4 h4{margin:0 0 4px;font-size:16px}
+  ul{padding-left:20px} li{margin:4px 0;max-width:74ch}
+  a{color:var(--pri)}
+  footer{padding:30px 0 60px;color:var(--muted);font-size:13.5px}
+  @media (max-width:820px){.three,.phones{grid-template-columns:1fr}.two{grid-template-columns:1fr}.side{border-right:0;border-bottom:1px solid var(--line)}ol.ladder li{grid-template-columns:1fr;gap:4px}.item{grid-template-columns:1fr}.f{grid-template-columns:1fr}header.top h1{font-size:27px}}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <h1>Team chats: know what happens in your WhatsApp groups, without reading them</h1>
+  <p>Your company decides things in WhatsApp groups, and then they scroll away. Metorite keeps the groups you choose, lets you ask about them, and hands you the few things that need you. Tag Mira in a group and she answers.</p>
+  <p class="meta">Plan for the owner, 10 December 2026. Task 6030. The names and messages on this page are invented.</p>
+</div></header>
+<nav><div class="wrap"><a href="#look">How it looks</a><a href="#slack">Like a Slack bot?</a><a href="#stories">User stories</a><a href="#rules">Rules</a><a href="#fail">Where it can fail</a><a href="#others">What others do</a><a href="#in">How messages get in</a><a href="#ladder">Build order</a><a href="#ask">Your decisions</a></div></nav>
+
+<div class="wrap">
+<section style="padding-top:26px">
+  <div class="three">
+    <div><b>Ask</b>Ask Mira in the chat you already use. Every answer links to the message it came from.</div>
+    <div><b>Act</b>At most three things a day reach you: a promise, a question nobody answered, a problem. One tap makes a task.</div>
+    <div><b>Tag</b>Write @Mira in the group. She answers in two or three lines, and never speaks unless someone asks.</div>
+  </div>
+  <div class="call"><p><b>The first part needs no SIM card and no wait.</b> WhatsApp lets anyone in a group export its chat from their phone. Metorite can read that file, so you can ask about a real group first. The live connection follows when the company SIM is ready.</p></div>
+</section>
+
+<section id="look">
+  <h2>How it looks</h2>
+  <p class="sub">Four places. Three of them you already use, and one is new.</p>
+
+  <figure>
+    <div class="app"><div class="bar">Chat</div><div class="chat">
+      <div class="you">What happened in our WhatsApp groups this week?</div>
+      <div class="ans">
+        <p><b>Two things need you: the Kaveri Foods order is late, and nobody has confirmed the Pune courier.</b></p>
+        <ul>
+          <li><b>Dispatch.</b> Kaveri Foods will go out Friday, not Wednesday, because the boxes came late. Arun promised to tell the customer. <span class="src">Arun · Tue 4:12 pm</span></li>
+          <li><b>Sales.</b> The new price list starts 1 January. Everyone agreed. <span class="src">Meena · Mon 11:40 am</span></li>
+          <li><b>Factory floor.</b> The second machine stopped twice. A part is on order. <span class="src">Voice note · Wed 9:05 am</span></li>
+        </ul>
+        <p class="sub">The CRM still shows Kaveri Foods for Wednesday. Shall I change it to Friday?</p>
+      </div>
+      <div class="box"><span>Ask anything</span><span>↑</span></div>
+    </div></div>
+    <figcaption><b>1. The chat.</b> This is the main door. The groups become one more source beside email, meetings, tasks and the CRM, so Mira can notice that the CRM and the group disagree. Press a source to open that message.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="app"><div class="bar">My Day</div><div class="day">
+      <h4>From your team chats</h4>
+      <div class="item"><div>Arun promised to call Kaveri Foods by Friday<q>I will call them and tell, by Friday max</q></div><div class="act"><span class="btn p">Make a task</span><span class="btn">Not needed</span></div></div>
+      <div class="item"><div>Nobody answered Priya since yesterday<q>Which courier for the Pune order??</q></div><div class="act"><span class="btn p">Open message</span><span class="btn">Not needed</span></div></div>
+      <div class="item"><div>A customer is unhappy: Nilgiri Traders, damaged box<q>They are saying second time this is happening</q></div><div class="act"><span class="btn p">Make a task</span><span class="btn">Not needed</span></div></div>
+    </div></div>
+    <figcaption><b>2. My Day.</b> Three items at most, each with the words someone really wrote. Nothing becomes a task until a person presses the button. “Not needed” teaches Mira what to leave out.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="app"><div class="bar">Team chats <span>· Dispatch</span></div><div class="two">
+      <div class="side">
+        <div class="g on"><b>Dispatch</b><i>14 new</i><small>Kaveri Foods moved to Friday</small></div>
+        <div class="g"><b>Sales</b><i>3 new</i><small>Price list agreed for 1 January</small></div>
+        <div class="g"><b>Factory floor</b><i></i><small>Machine 2 waits for a part</small></div>
+      </div>
+      <div class="main">
+        <b style="font-size:16px">Dispatch</b> <span class="sub">· WhatsApp, 18 people. The Operations team can read this here.</span>
+        <div class="tabs"><b>What happened</b><span>Messages</span><span>Files</span></div>
+        <div class="line"><span class="k">Decided</span><span>Kaveri Foods goes out Friday. <span class="src">Tue 4:12 pm</span></span></div>
+        <div class="line"><span class="k">Promised</span><span>Arun tells the customer by Friday. <span class="src">Tue 4:14 pm</span> <span class="btn">Make a task</span></span></div>
+        <div class="line"><span class="k">No answer yet</span><span>Which courier for Pune? Priya asked. <span class="src">Wed 6:20 pm</span></span></div>
+        <div class="gap">Metorite was not connected from Wed 8 pm to Thu 7 am. Messages from then may be missing.</div>
+        <div class="box"><span>Ask about Dispatch</span><span>↑</span></div>
+      </div>
+    </div></div>
+    <figcaption><b>3. Team chats.</b> The one new screen: the list of groups, what happened in each, and the messages themselves. It replaces the hidden “My WhatsApp” screen. You read here, and you still write in WhatsApp. If the connection broke, the page says so instead of hiding the hole.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="phones">
+      <div class="ph"><div class="hd">Dispatch<small>Arun, Meena, Priya, Mira, +14</small></div>
+        <div class="pin">📌 Mira, our AI, reads this group for the company. The Operations team can look it up in Metorite.</div>
+        <div class="ms">
+          <div class="m"><b>Priya</b>which courier we use for pune last time?</div>
+          <div class="m me">@Mira do you know?</div>
+          <div class="m mira"><b>Mira</b><div class="q">which courier we use for pune last time?</div>BlueLine, on 14 November. Arun said it came one day late.<br><span class="lk">metorite.com/m/8k2</span></div>
+          <div class="m re"><b>Arun</b>@Mira make a task for me, confirm pune courier by tmrw<span class="rx">👀</span></div>
+          <div class="m mira re"><b>Mira</b>Task for Arun: confirm the Pune courier, due tomorrow. React 👍 to make it.<span class="rx">👍 Arun</span></div>
+        </div></div>
+      <div class="ph"><div class="hd">Dispatch<small>Arun, Meena, Priya, Mira, +14</small></div>
+        <div class="pin">📌 Mira, our AI, reads this group for the company.</div>
+        <div class="ms">
+          <div class="m me">@Mira what margin do we make on Kaveri?</div>
+          <div class="m mira"><b>Mira</b>I can't share that in this group. Open it here if you have access:<br><span class="lk">metorite.com/a/77d</span></div>
+          <div class="m"><b>Meena</b>@Mira who is handling the Hosur site visit</div>
+          <div class="m mira"><b>Mira</b>I don't know. Nobody has mentioned it in this group, and there is no task for it.</div>
+        </div></div>
+    </div>
+    <figcaption><b>4. In WhatsApp.</b> Left: an answer with its source, and a request. The 👀 shows that Mira saw it, and only Arun's 👍 makes the task. Right: what Mira does when the answer is private, and when she does not know. Saying “I don't know” plainly is what makes people trust the rest.</figcaption>
+  </figure>
+
+  <figure>
+    <div class="app"><div class="bar">Add a group</div><div class="dlg">
+      <div class="opt on"><b>Bring in its history now</b><span>On your phone: open the group, press Export chat, and send the file here. About one minute.</span></div>
+      <div class="opt"><b>Keep it up to date</b><span>Add the company's Mira number to the group. New messages then arrive by themselves.</span></div>
+      <div class="f"><span>Who can read it here</span><i>Operations team (6 people)</i></div>
+      <div class="f"><span>Keep messages for</span><i>12 months</i></div>
+      <p class="sub" style="font-size:13.5px">Mira posts one message in the group, so everyone knows. Remove the group at any time, and its messages are erased.</p>
+      <span class="btn p">Add group</span>
+    </div></div>
+    <figcaption><b>Adding a group.</b> An admin does it once for each group. Nothing outside the chosen groups is read, and never a private chat.</figcaption>
+  </figure>
+</section>
+
+<section id="slack">
+  <h2>Can it feel like a Slack bot?</h2>
+  <p><b>Yes, mostly.</b> In a direct chat with Mira it is nearly built. In groups it needs the company SIM and the work in steps 3 and 4. Four Slack features work differently in a WhatsApp group, and each has a good substitute.</p>
+  <div class="tbl"><table>
+    <tr><th style="width:23%">What makes Slack bots good</th><th style="width:29%">In a WhatsApp group</th><th style="width:29%">In a direct chat with Mira</th><th>What you would feel</th></tr>
+    <tr><td><b>Tag it anywhere</b></td><td><span class="tag t-ok">Works</span> @Mira</td><td><span class="tag t-ok">Works</span> just write</td><td>The same</td></tr>
+    <tr><td><b>It already knows the conversation</b></td><td><span class="tag t-ok">Works</span> from the day Mira joins. The export fills in the past.</td><td><span class="tag t-ok">Works</span></td><td>The same</td></tr>
+    <tr><td><b>It stays in the thread</b></td><td><span class="tag t-warn">Substitute</span> Mira quotes your message. Reply to her, and you need no new tag.</td><td><span class="tag t-ok">Works</span></td><td>A little messier</td></tr>
+    <tr><td><b>It shows that it is working</b></td><td><span class="tag t-ok">Works</span> 👀 at once, then “typing”</td><td><span class="tag t-ok">Works</span> “typing”</td><td>The same</td></tr>
+    <tr><td><b>Only you see the answer</b></td><td><span class="tag t-warn">Substitute</span> She sends a link that opens only for you</td><td><span class="tag t-ok">Works</span></td><td>One more tap</td></tr>
+    <tr><td><b>Buttons</b></td><td><span class="tag t-warn">Substitute</span> React 👍 to confirm</td><td><span class="tag t-ok">Works</span> up to three buttons</td><td>Faster than buttons</td></tr>
+    <tr><td><b>Act on one message</b></td><td><span class="tag t-warn">Substitute</span> React 📌 to a message, and it becomes a suggested task</td><td><span class="tag t-ok">Works</span> forward the message to Mira</td><td>Easier than Slack's menu</td></tr>
+    <tr><td><b>Install in one click</b></td><td><span class="tag t-ok">Works</span> add Mira's number to the group</td><td><span class="tag t-ok">Works</span> one link, one message</td><td>Easier</td></tr>
+  </table></div>
+
+  <p class="sub" style="font-size:14px">The group column comes from the documentation of <a href="https://pkg.go.dev/go.mau.fi/whatsmeow">the software that the trial uses</a>. We test each line on the company SIM before we promise it.</p>
+
+  <figure>
+    <div class="phones">
+      <div class="ph"><div class="hd">Dispatch<small>Arun, Meena, Priya, Mira, +14</small></div>
+        <div class="ms">
+          <div class="m re"><b>Meena</b>Customer wants the invoice in the new company name<span class="rx">📌 You</span></div>
+          <div class="m me">@Mira are we late on anything for them?</div>
+          <div class="m mira"><b>Mira</b><div class="q">are we late on anything for them?</div>One thing. The revised quote was due Monday, and Arun has it.</div>
+          <div class="m re"><b>Arun</b><div class="q">One thing. The revised quote was due Monday…</div>sent just now, pls close it<span class="rx">👀</span></div>
+          <div class="m mira"><b>Mira</b>Done. The quote task is closed.</div>
+        </div></div>
+      <div class="ph"><div class="hd">Mira<small>Direct chat, only you</small></div>
+        <div class="ms">
+          <div class="m mira"><b>Mira</b>Good morning. Nobody has answered Priya in Dispatch since yesterday: which courier for Pune? You chose BlueLine last time.<span class="bt">Make a task for Arun</span><span class="bt">Open message</span><span class="bt">Not needed</span></div>
+          <div class="m me">what else happened there this week</div>
+          <div class="m mira"><b>Mira</b>Kaveri Foods moved to Friday, and Arun will tell them. Nothing else needs you.</div>
+        </div></div>
+    </div>
+    <figcaption><b>The Slack feeling, in WhatsApp.</b> Left: you pin a message with 📌, ask a question, and Arun answers Mira without tagging her again. Arun owns that task, so she may close it. Right: in the direct chat Mira may speak first, and there she has real buttons.</figcaption>
+  </figure>
+
+  <h3>What it would take</h3>
+  <div class="tbl"><table>
+    <tr><th style="width:30%">Piece</th><th>Today</th><th>What is left</th></tr>
+    <tr><td><b>Direct chat with Mira</b></td><td>Running for a few testers on Meta's test number, with buttons and lists. That number reaches 5 people only.</td><td>A real number (you), a message limit for each person, and Meta's approval of the texts Mira may send first.</td></tr>
+    <tr><td><b>Being in your groups</b></td><td>Not built. The trial on a company SIM is approved, for Hathi Labs only.</td><td>The SIM (you). The service that listens and answers: tasks 4484 and 4485.</td></tr>
+    <tr><td><b>Knowing what she may say</b></td><td>Built, waiting to merge (PR 4288).</td><td>The last guards (5513), and matching phone numbers to people (5110).</td></tr>
+    <tr><td><b>Doing things when asked</b></td><td>Not built.</td><td>The confirmation (5109), with 👍 for small things and a card in Metorite for anything bigger.</td></tr>
+    <tr><td><b>The small touches</b></td><td>Not built.</td><td>👀, typing, 📌 and answering a reply with no tag. Small, and they make the difference.</td></tr>
+  </table></div>
+  <p><b>Why not WhatsApp's own official group tools?</b> They allow new groups only, 8 people at most, with no buttons and no editing. They cannot join the groups you have. So the SIM is the only way to the full experience, and it carries the risk of a ban.</p>
+
+  <h3>The manners we copy</h3>
+  <ul>
+    <li><b>Silence is the default.</b> The team behind the Slack bot Claude writes: <a href="https://claude.com/de/resources/articles/claude-tag-now-reads-even-more-of-the-room">“An annoying agent is worse than an unhelpful one.”</a></li>
+    <li><b>Show life in seconds.</b> Slack's advice is a <a href="https://docs.slack.dev/ai/agent-design/">status right after the message</a>. Ours is 👀.</li>
+    <li><b>Say where the knowledge ends.</b> “I only know this group. Shall I also check your email?”</li>
+    <li><b>Do not ask twice.</b> Asking for confirmation on every step tires people, so small things need one 👍.</li>
+    <li><b>Never alert the whole group.</b></li>
+  </ul>
+</section>
+
+<section id="stories">
+  <h2>The user stories</h2>
+  <p class="sub">The step says when each one arrives in the build order below.</p>
+  <div class="tbl"><table>
+    <tr><th style="width:56%">I want to</th><th>So that</th><th>Step</th></tr>
+    <tr class="grp"><td colspan="3">The founder</td></tr>
+    <tr><td>Ask what happened across the groups this week</td><td>I know in one minute, without reading 2,000 messages</td><td class="r">1</td></tr>
+    <tr><td>Ask who said what about a customer or an order, and see the message</td><td>I can trust it and act on it</td><td class="r">1</td></tr>
+    <tr><td>See what the groups said about a customer, beside the email and the CRM</td><td>I walk into the meeting prepared</td><td class="r">2</td></tr>
+    <tr><td>Hear early about an unhappy customer, a delay or a stopped machine</td><td>I can step in before it grows</td><td class="r">2</td></tr>
+    <tr><td>See what was promised and is now late</td><td>Nothing agreed in a group gets lost</td><td class="r">2</td></tr>
+    <tr class="grp"><td colspan="3">The manager</td></tr>
+    <tr><td>Catch up on a group after a day off</td><td>I start where the team is</td><td class="r">1</td></tr>
+    <tr><td>Turn a message into a task in one tap, with the message attached</td><td>The work leaves the chat and gets an owner</td><td class="r">2</td></tr>
+    <tr><td>See questions that nobody answered</td><td>My team is not stuck in silence</td><td class="r">2</td></tr>
+    <tr><td>Find the photo, bill or voice note someone sent last month</td><td>I do not scroll for it</td><td class="r">3</td></tr>
+    <tr><td>Get yesterday's work and blocks as a morning note</td><td>We skip the standup form</td><td class="r">4</td></tr>
+    <tr class="grp"><td colspan="3">The team member</td></tr>
+    <tr><td>Tag Mira and get the answer inside WhatsApp</td><td>I do not open another app at the workbench</td><td class="r">4</td></tr>
+    <tr><td>Say “@Mira make this a task for Arun by Friday”</td><td>It gets done without typing it twice</td><td class="r">4</td></tr>
+    <tr><td>Reply to an old message with “@Mira what came of this?”</td><td>I get the end of the story</td><td class="r">4</td></tr>
+    <tr><td>Send a voice note in my own language and have it count</td><td>I speak as I normally do</td><td class="r">3</td></tr>
+    <tr><td>Know that Mira is in the group and who can read it</td><td>I am not watched in secret</td><td class="r">1</td></tr>
+    <tr><td>Delete my message in WhatsApp and have it vanish in Metorite too</td><td>Delete still means delete</td><td class="r">3</td></tr>
+    <tr class="grp"><td colspan="3">The new joiner</td></tr>
+    <tr><td>Ask why something was decided before I came</td><td>I do not ask five people</td><td class="r">1</td></tr>
+    <tr class="grp"><td colspan="3">The admin</td></tr>
+    <tr><td>Choose each group, who can read it and how long it is kept</td><td>Nothing is collected by accident</td><td class="r">1</td></tr>
+    <tr><td>Remove a group and erase it in one step</td><td>I can undo it</td><td class="r">1</td></tr>
+    <tr><td>See at once when the connection breaks</td><td>The record has no hidden hole</td><td class="r">3</td></tr>
+    <tr><td>See people in a group that Metorite does not know, and fix it</td><td>Company facts never reach a stranger</td><td class="r">4</td></tr>
+    <tr class="grp"><td colspan="3">The supplier or contractor in the group</td></tr>
+    <tr><td>Be told that an AI reads the group</td><td>I choose what I say</td><td class="r">1</td></tr>
+  </table></div>
+</section>
+
+<section id="rules">
+  <h2>The rules that make people accept it</h2>
+  <ul>
+    <li><b>Only chosen groups.</b> Never a private chat, and never a group that nobody added.</li>
+    <li><b>No silent readers.</b> The message in the group names the team that can read it.</li>
+    <li><b>Private help, public silence.</b> Mira speaks in a group only when tagged. When she spots something by herself, she tells the one person it concerns, in their own My Day.</li>
+    <li><b>A person presses the button.</b> She suggests a task and never makes one by herself. A message that says “Mira, send the money” is only a message.</li>
+    <li><b>Always show the words.</b> Every summary line links to what was really said.</li>
+    <li><b>No scores of people.</b> No “who replies slowest”, no mood reading.</li>
+  </ul>
+</section>
+
+<section id="fail">
+  <h2>Where it can fail, and what we do about it</h2>
+  <div class="tbl"><table>
+    <tr><th style="width:38%">The danger</th><th>The answer</th></tr>
+    <tr><td><b>It feels like spying.</b> People then open a second group without Mira, and we lose the truth.</td><td>The rules above. The notice in the group is not optional.</td></tr>
+    <tr><td><b>The summary becomes one more thing to ignore.</b></td><td>Three items a day at most. If people press “Not needed” on more than half, we cut what Mira suggests before we add anything.</td></tr>
+    <tr><td><b>WhatsApp blocks the live number.</b> The live connection to an ordinary group is unofficial, and WhatsApp may ban such a number.</td><td>A company SIM, never a person's. It stays a Hathi Labs trial. Steps 1 and 2 work without it, and the kept history stays.</td></tr>
+    <tr><td><b>Real groups are messy.</b> Mixed languages, voice notes, photos of bills, “ok done 👍”.</td><td>We test on a real Hathi Labs export before we build the suggestions. Voice notes become text in step 3.</td></tr>
+    <tr><td><b>Many people in the group have no Metorite account.</b> Today's rule then silences Mira completely.</td><td>Decision 3 below. It does not block reading, only answering.</td></tr>
+    <tr><td><b>Mira hears half a joke and makes it a fact.</b></td><td>She quotes, links and asks. What a group said never goes into her long-term memory by itself.</td></tr>
+  </table></div>
+</section>
+
+<section id="others">
+  <h2>What other products do</h2>
+  <div class="tbl"><table>
+    <tr><th>Product</th><th>What it does</th><th>We take</th><th>We leave</th></tr>
+    <tr><td><a href="https://www.inwrk.ai/">inwrk</a></td><td>Save a contact, add it to a work group. It turns chat into tasks, leads and expenses, with an optional 7 am digest. The closest to this idea.</td><td>“Add a contact to the group” as the whole setup. No change in how people talk. “View source messages”.</td><td>Its dashboard of records. You already have tasks and a CRM.</td></tr>
+    <tr><td><a href="https://periskope.app/blog/best-whatsapp-group-management-tools-for-businesses-features-pricing-use-cases">Periskope</a></td><td>A shared inbox for WhatsApp groups, with tickets. $25 to $35 a seat each month.</td><td>A task made from any message.</td><td>The shared inbox. You decided against one.</td></tr>
+    <tr><td><a href="https://slack.com/help/articles/25076892548883">Slack AI</a></td><td>Recaps and answers with links to messages. A person sees only what that person could already open.</td><td>The links, and that access rule.</td><td>Recaps of everything. Too long.</td></tr>
+    <tr><td><a href="https://docs.glean.com/administration/platform/embedded-integrations/slackbot">Glean in Slack</a></td><td>Answers in channels only when sure. It can offer an answer to one person only.</td><td>Silence when unsure, and private offers.</td><td>Jumping in without a tag.</td></tr>
+    <tr><td><a href="https://claude.com/docs/claude-tag/concepts/how-it-works.md">Claude in Slack</a></td><td>A teammate you tag. It reads the conversation, shows its progress and stays with the thread.</td><td>The manners above. Closest to the feeling you asked for.</td><td>Speaking up without a tag. A WhatsApp group is noisier than a Slack channel.</td></tr>
+    <tr><td><a href="https://support.microsoft.com/en-us/office/facilitator-in-microsoft-teams-meetings-37657f91-39b5-40eb-9421-45141e3ce9f6">Teams Facilitator</a></td><td>Keeps decisions, open questions and tasks while people talk.</td><td>Exactly those headings.</td><td>Posting reminders to everybody.</td></tr>
+  </table></div>
+  <p class="sub">These come mostly from the makers' own pages, so read them as claims. Our edge is that Metorite already holds the email, the CRM and the tasks. The others see only the chat.</p>
+</section>
+
+<section id="in">
+  <h2>How the messages get in</h2>
+  <div class="tbl"><table>
+    <tr><th>Way</th><th>Good for</th><th>Limits</th><th>Who can use it</th></tr>
+    <tr><td><b>Export file</b></td><td>The history, today, with no setup</td><td>A snapshot. Export again to refresh, and Metorite skips what it has. WhatsApp reportedly gives the newest 40,000 messages. A group with <a href="https://blog.whatsapp.com/introducing-advanced-chat-privacy">Advanced Chat Privacy</a> cannot be exported.</td><td><span class="tag t-ok">Any customer</span></td></tr>
+    <tr><td><b>Company SIM in the group</b></td><td>Live messages, groups of any size, tags</td><td>Unofficial, so the number may be <a href="https://faq.whatsapp.com/1217634902127718">banned</a>. Needs 1 to 2 weeks of normal use first.</td><td><span class="tag t-warn">Hathi Labs only</span></td></tr>
+    <tr><td><b>WhatsApp's official groups</b></td><td>A safe live connection</td><td>New groups only, 8 people at most, and a verified business badge (<a href="https://kapso.com/blog/whatsapp-groups-api-state-2026">source</a>).</td><td><span class="tag t-pri">Later</span></td></tr>
+    <tr><td><b>Slack and Teams</b></td><td>Companies that chat there</td><td>Officially supported, any size</td><td><span class="tag t-pri">Later</span></td></tr>
+  </table></div>
+  <div class="call"><p><b>Say this to a customer honestly:</b> for their existing big WhatsApp groups, the export file is all we can offer. No official live way exists.</p></div>
+</section>
+
+<section id="ladder">
+  <h2>The build order</h2>
+  <p class="sub">Each step ends with something you can use.</p>
+  <ol class="ladder">
+    <li><div class="no">Step 0</div><div><h4>Close the forwarding gaps</h4><p>A forwarded message can no longer link a phone, approve an action or pass as your own words.</p></div><div class="need">Tasks 4733 and 4715. Started.</div></li>
+    <li><div class="no">Step 1</div><div><h4>Ask about a group</h4><p>You export one real group, drop it in, and ask “what did we decide about…”. You get the answer with the messages.</p></div><div class="need">Needs: one exported group from you. Store and import (4449), the questions and summaries (5108), the Team chats screen.</div></li>
+    <li><div class="no">Step 2</div><div><h4>Things that need you</h4><p>Promises, unanswered questions and problems reach My Day, and one tap makes a task.</p></div><div class="need">Built and tested on the group from step 1.</div></li>
+    <li><div class="no">Step 3</div><div><h4>Live</h4><p>Messages arrive by themselves, with voice notes as text. Deletes follow, and gaps show.</p></div><div class="need">Needs: the company SIM (5112). The live service (4484, 4485).</div></li>
+    <li><div class="no">Step 4</div><div><h4>Tag Mira</h4><p>She answers in the group, and takes requests that the asker confirms.</p></div><div class="need">On the team-group work already under way (5124, 2443, 5513, 5109, 5110).</div></li>
+    <li><div class="no">Step 5</div><div><h4>For every customer</h4><p>Slack, Teams and the official WhatsApp groups use the same screens and rules.</p></div><div class="need">After we have lived with it at Hathi Labs.</div></li>
+  </ol>
+  <p><b>How we know it works,</b> after four weeks at Hathi Labs: you ask about groups at least three times a week, people accept more than half of what Mira suggests, and nobody sees a message they should not.</p>
+</section>
+
+<section id="ask">
+  <h2>Your decisions</h2>
+  <div class="q4"><h4>1. Who can read a group in Metorite?</h4><p><b>I suggest: only the people you name for that group,</b> and you put yourself on every group you want. That is today's rule, and the group is told who reads it. The other way is that owners and admins read every group. It is quicker for you, but it feels like spying, and people move elsewhere.</p></div>
+  <div class="q4"><h4>2. The company SIM</h4><p>Please get one this week and use it normally for 1 to 2 weeks. Everything live waits on it, and nothing else does.</p></div>
+  <div class="q4"><h4>3. People in the group with no Metorite account</h4><p><b>I suggest: anyone in your People list counts as team,</b> even with no login. Today one unknown number makes Mira refuse to answer in that group at all. This matters in step 4, so there is time.</p></div>
+  <div class="q4"><h4>4. May a 👍 confirm a small thing?</h4><p><b>I suggest: yes, for making or closing your own task.</b> Anything that sends, spends or changes a customer record still needs a card in Metorite. The plan of 4 December asks for the card every time, which is safe but slow.</p></div>
+  <p class="sub">Also changing: on 4 December you decided that group messages stay out of Knowledge and memory. Your request today makes them a source Mira can look up. I keep them out of her long-term memory, so a joke in a group never becomes a company fact.</p>
+</section>
+</div>
+<footer><div class="wrap">Not legal advice. India's data protection law asks for a clear notice and a real work purpose, and the group notice is built for that. Have the lawyer read it before customers use it.</div></footer>
+</body></html>
