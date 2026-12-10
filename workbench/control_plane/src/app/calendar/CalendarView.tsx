@@ -68,6 +68,9 @@ import { TimeGrid } from "./components/TimeGrid";
 import { MonthGrid } from "@/components/calendar/MonthGrid";
 import { monthEventsForDay, openMonthEvent } from "./lib/gridAdapter";
 import { UnscheduledRail } from "./components/UnscheduledRail";
+import { SidePanel, type SideTab } from "./components/SidePanel";
+import { CalendarsTab, TASKS_KEY } from "./components/CalendarsTab";
+import { useHiddenCalendars } from "./lib/hiddenCalendars";
 import { CalendarDeepLink } from "./components/CalendarDeepLink";
 import { scrollTopFor, type CalendarLink, type ClockTime } from "./lib/calendarLink";
 import { ReminderFormModal, type ReminderFormValue } from "./components/ReminderFormModal";
@@ -148,12 +151,20 @@ export function CalendarView() {
   const remZone = gridZone(browserTimeZone());
   // Google and Outlook events (CE-5a). Flag off: no read, an empty list.
   const [externalId, setExternalId] = useState<string | null>(null);
-  const { views: externals, note: externalNote, declined, refresh: readExternals, served: invitesServed } = useExternalEntries(
+  // The calendars that this device hides (CAL-UX-4). No API: the sync goes on.
+  const { hidden: hiddenCalendars, toggle: toggleCalendar } = useHiddenCalendars();
+  const { views: externals, note: externalNote, showDeclined, setShowDeclined, refresh: readExternals, served: invitesServed } = useExternalEntries(
     mode === "month"
       ? visibleWindow(startOfMonthGrid(anchor), addDays(startOfMonthGrid(anchor), 42))
       : mode === "week"
         ? visibleWindow(startOfWeek(anchor), addDays(startOfWeek(anchor), 7))
         : visibleWindow(anchor, addDays(anchor, 1)),
+    hiddenCalendars,
+  );
+  // "My tasks" unticked: the blocks of tasks leave the grid, and the list keeps them.
+  const gridItems = useMemo(
+    () => (hiddenCalendars.has(TASKS_KEY) ? items.filter((i) => !i.scheduledStart) : items),
+    [items, hiddenCalendars],
   );
   const externalOpen = externalId ? externals.find((x) => x.id === externalId) : undefined;
   const [remForm, setRemForm] = useState<{ mode: "new"; title?: string } | { mode: "move"; id: string } | null>(null);
@@ -845,14 +856,6 @@ export function CalendarView() {
       )}
 
       <NewInvites zone={remZone} served={invitesServed} onChanged={readExternals} />
-      {declined && (
-        <div className="flex justify-end border-b border-border px-4 py-1">
-          <Button variant="ghost" size="sm" onClick={declined.toggle}>
-            {declined.label}
-          </Button>
-        </div>
-      )}
-
       {externalNote && (
         <div role="status" className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">
           {externalNote}
@@ -885,7 +888,7 @@ export function CalendarView() {
             <MonthGrid
               anchor={anchor}
               eventsForDay={(day) =>
-                monthEventsForDay(day, items, remShown ? remList.rows : [], remZone, externals)
+                monthEventsForDay(day, gridItems, remShown ? remList.rows : [], remZone, externals)
               }
               onPickDay={(d) => {
                 pickAnchor(d);
@@ -902,7 +905,7 @@ export function CalendarView() {
           ) : (
             <TimeGrid
               days={days}
-              items={items}
+              items={gridItems}
               now={now}
               dayStart={0}
               dayEnd={24}
@@ -943,49 +946,57 @@ export function CalendarView() {
           )}
         </div>
 
-        {/* Unscheduled rail — click a task to timebox it into the focused day.
-            Hidden in month mode. */}
-        {(mode !== "month" || remShown) && (
-          <div className="hidden min-h-0 shrink-0 flex-col md:flex">
-            {/* Reminders panel — in every mode, so month mode keeps it. On a
-                phone the title bar's Reminders button opens it as a sheet. */}
-            {remShown && (
+        {/* The side panel (CAL-UX-4): To schedule, Reminders and Calendars in
+            one column that folds. Month has no To schedule tab. On a phone the
+            bottom bar opens the sheets instead. */}
+        <SidePanel
+          tabs={[...(mode !== "month" ? ["schedule" as SideTab] : []), ...(remShown ? ["reminders" as SideTab] : []), "calendars" as SideTab]}
+          openTab={markReminder && remShown ? "reminders" : null}
+        >
+          {{
+            schedule: (
+              <UnscheduledRail
+                embedded
+                tasks={unscheduled}
+                capacityMins={leverageStats.totalMins}
+                capacityTarget={capacityTarget}
+                leveragedMins={leverageStats.leveragedMins}
+                oneThingId={oneThingId}
+                onToggleOneThing={handleToggleOneThing}
+                dueSoon={dueSoon}
+                urgentWindowHours={settings.urgentWindowHours}
+                doneStats={doneStats}
+                onPlan={() => setPlanMode("plan")}
+                onOpen={openFocus}
+                onTimebox={(t) => schedule(t, mode === "week" ? startOfWeek(anchor) : anchor)}
+                onReschedulePopup={openSchedule}
+                onDelete={(id) => requestDelete([id])}
+              />
+            ),
+            reminders: (
               <RemindersPanel
+                embedded
                 rows={remList.rows}
                 total={remList.total}
                 zone={remZone}
-                fill={mode === "month"}
                 marked={markReminder}
                 onNew={() => setRemForm({ mode: "new" })}
                 onOpen={openReminder}
                 onMove={(id) => setRemForm({ mode: "move", id })}
                 onResolve={(id, action) => void resolveReminderAs(id, action)}
               />
-            )}
-            {mode !== "month" && (
-              <div className="flex min-h-0 flex-1">
-                <UnscheduledRail
-                  tasks={unscheduled}
-                  capacityMins={leverageStats.totalMins}
-                  capacityTarget={capacityTarget}
-                  leveragedMins={leverageStats.leveragedMins}
-                  oneThingId={oneThingId}
-                  onToggleOneThing={handleToggleOneThing}
-                  dueSoon={dueSoon}
-                  urgentWindowHours={settings.urgentWindowHours}
-                  doneStats={doneStats}
-                  onPlan={() => setPlanMode("plan")}
-                  onOpen={openFocus}
-                  onTimebox={(t) =>
-                    schedule(t, mode === "week" ? startOfWeek(anchor) : anchor)
-                  }
-                  onReschedulePopup={openSchedule}
-                  onDelete={(id) => requestDelete([id])}
-                />
-              </div>
-            )}
-          </div>
-        )}
+            ),
+            calendars: (
+              <CalendarsTab
+                hidden={hiddenCalendars}
+                onToggle={toggleCalendar}
+                showDeclined={showDeclined}
+                onShowDeclined={setShowDeclined}
+                onOpenSettings={() => setSettingsOpen(true)}
+              />
+            ),
+          }}
+        </SidePanel>
       </div>
 
       {remShown && remForm?.mode === "new" && (

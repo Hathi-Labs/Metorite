@@ -16,6 +16,7 @@ import { calendarEventsOn } from "@/lib/shell/calendarEventsFlag";
 import { declinedWords, externalReadNote, externalViews, shownViews, type ExternalView } from "./externalEntries";
 
 const NONE: ExternalView[] = [];
+const NO_HIDDEN: ReadonlySet<string> = new Set();
 
 /** The visible days as ISO instants: the first midnight to the last one. */
 export function visibleWindow(first: Date, afterLast: Date): { start: string; end: string } {
@@ -27,10 +28,16 @@ export function visibleWindow(first: Date, afterLast: Date): { start: string; en
  * The drawable events, the line to show when the last read failed, and the
  * "Show declined" toggle (CE-18). `declined` is null when nothing is declined.
  */
-export function useExternalEntries(window: { start: string; end: string }): {
+export function useExternalEntries(
+  window: { start: string; end: string },
+  hidden: ReadonlySet<string> = NO_HIDDEN,
+): {
   views: ExternalView[];
   note: string | null;
   declined: { label: string; toggle: () => void } | null;
+  /** "Show declined meetings" of the Calendars tab: always there, even when none is declined. */
+  showDeclined: boolean;
+  setShowDeclined: (on: boolean) => void;
   refresh: () => void;
   /** The server sends events (`CALENDAR_EVENTS` is on there). */
   served: boolean;
@@ -52,12 +59,14 @@ export function useExternalEntries(window: { start: string; end: string }): {
   const served = useRef(false);
   if (!on) served.current = false;
   else if (res.data) served.current = Array.isArray(entries);
-  const views = useMemo(() => shownViews(all, showDeclined), [all, showDeclined]);
+  const views = useMemo(() => shownViews(all, showDeclined, hidden), [all, showDeclined, hidden]);
   const label = declinedWords(all, showDeclined);
   return {
     views,
     note: on ? externalReadNote(res.error) : null,
     declined: label ? { label, toggle: () => setShowDeclined((v) => !v) } : null,
+    showDeclined,
+    setShowDeclined,
     refresh: res.refresh,
     served: served.current,
   };

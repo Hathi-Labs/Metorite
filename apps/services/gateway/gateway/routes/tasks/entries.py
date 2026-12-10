@@ -206,6 +206,10 @@ class EntryModel(BaseModel):
     answer: Literal["here", "provider", "mail"] | None = None
     #: CE-19b. With ``answer`` = ``mail``, the address that my reply goes to.
     reply_to: str | None = None
+    #: CAL-UX-4. Which synced calendar the entry came from, as
+    #: ``<connection>:<calendar>``. It lets the page hide one calendar on this
+    #: device. NULL for an entry of Metorite. The sync columns stay off the wire.
+    calendar: str | None = None
 
 
 def _answer_place(data: dict[str, Any]) -> str | None:
@@ -244,8 +248,12 @@ def _out(row: Any, me: str) -> dict[str, Any]:
     data = {
         name: _wire(getattr(row, name, None))
         for name in EntryModel.model_fields
-        if name not in ("is_mine", "all_day")
+        if name not in ("is_mine", "all_day", "calendar")
     }
+    connection = getattr(row, "connection_id", None)
+    data["calendar"] = (
+        f"{connection}:{getattr(row, 'external_calendar_id', None) or ''}" if connection else None
+    )
     data["is_mine"] = row.owner_email == me
     data["all_day"] = row.start_date is not None
     return EntryModel(**data).model_dump()

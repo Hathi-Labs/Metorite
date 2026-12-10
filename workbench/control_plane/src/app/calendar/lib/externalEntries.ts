@@ -58,6 +58,8 @@ export interface ExternalView {
   location: string | null;
   conferenceUrl: string | null;
   externalUrl: string | null;
+  /** Which synced calendar it came from, `<connection>:<calendar>`. The side panel hides by it (CAL-UX-4). */
+  calendar?: string | null;
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
@@ -116,6 +118,7 @@ export function readExternal(value: unknown): ExternalView | null {
     location: cleanText(v.location),
     conferenceUrl: str(v.conference_url),
     externalUrl: str(v.external_url),
+    calendar: str(v.calendar),
   };
   if (v.all_day === true) {
     const startDate = str(v.start_date);
@@ -150,9 +153,17 @@ function compareViews(a: ExternalView, b: ExternalView): number {
 }
 
 /** The entries to draw: a declined one only when `showDeclined` is on. */
-export function shownViews(views: ExternalView[], showDeclined: boolean): ExternalView[] {
-  return showDeclined || !views.some((v) => v.declined) ? views : views.filter((v) => !v.declined);
+export function shownViews(
+  views: ExternalView[],
+  showDeclined: boolean,
+  hidden: ReadonlySet<string> = NO_HIDDEN,
+): ExternalView[] {
+  const noDeclined = showDeclined || !views.some((v) => v.declined);
+  const noHidden = hidden.size === 0 || !views.some((v) => v.calendar && hidden.has(v.calendar));
+  if (noDeclined && noHidden) return views;
+  return views.filter((v) => (showDeclined || !v.declined) && !(v.calendar && hidden.has(v.calendar)));
 }
+const NO_HIDDEN: ReadonlySet<string> = new Set();
 
 /** The words of the toggle, or null when nothing is declined. */
 export function declinedWords(views: readonly ExternalView[], showDeclined: boolean): string | null {
