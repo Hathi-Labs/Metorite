@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFormsStub } from "./__fixtures__/formsStub";
 import { blankModel } from "./editorState";
 import { getFormsApi } from "./formsApi";
-import { FRAME_WIDTHS, frameScale, PREVIEW_DELAY_MS, previewInput, startPreview } from "./livePreview";
+import { frameScale, PREVIEW_DELAY_MS, previewInput, startPreview } from "./livePreview";
 
 const model = () => ({ ...blankModel({ owners: [] }), name: "Contact us", design: { headline: "Get a quote" } });
 
@@ -59,9 +59,13 @@ describe("the load of the page", () => {
 
 describe("the frame", () => {
   it("shrinks a wide page and never grows a narrow one", () => {
-    expect(frameScale(360, FRAME_WIDTHS.desktop)).toBe(0.5);
-    expect(frameScale(800, FRAME_WIDTHS.phone)).toBe(1);
-    expect(frameScale(0, FRAME_WIDTHS.desktop)).toBe(1);
+    expect(frameScale(360, "desktop")).toBe(0.5);
+    expect(frameScale(900, "desktop")).toBe(1);
+    expect(frameScale(0, "desktop")).toBe(1);
+  });
+  it("shows a phone smaller than life, and smaller still in a narrow room", () => {
+    expect(frameScale(800, "phone")).toBe(0.78);
+    expect(frameScale(180, "phone")).toBe(0.5);
   });
 });
 

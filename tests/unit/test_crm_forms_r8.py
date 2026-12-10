@@ -914,7 +914,7 @@ class TestTheEmbed:
         assert out["hosted_url"] == url
         assert out["script_snippet"] == (
             f'<script src="{_BASE}/f/embed.js" data-form="{token}" async></script>')
-        assert f'src="{url}"' in out["iframe_snippet"] and 'height="' in out["iframe_snippet"]
+        assert f'src="{url}?embed=1"' in out["iframe_snippet"] and 'height="' in out["iframe_snippet"]
         assert out["links"] == [{"tag": None, "url": url},
                                 {"tag": "website", "url": f"{url}?tag=website"},
                                 {"tag": "stall", "url": f"{url}?tag=stall"}]

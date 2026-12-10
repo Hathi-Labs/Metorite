@@ -190,25 +190,32 @@ SANS = "system-ui,-apple-system,'Segoe UI',sans-serif"
 #: ``bg`` the page, ``fg`` the text, ``mut`` the small text, ``fbg`` a field,
 #: ``fbd`` and ``fbw`` its border, ``fp`` its padding, ``fr`` and ``tr`` the
 #: corners of a field and of a text area, ``lw`` the label, ``err`` an error,
-#: ``ring`` the focus, ``h*`` the headline, ``b*`` the button.
+#: ``ring`` the focus, ``h*`` the headline, ``b*`` the button. ``pg``, ``cr``,
+#: ``cs`` and ``cb`` are the hosted page: the ground behind the card, and the
+#: corners, the shadow and the border of the card. An embed has no card.
 _CLEAN: dict[str, str] = {
     "bg": "#ffffff", "fg": "#1f2328", "mut": "#57606a", "err": "#cf222e", "ring": "#0969da",
-    "fbg": "#ffffff", "fbd": "#8c959f", "fbw": "1px", "fp": "8px 10px", "lw": "600",
-    "hf": "inherit", "hs": "20px", "hw": "700", "hl": "1.5", "ht": "normal",
-    "bp": "8px 20px", "bw": "auto",
+    "fbg": "#ffffff", "fbd": "#8c959f", "fbw": "1px", "fp": "10px 14px", "lw": "600",
+    "hf": "inherit", "hs": "28px", "hw": "700", "hl": "1.2", "ht": "-.015em",
+    "bp": "8px 28px", "bw": "auto",
+    "pg": "#f1f3f5", "cr": "16px", "cb": "0",
+    "cs": "0 1px 2px rgba(16,24,40,.06),0 16px 40px -16px rgba(16,24,40,.22)",
 }
 
 _LOOK_VARS: dict[str, dict[str, str]] = {
     "clean": {},
-    "soft": {"mut": "#4b535c", "err": "#a40e26", "fbd": "#6e7781", "fp": "8px 16px",
-             "hs": "22px", "bw": "100%"},
-    "bold": {"fg": "#111111", "fbd": "#111111", "fbw": "3px", "hs": "clamp(28px,8vw,40px)",
-             "hw": "800", "hl": "1.05", "ht": "-.02em", "bp": "10px 24px"},
+    "soft": {"mut": "#4b535c", "err": "#a40e26", "fbd": "#6e7781", "fp": "10px 18px",
+             "bw": "100%", "cr": "28px", "cs": "none"},
+    "bold": {"fg": "#111111", "fbd": "#111111", "fbw": "3px", "hs": "clamp(32px,9vw,52px)",
+             "hw": "800", "hl": "1", "ht": "-.03em", "bp": "10px 28px",
+             "cr": "0", "cb": "3px solid #111111", "cs": "12px 12px 0 #111111"},
     "quiet": {"mut": "#4b535c", "fbg": "transparent", "fbd": "#6e7781", "fbw": "0 0 2px",
               "fp": "8px 2px", "lw": "400", "hf": "Georgia,'Times New Roman',serif",
-              "hs": "26px", "hw": "400", "hl": "1.25", "bp": "8px 2px"},
+              "hs": "32px", "hw": "400", "hl": "1.2", "ht": "normal", "bp": "8px 2px",
+              "cr": "0", "cs": "none"},
     "night": {"bg": "#10161d", "fg": "#f0f3f6", "mut": "#a9b4c0", "err": "#ffa198",
-              "ring": "#79c0ff", "fbg": "#222c37", "fbd": "#7d8996"},
+              "ring": "#79c0ff", "fbg": "#1b242e", "fbd": "#7d8996",
+              "pg": "#070b0f", "cb": "1px solid #26313c", "cs": "none"},
 }
 
 #: The corners that a look has when the member picks none.
@@ -216,7 +223,7 @@ _LOOK_CORNERS: dict[str, str] = {
     "clean": "soft", "soft": "round", "bold": "square", "quiet": "square", "night": "soft"}
 #: The corners: of a field, of a text area, of a button.
 _CORNERS: dict[str, tuple[str, str, str]] = {
-    "square": ("0", "0", "0"), "soft": ("7px", "7px", "7px"), "round": ("22px", "18px", "999px")}
+    "square": ("0", "0", "0"), "soft": ("10px", "10px", "10px"), "round": ("24px", "20px", "999px")}
 
 #: The rules of each look that a variable cannot say.
 _LOOK_CSS: dict[str, str] = {
@@ -229,7 +236,7 @@ _LOOK_CSS: dict[str, str] = {
 #: Two columns, from 520 px. ``:not([hidden])`` keeps the form hidden after a
 #: post: ``display:grid`` alone beats the rule of the browser for ``hidden``.
 _TWO_COLUMNS = (
-    "main{max-width:640px}"
+    "main,.h main{max-width:720px}"
     "@media (min-width:520px){form:not([hidden]){display:grid;column-gap:16px;"
     "grid-template-columns:repeat(2,minmax(0,1fr))}"
     ".w,.notice,#send{grid-column:1/-1}#send{justify-self:start}}"
@@ -251,6 +258,12 @@ def page_vars(design: Mapping[str, Any], *, opaque: bool = False) -> dict[str, s
     ground = "#ffffff" if see_through else out["bg"]
     if see_through:
         out["bg"] = ground if opaque else "transparent"
+        # A see-through form has no card: it sits on the page that shows it.
+        out.update(pg=out["bg"], cs="none", cb="0")
+    elif look == "soft":
+        out["pg"] = tint(main, 0.26)
+    elif look == "bold":
+        out["pg"] = main
 
     corners = design.get("corners") if design.get("corners") in CORNERS else _LOOK_CORNERS[look]
     out["fr"], out["tr"], out["br"] = _CORNERS[corners]

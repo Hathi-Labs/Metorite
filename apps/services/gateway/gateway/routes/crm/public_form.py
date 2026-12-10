@@ -874,12 +874,16 @@ class FormSurface:
         # WF-1a: the words and the look. A visitor reads the headline, and the
         # name of the form only when it has none.
         design = form_design.design_of(getattr(form, "design", None))
+        # Both embed codes send ``embed=1``. It changes the look only.
+        embedded = req.query.get("embed") == "1"
         if form.status == "closed" or _past(form):
-            return _page(form_page.render_message(form.name, form_page.CLOSED_TEXT, nonce, design),
+            return _page(form_page.render_message(form.name, form_page.CLOSED_TEXT, nonce, design,
+                                                  embedded=embedded),
                          form_page.page_csp(nonce, origins, script=False))
         contact = _contact(form)
         if form.status == "paused" or contact is None:
-            return _page(form_page.render_message(form.name, form_page.PAUSED_TEXT, nonce, design),
+            return _page(form_page.render_message(form.name, form_page.PAUSED_TEXT, nonce, design,
+                                                  embedded=embedded),
                          form_page.page_csp(nonce, origins, script=False))
         fields = list(_json(form.fields) or [])
         wording = await _wording(db, org, contact)
@@ -913,6 +917,7 @@ class FormSurface:
                                                design)
         return _page(form_page.render_form(form.name, fields, nonce, config,
                                            notice=wording.notice, box=box, design=design,
+                                           embedded=embedded,
                                            logo=logo),
                      form_page.page_csp(nonce, origins, script=True, image=logo is not None))
 

@@ -165,27 +165,27 @@ def test_a_form_answer_carries_the_design_and_a_patch_keeps_it() -> None:
 # ── 3. The page ─────────────────────────────────────────────────────────────
 
 
-#: The style of the page before WF-1a. Three rules changed, and the notes of
-#: the spec name them: the corner is 7px, a long word wraps, and a tick box
-#: row is 44px high.
-_OLD = {
+#: The plain page: a form with no design. A change here changes each public
+#: form that has no look, so it is a decision and not a side effect.
+_PLAIN = {
     "body": "margin:0;padding:16px;font:16px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;"
             "color:#1f2328;background:#fff",
     "main": "max-width:560px;margin:0 auto;overflow-wrap:anywhere",
-    "h1": "font-size:20px;margin:0 0 16px;font-weight:700;line-height:1.5;font-family:inherit;"
-          "letter-spacing:normal",
-    "label": "display:block;font-weight:600;margin:0 0 4px",
-    ".req": "font-weight:400;color:#57606a",
-    "textarea": "min-height:120px;resize:vertical;border-radius:7px",
-    "button": "min-height:44px;width:auto;padding:8px 20px;font:inherit;font-weight:600;border:0;"
-              "border-radius:7px;background:#1f2328;color:#fff;cursor:pointer",
+    "h1": "font-size:28px;margin:0 0 24px;font-weight:700;line-height:1.2;font-family:inherit;"
+          "letter-spacing:-.015em",
+    "label": "display:block;font-weight:600;margin:0 0 6px",
+    ".req": "font-weight:400;font-size:14px;color:#57606a",
+    "textarea": "min-height:120px;resize:vertical;border-radius:10px",
+    "button": "min-height:50px;width:auto;padding:8px 28px;font:inherit;font-weight:600;border:0;"
+              "border-radius:10px;background:#1f2328;color:#fff;cursor:pointer",
     ":focus-visible": "outline:3px solid #0969da;outline-offset:2px",
     "[aria-invalid=true]": "border-color:#cf222e",
-    ".err": "display:block;min-height:1em;color:#cf222e;font-size:14px",
-    ".notice": "font-size:14px;color:#57606a;margin:0 0 16px",
+    ".err": "display:block;min-height:26px;padding:4px 0 2px;color:#cf222e;font-size:14px;"
+            "line-height:20px",
+    ".notice": "font-size:13px;color:#57606a;margin:4px 0 20px",
     "input[type=text],input[type=email],input[type=tel],input[type=number],input[type=date],"
-    "select,textarea": "width:100%;min-height:44px;padding:8px 10px;font:inherit;"
-                       "border:solid #8c959f;border-width:1px;border-radius:7px;background:#fff;"
+    "select,textarea": "width:100%;min-height:48px;padding:10px 14px;font:inherit;"
+                       "border:solid #8c959f;border-width:1px;border-radius:10px;background:#fff;"
                        "color:inherit",
 }
 
@@ -196,7 +196,7 @@ def test_a_form_with_no_design_is_the_plain_page() -> None:
     values = _vars(css)
     flat = re.sub(r"var\(--(\w+)\)", lambda m: values[m.group(1)], css).replace("#ffffff", "#fff")
     rules = dict(re.findall(r"([^{}]+)\{([^{}]*)\}", flat))
-    for selector, want in _OLD.items():
+    for selector, want in _PLAIN.items():
         assert set(rules[selector].split(";")) == set(want.split(";")), selector
     assert "accent-color" not in css and "grid" not in css and "a{color" not in css
     assert page.split("<body>", 1)[1] == (
@@ -550,3 +550,25 @@ def test_a_body_that_is_no_form_is_refused_and_never_500(member, content, status
 def test_a_dark_org_gets_404_for_a_preview(member, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "crm_forms_orgs", "", raising=False)
     assert member.post("/crm/forms/preview", content=b"nope").status_code == 404
+
+
+def test_an_embed_has_no_card_and_a_hosted_page_has_one() -> None:
+    """A card inside the page of a customer looks like a box in a box."""
+    hosted = form_page.render_form("Form", [], "n", {"t": {}}).decode()
+    framed = form_page.render_form("Form", [], "n", {"t": {}}, embedded=True).decode()
+    assert '<body class="h">' in hosted
+    assert "<body>" in framed and 'class="h"' not in framed
+    closed = form_page.render_message("Form", form_page.CLOSED_TEXT, "n", embedded=True).decode()
+    assert "<body>" in closed
+
+
+@pytest.mark.parametrize("look", form_design.LOOKS)
+def test_a_see_through_page_has_no_ground_of_its_own(look: str) -> None:
+    """The ground behind the card is the page that shows the form. Night has
+    light words, so it keeps its dark ground."""
+    values = form_design.page_vars({"look": look, "background": "clear"})
+    if look == "night":
+        assert values["pg"] == "#070b0f"
+    else:
+        assert values["pg"] == values["bg"] == "transparent"
+        assert values["cs"] == "none" and values["cb"] == "0"

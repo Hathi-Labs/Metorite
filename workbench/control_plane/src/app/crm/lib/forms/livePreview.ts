@@ -18,9 +18,13 @@ export function previewInput(m: FormModel): FormPreviewIn {
   return { name, fields, show_marketing_box, privacy_contact, design };
 }
 
-/** Shrink a page of `width` into `room`. It never grows, and an unmeasured room changes nothing. */
-export function frameScale(room: number, width: number): number {
-  return room > 0 && room < width ? room / width : 1;
+/** A phone shows smaller than life, so that more of a long form fits in the frame. */
+const MOST: Record<FrameKind, number> = { desktop: 1, phone: 0.78 };
+
+/** Shrink a page of `kind` into `room`. It never grows, and an unmeasured room changes nothing more. */
+export function frameScale(room: number, kind: FrameKind): number {
+  const width = FRAME_WIDTHS[kind];
+  return Math.min(MOST[kind], room > 0 && room < width ? room / width : 1);
 }
 
 /**

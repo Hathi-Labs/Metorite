@@ -50,7 +50,7 @@ from gateway.routes.crm.forms import TAG_RE, _form_id, _load, _refused
 from starlette.responses import Response
 
 #: The height of the plain iframe code. No script sizes it.
-IFRAME_HEIGHT = 640
+IFRAME_HEIGHT = 720
 
 #: The headers of a QR image.
 QR_HEADERS: dict[str, str] = {
@@ -98,8 +98,9 @@ def script_snippet(base: str, token: str) -> str:
 
 
 def iframe_snippet(url: str, name: str) -> str:
-    """The plain iframe code, with a fixed height."""
-    return (f'<iframe src="{form_page.esc(url)}" title="{form_page.esc(name)}" '
+    """The plain iframe code, with a fixed height. ``embed=1`` gives the page
+    with no card, so it fits the website."""
+    return (f'<iframe src="{form_page.esc(url + "?embed=1")}" title="{form_page.esc(name)}" '
             f'width="100%" height="{IFRAME_HEIGHT}" style="border:0" loading="lazy"></iframe>')
 
 

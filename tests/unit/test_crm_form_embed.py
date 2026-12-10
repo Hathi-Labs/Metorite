@@ -332,7 +332,7 @@ def test_the_embed_answer() -> None:
     assert out["script_snippet"] == (
         f'<script src="https://forms.shop.test/f/embed.js" data-form="{_TOKEN}" async></script>')
     assert out["iframe_snippet"] == (
-        f'<iframe src="{url}" title="Contact &quot;us&quot; &lt;b&gt;" width="100%" '
+        f'<iframe src="{url}?embed=1" title="Contact &quot;us&quot; &lt;b&gt;" width="100%" '
         f'height="{form_embed.IFRAME_HEIGHT}" style="border:0" loading="lazy"></iframe>')
     assert out["links"] == [{"tag": None, "url": url}, {"tag": "website", "url": f"{url}?tag=website"},
                             {"tag": "stall", "url": f"{url}?tag=stall"}]

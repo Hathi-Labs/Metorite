@@ -123,7 +123,7 @@ export function PageFrame({ html, kind }: { html: string; kind: FrameKind }) {
     return () => watch.disconnect();
   }, []);
   const width = FRAME_WIDTHS[kind];
-  const scale = frameScale(room, width);
+  const scale = frameScale(room, kind);
   return (
     <div ref={box} className="overflow-hidden rounded-b-xl bg-secondary/40" style={{ height: FRAME_HEIGHT }} data-forms-page={kind}>
       <iframe
@@ -132,7 +132,7 @@ export function PageFrame({ html, kind }: { html: string; kind: FrameKind }) {
         sandbox=""
         referrerPolicy="no-referrer"
         className="mx-auto block border-0 bg-white"
-        style={{ width, height: FRAME_HEIGHT / scale, colorScheme: "light", ...(scale < 1 ? { transform: `scale(${scale})`, transformOrigin: "top left" } : {}) }}
+        style={{ width, height: FRAME_HEIGHT / scale, colorScheme: "light", ...(scale < 1 ? { transform: `scale(${scale})`, transformOrigin: kind === "phone" ? "top center" : "top left" } : {}) }}
       />
     </div>
   );

@@ -91,7 +91,7 @@ TEXTS: dict[str, str] = {
     "send": "Send",
     "sending": "Sending",
     "thanks": "Thank you. We got your answer.",
-    "invalid": "Check the fields marked below.",
+    "invalid": "Check the marked fields.",
     "error": "We could not send this. Try again.",
     "network": "No connection. We keep your answers. Try again.",
     "full": "This form is full today. Please try again tomorrow.",
@@ -125,15 +125,15 @@ _STYLE = (
     "color:var(--fg);background:var(--bg)}"
     "main{max-width:560px;margin:0 auto;overflow-wrap:anywhere}"
     "h1{font-family:var(--hf);font-size:var(--hs);font-weight:var(--hw);line-height:var(--hl);"
-    "letter-spacing:var(--ht);margin:0 0 16px}"
-    ".intro{margin:-8px 0 16px;color:var(--mut)}"
-    ".logo{display:block;max-width:min(240px,100%);max-height:56px;margin:0 0 16px}"
+    "letter-spacing:var(--ht);margin:0 0 24px}"
+    ".intro{margin:-14px 0 24px;color:var(--mut)}"
+    ".logo{display:block;max-width:min(240px,100%);max-height:56px;margin:0 0 24px}"
     ".plate{padding:8px;border-radius:8px;background:#fff}"
-    ".f{margin:0 0 16px}"
-    "label{display:block;font-weight:var(--lw);margin:0 0 4px}"
-    ".req{font-weight:400;color:var(--mut)}"
+    ".f{margin:0 0 6px}"
+    "label{display:block;font-weight:var(--lw);margin:0 0 6px}"
+    ".req{font-weight:400;font-size:14px;color:var(--mut)}"
     "input[type=text],input[type=email],input[type=tel],input[type=number],input[type=date],"
-    "select,textarea{width:100%;min-height:44px;padding:var(--fp);font:inherit;"
+    "select,textarea{width:100%;min-height:48px;padding:var(--fp);font:inherit;"
     "border:solid var(--fbd);border-width:var(--fbw);border-radius:var(--fr);"
     "background:var(--fbg);color:inherit}"
     "textarea{min-height:120px;resize:vertical;border-radius:var(--tr)}"
@@ -142,14 +142,25 @@ _STYLE = (
     "input[type=checkbox]{flex:none;width:20px;height:20px}"
     ":focus-visible{outline:3px solid var(--ring);outline-offset:2px}"
     "[aria-invalid=true]{border-color:var(--err)}"
-    ".err{display:block;min-height:1em;color:var(--err);font-size:14px}"
-    "button{min-height:44px;width:var(--bw);padding:var(--bp);font:inherit;font-weight:600;"
+    ".err{display:block;min-height:26px;padding:4px 0 2px;color:var(--err);font-size:14px;"
+    "line-height:20px}"
+    "button{min-height:50px;width:var(--bw);padding:var(--bp);font:inherit;font-weight:600;"
     "border:var(--bb);border-radius:var(--br);background:var(--mbg);color:var(--mfg);"
     "cursor:pointer}"
-    "button[disabled]{opacity:.6;cursor:default}"
+    "button:hover{filter:brightness(.93)}"
+    "button[disabled]{opacity:.6;cursor:default;filter:none}"
     ".hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}"
-    ".notice{font-size:14px;color:var(--mut);margin:0 0 16px}"
+    ".notice{font-size:13px;color:var(--mut);margin:4px 0 20px}"
     "#status{margin:16px 0 0}"
+    # After a post the form hides, so the thank-you is the page.
+    "form[hidden]~#status{font-size:20px;line-height:1.4}"
+    "main:has(form[hidden]) .intro{display:none}"
+    # The hosted page (the class ``h``) is a card on a ground. A phone and an
+    # embed have neither: the form fills its frame.
+    ".h{padding:24px 20px 40px}"
+    "@media (min-width:640px){.h{padding:clamp(32px,8vh,88px) 24px;background:var(--pg)}"
+    ".h main{max-width:600px;padding:44px 48px 36px;background:var(--bg);"
+    "border:var(--cb);border-radius:var(--cr);box-shadow:var(--cs)}}"
 )
 
 _SCRIPT = r"""(function(){
@@ -277,20 +288,28 @@ def _title(title: str, design: Mapping[str, Any], logo: form_design.Logo | None 
     return out
 
 
+def _ground(embedded: bool) -> str:
+    """The class of the hosted page. An embed has none, so it shows no card
+    and no ground in the page of somebody else."""
+    return "" if embedded else ' class="h"'
+
+
 def send_word(design: Mapping[str, Any]) -> str:
     """The words of the button."""
     return str(design.get("button") or TEXTS["send"])
 
 
 def render_message(name: str, message: str, nonce: str,
-                   design: Mapping[str, Any] | None = None) -> bytes:
+                   design: Mapping[str, Any] | None = None, *,
+                   embedded: bool = False) -> bytes:
     """A plain page with one line of text: a closed or a paused form. It has
     the look and the headline of the form, and no logo and no intro."""
     look = design or {}
     title = form_design.headline(look, name)
     return (
         _head(title, nonce, look)
-        + f'<body><main><h1>{esc(title)}</h1><p>{esc(message)}</p></main></body></html>'
+        + f'<body{_ground(embedded)}><main><h1>{esc(title)}</h1><p>{esc(message)}</p></main>'
+        + '</body></html>'
     ).encode()
 
 
@@ -357,15 +376,16 @@ def consent_html(notice: str | None, box: str | None, *, two: bool = False) -> s
 def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
                 config: Mapping[str, Any] | None, *, notice: str | None = None,
                 box: str | None = None, design: Mapping[str, Any] | None = None,
-                logo: form_design.Logo | None = None) -> bytes:
+                logo: form_design.Logo | None = None, embedded: bool = False) -> bytes:
     """The page of a live form. *config* is the value of the script: the
     fields, ``ft``, the submit path, the tag, the context, the texts and
     ``nv``, the version of the consent texts. With no *config*, the page is
     the preview: no script, and the button is off. *notice* and *box* are
     the rendered consent texts (S4). A *box* of None shows no box. *design*
     is a value of ``form_design.design_of``, and *logo* of
-    ``form_design.read_logo``. The page of a draft can hold any text, so a
-    letter that UTF-8 has not becomes ``?``."""
+    ``form_design.read_logo``. *embedded* is True in a frame of a website. The
+    page of a draft can hold any text, so a letter that UTF-8 has not becomes
+    ``?``."""
     look = design or {}
     two = look.get("columns") == 2
     title = form_design.headline(look, name)
@@ -378,7 +398,7 @@ def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
     disabled = "" if config is not None else " disabled"
     page = (
         _head(title, nonce, look, preview=config is None, image=logo is not None)
-        + f"<body><main>{_title(title, look, logo)}"
+        + f"<body{_ground(embedded)}><main>{_title(title, look, logo)}"
         + f'<form id="form" method="post" novalidate>{body}{honeypot}'
         + f'<button type="submit" id="send"{disabled}>{esc(send_word(look))}</button></form>'
         + '<p id="status" role="status" aria-live="polite"></p>'
