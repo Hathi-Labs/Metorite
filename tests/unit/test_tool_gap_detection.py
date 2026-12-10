@@ -634,15 +634,18 @@ async def test_read_gap_runs_nothing_for_an_id_that_is_not_a_uuid() -> None:
     assert db.calls == []
 
 
-async def test_has_build_row_refuses_an_id_that_is_not_a_uuid() -> None:
-    """A bad gap id never reads as "no build". It raises before any
-    statement. Mutation: answer False for a bad id -> red."""
+async def test_the_count_of_the_tries_refuses_an_id_that_is_not_a_uuid() -> None:
+    """Task 6028. A bad gap id never reads as "no build". Each read raises
+    before any statement. Mutation: answer 0 for a bad id -> red."""
     from gateway.studio import user_tool_runs as runs_store
 
     db = _Db(None)
-    for bad in ("", "not-a-uuid", None):
+    for bad in ([], [""], ["not-a-uuid"], [None], PKG, None, [PKG, "x"]):
         with pytest.raises(runs_store.ToolRunError):
-            await runs_store.has_build_row(db, bad)  # type: ignore[arg-type]
+            await runs_store.build_tries(db, bad)  # type: ignore[arg-type]
+    for bad in ("", "not-a-uuid", None):
+        with pytest.raises(gaps_store.ToolGapError):
+            await gaps_store.same_need_ids(db, bad)  # type: ignore[arg-type]
     assert db.calls == []
 
 
@@ -718,7 +721,7 @@ async def test_build_tool_refuses_each_bad_gap(chat, case) -> None:  # noqa: F81
         assert told.startswith("build_tool refused: the gap"), told
 
 
-@pytest.mark.parametrize("scopes", [[], ["crm:write"], ["crm:read"] * 9, "crm:read", [7]])
+@pytest.mark.parametrize("scopes", [["nope"], ["crm:write"], ["crm:read"] * 9, "crm:write", [7]])
 async def test_build_tool_refuses_bad_scopes_before_any_read(chat, scopes) -> None:  # noqa: F811
     w = chat
     told = await w.ute.build_tool(GAP, scopes, BRIEF, INPUTS)
@@ -726,18 +729,19 @@ async def test_build_tool_refuses_bad_scopes_before_any_read(chat, scopes) -> No
     assert w.reads == 0 and w.cards == []
 
 
-@pytest.mark.parametrize("case", ["declined", "failed", "rounds", "passed", "busy", "fault",
-                                  "value_fault"])
+@pytest.mark.parametrize("case", ["declined", "failed", "third", "rounds", "passed", "busy",
+                                  "fault", "value_fault"])
 async def test_the_build_moves_the_gap_outcome(chat, case, monkeypatch) -> None:  # noqa: F811
-    """§12.4 done-when 33. A refused card sets ``declined``. A build that
-    started and did not pass sets ``build_failed``. A pass with a good first
+    """§12.4 done-when 33. A refused card sets ``declined``. Task 6028: a
+    build that started and did not pass leaves the gap open, and the third
+    one of the need sets ``build_failed``. A pass with a good first
     run makes no move here: ``persist_tool`` moves the gap to ``built``
     (SBX-5b3). A build that never started (busy) leaves the gap open,
     because no build row holds it. ``set_gap_outcome`` refuses each other
     move (the R8 half is ``test_user_tool_registry.py``).
 
-    Mutations: set ``build_failed`` on a pass, or skip the ``declined`` move
-    -> red."""
+    Mutations: set ``build_failed`` on a pass or on the first failure, or skip
+    the ``declined`` move -> red."""
     from orchestrator import sandbox_broker as sb
 
     w = chat
@@ -763,17 +767,15 @@ async def test_the_build_moves_the_gap_outcome(chat, case, monkeypatch) -> None:
         # session client gives (fix round P3-1).
         raise ValueError("a bad model setting")
 
-    w.script = {"failed": fail_round, "rounds": three_rounds, "fault": boom,
-                "value_fault": value_boom}.get(case)
+    w.script = {"failed": fail_round, "third": fail_round, "rounds": three_rounds,
+                "fault": boom, "value_fault": value_boom}.get(case)
+    w.tries = 2 if case == "third" else 0
     if case == "busy":
         async def busy() -> Any:
             raise sb.SandboxBusy("busy")
         monkeypatch.setattr(w.broker, "acquire_tool", busy)
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
-    expect = {"declined": ["declined"], "failed": ["build_failed"],
-              "rounds": ["build_failed"], "fault": ["build_failed"],
-              "value_fault": ["build_failed"], "passed": [],
-              "busy": []}[case]
+    expect = {"declined": ["declined"], "third": ["build_failed"]}.get(case, [])
     assert w.moves == expect, (case, told)
     if case == "rounds":
         assert "build_rounds_exhausted" in told

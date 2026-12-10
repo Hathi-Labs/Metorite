@@ -35,7 +35,8 @@ What this proves:
 6. The route gives Pat the counts and the rows of org A only. Ben gets 403.
 7. SBX-4b2 (task 4049): ``set_gap_outcome`` moves a row from ``no_match``
    only, and once. Org B cannot read or move a gap of org A.
-   ``has_build_row`` counts the ``build`` row of the gap in the bound org only.
+   Task 6028: ``same_need_ids`` and ``build_tries`` count the builds of one
+   need of one member in the bound org only.
 8. SBX-5b3 (task 4294, §12.6 done-when 10): ``packages_store.persist_tool``
    writes the package, version 1 with its files, and the move of the gap to
    ``built`` with the package id, in one transaction. When the gap does not
@@ -826,34 +827,59 @@ def test_org_b_cannot_read_or_move_a_gap_of_org_a(runs_world) -> None:
     assert seen_a.created_at.tzinfo is not None
 
 
-def test_has_build_row_reads_the_build_row_of_the_gap_in_the_bound_org(runs_world) -> None:
-    """§12.4 decision 14, as the NOBYPASSRLS role. A ``build`` row of the gap
-    stops a second build. A ``smoke`` row, a build of another gap and the
-    same gap seen from org B do not count.
+def test_the_tries_of_a_need_are_the_builds_of_one_member(runs_world) -> None:
+    """Task 6028 (§12.4 decision 14), as the NOBYPASSRLS role. The tries of a
+    need are the ``build`` rows of each open or failed gap of the member with
+    that need, in the last 24 hours, in the bound org. The need matches with
+    other case and other spaces. A smoke row, a build that the member
+    stopped, another need, another member, a gap that built a tool, a gap of
+    yesterday and org B do not count.
 
-    Mutation: drop ``AND phase = 'build'`` from ``_HAS_BUILD_SQL`` -> red."""
+    Mutations: drop ``AND phase = 'build'``, the ``cancelled`` filter, the
+    member of the join, the outcome list or the hours -> red."""
     from gateway.studio import user_tool_runs as runs_store
 
     w = runs_world
+    need = f"make a qr code {TAG}"
+    got: dict[str, tuple[int, int]] = {}
 
-    async def has(org: str, gap: str) -> bool:
+    async def tries(org: str, gap: str) -> tuple[int, int]:
         async with tenant_session(org) as db:
-            return await runs_store.has_build_row(db, gap)
+            ids = await gaps_store.same_need_ids(db, gap)
+            assert ids[0] == gap
+            return len(ids), await runs_store.build_tries(db, ids)
 
-    async def go() -> list[bool]:
-        gap = await _record(w.a, ANA, w.chat_ana)
-        other = await _record(w.a, ANA, w.chat_ana)
-        assert gap and other
-        got = [await has(w.a, gap)]
+    async def build(org: str, member: str, thread: str, ended: str = "failed",
+                    **over: Any) -> str:
+        gap = await _record(org, member, thread, **{"need": need, **over})
+        assert gap
+        assert await _record_run(org, member, thread, phase="build", gap_id=gap,
+                                 outcome=ended)
+        return gap
+
+    async def go() -> None:
+        gap = await build(w.a, ANA, w.chat_ana, "cancelled")
         await _record_run(w.a, ANA, w.chat_ana, gap_id=gap)
-        got.append(await has(w.a, gap))
-        await _record_run(w.a, ANA, w.chat_ana, phase="build", gap_id=other)
-        got.append(await has(w.a, gap))
-        await _record_run(w.a, ANA, w.chat_ana, phase="build", gap_id=gap)
-        got.extend([await has(w.a, gap), await has(w.a, other), await has(w.b, gap)])
-        return got
+        got["no_try"] = await tries(w.a, gap)
+        await _record_run(w.a, ANA, w.chat_ana, phase="build", gap_id=gap, outcome="failed")
+        got["one"] = await tries(w.a, gap)
+        await build(w.a, ANA, w.chat_ana, need=f"another need {TAG}")
+        await build(w.a, BEN, w.chat_ben)
+        await build(w.b, ZED, w.chat_zed)
+        await build(w.a, ANA, w.chat_ana, "succeeded", outcome="built", app_id=str(uuid.uuid4()))
+        old = await build(w.a, ANA, w.chat_ana)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE tool_gaps SET created_at = now() - interval '25 hours' "
+                           "WHERE id = CAST(:i AS uuid)"), {"i": old})
+        got["others"] = await tries(w.a, gap)
+        await build(w.a, ANA, w.chat_ana, "timeout", need=f"  Make a  QR code\t{TAG.upper()} ",
+                    outcome="build_failed")
+        got["two"] = await tries(w.a, gap)
+        got["org_b"] = await tries(w.b, gap)
 
-    assert _run(w, go) == [False, False, False, True, True, False]
+    _run(w, go)
+    assert got == {"no_try": (1, 0), "one": (1, 1), "others": (1, 1), "two": (2, 2),
+                   "org_b": (1, 0)}, got
 
 
 # ── SBX-5b3: the persist of a built tool (§12.6 decisions 3 and 18) ──────

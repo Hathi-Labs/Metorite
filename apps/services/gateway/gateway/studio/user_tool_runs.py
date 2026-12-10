@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -97,11 +98,13 @@ _INSERT_SQL = (
 
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
-#: Is there a ``build`` row for the gap in the bound org?
-_HAS_BUILD_SQL = (
-    "SELECT EXISTS (SELECT 1 FROM user_tool_runs "
-    f"WHERE organization_id = {_BOUND_ORG} AND gap_id = CAST(:gap AS uuid) "
-    "AND phase = 'build')"
+#: Task 6028: the count of the builds of some gaps in the bound org. A build
+#: that the member stopped (``cancelled``) is no try.
+_BUILD_TRIES_SQL = (
+    "SELECT count(*) FROM user_tool_runs "
+    f"WHERE organization_id = {_BOUND_ORG} "
+    "AND gap_id = ANY(CAST(:gaps AS uuid[])) "
+    "AND phase = 'build' AND outcome <> 'cancelled'"
 )
 
 
@@ -261,16 +264,20 @@ async def record_run(
     return None if row is None else str(row[0])
 
 
-async def has_build_row(db: Any, gap_id: str) -> bool:
-    """True when the bound org has a ``build`` row for *gap_id*.
+async def build_tries(db: Any, gap_ids: Sequence[str]) -> int:
+    """The count of the ``build`` rows of *gap_ids* in the bound org (task
+    6028, ``agent_sandbox.md`` §12.4 decision 14). A build that the member
+    stopped does not count.
 
-    *db* is a session that the caller opened with ``tenant_session()``. A
-    *gap_id* that is not a UUID raises :class:`ToolRunError` before any
-    statement, so a bad id never reads as "no build"."""
-    gap = _uuid(gap_id, "gap_id") if isinstance(gap_id, str) and gap_id else None
-    if gap is None:
+    *db* is a session that the caller opened with ``tenant_session()``. An
+    empty list, or an id that is not a UUID, raises :class:`ToolRunError`
+    before any statement, so a bad id never reads as "no build"."""
+    if isinstance(gap_ids, str) or not gap_ids:
         raise ToolRunError("gap_id")
-    return bool((await db.execute(text(_HAS_BUILD_SQL), {"gap": gap})).scalar())
+    gaps = [_uuid(one, "gap_id") if isinstance(one, str) and one else None for one in gap_ids]
+    if any(one is None for one in gaps):
+        raise ToolRunError("gap_id")
+    return int((await db.execute(text(_BUILD_TRIES_SQL), {"gaps": gaps})).scalar() or 0)
 
 
 async def claim_repair(db: Any, *, member: str, run_id: str, failed_id: str, app_id: str,
@@ -372,9 +379,9 @@ __all__ = [
     "SIGNALS",
     "ToolRun",
     "ToolRunError",
+    "build_tries",
     "check_row",
     "claim_repair",
-    "has_build_row",
     "last_runs",
     "record_run",
     "repair_claimed",

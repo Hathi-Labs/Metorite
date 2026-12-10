@@ -390,6 +390,13 @@ COMPUTE_STALE_AFTER_S = (
 _REMOVAL_WAIT_SECONDS = 10.0
 _REMOVAL_POLL_SECONDS = 0.2
 _REMOVAL_IN_PROGRESS = "is already in progress"
+#: Task 6028: a container that just started can show no process yet, so the
+#: keep-alive probe looks again: at most this many looks, this far apart.
+_SETTLE_LOOKS = 10
+_SETTLE_WAIT_S = 0.3
+#: The containers of one start that does not settle: the first, and one fresh
+#: container. No start tries a third time.
+_SETTLE_STARTS = 2
 _STDERR_KEEP = 8192
 _READ_CHUNK = 65536
 
@@ -423,6 +430,10 @@ class SandboxBusy(SandboxError):
 
 class SandboxUnavailable(SandboxError):
     """Docker cannot start or reach the container. There is no host fallback."""
+
+
+class SandboxNotSettled(SandboxUnavailable):
+    """A container started and its keep-alive process did not show (task 6028)."""
 
 
 # ── The scope (MAF_CODING_SCOPE) ─────────────────────────────────────────────
@@ -4738,8 +4749,7 @@ class SandboxBroker:
             async with self._start_gate(remote):
                 await self._remote_org_admit(handle.org)
                 try:
-                    await self._run_container(handle, argv)
-                    handle.keepalive_pid = await self._probe_keepalive(handle.name)
+                    await self._run_settled(handle, argv)
                 except BaseException as exc:
                     cleanup = self._spawn_background(
                         self._remove_container(handle.container_id, handle.start_id)
@@ -4831,6 +4841,30 @@ class SandboxBroker:
             _log.info("sandbox_broker.box_held", org=org, others=len(orgs - {org}))
             raise SandboxBusy(ONE_ORG_BUSY)
 
+    async def _run_settled(self, handle: SandboxHandle, argv: list[str]) -> None:
+        """``docker run``, and the probe of its keep-alive process (task 6028).
+
+        A container that does not settle is removed, and ONE fresh container
+        starts with the same arguments. Only :class:`SandboxNotSettled` gets
+        the second start: a ``docker run`` that fails, and a cancel, end the
+        start as before. The caller holds the start gate through both starts,
+        and it removes the last container on a failure.
+        """
+        for left in range(_SETTLE_STARTS - 1, -1, -1):
+            await self._run_container(handle, argv)
+            try:
+                handle.keepalive_pid = await self._probe_keepalive(handle.name)
+                return
+            except SandboxNotSettled:
+                if not left:
+                    raise
+                _log.warning("sandbox_broker.start_again", name=handle.name, org=handle.org)
+                # The removal ends before the second run, so the name is free.
+                # A cancel leaves the removal running, and goes on up.
+                await asyncio.shield(self._spawn_background(
+                    self._remove_container(handle.container_id, handle.start_id)))
+                handle.container_id = ""
+
     async def _run_container(self, handle: SandboxHandle, argv: list[str]) -> None:
         try:
             result = await self._docker.run(argv, timeout=_RUN_TIMEOUT_SECONDS)
@@ -4876,17 +4910,28 @@ class SandboxBroker:
         await self._remove_container(stale_id.strip(), "")
 
     async def _probe_keepalive(self, name: str) -> int:
-        result = await self._docker.run(
-            ["exec", name, "bash", "-c", PID_PROBE], timeout=_SMALL_TIMEOUT_SECONDS,
-        )
-        pids = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-        if result.rc != 0 or len(pids) != 1 or not pids[0].isdigit():
-            _log.warning(
-                "sandbox_broker.probe_failed", name=name, rc=result.rc,
-                pids=pids[:5], error=result.stderr[-300:],
+        """The PID of the keep-alive, the one process beside init at a start.
+
+        Task 6028: a probe that answers, and shows no such process or more
+        than one, looks again (:data:`_SETTLE_LOOKS`). A probe that fails in
+        Docker ends at once, because the container is gone. Raises
+        :class:`SandboxNotSettled`.
+        """
+        for look in range(1, _SETTLE_LOOKS + 1):
+            result = await self._docker.run(
+                ["exec", name, "bash", "-c", PID_PROBE], timeout=_SMALL_TIMEOUT_SECONDS,
             )
-            raise SandboxUnavailable("The sandbox container did not settle after start.")
-        return int(pids[0])
+            pids = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+            if result.rc == 0 and len(pids) == 1 and pids[0].isdigit():
+                return int(pids[0])
+            if result.rc != 0 or look == _SETTLE_LOOKS:
+                break
+            await asyncio.sleep(_SETTLE_WAIT_S)
+        _log.warning(
+            "sandbox_broker.probe_failed", name=name, rc=result.rc, looks=look,
+            pids=pids[:5], error=result.stderr[-300:],
+        )
+        raise SandboxNotSettled("The sandbox container did not settle after start.")
 
     async def _restart(self, handle: SandboxHandle, reason: str) -> None:
         """Remove the container and start it again with the SAME mounts.

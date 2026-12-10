@@ -633,6 +633,9 @@ for one organization. An empty value turns every target off.
    - Each exec runs under `timeout -s KILL`.
    - At container start, the broker records the PIDs of the init process and
      its keep-alive process.
+     (Task 6028) The broker looks for the keep-alive for a few seconds. When
+     the container does not settle, it removes it and starts one fresh
+     container with the same arguments. No start tries a third time.
    - After each exec, the broker kills every other process in the container.
      A child that called `setsid` or forked twice dies too.
    - If a process survives the kill, the broker restarts the container.

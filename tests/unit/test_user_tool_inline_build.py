@@ -269,7 +269,7 @@ async def test_inline_build_holds_the_package_to_the_call_scopes(inline: Any) ->
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told == w.ute.FAILED_INLINE
     assert w.builds[0].results[0].error_class == w.ute.READ_SCOPE_NOT_APPROVED
-    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert w.persisted == [] and w.moves == []
 
 
 async def test_a_marked_session_shows_the_build_card(inline: Any) -> None:
@@ -979,10 +979,14 @@ async def test_an_inline_build_with_a_lock_fails_and_grants_no_pypi(inline: Any)
     # Its fix round 2 added the allowed licences, the age rule and the advice to
     # prefer a pure-Python package. The owner added MIT-CMU to that list on
     # 2026-12-08.
+    # Task 6028 added the modules of the image, the files for the member and the
+    # rule to go on after a failed round. The list of modules stays out of the
+    # hash, so a new package of the image does not turn it red.
     import hashlib
 
-    assert hashlib.sha256(w.ute._session_instructions().encode()).hexdigest() == (
-        "b29ae406d7230749c200dbae82c72c976093fad3cc93d266cf7913dd2bc7aa9d")
+    pinned = w.ute._session_instructions().replace(w.ute._image_modules(), "(modules)")
+    assert hashlib.sha256(pinned.encode()).hexdigest() == (
+        "d894ab66f849316aede29b53dfda49b891cdf409d8192ee0e7e0f7625c8db5e2")
     assert "{lock_rule}" not in w.ute._session_instructions()
 
 
@@ -1079,7 +1083,7 @@ async def test_inline_keeps_the_persist_and_the_approval_rules(inline: Any) -> N
     _on_run(w, lambda c, e: sb.ExecResult(1, "boom", 4, False, 0.1))
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told == w.ute.FAILED_INLINE
-    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert w.persisted == [] and w.moves == []
     # A good run persists once, as the private tool of the member.
     derive_artifact_context(run_id="run-sbx20b-3")
     w.gaps = [gap_row(thread=w.engine.thread, run_id="run-sbx20b-3")]
@@ -1144,7 +1148,7 @@ def _fail_smoke(w: Any) -> None:
 async def test_inline_failure_writes_both_rows(
         inline: Any, end: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Done-when 13 (decision 6). Each ``build_failed`` end of an inline
-    build writes both rows: the gap moves to ``build_failed`` (the gap log)
+    build writes both rows: the ``build`` row of the try (task 6028: the gap stays open)
     and one failure row with ``source="chat_tool"``,
     ``error_code="exception"``, ``tool="build_tool"``, ``kind="user_tool"``,
     ``surface="chat"`` and the member, the run and the thread of the run
@@ -1169,7 +1173,7 @@ async def test_inline_failure_writes_both_rows(
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told == w.ute.FAILED_INLINE
     _no_sandbox_word(told)
-    assert w.moves == ["build_failed"] and w.persisted == []
+    assert w.moves == [] and w.persisted == []
     [row] = w.failures
     assert isinstance(row["exc"], w.ute.UserToolBuildFailed)
     expect = {"smoke": w.ute.EXIT_CODE, "first_run": "run_exit_code",
@@ -1192,7 +1196,7 @@ async def test_the_card_path_writes_no_failure_row(inline: Any) -> None:
     _fail_smoke(w)
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("The build of the gap"), told
-    assert w.moves == ["build_failed"] and w.failures == []
+    assert w.moves == [] and w.failures == []
 
 
 def test_tool_failure_log_orgs_still_gates_the_row(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1317,7 +1321,7 @@ def test_the_inline_run_set_stays_bounded(monkeypatch: pytest.MonkeyPatch) -> No
 
 async def test_a_stop_during_an_inline_build(inline: Any) -> None:
     """Done-when 16 (decision 11). A Stop (a cancel) during an inline build
-    moves the gap to ``build_failed`` and goes on up. It writes no failure
+    leaves the gap open (task 6028) and goes on up. It writes no failure
     row, and the marker of the gap clears.
 
     Mutation: write a failure row on a cancel, or drop the shielded move
@@ -1338,7 +1342,7 @@ async def test_a_stop_during_an_inline_build(inline: Any) -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert w.moves == ["build_failed"] and w.failures == [] and w.cards == []
+    assert w.moves == [] and w.failures == [] and w.cards == []
     assert set() == w.ute._OPEN_GAPS
 
 

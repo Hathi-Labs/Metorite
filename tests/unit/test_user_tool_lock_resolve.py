@@ -526,16 +526,16 @@ async def test_the_age_rule_reads_each_hash_of_a_line() -> None:
 
 
 @pytest.mark.parametrize(("scopes", "fault"), [
-    (None, "read_scopes is missing or empty"),
-    ([], "read_scopes is missing or empty"),
+    (7, "read_scopes is not a list of scopes"),
+    ("[crm:read", "read_scopes is not a list of scopes"),
     (["artifacts:read"], "read_scopes names a scope that is not a read scope of the door"),
     (["crm:read"] * 9, "read_scopes names more than 8 scopes"),
 ])
 async def test_a_bad_read_scopes_says_what_is_missing_and_what_to_send(
         chat: Any, scopes: Any, fault: str) -> None:  # noqa: F811
-    """Proof 3: the first call sent no read scope and got a short refusal.
-    Now the refusal names the fault and the scopes to send, and it starts
-    nothing. Mutation: answer the old text -> red."""
+    """The refusal names the fault and the scopes to send, and it starts
+    nothing. Task 6028: no read scope is legal, so only a value that names
+    something else refuses. Mutation: answer the old text -> red."""
     # The build vocabulary leaves out the POST-read scope until the client
     # slice (SBX-2d decision 6), so the refusal names SANDBOX_BUILD_READ_SCOPES.
     from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES
@@ -544,7 +544,8 @@ async def test_a_bad_read_scopes_says_what_is_missing_and_what_to_send(
     told = await w.ute.build_tool(GAP, scopes, BRIEF, INPUTS)
     assert told.startswith("build_tool refused: " + fault), told
     assert ", ".join(sorted(SANDBOX_BUILD_READ_SCOPES)) in told
-    assert "still sends one scope" in told and told.endswith("Nothing started.")
+    assert "Send [] for a tool that reads no data" in told
+    assert told.endswith("Nothing started.")
     assert w.cards == [] and w.sessions == []
 
 

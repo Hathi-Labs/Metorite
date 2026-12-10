@@ -134,14 +134,16 @@ SAY_NO_MATCH = ("No tool, saved app or AI Studio action does this. Tell the memb
 #: Task 5530: an inline build uses the packages of the image only, so a need
 #: of a PyPI package sets ``pypi`` and goes to the card.
 SAY_BUILD = ("No tool, saved app or AI Studio action does this yet. Call build_tool now with "
-             "gap_id {gap_id}, the read scopes that the need takes, a brief of what the tool "
-             "must do, and the inputs of this request. Do not ask the member first. If the "
+             "gap_id {gap_id}, the read scopes that the need takes ([] when it reads no data "
+             "of this organization), a brief of what the tool must do, and the inputs of "
+             "this request. Do not ask the member first. If the "
              "tool needs a Python package from PyPI, also set pypi to true. " + SAY_PLAIN)
 #: Task 5530 (§12.4 decision 12): the ``no_match`` sentence when
 #: ``build_tool`` is in the request and the build goes to the card.
 SAY_BUILD_CARD = ("No tool, saved app or AI Studio action does this yet. Call build_tool now "
-                  "with gap_id {gap_id}, the read scopes that the need takes, a brief of what "
-                  "the tool must do, and the inputs of this request. The member approves the "
+                  "with gap_id {gap_id}, the read scopes that the need takes ([] when it "
+                  "reads no data of this organization), a brief of what the tool must do, and "
+                  "the inputs of this request. The member approves the "
                   "build on a card, and then the build may install packages from PyPI. If "
                   "the tool needs a Python package from PyPI, also set pypi to true. "
                   + SAY_PLAIN)

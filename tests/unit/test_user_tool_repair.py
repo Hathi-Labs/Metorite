@@ -68,7 +68,7 @@ INPUTS_R = {"n": INPUT_MARK}
 SECRET = "sk-ant-api03-" + "Q1w2E3r4" * 4
 TAIL_MARK = "TAIL-OF-THE-FAILED-RUN"
 #: A file that the failed run left in outputs/.
-LEFT_FILE = "left-by-the-failed-run.json"
+LEFT_FILE = "left-by-the-failed-run.log"
 
 
 def v1_files(**over: Any) -> dict[str, str]:

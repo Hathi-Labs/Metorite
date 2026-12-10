@@ -396,7 +396,7 @@ async def test_no_code_right_is_refused_before_the_card(studio: Any, case: str) 
 
 
 @pytest.mark.parametrize("case", ["both", "neither", "gap_with_module", "bad_pkg",
-                                  "bad_module", "slash_module", "bad_based_on", "no_scopes",
+                                  "bad_module", "slash_module", "bad_based_on", "bad_scopes",
                                   "no_brief"])
 async def test_a_bad_studio_call_is_refused_before_any_read(studio: Any, case: str) -> None:
     """Exactly one of ``gap_id`` and ``package_id``. A bad package id, a bad
@@ -410,7 +410,7 @@ async def test_a_bad_studio_call_is_refused_before_any_read(studio: Any, case: s
         "bad_module": {"module": "Count"},
         "slash_module": {"module": "a/b"},
         "bad_based_on": {"based_on": "abc"},
-        "no_scopes": {"read_scopes": []},
+        "bad_scopes": {"read_scopes": ["nope"]},
         "no_brief": {"brief": " "},
     }[case]
     told = await _studio_call(w, **over)

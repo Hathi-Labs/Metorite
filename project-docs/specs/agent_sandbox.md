@@ -20,7 +20,12 @@
   seven decisions (answer `4fc938df`).
   Task 5546 (2026-12-08) adds seven packages
   to the image (§6.9) and the route for a missing package (§12.4 decision 12).
-  It is built and not merged, and no box holds the new image yet.
+  It is merged (PR 4045, `5430d62f7a`). No record says that a box holds the
+  new image.
+  Task 6028 (2026-12-11) repairs the build of a tool for a member (§12.4,
+  "Task 6028"). It is built on branch `build-tool-6028`, and it is not
+  merged. A build with no read scope is legal, a failed round goes back to
+  the model, and a failed build leaves its gap open.
   Task 5530 (2026-12-07) adds §12.4 decision
   12: a member's typed build ask gives a gap id. Task 5539 (2026-12-07) changes
   §12.4 decision 6: the host adds the hashes of the lock. It is built on branch
@@ -1472,6 +1477,8 @@ price are not built.
 **Why a fence and not a prompt.** `build_tool` takes the gap id. It refuses a
 gap id that is not `no_match`, not from this run, or older than 30 minutes
 (SBX-F8). So a model that skips the lookup gets a refusal, not a build.
+(Task 6028) A retry of a failed build may use the gap of an earlier run of
+the same chat (§12.4, "Task 6028").
 
 ### 6.2 Provision (#236)
 
@@ -1556,7 +1563,8 @@ ends the build. A run step reads it as `run_revoke_failed`.
 
 On a failure, the session may fix the code and run the smoke test again. It
 has at most 3 rounds, inside the build budget of 600 seconds. Then the build
-fails, and the gap row reads `build_failed`. The gateway stores nothing.
+fails, and the gateway stores nothing. (Task 6028) The gap stays open, and the
+third failed build of one need sets `build_failed` (§12.4, "Task 6028").
 
 ### 6.4 Run (#238)
 
@@ -1577,7 +1585,8 @@ fails, and the gap row reads `build_failed`. The gateway stores nothing.
   rules.
 - The result is the files in `outputs/` and a JSON summary. The chat shows
   the files as artifact cards, as S8 does (`projects_ai_chat.md` §14). The
-  summary goes back to the model inside the untrusted frame.
+  summary goes back to the model inside the untrusted frame. Task 6028 built
+  the files, with the caps of `compute_run` (§12.4, "Task 6028").
 - Each step writes one `user_tool_runs` row (§7).
 
 ### 6.5 Persist on success, and only then (#239)
@@ -3762,8 +3771,9 @@ reserved at agent registration.
 - **The gap id.** The tool reads the row through `gateway/studio/tool_gaps.py`
   (main) under the bound tenant. It refuses a row whose outcome is not
   `no_match`, or whose `run_id` is not this run (SBX-F8).
-- It also refuses a row older than 30 minutes, or a row that already has a
-  `build` row in `user_tool_runs` (SBX-F8).
+- It also refuses a row older than 30 minutes (SBX-F8). (Task 6028) It
+  refuses a need that has 3 builds of the member in one day, in place of a row
+  that has one `build` row.
 - **The card.** `request_confirmation` (`acb_skills/ask_tools.py:3033`)
   shows the card of §6.1 with `non_interactive_default="deny"`,
   `fenced=True`, `responder=<the run's member>` and
@@ -3772,7 +3782,7 @@ reserved at agent registration.
 - **The checks run again after the approval (audit B3).** After the card
   says yes, the tool reads the gap row again. It refuses, and starts
   nothing, when the row is no longer `no_match`, is older than 30 minutes,
-  or has a `build` row.
+  or has no try left (task 6028).
 - **One call for each gap at a time (fix round P3-2, P3-3).** The tool takes
   a marker of (org, gap id) in its process before the card. The check and
   the add have no `await` between them. The marker holds through the whole
@@ -3783,7 +3793,7 @@ reserved at agent registration.
 - The marker covers one process only. A second build of the gap in another
   process can start only when the write of the `build` row failed. It still
   needs a second approval of the member.
-- A fault after the entry of `start_build` sets `build_failed` (fix round
+- A fault after the entry of `start_build` is a failed build (fix round
   P3-1). Only a refusal of the entry answers "not started".
 - A run with no agent name is not the orchestrator. The tool refuses it
   (fix round P3-4).
@@ -3855,7 +3865,8 @@ reserved at agent registration.
 - The model is the setting `user_tool_build_model` (§6.9). Its default is
   `tier-balanced`, as for `code_task`.
 - The session ends when a round passes, when the cap of decision 8 stops
-  it, or at 600 s.
+  it, or at 600 s. (Task 6028) A turn of the model that ends with no pass does
+  not end it.
 - **The session `run_command` (audit B4).** It is a new exec into the
   `tools` container. It runs with no egress grant, no `env_file` and no
   `METORITE_API_TOKEN`, and each command has its own timeout inside the
@@ -3869,8 +3880,9 @@ reserved at agent registration.
 **14. The outcome of the gap row (SBX-4b2).** A new store call
 `set_gap_outcome` in `tool_gaps.py` moves a row from `no_match` to
 `declined` or `build_failed`, and from no other outcome. A smoke pass leaves
-`no_match`. SBX-5 writes `built` after the first good run (§6.5). The
-`build` row of `user_tool_runs` stops a second build of the same gap.
+`no_match`. SBX-5 writes `built` after the first good run (§6.5). (Task 6028)
+A failed build leaves `no_match` too. The third one of the need sets
+`build_failed`.
 
 **15. The log line.** `sandbox.tool.build` of §9.1: org, run, gap id,
 outcome, wall ms and smoke rounds. No need text, no code and no token. It is
@@ -3904,6 +3916,78 @@ these on the dev stack. None of them is set on a production box.
   not exist. The card shows the gap need, the read scopes and the PyPI line.
   The owner clicks Approve, and the chat shows the smoke pass, which reads
   two pages through the door.
+
+#### Task 6028 — a build that works for a member (2026-12-11)
+
+On production, 2026-12-07, `build_tool` passed 0 of 9 calls. The member asked
+for a tool that turns a web address into a QR code PNG. Six calls refused on
+`read_scopes`. Two builds stopped after one smoke round. One container did not
+settle. This section amends decisions 8 and 12 to 14, and §12.6 decision 9.
+
+**1. A tool with no read scope.** A tool that reads no company data sends an
+empty `read_scopes`. The rule "1 to 8 read scopes" came with SBX-4b2, and no
+text gave a reason for the "1".
+
+- What the rule kept safe stays. The card shows what the tool can read, and a
+  value that names something else refuses. No value ever reads as a scope that
+  the call did not name.
+- The capability of such a build holds no scope. So the door answers 403
+  `sandbox_scope` on each route. The round still mints it, because the counts
+  and the gates of the persist read its token.
+- The call takes each form that a model sends: a list, a JSON text, a name,
+  null, or a missing key. A write scope still comes from a list only.
+- The card says "The tool reads no data of your organization." A Studio build
+  follows the same rule.
+
+**2. The session goes on after a failed round.** The session ended when the
+model ended its turn. So a model that told about its failed round ended the
+build after one round, and no line recorded it.
+
+- A turn that ends with no pass gets one more message. It holds the code, the
+  fixed hint and the output of the last round, in the untrusted frame.
+- The caps stay: 3 rounds and 600 s. A session has at most 5 turns.
+- A fault of the model gets a log line with its class, and one new session.
+  The second fault ends the build with `build_session_fault`.
+- A build that ran out of time reads `build_budget`, and not the code of its
+  last round.
+- A `docker exec` that failed in Docker has no exit code. It reads
+  `sandbox_failed`, and not `smoke_exit_code`.
+- The first message names the modules of the image, and the names and kinds of
+  the inputs of the first run. It holds no value of an input.
+
+**3. A failed build leaves its gap open.** The member can try again.
+
+- The gap stays `no_match`. The third failed build of one need in 24 hours
+  moves it to `build_failed`, and a later call refuses with `tried_out`.
+- The need is the need of the member. `tool_gaps.same_need_ids` finds the
+  gaps of the same member with the same need (`normalise_need`).
+  `user_tool_runs.build_tries` counts their `build` rows. A build that the
+  member stopped does not count.
+- A retry comes in a new turn, so it is a new run. A gap of an earlier run of
+  the same chat and member passes SBX-F8 only when a build of it ran. Its age
+  limit of 30 minutes stays, and it always shows the card.
+
+**4. A container that does not settle.** The broker looks for the keep-alive
+process for a few seconds. Then it removes the container and starts one fresh
+container. There is no third start. A start that fails answers "not started"
+in plain words, and the gap stays open.
+
+**5. The answers.** Each refusal names the exact next call. Each end of a
+build gives one plain sentence for the member: what was tried, why it stopped
+and what the member can do. The texts stay fixed, and no output of the sandbox
+reaches the chat.
+
+**6. The files of a run.** §6.4 says that the chat shows the files of
+`outputs/`, and no slice built it. So a PNG had no way to the member. A run
+step that passes now gives its files to the chat, through the writer of
+`compute_run`.
+
+The caps are those of `compute_run`. A file has a flat name and one of the
+suffixes csv, png, json, txt and xlsx. A run gives at most 5 files, 1 MB each
+and 3 MB in all. The model reads names and sizes only.
+
+Fences: `tests/unit/test_user_tool_qr_ask.py`, and the R8 case
+`tests/unit/test_user_tool_registry.py::test_the_tries_of_a_need_are_the_builds_of_one_member`.
 
 #### Files (re-verify at dispatch)
 
@@ -3945,7 +4029,7 @@ SBX-4b2:
 - Changed: `packages/acb_common/acb_common/settings.py`, for
   `user_tool_build_model`.
 - Changed: `apps/services/gateway/gateway/studio/user_tool_runs.py`
-  (`has_build_row`).
+  (`has_build_row`, which task 6028 replaced with `build_tries`).
 - Changed: `scripts/dev_up.sh` (`DEV_UP_TOOL_BUILD`, decision 16).
 - Changed: `tests/unit/test_user_tool_build.py` (the scan of decision 13
   replaces the dark scan).
@@ -4067,8 +4151,8 @@ SBX-4b1, the step engine:
 SBX-4b2:
 
 28. `build_tool` refuses a gap that is not `no_match`, from another run,
-    older than 30 minutes, or with a build row. It refuses with no approved
-    card. `tests/unit/test_tool_gap_detection.py::test_build_tool_refuses_each_bad_gap`
+    older than 30 minutes, or with no try left (task 6028). It refuses with no
+    approved card. `tests/unit/test_tool_gap_detection.py::test_build_tool_refuses_each_bad_gap`
     (SBX-F8, build half).
 29. `build_tool` does not reach a run with one of the switches of decision
     12 off, a run whose org `tools:<org>` does not name, or an org off
@@ -4083,8 +4167,9 @@ SBX-4b2:
     `test_user_tool_build.py::test_the_card_shows_the_gap_need_and_the_scopes`.
 32. The `no_match` answer holds the gap id, and the other answers do not.
     `test_tool_gap_detection.py::test_the_no_match_answer_holds_the_gap_id`.
-33. A refused card sets `declined`. A failed build sets `build_failed`. A
-    pass leaves `no_match`. `set_gap_outcome` refuses each other move.
+33. A refused card sets `declined`. The third failed build of a need sets
+    `build_failed` (task 6028). A pass, and each earlier failure, leaves
+    `no_match`. `set_gap_outcome` refuses each other move.
     `test_tool_gap_detection.py::test_the_build_moves_the_gap_outcome`.
 34. The line `sandbox.tool.build` holds no need text, no code and no token.
     `tests/unit/test_sandbox_log_lines.py::test_the_build_line_holds_no_text`.
@@ -4116,7 +4201,7 @@ SBX-4b2:
     gap clears on a pass, a decline, a refusal, a busy start, a fault and a
     cancel. `test_user_tool_build.py::test_one_build_for_each_gap_at_a_time`
     and `::test_the_gap_marker_clears_on_each_exit_path`.
-36g. A fault after the entry of `start_build` sets `build_failed`. In
+36g. A fault after the entry of `start_build` is a failed build. In
     `test_tool_gap_detection.py::test_the_build_moves_the_gap_outcome`, the
     case `value_fault`.
 36. A scripted `sandbox_docker` test runs the chat path end to end with a
@@ -5238,10 +5323,8 @@ SBX-5c2 (task 4567), the build half:
   the first run get 403 `sandbox_read_only` for each row, and `main.py`
   must not stop on that answer. A build with no approved write scope keeps
   the old rule: `write_scopes` is `[]`.
-- **The read scopes of a write tool.** `_clean_scopes` keeps its rule of 1
-  to 8 read scopes (SBX-5c2b choice). A tool that only writes sends one read
-  scope, as the refusal already tells the model. The write path needs no change
-  here.
+- **The read scopes of a write tool.** (Amended by task 6028.) A tool that
+  only writes sends no read scope (§12.4, "Task 6028").
 
 SBX-5c1 (task 4232), the run half:
 
@@ -8422,6 +8505,10 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-11: task 6028. The chat builds a tool, keeps it and repairs it in
+  the same build. §12.4 "Task 6028" holds the six points. It amends decisions
+  8 and 12 to 14 of §12.4, §6.1, §6.3, §6.4 and §12.6 decision 9.
 
 - 2026-12-10: SBX-12d (task 6010) specified, with no code. The Opus audit gave
   NO-GO until the owner answered Q1 and Q2 (answer `58b1795d`: q1a and q2b). A member

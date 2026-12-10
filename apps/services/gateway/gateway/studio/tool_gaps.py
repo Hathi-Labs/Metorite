@@ -18,6 +18,11 @@ reads one row with :func:`read_gap`. :func:`set_gap_outcome` moves a row from
 refuses each other move. ``tests/unit/test_user_tool_registry.py`` holds its
 R8 case.
 
+**The tries of one need (task 6028).** A failed build leaves its row
+``no_match``. :func:`same_need_ids` gives the gaps of one need of one
+member, and ``user_tool_runs.build_tries`` counts their builds. The caller
+moves the row to ``build_failed`` at the third one.
+
 **The move to built (SBX-5b3, task 4294, §12.6 decisions 3 and 18).**
 :func:`set_gap_outcome` also moves a row from ``no_match`` to ``built``, and
 only with the id of the new package. That move sets ``app_id`` in the same
@@ -95,6 +100,9 @@ SUMMARY_DAYS = 30
 SUMMARY_ROWS = 50
 #: The builds of one need that make it a core-tool candidate (SBX-22).
 CORE_CANDIDATE_MIN = 2
+#: Task 6028: the hours and the most rows of :func:`same_need_ids`.
+SAME_NEED_HOURS = 24
+SAME_NEED_ROWS = 200
 
 _CATEGORY = re.compile(r"[a-z0-9-]{1,40}")
 _SPACES = re.compile(r"\s+")
@@ -148,6 +156,21 @@ _BUILT_SQL = (
 _READ_SQL = (
     "SELECT CAST(id AS text), member_email, thread_id, run_id, need, outcome, created_at "
     f"FROM tool_gaps WHERE id = CAST(:id AS uuid) AND organization_id = {_BOUND_ORG}"
+)
+
+#: Task 6028: the open and the failed gaps of the member of one row, newest
+#: first, with the need of each one and the need of the row itself. The
+#: member comes from the row, never from a caller. RLS binds both reads, and
+#: each side names the bound org too.
+_MEMBER_NEEDS_SQL = (
+    "SELECT CAST(o.id AS text), o.need, t.need FROM tool_gaps t "
+    "JOIN tool_gaps o ON o.organization_id = t.organization_id "
+    "AND o.member_email = t.member_email "
+    f"WHERE t.id = CAST(:id AS uuid) AND t.organization_id = {_BOUND_ORG} "
+    f"AND o.organization_id = {_BOUND_ORG} "
+    f"AND o.outcome IN ('{MOVE_FROM}', 'build_failed') "
+    "AND o.created_at > now() - make_interval(hours => :hours) "
+    "ORDER BY o.created_at DESC, o.id DESC LIMIT :limit"
 )
 
 #: The one move of the build half. The WHERE holds the old outcome, so a
@@ -337,6 +360,25 @@ async def read_gap(db: Any, gap_id: str) -> GapRecord | None:
     return GapRecord(id=str(row[0]), member_email=str(row[1]), thread_id=str(row[2]),
                      run_id=str(row[3]), need=str(row[4]), outcome=str(row[5]),
                      created_at=row[6])
+
+
+async def same_need_ids(db: Any, gap_id: str) -> list[str]:
+    """The ids of the gaps that ask for the need of *gap_id* (task 6028): the
+    gaps of the same member, in the bound org, of the last
+    :data:`SAME_NEED_HOURS` hours, that are open or failed. *gap_id* is
+    always one of them. Two needs are the same need when
+    :func:`normalise_need` gives one key for both.
+
+    *db* is a session that the caller opened with ``tenant_session()``. A
+    *gap_id* that is not a UUID raises :class:`ToolGapError` before any
+    statement, so a bad id never reads as "no gap"."""
+    gid = _gap_uuid(gap_id)
+    if gid is None:
+        raise ToolGapError("id")
+    rows = (await db.execute(text(_MEMBER_NEEDS_SQL), {
+        "id": gid, "hours": SAME_NEED_HOURS, "limit": SAME_NEED_ROWS})).all()
+    found = [str(r[0]) for r in rows if normalise_need(r[1]) == normalise_need(r[2])]
+    return list(dict.fromkeys([gid, *found]))
 
 
 async def set_gap_outcome(db: Any, gap_id: str, outcome: str, *,

@@ -1820,15 +1820,22 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     w = SimpleNamespace(engine=engine, ute=ute, broker=engine.broker,
                         gaps=[gap_row(thread=engine.thread)], answers=[True], cards=[],
                         moves=[], built=False, marked=False, on_card=None, sessions=[],
-                        script=None, reads=0)
+                        script=None, reads=0, tries=0)
     _persist_fakes(monkeypatch, w)
 
     async def read_gap(db: Any, gap_id: str) -> Any:
         w.reads += 1
         return w.gaps.pop(0) if len(w.gaps) > 1 else w.gaps[0]
 
-    async def has_build_row(db: Any, gap_id: str) -> bool:
-        return bool(w.built)
+    async def same_need_ids(db: Any, gap_id: str) -> list[str]:
+        return [gap_id]
+
+    async def build_tries(db: Any, gap_ids: Any) -> int:
+        # Task 6028: the builds before the test, and each build row of it.
+        # ``w.built`` stands for a need with no try left.
+        rows = [r for r in engine.stores.rows
+                if r["phase"] == "build" and r["outcome"] != "cancelled"]
+        return 3 if w.built else w.tries + len(rows)
 
     async def set_gap_outcome(db: Any, gap_id: str, outcome: str, **kw: Any) -> bool:
         w.moves.append(outcome)
@@ -1855,7 +1862,8 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         await build.run_smoke()
 
     monkeypatch.setattr(tool_gaps, "read_gap", read_gap)
-    monkeypatch.setattr(user_tool_runs, "has_build_row", has_build_row)
+    monkeypatch.setattr(tool_gaps, "same_need_ids", same_need_ids)
+    monkeypatch.setattr(user_tool_runs, "build_tries", build_tries)
     monkeypatch.setattr(tool_gaps, "set_gap_outcome", set_gap_outcome)
     monkeypatch.setattr(ask_tools, "request_confirmation", request_confirmation)
     monkeypatch.setattr(egress, "session_is_marked", session_is_marked)
@@ -2139,21 +2147,21 @@ async def test_the_gap_marker_clears_on_each_exit_path(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        # The shielded move: a cancel closes the gap, or the build row of the
-        # engine would make has_build_row refuse each later call (mutant P2).
-        assert w.moves == ["build_failed"], w.moves
+        # Task 6028: a Stop is no failure, so the gap stays open. The build
+        # row of the engine reads ``cancelled``, and no try counts it.
+        assert w.moves == [], w.moves
     else:
         await task
     assert set() == w.ute._OPEN_GAPS, path
 
 
 @pytest.mark.parametrize("fault", ["refused", "value", "unsafe", "oserror"])
-async def test_a_fault_after_the_acquire_moves_the_gap_to_build_failed(
+async def test_a_fault_after_the_acquire_is_a_failed_build(
         chat: Any, fault: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fix round, the entry fault (task 4222). A fault of ``_reset_package``
     comes after ``acquire_tool``, and the engine wrote its build row. The gap
-    moves to ``build_failed``, the sandbox is released and the answer is a
-    clean build failure, even for an OSError. A refusal or a busy broker
+    stays open with one try used (task 6028), the sandbox is released and the
+    answer is a clean build failure, even for an OSError. A refusal or a busy broker
     before the acquire still answers "not started" (see the ``busy`` path
     above).
 
@@ -2172,7 +2180,7 @@ async def test_a_fault_after_the_acquire_moves_the_gap_to_build_failed(
     monkeypatch.setattr(w.ute, "_reset_package", reset)
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("The build of the gap"), told
-    assert w.moves == ["build_failed"]
+    assert w.moves == []
     assert _acquired(w) == 1 and ("release",) in w.broker.calls
     assert w.sessions == [] and set() == w.ute._OPEN_GAPS
 
@@ -3044,8 +3052,11 @@ async def _docker_chat(real: Any, monkeypatch: pytest.MonkeyPatch, files: dict[s
     async def read_gap(db: Any, gap_id: str) -> Any:
         return gap_row(thread=thread, member_email=real.kit.MEMBER)
 
-    async def has_build_row(db: Any, gap_id: str) -> bool:
-        return False
+    async def same_need_ids(db: Any, gap_id: str) -> list[str]:
+        return [gap_id]
+
+    async def build_tries(db: Any, gap_ids: Any) -> int:
+        return len([r for r in real.rows if r["phase"] == "build"])
 
     async def set_gap_outcome(db: Any, gap_id: str, outcome: str, **kw: Any) -> bool:
         out.moves.append(outcome)
@@ -3060,7 +3071,8 @@ async def _docker_chat(real: Any, monkeypatch: pytest.MonkeyPatch, files: dict[s
         return False
 
     monkeypatch.setattr(tool_gaps, "read_gap", read_gap)
-    monkeypatch.setattr(user_tool_runs, "has_build_row", has_build_row)
+    monkeypatch.setattr(tool_gaps, "same_need_ids", same_need_ids)
+    monkeypatch.setattr(user_tool_runs, "build_tries", build_tries)
     monkeypatch.setattr(tool_gaps, "set_gap_outcome", set_gap_outcome)
     monkeypatch.setattr(ask_tools, "request_confirmation", request_confirmation)
     monkeypatch.setattr(egress, "session_is_marked", unmarked)
@@ -3809,8 +3821,9 @@ async def test_a_good_first_run_persists_version_1(
 async def test_a_failed_first_run_persists_nothing(
         step: str, backend: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """SBX-5b done-when 8 (§6.5). A failed smoke test, or a failed first
-    run, persists nothing, and the gap moves to ``build_failed``. A failed
-    smoke test runs no first run.
+    run, persists nothing, and the gap stays open (task 6028). A failed
+    smoke test runs no first run. On docker the stub model ends its turn
+    after each failed round, so the session gives it all three rounds.
 
     Mutation: persist when the first run failed -> red."""
     from orchestrator import sandbox_broker as sb
@@ -3822,8 +3835,8 @@ async def test_a_failed_first_run_persists_nothing(
         files = _fixture_package(main, reads=["crm:read", "projects:read"], lock=lock)
         got = await _docker_chat(real, monkeypatch, files)
         assert got.told.startswith("The build of the gap"), got.told
-        assert real.persist.persisted == [] and got.moves == ["build_failed"]
-        expect = ["smoke", "run"] if step == "run" else ["smoke"]
+        assert real.persist.persisted == [] and got.moves == []
+        expect = ["smoke", "run"] if step == "run" else ["smoke"] * 3
         assert [m["phase"] for m in real.mints] == expect
         if step == "run":
             assert "run_exit_code" in got.told
@@ -3844,7 +3857,7 @@ async def test_a_failed_first_run_persists_nothing(
             w, lambda c, e: sb.ExecResult(1, "boom", 4, False, 0.1)))
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("The build of the gap"), told
-    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert w.persisted == [] and w.moves == []
     assert len(_main_execs(w)) == (2 if step == "run" else 1)
     if step == "run":
         assert "run_exit_code" in told
@@ -3941,7 +3954,7 @@ async def test_the_inputs_rule(chat: Any, case: str) -> None:
     object, or are above 16,384 bytes in the canonical form, refuse before
     the card and the acquire. Inputs that fail the ``input_schema`` of the
     checked copy stop the build before the first run: no run command, no
-    persist, and the gap moves to ``build_failed``.
+    persist, and the gap stays open (task 6028).
 
     Mutation: accept inputs above 16 KiB, or skip the schema check -> red."""
     w = chat
@@ -3963,7 +3976,7 @@ async def test_the_inputs_rule(chat: Any, case: str) -> None:
         return
     assert told.startswith("The build of the gap") and ute.RUN_INPUT_SCHEMA in told, told
     assert len(_main_execs(w)) == 1, "no first run"
-    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert w.persisted == [] and w.moves == []
     assert [m["phase"] for m in w.engine.stores.mints] == ["smoke"]
 
 
@@ -4067,7 +4080,7 @@ async def test_the_first_run_has_its_own_capability(chat: Any, path: str) -> Non
     run_rows = [r for r in stores.rows if r["phase"] == "run"]
     if path == "cancel":
         assert [r["outcome"] for r in run_rows] == ["cancelled"]
-        assert w.moves == ["build_failed"] and w.persisted == []
+        assert w.moves == [] and w.persisted == []
     elif path == "fail":
         assert told.startswith("The build of the gap") and w.persisted == []
     else:
@@ -4103,7 +4116,7 @@ async def test_a_package_changed_after_the_check_does_not_persist(
                                  lock=lock)
         got = await _docker_chat(real, monkeypatch, files)
         assert real.ute.PACKAGE_CHANGED in got.told, got.told
-        assert real.persist.persisted == [] and got.moves == ["build_failed"]
+        assert real.persist.persisted == [] and got.moves == []
         return
     w = backend.w
     logs = fk.Logs()
@@ -4151,7 +4164,7 @@ async def test_a_package_changed_after_the_check_does_not_persist(
             assert logs.events("user_tool.package_changed") == []
         return
     assert told.startswith("The build of the gap") and w.ute.PACKAGE_CHANGED in told, told
-    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert w.persisted == [] and w.moves == []
     assert len(logs.events("user_tool.package_changed")) == 1
     assert "changed" not in repr(logs.events("user_tool.package_changed"))
 
@@ -4201,7 +4214,7 @@ async def test_a_door_5xx_stops_the_persist(chat: Any, case: str,
             w, lambda c, e: setattr(w.engine.stores, "counts_error", True)))
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("The build of the gap"), told
-    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert w.persisted == [] and w.moves == []
     code = {"smoke_5xx": w.ute.DOOR_FAULT, "run_5xx": w.ute.DOOR_5XX,
             "smoke_unreadable": w.ute.COUNTS_UNREADABLE,
             "unreadable": w.ute.DOOR_COUNTS_UNREADABLE, "marked": w.ute.DOOR_MARKED,
@@ -4300,7 +4313,7 @@ async def _door_counts_a_5xx(monkeypatch: pytest.MonkeyPatch, door_faults: Any) 
 async def test_a_package_check_refusal_persists_nothing(chat: Any) -> None:
     """§12.6 decisions 7 and 19, the caller half of done-when 16 and 17. A
     refusal of ``user_tool_pkgcheck.check_lock`` persists nothing, and the
-    gap moves to ``build_failed``. A fault of the check refuses too.
+    gap stays open (task 6028). A fault of the check refuses too.
 
     Mutation: ignore the verdict of the check -> red."""
     from acb_skills import user_tool_pkgcheck
@@ -4310,20 +4323,20 @@ async def test_a_package_check_refusal_persists_nothing(chat: Any) -> None:
                                            package="mtrfixture")
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("The build of the gap") and "pkgcheck_young" in told, told
-    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert w.persisted == [] and w.moves == []
     assert w.locks == [{"mtrfixture": user_tool_pkgcheck.Pin("1.0.0", GOOD_HASH)}]
 
 
-async def test_a_store_fault_persists_nothing_and_closes_the_gap(chat: Any) -> None:
+async def test_a_store_fault_persists_nothing_and_leaves_the_gap_open(chat: Any) -> None:
     """§12.6 decision 18. A fault of ``persist_tool`` (its transaction rolls
-    back) answers a failed build, and the gap moves to ``build_failed``.
+    back) answers a failed build, and the gap stays open (task 6028).
     The answer names a fixed code and no error text."""
     w = chat
     w.persist_error = RuntimeError("SECRET-SQL-TEXT")
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("The build of the gap") and w.ute.PERSIST_FAILED in told
     assert "SECRET-SQL-TEXT" not in told
-    assert w.events == [("persist", GAP), ("move", "build_failed")]
+    assert w.events == [("persist", GAP)]
 
 
 async def test_the_smoke_5xx_count_is_read_before_its_key_expires(
@@ -4363,7 +4376,7 @@ async def test_the_smoke_5xx_count_is_read_before_its_key_expires(
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("The build of the gap") and w.ute.DOOR_FAULT in told, told
     assert [m["phase"] for m in stores.mints] == ["smoke"], "no first run started"
-    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert w.persisted == [] and w.moves == []
 
 
 async def test_two_smoke_calls_at_once_run_one_round_at_a_time(engine: Any) -> None:
@@ -5815,7 +5828,7 @@ async def test_the_session_text_names_the_approved_write_scopes(
     monkeypatch.setattr(ute, "_session_agent", lambda build, done: Agent())
     for writes in (frozenset({"crm:write"}), frozenset()):
         build = SimpleNamespace(approved_writes=writes, remaining=lambda: 5.0, passed=True,
-                                timed_out=False)
+                                timed_out=False, inputs_shape="")
         await ute._build_session(build, need=NEED, brief=BRIEF, scopes=("crm:read",))
     assert "The approved write scopes: crm:write" in first[0]
     assert "write scopes" not in first[1]
@@ -5980,7 +5993,7 @@ async def test_a_write_tool_that_fails_the_dry_count_is_not_saved(
         chat: Any, case: str) -> None:
     """SBX-5c2b done-when 42 and 47. A dry write of a scope that the card did
     not show, a count that cannot be read, and a write of a scope that
-    ``tool.json`` does not name each end the build with ``build_failed`` and
+    ``tool.json`` does not name each end the build with a failure and
     persist nothing.
 
     Mutation: persist after a failed dry count -> red."""
@@ -5993,7 +6006,7 @@ async def test_a_write_tool_that_fails_the_dry_count_is_not_saved(
     told = await _write_build(w, dry=dry, files=(
         package_files() if case == "undeclared_scope" else None))
     assert told.startswith("The build of the gap"), told
-    assert w.persisted == [] and w.moves == ["build_failed"]
+    assert w.persisted == [] and w.moves == []
 
 
 async def test_a_read_only_tool_is_unchanged(chat: Any) -> None:
@@ -6034,7 +6047,9 @@ async def test_a_read_only_tool_is_unchanged(chat: Any) -> None:
     w.persisted.clear()
     assert await _write_build(w, dry={}, files=package_files()) == saved
     assert w.persisted and w.persisted[0]["files"]["tool.json"].count("crm:write") == 0
-    # A read-only build with a dry write still fails.
+    # A read-only build with a dry write still fails. It is a new need, so the
+    # builds before it are no tries of it (task 6028).
+    w.engine.stores.rows.clear()
     w.gaps = [gap_row(thread=w.engine.thread)]
     w.answers = [True]
     w.persisted.clear()
