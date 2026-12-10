@@ -1559,10 +1559,14 @@ _CHANNEL_SORT: dict[str, str] = {
 
 def _channel_filters_pass(pin: ChannelRunPin, slug: str, params: dict[str, Any]) -> bool:
     """True when each filter of *params* reads only a field that the policy
-    names. An unknown filter fails, so a new filter fails closed."""
+    names. An unknown filter fails, so a new filter fails closed.
+
+    ``_get`` drops only a None value, so an empty string still reaches the
+    route (``custom.margin=`` is a one-bit oracle). So the test of a refused
+    or unknown key comes BEFORE the skip of an empty value."""
     named = pin.crm_fields(slug)
     for key, value in params.items():
-        if value in (None, "", {}):
+        if value is None:
             continue
         if key in _CHANNEL_REFUSED_FILTERS or key.startswith("custom."):
             return False
@@ -2065,8 +2069,9 @@ async def _channel_deal_contacts(pin: ChannelRunPin, record: str, page: int) -> 
 
     The deal must pass the pin first, because its contacts tell about it.
     Then each contact passes the pin as a row of ``contacts``. The role on
-    the deal is no field of a contact, so it does not print. When the pin
-    reads no deal, the tool reads nothing.
+    the deal is no field of a contact, so it does not print, and the rows
+    come in title order, so the order does not show the primary contact.
+    When the pin reads no deal, the tool reads nothing.
     """
     if not pin.reads_crm("deals"):
         return channel_refusal("crm_deal_contacts")
@@ -2081,6 +2086,10 @@ async def _channel_deal_contacts(pin: ChannelRunPin, record: str, page: int) -> 
         return channel_refusal("crm_deal_contacts")
     links = [r for r in (data or {}).get("rows") or [] if isinstance(r, dict)]
     contacts = _channel_rows(pin, "contacts", [r.get("contact") or {} for r in links])
+    # The route sorts the primary contact first, so its order would show
+    # which one is primary. Sort the rows that pass by their title.
+    contacts.sort(key=lambda c: (str(c.get("first_name") or "").lower(),
+                                 str(c.get("last_name") or "").lower(), str(c["id"])))
     if not contacts:
         return "This deal has no contacts that this team channel shares."
     shown = _page_of(contacts, page, "contacts")

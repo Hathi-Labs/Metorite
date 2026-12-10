@@ -46,6 +46,10 @@ The fix round of the review (2026-12-10). Each test fails on a8cef13b92:
 | 2. A CRM filter reads only a named field | ``test_fix2_a_crm_filter_on_a_hidden_field_gets_the_channel_error``, ``test_fix2_a_filter_on_a_named_field_passes_in_title_order`` |
 | 3. A task filter on a hidden part is refused | ``test_fix3_a_task_filter_on_a_hidden_part_gets_the_channel_error`` |
 | 4. ``list_tasks`` reads each scope project alone | ``test_fix4_list_tasks_reads_the_scope_projects_past_the_portfolio``, ``test_fix4_list_tasks_pages_a_large_scope_project`` |
+| 5. ``crm_deal_contacts`` prints in title order | ``test_fix5_deal_contacts_print_in_title_order_not_primary_first`` |
+| 6. A scope over the project cap is refused | ``test_fix6_a_scope_over_the_project_cap_gets_the_channel_error`` |
+
+The second round (2026-12-10) adds the empty-value cases of fix 2 (``custom`` with an empty value, and ``q=""``), and fixes 5 and 6. The new cases of fixes 2 and 5 fail on bf03afb350. Fix 6 fails when a mutation raises ``CHANNEL_PROJECT_CAP``.
 
 Done-when 5 stays with CH-TEAM-1a (``test_a1_a_channel_of_another_org_never_resolves``).
 This file adds ``test_r8_a_channel_and_a_record_of_org_b_never_pass``.
@@ -1178,6 +1182,9 @@ def _fake_crm_params(monkeypatch: Any, rows: list[dict[str, Any]]) -> list[tuple
     ("contacts", {"q": "+91 99999"}),
     ("contacts", {"q": "cora@acme.test"}),
     ("deals", {"custom": {"margin": "secret-margin"}}),
+    ("deals", {"custom": {"margin": ""}}),
+    ("deals", {"custom": {"margin.not": ""}}),
+    ("deals", {"q": ""}),
 ])
 async def test_fix2_a_crm_filter_on_a_hidden_field_gets_the_channel_error(
         ns, monkeypatch, entity, kwargs) -> None:
@@ -1272,3 +1279,46 @@ async def test_fix4_list_tasks_pages_a_large_scope_project(ns, monkeypatch) -> N
     assert "Board task 49" not in second and "More" not in second
     for text_ in (first, second):
         assert not re.search(r"\b60\b", text_) and "total" not in text_
+
+
+@_DB_GATE
+async def test_fix5_deal_contacts_print_in_title_order_not_primary_first(
+        ns, monkeypatch) -> None:
+    """Fix 5: the route puts the primary contact first. Its title (Zoe)
+    sorts after Cora, so the channel answer prints Cora first, and the order
+    does not show which contact is primary."""
+    zoe = str(uuid.uuid4())
+    _fake_crm(monkeypatch, {
+        f"/crm/deals/{ns.atlas}": _deal_row(ns.atlas, "Atlas"),
+        f"/crm/deals/{ns.atlas}/contacts": {"rows": [
+            {"role": "buyer", "is_primary": True,
+             "contact": {"id": zoe, "first_name": "Zoe", "last_name": "Adams"}},
+            {"role": "user", "is_primary": False,
+             "contact": {"id": ns.cora, "first_name": "Cora", "last_name": "Doe"}},
+        ]},
+    })
+    run = await _run(ns, ns.ch_main, "asha")
+    with run.pinned():
+        shown = await crm_tools.crm_deal_contacts(ns.atlas)
+    assert shown.index("Cora Doe") < shown.index("Zoe Adams")
+
+
+@_DB_GATE
+async def test_fix6_a_scope_over_the_project_cap_gets_the_channel_error(
+        ns, monkeypatch) -> None:
+    """Fix 6: the cap of ``list_tasks`` is the cap of a policy list
+    (``policy.MAX_ITEMS``, 200). A pin with one project more gets the
+    channel error, and the tool sends no request."""
+    from gateway.team_channels.policy import MAX_ITEMS
+    from skill_projects import reads
+
+    assert reads.CHANNEL_PROJECT_CAP == MAX_ITEMS == 200
+    calls = _fake_tasks(monkeypatch, {ns.p1: [_task_row(ns.t1, ns.p1, "Ship the brochure")]})
+    run = await _run(ns, ns.ch_main, "asha")
+    many = tuple(sorted({ns.p1, *(str(uuid.uuid4()) for _ in range(MAX_ITEMS))}))
+    assert len(many) == MAX_ITEMS + 1
+    monkeypatch.setattr(run.pin, "task_projects", lambda: many)
+    with run.pinned():
+        shown = await reads.list_tasks()
+    assert shown == f"{CHANNEL_REFUSAL} Tool: list_tasks."
+    assert calls == []
