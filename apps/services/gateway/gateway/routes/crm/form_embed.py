@@ -179,11 +179,11 @@ async def form_qr(
 
 __all__ = [
     "IFRAME_HEIGHT",
-    "iframe_height",
     "embed_out",
     "form_embed",
     "form_qr",
     "hosted_url",
+    "iframe_height",
     "iframe_snippet",
     "qr_svg",
     "script_snippet",
