@@ -13,7 +13,12 @@
  *
  * ## Four rules, and what enforces each
  *
- * 1. **Everything starts closed.** The store starts empty. Before this, each
+ * 1. **Everything starts closed, except the ACTIVE space.** The store starts
+ *    empty, and `ProjectTree` opens the space that is active (a click, a
+ *    deep link, a reload, the landing) so a member sees its projects
+ *    (owner, 2026-12-10, task 5923). It opens once for each time the space
+ *    becomes active, so a close by the member wins until they go to another
+ *    space and come back. Every other space starts closed. Before this, each
  *    row held `useState(depth < 1)`, so every space opened on every mount and
  *    a row forgot its fold whenever it re-mounted.
  * 2. **Kept while you use Projects.** The store is a module, so it outlives a

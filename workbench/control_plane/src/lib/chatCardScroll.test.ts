@@ -58,7 +58,7 @@ describe("C3: a chat card holds no scroll box", () => {
 
 describe("C1: the composer form draws no card", () => {
   const chat = src("components/AgentChat.tsx");
-  const form = chat.slice(chat.indexOf("<form onSubmit={handleSubmit}"));
+  const form = chat.slice(chat.indexOf("onSubmit={handleSubmit}"));
 
   it("no waiting card and no draft pins above the box", () => {
     expect(form).not.toContain("renderCardsAt(");
