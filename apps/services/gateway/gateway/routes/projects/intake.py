@@ -716,6 +716,32 @@ async def accept_intake(
     return result
 
 
+async def _close_review_bells(db: Any, task_id: str) -> list[str]:
+    """Close the review bells of a task that a ruling archived (SW-18f).
+    Imported here: `agent_review` imports the projects package."""
+    from gateway.routes.projects.agent_review import close_review_bells
+
+    return await close_review_bells(db, task_id)
+
+
+async def _restore_review_bell(db: Any, user: UserContext, task_id: str,
+                               line: Any) -> list[str]:
+    """Send the review bell again for a task that a ruling's undo restored."""
+    from gateway.routes.projects.agent_review import restore_review_bell
+
+    return await restore_review_bell(db, task_id, user=user, line=line)
+
+
+async def _bump_review_cleared(user: UserContext, recipients: list[str]) -> None:
+    """After the commit, move the My Day of each member whose review bell
+    changed. An empty list does nothing."""
+    if not recipients:
+        return
+    from gateway.routes.projects.agent_runs import bump_cleared
+
+    await bump_cleared(user, recipients)
+
+
 @router.post("/intake/{task_id}/decline")
 async def decline_intake(
     task_id: str, user: UserContext = Depends(get_current_user),
@@ -732,6 +758,8 @@ async def decline_intake(
         _require_queue_state(wrapper)
 
         task = await update_row(db, "pm_tasks", task_id, {"archived_at": now()})
+        # SW-18f (task 5946). An archived task asks for no review.
+        cleared = await _close_review_bells(db, task_id)
         wrapper = await update_row(db, "pm_intake", str(wrapper.id), {
             "status": "declined", "snoozed_until": None,
         })
@@ -742,6 +770,7 @@ async def decline_intake(
         )
         result = _shape(task, wrapper)
 
+    await _bump_review_cleared(user, cleared)
     await emit("pm.intake.declined", {"task_id": task_id})
     return result
 
@@ -782,6 +811,8 @@ async def duplicate_intake(
             await assert_task_project_open(db, known)
 
         task = await update_row(db, "pm_tasks", task_id, {"archived_at": now()})
+        # SW-18f (task 5946). An archived task asks for no review.
+        cleared = await _close_review_bells(db, task_id)
         wrapper = await update_row(db, "pm_intake", str(wrapper.id), {
             "status": "duplicate", "duplicate_of_task_id": original,
             "snoozed_until": None,
@@ -832,6 +863,7 @@ async def duplicate_intake(
             result["link_id"] = link_id
             result["report_count"] = count
 
+    await _bump_review_cleared(user, cleared)
     await emit("pm.intake.duplicate", {
         "task_id": task_id, "duplicate_of_task_id": original,
         **({"attached": True} if payload.attach else {}),
@@ -918,16 +950,19 @@ async def undo_duplicate_intake(
             "status": "pending", "duplicate_of_task_id": None,
             "snoozed_until": None,
         })
-        await record_activity(
+        line = await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id, body="Returned to intake",
             meta={"intake": "restored", "duplicate_of_task_id": original,
                   "link_removed": removed, "link_kept": kept},
         )
+        # SW-18f (task 5946). A task that still waits asks again.
+        woken = await _restore_review_bell(db, user, task_id, line)
         result = _shape(restored, wrapper)
         result["link_removed"] = removed
         result["link_kept"] = kept
 
+    await _bump_review_cleared(user, woken)
     await emit("pm.intake.restored", {
         "task_id": task_id, "duplicate_of_task_id": original,
     })

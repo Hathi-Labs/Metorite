@@ -39,8 +39,8 @@ threadpool alongside the sync engine (see :mod:`customer_console.db`). ⚠️ CP
 shipped ``/v1/chat/completions`` as ``async def`` while still opening the sync
 engine inside it, which blocked the event loop for two round trips on the
 highest-QPS endpoint on the plane *and* contradicted this paragraph. It is
-``def`` again; the provider coroutine is driven with ``asyncio.run`` inside the
-threadpool worker.
+``def`` again. The threadpool worker hands the provider coroutine to the
+serving loop through ``_call_chain`` (task 5675: never ``asyncio.run``).
 """
 
 from __future__ import annotations
@@ -4180,15 +4180,13 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
     started_at = datetime.now(UTC)
     clock = time.perf_counter()
     try:
-        response, _ = asyncio.run(
-            router_mod.call_chain(
-                [step],
-                lambda s: _single_try_kwargs(
-                    s, job=job, invocation=invocation, cred=cred, request_id=request_id
-                ),
-                None,
-                *_chain_watch(credentials),
-            )
+        response, _ = _call_chain(
+            [step],
+            lambda s: _single_try_kwargs(
+                s, job=job, invocation=invocation, cred=cred, request_id=request_id
+            ),
+            None,
+            *_chain_watch(credentials),
         )
     except router_mod.UpstreamFailed as failed:
         terminal = getattr(failed.__cause__, "terminal", False) is True
@@ -10317,6 +10315,44 @@ def _open_stream_chain(
     )
 
 
+def _call_chain(
+    attempts: list[ResolvedTier],
+    kwargs_for: Callable[[ResolvedTier], dict[str, Any]],
+    on_failover: Any,
+    on_refusal: Callable[[ResolvedTier, int | None], None],
+    on_success: Callable[[ResolvedTier], None],
+) -> tuple[Any, ResolvedTier]:
+    """Walk the chain for a BUFFERED call ON THE SERVING LOOP. Every ``def``
+    route that calls a vendor and waits for the whole answer goes through here.
+
+    🔴 **``anyio.from_thread.run``, and NOT ``asyncio.run``** (task 5675). The
+    route runs in an anyio worker thread. ``asyncio.run`` made a new event loop
+    for each call, and litellm keys its process-wide state by the loop:
+
+    - ``GLOBAL_LOGGING_WORKER`` queues the success-log coroutine of each call.
+      Its worker task ran on the private loop, and that loop closed before the
+      worker took the item. So each call left one coroutine in the queue, and
+      the coroutine holds the whole request and answer (the vectors of an
+      embedding). The queue caps at 50 000 items. On production the Console
+      grew from 335 MB to 5.8 GB in under 3 hours.
+    - ``in_memory_llm_clients_cache`` keys each client by loop id. So each call
+      made a new client and a new TLS connection. litellm caps that cache at
+      200 and closes an evicted client later, so this part is bounded. The
+      logging queue is the part with no useful bound.
+
+    On the serving loop the worker drains the queue, and the clients are made
+    once and used again. ``_open_stream_chain`` uses the same loop for a stream.
+
+    🔴 **The two watch hooks have no default.** Each route passes
+    ``*_chain_watch(credentials)``, so no walk can skip the provider watch.
+    Fences: ``tests/unit/test_console_provider_loop.py`` and
+    ``tests/unit/test_provider_balance.py``.
+    """
+    return anyio.from_thread.run(
+        router_mod.call_chain, attempts, kwargs_for, on_failover, on_refusal, on_success
+    )
+
+
 #: The reason of a stream that no step could open (AO-3). OUR word, never the
 #: vendor's. A spend refusal keeps its own reasons and statuses.
 STREAM_UNAVAILABLE = "unavailable"
@@ -10606,8 +10642,8 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
     Declared ``def``, not ``async def``: the engine is synchronous, so an async
     route would block the event loop for two round trips on what is by design
     the highest-QPS endpoint on the plane. CP-4 shipped it async and contradicted
-    both this module's and ``db.py``'s own docstrings; the provider call is
-    driven through ``asyncio.run`` inside the threadpool worker instead.
+    both this module's and ``db.py``'s own docstrings. The threadpool worker
+    hands the provider call to the serving loop through ``_call_chain``.
     """
     org_id = caller.organization_id
     # 🔴 Taken ONCE, here, before anything talks to a vendor — and carried to
@@ -10861,10 +10897,8 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
         )
 
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except BaseException as exc:
         # 🔴 The call failed, so it will never settle. Give the hold back
@@ -11239,8 +11273,8 @@ def audio_transcriptions(
     known. A request with no field gets ``{"text": ...}`` and nothing else.
 
     Declared ``def`` for the reason the module docstring gives — the engine is
-    synchronous, and the provider coroutine is driven with ``asyncio.run``
-    inside the threadpool worker.
+    synchronous, and the threadpool worker hands the provider coroutine to
+    the serving loop through ``_call_chain``.
     """
     org_id = caller.organization_id
     hint = clean_hint(language)
@@ -11373,10 +11407,8 @@ def audio_transcriptions(
         )
 
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except HTTPException:
         raise
@@ -11691,8 +11723,8 @@ def images_generations(req: ImageRequest, caller: ServingCaller) -> Any:
     reason it stays.
 
     Declared ``def`` for the reason the module docstring gives — the engine
-    is synchronous, and the provider coroutine is driven with ``asyncio.run``
-    inside the threadpool worker.
+    is synchronous, and the threadpool worker hands the provider coroutine
+    to the serving loop through ``_call_chain``.
     """
     org_id = caller.organization_id
     attempts, credentials, invocations = _serving_prelude(
@@ -11751,10 +11783,8 @@ def images_generations(req: ImageRequest, caller: ServingCaller) -> Any:
         )
 
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except HTTPException:
         raise
@@ -11877,10 +11907,8 @@ def audio_speech(req: SpeechRequest, caller: ServingCaller) -> Response:
         )
 
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except HTTPException:
         raise
@@ -12054,10 +12082,8 @@ def embeddings(req: EmbeddingRequest, caller: ServingCaller) -> dict[str, Any]:
 
     started_at = datetime.now(UTC)
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except HTTPException:
         raise
@@ -12227,10 +12253,8 @@ def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
 
     started_at = datetime.now(UTC)
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except HTTPException:
         raise
@@ -12409,10 +12433,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
     started_at = datetime.now(UTC)
     clock = time.perf_counter()
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except router_mod.UpstreamFailed as failed:
         # 🔴 The vendor was reached, and it may have charged us. So the
@@ -12740,10 +12762,8 @@ def _walk_try_chain(
     """
     clock = time.perf_counter()
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, kwargs_for, _try_failover_note(task), *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, kwargs_for, _try_failover_note(task), *_chain_watch(credentials)
         )
     except router_mod.UpstreamFailed as failed:
         terminal = getattr(failed.__cause__, "terminal", False) is True

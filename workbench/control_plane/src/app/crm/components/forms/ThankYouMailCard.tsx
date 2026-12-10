@@ -146,7 +146,7 @@ export default function ThankYouMailCard({
                   prompt="Pick a mailbox"
                   options={list.map((m) => ({ value: m.id, label: m.label }))}
                   onChange={(id) => patch({ mailbox_account_id: id })}
-                  widthClass="w-full sm:w-72"
+                  widthClass="w-full @md:w-72"
                 />
               )}
               {view.otherMailbox ? (

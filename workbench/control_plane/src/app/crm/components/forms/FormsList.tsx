@@ -29,7 +29,7 @@ import RowMenu from "./RowMenu";
 export const FORMS_EMPTY = "No forms yet.";
 export const FORMS_EMPTY_HINT = "A form lets visitors on your website send you a lead.";
 
-const GRID = "md:grid-cols-[minmax(0,2fr)_5.5rem_minmax(0,2fr)_6rem_7rem_2.25rem]";
+const GRID = "@3xl:grid-cols-[minmax(0,2fr)_5.5rem_minmax(0,2fr)_6rem_7rem_2.25rem]";
 
 const ICONS: Record<RowAction, string> = {
   edit: "Pencil",
@@ -111,11 +111,11 @@ export default function FormsList({
     );
   }
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-forms-list="">
+    <div className="@container flex min-h-0 flex-1 flex-col" data-forms-list="">
       {header}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div
-          className={`hidden gap-3 border-b border-border px-4 py-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground md:grid ${GRID}`}
+          className={`hidden gap-3 border-b border-border px-4 py-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground @3xl:grid ${GRID}`}
           aria-hidden
         >
           <span>Name</span>
@@ -144,20 +144,20 @@ export default function FormsList({
                 >
                   {f.name}
                 </ControlLink>
-                <span className="md:hidden">
+                <span className="@3xl:hidden">
                   <StatusChip accent={statusAccentOf(f.status)} label={STATUS_WORDS[f.status]} />
                 </span>
               </div>
-              <span className="hidden md:block">
+              <span className="hidden @3xl:block">
                 <StatusChip accent={statusAccentOf(f.status)} label={STATUS_WORDS[f.status]} />
               </span>
-              <span className="min-w-0 truncate text-xs text-muted-foreground md:text-sm">{targetText(f, targets)}</span>
-              <span className="text-xs tabular-nums text-muted-foreground md:text-right md:text-sm">
+              <span className="min-w-0 truncate text-xs text-muted-foreground @3xl:text-sm">{targetText(f, targets)}</span>
+              <span className="text-xs tabular-nums text-muted-foreground @3xl:text-right @3xl:text-sm">
                 {submissionsText(f.submissions_7d)}
-                <span className="md:hidden"> in 7 days</span>
+                <span className="@3xl:hidden"> in 7 days</span>
               </span>
-              <span className="text-xs text-muted-foreground md:text-sm">{updatedText(f.updated_at)}</span>
-              <span className="justify-self-end md:justify-self-auto">
+              <span className="text-xs text-muted-foreground @3xl:text-sm">{updatedText(f.updated_at)}</span>
+              <span className="justify-self-end @3xl:justify-self-auto">
                 <RowMenu
                   label={f.name}
                   items={rowActions(f.status).map((a) => ({ id: a.id, label: a.label, icon: ICONS[a.id] }))}

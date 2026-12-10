@@ -6,7 +6,7 @@
   4158, `3115e58c83`, 2026-12-09, §12.12). SBX-12b1 is merged dark (task
   4888, docs PR 4209 and code PR 4251, `668e5bc84a`, 2026-12-10). The
   setting `user_tool_repair_writes` keeps it off. SBX-12c (task 4889) is
-  built dark in the PR of task 4889. The owner answered q1a, q2a, q3a, q4a
+  merged dark (PR 4280, `de5c88c9b1`). The owner answered q1a, q2a, q3a, q4a
   and q5a (2026-12-10, answer `f65387c5`, §12.12). The setting
   `user_tool_repair_others` keeps it off.
   SBX-5c2b is merged dark (task 4567, PR 4175, `851161116d`, 2026-12-10,
@@ -79,7 +79,7 @@
   `_revoke` retries `revoke_step` once (§6.3, §12.12 decision 4).
   §12.12 holds the spec of SBX-12, in SBX-12a (task 3427), SBX-12b (task
   4888) and SBX-12c (task 4889). SBX-12a and SBX-12b1 are merged dark.
-  SBX-12c is built dark in the PR of task 4889. Vijay decided its
+  SBX-12c is merged dark (PR 4280, `de5c88c9b1`). Vijay decided its
   entry and its door 5xx signal in answer `38c0017b` (§12.12 decisions 1
   and 3). No flip on production is recorded (read 2026-11-26).
   SBX-7a (task 3806, §12.9) is built dark and merged (PR 3576). It adds
@@ -607,7 +607,7 @@ reading.
 | SBX-22 | Built, dark (task 4173). Two distinct built apps for one need set `core_candidate` and `built_count` on each gap row of that need. The Tool gaps view shows the mark | `normalise_need` and `gap_summary` in `studio/tool_gaps.py`, `ToolGaps.tsx`. Fence: `test_tool_gap_detection.py` (R8). The match is a Unicode casefold, one space for each run of white space, and a strip, on `need` only |
 | SBX-7 | SBX-7a built dark and merged (PR 3576, task 3806). SBX-7b merged dark (PR 3615). SBX-7c (task 5511), the mode `included`, merged dark (PR 3964, `d0e5149597`, 2026-12-07). The estimate on the build card and SBX-7d are not built | `infra/customer_console/039_sandbox_task.sql`. `POST /sandbox/steps/admit` and `/record` in `customer_console/main.py`. `acb_skills/sandbox_meter.py`. `tests/unit/test_customer_console_sandbox_meter.py` and `tests/unit/test_sandbox_metering.py` (R8) |
 | SBX-8 | Built, dark (PR 2625, 2026-11-19). The cost of gVisor is not measured | `RUNTIME_RUNSC` in `sandbox_broker.py` |
-| SBX-12 | SBX-12a merged dark (PR 4158, `3115e58c83`, task 3427). SBX-12b1 merged dark (PR 4251, `668e5bc84a`, task 4888). SBX-12c (task 4889) is built dark in the PR of task 4889, after the owner answer q1a to q5a (answer `f65387c5`). The setting `user_tool_repair_others` is off. §12.12 holds the spec | Needs SBX-5 |
+| SBX-12 | SBX-12a merged dark (PR 4158, `3115e58c83`, task 3427). SBX-12b1 merged dark (PR 4251, `668e5bc84a`, task 4888). SBX-12c (task 4889) merged dark (PR 4280, `de5c88c9b1`), after the owner answer q1a to q5a (answer `f65387c5`). The setting `user_tool_repair_others` is off. §12.12 holds the spec | Needs SBX-5 |
 | SBX-13 | Built, read only (task 3428, merged 2026-11-26, `0dc23db0f`). The image on a box is WS43-G2. The proof with the real door moves to SBX-4b (§12.3, §12.4) | `apps/services/orchestrator/sandbox/metorite_door.py`. `tests/unit/test_sandbox_door_client.py` (SBX-F22) |
 | SBX-15a, the remote backend and the org lock | Built, dark (PR 2625, 2026-11-19) | `BACKEND_REMOTE` in `sandbox_broker.py`. `tests/unit/test_sandbox_remote_backend.py` |
 | SBX-15c, three follow-ups of 15a | Built, dark (PR 2839, merged 2026-11-26) | Merge `e8b692f04`. Its §12 row |
@@ -6999,7 +6999,8 @@ holds the narrowed slice. The owner answered Q1 and Q4 on 2026-12-10 (answer
 merged dark (docs PR 4209, code PR 4251, `668e5bc84a`, 2026-12-10). The
 setting `user_tool_repair_writes` is off by default.
 
-SBX-12c (task 4889) is built dark. The owner answered Q1 to Q5 on
+SBX-12c (task 4889) merged dark (PR 4280, `de5c88c9b1`).
+The owner answered Q1 to Q5 on
 2026-12-10 (question `b9061c92`, answer `f65387c5`): q1a, q2a, q3a, q4a and
 q5a. "SBX-12c" below holds its rows D1 to D13, and all of them are final.
 
@@ -7025,10 +7026,11 @@ option (a): the narrowing of signal 3. Decisions 2 to 10 merged with PR 3436
 | SBX-12a | 3427 | Level (a) for a read-only tool: the signals, the cap, the contract check and version N+1 of the owner | SBX-5 (merged) | HIGH | Merged. Demo: done-when 18 on task 3427 |
 | SBX-12b | 4888 | Level (a) for a tool that writes. The repair card and the repair answer name the writes of the failed run that landed (§6.7). SBX-12b1 below holds the narrowed spec. 12b1 is merged dark (PR 4251) | SBX-12a and SBX-5c2 (both merged). The owner answered Q1 and Q4 (q1a, q4a) on 2026-12-10 | HIGH | Merged. Demo: a write tool repair on the dev stack, on task 4888 |
 | SBX-12c | 4889 | Level (b): a repair version of a member who is not the owner, and its private pin (§8.2) | SBX-12a, SBX-12b1 and SBX-6b (all merged). The owner answer to Q1 to Q5 | HIGH | The rung of the share demo of SBX-6. The planner names the number. Demo: D12 of SBX-12c |
+| SBX-12d | 6010 | A member removes their own repair pin and runs the version of their installs again | SBX-12c (merged). The owner answer to Q1 and Q2 (done, `58b1795d`) | HIGH | The rung of the share demo of SBX-6. Demo: D10 of SBX-12d |
 
 SBX-12 does not need SBX-9 or BH-3. Each slice ships dark. Each slice
 gets its own spec audit before code. SBX-12b1 merged after its audit. The
-audit of SBX-12c is in §12.12 SBX-12c.
+audit of SBX-12c is in §12.12 SBX-12c, and the audit of SBX-12d is in §12.12 SBX-12d.
 
 **Why 12a holds read-only tools only.** `_check_tool_json`
 (`user_tool_build.py:572`) refuses each write scope that the build card did
@@ -8040,7 +8042,7 @@ no table and no migration. It adds no DB connection and no Redis site.
 
 #### SBX-12c (task 4889): repair a tool of another member (level (b))
 
-**Audit (Opus, 2026-12-10): NO-GO for code until this section and the owner answer. The docs PR 4269 and the owner answer opened the build.** The audit read the code anchors at `main` `d313502a82`. The rows D1 to D13 belong to SBX-12c. The code is built dark in the PR of task 4889.
+**Audit (Opus, 2026-12-10): NO-GO for code until this section and the owner answer. The docs PR 4269 and the owner answer opened the build.** The audit read the code anchors at `main` `d313502a82`. The rows D1 to D13 belong to SBX-12c. The code is merged dark (PR 4280, `de5c88c9b1`).
 
 **State of the rows.** All rows D1 to D13 are final. The owner answered Q1 to Q5 on task 4889 on 2026-12-10 (answer `f65387c5`): q1a, q2a, q3a, q4a and q5a. The rows D1, D4, D7, D9 and D12 follow that answer.
 
@@ -8079,7 +8081,7 @@ no table and no migration. It adds no DB connection and no Redis site.
 **Not in SBX-12c.**
 
 - No repair of a tool with a write scope by a member who is not the owner (Q4). The code is `not_owner_writes`.
-- No way for the member to go back to the shared version (Q5). No route and no screen list or remove a pin. A dated follow-up task adds it.
+- No way for the member to go back to the shared version (Q5). No route and no screen list or remove a pin. A dated follow-up task adds it. SBX-12d (task 6010) adds the removal.
 - No move of an org pin or a group pin. Only the PKG-8b route moves them (§12.7 decision 8).
 - No garbage collection. A version is immutable. The package delete and the member purge remove the pin.
 - No share of a repair pin. Only the package owner shares (`_owned_private_install`), and a grantee never runs version N+1.
@@ -8099,7 +8101,7 @@ no table and no migration. It adds no DB connection and no Redis site.
    - A version that is not `base_version`.
    - A files hash that is not `base_sha256`.
    - A `via` that is not `base_via`.
-   - A pin row that is not active (`pin_not_active`). The member paused, archived or ended the pin. A pin that a newer approved install retired is active, so it does not refuse. The repair moves it to N+1. N+1 is above each install, so the pin runs again.
+   - A pin row that is not active (`pin_not_active`). No route lets a member make a pin paused, archived or ended. The state is unreachable on main today, and the check stays as a second layer. A pin that a newer approved install retired is active, so it does not refuse. The repair moves it to N+1. N+1 is above each install, so the pin runs again.
    - A version N or new files with a write scope (`not_owner_writes`, Q4).
    - `gates()` that does not answer True.
 7. It calls `_check_publishable` on the manifest of version N with the catalog. Then it calls `_append_version` with the member as `m`, that manifest, `MEMBER_REPAIR_NOTES` and the files.
@@ -8110,7 +8112,7 @@ The org and the member come from the run binding (R5). The function never calls 
 
 **The changes in `user_tool_build.py`.**
 
-- `_repair_gates` gives the `via` that it read. It also refuses a member with a paused, archived or ended pin (`pin_not_active`) before the card.
+- `_repair_gates` gives the `via` that it read. It also refuses a member with a paused, archived or ended pin (`pin_not_active`) before the card. That state is unreachable on main today, and the check stays as a second layer.
 - A caller with `VIA_PIN` or `VIA_INSTALL` passes only when `user_tool_repair_others` is on (Q3) and the version has no write scope (Q4).
 - `_repair_persist` calls `persist_member_repair` for a member who is not the owner. It passes the `via` of the first gate read.
 - The card of a member repair uses `REPAIR_CARD_SANDBOX_MEMBER`. It says that the tool belongs to another member and that version N+1 runs for this member only. It also says that the owner of the tool can read the new version (Q2).
@@ -8142,7 +8144,7 @@ D3 (R8). The pin is one private install of the author, with `installed_by` = the
 
 D4 (R8, SBX-F17 level (b), final: owner answer q1a, 2026-12-10, answer `f65387c5`). After the repair, the author runs N+1 by `VIA_PIN`. The owner runs `live_version`. The third member runs the approved version N by `VIA_INSTALL`. The menus of the author and of the third member show the widest install. Test: `test_user_tool_review_r8.py::test_version_n_plus_1_runs_for_its_author_only`.
 
-D5 (R8). `persist_member_repair` refuses each case of step 6. It also refuses a package of org B, an owner caller and a member who is not an address (`bad_member`). A pin in the state paused, archived or ended gives `pin_not_active`. A retired pin does not refuse, and the repair moves it. Test: `test_user_tool_repair_r8.py::test_a_member_repairs_again_after_a_newer_install_retired_the_pin`.
+D5 (R8). `persist_member_repair` refuses each case of step 6. It also refuses a package of org B, an owner caller and a bad member address (`bad_member`). A pin in the state paused, archived or ended gives `pin_not_active`, set by a superuser statement in the test. A retired pin does not refuse, and the repair moves it. Test: `test_user_tool_repair_r8.py::test_a_member_repairs_again_after_a_newer_install_retired_the_pin`.
 
 Each refusal writes no version, no install and no audit row. Tests: `test_user_tool_repair_r8.py::test_persist_member_repair_refusals` and, for the read of the pin row that the gate uses, `test_user_tool_repair_r8.py::test_the_pin_row_read_is_proven_on_a_database`.
 
@@ -8215,13 +8217,14 @@ code, and a test names it.
   member would read `not_approved` and could not run the tool. A pin at the
   same version as an approved install also ends, as the old rule did.
 - A pin row of the member with the state paused, archived or ended gives
-  `pin_not_active`. The gate of the build refuses it before the card, and
-  the store refuses it again. A pin that a newer approved install retired
+  `pin_not_active`. That state is unreachable on main today. The gate of the
+  build refuses it before the card, and the store refuses it again as a
+  second layer. A pin that a newer approved install retired
   is active. The repair of the version that the member runs by the
   install moves the pin to N+1, and the pin runs again.
-  A member with a paused, archived or ended pin gets no new repair until a
-  later slice adds "use the shared version again" (q5a). The task for it is
-  made on the board.
+  No path leaves a pin paused, archived or ended while its package runs. A
+  pause of the package pauses the pin, and a resume makes it active again.
+  SBX-12d lets the member remove the pin and repair again.
 - The store checks the write scope again: a version N or new files with a
   write scope give `not_owner_writes`. The gate of the build gives the same
   code. The write check of the store is a second layer.
@@ -8240,6 +8243,104 @@ code, and a test names it.
   install runs, so the test now expects `VIA_INSTALL` for that member.
 - D12 (the demo on the dev stack) is not part of the code PR. The captures
   go on task 4889 before the flip of `user_tool_repair_others`.
+
+#### SBX-12d (task 6010): use the shared version again
+
+**Audit (Opus, 2026-12-10): NO-GO for code until this section and the owner answer. The docs PR and the owner answer (`58b1795d`) open the build.**
+
+Code waits for this section to merge. The owner answered Q1 and Q2 (answer `58b1795d`).
+
+The audit read the anchors at `main` `de5c88c9b1`. SBX-12c merged dark in PR 4280 (`de5c88c9b1`). A builder re-reads each line number first.
+
+| Slice | Task | Work | Depends on | Tier | Rung and demo |
+|---|---|---|---|---|---|
+| SBX-12d | 6010 | A member removes their own repair pin and runs the version of their installs again | SBX-12c (merged). The owner answer to Q1 and Q2 (done, `58b1795d`) | HIGH | The rung of the share demo of SBX-6. Demo: D10 |
+
+**Questions (to Vijay on task 6010). Owner answer q1a and q2b, 2026-12-10, answer `58b1795d`. The owner chose the recommended option for each question.**
+
+| # | Question | Option a | Option b |
+|---|---|---|---|
+| Q1 | Where does a member remove the pin? | q1a (final: owner answer, 2026-12-10, answer `58b1795d`): the route `DELETE /studio/packages/{id}/pin`. The Studio router needs `feature:studio`, so a member without it gets 403 (`Forbidden: missing permission 'feature:studio'`). A member who runs a shared tool but lacks `feature:studio` cannot remove the pin until a chat entry exists. A later task adds a chat entry | q1b: a new chat tool beside `run_tool`. Each member in chat reaches it. It adds a chat tool, which decision 1 of SBX-12a avoided |
+| Q2 | Does the removal need `user_tool_repair_others`? | q2a: yes. The route answers 404 while the setting is off | q2b (final: owner answer, 2026-12-10, answer `58b1795d`): no. A pin keeps running after the setting goes off. A member must always be able to drop their own pin. No pin exists before the first flip, so the route stays dark |
+
+**What the code does today (the failure modes).**
+
+1. `uninstall_package` (`routes/studio/packages.py:2799`) takes an org or group scope only. `_require_owned` (`:859`) refuses each caller but the owner. No route removes the pin of a member.
+2. Keep, Restore and unshare call `_owned_private_install` (`:3250`). Its lock `_INSTALL_LOCK_SQL` (`packages_store.py:4574`) filters on `owner_email`. A member who is not the owner cannot use it.
+3. `remove_install` (`package_host/store.py:966`) checks no right. For a private install it also deletes the share rows (`_UNSHARE_SQL`, `:411`). The owner's own private install has the shape of a pin. So the removal must refuse the owner.
+4. `persist_member_repair` (`packages_store.py:2608`) takes the `apps` row FOR UPDATE, then the org lock (`install_at_scope`, `:2678`). `pause_package` (`:4756`) and `delete_package` (`:5136`) take the same order.
+5. A pin has no end date (`:2698`). `pause_package` moves the pin with the package (`_move_installs`, `:4744`), and `resume_package` makes it active again. A paused package refuses a repair first. So `pin_not_active` (`:2579`, `user_tool_build.py:4017`) has no path on main today.
+6. `test_user_tool_audit.py` (`ACTS`, `:94`) requires one audit row for each act.
+
+**Scope.**
+
+1. A member removes their own repair pin of one package. The org and the member come from the session (R5).
+2. After the removal, `runnable_tool_files` gives the version of the widest install that reaches the member. §12.7 decision 5 applies. An install version that is not approved gives `not_approved`.
+3. A member with a pin in any state can remove it. Then the member can repair again, and the repair makes a new pin.
+
+**Not in SBX-12d.**
+
+- No change to `persist_member_repair`. It still refuses a pin that is not active (`pin_not_active`). It never makes a paused pin active, because that undoes the pause of the package.
+- No move of an org pin or a group pin (§12.7 decision 8).
+- No change to who approves a version (PKG-Q10).
+- No delete of version N+1. A version is immutable. The owner still reads it.
+- No new cap. The cap of one repair for each run stays.
+- No chat tool, no screen, no migration, no table and no column. The chat entry is a later task (Q1).
+
+**The store function.** `packages_store.remove_member_pin(db, member, package_id)` does these steps in one transaction, in this order:
+
+1. It checks the member and the id with `_member` and `_package_id`.
+2. It runs `_MEMBER_PIN_LOCK_SQL`. The statement reads `lower(owner_email)` of the package in the bound org, with `FOR KEY SHARE`. It has no status filter, so the member can also remove a pin of a paused or archived package.
+3. No row gives `not_found`. An owner caller gives `owner_path`.
+4. It calls `install_store.install_at_scope` with `scope_kind="private"` and `scope_subject` = the member. The call takes the org lock. No row gives `not_found`.
+5. It refuses a row whose `installed_by` is not the member (`not_found`). This is a second layer under the CHECK of migration 324.
+6. It calls `install_store.remove_install` with the id of the pin.
+7. It writes one `app_audit` row. The row has kind `action`, `user_email` = the member, `app_version` = the pin version, and the detail op `REPAIR_PIN_REMOVE_OP` (`package.repair_pin_remove`).
+8. It answers the version of the pin that it removed.
+
+Each refusal raises `ToolPersistRefused` and writes nothing.
+
+**The route.** `DELETE /studio/packages/{id}/pin` takes these steps in this order:
+
+1. It reads `STUDIO_ORGS` (404).
+2. It reads `PACKAGE_HOST_ORGS` (404).
+3. It does not read `user_tool_repair_others` (owner answer q2b). A member must always be able to drop their own pin.
+4. It checks the id.
+5. It opens one `_tenant_session()` and calls the store.
+6. It answers 404 `Not found` for `not_found` and 409 `owner_path` for the owner.
+7. It answers 200 `{package_id, removed: true, version}`, and it writes the log line `studio.packages.pin_removed`.
+
+The route reads no body.
+
+**Done when (SBX-12d).** Each R8 test uses org A, org B, the owner, the author and a third member.
+
+D1 (R8). The author removes the pin at N+1. The pin row is gone. Then the author runs version N by `VIA_INSTALL`, with `pin_version` None. Version N+1 stays in `list_versions` with the same `review_status`. Test: `test_user_tool_repair_r8.py::test_a_member_removes_the_pin_and_runs_the_install_version` (new).
+
+D2 (R8). The author removes only their own pin. The pin of the third member stays. The org install, the group install, and the private install of the owner with its share rows all stay. An owner caller gets `owner_path` and nothing changes. Test: `test_user_tool_repair_r8.py::test_a_member_cannot_remove_the_pin_of_another_member` (new).
+
+D3 (R8). A session of org B gets `not_found` for a package of org A, and writes nothing. A member with no pin gets `not_found`, and the store writes no audit row. Test: `test_user_tool_repair_r8.py::test_the_pin_removal_refusals` (new).
+
+D4 (R8). The author removes a pin that a newer approved install retired. The author also removes a pin that a superuser statement set to paused. After that removal, `persist_member_repair` makes a new pin at N+2. Test: `test_user_tool_repair_r8.py::test_a_member_repairs_again_after_the_pin_is_removed` (new).
+
+D5 (R8). Case A: the run used the active pin at N+1, and the removal commits first. The persist gives `version_moved` and writes nothing. A persist that commits first moves the pin to N+2, and the removal then removes the pin at N+2.
+
+D5 case B: the run used the install because a newer approved install retired the pin. The version and the `via` do not change, so the persist succeeds and makes a new pin.
+
+D5 case C: a removal and a package delete at the same time end under a deadline of 10 seconds with no deadlock. Tests: `test_user_tool_repair_r8.py::test_a_removal_before_the_persist_gives_version_moved` (new), `test_a_removal_of_a_retired_pin_does_not_stop_the_persist` (new) and `test_the_pin_removal_and_a_package_delete_do_not_deadlock` (new).
+
+D6 (R8). The menus of the author show the same install before and after the removal. Test: `test_user_tool_review_r8.py::test_the_menus_do_not_change_when_the_pin_goes` (new).
+
+D7 (R8). A removal writes exactly one `app_audit` row with op `package.repair_pin_remove`, and the author is `user_email`. `ACTS` gets the act `pin_remove`. Test: `test_user_tool_audit.py::test_each_act_on_a_tool_package_writes_exactly_one_audit_row`.
+
+D8. The route reads the switch first. A key such as `organization_id` or `email` in the body or the query changes nothing. The route does not read `user_tool_repair_others` (answer q2b). Tests: `test_studio_package_routes.py::test_each_handler_checks_the_switch_first` and `test_the_pin_removal_route_takes_the_member_from_the_session` (new).
+
+D9. The pair `("DELETE", "/studio/packages/{package_id}/pin")` is in `NEVER_ON_THE_EDGE`. Only the route calls `remove_member_pin`. Tests: `test_mcp_edge_coverage.py::test_the_plain_delete_and_the_switch_write_stay_off_the_edge` and `test_studio_packages_store.py::test_only_the_pin_route_calls_remove_member_pin` (new).
+
+D10. The demo on the dev stack: a second member repairs a shared tool and runs version 2. The member removes the pin, then runs version 1 again. The captures go on task 6010 before the flip.
+
+**Gates.** The code is AGENT-SAFE, HIGH and dark. A flip of `user_tool_repair_others` waits for the owner preview (D218). SBX-G7 stays with the owner.
+
+**Fences and tenancy.** Each statement runs in `tenant_session(org)` with the org and the member of the session (R5). SBX-12d adds no table, no migration, no DB connection and no Redis site.
 
 ---
 
@@ -8321,6 +8422,12 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-10: SBX-12d (task 6010) specified, with no code. The Opus audit gave
+  NO-GO until the owner answered Q1 and Q2 (answer `58b1795d`: q1a and q2b). A member
+  removes their own repair pin with `DELETE /studio/packages/{id}/pin`. The
+  store function `remove_member_pin` holds the path. SBX-12c is merged dark
+  (PR 4280, `de5c88c9b1`). §12.12 SBX-12d holds the rows D1 to D10.
 
 - 2026-12-10: SBX-12c (task 4889) built dark, with no migration. The owner
   answered q1a, q2a, q3a, q4a and q5a (answer `f65387c5`). A member who runs a

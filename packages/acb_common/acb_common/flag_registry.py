@@ -1410,6 +1410,15 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_forge_starts_r8.py.
     forge_orgs: str = ""
 
+    # FORGE-2 (task 5953, `metorite_forge.md` section 14.1): the second flag of
+    # the topic `foreman` and of its text in the prompt `set_up_agent_team`.
+    # It needs PLAYBOOK_ORGS too, as FLEET_PLAYBOOK_ORGS does. Ids with a comma
+    # between them, or `*`. Empty, the default, keeps the topic dark. The one
+    # reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the
+    # edge calls it. A SIGHUP reload applies a change (docs/flag_reload.md).
+    # Fence: tests/unit/test_mcp_edge_prompts.py, tests/unit/test_flag_reload.py.
+    forge_playbook_orgs: str = ""
+
     # ── The App for each organization (WS-MCP SW-53, agent_coordination.md) ─
     #
     # A comma list of organization ids, or `*` for each one. The master
@@ -2846,6 +2855,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     due_push_orgs
     fleet_playbook_orgs
     forge_orgs
+    forge_playbook_orgs
     github_app_orgs
     github_writeback_orgs
     headless_turn_orgs

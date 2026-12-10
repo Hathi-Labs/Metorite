@@ -301,8 +301,8 @@ its own. The chat tool of a delete is ``acb_skills.studio_tools``
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
-import difflib
 import hashlib
 import inspect
 import json
@@ -317,6 +317,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.app_manifests import crm_objects
+from acb_common.bounded_diff import Budget, TooFar, unified_diff
 from acb_common.brand import branded
 from acb_common.secret_shapes import (
     CODE_KEY_SHAPES,
@@ -2743,6 +2744,16 @@ async def version_files_sha256(db: Any, member: str, package_id: str,
     return None if row is None or row[0] is None else str(row[0])
 
 
+async def version_files(db: Any, member: str, package_id: str, version: int) -> dict[str, str]:
+    """The files of one version of a package of *member*: path to text. Empty
+    when the version holds no files or no such version exists. A read: no lock.
+    The statement names the owner and the bound org, as :func:`get_version` does."""
+    v = _version_number(version)
+    row = (await db.execute(text(_ROLLBACK_TARGET_FILES_SQL), {
+        "m": _member(member), "id": _package_id(package_id), "v": v})).first()
+    return {} if row is None else _files_doc(row[0])
+
+
 #: The codes of a stored tool that a member may not run (SBX-6b, §12.7
 #: decision 5). ``acb_skills.user_tool_build`` answers with the same text.
 TOOL_PAUSED = "paused"
@@ -3872,6 +3883,8 @@ REVERT_SAME = "The draft already holds that revision. Nothing was written."
 #: The diff text of a diff that is too large to store.
 DIFF_TOO_LARGE = ("The diff is larger than 256 KiB, so it is not stored. Compare the two "
                   "revisions.")
+#: The text of a file whose change has no line diff (task 5988).
+DIFF_FILE_TOO_LARGE = "This change is too large to list here. Compare the two revisions."
 #: The message of a file save (G17b).
 FILES_SAVED_TEXT = "Saved the draft files."
 #: The message of a file save that clears the files (G17b).
@@ -4083,16 +4096,20 @@ _REVISION_GET_SQL = (
 )
 
 
-def _file_diff(path: str, before: str | None, after: str | None, seq: int) -> str:
+def _file_diff(path: str, before: str | None, after: str | None, seq: int,
+               budget: Budget | None = None) -> str:
     """The unified diff of one file of the draft (G17b). An added file comes
     from ``/dev/null``, and a removed file goes to it. A change of the line
     ends only, which the line diff cannot show, gives a short note."""
     old = f"revision {seq}/{path}" if before is not None else "/dev/null"
     new = f"revision {seq + 1}/{path}" if after is not None else "/dev/null"
-    out = "\n".join(difflib.unified_diff(
-        [] if before is None else before.splitlines(),
-        [] if after is None else after.splitlines(),
-        fromfile=old, tofile=new, lineterm=""))
+    try:
+        out = "\n".join(unified_diff(
+            [] if before is None else before.splitlines(),
+            [] if after is None else after.splitlines(),
+            old, new, budget or Budget(), 3))
+    except TooFar:  # task 5988: no line diff, and the text says so
+        return f"--- {old}\n+++ {new}\n@@ {DIFF_FILE_TOO_LARGE} @@"
     return out or f"--- {old}\n+++ {new}\n@@ The line ends changed. @@"
 
 
@@ -4117,9 +4134,12 @@ def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
 
     seq = before_seq or 0
     parts: list[str] = []
-    head = "\n".join(difflib.unified_diff(
-        lines(before), lines(after), fromfile=f"revision {seq}",
-        tofile=f"revision {seq + 1}", lineterm=""))
+    budget = Budget()  # task 5988: one stop for the manifest and every file
+    try:
+        head = "\n".join(unified_diff(
+            lines(before), lines(after), f"revision {seq}", f"revision {seq + 1}", budget, 3))
+    except TooFar:
+        head = f"--- revision {seq}\n+++ revision {seq + 1}\n@@ {DIFF_FILE_TOO_LARGE} @@"
     if head:
         parts.append(head)
     size = len(head.encode("utf-8", "surrogatepass"))
@@ -4128,7 +4148,7 @@ def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
         a, b = old_files.get(path), new_files.get(path)
         if a == b:
             continue
-        part = _file_diff(path, a, b, seq)
+        part = _file_diff(path, a, b, seq, budget)
         size += len(part.encode("utf-8", "surrogatepass")) + 1
         if size > MAX_DIFF_BYTES:
             return DIFF_TOO_LARGE
@@ -4175,7 +4195,10 @@ async def _insert_revision(db: Any, m: str, pid: str, manifest: dict[str, Any], 
                            restores: int | None = None) -> DraftRevision:
     """Append one revision. *before* is the newest revision, or None. *files*
     are the full draft files of the revision (G17b)."""
-    diff = revision_diff(
+    # Task 5988: in a thread, so a slow diff never stops the event loop. The function is
+    # pure: it touches no session and no context variable.
+    diff = await asyncio.to_thread(
+        revision_diff,
         None if before is None else before.manifest, manifest,
         None if before is None else before.seq,
         before_files=None if before is None or before.files is None else before.files.doc,

@@ -950,6 +950,13 @@ empty. Empty means both routes answer 404 before any read. Its one reader is
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), and FORGE-11 is the flip task.
 
+`FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
+in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
+`PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
+reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
+calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
+reload applies a change.
+
 `GITHUB_APP_ORGS` turns the Metorite GitHub App on for each named org
 (`agent_coordination.md` SW-53). `GITHUB_APP_ENABLED` stays the master, and a
 reload does not apply the master. With the master on, an empty list turns
@@ -1503,6 +1510,8 @@ change, and the flip stays OWNER-GATE (`enforcement-flip`).
 `studio-code` pack follows `studio` and has the Studio surface. So each Studio
 turn of a code writer holds the code tools. A file save of a draft shows no
 card there. The code right still decides who may save. `*` lists every org.
+Each publish of Mira shows its own card with what changed, and an approved plan
+card opens no publish there.
 
 The default is empty. Empty means that the pack has no surface and follows no
 pack. Only a `TOOL_PACKS` line turns it on, and each file save shows its card.
