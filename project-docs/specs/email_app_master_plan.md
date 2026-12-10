@@ -17450,6 +17450,9 @@ of data, large Excel files, etc., without hallucinating.
 > dark. EM-T14e and EM-T14f wait for the flip. EM-T14g is not specified. The audit text is in
 > each slice below.
 
+> **Build state (2026-12-08).** EM-T14b-2 (task 5644) builds the job and the default ON (D-EM-76),
+> dark behind `EMAIL_INSIGHTS`. Its As-built notes are in §13.9.2.
+
 > **Build state (2026-10-07).** EM-T14a merged as #700 (§13.9.1). EM-T14b-0 merged as #702.
 > EM-T14b-1 merged as #706 (§13.9.2). EM-T14c merged as #704 (§13.9.3). Both deployed on
 > 2026-10-07, dark.
@@ -17492,8 +17495,9 @@ of data, large Excel files, etc., without hallucinating.
    (D-EM-4). No view for the company is planned (D-EM-46).
 5. **Insights suggests, and never acts.** A card can open the task capture of today. The member
    confirms each write there. The job writes its own table and nothing else.
-6. **It ships dark and opt-in.** `EMAIL_INSIGHTS` is off by default. A member turns Insights on for
-   each mailbox. Only an opted-in mailbox sends its text to a model (D-EM-44).
+6. **It ships dark, and each mailbox is ON by default.** `EMAIL_INSIGHTS` is off by default. Each
+   mailbox reads ON until its member chooses OFF (D-EM-76, owner 2026-12-08). A mailbox whose
+   member chose OFF sends no text to a model (D-EM-44).
 
 **What does not change.** The rules, the triage on `decide` and the digest keep their behaviour
 (D-EM-7). The import range binds (D-EM-10, D-EM-11). The storage limit binds (D-EM-14). A mailbox
@@ -17581,14 +17585,15 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 |---|---|
 | **D-EM-37** | **Finance first, then Projects, then Sales.** EM-T14b extracts finance facts only. Projects (EM-T14e) and Sales (EM-T14f) follow. "Other company" (hiring, vendors, legal) waits for EM-T14g. *Default, owner may change.* |
 | **D-EM-38** | **Only the last 90 days of mail.** The job reads a message only when its `received_at` is less than 90 days old. The import range still binds (D-EM-10, D-EM-11). So a member who imported 1 month gets facts for 1 month. *Default, owner may change.* **Amended by D-EM-50 (2026-10-07).** The job reads each stored message at or after the sync floor of the mailbox, newest first. The bound of 90 days goes. EM-T14b-2 builds the sync window, not 90 days. |
-| **D-EM-39** | **Opt-in for each mailbox.** A new column, `email_assistant_settings.insights_enabled`, is false by default. A missing settings row reads as false. The member turns it on in the Dashboard or in AI settings. *Default, owner may change.* |
+| **D-EM-39** | **Opt-in for each mailbox.** A new column, `email_assistant_settings.insights_enabled`, is false by default. A missing settings row reads as false. The member turns it on in the Dashboard or in AI settings. *Default, owner may change.* **Amended by D-EM-76 (owner, 2026-12-08).** Insights is ON by default. Only a stamped choice of OFF keeps a mailbox off. |
 | **D-EM-40** | **The job skips the figures of a spreadsheet until the data toolkit can run with no chat.** A `.xlsx` or `.csv` file gives no fact. The member can still ask the assistant, which reads the file with `read_email_attachment`. The other choice was a fact with a lower confidence. It still shows on a card and still adds to a sum, and a wrong total is worse than a missing one. *Agent decision (orchestrator, 2026-10-07). The owner can reverse it.* |
 | **D-EM-41** | **The quote rule.** Each fact carries a quote of at most 200 characters from its source. Code checks that the quote is in the source text. Code parses the amount, the currency and the date from the quote. The number that the model gives is never stored. *Agent decision (orchestrator, 2026-10-07). The owner can reverse it.* |
 | **D-EM-42** | **Suggest, never write.** The job writes `email_insights` and two progress columns of `email_messages`, and nothing else. A task comes only from a member act, through the capture path of today. No CRM act exists (D-EM-45). *Agent decision (orchestrator, 2026-10-06). The owner can reverse it.* |
 | **D-EM-43** | **Two stages: a screen on `decide`, then the extraction** (owner, 2026-10-07, the answer to Q-IN-1: "Can't we use a decision tier?"). Stage 1 asks `decide` one closed question for each candidate mail, through the seam of email triage (§13.1). It adds no second classifier. Stage 2, the extraction on `tier-fast` under the quote rule (D-EM-41), runs only on a mail that the screen passes. An undecided or failed screen is a skip, and the job logs it, because "undecided" is never a yes (D-EM-8). The platform absorbs the cost for now. The owner revisits it when AI credit metering lands. §13.6 holds the estimate. |
-| **D-EM-44** | **The job may send the text of mail that the member never opened, and of its files, to the model provider** (owner, 2026-10-07, the answer to Q-IN-2). It may do so only for a mailbox whose owner turned Insights on (D-EM-39). The provider and the residency are the same as for triage (D-EM-9). Stage 1 goes to `tier-decide`, the providers of D-EM-9. Stage 2 goes to the provider of `tier-fast`, which the digest brief uses today. Q-IN-5 asks the owner to confirm that this covers stage 2. |
+| **D-EM-44** | **The job may send the text of mail that the member never opened, and of its files, to the model provider** (owner, 2026-10-07, the answer to Q-IN-2). It may do so only for a mailbox whose owner turned Insights on (D-EM-39). The provider and the residency are the same as for triage (D-EM-9). Stage 1 goes to `tier-decide`, the providers of D-EM-9. Stage 2 goes to the provider of `tier-fast`, which the digest brief uses today. Q-IN-5 asks the owner to confirm that this covers stage 2. **Amended by D-EM-76 (owner, 2026-12-08).** The job no longer waits for an opt-in. It sends the text of each mailbox whose member did not choose OFF. |
 | **D-EM-45** | **No CRM act on a Sales card** (owner, 2026-10-07, the answer to Q-IN-3). The owner revisits it when CRM goes live. |
 | **D-EM-46** | **Each member sees only their own Insights** (owner, 2026-10-07, the answer to Q-IN-4). D-EM-4 stands. No view for the company is planned. |
+| **D-EM-76** | **Insights is ON by default, and it reads the imported history** (owner, 2026-12-08, in the Claude Code chat: "facts on history and on by default". Task 5644, `work_plan.md` D261). A mailbox with no settings row reads ON. Only a member who chose OFF keeps it off: a row with a stamp in `insights_chosen_at` (migration 682) and `insights_enabled = false`. A false with no stamp reads ON, because each save of another field wrote false. `insights_store.opt_in_sql` is the one text of the rule. The job reads history mail too. Rules, cleanup, auto-archive and follow-ups still skip history (HIST-2b). It amends D-EM-39, D-EM-44 and D-EM-74. |
 
 ### 13.3 The fact table
 
@@ -18461,6 +18466,53 @@ run takes about 40 s with no window, so it is now a second timing case. H7 then 
    - **Fence.** In `tests/unit/test_email_insights_job.py`, the screen call of the job names the
      owner as a proven member.
 
+**As built (EM-T14b-2, task 5644, 2026-12-08).** PR (a) builds the job and the default ON. PR (b)
+adds `scripts/backfill_email_insights.py`. The spec-auditor gave GO-NARROWED on 2026-12-08. These
+are the departures from the text above, and the reason for each.
+
+1. **The module.** `automation/insights_job.py` holds `extract_insights` (the hook), `job_ready`
+   (the gate) and `run_batch` (one batch, which the script also calls).
+2. **The gate also reads the screen mode.** `job_ready` is `insights_enabled()` and the mode `on`
+   of `email.insights_screen`. With the screen off, a screen answers None. The job would then add a
+   try to each mail and mark it read after 3 tries, with no fact.
+3. **The rules gate is a grace time.** Item 1 asked for `rules_processed_at IS NOT NULL`. The rules
+   never stamp history, and they stamp nothing in a mailbox with Auto-run off. So a row qualifies
+   when the rules stamped it, or when it is 60 minutes old.
+4. **No sync floor.** D-EM-76 puts the whole stored mailbox in, history too.
+5. **The order.** Mail of the last 24 hours goes first, newest first. The backlog follows, OLDEST
+   first, which item 6 (key squatting) names as one remedy.
+6. **The model.** `EMAIL_TASK_TIERS["insights"]` is `tier-fast` (the seam of D-EM-61). No
+   `email_insights_model` setting is added. The call names the feature `insights_extract`.
+7. **Files.** At most 3 files for each mail (`insights_screen.FILE_LIMIT`), so the cap of 5 calls
+   holds. The job parses with no OCR, and it reads no image and no spreadsheet.
+   `fetch_attachment_for_account` and `_fetch_owned_attachment` share one inner fetch,
+   `_bytes_of_row`, so the cache and its caps are one.
+8. **The opt-in.** `insights_store.opt_in_sql` is the one SQL text, and
+   `assistant.insights_on` is its Python form for the GET and the PUT answer. `write_facts`, the
+   list route and the import estimate read it. The PUT writes the choice only with the marker
+   `insights_choice`, as `auto_run_choice` does.
+9. **The budget.** `llm_cap.calls_today` reads the one counter. The job checks it again before each
+   message, so at 100 % it makes no more calls. `run_batch(max_calls=...)` is a hard cap for the
+   script.
+10. **A screen with no decision.** `_screen_outcome` reads `decide_features.last_no_answer`.
+    - An answer that does not parse adds a try (§13.5 item 8).
+    - A cool-down, or another path with no Router call, adds no try and counts no call.
+    - A timeout or an outage adds no try, but the call stays counted. So `max_calls` stays a hard cap.
+    - Every call of a message runs before its first write. A failed call leaves the mail unread.
+    - A file that the job cannot fetch (a sign-in that expired, an outage, a 429) adds no try.
+    - A stage 2 call with no answer adds no try. The call stays counted.
+    - `run_batch(skip_ids=...)` lets the backfill skip a row that it found busy in the same run.
+
+**Fences (as built).** `tests/unit/test_email_insights_job.py`: the gate, the one writer, the
+opt-in rule, default ON with new and history mail, stored OFF, the free filters, the rules grace,
+the screen, the budget, `max_calls`, no session across a call, and the file path. The changed
+fences: `test_email_insights_store.py` (OFF is a stamped choice), `test_email_insights_route.py`,
+`test_email_auto_draft_defaults.py` and `tests/fixtures/email_new_mailbox_settings.json`
+(`insights_enabled` true), and two attachment source fences that read `_bytes_of_row`.
+
+**Not measured here.** The local stack forces the sync loop off. The model eval of both stages
+waits for a stack where `decide` answers. Record the pass rate and the tier choice after the flip.
+
 **Non-goals.** No route, no UI and no tool. No sent mail. No spreadsheet figure (D-EM-40).
 
 **Fences (R7).** In `tests/unit/test_email_insights_extract.py` and
@@ -19009,7 +19061,7 @@ owner's, except where a row says "agent decision".
 | **D-EM-59** | **After the first import, the setup invites the member to set up AI rules, when the mailbox has none.** It happens on the first connect of a mailbox only. A sort of the imported mail costs AI compute, so it stays opt-in, and the step shows its estimate first. (Owner, 2026-10-07.) |
 | **D-EM-60** | **A second mailbox goes through the same flow, plus one choice.** The member copies the rules of a mailbox that they pick, or sets up new rules. The copy keeps each folder and label name. The answer names each name that the new mailbox does not hold, and the provider makes it on first use. (Owner, 2026-10-07. The rule for a missing name is an agent decision.) |
 | **D-EM-73** | **Background work that changes a mailbox shows in the sync banner.** It extends D-EM-58 from a sync to a run of the rules over older mail (EM-S11), and then to the cleaner sweep (EM-S11b). One row for each mailbox. The end is honest: done, failed or stopped, and never "done" for a run that a restart ended. A test run shows no row. (Owner, 2026-11-14, task 3165.) |
-| **D-EM-74** | **A member can extend the window of a mailbox after the connect.** This holds for Gmail, Outlook and IMAP. The extension only moves the start earlier. The bound of 24 months of D-EM-56 stays. The imported history gets no rules and no Insights unless the member starts them, which amends D-EM-50 for that mail. It adds a preset of 24 months to the choices of D-EM-54. The dialog shows no estimate until HIST-1, which amends D-EM-57 for that time. (Owner, 2026-12-05, epic 5260. The history predicate and the amendments of D-EM-54 and D-EM-57 are agent decisions.) §14.4.5b holds the design. |
+| **D-EM-74** | **A member can extend the window of a mailbox after the connect.** This holds for Gmail, Outlook and IMAP. The extension only moves the start earlier. The bound of 24 months of D-EM-56 stays. The imported history gets no rules and no Insights unless the member starts them, which amends D-EM-50 for that mail. *Amended by D-EM-76 (owner, 2026-12-08): Insights reads the history. The rules still do not.* It adds a preset of 24 months to the choices of D-EM-54. The dialog shows no estimate until HIST-1, which amends D-EM-57 for that time. (Owner, 2026-12-05, epic 5260. The history predicate and the amendments of D-EM-54 and D-EM-57 are agent decisions.) §14.4.5b holds the design. |
 | **D-EM-75** | **The default rules run by default.** A mailbox gets the preset rules once, after its first sync, with no member act. Auto-run reads ON for a mailbox with no settings row for every provider, Gmail too. A stored choice still wins, so a member's OFF stays OFF. A member who deletes the rules never gets them again. The seeded rules act only on mail that arrives after the seed, and never on history (D-EM-74). Reply drafting stays OFF until the member turns it on (D-EM-6). This reverses point 3 of the decision of 2026-11-08 (task 2267) and amends D-EM-15. (Owner, 2026-12-08, task 5636. The one-time mark and the flag are agent decisions.) §12.3.13.7 holds the design. |
 
 ### 14.4 The design
@@ -19353,7 +19405,7 @@ A mailbox with `history_before` NULL has no history. One function in `import_win
 
 **Only the history run reads below the old start.** The recurring sweep reads below `import_since` today (`scheduler.py`, `outlook.py` `_sweep_folder`). The extend moves `import_since` earlier. So the sweep takes the later of its floor and `history_before` as its floor. `_drop_below_floor` still updates a row that is stored. The history run and a deep sync take `import_since` as the floor.
 
-**No rules and no Insights on the history (D-EM-74).** No automatic path acts on history. An act that the member starts can reach it.
+**No rules on the history (D-EM-74).** No automatic path acts on history. An act that the member starts can reach it. *Amended by D-EM-76 (owner, 2026-12-08):* the Insights job is the one exception. It reads history mail and writes facts only, and it acts on no mail.
 
 | Path | Rule | Fence (R7) |
 |---|---|---|

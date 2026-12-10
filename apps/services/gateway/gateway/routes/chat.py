@@ -1832,6 +1832,14 @@ async def get_messages(
         resolve_room_access, session_id, email,
         organization_id=user.organization_id,
     )
+    if room.resolve_failed:
+        # Task 5635: the check failed, so we cannot say. An empty list here
+        # read as an empty chat, and the screen polled in silence. A 503
+        # with a retry hint lets the chat show the outage.
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("read messages"),
+            headers=room.refusal_headers,
+        )
     if not room.can_read:
         # Historically a non-owner got [] rather than 403, and clients rely on
         # that: a session the browser knows locally but the server has never
@@ -1961,7 +1969,10 @@ async def save_messages(
         organization_id=user.organization_id,
     )
     if not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("save messages"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("save messages"),
+            headers=room.refusal_headers,
+        )
 
     # Task 4146: no client stamp is after the server's clock. The browser's
     # save of a reply with an empty stored row sets its stamp (the upsert's
@@ -2014,7 +2025,10 @@ async def supersede_message(
         organization_id=user.organization_id,
     )
     if not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("edit messages"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("edit messages"),
+            headers=room.refusal_headers,
+        )
     # Task 4831: an edit stops the run that it replaces. A thread with no row
     # whose live run is of another org answers 404, before that stop.
     await refuse_run_of_another_org(room, session_id, user.organization_id)
@@ -2537,7 +2551,10 @@ async def continue_session(
     )
     if room.resolve_failed:
         # An outage and a refusal must never share an answer (`RoomAccess.refusal_status`).
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("continue this chat"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("continue this chat"),
+            headers=room.refusal_headers,
+        )
     if not room.can_read or room.unknown_session:
         raise HTTPException(status_code=404, detail="Session not found")
 

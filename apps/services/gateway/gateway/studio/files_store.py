@@ -274,6 +274,9 @@ _DROP_SQL = (
 #: ⚠️ ``'upload'`` is a SQL literal, never a bind: ``->>`` is not leakproof,
 #: so the planner can use the partial index only when it proves the predicate
 #: of the index from this text, and a generic plan has no value of a bind.
+#: A refused photo that used the encoder counts too (``encoder`` is ``'ran'``),
+#: so a loop of bad photos of one member never holds the one encoder (review of
+#: PR 4249).
 #: The R8 test reads the plan of this exact statement as the app role. The
 #: bound org filters it beside RLS, as each statement of this module does. The
 #: app role keeps the same index condition, and the org check is a filter.
@@ -289,7 +292,8 @@ UPLOAD_RATE_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:pid AS uuid) "
     "AND user_email = :me "
     "AND at > now() - interval '1 day' "
-    "AND detail->>'op' = 'upload' AND detail->>'outcome' = 'ok'"
+    "AND detail->>'op' = 'upload' "
+    "AND (detail->>'outcome' = 'ok' OR detail->>'encoder' = 'ran')"
 )
 
 
@@ -532,9 +536,9 @@ async def org_bytes(db: Any) -> int:
 
 
 async def upload_rate(db: Any, member: str, *, package_id: str) -> tuple[int, int]:
-    """STU-FILE Q5. The ``ok`` uploads of *member* in the package *package_id*
-    in the last minute and in the last day, from ``app_audit``
-    (:data:`UPLOAD_RATE_SQL`). The member binds lower-cased and trimmed, the
+    """STU-FILE Q5. The ``ok`` uploads of *member* in the package *package_id*,
+    and the refused photos that used the encoder, in the last minute and in
+    the last day, from ``app_audit`` (:data:`UPLOAD_RATE_SQL`). The member binds lower-cased and trimmed, the
     form in which the upload route writes ``user_email``."""
     row = (await db.execute(text(UPLOAD_RATE_SQL), {
         "pid": _id(package_id, "package_id"), "me": _member(member)})).one()

@@ -10,6 +10,7 @@ import {
   RUN_ERROR_WORDS,
   isInfoOnlyNotice,
   noticeBody,
+  refusalWordsFor,
   type RunErrorView,
   type RunErrorWords,
 } from "@/lib/runErrors";
@@ -119,6 +120,8 @@ function InfoNotice({
  *   in the warning tokens, with `role="status"`, and with no fold: nothing
  *   failed for good, and there is no raw text to show (incident 2026-10-09).
  *   Its button carries the code's own verb, such as "Continue".
+ * - A refused request (a 403, a 503 or a 5xx, task 5635) takes the words of
+ *   `refusalWordsFor`, and keeps its Retry.
  * - An info-only notice (`isInfoOnlyNotice`: no retry, no action) draws as
  *   {@link InfoNoticeView}, a slim line with a Dismiss control (owner
  *   report, 2026-10-17). A notice with an action keeps its card.
@@ -154,7 +157,8 @@ export function ErrorCardView({
 }) {
   const [copied, setCopied] = React.useState(false);
   const [expanded, setExpanded] = React.useState(defaultOpen);
-  const words = override ?? RUN_ERROR_WORDS[error.code];
+  // A refused request has its own words (task 5635, `refusalWordsFor`).
+  const words = override ?? refusalWordsFor(error) ?? RUN_ERROR_WORDS[error.code];
   const notice = words.tone === "notice";
   if (isInfoOnlyNotice(words)) return <InfoNotice error={error} words={words} dismissKey={dismissKey} />;
   if (error.code === "ai_unavailable" && !override) return <AiRestingCard onRetry={onRetry} id={id} />;
@@ -172,6 +176,7 @@ export function ErrorCardView({
     <div
       data-chat-error-card
       data-tone={notice ? "notice" : "error"}
+      data-status={error.status}
       role={notice ? "status" : "alert"}
       className={`${CARD_FRAME} ${notice ? NOTICE_TINT : ERROR_TINT}`}
     >
