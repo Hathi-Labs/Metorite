@@ -19,6 +19,28 @@ Each item of §7.1 has a test named ``test_dw<N>_...``. Item 13 is the green
 run of ``test_tenant_coverage.py``, ``test_org_purge_tenant.py`` and
 ``test_admin_member_purge.py``.
 
+Mutation table (R7). Each row names a mutation and the test that it breaks.
+The build ran each one on 2026-12-11, and each one went red.
+
+| # | Mutation | Test that fails |
+|---|---|---|
+| M1 | ``chat_read`` drops ``u.status = 'active'`` | ``test_dw5_a_member_who_is_not_active_reads_nothing`` |
+| M2 | ``chat_read`` takes a holder of the role ``owner`` too | ``test_dw5_an_owner_who_is_not_named_reads_nothing`` |
+| M3 | ``chat_read`` takes a holder of ``data:org:read`` too | ``test_dw5_a_holder_of_data_org_read_reads_nothing`` |
+| M4 | ``chat_read`` drops ``c.state = 'active'`` | ``test_dw8_an_archived_channel_opens_nothing_with_its_reader_row`` |
+| M5 | ``ingest_messages`` commits after each batch | ``test_dw4_a_failure_after_batch_50_leaves_no_row`` |
+| M6 | ``ingest_messages`` drops the ``keep_days`` check | ``test_dw3_a_message_older_than_the_period_is_not_stored`` |
+| M7 | ``ingest_messages`` lets the database error go up | ``test_dw11_a_failed_import_shows_no_text_name_or_phone`` |
+| M8 | ``ingest_messages`` takes no row lock | ``test_dw8_a_remove_waits_for_an_import_that_runs`` |
+| M9 | ``ingest_messages`` updates a repeat | ``test_dw2_each_message_comes_in_once`` |
+| M10 | ``clean_text`` keeps a NUL | ``test_dw2_a_long_text_a_long_name_and_a_nul_are_cut_and_stored`` |
+| M11 | ``set_readers`` drops no one | ``test_dw6_a_reader_who_is_taken_off_the_list_loses_the_read`` |
+| M12 | ``_people`` takes a member who is not active | ``test_dw1_a_bad_reader_list_is_a_typed_error_and_writes_nothing`` |
+| M13 | ``archive_channel`` deletes nothing | ``test_dw8_a_remove_deletes_the_rows_and_archives_the_channel`` |
+| M14 | The purge drops ``forget_importer`` | ``test_dw9_a_purge_keeps_the_messages_and_forgets_the_member`` |
+| M15 | The migration drops the newest index | ``test_dw10_the_newest_20000_rows_use_the_index`` |
+| M16 | The policy of the messages reads every org | ``test_dw7_a_second_org_reads_and_changes_no_row`` |
+
 Run (real Postgres)::
 
     bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
