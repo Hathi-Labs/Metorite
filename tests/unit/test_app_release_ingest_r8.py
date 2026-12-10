@@ -648,7 +648,8 @@ def test_a_reader_that_fails_at_the_list_writes_nothing(db: Engine) -> None:
 def _lock_waiters(db: Engine) -> int:
     with db.connect() as conn:
         return conn.execute(text(
-            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
         )).scalar_one()
 
 
@@ -742,7 +743,8 @@ def test_no_transaction_is_open_while_the_reader_reads(db: Engine) -> None:
         with db.connect() as conn:
             open_at_read.append(conn.execute(text(
                 "SELECT count(*) FROM pg_stat_activity "
-                "WHERE application_name = :n AND xact_start IS NOT NULL"), {"n": name}).scalar())
+                "WHERE application_name = :n AND xact_start IS NOT NULL "
+                "AND datname = current_database()"), {"n": name}).scalar())
 
     reader = _reader(rid, _build(_slug()), _build(_slug()), before_read=probe)
     try:
