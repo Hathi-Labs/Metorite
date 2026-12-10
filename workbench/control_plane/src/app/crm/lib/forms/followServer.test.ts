@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { formsAssistantFacts } from "./assistantFacts";
 import { isDirty, modelOf, patchModel, toInput } from "./editorState";
 import { followRead, keepEdits, newerDetail, OPEN_FORM_TOOL, openFormPlan, takeRead, type Held } from "./followServer";
+import { previewInput } from "./livePreview";
 import { seedForms } from "./__fixtures__/formsStub";
 import type { Form } from "./types";
 
@@ -34,6 +35,22 @@ describe("the open editor follows the saved form", () => {
     expect(next.model.name).toBe("The name from the chat");
     expect(next.saved?.version).toBe(FORM.version + 1);
     expect(isDirty(next.model, next.baseline)).toBe(false);
+  });
+
+  it("shows a landing page that the chat wrote, and keeps it in the next save", () => {
+    // WF-4 LP-1 (task 5900): the chat changes the parts of the page only.
+    const landing = { parts: [{ kind: "points", items: [{ title: "1,200 mm" }, { title: "10 days" }] }, { kind: "form" }] };
+    const read = chat({ landing });
+    expect(followRead(opened(), read)).toBe("take");
+    const next = takeRead(read);
+    expect(previewInput(next.model).landing).toEqual(landing);
+    expect(isDirty(next.model, next.baseline)).toBe(false);
+    expect(toInput(patchModel(next.model, { name: "Two" })).landing).toEqual(landing);
+    // Unsaved edits: the member chooses, as for each other change of the form.
+    expect(followRead(typed(), read)).toBe("ask");
+    // A plain form sends null, and a server of before sends no key.
+    expect(toInput(opened().model).landing).toBeNull();
+    expect(modelOf({ ...FORM, landing: undefined }).landing).toBeNull();
   });
 
   it("asks when the member has unsaved edits, and loses none of them", () => {
