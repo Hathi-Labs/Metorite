@@ -596,8 +596,9 @@ async def seed_presets_once(db: Any, account_id: str) -> list[str] | None:
 
     - a stamped mailbox returns ``None`` and changes nothing, so a member who
       deleted the rules after the seed never gets them again;
-    - a mailbox with any rule, or with a rule run in its log, gets the stamp
-      only, and returns ``[]``;
+    - a mailbox with any rule, or with a rule run in its log
+      (:func:`ran_rules_before`, which leaves out the Email Cleaner rows),
+      gets the stamp only, and returns ``[]``;
     - a mailbox with no rule gets ``_seed_preset_rules(skip_existing=True)``
       and the stamp, and returns the names installed.
 
@@ -621,17 +622,50 @@ async def seed_presets_once(db: Any, account_id: str) -> list[str] | None:
     if has_rule:
         return []
     # A mailbox that ran a rule before, and has none now, was emptied by its
-    # member before the mark existed. A rule delete keeps the log
-    # (``email_executed_rules.rule_id`` is ON DELETE SET NULL). It gets the
-    # mark only (task 5636, review P2).
-    ran_before = (await db.execute(text(
-        "SELECT 1 FROM email_executed_rules WHERE account_id = :aid LIMIT 1"
-    ), {"aid": account_id})).fetchone()
-    if ran_before:
+    # member before the mark existed. It gets the mark only (task 5636,
+    # review P2).
+    if await ran_rules_before(db, account_id):
         return []
     return await _seed_preset_rules(
         db, account_id, getattr(row, "provider", "") or "",
         skip_existing=True)
+
+
+#: The names that the Email Cleaner gives its log rows, as LIKE patterns.
+#: ``cleanup.CLEANER_LOG_NAME`` is the name today. "Inbox Cleaner" is the name
+#: of the same writer before 2026-07-20, and old rows keep it.
+_CLEANER_LOG_PATTERNS = ("Email Cleaner · %", "Inbox Cleaner · %")
+
+
+async def ran_rules_before(db: Any, account_id: str) -> bool:
+    """True when the log of the mailbox holds a row that is not a Cleaner row.
+
+    The ONE reader of "this mailbox ran rules before" (task 5759). Its two
+    callers are :func:`seed_presets_once` and the dry run of
+    ``scripts/seed_default_email_rules.py``, so the dry run and the seed agree.
+
+    A rule delete keeps the log, because ``email_executed_rules.rule_id`` is
+    ON DELETE SET NULL. So a row of a deleted member rule tells that the
+    member emptied the rules. The Email Cleaner also writes to this log
+    (``cleanup.py``), with no rule. Its rows are not a member's choice, and
+    11 mailboxes in production got the mark and no rules from them.
+
+    It leaves out a row only when ALL the fixed values of the Cleaner insert
+    match: no rule id, no match source, the actions ``["LABEL"]`` and a
+    Cleaner name. A member rule writes its ``match_source`` (``pattern``,
+    ``static`` or ``ai``) on each applied row, so a deleted rule with a
+    Cleaner-like name still counts. A row with no rule name ("No rule
+    matched") still counts, because the sync runs rules only when the mailbox
+    has one. ``IS NOT TRUE`` keeps a row whose name is NULL.
+    """
+    return (await db.execute(text(
+        "SELECT 1 FROM email_executed_rules WHERE account_id = :aid "
+        "AND (rule_id IS NULL AND match_source IS NULL "
+        "     AND actions_taken = CAST('[\"LABEL\"]' AS jsonb) "
+        "     AND (rule_name LIKE :cl1 OR rule_name LIKE :cl2)) IS NOT TRUE "
+        "LIMIT 1"
+    ), {"aid": account_id, "cl1": _CLEANER_LOG_PATTERNS[0],
+        "cl2": _CLEANER_LOG_PATTERNS[1]})).fetchone() is not None
 
 
 async def seed_default_rules_once(db: Any, account_id: str) -> list[str] | None:
