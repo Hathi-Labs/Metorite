@@ -2723,7 +2723,7 @@ _MEMBER_PIN_LOCK_SQL = (
 )
 
 
-async def remove_member_pin(db: Any, member: str, package_id: str) -> int | None:
+async def remove_member_pin(db: Any, member: str, package_id: str) -> int:
     """Remove the repair pin of *member* on one package, and answer the
     version of the pin that went (SBX-12d, ``agent_sandbox.md`` §12.12).
 
@@ -2762,6 +2762,9 @@ async def remove_member_pin(db: Any, member: str, package_id: str) -> int | None
         raise ToolPersistRefused("not_found")
     # A second layer under the CHECK of migration 324.
     if str(pin.installed_by).lower() != m:
+        raise ToolPersistRefused("not_found")
+    # A repair pin always holds a version. An install with none is not a pin.
+    if pin.version is None:
         raise ToolPersistRefused("not_found")
     await install_store.remove_install(db, install_id=pin.id)
     await _audit(db, m, pid, pin.version, "action", {

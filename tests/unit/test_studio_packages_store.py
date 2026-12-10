@@ -322,6 +322,19 @@ def test_each_read_and_update_filters_on_org_format_and_member(name: str) -> Non
     assert ":org" not in sql
 
 
+def test_the_pin_lock_statement_binds_the_org_and_filters_no_status() -> None:
+    """SBX-12d. The statement of a pin removal binds the org (RLS is a second
+    layer), locks ``FOR KEY SHARE``, and names no status or pause column, so a
+    pin of a paused or archived package can go."""
+    sql = store._MEMBER_PIN_LOCK_SQL
+    assert f"organization_id = {store._BOUND_ORG}" in sql
+    assert "format = 'manifest'" in sql
+    assert sql.rstrip().endswith("FOR KEY SHARE")
+    assert ":org" not in sql
+    for word in ("status", "paused", "archived"):
+        assert word not in sql, word
+
+
 def test_the_update_changes_no_slug_visibility_status_or_format() -> None:
     sets = store._UPDATE_SQL.split(" SET ", 1)[1].split(" WHERE ", 1)[0]
     for column in ("slug", "visibility", "status", "format", "owner_email"):

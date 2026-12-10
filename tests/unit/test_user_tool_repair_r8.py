@@ -1397,9 +1397,11 @@ def test_the_pin_removal_refusals(shared: Any, monkeypatch: pytest.MonkeyPatch) 
     ``not_found``. A private install that its subject did not make (the second
     layer under the CHECK of migration 324) is refused and stays.
 
-    Mutations: drop ``organization_id`` from ``_MEMBER_PIN_LOCK_SQL`` (the
-    org B call then reaches the install store), drop the ``installed_by``
-    check, or write the audit row before the refusals -> red."""
+    Mutations: drop the ``installed_by`` check, or write the audit row before
+    the refusals -> red. The ``organization_id`` filter of ``_MEMBER_PIN_LOCK_SQL``
+    is a second layer under RLS (FORCE), so dropping it stays green here. The
+    static test ``test_the_pin_lock_statement_binds_the_org_and_filters_no_status``
+    of ``test_studio_packages_store.py`` is its fence."""
     w = shared
     a = w.a
 
@@ -1501,10 +1503,14 @@ def test_a_removal_before_the_persist_gives_version_moved(shared: Any) -> None:
     The persist then reads version 1 and gives ``version_moved``, and it
     writes nothing. Order 2: a persist that commits first moves the pin to
     version 3, and the removal that waited for it removes the pin at 3. The
-    removal waits for the ``apps`` row of the persist.
+    removal waits for the persist (the org lock serialises the two).
 
-    Mutation: remove without the lock of the ``apps`` row, so the answer
-    is 2 in order 2 -> red."""
+    Mutations: let the persist ignore the removal (no re-read of the pin, so
+    no ``version_moved``), or run the removal before the persist in order 2
+    -> red. The row lock of the removal is not proven here, because the org
+    lock also serialises. Its fences are the deadlock test below and the
+    static test ``test_the_pin_lock_statement_binds_the_org_and_filters_no_status``
+    (``FOR KEY SHARE``)."""
     w = shared
     a = w.a
 
@@ -1595,11 +1601,15 @@ def test_the_pin_removal_and_a_package_delete_do_not_deadlock(shared: Any) -> No
     deadline of 10 seconds with no deadlock. A delete that holds the ``apps``
     row makes the removal wait, and the removal then gives ``not_found``,
     because the package is gone. A removal that holds ``FOR KEY SHARE`` makes
-    the delete wait, and both commit. The lock order of both is the ``apps``
-    row, then the org lock.
+    the delete wait. The removal commits first, so the old confirm token is
+    stale and the delete ends with ``CountsChanged``. A new preview then
+    deletes. The test proves that ``FOR KEY SHARE`` and the ``FOR UPDATE`` of
+    the delete wait for each other and nothing hangs under 10 seconds.
 
-    Mutation: take the org lock before the ``apps`` row in ``remove_member_pin``
-    (call ``install_at_scope`` first) -> the pair hangs or deadlocks, red."""
+    Mutation: drop ``FOR KEY SHARE`` -> red. The lock ORDER (the ``apps`` row,
+    then the org lock) is not proven here, because a swap needs the delete to
+    pause between its two locks. Its fence is the AST order check of
+    ``test_only_the_pin_route_calls_remove_member_pin``."""
     w = shared
     a = w.a
 
@@ -1669,6 +1679,40 @@ def test_the_pin_removal_and_a_package_delete_do_not_deadlock(shared: Any) -> No
     assert out["two"] == (2, "counts_changed"), out
     assert out["three"] is True
     assert _admin(w, "SELECT count(*) FROM apps WHERE owner_email LIKE :e", e=_LIKE)[0][0] == 0
+
+
+@_DB_GATE
+def test_a_member_removes_a_pin_of_a_paused_or_archived_package(shared: Any) -> None:
+    """SBX-12d D4 (second test), as the NOBYPASSRLS role. BEN holds a pin on a
+    package that ``pause_package`` paused (``paused_at`` set), and a pin on a
+    package whose ``apps.status`` the superuser set to ``archived``. Each
+    removal gives the pin version, and the pin row is gone.
+
+    Mutation: add a status or paused filter to ``_MEMBER_PIN_LOCK_SQL`` -> red."""
+    w = shared
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        paused = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, paused), "version", None) == 2
+        async with tenant_session(a) as db:
+            await store.pause_package(db, ABE, paused)
+        out["paused_flag"] = _snap(w, paused)["paused"]
+        out["paused"] = await _remove(a, BEN, paused)
+        out["paused_pins"] = _pins(_snap(w, paused))
+        archived = await _org_tool(a)
+        assert getattr(await _mpersist(a, BEN, archived), "version", None) == 2
+        _admin_write(w, "UPDATE apps SET status = 'archived' WHERE id = CAST(:p AS uuid)",
+                     archived)
+        out["archived"] = await _remove(a, BEN, archived)
+        out["archived_pins"] = _pins(_snap(w, archived))
+        return out
+
+    out = _go(w, go)
+    assert out["paused_flag"] is True
+    assert out["paused"] == 2 and out["paused_pins"] == []
+    assert out["archived"] == 2 and out["archived_pins"] == []
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:

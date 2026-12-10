@@ -8302,6 +8302,8 @@ The audit read the anchors at `main` `de5c88c9b1`. SBX-12c merged dark in PR 428
 
 Each refusal raises `ToolPersistRefused` and writes nothing.
 
+The call to `remove_install` also deletes each grant whose `granted_by` is the pin member. No product path writes such a grant today. A later member reshare must change this step.
+
 **The route.** `DELETE /studio/packages/{id}/pin` takes these steps in this order:
 
 1. It reads `STUDIO_ORGS` (404).
@@ -8322,7 +8324,7 @@ D2 (R8). The author removes only their own pin. The pin of the third member stay
 
 D3 (R8). A session of org B gets `not_found` for a package of org A, and writes nothing. A member with no pin gets `not_found`, and the store writes no audit row. Test: `test_user_tool_repair_r8.py::test_the_pin_removal_refusals` (new).
 
-D4 (R8). The author removes a pin that a newer approved install retired. The author also removes a pin that a superuser statement set to paused. After that removal, `persist_member_repair` makes a new pin at N+2. Test: `test_user_tool_repair_r8.py::test_a_member_repairs_again_after_the_pin_is_removed` (new).
+D4 (R8). The author removes a pin that a newer approved install retired. The author also removes a pin that a superuser statement set to paused. After that removal, `persist_member_repair` makes a new pin at N+2. Test: `test_user_tool_repair_r8.py::test_a_member_repairs_again_after_the_pin_is_removed` (new). A second new test, `test_a_member_removes_a_pin_of_a_paused_or_archived_package`, removes the pin of a paused package and of an archived package.
 
 D5 (R8). Case A: the run used the active pin at N+1, and the removal commits first. The persist gives `version_moved` and writes nothing. A persist that commits first moves the pin to N+2, and the removal then removes the pin at N+2.
 
