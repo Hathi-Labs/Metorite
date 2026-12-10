@@ -47,7 +47,6 @@ from acb_skills.tool_guard import RefuseTools, WithholdTools, tool_name
 from gateway.team_channels.audience import channel_audience
 from gateway.team_channels.flags import team_channels_allowed
 from gateway.team_channels.read_scope import (
-    NO_READER,
     TASK_KIND,
     ChannelReadScope,
     channel_read_scope,
@@ -228,6 +227,11 @@ async def open_tag_run(db: Any, channel_id: Any, address_kind: str,
       another org (``audience.channel_audience``);
     * the channel is paused (Q6: no run in a paused channel).
 
+    The org check reads the member again with ``resolve_organization_id``,
+    the read that ``resolve_visibility_for`` makes first. It does not hang
+    on the order of the checks of ``channel_read_scope``, which stops at a
+    missing policy before it reads the reader.
+
     It reads no ``feature:chat`` grant. The package has no seam for that
     read in the caller's session, so FO-43c adds none.
     """
@@ -244,7 +248,13 @@ async def open_tag_run(db: Any, channel_id: Any, address_kind: str,
     member = audience.member_of(address_kind, stored)
     if not member:
         return None
+    # Inside the function: `routes/projects` imports the admin routes, and
+    # those import this package.
+    from gateway.routes.projects.core import resolve_organization_id
+
+    if await resolve_organization_id(db, member) != channel.organization_id:
+        return None
     run = await open_channel_run(db, channel.id, member)
-    if run is None or run.scope.paused or run.scope.reason == NO_READER:
+    if run is None or run.scope.paused:
         return None
     return dataclasses.replace(run, asker=member)

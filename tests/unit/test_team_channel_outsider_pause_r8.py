@@ -15,7 +15,7 @@ It runs against a database, so it takes the ``_r8`` name.
 
 | Done-when | Test |
 |---|---|
-| 5. A tag from a participant who maps to no member gets no answer | ``test_dw5_a_tag_gets_no_run`` (each case), ``test_dw5_a_tag_from_org_b_finds_no_channel`` |
+| 5. A tag from a participant who maps to no member gets no answer | ``test_dw5_a_tag_gets_no_run`` (each case), ``test_dw5_a_tag_from_org_b_finds_no_channel``, ``test_dw5_the_org_check_holds_when_the_map_names_another_org`` |
 | 5. A linked, active participant gets a run as that member | ``test_dw5_a_linked_participant_gets_a_run_as_that_member`` |
 | 6. A paused channel sends nothing, and the group gets none | ``test_dw6_a_paused_channel_sends_nothing_to_the_adapter`` |
 | 6. The hand-off of a paused run is empty | ``test_dw6_a_paused_run_gets_an_empty_handoff`` |
@@ -27,8 +27,10 @@ Mutation table (R7). Each row names a mutation and a test that it breaks.
 | # | Mutation | Test that fails | Run |
 |---|---|---|---|
 | T1 | ``open_tag_run`` takes an email address as the member when no participant maps | ``test_dw5_a_tag_gets_no_run[not_a_participant_by_email]`` | yes, 2026-12-10 |
-| T2 | ``open_tag_run`` skips the pause | ``test_dw5_a_tag_gets_no_run[paused_by_an_outsider]``, ``[archived]`` | yes, 2026-12-10 |
+| T2 | ``open_tag_run`` skips the pause | ``test_dw5_a_tag_gets_no_run[paused_by_an_outsider]``, ``[archived]``, ``test_dw6_a_paused_channel_sends_nothing_to_the_adapter`` | yes, 2026-12-10 |
 | T3 | ``_AUDIENCE_SQL`` drops the two org clauses | none: FORCE RLS still hides the rows of org B | yes, 2026-12-10 |
+| T4 | ``open_tag_run`` drops its org check of the member (``resolve_organization_id``) | ``test_dw5_the_org_check_holds_when_the_map_names_another_org`` | yes, 2026-12-10 |
+| T5 | ``handoff`` skips the pause | ``test_dw6_a_paused_run_gets_an_empty_handoff`` | yes, 2026-12-10 |
 
 Run (real Postgres)::
 
@@ -294,6 +296,26 @@ async def test_dw5_a_tag_from_org_b_finds_no_channel(ns, monkeypatch) -> None:
     channel = _channel(ns.p, ns.a, [_wa(ns, "asha")])
     assert await _in(ns, ns.b, lambda db: open_tag_run(db, channel, *_wa(ns, "asha"))) is None
     assert await _in(ns, ns.b, lambda db: open_tag_run(db, channel, *_wa(ns, "bob"))) is None
+
+
+@_DB_GATE
+async def test_dw5_the_org_check_holds_when_the_map_names_another_org(ns, monkeypatch) -> None:
+    """Done-when 5, the second guard: a map that names a member of org B
+    (a fault of the map) still opens no run. The org check of
+    ``open_tag_run`` finds that Bob is no active member of org A. The
+    channel has no policy: on 6f2bb3940c the check read ``NO_READER`` of
+    the scope, which a missing policy hides, and the run opened."""
+    from gateway.team_channels import run_tools
+
+    real = run_tools.channel_audience
+
+    async def _wrong(db: Any, channel_id: Any) -> Any:
+        audience = await real(db, channel_id)
+        return dataclasses.replace(audience, mapped=(("wa_id", ns.wa["asha"], _email("bob")),))
+
+    monkeypatch.setattr(run_tools, "channel_audience", _wrong)
+    channel = _channel(ns.p, ns.a, [_wa(ns, "asha")])
+    assert await _in(ns, ns.a, lambda db: open_tag_run(db, channel, *_wa(ns, "asha"))) is None
 
 
 @_DB_GATE

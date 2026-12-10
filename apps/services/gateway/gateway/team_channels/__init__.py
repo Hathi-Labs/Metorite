@@ -26,6 +26,10 @@ run. ``run_tools`` holds ``CHANNEL_RUN_TOOLS``, the filter of each row and
 the run. ``send_check`` reads each typed reference again before a send.
 ``adapters`` is the registry, with no real adapter.
 
+FO-43c (task 5513) adds ``handoff``, the hand-off of rule 3b, and
+``run_tools.open_tag_run``, the tag rule of rule 7. This file imports
+neither.
+
 Fences: ``tests/unit/test_team_channel_audience.py``,
 ``tests/unit/test_team_channel_policy_r8.py`` and
 ``tests/unit/test_team_channel_read_scope_r8.py`` (R8 and hermetic).
