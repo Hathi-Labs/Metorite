@@ -523,3 +523,38 @@ async def test_r8_the_connect_asks_the_send_scope_only_for_a_named_org(on, monke
     monkeypatch.setattr(get_settings(), "calendar_send_invites_orgs", on.other, raising=False)
     url = (await _request(on, "POST", "/tasks/calendar/connections/google/connect")).json()["url"]
     assert "calendar.events.owned" not in url
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_meeting_cancelled_at_google_is_cancelled_here_and_may_go(on) -> None:
+    """Review P1. The 409 says "cancel it in Google". After that cancel, the
+    next sync marks the row cancelled, and the member may delete it.
+    Mutation: drop ``writer._CANCEL_SENT_SQL`` or the status arm of ``_KEEP``."""
+    cid = await _account(on, ANA)
+    echo_create(on, "google_meeting_created.json")
+    entry = (await _request(on, "POST", "/tasks/calendar/entries", body(cid))).json()["id"]
+    event_id = meetings.client_id(entry, cid)
+    on.http.on("GET", "/calendars/primary/events", answer({
+        "kind": "calendar#events", "nextSyncToken": "S3",
+        "items": [{"kind": "calendar#event", "id": event_id, "status": "cancelled",
+                   "etag": '"3600"'}]}))
+    assert (await _sync(on, cid)).status == "ok"
+    with on.p.admin_engine.connect() as c:
+        status = c.execute(text("SELECT status FROM calendar_entries WHERE id = CAST(:e AS uuid)"),
+                           {"e": entry}).scalar_one()
+    assert status == "cancelled"
+    assert (await _request(on, "DELETE", f"/tasks/calendar/entries/{entry}")).status_code == 204
+    assert rows(on) == []
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_send_that_never_left_may_be_deleted(on) -> None:
+    """Review P2. A send that failed before any request leaves nothing at the
+    provider, so the 409 does not hold it."""
+    cid = await _account(on, ANA, send=False)
+    entry = (await _request(on, "POST", "/tasks/calendar/entries", body(cid))).json()
+    assert entry["invite_error"] == "needs_permission"
+    assert (await _request(on, "DELETE", f"/tasks/calendar/entries/{entry['id']}")).status_code == 204
+    assert rows(on) == [] and on.http.calls == []

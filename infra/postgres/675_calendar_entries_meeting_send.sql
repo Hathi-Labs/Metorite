@@ -20,7 +20,9 @@
 -- Expand only (R6): nullable columns with no default, so each ADD COLUMN
 -- rewrites no row, and old code never writes them. Each new CHECK holds for
 -- every old row (both columns are NULL), so no NOT VALID step is needed.
--- The key is added NOT VALID, then validated, so the ALTER takes a short lock.
+-- The key is added NOT VALID, then validated. The ADD COLUMN already holds
+-- ACCESS EXCLUSIVE for the transaction, so each step scans the table under it.
+-- That is safe at the size of calendar_entries today (review P2).
 -- A disconnect clears both columns (connections._CLEAR_OWN_SQL), so the
 -- delete of a connection never fails on a meeting.
 -- Tenancy (R5): no new table. `calendar_entries` keeps its FORCE row level
