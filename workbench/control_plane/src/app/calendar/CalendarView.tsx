@@ -738,7 +738,7 @@ export function CalendarView() {
       {settingsOpen && (
         <CalendarSettings
           settings={settings}
-          onChange={(patch) => void updateSettings(patch)}
+          onChange={(patch) => updateSettings(patch)}
           onClose={() => {
             setSettingsOpen(false);
             setGuideOpen(false);

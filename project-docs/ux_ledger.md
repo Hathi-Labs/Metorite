@@ -47,6 +47,7 @@ named rule on that fixture.
 | 2026-12-10 | Refusals of the setup page said "Link mode is off. Set LINK_URL first.", "One pairing serves one kind.", "This machine has no pairing. Pair it first.", "A pairing runs already" and "Unlink first". They now say "connect", "connection" and "Disconnect it first" (LCJ-2b). The fence is `tests/unit/test_tally_bridge_words.py` | U2 | `e2e/visual/ux-fixtures/connector-words.html` |
 | 2026-12-10 | The messages of the connect check said "The pairing start answered HTTP 500" and "The link poll answered". They now say "The connect start" and "The request check" (LCJ-2b) | U2 | `e2e/visual/ux-fixtures/connector-words.html` |
 | 2026-12-10 | The line for an expired code said "Start the pairing again." It now says "Connect again." (LCJ-2b) | U2 | `e2e/visual/ux-fixtures/connector-words.html` |
+| 2026-12-10 | The Calendar settings drop-down held too much in one 320 px place, and the owner had to scroll. It is now one window with four tabs (CAL-UX-1, task 6014). Its text is 12 px or more. The "too much in one place" half stays advisory (J5) | U15 | `e2e/visual/ux-fixtures/small-text-dropdown.html` |
 
 The install card fixture also breaks U1, U2, U3 and U8. Its fixed version,
 `e2e/visual/ux-fixtures/install-card-fixed.html`, passes every rule.

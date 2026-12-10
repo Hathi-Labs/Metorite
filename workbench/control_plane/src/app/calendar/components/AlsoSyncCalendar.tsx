@@ -44,19 +44,51 @@ export interface AlsoSyncViewProps {
   error: string | null;
   onSync: (offer: MailboxOffer) => void;
   className?: string;
+  /** CAL-UX-1: one quiet row for each mailbox, its address and "Add". The settings window uses it. */
+  quiet?: boolean;
 }
 
 /** The pure face. Null when there is nothing to offer. */
-export function AlsoSyncView({ list, activeAddress, busy, error, onSync, className = "" }: AlsoSyncViewProps) {
+export function AlsoSyncView({ list, activeAddress, busy, error, onSync, className = "", quiet = false }: AlsoSyncViewProps) {
   const offers = visibleOffers(list);
   if (offers.length === 0) return null;
+  if (quiet) {
+    return (
+      <section aria-label="Mailboxes whose calendar is not synced" className={className}>
+        <p className="mb-1 text-xs text-muted-foreground">Mailboxes whose calendar is not synced</p>
+        <ul>
+          {offers.map((o) => (
+            <li key={`${o.provider}:${o.address}`} className="flex items-center gap-2 border-t border-border py-1.5 text-sm">
+              <span className="min-w-0 flex-1 break-words text-muted-foreground">{o.address}</span>
+              <Button
+                type="button"
+                variant="text"
+                size="sm"
+                aria-label={offerButtonLabel(o)}
+                loading={busy && activeAddress === o.address}
+                disabled={busy}
+                onClick={() => onSync(o)}
+              >
+                Add
+              </Button>
+            </li>
+          ))}
+        </ul>
+        {error && (
+          <p role="alert" className="mt-1.5 text-xs text-destructive">
+            {error}
+          </p>
+        )}
+      </section>
+    );
+  }
   return (
     <section aria-label="Also sync its calendar" className={className}>
       <ul className="space-y-1.5">
         {offers.map((o) => (
           <li
             key={`${o.provider}:${o.address}`}
-            className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background/60 p-2 text-[11px]"
+            className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background/60 p-2 text-xs"
           >
             <span className="min-w-0 flex-1 basis-40 break-words text-muted-foreground">
               <span className="font-medium text-foreground">{PROVIDER_NAME[o.provider]}.</span> {offerLine(o)}
@@ -77,7 +109,7 @@ export function AlsoSyncView({ list, activeAddress, busy, error, onSync, classNa
         ))}
       </ul>
       {error && (
-        <p role="alert" className="mt-1.5 text-[11px] text-destructive">
+        <p role="alert" className="mt-1.5 text-xs text-destructive">
           {error} <span className="text-muted-foreground">{FULL_GUIDE_LINE}</span>
         </p>
       )}
@@ -86,7 +118,7 @@ export function AlsoSyncView({ list, activeAddress, busy, error, onSync, classNa
 }
 
 /** The wired component. It reads the cached list and runs the connect call. */
-export default function AlsoSyncCalendar({ className = "" }: { className?: string }) {
+export default function AlsoSyncCalendar({ className = "", quiet = false }: { className?: string; quiet?: boolean }) {
   const res = useCalendarConnections();
   const { connecting, error, connect } = useConnect();
   const [active, setActive] = useState<string | null>(null);
@@ -97,6 +129,7 @@ export default function AlsoSyncCalendar({ className = "" }: { className?: strin
       busy={connecting !== null}
       error={error}
       className={className}
+      quiet={quiet}
       onSync={(o) => {
         setActive(o.address);
         void connect(o.provider, o.address);
