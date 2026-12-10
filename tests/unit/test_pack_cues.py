@@ -55,7 +55,8 @@ WHEN = {
     "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
     "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
-    "projects-waiting": "Load to ask a member a question about a task, to wait on someone, or to withdraw an ask.",
+    # SW-18d: the waiting pack holds approve_agent_work, so its line names it.
+    "projects-waiting": "Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
     # CAL-1a: the day planner pack.
     "calendar-day": (
         "Load to rebuild the day, start or close it, block time, set the One Thing, roll over, or change calendar settings and day rules."),
@@ -85,6 +86,8 @@ WHEN = {
     # WS-STU LOOK-4c-1 (task 5074): the one-tool pack of the look check, of the studio owner.
     "studio-look": (
         "Load to check the look of the first page of a Studio app against the look rubric."),
+    # WS-STU STU-LOGO (task 5588): the one-tool pack of the app logo, of the studio owner.
+    "studio-logo": "Load to make or replace the logo of a Studio app.",
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.

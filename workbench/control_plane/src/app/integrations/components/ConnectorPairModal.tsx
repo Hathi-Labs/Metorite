@@ -19,7 +19,7 @@
  * of the done step. With no such prop, every screen stays as LNK-4 drew it.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
@@ -44,6 +44,7 @@ import {
   connectTitle,
   countdown,
   defaultForm,
+  reconnectForm,
   downloadUrl,
   editForm,
   formatCode,
@@ -113,12 +114,15 @@ export function CodeStep({
   downloadHref = null,
   intro = null,
   outro = null,
+  codeFocus = false,
   onRetry,
   onCode,
   onLookup,
   onCancel,
 }: {
   code: string;
+  /** LCJ-5: the code box takes the focus when the dialog opens ("Connect again"). */
+  codeFocus?: boolean;
   error: string | null;
   busy: boolean;
   disabled?: boolean;
@@ -135,6 +139,17 @@ export function CodeStep({
   onLookup: () => void;
   onCancel: () => void;
 }) {
+  // LCJ-5: "Connect again" asks for the code. On a cold open the box is still
+  // disabled while the access read loads, so the Modal cannot focus it. Focus
+  // it once, as soon as it is enabled.
+  const codeRef = useRef<HTMLInputElement>(null);
+  const focusedOnce = useRef(false);
+  const codeShut = disabled || Boolean(blocked);
+  useEffect(() => {
+    if (!codeFocus || codeShut || focusedOnce.current) return;
+    focusedOnce.current = true;
+    codeRef.current?.focus();
+  }, [codeFocus, codeShut]);
   return (
     <form
       className="flex min-h-0 flex-1 flex-col"
@@ -152,6 +167,9 @@ export function CodeStep({
                 value={code}
                 onChange={(e) => onCode(formatCode(e.target.value))}
                 placeholder="XXXX-XXXX"
+                ref={codeRef}
+                autoFocus={codeFocus}
+                data-code-input=""
                 autoComplete="off"
                 autoCapitalize="characters"
                 spellCheck={false}
@@ -470,6 +488,8 @@ export default function ConnectorPairModal({
   size = "md",
   intro = null,
   outro = null,
+  codeFocus = false,
+  reconnectName = null,
   doneLine,
   onClose,
   onPaired,
@@ -484,6 +504,13 @@ export default function ConnectorPairModal({
   size?: ModalSize;
   intro?: React.ReactNode;
   outro?: React.ReactNode;
+  /** LCJ-5: the code box takes the focus when the dialog opens. */
+  codeFocus?: boolean;
+  /**
+   * LCJ-5: "Connect again" pairs this link row again. The form starts on its name and label, so
+   * the approval replaces the row (with the replace confirmation) and never adds a second one.
+   */
+  reconnectName?: string | null;
   /** LCJ-1: the line after the approval, from the approved name and machine. */
   doneLine?: (done: { machine: string; name: string; priorStamp: string | null }) => React.ReactNode;
   onClose: () => void;
@@ -538,7 +565,9 @@ export default function ConnectorPairModal({
       setNowMs(Date.now());
       setEnded(false);
       setNoticeStale(false);
-      setForm(defaultForm(who.email ?? "", found.machine, access, found.kind));
+      const first = defaultForm(who.email ?? "", found.machine, access, found.kind);
+      // LCJ-5: Connect again keeps the name of its row.
+      setForm(reconnectForm(first, rows, reconnectName, found.kind));
     } catch (err) {
       if (err instanceof PairError && err.failure.kind === "off") setOff(true);
       setError(err instanceof Error ? err.message : "The request failed.");
@@ -615,6 +644,11 @@ export default function ConnectorPairModal({
       description={description}
       size={size}
       closeLabel="Close"
+      // LCJ-5: "Connect again" opens the dialog for the code. The Modal moves
+      // the focus to its first control (Close), so `autoFocus` alone loses.
+      initialFocus={
+        codeFocus ? () => document.querySelector<HTMLElement>("[data-code-input]") ?? true : undefined
+      }
     >
       {doneMachine ? (
         <DoneStep
@@ -656,6 +690,7 @@ export default function ConnectorPairModal({
           downloadHref={downloadHref}
           intro={intro}
           outro={outro}
+          codeFocus={codeFocus}
           onRetry={rules.refresh}
           onCode={setCode}
           onLookup={runLookup}

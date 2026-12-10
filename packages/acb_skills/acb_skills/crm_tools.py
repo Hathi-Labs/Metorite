@@ -767,9 +767,14 @@ _END_ROOM = 200
 _MIN_CUT = 40
 
 
+#: The most characters of one tool result (CTX-2, task 5890, owner 2026-12-10).
+ANSWER_CHARS_MAX = 56_000
+
+
 def answer_chars() -> int:
     """The most characters of one CRM answer: the spill size,
-    ``TOOL_RESULT_SPILL_CHARS`` (24,000 by default).
+    ``TOOL_RESULT_SPILL_CHARS`` (60,000 by default), but at most 56,000
+    (CTX-2, task 5890), so one result reaches the model whole.
 
     CAPS-4: an answer of 500 rows can hold 100,000 characters, and an answer
     over the spill size goes into the prompt whole when the spill does not
@@ -780,7 +785,7 @@ def answer_chars() -> int:
     and names the file path for every row."""
     from acb_common.settings import tool_result_spill_chars
 
-    return tool_result_spill_chars()
+    return min(tool_result_spill_chars(), ANSWER_CHARS_MAX)
 
 
 def bounded_answer(text: str, limit: int | None = None) -> str:

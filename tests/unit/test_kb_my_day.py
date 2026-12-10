@@ -325,9 +325,10 @@ class TestTheCards:
         # 32 since AO-2 added `provider_alert`, 33 since WS-STU I8b-1b added
         # `connection_ask`, 34 since IDLE-6d added `idle_work`, and 35 since STU-E9c-1
         # added `timer_soon`. 36 since WS-STU I10a-2b added `connection_broken`,
-        # 37 since CRM-FORMS S8 added `form_record`, and 38 since PW-1 added
+        # and 37 since CRM-FORMS S8 added `form_record`.
+        # 38 since LCJ-5 added `connection_attention`, and 39 since PW-1 added
         # `followup_offer`.
-        assert prefs.MAX_KINDS == 38 == len(prefs.feed_kinds())
+        assert prefs.MAX_KINDS == 39 == len(prefs.feed_kinds())
 
 
 # ── The bump after the commit (A6) ──────────────────────────────────────────

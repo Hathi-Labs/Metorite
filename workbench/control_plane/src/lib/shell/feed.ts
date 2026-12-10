@@ -1251,6 +1251,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   connection_ask: "Connection ask",
   // WS-STU I10a-2b: an org connection that an app needs broke. No card holds it yet.
   connection_broken: "Connection broken",
+  // LCJ-5: a connection of the org that needs an admin. No card holds it yet.
+  connection_attention: "Connection needs you",
   // IDLE-6d: the work that the machines I may see would do when idle.
   idle_work: "Idle work",
 };

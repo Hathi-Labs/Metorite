@@ -897,6 +897,8 @@ def _summary_out(found: store.PackageSummary) -> dict[str, Any]:
         "description": found.description, "status": found.status,
         "live_version": found.live_version, "manifest_id": found.manifest_id,
         "created_at": found.created_at, "updated_at": found.updated_at,
+        # STU-LOGO. The stamp of the logo, or "" for none. The card draws the logo from it.
+        "logo": found.logo,
     }
 
 
@@ -1002,10 +1004,12 @@ def _dark_keys_open(user: UserContext) -> dict[str, dict[str, bool]]:
     """The flags of the session org for the keys that an org off them may not add (STU-LAND, task 5554).
     The org is the session's, never input (R5). ``store.dark_key_errors`` holds the rule.
     ``samples`` follows ``STUDIO_CODE_FIRST_ORGS``.
+    ``logo`` follows ``STUDIO_LOGO_ORGS``.
     """
     org = user.organization_id
     keys: dict[str, bool] = {}
     keys["samples"] = code_first_on(org)
+    keys["logo"] = flags.logo_allowed(org)
     return {"open_keys": keys}
 
 

@@ -309,6 +309,71 @@ async def test_a_model_version_is_dropped_and_the_read_version_is_sent(monkeypat
     assert writes(calls)[0]["json"] == {"name": "Demo requests", "version": 3}
 
 
+# ── The look (WF-1a, task 5891) ─────────────────────────────────────────────
+
+
+async def test_the_create_card_says_the_look_in_words(monkeypatch) -> None:
+    """Each key of the look shows, and a key that is no key of a look shows
+    too: the route refuses it. Mutation: drop the unknown key -> red."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch)
+    look = {"headline": "Get a quote", "look": "bold", "columns": 2, "logo": True, "css": "x"}
+    await _M.crm_create_form("Webinar sign-up", _FIELDS, design=look)
+    shown = _card_text(cards[0])
+    assert ("headline «Get a quote», look «bold», columns 2, logo yes, "
+            "other key «css» «x»") in shown
+    assert writes(calls)[0]["json"]["design"] == look
+    for empty in (None, {}):
+        calls.clear()
+        await _M.crm_create_form("Webinar sign-up", _FIELDS, design=empty)
+        assert "design" not in writes(calls)[0]["json"]
+
+
+@pytest.mark.parametrize(("change", "want"), [
+    ({"look": "bold"}, {"headline": "Get a quote", "look": "bold", "color": "#1a7f5a"}),
+    ({"color": None}, {"headline": "Get a quote", "look": "soft"}),
+    ({"headline": None, "look": None, "color": None}, {}),
+])
+async def test_a_change_of_the_look_keeps_the_rest_of_it(change, want, monkeypatch) -> None:
+    """The route replaces the whole look, so the tool sends the kept keys too.
+    Mutation: send only the given keys -> "make it bold" loses the headline."""
+    kept = {"headline": "Get a quote", "look": "soft", "color": "#1a7f5a"}
+    cards = approve(monkeypatch)
+
+    def answer(call: dict) -> tuple[int, Any]:
+        if call["method"] == "GET" and call["path"] == f"/crm/forms/{FORM_ID}":
+            return 200, _form(design=kept)
+        return _route()(call)
+
+    calls = _gateway(monkeypatch, answer)
+    await _M.crm_update_form(FORM_ID, {"design": change})
+    assert writes(calls)[0]["json"] == {"design": want, "version": 3}
+    shown = _card_text(cards[0])
+    assert "headline «Get a quote», look «soft», colour «#1a7f5a» → " in shown
+    assert (f"→ {_M._look_words(want)}") in shown
+    cards.clear(), calls.clear()
+    out = await _M.crm_update_form(FORM_ID, {"design": {"look": "soft"}})
+    assert "has those values already" in out and cards == [] and writes(calls) == []
+
+
+def test_the_look_words_are_the_keys_of_the_look() -> None:
+    from gateway.routes.crm import form_design
+
+    assert tuple(_M._FORM_LOOK_WORDS) == form_design.DESIGN_KEYS
+    doc = _M.crm_create_form.__doc__
+    for word in (*form_design.DESIGN_KEYS, *form_design.LOOKS, *form_design.CORNERS):
+        assert word in doc, word
+
+
+async def test_a_read_says_the_look(monkeypatch) -> None:
+    for design, words in (({"look": "night"}, "Look: look «night»."),
+                          ({}, "Look: the plain look."), (None, "Look: the plain look.")):
+        _gateway(monkeypatch, lambda call, d=design: (
+            (200, _form(design=d)) if call["path"] == f"/crm/forms/{FORM_ID}"
+            else _route()(call)))
+        assert words in await _M.crm_get_form(FORM_ID)
+
+
 def test_the_form_keys_of_the_tool_are_the_keys_of_the_route() -> None:
     """R7 fence: the tool keeps only the keys of _FORM_KEY_WORDS. A new key
     of FormIn with no words here would be refused, so the two lists must be

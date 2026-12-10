@@ -174,14 +174,16 @@ const opacityOf = (target: Locator, selector: string) =>
 test.describe("the chevron takes the icon's slot", () => {
   test.setTimeout(90_000);
 
+  // A SPACE keeps its chevron at rest since 2026-12-10 (task 5923,
+  // `projects-space-opens.spec.ts`), so the swap is checked on a folder.
   test("at rest the chevron is hidden, but the toggle is focusable and opens on Enter", async ({ page }) => {
     await openProjects(page);
     await rest(page);
-    const space = row(page, "Company Operations");
+    const space = row(page, "Hardware");
     const toggle = space.locator("[data-rail-toggle]");
     expect(await opacityOf(space, "[data-rail-toggle]")).toBe(0);
     expect(await opacityOf(space, "[data-rail-icon]")).toBe(1);
-    await expect(toggle).toHaveAttribute("aria-label", "Collapse Company Operations");
+    await expect(toggle).toHaveAttribute("aria-label", "Collapse Hardware");
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
 
     // A keyboard reaches it: Shift+Tab from the label lands on the toggle,
@@ -193,9 +195,9 @@ test.describe("the chevron takes the icon's slot", () => {
 
     await page.keyboard.press("Enter");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByText("Finance & Accounts", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Julia Series", { exact: true })).toHaveCount(0);
     await page.keyboard.press("Enter");
-    await expect(page.getByText("Finance & Accounts", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Julia Series", { exact: true }).first()).toBeVisible();
   });
 
   test("ArrowLeft on the label closes the row, and ArrowRight opens it", async ({ page }) => {
@@ -212,7 +214,7 @@ test.describe("the chevron takes the icon's slot", () => {
   test("on hover the chevron shows in the icon's place, and the icon gives way", async ({ page }) => {
     await openProjects(page);
     await rest(page);
-    const space = row(page, "Fracktory");
+    const space = row(page, "Hardware");
     await space.hover();
     // Polled: the control fades over the house motion duration.
     await expect.poll(() => opacityOf(space, "[data-rail-toggle]")).toBe(1);
