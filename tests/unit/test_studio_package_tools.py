@@ -2766,6 +2766,6 @@ async def test_the_plan_card_carries_its_sections_only_on_the_code_first_flag(gw
     assert plan["name"] == "Install visits 2"
     assert plan["parts"] == st.parts_count(_visit()) and plan["tables"] == st.structure_line(_visit())
     # The text is the text of before, but for its last line: on the flag the plan publishes nothing.
-    text = card.shown[-2]["context"].replace("Install visits", "Install visits 2")
+    text = card.shown[-2]["context"].replace("Install visits", "Install visits 2").replace("«visits»", "«visits-2»")
     assert card.shown[-1]["context"] == text.replace(st.PLAN_APPROVE_CLEAR, st.PLAN_APPROVE_FIRST)
     assert plan["approve"] == "Approve starts the build. Nothing goes live: you approve the publish later, on its own card."
