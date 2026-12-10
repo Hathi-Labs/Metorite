@@ -6196,7 +6196,7 @@ async def _apply_tool_packs(
             agent_name=agent_name, no_egress=bool(run_ctx.get("no_egress")),
             is_authorized=is_authorized,
             spare={slug: built[slug] for slug in draft.spare() if slug in built},
-            available=available, retired=retired, seamless=seamless)
+            available=available, retired=retired, seamless=seamless, run_ctx=run_ctx)
     # STL-3: the run holds the loader while its index lists a pack. With
     # seamless tools on, that is also a run that holds each allowed pack, so
     # the tool list does not change with the held set. Off, index is offered.
@@ -7723,6 +7723,7 @@ async def _plan_pack_loader(
     available: Callable[[str], bool] | None = None,
     retired: frozenset[str] = frozenset(),
     seamless: bool = False,
+    run_ctx: Mapping[str, Any] | None = None,
 ) -> Any:
     """THE one plan of the loader in a run (OA-7i): ``tool_packs.plan_loader``
     with the facts of this run. Its answer drives the offer
@@ -7746,7 +7747,13 @@ async def _plan_pack_loader(
     STL-1: *seamless* is ``tool_packs.seamless_on`` of the bound tenant. With
     it, no count of packs binds, and the plan offers each allowed pack.
     STL-3: with it, the plan also gives the index of the description
-    (``LoaderPlan.index``), which does not read the held set."""
+    (``LoaderPlan.index``), which does not read the held set.
+
+    Task 6023: when ``tool_packs.mail_joins_connected`` is True for the bound
+    tenant and *run_ctx* (the run context that the server bound), a mail pack
+    loads beside a connected system. Then no MCP server keeps the specialist
+    of a mail owner, so the plan skips the lookahead."""
+    from acb_common.db import current_tenant
     from acb_skills import tool_packs
 
     if not _loader_agent_ok(agent):
@@ -7761,15 +7768,17 @@ async def _plan_pack_loader(
     reads_mail = any(
         str(tool_packs.SKILL_FAMILIES[slug].get("owner")) in UNTRUSTED_INPUT_AGENTS
         for slug in unheld)
-    if len(held) < tool_packs.pack_cap(seamless) and reads_mail:
+    joins = tool_packs.mail_joins_connected(current_tenant(), run_ctx)
+    if len(held) < tool_packs.pack_cap(seamless) and reads_mail and not joins:
         mcp = await _mcp_may_attach(
             agent, agent_name, no_egress=no_egress, is_authorized=is_authorized,
             held_untrusted=_builds_read_mail(builds))
     if available is None:
         available = await _pack_available(allow, persona=persona, bullets=bullets)
-    return tool_packs.plan_loader(
+    plan = tool_packs.plan_loader(
         allow, held, current=current, removable=removable, mcp=mcp, available=available,
         spare=spare, retired=retired, seamless=seamless)
+    return dataclasses.replace(plan, mail_joins=True) if joins else plan
 
 
 # ── Tool packs in the middle of a turn: layer (b) (WS-67 OA-7e, D117) ───────
@@ -7919,6 +7928,8 @@ def _offer_pack_loader(
             offered=offered, run_key=applied.run_key, record=applied.record,
             build=_build_pack_for_load, index=index,
             multi=tool_packs.seamless_on(getattr(applied.record, "org", "")),
+            # Task 6023: the description then drops the note of a mail pack.
+            mail_joins=bool(getattr(plan, "mail_joins", False)),
         )
         providers.append(tool_packs.LoadSkillToolsProvider(loader))
     agents[0] = agent_with_providers(agent, providers)
@@ -8378,11 +8389,11 @@ async def _inject_api_connections(
         names = frozenset(await api_tools.attach(agent, org=org, member=member, has=has))
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
-    if _holds_untrusted_pack(agent):
-        # PERM-1 (task 5527): a run that holds the email pack passed the gate
-        # only with PERM_READ_GRANT_ORGS on. It gets the three API tools,
-        # which only read, and no mirror or data tool, as before.
-        return names
+    # PERM-1 (task 5527): a run that holds the email pack passed the gate only
+    # with PERM_READ_GRANT_ORGS on. Task 6023: it gets the mirror tools and
+    # ``data_query`` too, because each one only reads. ``data_fetch`` stays
+    # out, because it keeps a copy of the rows (``datasets.md`` §4.4).
+    mail = _holds_untrusted_pack(agent)
     try:
         from orchestrator import mirror_tools
 
@@ -8393,7 +8404,7 @@ async def _inject_api_connections(
         from orchestrator import data_tools
 
         got = await data_tools.attach(agent, org=org, member=member, has=has,
-                                      fetch="api_read" in names)
+                                      fetch="api_read" in names and not mail)
         if data_tools.QUERY_TOOL in got and data_tools.child_query_on(org):
             names |= {data_tools.QUERY_TOOL}
     except Exception as exc:  # the class only: a DB message can echo a value

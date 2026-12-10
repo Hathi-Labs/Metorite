@@ -5982,7 +5982,8 @@ LOAD_PAST_BUDGET = (
     "{owner}."
 )
 #: A pack of an owner that reads stranger text never joins a run that holds
-#: a tool of a registry MCP server (``_inject_mcp_servers``, OA-7b).
+#: a tool of a registry MCP server (``_inject_mcp_servers``, OA-7b). Task 6023:
+#: this binds only where :func:`mail_joins_connected` is False.
 LOAD_BESIDE_MCP = (
     "Not loaded. The {label} tools read mail from outside senders, and this "
     "run holds tools of a connected server, so they cannot join it. Hand "
@@ -6172,11 +6173,14 @@ def loadable(allowed: Iterable[str], loaded: Iterable[str] = ()) -> tuple[str, .
     )
 
 
-def catalog(slugs: Iterable[str]) -> str:
+def catalog(slugs: Iterable[str], *, mail_joins: bool = False) -> str:
     """One index line for each pack of *slugs*: the slug and the ``summary``
-    of its family, the line that ``build_catalog`` prices."""
+    of its family, the line that ``build_catalog`` prices. Task 6023: with
+    *mail_joins* (:func:`mail_joins_connected`), no line gets
+    :data:`LOAD_MCP_NOTE`, because the load works."""
     return "\n".join(
-        f"- {slug}: {_catalog_line(slug)}" + (LOAD_MCP_NOTE if _reads_strangers(slug) else "")
+        f"- {slug}: {_catalog_line(slug)}"
+        + (LOAD_MCP_NOTE if not mail_joins and _reads_strangers(slug) else "")
         for slug in slugs if pack(slug) is not None
     )
 
@@ -6191,6 +6195,7 @@ def _catalog_line(slug: str) -> str:
 
 #: Added to the catalog line of a pack of an owner that reads stranger text.
 #: The offer cannot see an MCP server that attaches later, so the line says it.
+#: Task 6023: a run of :func:`mail_joins_connected` never shows it.
 LOAD_MCP_NOTE = " Cannot load while this chat holds tools of a connected server."
 
 
@@ -6221,6 +6226,9 @@ class LoaderPlan:
     #: keeps it. :attr:`offered` still gates a load. Empty means
     #: :attr:`offered`, so the flag off and an old plan list as before.
     index: tuple[str, ...] = ()
+    #: Task 6023: the answer of :func:`mail_joins_connected` for this run. It
+    #: takes :data:`LOAD_MCP_NOTE` out of the description.
+    mail_joins: bool = False
 
     def __post_init__(self) -> None:
         if not self.index:
@@ -6394,6 +6402,7 @@ def _platform_clear(fn: Any, name: str) -> None:
 
 def load_tool(
     offered: Sequence[str], index: Sequence[str] | None = None, *, multi: bool = False,
+    mail_joins: bool = False,
 ) -> Any:
     """The ``load_skill_tools`` tool of ONE run, with the catalog of *index*,
     or of *offered* when *index* is None (STL-3, :attr:`LoaderPlan.index`).
@@ -6404,8 +6413,9 @@ def load_tool(
 
     STL-5 (§11.5.3): with *multi* (seamless tools on for the bound org), the
     tool also takes ``packs``, a list of slugs, and ``pack`` is optional. With
-    *multi* off, the function, the schema and the description are as before."""
-    text = catalog(offered if index is None else index)
+    *multi* off, the function, the schema and the description are as before.
+    Task 6023: *mail_joins* is :attr:`LoaderPlan.mail_joins` (:func:`catalog`)."""
+    text = catalog(offered if index is None else index, mail_joins=mail_joins)
     if multi:
         async def load_skill_tools(pack: str = "", packs: list[str] | None = None) -> str:
             _log.warning("tool_packs.load_refused", pack=str(pack)[:40], reason="no_middleware")
@@ -6678,14 +6688,45 @@ def _run_context() -> Mapping[str, Any]:
         return {}
 
 
-def _beside_mcp(owner: str, live: Sequence[Any]) -> bool:
+def mail_joins_connected(org: object, ctx: Mapping[str, Any] | None = None) -> bool:
+    """Task 6023: True when a pack of an owner that reads stranger text joins a
+    run that holds tools of a connected system (an MCP server or an API).
+
+    The owner, 2026-12-07 and 2026-12-10 (task 5527, PERM-1 and PERM-1b): no
+    READ is held because the chat reads outside content, in either direction.
+    PERM-1 lets the system join after mail. This lets mail join after the
+    system. Each of these must hold, and they are the tests of PERM-1:
+
+    * ``PERM_READ_GRANT_ORGS`` names *org*, the bound tenant of the run (R5);
+    * a verified member started the run and a person watches it
+      (``egress.member_watches_run`` on *ctx*, or on this frame).
+
+    It holds back no write. A mail tool of the pack marks the chat before it
+    runs (``_tool_injection._pack_call``), however late the pack joined. From
+    then on each write of a connected system asks the member's card
+    (``permission_policy.decide``, step 3a). A fault reads as False. Fence:
+    ``tests/unit/test_read_join_connected.py``."""
+    try:
+        from acb_skills.egress import member_watches_run
+        from acb_skills.permission_policy import read_grant_on
+
+        return read_grant_on(str(org or "")) is True and member_watches_run(ctx) is True
+    except Exception:  # fail closed: the rule of before
+        return False
+
+
+def _beside_mcp(owner: str, live: Sequence[Any], org: object = "") -> bool:
     """True when *live* holds a tool of an MCP server and *owner* reads text
-    from strangers (``egress.UNTRUSTED_INPUT_AGENTS``). Fails closed."""
+    from strangers (``egress.UNTRUSTED_INPUT_AGENTS``). Fails closed. Task
+    6023: False when :func:`mail_joins_connected` is True for *org*, the org
+    of the run."""
     try:
         from acb_skills.egress import UNTRUSTED_INPUT_AGENTS, _from_mcp
     except ImportError:
         return True
-    return owner in UNTRUSTED_INPUT_AGENTS and any(_from_mcp(item) for item in live)
+    if owner not in UNTRUSTED_INPUT_AGENTS or not any(_from_mcp(item) for item in live):
+        return False
+    return not mail_joins_connected(org)
 
 
 def _refused(slug: str, reason: str, text: str) -> str:
@@ -6843,7 +6884,8 @@ class LoadSkillTools(FunctionMiddleware):
        names ``spawn_subagents``, or :data:`LOAD_NO_PATH` for an owner that
        the loader reached.
     5. A pack of an owner that reads stranger text never joins a run that
-       holds an MCP tool (:data:`LOAD_BESIDE_MCP`).
+       holds an MCP tool (:data:`LOAD_BESIDE_MCP`), unless
+       :func:`mail_joins_connected` is True (task 6023).
     6. The build: *build*, the guarded builder of layer (a), with the names
        of the live list, so a pack tool never shadows a tool of the run.
     7. ``context.add_tools``. It raises ``ValueError`` for another object of
@@ -6862,7 +6904,7 @@ class LoadSkillTools(FunctionMiddleware):
 
     def __init__(
         self, *, offered: Sequence[str], run_key: str, record: PackRun, build: PackBuilder,
-        index: Sequence[str] | None = None, multi: bool = False,
+        index: Sequence[str] | None = None, multi: bool = False, mail_joins: bool = False,
     ) -> None:
         self.offered = tuple(offered)
         #: STL-3: the packs that the description lists. :attr:`offered`
@@ -6874,7 +6916,8 @@ class LoadSkillTools(FunctionMiddleware):
         #: STL-5: one call loads a set of packs. The caller passes
         #: :func:`seamless_on` of the bound org (R5), never request input.
         self.multi = bool(multi)
-        self.tool = load_tool(self.offered, self.index, multi=self.multi)
+        self.tool = load_tool(
+            self.offered, self.index, multi=self.multi, mail_joins=bool(mail_joins))
         self._lock = run_lock(record)
         #: OA-7f: the packs that layer (c) loads, and what the load made.
         self.early: tuple[str, ...] = ()
@@ -6932,7 +6975,7 @@ class LoadSkillTools(FunctionMiddleware):
                 or _room_for(run, live, 0, spare, slug=slug, left=gone) is None):
             return _cap_refused(found, "cap_packs", run, live, _tool_count(slug), spare, layer,
                                 gone, keep)
-        if _beside_mcp(found.owner, [*live, *extra_live]):
+        if _beside_mcp(found.owner, [*live, *extra_live], run.org):
             # RSA-2, B3: a retired owner takes no hand-off.
             return _refused(slug, "beside_mcp", LOAD_RETIRED_PLAIN
                             if found.owner in run.retired else later_text(
@@ -7584,7 +7627,7 @@ def _admit_found(
     if _tool_count(slug) > MAX_PACK_TOOLS:
         return _refused(slug, "find_cap_pack", FIND_PACK_TOO_BIG.format(
             label=_label(slug), tools=MAX_PACK_TOOLS))
-    if _beside_mcp(found.owner, live):
+    if _beside_mcp(found.owner, live, org):
         return _refused(slug, "find_beside_mcp", LOAD_RETIRED_PLAIN
                         if found.owner in set(retired) else later_text(
                             org, FIND_BESIDE_MCP, FIND_BESIDE_MCP_PLAIN).format(

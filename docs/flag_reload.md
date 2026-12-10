@@ -1293,6 +1293,9 @@ card after the chat read outside content. A member's `no_egress` run that such
 content holds keeps its platform reads. A covered run keeps its whole hold, and
 each write and send keeps the card.
 
+Task 6023 (item 36) adds the other direction. The mail pack loads in a chat that
+holds a connected system. A write of that system asks the card after a mail read.
+
 Its one reader is `acb_skills.permission_policy.read_grant_on`. The MCP gate,
 the injection and the answer of a held tool ask it at each call, on the run's
 org. A reload applies a change. The flip is `enforcement-flip`, after the owner

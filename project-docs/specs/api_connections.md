@@ -600,7 +600,8 @@ as a tool, the API ops join `find_tools` in that slice, and
   member, and a run inside `no_person_scope`.
 - No attach when the run holds the email pack (OA-7b), or when the agent is
   in `UNTRUSTED_INPUT_AGENTS`. A precedence change for both kinds holds only
-  if the owner says yes to D-CSY-2.
+  if the owner says yes to D-CSY-2. PERM-1 below opens the email pack case
+  while `PERM_READ_GRANT_ORGS` names the org.
 - **The grant is `routes/api_connections.granted`**, the one grant of the
   call routes (§2.3a, decision a). The member needs
   `integrations:use:api-<name>`, and also `integrations:manage` while
@@ -709,7 +710,8 @@ grant at the beginning of the connection. For read-only access, I don't think
 we need to ask for that many permissions, and we can directly do the reads."
 With the flag on, an `api_read` of a connection and an op that the run's grant
 holds runs with no card in a member's chat, also after the mark. A run that
-holds the email pack gets the three API tools, and no mirror or data tool. The
+holds the email pack gets the three API tools. Task 6023 adds the mirror tools
+and `data_query`, and lets the email pack load after the API tools. The
 answer still gets the untrusted frame, and nothing marks the session.
 `agent_architecture.md` §12.2 WS-8c item 34 holds the rule and the accepted
 risk.

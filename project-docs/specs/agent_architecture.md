@@ -1,7 +1,7 @@
 # Agent Architecture — how agents are declared, stored, and run
 
 **Status:** Active · **Date:** 2026-08-03 · verified against code on 2026-08-03 · **Owner:** vjvarada
-**Updated:** 2026-12-07. §12.2 WS-8c item 35 (PERM-1b, task 5527, owner directive of about 08:20 UTC) extends item 34 across the app. A platform read runs with no card after outside content, and a member's `no_egress` run that outside content holds keeps its platform reads. A covered run (H-236) keeps its whole hold, and each write and send keeps the card. Item 35 is BUILT dark behind `PERM_READ_GRANT_ORGS`. Earlier on 2026-12-07: §12.2 WS-8c item 34 (PERM-1, task 5527, owner directive) adds one grant at connection. A read of a granted MCP server or API connection runs with no card in a member's chat, also after the chat read mail. Item 34 is BUILT dark behind `PERM_READ_GRANT_ORGS`, and the flip waits for the owner's preview. 2026-11-17: §12.2 WS-8c item 33 (MCP-NC1, task 3603, owner directive) amends H-299. A run that a verified member started in Metorite calls an MCP tool with no card. A run with no member, and a WhatsApp run, still refuse a tool that does not say read-only. A new server has "always confirm" off, and a re-register keeps the stored switch. Item 33 is BUILT on branch `mt-7b0b9e6d-mcp-cards-off`, and it waits for the verifier and the merge. 2026-11-04: §12.2 WS-8c adds the admin's read-only key for each MCP server (MCP-C2, item 32, owner request). Item 32 is built on branch `mcp-c2-read-only-key`, and it waits for the verifier and the merge. 2026-10-12: §12.2 WS-8c adds the admin's "always confirm" switch for each MCP server (H-300, item 31). It also adds on-demand MCP tools (items 22 to 30), merged in #922. Earlier the same day, it added the MCP confirmation card (H-299, items 13 to 17) and its hardening (items 18 to 21). 2026-10-11: §12.2 WS-8c is re-scoped: MAF agents get an MCP client behind `MAF_MCP_ORGS`, and the production flip is gate `enforcement-flip`. On 2026-10-03, `apis-config` moved to native MAF, and `task-manager` stays on the Copilot path until H-215 (§11.3.1).
+**Updated:** 2026-12-10. §12.2 WS-8c item 36 (task 6023, owner order of 2026-12-10) completes items 34 and 35. The mail pack loads in a run that holds a connected system, and each write keeps its card. Item 36 is BUILT under the same flag. 2026-12-07: §12.2 WS-8c item 35 (PERM-1b, task 5527, owner directive of about 08:20 UTC) extends item 34 across the app. A platform read runs with no card after outside content, and a member's `no_egress` run that outside content holds keeps its platform reads. A covered run (H-236) keeps its whole hold, and each write and send keeps the card. Item 35 is BUILT dark behind `PERM_READ_GRANT_ORGS`. Earlier on 2026-12-07: §12.2 WS-8c item 34 (PERM-1, task 5527, owner directive) adds one grant at connection. A read of a granted MCP server or API connection runs with no card in a member's chat, also after the chat read mail. Item 34 is BUILT dark behind `PERM_READ_GRANT_ORGS`, and the flip waits for the owner's preview. 2026-11-17: §12.2 WS-8c item 33 (MCP-NC1, task 3603, owner directive) amends H-299. A run that a verified member started in Metorite calls an MCP tool with no card. A run with no member, and a WhatsApp run, still refuse a tool that does not say read-only. A new server has "always confirm" off, and a re-register keeps the stored switch. Item 33 is BUILT on branch `mt-7b0b9e6d-mcp-cards-off`, and it waits for the verifier and the merge. 2026-11-04: §12.2 WS-8c adds the admin's read-only key for each MCP server (MCP-C2, item 32, owner request). Item 32 is built on branch `mcp-c2-read-only-key`, and it waits for the verifier and the merge. 2026-10-12: §12.2 WS-8c adds the admin's "always confirm" switch for each MCP server (H-300, item 31). It also adds on-demand MCP tools (items 22 to 30), merged in #922. Earlier the same day, it added the MCP confirmation card (H-299, items 13 to 17) and its hardening (items 18 to 21). 2026-10-11: §12.2 WS-8c is re-scoped: MAF agents get an MCP client behind `MAF_MCP_ORGS`, and the production flip is gate `enforcement-flip`. On 2026-10-03, `apis-config` moved to native MAF, and `task-manager` stays on the Copilot path until H-215 (§11.3.1).
 **Supersedes:** the distributed-repo framing in the 2026-07-26 first draft of this file.
 
 > **Read §12.1 before writing any code against this spec.** Roughly 60% of what §12 calls
@@ -1354,8 +1354,8 @@ directly do the reads."
       other tool of such a server with `unknown_tool.WITHHELD_MAIL_READS`. A server set to
       "always confirm" stays out, with the CSY-5 `mail` line. The HRD-1d answer of a held
       tool of an attached server says that the chat can still read that system, but cannot
-      change or send through it. It names no new chat. The three API tools attach too, and
-      no mirror or data tool does. An agent of `UNTRUSTED_INPUT_AGENTS` and a `no_egress` run
+      change or send through it. It names no new chat. The three API tools attach too. Item 36 adds
+      the mirror tools and `data_query`. An agent of `UNTRUSTED_INPUT_AGENTS` and a `no_egress` run
       still get no server. A WhatsApp run and a run with no member keep OA-7b.
     - **The texts of a chat that read mail.** The owner saw this answer in a chat of the
       Shaurrya app: "This chat reads mail, so the Shaurrya console is switched off here." The
@@ -1385,7 +1385,7 @@ directly do the reads."
       that revokes the grant, and the server's hints get no more trust than before.
     - **What stays.** Items 31 to 33. The H-299 refusal with no member. The email agent's
       own run. The pack lookahead of OA-7i (`_mcp_may_attach`) still reads a mail run as a
-      run with no server.
+      run with no server. Item 36 skips that lookahead.
     - **Fences.** `test_perm_read_grant.py` (new), `test_maf_mcp_confirm.py`,
       `test_maf_mcp_injection.py`, `test_unknown_tool_withheld.py`, `test_unknown_tool_answer.py`,
       `test_server_brief.py`, `test_no_new_chat_copy.py`, `test_read_tool_paging.py`,
@@ -1448,6 +1448,39 @@ Those kinds of restrictions should not be there across the app."
     - **Fences.** `test_perm_read_grant_wide.py` (new), `test_perm_read_grant.py`,
       `test_delegation_no_egress.py`, `test_pack_guards.py` and
       `test_forward_store_write_guard.py`.
+
+36. **The mail pack joins a run that holds a connected system** (task 6023, owner order of
+    2026-12-10). It completes items 34 and 35. Those items let a connected system join after
+    mail. They missed the other direction: `load_skill_tools` refused the mail pack beside a
+    tool of an MCP server or of an API connection (`tool_packs.load_refused`, reason
+    `beside_mcp`). Item 36 is BUILT under the same flag, `PERM_READ_GRANT_ORGS`. With the
+    flag off, the refusal stays, byte for byte.
+    - **The rule.** `tool_packs.mail_joins_connected` is the one test. The flag names the org
+      of the run, a verified member started the run, and a person watches it
+      (`egress.member_watches_run`). Then a load of the mail pack and a found mail tool
+      join the run (`_beside_mcp`). The catalog line of the pack drops its note. The plan of
+      the loader no longer keeps the email specialist because of a server.
+    - **What marks the chat.** `_tool_injection._pack_call` marks the chat before each mail
+      tool that can bring outside text. It marks in the same way for a pack that loaded late.
+      So a late join skips no mark.
+    - **The write guard.** After the mark, each write of a connected system asks the member's
+      card (step 3a of `decide()`). A mail send is held or shows its own card. A platform
+      tool that reaches outside asks the card, and a store write is refused. These are the
+      rules of a chat that read mail before the run.
+    - **The one difference.** A run that holds mail at its start attaches a server with its
+      read tools only. After a late join, the server keeps its write tools, each behind the
+      card. A server set to "always confirm" is in the run too, and each call of it asks the
+      card. The note `EGRESS_HOLD_READS_NOTE` says so.
+    - **The reads at the start of a run.** A run that holds the mail pack gets the Salesforce
+      mirror tools and `data_query` too, because each one only reads.
+    - **Reads that stay held.** The email agent's own run. A child run of a chat that read
+      mail gets no connected system. A skill that needs a mail pack and a server tool. The
+      search of past chats drops a chat that read mail. `data_fetch` refuses in such a chat,
+      because a dataset keeps a copy (`datasets.md` §4.4). A covered run, a WhatsApp turn and
+      a run with no member do not change.
+    - **Fences.** `test_read_join_connected.py` (new) and `test_read_hold_sites.py` (new).
+      The second one lists each place that acts on outside text. A new one fails until its
+      author says that it holds no read.
 
 **The pinned client.** `outbound_guard.mcp_client(url)` runs `check_url`. Then it sends each
 request to the address that the check resolved, with the host name as SNI. It allows `https` on
