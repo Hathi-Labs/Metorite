@@ -414,10 +414,11 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
     // The viewer draws that image at full size, from its served path.
     const full = nodes(AttachmentViewer({ file: rows[1], onClose: noop }));
     const img = full.find((n) => n.type === "img");
-    expect(img?.props.src).toBe(`/api/projects/attachments/${B}/after.webp`);
     expect(img).toBeUndefined(); // the picture is drawn by `ImageStage`, a child component
     const stage = full.find((n) => n.type === ImageStage);
     expect(stage?.props.file).toBe(rows[1]);
+    const drawn = renderToStaticMarkup(createElement(ImageStage, { file: rows[1], prev: null, next: null }));
+    expect(drawn).toContain(`src="/api/projects/attachments/${B}/after.webp"`);
     for (const row of rows) expect(previewKind(row.mime)).toBe("image");
     // The strip keeps the state that the view asks for.
     expect(strip).toContain("onOpen={setOpened}");
