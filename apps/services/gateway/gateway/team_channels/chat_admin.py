@@ -1,9 +1,11 @@
-"""What the routes of Team chats ask about the groups (TC-2b, task 6043).
+"""What the routes and the sweep of Team chats ask about the groups (TC-2b,
+task 6043).
 
 Spec: ``project-docs/specs/team_chats.md`` §4 and §7.2. The routes are in
 ``routes/team_chats``. ``store`` writes the groups, and ``chat_read`` says who
 reads one. This module holds the rest: the list that an admin sees, the one
-title of a group, the turn of an import, and the time zone of the last one.
+title of a group, the turn of an import, the time zone of the last one, and
+the delete of the messages that are older than the period of their group.
 
 Rules that must stay true:
 
@@ -118,6 +120,35 @@ SELECT (SELECT i.tz
 """
 
 
+_PERIODS_SQL = f"""
+SELECT id::text AS id, keep_days
+  FROM team_channels
+ WHERE organization_id = {_BOUND_ORG}
+   AND keep_days IS NOT NULL
+ ORDER BY id
+"""
+
+#: The oldest rows first, through ``idx_team_channel_messages_newest``. The
+#: cutoff is the one of ``ingest``, so no import brings a row back.
+_DELETE_SQL = f"""
+DELETE FROM team_channel_messages
+ WHERE organization_id = {_BOUND_ORG}
+   AND id IN (
+       SELECT m.id
+         FROM team_channel_messages m
+        WHERE m.organization_id = {_BOUND_ORG}
+          AND m.channel_id = CAST(:cid AS uuid)
+          AND m.sent_at < now() - make_interval(hours => 24 * CAST(:days AS integer))
+          AND EXISTS (
+              SELECT 1 FROM team_channels c
+               WHERE c.organization_id = {_BOUND_ORG}
+                 AND c.id = CAST(:cid AS uuid)
+                 AND c.keep_days = CAST(:days AS integer))
+        ORDER BY m.sent_at
+        LIMIT CAST(:n AS integer))
+"""
+
+
 async def take_turn(db: Any) -> bool:
     """Take the one turn of the org until this transaction ends. False when
     another transaction holds it. An import and a new title need it: so one
@@ -173,3 +204,16 @@ async def last_import_tz(db: Any, channel_id: str) -> str | None:
     if row is None:
         raise TeamChannelError("no_channel", "the org holds no such active channel")
     return row._mapping["tz"]
+
+
+async def periods(db: Any) -> list[tuple[str, int]]:
+    """Each group of the org that keeps its messages for a number of days."""
+    rows = (await db.execute(text(_PERIODS_SQL))).all()
+    return [(m["id"], int(m["keep_days"])) for m in (r._mapping for r in rows)]
+
+
+async def delete_older(db: Any, channel_id: str, days: int, *, limit: int) -> int:
+    """Delete at most *limit* messages of the group that are older than *days*.
+    It deletes none when the period of the group is not *days* any more."""
+    result = await db.execute(text(_DELETE_SQL), {"cid": channel_id, "days": days, "n": limit})
+    return int(result.rowcount or 0)

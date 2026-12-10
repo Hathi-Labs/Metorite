@@ -273,7 +273,7 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 5. A file over 30 MiB, a bad zip and an unknown date order each give a typed error, and no row. The route refuses a big body before it parses it.
 6. A failure in the middle of an import leaves no group and no row.
 7. The search names the groups one at a time (a LATERAL on the index). It sets a local time limit of 3 seconds, and it gives `read_back_to`. The limit gives a 503 with `search_timeout`.
-8. The sweep deletes a message older than `keep_days`. It runs each hour beside `org_events.start_sweep`, from `team_channels/sweep.py`, and it reads no flag.
+8. The sweep deletes a message older than `keep_days`. It runs each hour beside `org_events.start_sweep`, from `routes/team_chats/sweep.py`, and it reads no flag. The package `team_channels` opens no session, so the loop is not there.
 9. Each write leaves an audit row (`record_admin_change`).
 
 ### 7.3 TC-3a, done when

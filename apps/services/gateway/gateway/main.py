@@ -395,7 +395,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # §7.2). It reads no flag, so a group keeps its promise when the org
     # leaves TEAM_CHATS_ORGS.
     try:
-        from gateway.team_channels.sweep import start_sweep as start_team_chats_sweep
+        from gateway.routes.team_chats.sweep import start_sweep as start_team_chats_sweep
         await start_team_chats_sweep()
     except Exception as exc:
         _log.warning("gateway.team_chats_sweep_skipped", error=str(exc))
@@ -901,7 +901,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         pass
 
     try:
-        from gateway.team_channels.sweep import stop_sweep as stop_team_chats_sweep
+        from gateway.routes.team_chats.sweep import stop_sweep as stop_team_chats_sweep
         await stop_team_chats_sweep()
     except Exception:
         pass

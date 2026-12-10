@@ -8,6 +8,8 @@ Spec: ``project-docs/specs/team_chats.md`` §4, §5 and §7.2. Dark behind
 * ``imports``: ``POST /team-chats`` and ``POST /team-chats/{id}/import``.
 * ``reads``: the list, the messages of one group and the search.
 * ``changes``: ``PATCH`` and ``DELETE /team-chats/{id}``.
+* ``sweep``: the hourly delete of the messages that are older than the period
+  of their group. ``main.py`` starts it.
 
 The store, the one read rule and the SQL are in ``gateway.team_channels``.
 """

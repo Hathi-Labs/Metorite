@@ -13,7 +13,8 @@ Rules that must stay true:
   ``org_events._organization_ids``, so this module adds no unbound read.
 * It deletes in small batches, each one in its own short transaction. A delete
   reads the period of the group again, so an admin who makes the period
-  longer stops it at once.
+  longer stops it at once. The SQL is in ``team_channels/chat_admin.py``. The
+  package opens no session, so the loop is here.
 * A log line holds counts and ids only.
 
 The gateway lifespan (``main.py``) starts it and stops it.
@@ -27,12 +28,11 @@ import contextlib
 from typing import Any
 
 from acb_common import get_logger
-from acb_common.db import mark_background, tenant_session
-from sqlalchemy import text
+from acb_common.db import mark_background
+from gateway.db import tenant_session
+from gateway.team_channels import chat_admin
 
-from gateway.team_channels.store import _BOUND_ORG
-
-_log = get_logger("gateway.team_channels.sweep")
+_log = get_logger("gateway.team_chats.sweep")
 
 #: The time between two sweeps, in seconds.
 SWEEP_EVERY_S = 3600
@@ -41,47 +41,16 @@ BATCH = 1000
 #: The most batches of one group in one pass. The next pass goes on.
 MAX_BATCHES = 200
 
-_PERIODS_SQL = f"""
-SELECT id::text AS id, keep_days
-  FROM team_channels
- WHERE organization_id = {_BOUND_ORG}
-   AND keep_days IS NOT NULL
- ORDER BY id
-"""
-
-#: The oldest rows first, through ``idx_team_channel_messages_newest``. The
-#: cutoff is the one of ``ingest``, so no import brings a row back.
-_DELETE_SQL = f"""
-DELETE FROM team_channel_messages
- WHERE organization_id = {_BOUND_ORG}
-   AND id IN (
-       SELECT m.id
-         FROM team_channel_messages m
-        WHERE m.organization_id = {_BOUND_ORG}
-          AND m.channel_id = CAST(:cid AS uuid)
-          AND m.sent_at < now() - make_interval(hours => 24 * CAST(:days AS integer))
-          AND EXISTS (
-              SELECT 1 FROM team_channels c
-               WHERE c.organization_id = {_BOUND_ORG}
-                 AND c.id = CAST(:cid AS uuid)
-                 AND c.keep_days = CAST(:days AS integer))
-        ORDER BY m.sent_at
-        LIMIT CAST(:n AS integer))
-"""
-
 
 async def _delete_batch(organization_id: str, channel_id: str, days: int) -> int:
     async with tenant_session(organization_id) as db:
-        result = await db.execute(
-            text(_DELETE_SQL), {"cid": channel_id, "days": days, "n": BATCH})
-    return int(result.rowcount or 0)
+        return await chat_admin.delete_older(db, channel_id, days, limit=BATCH)
 
 
 async def sweep_org(organization_id: str) -> int:
     """Delete the old messages of ONE org. Returns the count."""
     async with tenant_session(organization_id) as db:
-        periods = [(m["id"], int(m["keep_days"])) for m in (
-            row._mapping for row in (await db.execute(text(_PERIODS_SQL))).all())]
+        periods = await chat_admin.periods(db)
     deleted = 0
     for channel_id, days in periods:
         for _ in range(MAX_BATCHES):

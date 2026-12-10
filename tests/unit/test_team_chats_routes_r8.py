@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/team_chats.md`` §4, §5 and §7.2. Code:
 ``gateway/routes/team_chats`` and ``gateway/team_channels``
-(``chat_messages.py``, ``chat_admin.py``, ``sweep.py``).
+(``chat_messages.py``, ``chat_admin.py``).
 
 Two halves.
 
@@ -92,9 +92,9 @@ import structlog
 from acb_auth import access as access_module
 from acb_auth.access import invalidate as invalidate_access
 from acb_common import get_settings
-from gateway.routes.team_chats import core, imports, upload
+from gateway.routes.team_chats import core, imports, sweep, upload
 from gateway.routes.team_chats import router as team_chats_router
-from gateway.team_channels import chat_admin, chat_messages, ingest, sweep
+from gateway.team_channels import chat_admin, chat_messages, ingest
 from gateway.team_channels.chat_read import readable_channels
 from gateway.team_channels.ingest import IngestError, SourceMessage, ingest_messages
 from gateway.team_channels.store import create_channel
@@ -231,7 +231,7 @@ def test_the_new_modules_of_the_package_open_no_connection() -> None:
     for name in ("chat_messages.py", "chat_admin.py"):
         assert not _called(_GATEWAY / "team_channels" / name) & banned, name
     # The sweep binds one org at a time, and it opens no unbound session.
-    assert "get_db" not in _called(_GATEWAY / "team_channels" / "sweep.py")
+    assert "get_db" not in _called(_GATEWAY / "routes" / "team_chats" / "sweep.py")
 
 
 def test_dw8_the_lifespan_starts_and_stops_the_sweep_and_it_reads_no_flag() -> None:
@@ -240,7 +240,7 @@ def test_dw8_the_lifespan_starts_and_stops_the_sweep_and_it_reads_no_flag() -> N
     assert src.count("await stop_team_chats_sweep()") == 1
     assert (src.index("await start_wa_event_sweep()") < src.index("await start_team_chats_sweep()")
             < src.index("\n    yield\n") < src.index("await stop_team_chats_sweep()"))
-    body = (_GATEWAY / "team_channels" / "sweep.py").read_text(encoding="utf-8")
+    body = (_GATEWAY / "routes" / "team_chats" / "sweep.py").read_text(encoding="utf-8")
     code = body.split('"""', 2)[2]
     assert "flags" not in code and "get_settings" not in code
     assert sweep.SWEEP_EVERY_S == 3600
