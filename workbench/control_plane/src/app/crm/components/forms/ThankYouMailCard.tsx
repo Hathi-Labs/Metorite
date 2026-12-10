@@ -17,7 +17,7 @@
  * of the Email app, `listEmailAccounts`) and runs the approval.
  */
 
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 
 import { listEmailAccounts } from "@/app/email/lib/api";
 import Button from "@/components/ui/Button";
@@ -25,6 +25,7 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input, Textarea } from "@/components/ui/Input";
 import { SelectButton } from "@/components/ui/SelectButton";
 import Switch from "@/components/ui/Switch";
+import { useCachedResource } from "@/lib/useCachedResource";
 import { shortDate } from "../../lib/format";
 import {
   APPROVAL_WORDS,
@@ -142,6 +143,7 @@ export default function ThankYouMailCard({
                   id={`${uid}-box`}
                   label="Send it from"
                   value={view.picked}
+                  prompt="Pick a mailbox"
                   options={list.map((m) => ({ value: m.id, label: m.label }))}
                   onChange={(id) => patch({ mailbox_account_id: id })}
                   widthClass="w-full sm:w-72"
@@ -225,19 +227,13 @@ export default function ThankYouMailCard({
   );
 }
 
-/** The mailboxes of the member, read once with the read of the Email app. */
+/** The mailboxes of the member, read through the one read cache (AGENTS.md rule 9). */
 function useMailboxes(): MailboxRead {
-  const [read, setRead] = useState<MailboxRead>("loading");
-  useEffect(() => {
-    let live = true;
-    listEmailAccounts()
-      .then((rows) => live && setRead(rows.map((a) => ({ id: a.id, label: a.displayLabel || a.label || a.emailAddress }))))
-      .catch(() => live && setRead("failed"));
-    return () => {
-      live = false;
-    };
-  }, []);
-  return read;
+  const { data, loading, error } = useCachedResource<Mailbox[]>("crm:forms:mail:mailboxes", async () =>
+    (await listEmailAccounts()).map((a) => ({ id: a.id, label: a.displayLabel || a.label || a.emailAddress })),
+  );
+  if (data) return data;
+  return loading || !error ? "loading" : "failed";
 }
 
 export function ThankYouMailSection({
