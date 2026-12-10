@@ -189,14 +189,34 @@ async def test_t6028_a_container_that_did_not_settle_gets_one_more_probe(
 ) -> None:
     """Task 6028 item 3. The first settle probe fails, the broker waits
     ``SETTLE_RETRY_S`` and probes the SAME container once more. It settles,
-    so the start succeeds with one ``docker run`` and no removal.
-    Mutation: set ``SETTLE_TRIES`` to 1 -> red."""
+    so the start succeeds with one ``docker run`` and no removal. The pause
+    of ``SETTLE_RETRY_S`` comes before the second probe (round 3).
+    Mutations: set ``SETTLE_TRIES`` to 1, or drop the pause -> red."""
     assert sb.SETTLE_RETRY_S > 0, "the retry waits for the container"
-    monkeypatch.setattr(sb, "SETTLE_RETRY_S", 0.0)
+    order: list[str] = []
+    real_sleep = sb.asyncio.sleep
+
+    async def pause(delay: float, *a: Any, **kw: Any) -> Any:
+        if delay == sb.SETTLE_RETRY_S:
+            order.append("pause")
+            return None
+        return await real_sleep(delay, *a, **kw)
+
+    real_run = docker.run
+
+    async def run(args: Any, *, timeout: float) -> Any:
+        if sb.PID_PROBE in list(args):
+            order.append("probe")
+        return await real_run(args, timeout=timeout)
+
+    monkeypatch.setattr(sb, "SETTLE_RETRY_S", 0.125)
+    monkeypatch.setattr(sb.asyncio, "sleep", pause)
+    monkeypatch.setattr(docker, "run", run)
     docker.probe_results = [first]
     with bound_run(ORG, thread=_thread()):
         handle = await broker.acquire_tool()
     assert handle.keepalive_pid == 7
+    assert order == ["probe", "pause", "probe"], order
     assert len(_probes(docker)) == 2 and len(docker.runs()) == 1
     assert docker.removals() == []
     await broker.release_tool(handle)

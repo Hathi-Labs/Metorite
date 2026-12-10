@@ -3907,7 +3907,8 @@ these on the dev stack. None of them is set on a production box.
   two pages through the door.
 
 **17. The fixes of task 6028 (Rung 0, 2026-12-10).** On production,
-`build_tool` made 0 tools in 9 tries. Task 6028 changes four rules.
+`build_tool` made 0 tools in 9 tries. Task 6028 changes the five rules
+below, and the last bullet states the limit of the fence of rule 5.
 
 - **A tool that reads no data sends no read scope.** The code refused an
   empty `read_scopes`. A QR code maker has no scope to name, so six calls
@@ -3929,6 +3930,8 @@ these on the dev stack. None of them is set on a production box.
   The cap of decision 8 and the budget of 600 s still bind. A pass, the round
   cap, a closed build or a fault of the model ends the session. The chat model
   still gets the plain reason of task 5539, and never the sandbox output.
+  A repair session (`_repair`, which calls `_build_session` with `task=`)
+  also gets up to 3 turns.
   Fence: `test_user_tool_build.py::test_t6028_the_turns_stop_at_the_round_cap`.
 - **A container that does not settle gets one more probe.** The broker
   probes the same container again after `SETTLE_RETRY_S` (1 s). After a
@@ -3941,18 +3944,22 @@ these on the dev stack. None of them is set on a production box.
   the broker, a bad value and a refusal before the card (`member_mismatch`,
   `no_run_bound`) come back each time. They answer `NOT_STARTED_FINAL`: tell
   the member, and do not call `build_tool` again. The Studio form has the
-  same two answers. No raw error of the broker reaches the model.
+  same two answers. An inline build uses the same rule. A busy box and a
+  container that did not settle answer `NOT_STARTED_INLINE`, and each other
+  class answers `REFUSED_INLINE`. No raw error of the broker reaches the model.
 - **Each refusal names the next step.** Each refusal text of `build_tool`
   tells the model what to send or do next. Fence:
   `test_user_tool_build.py::test_t6028_each_refusal_of_build_tool_names_a_next_step`.
   It reads the source of `user_tool_build.py`, and it checks three forms.
   - It checks each `return` of a literal, an f-string or a text constant.
+    It also reads a `+` join and a `.format` on a literal or a constant.
     It reads each function that `build_tool` reaches by name.
   - It checks each text constant that the answer functions of `build_tool` name.
   - It checks each literal `why` of the three templates that carry one.
-- **The limit of the fence.** It does not read a text in a local name. Some
-  functions on the path return no answer to the model, such as a card. The
-  test lists each of them with its reason.
+- **The limit of the fence.** It does not read a text that a function puts
+  in a local name and then returns. That is the one form that it does not
+  cover. Some functions on the path return no answer to the model, such as a
+  card. The test lists each of them with its reason.
 
 #### Files (re-verify at dispatch)
 

@@ -1273,6 +1273,33 @@ async def test_inline_refusal_is_not_called_full(
     assert w.moves == [] and w.failures == [] and w.ute._INLINE_RUNS == {}
 
 
+@pytest.mark.parametrize(("name", "later"), [
+    ("SandboxBusy", True), ("SandboxUnavailable", True),
+    ("SandboxRefused", False), ("ValueError", False),
+])
+async def test_t6028_inline_uses_the_retry_rule_of_the_chat_path(
+        inline: Any, monkeypatch: pytest.MonkeyPatch, name: str, later: bool) -> None:
+    """Task 6028 round 3. The inline branch takes the rule of the chat path
+    (``_retry_helps``). A busy box and a container that did not settle answer
+    ``NOT_STARTED_INLINE`` (ask again later). A refusal and a bad value answer
+    ``REFUSED_INLINE``. The gap does not move, and the run keeps its build.
+
+    Mutation: answer ``NOT_STARTED_INLINE`` for a busy box only -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    w = inline
+    error = ValueError if name == "ValueError" else getattr(sb, name)
+
+    async def fail() -> Any:
+        raise error("no start")
+
+    monkeypatch.setattr(w.broker, "acquire_tool", fail)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told == (w.ute.NOT_STARTED_INLINE if later else w.ute.REFUSED_INLINE), told
+    _no_sandbox_word(told)
+    assert w.moves == [] and w.failures == [] and w.ute._INLINE_RUNS == {}
+
+
 async def test_one_inline_build_per_run(inline: Any) -> None:
     """Done-when 15 (decision 8). The second ``build_tool`` call of one run,
     for another gap, refuses with ``INLINE_USED`` and starts nothing. Two

@@ -2939,9 +2939,10 @@ async def _enter_chat_build(stack: contextlib.AsyncExitStack, start: Any,
                    int((time.monotonic() - started) * 1000), 0)
         if inline:
             _INLINE_RUNS.pop((org, run), None)
-            # Only a busy box is "full". A refusal comes back each time,
-            # so the model must not tell the member to try again later.
-            return NOT_STARTED_INLINE if isinstance(exc, sb.SandboxBusy) else REFUSED_INLINE
+            # Only a busy box or a container that did not settle can pass
+            # later (task 6028, `_retry_helps`). A refusal comes back each
+            # time, so the model must not tell the member to try again later.
+            return NOT_STARTED_INLINE if _retry_helps(exc) else REFUSED_INLINE
         return _not_started(exc).format(gap=gap, why=type(exc).__name__)
     except BuildStartFault:
         # A fault after acquire_tool: the build row exists, so the gap

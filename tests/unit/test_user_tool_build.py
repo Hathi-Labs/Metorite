@@ -6516,10 +6516,35 @@ def _returned(node: Any, where: str, table: dict[str, str], found: dict[str, str
           and node.func.attr == "format" and isinstance(node.func.value, ast.Name)
           and node.func.value.id in table):
         found[node.func.value.id] = table[node.func.value.id]
+    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+          and node.func.attr == "format"
+          and isinstance(node.func.value, ast.Constant | ast.JoinedStr)):
+        # Task 6028 round 3: ``"...{g}...".format(g=x)`` on a literal.
+        _returned(node.func.value, where, table, found)
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        # Task 6028 round 3: a ``+`` join. Each literal part and each text
+        # constant counts. A part that is not text reads as ``{x}``.
+        value = _joined(node, table)
+        if value.strip("{x} "):
+            found[f"{where}: return {value[:60]}"] = value
     elif isinstance(node, ast.Constant | ast.JoinedStr):
         value = _literal(node)
         if value is not None:
             found[f"{where}: return {value[:60]}"] = value
+
+
+def _joined(node: Any, table: dict[str, str]) -> str:
+    """The text of a ``+`` join: its literal parts and text constants, with
+    ``{x}`` for each other part."""
+    import ast
+
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _joined(node.left, table) + _joined(node.right, table)
+    if isinstance(node, ast.Name) and node.id in table:
+        return table[node.id]
+    if isinstance(node, ast.Constant | ast.JoinedStr):
+        return _literal(node) or "{x}"
+    return "{x}"
 
 
 def _carrier_whys(node: Any) -> list[str]:
@@ -6596,8 +6621,9 @@ def test_t6028_each_refusal_of_build_tool_names_a_next_step() -> None:
 def test_t6028_the_next_step_fence_turns_red() -> None:
     """Mutations of item 4, on the source text. Each one turns the fence
     red: a literal ``why`` with no step (M4a), a literal return in
-    build_tool (M4b), a new constant that a new helper returns (M4c), and a
-    constant of an answerer with its step cut (M4d)."""
+    build_tool (M4b), a new constant that a new helper returns (M4c), a
+    constant of an answerer with its step cut (M4d), a ``+`` join with a
+    value that is not text (M4e), and ``.format`` on a literal (M4f)."""
     from acb_skills import user_tool_build as ute
 
     source = Path(ute.__file__).read_text(encoding="utf-8")
@@ -6626,6 +6652,16 @@ def test_t6028_the_next_step_fence_turns_red() -> None:
                           "        return _mutant_refusal()\n    # SBX-5c2b (§12.6 decision 9)"
                           ) + helper
     assert "MUTANT_REFUSAL" in _refusals_without_a_step(both)
+    # M4e: a ``+`` join of a literal and a value that is not text.
+    got = mutated(anchor, "    org, member, thread, run = turn\n    if not brief:\n"
+                  "        return \"build_tool refused: \" + str(brief) + \". Nothing "
+                  "started.\"\n    # SBX-5c2b (§12.6 decision 9)")
+    assert any("return build_tool refused: {x}. Nothing started." in g for g in got), got
+    # M4f: ``.format`` on a literal.
+    got = mutated(anchor, "    org, member, thread, run = turn\n    if not brief:\n"
+                  "        return \"build_tool refused: the gap {g}. Nothing started.\""
+                  ".format(g=gap_id)\n    # SBX-5c2b (§12.6 decision 9)")
+    assert any("return build_tool refused: the gap {g}" in g for g in got), got
     # M4d: a constant of an answerer with its next step cut.
     got = mutated('''"Tell the member that no new tool can be built in this chat, and answer the "
                "parts of the request that you can.")''', '"")')
