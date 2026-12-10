@@ -62,7 +62,7 @@ import { addSwitchQuestion, asksBeforeMove, followChoices, moveWords, retarget, 
 import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
-import type { Form, FormIn, FormsLists, SeenOn } from "../../lib/forms/types";
+import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
 import type { FormTab } from "../../lib/urlState";
 import { Card } from "../SettingsCards";
 import ConsentWordingView from "./ConsentWordingView";
@@ -138,7 +138,7 @@ export default function FormEditor({
   onApproveMail?: (version: number) => Promise<Form>;
   onBack: () => void;
   /** The Share tab read which websites loaded the form (UX-5). */
-  onSeen?: (id: string, seen: SeenOn[]) => void;
+  onSeen?: (id: string, seen: NonNullable<Form["seen_on"]>) => void;
   /** A publish from the list got 422 `privacy_contact_required`. Open at the field. */
   contactRefused?: boolean;
 }) {
