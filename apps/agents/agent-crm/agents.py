@@ -9168,6 +9168,21 @@ def _look_words(design: Any) -> str:
     return ", ".join(bits) or "the plain look"
 
 
+def _form_site_lines(form: dict[str, Any]) -> list[str]:
+    """Where a form was seen (CRM-M10-UX-5), in one line or none. Anybody can
+    claim a website, so each one is fenced."""
+    seen = _rows_of(form.get("seen_on"))
+    if seen:
+        last = seen[0]
+        page = f"{last.get('host')}{last.get('path')}"
+        more = f" It loaded on {len(seen)} pages in all." if len(seen) > 1 else ""
+        return [f"Last seen on the page {data(page)} at {last.get('last_at')}. "
+                f"The browser of a visitor says so.{more}"]
+    if form.get("status") == "live" and "seen_on" in form:
+        return ["No website loaded it yet."]
+    return []
+
+
 def _form_lines(form: dict[str, Any]) -> list[str]:
     """One form as lines. It names each field that it prints, so the token
     of a live form never reaches the model."""
@@ -9199,6 +9214,7 @@ def _form_lines(form: dict[str, Any]) -> list[str]:
     out.append("Source tags: " + (", ".join(data(t) for t in tags) if tags else "none") + ".")
     out.append("Sites that may embed it: "
                + (", ".join(data(o) for o in origins) if origins else "any site") + ".")
+    out += _form_site_lines(form)
     if form.get("closes_at"):
         out.append(f"It closes at {form.get('closes_at')}.")
     wording = form.get("consent_wording") if isinstance(form.get("consent_wording"), dict) else {}
@@ -9219,7 +9235,8 @@ def _form_lines(form: dict[str, Any]) -> list[str]:
 async def crm_get_form(form: str) -> str:
     """Read one web form in full: its status, target, fields and where each
     field goes, the owner rule, the thank-you, the source tags, the sites
-    that may embed it and the consent wording. It never shows the token.
+    that may embed it, the website that loaded it last and the consent
+    wording. It never shows the token.
 
     ``form`` is the id from crm_list_forms, or the exact name of the form."""
     record, refusal = await _form_pick(form)

@@ -43,7 +43,12 @@ export const STATUS_DONE: Record<StatusAction, string> = { publish: "Form is liv
 /** The list row of a full form. The 7 day count comes from the list only. */
 function rowOf(form: Form, old?: FormSummary): FormSummary {
   const { id, name, target, status, updated_at } = form;
-  return { id, name, target, status, updated_at, submissions_7d: old?.submissions_7d ?? 0 };
+  return {
+    id, name, target, status, updated_at,
+    submissions_7d: old?.submissions_7d ?? 0,
+    submissions_total: form.submissions_total,
+    seen_host: form.seen_on?.[0]?.host ?? null,
+  };
 }
 
 export default function FormsSection({

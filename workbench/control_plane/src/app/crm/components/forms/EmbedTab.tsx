@@ -24,6 +24,7 @@ import { formsErrorMessage } from "../../lib/forms/formsErrors";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
 import type { Form, FormEmbed, FormStatus, FormsLists } from "../../lib/forms/types";
 import { Card } from "../SettingsCards";
+import ConnectedMark from "./ConnectedMark";
 import SharePicker from "./SharePicker";
 import TestDialog from "./TestDialog";
 
@@ -193,7 +194,12 @@ export default function EmbedTab({ form, dirty, onRotate, lists }: { form: Form;
         </div>
       ) : (
         <>
-          <SharePicker formName={form.name} embed={current.embed} />
+          <SharePicker
+            formName={form.name}
+            embed={current.embed}
+            // A new code starts the wait again, so the key holds the token.
+            top={form.status === "live" ? <ConnectedMark key={`${form.id}:${form.token ?? ""}`} form={form} embed={current.embed} /> : null}
+          />
           <h3 className="pt-2 text-sm font-semibold text-foreground">Other ways</h3>
           <EmbedCodes formId={form.id} name={form.name} embed={current.embed} />
           <Card title="Replace the code" note="Use this when the form gets spam through an old link.">

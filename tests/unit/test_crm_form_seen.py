@@ -442,3 +442,25 @@ def test_only_one_module_writes_the_list_and_a_new_link_clears_it() -> None:
     for name in ("_INSERT_SQL", "_UPDATE_SQL", "_STATUS_SQL", "_PUBLISH_SQL", "_MAIL_SQL"):
         assert "seen_on" not in getattr(forms, name).split(" RETURNING ")[0], name
     assert "seen_on = NULL" in forms._TOKEN_SQL
+
+
+# ── The chat ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("over", "want"), [
+    ({"seen_on": [_row()]}, "Last seen on the page «www.acme-shop.com/contact» at "),
+    ({"seen_on": [_row(), _row("b.com", "")]}, "It loaded on 2 pages in all."),
+    ({"seen_on": []}, "No website loaded it yet."),
+    ({"seen_on": [], "status": "draft"}, None),
+    ({}, None),
+])
+async def test_the_chat_says_where_the_form_was_seen(monkeypatch, over, want) -> None:
+    """The website is outside data, so it is fenced."""
+    from tests.unit import test_crm_form_tools as tools
+
+    tools._gateway(monkeypatch, lambda _c: (200, tools._form(**over)))
+    out = await tools._M.crm_get_form(tools.FORM_ID)
+    if want is None:
+        assert "seen" not in out.lower() and "No website" not in out
+    else:
+        assert want in out

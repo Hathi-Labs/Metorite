@@ -239,9 +239,9 @@ class TestTheEditor:
                           {"version": form["version"], "name": "New name"})
         assert res.status_code == 200, res.text
         assert [r["host"] for r in res.json()["seen_on"]] == [HOST], "a save keeps the list"
-        row = _q(ns, "SELECT before, after FROM crm_change_log WHERE entity_id = :f "
-                     "ORDER BY created_at DESC LIMIT 1", f=form["id"])[0]
-        assert "seen_on" not in json.dumps([row.before, row.after])
+        for row in _q(ns, "SELECT before, after FROM crm_change_log WHERE entity_id = :f",
+                      f=form["id"]):
+            assert "seen_on" not in json.dumps([row.before, row.after])
 
     async def test_a_load_during_a_save_does_not_wait(self, ns) -> None:  # noqa: F811
         """Mutation: drop ``SKIP LOCKED`` -> the load waits -> red."""
