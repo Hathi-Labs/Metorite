@@ -1,5 +1,5 @@
 -- ============================================================================
--- 689_team_chats.sql: the messages of a team chat, who reads them, and the
+-- 693_team_chats.sql: the messages of a team chat, who reads them, and the
 -- files that they came from (TC-2a, task 6036).
 --
 -- What:
