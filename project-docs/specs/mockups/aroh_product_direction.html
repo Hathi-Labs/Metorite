@@ -1,0 +1,1346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Aroh · Product direction · Proactive intelligence (mockup: proactive_agent.md §13.10)</title>
+<style>
+@page { size: A4 landscape; margin: 0; }
+:root {
+  --paper:#eef0e3; --card:#fbfbf6; --line:#d0e5d2; --line2:#c4d6c3;
+  --ink:#0a2116; --ink2:#1d3427; --ink3:#426848;
+  --leaf:#19b036; --green:#1f6e4b; --green-soft:#e2efe2;
+  --amber:#b7791f; --amber-soft:#f6ead2; --red:#b42318; --red-soft:#f8e1dd;
+  --gray:#97a399; --pin:#c0571c;
+  --seg1:#1267de; --seg2:#009aa0; --seg3:#853eef; --seg4:#cb1080;
+}
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.muted { color: var(--ink3); }
+.small { font-size: 11px; }
+.tiny { font-size: 9.5px; }
+.ic { vertical-align: -2px; flex: none; }
+/* annotation pins and notes */
+.pin { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%; background: var(--pin); color: #fff; font: 700 9px/1 "Segoe UI", Arial, sans-serif; font-style: normal; margin: 0 2px; vertical-align: middle; flex: none; box-shadow: 0 0 0 2px #fff; }
+/* ---------- product mock ---------- */
+.app { border: 1px solid var(--line2); border-radius: 12px; background: var(--paper); display: grid; grid-template-columns: 116px 1fr; overflow: hidden; font-size: 10.5px; line-height: 1.35; box-shadow: 0 2px 8px rgba(10,33,22,.10); min-height: 0; }
+.app.railed { grid-template-columns: 38px 1fr; }
+.sb { background: #e3e9d6; padding: 9px 6px; display: flex; flex-direction: column; gap: 1px; }
+.sb .org { font-weight: 700; font-size: 10.5px; margin: 0 4px 8px; display: flex; gap: 6px; align-items: center; }
+.logo { width: 14px; height: 14px; border-radius: 4px; background: linear-gradient(135deg, #19b036, #1f6e4b); flex: none; }
+.sb .it { padding: 3px 6px; border-radius: 7px; color: var(--ink2); display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.sb .it.on { background: var(--green); color: #fff; }
+.sb .sec { font-size: 8.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink3); margin: 7px 6px 2px; }
+.sb .new { font: 600 8px/1 "Segoe UI"; font-style: normal; background: var(--amber-soft); color: #7a5413; padding: 2px 4px; border-radius: 6px; margin-left: auto; }
+.it.on .new { background: rgba(255,255,255,.2); color: #fff; }
+.rail { background: #e3e9d6; padding: 9px 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.rail .it { width: 26px; height: 24px; border-radius: 7px; display: flex; align-items: center; justify-content: center; color: var(--ink2); }
+.rail .it.on { background: var(--green); color: #fff; }
+.mn { background: var(--card); margin: 6px 6px 6px 0; border-radius: 10px; border: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; min-height: 0; position: relative; }
+.tb { display: flex; align-items: baseline; gap: 8px; padding: 7px 12px 6px; border-bottom: 1px solid var(--line); flex: none; }
+.tb .t { font-weight: 700; font-size: 12.5px; }
+.tb .s { color: var(--ink3); }
+.tabs { display: flex; gap: 3px; padding: 4px 10px; border-bottom: 1px solid var(--line); flex: none; align-items: center; }
+.tab { padding: 3px 9px; border-radius: 7px; color: var(--ink2); display: inline-flex; gap: 5px; align-items: center; }
+.tab.on { background: #dcebdd; color: var(--green); font-weight: 600; }
+.tools { display: flex; gap: 6px; padding: 5px 10px; border-bottom: 1px solid var(--line); align-items: center; flex: none; flex-wrap: wrap; }
+.sel { border: 1px solid var(--line2); border-radius: 7px; padding: 2px 8px; background: #fff; display: inline-flex; gap: 4px; align-items: center; }
+.sel b { font-weight: 600; }
+.sel::after { content: ""; width: 5px; height: 5px; border-right: 1.5px solid var(--ink3); border-bottom: 1.5px solid var(--ink3); transform: rotate(45deg) translateY(-2px); margin-left: 3px; }
+.find { border: 1px solid var(--line2); border-radius: 7px; padding: 2px 8px; background: #fff; color: var(--ink3); margin-left: auto; min-width: 120px; display: inline-flex; gap: 5px; align-items: center; }
+.strip { padding: 4px 12px; border-bottom: 1px solid var(--line); color: var(--ink2); background: #f5f8f0; flex: none; display: flex; gap: 10px; align-items: center; }
+.strip b { color: var(--ink); }
+.body { padding: 8px 10px; overflow: hidden; flex: 1; min-height: 0; }
+.ask { margin: 5px auto 7px; width: 58%; border: 1px solid #b8d3bd; border-radius: 16px; padding: 4px 12px; color: var(--ink3); background: #fff; font-size: 10px; display: flex; gap: 6px; align-items: center; flex: none; box-shadow: 0 0 0 3px rgba(25,176,54,.06); }
+.grp { display: flex; align-items: baseline; gap: 6px; margin: 6px 2px 4px; }
+.grp h4 { margin: 0; font-size: 11px; }
+.grp .n { font-size: 9px; background: #e2ebdf; border-radius: 8px; padding: 0 5px; color: var(--ink3); }
+.grp .hint { font-size: 9.5px; color: var(--ink3); }
+.mc { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 6px 9px; margin-bottom: 5px; }
+.mc .top { display: flex; gap: 5px; align-items: center; font-size: 9.5px; color: var(--ink3); margin-bottom: 1px; }
+.mc .top b { color: var(--ink); font-weight: 600; }
+.mc h5 { margin: 0 0 1px; font-size: 11.3px; }
+.mc .why { color: var(--ink2); font-size: 10px; margin-bottom: 4px; }
+.prev { background: #f2f5ec; border-radius: 7px; padding: 4px 7px; font-size: 9.8px; color: var(--ink2); margin-bottom: 5px; }
+.acts { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+.b { border: 1px solid #c8d9c8; border-radius: 7px; padding: 2px 8px; background: #fff; font-size: 9.8px; color: var(--ink); display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
+.b.p { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
+.more { margin-left: auto; color: var(--ink3); letter-spacing: 1px; }
+.rollup { border: 1px dashed var(--line2); border-radius: 9px; padding: 4px 9px; color: var(--ink2); font-size: 10px; display: flex; gap: 6px; align-items: center; margin-bottom: 5px; }
+.rollup .b { margin-left: auto; }
+.badge { display: inline-flex; align-items: center; gap: 3px; font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 8px; white-space: nowrap; }
+.badge.red { background: var(--red-soft); color: var(--red); }
+.badge.amb { background: var(--amber-soft); color: #7a5413; }
+.badge.grn { background: var(--green-soft); color: var(--green); }
+.badge.gry { background: #eceeea; color: #4d574f; }
+.mira { border: 1px solid #b7d8be; background: #f1f8f0; border-radius: 10px; padding: 7px 9px; }
+.mira .h { font-weight: 700; font-size: 10.8px; color: var(--green); margin-bottom: 4px; display: flex; gap: 6px; align-items: center; }
+.fact { display: grid; grid-template-columns: 58px 1fr; gap: 6px; font-size: 10px; padding: 3px 0; border-top: 1px solid #d7e9d8; }
+.fact:first-of-type { border-top: none; }
+.fact .k { color: var(--ink3); }
+.fact .src { color: var(--ink3); font-size: 9px; }
+.fact.warn .v b { color: #8a5a12; }
+.msg { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; }
+.msg .from { font-weight: 700; } .msg .m2 { color: var(--ink3); font-size: 9.5px; }
+.file { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 7px; padding: 2px 7px; font-size: 9.5px; background: #fff; }
+.file .x { font: 700 8px/1 "Segoe UI"; color: #fff; background: var(--red); padding: 2px 3px; border-radius: 3px; }
+.file .x.g { background: #1d6f42; }
+.sheet { position: absolute; right: 12px; bottom: 44px; width: 232px; background: #fff; border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 10px 28px rgba(10,33,22,.22); padding: 9px 11px; }
+.sheet .h { font-weight: 700; font-size: 11.5px; margin-bottom: 5px; }
+.kv { display: grid; grid-template-columns: 52px 1fr; gap: 3px 6px; font-size: 10px; margin-bottom: 7px; }
+.kv .k { color: var(--ink3); }
+.bub { max-width: 86%; border-radius: 12px; padding: 6px 10px; font-size: 10.5px; }
+.bub.u { background: var(--green); color: #fff; align-self: flex-end; border-bottom-right-radius: 4px; }
+.bub.m { align-self: flex-start; color: var(--ink); padding-left: 0; }
+.cardx { background: #fff; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.cardx .hd { display: flex; gap: 6px; align-items: center; padding: 5px 9px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 10.5px; background: #f7faf3; }
+.cardx .hd .r { margin-left: auto; font-weight: 400; color: var(--ink3); font-size: 9.5px; }
+.cardx table { width: 100%; border-collapse: collapse; font-size: 10px; }
+.cardx td { padding: 3px 9px; border-bottom: 1px solid #edf3ea; }
+.cardx td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.cardx .ft { padding: 4px 9px; color: var(--ink3); font-size: 9.5px; display: flex; gap: 8px; }
+.send { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 5px 9px; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; margin-bottom: 4px; }
+.send .t { font-weight: 600; font-size: 10.3px; }
+.send .s { color: var(--ink3); font-size: 9.5px; }
+.send .acts { grid-row: span 2; }
+/* ---------- canvas (map) ---------- */
+.canvas { background-color: #f8faf4; background-image: radial-gradient(#d5e3d3 1px, transparent 1px); background-size: 14px 14px; position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.ctl { position: absolute; left: 10px; bottom: 9px; display: flex; gap: 2px; background: #fff; border: 1px solid var(--line2); border-radius: 9px; padding: 2px 4px; font-size: 9.5px; color: var(--ink2); }
+.ctl span { padding: 2px 6px; display: inline-flex; align-items: center; gap: 4px; }
+.legend { display: flex; gap: 10px; align-items: center; font-size: 9.5px; color: var(--ink2); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 3px; }
+.panel { width: 268px; flex: none; border-left: 1px solid var(--line); background: #fff; padding: 9px 11px; overflow: hidden; display: flex; flex-direction: column; gap: 7px; font-size: 10.3px; }
+.panel .ttl { font-weight: 700; font-size: 12px; }
+.panel h6 { margin: 2px 0 3px; font-size: 9.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink3); }
+.hbar { display: grid; grid-template-columns: 112px 1fr 50px; gap: 6px; align-items: center; font-size: 9.8px; margin-bottom: 3px; }
+.hbar .bar { height: 8px; border-radius: 0 4px 4px 0; background: #e7a59c; }
+.hbar .v { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink2); }
+/* graph cards */
+.gc { position: absolute; width: 128px; background: #fff; border: 1px solid var(--line2); border-radius: 9px; padding: 5px 8px; font-size: 9.6px; line-height: 1.3; box-shadow: 0 1px 2px rgba(10,33,22,.06); }
+.gc .k { display: flex; gap: 5px; align-items: center; color: var(--ink3); font-size: 8.6px; text-transform: uppercase; letter-spacing: .04em; }
+.gc .n { font-weight: 700; font-size: 10.3px; margin: 1px 0; }
+.gc.gsel { border: 1.5px solid var(--red); box-shadow: 0 0 0 3px rgba(180,35,24,.10); }
+.gc .who { display: inline-flex; align-items: center; gap: 4px; }
+.av { width: 14px; height: 14px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font: 700 7px/1 "Segoe UI"; color: #fff; background: #4f7a5a; }
+.pill { position: absolute; border: 1px dashed var(--line2); background: #fff; border-radius: 12px; padding: 3px 9px; font-size: 9.5px; color: var(--ink2); }
+/* phone */
+.phone { width: 236px; height: 500px; background: var(--paper); border: 8px solid #17241c; border-radius: 28px; overflow: hidden; display: flex; flex-direction: column; font-size: 10.3px; flex: none; }
+.phone .pb { background: var(--card); border-bottom: 1px solid var(--line); padding: 8px 10px 6px; display: flex; gap: 6px; align-items: center; }
+.phone .pb .t { font-weight: 700; font-size: 11.5px; flex: 1; }
+.phone .pc { padding: 7px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; flex: 1; }
+.phone .tabbar { display: flex; justify-content: space-around; background: var(--card); border-top: 1px solid var(--line); padding: 5px 0 7px; color: var(--ink3); font-size: 8.5px; }
+.phone .tabbar span { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.phone .tabbar span.on { color: var(--green); font-weight: 600; }
+.stg { background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 5px 8px; }
+.stg .l1 { display: flex; justify-content: space-between; font-weight: 600; font-size: 10.3px; }
+.stg .bw { height: 7px; border-radius: 0 4px 4px 0; background: var(--ink3); margin: 3px 0 2px; }
+.stg .l2 { color: var(--ink3); font-size: 9.3px; }
+.stg .lk { color: var(--red); font-size: 9.3px; display: flex; gap: 4px; align-items: center; }
+svg text { font-family: "Segoe UI", Arial, sans-serif; }
+svg .rib { transition: fill-opacity .12s; }
+svg .rib:hover { fill-opacity: .78; }
+body { margin: 0; background: #c3cbb6; font: 12.5px/1.45 "Segoe UI", system-ui, Arial, sans-serif; color: var(--ink); }
+.x-page { width: 297mm; height: 210mm; margin: 16px auto; background: #fbfbf6; position: relative; overflow: hidden; box-shadow: 0 2px 14px rgba(10,33,22,.2); display: flex; flex-direction: column; padding: 11mm 15mm 13mm; }
+@media print { body { background: none; } .x-page { margin: 0; box-shadow: none; break-after: page; } }
+.x-dark { background: radial-gradient(900px 640px at 80% 34%, #1f6e4b 0%, #0d2a1c 64%); color: #eaf3e6; }
+.x-run { display: flex; align-items: center; gap: 10px; font: 600 9px/1 "Segoe UI", Arial, sans-serif; letter-spacing: .16em; text-transform: uppercase; color: var(--ink3); flex: none; }
+.x-run .x-no { color: var(--leaf); }
+.x-run .x-ln { flex: 1; height: 1px; background: var(--line); }
+.x-h { font: 600 31px/1.12 Georgia, "Times New Roman", serif; color: var(--ink); margin: 9px 0 7px; max-width: 960px; flex: none; }
+.x-h em { font-style: normal; color: var(--green); }
+.x-lede { font: 400 14.5px/1.5 Georgia, "Times New Roman", serif; color: var(--ink2); max-width: 860px; margin: 0 0 12px; flex: none; }
+.x-foot { position: absolute; left: 15mm; right: 15mm; bottom: 5.5mm; display: flex; justify-content: space-between; font-size: 8.5px; color: var(--ink3); letter-spacing: .03em; }
+.x-dark .x-foot { color: #9fc0a6; }
+.x-row { display: flex; gap: 18px; min-height: 0; flex: 1; }
+.x-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.x-card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 13px 15px; }
+.x-card h3 { font: 600 17px/1.25 Georgia, "Times New Roman", serif; margin: 0 0 5px; color: var(--ink); }
+.x-card p { margin: 0 0 6px; font-size: 12.6px; line-height: 1.5; color: var(--ink2); }
+.x-card p:last-child { margin-bottom: 0; }
+.x-tag { display: inline-block; font: 700 8px/1 "Segoe UI", Arial, sans-serif; letter-spacing: .1em; text-transform: uppercase; padding: 4px 7px; border-radius: 6px; background: var(--green-soft); color: var(--green); vertical-align: 3px; margin-left: 4px; }
+.x-tag.new { background: #fff1d6; color: #7a5413; }
+.x-tag.dz { background: #eceeea; color: #4d574f; }
+.x-big { font: 600 44px/1 Georgia, "Times New Roman", serif; color: var(--green); }
+.x-callouts { list-style: none; padding: 0; margin: 0; counter-reset: c; display: grid; gap: 9px 18px; }
+.x-callouts li { counter-increment: c; position: relative; padding-left: 26px; font-size: 11.4px; color: var(--ink2); line-height: 1.4; }
+.x-callouts li::before { content: counter(c); position: absolute; left: 0; top: 0; width: 18px; height: 18px; border-radius: 50%; background: var(--pin); color: #fff; font: 700 10px/18px "Segoe UI", Arial, sans-serif; text-align: center; }
+.x-callouts b { color: var(--ink); }
+.x-note { font-size: 9.5px; color: var(--ink3); }
+.x-eyebrow { font: 700 10.5px/1 "Segoe UI", Arial, sans-serif; letter-spacing: .18em; text-transform: uppercase; color: var(--leaf); }
+/* cover and back */
+.x-brand { display: flex; align-items: center; gap: 10px; font: 700 15px/1 "Segoe UI", Arial, sans-serif; letter-spacing: .3em; color: #fff; flex: none; }
+.x-brand .x-dt { margin-left: auto; font: 600 9.5px/1 "Segoe UI", Arial, sans-serif; letter-spacing: .16em; text-transform: uppercase; color: #a9cdb1; }
+.x-cov { display: flex; gap: 34px; flex: 1; align-items: center; min-height: 0; }
+.x-cov h1 { font: 600 45px/1.08 Georgia, "Times New Roman", serif; color: #fff; margin: 14px 0 16px; }
+.x-cov h1 span { color: #8fe0a2; }
+.x-cov p { font: 400 15.5px/1.5 Georgia, "Times New Roman", serif; color: #d3e6d5; margin: 0 0 22px; max-width: 440px; }
+.x-verbs { display: flex; gap: 8px; }
+.x-verbs span { border: 1px solid rgba(201,245,210,.4); color: #e6f6e9; border-radius: 20px; padding: 6px 14px; font: 600 11.5px/1 "Segoe UI", Arial, sans-serif; letter-spacing: .04em; }
+.x-win { background: #fbfbf6; border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,.35); overflow: hidden; position: relative; }
+.x-win .x-wt { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 11px; color: var(--ink3); background: #f3f6ee; }
+.x-win .x-wt b { color: var(--ink); }
+.x-win .x-dots { display: flex; gap: 4px; margin-right: 4px; }
+.x-win .x-dots i { width: 8px; height: 8px; border-radius: 50%; background: #cfd8cb; }
+.x-float { position: absolute; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 30px rgba(10,33,22,.25); padding: 9px 12px; font-size: 10.5px; color: var(--ink); }
+.x-lbl { position: absolute; font: 600 11px/1.25 "Segoe UI", Arial, sans-serif; color: var(--ink); background: rgba(251,251,246,.92); border-radius: 7px; padding: 4px 7px; }
+.x-lbl small { display: block; font-weight: 400; color: var(--ink3); font-size: 9.5px; }
+/* short version */
+.x-four { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.x-four .x-card { border-top: 4px solid var(--green); border-radius: 0 0 14px 14px; }
+.x-four .x-vb { font: 600 27px/1 Georgia, "Times New Roman", serif; color: var(--green); margin-bottom: 6px; }
+.x-p2 { flex: 1; min-height: 0; }
+.x-p2 .x-card { padding: 18px 18px; display: flex; flex-direction: column; }
+.x-p2 .x-eg { margin-top: auto; border-top: 1px dashed var(--line2); padding-top: 10px; font-size: 12.5px; color: var(--ink2); }
+.x-p2 .x-eg b { display: block; font: 700 9px/1 'Segoe UI', Arial, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--pin); margin-bottom: 5px; }
+.x-p2 .x-card p { font-size: 14px; line-height: 1.55; }
+.x-p2 .x-vb { font-size: 32px !important; margin-bottom: 12px !important; }
+.x-not .small { font-size: 12.5px; }
+.x-not { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.x-not .x-card { background: #f1f4ec; border-color: #dfe7d8; }
+.x-not b { display: block; font: 600 14px/1.2 Georgia, "Times New Roman", serif; margin-bottom: 3px; }
+.x-pull { font: 400 23px/1.4 Georgia, "Times New Roman", serif; color: var(--ink); border-left: 4px solid var(--leaf); padding: 2px 0 2px 18px; margin: 0; }
+/* problem */
+.x-stat { display: grid; grid-template-columns: 205px 1fr; gap: 12px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.x-stat:last-child { border-bottom: none; }
+.x-stat .x-big { font-size: 42px; white-space: nowrap; }
+.x-stat .x-big.r { color: var(--red); }
+.x-stat .x-big.a { color: #8a5a12; }
+.x-stat div { font-size: 13.2px; color: var(--ink2); line-height: 1.5; }
+.x-stat div b { color: var(--ink); display: block; font-size: 13.5px; }
+.x-cast { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+.x-who { display: flex; gap: 9px; align-items: center; font-size: 11px; color: var(--ink3); }
+.x-who b { display: block; color: var(--ink); font-size: 12px; }
+.x-av { width: 34px; height: 34px; border-radius: 50%; color: #fff; display: flex; align-items: center; justify-content: center; font: 700 13px/1 "Segoe UI", Arial, sans-serif; flex: none; }
+/* layers */
+.x-layers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; flex: 1; min-height: 0; }
+.x-ly { position: relative; padding: 20px 22px 18px 18px; background: #fff; border: 1px solid var(--line); margin-right: 14px; border-radius: 14px; display: flex; flex-direction: column; gap: 7px; }
+.x-ly:last-child { margin-right: 0; }
+.x-ly:not(:last-child)::after { content: ""; position: absolute; right: -14px; top: 46px; border: 9px solid transparent; border-left: 11px solid var(--green); }
+.x-ly .x-n { font: 600 12px/1 "Segoe UI", Arial, sans-serif; color: var(--leaf); letter-spacing: .14em; }
+.x-ly .x-vb { font: 600 36px/1 Georgia, "Times New Roman", serif; color: var(--ink); }
+.x-ly .x-d { font-size: 13.5px; color: var(--ink2); min-height: 58px; }
+.x-ly .x-seen { font-size: 11.5px; color: var(--ink3); }
+.x-ly .x-seen b { color: var(--ink2); }
+.x-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.x-chips span { background: var(--green-soft); color: var(--green); border-radius: 12px; padding: 4px 10px; font-size: 11.5px; font-weight: 600; }
+.x-chips span.new { background: #fff1d6; color: #7a5413; }
+.x-ex { margin-top: auto; border-top: 1px dashed var(--line2); padding-top: 9px; font-size: 12.3px; color: var(--ink2); }
+.x-ex b { color: var(--pin); font-size: 9px; letter-spacing: .1em; text-transform: uppercase; display: block; margin-bottom: 2px; }
+.x-rules { background: #0d2a1c; color: #eaf3e6; border-radius: 14px; padding: 18px 20px; flex: none; display: grid; grid-template-columns: 170px repeat(4, 1fr); gap: 18px; align-items: start; }
+.x-rules .x-rt { font: 600 17px/1.25 Georgia, "Times New Roman", serif; color: #fff; }
+.x-rules div { font-size: 12.3px; color: #cfe3d2; }
+.x-rules div b { display: block; color: #8fe0a2; font: 600 22px/1 Georgia, serif; margin-bottom: 4px; }
+/* think */
+.x-seat { display: flex; flex-direction: column; gap: 8px; }
+.x-seat .x-st { display: flex; gap: 10px; align-items: center; }
+.x-seat .x-st .x-av { width: 40px; height: 40px; font-size: 13px; }
+.x-seat .x-st b { font: 600 18px/1.1 Georgia, "Times New Roman", serif; display: block; }
+.x-seat .x-st span { font-size: 11px; color: var(--ink3); }
+.x-ask { font: italic 400 15px/1.4 Georgia, "Times New Roman", serif; color: var(--ink); }
+.x-find { background: #f6f9f2; border: 1px solid var(--line); border-left: 4px solid var(--pin); border-radius: 8px; padding: 10px 12px; font-size: 12.3px; color: var(--ink2); }
+.x-find .x-amt { float: right; font: 600 15px/1 Georgia, serif; color: var(--ink); margin-left: 8px; }
+.x-find b { color: var(--ink); }
+.x-pipe { display: flex; align-items: stretch; gap: 0; flex: none; }
+.x-pp { flex: 1; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 13px; font-size: 12px; color: var(--ink2); position: relative; margin-right: 16px; }
+.x-pp:last-child { margin-right: 0; background: var(--green-soft); border-color: #c6dfc8; }
+.x-pp:not(:last-child)::after { content: ""; position: absolute; right: -15px; top: 50%; margin-top: -7px; border: 7px solid transparent; border-left: 9px solid var(--ink3); }
+.x-pp b { display: block; color: var(--ink); font-size: 12.5px; margin-bottom: 2px; }
+/* flow panel */
+.x-lk { border-top: 1px solid var(--line); padding-top: 6px; }
+.x-lk1 { display: flex; gap: 6px; align-items: center; font-size: 10.6px; }
+.x-lk1 .x-v { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.x-rk { width: 16px; height: 16px; border-radius: 50%; font: 700 9px/16px "Segoe UI", Arial, sans-serif; text-align: center; flex: none; }
+.x-rk.r { background: #f8e1dd; color: #b42318; }
+.x-rk.a { background: #f6ead2; color: #7a5413; }
+.x-bar { height: 6px; background: #eef2ea; border-radius: 3px; margin: 4px 0 3px; overflow: hidden; display: flex; }
+.x-bar i { display: block; height: 100%; }
+.x-lk2 { font-size: 9.8px; color: var(--ink3); margin-bottom: 5px; }
+.x-lk2 b { color: var(--ink2); }
+/* act */
+.x-pat { width: 100%; border-collapse: collapse; font-size: 11.4px; color: var(--ink2); }
+.x-pat td { padding: 4px 0; border-top: 1px solid var(--line); vertical-align: top; }
+.x-pat tr:first-child td { border-top: none; }
+.x-pat td:first-child { width: 70px; font-weight: 700; color: var(--green); }
+.x-ladder { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; align-items: end; }
+.x-step { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 9px 11px; font-size: 10.8px; color: var(--ink2); }
+.x-step b { display: block; color: var(--ink); font-size: 12px; margin-bottom: 2px; }
+.x-step.on { background: var(--green); border-color: var(--green); color: #dff3e3; }
+.x-step.on b { color: #fff; }
+.x-step.off { background: #f1f2ee; border-style: dashed; color: #6a746c; }
+.x-step .x-k { font: 700 8.5px/1 "Segoe UI", Arial, sans-serif; letter-spacing: .12em; text-transform: uppercase; margin-bottom: 5px; display: block; opacity: .8; }
+/* trust */
+.x-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; flex: 1; min-height: 0; }
+.x-tile { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 13px 14px; display: flex; flex-direction: column; gap: 6px; }
+.x-tile .x-ti { width: 40px; height: 40px; border-radius: 10px; background: var(--green-soft); color: var(--green); display: flex; align-items: center; justify-content: center; }
+.x-tile b { font: 600 16.5px/1.25 Georgia, "Times New Roman", serif; color: var(--ink); }
+.x-tile span { font-size: 12.4px; color: var(--ink2); line-height: 1.5; }
+/* roadmap */
+.x-today { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; flex: none; }
+.x-today .x-card { display: flex; gap: 12px; align-items: flex-start; padding: 11px 14px; }
+.x-today .x-dot { width: 12px; height: 12px; border-radius: 50%; margin-top: 4px; flex: none; }
+.x-stairs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; align-items: end; flex: 1; min-height: 0; }
+.x-sp { background: #fff; border: 1px solid var(--line); border-radius: 14px 14px 0 0; border-bottom: 5px solid var(--green); padding: 12px 13px; display: flex; flex-direction: column; gap: 6px; }
+.x-sp .x-sn { font: 600 30px/1 Georgia, "Times New Roman", serif; color: var(--leaf); }
+.x-sp b { font: 600 17px/1.2 Georgia, "Times New Roman", serif; color: var(--ink); }
+.x-sp span { font-size: 12px; color: var(--ink2); line-height: 1.45; }
+.x-sp .x-see { margin-top: auto; background: var(--green-soft); border-radius: 8px; padding: 7px 9px; font-size: 11.3px; color: var(--ink2); }
+.x-sp .x-see::before { content: "A pilot customer sees: "; font-weight: 700; color: var(--green); }
+.x-sp.later { background: #f1f2ee; border-style: dashed; border-bottom: 5px solid #b9c2b6; }
+.x-sp.later .x-sn { color: var(--gray); }
+.x-back h2 { font: 600 52px/1.08 Georgia, "Times New Roman", serif; color: #fff; margin: 0 0 18px; }
+.x-back h2 span { color: #8fe0a2; }
+.x-back p { font: 400 16px/1.55 Georgia, "Times New Roman", serif; color: #d3e6d5; max-width: 620px; margin: 0 0 12px; }
+</style>
+</head>
+<body>
+
+<!-- ============ 1. COVER ============ -->
+<section class="x-page x-dark">
+  <div class="x-brand"><span class="logo" style="width:22px; height:22px; border-radius:6px"></span>AROH<span class="x-dt">Product direction · December 2026</span></div>
+  <div class="x-cov">
+    <div style="flex:0 0 430px">
+      <div class="x-eyebrow" style="color:#8fe0a2">Proactive intelligence</div>
+      <h1>Your company, seen whole.<br><span>The next step, already prepared.</span></h1>
+      <p>Aroh reads the work of the whole company. It finds what needs to happen, prepares the work, and puts it in front of the right person. That person approves it with one tap.</p>
+      <div class="x-verbs"><span>Know</span><span>Think</span><span>Show</span><span>Act</span></div>
+    </div>
+    <div style="flex:1; position:relative; height:486px">
+      <div id="covArt" style="position:absolute; left:0; right:0; top:0; height:384px"></div>
+      <div class="x-float" style="left:0; top:398px; width:268px">
+        <div style="display:flex; gap:6px; align-items:center; font-size:9.5px; color:var(--ink3); margin-bottom:3px"><i data-i="sparkles" data-s="11"></i><b style="color:var(--green)">Ready for you</b> · prepared by Mira</div>
+        <div style="font-weight:700; font-size:11.5px; margin-bottom:2px">Sunrise Engineering has not replied in 3 days</div>
+        <div style="color:var(--ink3); margin-bottom:6px">A follow-up to your quote is drafted.</div>
+        <div class="acts"><span class="b p">Review and send</span><span class="b">Change with Mira</span></div>
+      </div>
+      <div class="x-float" style="right:0; top:398px; width:258px">
+        <div style="display:flex; gap:6px; align-items:center; font-size:9.5px; color:var(--ink3); margin-bottom:3px"><i data-i="alert" data-s="11"></i><b style="color:var(--red)">Morning brief</b> · for Arjun</div>
+        <div style="font-weight:700; font-size:11.5px; margin-bottom:2px">PO-0815 is 12 days late</div>
+        <div style="color:var(--ink3)">It holds up 3 customer orders worth <b style="color:var(--ink)">₹22 lakh</b>. A chase to the supplier is drafted.</div>
+      </div>
+    </div>
+  </div>
+  <div class="x-foot"><span>For investors and the Aroh team · Confidential</span><span>The screens are designs. Sutra Machines and its figures are invented.</span></div>
+</section>
+
+<!-- ============ 2. THE SHORT VERSION ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">01</span><span>The short version</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">Every growing company leaks money between its systems. <em>Aroh closes the gaps.</em></h2>
+  <p class="x-lede">A quote that nobody followed up. An invoice that nobody chased. A late part that nobody linked to the customer order it holds up. Each gap is a small piece of work that nobody had time to do. Aroh finds that work and prepares it.</p>
+  <div class="x-four x-p2" style="margin-bottom:16px">
+    <div class="x-card"><div class="x-vb">Know</div><p>Aroh learns how the company works: its customers, orders, parts, suppliers and money. Its people teach it, and a person certifies what it learns.</p><div class="x-eg"><b>At Sutra Machines</b>The model links 14 kinds of record, from an enquiry to a supplier.</div></div>
+    <div class="x-card"><div class="x-vb">Think</div><p>It looks at the company as a CEO, a head of sales and a CFO would. Each finding carries the rupees at stake.</p><div class="x-eg"><b>At Sutra Machines</b>One late part puts ₹22 lakh of customer orders at risk.</div></div>
+    <div class="x-card"><div class="x-vb">Show</div><p>It puts what matters where people already look: My Day, the chat with Mira, a short morning brief, and a map of the company.</p><div class="x-eg"><b>At Sutra Machines</b>Ravi starts his day with 7 follow-ups already drafted.</div></div>
+    <div class="x-card"><div class="x-vb">Act</div><p>It prepares the work: the follow-up, the payment reminder, the quote. A person reads it and approves it with one tap.</p><div class="x-eg"><b>At Sutra Machines</b>A priced quote is ready before Arjun opens the mail.</div></div>
+  </div>
+  <div class="x-row" style="flex:none; align-items:center; margin-bottom:14px">
+    <p class="x-pull" style="flex:1">Software that records the work is not enough. A company needs software that does the next piece of work, and a person who says yes.</p>
+  </div>
+  <div class="x-eyebrow" style="margin-bottom:8px">What Aroh is not</div>
+  <div class="x-not">
+    <div class="x-card"><b>Not an autopilot.</b><span class="small">Nothing leaves the company, moves money or changes the books until a person approves it.</span></div>
+    <div class="x-card"><b>Not another dashboard.</b><span class="small">The work arrives ready to send. Nobody has to read a chart and then start the work.</span></div>
+    <div class="x-card"><b>Not a new inbox.</b><span class="small">Prepared work arrives in the apps people use today. Aroh adds no queue to clear.</span></div>
+  </div>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence</span><span>2</span></div>
+</section>
+
+<!-- ============ 3. THE PROBLEM ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">02</span><span>The problem</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">No one system sees the whole path <em>from an enquiry to cash in the bank.</em></h2>
+  <p class="x-lede">Mail, the CRM, the accounts and the shop floor each hold one part of the story. A report shows the totals a month later. None of them notices the quote that got no reply this morning, and none of them writes the follow-up.</p>
+  <div class="x-row">
+    <div class="x-col" style="flex:0 0 560px">
+      <div class="x-card" style="padding:14px 20px 6px; flex:1; display:flex; flex-direction:column; justify-content:space-evenly">
+        <div class="x-eyebrow">At Sutra Machines, in one year</div>
+        <div class="x-stat"><span class="x-big a">₹6 Cr</span><div><b>of enquiries a year got no answer.</b>The mail arrived, the right person was busy, and the enquiry went cold. This figure is an estimate.</div></div>
+        <div class="x-stat"><span class="x-big r">₹19.4 Cr</span><div><b>of quotes were lost.</b>Only half of the quotes got a follow-up within three days of the first mail.</div></div>
+        <div class="x-stat"><span class="x-big">60 days</span><div><b>to collect a typical invoice.</b>₹3.3 Cr is owed today. Ten fewer days would free about ₹55 lakh of cash.</div></div>
+      </div>
+      <div class="x-note">In a year, ₹26.8 Cr leaks out between the first enquiry and cash in the bank, from ₹46 Cr of enquiries.</div>
+    </div>
+    <div class="x-col" style="flex:1">
+      <div class="x-card" style="background:#f1f4ec; border-color:#dfe7d8">
+        <div class="x-eyebrow" style="margin-bottom:8px">Our example company</div>
+        <h3>Sutra Machines</h3>
+        <p>An invented maker of machine tools, with ₹46 Cr of enquiries a year and four kinds of customer: auto parts makers, colleges and labs, medical device makers, and spares and service. Every example in this brochure uses its people and its figures.</p>
+      </div>
+      <div class="x-card">
+        <div class="x-cast" style="grid-template-columns:1fr 1fr; gap:12px 10px">
+          <div class="x-who"><span class="x-av" style="background:#1f6e4b">A</span><span><b>Arjun</b>Founder and owner</span></div>
+          <div class="x-who"><span class="x-av" style="background:#1d4f99">M</span><span><b>Meera</b>Head of sales</span></div>
+          <div class="x-who"><span class="x-av" style="background:#5b2aa8">R</span><span><b>Ravi</b>Sales</span></div>
+          <div class="x-who"><span class="x-av" style="background:#8a5a12">A</span><span><b>Anita</b>Accounts</span></div>
+          <div class="x-who"><span class="x-av" style="background:#4d574f">S</span><span><b>Suresh</b>Stores and purchase</span></div>
+          <div class="x-who"><span class="x-av" style="background:linear-gradient(135deg,#19b036,#1f6e4b)"><i data-i="sparkles" data-s="15"></i></span><span><b>Mira</b>Aroh's assistant</span></div>
+        </div>
+      </div>
+      <div class="x-card" style="flex:1">
+        <h3>Who sees the gap?</h3>
+        <p>The owner sees it last, in the month-end figures. The salesperson sees it, but has no time to write the tenth follow-up. The accountant sees only the books. <b>Nobody sees the whole path, so nobody owns the gap.</b></p>
+      </div>
+    </div>
+  </div>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence</span><span>3</span></div>
+</section>
+
+<!-- ============ 4. FOUR LAYERS ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">03</span><span>How Aroh works</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">Know. Think. Show. Act. <em>Four layers, one set of rules.</em></h2>
+  <p class="x-lede">Each layer uses the one before it. The example under each layer follows one late purchase order through Sutra Machines.</p>
+  <div class="x-layers" style="margin-bottom:14px">
+    <div class="x-ly"><span class="x-n">LAYER 1</span><span class="x-vb">Know</span><span class="x-d">Aroh learns how the company works, and links its records.</span>
+      <div class="x-chips"><span>Company model</span><span>Knowledge graph</span><span class="new">Money measures</span></div>
+      <div class="x-seen"><b>Where you see it:</b> "How Sutra works", a page that the admin reviews and certifies.</div>
+      <div class="x-ex"><b>Example</b>Purchase order PO-0815 buys spindle housings. Three customer orders need them.</div></div>
+    <div class="x-ly"><span class="x-n">LAYER 2</span><span class="x-vb">Think</span><span class="x-d">It looks at the company as its leaders would, and prices each finding.</span>
+      <div class="x-chips"><span>CEO view</span><span>Head of sales view</span><span>CFO view</span></div>
+      <div class="x-seen"><b>Where you see it:</b> findings, each with the rupees at stake and its evidence.</div>
+      <div class="x-ex"><b>Example</b>The order is 12 days late. ₹22 lakh of customer orders are at risk.</div></div>
+    <div class="x-ly"><span class="x-n">LAYER 3</span><span class="x-vb">Show</span><span class="x-d">It puts what matters where people already look.</span>
+      <div class="x-chips"><span>My Day</span><span>Chat with Mira</span><span>Morning brief</span><span class="new">Company map</span></div>
+      <div class="x-seen"><b>Where you see it:</b> the screens a person already opens each day, and one new map.</div>
+      <div class="x-ex"><b>Example</b>Arjun sees one finding in his morning brief, not three alerts.</div></div>
+    <div class="x-ly"><span class="x-n">LAYER 4</span><span class="x-vb">Act</span><span class="x-d">It prepares the work, and a person approves each act.</span>
+      <div class="x-chips"><span>Follow-ups</span><span>Reminders</span><span>Quotes</span><span>Approve in one tap</span></div>
+      <div class="x-seen"><b>Where you see it:</b> a ready draft in the thread, and a Send button that only a person presses.</div>
+      <div class="x-ex"><b>Example</b>Mira drafts the chase to the supplier. Arjun reads it and presses Send.</div></div>
+  </div>
+  <div class="x-rules">
+    <div class="x-rt">Four rules hold in every layer</div>
+    <div><b>1</b>A person approves each act that leaves the company, moves money or changes the books.</div>
+    <div><b>2</b>Each person sees only what they may open. Aroh checks every time it reads.</div>
+    <div><b>3</b>Every figure has one definition, and shows where it came from and when.</div>
+    <div><b>4</b>Aroh points to the records in your apps. It does not keep a second copy.</div>
+  </div>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence</span><span>4</span></div>
+</section>
+
+<!-- ============ 5. KNOW ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">04</span><span>Layer 1 · Know</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">Aroh learns how your company works, <em>from your data and your people.</em></h2>
+  <p class="x-lede">A new hire learns a company by asking the right people the right questions. Aroh does the same thing, in short sessions, and a person signs off on each answer.</p>
+  <div class="x-row">
+    <div class="x-col" style="flex:0 0 420px">
+      <div class="x-card"><h3>The company model</h3><p>A plain description of the company: the things it tracks, how they link, and its rules. Aroh drafts it from the company's data and an industry pack for manufacturers. Then each team head teaches Mira their area, a few questions at a time. A person certifies each answer.</p></div>
+      <div class="x-card"><h3>The knowledge graph</h3><p>It links the records across mail, the CRM, the accounts and projects: this mail is about this customer, and this order needs this part. It keeps pointers, not copies, and it checks each person's access on every read.</p></div>
+      <div class="x-card" style="border-color:#ecd3a5; background:#fffaf0"><h3>Money measures <span class="x-tag new">New</span></h3><p>The finance view of the company, with one definition for each figure: margin by product family and by customer, the share of the top customer and the top five, debtor, stock and creditor days, and win rate and deal size by channel.</p><p>Mira proposes how each cost splits across the business. At first, the owner who connected the accounts certifies the split. The accountant can certify it later, when the owner opens the accounts to that role. Until a person certifies it, Aroh shows no margin.</p></div>
+    </div>
+    <div class="x-col" style="flex:1">
+      <div class="x-card" style="padding:12px 14px 8px">
+        <div class="x-eyebrow" style="margin-bottom:6px">Part of Sutra Machines' company model</div>
+        <div id="figModel"></div>
+      </div>
+      <div class="x-card" style="background:#f1f4ec; border-color:#dfe7d8">
+        <h3>Why a model, and not only search</h3>
+        <p>Search finds a document. A model knows that a late purchase order holds up a customer order, and who owns that customer. That link is what turns a fact into work for the right person.</p>
+      </div>
+    </div>
+  </div>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence</span><span>5</span></div>
+</section>
+
+<!-- ============ 6. THINK ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">05</span><span>Layer 2 · Think</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">Three leaders look at your company every day, <em>and each finding has a price.</em></h2>
+  <p class="x-lede">A small company cannot hire a full leadership team. Aroh looks at the same records through the eyes of three of them, and says what each one would act on first.</p>
+  <div class="x-four" style="grid-template-columns:repeat(3,1fr); margin-bottom:16px">
+    <div class="x-card x-seat">
+      <div class="x-st"><span class="x-av" style="background:#1f6e4b">CEO</span><span><b>The CEO view</b><span>The whole company, and its priorities</span></span></div>
+      <div class="x-ask">"Where is the company stuck, and what do I do first?"</div>
+      <div class="x-note"><b>Reads:</b> every area of the company model.</div>
+      <div class="x-find"><span class="x-amt">₹22 L</span><b>A late part holds up three customer orders.</b> Polyform Castings is 12 days late on PO-0815.</div>
+    </div>
+    <div class="x-card x-seat">
+      <div class="x-st"><span class="x-av" style="background:#1d4f99">HoS</span><span><b>The head of sales view</b><span>Enquiries, quotes and deals</span></span></div>
+      <div class="x-ask">"Which deals slip, and which enquiries got no answer?"</div>
+      <div class="x-note"><b>Reads:</b> mail, the CRM and the quotes.</div>
+      <div class="x-find"><span class="x-amt">₹1.9 Cr</span><b>23 quotes waited over 3 days with no reply.</b> Mira drafted follow-ups for 9 of them, for their owners.</div>
+    </div>
+    <div class="x-card x-seat">
+      <div class="x-st"><span class="x-av" style="background:#8a5a12">CFO</span><span><b>The CFO view</b><span>Cash, margin and risk</span></span></div>
+      <div class="x-ask">"Where is cash stuck, and which customers make us money?"</div>
+      <div class="x-note"><b>Reads:</b> the accounts, for the person who connected them.</div>
+      <div class="x-find"><span class="x-amt">₹4.2 L</span><b>Acme Pumps owes for 47 days</b> and has just asked for a new quote. Ask for an advance.</div>
+    </div>
+  </div>
+  <div class="x-eyebrow" style="margin-bottom:8px">From a signal to prepared work</div>
+  <div class="x-pipe" style="margin-bottom:14px">
+    <div class="x-pp"><b>A signal</b>A date passes, a mail gets no reply, a stock level drops.</div>
+    <div class="x-pp"><b>One finding</b>One finding for each root cause, never ten alerts for one problem.</div>
+    <div class="x-pp"><b>A price</b>The rupees at stake, from the money measures.</div>
+    <div class="x-pp"><b>The right person</b>Only a person who can open the records behind it.</div>
+    <div class="x-pp"><b>Prepared work</b>The draft that fixes it, ready to approve.</div>
+  </div>
+  <div class="x-four" style="grid-template-columns:repeat(3,1fr)">
+    <div class="x-card"><p><b>Each finding says what it is:</b> a fact, a pattern, or a forecast. A pattern says "consistent with", never "caused by".</p></div>
+    <div class="x-card"><p><b>A forecast must earn its place.</b> Each kind runs in the background first. It goes live only when its track record passes the bar the owner sets.</p></div>
+    <div class="x-card"><p><b>People can say "not useful".</b> A kind of finding that nobody acts on for four weeks is proposed for removal.</p></div>
+  </div>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence</span><span>6</span></div>
+</section>
+
+<!-- ============ 7. SHOW: MY DAY ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">06</span><span>Layer 3 · Show</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">The work arrives <em>where people already look.</em></h2>
+  <p class="x-lede">Ravi opens My Day, as he does every morning. Mira has drafted a follow-up for each quote that got no reply.</p>
+  <div class="x-row">
+    <div class="app" style="flex:0 0 610px">
+      <div class="sb" data-sb="My Day"></div>
+      <div class="mn">
+        <div class="tb"><span class="t">My Day</span><span class="s">Tue 9 Dec · Good morning, Ravi</span></div>
+        <div class="strip"><i data-i="sparkles"></i><span><b>Your morning:</b> 2 need you · 7 follow-ups ready · Sunrise has waited longest</span><i class="pin">1</i></div>
+        <div class="body">
+          <div class="grp"><h4>Needs you</h4><span class="n">2</span></div>
+          <div class="mc">
+            <div class="top"><i data-i="mail"></i><b>Email</b> · 9:12</div>
+            <h5>Acme Pumps asked for a quote</h5>
+            <div class="why">6 items, wanted by 20 Dec. You own Acme Pumps in the CRM.</div>
+            <div class="acts"><span class="b">Reply</span><span class="b">Assign</span><span class="more">···</span></div>
+          </div>
+          <div class="mc">
+            <div class="top"><i data-i="user"></i><b>Question</b> · from Meera</div>
+            <h5>Can you call Sunrise Engineering before Friday? <span class="muted" style="font-weight:400; font-size:10px">· two open quotes, no reply</span></h5>
+            <div class="acts"><span class="b">Answer</span><span class="b">Not me</span><span class="more">···</span></div>
+          </div>
+          <div class="grp"><h4>Ready for you</h4><span class="n">7</span><span class="hint">Prepared by Mira</span><span class="b" style="margin-left:auto"><i data-i="check"></i>Review all 7, one by one</span><i class="pin">3</i></div>
+          <div class="mc">
+            <div class="top"><i data-i="mail"></i><b>Follow-up</b> · mail sent 5 Dec</div>
+            <h5>Sunrise Engineering has not replied in 3 days</h5>
+            <div class="why">Your mail "Quote QT-0139" got no reply. A follow-up draft is ready.</div>
+            <div class="prev">"Dear Mr Rao, I am writing to check whether you had a chance to look at our quote QT-0139 for the two tool holders…"</div>
+            <div class="acts"><span class="b p">Review and send</span><i class="pin">2</i><span class="b">Change with Mira</span><span class="more">···</span></div>
+          </div>
+          <div class="mc" style="padding:3px 9px; margin-bottom:3px; display:flex; gap:8px; align-items:center"><i data-i="mail"></i><span style="flex:1"><b>Nova Labs</b> has not replied in 4 days</span><span class="badge grn">draft ready</span><i data-i="chev"></i></div>
+          <div class="mc" style="padding:3px 9px; margin-bottom:3px; display:flex; gap:8px; align-items:center"><i data-i="mail"></i><span style="flex:1"><b>Vega Motors</b> has not replied in 4 days</span><span class="badge grn">draft ready</span><i data-i="chev"></i></div>
+                    <div class="rollup"><i data-i="mail"></i>Show more · 4 follow-ups</div>
+          <div class="grp"><h4>Waiting on others</h4><span class="n">1</span><i class="pin">4</i></div>
+          <div class="mc" style="padding:5px 9px">
+            <div class="top"><i data-i="clock"></i><b>Kiran Tools</b> · quote sent 2 days ago</div>
+            <div class="why" style="margin:0">With no reply by Thursday, Mira drafts a follow-up for you.</div>
+          </div>
+        </div>
+        <div class="ask"><i data-i="sparkles"></i>Ask Mira or search…</div>
+      </div>
+    </div>
+    <div class="x-col" style="flex:1">
+      <ol class="x-callouts">
+        <li><b>The day starts with one line.</b> What needs Ravi, what is ready, and what has waited longest.</li>
+        <li><b>One card is one piece of finished work,</b> with one main act. "Review and send" opens the draft, and Ravi presses Send himself.</li>
+        <li><b>Seven drafts, one pass.</b> "Review all 7" opens each draft in turn. Each one still needs its own Send.</li>
+        <li><b>"Waiting on others"</b> shows what Mira watches for Ravi, so he keeps no list of his own.</li>
+      </ol>
+      <div class="x-card" style="margin-top:4px">
+        <div class="x-eyebrow" style="margin-bottom:7px">Or ask in plain words</div>
+        <div class="bub u" style="display:inline-block; margin-bottom:7px; font-size:11px">Who owes us more than 60 days?</div>
+        <div class="cardx">
+          <div class="hd"><i data-i="coin"></i>Owed over 60 days · ₹1.46 Cr · 7 customers<span class="r">Tally, today 9:31</span></div>
+          <table>
+            <tr><td>Sunrise Engineering</td><td class="num">₹38.2 L</td><td class="num">94 days</td></tr>
+            <tr><td>Deccan Auto Parts</td><td class="num">₹31.0 L</td><td class="num">71 days</td></tr>
+            <tr><td>Nova Labs</td><td class="num">₹22.4 L</td><td class="num">66 days</td></tr>
+          </table>
+          <div class="ft"><span>4 more · ₹54.4 L</span><span style="margin-left:auto">Draft reminders · Open in the map</span></div>
+        </div>
+        <div class="x-note" style="margin-top:6px">Arjun asks this. Figures from the accounts show only to the person who connected the accounts, until the owner opens them to a role.</div>
+      </div>
+      <div class="x-card" style="padding:11px 14px">
+        <div class="x-eyebrow" style="margin-bottom:6px">Arjun's morning brief</div>
+        <div class="small" style="color:var(--ink2); line-height:1.5"><b style="color:var(--red)">1 risk.</b> PO-0815 is 12 days late, and ₹22 lakh of customer orders wait on it.<br><b style="color:var(--ink)">Cash.</b> ₹3.3 Cr is owed. 7 customers are over 60 days.<br><b style="color:var(--ink)">Sales.</b> 23 quotes wait over 3 days. Follow-ups are drafted for their owners.</div>
+      </div>
+    </div>
+  </div>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence · Screens are designs</span><span>7</span></div>
+</section>
+
+<!-- ============ 8. MAP: MARKET ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">07</span><span>Layer 3 · The Company map</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">The Company map, part one: <em>where the company could grow.</em></h2>
+  <p class="x-lede">The map starts at the market. Thick lines carry what Sutra Machines could win into each kind of customer, and then into the sales it won. The gap in each line is the room to grow.</p>
+  <div class="app railed" style="flex:1">
+    <div class="rail" data-rail="Company"></div>
+    <div class="mn">
+      <div class="tb"><span class="t">Company map</span><span class="s">Sutra Machines · what Arjun sees</span></div>
+      <div class="tabs"><span class="tab on"><i data-i="flow"></i>Flow</span><span class="tab"><i data-i="map"></i>Connections</span></div>
+      <div class="tools"><span class="sel">Start at <b>Market</b></span><span class="sel">Split by <b>Segment</b></span><span class="sel">Period <b>Last 12 months</b></span><span class="legend" id="legA" style="margin-left:8px"></span><span class="find"><i data-i="search"></i>Find</span></div>
+      <div class="strip"><span>Sutra could win about <b>₹60 Cr</b> a year in 3 years. It won <b>₹20 Cr</b>. Medical device makers are the biggest gap: <b>15%</b> won.</span></div>
+      <div class="canvas"><div id="figA" style="position:absolute; inset:6px 14px 30px 14px"></div><div class="ctl"><span><i data-i="fit"></i>Fit</span><span>−</span><span>+</span><span><i data-i="info"></i>Legend</span></div></div>
+    </div>
+  </div>
+  <ol class="x-callouts" style="grid-template-columns:repeat(4,1fr); margin-top:10px; flex:none">
+    <li><b>Width is rupees a year,</b> on one scale from the market to the sales won.</li>
+    <li><b>Estimates look like estimates:</b> dashed lines and hatched fill, and the word "about".</li>
+    <li><b>Each colour is one kind of customer,</b> and keeps that colour on every page of the map.</li>
+    <li><b>These are Sutra Machines' figures,</b> invented for this brochure. They are not Aroh's market.</li>
+  </ol>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence · Screens are designs</span><span>8</span></div>
+</section>
+
+<!-- ============ 9. MAP: FLOW ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">07</span><span>Layer 3 · The Company map</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">Part two: follow the money <em>from enquiry to cash, and see where it leaks.</em></h2>
+  <p class="x-lede">Each stage shows the rupees that pass through it in a year, and the value that waits there now. Leaks drop out below, in the colour of the customers they came from. The panel ranks the leaks and opens the work that plugs them.</p>
+  <div class="app railed" style="flex:1">
+    <div class="rail" data-rail="Company"></div>
+    <div class="mn">
+      <div class="tb"><span class="t">Company map</span><span class="s">Sutra Machines · what Arjun sees</span></div>
+      <div class="tabs"><span class="tab on"><i data-i="flow"></i>Flow</span><span class="tab"><i data-i="map"></i>Connections</span></div>
+      <div class="tools"><span class="sel">Start at <b>Enquiries</b></span><span class="sel">Split by <b>Segment</b></span><span class="sel">Period <b>Last 12 months</b></span><span class="legend" id="legB" style="margin-left:8px"></span><span class="find"><i data-i="search"></i>Find</span></div>
+      <div class="strip"><span><b>₹46 Cr</b> of enquiries became <b>₹2.0 Cr</b> kept. The biggest leak is quotes lost: <b>₹19.4 Cr</b> a year.</span></div>
+      <div style="display:flex; flex:1; min-height:0">
+        <div class="canvas"><div id="figB2" style="position:absolute; inset:2px 4px 26px 4px"></div><div class="ctl"><span><i data-i="fit"></i>Fit</span><span>−</span><span>+</span><span><i data-i="info"></i>Legend</span></div></div>
+        <div class="panel" style="width:246px; gap:4px">
+          <div><div class="ttl">Where to look first <i class="pin">2</i></div><div class="muted">Leaks, largest first · last 12 months</div></div>
+          <div class="x-lk">
+            <div class="x-lk1"><span class="x-rk r">1</span><b>Quotes lost</b><span class="x-v">₹19.4 Cr</span></div>
+            <div class="x-bar" id="barLost"></div>
+            <div class="x-lk2">Medical loses <b>57%</b> of its quotes by value.</div>
+            <div class="x-lk2"><b>9 follow-ups</b> are drafted for their owners.</div>
+            <div class="acts"><span class="b"><i data-i="user"></i>Ask Ravi · 6</span><span class="b"><i data-i="user"></i>Ask Meera · 3</span></div>
+          </div>
+          <div class="x-lk">
+            <div class="x-lk1"><span class="x-rk a">2</span><b>Enquiries not answered</b><span class="x-v">about ₹6 Cr</span></div>
+            <div class="x-bar" id="barNa"></div>
+            <div class="x-lk2"><b>₹38 lakh</b> of enquiries wait for a reply now.</div>
+            <div class="acts"><span class="b">Open in My Day</span></div>
+          </div>
+          <div class="x-lk">
+            <div class="x-lk1"><span class="x-rk a">3</span><b>Money owed</b><span class="x-v">₹3.3 Cr now</span></div>
+            <div class="x-lk2">60 days. Ten fewer days free <b>₹55 lakh</b>.</div>
+            <div class="acts"><span class="b">Draft reminders with Mira</span></div>
+          </div>
+          <div class="mira" style="margin-top:auto"><div class="h"><i data-i="coin"></i>Margin by segment <i class="pin">4</i></div>
+            <div style="font-size:9.8px; margin-bottom:4px">Certify the cost split, and "Kept" divides by segment.</div>
+            <div class="acts"><span class="b">Review the cost split</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <ol class="x-callouts" style="grid-template-columns:repeat(4,1fr); margin-top:10px; flex:none">
+    <li><b>A leak keeps the colour of its customers.</b> The hatch marks it as a leak. A dashed edge marks an estimate.</li>
+    <li><b>The panel ranks the leaks by rupees.</b> A row opens your own prepared work, or asks the person who owns it.</li>
+    <li><b>The map itself has no buttons.</b> A click opens a stage or a leak, and the panel holds the acts.</li>
+    <li><b>Margin comes from the money measures.</b> It shows only after a person certifies the cost split.</li>
+  </ol>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence · Screens are designs</span><span>9</span></div>
+</section>
+
+<!-- ============ 10. MAP: CONNECTIONS ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">07</span><span>Layer 3 · The Company map</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">Part three: how one late part <em>reaches three customers.</em></h2>
+  <p class="x-lede">Arjun opens the late purchase order from his morning brief. The Connections view reads left to right, with one card for each record. The width of each line is the rupees at stake.</p>
+  <div class="app railed" style="flex:1">
+    <div class="rail" data-rail="Company"></div>
+    <div class="mn">
+      <div class="tb"><span class="t">Company map</span><span class="s">Connections · what Arjun sees</span></div>
+      <div class="tabs"><span class="tab"><i data-i="flow"></i>Flow</span><span class="tab on"><i data-i="map"></i>Connections</span></div>
+      <div class="tools"><span class="sel">Start from <b>PO-0815</b></span><span class="sel">Steps <b>3</b></span><span class="sel">Lines <b>₹ at stake</b></span><span class="find"><i data-i="search"></i>Find a record</span></div>
+      <div class="strip"><span><b>1</b> late purchase order · <b>1</b> part · <b>3</b> customer orders · <b>₹22 lakh</b> · 2 account owners</span></div>
+      <div style="display:flex; flex:1; min-height:0">
+        <div class="canvas" id="figC"></div>
+        <div class="panel" style="width:236px">
+          <div><div class="ttl">PO-0815 · Polyform Castings</div><div class="muted">40 spindle housings · due 27 Nov</div><span class="badge red" style="margin-top:3px"><i data-i="alert"></i>12 days late</span></div>
+          <div><h6>What it holds up</h6><div>3 customer orders, <b>₹22 lakh</b>, due 15 to 22 Dec. If it slips two more weeks, ₹22 lakh of invoices move into the next quarter.</div></div>
+          <div class="mira"><div class="h"><i data-i="sparkles"></i>Mira prepared <i class="pin">5</i></div>
+            <div style="font-size:10px; margin-bottom:5px">A chase to Polyform, asking for a firm date and a part shipment.</div>
+            <div class="acts"><span class="b p">Review in My Day</span></div>
+          </div>
+          <div><h6>Tell the account owners</h6><div style="margin-bottom:4px">Ravi (2 orders) and Meera (1 order) own these customers.</div><div class="acts"><span class="b"><i data-i="user"></i>Ask Ravi</span><span class="b"><i data-i="user"></i>Ask Meera</span></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <ol class="x-callouts" style="grid-template-columns:repeat(5,1fr); margin-top:10px; flex:none">
+    <li><b>It opens at one record,</b> and shows three steps out, so it stays readable.</li>
+    <li><b>Each card is one record:</b> a supplier, an order, a part or a customer.</li>
+    <li><b>Red marks the hold-up.</b> Line width is the rupees at stake.</li>
+    <li><b>More opens in place.</b> "+2 orders in January" unfolds where it is.</li>
+    <li><b>The panel holds the acts.</b> The chase waits in My Day for a person to send.</li>
+  </ol>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence · Screens are designs</span><span>10</span></div>
+</section>
+
+<!-- ============ 11. ACT ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">08</span><span>Layer 4 · Act</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">The quote is ready before Arjun opens the mail. <em>He decides in a minute.</em></h2>
+  <p class="x-lede">An enquiry arrives from Acme Pumps. Mira reads the item list, checks stock and money owed in the accounts, prices each item from the price list, and drafts the reply.</p>
+  <div class="x-row">
+    <div class="app" style="flex:0 0 640px">
+      <div class="sb" data-sb="My Email"></div>
+      <div class="mn" style="position:relative">
+        <div class="tb"><span class="t">My Email</span><span class="s">Inbox</span></div>
+        <div style="display:grid; grid-template-columns:140px 1fr; flex:1; min-height:0">
+          <div style="border-right:1px solid var(--line); padding:6px; display:flex; flex-direction:column; gap:4px; font-size:9.8px">
+            <div style="background:#dcebdd; border-radius:7px; padding:5px 7px"><b>Rahul · Acme Pumps</b><div class="muted">Quote request</div><span class="badge grn">Quote ready</span></div>
+            <div style="padding:5px 7px"><b>Deccan Auto Parts</b><div class="muted">Delivery date for SO-1203</div></div>
+            <div style="padding:5px 7px"><b>Polyform Castings</b><div class="muted">Re: PO-0815</div></div>
+            <div style="padding:5px 7px"><b>Nova Labs</b><div class="muted">Training dates</div></div>
+          </div>
+          <div style="padding:8px 10px; display:flex; flex-direction:column; gap:6px; min-height:0; overflow:hidden">
+            <div class="msg">
+              <div><span class="from">Rahul, Acme Pumps</span> <span class="m2">· to Arjun · 9:12</span></div>
+              <div style="margin:3px 0">Please quote for the 6 items on the attached list, to Pune by 20 Dec.</div>
+              <span class="file"><span class="x g">XLS</span>Acme_RFQ_Dec.xlsx</span>
+            </div>
+            <div class="mira">
+              <div class="h"><i data-i="sparkles"></i>Prepared by Mira · Quote QT-0142</div>
+              <div class="fact"><span class="k">Total</span><span class="v"><b>₹4,82,600</b> incl. GST · 6 items · valid 15 days</span></div>
+              <div class="fact"><span class="k">Stock</span><span class="v">5 of 6 in the Pune store <span class="src">· Tally, today 9:31</span> <i class="pin">1</i></span></div>
+              <div class="fact"><span class="k">Prices</span><span class="v">Price list, Nov 2026. Item 4 at Acme's last price <span class="src">· invoice INV-2207</span></span></div>
+              <div class="fact warn"><span class="k">Missing</span><span class="v"><b>No price for "Way cover set, custom size".</b> <span class="b" style="padding:1px 6px">Ask Meera</span> <i class="pin">2</i></span></div>
+              <div class="fact warn"><span class="k">Owed</span><span class="v"><b>Acme owes ₹4.2 lakh, 47 days.</b> Ask for 50% advance? <span class="b" style="padding:1px 6px">Add to terms</span> <i class="pin">3</i></span></div>
+              <div class="prev" style="margin:6px 0 5px">Dear Rahul, please find our quotation QT-0142 attached. Five items ship from stock within a week…</div>
+              <div class="acts"><span class="file"><span class="x">PDF</span>QT-0142.pdf</span><span class="b p">Review and send</span><span class="b">Change with Mira</span><span class="more">···</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="sheet" style="bottom:12px">
+          <div class="h">Send quote QT-0142 <i class="pin">4</i></div>
+          <div class="kv"><span class="k">To</span><span>rahul@acmepumps.example <span class="badge grn">this thread</span></span><span class="k">From</span><span>Arjun's mailbox</span><span class="k">Attached</span><span>QT-0142.pdf · ₹4,82,600</span><span class="k">Terms</span><span>50% advance with order</span></div>
+          <div class="acts"><span class="b p"><i data-i="send"></i>Send</span><span class="b">Not now</span></div>
+          <div class="tiny muted" style="margin-top:5px">Nothing leaves until you press Send.</div>
+        </div>
+      </div>
+    </div>
+    <div class="x-col" style="flex:1">
+      <ol class="x-callouts">
+        <li><b>Each figure shows its source,</b> and when Mira read it.</li>
+        <li><b>A missing figure becomes a question.</b> Arjun taps "Ask Meera", and her answer goes into the draft.</li>
+        <li><b>The CFO's check sits inside the work:</b> money already owed, and a suggested advance.</li>
+        <li><b>The send check names each recipient and file.</b> A person presses Send.</li>
+      </ol>
+      <div class="x-eyebrow" style="margin-top:6px">How far Aroh goes on its own</div>
+      <div class="x-ladder">
+        <div class="x-step" style="min-height:70px"><span class="x-k">Step 1</span><b>Aroh suggests</b>It points out the work, and a person does it.</div>
+        <div class="x-step on" style="min-height:84px"><span class="x-k">Step 2 · our design</span><b>Aroh prepares, a person approves</b>The draft is ready. One tap sends it.</div>
+        <div class="x-step off" style="min-height:98px"><span class="x-k">Later, only by choice</span><b>Aroh acts on its own</b>For narrow, routine work only, after the company decides it in so many words.</div>
+      </div>
+      <div class="x-card" style="flex:1; padding:12px 15px">
+        <div class="x-eyebrow" style="margin-bottom:6px">The same pattern, across the company</div>
+        <table class="x-pat">
+          <tr><td>Sales</td><td>Follow-ups to quotes, and draft quotes</td></tr>
+          <tr><td>Finance</td><td>A payment reminder for each customer</td></tr>
+          <tr><td>Purchase</td><td>A chase to a late supplier</td></tr>
+          <tr><td>Stores</td><td>A reorder request before stock runs out</td></tr>
+          <tr><td>Service</td><td>A renewal offer before a contract ends</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence · Screens are designs</span><span>11</span></div>
+</section>
+
+<!-- ============ 12. TRUST ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">09</span><span>Built for trust</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">An assistant that a company can trust <em>with its customers and its money.</em></h2>
+  <p class="x-lede">The design choices below are not features to switch on. They hold in every screen and every piece of prepared work.</p>
+  <div class="x-tiles">
+    <div class="x-tile"><span class="x-ti"><i data-i="check" data-s="17"></i></span><b>One tap for each outside act</b><span>A mail to a customer, a payment or a change to the books waits for a person. A send to many people asks for each one.</span></div>
+    <div class="x-tile"><span class="x-ti"><i data-i="lock" data-s="17"></i></span><b>Each person sees only what they may see</b><span>Figures from the accounts stay with the person who connected them, until the owner opens them to a role.</span></div>
+    <div class="x-tile"><span class="x-ti"><i data-i="map" data-s="17"></i></span><b>Pointers, not copies</b><span>Aroh reads each record through the app that owns it, and checks access on every read.</span></div>
+    <div class="x-tile"><span class="x-ti"><i data-i="user" data-s="17"></i></span><b>People certify what Aroh learns</b><span>Mira proposes. A person certifies. A certified answer outranks a learned guess.</span></div>
+    <div class="x-tile"><span class="x-ti"><i data-i="doc" data-s="17"></i></span><b>Every figure shows its source</b><span>The app it came from and the time Mira read it. Each figure has one definition, everywhere.</span></div>
+    <div class="x-tile"><span class="x-ti"><i data-i="info" data-s="17"></i></span><b>Estimates look like estimates</b><span>Dashed lines, hatched fills and the word "about". A guess never looks like a fact.</span></div>
+    <div class="x-tile"><span class="x-ti"><i data-i="clock" data-s="17"></i></span><b>Few, useful interruptions</b><span>One finding for each root cause. At most five prepared cards of one kind show at once.</span></div>
+    <div class="x-tile"><span class="x-ti"><i data-i="shield" data-s="17"></i></span><b>Each company's data stays its own</b><span>Nothing that Aroh learns in one company reaches another company.</span></div>
+  </div>
+  <div class="x-rules" style="grid-template-columns:170px 1fr; margin-top:14px; align-items:center"><div class="x-rt">Our promise</div><div style="font: 400 16px/1.45 Georgia, serif; color:#e6f3e8">Aroh never sends, pays or posts to the books on its own. A person always presses the button. More autonomy comes only when a company decides it, for named kinds of work.</div></div>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence</span><span>12</span></div>
+</section>
+
+<!-- ============ 13. ROADMAP ============ -->
+<section class="x-page">
+  <div class="x-run"><span class="x-no">10</span><span>Where it stands, and what comes next</span><span class="x-ln"></span><span>Aroh</span></div>
+  <h2 class="x-h">One step at a time, <em>each proven on a customer's live data.</em></h2>
+  <p class="x-lede">Each step ends when a pilot customer uses it on live data. The next step starts after that. Each step also grows the Company map by one stretch.</p>
+  <div class="x-today" style="margin-bottom:14px">
+    <div class="x-card"><span class="x-dot" style="background:var(--leaf)"></span><div><b>Live today.</b> <span class="small">My Day, Chat with Mira, Email, Calendar, Projects, the CRM, Knowledge and Studio are live for early customers. Mira answers questions from company data and drafts mail replies. Connectors for Tally and Zoho Books are built. They are not yet proven on a customer's live accounts.</span></div></div>
+    <div class="x-card"><span class="x-dot" style="background:#b9c2b6"></span><div><b>In design.</b> <span class="small">Prepared work across the company, the company model, the money measures and the Company map. The screens in this brochure show where the product goes. They are not shipped features.</span></div></div>
+  </div>
+  <div class="x-stairs">
+    <div class="x-sp" style="height:64%"><span class="x-sn">1</span><b>Follow-ups that write themselves</b><span>A mail to a customer gets no reply, and a follow-up is drafted in My Day.</span><div class="x-see">Ravi reviews the drafts and presses Send on each one.</div></div>
+    <div class="x-sp" style="height:73%"><span class="x-sn">2</span><b>Cash comes in sooner</b><span>The owner asks Mira for payment reminders. Each one is prepared and sent one by one. The map opens with its first stretch: invoice to cash.</span><div class="x-see">Arjun sees money owed on the map, and sends reminders from the chat.</div></div>
+    <div class="x-sp" style="height:82%"><span class="x-sn">3</span><b>Quotes in minutes</b><span>An enquiry becomes a draft quote, priced from the price list, with stock and money owed. The map grows to enquiry to order.</span><div class="x-see">Arjun sends a priced quote the same morning the enquiry arrives.</div></div>
+    <div class="x-sp" style="height:91%"><span class="x-sn">4</span><b>The whole company, by role</b><span>Each team head teaches Aroh their area. The money measures arrive: margin, concentration and cash days. The map shows the whole flow and the connections, and each role sees its own stretch.</span><div class="x-see">Meera sees her team's stretch of the map, and Suresh gets the supplier chase.</div></div>
+    <div class="x-sp later" style="height:100%"><span class="x-sn">Later</span><b>Forecasts, and more autonomy by choice</b><span>Forecasts go live only with a proven track record. Aroh acts on its own only where a company decides it should.</span><div class="x-see">A warning two weeks before stock runs out, with its record of being right.</div></div>
+  </div>
+  <div class="x-foot"><span>Aroh · Product direction · Proactive intelligence</span><span>13</span></div>
+</section>
+
+<!-- ============ 14. BACK COVER ============ -->
+<section class="x-page x-dark">
+  <div class="x-brand"><span class="logo" style="width:22px; height:22px; border-radius:6px"></span>AROH<span class="x-dt">Product direction · December 2026</span></div>
+  <div class="x-back" style="flex:1; display:flex; flex-direction:column; justify-content:center; max-width:760px">
+    <div class="x-eyebrow" style="color:#8fe0a2; margin-bottom:14px">In one sentence</div>
+    <h2>Aroh prepares the work.<br><span>People decide.</span></h2>
+    <p>It knows how the company works. It looks at the company as its leaders would. It shows what matters where people already look. And it prepares the next piece of work, so that a person can approve it in a minute.</p>
+    <div class="x-verbs" style="margin-top:10px"><span>Know</span><span>Think</span><span>Show</span><span>Act</span></div>
+  </div>
+  <div class="x-foot"><span>For investors and the Aroh team · Confidential</span><span>The screens are designs. Sutra Machines and its figures are invented.</span></div>
+</section>
+
+<script>
+const I = {
+  mail:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+  home:'<path d="M3 10.5 12 3l9 7.5V21H3z"/><path d="M9.5 21v-6h5v6"/>',
+  sparkles:'<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.7 1.8 1.8.7-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7z"/>',
+  calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  folder:'<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>',
+  users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6 6 0 0 1 3.5 5.5"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  book:'<path d="M4 4.5h6a2 2 0 0 1 2 2V20a2 2 0 0 0-2-2H4zM20 4.5h-6a2 2 0 0 0-2 2V20a2 2 0 0 1 2-2h6z"/>',
+  map:'<circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.5 12h3.5l5.6-6M11 12l5.6 6"/>',
+  flow:'<path d="M3 6h6c4 0 5 12 9 12h3"/><path d="M3 12h6c3 0 5-6 9-6h3"/>',
+  phone:'<path d="M5 3h3.5l2 5-2.5 1.5a11 11 0 0 0 6.5 6.5L16 13.5l5 2V19a2 2 0 0 1-2 2A16 16 0 0 1 3 5a2 2 0 0 1 2-2"/>',
+  msg:'<path d="M20.5 12a8.5 8.5 0 0 1-12.3 7.6L3.5 21l1.4-4.6A8.5 8.5 0 1 1 20.5 12z"/>',
+  check:'<path d="m5 12.5 4.5 4.5L19 7"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  alert:'<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.2v.3"/>',
+  shield:'<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+  send:'<path d="M21 3 3 10.5l7 2.5 2.5 7z"/><path d="m10 13 4-4"/>',
+  coin:'<circle cx="12" cy="12" r="9"/><path d="M8.5 8h7M8.5 11h7M12.5 8c2.5 0 2.5 3 0 3H9l5 5"/>',
+  gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',
+  search:'<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
+  lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  grid:'<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
+  globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>',
+  fit:'<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.3"/>',
+  box:'<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="m3 7.5 9 4.5 9-4.5M12 12v9"/>',
+  doc:'<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>',
+  cog:'<circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21"/><circle cx="12" cy="12" r="7"/>',
+  cart:'<path d="M3 4h2.5l2.2 11h11l2-8H7"/><circle cx="9.5" cy="19" r="1.4"/><circle cx="17" cy="19" r="1.4"/>'
+};
+function svgI(n, s) { s = s || 12; return '<svg class="ic" viewBox="0 0 24 24" width="' + s + '" height="' + s + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (I[n] || '') + '</svg>'; }
+
+/* ---------- sidebar and rail ---------- */
+const NAV = [['org'],['it','home','My Day'],['it','sparkles','Chat'],['sec','Personal Center'],['it','calendar','Calendar'],['it','mail','My Email'],['sec','Across teams'],['it','folder','Projects'],['it','users','CRM'],['it','book','Knowledge'],['it','map','Company','new'],['sec','Admin'],['it','shield','Approvals'],['it','gear','Settings']];
+document.querySelectorAll('[data-sb]').forEach(function (el) {
+  const on = el.dataset.sb;
+  el.innerHTML = NAV.map(function (n) {
+    if (n[0] === 'org') return '<div class="org"><span class="logo"></span>Sutra Machines</div>';
+    if (n[0] === 'sec') return '<div class="sec">' + n[1] + '</div>';
+    return '<div class="it' + (n[2] === on ? ' on' : '') + '">' + svgI(n[1], 11) + '<span>' + n[2] + '</span>' + (n[3] ? '<em class="new">new</em>' : '') + '</div>';
+  }).join('');
+});
+document.querySelectorAll('[data-rail]').forEach(function (el) {
+  const on = el.dataset.rail;
+  el.innerHTML = '<span class="logo" style="margin-bottom:6px"></span>' + NAV.filter(function (n) { return n[0] === 'it'; }).map(function (n) {
+    return '<div class="it' + (n[2] === on ? ' on' : '') + '" title="' + n[2] + '">' + svgI(n[1], 12) + '</div>';
+  }).join('');
+});
+
+/* ---------- the one dataset (₹ crore a year, invented) ---------- */
+const SEG = [
+  { n: 'Auto parts makers',     s: 'Auto parts',  c: '#1267de' },
+  { n: 'Colleges and labs',     s: 'Colleges',    c: '#009aa0' },
+  { n: 'Medical device makers', s: 'Medical',     c: '#853eef' },
+  { n: 'Spares and service',    s: 'Spares',      c: '#cb1080' }
+];
+const M = { tam: 1200, sam: 400, som: [24, 14, 10, 12] };
+const D = { enq: [20, 12, 4, 10], notAns: [3, 2, 0.5, 0.5], lost: [8.6, 4.4, 2.0, 4.4], disc: [0.4, 0.1, 0, 0.1], notCol: [0.4, 0.2, 0.1, 0.1], costs: 17.2 };
+const WAIT = { enq: 0.38, quo: 4.4, ord: 2.2, inv: 3.3, cash: 1.1 };
+const sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
+const r1 = function (x) { return Math.round(x * 100) / 100; };
+const quo = D.enq.map(function (v, i) { return r1(v - D.notAns[i]); });
+const won = quo.map(function (v, i) { return r1(v - D.lost[i] - D.disc[i]); });
+const inv = won.slice();
+const cash = inv.map(function (v, i) { return r1(v - D.notCol[i]); });
+const kept = r1(sum(cash) - D.costs);
+const open = M.som.map(function (v, i) { return r1(v - won[i]); });
+(function check() {
+  const errs = [];
+  function eq(a, b, what) { if (Math.abs(a - b) > 1e-6) errs.push(what + ': ' + a + ' is not ' + b); }
+  eq(sum(D.enq), 46, 'enquiries'); eq(sum(quo), 40, 'quoted'); eq(sum(won), 20, 'won');
+  eq(sum(cash), 19.2, 'cash in'); eq(kept, 2.0, 'kept'); eq(sum(D.lost), 19.4, 'lost');
+  eq(sum(M.som), 60, 'what we could win'); eq(sum(open), 40, 'still open');
+  quo.forEach(function (v, i) { eq(r1(D.enq[i]), r1(v + D.notAns[i]), 'enquiries in = out, ' + SEG[i].s); });
+  won.forEach(function (v, i) { if (v < 0) errs.push('negative won, ' + SEG[i].s); });
+  if (errs.length) document.body.insertAdjacentHTML('afterbegin', '<p style="background:#b42318;color:#fff;padding:8px;margin:0">Data check failed: ' + errs.join('; ') + '</p>');
+})();
+const fmt = function (v) { return '₹' + (Math.round(v * 10) / 10).toFixed(1).replace(/\.0$/, '') + ' Cr'; };
+
+/* ---------- svg helpers ---------- */
+function rib(x0, ya0, yb0, x1, ya1, yb1, fill, op, title, extra) {
+  const xm = (x0 + x1) / 2;
+  const d = 'M' + x0 + ',' + ya0 + ' C' + xm + ',' + ya0 + ' ' + xm + ',' + ya1 + ' ' + x1 + ',' + ya1 + ' L' + x1 + ',' + yb1 + ' C' + xm + ',' + yb1 + ' ' + xm + ',' + yb0 + ' ' + x0 + ',' + yb0 + ' Z';
+  return '<path class="rib" d="' + d + '" fill="' + fill + '" fill-opacity="' + op + '"' + (extra || '') + '>' + (title ? '<title>' + title + '</title>' : '') + '</path>';
+}
+function inset(ya, yb) { return (yb - ya) > 3 ? [ya + 1, yb - 1] : [ya, yb]; }
+const DEFS = '<defs>' +
+  '<pattern id="hatchG" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#eef0ea"/><line x1="0" y1="0" x2="0" y2="6" stroke="#a9b3ab" stroke-width="2"/></pattern>' +
+  '<pattern id="hatchR" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6d6d1"/><line x1="0" y1="0" x2="0" y2="6" stroke="#d58a80" stroke-width="2"/></pattern>' +
+  '<pattern id="hatchA" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#f6e7c8"/><line x1="0" y1="0" x2="0" y2="6" stroke="#d1a85c" stroke-width="2"/></pattern>' +
+  '<pattern id="hatchE" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(135)"><line x1="0" y1="0" x2="0" y2="7" stroke="#ffffff" stroke-opacity=".55" stroke-width="2"/></pattern>' +
+  '</defs>';
+function tri(x, y, col) { return '<path d="M' + x + ',' + (y - 8) + ' l5,9 h-10 z" fill="' + col + '"/>'; }
+
+/* ---------- Figure B: enquiry to cash ---------- */
+function figB(opts) {
+  opts = opts || {};
+  const W = 1000, H = opts.h || 432, s = opts.s || 5.2, y0 = opts.y0 || 66, nw = 10;
+  const fs = opts.fs || 11.5, mini = !!opts.mini, focus = opts.focus || null, lit = opts.lit || null;
+  const X = { enq: 150, quo: 300, ord: 450, inv: 600, cash: 750, kept: 900 };
+  const T = { enq: sum(D.enq), quo: sum(quo), ord: sum(won), inv: sum(inv), cash: sum(cash), kept: kept };
+  const order = ['enq', 'quo', 'ord', 'inv', 'cash', 'kept'];
+  const touches = function (a, b) { return lit ? (lit.indexOf(a) >= 0 && lit.indexOf(b) >= 0) : (!focus || a === focus || b === focus); };
+  const off_ = function (k) { return lit ? lit.indexOf(k) < 0 : (focus && k !== focus); };
+  const o = [DEFS];
+  // segment ribbons between stages (same order, same offsets, so no crossings)
+  [['enq', 'quo', quo], ['quo', 'ord', won], ['ord', 'inv', inv], ['inv', 'cash', cash]].forEach(function (p) {
+    let off = 0;
+    p[2].forEach(function (v, i) {
+      const h = v * s, ab = inset(y0 + off, y0 + off + h);
+      o.push(rib(X[p[0]] + nw, ab[0], ab[1], X[p[1]], ab[0], ab[1], SEG[i].c, touches(p[0], p[1]) ? 0.42 : 0.1, SEG[i].n + ' · ' + fmt(v) + ' a year'));
+      off += h;
+    });
+  });
+  // kept ribbon (cash to kept)
+  o.push(rib(X.cash + nw, y0, y0 + kept * s, X.kept, y0, y0 + kept * s, '#1f6e4b', touches('cash', 'kept') ? 0.55 : 0.12, 'Kept · ' + fmt(kept) + ' a year'));
+  // leaks: [node, list of {v, fill, label}], each drops below the stage
+  const LK = [
+    { at: 'enq', items: [{ v: sum(D.notAns), f: 'url(#hatchA)', c: '#8a5a12', l: 'Not answered', k: 'w' }] },
+    { at: 'quo', items: [{ v: sum(D.lost), f: 'url(#hatchR)', c: '#b42318', l: 'Lost', k: 'c' }, { v: sum(D.disc), f: 'url(#hatchA)', c: '#8a5a12', l: 'Discounts', k: 'w' }] },
+    { at: 'inv', items: [{ v: sum(D.notCol), f: 'url(#hatchR)', c: '#b42318', l: 'Not collected', k: 'c' }] },
+    { at: 'cash', items: [{ v: D.costs, f: '#c9cfc8', c: '#4d574f', l: 'Costs paid', k: 'n' }] }
+  ];
+  const cont = { enq: T.quo, quo: T.ord, inv: T.cash, cash: kept };
+  LK.forEach(function (g) {
+    let y = y0 + cont[g.at] * s;
+    const tx = X[g.at] + (g.at === 'cash' ? 44 : 34);
+    let ty = y0 + T[g.at] * s + 22;
+    g.items.forEach(function (it) {
+      const h = it.v * s;
+      const dim = off_(g.at);
+      o.push(rib(X[g.at] + nw, y, y + h, tx, ty, ty + h, it.f, dim ? 0.25 : 1, it.l + ' · ' + fmt(it.v) + ' a year', ' stroke="' + it.c + '" stroke-opacity="' + (dim ? 0.1 : 0.35) + '" stroke-width="0.6"'));
+      o.push('<rect x="' + tx + '" y="' + ty + '" width="5" height="' + Math.max(h, 1.5) + '" fill="' + it.c + '" opacity="' + (dim ? 0.25 : 0.9) + '"/>');
+      if (!mini) {
+        // two short lines, so a label never reaches the next stage
+        const ly = ty + Math.max(h / 2, 0) - 2;
+        const col = dim ? '#a5aea7' : it.c;
+        const icon = it.k === 'n' ? '' : tri(tx + 15, ly + 1, col);
+        const lx = tx + (it.k === 'n' ? 11 : 24);
+        o.push(icon + '<text x="' + lx + '" y="' + ly + '" font-size="' + fs + '" fill="' + col + '" font-weight="700">' + it.l + '</text>');
+        o.push('<text x="' + lx + '" y="' + (ly + fs + 2) + '" font-size="' + (fs - 0.5) + '" fill="' + col + '">' + fmt(it.v) + ' a year' + (it.k === 'n' ? ' · normal' : '') + '</text>');
+      }
+      y += h; ty += h + (h < 6 ? 26 : 12);
+    });
+  });
+  // nodes
+  order.forEach(function (k) {
+    const dim = off_(k);
+    o.push('<rect x="' + X[k] + '" y="' + y0 + '" width="' + nw + '" height="' + (T[k] * s) + '" rx="2" fill="' + (k === 'kept' ? '#1f6e4b' : '#2f4d39') + '" opacity="' + (dim ? 0.3 : 1) + '"/>');
+    if (focus === k) o.push('<rect x="' + (X[k] - 4) + '" y="' + (y0 - 4) + '" width="' + (nw + 8) + '" height="' + (T[k] * s + 8) + '" rx="4" fill="none" stroke="#c0571c" stroke-width="2"/>');
+  });
+  if (!mini) {
+    const LBL = {
+      enq: ['Enquiries', fmt(T.enq) + ' a year', '₹38 L waiting · 3 days'],
+      quo: ['Quotes', fmt(T.quo) + ' a year', '₹4.4 Cr open · 40 days'],
+      ord: ['Orders won', fmt(T.ord) + ' a year', '₹2.2 Cr in book · 40 days'],
+      inv: ['Invoiced', fmt(T.inv) + ' a year', '₹3.3 Cr owed · 60 days'],
+      cash: ['Cash in', fmt(T.cash) + ' a year', '₹1.1 Cr in bank · 23 days'],
+      kept: ['Kept', fmt(T.kept) + ' a year', '10% of revenue']
+    };
+    order.forEach(function (k) {
+      const dim = off_(k);
+      const c1 = dim ? '#9aa59c' : '#0a2116', c2 = dim ? '#aab3ac' : '#426848';
+      const L = LBL[k], x = X[k];
+      o.push('<text x="' + x + '" y="' + (y0 - (opts.short ? 22 : 36)) + '" font-size="' + (fs + 1.5) + '" font-weight="700" fill="' + (k === 'kept' && !dim ? '#1f6e4b' : c1) + '">' + L[0] + '</text>');
+      o.push('<text x="' + x + '" y="' + (y0 - (opts.short ? 8 : 22)) + '" font-size="' + fs + '" fill="' + c1 + '">' + L[1] + '</text>');
+      if (!opts.short) o.push('<text x="' + x + '" y="' + (y0 - 8) + '" font-size="' + (fs - 1) + '" fill="' + c2 + '">' + L[2] + '</text>');
+    });
+    // direct segment labels at the left
+    if (!opts.noSegLabels) {
+      let off = 0;
+      D.enq.forEach(function (v, i) {
+        const h = v * s, ym = y0 + off + h / 2;
+        o.push('<rect x="' + (X.enq - 19) + '" y="' + (ym - 5) + '" width="9" height="9" rx="2" fill="' + SEG[i].c + '"/>');
+        o.push('<text x="' + (X.enq - 25) + '" y="' + (ym + 4) + '" font-size="' + (fs - 0.5) + '" text-anchor="end" fill="#1d3427">' + SEG[i].s + ' · ' + fmt(v) + '</text>');
+        off += h;
+      });
+    }
+  }
+  return '<svg viewBox="' + (opts.vb || ('0 0 ' + W + ' ' + H)) + '" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Value flow from enquiries to cash, in rupees a year">' + o.join('') + '</svg>';
+}
+
+/* ---------- Figure A: market to what we could win ---------- */
+function figA() {
+  const W = 1000, H = 380, o = [DEFS];
+  // nested squares, to scale by area
+  const side = function (v) { return Math.sqrt(v) * 5.2; };
+  const bx = 40, by = 300; // bottom-left corner of the nest
+  const sT = side(M.tam), sS = side(M.sam), sO = side(sum(M.som));
+  o.push('<rect x="' + bx + '" y="' + (by - sT) + '" width="' + sT + '" height="' + sT + '" fill="url(#hatchG)" stroke="#8c978e" stroke-dasharray="4 3"/>');
+  o.push('<rect x="' + (bx + sT - sS) + '" y="' + (by - sS) + '" width="' + sS + '" height="' + sS + '" fill="#dfe6da" stroke="#6f7c72" stroke-dasharray="4 3"/>');
+  o.push('<rect x="' + (bx + sT - sO) + '" y="' + (by - sO) + '" width="' + sO + '" height="' + sO + '" fill="#2f4d39" stroke="#2f4d39"/>');
+  o.push('<text x="' + bx + '" y="' + (by - sT - 26) + '" font-size="12.5" font-weight="700" fill="#0a2116">All of India</text><text x="' + bx + '" y="' + (by - sT - 11) + '" font-size="11.5" fill="#426848">₹1,200 Cr a year · estimate</text>');
+  o.push('<text x="' + (bx + 4) + '" y="' + (by - sS + 14) + '" font-size="11" font-weight="700" fill="#1d3427">The part we serve</text><text x="' + (bx + 4) + '" y="' + (by - sS + 28) + '" font-size="10.5" fill="#426848">₹400 Cr · segments</text><text x="' + (bx + 4) + '" y="' + (by - sS + 41) + '" font-size="10.5" fill="#426848">and regions</text>');
+  o.push('<text x="' + bx + '" y="' + (by + 18) + '" font-size="11" fill="#1d3427"><tspan font-weight="700">What we could win</tspan> · ₹60 Cr</text><text x="' + bx + '" y="' + (by + 32) + '" font-size="10.5" fill="#426848">in 3 years · the dark square</text>');
+  // zoom from the dark square to the to-scale node
+  const s = 4.0, nx = 300, nTop = 52, nH = sum(M.som) * s;
+  o.push('<path d="M' + (bx + sT) + ',' + (by - sO) + ' L' + nx + ',' + nTop + ' L' + nx + ',' + (nTop + nH) + ' L' + (bx + sT) + ',' + by + ' Z" fill="#2f4d39" fill-opacity=".06" stroke="#6f7c72" stroke-dasharray="3 3"/>');
+  o.push('<text x="' + (bx + sT + 10) + '" y="' + (nTop + nH + 22) + '" font-size="10" fill="#6b756d">zoom: to scale from here</text>');
+  // SOM node
+  o.push('<rect x="' + nx + '" y="' + nTop + '" width="10" height="' + nH + '" rx="2" fill="url(#hatchG)" stroke="#2f4d39" stroke-dasharray="3 2"/>');
+  o.push('<text x="' + nx + '" y="' + (nTop - 22) + '" font-size="13" font-weight="700" fill="#0a2116">What we could win</text><text x="' + nx + '" y="' + (nTop - 8) + '" font-size="11.5" fill="#426848">₹60 Cr a year · estimate</text>');
+  // segment nodes
+  const sx = 500, gap = 14;
+  const segTop = []; let yy = 74;
+  M.som.forEach(function (v, i) { segTop.push(yy); yy += v * s + gap; });
+  let off = 0;
+  M.som.forEach(function (v, i) {
+    const h = v * s, a = inset(nTop + off, nTop + off + h), b = inset(segTop[i], segTop[i] + h);
+    o.push(rib(nx + 10, a[0], a[1], sx, b[0], b[1], SEG[i].c, 0.3, SEG[i].n + ' · could win ' + fmt(v) + ' a year (estimate)'));
+    o.push(rib(nx + 10, a[0], a[1], sx, b[0], b[1], 'url(#hatchE)', 1, ''));
+    off += h;
+  });
+  // sales node
+  const ox = 840, oTop = 150; let oOff = 0; const late = [];
+  M.som.forEach(function (v, i) {
+    const top = segTop[i], hw = won[i] * s, ho = open[i] * s;
+    o.push('<rect x="' + sx + '" y="' + top + '" width="10" height="' + (v * s) + '" rx="2" fill="' + SEG[i].c + '"/>');
+    o.push('<text x="' + (sx - 10) + '" y="' + (top + 13) + '" font-size="11.5" font-weight="700" text-anchor="end" fill="#0a2116">' + SEG[i].n + '</text>');
+    o.push('<text x="' + (sx - 10) + '" y="' + (top + 27) + '" font-size="10.5" text-anchor="end" fill="#1d3427">could win ' + fmt(v) + '</text>');
+    // won: solid, converging to the sales node
+    const w = inset(top, top + hw), t2 = inset(oTop + oOff, oTop + oOff + hw);
+    o.push(rib(sx + 10, w[0], w[1], ox, t2[0], t2[1], SEG[i].c, 0.55, SEG[i].n + ' · won ' + fmt(won[i]) + ' a year (accounts)'));
+    // still open: hatched, ends beside the segment
+    const op = inset(top + hw, top + hw + ho);
+    late.push('<path d="M' + (sx + 10) + ',' + op[0] + ' H' + (sx + 118) + ' V' + op[1] + ' H' + (sx + 10) + ' Z" fill="url(#hatchG)"><title>' + SEG[i].n + ' · still open ' + fmt(open[i]) + ' a year</title></path>');
+    const ty = (op[0] + op[1]) / 2;
+    late.push('<rect x="' + (sx + 16) + '" y="' + (ty - 8) + '" width="96" height="15" rx="4" fill="#fbfbf6" fill-opacity=".92"/>');
+    late.push('<text x="' + (sx + 21) + '" y="' + (ty + 3.5) + '" font-size="10.5" fill="#4d574f">still open ' + fmt(open[i]) + '</text>');
+    oOff += hw;
+  });
+  o.push(late.join(''));
+  o.push('<rect x="' + ox + '" y="' + oTop + '" width="10" height="' + (sum(won) * s) + '" rx="2" fill="#2f4d39"/>');
+  o.push('<text x="' + ox + '" y="' + (oTop - 36) + '" font-size="13" font-weight="700" fill="#0a2116">Won by us</text><text x="' + ox + '" y="' + (oTop - 22) + '" font-size="11.5" fill="#426848">₹20 Cr a year</text><text x="' + ox + '" y="' + (oTop - 8) + '" font-size="10.5" fill="#426848">from the accounts</text>');
+  // share labels with leaders
+  let lOff = 0; const ly0 = oTop + 6;
+  M.som.forEach(function (v, i) {
+    const mid = oTop + lOff + won[i] * s / 2, ly = ly0 + i * 22;
+    const pct = Math.round(won[i] / v * 100);
+    const low = pct === Math.min.apply(null, M.som.map(function (vv, j) { return Math.round(won[j] / vv * 100); }));
+    o.push('<path d="M' + (ox + 12) + ',' + mid + ' L' + (ox + 22) + ',' + (ly - 4) + '" stroke="#9aa59c" fill="none"/>');
+    o.push('<rect x="' + (ox + 25) + '" y="' + (ly - 11) + '" width="9" height="9" rx="2" fill="' + SEG[i].c + '"/>');
+    o.push('<text x="' + (ox + 38) + '" y="' + (ly - 2) + '" font-size="11" fill="' + (low ? '#b42318' : '#1d3427') + '" font-weight="' + (low ? 700 : 400) + '">' + fmt(won[i]) + ' · ' + pct + '%' + (low ? ' · gap' : '') + '</text>');
+    lOff += won[i] * s;
+  });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Market narrowed to what the company could win, split by segment">' + o.join('') + '</svg>';
+}
+
+/* ---------- the company model (types and links) ---------- */
+function figModel() {
+  // four rows: people, the revenue chain, work and products, supply. Every edge is straight and crosses nothing.
+  const w = 92, h = 26;
+  const N = {
+    per: [10, 12, 'Person, team'], cus: [196, 12, 'Customer'], seg: [382, 12, 'Market segment'],
+    enq: [10, 96, 'Enquiry'], quo: [128, 96, 'Quote'], ord: [246, 96, 'Order'], inv: [364, 96, 'Invoice'], pay: [482, 96, 'Payment'],
+    cnv: [10, 180, 'Mail, WhatsApp, call'], tsk: [128, 180, 'Task'], prd: [246, 180, 'Product'],
+    prt: [246, 258, 'Part'], po: [376, 258, 'Purchase order'], sup: [506, 258, 'Supplier']
+  };
+  const o = ['<defs><marker id="arG" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1f6e4b"/></marker></defs>'];
+  const L = function (x1, y1, x2, y2, rev, lab, lx, ly, anchor) {
+    o.push('<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + (rev ? '#1f6e4b' : '#9aa59c') + '" stroke-width="' + (rev ? 2.4 : 1.3) + '"' + (rev ? ' marker-end="url(#arG)"' : '') + '/>');
+    if (lab) o.push('<text x="' + lx + '" y="' + ly + '" font-size="9" fill="#5b665d" text-anchor="' + (anchor || 'start') + '">' + lab + '</text>');
+  };
+  const R = function (k) { return N[k][0] + w; }, Lx = function (k) { return N[k][0]; }, CX = function (k) { return N[k][0] + w / 2; }, T = function (k) { return N[k][1]; }, B = function (k) { return N[k][1] + h; }, CY = function (k) { return N[k][1] + h / 2; };
+  L(R('per'), CY('per'), Lx('cus'), CY('cus'), 0, 'owns', (R('per') + Lx('cus')) / 2, CY('per') - 5, 'middle');
+  L(R('cus'), CY('cus'), Lx('seg'), CY('seg'), 0, 'belongs to', (R('cus') + Lx('seg')) / 2, CY('cus') - 5, 'middle');
+  L(CX('cus') - 20, B('cus'), CX('enq') + 20, T('enq'), 0, 'asks', (CX('cus') + CX('enq')) / 2 + 2, (B('cus') + T('enq')) / 2 - 4, 'start');
+  ['enq', 'quo', 'ord', 'inv'].forEach(function (k, i) { const nx = ['quo', 'ord', 'inv', 'pay'][i]; L(R(k), CY(k), Lx(nx) - 1, CY(nx), 1); });
+  L(CX('cnv'), T('cnv'), CX('enq'), B('enq'), 0, 'starts', CX('cnv') + 5, (T('cnv') + B('enq')) / 2 + 3);
+  L(CX('tsk') + 18, T('tsk'), CX('ord') - 18, B('ord'), 0, 'for', (CX('tsk') + CX('ord')) / 2 + 4, (T('tsk') + B('ord')) / 2 + 3);
+  L(CX('ord'), B('ord'), CX('prd'), T('prd'), 0, 'of', CX('ord') + 5, (B('ord') + T('prd')) / 2 + 3);
+  L(CX('prd'), B('prd'), CX('prt'), T('prt'), 0, 'made of', CX('prd') + 5, (B('prd') + T('prt')) / 2 + 3);
+  L(R('prt'), CY('prt'), Lx('po'), CY('po'), 0, 'bought on', (R('prt') + Lx('po')) / 2, T('prt') - 5, 'middle');
+  L(R('po'), CY('po'), Lx('sup'), CY('sup'), 0, 'from', (R('po') + Lx('sup')) / 2, T('po') - 5, 'middle');
+  Object.keys(N).forEach(function (k) {
+    const n = N[k], rev = ['enq', 'quo', 'ord', 'inv', 'pay'].indexOf(k) >= 0;
+    o.push('<rect x="' + n[0] + '" y="' + n[1] + '" width="' + w + '" height="' + h + '" rx="7" fill="' + (rev ? '#e2efe2' : '#ffffff') + '" stroke="' + (rev ? '#1f6e4b' : '#b8c8b8') + '"/>');
+    o.push('<text x="' + (n[0] + w / 2) + '" y="' + (n[1] + 16.5) + '" font-size="' + (n[2].length > 14 ? 9 : 10) + '" text-anchor="middle" fill="#0a2116" font-weight="600">' + n[2] + '</text>');
+  });
+  o.push('<text x="10" y="306" font-size="9.5" fill="#426848">Green: the revenue chain the Flow view draws. Grey: the links the Connections view follows.</text>');
+  return '<svg viewBox="0 0 606 314" width="100%" role="img" aria-label="Kinds of records in the company model and how they link">' + o.join('') + '</svg>';
+}
+
+/* ---------- Connections (agents-map style) ---------- */
+function figC(el) {
+  const cw = 112, ch = 74, X = [10, 160, 310, 460, 610], Y = [24, 150, 276];
+  const cards = [
+    { id: 'sup', x: X[0], y: Y[1], k: 'box',  kind: 'Supplier', n: 'Polyform Castings', d: '9 open purchase orders' },
+    { id: 'po',  x: X[1], y: Y[1], k: 'doc',  kind: 'Purchase order', n: 'PO-0815', d: '40 spindle housings', b: '<span class="badge red">' + svgI('alert', 9) + '12 days late</span>', sel: 1 },
+    { id: 'prt', x: X[2], y: Y[1], k: 'cog',  kind: 'Part', n: 'Spindle housing SH-40', d: 'In stock 0 · needed 9' },
+    { id: 'o1',  x: X[3], y: Y[0], k: 'cart', kind: 'Order · ₹9.5 L', n: 'SO-1187', d: 'Acme Pumps · 15 Dec', b: '<span class="badge amb">at risk</span>' },
+    { id: 'o2',  x: X[3], y: Y[1], k: 'cart', kind: 'Order · ₹7.8 L', n: 'SO-1191', d: 'Kiran Tools · 18 Dec', b: '<span class="badge amb">at risk</span>' },
+    { id: 'o3',  x: X[3], y: Y[2], k: 'cart', kind: 'Order · ₹4.7 L', n: 'SO-1203', d: 'Deccan Auto · 22 Dec', b: '<span class="badge amb">at risk</span>' },
+    { id: 'c1',  x: X[4], y: Y[0], k: 'users', kind: 'Customer', n: 'Acme Pumps', d: '<span class="who"><span class="av" style="background:#5b2aa8">R</span>Owner: Ravi</span>' },
+    { id: 'c2',  x: X[4], y: Y[1], k: 'users', kind: 'Customer', n: 'Kiran Tools', d: '<span class="who"><span class="av" style="background:#5b2aa8">R</span>Owner: Ravi</span>' },
+    { id: 'c3',  x: X[4], y: Y[2], k: 'users', kind: 'Customer', n: 'Deccan Auto Parts', d: '<span class="who"><span class="av" style="background:#1d4f99">M</span>Owner: Meera</span>' }
+  ];
+  const mid = function (c, side) { return [c.x + (side === 'r' ? cw : 0), c.y + ch / 2]; };
+  const by = {}; cards.forEach(function (c) { by[c.id] = c; });
+  const L = [['sup', 'po', 1.5, '#9aa59c', 0], ['po', 'prt', 22, '#b42318', 1], ['prt', 'o1', 9.5, '#b42318', 1], ['prt', 'o2', 7.8, '#b42318', 1], ['prt', 'o3', 4.7, '#b42318', 1], ['o1', 'c1', 9.5, '#9aa59c', 0], ['o2', 'c2', 7.8, '#9aa59c', 0], ['o3', 'c3', 4.7, '#9aa59c', 0]];
+  let svgL = '';
+  L.forEach(function (l) {
+    const a = mid(by[l[0]], 'r'), b = mid(by[l[1]], 'l'), xm = (a[0] + b[0]) / 2;
+    const wpx = Math.max(1.5, l[2] * 0.9);
+    svgL += '<path d="M' + a[0] + ',' + a[1] + ' C' + xm + ',' + a[1] + ' ' + xm + ',' + b[1] + ' ' + b[0] + ',' + b[1] + '" fill="none" stroke="' + l[3] + '" stroke-opacity="' + (l[4] ? 0.55 : 0.8) + '" stroke-width="' + wpx + '" stroke-linecap="butt"><title>₹' + l[2] + ' lakh at stake</title></path>';
+  });
+  const gx = (X[1] + cw + X[2]) / 2, gy = Y[1] + ch / 2;
+  svgL += '<text x="' + gx + '" y="' + (gy - 18) + '" font-size="10" fill="#b42318" font-weight="700" text-anchor="middle">₹22 L</text><text x="' + gx + '" y="' + (gy + 26) + '" font-size="9.5" fill="#b42318" text-anchor="middle">held up</text>';
+  let html = '<svg style="position:absolute; left:0; top:0" width="760" height="420" viewBox="0 0 760 420">' + svgL + '</svg>';
+  cards.forEach(function (c) {
+    html += '<div class="gc' + (c.sel ? ' gsel' : '') + '" style="left:' + c.x + 'px; top:' + c.y + 'px; width:' + cw + 'px; height:' + ch + 'px"><div class="k">' + svgI(c.k, 10) + c.kind + '</div><div class="n">' + c.n + '</div><div class="muted">' + c.d + '</div>' + (c.b ? '<div style="margin-top:2px">' + c.b + '</div>' : '') + '</div>';
+  });
+  html += '<div class="pill" style="left:' + X[3] + 'px; top:' + (Y[2] + ch + 16) + 'px">+2 orders in January · ₹6.1 L</div>';
+  const pin = function (n, x, y) { return '<div class="pin" style="position:absolute; left:' + x + 'px; top:' + y + 'px">' + n + '</div>'; };
+  html += pin(1, X[1] - 8, Y[1] - 9) + pin(2, X[2] - 8, Y[1] - 9) + pin(3, X[2] + cw + 16, Y[0] + 30) + pin(4, X[3] + 182, Y[2] + ch + 18);
+  el.innerHTML = '<div style="position:absolute; left:6px; top:6px; width:760px; height:420px">' + html + '</div><div class="ctl"><span>' + svgI('fit', 10) + 'Fit</span><span>−</span><span>+</span><span>' + svgI('info', 10) + 'Legend</span></div>';
+}
+
+/* ---------- legends ---------- */
+function legend(id, extra) {
+  const el = document.getElementById(id); if (!el) return;
+  el.innerHTML = SEG.map(function (sg) { return '<span><span class="sw" style="background:' + sg.c + '"></span>' + sg.s + '</span>'; }).join('') + (extra || '');
+}
+
+I.chev = '<path d="m9 6 6 6-6 6"/>';
+
+/* ---------- Figure B2: enquiry to cash, leaks keep their segment colour ---------- */
+function figB2(opts) {
+  opts = opts || {};
+  const W = opts.w || 930, H = opts.h || 440, s = opts.s || 5.2, y0 = opts.y0 || 66, nw = 10, dx = opts.dx || 135;
+  const fs = opts.fs || 11.5, mini = !!opts.mini;
+  const order = ['enq', 'quo', 'ord', 'inv', 'cash', 'kept'];
+  const X = {}; order.forEach(function (k, i) { X[k] = (opts.x0 || 150) + i * dx; });
+  const T = { enq: sum(D.enq), quo: sum(quo), ord: sum(won), inv: sum(inv), cash: sum(cash), kept: kept };
+  const o = [DEFS, '<defs><filter id="fbGlow" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="6"/></filter></defs>'];
+  [['enq', 'quo', quo], ['quo', 'ord', won], ['ord', 'inv', inv], ['inv', 'cash', cash]].forEach(function (p) {
+    let off = 0;
+    p[2].forEach(function (v, i) {
+      const h = v * s, ab = inset(y0 + off, y0 + off + h);
+      o.push(rib(X[p[0]] + nw, ab[0], ab[1], X[p[1]], ab[0], ab[1], SEG[i].c, 0.56, SEG[i].n + ' · ' + fmt(v) + ' a year'));
+      off += h;
+    });
+  });
+  o.push(rib(X.cash + nw, y0, y0 + kept * s, X.kept, y0, y0 + kept * s, '#1f6e4b', 0.75, 'Kept · ' + fmt(kept) + ' a year'));
+  const LK = [
+    { at: 'enq', items: [{ seg: D.notAns, c: '#8a5a12', l: 'Not answered', est: 1 }] },
+    { at: 'quo', items: [{ seg: D.lost, c: '#b42318', l: 'Lost' }, { seg: D.disc, c: '#8a5a12', l: 'Discounts' }] },
+    { at: 'inv', items: [{ seg: D.notCol, c: '#b42318', l: 'Not collected' }] },
+    { at: 'cash', items: [{ v: D.costs, c: '#4d574f', l: 'Costs paid', n: 1 }] }
+  ];
+  const cont = { enq: T.quo, quo: T.ord, inv: T.cash, cash: kept };
+  LK.forEach(function (g) {
+    let y = y0 + cont[g.at] * s;
+    const tx = X[g.at] + (g.at === 'cash' ? 44 : 34);
+    let ty = y0 + T[g.at] * s + 22;
+    g.items.forEach(function (it) {
+      const v = it.n ? it.v : sum(it.seg), h = v * s;
+      if (it.n) {
+        o.push(rib(X[g.at] + nw, y, y + h, tx, ty, ty + h, '#c9cfc8', 1, it.l + ' · ' + fmt(v) + ' a year', ' stroke="#4d574f" stroke-opacity=".35" stroke-width="0.6"'));
+      } else {
+        let a = y, b = ty;
+        it.seg.forEach(function (sv, i) {
+          if (!sv) return;
+          const hh = sv * s;
+          o.push(rib(X[g.at] + nw, a, a + hh, tx, b, b + hh, SEG[i].c, 0.5, it.l + ' · ' + SEG[i].n + ' · ' + (it.est ? 'about ' : '') + fmt(sv) + ' a year'));
+          o.push(rib(X[g.at] + nw, a, a + hh, tx, b, b + hh, 'url(#hatchE)', 1, ''));
+          a += hh; b += hh;
+        });
+        o.push(rib(X[g.at] + nw, y, y + h, tx, ty, ty + h, 'none', 1, '', ' stroke="' + it.c + '" stroke-opacity=".6" stroke-width="0.9"' + (it.est ? ' stroke-dasharray="3 2"' : '')));
+      }
+      o.push('<rect x="' + tx + '" y="' + ty + '" width="5" height="' + Math.max(h, 1.5) + '" fill="' + it.c + '" opacity=".9"/>');
+      if (!mini) {
+        const ly = ty + Math.max(h / 2, 0) - 2;
+        const icon = it.n ? '' : tri(tx + 15, ly + 1, it.c);
+        const lx = tx + (it.n ? 11 : 24);
+        o.push(icon + '<text x="' + lx + '" y="' + ly + '" font-size="' + fs + '" fill="' + it.c + '" font-weight="700">' + it.l + '</text>');
+        o.push('<text x="' + lx + '" y="' + (ly + fs + 2) + '" font-size="' + (fs - 0.5) + '" fill="' + it.c + '">' + (it.est ? 'about ' : '') + fmt(v) + ' a year' + (it.n ? ' · normal' : '') + '</text>');
+      }
+      if (opts.cover && it.l === 'Lost') {
+        o.push('<text x="' + (tx + 12) + '" y="' + (ty + h / 2) + '" font-size="21" font-weight="700" fill="#b42318">₹19.4 Cr</text><text x="' + (tx + 12) + '" y="' + (ty + h / 2 + 19) + '" font-size="15" fill="#b42318">of quotes lost</text>');
+      }
+      y += h; ty += h + (h < 6 ? 26 : 12);
+    });
+  });
+  if (opts.cover) {
+    o.push('<text x="' + X.enq + '" y="' + (y0 - 22) + '" font-size="21" font-weight="700" fill="#0a2116">₹46 Cr</text><text x="' + X.enq + '" y="' + (y0 - 6) + '" font-size="15" fill="#426848">of enquiries a year</text>');
+    o.push('<text x="' + (X.kept + 10) + '" y="' + (y0 - 22) + '" font-size="21" font-weight="700" fill="#1f6e4b" text-anchor="end">₹2 Cr</text><text x="' + (X.kept + 10) + '" y="' + (y0 - 6) + '" font-size="15" fill="#426848" text-anchor="end">kept</text>');
+  }
+  order.forEach(function (k) {
+    if (k === 'kept' && !mini) o.push('<circle cx="' + (X[k] + nw / 2) + '" cy="' + (y0 + T[k] * s / 2) + '" r="16" fill="#19b036" opacity=".35" filter="url(#fbGlow)"/>');
+    o.push('<rect x="' + X[k] + '" y="' + y0 + '" width="' + nw + '" height="' + (T[k] * s) + '" rx="3" fill="' + (k === 'kept' ? '#19b036' : '#24402f') + '"/>');
+  });
+  if (!mini) {
+    const LBL = {
+      enq: ['Enquiries', fmt(T.enq) + ' a year', 'now ₹38 L · 3 days'],
+      quo: ['Quotes', fmt(T.quo) + ' a year', 'now ₹4.4 Cr · 40 days'],
+      ord: ['Orders won', fmt(T.ord) + ' a year', 'now ₹2.2 Cr · 40 days'],
+      inv: ['Invoiced', fmt(T.inv) + ' a year', 'now ₹3.3 Cr · 60 days'],
+      cash: ['Cash in', fmt(T.cash) + ' a year', 'now ₹1.1 Cr · 23 days'],
+      kept: ['Kept', fmt(T.kept) + ' a year', '10% of revenue']
+    };
+    order.forEach(function (k) {
+      const L = LBL[k], x = X[k];
+      o.push('<text x="' + x + '" y="' + (y0 - 36) + '" font-size="' + (fs + 1.5) + '" font-weight="700" fill="' + (k === 'kept' ? '#1f6e4b' : '#0a2116') + '">' + L[0] + '</text>');
+      o.push('<text x="' + x + '" y="' + (y0 - 22) + '" font-size="' + fs + '" fill="#0a2116">' + L[1] + '</text>');
+      o.push('<text x="' + x + '" y="' + (y0 - 8) + '" font-size="' + (fs - 1.2) + '" fill="#426848">' + L[2] + '</text>');
+    });
+    let off = 0;
+    D.enq.forEach(function (v, i) {
+      const h = v * s, ym = y0 + off + h / 2;
+      o.push('<rect x="' + (X.enq - 19) + '" y="' + (ym - 5) + '" width="9" height="9" rx="2" fill="' + SEG[i].c + '"/>');
+      o.push('<text x="' + (X.enq - 25) + '" y="' + (ym + 4) + '" font-size="' + (fs - 0.5) + '" text-anchor="end" fill="#1d3427">' + SEG[i].s + ' · ' + fmt(v) + '</text>');
+      off += h;
+    });
+  }
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Value flow from enquiries to cash, in rupees a year">' + o.join('') + '</svg>';
+}
+
+
+/* ---------- the cover art: the market, the beam, and four currents ---------- */
+function coverArt() {
+  const W = 545, H = 384, CD = ['#4a8ff2', '#14a99f', '#a079f5', '#ec5aa3'];
+  const o = ['<defs>' +
+    '<radialGradient id="cvT" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#8fe0a2" stop-opacity=".18"/><stop offset="1" stop-color="#8fe0a2" stop-opacity=".05"/></radialGradient>' +
+    '<radialGradient id="cvS" cx="62%" cy="50%" r="55%"><stop offset="0" stop-color="#8fe0a2" stop-opacity=".26"/><stop offset="1" stop-color="#8fe0a2" stop-opacity=".07"/></radialGradient>' +
+    '<radialGradient id="cvO" cx="42%" cy="38%" r="62%"><stop offset="0" stop-color="#f4fff5"/><stop offset=".5" stop-color="#9be8ac"/><stop offset="1" stop-color="#19b036"/></radialGradient>' +
+    '<filter id="cvGlow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>' +
+    '<filter id="cvSoft" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="10"/></filter>' +
+    CD.map(function (c, i) {
+      return '<linearGradient id="cvF' + i + '" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#eafcec" stop-opacity=".85"/><stop offset=".55" stop-color="' + c + '" stop-opacity=".55"/><stop offset="1" stop-color="' + c + '" stop-opacity=".75"/></linearGradient>' +
+        '<linearGradient id="cvG' + i + '" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="' + c + '" stop-opacity=".40"/><stop offset=".7" stop-color="' + c + '" stop-opacity=".12"/><stop offset="1" stop-color="' + c + '" stop-opacity="0"/></linearGradient>';
+    }).join('') + '</defs>'];
+  // the market: three circles, to scale by area
+  const cy = 192, R = 110, xr = 232, cxT = xr - R;
+  const rS = R * Math.sqrt(M.sam / M.tam), rO = R * Math.sqrt(sum(M.som) / M.tam);
+  [R + 22, R + 11].forEach(function (r, i) { o.push('<circle cx="' + cxT + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="#c9f5d2" stroke-opacity="' + (i ? 0.12 : 0.07) + '" stroke-dasharray="1.5 5"/>'); });
+  o.push('<circle cx="' + cxT + '" cy="' + cy + '" r="' + R + '" fill="url(#cvT)" stroke="#c9f5d2" stroke-opacity=".5" stroke-dasharray="4 4"><title>All of India: about ' + fmt(M.tam) + ' a year (estimate)</title></circle>');
+  o.push('<circle cx="' + (xr - rS) + '" cy="' + cy + '" r="' + rS + '" fill="url(#cvS)" stroke="#c9f5d2" stroke-opacity=".55" stroke-dasharray="4 3"><title>The part Sutra serves: about ' + fmt(M.sam) + ' a year (estimate)</title></circle>');
+  // the beam: four streams fan out from the core to the four kinds of customer
+  const s = 3.2, nx = 318, gap = 12, tot = sum(M.som) * s + gap * 3;
+  const srcH = rO * 1.7, srcTop = cy - srcH / 2;
+  let top = cy - tot / 2, soff = 0;
+  const seg = [], beams = [];
+  M.som.forEach(function (v, i) {
+    const h = v * s, sh = v / sum(M.som) * srcH;
+    seg.push({ top: top, h: h });
+    beams.push(rib(xr - rO, srcTop + soff, srcTop + soff + sh, nx, top, top + h, 'url(#cvF' + i + ')', 1, SEG[i].n + ' · could win ' + fmt(v) + ' a year (estimate)'));
+    soff += sh; top += h + gap;
+  });
+  o.push('<g filter="url(#cvGlow)" opacity=".95">' + beams.join('') + '</g>');
+  // the core: what Sutra could win, glowing
+  o.push('<circle cx="' + (xr - rO) + '" cy="' + cy + '" r="' + (rO + 10) + '" fill="#8fe0a2" opacity=".45" filter="url(#cvSoft)"/>');
+  o.push('<circle cx="' + (xr - rO) + '" cy="' + cy + '" r="' + rO + '" fill="url(#cvO)"><title>What Sutra could win: about ' + fmt(sum(M.som)) + ' a year (estimate)</title></circle>');
+  // each kind of customer: a fading channel (still open) and a bright current (won)
+  const bx = nx + 6, wEnd = 452, gEnd = 532, cur = [];
+  M.som.forEach(function (v, i) {
+    const g = seg[i], hw = won[i] * s, pct = Math.round(won[i] / v * 100), gapSeg = i === 2;
+    o.push('<rect x="' + nx + '" y="' + g.top + '" width="6" height="' + g.h + '" rx="2" fill="' + CD[i] + '"/>');
+    o.push('<rect x="' + bx + '" y="' + (g.top + hw) + '" width="' + (gEnd - bx) + '" height="' + (g.h - hw) + '" fill="url(#cvG' + i + ')"><title>' + SEG[i].n + ' · still open ' + fmt(open[i]) + ' a year</title></rect>');
+    cur.push('<rect x="' + bx + '" y="' + g.top + '" width="' + (wEnd - bx) + '" height="' + Math.max(hw, 1.5) + '" rx="' + Math.min(hw / 2, 5) + '" fill="' + CD[i] + '"><title>' + SEG[i].n + ' · won ' + fmt(won[i]) + ' a year (accounts)</title></rect>');
+    cur.push('<circle cx="' + (wEnd - 2) + '" cy="' + (g.top + hw / 2) + '" r="3.2" fill="#f4fff5"/>');
+    [0.22, 0.48, 0.74].forEach(function (t) { cur.push('<circle cx="' + (bx + (wEnd - bx) * t) + '" cy="' + (g.top + hw / 2) + '" r="' + Math.min(1.6, hw / 3 + 0.6) + '" fill="#ffffff" opacity=".6"/>'); });
+    o.push('<text x="' + (wEnd + 10) + '" y="' + (g.top + hw / 2 + 4) + '" font-size="11" font-weight="700" fill="' + (gapSeg ? '#ffb4a8' : '#ffffff') + '">' + fmt(won[i]) + ' · ' + pct + '%</text>');
+    const ly = g.top + hw + Math.max((g.h - hw) / 2 + 3.5, 9);
+    o.push('<text x="' + (bx + 8) + '" y="' + ly + '" font-size="10.3" fill="#eaf6ec"><tspan font-weight="700">' + SEG[i].s + '</tspan> · could win ' + fmt(v) + (gapSeg ? ' · the biggest gap' : '') + '</text>');
+  });
+  o.push('<g filter="url(#cvGlow)">' + cur.join('') + '</g>');
+  // labels
+  o.push('<text x="4" y="46" font-size="13" font-weight="700" fill="#eef8ef">All of India</text><text x="4" y="62" font-size="11" fill="#a9cdb1">about ₹1,200 Cr a year</text>');
+  o.push('<text x="' + W + '" y="46" font-size="15" font-weight="700" fill="#ffffff" text-anchor="end">' + fmt(sum(won)) + ' won a year</text><text x="' + W + '" y="62" font-size="11" fill="#a9cdb1" text-anchor="end">of about ' + fmt(sum(M.som)) + ' it could win</text>');
+  o.push('<circle cx="10" cy="' + (cy + R + 32) + '" r="5" fill="#8fe0a2" fill-opacity=".35" stroke="#c9f5d2" stroke-opacity=".6"/><text x="22" y="' + (cy + R + 36) + '" font-size="11" fill="#dcefdf">about ₹400 Cr: the part it serves</text>');
+  o.push('<circle cx="10" cy="' + (cy + R + 50) + '" r="5" fill="url(#cvO)"/><text x="22" y="' + (cy + R + 54) + '" font-size="11" fill="#dcefdf">about ₹60 Cr: what it could win</text>');
+  o.push('<text x="' + W + '" y="' + (cy + R + 54) + '" font-size="9.5" fill="#9fc0a6" text-anchor="end">Sutra Machines, an invented company</text>');
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Sutra Machines: its market, what it could win in each kind of customer, and what it won">' + o.join('') + '</svg>';
+}
+
+
+/* ---------- the company model, drawn with area bands and icons ---------- */
+function figModel2() {
+  const W = 680, H = 316;
+  const Z = [
+    { y: 6,   h: 46, l: 'PEOPLE AND CUSTOMERS', t: '#f1ebfb', c: '#5b2aa8' },
+    { y: 74,  h: 50, l: 'THE REVENUE CHAIN',    t: '#e2efe2', c: '#1f6e4b' },
+    { y: 148, h: 48, l: 'WORK AND PRODUCTS',    t: '#e7eef8', c: '#1d4f99' },
+    { y: 220, h: 48, l: 'SUPPLY',               t: '#f4eee2', c: '#7a5413' }
+  ];
+  const N = {
+    per: [96, 0, 112, 'Person or team', 'user'], cus: [262, 0, 104, 'Customer', 'users'], seg: [428, 0, 124, 'Market segment', 'globe'],
+    enq: [96, 1, 96, 'Enquiry', 'mail'], quo: [214, 1, 96, 'Quote', 'doc'], ord: [332, 1, 96, 'Order', 'cart'], inv: [450, 1, 96, 'Invoice', 'doc'], pay: [568, 1, 100, 'Payment', 'coin'],
+    cnv: [96, 2, 112, 'Conversation', 'msg'], tsk: [214, 2, 96, 'Task', 'check'], prd: [332, 2, 96, 'Product', 'box'],
+    prt: [332, 3, 96, 'Part', 'cog'], po: [450, 3, 124, 'Purchase order', 'doc'], sup: [584, 3, 88, 'Supplier', 'globe']
+  };
+  const nh = 30;
+  const cy = function (k) { const z = Z[N[k][1]]; return z.y + z.h / 2; };
+  const L = function (k) { return N[k][0]; }, Rr = function (k) { return N[k][0] + N[k][2]; }, CX = function (k) { return N[k][0] + N[k][2] / 2; };
+  const T = function (k) { return cy(k) - nh / 2; }, B = function (k) { return cy(k) + nh / 2; };
+  const o = ['<defs><marker id="mArG" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1f6e4b"/></marker>' +
+    '<marker id="mArS" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#9aa59c"/></marker>' +
+    '<linearGradient id="mRev" x1="0" x2="1"><stop offset="0" stop-color="#19b036"/><stop offset="1" stop-color="#1f6e4b"/></linearGradient>' +
+    '<filter id="mSh" x="-10%" y="-20%" width="120%" height="160%"><feDropShadow dx="0" dy="1" stdDeviation="1.2" flood-color="#0a2116" flood-opacity=".12"/></filter></defs>'];
+  Z.forEach(function (z) {
+    o.push('<rect x="4" y="' + z.y + '" width="' + (W - 8) + '" height="' + z.h + '" rx="12" fill="' + z.t + '"/>');
+    o.push('<text x="16" y="' + (z.y + z.h / 2 + 3) + '" font-size="8" font-weight="700" letter-spacing=".9" fill="' + z.c + '">' + z.l.split(' ').slice(0, 2).join(' ') + '</text>');
+    if (z.l.split(' ').length > 2) o.push('<text x="16" y="' + (z.y + z.h / 2 + 13) + '" font-size="8" font-weight="700" letter-spacing=".9" fill="' + z.c + '">' + z.l.split(' ').slice(2).join(' ') + '</text>');
+  });
+  const lab = function (x, y, t, a) { o.push('<text x="' + x + '" y="' + y + '" font-size="9" fill="#5b665d" text-anchor="' + (a || 'middle') + '" font-style="italic">' + t + '</text>'); };
+  const thin = function (d) { o.push('<path d="' + d + '" fill="none" stroke="#9aa59c" stroke-width="1.4" marker-end="url(#mArS)"/>'); };
+  thin('M' + Rr('per') + ',' + cy('per') + ' H' + (L('cus') - 2)); lab((Rr('per') + L('cus')) / 2, cy('per') - 5, 'owns');
+  thin('M' + Rr('cus') + ',' + cy('cus') + ' H' + (L('seg') - 2)); lab((Rr('cus') + L('seg')) / 2, cy('cus') - 5, 'belongs to');
+  thin('M' + (CX('cus') - 26) + ',' + B('cus') + ' C' + (CX('cus') - 26) + ',' + (B('cus') + 22) + ' ' + CX('enq') + ',' + (T('enq') - 22) + ' ' + CX('enq') + ',' + (T('enq') - 2)); lab(CX('cus') - 92, B('cus') + 13, 'asks');
+  ['enq', 'quo', 'ord', 'inv'].forEach(function (k, i) {
+    const nx = ['quo', 'ord', 'inv', 'pay'][i];
+    o.push('<path d="M' + Rr(k) + ',' + cy(k) + ' H' + (L(nx) - 2) + '" stroke="url(#mRev)" stroke-width="3.2" marker-end="url(#mArG)"/>');
+  });
+  thin('M' + CX('cnv') + ',' + T('cnv') + ' V' + (B('enq') + 2)); lab(CX('cnv') + 6, (T('cnv') + B('enq')) / 2 + 3, 'starts', 'start');
+  thin('M' + CX('tsk') + ',' + T('tsk') + ' C' + CX('tsk') + ',' + (T('tsk') - 14) + ' ' + (CX('ord') - 24) + ',' + (B('ord') + 14) + ' ' + (CX('ord') - 24) + ',' + (B('ord') + 2)); lab(CX('tsk') + 22, (T('tsk') + B('ord')) / 2 + 3, 'for', 'start');
+  thin('M' + (CX('ord') + 10) + ',' + B('ord') + ' V' + (T('prd') - 2)); lab(CX('ord') + 16, (B('ord') + T('prd')) / 2 + 3, 'of', 'start');
+  thin('M' + CX('prd') + ',' + B('prd') + ' V' + (T('prt') - 2)); lab(CX('prd') + 6, (B('prd') + T('prt')) / 2 + 3, 'made of', 'start');
+  thin('M' + Rr('prt') + ',' + cy('prt') + ' H' + (L('po') - 2)); lab((Rr('prt') + L('po')) / 2, T('prt') - 3, 'bought on');
+  thin('M' + Rr('po') + ',' + cy('po') + ' H' + (L('sup') - 2)); lab((Rr('po') + L('sup')) / 2, T('po') - 3, 'from');
+  Object.keys(N).forEach(function (k) {
+    const n = N[k], z = Z[n[1]], x = n[0], w = n[2], y = T(k), rev = n[1] === 1;
+    o.push('<g filter="url(#mSh)"><rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + nh + '" rx="15" fill="#ffffff" stroke="' + (rev ? '#1f6e4b' : z.c) + '" stroke-opacity="' + (rev ? 0.9 : 0.35) + '" stroke-width="' + (rev ? 1.4 : 1) + '"/></g>');
+    o.push('<circle cx="' + (x + 15) + '" cy="' + cy(k) + '" r="10.5" fill="' + z.t + '"/>');
+    o.push('<g transform="translate(' + (x + 9) + ',' + (cy(k) - 6) + ') scale(.5)" fill="none" stroke="' + z.c + '" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">' + I[n[4]] + '</g>');
+    o.push('<text x="' + (x + 30) + '" y="' + (cy(k) + 4) + '" font-size="11" font-weight="600" fill="#0a2116">' + n[3] + '</text>');
+  });
+  o.push('<text x="8" y="' + (H - 18) + '" font-size="9.5" fill="#426848"><tspan font-weight="700" fill="#1f6e4b">Green arrows:</tspan> the revenue chain that the Flow view draws. <tspan font-weight="700">Grey links:</tspan> what the Connections view follows.</text>');
+  o.push('<text x="8" y="' + (H - 4) + '" font-size="9.5" fill="#426848">A person certifies each kind of record and each link before Aroh relies on it.</text>');
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Kinds of records in the company model, by area, and how they link">' + o.join('') + '</svg>';
+}
+
+/* ---------- a stacked bar of one leak, by segment ---------- */
+function segBar(id, seg, max) {
+  const el = document.getElementById(id); if (!el) return;
+  el.innerHTML = seg.map(function (v, i) { return '<i style="width:' + (v / max * 100) + '%; background:' + SEG[i].c + '; opacity:.75" title="' + SEG[i].s + ' ' + fmt(v) + '"></i>'; }).join('');
+}
+
+/* ---------- render ---------- */
+document.getElementById('covArt').innerHTML = coverArt();
+document.getElementById('figModel').innerHTML = figModel2();
+document.getElementById('figA').innerHTML = figA();
+document.getElementById('figB2').innerHTML = figB2({ s: 6, y0: 74, h: 492, w: 975, x0: 172, dx: 140, fs: 13 });
+figC(document.getElementById('figC'));
+segBar('barLost', D.lost, sum(D.lost));
+segBar('barNa', D.notAns, sum(D.lost));
+legend('legA');
+document.getElementById('legA').innerHTML += '<span><span class="sw" style="background:repeating-linear-gradient(45deg,#eef0ea 0 2px,#a9b3ab 2px 4px)"></span>Still open</span>';
+legend('legB', '<span><span class="sw" style="background:#c9cfc8"></span>Costs</span><span><span class="sw" style="background:repeating-linear-gradient(45deg,#9fb8d8 0 2px,#ffffff 2px 4px); border:1px solid #b42318"></span>Leak</span>');
+document.querySelectorAll('i[data-i]').forEach(function (el) { el.outerHTML = svgI(el.dataset.i, el.dataset.s || 11); });
+</script>
+</body>
+</html>
