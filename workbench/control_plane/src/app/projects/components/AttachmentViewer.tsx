@@ -110,8 +110,9 @@ export function ImageStage({
         nav(to);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Capture phase: the dialog may stop a key before it reaches the window.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, []);
   const start = useRef<{ x: number; y: number } | null>(null);
   return (
