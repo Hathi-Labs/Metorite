@@ -282,7 +282,7 @@ export default function FormsSection({
         open={asking?.kind === "publish"}
         title="Go live?"
         subject={asking?.row.name}
-        body={asking?.kind === "publish" ? publishWords(asking.form) : ""}
+        body={asking?.kind === "publish" ? publishWords(asking.form, landing) : ""}
         confirmLabel="Go live"
         confirmVariant="primary"
         icon="Radio"

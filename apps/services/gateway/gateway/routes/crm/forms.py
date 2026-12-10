@@ -122,11 +122,12 @@ and read. The submissions stay (the key from a submission to its form keeps
 them). A live or paused form gives 409 ``form_live`` (Forms UX, Decision 3).
 A closed form needs a CRM admin. A member deletes a draft.
 
-**The landing page** (WF-4 LP-1, task 5900, migration 687). ``landing`` is a key
-of ``FormIn`` (``form_landing.Landing``), and null is a plain form.
-:func:`check_landing` refuses a new page with 409 ``landing_off`` while the org
-is off ``CRM_FORM_LANDING_ORGS``. A publish of a landing page whose label asks
-for a password or a card number is 422 ``asks_for_secret``.
+**The landing page** (WF-4 LP-1, task 5900, migration 690). ``landing`` is a key
+of ``FormIn`` (``form_landing.Landing``), and null is a plain form. While the
+org is off ``CRM_FORM_LANDING_ORGS``, a form reads as a plain form: no answer
+holds the key, and no check reads the page. :func:`landing_value` keeps the
+stored page then, and a new page is 409 ``landing_off``. A publish of a landing
+page whose label asks for a password or a card number is 422 ``asks_for_secret``.
 
 **The look** (WF-1a and UX-6, tasks 5891 and 5016, migration 679). ``design`` is
 a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
@@ -477,7 +478,6 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
         "confirmation_mail": form_mail.input_of(mail),
         "confirmation_mail_approval": form_mail.approval_out(mail),
         "design": form_design.design_of(getattr(row, "design", None)),
-        "landing": form_landing.landing_of(getattr(row, "landing", None)),
         "routing": form_routing.out(getattr(row, "routing", None)),
         "status": row.status,
         "version": int(row.version),
@@ -489,6 +489,10 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
         # UX-5: the websites that loaded the form. A claim of the browser.
         "seen_on": form_seen.shown(getattr(row, "seen_on", None), row.allowed_origins),
     }
+    if flags.form_landing_allowed(current_tenant()):
+        # With the flag off, the form reads as a plain form. The key is absent
+        # and not null, so an editor sends none, and the stored page stays.
+        out["landing"] = form_landing.landing_of(getattr(row, "landing", None))
     if org_name is not None:
         out["consent_wording"] = form_consent.wording_out(org_name, row.privacy_contact)
     return out
@@ -521,7 +525,10 @@ def history_values(row: Any) -> dict[str, Any]:
     The mail block keeps its member keys and the approver, and never the
     approval hash."""
     out = form_out(row)
-    values = {key: out[key] for key in HISTORY_KEYS if key not in ("fields", "confirmation_mail")}
+    values = {key: out[key] for key in HISTORY_KEYS
+              if key not in ("fields", "confirmation_mail", "landing")}
+    # A record of what the row holds, so it names a page with the flag off too.
+    values["landing"] = form_landing.landing_of(getattr(row, "landing", None))
     values["fields"] = [{key: f.get(key) for key in HISTORY_FIELD_KEYS} for f in out["fields"]]
     mail = form_mail.stored_block(getattr(row, "confirmation_mail", None))
     values["confirmation_mail"] = None if mail is None else {
@@ -557,7 +564,7 @@ def _form_in_of(row: Any) -> dict[str, Any]:
     """The :class:`FormIn` keys of a stored form, for a PATCH merge and the
     checks of a publish."""
     out = form_out(row)
-    return {key: out[key] for key in FORM_KEYS}
+    return {key: out[key] for key in FORM_KEYS if key in out}
 
 
 # ── The checks of a save ────────────────────────────────────────────────────
@@ -813,20 +820,24 @@ async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         "campaign_id": body.campaign_id,
         "closes_at": body.closes_at,
         "design": json.dumps(form_design.stored_design(body.design)),
-        "landing": form_landing.stored_json(body.landing),
         "routing": json.dumps(routing) if routing is not None else None,
     }
 
 
-def check_landing(body: FormIn, row: Any = None) -> None:
-    """409 ``landing_off`` for a new landing page, or a change of one, of an
-    org off ``CRM_FORM_LANDING_ORGS``. A save that keeps the page or that
-    removes it passes. *row* is the stored form of a PATCH."""
+def landing_value(body: FormIn, row: Any = None, *, sent: bool = True) -> str | None:
+    """The ``landing`` that a save stores, as JSON text, or None. *row* is the
+    stored form of a PATCH, and *sent* is True when the body names the key.
+
+    While the org is off ``CRM_FORM_LANDING_ORGS``, a form reads as plain. So a
+    save that does not name the key keeps the stored page. Null removes it, the
+    same page stays, and any other page is 409 ``landing_off``."""
+    if flags.form_landing_allowed(current_tenant()):
+        return form_landing.stored_json(body.landing)
+    kept = _json(getattr(row, "landing", None))
     given = form_landing.stored(body.landing)
-    if given is None or given == form_landing.landing_of(getattr(row, "landing", None)):
-        return
-    if not flags.form_landing_allowed(current_tenant()):
+    if given is not None and given != form_landing.landing_of(kept):
         raise _refused("landing_off", "Landing pages are off for your company.", status=409)
+    return None if kept is None or (sent and given is None) else json.dumps(kept)
 
 
 def _privacy_contact_required() -> HTTPException:
@@ -853,10 +864,12 @@ async def check_publish(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         raise _refused("target_not_ready",
                        f"A {target.label} form cannot go live yet.", target=body.target)
     values = await check_form(db, body, member)
-    if body.landing is not None and (secret := form_landing.secret_label(json.loads(values["fields"]))):
+    if (body.landing is not None and flags.form_landing_allowed(current_tenant())
+            and (secret := form_landing.secret_label(json.loads(values["fields"])))):
         raise _refused("asks_for_secret",
-                       f"'{secret[:60]}' asks for a password or a card number. "
-                       "Take it off a landing page.")
+                       f"The question '{secret[:60]}' asks for a password, a PIN or a card number. "
+                       "A landing page must not. Change its words or remove it, or make the form "
+                       "a plain form.")
     if body.target == "deal":
         await check_deal_place(db, body)
     await check_routing(db, body, publish=True)
@@ -1174,8 +1187,8 @@ async def create_form(request: Request, user: UserContext = Depends(get_current_
         raise _bad_body(exc) from None
     async with _tenant_session() as db:
         await _refuse_mirror(db)
-        check_landing(body)
         values = await check_form(db, body, member)
+        values["landing"] = landing_value(body)
         values["confirmation_mail"] = await check_mail(db, user, body.confirmation_mail, None)
         row = (await db.execute(text(_INSERT_SQL), {**values, "created_by": member})).first()
         await _log_form(db, user, via, str(row.id), action=change_log.CREATE,
@@ -1257,11 +1270,11 @@ async def patch_form(form_id: str, request: Request,
         moved = moved_keys(body, _form_in_of(row))
         if moved:
             await _check_move(db, row, user)
-        check_landing(body, row)
         if row.status in ("live", "paused"):
             values = await check_publish(db, body, member)
         else:
             values = await check_form(db, body, member)
+        values["landing"] = landing_value(body, row, sent="landing" in sent)
         values["confirmation_mail"] = await check_mail(
             db, user, body.confirmation_mail, form_mail.stored_block(row.confirmation_mail))
         updated = (await db.execute(text(_UPDATE_SQL), {**values, "id": fid})).first()

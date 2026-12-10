@@ -817,7 +817,7 @@ export default function FormEditor({
       <ConfirmDialog
         open={asked !== null}
         title="Go live?"
-        body={asked ? publishWords(asked) : ""}
+        body={asked ? publishWords(asked, landingOn) : ""}
         confirmLabel="Go live"
         confirmVariant="primary"
         icon="Radio"

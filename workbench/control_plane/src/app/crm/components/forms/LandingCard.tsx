@@ -272,6 +272,7 @@ export default function LandingCard({
         {offer.length > 0 ? (
           <div className="space-y-1.5" role="group" aria-label="Add a part">
             <span className={label}>Add a part</span>
+            {parts.length === 1 ? <p className="text-xs text-muted-foreground" data-landing-first="">Your page has only the form. Add a part to put your words around it.</p> : null}
             <div className="flex flex-wrap gap-2">
               {offer.map((k) => (
                 <Button key={k} variant="secondary" size="sm" icon="Plus" title={KIND_NOTES[k]} onClick={() => add(k)}>

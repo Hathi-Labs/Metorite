@@ -1584,20 +1584,22 @@ async def test_a_landing_page_saves_as_a_draft_with_no_card(monkeypatch, page_ca
 
 
 async def test_a_landing_page_needs_its_flag(monkeypatch) -> None:
-    """The words come before a card and before a write. A change that removes
-    the page goes on. Mutation: drop the read of the mode -> a write -> red."""
+    """The words come before a card and before a write. Off, the route gives no
+    page, so a form reads as a plain form: the read, the publish card and a
+    change name no page. Mutation: drop the read of the mode -> a write -> red."""
     cards = approve(monkeypatch)
-    calls = _landing_gateway(monkeypatch, _with_form(landing=_PAGE),
-                             mode={"mode": "native", "forms": True})
+    calls = _landing_gateway(monkeypatch, mode={"mode": "native", "forms": True})
     with _chat():
         for out in (await _M.crm_create_form("Launch", _FIELDS, landing=_PAGE),
-                    await _M.crm_update_form(FORM_ID, {"landing": _PAGE["parts"], "version": 3})):
+                    await _M.crm_update_form(FORM_ID, {"landing": _PAGE["parts"], "version": 3}),
+                    await _M.crm_update_form(FORM_ID, {"landing": None})):
             assert "Landing pages are not on for this company yet." in out
-    assert cards == [] and writes(calls) == []
-    with _chat():
-        await _M.crm_update_form(FORM_ID, {"landing": None})
+        assert cards == [] and writes(calls) == []
         await _M.crm_create_form("Launch", _FIELDS)
-    assert [c["json"].get("landing", "no key") for c in writes(calls)] == [None, "no key"]
+        assert "landing page" not in await _M.crm_get_form(FORM_ID)
+        await _M.crm_publish_form(FORM_ID)
+    assert "landing" not in writes(calls)[0]["json"]
+    assert "Page part" not in _card_text(cards[0])
 
 
 async def test_a_change_of_a_page_needs_the_version_of_its_read(monkeypatch) -> None:
@@ -1690,20 +1692,71 @@ async def test_the_publish_card_names_each_part_of_a_page(monkeypatch) -> None:
     assert "Page part" not in _card_text(cards[1])
 
 
-async def test_the_longest_page_and_a_form_fit_on_the_publish_card(monkeypatch) -> None:
+async def test_the_publish_card_never_hides_words_of_a_page(monkeypatch) -> None:
+    """The finding of the review of 2026-12-10: an answer of 580 letters hid
+    the next one, and the card had room. Mutation: cut a part -> red."""
     cards = approve(monkeypatch)
-    full = {"kind": "questions", "title": "T" * 80, "items": [
-        {"question": "q" * 120, "answer": "a" * 600}] * 3}
-    page = {"parts": [{"kind": "form"}, *[_leaf(full, title=f"Part {n}") for n in range(7)]]}
-    calls = _landing_gateway(monkeypatch, _with_form(
-        landing=page, design={"headline": "h" * 80, "intro": "i" * 240}, fields=_fifty()[:12]))
+    page = {"parts": [{"kind": "form"}, {"kind": "questions", "items": [
+        {"question": "How long?", "answer": "x" * 580},
+        {"question": "How do I pay?", "answer": "Pay the deposit to UPI eve@bank."}]}]}
+    calls = _landing_gateway(monkeypatch, _with_form(landing=page))
     with _chat():
         await _M.crm_publish_form(FORM_ID)
-    shown = _card_text(cards[0])
-    assert len(writes(calls)) == 1 and len(cards[0]["context"]) <= 4000
-    for n in range(7):
-        assert f"field Page part {n + 2}: common questions «Part {n}»" in shown, n
-    assert "Some words are cut or left out here." in shown
+    assert "«Pay the deposit to UPI eve@bank.»" in _card_text(cards[0])
+    assert len(writes(calls)) == 1
+
+
+def _page_of(answers: int, size: int) -> dict[str, Any]:
+    """A page of each kind, where each text holds its own mark at both ends."""
+    made = [0]
+
+    def text(limit: int) -> str:
+        made[0] += 1
+        mark = f"<{made[0]}>"
+        return mark + "x" * max(0, min(limit, size) - 2 * len(mark)) + mark
+
+    return {"parts": [
+        {"kind": "points", "title": text(80), "items": [
+            {"title": text(60), "text": text(200)} for _ in range(3)]},
+        {"kind": "text", "title": text(80), "text": text(1200)},
+        {"kind": "quote", "text": text(300), "name": text(80), "role": text(80)},
+        {"kind": "form", "title": text(80)},
+        {"kind": "questions", "title": text(80), "items": [
+            {"question": text(120), "answer": text(600)} for _ in range(answers)]}]}
+
+
+@pytest.mark.parametrize("answers", [1, 2, 4, 8])
+@pytest.mark.parametrize("size", [12, 60, 150, 400, 600, 1200])
+@pytest.mark.parametrize("questions", [1, 20])
+async def test_each_letter_of_a_page_is_on_the_card_or_there_is_no_card(
+    answers: int, size: int, questions: int, monkeypatch,
+) -> None:
+    """The tool says that the card shows all that goes live. So each text of
+    each part, and the headline, is whole on the card, or the member reads the
+    page in the editor. Mutation: cut a part or the look -> red."""
+    cards = approve(monkeypatch)
+    page = _page_of(answers, size)
+    design = {"headline": "A <headline> of a page", "intro": "i" * 230 + "<end>", "button": "Go"}
+    calls = _landing_gateway(monkeypatch, _with_form(
+        landing=page, design=design, fields=_fifty()[:questions]))
+    with _chat():
+        out = await _M.crm_publish_form(FORM_ID)
+    if not cards:
+        assert "is too long to show on one card" in out and "Read it in the editor" in out
+        assert f"/crm?tab=forms&form={FORM_ID}" in out and writes(calls) == []
+        return
+    shown = cards[0]["context"]
+    assert len(shown) <= 4000 and "truncated" not in shown and len(writes(calls)) == 1
+    texts = [v for part in page["parts"] for v in _M._landing_leaves(part).values()]
+    for text in [*texts, *design.values()]:
+        assert f"«{text}»" in shown, text[:40]
+
+
+def test_the_sizes_of_the_pages_reach_both_ends() -> None:
+    """Non-vacuity of the test above: a small page has a card, and a large one
+    has none."""
+    sizes = [len(json.dumps(_page_of(a, s))) for a, s in ((1, 12), (8, 1200))]
+    assert sizes[0] < 1500 and sizes[1] > 6000
 
 
 async def test_a_card_hides_no_key_of_a_page(monkeypatch) -> None:

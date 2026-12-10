@@ -25,18 +25,21 @@ function pageOf(url: string): { host: string; address: string } {
 }
 
 /** The lines of the confirm of a publish or a resume. The host stands alone on its line. */
-export function publishWords(form: Form): string {
+/** With `landingOn` (the company's flag), the line of a landing page names each part in page order (WF-4). */
+export function publishWords(form: Form, landingOn = false): string {
   const out = [LIVE_WORDS];
+  if (form.landing) {
+    const parts = partsOf(form.landing).map((p) => {
+      const title = plain(typeof p.title === "string" ? p.title : "");
+      return title ? `${nameOf(p)} (${title})` : nameOf(p);
+    });
+    const names = landingOn ? `: ${parts.join(", ")}` : "";
+    out.push(`This is a landing page with ${form.landing.parts.length} parts${names}. Read it in the preview first.`);
+  }
   if (form.thank_you.kind === "redirect") {
     const page = pageOf(form.thank_you.url);
     out.push("", "After they send it, visitors go to:", page.host, page.address);
   }
-  // A landing page goes live as a whole, so the confirm names each part in page order (WF-4).
-  const parts = partsOf(form.landing).map((p) => {
-    const title = plain(typeof p.title === "string" ? p.title : "");
-    return title ? `${nameOf(p)} (${title})` : nameOf(p);
-  });
-  if (parts.length > 0) out.push("", `This is a landing page. It shows: ${parts.join(", ")}.`);
   const rule = form.owner_rule;
   out.push("", `New records go to ${(rule.kind === "member" ? [rule.email] : rule.emails).map(plain).join(", ")}.`);
   // "Depends on an answer" can give the answers of one choice to another owner (WF-2b).
@@ -48,7 +51,7 @@ export function publishWords(form: Form): string {
   return out.join("\n");
 }
 
-/** True when a publish asks first: the first time, and each time that the form sends visitors to another page. */
+/** True when a publish asks first: the first time, and each time for a landing page or a page that visitors are sent to. */
 export function publishAsks(form: Form, asked: boolean): boolean {
-  return !asked || form.thank_you.kind === "redirect";
+  return !asked || form.thank_you.kind === "redirect" || !!form.landing;
 }

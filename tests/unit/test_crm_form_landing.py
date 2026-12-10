@@ -276,6 +276,29 @@ def test_a_page_keeps_its_parts_in_their_order() -> None:
     assert form_landing.stored(again.landing) == want
 
 
+BIDI = [*range(0x202a, 0x202f), *range(0x2066, 0x206a)]
+
+
+@pytest.mark.parametrize("mark", [chr(c) for c in BIDI], ids=[f"U+{c:04X}" for c in BIDI])
+def test_no_text_of_a_part_holds_a_mark_that_turns_letters(mark: str) -> None:
+    """"gro.live" with U+202E reads as "evil.org". The marks go out on a save,
+    and out of a row that no save of ours wrote. Mutation: keep them -> red."""
+    def turn(value: Any, key: str = "") -> Any:
+        if isinstance(value, dict):
+            return {k: v if k == "kind" else turn(v, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [turn(v) for v in value]
+        return f"{mark}{value[:2]}{mark}{value[2:]}{mark}"
+
+    dirty = turn(PAGE)
+    assert mark in json.dumps(dirty, ensure_ascii=False)
+    assert form_landing.stored(form_landing.Landing.model_validate(dirty)) == PAGE
+    assert form_landing.landing_of(dirty) == PAGE
+    assert mark not in _draw(dirty)
+    with pytest.raises(ValidationError, match="empty"):
+        form_landing.Landing.model_validate(_parts({**TEXT, "text": f" {mark} {mark}"}))
+
+
 def test_a_page_stops_before_the_check() -> None:
     """The longest page that the model takes fits in the CHECK of the column.
     Without the limit, eight long parts are over 40,000 letters, and the save
@@ -304,7 +327,8 @@ def test_a_stored_page_never_raises_and_has_one_form(raw: Any) -> None:
     assert '<form id="form"' in _draw(raw)
 
 
-def test_the_form_answers_with_the_page_and_never_loses_it() -> None:
+def test_the_form_answers_with_the_page_and_never_loses_it(on, monkeypatch) -> None:
+    monkeypatch.setattr(forms, "current_tenant", lambda: ORG)
     assert "landing" in forms.FORM_KEYS
     row = SimpleNamespace(
         id=uuid.uuid4(), name="A", target="lead", lead_pipeline_id=None, deal_pipeline_id=None,
@@ -318,6 +342,13 @@ def test_the_form_answers_with_the_page_and_never_loses_it() -> None:
     assert forms.history_values(row)["landing"] == PAGE
     body = forms.FormIn.model_validate(forms._form_in_of(row))
     assert form_landing.stored(body.landing) == PAGE, "the merge of a PATCH"
+    # With the flag off, the form reads as a plain form: no key, and not null.
+    # Null would make an editor send null, and the save would remove the page.
+    monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "", raising=False)
+    assert "landing" not in forms.form_out(row)
+    assert forms.FormIn.model_validate(forms._form_in_of(row)).landing is None
+    assert forms.history_values(row)["landing"] == PAGE, "a record holds what the row holds"
+    monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "*", raising=False)
     del row.landing
     assert forms.form_out(row)["landing"] is None
 
@@ -416,6 +447,10 @@ def test_the_page_holds_each_part_and_the_whole_form(world, on) -> None:  # noqa
     assert "<title>Print a metre tall</title>" in page
     assert '<meta name="description" content="Overnight.">' in page
     assert '<meta name="robots" content="noindex">' in page
+    # An iPhone must not turn a number in a text into a link. The golden holds
+    # each other page without this tag.
+    assert ('<meta name="format-detection" content="telephone=no, date=no, address=no, '
+            'email=no">') in page
     # One h1, then h2, then h3. The order of the parts is the order of the page.
     assert re.findall(r"<h(\d)", body) == ["1", "2", "3", "3", "2", "2", "2"]
     at = [body.index(w) for w in ("Built for", ">Why<", "It works", "Book a demo</h2>", "How long")]
@@ -525,27 +560,44 @@ def _code(exc: pytest.ExceptionInfo) -> tuple[int, str]:
     return exc.value.status_code, exc.value.detail["code"]
 
 
-def test_the_flag_stops_a_change_and_never_a_save(on, monkeypatch) -> None:
+def test_the_flag_stops_a_new_page_and_never_loses_a_stored_one(on, monkeypatch) -> None:
+    """Mutation: store the body of a save with the flag off -> the page that
+    the member cannot see is gone -> red."""
     monkeypatch.setattr(forms, "current_tenant", lambda: ORG)
-    row = SimpleNamespace(landing=PAGE)
-    forms.check_landing(_in(landing=PAGE))
+    odd = {**PAGE, "later": [1]}  # a key that this release does not know
+    row = SimpleNamespace(landing=json.dumps(odd))
+    other = {"parts": [FORM]}
+
+    def saved(*args: Any, **keys: Any) -> Any:
+        value = forms.landing_value(*args, **keys)
+        return value if value is None else json.loads(value)
+
+    assert saved(_in(landing=PAGE)) == PAGE and saved(_in()) is None
+    assert saved(_in(landing=other), row) == other and saved(_in(), row) is None
     monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "", raising=False)
-    with pytest.raises(HTTPException) as exc:
-        forms.check_landing(_in(landing=PAGE))
-    assert _code(exc) == (409, "landing_off")
-    with pytest.raises(HTTPException):
-        forms.check_landing(_in(landing={"parts": [FORM]}), row)
-    forms.check_landing(_in(landing=PAGE), row)  # a save that keeps it
-    forms.check_landing(_in(), row)  # and one that removes it
-    forms.check_landing(_in())
+    for args in ((_in(landing=PAGE),), (_in(landing=other), row)):
+        with pytest.raises(HTTPException) as exc:
+            forms.landing_value(*args)
+        assert _code(exc) == (409, "landing_off")
+    assert saved(_in()) is None and saved(_in(), SimpleNamespace(landing=None)) is None
+    assert saved(_in(), row, sent=False) == odd, "a save that names no page keeps it"
+    assert saved(_in(landing=PAGE), row) == odd, "a save of the same page keeps it"
+    assert saved(_in(), row, sent=True) is None, "null removes it"
 
 
-ASKS = ("Password", "Your pass-word", "PASSCODE", "Login pwd", "OTP", "Enter the OTPs",
-        "One-time password", "one time code", "CVV", "cvc2", "Card number", "Credit card no.",
-        "card-number", "\uff30\uff41\uff53\uff53word", "Pas\u200bsword", "p\u00e1ssword")
-FINE = ("PIN code", "Pin", "Passport number", "Compass",
-        "Business card", "Cardiology", "Member number", "Scorecard", "Phone number", "Options",
-        "Laptop model", "Bypass valve", "Passenger name")
+ASKS = ("Password", "Your pass-word", "PASSCODE", "OTP", "Enter the OTPs", "O.T.P.",
+        "One-time password", "one time code", "CVV", "cvc2", "C V V", "Card number",
+        "Credit card no.", "Debit card no 16 digits", "card-number", "Your card number",
+        "UPI PIN", "Your U.P.I. pin", "ATM PIN", "ATM PIN code", "MPIN", "M-PIN", "TPIN",
+        "Debit card PIN", "Bank PIN", "Passw0rd", "P@$$w0rd", "Net banking login pin",
+        "PAN, Aadhaar and credit card number",
+        "\uff30\uff41\uff53\uff53word", "Pas\u200bsword", "p\u00e1ssword")
+FINE = ("PIN code", "Pin", "Pincode", "Area PIN code", "Passport number", "Compass",
+        "Business card", "Business card? No problem", "Cardiology", "Member number",
+        "Scorecard", "Phone number", "Options", "Laptop model", "Bypass valve", "Passenger name",
+        "PAN card number", "PAN Card No.", "Aadhaar card number", "Aadhar card no", "Voter ID card number",
+        "ID card number", "Identity card number", "Loyalty card number", "Job card number",
+        "PWD category", "7 pin socket", "Pass percentage", "UPI ID", "Card type", "No. of cards")
 
 
 @pytest.mark.parametrize("label", ASKS)
@@ -556,24 +608,36 @@ def test_a_label_that_asks_for_a_secret(label: str) -> None:
 
 @pytest.mark.parametrize("label", FINE)
 def test_a_label_that_does_not(label: str) -> None:
+    """Honest questions of a vendor form in India. Mutation: refuse each card,
+    or each "pwd" -> red."""
     assert form_landing.secret_label([{"label": label, "placeholder": None}]) is None
 
 
-async def test_a_publish_of_a_landing_page_asks_for_no_secret(monkeypatch) -> None:
-    """Mutation: check a plain form too, or only on the publish route -> red."""
+async def test_a_publish_of_a_landing_page_asks_for_no_secret(on, monkeypatch) -> None:
+    """Mutation: check a plain form too, or a form with the flag off -> red."""
     async def check_form(_db: Any, body: Any, _member: str) -> dict[str, Any]:
         return {"fields": json.dumps([forms.stored_field(f) for f in body.fields]),
                 "privacy_contact": None}
 
     monkeypatch.setattr(forms, "check_form", check_form)
+    monkeypatch.setattr(forms, "current_tenant", lambda: ORG)
     field = {"key": "a", "label": "Card number", "type": "text"}
-    with pytest.raises(HTTPException) as exc:
-        await forms.check_publish(None, _in(fields=[field], landing=PAGE), "a@b.test")
-    assert _code(exc) == (422, "asks_for_secret") and "Card number" in exc.value.detail["message"]
-    for body in (_in(fields=[field]), _in(fields=[{**field, "label": "PIN code"}], landing=PAGE)):
-        with pytest.raises(HTTPException) as exc:  # the next check of a publish
+    page = _in(fields=[field], landing=PAGE)
+
+    async def code(body: Any) -> tuple[int, str, str]:
+        with pytest.raises(HTTPException) as exc:
             await forms.check_publish(None, body, "a@b.test")
-        assert _code(exc) == (422, "privacy_contact_required")
+        return (*_code(exc), exc.value.detail["message"])
+
+    status, name, words = await code(page)
+    assert (status, name) == (422, "asks_for_secret")
+    for way_out in ("Card number", "Change its words or remove it", "a plain form"):
+        assert way_out in words, words
+    after = (422, "privacy_contact_required")  # the next check of a publish
+    assert (await code(_in(fields=[field])))[:2] == after
+    assert (await code(_in(fields=[{**field, "label": "PIN code"}], landing=PAGE)))[:2] == after
+    monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "", raising=False)
+    assert (await code(page))[:2] == after
 
 
 # ── 7. The flag ─────────────────────────────────────────────────────────────

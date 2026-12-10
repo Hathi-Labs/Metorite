@@ -261,10 +261,11 @@ def page_csp(nonce: str, origins: Sequence[str], *, script: bool, preview: bool 
 
 
 def _head(title: str, nonce: str, design: Mapping[str, Any], *, preview: bool = False,
-          image: bool = False, css: str = "", description: str = "") -> str:
+          image: bool = False, css: str = "", tags: str = "") -> str:
     """The head of a page. The app shows the preview in an ``srcdoc`` frame,
     which has no response header, so the preview says its CSP in a tag too.
-    *css* comes last, and each character of it is the server's own."""
+    *css* comes last, and *tags* are more ``<meta>`` tags. The caller escapes
+    each value in them (``form_landing``)."""
     meta = ""
     if preview:
         policy = (f"default-src 'none'; style-src 'nonce-{nonce}'; base-uri 'none'; "
@@ -274,10 +275,8 @@ def _head(title: str, nonce: str, design: Mapping[str, Any], *, preview: bool = 
     # The button of a preview is off. It keeps its colour, because the member
     # picks that colour here.
     off = "button[disabled]{opacity:1}" if preview else ""
-    if description:
-        meta += f'<meta name="description" content="{esc(description)}">'
     return (
-        f'<!doctype html><html lang="en"><head><meta charset="utf-8">{meta}'
+        f'<!doctype html><html lang="en"><head><meta charset="utf-8">{meta}{tags}'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<meta name="robots" content="noindex">'
         f"<title>{esc(title)}</title><style nonce=\"{esc(nonce)}\">{first}{_STYLE}"

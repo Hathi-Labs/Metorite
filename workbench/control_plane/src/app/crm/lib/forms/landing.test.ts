@@ -78,8 +78,9 @@ describe("the parts of a landing page", () => {
   });
   it("names each part in the publish confirm", () => {
     const form = { ...seedForms()[0], landing: { parts: [{ kind: "points", title: "Why us", items: [] }, { kind: "form" }] } };
-    const words = publishWords(form as never);
-    expect(words).toContain("This is a landing page. It shows: Key points (Why us), The form.");
+    const words = publishWords(form as never, true);
+    expect(words).toContain("This is a landing page with 2 parts: Key points (Why us), The form. Read it in the preview first.");
+    expect(publishWords(form as never)).toContain("with 2 parts. Read it");
     expect(publishWords({ ...form, landing: null } as never)).not.toContain("landing page");
   });
 });

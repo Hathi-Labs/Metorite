@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-4 build notes".
 Code: ``gateway/routes/crm/form_landing.py``, ``forms.py``, ``public_form.py`` and
-``form_preview.py``. Migration 687 (found by CONTENT in ``test_crm_form_landing.py``).
+``form_preview.py``. Migration 690 (found by CONTENT in ``test_crm_form_landing.py``).
 
 What this proves against a REAL Postgres, as the NON-privileged role of the
 phase-4 rehearsal (no superuser, no BYPASSRLS), through the real ``/crm`` router
@@ -15,8 +15,9 @@ and the real door routes, with two orgs:
    another shape or a longer one does not.
 4. Tenancy: org B never reads, previews or changes the page of org A. The
    public page has the name of the org of the door row.
-5. The flag, for one org: the other org sees the plain form, and its save is
-   409 ``landing_off``. A save that keeps the page passes.
+5. The flag, for one org: the other org sees the plain form, and a new page is
+   409 ``landing_off``. With the flag off, a form reads as plain, and no save
+   loses the stored page. With the flag back on, the page shows again.
 6. The publish of a page that asks for a secret is 422, also by a PATCH of a
    live form.
 7. A post from a landing page makes the lead that a post from a plain form makes.
@@ -123,6 +124,26 @@ class TestTheSave:
             assert (await _draft(lp, lp.org_a, landing=bad)).status_code == 422, bad
         assert _stored(lp, form) == PAGE
 
+    async def test_a_change_of_an_old_page_is_409(self, lp) -> None:
+        """Two people change one page. The second save names an old version, so
+        it changes nothing: not the page, and not the version. Mutation: drop
+        the version check of the PATCH -> 200 -> red."""
+        rep = _rep(lp.org_a)
+        form = (await _draft(lp, lp.org_a, landing=PAGE)).json()
+        path, old = f"/forms/{form['id']}", form["version"]
+        mine = {"parts": [{"kind": "text", "text": "Mine"}, {"kind": "form"}]}
+        res = await _call(lp, rep, "PATCH", path, {"version": old, "landing": mine})
+        assert (res.status_code, res.json()["version"]) == (200, old + 1), res.text
+        for theirs in ({"parts": [{"kind": "form"}]}, PAGE, None):
+            res = await _call(lp, rep, "PATCH", path, {"version": old, "landing": theirs})
+            assert (res.status_code, _code(res)) == (409, "version_conflict"), res.text
+            assert _stored(lp, form) == mine
+        got = (await _call(lp, rep, "GET", path)).json()
+        assert (got["version"], got["landing"]) == (old + 1, mine)
+        # With no version at all, the change is refused too.
+        assert (await _call(lp, rep, "PATCH", path, {"landing": PAGE})).status_code == 422
+        assert _stored(lp, form) == mine
+
     async def test_old_code_keeps_a_plain_form_plain_and_keeps_a_page(self, lp) -> None:
         """R6: the gateway of the last release never names the column."""
         _exec(lp, "INSERT INTO crm_forms (organization_id, name, owner_rule, thank_you, "
@@ -223,15 +244,45 @@ class TestTheOrgs:
         modes = [(await _call(lp, _rep(o), "GET", "/mode")).json().get("form_landing")
                  for o in (lp.org_a, lp.org_b)]
         assert modes == [True, None]
-        # A new page is refused. The page that is there stays, and it may go.
+        # A new page is refused.
         res = await _draft(lp, lp.org_b, landing=PAGE)
         assert (res.status_code, _code(res)) == (409, "landing_off")
         res = await _patch(lp, plain, _admin(lp.org_b), landing=PAGE)
         assert (res.status_code, _code(res)) == (409, "landing_off")
-        res = await _patch(lp, b, _admin(lp.org_b), name="Two", landing=PAGE)
-        assert res.status_code == 200 and res.json()["landing"] == PAGE
-        res = await _patch(lp, b, _admin(lp.org_b), landing=None)
-        assert res.status_code == 200 and res.json()["landing"] is None
+
+    async def test_a_flag_that_goes_off_and_comes_back(self, lp, monkeypatch) -> None:
+        """Off, a form reads as a plain form everywhere, and no save loses the
+        page that the member cannot see. Back on, the page shows again, with no
+        new approval. Mutation: store the body of a save with the flag off -> the
+        page is gone -> red."""
+        admin = _admin(lp.org_a)
+        form = await _form(lp, lp.org_a, landing=PAGE)
+        path = f"/forms/{form['id']}"
+        secret = [{"key": "first_name", "label": "First name", "type": "text", "required": True,
+                   "maps_to": {"target_id": "lead", "field_key": "first_name"}},
+                  {"key": "pw", "label": "Your OTP", "type": "text"}]
+        monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", str(lp.org_b), raising=False)
+        for res in (await _call(lp, admin, "GET", path),
+                    await _patch(lp, form, name="Two"),
+                    await _patch(lp, form, landing=PAGE),
+                    # A question that a landing page may not ask, and a plain form may.
+                    await _patch(lp, form, fields=secret)):
+            assert res.status_code == 200 and "landing" not in res.json(), res.text
+            assert _stored(lp, form) == PAGE
+        for act in ("pause", "publish"):
+            res = await _call(lp, admin, "POST", f"{path}/{act}")
+            assert res.status_code == 200 and "landing" not in res.json(), res.text
+        assert MARK not in (await _door(lp, "GET", f"/f/{form['token']}")).text
+        monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "*", raising=False)
+        assert (await _call(lp, admin, "GET", path)).json()["landing"] == PAGE
+        assert MARK in (await _door(lp, "GET", f"/f/{form['token']}")).text
+        # The check comes back with the page: the next save of it is refused.
+        res = await _patch(lp, form, name="Three")
+        assert (res.status_code, _code(res)) == (422, "asks_for_secret"), res.text
+        # Off again, null takes the page away for good.
+        monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "", raising=False)
+        assert (await _patch(lp, form, landing=None)).status_code == 200
+        assert _stored(lp, form) is None
 
 
 @_DB_GATE

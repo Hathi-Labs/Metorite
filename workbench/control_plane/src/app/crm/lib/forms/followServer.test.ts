@@ -48,9 +48,10 @@ describe("the open editor follows the saved form", () => {
     expect(toInput(patchModel(next.model, { name: "Two" })).landing).toEqual(landing);
     // Unsaved edits: the member chooses, as for each other change of the form.
     expect(followRead(typed(), read)).toBe("ask");
-    // A plain form sends null, and a server of before sends no key.
-    expect(toInput(opened().model).landing).toBeNull();
-    expect(modelOf({ ...FORM, landing: undefined }).landing).toBeNull();
+    // A plain form sends null. With landing pages off, the server gives no key, so
+    // the save sends none, and the server keeps the page that nobody sees here.
+    expect(toInput(modelOf({ ...FORM, landing: null }))).toHaveProperty("landing", null);
+    expect(toInput(modelOf({ ...FORM, landing: undefined }))).not.toHaveProperty("landing");
   });
 
   it("asks when the member has unsaved edits, and loses none of them", () => {
