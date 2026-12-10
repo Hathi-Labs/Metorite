@@ -551,6 +551,22 @@ def test_every_chain_walk_in_main_passes_the_watch():
     params = [a.arg for a in helper.args.args]
     assert params == ["attempts", "kwargs_for", "on_failover", "on_refusal", "on_success"]
     assert helper.args.defaults == [] and helper.args.kw_defaults == [], ast.unparse(helper.args)
+    # Round 3: the body hands each parameter on, by name and in order. One
+    # edit here (`None, None`) would turn the watch off for every route.
+    # The body is `anyio.from_thread.run(router_mod.call_chain, <the five>)`.
+    inner = [n for n in ast.walk(helper) if isinstance(n, ast.Call) and n.args
+             and ast.unparse(n.args[0]) == "router_mod.call_chain"]
+    assert len(inner) == 1, ast.unparse(helper)
+    assert ast.unparse(inner[0].func) == "anyio.from_thread.run", ast.unparse(inner[0])
+    rest = inner[0].args[1:]
+    assert all(isinstance(a, ast.Name) for a in rest), ast.unparse(inner[0])
+    assert [a.id for a in rest] == params and not inner[0].keywords, ast.unparse(inner[0])
+    # Round 3: `_call_chain` is only ever called by name. An alias such as
+    # `_walk = _call_chain` would let `_walk(..., None, None)` past this fence.
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    loose = [n.lineno for n in ast.walk(tree)
+             if isinstance(n, ast.Name) and n.id == "_call_chain" and id(n) not in called]
+    assert not loose, f"_call_chain used as a value, not called, at lines {loose}"
     walks, streams = 0, 0
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):

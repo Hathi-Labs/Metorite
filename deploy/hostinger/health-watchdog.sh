@@ -119,8 +119,11 @@ MEM_PRESSURE_PCT="${WATCHDOG_MEM_PRESSURE_PCT:-10}"
 MEM_ALERT_PCT="${WATCHDOG_MEM_ALERT_PCT:-60}"
 MEM_RESTART_MIN_PCT="${WATCHDOG_MEM_RESTART_MIN_PCT:-20}"
 MEM_LIMIT_ALERT_PCT="${WATCHDOG_MEM_LIMIT_ALERT_PCT:-80}"
-# The timer runs every 10 min. One more minute, so no kill falls in a gap.
-MEM_OOM_WINDOW="${WATCHDOG_MEM_OOM_WINDOW:-11min}"
+# The same span as the timer (acb-health-watchdog.timer, OnUnitActiveSec=10min).
+# A longer window overlaps the last tick, and one kill then alerts twice. The
+# timer's AccuracySec=30s can leave a gap of a few seconds. A kill in that gap
+# still shows as Result=oom-kill until the unit starts again.
+MEM_OOM_WINDOW="${WATCHDOG_MEM_OOM_WINDOW:-10min}"
 MEM_ALERT_TAG="acb-mem-alert"
 
 # One field of /proc/meminfo, in kB. Empty when the file or the field is not
@@ -165,8 +168,15 @@ unit_was_oom_killed() {
   local result
   result="$(systemctl show "$1" -p Result --value 2>/dev/null || true)"
   [ "$result" = "oom-kill" ] && return 0
-  journalctl -u "$1" --since "-$MEM_OOM_WINDOW" --no-pager -o cat 2>/dev/null \
-    | grep -q "Failed with result 'oom-kill'"
+  # Read the whole journal into a variable first, then match with no pipe.
+  # `journalctl | grep -q` under pipefail returns 141 when grep stops early
+  # and journalctl gets SIGPIPE, so a busy unit read as "no OOM kill".
+  local out
+  out="$(journalctl -u "$1" --since "-$MEM_OOM_WINDOW" --no-pager -o cat 2>/dev/null || true)"
+  case "$out" in
+    *"Failed with result 'oom-kill'"*) return 0 ;;
+  esac
+  return 1
 }
 
 # A line in this log, and the same line in journald under MEM_ALERT_TAG.

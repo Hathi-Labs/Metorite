@@ -618,8 +618,10 @@ printf '%s\n' "$*" >> "$STUB_LOG.logger"
 #: lines of the fake journal that start with "<unit>: ".
 STUB_JOURNALCTL = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG.journalctl"
-[ "$1" = "-u" ] && grep "^$2: " "$STUB_JOURNAL" 2>/dev/null
-exit 0
+[ "$1" = "-u" ] || exit 0
+# exec: a SIGPIPE kills this process as it kills a real journalctl, so the
+# status is 141 and not a masked 0.
+exec grep "^$2: " "$STUB_JOURNAL"
 """
 
 KB = 1024
@@ -843,7 +845,7 @@ def test_an_oom_kill_raises_the_alert_and_never_a_restart(box: Box, how: str) ->
                for t in box.calls("logger")), box.calls("logger")
     assert _restarts(box) == []
     if how == "journal":
-        assert any(c.startswith(f"-u {unit} --since -11min") for c in box.calls("journalctl"))
+        assert any(c.startswith(f"-u {unit} --since -10min") for c in box.calls("journalctl"))
 
 
 @needs_bash
@@ -855,3 +857,21 @@ def test_a_clean_journal_raises_no_oom_alert(box: Box) -> None:
     r, lines = _watchdog(box, **env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert _alerts(lines) == [], lines
+
+
+@needs_bash
+def test_an_oom_kill_in_a_long_journal_is_still_seen(box: Box) -> None:
+    """Round 3 (task 5675). The OOM line comes first, and then far more than a
+    pipe buffer (64 KB) of other lines. `journalctl | grep -q` under pipefail
+    returned 141 here: grep stopped early, and journalctl got SIGPIPE. So the
+    watchdog read a busy unit as "no OOM kill". Three runs, each must see it."""
+    unit = "acb-customer-console.service"
+    noise = [f"{unit}: INFO request {i} served in 12 ms " + "x" * 60 for i in range(4000)]
+    assert sum(len(ln) + 1 for ln in noise) > 300_000
+    env = _mem_box(box, avail_pct=40, mem={unit: 300 * MIB}, results={unit: "success"},
+                   journal=[f"{unit}: Failed with result 'oom-kill'.", *noise])
+    for _ in range(3):
+        r, lines = _watchdog(box, **env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert any(f"unit={unit} was stopped by an OOM kill" in ln for ln in lines), lines[-5:]
+        (box.tmp / "wdlog" / "health-watchdog.log").unlink()
