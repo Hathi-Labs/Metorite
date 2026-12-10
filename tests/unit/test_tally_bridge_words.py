@@ -137,7 +137,8 @@ def _py_sentences(rel: str) -> list[str]:
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
             and id(node) not in skip
-            and " " in node.value.strip() and not node.value.startswith(("http", "/"))
+            and " " in node.value.strip()
+            and not node.value.startswith(("http", "/"))
         ):
             out.append(" ".join(node.value.split()))
     return out
