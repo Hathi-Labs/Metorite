@@ -576,7 +576,7 @@ The owner added these designs in chat on 2026-12-09: "put this all into the plan
 | Id | Question | Recommendation |
 |---|---|---|
 | **PW-Q1** | May one tap send a batch of reminders that a person read? D124.2 asks for each send today | Ask for each send in rung 2. Decide before a batch of more than 10 |
-| **MAP-Q3** | Which value stands for an enquiry that got no answer? It has no quote yet | The median value of a first quote in the same segment over the last 12 months. The admin confirms it once, and the leak then draws dashed with "about" |
+| **MAP-Q3** | Which value stands for an enquiry that got no answer? It has no quote yet | **ANSWERED** (owner in chat, 2026-12-10: "go with your recommendation for MAP-Q3"). The median value of a first quote in the same segment over the last 12 months. The admin confirms it once, and the leak then draws dashed with "about". §13.10 holds the rules |
 | **PW-Q2** | Where does the pilot keep its prices today? D205.7 makes the CRM catalog the owner, but the catalog product has no price field yet | Rung 3 waits on the price book CRX-3a (task 2736) or on the owner's answer. Until then, a draft leaves the price empty and names the item. The person fills it |
 | **Option (b)** | Which roles may read which figures from the books? | A HIGH slice after rung 3, with its own decision |
 | **MAP-Q1** | May Aroh spend research credits on the market part of the Company map? | Yes, with a cap for each quarter. Each figure is an estimate with its source, and the owner confirms it |
@@ -600,6 +600,7 @@ The value flow of that plan stays, as the read-only Company map (§13.10). It ne
 - MAP-2 adds the pane to `src/lib/nav.ts` as `preview`. `nav.test.ts` holds the live set, so the pane cannot reach the live nav by accident.
 - MAP-1 adds a test: a member who did not connect the books gets no figure from the map. Until MAP-1 lands, this rule is advisory.
 - MAP-2 adds a test: the panel "Where to look first" gives no books row to a member who did not connect the books. Until MAP-2 lands, this rule is advisory.
+- MAP-4 adds a test: the "not answered" leak has no rupee value before the certify, or in a segment with fewer than 5 deals. Until MAP-4 lands, this rule is advisory.
 - PW-2 adds a test: "Review all, one by one" sends nothing without its own tap. Until PW-2 lands, this rule is advisory.
 - The colours, hatches and dashes of the map are design rules. No test holds them, so they are advisory. The UI gate captures show them.
 
@@ -621,7 +622,7 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 
 - **Stage labels.** Each label shows the yearly flow, then "now ₹X · N days". The legend has a key for the line width.
 - **Leaks.** Each leak keeps the colours of the segments that it came from. A hatch marks a leak, and an estimate has a dashed edge and the word "about". A row that matches no segment draws in one neutral band, with its count.
-- **The panel "Where to look first".** It opens beside the canvas when no stage is picked. It ranks the leaks of the stretch on screen by rupees a year. Each row has a bar split by segment, one line that says why, and one act.
+- **The panel "Where to look first".** It opens beside the canvas when no stage is picked. It ranks the leaks of the stretch on screen by rupees a year. A leak with a count and no value comes last. Each row has a bar split by segment, one line that says why, and one act.
 - **The act opens the prepared work of the viewer only.** Work prepared for another member shows as a count for each owner, with "Ask <owner>".
 - **"Kept" by segment.** After a person certifies the cost split (FIN-4), "Kept" divides by segment (MAP-8). Before that, the panel shows "Review the cost split" to the holder of the Finance area only.
 - **Segment.** The split by segment reads the CRM account field `industry` (`routes/crm/core.py`), until the company model has a certified type "Market segment". A leak from the books needs a match from the party to a CRM account.
@@ -632,11 +633,21 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 
 1. One measure sets the line width: rupees a year. A value that waits now is a label.
 2. Code computes each figure, and each figure passes `number_check`. A model never writes a figure.
-3. A fact draws solid. An estimate draws dashed, with its source and the person who confirmed it. An enquiry with no answer has no quote value. So its leak shows a count until the admin confirms a value basis (MAP-Q3).
+3. A fact draws solid. An estimate draws dashed, with its source and the person who confirmed it. An enquiry with no answer has no quote value. So its leak shows a count until the admin confirms the value basis of MAP-Q3.
 4. The canvas has no act. A side panel opens the prepared work in My Day or in the chat.
 5. The map opens at a stage, a stretch or a record, and never at the whole company. The panel "Where to look first" ranks only the leaks of the stretch on screen.
 6. The map adds no store. It reads the books, the CRM and the company model.
 7. The pane ships as `preview`. It joins the live nav after the owner approves the preview (D145).
+
+**The value of an enquiry with no answer (MAP-Q3, owner, 2026-12-10).**
+
+- **The basis.** The value is the median of the first quotes in the same segment over the last 12 months, in one currency. Code computes it at each read. A model never sets it.
+- **The confirm.** The basis is a measure part of the Sales area of the company model (`company_model.md` §3.2). The admin certifies it once, in the review of ONT-1g (task 5318). The review shows the figure of each segment. A change of the basis needs a new certify.
+- **Before the confirm,** the leak shows a count. After it, the leak draws dashed, with "about ₹X". The figure is the value that the customers asked about. It is not a forecast of lost sales.
+- **The source today.** The CRM has no quote record, and it keeps no history of a deal amount (read on 2026-12-10). Until a quote record exists, the amount of each deal stands for its first quote. The review says so.
+- **A floor of 5.** A segment with fewer than 5 such deals keeps its count. So the median never shows a member the value of one deal that they may not open.
+- **No segment, no value.** An enquiry that matches no segment stays a count in the neutral band.
+- **Still to define.** The CRM does not record the first answer to an enquiry, and mail is private (D-EM-4). So MAP-3 must first define "not answered" from CRM records, and the spec audit of MAP-3 checks that definition.
 
 **What each stretch needs.** Read on 2026-12-08.
 
@@ -656,8 +667,8 @@ The Company map is a read-only app under "Across teams". It shows how value flow
 |---|---|---|---|---|---|
 | **MAP-1** | 5810 | 2 | The read of the stretch from invoice to cash, for the admin who connected the books | A fixture ledger gives the figures. A member who did not connect the books gets none | HIGH, books access |
 | **MAP-2** | 5811 | 2 | The pane under "Across teams" as `preview`, the Flow view with the design above, the panel "Where to look first", the stage panel, and the stages as a list on a phone | The UI gate passes. `nav.test.ts` and `test_chat_parity.py` pass. The panel gives no books row to a member who did not connect the books | STANDARD, UI, D145 preview |
-| **MAP-3** | 5812 | 3 | The stretch from enquiry to order, split by segment and `lead_source` | A fixture pipeline gives the figures. A member sees only the deals that they may open | STANDARD |
-| **MAP-4** | 5813 | 4 | The whole flow, with the market part as an estimate | On fixtures, what comes in equals what goes on plus the leaks. Each estimate shows its source | STANDARD. Waits on ONT rung 1, KG-30 and MAP-Q1 |
+| **MAP-3** | 5812 | 3 | The stretch from enquiry to order, split by segment and `lead_source`. It defines "not answered", and that leak shows a count | A fixture pipeline gives the figures. A member sees only the deals that they may open. The "not answered" leak has no rupee value | STANDARD |
+| **MAP-4** | 5813 | 4 | The whole flow, with the market part as an estimate. The "not answered" leak gets its value by MAP-Q3 | On fixtures, what comes in equals what goes on plus the leaks. Each estimate shows its source. With no certified basis, or under 5 deals in a segment, the leak shows a count | STANDARD. Waits on ONT rung 1, KG-30 and MAP-Q1 |
 | **MAP-5** | 5814 | 4 | The Connections view, opened at one record | A fixture late purchase order shows the customer orders that it holds up. A hidden record never shows | STANDARD, UI. Waits on ONT rung 1 |
 | **MAP-6** | 5815 | 4 | The stretch of each role, under option (b) | Each role sees only its stretch | HIGH. Needs the option (b) decision |
 | **MAP-7** | 5846 | 3 | "Compare with" the last quarter or the last year. Each stage and each leak shows its change | On fixtures, each change equals the difference of two figures. A period with no data says "no earlier data". `crm_status_changes` records native moves only, so imported deals have few dates | STANDARD, UI |
