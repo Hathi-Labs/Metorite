@@ -69,7 +69,7 @@ world('too little memory: the run waits', { extraEnv: { FOREMAN_TEST_FREE_MB: '1
 world('only an allowed folder, and only an agent that can sign in as this machine', {}, async (f) => {
   f.add(run());
   const says = (args, re) => { const r = f.run([...args, '--json']); assert.equal(r.code, 1); assert.match(r.json.error, re); assert.ok(!r.json.error.includes('\n')); };
-  says(['watch', '--once', '--folder', f.root], /not allowed\. Run: foreman allow/);
+  says(['watch', '--once', '--folder', f.bin], /not allowed\. Run: foreman allow/);
   for (const a of ['codex', 'gemini', 'copilot', 'opencode', 'antigravity']) says(['watch', '--once', '--agent', a], new RegExp(`^The agent "${a}" cannot sign in to Metorite as this machine yet\\. Run: foreman watch --agent claude$`));
   fs.writeFileSync(path.join(f.home, 'agents.json'), JSON.stringify({ agents: { own: { program: process.execPath, args: ['{mcp}'], mcp: true } } }));
   says(['watch', '--once', '--agent', 'own'], /cannot sign in to Metorite/);

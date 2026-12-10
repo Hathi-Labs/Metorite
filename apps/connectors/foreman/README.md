@@ -109,7 +109,7 @@ Only the supervisor of a job writes a final status (`done`, `failed` or `stopped
 
 1. No shell. The job text goes by stdin or as one argument. A Windows `.cmd` shim is resolved to the real `.exe` or `.js`.
 2. No flag that skips permissions, such as `--yolo` or `--dangerously-*`. A custom entry that has one is refused unless it sets `"allowUnsafe": true`. The scanner is a help and not a wall. You own `agents.json`, so you can write a flag that the scanner does not know.
-3. A job starts only inside an allowed folder. Foreman follows links first, so `..` and a symlink cannot escape.
+3. A job starts only inside an allowed folder. Foreman follows links first, so `..` and a symlink cannot escape. It refuses a folder that holds the Foreman home, such as your whole home folder, and a folder inside it.
 4. At most 4 jobs run at once. Change it with `foreman config maxRunning <n>`.
 5. Foreman never opens a login file and never prints an environment value. It removes `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` from the child.
 6. Only `src/metorite.mjs` uses the network. It calls one address, follows no redirect and calls three read tools only.

@@ -10,8 +10,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getAdapter, allAdapters, expand } from './adapters.mjs';
 import { findProgram, launchable, runShort } from './resolve.mjs';
-import { requireAllowed, requirePlainValue, validSessionId } from './safety.mjs';
-import { allowedFolders, jobDir, listJobIds, newJobId, readJson, resolveId, settings, staleMs, lostMs, stopWaitMs, testOn, withLock, writeJson, writeFileAtomic } from './store.mjs';
+import { requirePlainValue, validSessionId } from './safety.mjs';
+import { jobDir, jobFolder, listJobIds, newJobId, readJson, resolveId, settings, staleMs, lostMs, stopWaitMs, testOn, withLock, writeJson, writeFileAtomic } from './store.mjs';
 
 const SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'supervisor.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -109,7 +109,7 @@ export function startJob(o) {
   requirePlainValue('model', o.model);
   requirePlainValue('name', o.name);
   if (!o.job || !String(o.job).trim()) throw new Error('The job text is empty. Give it with --job "text", or on stdin.');
-  const real = requireAllowed(o.folder, allowedFolders());
+  const real = jobFolder(o.folder);
   const session = adapter.newSessionId ? crypto.randomUUID() : undefined;
   // The count and the new record are one step. Two starts at once cannot both pass the limit.
   const { id, job } = withLock(() => {
@@ -149,7 +149,7 @@ export function tellJob(idText, text) {
     if (job.status === 'lost' || job.status === 'gone') fs.writeFileSync(path.join(jobDir(id), `stop.${job.turn || 1}.req`), String(Date.now()), { mode: 0o600 });
     if (!job.sessionId) throw new Error(`The job ${id} has no session id to resume. Start a new job instead.`);
     if (!validSessionId(job.sessionId)) throw new Error(`The job ${id} has a session id that is not a valid session id. Start a new job instead.`);
-    requireAllowed(job.folder, allowedFolders());
+    jobFolder(job.folder);
     checkLimit();
     const n = { ...job, status: 'starting', turn: (job.turn || 1) + 1, turnStartedAt: new Date().toISOString(), supervisorPid: undefined, childPid: undefined, endedAt: undefined };
     writeJson(path.join(jobDir(id), 'job.json'), n);

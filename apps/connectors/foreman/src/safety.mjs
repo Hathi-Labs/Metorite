@@ -73,6 +73,9 @@ export function isInside(parent, child) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+/** True when one of two folders holds the other, or they are the same. Both must be real paths. @param {string} a @param {string} b */
+export const overlaps = (a, b) => isInside(a, b) || isInside(b, a);
+
 /**
  * Resolve a folder to its real path (links followed). Throws one sentence.
  * @param {string} folder

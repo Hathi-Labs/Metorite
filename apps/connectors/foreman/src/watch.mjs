@@ -22,8 +22,7 @@ import { plain, shown, whoIs } from './connect.mjs';
 import { FINAL, listJobs, loadJob, runningCount, startJob, stopJob } from './jobs.mjs';
 import { createReader, MetoriteError } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
-import { requireAllowed } from './safety.mjs';
-import { allowedFolders, homeDir, readJson, settings, testOn, writeFileAtomic, writeJson } from './store.mjs';
+import { allowedFolders, homeDir, jobFolder, readJson, settings, testOn, writeFileAtomic, writeJson } from './store.mjs';
 
 /** A run is left alone this long after its last activity, so a live session acts first. A new press has no wait. */
 const QUIET_MS = 120 * 1000;
@@ -373,14 +372,14 @@ export function backoffMs(e, fails) {
 
 /** The folder of the jobs: the one that the person gave, or the only allowed one. @param {string|undefined} given */
 function folderFor(given) {
-  const allowed = allowedFolders();
   if (given !== undefined) {
     if (typeof given !== 'string') throw new Error('Give a path after --folder.');
-    return requireAllowed(given, allowed);
+    return jobFolder(given);
   }
+  const allowed = allowedFolders();
   if (!allowed.length) throw new Error('No folder is allowed. Run: foreman allow <folder>');
   if (allowed.length > 1) throw new Error('More than one folder is allowed. Run: foreman watch --folder <path>');
-  return requireAllowed(allowed[0], allowed);
+  return jobFolder(allowed[0]);
 }
 
 /** The agent of the jobs. It must be able to reach Metorite as this machine. @param {string} id */

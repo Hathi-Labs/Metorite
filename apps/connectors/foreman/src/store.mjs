@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { realFolder } from './safety.mjs';
+import { isInside, overlaps, realFolder, requireAllowed } from './safety.mjs';
 
 export const DEFAULTS = { maxRunning: 4, maxLogBytes: 2 * 1024 * 1024, maxLineBytes: 256 * 1024 };
 
@@ -78,9 +78,38 @@ export function allowedFolders() {
   return Array.isArray(list) ? list.filter((x) => typeof x === 'string') : [];
 }
 
+const realHome = () => fs.realpathSync.native(homeDir());
+
+/**
+ * An agent may not work in a folder that holds the files of Foreman, or that lies
+ * inside them. They are the list of allowed folders, the jobs and the sign-in.
+ * @param {string} real a real path @returns {string}
+ */
+function clearOfHome(real) {
+  const home = realHome();
+  if (overlaps(real, home)) throw new Error(`Choose a project folder that does not hold "${home}" and is not inside it, because Foreman keeps its private files there.`);
+  return real;
+}
+
+/**
+ * The folder of a job: inside an allowed folder, and clear of the files of Foreman.
+ * An allowed folder that holds those files, from before this rule, counts for nothing.
+ * @param {string} folder @returns {string} the real path to run in
+ */
+export function jobFolder(folder) {
+  const real = clearOfHome(realFolder(folder));
+  const allowed = allowedFolders();
+  const good = allowed.filter((a) => !overlaps(a, realHome()));
+  const old = allowed.find((a) => isInside(a, real));
+  if (old && !good.some((a) => isInside(a, real))) {
+    throw new Error(`Run foreman disallow "${old}" and then foreman allow "${real}", because "${old}" holds the private files of Foreman.`);
+  }
+  return clearOfHome(requireAllowed(real, good));
+}
+
 /** @param {string} folder */
 export function allowFolder(folder) {
-  const real = realFolder(folder);
+  const real = clearOfHome(realFolder(folder));
   const list = allowedFolders();
   if (!list.includes(real)) list.push(real);
   writeJson(path.join(homeDir(), 'allowed.json'), list);
