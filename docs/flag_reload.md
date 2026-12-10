@@ -949,6 +949,13 @@ The flip is owner-only.
 `/projects/my/focus-sessions` route answers 404 before any database work. A
 reload applies it. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`FORGE_PLAYBOOK_ORGS` is the second flag of the topic `foreman` and of its text
+in the prompt `set_up_agent_team` (`metorite_forge.md` §14.1, FORGE-2). It needs
+`PLAYBOOK_ORGS` too. `*` lists every org, and the default is empty. Its one
+reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
+calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
+reload applies a change.
+
 `GITHUB_APP_ORGS` turns the Metorite GitHub App on for each named org
 (`agent_coordination.md` SW-53). `GITHUB_APP_ENABLED` stays the master, and a
 reload does not apply the master. With the master on, an empty list turns

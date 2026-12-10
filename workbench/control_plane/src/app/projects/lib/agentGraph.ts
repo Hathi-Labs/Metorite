@@ -344,8 +344,10 @@ export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 12
  * label of a line ("hands off to") fits in it, clear of both cards.
  * AMR-23: the gap after the person is 48 (it was 16), so the lines that leave
  * the person card have room for their own turns, and no line bundles in it.
+ * AMR-27: the gap after a person, a machine and an agent is 64 here and in `TREE_X`.
+ * `GRAPH_X` below is the scoped map of one person, and it keeps its own gaps.
  */
-export const TREE_X_BY_MACHINE = { root: 0, person: 166, machine: 420, orch: 644, session: 952, sub: 1248, rail: 1600 } as const;
+export const TREE_X_BY_MACHINE = { root: 0, person: 206, machine: 476, orch: 746, session: 1054, sub: 1382, rail: 1734 } as const;
 /** How far the card columns move left when the machine column is gone. */
 const MACHINE_STEP = TREE_X_BY_MACHINE.orch - TREE_X_BY_MACHINE.machine;
 /**
@@ -404,6 +406,13 @@ export const GRAPH_H = {
 export const ROOT_ID = "root";
 /** The space between the agents and the next column. */
 export const COLUMN_GAP = 32;
+/**
+ * AMR-27: the gap right of a person, a machine and an agent holds a trunk 26 right of its card and a round
+ * turn, so it is at least 64. Rows and rings of a team keep COLUMN_GAP.
+ */
+export const CURVE_GAP = 64;
+/** AMR-27: how far right of its card a trunk stands. */
+export const TRUNK_OFF = 26;
 /** How far below the top of what it holds a node may sit, so the first view holds it. */
 const ROOT_LOWEST = 140;
 const GAP = 10;
@@ -557,7 +566,7 @@ export function layoutGraph(model: LensModel, options: GraphOptions): Graph {
   const plans = planMap(model, options);
   const orchX = GRAPH_X.orch;
   const sessionX = GRAPH_X.session;
-  const subX = (sessionX + GRAPH_W.session + COLUMN_GAP) * u;
+  const subX = (sessionX + GRAPH_W.session + CURVE_GAP) * u;
   /** Session id to the node that draws it, or that stands for it. */
   const rep = new Map<string, string>();
   /** The sessions that draw their own card. */
@@ -1749,7 +1758,9 @@ function routeCards(graph: Graph, u: number): void {
       // AMR-26: a tree trunk stays left of every target, also in the narrow gap after the root.
       const ahead = list.filter((l) => l.to === "left" && l.end.x - sx >= (tree ? END_RUN : o)).map((l) => l.end.x - END_RUN);
       const nearest = ahead.length > 0 ? Math.min(...ahead) : sx + 3 * o;
-      const first = tree ? Math.min(sx + o / 2, Math.max(nearest, sx + 4)) : sx + o / 2;
+      // AMR-27: the trunk stands 26 right of its card, so the turn of its stem has room to curve.
+      // A narrow gap (the scoped map, a row, a ring) keeps the old stand of o/2, and never puts the trunk in a card.
+      const first = tree ? Math.min(sx + TRUNK_OFF * u, Math.max(nearest, sx + 4)) : Math.max(sx + o / 2, Math.min(sx + TRUNK_OFF * u, nearest));
       // Two dispatch trunks never take one lane. A tree trunk shares an x only with a trunk that stands wholly
       // above or below it, so no two trunks run beside each other in one lane.
       const ends = [sy, ...list.map((l) => l.end.y)];
