@@ -82,6 +82,11 @@ class Rule(BaseModel):
     stage_id: str | None = None
     owner_rule: RuleOwner | None = None
 
+    @field_validator("choice")
+    @classmethod
+    def _trim(cls, value: str) -> str:
+        return value.strip()
+
     @field_validator("pipeline_id", "stage_id")
     @classmethod
     def _uuid(cls, value: str | None) -> str | None:
@@ -282,7 +287,8 @@ def check_question(routing: Routing, fields: Sequence[Mapping[str, Any]]) -> Non
 
 async def check_places(db: Any, target: str, routing: Routing, *, publish: bool) -> None:
     """Each rule names a pipeline of the target's kind in the bound org, and a
-    stage of it. With *publish*, each deal rule names an open stage."""
+    stage of it. With *publish*, each deal rule names an open stage, and the
+    pipeline of each lead rule has one."""
     if target not in TARGETS:
         raise _refused("unknown_target", "This form target takes no rules.", target=target)
     ids = sorted({r.pipeline_id for r in routing.rules})
@@ -300,6 +306,9 @@ async def check_places(db: Any, target: str, routing: Routing, *, publish: bool)
             if rule.stage_id is not None:
                 raise _refused("stage_not_in_pipeline",
                                f"The rule for '{rule.choice}' makes a lead, so it takes no stage.")
+            if publish and not await _usable(db, target, rule.pipeline_id, None):
+                raise _refused("stage_closed", f"The pipeline for '{rule.choice}' has no open "
+                               "status. Add one to it, or pick another pipeline.")
             continue
         if rule.stage_id is None:
             if publish:

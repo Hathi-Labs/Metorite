@@ -180,3 +180,11 @@ def test_a_save_of_the_same_place_is_no_move() -> None:
     assert forms.moved_keys(body, current) == ["target", "routing"]
     assert forms.TARGET_KEYS == ("target", "lead_pipeline_id", "deal_pipeline_id",
                                  "deal_stage_id", "routing")
+
+
+def test_a_choice_keeps_no_space_at_its_edge() -> None:
+    """The answer of a visitor is trimmed, so ``" A"`` would match no rule."""
+    field = forms.FormFieldIn(key="q", label="Q", type="select", options=[" A", "B "])
+    assert field.options == ["A", "B"]
+    rule = form_routing.Rule(choice=" A ", pipeline_id="11111111-1111-1111-1111-111111111111")
+    assert rule.choice == "A"

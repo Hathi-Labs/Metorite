@@ -781,7 +781,7 @@ export default function FormEditor({
         title={MOVE_TITLE}
         body={moveWords(model, lists, saved?.submissions_total ?? 0)}
         note={MOVE_NOTE}
-        confirmLabel="Save"
+        confirmLabel="Send new answers there"
         confirmVariant="primary"
         icon="GitBranch"
         onConfirm={() => {
