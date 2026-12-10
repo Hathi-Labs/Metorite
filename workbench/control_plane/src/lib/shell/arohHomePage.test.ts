@@ -21,20 +21,29 @@ import { NAV_SECTIONS } from "@/lib/nav";
 
 const EVERY_FEATURE = [...new Set(NAV_SECTIONS.flatMap((s) => s.items.map((p) => p.feature ?? "")).filter(Boolean))];
 
-const access = { features: EVERY_FEATURE as string[], is_admin: true };
-const session = { name: "Asha Rao" as string | null };
+const access = { features: EVERY_FEATURE as string[], is_admin: true, loading: false };
+const session = { name: "Asha Rao" as string | null, status: "authenticated" as "authenticated" | "loading" };
+
+/**
+ * The word of the reference pictures, which is not the name of this product.
+ * Built from parts, so this file does not hold it either.
+ */
+const WRONG_WORD = new RegExp(["de", "vin"].join(""), "i");
 
 vi.mock("@/components/AccessProvider", () => ({
   useAccess: () => ({
     access: { ...NO_ACCESS, authenticated: true, features: access.features, is_admin: access.is_admin },
-    loading: false,
+    loading: access.loading,
     stale: false,
     refresh: async () => {},
   }),
 }));
 
 vi.mock("next-auth/react", () => ({
-  useSession: () => ({ data: { user: { name: session.name, email: "asha@example.com" } } }),
+  useSession: () => ({
+    data: session.status === "loading" ? undefined : { user: { name: session.name, email: "asha@example.com" } },
+    status: session.status,
+  }),
 }));
 
 async function renderHome(brand: string | undefined): Promise<string> {
@@ -57,14 +66,17 @@ afterEach(() => {
   vi.unstubAllEnvs();
   access.features = EVERY_FEATURE;
   access.is_admin = true;
+  access.loading = false;
   session.name = "Asha Rao";
+  session.status = "authenticated";
 });
 
 describe("/ in an Aroh build", () => {
   it("draws the banner: Welcome back, the first name, the line and one h1", async () => {
     const html = await renderHome("aroh");
     expect(html).toContain('data-testid="aroh-home"');
-    expect(html).toMatch(/<h1 class="ah-banner-title"><span class="ah-banner-hello">Welcome back,<\/span><span class="ah-banner-name">Asha<\/span><\/h1>/);
+    // One space parts the two lines, so a screen reader says two words.
+    expect(html).toMatch(/<h1 class="ah-banner-title"><span class="ah-banner-hello">Welcome back,<\/span> <span class="ah-banner-name">Asha<\/span><\/h1>/);
     expect(html).toContain("Your personal apps, your team&#x27;s work, and the agents doing it.");
     expect(html).toContain('class="ah-banner-rule"');
     expect(html.match(/<h1[\s>]/g)?.length).toBe(1);
@@ -76,6 +88,62 @@ describe("/ in an Aroh build", () => {
     session.name = null;
     const html = await renderHome("aroh");
     expect(html).toContain('<span class="ah-banner-hello">Welcome back</span></h1>');
+  });
+
+  it("keeps the line of the name while the session loads, so the banner does not grow", async () => {
+    session.status = "loading";
+    const html = await renderHome("aroh");
+    // The same two lines as the loaded banner: the comma, and an empty name line.
+    expect(html).toContain('<span class="ah-banner-hello">Welcome back,</span>');
+    expect(html).toMatch(/<span class="ah-banner-name" aria-hidden="true" data-pending="">\u00a0<\/span><\/h1>/);
+  });
+
+  it("nests the outline: one h1, a section title of level 2, a card title of level 3", async () => {
+    const html = await renderHome("aroh");
+    expect(html).toMatch(/<h2 id="ah-needs-title" class="ah-section-title">Needs you<\/h2>/);
+    for (const id of ["home-card-needs-you", "home-card-today", "home-card-aroh-agents"]) {
+      expect(html, id).toMatch(new RegExp(`<h3 id="${id}" tabindex="-1" data-leave-focus=""`));
+    }
+    // Each launcher section is a level 2 title too, and no card title is one.
+    expect(html.match(/<h2[\s>]/g)?.length).toBe(4);
+  });
+
+  it("parts the name from the note in the accessible name of an app card", async () => {
+    const html = await renderHome("aroh");
+    expect(html).toMatch(/<span class="ah-app-title">Calendar<\/span> <span class="ah-app-note">/);
+  });
+
+  it("shows a skeleton and no card while access loads", async () => {
+    access.loading = true;
+    const html = await renderHome("aroh");
+    expect(html).toContain('data-testid="aroh-banner"');
+    expect(html).not.toContain('data-testid="aroh-needs"');
+    expect(html).not.toContain("data-launcher=");
+    expect(html).not.toContain("Nothing is enabled");
+  });
+
+  it("explains itself to a member with no grant, and draws no work section that can only be empty", async () => {
+    access.features = [];
+    access.is_admin = false;
+    const html = await renderHome("aroh");
+    expect(html).toContain("Nothing is enabled for your account yet");
+    expect(html).toContain('href="/people/access"');
+    expect(html).not.toContain('data-testid="aroh-needs"');
+    expect(html).not.toContain('data-testid="aroh-agents"');
+    // My Profile is open to every member, so its card stays, under the explanation.
+    expect(html).toContain('data-app-card="/people/me"');
+    expect(html.indexOf("Nothing is enabled")).toBeLessThan(html.indexOf('data-app-card="/people/me"'));
+  });
+
+  it("keeps the needs card for a member with no Approvals grant, and gives no door to Chat without Chat", async () => {
+    access.features = ["projects"];
+    access.is_admin = false;
+    const html = await renderHome("aroh");
+    expect(html).toContain('data-testid="needs-you"');
+    expect(html).not.toContain('data-app-card="/approvals"');
+    // The agent card stays: a Projects agent run is the member's too. It has no link to Chat.
+    expect(html).toContain('data-testid="aroh-agents"');
+    expect(html).not.toContain("Open Chat");
   });
 
   it("puts Needs you first, then Personal Center, Apps and AI Studio", async () => {
@@ -120,8 +188,10 @@ describe("/ in an Aroh build", () => {
 
   it("never says the word of the reference pictures", async () => {
     const html = await renderHome("aroh");
-    expect(html).not.toMatch(/devin/i);
-    for (const rel of ["./ArohHome.tsx", "./arohHome.ts"]) expect(read(rel)).not.toMatch(/devin/i);
+    expect(html).not.toMatch(WRONG_WORD);
+    for (const rel of ["./ArohHome.tsx", "./arohHome.ts", "./arohHome.test.ts", "./arohHomePage.test.ts", "./useMinute.ts"]) {
+      expect(read(rel), rel).not.toMatch(WRONG_WORD);
+    }
   });
 });
 
@@ -185,6 +255,42 @@ describe("the seams of the Aroh Home", () => {
     // The one token that the section reads from the layer exists there too.
     expect(section).toContain("var(--aroh-tile)");
     expect(layer).toMatch(/--aroh-tile:/);
+  });
+
+  it("reaches into a shared card only where the shared markup still has the mark", () => {
+    const strip = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "");
+    const rules = strip(section);
+    const needsCard = read("./NeedsYouCard.tsx");
+    const activity = read("./ActivityControl.tsx");
+    const homeCard = read("./HomeCard.tsx");
+    // Each selector of the section that names shared markup, with the source that must still hold it.
+    const reach: Array<[selector: string, source: string, marks: string[]]> = [
+      [".ah-home [data-needs-list] li a > span.bg-secondary", needsCard, ['data-needs-list=""', '"bg-secondary text-muted-foreground"']],
+      [".ah-home [data-activity-row] > span:first-child", activity, ["data-activity-row={row.state}", "rounded-lg bg-secondary text-muted-foreground"]],
+      [".ah-home [data-home-card] > header > svg", homeCard, ['data-home-card=""', "<header className=", "{icon ? <Icon name={icon}"]],
+      [".ah-home [data-home-card] > header :is(h2, h3)", homeCard, ["<h2 id={headingId} tabIndex={-1} className={headingClass}>", '<h3 id={headingId} tabIndex={-1} data-leave-focus="" className={headingClass}>']],
+    ];
+    for (const [selector, source, marks] of reach) {
+      expect(rules, selector).toContain(selector);
+      for (const mark of marks) expect(source, `${selector} needs ${mark}`).toContain(mark);
+    }
+    // No other attribute selector reaches out of the page: a new one needs a row above.
+    const attrs = [...new Set(rules.match(/\[data-[a-z-]+/g) ?? [])].sort();
+    expect(attrs).toEqual(["[data-activity-row", "[data-home-card", "[data-needs-list", "[data-solo"]);
+  });
+
+  it("gives the three work cards the card surface, not the raised one, so all cards are one tone", () => {
+    const rules = section.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(rules).toMatch(/\.ah-home \{[^}]*--ah-surface: var\(--card\);/);
+    expect(rules).toMatch(/\.ah-home \[data-home-card\] \{\s*--card: var\(--ah-surface\);\s*\}/);
+  });
+
+  it("gives a shared card its level 2 title by default, so a Metorite page keeps its markup", () => {
+    const homeCard = read("./HomeCard.tsx");
+    expect(homeCard).toContain("headingLevel = 2,");
+    // A level 3 title is still where focus lands when the last row of a card leaves.
+    expect(homeCard).toContain('card.querySelector<HTMLElement>("h2, [data-leave-focus]")');
+    expect(read("../../app/calendar/components/TodayCard.tsx")).toContain("headingLevel={headingLevel}");
   });
 
   it("rests for a member who asked for less motion: the layer holds each motion behind no-preference", async () => {

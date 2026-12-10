@@ -2,7 +2,7 @@
 
 /**
  * The Aroh Home at `/` (AROH-10e, Metorite task 6049, `aroh_look.md` §8.2).
- * Only a build with `BRAND=aroh` renders it (`app/page.tsx` reads `brand()`).
+ * Only a build with `BRAND=aroh` renders it (`app/page.tsx` reads `arohLook()`).
  * A Metorite build never mounts this file.
  *
  * Top to bottom (decisions 3, 6 and 8 of the spec):
@@ -31,7 +31,7 @@
  */
 import Link from "next/link";
 import { useSession } from "next-auth/react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import TodayCard, { useTodayItems } from "@/app/calendar/components/TodayCard";
 import { UndoToast } from "@/app/tasks/components/UndoToast";
@@ -41,17 +41,15 @@ import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useActivityRows } from "@/hooks/useActiveSessions";
 import { shouldPollWorkspace } from "@/lib/access";
-import { wantLiveSteps } from "@/lib/liveRuns";
 import { visibleSections, type NavPane, type NavSection } from "@/lib/nav";
 import { CHAT_HREF } from "@/lib/runActivity";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 import { useCachedResource } from "@/lib/useCachedResource";
 
-import { ActivityList, useHeldHrefs } from "./ActivityControl";
+import { ActivityList } from "./ActivityControl";
 import { ADDRESS_KEY, fetchAddressName } from "./addressName";
-import { LAUNCHER_ROW, launcherNote, launcherSections, launcherShown, welcomeName } from "./arohHome";
-import { openAssistant } from "./assistant";
-import { shellChatOn } from "./chatFlag";
+import { useActivityListProps } from "./AiWaitingCard";
+import { holdsNoApp, LAUNCHER_ROW, launcherNote, launcherSections, launcherShown, welcomeName } from "./arohHome";
 import { HomeCard } from "./HomeCard";
 import { cardsFor, seesApprovals } from "./myDay";
 import { NeedsList, useNeedsYou } from "./NeedsYouCard";
@@ -64,12 +62,9 @@ const STROKE = 1.75;
 const CARD = "aroh-card aroh-card-glow";
 const LINK_CARD = `${CARD} aroh-lift cc-link`;
 
-/** How often the relative times of the agent rows move. */
-const TICK_MS = 30_000;
-
 export default function ArohHome() {
   const { access, loading } = useAccess();
-  const { data: session } = useSession();
+  const { data: session, status } = useSession();
   const now = useMinute();
   // The name the assistant calls the member (`addressName.ts`). Off, loading
   // or failed, the banner keeps the first word of the session name.
@@ -81,13 +76,14 @@ export default function ArohHome() {
   const needs = useNeedsYou(!loading && cards.needs, seesApprovals(access.features, access.is_admin));
   const today = useTodayItems(!loading && cards.today, now);
   const sections = launcherSections(visibleSections(loading ? null : access.features, access.is_admin));
-  // A member with no grant at all gets one card that explains itself.
-  const none = !loading && sections.length === 0 && !cards.needs && !cards.today;
+  // A member with no grant at all gets one card that explains itself, in the
+  // place of "Needs you". The launcher still shows what every member holds.
+  const none = !loading && !cards.needs && !cards.today && holdsNoApp(sections);
 
   return (
     <div className="ah-home" data-testid="aroh-home">
       <div className="ah-page aroh-page-in">
-        <ArohBanner name={name} />
+        <ArohBanner name={name} pending={status === "loading"} />
 
         {loading ? (
           <div className="ah-section" aria-hidden>
@@ -97,40 +93,42 @@ export default function ArohHome() {
               <Skeleton className="h-64 w-full rounded-2xl" />
             </div>
           </div>
-        ) : none ? (
-          <div className="ah-section">
-            <div className={`ah-empty ${CARD}`}>
-              <div className="ah-empty-title">Nothing is enabled for your account yet</div>
-              <p className="ah-empty-text">
-                An organization admin grants access from Organisation → Members &amp; roles.{" "}
-                <Link href="/people/access" className="cc-link rounded-sm text-primary hover:underline">
-                  See exactly what you can reach, and why
-                </Link>
-                .
-              </p>
-            </div>
-          </div>
         ) : (
           <>
-            {/* ── Needs you: the work first (decision 3) ───────────────────── */}
-            <section className="ah-section" aria-labelledby="ah-needs-title" data-testid="aroh-needs">
-              <div className="ah-section-head">
-                <h2 id="ah-needs-title" className="ah-section-title">
-                  Needs you
-                </h2>
-              </div>
-              <div className="ah-work" data-solo={cards.needs ? undefined : ""}>
-                {cards.needs ? (
-                  <HomeCard title="Waiting on you" icon="Bell" testId="needs-you" className={`ah-work-main ${CARD}`}>
-                    <NeedsList needs={needs} now={now} />
-                  </HomeCard>
-                ) : null}
-                <div className="ah-work-side">
-                  {cards.today ? <TodayCard today={today} now={now} className={CARD} /> : null}
-                  <AgentActivityCard />
+            {none ? (
+              <div className="ah-section">
+                <div className={`ah-empty ${CARD}`}>
+                  <div className="ah-empty-title">Nothing is enabled for your account yet</div>
+                  <p className="ah-empty-text">
+                    An organization admin grants access from Organisation → Members &amp; roles.{" "}
+                    <Link href="/people/access" className="cc-link rounded-sm text-primary hover:underline">
+                      See exactly what you can reach, and why
+                    </Link>
+                    .
+                  </p>
                 </div>
               </div>
-            </section>
+            ) : (
+              /* ── Needs you: the work first (decision 3) ─────────────────── */
+              <section className="ah-section" aria-labelledby="ah-needs-title" data-testid="aroh-needs">
+                <div className="ah-section-head">
+                  <h2 id="ah-needs-title" className="ah-section-title">
+                    Needs you
+                  </h2>
+                </div>
+                <div className="ah-work" data-solo={cards.needs ? undefined : ""}>
+                  {cards.needs ? (
+                    <HomeCard title="Waiting on you" icon="Bell" testId="needs-you" className={`ah-work-main ${CARD}`} headingLevel={3}>
+                      <NeedsList needs={needs} now={now} />
+                    </HomeCard>
+                  ) : null}
+                  <div className="ah-work-side">
+                    {cards.today ? <TodayCard today={today} now={now} className={CARD} headingLevel={3} /> : null}
+                    <AgentActivityCard />
+                  </div>
+                </div>
+              </section>
+            )}
 
             {/* ── The launcher: discovery below the work ───────────────────── */}
             {sections.map((section) => (
@@ -150,14 +148,27 @@ export default function ArohHome() {
  * name are two lines of one sentence. The waves are the picture of
  * `.aroh-banner` (a pseudo-element, so a screen reader never meets them), and
  * the text never sits on their strong part.
+ *
+ * `pending` is true while the session loads, on the server and at the first
+ * client render. The banner then keeps the line of the name, empty, so it
+ * does not grow and push the page down when the name arrives.
  */
-function ArohBanner({ name }: { name: string | null }) {
+function ArohBanner({ name, pending }: { name: string | null; pending: boolean }) {
+  const named = Boolean(name) || pending;
   return (
     <section className="ah-banner aroh-banner" data-testid="aroh-banner">
       <div className="ah-banner-text">
         <h1 className="ah-banner-title">
-          <span className="ah-banner-hello">{name ? "Welcome back," : "Welcome back"}</span>
-          {name ? <span className="ah-banner-name">{name}</span> : null}
+          <span className="ah-banner-hello">{named ? "Welcome back," : "Welcome back"}</span>
+          {/* The space is for a screen reader: the two spans are two lines of one sentence. */}
+          {name ? " " : null}
+          {name ? (
+            <span className="ah-banner-name">{name}</span>
+          ) : pending ? (
+            <span className="ah-banner-name" aria-hidden="true" data-pending="">
+              &nbsp;
+            </span>
+          ) : null}
         </h1>
         <p className="ah-banner-lead">Your personal apps, your team&apos;s work, and the agents doing it.</p>
         <span className="ah-banner-rule" aria-hidden="true" />
@@ -169,41 +180,23 @@ function ArohBanner({ name }: { name: string | null }) {
 /**
  * The agent runs: the ones that wait on the member, the ones that work, and
  * the ones that left a new reply. It is the list of the shell's activity
- * panel (`ActivityList`), so the two cannot drift. A row opens its chat.
+ * panel (`ActivityList`), with the wiring of My Day's group
+ * (`useActivityListProps`), so the three cannot drift. A row opens its chat.
  */
 function AgentActivityCard() {
   const { access, loading } = useAccess();
   const rows = useActivityRows(shouldPollWorkspace(access, loading));
-  const heldHrefs = useHeldHrefs();
-  const [chatOn] = useState(() => shellChatOn());
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const shown = rows.length > 0;
-
-  // The run steps and the clock, only while the card shows a row.
-  useEffect(() => {
-    if (!shown) return;
-    const release = wantLiveSteps();
-    const timer = setInterval(() => setNowMs(Date.now()), TICK_MS);
-    return () => {
-      release();
-      clearInterval(timer);
-    };
-  }, [shown]);
-
+  const list = useActivityListProps(rows.length > 0);
   return (
     <HomeCard
       title="Agent activity"
       icon="Sparkles"
       testId="aroh-agents"
       className={CARD}
-      link={heldHrefs.has(CHAT_HREF) ? { href: CHAT_HREF, label: "Open Chat" } : undefined}
+      headingLevel={3}
+      link={list.visibleHrefs.has(CHAT_HREF) ? { href: CHAT_HREF, label: "Open Chat" } : undefined}
     >
-      <ActivityList
-        rows={rows}
-        now={nowMs}
-        visibleHrefs={heldHrefs}
-        onOpenChat={chatOn ? (row) => openAssistant({ sessionId: row.threadId }) : undefined}
-      />
+      <ActivityList rows={rows} {...list} />
     </HomeCard>
   );
 }
@@ -257,6 +250,7 @@ function AppCard({ pane }: { pane: NavPane }) {
       </span>
       <span className="ah-app-body">
         <span className="ah-app-title">{pane.label}</span>
+        {/* The space parts the name from the note in the link's accessible name. */}{" "}
         <span className="ah-app-note">{launcherNote(pane)}</span>
       </span>
       <span className="ah-arrow" aria-hidden="true">
@@ -275,6 +269,7 @@ function WideCard({ pane }: { pane: NavPane }) {
       </span>
       <span className="ah-app-body">
         <span className="ah-app-title">{pane.label}</span>
+        {/* The space parts the name from the note in the link's accessible name. */}{" "}
         <span className="ah-app-note">{launcherNote(pane)}</span>
       </span>
       <span className="ah-arrow" aria-hidden="true">

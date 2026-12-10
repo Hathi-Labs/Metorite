@@ -28,6 +28,7 @@ export function HomeCard({
   eyebrow,
   titleHref,
   titleClassName = "",
+  headingLevel = 2,
   footer,
   className = "",
   testId,
@@ -46,12 +47,27 @@ export function HomeCard({
   titleHref?: string;
   /** Extra classes of the heading, such as `break-words` for a long lead. */
   titleClassName?: string;
+  /**
+   * The level of the title. 2 by default. A page that sets its cards under a
+   * section heading of level 2 passes 3, so the outline nests (AROH-10e).
+   */
+  headingLevel?: 2 | 3;
   footer?: React.ReactNode;
   className?: string;
   testId?: string;
   children: React.ReactNode;
 }) {
   const headingId = `home-card-${testId ?? title.toLowerCase().replace(/\s+/g, "-")}`;
+  const headingClass = `text-sm font-semibold text-foreground outline-none ${titleClassName}`;
+  // `cc-link`: the house keyboard focus ring of a text link (globals.css,
+  // one declaration with `.cc-control`).
+  const heading = titleHref ? (
+    <Link href={titleHref} className="cc-link rounded-sm hover:underline underline-offset-2">
+      {title}
+    </Link>
+  ) : (
+    title
+  );
   return (
     <section
       aria-labelledby={headingId}
@@ -62,18 +78,18 @@ export function HomeCard({
       {eyebrow ? <div className="px-4 pt-3 text-xs text-muted-foreground">{eyebrow}</div> : null}
       <header className={`flex items-center gap-2 px-4 pb-2 ${eyebrow ? "pt-1" : "pt-3.5"}`}>
         {icon ? <Icon name={icon} size={15} className="shrink-0 text-muted-foreground" /> : null}
-        {/* `tabIndex={-1}`: focus lands here when the card's last row leaves. */}
-        <h2 id={headingId} tabIndex={-1} className={`text-sm font-semibold text-foreground outline-none ${titleClassName}`}>
-          {titleHref ? (
-            // `cc-link`: the house keyboard focus ring of a text link
-            // (globals.css, one declaration with `.cc-control`).
-            <Link href={titleHref} className="cc-link rounded-sm hover:underline underline-offset-2">
-              {title}
-            </Link>
-          ) : (
-            title
-          )}
-        </h2>
+        {/* `tabIndex={-1}`: focus lands here when the card's last row leaves.
+            A level 3 title carries `data-leave-focus`, the mark that
+            `moveFocusAfterLeave` finds where a card has no `h2`. */}
+        {headingLevel === 3 ? (
+          <h3 id={headingId} tabIndex={-1} data-leave-focus="" className={headingClass}>
+            {heading}
+          </h3>
+        ) : (
+          <h2 id={headingId} tabIndex={-1} className={headingClass}>
+            {heading}
+          </h2>
+        )}
         {source ? <span className="truncate text-xs text-muted-foreground">{source}</span> : null}
         {link ? (
           <Link

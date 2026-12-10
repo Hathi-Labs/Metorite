@@ -4254,6 +4254,8 @@ html[data-refresh] [data-drawer-row="active"] {
    has, with the sidebar open or folded, and not the width of the window. */
 .ah-home {
   container: ah-home / inline-size;
+  /* The card surface of the page, read before any card moves `--card`. */
+  --ah-surface: var(--card);
   color: var(--foreground);
 }
 .ah-page {
@@ -4368,10 +4370,16 @@ html[data-refresh] [data-drawer-row="active"] {
   gap: 1rem;
   min-width: 0;
 }
+/* `glass-raised` on the shared card moves `--card` to the raised surface (a
+   menu). A card of this page is the card surface, as the launcher cards are,
+   so the three work cards and the app cards are one tone in dark mode too. */
+.ah-home [data-home-card] {
+  --card: var(--ah-surface);
+}
 .ah-home [data-home-card] > header {
   padding-top: 1rem;
 }
-.ah-home [data-home-card] > header h2 {
+.ah-home [data-home-card] > header :is(h2, h3) {
   font-size: 1rem;
   line-height: 1.35;
 }

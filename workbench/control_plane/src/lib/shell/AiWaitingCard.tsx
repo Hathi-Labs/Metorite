@@ -35,14 +35,21 @@ export function useAiWaiting(): ActivityRow[] {
   return useActivityRows(workspace).filter((r) => r.state === "needs_input");
 }
 
-/** The rows as a group of the feed. Nothing when no run waits. */
-export function AiWaitingGroup({ rows, className = "" }: { rows: readonly ActivityRow[]; className?: string }) {
+/**
+ * What a page gives `ActivityList`: the hrefs the member holds, the clock,
+ * and the chat opener. THE one wiring for a list on a page. My Day's group
+ * and the agent card of the Aroh Home (`ArohHome.tsx`) both read it. The run
+ * steps and the clock run only while `shown` is true.
+ */
+export function useActivityListProps(shown: boolean): {
+  now: number;
+  visibleHrefs: ReadonlySet<string>;
+  onOpenChat: ((row: ActivityRow) => void) | undefined;
+} {
   const heldHrefs = useHeldHrefs();
   const [chatOn] = useState(() => shellChatOn());
   const [now, setNow] = useState(() => Date.now());
-  const shown = rows.length > 0;
 
-  // The run steps and the clock, only while the group shows.
   useEffect(() => {
     if (!shown) return;
     const release = wantLiveSteps();
@@ -53,6 +60,18 @@ export function AiWaitingGroup({ rows, className = "" }: { rows: readonly Activi
     };
   }, [shown]);
 
+  return {
+    now,
+    visibleHrefs: heldHrefs,
+    onOpenChat: chatOn ? (row) => openAssistant({ sessionId: row.threadId }) : undefined,
+  };
+}
+
+/** The rows as a group of the feed. Nothing when no run waits. */
+export function AiWaitingGroup({ rows, className = "" }: { rows: readonly ActivityRow[]; className?: string }) {
+  const shown = rows.length > 0;
+  const list = useActivityListProps(shown);
+
   if (!shown) return null;
   return (
     <div role="group" aria-labelledby="feed-group-ai-waiting" data-testid="ai-waiting" className={className}>
@@ -62,12 +81,7 @@ export function AiWaitingGroup({ rows, className = "" }: { rows: readonly Activi
         <span className="tabular-nums opacity-70">{rows.length}</span>
       </div>
       <div className="overflow-hidden rounded-xl border border-border bg-card px-1 glass:rounded-[16px] glass:border-transparent glass:glass-raised">
-        <ActivityList
-          rows={rows}
-          now={now}
-          visibleHrefs={heldHrefs}
-          onOpenChat={chatOn ? (row) => openAssistant({ sessionId: row.threadId }) : undefined}
-        />
+        <ActivityList rows={rows} {...list} />
       </div>
     </div>
   );

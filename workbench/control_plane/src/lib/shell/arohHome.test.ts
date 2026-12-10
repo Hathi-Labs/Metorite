@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import { NAV_SECTIONS, visibleSections, type NavPane } from "@/lib/nav";
 
-import { ADMIN_SECTION, LAUNCHER_ROW, launcherNote, launcherSections, launcherShown, welcomeName } from "./arohHome";
+import { ADMIN_SECTION, holdsNoApp, LAUNCHER_ROW, launcherNote, launcherSections, launcherShown, welcomeName } from "./arohHome";
 
 const EVERY_FEATURE = [...new Set(NAV_SECTIONS.flatMap((s) => s.items.map((p) => p.feature ?? "")).filter(Boolean))];
 
@@ -77,5 +77,22 @@ describe("launcherNote", () => {
   it("is the pane's note, and its blurb when the note is empty", () => {
     expect(launcherNote({ note: "AI-powered inbox", blurb: "Read and answer mail" })).toBe("AI-powered inbox");
     expect(launcherNote({ note: "", blurb: "Read and answer mail" })).toBe("Read and answer mail");
+  });
+});
+
+describe("holdsNoApp", () => {
+  it("is true for a member with no grant: the launcher holds only what every member holds", () => {
+    const launcher = launcherSections(visibleSections([], false));
+    // My Profile has no feature gate, so the launcher is not empty.
+    expect(launcher.flatMap((s) => s.items).length).toBeGreaterThan(0);
+    expect(holdsNoApp(launcher)).toBe(true);
+    expect(holdsNoApp([])).toBe(true);
+  });
+
+  it("is false as soon as one grant opens one app", () => {
+    for (const feature of ["email", "projects", "chat"]) {
+      expect(holdsNoApp(launcherSections(visibleSections([feature], false))), feature).toBe(false);
+    }
+    expect(holdsNoApp(launcherSections(visibleSections(EVERY_FEATURE, true)))).toBe(false);
   });
 });

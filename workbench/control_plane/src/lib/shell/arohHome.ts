@@ -13,7 +13,7 @@
  *    member chose, else the first word of the session name, else nothing.
  * 4. `launcherNote` gives the one line under a card title.
  *
- * No colour and no brand word lives here. The brand check is `brand()` in
+ * No colour and no brand word lives here. The brand check is `arohLook()` in
  * `lib/brand.ts`, read once by `app/page.tsx`.
  */
 import type { NavPane, NavSection } from "@/lib/nav";
@@ -61,4 +61,14 @@ export function welcomeName(fetched: string | null | undefined, sessionName: str
 /** The one line under a card title: what the app is for. */
 export function launcherNote(pane: Pick<NavPane, "note" | "blurb">): string {
   return pane.note || pane.blurb || "";
+}
+
+/**
+ * True when the launcher holds no app that a grant opens. A pane with no
+ * `feature` (My Profile) is open to every member, so a member with no grant
+ * at all still has a launcher. Home then explains itself in the place of
+ * "Needs you", and does not draw a work section that can only be empty.
+ */
+export function holdsNoApp(sections: readonly NavSection[]): boolean {
+  return sections.every((section) => section.items.every((pane) => !pane.feature));
 }
