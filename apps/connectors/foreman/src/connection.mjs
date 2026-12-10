@@ -49,14 +49,14 @@ const PS_HEAD = "$ErrorActionPreference='Stop';[void][Reflection.Assembly]::Load
 const PS_PROTECT = `${PS_HEAD}[Console]::Out.Write([Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($t),$null,'CurrentUser')))`;
 const PS_UNPROTECT = `${PS_HEAD}[Console]::Out.Write([Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($t),$null,'CurrentUser')))`;
 
-/** Run one fixed PowerShell text. Returns its stdout, or null. It never passes on an error text. */
-function powershell(script, input) {
+/** Run one fixed PowerShell text. Returns its stdout, or null. It never passes on an error text. A busy PC can need many seconds. */
+function powershell(script, input, timeout = 30000) {
   const root = process.env.SystemRoot || 'C:\\Windows';
   const exe = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const env = {};
   for (const k of ['SystemRoot', 'windir', 'SystemDrive', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']) if (process.env[k]) env[k] = process.env[k];
   const r = spawnSync(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
-    input: `${input}\n`, env, encoding: 'utf8', shell: false, windowsHide: true, timeout: 8000, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1024 * 1024,
+    input: `${input}\n`, env, encoding: 'utf8', shell: false, windowsHide: true, timeout, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1024 * 1024,
   });
   return r.status === 0 && !r.error && r.stdout ? r.stdout : null;
 }
@@ -102,16 +102,16 @@ function readPrivate(file) {
 
 /**
  * Read the token. Throws one fixed sentence when there is none, or when the file is not safe.
- * @param {string} [file]
+ * @param {string} [file] @param {number} [timeoutMs] how long Windows may take to open it
  * @returns {string}
  */
-export function loadToken(file = connectionFile()) {
+export function loadToken(file = connectionFile(), timeoutMs = 30000) {
   if (!fs.existsSync(file)) throw new Error(NOT_CONNECTED);
   let token = null;
   try {
     const c = JSON.parse(readPrivate(file));
     const secret = c && typeof c.secret === 'string' ? c.secret : '';
-    if (WIN) token = /^[A-Za-z0-9+/=]{40,}$/.test(secret) ? powershell(PS_UNPROTECT, secret) : null;
+    if (WIN) token = /^[A-Za-z0-9+/=]{40,}$/.test(secret) ? powershell(PS_UNPROTECT, secret, timeoutMs) : null;
     else token = secret;
   } catch { token = null; }
   if (!token || !TOKEN_RE.test(token)) throw new Error(BAD_STORE);

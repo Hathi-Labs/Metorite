@@ -17,7 +17,7 @@ import { REFUSED_BEARER, loadToken, metoriteUrl } from './connection.mjs';
 let bearer = REFUSED_BEARER;
 try {
   const file = process.argv[2];
-  if (file && path.isAbsolute(file) && process.env.CLAUDE_CODE_MCP_SERVER_URL === metoriteUrl()) bearer = loadToken(file);
+  if (file && path.isAbsolute(file) && process.env.CLAUDE_CODE_MCP_SERVER_URL === metoriteUrl()) bearer = loadToken(file, 8000); // the CLI waits 10 seconds
   else process.stderr.write('Foreman gives the sign-in to Metorite only.\n');
 } catch {
   process.stderr.write('The saved sign-in of this machine did not open. Run: foreman connect\n');
