@@ -5,6 +5,10 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+// The layout loads Geist through next/font, which runs only inside a Next
+// build (AROH-10b). The tests need its metadata and its markup, not its font.
+vi.mock("next/font/google", () => ({ Geist: () => ({ variable: "geist-variable", className: "" }) }));
+
 async function words(raw: string) {
   vi.resetModules();
   vi.stubEnv("NEXT_PUBLIC_BRAND", raw);
