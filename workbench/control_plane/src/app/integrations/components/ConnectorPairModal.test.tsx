@@ -361,7 +361,7 @@ describe("plain words on the link screens (LCJ-2c)", () => {
       ...[0, 400, 403, 404, 409, 410, 422, 429, 500, 503].map((s) => lookupFailure(s, null, null).text),
       ...["notice_changed", "name_taken", "other_domain"].map((c) => approveFailure(409, { code: c } as never, null, "everyone").text),
       approveFailure(500, null, null, "everyone").text,
-      replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-x"),
+      replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-x", "NEW-PC"),
       successLine("OFFICE-PC"),
     ];
     for (const t of texts) expect(t).not.toMatch(SOFT);
