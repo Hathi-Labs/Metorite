@@ -7234,6 +7234,22 @@ Owning spec: **`specs/crm_conversational.md`** CRM-M10 and CRM-M11.
 
 Fence: none. A flag value is production state. `tests/unit/test_decision_ids.py` fails when two D266 entries merge. **Re-check this number at merge.**
 
+### D268 — Metorite Forge: one session runs many coding agents on many machines, and the machine calls Metorite (DECIDED, owner, 2026-12-10)
+
+D268 (2026-12-10, owner, in chat: "ok, i like the shape, go ahead with the built". On task 5912: "Yes, inside Metorite"). The shape is the product page `docs/forge/index.html` of claude-hub. Owning spec: **`specs/metorite_forge.md`**. Epic 5929.
+
+1. **Metorite is the UI.** The Forge adds no nav entry and no server of its own. It uses the one MCP.
+2. **The machine calls Metorite.** A small program, the Foreman, asks for work. Metorite never calls a machine, and it holds no SSH key and no login (D252.2).
+3. **No command travels.** An order says only "start agent X in allowed folder Y on task Z". The Foreman is optional, and it starts any coding CLI.
+4. **Four checks for each job:** the person, the project, the account and the room. No third axis (D12). A personal machine is private. A company machine needs its person and an admin.
+5. **One machine, many people.** Two logins on one server are one machine with two people on it.
+6. **A bug gets a "Fix it" start** beside D237. A person starts each fix, and a person approves before a merge.
+7. **The load follows the machines.** No customer gets it before 1,000 pretend Foremen pass on a test stack.
+
+**What it amends.** Each amendment waits for its slice, and until then the older rule binds. `specs/metorite_forge.md` §13 lists all of them. The main ones are D237.5 and "Metorite starts no session", D252.1, the owner decision on task 1731, and the thought each minute of D135. The owner approved the shape, and not that list.
+
+Fence: `tests/unit/test_foreman_wire.py` and `tests/unit/test_forge_checks_r8.py` (planned, FORGE-3 and FORGE-4). Until they exist, it is advisory (R7). D267 sits in open PR 4239 on 2026-12-10. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
