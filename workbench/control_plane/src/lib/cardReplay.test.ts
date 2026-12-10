@@ -19,7 +19,8 @@ import {
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
-  CARD_ANSWERED, knownCardIds, missingWaitingCards, planCardRedraw, statusWaitsWithNoCard, type CardLogEntry,
+  CARD_ANSWERED, QUESTION_MOVED, knownCardIds, missingWaitingCards, planCardRedraw, questionsToSettle,
+  statusWaitsWithNoCard, type CardLogEntry,
 } from "./cardReplay";
 import { cardsToRestore, cardsToSettle, type PendingAsk } from "./pendingAsks";
 
@@ -188,5 +189,44 @@ describe("planCardRedraw: question_resolved (ASK-1)", () => {
   it("a timeout leaves the question as it was, and an approval card ignores the event", () => {
     expect(planCardRedraw([quest("q1"), resolved("q1", "TIMEOUT")])[0].waiting).toBe(true);
     expect(planCardRedraw([confirm("c1"), resolved("c1", "CLOSED_BY_MESSAGE")])[0].waiting).toBe(true);
+  });
+});
+
+describe("a question that the run moved past (ASK-1b, owner report 2026-12-10)", () => {
+  it("the log gives each moved question once, and only on model output", () => {
+    const t = "t-moved-ids";
+    clearCardLog(t);
+    noteCardEvent(t, "elicitation_requested", { request_id: "ce0af8", questions: [] });
+    noteCardEvent(t, "confirmation_requested", { request_id: "c6cb5e", title: "Send?" });
+    expect(noteRunMoved(t, "progress")).toEqual([]);
+    expect(noteRunMoved(t, "delta")).toEqual(["ce0af8"]);
+    // A second turn of output moves nothing new: the card settles once.
+    expect(noteRunMoved(t, "delta")).toEqual([]);
+    expect(noteRunMoved(t, "message_start")).toEqual([]);
+    clearCardLog(t);
+  });
+
+  it("settles each moved question that the server's real list does not hold", () => {
+    const live = (id: string) => ({ requestId: id });
+    // A card answered before ASK-1: its row reads answered, so it is off the list.
+    expect(questionsToSettle(["ce0af8"], [])).toEqual(["ce0af8"]);
+    // A parked card is on the list: it stays open.
+    expect(questionsToSettle(["ce0af8"], [live("ce0af8")])).toEqual([]);
+    expect(questionsToSettle(["a", "b"], [live("b")])).toEqual(["a"]);
+    // A failed read settles nothing.
+    expect(questionsToSettle(["ce0af8"], null)).toEqual([]);
+  });
+
+  it("the stream loops send the signal, and AgentChat folds through the one fold", () => {
+    const hook = readFileSync(fileURLToPath(new URL("../hooks/useAgentChat.ts", import.meta.url)), "utf8");
+    expect(hook.match(/name: QUESTION_MOVED, value: \{ request_ids: moved \}/g)?.length).toBe(2);
+    const chat = readFileSync(fileURLToPath(new URL("../components/AgentChat.tsx", import.meta.url)), "utf8");
+    expect(chat).toContain("name === QUESTION_MOVED");
+    expect(chat).toContain("questionsToSettle(moved, asks)");
+    // One fold for both events, and it keeps the card's place (task 5535).
+    expect(chat.match(/foldQuestion\(/g)?.length).toBe(2);
+    expect(chat).toContain("const foldQuestion = (");
+    expect(chat).toContain("place: ReturnType<typeof answeredPlace> = answeredPlace()");
+    expect(QUESTION_MOVED).toBe("question_moved");
   });
 });

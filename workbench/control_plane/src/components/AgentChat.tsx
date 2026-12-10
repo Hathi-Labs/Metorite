@@ -126,7 +126,9 @@ import type { UndoEntry } from "@/lib/undo";
 import { cardsToRestore, cardsToSettle, fetchPendingAsksOrNull } from "@/lib/pendingAsks";
 import { refreshLiveRuns } from "@/lib/liveRuns";
 import { goesOnInParkedReply, receiptAnchorBeforeRun, waitingCardIds } from "@/lib/chatResume";
-import { knownCardIds, missingWaitingCards, planCardRedraw, statusWaitsWithNoCard } from "@/lib/cardReplay";
+import {
+  QUESTION_MOVED, knownCardIds, missingWaitingCards, planCardRedraw, questionsToSettle, statusWaitsWithNoCard,
+} from "@/lib/cardReplay";
 import { identity as boundIdentity } from "@/lib/dataCache";
 import { useChatOpen, useThreadNeedsInput } from "@/hooks/useActiveSessions";
 import { CONTINUE_TEXT, interruptedTurn } from "@/lib/chatRecovery";
@@ -1449,21 +1451,47 @@ export default function AgentChat({
       }
       // ASK-1 (task 5887): the server closed a question card. It folds in
       // each tab, so no tab keeps a card that the run moved past.
+      // The folded card keeps the place it has now (`answeredPlace`, task
+      // 5535), so it never moves to the foot of a later turn (ASK-1b).
+      const foldQuestion = (
+        rid: string,
+        fold: ReturnType<typeof questionResolvedFold>,
+        place: ReturnType<typeof answeredPlace> = answeredPlace(),
+      ) => {
+        if (!rid || !fold) return;
+        const shut = <T extends { requestId?: string; answered?: string; declined?: boolean }>(prev: T | null): T | null =>
+          !prev || prev.requestId !== rid || prev.answered !== undefined || prev.declined ? prev
+            : fold === "declined" ? { ...prev, ...place, declined: true }
+              : { ...prev, ...place, answered: fold === "chat" ? ANSWERED_IN_CHAT : "Answered" };
+        setElicitation(shut);
+        setUserInput(shut);
+        // A blocking generative-UI card folds through the answered set.
+        setAnsweredAsks((prev) => (prev.has(rid) ? prev : new Set(prev).add(rid)));
+        setAskAnswers((prev) => (prev.has(rid) ? prev
+          : new Map(prev).set(rid, fold === "declined" ? DECLINED_ANSWER
+            : fold === "chat" ? ANSWERED_IN_CHAT : "Answered")));
+      };
       if (name === QUESTION_RESOLVED && value && typeof value === "object") {
-        const rid = String((value as Record<string, unknown>).request_id ?? "");
-        const fold = questionResolvedFold((value as Record<string, unknown>).answer);
-        if (rid && fold) {
-          const shut = <T extends { requestId?: string; answered?: string; declined?: boolean }>(prev: T | null): T | null =>
-            !prev || prev.requestId !== rid || prev.answered !== undefined || prev.declined ? prev
-              : fold === "declined" ? { ...prev, declined: true }
-                : { ...prev, answered: fold === "chat" ? ANSWERED_IN_CHAT : "Answered" };
-          setElicitation(shut);
-          setUserInput(shut);
-          // A blocking generative-UI card folds through the answered set.
-          setAnsweredAsks((prev) => (prev.has(rid) ? prev : new Set(prev).add(rid)));
-          setAskAnswers((prev) => (prev.has(rid) ? prev
-            : new Map(prev).set(rid, fold === "declined" ? DECLINED_ANSWER
-              : fold === "chat" ? ANSWERED_IN_CHAT : "Answered")));
+        foldQuestion(
+          String((value as Record<string, unknown>).request_id ?? ""),
+          questionResolvedFold((value as Record<string, unknown>).answer),
+        );
+      }
+      // ASK-1b (owner report, 2026-12-10): the run wrote model output after a
+      // question, and no `question_resolved` came (a card of a run before
+      // ASK-1, replayed by an attach after a reload). The server's row is the
+      // truth: each moved question that its real list does not hold folds as
+      // answered. A parked card is on the list, and stays open.
+      if (name === QUESTION_MOVED && value && typeof value === "object") {
+        const ids = (value as { request_ids?: unknown }).request_ids;
+        const moved = Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
+        if (moved.length && threadId) {
+          // The place of the card now, before the run writes on.
+          const place = answeredPlace();
+          void fetchPendingAsksOrNull(threadId).then((asks) => {
+            if (sessionIdRef.current !== threadId) return;
+            for (const rid of questionsToSettle(moved, asks)) foldQuestion(rid, questionResolvedFold("ANSWERED"), place);
+          });
         }
       }
       if (name === "elicitation_requested" && value && typeof value === "object") {

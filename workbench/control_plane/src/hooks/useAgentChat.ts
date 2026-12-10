@@ -46,6 +46,7 @@ import { planReplay, rejectFor, replayIdOf } from "@/lib/runReplay";
 import { mergePolledRows, placeReplayRows } from "@/lib/chatOrder";
 import { REPLAY_OPEN, RUN_RESUMED_FRAME, attachPickOf, replayEndAfter, type ReplayEnd } from "@/lib/chatResume";
 import type { ChatMessage, ToolEvent } from "@/lib/chatStore";
+import { QUESTION_MOVED } from "@/lib/cardReplay";
 import { activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
 import { emitAgentEvent } from "@/lib/agentEvents";
 import { noteToolEnd, noteToolStart } from "@/lib/assistantWrites";
@@ -935,7 +936,11 @@ export function useAgentChat({
             }
             // The step after this event, for the one run state.
             // An event that proves the run moved on settles its question.
-            noteRunMoved(threadId, String(evt.type ?? ""));
+            // ASK-1b: the chat asks the server whether each moved question still waits.
+            {
+              const moved = noteRunMoved(threadId, String(evt.type ?? ""));
+              if (moved.length) emitAgentEvent("onCustomEvent", { name: QUESTION_MOVED, value: { request_ids: moved }, threadId });
+            }
             if (evt.type !== "done" && ownsStream(threadId, assistantId, streamToken)) {
               const tail = getSessionState(threadId).messages;
               let m: ChatMessage | undefined;
@@ -1524,7 +1529,11 @@ export function useAgentChat({
                 }));
                 break;
             }
-            noteRunMoved(threadId, String(evt.type ?? ""));
+            // ASK-1b: the chat asks the server whether each moved question still waits.
+            {
+              const moved = noteRunMoved(threadId, String(evt.type ?? ""));
+              if (moved.length) emitAgentEvent("onCustomEvent", { name: QUESTION_MOVED, value: { request_ids: moved }, threadId });
+            }
             if (evt.type !== "done" && evt.type !== "error") noteEvent();
         }
       } finally {

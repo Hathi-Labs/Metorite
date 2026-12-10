@@ -334,14 +334,23 @@ export function noteCardAnswered(
 }
 
 /** A stream event of type `type` arrived. If it proves the run moved on, a
- *  question asked before it is answered: it never redraws as waiting. */
-export function noteRunMoved(threadId: string, type: string): void {
-  if (!MOVE_EVENTS.has(type)) return;
+ *  question asked before it is answered: it never redraws as waiting.
+ *  Returns the request ids of the questions that this event moved past for
+ *  the first time (ASK-1b: the chat then asks the server whether each still
+ *  waits, `questionsToSettle` in `lib/cardReplay.ts`). */
+export function noteRunMoved(threadId: string, type: string): string[] {
+  if (!MOVE_EVENTS.has(type)) return [];
   const log = _cardLog.get(threadId);
-  if (!log) return;
+  if (!log) return [];
+  const ids: string[] = [];
   for (const e of log) {
-    if (!e.moved && (e.name === "elicitation_requested" || e.name === "user_input_requested")) e.moved = true;
+    if (!e.moved && (e.name === "elicitation_requested" || e.name === "user_input_requested")) {
+      e.moved = true;
+      const rid = (e.value as { request_id?: unknown } | null)?.request_id;
+      if (typeof rid === "string" && rid) ids.push(rid);
+    }
   }
+  return ids;
 }
 
 /** A new run, or the end of one: no card of it waits any more. */

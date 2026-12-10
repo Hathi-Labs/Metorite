@@ -140,3 +140,30 @@ export function missingWaitingCards(
     .filter((c) => c.waiting && !known.has(c.requestId))
     .map((c) => ({ name: EVENT_OF[c.kind], value: c.value, requestId: c.requestId }));
 }
+
+// ── ASK-1b (task 5887): a question that the run moved past ─────────────────
+
+/**
+ * The chat signal of the stream loops: the run wrote model output after these
+ * questions (`noteRunMoved`). Never saved on a message, and never a server
+ * event.
+ */
+export const QUESTION_MOVED = "question_moved";
+
+/**
+ * The questions that the chat settles as answered, of those the run moved
+ * past (owner report, 2026-12-10). A card answered before ASK-1 has no
+ * `question_resolved` in its stream, so an attach after a reload drew it as
+ * waiting at the foot of a later turn. The server's row is the truth: a
+ * question the server's REAL list does not hold no longer waits. A parked
+ * card is on the list, so it stays open. An unknown list (`null`, a failed
+ * read) settles nothing.
+ */
+export function questionsToSettle(
+  moved: readonly string[],
+  asks: readonly { requestId: string }[] | null,
+): string[] {
+  if (asks === null) return [];
+  const waits = new Set(asks.map((a) => a.requestId));
+  return moved.filter((id) => id && !waits.has(id));
+}

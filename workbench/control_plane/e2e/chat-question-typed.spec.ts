@@ -58,8 +58,19 @@ const FOUR: Card = {
   ],
 };
 
-async function install(page: Page, card: Card) {
-  await page.addInitScript(({ card }) => {
+/** ASK-1b: how the stub server plays a card of a run BEFORE ASK-1. */
+interface Old {
+  /** The stream writes on past the card at once, with no resolve event: an
+   *  attach replays a card that the member answered before the reload. */
+  replay?: boolean;
+  /** No `question_resolved` after the answer (a server before ASK-1). */
+  noResolve?: boolean;
+  /** The server's pending asks: the card's row still waits (a parked card). */
+  stillWaits?: boolean;
+}
+
+async function install(page: Page, card: Card, old: Old = {}) {
+  await page.addInitScript(({ card, old }) => {
     window.localStorage.clear();
     const w = window as unknown as Record<string, unknown>;
     const chat: Record<string, unknown>[] = [];
@@ -81,6 +92,12 @@ async function install(page: Page, card: Card) {
         return json({ ok: true });
       }
       if (url.includes("/api/chat/active-sessions")) return json([]);
+      if (url.includes("/api/chat/pending-asks")) {
+        return json(old.stillWaits ? [{
+          requestId: card.rid, kind: "elicitation", event: "elicitation_requested",
+          payload: { request_id: card.rid, questions: card.questions }, askedAt: null, answerBy: "new_run",
+        }] : []);
+      }
       if (url.includes("/api/auth/me")) {
         return json({
           email: "dev@e2e.test", user_id: "dev", authenticated: true, is_active: true,
@@ -114,15 +131,28 @@ async function install(page: Page, card: Card) {
               type: "custom", name: "elicitation_requested",
               value: { request_id: card.rid, questions: card.questions },
             }));
-            const why = await woken;
-            c.enqueue(frame({
-              type: "custom", name: "question_resolved",
-              value: { request_id: card.rid, answer: why === "steered" ? "CLOSED_BY_MESSAGE" : "ANSWERED" },
-            }));
+            const why = old.replay ? "replayed" : await woken;
+            if (!old.replay && !old.noResolve) {
+              c.enqueue(frame({
+                type: "custom", name: "question_resolved",
+                value: { request_id: card.rid, answer: why === "steered" ? "CLOSED_BY_MESSAGE" : "ANSWERED" },
+              }));
+            }
             await new Promise((r) => setTimeout(r, 200));
             c.enqueue(frame({ type: "message_start", messageId: "m-2" }));
             c.enqueue(frame({ type: "delta", content: "Booked at the office.", messageId: "m-2" }));
             c.enqueue(frame({ type: "message_end", messageId: "m-2" }));
+            if (old.replay || old.noResolve) {
+              // ASK-1b: two more turns in the SAME run (steer turns), and the
+              // run stays live, so no run end clears the card.
+              for (const n of [2, 3]) {
+                await new Promise((r) => setTimeout(r, 150));
+                c.enqueue(frame({ type: "message_start", messageId: `m-t${n}` }));
+                c.enqueue(frame({ type: "delta", content: `Reply of turn ${n}.`, messageId: `m-t${n}` }));
+                c.enqueue(frame({ type: "message_end", messageId: `m-t${n}` }));
+              }
+              await new Promise(() => undefined);
+            }
             c.enqueue(frame({ type: "done" }));
             c.close();
           },
@@ -131,7 +161,7 @@ async function install(page: Page, card: Card) {
       }
       return orig(input, init);
     };
-  }, { card });
+  }, { card, old });
   await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
   await page.route(/.*\/api\/integrations\/status.*/, (r) => r.fulfill({ json: [] }));
@@ -229,5 +259,57 @@ test.describe("words typed while a question card waits never sit unread", () => 
     expect(answer).toMatch(/\[Topics\]\n[^\[]*The new office hours/);
     for (const h of ["[Audience]", "[Tone]", "[Length]"]) expect(answer).toContain(h);
     await expect(page.locator('[data-elicitation-card="open"]')).toHaveCount(0);
+  });
+
+  test.describe("ASK-1b: an answered card never asks again (owner report, 2026-12-10)", () => {
+    async function laterTurns(page: Page) {
+      await expect(page.getByText("Reply of turn 3.").first()).toBeVisible({ timeout: 15_000 });
+    }
+    /** The folded card draws above the later turns, never at their foot. */
+    async function cardAboveLaterTurns(page: Page) {
+      const folded = page.locator('[data-elicitation-card="answered"]');
+      await expect(folded).toHaveCount(1);
+      const later = await page.getByText("Reply of turn 3.").last().elementHandle();
+      const order = await folded.evaluate((card, other) => (other ? card.compareDocumentPosition(other as Node) : 0), later);
+      // DOCUMENT_POSITION_FOLLOWING: the later turn comes after the card.
+      expect(order & 4).toBe(4);
+      await expect(page.locator('[data-elicitation-card="open"]')).toHaveCount(0);
+      await expect(page.locator("[data-ask-pin]")).toHaveCount(0);
+      await expect(page.getByText("Waiting for your answer")).toHaveCount(0);
+    }
+
+    test("a 4-question card answered on a server with no resolve event, then two more turns", async ({ page }) => {
+      await install(page, FOUR, { noResolve: true });
+      await startTurn(page);
+      const card = page.locator('[data-elicitation-card="open"]');
+      await expect(card).toContainText("Which topics?", { timeout: 15_000 });
+      await card.getByRole("button", { name: "Staff" }).first().click();
+      await card.getByRole("button", { name: "Friendly" }).click();
+      await card.getByRole("button", { name: "Short" }).click();
+      await card.getByRole("button", { name: "Prices" }).click();
+      await card.getByRole("button", { name: "Submit", exact: true }).click();
+      await expect(page.getByText("Booked at the office.").first()).toBeVisible({ timeout: 15_000 });
+      await laterTurns(page);
+      await cardAboveLaterTurns(page);
+    });
+
+    test("an attach after a reload replays a card of a run before ASK-1: its answered row is the truth", async ({ page }) => {
+      // The replay: the card, then the run writes on, and no resolve event.
+      await install(page, FOUR, { replay: true });
+      await startTurn(page);
+      await expect(page.getByText("Booked at the office.").first()).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('[data-elicitation-card="answered"]')).toHaveCount(1, { timeout: 15_000 });
+      await laterTurns(page);
+      await cardAboveLaterTurns(page);
+      expect(await respondBodies(page)).toEqual([]);
+    });
+
+    test("a parked card that the server still lists stays open after the run writes on", async ({ page }) => {
+      await install(page, FOUR, { replay: true, stillWaits: true });
+      await startTurn(page);
+      await expect(page.getByText("Booked at the office.").first()).toBeVisible({ timeout: 15_000 });
+      await page.waitForTimeout(1500);
+      await expect(page.locator('[data-elicitation-card="open"]')).toHaveCount(1);
+    });
   });
 });
