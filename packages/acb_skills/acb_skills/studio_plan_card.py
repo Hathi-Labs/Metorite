@@ -40,6 +40,10 @@ MAX_READY = 12
 MAX_FILES = 20
 MAX_WORKFLOWS = 12
 MAX_VIEWS = 20
+#: The most lines of what changed on a plan card, and the most characters of one. The card gate cuts a text
+#: of more than 4,000 characters, and a cut card takes no late yes (``late_approve.act_of``).
+MAX_SINCE_LINES = 6
+MAX_SINCE_CHARS = 90
 
 #: A field type in plain words. A type that is not here shows as its own name, readable.
 _TYPE_WORDS = {
@@ -261,6 +265,12 @@ def _files(lines: list[str] | None) -> list[dict[str, Any]]:
         if m:
             rows.append({"path": _one(m.group(1), 120), "lines": int(m.group(2))})
     return rows[:MAX_FILES]
+
+
+def since_card_lines(lines: list[str]) -> tuple[str, ...]:
+    """What changed since the last plan card, as the card shows it: short lines, and a count of the rest."""
+    shown, more = _capped(lines, MAX_SINCE_LINES)
+    return (*(_one(x, MAX_SINCE_CHARS) for x in shown), *([f"and {more} more"] if more else []))
 
 
 def approve_line(held: bool, first: bool = False) -> str:

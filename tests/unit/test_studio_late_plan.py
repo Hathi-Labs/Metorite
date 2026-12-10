@@ -232,9 +232,9 @@ def test_a_long_change_counts_the_rest() -> None:
     last = st._LastCard("x", "a", "a", "", st.studio_publish_card.parts_of({"name": "x"}, {}))
     doc = {"name": "x", "pages": [{"id": f"p{n}", "title": f"Page {n}"} for n in range(20)]}
     lines = st._since_last(last, "b", "", doc)
-    assert len(lines) == st.MAX_SINCE_LINES + 1 and lines[-1] == "and 14 more"
+    assert len(lines) == plan_card.MAX_SINCE_LINES + 1 and lines[-1] == "and 14 more"
     long = st._since_last(last, "b", "", {"name": "x", "pages": [{"id": "p", "title": "t" * 200}]})
-    assert [len(x) for x in long] == [st.MAX_SINCE_CHARS]
+    assert [len(x) for x in long] == [plan_card.MAX_SINCE_CHARS]
     # The client draws at most 10 notes (``planCard.ts``). Two notes of the check can come first.
     assert len(plan_card.plan_card_data(doc, since=lines, first=True)["notes"]) <= 8
     assert st._since_last(last, "a", "", doc) == ()
