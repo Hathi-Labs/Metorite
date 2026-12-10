@@ -459,8 +459,11 @@ def _other_rows(ch: _Changes, names: _Names, first: bool) -> list[str]:
     for state, (name, *_rest) in ch.each("workflow"):
         rows.append(f"{words[state]} workflow: {names.of('workflow', name)}")
     for state, (name, *_rest) in ch.each("connection"):
-        if state == "removed":  # a new or a changed connection is a line of "New access"
+        # A new connection is a line of "New access". A change that asks for less is a line nowhere else.
+        if state == "removed":
             rows.append(f"It no longer connects to {readable(_token(name, names))}")
+        elif state == "changed":
+            rows.append(f"The connection to {readable(_token(name, names))}")
     for _state, (table, *_rest) in ch.each("samples"):
         if not first:
             rows.append(f"The sample rows of {names.of('table', table)} in the preview")

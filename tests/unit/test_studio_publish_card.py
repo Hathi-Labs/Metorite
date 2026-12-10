@@ -526,7 +526,10 @@ def test_each_change_of_a_manifest_is_a_row(act: str) -> None:
     drop a kind from ``parts_of``, or the catch-all of ``groups_of`` -> red."""
     paths = _leaves(FULL)
     assert len(paths) > 80
-    silent = [p for p in paths if not pc.groups_of(FULL, _with(p, act), {}, {}, first=False)]
+    # The catch-all row ("The order of some parts") is for the order of a list alone. It names no change.
+    silent = [p for p in paths if not [
+        r for g in pc.groups_of(FULL, _with(p, act), {}, {}, first=False) for r in g["rows"]
+        if not r["text"].startswith("The order of")]]
     assert silent == [], silent
     assert pc.groups_of(FULL, copy.deepcopy(FULL), {}, {}, first=False) == []
     swapped = {**FULL, "objects": FULL["objects"][::-1]}

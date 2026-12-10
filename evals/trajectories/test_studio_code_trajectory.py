@@ -15,7 +15,8 @@ The cards, as the code asks them:
 
 * ``studio_plan`` shows one card.
 * ``studio_file_save`` shows no card (STU-CF-R2, owner decision Q5) for an org on
-  ``STUDIO_CODE_FIRST_ORGS`` (STU-LAND, task 5554), which this eval runs. The plan card is the one approval.
+  ``STUDIO_CODE_FIRST_ORGS`` (STU-LAND, task 5554), which this eval runs. The plan card is the one
+  approval of the build. A publish shows its own card (``test_studio_publish_card.py``).
 * ``studio_save`` (the manifest) shows a card only in a chat that read outside
   mail. No turn here calls it. ``test_studio_build_trajectory.py`` holds a
   clear-chat build with a manifest save.
@@ -179,9 +180,12 @@ async def test_a_plan_a_screen_an_error_a_patch_then_ok(
     fake, shown = studio.gw, studio.card.shown
     assert await _names(builder) == CODE_NAMES, "the pack gives the three tools of this turn"
 
-    read = await st.studio_files(PID)
-    early = await st.studio_file_save(PID, read["based_on"], _write(BROKEN))
+    # A new app with no file yet takes no file before its plan. A draft that holds files does.
+    fake.files = {}
+    early = await st.studio_file_save(PID, st.EMPTY_DRAFT, _write(BROKEN))
     assert not early["ok"] and fake.puts() == [] and shown == [], "no save before a plan"
+    fake.files = {LIST: LIST_TEXT}
+    read = await st.studio_files(PID)
 
     await _approved_plan(studio)
     assert len(shown) == 1 and GAP["gap"] in shown[0]["context"], shown

@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { captureContexts } from "./visual/harness";
+
 /**
  * A change to a live Studio app, from the chat to the open app page (`ai_studio.md` §6.3; the owner's
  * report of 2026-12-10). The member has the page of a live app open, with the chat beside it. Mira edits a
@@ -179,8 +181,13 @@ async function askForAChange(page: Page) {
   await page.getByRole("button", { name: "Open the chat beside the page" }).click();
   const box = page.locator("section[data-assistant]").getByRole("textbox", { name: /^Message / });
   await expect(box).toBeEnabled({ timeout: 30_000 });
-  await box.fill("Make the price screen better, then publish it.");
-  await page.locator("section[data-assistant]").getByRole("button", { name: "Send", exact: true }).click();
+  // The chat mounts late, and a mount clears the box. So fill it until Send is ready.
+  const send = page.locator("section[data-assistant]").getByRole("button", { name: "Send", exact: true });
+  await expect(async () => {
+    await box.fill("Make the price screen better, then publish it.");
+    await expect(send).toBeEnabled({ timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
+  await send.click();
   await expect(page.getByText("I can publish it now.")).toBeVisible({ timeout: 30_000 });
 }
 
@@ -237,7 +244,6 @@ test.describe("a change to a live app", () => {
 
   test("captures for the visual review", async ({ page }) => {
     test.skip(!SHOTS, "set PUBLISH_CARD_SHOTS to write the captures");
-    const { captureContexts } = await import("./visual/harness");
     await install(page);
     await askForAChange(page);
     await page.evaluate(() => (window as unknown as { __askToPublish: () => void }).__askToPublish());
