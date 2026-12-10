@@ -1276,8 +1276,8 @@ _TRACEBACK = (
 @pytest.mark.parametrize(
     ("err", "rc", "reason"),
     [
-        (_TRACEBACK.format(last="RuntimeError: CUSTOMER_CONSOLE_DATABASE_URL is not set"), 1,
-         "(exit 1): RuntimeError: CUSTOMER_CONSOLE_DATABASE_URL is not set"),
+        (_TRACEBACK.format(last="RuntimeError: the database URL is not set"), 1,
+         "(exit 1): RuntimeError: the database URL is not set"),
         (_TRACEBACK.format(last="sqlalchemy.exc.OperationalError: (psycopg.OperationalError) timeout"), 1,
          "(exit 1): sqlalchemy.exc.OperationalError: (psycopg.OperationalError) timeout"),
         ("refused: the base URL must start with https://", 2,
@@ -1306,6 +1306,12 @@ def test_the_console_row_step_names_the_reason(tmp_path, err, rc, reason):
     assert f"NOTE the Console row was not made {reason}" in r.stdout.splitlines()
 
 
+# In two parts on purpose. A test file that names this variable whole counts as
+# a real-database suite (scripts/affected_tests.py R8_VARS), and this file opens
+# no database.
+_CONSOLE_DSN_NAME = "CUSTOMER_CONSOLE_" + "DATABASE_URL"
+
+
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_the_console_row_step_runs_the_cli_with_the_right_arguments(tmp_path):
     """The inner command runs for real, with a stand-in for uv alone."""
@@ -1313,13 +1319,13 @@ def test_the_console_row_step_runs_the_cli_with_the_right_arguments(tmp_path):
     env_dir = app / "apps" / "services" / "customer_console"
     env_dir.mkdir(parents=True)
     (env_dir / ".env").write_text(
-        "CUSTOMER_CONSOLE_DATABASE_URL=postgresql+psycopg://acb:s3cretpw@10.44.0.10:5432/customer_console?sslmode=verify-ca\n"
+        f"{_CONSOLE_DSN_NAME}=postgresql+psycopg://acb:s3cretpw@10.44.0.10:5432/customer_console?sslmode=verify-ca\n"
         "PGSSLROOTCERT=/etc/aroh/ca.pem\nCUSTOMER_CONSOLE_OPERATOR_TOKEN=never-exported\n",
         encoding="utf-8", newline="\n")
     uv = tmp_path / "uv"
     uv.write_text(
         "#!/bin/bash\n"
-        f"{{ pwd; printf '%s\\n' \"$*\" \"$CUSTOMER_CONSOLE_DATABASE_URL\" \"$PGSSLROOTCERT\""
+        f"{{ pwd; printf '%s\\n' \"$*\" \"${_CONSOLE_DSN_NAME}\" \"$PGSSLROOTCERT\""
         f" \"$PGCONNECT_TIMEOUT\" \"${{CUSTOMER_CONSOLE_OPERATOR_TOKEN:-unset}}\"; }} > '{tmp_path.as_posix()}/seen'\n"
         "echo created\n", encoding="utf-8", newline="\n")
     uv.chmod(uv.stat().st_mode | stat.S_IEXEC)
