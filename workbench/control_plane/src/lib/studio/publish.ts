@@ -31,7 +31,7 @@ export const PUBLISH_TOOL_REFUSED = "Nothing was published. To change this tool,
 export const PUBLISH_FILES_UNNAMED =
   "This app holds code that this page cannot read. Nothing was published. Ask the assistant in the chat to publish it.";
 /** The page has no read of the code files, so it cannot name the files that it would publish. */
-export const PUBLISH_FILES_UNKNOWN = "The page has not read the code files of this app. Press Reload, then try again.";
+export const PUBLISH_FILES_UNKNOWN = "The page has not read the code files of this app. Press Retry in the Files list, then try again.";
 export const LIVE_READ_FAILED = "The live version did not load, so the page cannot list what changes. Close this box, then press Publish again.";
 export const HONEST_LINE =
   "Each new record type becomes a table in your organization. No member can remove a published record type or field yet.";
@@ -87,7 +87,7 @@ export function codeFilesLine(paths: string[]): string | null {
   if (paths.length === 0) return null;
   const shown = paths.slice(0, 6).join(", ");
   const more = paths.length > 6 ? ` and ${paths.length - 6} more` : "";
-  return `The code of ${paths.length === 1 ? "this file goes" : `these ${paths.length} files go`} live too: ${shown}${more}.`;
+  return `${paths.length === 1 ? "This code file goes" : `These ${paths.length} code files go`} live too: ${shown}${more}.`;
 }
 
 /** What the member sees when a block is the reason that Publish is off, or null. */

@@ -52,7 +52,7 @@
  * so it goes within 10 s of its last `beat`. While the tab is hidden the browser
  * slows the timers, so the block restarts the clock and kills nothing.
  */
-import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, type ErrorInfo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import SandboxedHtml from "@/components/SandboxedHtml";
 import Button from "@/components/ui/Button";
@@ -71,11 +71,13 @@ import {
   useCcBridge,
 } from "@/app/build/apps/lib/ccBridge";
 import { useAccess } from "@/components/AccessProvider";
+import { ScreenFactContext } from "@/components/studio/screenFact";
 import { useStudioCodeFirstOn, useStudioFileUploadOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { type PickOffer, type PickWords, createFramePicker, openPicker } from "@/lib/studio/filePick";
 import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
+import { isTestDoor } from "@/lib/studio/sampleRows";
 import { BEAT_CHECK_MS, createFrameWatch } from "@/lib/studio/frameWatch";
 import type { ScreenCodeError, ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
 import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS, screenFailureHint, screenViewerWords } from "@/lib/studio/screenErrors";
@@ -239,7 +241,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const frameMe = codeFirst ? me : undefined;
   // STU-FILE: the file methods of the screen, for an org on STUDIO_FILE_UPLOAD_ORGS too.
   const fileUpload = useStudioFileUploadOn();
-  const uploads = codeFirst && fileUpload;
+  // Task 6001: a file upload reaches the outside, so the test view has no picker and no file method.
+  const uploads = codeFirst && fileUpload && !isTestDoor(door);
   const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, attempt, walk: walkViews }),
     [files, entry, screenId, nonce, frameMe, codeFirst, uploads, attempt, walkViews]);
   // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
@@ -265,6 +268,12 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   // One dispatcher for each frame, so the limits of the frame hold across renders,
   // and a queued read of a frame that went never runs.
   const [slot] = useState(createDispatcherSlot);
+  // Task 6001: the host may want to know whether the frame runs (the Studio IDE). With no host, nobody is told.
+  const tell = useContext(ScreenFactContext);
+  const tellRef = useRef(tell);
+  useEffect(() => {
+    tellRef.current = tell;
+  });
   // STU-L1c: the latest ask handler. Only whether one exists makes a new dispatcher.
   const askRef = useRef(onAsk);
   const canAsk = !!onAsk;
@@ -287,6 +296,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
           return handler ? handler(action, args, gone) : Promise.reject(new BridgeCallError("door_refused", NO_ASK_REASON));
         }
       : undefined;
+    // Task 6001: a write of a test door runs on memory at once, so the count of asks for each frame does not apply.
+    const limits = isTestDoor(bridgeDoor) ? { asks_per_mount: Number.MAX_SAFE_INTEGER } : undefined;
     // STU-FILE Q6: off STUDIO_FILE_UPLOAD_ORGS there is no picker, and the SDK of the frame has no file method.
     const picker = uploads
       ? createFramePicker({
@@ -296,7 +307,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
           words: () => wordsRef.current,
         })
       : undefined;
-    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker });
+    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits });
     slot.set(d);
     return () => {
       d.dispose();
@@ -307,6 +318,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const die = () => {
     slot.dispose();
     setDeadJob(job);
+    tellRef.current?.({ kind: "dead" });
   };
   const readyRef = useRef(onReady);
   useEffect(() => {
@@ -314,7 +326,10 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   });
   const onFrameLoad = (frame: HTMLIFrameElement) => {
     if (watch.load(frame)) die();
-    else readyRef.current?.();
+    else {
+      readyRef.current?.();
+      tellRef.current?.({ kind: "loaded" });
+    }
   };
   const onFrameLeft = () => {
     const f = frameRef.current;
@@ -332,7 +347,14 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     (e: CcConsoleEvent) => {
       if (e.level === "render") {
         const painted = e.message.startsWith("painted");
-        renderedRef.current?.(painted, e.message.replace(/^(painted|blank):?\s*/, ""));
+        const note = e.message.replace(/^(painted|blank):?\s*/, "");
+        // Task 6001: a late "drawn" is for the bar of the editor only. The check keeps its first, strict report.
+        if (painted && note === "drawn") {
+          tellRef.current?.({ kind: "painted", painted: true });
+          return;
+        }
+        renderedRef.current?.(painted, note);
+        tellRef.current?.({ kind: "painted", painted });
         return;
       }
       onConsoleEvent?.(e);
@@ -356,6 +378,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       } else if (watch.stale(f, now)) {
         slot.dispose();
         setDeadJob(liveJob);
+        tellRef.current?.({ kind: "dead" });
       }
     }, BEAT_CHECK_MS);
     // STU-CF-R2: a tab that shows again gives the frame a grace window to beat, because the browser throttled

@@ -1946,6 +1946,12 @@ async def emit_generative_ui(ui: str) -> dict:
                 from orchestrator.executor import _pending_user_input
                 _pending_user_input.pop(_request_id, None)
             return {"ok": False, "error": "no active run stream to render into"}
+        # ASK-1 (task 5887): read the steers BEFORE the card reaches the
+        # member. A new steer then closes a blocking card.
+        _baseline = None
+        if _blocking and _fut is not None:
+            from acb_skills.ask_tools import question_baseline
+            _baseline = question_baseline()
         await queue.put({
             "type": "CUSTOM",
             "name": "generative_ui",
@@ -1960,10 +1966,41 @@ async def emit_generative_ui(ui: str) -> dict:
                 _pending_user_input,
                 wait_user_future,
             )
+
+            from acb_skills.ask_tools import (
+                QUESTION_CLOSED_TEXT,
+                question_closed_by_message,
+                question_outcome,
+                question_resolved_event,
+                question_was_parked,
+                stop_question_watch,
+                watch_question,
+            )
+            _watch = watch_question(_fut, _baseline, _request_id or "")
+            _outcome = "CANCELLED"
             try:
                 _result = await wait_user_future(_fut, 3600)
+                _outcome = question_outcome(_result)
+            except TimeoutError:
+                _outcome = "TIMEOUT"
+                raise
             finally:
                 _pending_user_input.pop(_request_id, None)
+                stop_question_watch(_watch)
+                # The card closes in each tab. A parked card stays open.
+                with contextlib.suppress(Exception):
+                    if _request_id and not question_was_parked(_request_id):
+                        await queue.put(question_resolved_event(_request_id, _outcome))
+            if question_closed_by_message(_result):
+                # ASK-1: the member wrote in the chat. Their words come next.
+                return {
+                    "ok": True,
+                    "closed_by_message": True,
+                    "response": None,
+                    "note": QUESTION_CLOSED_TEXT,
+                    "request_id": _request_id,
+                    **_warn_fields(_ui_warnings),
+                }
             # The member's "Not now" (owner request, 2026-10-18): the run
             # goes on, and the note says what to do without the answer. The
             # ``declined`` key lets the chat draw the card as "Not answered"

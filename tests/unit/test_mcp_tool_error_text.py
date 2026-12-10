@@ -530,7 +530,7 @@ async def test_a_transport_fault_still_raises(make: Any) -> None:
     (_is_error_answer, "Too many requests", "write again in a few minutes"),
     (_is_error_answer, "HTTP 429: rate limit exceeded", "write again in a few minutes"),
     (_json_rpc_error, "Rate limit reached", "write again in a few minutes"),
-    (_is_error_answer, "The daily quota: rate limit for the day", "opens again tomorrow"),
+    (_is_error_answer, "API daily limit exceeded", "opens again tomorrow"),
 ], ids=["is-error", "429", "json-rpc", "daily"])
 async def test_a_busy_server_asks_for_a_wait_and_not_for_a_new_argument(
         make: Any, words: str, next_words: str) -> None:
@@ -769,6 +769,45 @@ async def test_a_marked_session_still_asks_the_card_before_the_call(monkeypatch)
         await _bounded(task)
     assert call.count == 1
     _assert_error_text(ctx.result)
+
+
+async def test_a_429_is_no_way_around_the_card_of_a_server_after_mail() -> None:
+    """Task 6023 and task 6024 together. A run that holds the email pack asks
+    the card for each write of a server. The write then meets a 429. The text
+    says that it may have been done, and the NEXT write asks its card again.
+    Mutation: call the remote before the card, or skip the card after a
+    ``lost_write``, and this fails."""
+    fn = _function()
+    gate = _gate(fn, hints={"readOnlyHint": False, "destructiveHint": False})
+    server = gate.tools[0]
+    server.__dict__[_maf_mcp._AFTER_MAIL_KEY] = True
+    codes: list[int] = [429]
+    server.__dict__[_maf_mcp._CODES_KEY] = codes
+    remote = _Answers429(codes, _lost_429())
+
+    async def _one(answer: str) -> Any:
+        ctx = _ctx(fn)
+        before = remote.count
+        with _card_channel() as queue:
+            task = asyncio.create_task(gate.process(ctx, remote))
+            while True:
+                event = await asyncio.wait_for(queue.get(), timeout=5)
+                if event and event.get("name") == "confirmation_requested":
+                    break
+            assert remote.count == before, "the write ran before its card"
+            executor._pending_user_input[event["value"]["request_id"]].set_result(
+                {"answer": answer})
+            await _bounded(task)
+        return ctx.result
+
+    first = await _one("APPROVE")
+    assert remote.count == 1
+    assert "It may have been done. Check before you do it again." in first
+    denied = await _one("REJECT")
+    assert remote.count == 1, "a write ran with no approval"
+    assert "It may have been done" not in denied
+    again = await _one("APPROVE")
+    assert remote.count == 2 and "It may have been done" in again
 
 
 # ── End to end: MAF's own call path against a real MCP server ───────────────

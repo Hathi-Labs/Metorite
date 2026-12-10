@@ -126,8 +126,8 @@ describe("filesSeenFor and codeFilesLine (STU-IDE-PUB)", () => {
   });
   it("names the files in plain words", () => {
     expect(codeFilesLine([])).toBeNull();
-    expect(codeFilesLine(["screens/a.tsx"])).toBe("The code of this file goes live too: screens/a.tsx.");
-    expect(codeFilesLine(Array.from({ length: 8 }, (_, i) => `f${i}.ts`))).toMatch(/these 8 files go live too: f0.ts, .*f5.ts and 2 more\.$/);
+    expect(codeFilesLine(["screens/a.tsx"])).toBe("This code file goes live too: screens/a.tsx.");
+    expect(codeFilesLine(Array.from({ length: 8 }, (_, i) => `f${i}.ts`))).toMatch(/These 8 code files go live too: f0.ts, .*f5.ts and 2 more\.$/);
     expect(codeFilesLine(["a.ts"])).not.toMatch(/hash|files_based_on/i);
   });
 });

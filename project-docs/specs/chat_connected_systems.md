@@ -147,7 +147,7 @@ Four causes, in order of weight:
    need to ask for that many permissions, and we can directly do the reads."
    With the flag on, a read of a granted server runs with no card in a
    member's chat, also after the mark. A run that holds the email pack keeps
-   the read tools of each granted server. A write, a send, a tool with no
+   each granted server (item 36, task 6023). A write, a send, a tool with no
    hints and a server set to "always confirm" still ask the card. With the
    flag on, the CSY-5 lines `mail` and `asks_each_call` name no new chat, and
    they do not say that the reads of a granted system are off.
@@ -485,11 +485,12 @@ then call it". The chat needs that recipe.
   error gives a short stop text, and a later call of that tool in the same
   turn does not reach the server.
 - **A busy server asks for a wait** (task 6024, 2026-12-10). An error that
-  says "too many requests", "rate limit" or 429 gets the `busy` text of
-  `acb_common.outside_failures`. An error that names a daily limit gets the
-  `daily_limit` text. So the `Next:` line offers to try again later, and it
-  does not ask for a new argument. The server's words stay in the block. They
-  only choose which of our texts follows.
+  says that a limit of calls is reached gets the `busy` text of
+  `acb_common.outside_failures`. An error that names a daily limit of calls
+  gets the `daily_limit` text. So the `Next:` line asks the member to write
+  again later, and it does not ask for a new argument. The server's words stay
+  in the block. They only choose which of our texts follows. An argument with
+  the name `rate_limit`, or a "row limit", is no limit of calls.
   - The MCP SDK drops a 429 in the middle of a call, and MAF then raises a
     timeout. For a read, the gate takes the status that the client saw
     (`_watch_status`), so this call also gets the `busy` text.
@@ -499,7 +500,9 @@ then call it". The chat needs that recipe.
 - **A write with no answer may have been done** (task 6024). A timeout, a lost
   session or a failed reconnect of a write gives the text "It may have been
   done. Check before you do it again." It never offers the write again. A
-  write is a tool for which `remote_is_read` is False.
+  write is a tool that neither its hints nor the admin's read-only key shows
+  as a read (`_maf_mcp._call_only_reads`). That test picks a text only. It
+  holds no tool back, and the card of the gate comes before it.
 - **What keeps the old path.** For a read, a timeout, a closed or lost
   session, an HTTP status other than 429 and a fault of the connect still
   raise, so the model reads "Error:

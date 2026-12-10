@@ -35,6 +35,7 @@ import { ToastProvider } from "@/components/ui/Toast";
 import { rootPainted } from "@/lib/studio/rootPainted";
 import { runLayoutLint } from "@/lib/studio/layoutLint";
 import { runViewWalk } from "@/lib/studio/viewWalk";
+import { somethingDrawn } from "@/lib/studio/drawnFact";
 import { codeFirstFrame } from "@/lib/studio/frameFact";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BYTES_REASON, holdsBytes } from "@/lib/studio/outsideKit/writeBody";
@@ -95,12 +96,37 @@ const BEACON_FALLBACK_MS = 500;
 function RenderBeacon(): null {
   React.useEffect(() => {
     let done = false;
+    let repeat: ReturnType<typeof setInterval> | undefined;
+    // Task 6001: the report for the CHECK is as before: `rootPainted`, once. For the bar of the editor, a frame that was
+    // empty says "drawn" when something is drawn later (a canvas, an image, an svg, an input, a coloured box, or text).
+    // The note "drawn" never reaches the check (`CustomScreen`), so the rule of the check stays strict.
+    const isPainted = () => {
+      const root = document.getElementById("root");
+      return !!root && rootPainted(root);
+    };
+    const later = () => {
+      let tries = 0;
+      const look = () => {
+        const root = document.getElementById("root");
+        if (!threw && root && (rootPainted(root) || somethingDrawn(root))) {
+          clearInterval(repeat);
+          reportRender(true, "drawn");
+          return true;
+        }
+        return false;
+      };
+      if (look()) return;
+      repeat = setInterval(() => {
+        tries += 1;
+        if (!look() && tries >= 120) clearInterval(repeat);
+      }, 500);
+    };
     const report = () => {
       if (done) return;
       done = true;
-      const root = document.getElementById("root");
-      const painted = !!root && rootPainted(root);
+      const painted = isPainted();
       reportRender(painted, painted ? undefined : "The screen drew nothing.");
+      if (!painted) later();
       // STU-CF-R3: a layout fault of the kit shapes is a console error, so the render check fails the draft.
       // It waits a little, so rows that came after the first commit are drawn too. The draft check settles 2.5 s.
       if (painted) setTimeout(() => runLayoutLint(), LAYOUT_LINT_DELAY_MS);
@@ -112,6 +138,7 @@ function RenderBeacon(): null {
     return () => {
       cancelAnimationFrame(id);
       clearTimeout(timer);
+      clearInterval(repeat);
     };
   }, []);
   return null;

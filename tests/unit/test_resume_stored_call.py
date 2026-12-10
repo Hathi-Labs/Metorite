@@ -682,7 +682,9 @@ def test_the_columns_of_a_browser_read_leave_the_stored_call_out():
     src = inspect.getsource(pending_ask)
     reads = [line for line in src.splitlines() if "SELECT" in line and "chat_pending_ask" in line]
     # ``SELECT 1`` (HRD-22b ``_TWIN_APPROVED_SQL``) reads no column at all.
-    allowed = ("{_COLUMNS}", "{_ANSWERED_COLUMNS}", "stored_call", '"SELECT 1 ')
+    # ``SELECT request_id`` (ASK-1b ``settled_asks``) reads the id alone.
+    allowed = ("{_COLUMNS}", "{_ANSWERED_COLUMNS}", "stored_call", '"SELECT 1 ',
+               '"SELECT request_id FROM ')
     assert reads and all(any(a in line for a in allowed) for line in reads), reads
     one = inspect.getsource(pending_ask.read_stored_call)
     assert "SELECT stored_call FROM chat_pending_ask" in one

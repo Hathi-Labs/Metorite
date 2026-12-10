@@ -1230,7 +1230,8 @@ def test_the_surface_adds_the_core_pack_and_nothing_else() -> None:
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), "", True, surface="email")
     assert tp.choose(turn, allowed=ALL, base_tools=40).slugs == ("email",)
     # OA-8b: the Projects core pack serves three apps over one task store.
-    assert tp.surfaces() == {"email", "crm", "projects", "tasks", "calendar", "studio"}
+    # WF-6a (task 5905): the Forms tab of the CRM is a surface of its own.
+    assert tp.surfaces() == {"email", "crm", "crm-forms", "projects", "tasks", "calendar", "studio"}
     assert tp.PACKS["email-setup"].surface == ""
 
 
@@ -1568,9 +1569,10 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # PAR-5 (task 3108): settings, the dark pack of settings-keeper, sits before studio.
     # WS-STU G16a (task 4787): studio-code, the two code tools, sits before studio-share.
     # WS-STU LOOK-4c-1 (task 5074): studio-look, the look check, sits after studio-code.
+    # WF-6a (task 5905): crm-forms, the other pack of the CRM assistant, sits after crm-records.
     # STU-LOGO (task 5588): studio-logo, the app logo, sits after studio-look.
-    assert list(tp.PACKS)[-32:] == [
-        "crm-records", "projects", "projects-plan", "projects-structure", "projects-bulk",
+    assert list(tp.PACKS)[-33:] == [
+        "crm-records", "crm-forms", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state", "settings",
         "studio",
@@ -1636,6 +1638,14 @@ def test_the_crm_persona_swaps_nothing_and_adds_the_rules() -> None:
     text = tp.persona_for(persona, [("crm-records", False)], _bullets())
     assert text.startswith(persona.rstrip("\n") + "\n\n")
     assert "CRM TOOLS." in text and "No CRM agent exists to hand a task to." in text
+    # WF-6a (task 5905): no rules of a CRM pack send work to the CRM assistant.
+    # Where the loader reaches the other pack, the rules name that load.
+    assert "to the CRM assistant" not in text and "load_skill_tools" not in text
+    for slug, other in (("crm-records", "crm-forms"), ("crm-forms", "crm-records")):
+        via = tp.persona_for(persona, [(slug, False)], _bullets(), via_loader=(CRM,))
+        assert "No CRM agent exists to hand a task to." in via, slug
+        assert f"call load_skill_tools with the pack {other}." in via
+        assert "to the CRM assistant" not in via
     assert _agents_mod().EMAIL_DELEGATION_BULLETS in text, "the email text is not touched"
     assert text.count("CRM TOOLS.") == 1
 
@@ -1659,13 +1669,40 @@ def test_the_crm_pack_refusal_and_surface() -> None:
     found = tp.PACKS["crm-records"]
     assert found.owner == CRM and found.surface == "crm"
     assert "No CRM agent exists" in found.delegation_refusal
-    assert tp.owner_packs(CRM) == ("crm-records",)
+    assert tp.owner_packs(CRM) == ("crm-records", "crm-forms")
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), "", True, surface="crm")
     choice = tp.choose(turn, allowed=EVERY, base_tools=55)
     assert choice.slugs == ("crm-records",)
     run = tp.PackRun.of(turn, choice, [("crm-records", False)])
     assert run.refusal(CRM) == found.delegation_refusal
     assert run.refusal("projects-assistant") is None
+
+
+@pytest.mark.parametrize("via", [(), (CRM,)])
+@pytest.mark.parametrize("held", [
+    ("crm-records",), ("crm-forms",), ("crm-records", "crm-forms"),
+    ("email", "crm-records"), ("crm-records", "projects"), ("email", "crm-records", "projects"),
+])
+def test_one_crm_pack_closes_the_hand_off_whatever_else_is_held(
+    held: tuple[str, ...], via: tuple[str, ...],
+) -> None:
+    """WF-6a (task 5905): the CRM assistant owns two packs since then, and it
+    holds the tools of both. So a hand-off from a run that holds one of them can
+    repeat a write. Mutation: empty ``CLOSES_WITH_ONE_PACK`` -> the hand-off opens
+    when the other pack is out -> red."""
+    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), "", True, surface="crm")
+    pairs = [(slug, False) for slug in held]
+    run = tp.PackRun.of(turn, tp.Choice(held, {}, {}), pairs, via_loader=via)
+    text = tp.PACKS["crm-records"].delegation_refusal
+    assert run.refusal(CRM) == text
+    # A load that failed opens no hand-off, and its answer names none.
+    run.via_failed.add(CRM)
+    run.write_refusal(CRM, "log_activity")
+    assert run.refusal(CRM) == text
+    for slug in {"crm-records", "crm-forms"} - set(held):
+        for answer in (tp._past_cap(tp.PACKS[slug], run), tp._no_path(tp.PACKS[slug], run),
+                       tp._past_budget(tp.PACKS[slug], run)):
+            assert CRM not in answer and "call_agent" not in answer, answer
 
 
 def test_the_crm_rules_carry_the_specialist_rules_and_no_email_line() -> None:

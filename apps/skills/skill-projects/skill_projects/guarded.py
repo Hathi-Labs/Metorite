@@ -3164,7 +3164,9 @@ async def approve_agent_work(task_id: str, decision: str, comment: str = "") -> 
     rows: dict[str, Any] = {"task": name}
     if chosen == REVIEW_APPROVE:
         rows["decision"] = "approve"
-        impact = ("1 task moves to done, and the open agent run of the task closes. "
+        # SW-18g (task 6005): "any open run", because the card cannot know which
+        # run states the route closes. The route closes each open run.
+        impact = ("1 task moves to done, and any open agent run of the task closes. "
                   "The chat cannot undo it")
         title = "Approve the agent's work?"
         if live:
@@ -3174,8 +3176,9 @@ async def approve_agent_work(task_id: str, decision: str, comment: str = "") -> 
     else:
         rows["decision"] = "request changes"
         rows["comment"] = data(words)
-        impact = ("1 task goes back to a work status, and the agent reads the comment "
-                  "on its run")
+        # SW-18g (task 6005): the card names no run effect. Whether a run wakes
+        # depends on the gateway, so the result text says it after the decision.
+        impact = "1 task goes back to a work status, with your comment"
         title = "Send the work back to the agent?"
     if wait.get("reviewer"):
         rows["reviewer"] = data(wait.get("reviewer"))

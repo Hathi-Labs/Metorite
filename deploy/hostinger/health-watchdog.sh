@@ -86,6 +86,169 @@ starting_up() {
   [ "$age" -lt "$GRACE_SECONDS" ]
 }
 
+# ── Task 5675: memory pressure and the memory alert ───────────────────────
+#
+# On 2026-12 acb-customer-console grew to 5.8 GB on a 7.9 GB box with no swap.
+# The gateway then stopped answering its probe, and the probe below restarted
+# the GATEWAY (986 MB). The unit that held the memory ran on. So this block
+# runs FIRST, and it acts on the unit that holds the memory.
+#
+# 1. ALERT. A line with the tag MEM_ALERT_TAG, in this log and in journald:
+#      journalctl -t acb-mem-alert
+#    It goes out for each acb-* unit that:
+#    a. holds MEM_ALERT_PCT % of RAM or more;
+#    b. holds MEM_LIMIT_ALERT_PCT % or more of its own finite MemoryMax. The
+#       capped Console (2G, about 25 % of RAM) can never reach (a);
+#    c. was last stopped by an OOM kill: Result=oom-kill, or the line
+#       "Failed with result 'oom-kill'" in its journal since the last tick
+#       (MEM_OOM_WINDOW). Restart=always resets Result at the next start, so
+#       the journal line is what sees a kill that systemd already repaired.
+#    The alert never restarts anything.
+# 2. RESTART. Only under pressure: MemAvailable is under MEM_PRESSURE_PCT % of
+#    MemTotal. Then the acb-* unit with the largest MemoryCurrent restarts, and
+#    the log names the unit and its MemoryCurrent. A box with no pressure gets
+#    no restart. A largest unit under MEM_RESTART_MIN_PCT % of RAM gets no
+#    restart either: the memory is elsewhere (Docker, an agent session), and a
+#    restart would only cut its users. A unit inside its startup grace waits.
+#
+# The probes below keep their gateway behaviour. A unit that this block
+# restarted is inside its grace for them.
+# Fence: tests/unit/test_bh2_strict_check.py (the task 5675 section).
+MEMINFO="${WATCHDOG_MEMINFO:-/proc/meminfo}"
+MEM_PRESSURE_PCT="${WATCHDOG_MEM_PRESSURE_PCT:-10}"
+MEM_ALERT_PCT="${WATCHDOG_MEM_ALERT_PCT:-60}"
+MEM_RESTART_MIN_PCT="${WATCHDOG_MEM_RESTART_MIN_PCT:-20}"
+MEM_LIMIT_ALERT_PCT="${WATCHDOG_MEM_LIMIT_ALERT_PCT:-80}"
+# The same span as the timer (acb-health-watchdog.timer, OnUnitActiveSec=10min).
+# A longer window overlaps the last tick, and one kill then alerts twice. The
+# timer's AccuracySec=30s can leave a gap of a few seconds. A kill in that gap
+# still shows as Result=oom-kill until the unit starts again.
+MEM_OOM_WINDOW="${WATCHDOG_MEM_OOM_WINDOW:-10min}"
+MEM_ALERT_TAG="acb-mem-alert"
+
+# One field of /proc/meminfo, in kB. Empty when the file or the field is not
+# there.
+meminfo_kb() {
+  awk -v k="$1:" '$1 == k { print $2; exit }' "$MEMINFO" 2>/dev/null
+}
+
+# The acb-* service units that systemd knows, in any state, so that a unit
+# that an OOM kill stopped is on the list too. A unit that does not run has no
+# MemoryCurrent, so it is never a restart candidate. The watchdog itself is
+# not on the list.
+acb_units() {
+  systemctl list-units --type=service --all --plain --no-legend 'acb-*' 2>/dev/null \
+    | awk '$1 ~ /^acb-.*\.service$/ && $1 != "acb-health-watchdog.service" { print $1 }'
+}
+
+# MemoryCurrent of a unit in bytes. 0 when systemd has no number: an empty
+# value, "[not set]", or the max uint64 that means "no accounting".
+unit_memory_bytes() {
+  local v
+  v="$(systemctl show "$1" -p MemoryCurrent --value 2>/dev/null || true)"
+  case "$v" in
+    ''|*[!0-9]*|18446744073709551615) echo 0 ;;
+    *) echo "$v" ;;
+  esac
+}
+
+# MemoryMax of a unit in bytes. 0 when there is no finite limit: "infinity",
+# an empty value, or the max uint64.
+unit_memory_max_bytes() {
+  local v
+  v="$(systemctl show "$1" -p MemoryMax --value 2>/dev/null || true)"
+  case "$v" in
+    ''|*[!0-9]*|18446744073709551615) echo 0 ;;
+    *) echo "$v" ;;
+  esac
+}
+
+# True when the last stop of the unit was an OOM kill.
+unit_was_oom_killed() {
+  local result
+  result="$(systemctl show "$1" -p Result --value 2>/dev/null || true)"
+  [ "$result" = "oom-kill" ] && return 0
+  # Read the whole journal into a variable first, then match with no pipe.
+  # `journalctl | grep -q` under pipefail returns 141 when grep stops early
+  # and journalctl gets SIGPIPE, so a busy unit read as "no OOM kill".
+  local out
+  out="$(journalctl -u "$1" --since "-$MEM_OOM_WINDOW" --no-pager -o cat 2>/dev/null || true)"
+  case "$out" in
+    *"Failed with result 'oom-kill'"*) return 0 ;;
+  esac
+  return 1
+}
+
+# A line in this log, and the same line in journald under MEM_ALERT_TAG.
+mem_log() {
+  log "$*"
+  logger -t "$MEM_ALERT_TAG" -p daemon.warning -- "$*" 2>/dev/null || true
+}
+
+memory_watch() {
+  local total avail unit bytes pct max top="" top_bytes=0 top_pct avail_pct
+  total="$(meminfo_kb MemTotal)"
+  avail="$(meminfo_kb MemAvailable)"
+  case "$total" in
+    ''|*[!0-9]*|0) log "WARN    memory: no MemTotal in $MEMINFO, so no memory check"; return 0 ;;
+  esac
+  for unit in $(acb_units); do
+    if unit_was_oom_killed "$unit"; then
+      mem_log "MEMALERT unit=$unit was stopped by an OOM kill (in the last $MEM_OOM_WINDOW, or Result=oom-kill)"
+    fi
+    bytes="$(unit_memory_bytes "$unit")"
+    [ "$bytes" -gt 0 ] || continue
+    pct=$(( bytes / 1024 * 100 / total ))
+    if [ "$pct" -ge "$MEM_ALERT_PCT" ]; then
+      mem_log "MEMALERT unit=$unit MemoryCurrent=$bytes ($(( bytes / 1048576 )) MiB) is ${pct}% of RAM, limit ${MEM_ALERT_PCT}%"
+    fi
+    max="$(unit_memory_max_bytes "$unit")"
+    if [ "$max" -gt 0 ] && [ $(( bytes * 100 / max )) -ge "$MEM_LIMIT_ALERT_PCT" ]; then
+      mem_log "MEMALERT unit=$unit MemoryCurrent=$bytes ($(( bytes / 1048576 )) MiB) is $(( bytes * 100 / max ))% of its MemoryMax=$max, limit ${MEM_LIMIT_ALERT_PCT}%"
+    fi
+    if [ "$bytes" -gt "$top_bytes" ]; then
+      top="$unit"
+      top_bytes="$bytes"
+    fi
+  done
+  case "$avail" in
+    ''|*[!0-9]*) log "WARN    memory: no MemAvailable in $MEMINFO, so no pressure check"; return 0 ;;
+  esac
+  avail_pct=$(( avail * 100 / total ))
+  if [ "$avail_pct" -ge "$MEM_PRESSURE_PCT" ]; then
+    log "OK      memory available ${avail_pct}% ($(( avail / 1024 )) MiB of $(( total / 1024 )) MiB)"
+    return 0
+  fi
+  mem_log "PRESSURE memory available ${avail_pct}% ($(( avail / 1024 )) MiB of $(( total / 1024 )) MiB), floor ${MEM_PRESSURE_PCT}%"
+  if [ -z "$top" ]; then
+    mem_log "WARN    memory pressure, and no acb-* unit reports a MemoryCurrent. No restart"
+    return 0
+  fi
+  top_pct=$(( top_bytes / 1024 * 100 / total ))
+  if [ "$top_pct" -lt "$MEM_RESTART_MIN_PCT" ]; then
+    mem_log "WARN    memory pressure, but the largest acb-* unit $top holds only ${top_pct}% (MemoryCurrent=$top_bytes), under ${MEM_RESTART_MIN_PCT}%. No restart"
+    return 0
+  fi
+  if starting_up "$top"; then
+    log "WAIT    memory pressure, but $top started $(unit_age_seconds "$top")s ago (grace ${GRACE_SECONDS}s)"
+    return 0
+  fi
+  if [ "$DRY_RUN" = "1" ]; then
+    log "DRYRUN  would restart $top for memory, MemoryCurrent=$top_bytes ($(( top_bytes / 1048576 )) MiB, ${top_pct}% of RAM)"
+    return 0
+  fi
+  mem_log "ACTION  memory pressure: restarting $top, MemoryCurrent=$top_bytes ($(( top_bytes / 1048576 )) MiB, ${top_pct}% of RAM)"
+  if systemctl restart "$top"; then
+    ACTIONS=$((ACTIONS+1))
+  else
+    log "FAIL    could not restart $top"
+    FAILED=$((FAILED+1))
+  fi
+  return 0
+}
+
+memory_watch
+
 # ── Units that must be running ────────────────────────────────────────────
 # acb.service is the docker compose stack (postgres/redis). The gateway
 # Requires= it, so if it is down the gateway cannot come up — check it first

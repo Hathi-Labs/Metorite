@@ -398,15 +398,17 @@ describe("/studio/build", () => {
   });
 
   // ── STU-CF-R2: the shape of the one IDE ──
-  it("holds Run, Tests, History and Share in the bar, and the outside kit in the menu", () => {
+  it("holds the state, Tests, History and Share in the bar, and the outside kit in the menu", () => {
     const shell = read("components/OneShell.tsx");
     const bar = shell.slice(shell.indexOf("const tools = phone ? more"), shell.indexOf("return (\n    <div className=\"flex h-full min-h-0 flex-col\" data-one-ide"));
-    for (const word of ["Run", "NO_TESTS", "historyWords", "Share"]) expect(bar).toContain(word);
+    // Task 6001: no Run button. The bar holds History and Share, and the tests only when the app has one.
+    for (const word of ["testsShown", "NO_TESTS", "historyWords", "Share"]) expect(bar).toContain(word);
+    expect(bar).not.toContain(">Run<");
     expect(bar).not.toContain("OUTSIDE_KIT");
     expect(bar).not.toMatch(/manifest/i);
     expect(page).toContain("{ label: OUTSIDE_KIT_LABEL, icon: \"Download\", onSelect: saveOutsideKit }");
-    // On a phone, Run, History and Share are in the "…" menu.
-    for (const row of ['{ label: "Run"', "{ label: historyWords", '{ label: "Share"']) expect(shell).toContain(row);
+    // On a phone, Restart, History and Share are in the "…" menu. Restart is in the menu on a desktop too.
+    for (const row of ["restartItem,", "{ label: historyWords", '{ label: "Share"', "[restartItem, ...p.menu]"]) expect(shell).toContain(row);
   });
   it("puts the files first and folds the manifest into one Settings node that starts closed", () => {
     const shell = read("components/OneShell.tsx");
@@ -427,11 +429,11 @@ describe("/studio/build", () => {
     expect(sheets).toContain("disabled={block !== null}");
     expect(sheets).toContain('<InstallConsent pkg={pkg} scope="org" />');
   });
-  it("runs a screen over the refusing door only, and never leaves the IDE from it", () => {
+  it("runs a screen over the test door only (task 6001), and never leaves the IDE from it", () => {
     const stage = read("components/Stage.tsx");
-    expect(stage).toContain("makeRefusingDoor(");
+    expect(stage).toContain("useTestDoor(");
     expect(stage).toContain("door={door} author onNavigate={STAY}");
-    expect(stage).not.toMatch(/createLivePreviewDoor|createRealDoor/);
+    expect(stage).not.toMatch(/makeRefusingDoor|createLivePreviewDoor|createRealDoor/);
   });
   it("hands a picked part to the shell composer, unsent, and mounts no chat", () => {
     const shell = read("components/OneShell.tsx");

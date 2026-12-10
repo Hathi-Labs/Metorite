@@ -25,9 +25,11 @@ from tests.unit._crm_agent_fakes import approve, deny, writes
 from tests.unit.test_crm_form_write_tools import (  # noqa: F401 — a fixture
     _FIELDS,
     _M,
+    _ME,
     FORM_ID,
     FORMS_PY,
     _card_text,
+    _chat,
     _form,
     _gateway,
     _internal_token_env,
@@ -177,6 +179,117 @@ async def test_a_decline_moves_nothing(monkeypatch) -> None:
     calls = _world(monkeypatch)
     await _M.crm_update_form(FORM_ID, MOVE)
     assert writes(calls) == []
+
+
+# ── WF-6a (task 5905): a draft is free, and the publish card says the rules ──
+
+#: Rules that name no owner, and rules that name the member.
+MINE = {"field_key": "need", "rules": [
+    RULES[0], {**RULES[1], "owner_rule": {"kind": "member", "email": _ME}}]}
+NOBODY = {"field_key": "need", "rules": [{**r, "owner_rule": None} for r in RULES]}
+DRAFT = {"status": "draft", "token": None, "submissions_total": 0}
+
+
+@pytest.mark.parametrize("routing", [NOBODY, MINE, None])
+async def test_the_rules_of_a_draft_are_free(routing: Any, monkeypatch) -> None:
+    """As a pipeline is. The free write reads no pipeline, and its answer gives
+    the rules before it, so the chat can undo it. Mutation: ask for each change
+    of the rules -> red."""
+    cards = deny(monkeypatch)
+    stored = ROUTING if routing is None else None
+    calls = _world(monkeypatch, **DRAFT, routing=stored)
+    with _chat():
+        out = await _M.crm_update_form(FORM_ID, {"routing": routing})
+        assert "Changed the draft form" in out, out
+        assert ("routing: null → «{" in out) is (routing is not None)
+        assert '"pipeline_id": "pl-spare"' in out and "Send null for a value that was null." in out
+        assert writes(calls)[0]["json"] == {"routing": routing, "version": 3}
+        if routing:
+            out = await _M.crm_create_form("Sign-up", [*_FIELDS, NEED], target="deal",
+                                           routing=routing)
+            assert "Made the draft form" in out, out
+    assert cards == [] and not any(c["path"] == "/crm/pipelines" for c in calls)
+
+
+@pytest.mark.parametrize("owner", [
+    {"kind": "member", "email": "tara@shop.test"}, {"kind": "member", "email": ""},
+    {"kind": "round_robin", "emails": [_ME]}, "tara@shop.test",
+])
+async def test_a_rule_that_names_another_owner_asks(owner: Any, monkeypatch) -> None:
+    """Mutation: drop ``_form_rules_ask`` -> the leads of a choice go to
+    another person with no card -> red."""
+    routing = {"field_key": "need", "rules": [RULES[0], {**RULES[1], "owner_rule": owner}]}
+    cards = deny(monkeypatch)
+    calls = _world(monkeypatch, **DRAFT)
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"routing": routing, "daily_cap": 40})
+        await _M.crm_create_form("Sign-up", [*_FIELDS, NEED], target="deal", routing=routing)
+    assert len(cards) == 2 and writes(calls) == []
+    for card in cards:
+        assert "field Depends on an answer: " in card["context"]
+        assert "«Parts» goes to «Spares», at «New order», owned by " in card["context"]
+        assert "field Daily cap" not in card["context"]
+    assert "The draft saves: depends on an answer, daily cap." in cards[0]["context"]
+
+
+@pytest.mark.parametrize("bad", ["tara", {"rules": "x"}, {"field_key": "need", "rules": ["x"]}])
+async def test_rules_of_a_shape_that_nobody_knows_ask(bad: Any, monkeypatch) -> None:
+    cards = deny(monkeypatch)
+    _world(monkeypatch, **DRAFT)
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"routing": bad})
+    assert len(cards) == 1
+
+
+async def test_an_owner_that_the_rules_name_already_does_not_ask(monkeypatch) -> None:
+    """A change of the place of a rule, with the stored owner. A new choice for
+    that owner asks."""
+    cards = deny(monkeypatch)
+    calls = _world(monkeypatch, **DRAFT, routing=ROUTING)
+    moved = {**ROUTING, "rules": [RULES[0], {**RULES[1], **{"pipeline_id": "pl-print",
+                                                            "stage_id": "st-new"}}]}
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"routing": moved})
+        assert cards == [] and len(writes(calls)) == 1
+        more = {**ROUTING, "rules": [{**RULES[0], "owner_rule": RULES[1]["owner_rule"]}, RULES[1]]}
+        await _M.crm_update_form(FORM_ID, {"routing": more})
+    assert len(cards) == 1 and len(writes(calls)) == 1
+
+
+async def test_a_live_form_keeps_its_card_in_a_clear_chat(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    _world(monkeypatch)
+    with _chat():
+        await _M.crm_update_form(FORM_ID, {"routing": NOBODY})
+    assert len(cards) == 1
+    assert ("New answers go to the places above. The 7 answers you have stay where they are."
+            in cards[0]["context"])
+
+
+async def test_the_publish_card_says_each_rule_with_names(monkeypatch) -> None:
+    """The rules come with the owner and the sites, before the parts that a
+    long form cuts. Mutation: show the ids, or cut the rules -> red."""
+    cards = approve(monkeypatch)
+    many = [{"key": f"f{n}", "label": f"A question that is long, number {n}", "type": "text",
+             "maps_to": None} for n in range(40)]
+    for extra in ([], many):
+        _world(monkeypatch, **DRAFT, routing=ROUTING, fields=[*DEAL["fields"], *extra])
+        with _chat():
+            await _M.crm_publish_form(FORM_ID)
+        shown = cards.pop()["context"]
+        assert f"field Depends on an answer: {WORDS}\n" in shown
+        assert "pl-" not in shown and "st-" not in shown
+        assert shown.index("field Depends on an answer") < shown.index("status:")
+
+
+async def test_the_publish_card_never_shows_an_id_alone(monkeypatch) -> None:
+    cards = approve(monkeypatch)
+    _world(monkeypatch, **DRAFT, routing=ROUTING, pipelines=403)
+    with _chat():
+        await _M.crm_publish_form(FORM_ID)
+    shown = cards[0]["context"]
+    assert ("«Printer» goes to «a pipeline with no name here, id pl-print», at "
+            "«a stage with no name here, id st-new»") in shown
 
 
 # ── The words ───────────────────────────────────────────────────────────────

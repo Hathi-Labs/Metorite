@@ -125,15 +125,29 @@ def retry_after_seconds(header: object, *, now: datetime | None = None) -> float
 # ── The kind of an error that an outside system wrote ───────────────────────
 
 #: Words of an outside system that say "too many requests" (an MCP server).
+#: Each line says that a limit of CALLS is reached. A bare ``rate_limit`` is
+#: the name of an argument, "Corporate Limit" is the name of a field, and a
+#: "row limit" is no limit of calls. So none of them counts.
 _BUSY_WORDS = re.compile(
-    r"too[ _-]?many[ _-]?requests|rate[ _-]?limit"
-    r"|\b(?:http|status|code|error)[^A-Za-z0-9]{0,4}429\b", re.IGNORECASE)
+    r"""\btoo[ _-]?many[ _-]?requests\b
+    | \b(?:http|status|code|error)[^a-z0-9]{0,4}429\b
+    | \brate[ _-]?limit(?:ed|ing|error|[ _-]?(?:exceeded|reached))\b
+    | \brate[ -]limits?(?::|\ (?:is|was|has\ been)\ (?:exceeded|reached|hit)\b)
+    | \b(?:exceed(?:s|ed)?|over|hit|reached)\b[^.\n]{0,30}\brate[ -]limits?\b
+    | \bapi\b[^.\n]{0,20}\blimit\ (?:is\ |was\ |has\ been\ )?(?:exceeded|reached)\b
+    | \b(?:exceeded|reached)\ the\ maximum\b[^.\n]{0,30}\b(?:requests|calls)\b
+    | \b\d[\d,]*\ (?:api\ )?(?:requests|calls)\ (?:per|each|a)\ (?:second|minute|hour|day)\b
+    """, re.IGNORECASE | re.VERBOSE)
 #: Words of a limit that ends soon, also when a limit of the day is beside it.
 _SHORT_WORDS = re.compile(r"\bper[ _-]?(?:second|minute|hour)\b", re.IGNORECASE)
 #: Words that say that the limit is the limit of the day.
 _DAILY_WORDS = re.compile(
     r"\b(?:daily|per day|for the day)\b.{0,40}\b(?:limit|quota)\b"
-    r"|\b(?:limit|quota)\b.{0,40}\b(?:daily|per day|for the day)\b", re.IGNORECASE)
+    r"|\b(?:limit|quota)\b.{0,40}\b(?:daily|per day|for the day)\b"
+    r"|\b\d[\d,]* (?:api )?(?:requests|calls) (?:per|each|a) day\b"
+    # Zoho Books names its limit of the day with the code 45, and with no word
+    # of it. The words of a limit of calls come first, so no other 45 counts.
+    r"""|["']code\\?["']\s*:\s*["'\\]{0,2}45\b""", re.IGNORECASE)
 #: The most characters that :func:`kind_of_words` reads.
 _WORDS_MAX = 2_000
 

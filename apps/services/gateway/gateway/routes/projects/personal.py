@@ -3803,6 +3803,7 @@ async def remove_my_area(
     different promises and the UI has to tell the truth about them.
     """
     email = actor(user).lower()
+    bells: list[str] = []
     async with _tenant_session() as db:
         area = await _load_my_area(db, email, area_id)
         # Counted BEFORE the write, for `archive_node`'s reason: afterwards the
@@ -3839,7 +3840,7 @@ async def remove_my_area(
             )
             outcome = "deleted"
         else:
-            await db.execute(
+            stamped = (await db.execute(
                 text(
                     "UPDATE pm_projects "
                     "   SET archived_at = now(), "
@@ -3847,8 +3848,25 @@ async def remove_my_area(
                     " WHERE id = CAST(:aid AS uuid) AND archived_at IS NULL"
                 ),
                 {"aid": str(area.id)},
-            )
+            )).rowcount or 0
             outcome = "archived"
+            if stamped:
+                # SW-18h (task 6006). The archive stamps only the area row, and
+                # no task row is written. A task that waits for review stays as
+                # it is, but both decisions refuse it in an archived project.
+                # So its bell asks no more. `tree.unarchive_node` sends the bell
+                # again. Imported here: `tree` and `agent_review` import this
+                # package, as `tree` does for `agent_runs`.
+                from gateway.routes.projects.agent_review import close_review_bells_many
+                from gateway.routes.projects.tree import _WAITING_IN_SUBTREE_SQL
+
+                waiting = (await db.execute(
+                    text(_WAITING_IN_SUBTREE_SQL.format(
+                        sub="SELECT CAST(:pid AS uuid)", open_nodes="",
+                    )),
+                    {"pid": str(area.id)},
+                )).fetchall()
+                bells = await close_review_bells_many(db, [str(r.id) for r in waiting])
         # Attached to the ROOT, not to the area, and for both outcomes. A
         # hard delete leaves nothing to hang it on — `record_activity` refuses
         # an entry that names neither a task nor a project, which is right —
@@ -3860,5 +3878,11 @@ async def remove_my_area(
             project_id=str(area.parent_project_id),
             body=f"Area '{area.name}' {outcome}",
         )
+    if bells:
+        # SW-18h. After the commit, move the My Day of each member whose bell
+        # closed. Imported here: `agent_runs` imports the projects package.
+        from gateway.routes.projects.agent_runs import bump_cleared
+
+        await bump_cleared(user, bells)
     await emit(f"pm.project.{outcome}", {"project_id": area_id})
     return {"id": area_id, "outcome": outcome, "tasks": held}

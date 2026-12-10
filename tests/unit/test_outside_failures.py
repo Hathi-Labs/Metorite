@@ -153,9 +153,31 @@ def test_the_retry_after_header(header: object, seconds: float | None) -> None:
     ("Too many requests. The quota of 1000 calls per day is used", None, "daily_limit"),
     # A limit of a minute beside one of a day: the short wait helps now.
     ("Rate limit: 5 calls per minute, quota 500 per day", None, "busy"),
-    # No "too many requests" in the words: no limit of calls.
-    ("5 calls per minute, limit of 500 per day", None, None),
+    ("5 calls per minute, 500 per day", None, "busy"),
+    ("You can make 1,000 requests per day", None, "daily_limit"),
+    ("API daily limit exceeded", None, "daily_limit"),
+    ("You are being rate limited", None, "busy"), ("rate_limit_exceeded", None, "busy"),
+    ("RateLimitError", None, "busy"), ("You hit the API rate limit", None, "busy"),
+    # The words of Zoho Books (its public page, read 2026-12-10).
+    ('{"code":44,"message":"For security reasons your organization has been blocked as it '
+     'have exceeded the maximum number of requests per minute that can originate from an '
+     'organization."}', None, "busy"),
+    ('{"code":45,"message":"The API call for this organization has exceeded the maximum '
+     'call rate limit of 1000."}', None, "daily_limit"),
+    (r'{\"code\":45,\"message\":\"The API call for this organization has exceeded the '
+     r'maximum call rate limit of 1000.\"}', None, "daily_limit"),
+    ('{"code":1070,"message":"You have reached the maximum number of in process requests '
+     'allowed. Kindly try again after some time."}', None, "busy"),
+    # No limit of calls in the words: an argument to fix.
     ("The daily report exceeds the row limit of 1000", None, None),
+    ("The field Corporate Limit is required", None, None),
+    ("Corporate Limit: value error, the daily limit is missing", None, None),
+    ("Unknown argument rate_limit", None, None),
+    ("rate_limit: Input should be a valid integer", None, None),
+    ("The argument rate limit must be a number", None, None),
+    ("The value exceeds rate_limit", None, None),
+    ("The field Calls per day must be a number", None, None),
+    ('{"code":45,"message":"The customer was not found"}', None, None),
     ("Invoice 429 was not found", None, None), ("Fix the date_range argument", -32602, None),
     ("", None, None), (None, None, None),
 ])

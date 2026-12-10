@@ -104,6 +104,18 @@ function ran(answer: DoorAnswer): { ok: true; data?: unknown } {
 }
 
 /**
+ * Task 6001. One `cc.door.run` on a test door (`makeTestDoor`): the write runs on the memory of the door at once.
+ * No request opens and no card draws, because nothing leaves the page. A refusal is the `ActionResult` of the
+ * door, never a throw.
+ */
+export async function runTestAsk(
+  door: StudioDataDoor, action: string, args: Record<string, unknown>, gone: AbortSignal,
+): Promise<unknown> {
+  if (gone.aborted) throw gone.reason;
+  return door.run(action, args);
+}
+
+/**
  * One `cc.door.run` of a screen (D4 to D6). It resolves with the answer of the spend, or it
  * throws a {@link BridgeCallError}. See the file header for each path.
  */
