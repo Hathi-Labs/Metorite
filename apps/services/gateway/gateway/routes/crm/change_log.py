@@ -3,6 +3,7 @@
 Spec: ``project-docs/specs/crm_conversational.md`` §8 CRM-M1 and §4 (D164).
 
     GET   /crm/change-history                     the changes, newest first
+                                                  (?since, until, area, actor, entity)
     POST  /crm/change-history/{change_id}/undo    undo one change
 
 **The one seam.** :func:`log_change` is the ONE writer of ``crm_change_log``
@@ -121,6 +122,12 @@ AREAS: dict[str, str] = {
     # undo route, and a started analysis cannot stop.
     "mapping_suggestion": "Field map suggestion",
     "analysis": "AI analysis",
+    # CRM-M10-UX-7a (task 5670, FX-55): each write of a web form. A member
+    # drafts a form, so the area is not in ADMIN_AREAS. No Undo reverses a
+    # form change, so each row says ``reversible: false``. ``entity_id`` is
+    # the form id, and ``GET /change-history?area=form&entity=<id>`` reads
+    # the history of one form.
+    "form": "Web form",
 }
 
 #: The areas whose routes need ``admin:access:manage``. Their Undo needs it too.
@@ -131,6 +138,38 @@ ADMIN_AREAS: frozenset[str] = frozenset({
 
 #: The longest summary. The CHECK of migration 341 holds the same number.
 SUMMARY_MAX = 500
+
+#: The largest ``before`` or ``after`` that :func:`bounded` keeps, in bytes of
+#: UTF-8 JSON. The CHECK of migration 341 refuses a value over 65536 bytes,
+#: so this leaves room for the spaces of the ``jsonb`` text form.
+VALUE_MAX_BYTES = 60 * 1024
+
+
+def _json_bytes(values: dict[str, Any] | None) -> int:
+    if values is None:
+        return 0
+    return len(json.dumps(plain(values), ensure_ascii=False).encode("utf-8"))
+
+
+def bounded(
+    before: dict[str, Any] | None, after: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """*before* and *after*, or ``{"changed_keys": [...]}`` in place of each
+    one that is not None, when either passes :data:`VALUE_MAX_BYTES`.
+
+    A write that calls it never fails on the size CHECK of migration 341
+    (CRM-M10-UX-7a). The keys are the keys of both values, in order. Opt
+    in: :func:`log_change` does not call it, so an area keeps its values
+    unless its route asks."""
+    if max(_json_bytes(before), _json_bytes(after)) <= VALUE_MAX_BYTES:
+        return before, after
+    keys: list[str] = []
+    for key in (*(after or {}), *(before or {})):
+        if str(key) not in keys:
+            keys.append(str(key))
+    short = {"changed_keys": keys}
+    return (dict(short) if before is not None else None,
+            dict(short) if after is not None else None)
 
 
 @dataclass(frozen=True)
@@ -578,6 +617,8 @@ async def list_changes(
     until: str | None = Query(None, description="Up to this date or instant."),
     area: str | None = Query(None, description="One area of AREAS."),
     actor_email: str | None = Query(None, alias="actor", description="One member's email."),
+    entity: str | None = Query(
+        None, max_length=200, description="The id of one thing, as a row names it."),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
     user: UserContext = Depends(get_current_user),
@@ -606,6 +647,11 @@ async def list_changes(
     if actor_email is not None and actor_email.strip():
         clauses.append("actor_email = :actor")
         params["actor"] = actor_email.strip().lower()
+    if entity is not None and entity.strip():
+        # CRM-M10-UX-7a: the rows of one thing, such as one form. The reader
+        # rule of _VISIBLE_SQL still binds, so a member reads only their own.
+        clauses.append("entity_id = :entity")
+        params["entity"] = entity.strip()
     where = " AND ".join(clauses)
     async with _tenant_session() as db:
         total = int((await db.execute(
@@ -734,6 +780,7 @@ __all__ = [
     "LADDER",
     "OWN",
     "TEAM",
+    "VALUE_MAX_BYTES",
     "VIAS",
     "VIA_CHAT",
     "VIA_UI",
@@ -743,6 +790,7 @@ __all__ = [
     "ChangesOut",
     "Logged",
     "UndoOut",
+    "bounded",
     "changed_since",
     "current_mode",
     "diff",
