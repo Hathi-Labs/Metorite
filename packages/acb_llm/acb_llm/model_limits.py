@@ -307,6 +307,8 @@ ROUTER_COLD_RETRY_SECONDS = 30.0
 _router_tiers: dict[str, ModelLimits] | None = None
 #: True after this process logged ``model_limits.router_tiers_cold``.
 _cold_logged = False
+#: The models that this process logged as ``model_limits.router_tier_partial``.
+_partial_logged: set[str] = set()
 _refresh_lock = threading.Lock()
 _refresh_thread: threading.Thread | None = None
 _refresh_stop = threading.Event()
@@ -324,8 +326,24 @@ def _default_router_fetch(timeout: float) -> dict[str, dict[str, Any]]:
 _router_fetch: Callable[[float], dict[str, dict[str, Any]]] = _default_router_fetch
 
 
-def _limits_of_row(row: dict[str, Any]) -> ModelLimits | None:
-    """The :class:`ModelLimits` of one Router row, or ``None`` with no window."""
+def _unprofiled_window(model: str) -> int:
+    """The window of a chain model that the Console has no profile for.
+
+    litellm's number when it knows *model*, and else the default. The model
+    can serve a call, so leaving it out of the minimum would over-claim.
+    """
+    info = _litellm_info(model) or {}
+    window = int(info.get("max_input_tokens") or info.get("max_tokens") or 0)
+    return window if window > 0 else DEFAULT_CONTEXT_WINDOW
+
+
+def _limits_of_row(tier: str, row: dict[str, Any]) -> ModelLimits | None:
+    """The :class:`ModelLimits` of one Router row, or ``None`` with no window.
+
+    The row's window is the least one over the models that the Console has a
+    profile for. A model with no profile (``unprofiled``) joins the minimum
+    with :func:`_unprofiled_window`, and the process logs it once.
+    """
     try:
         window = int(row.get("context_window") or 0)
         output = int(row.get("max_output") or 0)
@@ -333,6 +351,15 @@ def _limits_of_row(row: dict[str, Any]) -> ModelLimits | None:
         return None
     if window <= 0:
         return None
+    for model in row.get("unprofiled") or []:
+        guess = _unprofiled_window(str(model))
+        window = min(window, guess)
+        if model not in _partial_logged:
+            _partial_logged.add(model)
+            _log.warning(
+                "model_limits.router_tier_partial",
+                tier=tier, model=model, window_used=guess,
+            )
     if output > 0:
         return ModelLimits(window, output, "router", "router")
     return ModelLimits(window, DEFAULT_MAX_OUTPUT, "router", "default")
@@ -343,7 +370,8 @@ def refresh_router_tiers(timeout: float = ROUTER_FETCH_TIMEOUT_SECONDS) -> bool:
 
     A BLOCKING call. Run it on a thread, never on the event loop. A failed
     read keeps the last good table, so a Console outage never sends a tier
-    back to the stale map once the Router has answered.
+    back to the stale map once the Router has answered. An EMPTY table is a
+    failed read too: a Console with no chain and no profile tells nothing.
     """
     global _router_tiers
     try:
@@ -353,8 +381,11 @@ def refresh_router_tiers(timeout: float = ROUTER_FETCH_TIMEOUT_SECONDS) -> bool:
         table = {
             str(tier): limits
             for tier, row in raw.items()
-            if isinstance(row, dict) and (limits := _limits_of_row(row)) is not None
+            if isinstance(row, dict)
+            and (limits := _limits_of_row(str(tier), row)) is not None
         }
+        if not table:
+            raise ValueError("the Router answered an empty table")
     except Exception as exc:  # a read never fails a caller
         _log.warning(
             "model_limits.router_tiers_refresh_failed",
@@ -428,6 +459,7 @@ def reset_router_tiers() -> None:
     global _router_tiers, _cold_logged
     _router_tiers = None
     _cold_logged = False
+    _partial_logged.clear()
 
 
 def router_tier_table() -> dict[str, ModelLimits]:

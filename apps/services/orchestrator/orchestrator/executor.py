@@ -11729,6 +11729,22 @@ def _release_run_credentials(token: Any) -> None:
     release_run_credentials(token)
 
 
+def _batch_fit_model(agent: Any) -> str:
+    """The model whose window a batch run fits its history to (task 5883).
+
+    Only the stream door binds ``_active_run_model``. A top-level batch run
+    (a WhatsApp turn, a workflow, ``/agent/run``) reads none, and
+    ``assemble_run_context`` with no model fits no token window. So the
+    batch run takes the model that its agent really sends, when the gateway
+    knows it, and else ``tier-balanced``. Never raises.
+    """
+    from acb_skills.tier_policy import DEFAULT_TIER
+
+    options = getattr(agent, "default_options", None)
+    found = str(options.get("model") or "") if isinstance(options, dict) else ""
+    return found.strip() if _is_gateway_model(found) else DEFAULT_TIER
+
+
 async def _run_with_maf_agent(
     agents: list[Any],
     *,
@@ -11802,15 +11818,24 @@ async def _run_with_maf_agent(
             system_parts = _context_preamble_parts(
                 event_payload, integrations, agent_name)
 
-            _model = _active_run_model.get() or ""
+            # Task 5883: a top-level batch run binds no model, and the
+            # assembler fits nothing without one. `_batch_fit_model` names
+            # one, and the history then takes the ceiling of its tier too.
+            _model = _active_run_model.get() or _batch_fit_model(agent)
+            _system = "\n".join(system_parts)
             assembled = assemble_run_context(
-                system_context="\n".join(system_parts),
+                system_context=_system,
                 history=prior_msgs,
                 current_message=current_msg,
                 model=_model,
                 max_output_tokens=_reserved_output_tokens(_model),
                 history_loader=_loader if callable(_loader) else None,
                 reserve_tokens=_agent_prompt_reserve_tokens(agent),
+            )
+            # The context block stays first, and only the turns are capped.
+            _head = assembled[:1] if _system.strip() else []
+            assembled = _head + _cap_structured_history(
+                assembled[len(_head):], _model, has_current=True,
             )
             # MAF _types.Message takes content as a list of parts.
             run_input = [
@@ -13188,7 +13213,7 @@ _HISTORY_WINDOW_FRACTION: float = float(
 # Floor so a tiny/unknown window still carries usable history, and a hard stop
 # so a pathological thread can't walk unbounded.
 #
-# Task 5883: the hard stop is `acb_llm.context.MAX_HISTORY_TURNS` (2000), the
+# Task 5883: the hard stop is `acb_llm.context.MAX_HISTORY_TURNS` (1000), the
 # one turn bound of the chat path. It was 400 here and 50 in the assembler.
 # The token budget binds first in any real chat, so a long thread is cut by
 # tokens and not by a count.
@@ -13215,7 +13240,13 @@ _HISTORY_MAX_MESSAGES: int = _MAX_HISTORY_TURNS
 # a 1,000,000-token window, and each takes 500,000 tokens of history
 # (`_HISTORY_MAX_TOKENS_BY_TIER`). `tier-fast` keeps this value on purpose:
 # Haiku 5.5 bills each input token at 5x above 100K tokens.
-_HISTORY_MAX_TOKENS: int = int(os.environ.get("HISTORY_MAX_TOKENS", "96000"))
+#
+# An explicit `HISTORY_MAX_TOKENS` is the one brake of every tier: no tier
+# takes more than it (`_history_max_tokens`). Unset, each tier takes its own
+# ceiling, and the default here is for a tier with none.
+_HISTORY_MAX_TOKENS: int = int(os.environ.get("HISTORY_MAX_TOKENS", "").strip() or "96000")
+#: True when the environment sets ``HISTORY_MAX_TOKENS``, so it is the brake.
+_HISTORY_MAX_TOKENS_IS_SET: bool = bool(os.environ.get("HISTORY_MAX_TOKENS", "").strip())
 
 #: The history ceiling of each tier, in tokens, when the default must not
 #: apply. ``HISTORY_MAX_TOKENS_BY_TIER`` replaces the whole map, as a comma
@@ -13260,7 +13291,11 @@ def _history_max_tokens(model: str) -> int:
     A tier with an entry in ``_HISTORY_MAX_TOKENS_BY_TIER`` takes it. The
     model is mapped by ``acb_llm.routed.router_tier`` first, so ``tier2`` and
     ``tier2-sonnet`` read the ``tier-balanced`` entry. Each other model takes
-    ``_HISTORY_MAX_TOKENS``. Both globals are read at call time. Never raises.
+    ``_HISTORY_MAX_TOKENS``.
+
+    **The brake.** When the environment sets ``HISTORY_MAX_TOKENS``, no tier
+    takes more than it: the ceiling is the smaller of the two. Unset, the
+    entry of the tier stands. The globals are read at call time. Never raises.
     """
     ceilings = _HISTORY_MAX_TOKENS_BY_TIER
     name = (model or "").strip()
@@ -13273,8 +13308,44 @@ def _history_max_tokens(model: str) -> int:
             slug = name
         tokens = ceilings.get(slug) or ceilings.get(name)
         if tokens:
-            return int(tokens)
+            return min(int(tokens), _HISTORY_MAX_TOKENS) if _HISTORY_MAX_TOKENS_IS_SET else int(tokens)
     return _HISTORY_MAX_TOKENS
+
+
+def ring_window(model: str, window: int) -> int:
+    """The window that the browser's context ring shows for *model*.
+
+    Task 5883. The browser compacts a chat at 80 percent of the ring, and it
+    tells the member. The server drops the oldest history at the history
+    ceiling, and it tells nobody. So the ring is never larger than the window
+    whose 80 percent is that ceiling: ``min(window, ceil(ceiling / 0.8))``.
+    The browser then compacts at or before the point where the server drops.
+
+    *window* is the Router's window. The gateway stamps the answer
+    (``routes/settings.py`` and ``routes/agent.py``). The division is integer
+    math, so no float rounds it down.
+    """
+    ceiling = _history_max_tokens(model)
+    return min(int(window), -(-ceiling * 5 // 4))
+
+
+def auto_ring_window() -> int | None:
+    """The ring window of a chat that names no tier, or ``None`` (task 5883).
+
+    The picker's "auto" and an agent that the tier policy covers. The window
+    is the least one over every tier that the Router reported, because the
+    platform picks the tier of the turn. The ceiling is the ceiling of
+    ``tier-balanced``, because the server keys the history of such a run on
+    the agent's DEFAULT tier (``_active_run_model``), not on the tier of the
+    turn. It is never the ceiling of ``tier-fast``: that would put each such
+    chat back on a ring of 120,000 tokens. ``None`` with routing off or
+    before the Router's first answer.
+    """
+    from acb_llm.model_limits import router_chat_floor
+    from acb_skills.tier_policy import DEFAULT_TIER
+
+    floor = router_chat_floor()
+    return ring_window(DEFAULT_TIER, floor) if floor else None
 
 # Room to hold back for the model's own reply when budgeting a prompt.
 #

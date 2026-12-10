@@ -242,7 +242,9 @@ def tier_windows(conn: Connection, task: str = CHAT_TASK) -> dict[str, dict[str,
     * ``max_output``: the least ``model_profile.max_output`` over the chain,
       or ``None`` when no step has one.
     * ``partial``: True when a step has no profile window. That step is left
-      out of the minimum.
+      out of the minimum, and ``unprofiled`` names its model. The box then
+      takes a safe window for it (``acb_llm.model_limits``), because the step
+      can still serve the call.
 
     A tier with no known window at all is left out. A NULL window means that
     nobody told us (``012_model_profile.sql``), so it never reads as zero.
@@ -287,6 +289,7 @@ def tier_windows(conn: Connection, task: str = CHAT_TASK) -> dict[str, dict[str,
             "context_window": min(known),
             "max_output": min(known_out) if known_out else None,
             "partial": len(known) < len(chain),
+            "unprofiled": [m for m, w in zip(chain, windows, strict=True) if not w],
         }
     return out
 

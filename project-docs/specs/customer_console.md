@@ -11532,7 +11532,7 @@ Claude Sonnet 5.5 with a 1,000,000-token window, and the box budgeted it at
 
 **The door.** `POST /v1/tiers/windows`, with an empty body. It answers
 `{"task": "chat", "tiers": {<tier>: {"models", "context_window",
-"max_output", "partial"}}}`.
+"max_output", "partial", "unprofiled"}}}`.
 
 - `router.tier_windows` reads the live chain of each chat tier through
   `router.resolve_chain`, so the newest set, the tombstone and a future date
@@ -11540,8 +11540,12 @@ Claude Sonnet 5.5 with a 1,000,000-token window, and the box budgeted it at
 - `context_window` is the LEAST `model_profile.context_window` over the whole
   chain, because a failover step can serve the call. `max_output` follows the
   same rule.
-- A step with no profile window is left out of the minimum, and the tier says
-  `partial: true`. A tier with no known window is left out.
+- A step with no profile window is left out of the minimum, the tier says
+  `partial: true`, and `unprofiled` names the model. The box then takes
+  litellm's window for that model, or 128,000 tokens, into the minimum. It
+  logs `model_limits.router_tier_partial` once for each model.
+- A tier with no known window is left out. The box never puts an empty table
+  over a good one.
 
 **The credential.** The credential that the box presents to the Router: an
 organization key with `can_use_ai`, or a deployment key with `serve`

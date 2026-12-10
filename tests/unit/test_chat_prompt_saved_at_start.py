@@ -582,6 +582,69 @@ def test_the_history_from_the_store_leaves_out_the_current_turn(graph_as_app, wo
     assert [r.id for r in _user_rows(graph_as_app, sid)] == ["u0", "u1"]
 
 
+@_DB_GATE
+@pytest.mark.parametrize(("visibility", "reads_old"), [("since_join", False), ("full", True)])
+def test_a_late_joiners_run_reads_only_the_turns_they_may_read(
+    graph_as_app, world, visibility, reads_old,
+):
+    """Task 5883, the review's privacy finding. A run with no browser history
+    rebuilds it from the store. In a ``since_join`` room, the model must not
+    read the turns from before the caller joined, because its answer could
+    quote them. The ``full`` case proves that the room is the cause."""
+    from acb_llm.context import assemble_run_context
+
+    a = graph_as_app.org_a
+    sid = _sid()
+    alice, bob = _client(_user(_ALICE, a)), _client(_user(_BOB, a))
+    _new_session(alice, sid)
+    alice.post(f"/chat/sessions/{sid}/messages",
+               json=[_browser_row("u0", "The secret old plan", ts=_T0 - 1_000)])
+    alice.post(f"/chat/sessions/{sid}/messages",
+               json=[_browser_row("u1", "The new plan", ts=_T0 - 100)])
+    with graph_as_app.admin_engine.begin() as c:
+        c.execute(text("UPDATE chat_session SET history_visibility = :v WHERE id = :s"),
+                  {"v": visibility, "s": sid})
+        for who, role, joined in ((_ALICE, "owner", None), (_BOB, "member", _T0 - 500)):
+            c.execute(text(
+                "INSERT INTO chat_session_participant (session_id, subject, role, "
+                "join_message_ts, organization_id) VALUES (:s, :w, :r, :j, "
+                "CAST(:o AS uuid)) ON CONFLICT (session_id, subject) DO UPDATE "
+                "SET join_message_ts = EXCLUDED.join_message_ts"),
+                {"s": sid, "w": who, "r": role, "j": joined, "o": a})
+
+    code, first = _send_and_close(bob, _run_body(sid, "u2", "What is the plan?"))
+    assert code == 200, first
+    loader = world.payloads[0]["_history_loader"]
+    model_reads = [m["content"] for m in assemble_run_context(
+        current_message="What is the plan?", history_loader=loader)]
+
+    assert ("The secret old plan" in model_reads) is reads_old, model_reads
+    assert model_reads[-2:] == ["The new plan", "What is the plan?"]
+    # The same rows as the member's own read, the rule of every other door.
+    shown = [m["content"] for m in bob.get(f"/chat/sessions/{sid}/messages").json()]
+    assert [m["content"] for m in loader()] == [t for t in shown if t != "What is the plan?"]
+
+
+def test_the_stored_history_is_bounded_and_leaves_out_a_redacted_turn(monkeypatch):
+    from gateway.routes import agent as agent_routes
+    from gateway.routes import chat as chat_routes
+
+    asked: dict[str, Any] = {}
+
+    def _rows(session_id, user_id, limit=None, before=None, **kw):
+        asked.update(limit=limit, **kw)
+        return [{"id": "a", "role": "assistant", "content": "a notice", "redacted": True},
+                {"id": "b", "role": "user", "content": "hello"}]
+
+    monkeypatch.setattr(chat_routes, "_get_messages", _rows)
+    room = object()
+
+    out = agent_routes._stored_history("t", _ALICE, room=room, organization_id="o")
+
+    assert out == [{"role": "user", "content": "hello"}]
+    assert asked["limit"] == 200 and asked["room"] is room
+
+
 # ── A browser id that names an agent row ────────────────────────────────────
 
 @_DB_GATE

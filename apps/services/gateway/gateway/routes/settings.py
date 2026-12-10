@@ -1660,21 +1660,26 @@ def _put_tier_windows(out: dict[str, int], put: Callable[[str, int], None]) -> N
       pinned to a (mis)matched window. With the Router's table, the least
       window over every tier fits each tier that an ``auto`` turn can take.
       Without it, the frontend applies a conservative default.
+    * A Router window is held to the server's history ceiling
+      (``executor.ring_window``), so the browser compacts, and tells the
+      member, before the server drops the oldest turns and tells nobody.
     """
     router_ids: set[str] = set()
     floor: int | None = None
     try:
         from acb_llm.client import _TIER_ALIAS_MAP
-        from acb_llm.model_limits import get_limits, router_chat_floor, router_tier_table
+        from acb_llm.model_limits import get_limits, router_tier_table
         from acb_llm.routed import PICKER_WIRE_IDS
+        from orchestrator.executor import auto_ring_window, ring_window
 
         for alias in dict.fromkeys([*_TIER_ALIAS_MAP, *PICKER_WIRE_IDS, *router_tier_table()]):
             limits = get_limits(alias)
-            if limits.context_window > 0:
+            if limits.context_source == "router":
+                put(alias, ring_window(alias, limits.context_window))
+                router_ids.add(alias)
+            elif limits.context_window > 0:
                 put(alias, limits.context_window)
-                if limits.context_source == "router":
-                    router_ids.add(alias)
-        floor = router_chat_floor()
+        floor = auto_ring_window()
     except Exception:
         pass
     for mid, cw in _TIER_CONTEXT_WINDOWS.items():

@@ -10567,7 +10567,7 @@ def tier_windows_for_box(_: RouterReader) -> dict[str, Any]:
     answer names no organization (:func:`auth.router_reader`).
 
     **The body.** ``{"task": "chat", "tiers": {<tier>: {"models",
-    "context_window", "max_output", "partial"}}}``, from
+    "context_window", "max_output", "partial", "unprofiled"}}}``, from
     :func:`router.tier_windows`. Model ids and numbers only, with no price and
     no credential.
 

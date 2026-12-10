@@ -134,6 +134,7 @@ class TestTheChainMinimum:
 
         assert row["context_window"] == 1_000_000
         assert row["partial"] is True
+        assert row["unprofiled"] == [unknown]
 
     def test_a_step_with_no_profile_row_makes_the_tier_partial(self, db):
         tier, known = _tier(), _model()
@@ -226,7 +227,7 @@ class TestTheDoor:
         assert body["task"] == "chat"
         assert body["tiers"][tier] == {
             "models": [model], "context_window": 1_000_000,
-            "max_output": 128_000, "partial": False,
+            "max_output": 128_000, "partial": False, "unprofiled": [],
         }
 
     def test_an_org_key_reads_the_windows(self, client, db):

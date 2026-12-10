@@ -782,7 +782,7 @@ reason, or name the slice of §17 that removes them.
 | 24 | Daily budget, `per_day // 2` | `gw/connections/api/call.py:428` | Platform | Stays. The fetch spends it (§13) |
 | 25 | 3 packs, 110 request tools | `sk/tool_packs.py:3242` | Model | Stays. This spec adds two tools |
 | 26 | MCP: 128 tools, 8 servers, no size cap on a result | `orch/_maf_mcp.py:252` to `:261` | Model | DATA-5a (a paging walk), DATA-5c (a list result to a dataset) |
-| 27 | History, 500,000 tokens on `tier-balanced`, `tier-powerful` and `tier-code`, 96,000 on each other tier, and 2,000 messages (task 5883, 2026-12-10) | `orch/executor.py` `_history_max_tokens` | Model | Stays |
+| 27 | History, 500,000 tokens on `tier-balanced`, `tier-powerful` and `tier-code`, 96,000 on each other tier, and 1,000 messages (task 5883, 2026-12-10) | `orch/executor.py` `_history_max_tokens` | Model | Stays |
 | 28 | Salesforce mirror: 32 KiB, 50 rows, counts and groups but no sum | `orch/mirror_tools.py:70`, `:559` | Model | CAPS-4 (task 5431): 1,000 rows, 1 MiB when the spill covers the run, and a sum. DATA-3c: an average through the one grammar |
 
 **Caps that the audit did not list,** read for this spec:

@@ -171,6 +171,42 @@ class TestTheRefresh:
         assert ml.refresh_router_tiers() is False
         assert ml.get_limits("tier-code").context_source == "router"
 
+    def test_an_empty_table_keeps_the_last_good_table(self, monkeypatch):
+        _routing(monkeypatch, True)
+        _load(monkeypatch, _PROD_TABLE)
+        monkeypatch.setattr(ml, "_router_fetch", lambda _timeout: {})
+
+        assert ml.refresh_router_tiers() is False
+        assert ml.get_limits("tier-balanced").context_window == _ONE_M
+
+    def test_an_empty_first_table_stays_cold(self, monkeypatch):
+        """Cold, so the thread tries again in 30 seconds and not in 5 minutes."""
+        _routing(monkeypatch, True)
+        monkeypatch.setattr(ml, "_router_fetch", lambda _timeout: {})
+
+        assert ml.refresh_router_tiers() is False
+        assert ml._router_tiers is None
+
+    @pytest.mark.parametrize(
+        ("known", "expected"),
+        [({"max_input_tokens": 300_000}, 300_000), (None, 128_000), ({"max_input_tokens": 2 * _ONE_M}, _ONE_M)],
+    )
+    def test_a_chain_model_with_no_profile_joins_the_minimum(self, monkeypatch, known, expected):
+        """litellm's window when it knows the model, else 128,000. The least
+        one wins, so a model with a larger window changes nothing."""
+        _routing(monkeypatch, True)
+        monkeypatch.setattr(ml, "_litellm_info", lambda _m: known)
+        seen: list[dict[str, Any]] = []
+        monkeypatch.setattr(ml._log, "warning", lambda event, **kw: seen.append({"event": event, **kw}))
+        row = {"context_window": _ONE_M, "max_output": 128_000, "partial": True,
+               "models": ["anthropic/claude-sonnet-5-5", "x/new"], "unprofiled": ["x/new"]}
+        _load(monkeypatch, {"tier-balanced": row})
+        _load(monkeypatch, {"tier-balanced": row})
+
+        assert ml.get_limits("tier-balanced").context_window == expected
+        partial = [s for s in seen if s["event"] == "model_limits.router_tier_partial"]
+        assert [p["model"] for p in partial] == ["x/new"]  # once, with the model id
+
     def test_a_load_logs_the_windows_only_when_they_change(self, monkeypatch):
         seen: list[str] = []
         monkeypatch.setattr(ml._log, "info", lambda event, **_kw: seen.append(event))
@@ -287,6 +323,8 @@ class TestTheHistoryCeiling:
             executor, "_HISTORY_MAX_TOKENS_BY_TIER",
             dict(executor._HISTORY_MAX_TOKENS_BY_TIER_DEFAULT),
         )
+        monkeypatch.setattr(executor, "_HISTORY_MAX_TOKENS", 96_000)
+        monkeypatch.setattr(executor, "_HISTORY_MAX_TOKENS_IS_SET", False)
         monkeypatch.setattr(
             ml, "get_limits", lambda _m: ml.ModelLimits(_ONE_M, 128_000, "router", "router"),
         )
@@ -313,6 +351,42 @@ class TestTheHistoryCeiling:
 
         assert ex._native_history_cap("tier-balanced") == 500_000
         assert ex._native_history_cap("tier-fast") == ex._HISTORY_MAX_TOKENS
+
+    @pytest.mark.parametrize(
+        ("brake", "balanced", "fast"),
+        [(60_000, 60_000, 60_000), (200_000, 200_000, 200_000), (900_000, 500_000, 900_000)],
+    )
+    def test_an_explicit_history_max_tokens_is_the_brake_of_every_tier(
+        self, ex, monkeypatch, brake, balanced, fast,
+    ):
+        """One env value stops the spend of every tier: no tier takes more
+        than it, and a tier with a smaller ceiling keeps its own."""
+        monkeypatch.setattr(ex, "_HISTORY_MAX_TOKENS", brake)
+        monkeypatch.setattr(ex, "_HISTORY_MAX_TOKENS_IS_SET", True)
+
+        assert ex._history_max_tokens("tier-balanced") == balanced
+        assert ex._history_max_tokens("tier-powerful") == balanced
+        assert ex._history_max_tokens("tier-fast") == fast
+
+    @pytest.mark.parametrize(
+        ("value", "expected"), [(None, (96_000, False)), ("", (96_000, False)), ("70000", (70_000, True))],
+    )
+    def test_only_a_set_env_value_is_the_brake(self, value, expected):
+        """The two globals as a new process reads them."""
+        import os
+        import subprocess
+        import sys
+
+        env = {k: v for k, v in os.environ.items() if k != "HISTORY_MAX_TOKENS"}
+        if value is not None:
+            env["HISTORY_MAX_TOKENS"] = value
+        out = subprocess.run(
+            [sys.executable, "-c",
+             "import orchestrator.executor as e;"
+             "print('GOT', e._HISTORY_MAX_TOKENS, e._HISTORY_MAX_TOKENS_IS_SET)"],
+            env=env, capture_output=True, text=True, timeout=120, check=True,
+        ).stdout
+        assert f"GOT {expected[0]} {expected[1]}" in out
 
     def test_the_env_map_parses_and_skips_a_bad_entry(self):
         import orchestrator.executor as executor
@@ -374,12 +448,68 @@ class TestALongThreadReachesTheModel:
         assert len(out) == 301
         assert ctx.last_fit_stats.get() == {"dropped_turns": 0, "char_truncated": False}
 
-    def test_the_turn_bound_is_two_thousand(self):
+    def test_the_turn_bound_is_one_thousand(self):
         import acb_llm.context as ctx
         import orchestrator.executor as executor
 
-        assert ctx.MAX_HISTORY_TURNS == 2000
+        assert ctx.MAX_HISTORY_TURNS == 1000
         assert executor._HISTORY_MAX_MESSAGES == ctx.MAX_HISTORY_TURNS
+
+
+class TestABatchRunHasATokenBudget:
+    """A top-level batch run (WhatsApp, a workflow, ``/agent/run``) binds no
+    model. The assembler fits nothing without one, so 1,000 turns of any
+    size reached the model."""
+
+    def _run(self, monkeypatch, *, agent_model: str | None = None) -> list[Any]:
+        import acb_llm
+        import orchestrator.executor as executor
+
+        seen: list[Any] = []
+
+        class _Agent:
+            default_options = {"model": agent_model} if agent_model else {}
+
+            async def run(self, run_input: Any) -> Any:
+                seen.append(run_input)
+
+                class _R:
+                    text = "ok"
+
+                return _R()
+
+        monkeypatch.setattr(acb_llm, "count_message_tokens", _count)
+        monkeypatch.setattr("acb_llm.context.count_message_tokens", _count)
+        monkeypatch.setattr("acb_llm.context.context_window_for", lambda _m: _ONE_M)
+        monkeypatch.setattr(
+            executor, "_HISTORY_MAX_TOKENS_BY_TIER", {"tier-balanced": 20_000, "tier-fast": 5_000})
+        monkeypatch.setattr(executor, "_HISTORY_MAX_TOKENS_IS_SET", False)
+        assert executor._active_run_model.get() is None, "a batch run binds no model"
+        payload = {"message": "now", "messages": _thread(200, 4_000),
+                   "system_context": "the persona block"}
+        asyncio.run(executor._run_with_maf_agent(
+            [_Agent()], agent_name="orchestrator", run_id="r1", thread_id="t1",
+            event_payload=payload, integrations={}))
+        (run_input,) = seen
+        return run_input
+
+    @pytest.mark.parametrize(
+        ("agent_model", "ceiling"), [(None, 20_000), ("tier-balanced", 20_000), ("tier-fast", 5_000)],
+    )
+    def test_the_history_takes_the_ceiling_of_the_tier(self, monkeypatch, agent_model, ceiling):
+        run_input = self._run(monkeypatch, agent_model=agent_model)
+
+        turns = [{"content": m.text} for m in run_input[1:-1]]
+        assert 0 < _count(turns) <= ceiling
+        assert len(turns) < 200
+        assert run_input[-1].text == "now"
+        assert run_input[-2].text.startswith("m199-"), "the oldest turns go first"
+
+    def test_the_context_block_is_never_the_turn_that_drops(self, monkeypatch):
+        run_input = self._run(monkeypatch)
+
+        assert str(run_input[0].role) == "system"
+        assert "the persona block" in run_input[0].text
 
 
 def _count(msgs: list[dict[str, Any]], _model: str = "") -> int:
@@ -451,7 +581,75 @@ class TestTheDropSearchIsExact:
             assert len(out) == 2
 
 
+class TestTheRingMath:
+    """The browser compacts at 80 percent of the ring, so the ring may not
+    pass the window whose 80 percent is the server's history ceiling."""
+
+    @pytest.fixture(autouse=True)
+    def _ceilings(self, monkeypatch):
+        import orchestrator.executor as executor
+
+        monkeypatch.setattr(
+            executor, "_HISTORY_MAX_TOKENS_BY_TIER",
+            dict(executor._HISTORY_MAX_TOKENS_BY_TIER_DEFAULT),
+        )
+        monkeypatch.setattr(executor, "_HISTORY_MAX_TOKENS", 96_000)
+        monkeypatch.setattr(executor, "_HISTORY_MAX_TOKENS_IS_SET", False)
+
+    @pytest.mark.parametrize(
+        ("model", "window", "ring"),
+        [
+            ("tier-balanced", _ONE_M, 625_000),
+            ("tier2-sonnet", _ONE_M, 625_000),
+            ("tier-fast", _ONE_M, 120_000),
+            ("tier-balanced", 200_000, 200_000),  # the window is the smaller
+        ],
+    )
+    def test_the_ring_is_the_smaller_of_the_window_and_the_ceiling(self, model, window, ring):
+        import orchestrator.executor as executor
+
+        assert executor.ring_window(model, window) == ring
+
+    @pytest.mark.parametrize("ceiling", [1, 3, 7, 95_999, 96_000, 499_999, 500_000])
+    def test_80_percent_of_the_ring_never_falls_below_the_ceiling(self, monkeypatch, ceiling):
+        """``ceil(ceiling / 0.8)``, and not one token more."""
+        import orchestrator.executor as executor
+
+        monkeypatch.setattr(executor, "_history_max_tokens", lambda _m: ceiling)
+
+        ring = executor.ring_window("any", 10**9)
+
+        assert ring * 4 >= ceiling * 5 > (ring - 1) * 4
+
+    def test_auto_takes_the_ceiling_of_the_default_tier_never_of_tier_fast(self, monkeypatch):
+        import orchestrator.executor as executor
+
+        _routing(monkeypatch, True)
+        _load(monkeypatch, _PROD_TABLE)
+
+        assert executor.auto_ring_window() == 625_000
+
+    def test_auto_takes_the_least_window_when_it_is_smaller(self, monkeypatch):
+        import orchestrator.executor as executor
+
+        _routing(monkeypatch, True)
+        _load(monkeypatch, {**_PROD_TABLE, "tier-powerful": {"context_window": 200_000}})
+
+        assert executor.auto_ring_window() == 200_000
+
+
 class TestTheRingMap:
+    @pytest.fixture(autouse=True)
+    def _ceilings(self, monkeypatch):
+        import orchestrator.executor as executor
+
+        monkeypatch.setattr(executor, "_HISTORY_MAX_TOKENS", 96_000)
+        monkeypatch.setattr(executor, "_HISTORY_MAX_TOKENS_IS_SET", False)
+        monkeypatch.setattr(
+            executor, "_HISTORY_MAX_TOKENS_BY_TIER",
+            dict(executor._HISTORY_MAX_TOKENS_BY_TIER_DEFAULT),
+        )
+
     def _windows(self) -> dict[str, int]:
         from gateway.routes import settings as settings_routes
 
@@ -463,11 +661,14 @@ class TestTheRingMap:
 
         out = self._windows()
 
-        assert out["tier2-sonnet"] == _ONE_M  # the static table says 200,000
-        assert out["tier3-opus"] == _ONE_M
-        assert out["tier-balanced"] == _ONE_M
-        assert out["tier-code"] == _ONE_M
-        assert out["auto"] == _ONE_M
+        # The static table says 200,000. 625,000 is the ring whose 80 percent
+        # is the 500,000-token history ceiling of the tier.
+        assert out["tier2-sonnet"] == 625_000
+        assert out["tier3-opus"] == 625_000
+        assert out["tier-balanced"] == 625_000
+        assert out["tier-code"] == 625_000
+        assert out["auto"] == 625_000
+        assert out["tier-fast"] == 120_000  # its ceiling is 96,000
 
     def test_routing_off_keeps_the_old_map(self, monkeypatch):
         _routing(monkeypatch, False)
@@ -488,7 +689,8 @@ class TestTheCoveredAgentEntry:
 
         agent_routes._stamp_ring_window(agents)
 
-        assert agents[0]["context_window"] == _ONE_M
+        # Never 120,000: a covered run keys its history on the default tier.
+        assert agents[0]["context_window"] == 625_000
         assert "context_window" not in agents[1]
 
     def test_no_field_before_the_router_answers(self, monkeypatch):
@@ -565,7 +767,9 @@ class TestTheTenantClient:
             assert key == "cc_live_x"
             return 200, {"tiers": {
                 "tier-balanced": {"context_window": _ONE_M, "max_output": 128_000,
-                                  "models": ["anthropic/claude-sonnet-5-5"], "partial": False},
+                                  "models": ["anthropic/claude-sonnet-5-5", "x/new"],
+                                  "partial": True, "unprofiled": ["x/new"]},
+                "tier-old": {"context_window": 5, "models": []},
                 "tier-bad": {"context_window": 0},
                 "BAD TIER": {"context_window": 5},
             }}
@@ -575,8 +779,10 @@ class TestTheTenantClient:
 
         out = asyncio.run(cr.router_tier_windows_on_console(2.0))
 
-        assert list(out) == ["tier-balanced"]
+        assert list(out) == ["tier-balanced", "tier-old"]
         assert out["tier-balanced"]["context_window"] == _ONE_M
+        assert out["tier-balanced"]["unprofiled"] == ["x/new"]
+        assert out["tier-old"]["unprofiled"] == []  # a Console that sends no list
 
     def test_an_unwired_box_raises(self, monkeypatch):
         from acb_auth import console_resolve as cr

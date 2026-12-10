@@ -2873,18 +2873,22 @@ def _tier_window_row(raw: Any) -> dict[str, Any] | None:
         output = None
     if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
         models = []
+    unprofiled = raw.get("unprofiled")
+    if not isinstance(unprofiled, list) or not all(isinstance(m, str) for m in unprofiled):
+        unprofiled = []
     return {
         "context_window": window,
         "max_output": output,
         "models": list(models),
         "partial": raw.get("partial") is True,
+        "unprofiled": list(unprofiled),
     }
 
 
 async def router_tier_windows_on_console(
     timeout: float = _HTTP_TIMEOUT_SECONDS,
 ) -> dict[str, dict[str, Any]]:
-    """Read ``{tier: {context_window, max_output, models, partial}}`` from the Router.
+    """Read ``{tier: {context_window, max_output, models, partial, unprofiled}}``.
 
     Raises :class:`ConsoleRouterUnavailable` on an unwired box, a transport
     fault, or any status other than 200. A row with no positive window is

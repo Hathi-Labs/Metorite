@@ -78,8 +78,11 @@ def _infer_app_source(max_depth: int = 12) -> str | None:
 #: first in any real chat, so this is only a hard stop for a pathological
 #: thread. It was 50 here (the assembler) and 400 in the executor's string
 #: path, so a long thread lost its old turns to a count while the window
-#: still had room. The executor and the gateway's history loader read it.
-MAX_HISTORY_TURNS = 2000
+#: still had room. The executor reads it.
+#:
+#: 1000 and not more: the assembler counts the tokens on the event loop, and
+#: that count costs about one second for each 450,000 tokens.
+MAX_HISTORY_TURNS = 1000
 
 # Model limits (context window, max output) resolve through ONE place:
 # acb_llm.model_limits.get_limits — imported at the top of this module, and the
@@ -1003,7 +1006,7 @@ def assemble_run_context(
     # Task 5883: the first turn to keep, by a binary search. The count of a
     # suffix never grows as the suffix gets shorter, so this keeps exactly
     # the turns that the old one-by-one drop kept. It costs a few counts and
-    # not one count for each dropped turn, which matters at 2000 turns.
+    # not one count for each dropped turn, which matters at 1000 turns.
     dropped = 0
     if hist_turns and not _fits(0):
         lo, hi = 1, len(hist_turns)
