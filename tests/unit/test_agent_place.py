@@ -10,7 +10,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from gateway import agent_places as ap
-from gateway.routes import agent_access
 from gateway.routes.projects import agent_runs
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
@@ -138,10 +137,10 @@ def test_the_clock_is_a_parameter():
 
 
 def test_the_uses_read_is_one_query_in_the_tenant_session():
-    sql = agent_access._PLACE_USES_SQL
+    sql = agent_runs._PLACE_USES_SQL
     assert "ANY(CAST(:ids AS uuid[]))" in sql and "r.member_email = :me" in sql
     assert "r.organization_id = " in sql and "r.created_at >= :since" in sql
-    assert "GROUP BY" in sql
+    assert "GROUP BY" in sql and "r.task_id IS NOT NULL" in sql
 
 
 class TestTheSessionNameIsWorkedOutOnTheRead:

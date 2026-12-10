@@ -84,12 +84,13 @@ def _plain(value: Any) -> str:
     return _SPACE.sub(" ", _CONTROL.sub("", _SPACE.sub(" ", str(value or "")))).strip()
 
 
-def _cut(text: str, cap: int) -> str:
-    """*text* cut to *cap* characters, at a word when one fits."""
+def _cut(text: str, cap: int, keep: int = 0) -> str:
+    """*text* cut to *cap* characters, at a word when one fits after the first
+    *keep* characters. A cut that would leave only those is a hard cut."""
     if len(text) <= cap:
         return text
     head = text[:cap]
-    if text[cap] != " " and " " in head:
+    if text[cap] != " " and " " in head and head.rindex(" ") > keep:
         head = head[: head.rindex(" ")]
     return head.rstrip(" ,.:;-") or text[:cap]
 
@@ -113,7 +114,7 @@ def session_name(label: Any, number: Any, title: Any) -> str | None:
         return own
     head = f"#{number}" if isinstance(number, int) and not isinstance(number, bool) else ""
     named = _plain(f"{head} {_plain(title)}")
-    return _cut(named, SESSION_NAME_MAX) or None
+    return _cut(named, SESSION_NAME_MAX, len(head)) or None
 
 
 def day_text(moment: datetime, *, year: bool = False) -> str:

@@ -192,7 +192,6 @@ from fastapi.responses import JSONResponse
 from gateway import agent_places, outbound_guard
 from gateway.db import current_tenant
 from gateway.routes.integrations import MANAGE_PERMISSION
-from gateway.routes.projects.filters import BOUND_ORG_SQL
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -202,7 +201,6 @@ from pydantic import (
     ValidationError,
     field_validator,
 )
-from sqlalchemy import text as sql_text
 
 _log = get_logger("gateway.agent_access")
 
@@ -1038,39 +1036,21 @@ def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="No such agent connection.")
 
 
-#: FORGE-W3. The runs of the member's connections in the run window, one row
-#: for each connection and machine. ``pm_agent_runs_member`` (organization,
-#: member, created_at) serves it, and RLS keeps it in the bound tenant.
-#: A press that no agent wrote on is no use, so it is left out.
-_PLACE_USES_SQL = (
-    "SELECT r.connection_id, r.agent_host, r.agent_host_kind,"
-    "       max(r.last_agent_activity_at) AS newest"
-    "  FROM pm_agent_runs r"
-    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
-    "   AND r.member_email = :me AND r.created_at >= :since"
-    "   AND r.connection_id = ANY(CAST(:ids AS uuid[]))"
-    "   AND r.last_agent_activity_at IS NOT NULL"
-    " GROUP BY r.connection_id, r.agent_host, r.agent_host_kind"
-)
-
-
 async def _places_of(
     rows: list[agent_tokens.ConnectionRow], email: str, now: datetime,
 ) -> dict[str, dict[str, Any]]:
     """FORGE-W3. The ``place`` of each row, with ONE read of the runs of all
-    the rows, in the tenant session. A read that fails leaves the rows with
-    no run, so the list still answers with names from the rows alone."""
+    the editor rows. The read lives in ``agent_runs.place_uses``, the module
+    that owns the ``pm_agent_runs`` reads and the tenant session. A read that
+    fails leaves the rows with no run, so the list still answers with names
+    from the rows alone."""
+    from gateway.routes.projects import agent_runs
+
     uses: dict[str, list[agent_places.RunUse]] = {}
     editors = [r.id for r in rows if r.credential != "box"]
     if editors:
-        from gateway.routes.projects.core import _tenant_session
-
         try:
-            async with _tenant_session() as db:
-                found = (await db.execute(sql_text(_PLACE_USES_SQL), {
-                    "me": email.lower(), "ids": editors,
-                    "since": now - agent_places.RUN_WINDOW,
-                })).fetchall()
+            found = await agent_runs.place_uses(email, editors, now - agent_places.RUN_WINDOW)
         except Exception as exc:
             _log.warning("agent_access.places_read_failed", error=type(exc).__name__)
             found = []
@@ -1332,7 +1312,13 @@ async def change_my_connection(
             include_personal=row.include_personal,
         )
         audit_change(email, str(current_tenant()), result)
-    return JSONResponse(connection_out(row).model_dump(), headers=_NO_STORE)
+    # FORGE-W3: the answer carries the same place as the list. A place depends
+    # on the other rows of the member (a twin name hides), so it is read from
+    # the whole list.
+    org = str(current_tenant())
+    mine = await agent_tokens.list_connections(org, member_email=email)
+    places = await _places_of(mine, email, datetime.now(UTC))
+    return JSONResponse(connection_out(row, places.get(row.id)).model_dump(), headers=_NO_STORE)
 
 
 # ── Box tokens (rule 15, EA-19c, D-EA-5, spec §10.9) ────────────────────────

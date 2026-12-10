@@ -468,8 +468,28 @@ test("Ask an agent: pick a connection, send, and the run reads Queued", async ({
     id: "c2",
     client_name: "VS Code",
     client_origin: "https://vscode.dev",
+    // FORGE-W3: the server names each place, and the dialog prints it in the server's order.
+    place: {
+      name: "VS Code on Ingenuity",
+      detail: "Computer, VS Code",
+      starts: "when_open",
+      starts_text: "Waits until you open it",
+      offer: true,
+      order: 0,
+    },
   };
-  const { starts } = await stub(page, "none", { connections: [vscode, CONNECTION] });
+  const claude = {
+    ...CONNECTION,
+    place: {
+      name: "Claude Code on VJ laptop",
+      detail: "Computer, Claude Code",
+      starts: "when_open",
+      starts_text: "Waits until you open it",
+      offer: true,
+      order: 1,
+    },
+  };
+  const { starts } = await stub(page, "none", { connections: [claude, vscode] });
   await openAskable(page);
   await expect(page.locator("[data-agent-run-panel]")).toHaveCount(0);
 
@@ -481,10 +501,10 @@ test("Ask an agent: pick a connection, send, and the run reads Queued", async ({
   await expect(send).toBeDisabled();
   // The first connection is picked for the member, who picks the other.
   const picker = dialog.getByRole("button", { name: "Agent", exact: true });
-  await expect(picker).toContainText("VS Code (vscode.dev)");
+  await expect(picker).toContainText("VS Code on Ingenuity");
   await picker.click();
-  await page.getByRole("option", { name: "Claude Code (claude.ai)" }).click();
-  await expect(picker).toContainText("Claude Code (claude.ai)");
+  await page.getByRole("option", { name: /Claude Code on VJ laptop/ }).click();
+  await expect(picker).toContainText("Claude Code on VJ laptop");
   await dialog.getByRole("textbox").fill("Write the tests for the runner.");
   await send.click();
 

@@ -1125,6 +1125,32 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
                       model=place.model, host_kind=BOX_HOST_KIND, role=place.role)
 
 
+#: FORGE-W3. The runs of one member's connections in a window, one row for
+#: each connection and machine, for the names of ``GET /agent-access/connections``.
+#: ``pm_agent_runs_member`` (organization, member, created_at) serves it, and
+#: RLS keeps it in the bound tenant. A press that no agent wrote on is no use.
+_PLACE_USES_SQL = (
+    "SELECT r.connection_id, r.agent_host, r.agent_host_kind,"
+    "       max(r.last_agent_activity_at) AS newest"
+    "  FROM pm_agent_runs r"
+    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.member_email = :me AND r.created_at >= :since"
+    "   AND r.task_id IS NOT NULL"
+    "   AND r.connection_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND r.last_agent_activity_at IS NOT NULL"
+    " GROUP BY r.connection_id, r.agent_host, r.agent_host_kind"
+)
+
+
+async def place_uses(email: str, connection_ids: list[str], since: Any) -> list[Any]:
+    """FORGE-W3. The runs of *email* on *connection_ids* since *since*, in ONE
+    query in the tenant session. The member comes from the session of the
+    caller, never from input. Display data only."""
+    async with _tenant_session() as db:
+        return list((await db.execute(text(_PLACE_USES_SQL), {
+            "me": email.lower(), "ids": connection_ids, "since": since})).fetchall())
+
+
 #: Task 4594 (MCP-HOST). The place of the newest OTHER run of the same member,
 #: client stamp and connection, in any status and with any session key, that
 #: has a host. A connection is usually one machine. The stamp cannot tell two
