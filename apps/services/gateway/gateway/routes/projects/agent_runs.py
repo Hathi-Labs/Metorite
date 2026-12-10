@@ -131,6 +131,7 @@ from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN, PROJECTS_WRITE, actor_via_for
 from acb_common import get_logger
 from acb_common.brand import branded, product_name
+from acb_common.db import current_tenant
 from acb_common.image_probe import RASTER_MIMES
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, HTTPException, Query, Response
@@ -1329,6 +1330,169 @@ def _activity_out(row: Any) -> dict[str, Any]:
     }
 
 
+#: SW-121a (Q24a, owner answer ``8e5baab5``). The organization roles that may
+#: be a stand-in: a person whom an addressee lets answer for them. The create
+#: reads them from the database (:data:`RANKED_SQL`), and the answer reads
+#: them from the session (:func:`holds_stand_in_role`).
+STAND_IN_ROLES: frozenset[str] = frozenset({"owner", "admin"})
+
+#: SW-121a, rule 2 test 1. The active record that names the addressee as its
+#: giver and the reader as its stand-in, in the bound org (FORCE RLS). No
+#: chain: only ``giver = :giver`` counts (rule 3). The stand-in must still be
+#: an active member of the bound org, read as :data:`RANKED_SQL` reads it, so
+#: a member who left does not answer on a session that still says admin.
+def _active_stand_in_where(giver: str, me: str | None, alias: str = "s") -> str:
+    """SW-121e. The WHERE of an active record over the alias *alias* (default
+    ``s``; the reader uses ``sis`` so it cannot shadow an outer ``s``): its giver
+    is the SQL expression *giver*, and its stand-in is *me*. With *me* None,
+    any stand-in of the giver (the pool of :func:`question_audience`). The
+    one text of the write test (:data:`_ACTIVE_STAND_IN_SQL`) and of the
+    reader test (:func:`answer_right_sql`)."""
+    a = alias
+    who = "" if me is None else f" AND {a}.stand_in = {me}"
+    return (
+        f" WHERE {a}.giver = {giver}{who} AND {a}.revoked_at IS NULL"
+        f"   AND ({a}.expires_at IS NULL OR {a}.expires_at > now())"
+        "   AND EXISTS (SELECT 1 FROM app_user su"
+        f"     WHERE lower(su.email) = {a}.stand_in AND su.status = 'active'"
+        f"      AND su.organization_id = {BOUND_ORG_SQL})"
+    )
+
+
+def _giver_only_sql(question: str) -> str:
+    """SW-121e. The SQL twin of ``content.get(GIVER_ONLY_KEY)`` in
+    :func:`_stand_in_test`: the question alias *question* holds a true mark."""
+    falsy = ", ".join(f"'{v}'::jsonb" for v in ("null", "false", "0", '""', "[]", "{}"))
+    return f"coalesce(({question}.content -> '{GIVER_ONLY_KEY}') NOT IN ({falsy}), false)"
+
+
+def _not_before_reopen_sql(q: str) -> str:
+    """SW-127 (``agent_coordination.md`` §5.13, FM 14). The elicitation alias
+    *q* was not asked before the newest ``reopens`` marker (RA-4b) of its run:
+    the member prompt that reopened a finished run. A finish ends the
+    questions of a run, so after a reopen an old question is not open. A task
+    reopen writes no marker, so the question of a run that it puts back stays
+    open. A run that ended and did not reopen keeps its question: SW-117 lets
+    another run wait on that dangling question.
+
+    ONE text. :data:`_OPEN_ELICITATIONS_SQL` (the run wire, For me, the wait
+    holder) and :func:`_newest_open_question` (the answer, the outside
+    decision, the archive approval) both read it. Fence:
+    ``tests/unit/test_agent_run_reopen_question_r8.py``."""
+    return (
+        f" AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities m"
+        f"                  WHERE m.run_id = {q}.run_id AND m.type = 'prompt'"
+        f"                    AND m.content ? 'reopens' AND m.seq > {q}.seq)"
+    )
+
+
+#: SW-122. The test of "the activity ``a`` is an open elicitation". ONE text:
+#: :data:`_OPEN_ELICITATIONS_SQL` and :func:`open_question_sql` both read it.
+_OPEN_ELICITATION_TEST = (
+    "   AND a.type = 'elicitation'"
+    "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p"
+    "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id)"
+    + _not_before_reopen_sql("a")
+)
+
+
+#: SW-121e2 (``agent_coordination.md`` §5.13.8, "The gone addressee"). The two
+#: binds of :data:`_NEEDS_AGENT_REASON_SQL`. Each executor of
+#: :data:`_RUN_SELECT` passes both (:func:`needs_agent_binds`). A missed bind
+#: raises ``StatementError``. Fence: ``tests/unit/test_addressee_gone.py``.
+ADDR_GONE_BIND = "addr_gone_on"
+STAND_INS_BIND = "stand_ins_on"
+
+
+def needs_agent_binds(organization_id: str | None) -> dict[str, bool]:
+    """SW-121e2. The binds of :data:`_NEEDS_AGENT_REASON_SQL` for the org
+    *organization_id*: ``AGENT_ANSWER_ADDRESSEE_ORGS``
+    (:func:`filters.answer_addressee_only`) and ``AGENT_ANSWER_STAND_INS_ORGS``
+    (:func:`filters.answer_stand_ins_on`). The org comes from the session or
+    from :func:`acb_common.db.current_tenant`, never from request input (R5).
+    With no org, both are false, so ``needs_agent`` is as on ``main``."""
+    org = str(organization_id or "").strip() or None
+    return {ADDR_GONE_BIND: answer_addressee_only(org),
+            STAND_INS_BIND: answer_stand_ins_on(org)}
+
+
+def _bound_needs_agent_binds() -> dict[str, bool]:
+    """SW-121e2. :func:`needs_agent_binds` for the bound tenant of the
+    session (``current_tenant``). A read with no user, and a sweep that never
+    calls ``bind_tenant``, reads None, so both binds are false."""
+    return needs_agent_binds(current_tenant())
+
+
+def _active_member_sql(address: str) -> str:
+    """SW-121e2. The SQL expression *address* names an active ``app_user`` of
+    the bound org. The text of the member arm of :data:`_ASK_FOR_SQL`."""
+    return (
+        "EXISTS (SELECT 1 FROM app_user gu"
+        f" WHERE lower(gu.email) = {address} AND gu.status = 'active'"
+        f"  AND gu.organization_id = {BOUND_ORG_SQL})"
+    )
+
+
+def _stand_in_role_sql(stand_in: str) -> str:
+    """SW-121e2. The SQL expression *stand_in* holds a role of
+    :data:`STAND_IN_ROLES` in the bound org, read from the database as
+    :func:`ranked_sql` reads it. A list read has no ``:me``, so the roles are
+    an SQL literal and not a bind."""
+    roles = ", ".join(f"'{r}'" for r in sorted(STAND_IN_ROLES))
+    return (
+        "EXISTS (SELECT 1 FROM app_user gr"
+        "   JOIN user_role gur ON gur.user_id = gr.id"
+        "   JOIN org_role gro ON gro.id = gur.role_id"
+        f"  WHERE lower(gr.email) = {stand_in} AND gr.status = 'active'"
+        f"   AND gr.organization_id = {BOUND_ORG_SQL}"
+        "   AND gro.organization_id = gr.organization_id"
+        f"   AND gro.slug IN ({roles}))"
+    )
+
+
+def _live_stand_in_sql(giver: str, member: str) -> str:
+    """SW-121e2. An active record names the SQL expression *giver* as its
+    giver (:func:`_active_stand_in_where`, the one record test), and its
+    stand-in holds a stand-in role and is not the run's member *member*
+    (Q24h). The test "can open the task" runs on the single read only."""
+    return (
+        "EXISTS (SELECT 1 FROM pm_answer_stand_ins gs"
+        + _active_stand_in_where(giver, None, "gs")
+        + f" AND {_stand_in_role_sql('gs.stand_in')}"
+        f" AND gs.stand_in <> lower({member}))"
+    )
+
+
+def addressee_gone_sql(run: str, stand_ins: str = f":{STAND_INS_BIND}") -> str:
+    """SW-121e2. True when the newest open question of the run alias *run*
+    names a person (:func:`filters.addressee_sql`) and nobody of the
+    question can answer it in the bound org:
+
+    * the addressee has no active ``app_user``,
+    * the person in ``also_for`` has no active ``app_user``, and
+    * with *stand_ins* true, no stand-in of the addressee passes
+      :func:`_live_stand_in_sql`, or the question is ``giver_only``.
+
+    A question with no ``for`` is never gone. The single read adds the test
+    "can open the task" in Python (:func:`_gone_on_single_read`)."""
+    giver = addressee_sql("gq")
+    also = f"lower(nullif(gq.content ->> '{ALSO_FOR_KEY}', ''))"
+    test = (
+        f"coalesce({giver}, '') <> ''"
+        f" AND NOT {_active_member_sql(giver)}"
+        f" AND NOT {_active_member_sql(also)}"
+        f" AND NOT ({stand_ins} AND NOT {_giver_only_sql('gq')}"
+        f"          AND {_live_stand_in_sql(giver, f'{run}.member_email')})"
+    )
+    return (
+        "EXISTS (SELECT 1 FROM (SELECT a.id, a.run_id, a.content"
+        "   FROM pm_agent_run_activities a"
+        f"  WHERE a.run_id = {run}.id" + _OPEN_ELICITATION_TEST
+        + "  ORDER BY a.seq DESC LIMIT 1) gq"
+        f" WHERE {test})"
+    )
+
+
 #: ``needs_agent``: the reason that a run waits for an agent, or NULL. ONE
 #: text for the filter ``needs_agent=true`` (:data:`_NEEDS_AGENT_SQL`) and for
 #: the field of the runs wire, so the two cannot disagree.
@@ -1342,11 +1506,20 @@ def _activity_out(row: Any) -> dict[str, Any]:
 #: * ``stranded``: SW-10a. The sweep nudged the member about this run, and no
 #:   activity came since (``filters.open_strand_sql``). Derived from the
 #:   ``pm_agent_run_strands`` table, with no column on the run.
+#: * ``addressee_gone``: SW-121e2. With ``AGENT_ANSWER_ADDRESSEE_ORGS`` on
+#:   (``:addr_gone_on``), nobody can answer the open question of an open
+#:   run (:func:`addressee_gone_sql`). A question moves its run to
+#:   ``awaiting`` (``_MOVES``), so the arm reads ``awaiting`` as well as the
+#:   ``in_progress`` of the spec text. It comes after
+#:   ``answered`` and ``stranded``, so those win. The text binds
+#:   ``:addr_gone_on`` and ``:stand_ins_on`` (:func:`needs_agent_binds`).
 _NEEDS_AGENT_REASON_SQL = (
     "(CASE WHEN r.status = 'created' THEN 'queued'"
     " WHEN r.status = 'stopping' THEN 'stopping'"
     f" WHEN r.status = 'in_progress' AND {AGENT_RUN_ANSWER_WAITS_SQL} THEN 'answered'"
     f" WHEN {open_strand_sql('r')} THEN 'stranded'"
+    f" WHEN r.status IN ('in_progress', 'awaiting') AND :{ADDR_GONE_BIND}"
+    f"  AND {addressee_gone_sql('r')} THEN 'addressee_gone'"
     " END)"
 )
 
@@ -1393,35 +1566,6 @@ _RUN_SELECT = (
     "   WHERE lower(u.email) = lower(r.member_email) LIMIT 1) AS member_name "
     "FROM pm_agent_runs r"
     f" JOIN (SELECT {BOUND_ORG_SQL} AS id) bound_org ON r.organization_id = bound_org.id"
-)
-
-def _not_before_reopen_sql(q: str) -> str:
-    """SW-127 (``agent_coordination.md`` §5.13, FM 14). The elicitation alias
-    *q* was not asked before the newest ``reopens`` marker (RA-4b) of its run:
-    the member prompt that reopened a finished run. A finish ends the
-    questions of a run, so after a reopen an old question is not open. A task
-    reopen writes no marker, so the question of a run that it puts back stays
-    open. A run that ended and did not reopen keeps its question: SW-117 lets
-    another run wait on that dangling question.
-
-    ONE text. :data:`_OPEN_ELICITATIONS_SQL` (the run wire, For me, the wait
-    holder) and :func:`_newest_open_question` (the answer, the outside
-    decision, the archive approval) both read it. Fence:
-    ``tests/unit/test_agent_run_reopen_question_r8.py``."""
-    return (
-        f" AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities m"
-        f"                  WHERE m.run_id = {q}.run_id AND m.type = 'prompt'"
-        f"                    AND m.content ? 'reopens' AND m.seq > {q}.seq)"
-    )
-
-
-#: SW-122. The test of "the activity ``a`` is an open elicitation". ONE text:
-#: :data:`_OPEN_ELICITATIONS_SQL` and :func:`open_question_sql` both read it.
-_OPEN_ELICITATION_TEST = (
-    "   AND a.type = 'elicitation'"
-    "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p"
-    "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id)"
-    + _not_before_reopen_sql("a")
 )
 
 def question_cols(alias: str) -> str:
@@ -1502,6 +1646,25 @@ def _host_source_out(row: Any) -> str | None:
 _stranded_out = stranded_of
 
 
+#: SW-121e2. The key of ``open_elicitation`` on the runs wire: nobody can
+#: answer the question (:func:`addressee_gone_sql`). Present only with
+#: ``AGENT_ANSWER_ADDRESSEE_ORGS`` on for the run's org, so a flag-off wire
+#: is unchanged.
+ADDRESSEE_GONE_KEY = "addressee_gone"
+
+#: SW-121e2. The ``needs_agent`` value of a run whose question nobody can
+#: answer. The SQL arm of :data:`_NEEDS_AGENT_REASON_SQL` writes it, and so
+#: does the single read (:func:`_gone_on_single_read`).
+NEEDS_AGENT_ADDRESSEE_GONE = "addressee_gone"
+
+
+def _gone_runs_sql() -> str:
+    """SW-121e2. The runs of ``:ids`` whose open question nobody can answer,
+    by the one text of :data:`_NEEDS_AGENT_REASON_SQL`."""
+    return (f"SELECT r.id FROM pm_agent_runs r"
+            f" WHERE r.id = ANY(CAST(:ids AS uuid[])) AND {addressee_gone_sql('r')}")
+
+
 async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
     """The wire shape of each run, with its derived ``state``, its open
     elicitation, its newest ephemeral line and its open strand (SW-10a).
@@ -1532,6 +1695,16 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
         if waits:
             for found in (await db.execute(text(_WAITING_NOTES_SQL), {"ids": waits})).fetchall():
                 notes[str(found.run_id)] = found.note
+        # SW-121e2: the gone addressee, only with AGENT_ANSWER_ADDRESSEE_ORGS on
+        # for the org of the run's row (R5), so a flag-off wire is unchanged.
+        gone_binds = needs_agent_binds(str(getattr(rows[0], "organization_id", "") or ""))
+        if gone_binds[ADDR_GONE_BIND] and questions:
+            gone = {str(found.id) for found in (await db.execute(
+                text(_gone_runs_sql()),
+                {"ids": list(questions), STAND_INS_BIND: gone_binds[STAND_INS_BIND]},
+            )).fetchall()}
+            for run_key, question in questions.items():
+                question[ADDRESSEE_GONE_KEY] = run_key in gone
         if answer_change_enabled():
             for found in (await db.execute(
                 text(live_answer_sql("p.run_id = ANY(CAST(:ids AS uuid[]))")),
@@ -1670,7 +1843,8 @@ async def _load_run(db: Any, run_id: str, *, app: bool = False) -> Any:
     """One run by id, or 404. A task run, or with *app* an app run. A run of
     the other subject is 404, never a 500 on its NULL task."""
     row = (await db.execute(
-        text(_LOAD_APP_RUN_SQL if app else _LOAD_TASK_RUN_SQL), {"rid": run_id},
+        text(_LOAD_APP_RUN_SQL if app else _LOAD_TASK_RUN_SQL),
+        {"rid": run_id, **_bound_needs_agent_binds()},
     )).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Agent run not found")
@@ -3138,7 +3312,7 @@ async def list_task_agent_runs(
                 "   AND r.task_id IS NOT NULL"
                 " ORDER BY r.created_at DESC, r.id DESC LIMIT 50"
             ),
-            {"tid": task_id},
+            {"tid": task_id, **needs_agent_binds(getattr(user, "organization_id", None))},
         )).fetchall()
         # SW-24. The newest handoff note of the task, for `get_task_context`.
         # It rides on this read, so the context makes no new gateway call.
@@ -3963,9 +4137,10 @@ _OPEN_RUN_SQL = (
 def _open_run_args(task_id: str, me: str, via: str,
                    connection: str | None, session: str | None) -> dict[str, Any]:
     """The binds of :data:`_OPEN_RUN_SQL`. *connection* (SW-13c) and
-    *session* (SW-7) have no default, so each caller names them."""
+    *session* (SW-7) have no default, so each caller names them. SW-121e2:
+    the binds of ``needs_agent``, for the bound tenant of the session."""
     return {"tid": task_id, "me": me, "via": via, "cid": connection, "sk": session,
-            "open": list(AGENT_RUN_OPEN_STATUSES)}
+            "open": list(AGENT_RUN_OPEN_STATUSES), **_bound_needs_agent_binds()}
 
 
 #: SW-7: the adoption of a run with no session key by the first agent
@@ -3992,7 +4167,7 @@ async def _replay_start(db: Any, me: str, key: str | None, task_id: str) -> dict
     by_key = (await db.execute(
         text(f"{_RUN_SELECT} WHERE r.member_email = :me AND r.idempotency_key = :key"
              " AND r.task_id IS NOT NULL"),
-        {"me": me, "key": key},
+        {"me": me, "key": key, **_bound_needs_agent_binds()},
     )).fetchone()
     if by_key is None:
         return None
@@ -4634,7 +4809,8 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
     that holds its task, on a task that the person still sees."""
     refused = HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
     await db.execute(text(_LOCK_TASK_RUN_SQL), {"rid": parent_id})
-    parent = (await db.execute(text(_LOAD_TASK_RUN_SQL), {"rid": parent_id})).fetchone()
+    parent = (await db.execute(text(_LOAD_TASK_RUN_SQL), {
+        "rid": parent_id, **needs_agent_binds(getattr(user, "organization_id", None))})).fetchone()
     if (parent is None or getattr(parent, "kind", "run") != "run"
             or parent.member_email != _member(user) or parent.connection_id is None):
         raise refused
@@ -5603,7 +5779,9 @@ async def list_my_agent_runs(
             "EXISTS (SELECT 1 FROM pm_tasks t WHERE t.id = r.task_id"
             f" AND {task_visibility_clause(vis)})",
         ]
-        params: dict[str, Any] = {**vis.params, "me": _member(user)}
+        params: dict[str, Any] = {
+            **vis.params, "me": _member(user),
+            **needs_agent_binds(getattr(user, "organization_id", None))}
         if won is not None:
             # SW-122. For me of the named person replaces "the caller's own
             # runs". The visibility clause above stays.
@@ -5743,6 +5921,64 @@ async def _stamp_returned(db: Any, run: Any, rows: list[Any], locked: bool) -> l
     return rows
 
 
+#: SW-121e2. The active people of ``:people`` in the bound org, by the text
+#: of the member arm of :data:`_ASK_FOR_SQL`.
+_ACTIVE_PEOPLE_SQL = (
+    "SELECT lower(gu.email) AS email FROM app_user gu"
+    " WHERE lower(gu.email) = ANY(:people) AND gu.status = 'active'"
+    f"  AND gu.organization_id = {BOUND_ORG_SQL}"
+)
+
+#: SW-121e2. The stand-ins of ``:giver`` that pass the record test, the role
+#: test and "not the run's member" (:func:`_live_stand_in_sql`, the same
+#: tests). The single read then tests "can open the task".
+_LIVE_STAND_INS_SQL = (
+    "SELECT gs.stand_in FROM pm_answer_stand_ins gs"
+    + _active_stand_in_where(":giver", None, "gs")
+    + f" AND {_stand_in_role_sql('gs.stand_in')}"
+    " AND gs.stand_in <> lower(:member)"
+)
+
+
+async def _gone_on_single_read(db: Any, run: Any, out_run: dict[str, Any]) -> None:
+    """SW-121e2 (spec §5.13.8, "The gone addressee", item 2). On the read of
+    one run, the addressee is also gone when they cannot open the task
+    (:func:`notifications.deliverable`). The list never runs this test, and
+    no SQL twin of the visibility closure exists.
+
+    It acts only when :func:`_runs_out` put the key on the question (the flag
+    is on) and the SQL found the question not gone. The question is not gone
+    when the addressee, the person in ``also_for`` or a stand-in of
+    :func:`_live_stand_in_sql` is active and can open the task. Else the key
+    reads true, and ``needs_agent`` reads ``addressee_gone`` when the SQL gave
+    no other reason, so ``queued``, ``stopping``, ``answered`` and
+    ``stranded`` win."""
+    shown = out_run.get("open_elicitation")
+    if not isinstance(shown, dict) or shown.get(ADDRESSEE_GONE_KEY) is not False:
+        return
+    question = await _newest_open_question(db, str(run.id))
+    named = addressee_of(question)
+    if named is None or str(question.id) != shown.get("id"):
+        return
+    task_id = str(run.task_id)
+    people = [p for p in (named, also_for_named(question)) if p]
+    active = [str(r.email) for r in (await db.execute(
+        text(_ACTIVE_PEOPLE_SQL), {"people": people})).fetchall()]
+    if active and await deliverable(db, active, task_id):
+        return
+    content = from_jsonb(getattr(question, "content", None)) or {}
+    if answer_stand_ins_on(str(getattr(run, "organization_id", "") or "")) and not content.get(
+            GIVER_ONLY_KEY):
+        stand_ins = sorted({str(r.stand_in) for r in (await db.execute(
+            text(_LIVE_STAND_INS_SQL),
+            {"giver": named, "member": str(run.member_email or "")})).fetchall()})
+        if stand_ins and await deliverable(db, stand_ins, task_id):
+            return
+    shown[ADDRESSEE_GONE_KEY] = True
+    if out_run.get("needs_agent") is None:
+        out_run["needs_agent"] = NEEDS_AGENT_ADDRESSEE_GONE
+
+
 async def _read_run(
     user: UserContext, run_id: str, after: int | None, order: RunOrder = "oldest",
 ) -> tuple[dict, list]:
@@ -5773,6 +6009,8 @@ async def _read_run(
         if own:
             rows = await _stamp_returned(db, run, rows, locked)
         out_run = (await _runs_out(db, [run]))[0]
+        # SW-121e2: the single read adds the test "can open the task".
+        await _gone_on_single_read(db, run, out_run)
         # EA-18b. With the flag on, a person's read says if they may answer the
         # open question, from the ONE rule of the write route. The run panel
         # shows a read-only card from it. With the flag off the key is absent.
@@ -6111,12 +6349,6 @@ async def may_end_run(db: Any, run: Any, user: UserContext) -> bool:
 #: end. "Manager" is this role, not the manager of a space.
 ANSWER_REVIEW_ROLES: frozenset[str] = frozenset({"owner", "admin", "manager"})
 
-#: SW-121a (Q24a, owner answer ``8e5baab5``). The organization roles that may
-#: be a stand-in: a person whom an addressee lets answer for them. The create
-#: reads them from the database (:data:`RANKED_SQL`), and the answer reads
-#: them from the session (:func:`holds_stand_in_role`).
-STAND_IN_ROLES: frozenset[str] = frozenset({"owner", "admin"})
-
 #: The 403 of an answer from a person outside the set. It says who may answer
 #: and what the person can do next. A comment stays open to them.
 ANSWER_REFUSED = (
@@ -6381,11 +6613,6 @@ def answer_right_sql(run: str, *, me: str = "me", run_id: str | None = None,
     return f"(CASE WHEN {addressed} THEN (CASE{arms} END) ELSE {main} END)"
 
 
-def _giver_only_sql(question: str) -> str:
-    """SW-121e. The SQL twin of ``content.get(GIVER_ONLY_KEY)`` in
-    :func:`_stand_in_test`: the question alias *question* holds a true mark."""
-    falsy = ", ".join(f"'{v}'::jsonb" for v in ("null", "false", "0", '""', "[]", "{}"))
-    return f"coalesce(({question}.content -> '{GIVER_ONLY_KEY}') NOT IN ({falsy}), false)"
 
 
 def _stand_in_reader_sql(run: str, rid: str, me: str, role: str) -> str:
@@ -6481,29 +6708,6 @@ ANSWER_GIVER_ONLY_TEXT = (
     "Only {named} can answer this question. It is about a flag flip, a "
     "production act, money or identity. Add a comment on the task."
 )
-
-#: SW-121a, rule 2 test 1. The active record that names the addressee as its
-#: giver and the reader as its stand-in, in the bound org (FORCE RLS). No
-#: chain: only ``giver = :giver`` counts (rule 3). The stand-in must still be
-#: an active member of the bound org, read as :data:`RANKED_SQL` reads it, so
-#: a member who left does not answer on a session that still says admin.
-def _active_stand_in_where(giver: str, me: str | None, alias: str = "s") -> str:
-    """SW-121e. The WHERE of an active record over the alias *alias* (default
-    ``s``; the reader uses ``sis`` so it cannot shadow an outer ``s``): its giver
-    is the SQL expression *giver*, and its stand-in is *me*. With *me* None,
-    any stand-in of the giver (the pool of :func:`question_audience`). The
-    one text of the write test (:data:`_ACTIVE_STAND_IN_SQL`) and of the
-    reader test (:func:`answer_right_sql`)."""
-    a = alias
-    who = "" if me is None else f" AND {a}.stand_in = {me}"
-    return (
-        f" WHERE {a}.giver = {giver}{who} AND {a}.revoked_at IS NULL"
-        f"   AND ({a}.expires_at IS NULL OR {a}.expires_at > now())"
-        "   AND EXISTS (SELECT 1 FROM app_user su"
-        f"     WHERE lower(su.email) = {a}.stand_in AND su.status = 'active'"
-        f"      AND su.organization_id = {BOUND_ORG_SQL})"
-    )
-
 
 _ACTIVE_STAND_IN_SQL = (
     "SELECT s.id FROM pm_answer_stand_ins s"

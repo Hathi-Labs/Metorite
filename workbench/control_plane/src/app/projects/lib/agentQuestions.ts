@@ -335,6 +335,42 @@ export function readOnlyLine(who: string): string {
   return `Only ${who}, the creator of the task, its assignees, or an owner, admin or manager can answer this`;
 }
 
+/**
+ * SW-121e2 (`agent_coordination.md` §5.13.8, "The gone addressee"). The
+ * sentence of a question that nobody can answer. The card draws it in place
+ * of `readOnlyLine`. `{name}` is the person that the question is for.
+ */
+export const ADDRESSEE_GONE_TEXT = "{name} can no longer open this task. The agent must ask again.";
+/** The name of the sentence when the card knows no person. */
+export const ADDRESSEE_GONE_NO_NAME = "The person that the agent asked";
+
+/** SW-121e2. The sentence of a question that nobody can answer. */
+export function addresseeGoneLine(name?: string | null): string {
+  return ADDRESSEE_GONE_TEXT.replace("{name}", name?.trim() || ADDRESSEE_GONE_NO_NAME);
+}
+
+/**
+ * SW-121e2. The address of the person that the open question of *run* is
+ * for, when the server says nobody can answer it (`addressee_gone` on
+ * `open_elicitation`), else null. The newest `addressed` row of the question
+ * wins over its `for`, as `filters.addressee_sql` reads it. The card decides
+ * no rule: it reads the server's key only.
+ */
+export function goneAddressee(
+  open: Pick<AgentActivity, "id" | "addressee_gone"> | null | undefined,
+  question: Pick<AgentActivity, "id" | "content">,
+  activities: readonly Pick<AgentActivity, "type" | "content">[] = [],
+): string | null {
+  if (!open || open.id !== question.id || open.addressee_gone !== true) return null;
+  for (let i = activities.length - 1; i >= 0; i -= 1) {
+    const row = activities[i];
+    if (row.type === "addressed" && row.content.question === question.id) {
+      return row.content.for || "";
+    }
+  }
+  return question.content.for || "";
+}
+
 /* ── Rows of an old query ────────────────────────────────────────────────── */
 
 /** One word for a query: the scope, the project and the sort. */

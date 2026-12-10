@@ -36,6 +36,9 @@ import {
   questionsPage,
   questionsQuery,
   readOnlyLine,
+  ADDRESSEE_GONE_TEXT,
+  addresseeGoneLine,
+  goneAddressee,
   runLine,
   tabLabel,
   asksLine,
@@ -258,6 +261,34 @@ describe("the row words", () => {
     expect(questionsCount(1)).toBe("1 question");
     expect(questionsCount(2)).toBe("2 questions");
     expect(QUESTIONS_COPY.allProjects).toBe("All projects");
+  });
+});
+
+describe("the gone addressee (SW-121e2)", () => {
+  it("pins the card text", () => {
+    expect(ADDRESSEE_GONE_TEXT).toBe("{name} can no longer open this task. The agent must ask again.");
+    expect(addresseeGoneLine("Lena")).toBe(
+      "Lena can no longer open this task. The agent must ask again.",
+    );
+    expect(addresseeGoneLine("")).toBe(
+      "The person that the agent asked can no longer open this task. The agent must ask again.",
+    );
+  });
+
+  it("reads the server's key, and the newest take wins over for", () => {
+    const question = { id: "q1", content: { body: "Merge?", for: "lena@x.test" } };
+    const open = { id: "q1", addressee_gone: true };
+    expect(goneAddressee(open, question)).toBe("lena@x.test");
+    expect(goneAddressee({ id: "q1", addressee_gone: false }, question)).toBeNull();
+    expect(goneAddressee({ id: "q1" }, question)).toBeNull();
+    expect(goneAddressee({ id: "q0", addressee_gone: true }, question)).toBeNull();
+    expect(goneAddressee(null, question)).toBeNull();
+    const taken = [
+      { type: "addressed" as const, content: { for: "old@x.test", question: "q1" } },
+      { type: "addressed" as const, content: { for: "sam@x.test", question: "q1" } },
+      { type: "addressed" as const, content: { for: "other@x.test", question: "q9" } },
+    ];
+    expect(goneAddressee(open, { id: "q1", content: {} }, taken)).toBe("sam@x.test");
   });
 });
 

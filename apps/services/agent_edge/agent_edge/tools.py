@@ -3477,7 +3477,14 @@ AUTHOR_PERSON = "person"
 AUTHOR_SYSTEM = "system"
 #: SW-123. Why a run waits for an agent: the gateway's ``needs_agent``
 #: (``agent_runs._NEEDS_AGENT_REASON_SQL``). A pin test holds the copy.
-NEEDS_AGENT_REASONS: tuple[str, ...] = ("queued", "stopping", "answered", "stranded")
+#: SW-121e2: ``addressee_gone``, nobody can answer the open question.
+NEEDS_AGENT_REASONS: tuple[str, ...] = (
+    "queued", "stopping", "answered", "stranded", "addressee_gone")
+#: SW-121e2 (``agent_coordination.md`` §5.13.8, "The gone addressee"). The key
+#: of the open question that says nobody can answer it. The gateway sends it
+#: only with ``AGENT_ANSWER_ADDRESSEE_ORGS`` on, so the edge leaves it out
+#: while the flag is off. ``agent_runs.ADDRESSEE_GONE_KEY`` holds the same.
+ADDRESSEE_GONE_KEY = "addressee_gone"
 #: SW-123. The ``content`` key of a question that names the member it waits
 #: on (AP-16). ``agent_runs.ASK_FOR_KEY`` holds the same, and a pin test
 #: compares the two.
@@ -3532,6 +3539,8 @@ _QUESTION_SCHEMA = _object({
     # SW-121g. The kind of a question that only the addressee answers, or null.
     "giver_only": _GIVER_ONLY_SCHEMA,
 })
+# SW-121e2. Not required: the key is absent while the flag is off.
+_QUESTION_SCHEMA["properties"][ADDRESSEE_GONE_KEY] = {"type": "boolean"}
 _LINE_SCHEMA = _object({
     "type": {"type": "string"}, "body": _UNTRUSTED_OR_NULL,
     "action": _SHAPED_OR_NULL, "created_at": _NULLABLE_STRING,
@@ -3707,7 +3716,7 @@ def _question(row: Any) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     content, meta = _dict(row.get("content")), _dict(row.get("signal_metadata"))
-    return {
+    out = {
         "id": str(row.get("id")),
         "seq": _int_or_none(row.get("seq")),
         "body": untrusted(content.get("body")),
@@ -3718,6 +3727,11 @@ def _question(row: Any) -> dict[str, Any] | None:
         "also_for": _member_of(content.get(ALSO_FOR_KEY)),
         "giver_only": _giver_only_of(content.get(GIVER_ONLY_KEY)),
     }
+    # SW-121e2: the gateway's own key, a bool, only while the flag is on.
+    gone = row.get(ADDRESSEE_GONE_KEY)
+    if isinstance(gone, bool):
+        out[ADDRESSEE_GONE_KEY] = gone
+    return out
 
 
 def _line(row: Any) -> dict[str, Any] | None:
@@ -6427,8 +6441,11 @@ MY_WORK_RUNS_PAGES = 3
 #: another machine, is never listed either (:func:`_my_runs`).
 HELD_STATE = "stale"
 #: The ``state`` of a run that waits for this client, and its ``reason``.
+#: SW-121e2: ``addressee_gone`` gives ``run_addressee_gone``. ``stranded``
+#: stays out of this map.
 WAITING_REASONS: Mapping[str, str] = {
     "queued": "run_queued", "answered": "run_answered", "stopping": "run_stopping",
+    "addressee_gone": "run_addressee_gone",
 }
 REASON_HELD = "held_by_you"
 REASON_ASSIGNED = "assigned"
@@ -7159,7 +7176,9 @@ MY_WORK = Tool(
         " or a line of the server. Read the run with get_agent_run to see which. If"
         " it is an answer, the answer is yours only when yours is true) or"
         " run_stopping"
-        " (a member asked you to stop). Then, when the organization turned on"
+        " (a member asked you to stop) or run_addressee_gone (nobody can answer"
+        " the open question of the run: read the run with get_agent_run, and"
+        " ask again with a new for). Then, when the organization turned on"
         " the land rule, your open pull requests older than 24 hours"
         " (land_your_pr), with pr_number, pr_url and age_hours: land each one"
         " before new work.[[QUIET]] After them, a task that your"
@@ -13746,7 +13765,9 @@ LIST_AGENT_RUNS = Tool(
         " that a member asked to stop (state stopping), and a run that went"
         " quiet past its lease after one nudge to its member (stranded is set,"
         " and its note says why). needs_agent names the reason of each run"
-        " that waits for an agent: queued, stopping, answered or stranded. It is"
+        " that waits for an agent: queued, stopping, answered, stranded or"
+        " addressee_gone (nobody can answer the open question: ask again with"
+        " a new for). It is"
         " null for any other run. For a queued or stranded run, or a run that"
         " is yours, read it with get_agent_run and go on with the work, or give"
         " the task back with release_task. For an answered run, call this tool"
