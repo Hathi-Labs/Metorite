@@ -692,46 +692,46 @@ The name of the machine shows in the line only when the person has two or more.
 - A HIGH slice keeps the full loop, and it never shares a pull request with another slice.
 - A slice that ships dark gets its flip task on the same day, with a date (D265.C). The flip rows below are those tasks.
 
-| Slice | What | Rung | Tier | Gate | Flag | Depends on | Replaces |
+| Slice (task) | What | Rung | Tier | Gate | Flag | Depends on | Replaces |
 |---|---|---|---|---|---|---|---|
-| FORGE-0 (task 5931) | This spec | 1 | LOW | AGENT-SAFE | none | none | none |
-| FORGE-1 (task 5930) | The Foreman on one PC, for many CLIs. Local only | 1 | STANDARD | AGENT-SAFE | none | none | none |
-| FORGE-2 | The kit teaches a session to lead with the Foreman | 1 | STANDARD | AGENT-SAFE | `FORGE_PLAYBOOK_ORGS` | FORGE-1 | none |
-| FORGE-D1 | Flip `FORGE_PLAYBOOK_ORGS` for HathiLabs, then the demo of rung 1 | 1 | LOW | OWNER-GATE for the flip | `FORGE_PLAYBOOK_ORGS` | FORGE-2 | none |
+| FORGE-0 (5931) | This spec | 1 | LOW | AGENT-SAFE | none | none | none |
+| FORGE-1 (5930) | The Foreman on one PC, for many CLIs. Local only | 1 | STANDARD | AGENT-SAFE | none | none | none |
+| FORGE-2 (5953) | The kit teaches a session to lead with the Foreman | 1 | STANDARD | AGENT-SAFE | `FORGE_PLAYBOOK_ORGS` | FORGE-1 | none |
+| FORGE-D1 (5954) | Flip `FORGE_PLAYBOOK_ORGS` for HathiLabs, then the demo of rung 1 | 1 | LOW | OWNER-GATE for the flip | `FORGE_PLAYBOOK_ORGS` | FORGE-2 | none |
 | FORGE-W1 (5944) | "Ask an agent" starts in seconds on the home box, and on the machine that the member picked | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to install | none | none | none |
 | FORGE-W2 (5945) | The same on a PC, for any CLI: `foreman watch`, with the box token of EA-19 | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to install | none | FORGE-1, FORGE-W1 | none |
-| FORGE-3 | The start order: the store, its routes, the person check and the project check | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-0 | none |
-| FORGE-4 | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
-| FORGE-5 | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
-| FORGE-6 | An answer makes a new start order | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-5 | The watcher of task 1731, on a machine with a Foreman |
-| FORGE-7 | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
-| FORGE-8 | Connect a machine: the dialog, the two tokens, the start at sign-in | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | none |
-| FORGE-9 | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
-| FORGE-10 | Recover the jobs of a machine after a restart | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
-| FORGE-11 | Flip: `FORGE_ORGS` and `AGENT_BOX_HEALTH_ORGS` for HathiLabs, two tokens, and the Foreman on one PC | 2 | LOW | OWNER-GATE | `FORGE_ORGS` | FORGE-3 to FORGE-10 | none |
-| FORGE-D2 | Demo of rung 2. The short way is enough for it | 2 | LOW | AGENT-SAFE | none | FORGE-W1, FORGE-W2, FORGE-D1 | none |
-| FORGE-12 | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
-| FORGE-13 | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
-| FORGE-14 | "Ask an agent" on a bug, and the result on the card | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-9, FORGE-12 | none |
-| FORGE-15 | The second agent verifies | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-12 | none |
-| FORGE-16 | Flip: `FORGE_FIX_ORGS` for HathiLabs | 3 | LOW | OWNER-GATE | `FORGE_FIX_ORGS` | FORGE-12 to FORGE-15 | none |
-| FORGE-D3 | Demo of rung 3 | 3 | LOW | AGENT-SAFE | none | FORGE-11, FORGE-16, FORGE-D2 | none |
-| FORGE-17 | The identity of a machine, and the grouped read | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-4 | none |
-| FORGE-18 | One machine with many people, on the panel and the map | 4 | STANDARD | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-17 | none |
-| FORGE-19 | A company machine: the offer and the approval | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-17 | none |
-| FORGE-20 | Move a job, empty a machine, and the silent machine | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-6, FORGE-17, SW-64 (built, dark) | none |
-| FORGE-21 | The copy of the work, every 10 minutes | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-7 | none |
-| FORGE-22 | Stop a machine, a person, a project or the company | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-17, SW-96 (task 1942) | none |
-| FORGE-23 | Flip: `FORGE_FLEET_ORGS`, `AGENT_NOTICES_ORGS` and `AGENT_POLICY_ORGS` for HathiLabs, and the Foreman on a second machine | 4 | LOW | OWNER-GATE | `FORGE_FLEET_ORGS` | FORGE-17 to FORGE-22 | none |
-| FORGE-D4 | Demo of rung 4 | 4 | LOW | AGENT-SAFE | none | FORGE-23, FORGE-D3 | none |
-| FORGE-24 | The machine mode of a project | 5 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-19, SW-94 (built, dark) | none |
-| FORGE-25 | One switch in the settings of a project: "Only this project's machines" | 5 | STANDARD | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-24 | none |
-| FORGE-26 | The caps and the fair line | 5 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-4 | none |
-| FORGE-27 | "Alive" with no row each minute, and counts of sub-agents | 5 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-7 | none |
-| FORGE-28 | The own service, its own pool, and the held call | 5 | HIGH | AGENT-SAFE to build, OWNER-GATE to install | `FORGE_FLEET_ORGS` | FORGE-4, FORGE-27 | none |
-| FORGE-29 | The load test with 1,000 pretend Foremen | 5 | STANDARD | AGENT-SAFE | none | FORGE-26, FORGE-28 | none |
-| FORGE-30 | Flip: more database connections, the service on production, the flags for a first customer | 5 | LOW | OWNER-GATE | all three | FORGE-24 to FORGE-29 | none |
-| FORGE-D5 | Demo of rung 5 | 5 | LOW | AGENT-SAFE | none | FORGE-30, FORGE-D4 | none |
+| FORGE-3 (5956) | The start order: the store, its routes, the person check and the project check | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-0 | none |
+| FORGE-4 (5957) | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
+| FORGE-5 (5958) | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
+| FORGE-6 (5959) | An answer makes a new start order | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-5 | The watcher of task 1731, on a machine with a Foreman |
+| FORGE-7 (5960) | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
+| FORGE-8 (5961) | Connect a machine: the dialog, the two tokens, the start at sign-in | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | none |
+| FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
+| FORGE-10 (5963) | Recover the jobs of a machine after a restart | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
+| FORGE-11 (5964) | Flip: `FORGE_ORGS` and `AGENT_BOX_HEALTH_ORGS` for HathiLabs, two tokens, and the Foreman on one PC | 2 | LOW | OWNER-GATE | `FORGE_ORGS` | FORGE-3 to FORGE-10 | none |
+| FORGE-D2 (5955) | Demo of rung 2. The short way is enough for it | 2 | LOW | AGENT-SAFE | none | FORGE-W1, FORGE-W2, FORGE-D1 | none |
+| FORGE-12 (5965) | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
+| FORGE-13 (5966) | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
+| FORGE-14 (5967) | "Ask an agent" on a bug, and the result on the card | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-9, FORGE-12 | none |
+| FORGE-15 (5968) | The second agent verifies | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-12 | none |
+| FORGE-16 (5969) | Flip: `FORGE_FIX_ORGS` for HathiLabs | 3 | LOW | OWNER-GATE | `FORGE_FIX_ORGS` | FORGE-12 to FORGE-15 | none |
+| FORGE-D3 (5970) | Demo of rung 3 | 3 | LOW | AGENT-SAFE | none | FORGE-11, FORGE-16, FORGE-D2 | none |
+| FORGE-17 (5971) | The identity of a machine, and the grouped read | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-4 | none |
+| FORGE-18 (5972) | One machine with many people, on the panel and the map | 4 | STANDARD | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-17 | none |
+| FORGE-19 (5973) | A company machine: the offer and the approval | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-17 | none |
+| FORGE-20 (5974) | Move a job, empty a machine, and the silent machine | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-6, FORGE-17, SW-64 (built, dark) | none |
+| FORGE-21 (5975) | The copy of the work, every 10 minutes | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-7 | none |
+| FORGE-22 (5976) | Stop a machine, a person, a project or the company | 4 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-17, SW-96 (task 1942) | none |
+| FORGE-23 (5977) | Flip: `FORGE_FLEET_ORGS`, `AGENT_NOTICES_ORGS` and `AGENT_POLICY_ORGS` for HathiLabs, and the Foreman on a second machine | 4 | LOW | OWNER-GATE | `FORGE_FLEET_ORGS` | FORGE-17 to FORGE-22 | none |
+| FORGE-D4 (5978) | Demo of rung 4 | 4 | LOW | AGENT-SAFE | none | FORGE-23, FORGE-D3 | none |
+| FORGE-24 (5979) | The machine mode of a project | 5 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-19, SW-94 (built, dark) | none |
+| FORGE-25 (5980) | One switch in the settings of a project: "Only this project's machines" | 5 | STANDARD | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-24 | none |
+| FORGE-26 (5981) | The caps and the fair line | 5 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-4 | none |
+| FORGE-27 (5982) | "Alive" with no row each minute, and counts of sub-agents | 5 | HIGH | AGENT-SAFE | `FORGE_FLEET_ORGS` | FORGE-7 | none |
+| FORGE-28 (5983) | The own service, its own pool, and the held call | 5 | HIGH | AGENT-SAFE to build, OWNER-GATE to install | `FORGE_FLEET_ORGS` | FORGE-4, FORGE-27 | none |
+| FORGE-29 (5984) | The load test with 1,000 pretend Foremen | 5 | STANDARD | AGENT-SAFE | none | FORGE-26, FORGE-28 | none |
+| FORGE-30 (5985) | Flip: more database connections, the service on production, the flags for a first customer | 5 | LOW | OWNER-GATE | all three | FORGE-24 to FORGE-29 | none |
+| FORGE-D5 (5986) | Demo of rung 5 | 5 | LOW | AGENT-SAFE | none | FORGE-30, FORGE-D4 | none |
 
 **Tasks 1924 and 1925 close** when FORGE-7 and FORGE-10 get their tasks. Each closing comment names the slice that takes its place.
 
@@ -752,7 +752,7 @@ The name of the machine shows in the line only when the person has two or more.
 - **The machine.** The member picks one in the "Ask an agent" dialog. The run stores the pick as `connection_id`, and a read gives its name as `box` (SW-50).
 - **W1, scope.** A queued run that no agent wrote on starts at the next tick, with no quiet time. W1 moves the timer from 2 minutes to 30 seconds. A run whose `box` names another machine is left alone. An answered run keeps its quiet time.
 - **W1, done when.** The task 5944 holds the five checks. Fence: `tests/unit/test_answer_watcher.py`.
-- **W2, scope.** A command of the Foreman, on Windows and Linux. With the box token of EA-19, it reads the queued runs of its member that name this machine. It starts each one through the Foreman of FORGE-1. It sends ids only, never the text of a run. It is the one module of the Foreman that uses the network. It reads, and it never writes to Metorite: the session that it starts does that.
+- **W2, scope.** A command of the Foreman, on Windows and Linux. With the box token of EA-19, it reads the queued and the answered runs of its member that name this machine. An answered run keeps a quiet time of 120 seconds. It starts each one through the Foreman of FORGE-1. It sends ids only, never the text of a run. It is the one module of the Foreman that uses the network. It reads, and it never writes to Metorite: the session that it starts does that.
 - **W2, done when.** With no editor open, a press of "Ask an agent" on the own PC starts an agent there inside 60 seconds. One press starts one session, also with two watchers. A run that names another machine starts nothing. The token never shows in a log, an argument or an environment of a session. Fence: a test of the Foreman for each of the four (new).
 
 **FORGE-3 · The start order.**
