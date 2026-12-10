@@ -104,7 +104,7 @@ never to a part of each. A closed form refuses a move with 409 ``form_closed``.
 A member who is not an admin gets 403 on a form that is not a draft, and 409
 ``form_live`` on a draft that has an answer.
 
-**The rules** (WF-2b, task 5895, migration 682). ``routing`` is a key of
+**The rules** (WF-2b, task 5895, migration 685). ``routing`` is a key of
 ``FormIn``. ``form_routing`` checks it and picks with it.
 
 **A picklist that changes** (FX-6). A choice that leaves the CRM list after
