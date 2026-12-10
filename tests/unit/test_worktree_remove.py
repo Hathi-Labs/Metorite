@@ -54,7 +54,7 @@ def repo(tmp_path: Path) -> dict:
     _git(main, "init", "-q", "-b", "main")
     (main / "scripts").mkdir()
     (main / "scripts" / "dev_up.sh").write_text(FAKE_DEV_UP, encoding="utf-8", newline="\n")
-    (main / ".gitignore").write_text(".dev_up/\nnode_modules/\n", encoding="utf-8", newline="\n")
+    (main / ".gitignore").write_text(".dev_up/\nnode_modules\n", encoding="utf-8", newline="\n")
     _git(main, "add", "-A")
     _git(main, "commit", "-q", "-m", "init")
     _git(main, "remote", "add", "origin", origin.as_posix())
@@ -149,3 +149,63 @@ def test_remove_takes_a_clean_worktree_without_force(repo: dict) -> None:
     assert removes and not any("--force" in line for line in removes), removes
     # A clean worktree with a dev stack: the stack is stopped first.
     assert (repo["tmp"] / "dev_up_was_called").exists()
+
+
+def _symlink(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create symlinks here")
+
+
+def _target(tmp: Path, name: str) -> Path:
+    target = tmp / name
+    target.mkdir()
+    (target / "sentinel.txt").write_text("keep me\n", encoding="utf-8")
+    return target
+
+
+def test_remove_unlinks_a_nested_node_modules_link_and_keeps_its_target(repo: dict) -> None:
+    path = _new(repo, "nm")
+    target = _target(repo["tmp"], "real_nm")
+    _symlink(path / "workbench" / "control_plane" / "node_modules", target)
+
+    res = _run(repo, "remove", "nm")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not path.exists()
+    assert (target / "sentinel.txt").read_text(encoding="utf-8") == "keep me\n"
+    assert "unlinked workbench/control_plane/node_modules" in res.stdout, res.stdout
+
+
+def test_remove_unlinks_a_deeply_nested_link_and_keeps_its_target(repo: dict) -> None:
+    path = _new(repo, "deep")
+    target = _target(repo["tmp"], "real_deep")
+    _symlink(path / "a" / "b" / "c" / "link", target)
+
+    # The link is untracked, so the worktree reads dirty. --force skips that.
+    res = _run(repo, "remove", "--force", "deep")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not path.exists()
+    assert (target / "sentinel.txt").read_text(encoding="utf-8") == "keep me\n"
+    assert "unlinked a/b/c/link" in res.stdout, res.stdout
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs a POSIX non-root user to make a folder unwritable")
+def test_remove_aborts_when_a_link_cannot_be_unlinked(repo: dict) -> None:
+    path = _new(repo, "stuck")
+    target = _target(repo["tmp"], "real_stuck")
+    _symlink(path / "x" / "link", target)
+    (path / "x").chmod(0o555)
+    try:
+        res = _run(repo, "remove", "--force", "stuck")
+        assert res.returncode == 1, res.stdout + res.stderr
+        assert "cannot unlink" in res.stdout
+        assert path.is_dir()
+        assert (target / "sentinel.txt").exists()
+        assert not _removes(repo)
+    finally:
+        (path / "x").chmod(0o755)

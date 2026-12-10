@@ -1132,6 +1132,16 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "The member picks an image on the device for the mail signature. The bytes come from "
         "that device, and a model cannot hold them.",
     ),
+    # STORE-2 (task 5573): "Upload an app folder". The member picks a zip on the device, and the
+    # browser sends its files. An outside agent has studio_check and studio_push for the same act.
+    "POST /api/studio/folder/check": (
+        "file-upload",
+        "The check of a zip that the member picks on the device. It writes nothing.",
+    ),
+    "POST /api/studio/packages/tree": (
+        "file-upload",
+        "The save of that zip as a new private draft. A model cannot hold the bytes.",
+    ),
     # ── Notes ──
     "GET /api/notes/meetings/{}/audio": (
         "download",
@@ -1860,5 +1870,6 @@ UNREAD_CEILING: dict[str, int] = {
     # static files from `/studio/screen/` (the runtime, the CSS, the compiler
     # worker and the wasm). They are assets of the app, not actions of a
     # member, so no chat tool can stand for them.
-    "lib/studio/screenCompile.ts": 3,
+    # STU-CF-R1 (task 5547): the vendor files of the curated libraries are read from the app origin.
+    "lib/studio/screenCompile.ts": 5,
 }

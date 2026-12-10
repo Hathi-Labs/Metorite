@@ -48,7 +48,11 @@ org, task 4831) merged as da5a6cf012 (PR 3379). §21.19 "The read door"
 4838) merged as f778c59a36 (PR 3388). §21.19 item 8 (the inner checks of
 task 4922, slice 2b-1 of task 4348) merged as 8571304d9d (PR 3497). §21.19
 item 9 (the org keyword and the holder first, task 5003, slice 2b-2a of task
-4348) was built 2026-12-03, on a branch. §21.20 (a new chat is not a chat of
+4348) merged as b8a04e7ce7 (PR 3549). §21.19 item 10 (the run keys under the
+org, task 4923, slice 2b-2b of task 4348) was built 2026-12-08, on a
+branch. §24.13 (the step lines of a long turn, task 5843) was built
+2026-12-09 on branch `chat-narration-5843`, dark behind
+`CHAT_STEP_NARRATION_ORGS`. §21.20 (a new chat is not a chat of
 another org, task 5635) was built 2026-12-08, on a branch.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
@@ -2367,6 +2371,11 @@ field changes between the spec and the file.
   tells the model to name the PDF in words and to paste no link, as slice A
   (#1063) does for every file. The result keeps `download_url`.
 - `make_document` says the same in its docstring and its note.
+- **A long table in the chat card (CAPS-4, task 5431, owner option A).** The
+  card draws 50 rows and 15 columns. A note above the table counts the other
+  rows, and it names the full report when the chat can open it. The full view
+  and the report file keep 500 rows. `make_report` saves no Excel file, so
+  the note names none. Fence: `src/components/reportView.test.ts`.
 
 #### 14.10.6 Reach and guidance
 
@@ -5135,8 +5144,8 @@ org. But a run can be live on a thread with no row anywhere, for example an
 automation run.
 
 The run keys of `stream_relay` (`cc:active`, `cc:runowner`, `cc:runactor`,
-the stream) carry no tenant. So a member of org B could control such a run
-of org A, if the member knew its thread id. The member could stop it, steer
+the stream) carried no tenant before task 4923. So a member of org B could
+control such a run of org A, if the member knew its thread id. The member could stop it, steer
 it, answer its question, edit over it, or start a run that superseded it.
 The 409 of `_refuse_if_another_run_is_active` and of an edit also named the
 member of org A.
@@ -5150,10 +5159,11 @@ live run, or the run record of the live run names the caller's org.
    Since task 4922, `cc:runowner` lives as long as `cc:active`. Since task
    5003, the holder decides first: a record that names an org answers
    before any other read. A record can still be missing, for example after
-   a write that failed. Then the run is the caller's only in two cases. The
-   holder is this process and its local run has the caller's org, or the
-   caller's own live-run index (`cc:<org>:liveruns`) lists the thread. The
-   answer is `idle`, `own`, `foreign` or `unknown`. It adds no store.
+   a write that failed. Then the run is the caller's only when the holder
+   is this process and its local run has the caller's org. Since task 4923
+   the live-run index places no run, and with no holder the caller's own
+   `cc:<org>:active` decides (item 10). The answer is `idle`, `own`,
+   `foreign` or `unknown`. It adds no store.
 2. `gateway/rooms.py` `refuse_run_of_another_org` is the ONE guard. It acts
    only for a room with `unknown_session` and no `resolve_failed`. A saved
    room keeps the room check of §21.11.
@@ -5218,6 +5228,22 @@ live run, or the run record of the live run names the caller's org.
    - Fences: `tests/unit/test_run_org_guard.py`,
      `tests/unit/test_run_org_guard_design_g.py`,
      `tests/unit/test_run_control_tenant.py`.
+10. The run keys under the org (task 4923, slice 2b-2b of task 4348,
+    `saas_multitenancy.md` MT-1e). The stream, the flag, the actor, the
+    source, the floor, the control channel and the recovery claim are
+    `cc:<org>:<namespace>:<thread>`. A caller reads the keys of its own org
+    only. The holder `cc:runowner` stays raw, and it is the guard across
+    orgs (design G).
+    - The verdict reads the holder first. With no holder, the caller's own
+      flag decides. A holder of a dead process with no record reads as no
+      holder (the stale-holder rule).
+    - The read check reads the caller's own stream and no mark. A stream of
+      another org, or of the raw shape before the release, reads as `idle`,
+      and the reconnect reads nothing.
+    - `settle_active_run` asks the verdict before it reads the flag.
+    - Fences: `tests/unit/test_run_control_tenant.py`,
+      `tests/unit/test_run_org_guard_design_g.py`,
+      `tests/unit/test_tenant_keys_real_redis.py` (a private real Redis).
 
 **Fence (R7).** The R8 fence is `tests/unit/test_run_control_tenant_r8.py`.
 It runs the real room check as the app role. The hermetic fence is
@@ -5251,9 +5277,12 @@ live-run entry is left. So `run_control_verdict` answers `idle`.
    The cost: a trim of `STREAM_MAXLEN` (50000 events) also moves the head.
    A run that long keeps its first mark. After it ends, its stream fails
    closed on a thread with no row.
-3. `run_liveness.stream_read_check` asks `run_control_verdict` first. A
-   live run decides as it does for a control. With no live run, the mark
-   decides. The caller's org must have marked the stream. The mark must
+3. Since task 4923 (item 10) the check reads the caller's own stream and
+   no mark. The text of this item and of items 6 to 8 is the design of task
+   4838, before the keys moved. `run_liveness.stream_read_check` asked
+   `run_control_verdict` first. A
+   live run decided as it does for a control. With no live run, the mark
+   decided. The caller's org must have marked the stream. The mark must
    name the head entry that the stream holds now. So a mark never covers a
    newer run that reset the stream. No stream answers `idle`. The check
    also gives the head that its verdict covers. For a live run, it runs
@@ -5451,7 +5480,9 @@ it in its `tool_scope`.
    sets `jbig2dec_binary=None`, so that path is off.
 2. **The caps.** A file has at most 25 MB, the upload cap. A `.docx` reads
    one part, the main document, and at most 20 MB of it once unpacked. A
-   PDF reads at most 100 pages. One PDF stream unpacks to at most 1 MB, and
+   PDF reads at most 1,000 pages (CAPS-4, task 5431, raised it from 100).
+   The 2,000,000 characters of the text and the deadline still stop a read.
+   One PDF stream unpacks to at most 1 MB, and
    one page enters a form XObject at most 100 times. A text file keeps
    5,000 lines. One call returns 40,000 characters, and a longer file gives
    the offset of the next page.
@@ -6274,6 +6305,11 @@ Every element of an assistant turn is one of four kinds.
    report, a table. At most ONE for an answer, after the text. A list of fewer
    than six items stays Markdown, with no card.
 
+**Amended 2026-12-09 (§24.13, task 5843).** With `CHAT_STEP_NARRATION_ORGS`
+on, a turn has a fifth kind, the STEP LINE: a short line of text between two
+steps. It shows in the flow while the run works, and it folds into the trail
+after the answer. With the flag off, the four kinds above hold as written.
+
 ### 24.3 What is built
 
 | Part | Where | What it does |
@@ -6943,6 +6979,90 @@ write. A generative-UI card that is the answer keeps its place (§24.2 rule 4).
 Code: `lib/receiptPlace.ts`, `genUiFlow` in `lib/chatPlacement.ts` and
 `MessageBubble.tsx`. Fences: `lib/receiptPlace.test.ts` and
 `e2e/chat-receipt-order.spec.ts`.
+
+### 24.13 The step lines of a long turn (owner, 2026-12-09, task 5843)
+
+**Status.** Built 2026-12-09 on branch `chat-narration-5843`. It is dark
+behind `CHAT_STEP_NARRATION_ORGS` (`docs/flag_reload.md`). With the flag off,
+the prompt, the stream and the screen are the same as before.
+
+**The owner's ask.** In a big request of many steps, the chat showed only a
+working trail until the answer. The owner asked for short lines between the
+steps: what a step found, and what comes next. The member then takes part in
+the work, and the screen is not blank. The owner gave the UX decisions to the
+orchestrator.
+
+**The interaction.** A member sends a request that needs three or more steps.
+While the run works, a short muted line comes under the step trail after each
+step. The line says what the step found and what comes next. When the run
+ends, the lines leave the flow and go into the closed step trail, beside their
+steps. The member opens the trail to read them again.
+
+**The rules.**
+
+1. **A step line stays visible while the run works.** A step line is a fifth
+   kind of element (§24.2), in a flagged turn only. Each line is one muted
+   line in the flow, under the trail and above the answer. The step rows stay
+   in the trail.
+2. **The answer is the one answer block.** No step line joins the answer
+   text, live or after a reload.
+3. **After the run, the lines fold into the trail.** Each line sits between
+   the step before it and the step after it. The trail stays closed until the
+   member opens it.
+4. **The rule of a step line** (fix round 2, 2026-12-10). The model MARKS
+   each step line: a line of its text that starts with `[step]`. Model text
+   with no mark is ALWAYS answer text. The chat never guesses a step line
+   from the shape of a text or from the step after it. Two reviews found
+   answers that such a guess hid in the trail: a list, bullets and a long
+   answer. So the worst case is a missing step line, never a hidden answer.
+   - Only a turn with the label reads the marks. Any other turn draws as
+     before, byte for byte.
+   - A mark is `[step]` at the very start of a line, then a space, outside a
+     fenced code block (fix round 3). A quoted line, a list item, a line in
+     a code block and a link such as `[Step](…)` stay answer text.
+   - Each marked line leaves the body, and the rest of its segment stays.
+   - While the run works, the start of a mark ("[", "[st") does not show.
+   - The flat text of the turn follows the same rule (`stepAnswer`). The body
+     falls back to it, and Copy takes it, so no raw mark draws or leaves the
+     bubble. While the run works, a text of marked lines only draws no answer
+     text yet.
+   - When a finished turn holds only marked lines, the last one is the
+     answer.
+5. **A one-step turn has no step line.** The prompt asks for no step line in
+   a one-step question, and an unmarked preamble stays in the answer.
+6. **The same on a reload.** The run sends the CUSTOM label event
+   `step_narration`. Both savers keep it on the row with every segment, so a
+   reload splits the turn by the same rule. It is a label, so a row of labels
+   alone is no answer. The flat `content` of a row with the label holds the
+   answer with no marked line (`strip_step_lines` and `stripStepLines`). So
+   Copy, the chat list and the memory text show no mark.
+7. **The label moves no run.** The chat keeps the label on the message. It
+   sends no run event for it, so the phase words of the run row stay.
+8. **A step line has its own glyph.** It draws with `CornerDownRight`, in
+   the flow and in the trail. A read step keeps the book.
+
+**The prompt.** `agent_writing_voice.md` §12 holds the rule and its text. Only
+a web chat run of the orchestrator reads it. A delegated run, a batch run and
+every other agent do not.
+
+**Why a mark and not a tool.** The orchestrator decided on 2026-12-10 that
+only a line that the model marks can be a step line. A tool `note_progress`
+was the first choice. A new core tool of the orchestrator adds one tool to
+each request. At the cap of 110 tools, that drops a pack. That trade
+needs a decision of its own, as `pin_chat` needed one (chat_organization.md
+§18).
+
+So this slice uses the text mark, and the tool stays open.
+
+**Out of this slice.** WhatsApp gets no step line, because a batch run does
+not read the rule.
+
+**Code.** `acb_skills/step_narration.py` (the flag and the event), the
+executor (`_step_narration_slot`, `_step_narration_block`), the two
+`LABEL_EVENTS` sets, `lib/stepNarration.ts` (the split), `MessageBubble.tsx`
+and `MarkdownMessage.tsx` (the draw). `segmentsForCache` keeps the segments of
+a marked turn in the local cache, so a cached copy splits the same way. Fences: `tests/unit/test_step_narration.py`,
+`lib/stepNarration.test.ts` and `e2e/chat-step-narration.spec.ts`.
 
 ## 25. The fixed prefix of each request (2026-10-09)
 

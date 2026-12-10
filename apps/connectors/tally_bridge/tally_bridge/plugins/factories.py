@@ -2,8 +2,10 @@
 
 For each kind of ``catalog``:
 
-- ``source(settings)`` gives the reader of the local system. It has
-  ``is_up``, the state check that the link poll, ``/health`` and the tray use.
+- ``source(settings, credentials)`` gives the reader of the local system. It
+  has ``is_up``, the state check that the link poll, ``/health`` and the tray
+  use. *credentials* is the store of the sign-in of a kind that needs one,
+  such as the BC key (``linkcli.bc_store``), or None. Tally needs none.
 - ``build_mcp(source, live, copy)`` gives the FastMCP server of the read tools.
 - ``local_copy`` is True when the kind keeps the local copy of TLY-4. The
   copy reads through the Tally reader, so only Tally has it.
@@ -15,7 +17,9 @@ so the person can choose a kind.
 Each factory imports its reader and its tools inside its body, so an import of
 this module loads no reader and no tools. Only the entry point (``__main__.py``)
 imports this module (CONN-D2). It imports no transport and no setup page
-(CONN-D3). BC-OP-4b (task 5609) adds the Business Central factories.
+(CONN-D3). BC-OP-4b (task 5609) adds the Business Central factories: the BC
+reader of ``bc/reader/`` signs in with the stored credential, and
+``bc.tools.build_bc_server`` serves its tools. BC keeps no local copy.
 """
 
 from __future__ import annotations
@@ -31,12 +35,12 @@ from tally_bridge.plugins.catalog import PluginError
 @dataclass(frozen=True)
 class Factories:
     kind: str
-    source: Callable[[Any], Any]
+    source: Callable[..., Any]
     build_mcp: Callable[[Any, Any, Any], Any]
     local_copy: bool
 
 
-def _tally_source(settings: Any) -> Any:
+def _tally_source(settings: Any, credentials: Any = None) -> Any:
     from tally_bridge.reader import TallyClient
 
     return TallyClient(settings.tally_url, settings.tally_timeout_s)
@@ -55,7 +59,7 @@ class _UnsetSource:
         return False
 
 
-def _unset_source(settings: Any) -> Any:
+def _unset_source(settings: Any, credentials: Any = None) -> Any:
     return _UnsetSource()
 
 
@@ -66,9 +70,31 @@ def _unset_mcp(source: Any, live: Any, copy: Any) -> Any:
     return FastMCP(name="unset")
 
 
+def _bc_source(settings: Any, credentials: Any = None) -> Any:
+    """The BC reader (BC-OP-2). It reads *settings* at each call, so the entry
+    point passes the live settings. It signs in with the credential of
+    *credentials* at each request. With no store, it signs in with nothing,
+    and BC reads as down."""
+    from tally_bridge.bc.credentials import MemoryBcStore, StoredSignIn
+    from tally_bridge.bc.reader import BcClient
+
+    store = credentials if credentials is not None else MemoryBcStore()
+    return BcClient(settings, StoredSignIn(store))
+
+
+def _bc_mcp(source: Any, live: Any, copy: Any) -> Any:
+    """The BC read tools (BC-OP-3). BC has no local copy, so *copy* is unused."""
+    from tally_bridge.bc.tools import build_bc_server
+
+    return build_bc_server(source, live)
+
+
 _FACTORIES: dict[str, Factories] = {
     catalog.UNSET: Factories(catalog.UNSET, _unset_source, _unset_mcp, local_copy=False),
     "tally": Factories("tally", _tally_source, _tally_mcp, local_copy=True),
+    # §3.8.15.1 BC-D1: one more kind of the same program. No local copy (TLY-4
+    # copies Tally only).
+    "business-central": Factories("business-central", _bc_source, _bc_mcp, local_copy=False),
 }
 
 
@@ -82,9 +108,9 @@ def for_kind(kind: str, system: str | None = None) -> Factories:
     return found
 
 
-def source(settings: Any) -> Any:
+def source(settings: Any, credentials: Any = None) -> Any:
     """The reader of the local system of ``settings.kind``."""
-    return for_kind(settings.kind).source(settings)
+    return for_kind(settings.kind).source(settings, credentials)
 
 
 __all__ = ["Factories", "PluginError", "for_kind", "source"]

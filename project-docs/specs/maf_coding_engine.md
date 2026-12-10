@@ -4005,7 +4005,7 @@ production flip of `MAF_NATIVE_SESSIONS` is WS43-G13.
 - Tier 1 loads the session. Tier 2 uses it again when Tier 1 fails before
   any output. Each run saves only after it finishes, and Tier 1 saves before
   `RUN_FINISHED`.
-- `maf_session_max_bytes` (`MAF_SESSION_MAX_BYTES`, 2 MiB) is the byte
+- `maf_session_max_bytes` (`MAF_SESSION_MAX_BYTES`, 8 MiB) is the byte
   backstop.
 
 **Decisions this slice took.**
@@ -4762,7 +4762,8 @@ On the host, 60,000 more rows with a shared string each cost Python about
    UTF-8 only, with no DTD. It keeps the `xl/` path rule, and reads each part
    once.
 3. **The numbers are those of §7.10.** The engine reads every row, and the
-   shared reader stops at 5,000 rows. So the shared reader has smaller caps:
+   shared reader stops at 200,000 rows or 250,000 cells (CAPS-4, task 5431,
+   raised it from 5,000 rows). So the shared reader has smaller caps:
    5,000 entries and 20 MB for a part.
 4. **The end record gives the count of entries.** zipfile makes an object
    for each entry at open. A directory of 500,000 entries would cost hundreds
@@ -5686,12 +5687,34 @@ table. WS-43t2 adds it to the source scan of
 #### 15.9.6 The bounds and the compaction
 
 **The cap.** The history is capped at the smaller of two numbers: the
-budget of `acb_llm.context.fit_messages_to_context`, and
-`_HISTORY_MAX_TOKENS` (96000, `executor.py:5491`). The window budget alone is
-not today's bound. The text path caps at `_history_char_budget`
-(`executor.py:5524`), which takes the same minimum, because an uncapped
-history on a 1M-token window is a cost bug (`:5529`). The cap applies twice:
-in the structured branch of WS-43t1, and before each save of WS-43t2.
+budget of `acb_llm.context.fit_messages_to_context`, and the history ceiling
+of the tier (`executor._history_max_tokens`). The window budget alone is
+not today's bound. The text path caps at `_history_char_budget`, which takes
+the same minimum, because an uncapped history on a 1M-token window is a cost
+bug. The cap applies twice: in the structured branch of WS-43t1, and before
+each save of WS-43t2.
+
+**The ceiling of the tier** (task 5883, owner 2026-12-10). `tier-balanced`,
+`tier-powerful` and `tier-code` take 500,000 tokens, half of the 1,000,000-token
+window that the Router serves. Each other tier takes 96,000 tokens
+(`HISTORY_MAX_TOKENS`). `tier-fast` is one of them on purpose, because Haiku
+5.5 bills each input token at 5x above 100,000 tokens.
+`HISTORY_MAX_TOKENS_BY_TIER` (`tier:tokens` pairs) replaces the map. An
+explicit `HISTORY_MAX_TOKENS` is the one brake: no tier then takes more than
+it. The turn bound is `acb_llm.context.MAX_HISTORY_TURNS` (1000), so tokens
+cut a long thread and a count does not. A batch run binds no model, so it
+takes the ceiling of its agent's own tier (`executor._batch_fit_model`).
+Fence: `tests/unit/test_router_tier_limits.py`.
+
+**The ring of the browser** (task 5883). The browser compacts a chat at 80
+percent of its ring. The gateway sends the smaller of two numbers: the window
+of the Router, and the ceiling of the tier divided by 0.8
+(`executor.ring_window`). So the browser compacts, and tells the member, at or
+before the point where the server drops old turns.
+
+**The compaction runs on a worker thread** (task 5883). MAF folds N tool
+groups in about N squared time, and 200 groups take about 6 seconds. So the
+load and the save compact off the event loop.
 
 **The compaction.** Before each save, MAF's `TokenBudgetComposedStrategy`
 runs with the cap, over two strategies in this order:
@@ -5711,8 +5734,12 @@ also sends each cut fold of the stored session through the same close
 stored gives no open block. Fence: `test_fold_keeps_frames_whole.py`.
 
 **A byte backstop.** If `session_json` is still larger than
-`maf_session_max_bytes` (default 2 MiB) after the compaction, the store
-refuses the save and logs it. The next turn uses the text history.
+`maf_session_max_bytes` (default 8 MiB) after the compaction, the store
+compacts it again with half the token budget (task 5883). It tries at most
+four times, and it never goes below 96,000 tokens. It logs
+`native_session.recompacted_for_size` with the budgets. If the session is
+still too large, the store refuses the save and logs it. The next turn then
+uses the text history. Fence: `test_native_session_persistence.py`.
 
 `SummarizationStrategy` is excluded. It calls a model, and no run pays or is
 billed for that call.

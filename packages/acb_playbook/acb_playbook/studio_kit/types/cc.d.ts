@@ -7,6 +7,12 @@ export interface ScreenSdk {
         read(source: StudioSource): Promise<unknown>;
         run(action: string, args?: Record<string, unknown>): Promise<unknown>;
     };
+    me?: {
+        email: string;
+        name: string;
+    };
+    walk?: boolean;
+    rendered?: (painted: boolean, note?: string) => void;
 }
 
 export interface StudioSource {

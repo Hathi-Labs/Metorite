@@ -134,7 +134,9 @@ _TITLE = "Move this deal to Payment Complete?"
 
 
 #: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
-_KEY_ORG = "0b2a0b2a-0000-4000-8000-00000000b2a1"
+#: Since slice 2b-2b (task 4923) the run keys are ``cc:<org>:...``, so it is
+#: the org of the runs of this file. A wrong org turns a test red (row B9).
+_KEY_ORG = _ORG_A
 
 
 class _ResumeDb(_AskDb):
@@ -1364,8 +1366,8 @@ def test_a_run_of_the_same_member_in_another_tab_is_never_cancelled(
         return True
 
     monkeypatch.setattr(agent_routes, "_thread_at_rest", _was_at_rest)
-    liveness.store["cc:active:t-tab"] = "1"  # her run in the other tab
-    liveness.store["cc:runactor:t-tab"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:active:t-tab"] = "1"  # her run in the other tab
+    liveness.store[f"cc:{_ORG_A}:runactor:t-tab"] = _ALICE
     rid = _park_row(ask_db, tid="t-tab")
     res = _resume_now("t-tab", rid)
     assert getattr(res, "status_code", None) == 409, res
@@ -1410,8 +1412,8 @@ def test_start_detached_exclusive_refuses_any_live_run(liveness, monkeypatch):
     """P2: ``exclusive`` refuses a live run of the SAME actor too, before any
     state changes, and a failed check refuses. Mutation: drop the
     ``exclusive`` block -> the stream of the live run is reset -> red."""
-    liveness.store["cc:active:t-ex"] = "1"
-    liveness.store["cc:runactor:t-ex"] = _ALICE
+    liveness.store[f"cc:{_ORG_A}:active:t-ex"] = "1"
+    liveness.store[f"cc:{_ORG_A}:runactor:t-ex"] = _ALICE
 
     async def _gen():
         for line in ():
@@ -1422,7 +1424,7 @@ def test_start_detached_exclusive_refuses_any_live_run(liveness, monkeypatch):
             await stream_relay.start_detached(
                 "t-ex", _gen(), actor=_ALICE, exclusive=True, organization_id=_ORG_A,
             )
-        assert liveness.store.get("cc:active:t-ex") == "1"
+        assert liveness.store.get(f"cc:{_ORG_A}:active:t-ex") == "1"
 
     asyncio.run(go())
 
@@ -2228,7 +2230,7 @@ def _parked_stream(r, tid: str, *, run_id: str = _RUN, parked: bool = True,
          "toolCallName": "update_deal_status"},
         {"type": "CUSTOM", "name": "confirmation_requested", "value": {"request_id": "x"}},
         end, *after,
-    ])
+    ], org=_ORG_A)
 
 
 def _entries(r, tid: str) -> list[dict[str, Any]]:
@@ -2241,7 +2243,7 @@ def test_parked_end_of_reads_only_the_parked_end_of_the_run(streams):
     Stop's end reads as parked -> red."""
     tid = "t-pe"
     _parked_stream(streams, tid)
-    last = streams.store[f"cc:stream:{tid}"][-1][0]
+    last = streams.store[f"cc:{_ORG_A}:stream:{tid}"][-1][0]
     assert asyncio.run(stream_relay.parked_end_of(tid, _RUN, organization_id=_KEY_ORG)) == last
     assert asyncio.run(stream_relay.parked_end_of(tid, "run-other", organization_id=_KEY_ORG)) is None
     assert asyncio.run(stream_relay.parked_end_of(tid, "", organization_id=_KEY_ORG)) is None
@@ -2255,14 +2257,14 @@ def test_parked_end_of_reads_only_the_parked_end_of_the_run(streams):
     from tests.unit.test_chat_deploy_recovery import _seed_events
 
     _seed_events(streams, "t-trim", [{"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}] * 3
-                 + [{"type": "RUN_FINISHED", "parked": True}])
+                 + [{"type": "RUN_FINISHED", "parked": True}], org=_ORG_A)
     assert asyncio.run(stream_relay.parked_end_of("t-trim", _RUN, organization_id=_KEY_ORG)) is None, "no head"
     # Review round 2, P2-a: a trim took part one, and a continuation's marked
     # start is the first start of the head. That is not part one's stream.
     _seed_events(streams, "t-trim-2", [
         {"type": "RUN_STARTED", "runId": _RUN, "resumed": True},
         {"type": "TEXT_MESSAGE_CONTENT", "delta": "two"},
-        {"type": "RUN_FINISHED", "parked": True}])
+        {"type": "RUN_FINISHED", "parked": True}], org=_ORG_A)
     assert asyncio.run(stream_relay.parked_end_of("t-trim-2", _RUN, organization_id=_KEY_ORG)) is None, "a marked head"
 
 
@@ -2280,7 +2282,7 @@ def test_keep_stream_goes_on_in_the_parked_stream(streams):
     ``mark_active`` -> the order test -> red."""
     tid = "t-keep"
     _parked_stream(streams, tid)
-    parked_end = streams.store[f"cc:stream:{tid}"][-1][0]
+    parked_end = streams.store[f"cc:{_ORG_A}:stream:{tid}"][-1][0]
     record: dict[str, Any] = {"runId": _RUN, "messageId": _REPLY}
 
     async def go() -> None:
@@ -2303,8 +2305,8 @@ def test_keep_stream_goes_on_in_the_parked_stream(streams):
         ("RUN_FINISHED", None, None),
     ]
     assert _entries(streams, tid)[0]["runId"] == _RUN
-    order = [op for op in streams.ops if op[1] in (f"cc:stream:{tid}", f"cc:active:{tid}")]
-    assert order.index(("xdel", f"cc:stream:{tid}")) < order.index(("set", f"cc:active:{tid}"))
+    order = [op for op in streams.ops if op[1] in (f"cc:{_ORG_A}:stream:{tid}", f"cc:{_ORG_A}:active:{tid}")]
+    assert order.index(("xdel", f"cc:{_ORG_A}:stream:{tid}")) < order.index(("set", f"cc:{_ORG_A}:active:{tid}"))
 
 
 def test_keep_stream_refuses_before_any_state_change(streams, monkeypatch):
@@ -2314,7 +2316,7 @@ def test_keep_stream_refuses_before_any_state_change(streams, monkeypatch):
     active -> red."""
     tid = "t-gone"
     _parked_stream(streams, tid, after=({"type": "RUN_FINISHED", "cancelled": True},))
-    before = list(streams.store[f"cc:stream:{tid}"])
+    before = list(streams.store[f"cc:{_ORG_A}:stream:{tid}"])
 
     async def go(t: str) -> None:
         await stream_relay.start_detached(
@@ -2324,8 +2326,8 @@ def test_keep_stream_refuses_before_any_state_change(streams, monkeypatch):
     with pytest.raises(stream_relay.ParkedStreamGone) as refused:
         asyncio.run(go(tid))
     assert isinstance(refused.value, stream_relay.SupersedeRefused)
-    assert f"cc:active:{tid}" not in streams.store
-    assert streams.store[f"cc:stream:{tid}"] == before and streams.ops == []
+    assert f"cc:{_ORG_A}:active:{tid}" not in streams.store
+    assert streams.store[f"cc:{_ORG_A}:stream:{tid}"] == before and streams.ops == []
     assert stream_relay._DETACHED_TASKS.get(tid) is None
 
     async def _down(*_a, **_k):
@@ -2335,11 +2337,11 @@ def test_keep_stream_refuses_before_any_state_change(streams, monkeypatch):
     monkeypatch.setattr(stream_relay, "parked_end_of", _down)
     with pytest.raises(stream_relay.ParkedStreamGone):
         asyncio.run(go("t-fault"))
-    assert "cc:active:t-fault" not in streams.store
+    assert f"cc:{_ORG_A}:active:t-fault" not in streams.store
 
 
 def _stream_key_expires(r, tid: str) -> list[int]:
-    return [s for k, s in r.expires if k == f"cc:stream:{tid}"]
+    return [s for k, s in r.expires if k == f"cc:{_ORG_A}:stream:{tid}"]
 
 
 def test_a_park_keeps_the_stream_24h_with_both_flags(resume_on, ask_db, streams):
@@ -2718,7 +2720,7 @@ def test_an_xdel_that_takes_nothing_refuses_before_the_run_is_active(streams, mo
 
     async def _then_taken(thread_id, run_id, *, organization_id):
         end = await real(thread_id, run_id, organization_id=organization_id)
-        key = f"cc:stream:{thread_id}"
+        key = f"cc:{_ORG_A}:stream:{thread_id}"
         streams.store[key] = [(e, f) for e, f in streams.store[key] if e != end]
         return end
 
@@ -2731,8 +2733,8 @@ def test_an_xdel_that_takes_nothing_refuses_before_the_run_is_active(streams, mo
     monkeypatch.setattr(stream_relay, "parked_end_of", _then_taken)
     with pytest.raises(stream_relay.ParkedStreamGone):
         asyncio.run(go("t-taken"))
-    assert "cc:active:t-taken" not in streams.store
-    assert ("xdel", "cc:stream:t-taken") in streams.ops, "non-vacuity: the XDEL ran"
+    assert f"cc:{_ORG_A}:active:t-taken" not in streams.store
+    assert ("xdel", f"cc:{_ORG_A}:stream:t-taken") in streams.ops, "non-vacuity: the XDEL ran"
 
     async def _xdel_down(*_a, **_k):
         raise ConnectionError("redis down")
@@ -2742,7 +2744,7 @@ def test_an_xdel_that_takes_nothing_refuses_before_the_run_is_active(streams, mo
     streams.xdel = _xdel_down
     with pytest.raises(stream_relay.ParkedStreamGone):
         asyncio.run(go("t-xdel-down"))
-    assert "cc:active:t-xdel-down" not in streams.store
+    assert f"cc:{_ORG_A}:active:t-xdel-down" not in streams.store
 
 
 def _evt(kind: str, **kw: Any) -> dict[str, Any]:
@@ -3095,7 +3097,7 @@ def test_a_card_parked_at_the_stop_goes_on_in_the_same_reply_after_a_restart(
     assert row["stored_call"]["message_id"] == _REPLY
     assert any(rid in k for k in store.data), "the park wrote the HRD-22 offer"
     assert _stream_key_expires(streams, tid)[-1] == stream_relay.PARKED_STREAM_TTL_SECONDS
-    assert f"cc:active:{tid}" not in streams.store, "the drain marked the run inactive"
+    assert f"cc:{_ORG_A}:active:{tid}" not in streams.store, "the drain marked the run inactive"
     old = run_liveness.INSTANCE_ID
     assert tid not in (streams.store.get(run_liveness.instance_runs_key(old)) or {})
 

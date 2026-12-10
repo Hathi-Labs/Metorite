@@ -71,6 +71,8 @@ def test_other_errors_and_http_errors_pass_through():
     [
         ("move.py", '@router.post("/tasks/move")'),
         ("bulk.py", '@router.post("/tasks/bulk")'),
+        # MCP-G28b (task 2541): the batch path of `update_tasks`.
+        ("batch.py", '@router.post("/tasks/batch")'),
         ("merge.py", '@router.post("/tasks/{task_id}/merge")'),
         ("tasks.py", '@router.delete("/tasks/{task_id}")'),
         ("tasks.py", '@router.post("/tasks/{task_id}/agent-delete")'),

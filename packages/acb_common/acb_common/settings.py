@@ -1585,6 +1585,11 @@ class Settings(FlagRegistry):
     # `user_tool_step_seconds_build` seconds: the session, the installs and
     # the smoke rounds. Fence: tests/unit/test_user_tool_build.py.
     user_tool_max_per_org: int = 1
+    # SBX-12a (agent_sandbox.md §6.7 and §12.12 decision 2). The repairs of
+    # one failed run of a user tool. 0 stops each repair. A value above 1
+    # reads as 1 (D187.3), and a negative value reads as 0. A change needs a
+    # restart. Fence: tests/unit/test_user_tool_repair.py.
+    user_tool_repairs_per_run: int = 1
     user_tool_max_total: int = 1
     user_tool_step_seconds_build: int = 600
     # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the
@@ -1687,11 +1692,13 @@ class Settings(FlagRegistry):
     # tests/unit/test_native_session_persistence.py (WS43-F20).
     maf_native_sessions: bool = False
     # The byte backstop of a stored session (§15.9.6), `MAF_SESSION_MAX_BYTES`.
-    # The compaction runs first. A `session_json` still larger than this is
-    # not saved, the store logs `native_session.save_refused`, and the next
-    # turn uses the text history. The reader is
+    # The compaction runs first. A `session_json` still larger than this
+    # compacts again with a smaller budget (task 5883). If it is still too
+    # large, it is not saved, the store logs `native_session.save_refused`,
+    # and the next turn uses the text history. 8 MiB since task 5883, because
+    # a history of 500,000 tokens passes 2 MiB. The reader is
     # `orchestrator.native_session_store.finish_turn`.
-    maf_session_max_bytes: int = 2 * 1024 * 1024
+    maf_session_max_bytes: int = 8 * 1024 * 1024
 
     # ── MCP OAuth for an org connection (WS-54 IN-8a, D98) ──────────────────
     #

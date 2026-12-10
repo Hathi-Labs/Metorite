@@ -88,7 +88,9 @@ export default function CodeEditor({ value, onChange, language, readOnly = false
         }
         onMount?.(ed);
       }}
-      options={{ ...CODE_EDITOR_OPTIONS, ...(readOnly ? { readOnly: true, domReadOnly: true } : {}) }}
+      // Both values go each time. Monaco keeps an option that a later render leaves out, so an editor
+      // that was locked for a save would stay locked.
+      options={{ ...CODE_EDITOR_OPTIONS, readOnly, domReadOnly: readOnly }}
     />
   );
 }

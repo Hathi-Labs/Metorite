@@ -33,6 +33,10 @@ export interface ToolGapRow {
   category: string;
   outcome: string;
   created_at: string;
+  /** The distinct sandbox-built tools for the same need (SBX-22). */
+  built_count?: number;
+  /** True when two or more sandbox-built tools fill the same need (SBX-22). */
+  core_candidate?: boolean;
 }
 
 export interface ToolGaps {
@@ -48,6 +52,14 @@ export type ToolGapsView =
 
 /** The error line. It says what happened and what to do. */
 export const TOOL_GAPS_ERROR = "The tool gaps did not load. Reload the page to try again.";
+
+/** The words of the core-tool mark (SBX-22). */
+export const CORE_CANDIDATE_WORD = "Core tool candidate";
+
+/** The count line of a marked row: "Built twice" style, in plain words. */
+export function builtWord(n: number): string {
+  return `${n} sandbox builds`;
+}
 
 /** The words of each outcome of `tool_gaps.outcome` (§7.4). */
 const OUTCOME_WORDS: Record<string, string> = {
@@ -156,6 +168,11 @@ export function ToolGapsSection({ view }: { view: ToolGapsView | null }) {
               >
                 <span className="min-w-0 flex-1 basis-60 break-words text-sm text-foreground">{gap.need}</span>
                 <Badge size="sm">{outcomeWord(gap.outcome)}</Badge>
+                {gap.core_candidate === true && (
+                  <Badge size="sm" tone="info">
+                    {CORE_CANDIDATE_WORD} · {builtWord(gap.built_count ?? 0)}
+                  </Badge>
+                )}
                 <span className="text-xs text-muted-foreground">{gap.category}</span>
                 <span className="text-xs text-muted-foreground">{dayOf(gap.created_at)}</span>
               </li>

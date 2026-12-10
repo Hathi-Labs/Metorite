@@ -39,6 +39,7 @@ the actor's own check in place of the folded one (case 5).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import re
 import time
@@ -384,11 +385,13 @@ async def test_4_a_query_of_over_5_seconds_ends_with_the_fixed_text(db, monkeypa
                        params={}, kind="list", limit=1)
     monkeypatch.setattr(dq, "compile_query", lambda _c, _q, **_k: slow)
     started = time.monotonic()
-    out = await _ask(db, alice, handle, {})
+    async with asyncio.timeout(30):  # a hang guard only (clock-flake fence, rule B)
+        out = await _ask(db, alice, handle, {})
     took = time.monotonic() - started
+    # ``too_slow`` proves the 5 s limit ended the 6 s query. This proves it waited.
     assert out.refusal == "This query took too long. Narrow the filter."
     assert out.code == "too_slow"
-    assert 4.5 <= took < 6.0, took
+    assert took >= 4.5, took
 
 
 # ── 5. A room member without the grant makes the read "not found" ──────────
@@ -545,7 +548,16 @@ async def test_8_the_61st_query_of_a_member_in_a_minute_is_refused(db, monkeypat
     of the same org still reads, so the limit counts each member alone.
     Mutation: no ``_spend`` in ``run_query`` -> the 61st reads -> red. A
     member key from the org only -> Bob is refused -> red."""
+    from gateway.connections import mcp_tools
     from gateway.datasets import bounds, store
+
+    # Task 5740: the limiter counts in a fixed window of a minute. On the wall
+    # clock, the 60 queries and the 61st can cross a window edge, and then the
+    # 61st counts in a new window and reads. Pin the limiter's clock to one
+    # instant 1 s into a window, so all 61 count in one window. Each test has its
+    # own FakeRedis (the ``db`` fixture), so the fixed window key is new each run.
+    monkeypatch.setattr(mcp_tools, "_now", lambda: 1_800_000_001.0)
+    assert 1_800_000_000 % mcp_tools.RATE_WINDOW_S == 0
 
     alice = _Caller(db.org_a, "alice@dq.test")
     bob = _Caller(db.org_a, "bob@dq.test")

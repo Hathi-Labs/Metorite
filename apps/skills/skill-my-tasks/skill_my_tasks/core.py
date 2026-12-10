@@ -1350,9 +1350,9 @@ async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]],
     The first line is the mailbox line of RX-1. The card binds the run's own
     member (PZ-32), never an input. A held chat keeps this card (D169). A run
     with no card channel gets no approval, so it writes nothing."""
-    from acb_common.card_body import CardWontFit, card_body, cut_refusal, is_cut
+    from acb_common.card_body import CardWontFit, card_body, is_cut
     from acb_skills import ask_tools
-    from acb_skills.egress import chat_is_held
+    from acb_skills.egress import chat_is_held, held_cut_refusal
 
     try:
         from skill_projects.writes import mailbox_line
@@ -1369,7 +1369,7 @@ async def _mail_card(title: str, detail: str, rows: list[tuple[str, str]],
     except CardWontFit as exc:
         return str(exc)
     if is_cut(context) and await chat_is_held():
-        return cut_refusal(context)
+        return held_cut_refusal(context)  # LNK-OPEN-m2: the words of the mark's source
     answer = await ask_tools.request_confirmation(
         title, detail, context, non_interactive_default="deny", close_on_steer=True,
         responder=_current_user_email() or None, fenced=True)

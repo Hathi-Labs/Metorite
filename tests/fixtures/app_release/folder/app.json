@@ -1,0 +1,18 @@
+{
+  "studio": 1,
+  "id": "hello-visits",
+  "name": "Hello visits",
+  "purpose": "Log each site visit.",
+  "order": {
+    "objects": [
+      "visit"
+    ],
+    "views": [
+      "visits"
+    ],
+    "actions": [
+      "visit_list",
+      "visit_create"
+    ]
+  }
+}

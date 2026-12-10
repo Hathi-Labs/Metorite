@@ -49,7 +49,11 @@ svc = Analysis(["service_entry.py"], pathex=[str(ROOT)], datas=DATAS,
                hiddenimports=HIDDEN + ["win32timezone"])
 
 tray = Analysis(["tray_entry.py"], pathex=[str(ROOT)], datas=DATAS,
-                hiddenimports=HIDDEN + ["pystray._win32"])
+                hiddenimports=HIDDEN + ["pystray._win32",
+                                        # CONN-7g: the window (pywebview on WebView2).
+                                        "webview.platforms.winforms",
+                                        "webview.platforms.edgechromium",
+                                        "clr"])
 
 cli_exe = EXE(PYZ(cli.pure), cli.scripts, [], exclude_binaries=True,
               name="tally_bridge", console=True)

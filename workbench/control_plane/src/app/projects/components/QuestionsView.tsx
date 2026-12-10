@@ -209,6 +209,13 @@ export function QuestionsView({
     return () => watch.disconnect();
   }, [root]);
   const dockStandIns = roomy && !embedded;
+  /** Grows with each ask to open the panel, so an open panel takes the keyboard again. */
+  const [panelAsks, setPanelAsks] = useState(0);
+  const openStandIns = (via: StandInVia) => {
+    setPanelVia(via);
+    setPanelAsks((n) => n + 1);
+    setPanelOpen(true);
+  };
 
   const query = useRef({ scope, project, sort });
   useEffect(() => {
@@ -439,10 +446,7 @@ export function QuestionsView({
               variant="secondary"
               icon="UserCheck"
               data-stand-ins-door=""
-              onClick={() => {
-                setPanelVia("settings");
-                setPanelOpen(true);
-              }}
+              onClick={() => openStandIns("settings")}
             >
               {STAND_INS_COPY.door}
             </Button>
@@ -553,7 +557,7 @@ export function QuestionsView({
             <ul className="divide-y divide-border rounded-md border border-border bg-card">
               {group.rows.map((row) => {
                 const done = sent[row.activity_id] ?? null;
-                const tag = whyTag(row.why);
+                const tag = whyTag(row.why, row.addressee);
                 const second = runLine(row, now);
                 return (
                   <li
@@ -615,10 +619,7 @@ export function QuestionsView({
                       onDecision={(decision) => void decide(row, decision)}
                       onStandIn={
                         cardActionShown(row.why, standInsRead)
-                          ? () => {
-                              setPanelVia("card");
-                              setPanelOpen(true);
-                            }
+                          ? () => openStandIns("card")
                           : undefined
                       }
                     />
@@ -657,6 +658,7 @@ export function QuestionsView({
           {panelOpen ? (
             <StandInsPanel
               docked={dockStandIns}
+              asks={panelAsks}
               page={standIns.page}
               error={standIns.error}
               via={panelVia}
