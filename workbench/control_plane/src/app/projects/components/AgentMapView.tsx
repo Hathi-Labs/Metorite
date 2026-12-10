@@ -15,7 +15,7 @@
  * model and its age. The phone outline lists them under their task.
  *
  * AMR-25 (task 5125): the lines of one dispatcher and kind share one exit point
- * and one trunk, with a dot where each branch leaves it. Pointing at an agent or
+ * and one trunk, whose branches peel off with round turns. Pointing at an agent or
  * a branch, or picking an agent, lights its lines and dims the rest.
  *
  * LIMIT-1c (task 4704): a session that waits on the Claude limit of its
@@ -92,7 +92,7 @@ import {
   sessionStateIcon,
   sessionStateWord,
 } from "../lib/agentMap";
-import { arrowHead } from "../lib/agentLines";
+import { CURVE_R, arrowHead, roundedPath } from "../lib/agentLines";
 import { type MachineLimit, limitSpoken, limitsOfSessions } from "../lib/agentMachines";
 import { pausedLimitText } from "../lib/agentRuns";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
@@ -360,26 +360,24 @@ const NODE_TYPES = { agentMap: MapNodeCard };
 
 /**
  * AMR-24. A dispatch line draws the route that the layout computed: straight
- * segments with round joins. A line with no route falls back to a curve, so a
+ * runs with round turns (AMR-27). A line with no route falls back to a curve, so a
  * stale edge never breaks the map.
  */
 function DispatchEdge(props: EdgeProps) {
   const { id, data, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, style } = props;
-  const { points, dot } = (data ?? {}) as { points?: { x: number; y: number }[]; dot?: { x: number; y: number } };
+  const { points } = (data ?? {}) as { points?: { x: number; y: number }[] };
+  // AMR-27: every turn is round, as on the Agents map, and no dot marks a branch.
   const path =
     points && points.length >= 2
-      ? points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ")
+      ? roundedPath(points, CURVE_R)
       : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
   return (
     <>
       <BaseEdge id={id} path={path} markerEnd={markerEnd} style={{ ...style, strokeLinejoin: "round", fill: "none" }} />
-      {dot ? <circle data-branch-dot="" cx={dot.x} cy={dot.y} r={DOT_R} fill={DISPATCH_LINE} opacity={style?.opacity} /> : null}
     </>
   );
 }
 
-/** AMR-25: the radius of the dot where a branch leaves its trunk. */
-const DOT_R = 2.5;
 /** The opacity of what a hover or a pick does not light. */
 const DIM = 0.2;
 
