@@ -39,6 +39,8 @@ WHEN = {
     "crm-records": (
         "Load to change deals, leads and contacts, or to read a timeline or CRM change history. "
         "Plain reads of the pipeline need no load."),
+    # CRM-FORMS WF-6a (task 5905): the web forms, of the same owner.
+    "crm-forms": "Load to make, change, publish, embed or read a web form that captures leads, or its submissions.",
     "projects": (
         "Load for tasks, projects and my work: find, create, update, assign and complete. "
         "Also for a question on a named project or task."),
