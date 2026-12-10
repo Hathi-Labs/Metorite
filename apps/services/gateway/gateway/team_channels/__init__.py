@@ -11,7 +11,7 @@ and it copies no link.
 
 Each function runs in the caller's session. The caller opens it with
 ``acb_common.db.tenant_session``, so this package opens no connection (R5).
-It makes no provider call. CH-TEAM-1b adds the run rules.
+It makes no provider call.
 
 FO-43b (task 5512, migration 649) adds three modules. ``policy`` is the ONE
 writer of ``team_channel_policies``, with the checks of a save.
@@ -20,8 +20,15 @@ writer of ``team_channel_policies``, with the checks of a save.
 The admin routes are in ``routes/admin/team_channel_policy.py``. This file
 does not import the three modules, so an import of the package stays light.
 
-Fences: ``tests/unit/test_team_channel_audience.py`` and
-``tests/unit/test_team_channel_policy_r8.py`` (R8 and hermetic).
+CH-TEAM-1b (task 5124) adds four modules, and this file imports none of
+them. ``read_scope.channel_read_scope`` is the ONE read rule of a channel
+run. ``run_tools`` holds ``CHANNEL_RUN_TOOLS``, the filter of each row and
+the run. ``send_check`` reads each typed reference again before a send.
+``adapters`` is the registry, with no real adapter.
+
+Fences: ``tests/unit/test_team_channel_audience.py``,
+``tests/unit/test_team_channel_policy_r8.py`` and
+``tests/unit/test_team_channel_read_scope_r8.py`` (R8 and hermetic).
 """
 
 from gateway.team_channels.audience import ChannelAudience, Outsider, channel_audience

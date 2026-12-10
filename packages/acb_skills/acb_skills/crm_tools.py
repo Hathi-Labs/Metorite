@@ -56,6 +56,15 @@ leads or deals. ``crm_list_records``, ``crm_get_record``,
 answer or a 404. A filter that the overlay does not take gives one
 sentence.
 
+**A team channel run reads through its pin** (CH-TEAM-1b,
+``whatsapp_assistant_channel.md`` §19.3). When ``acb_skills.team_channel``
+holds a pin, :func:`_read_tool` answers the channel error for each tool that
+is not on the named list, so ``crm_aggregate`` and ``crm_search_notes`` give
+no data. ``crm_list_records``, ``crm_get_record`` and ``crm_deal_contacts``
+read the core route only, pass each row through the pin, and print no total
+and no short-read note (D-CHT-4). A module or an overlay gives the channel
+error.
+
 **An answer is text, 50 rows at most.** When more rows exist, it ends with
 "More: call again with page=N". Every tool reads only, so each one carries
 ``read_only=True`` and ``open_world=False`` in
@@ -119,6 +128,7 @@ from acb_common.tool_refusals import (
 from acb_common.tool_refusals import data as _fenced
 
 from acb_skills.memory_tools import run_member_address
+from acb_skills.team_channel import ChannelRunPin, channel_pin, channel_refusal
 from acb_skills.tool_annotations import TOOL_ANNOTATIONS
 
 #: The most rows one tool answer holds (the owner's D1, 2026-10-13).
@@ -691,9 +701,42 @@ def _read_tool(fn: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str
     name with no entry there is a KeyError at import, never a tool with no
     ``open_world`` (H-236).
     """
-    wrapped = _budgeted(fn.__name__, refusals_as_text(_answers_refusals(fn), CRM_VOICE))
+    wrapped = _channel_gated(
+        fn.__name__, _budgeted(fn.__name__, refusals_as_text(_answers_refusals(fn), CRM_VOICE)))
     wrapped.__tool_risk__ = TOOL_ANNOTATIONS[fn.__name__]  # type: ignore[attr-defined]
     return wrapped
+
+
+def _channel_gated(name: str, fn: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
+    """*fn*, which answers the channel error in a team channel run when the
+    pin does not allow *name* (CH-TEAM-1b). It then reads nothing."""
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> str:
+        pin = channel_pin()
+        if pin is not None and not pin.allows(name):
+            return channel_refusal(name)
+        return await fn(*args, **kwargs)
+    return wrapper
+
+
+def _channel_line(slug: str, row: dict[str, Any]) -> str:
+    """One row that the pin of a channel run cut. It prints the title and
+    each field that the row kept, and nothing else."""
+    bits = [_title(slug, row)]
+    bits.extend(f"{_humanize(k)} {v}" for k, v in row.items()
+                if k not in _TITLE_KEYS and v not in (None, "", [], {}))
+    return f"- {' · '.join(bits)} (id={row.get('id')})"
+
+
+#: The keys that :func:`_title` prints, and ``id``. A cut line prints each
+#: of them once, in the title.
+_TITLE_KEYS = frozenset({"id", "name", "lead_name", "first_name", "last_name"})
+
+
+def _channel_rows(pin: ChannelRunPin, slug: str, rows: list[Any]) -> list[dict[str, Any]]:
+    """The rows that the pin of a channel run lets pass, each one cut."""
+    kept = (pin.crm_row(slug, r) for r in rows if isinstance(r, dict))
+    return [r for r in kept if r is not None]
 
 
 # ── The overlay of an empty core slot (CRM-Q20-3a) ──────────────────────────
@@ -1259,6 +1302,8 @@ async def crm_list_records(
     try:
         slug = _entity_slug(entity)
     except GatewayRefusal as refusal:
+        if channel_pin() is not None:
+            return channel_refusal("crm_list_records")  # a module is no channel kind
         return await _list_as_module(
             entity, refusal, q=q, owner=owner, updated_from=updated_from,
             updated_to=updated_to, custom=custom, page=page, page_size=page_size,
@@ -1272,6 +1317,9 @@ async def crm_list_records(
         updated_from=updated_from, updated_to=updated_to,
         close_from=close_from, close_to=close_to, custom=custom,
     )
+    pin = channel_pin()
+    if pin is not None:
+        return await _channel_list(pin, slug, params, number, size)
     filtered = any(v not in (None, "", {}) for k, v in params.items() if k != "q")
     if status and slug in _STATUS_KIND:
         # CRM-Q20-3a: an overlaid slot has no core status to resolve.
@@ -1297,6 +1345,24 @@ async def crm_list_records(
     return "\n".join([head, *(_line(slug, r) for r in rows)]) + _more(
         total, number, size,
     ) + note
+
+
+async def _channel_list(pin: ChannelRunPin, slug: str, params: dict[str, Any],
+                        number: int, size: int) -> str:
+    """``crm_list_records`` in a team channel run (CH-TEAM-1b).
+
+    It reads the core route as the member, and the pin cuts each row. It
+    prints no total, no paging line and no short-read note, because each
+    one counts the rows that the pin removed (D-CHT-4).
+    """
+    params["status_id"] = await _resolve_status(slug, params)
+    params.update(page=number, page_size=size)
+    data = await _get(f"/crm/{slug}", params)
+    kept = _channel_rows(pin, slug, (data or {}).get("rows") or [])
+    if not kept:
+        return f"No {slug} that this team channel shares match these filters on page {number}."
+    head = f"{ENTITY_LABELS[slug]}s that this team channel shares, page {number}:"
+    return "\n".join([head, *(_channel_line(slug, r) for r in kept)])
 
 
 async def _list_as_module(
@@ -1369,6 +1435,8 @@ async def crm_get_record(entity: str, record_id: str) -> str:
     try:
         slug = _entity_slug(entity)
     except GatewayRefusal as refusal:
+        if channel_pin() is not None:
+            return channel_refusal("crm_get_record")  # a module is no channel kind
         # Task 3864: a module named by its name or label serves the read.
         try:
             mod = _module_name(entity)  # strips 'module:' once, checks the rule
@@ -1380,6 +1448,9 @@ async def crm_get_record(entity: str, record_id: str) -> str:
         except _GatewayError as exc:
             raise _not_a_module(refusal, exc) from None
     record = _record_uuid(record_id)
+    pin = channel_pin()
+    if pin is not None:
+        return await _channel_record(pin, slug, record)
     try:
         row = await _get(f"/crm/{slug}/{record}")
     except _GatewayError as exc:
@@ -1400,6 +1471,28 @@ async def crm_get_record(entity: str, record_id: str) -> str:
     if extra:
         lines.append("Custom fields:")
         lines.extend(extra)
+    return "\n".join(lines)
+
+
+async def _channel_record(pin: ChannelRunPin, slug: str, record: str) -> str:
+    """``crm_get_record`` in a team channel run (CH-TEAM-1b).
+
+    A record that the route does not give and a record that the pin refuses
+    get the same answer, so the model cannot tell the two apart. It reads no
+    custom field and no field list.
+    """
+    try:
+        row = await _get(f"/crm/{slug}/{record}")
+    except _GatewayError as exc:
+        if exc.status == 404:
+            return channel_refusal("crm_get_record")
+        raise
+    kept = pin.crm_row(slug, row) if isinstance(row, dict) else None
+    if kept is None:
+        return channel_refusal("crm_get_record")
+    lines = [f"{ENTITY_LABELS[slug]}: {_title(slug, kept)} (id={kept['id']})"]
+    lines.extend(f"- {_humanize(k)}: {v}" for k, v in kept.items()
+                 if k != "id" and v not in (None, "", [], {}))
     return "\n".join(lines)
 
 
@@ -1703,6 +1796,9 @@ async def crm_deal_contacts(deal_id: str, page: int = 1) -> str:
     """The contacts on one deal (a deal id from crm_list_records), primary
     first, each with its role on the deal."""
     record = _record_uuid(deal_id)
+    pin = channel_pin()
+    if pin is not None:
+        return await _channel_deal_contacts(pin, record, page)
     try:
         data = await _get(f"/crm/deals/{record}/contacts")
     except _GatewayError as exc:
@@ -1730,6 +1826,36 @@ async def crm_deal_contacts(deal_id: str, page: int = 1) -> str:
             if c.get(key):
                 bits.append(str(c[key]))
         lines.append(f"- {' · '.join(bits)} (id={c.get('id')})")
+    if shown.line:
+        lines.append(shown.line)
+    return "\n".join(lines)
+
+
+async def _channel_deal_contacts(pin: ChannelRunPin, record: str, page: int) -> str:
+    """``crm_deal_contacts`` in a team channel run (CH-TEAM-1b).
+
+    The deal must pass the pin first, because its contacts tell about it.
+    Then each contact passes the pin as a row of ``contacts``. The role on
+    the deal is no field of a contact, so it does not print.
+    """
+    try:
+        deal = await _get(f"/crm/deals/{record}")
+        data = await _get(f"/crm/deals/{record}/contacts")
+    except _GatewayError as exc:
+        if exc.status == 404:
+            return channel_refusal("crm_deal_contacts")
+        raise
+    if not isinstance(deal, dict) or pin.crm_row("deals", deal) is None:
+        return channel_refusal("crm_deal_contacts")
+    links = [r for r in (data or {}).get("rows") or [] if isinstance(r, dict)]
+    contacts = _channel_rows(pin, "contacts", [r.get("contact") or {} for r in links])
+    if not contacts:
+        return "This deal has no contacts that this team channel shares."
+    shown = _page_of(contacts, page, "contacts")
+    if not shown.items:
+        return shown.line
+    lines = ["Deal contacts that this team channel shares:"]
+    lines.extend(_channel_line("contacts", c) for c in shown.items)
     if shown.line:
         lines.append(shown.line)
     return "\n".join(lines)

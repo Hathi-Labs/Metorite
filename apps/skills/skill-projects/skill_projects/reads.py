@@ -31,6 +31,16 @@ from skill_projects.client import GatewayRefusal, agent_key_of, data, get, uuid_
 from skill_projects.priority import change_view, level_detail, level_fact
 
 try:
+    from acb_skills.team_channel import channel_pin as _channel_pin
+except Exception:  # pragma: no cover — platform package absent in isolation
+
+    def _channel_pin():  # type: ignore[misc]
+        # Only the gateway sets a pin, through acb_skills. With no
+        # acb_skills no pin can exist, so there is no channel run.
+        return None
+
+
+try:
     from acb_skills.tool_annotations import annotate as _annotate
 except Exception:  # pragma: no cover — platform package absent in isolation
 
@@ -548,7 +558,7 @@ async def find_similar_tasks(
 
 
 @_annotate(read_only=True, idempotent=True, open_world=False)
-async def list_tasks(
+async def list_tasks(  # noqa: C901 - one branch per filter, and one for a channel run
     project_id: str = "",
     include_subtree: bool = True,
     status_category: str = "",
@@ -604,6 +614,9 @@ async def list_tasks(
 
     payload = await get("/projects/tasks", params)
     rows = (payload or {}).get("rows") or []
+    pin = _channel_pin()
+    if pin is not None:
+        return await _channel_tasks(pin, rows, params["page"])
     total = int((payload or {}).get("total") or 0)
     if not rows:
         return "No task matches those filters."
@@ -618,6 +631,26 @@ async def list_tasks(
     size = params["page_size"]
     if line := page_line(total, (params["page"] - 1) * size, len(rows), page_size=size):
         out.append(line)
+    return "\n".join(out)
+
+
+async def _channel_tasks(pin: Any, rows: list[Any], page: int) -> str:
+    """``list_tasks`` in a team channel run (CH-TEAM-1b,
+    ``whatsapp_assistant_channel.md`` §19.3).
+
+    The pin of ``acb_skills.team_channel`` cuts each row. The answer prints
+    no total and no paging line, because each one counts the rows that the
+    pin removed (D-CHT-4).
+    """
+    kept = [t for t in (pin.task_row(r) for r in rows if isinstance(r, dict)) if t is not None]
+    if not kept:
+        return f"No task that this team channel shares matches those filters on page {page}."
+    names = await _status_names(
+        {str(r.get("root_project_id")) for r in kept if r.get("root_project_id")}
+    )
+    out = [legend(), f"Tasks that this team channel shares, page {page}:"]
+    for row in kept:
+        out.extend(_task_line(row, names.get(str(row.get("status_id")), "")))
     return "\n".join(out)
 
 

@@ -1,0 +1,184 @@
+"""The named tool list of a team channel run, and the run itself (CH-TEAM-1b).
+
+Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 CH-TEAM-1,
+step 1 "On read" and "The run". ``front_office_apps.md`` §2.7 rule 4a
+(limit (c)). Task 5124.
+
+* :data:`CHANNEL_RUN_TOOLS` is the ONE named list. A channel run calls only
+  these tools.
+* :data:`ROW_FILTERS` names the filter for each row of each listed tool. A
+  tool joins the list only with an entry here and a test of its filter
+  (``TESTED_FILTERS`` in the fence).
+* :func:`channel_tool_guard` gives the pair of ``acb_skills.tool_guard``.
+  ``WithholdTools`` takes each other tool out of each model request, and
+  ``RefuseTools`` answers a call to one with the channel error. There is no
+  third copy of the pair.
+* :class:`ChannelPin` is the pin that ``acb_skills.team_channel`` holds for
+  the tools. It asks the scope of ``read_scope.channel_read_scope`` about
+  each row, and it keeps the id and the kind of each row that passes. The
+  send check reads those typed references again (D-CHT-3).
+* :func:`open_channel_run` opens a run. It answers None while
+  ``TEAM_CHANNELS_ORGS`` does not hold the org, so the run path stays dark.
+  The run has its own thread, made from the channel. It holds no line of
+  the asker's 1:1 thread with the bot, no personal memory and no private
+  mail.
+
+Fence: ``tests/unit/test_team_channel_read_scope_r8.py``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import uuid
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from acb_skills.team_channel import channel_refusal, pin_channel_run
+from acb_skills.tool_guard import RefuseTools, WithholdTools, tool_name
+
+from gateway.team_channels.flags import team_channels_allowed
+from gateway.team_channels.read_scope import (
+    TASK_KIND,
+    ChannelReadScope,
+    channel_read_scope,
+)
+from gateway.team_channels.store import resolve_channel
+
+#: The ONE named list (limit (c)). Each tool returns rows, and each row is
+#: one record with its id. ``read_earlier_group_messages`` joins by D250: it
+#: reads only the messages of the channel's own group (FO-74).
+CHANNEL_RUN_TOOLS: tuple[str, ...] = (
+    "crm_get_record",
+    "crm_list_records",
+    "crm_deal_contacts",
+    "list_tasks",
+    "read_earlier_group_messages",
+)
+
+#: Tools that never join the list: an aggregate or a count, a snippet or a
+#: retrieval passage, a search, or a context block. Mira could repeat their
+#: content in her own words, and no filter of a row can stop that.
+NEVER_CHANNEL_TOOLS: tuple[str, ...] = (
+    "crm_aggregate",
+    "crm_report",
+    "crm_stage_dwell",
+    "crm_search_notes",
+    "search_company",
+    "crm_facts_block_for_run",
+)
+
+#: The filter for each row of each listed tool.
+#:
+#: * ``crm_row``: ``ChannelPin.crm_row``. The row passes ``channel_read_scope``
+#:   and keeps only its id, its title and the named fields.
+#: * ``task_row``: ``ChannelPin.task_row``. The task's project must pass.
+#: * ``own_group``: ``routes/whatsapp_channel/readback._own``. Each message
+#:   is of the one org and the one group of the run (FO-74).
+ROW_FILTERS: dict[str, str] = {
+    "crm_get_record": "crm_row",
+    "crm_list_records": "crm_row",
+    "crm_deal_contacts": "crm_row",
+    "list_tasks": "task_row",
+    "read_earlier_group_messages": "own_group",
+}
+
+#: The namespace of the thread of a channel run.
+_CHANNEL_THREAD_NS = uuid.UUID("6a0f3f1e-6c5b-5d55-9a4e-2f3c1d7b8e90")
+
+
+def is_channel_tool(tool: Any) -> bool:
+    """True when *tool* is on :data:`CHANNEL_RUN_TOOLS`."""
+    return tool_name(tool) in CHANNEL_RUN_TOOLS
+
+
+def _off_list(tool: Any) -> bool:
+    return not is_channel_tool(tool)
+
+
+def channel_tool_guard() -> list[Any]:
+    """The middleware pair of a channel run: withhold, then refuse.
+
+    Each tool that is not on :data:`CHANNEL_RUN_TOOLS` leaves each model
+    request. A call to one anyway gets the channel error, and the tool never
+    runs.
+    """
+    return [WithholdTools(_off_list), RefuseTools(_off_list, channel_refusal)]
+
+
+@dataclass
+class ChannelPin:
+    """The pin of one channel run. ``acb_skills.team_channel`` holds it.
+
+    ``returned`` maps the id of each row that passed to its kind. Those are
+    the typed references of the run (D-CHT-3).
+    """
+
+    scope: ChannelReadScope
+    returned: dict[str, str] = field(default_factory=dict)
+
+    def allows(self, tool: str) -> bool:
+        return tool in CHANNEL_RUN_TOOLS
+
+    def crm_row(self, kind: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        out = self.scope.crm_row(kind, row)
+        if out is not None:
+            self.returned[str(out["id"])] = kind
+        return out
+
+    def task_row(self, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        out = self.scope.task_row(row)
+        if out is not None:
+            self.returned[str(uuid.UUID(str(out["id"])))] = TASK_KIND
+        return out
+
+
+def channel_thread_id(organization_id: str, channel_id: str) -> str:
+    """The thread of the runs of one channel. It is made from the channel
+    only, so it can never be the 1:1 thread of a member with the bot."""
+    return str(uuid.uuid5(_CHANNEL_THREAD_NS, f"team-channel|{organization_id}|{channel_id}"))
+
+
+@dataclass
+class ChannelRun:
+    """One run for a team channel. It acts as *reader* (D-CHT-2).
+
+    ``history`` is empty: the run holds no line of the asker's 1:1 thread.
+    ``started_version`` is the ``participants_version`` at the start, for the
+    compare of the send check.
+    """
+
+    channel_id: str
+    organization_id: str
+    reader: str
+    thread_id: str
+    started_version: int
+    pin: ChannelPin
+    history: tuple[str, ...] = ()
+
+    @property
+    def scope(self) -> ChannelReadScope:
+        return self.pin.scope
+
+    @contextlib.contextmanager
+    def pinned(self) -> Iterator[ChannelPin]:
+        """Pin this run on the tools until the block ends."""
+        with pin_channel_run(self.pin) as pin:
+            yield pin
+
+
+async def open_channel_run(db: Any, channel_id: Any, reader: str) -> ChannelRun | None:
+    """Open a run of *channel_id* in the bound org, as *reader*. None when
+    the channel does not resolve, or while the flag does not hold the org."""
+    channel = await resolve_channel(db, channel_id)
+    if channel is None or not team_channels_allowed(channel.organization_id):
+        return None
+    scope = await channel_read_scope(db, channel.id, reader)
+    return ChannelRun(
+        channel_id=channel.id,
+        organization_id=channel.organization_id,
+        reader=scope.reader,
+        thread_id=channel_thread_id(channel.organization_id, channel.id),
+        started_version=scope.participants_version,
+        pin=ChannelPin(scope=scope),
+    )

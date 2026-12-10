@@ -1,6 +1,6 @@
 # WhatsApp assistant channel — a member chats with Metorite from their own WhatsApp
 
-**CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. CH-TEAM-1b waits on a spec edit. The other CH-TEAM slices are not built.
+**CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. **FO-43b is built (2026-12-07, task 5512)**, and **CH-TEAM-1b is built (2026-12-07, task 5124)**, both dark behind `TEAM_CHANNELS_ORGS`. The other CH-TEAM slices are not built.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -793,6 +793,8 @@ uv run pytest tests/unit/test_whatsapp_webhook*.py -q                 # the WS-2
 uv run pytest tests/unit/test_team_channel_*.py -q                    # CH-TEAM and FO-43 (§19.3)
 uv run pytest tests/unit/test_team_channel_*.py tests/unit/test_integration_access_rules.py tests/unit/test_integration_access_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_org_purge_tenant.py tests/unit/test_flag_registry.py -q   # FO-43b, after dev_db.sh
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/admin/team_channel_policy.py apps/services/gateway/gateway/routes/admin/_common.py tests/unit/test_team_channel_*.py
+uv run pytest tests/unit/test_team_channel_read_scope_r8.py tests/unit/test_crm_access.py tests/unit/test_crm_access_r8.py -q   # CH-TEAM-1b, after dev_db.sh
+uv run ruff check packages/acb_skills/acb_skills/team_channel.py packages/acb_skills/acb_skills/crm_tools.py apps/skills/skill-projects/skill_projects/reads.py apps/services/gateway/gateway/routes/crm/access.py
 node .claude/hooks/ste-lint.mjs project-docs/specs/whatsapp_assistant_channel.md
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run   # the My Profile section
 ```
@@ -2206,7 +2208,9 @@ with no text does not park.
 
 > `front_office_apps.md` §2.7 holds the rules and their tests. FO-43 rewrites this section, and it brings §19.2 fact 6 up to date.
 
-**Status: CH-TEAM-1a BUILT (2026-12-04, task 2442). The rest is SPEC.** Migration 647 holds `team_channels` and `team_channel_participants`. `gateway/team_channels/` resolves a channel and computes its audience. The fence is `tests/unit/test_team_channel_audience.py`. CH-TEAM-1b waits on a spec edit.
+**Status: CH-TEAM-1a BUILT (2026-12-04, task 2442). FO-43b BUILT (2026-12-07, task 5512). CH-TEAM-1b BUILT (2026-12-07, task 5124), dark behind `TEAM_CHANNELS_ORGS`. The rest is SPEC.**
+
+Migration 647 holds `team_channels` and `team_channel_participants`. `gateway/team_channels/` resolves a channel and computes its audience. The fences are `tests/unit/test_team_channel_audience.py`, `tests/unit/test_team_channel_policy_r8.py` and `tests/unit/test_team_channel_read_scope_r8.py`.
 
 The owner chose this theme on 2026-11-08 on task 2348: "Plan 4 and 2 first, then 6 and 8". It is theme 2 of the coverage check of the user stories under task 2258. Metorite: epic task 2431 in the WhatsApp project. Verified against code on 2026-11-09 at `main` `0c5118d4c`.
 
@@ -2304,19 +2308,19 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 
 | Id | Task | What | Tier | Gate | Depends on | Fence |
 |---|---|---|---|---|---|---|
-| **CH-TEAM-1** | 2442 | The team channel and the audience check | HIGH | AGENT-SAFE. No overlap with `wa_chats`, the member links or the O6 point `channels` (see the row) | Nothing | `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a built, 2026-12-04. CH-TEAM-1b planned) |
+| **CH-TEAM-1** | 2442 | The team channel and the audience check | HIGH | AGENT-SAFE. No overlap with `wa_chats`, the member links or the O6 point `channels` (see the row) | Nothing | `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a built, 2026-12-04. CH-TEAM-1b built, 2026-12-07) |
 | **CH-TEAM-2** | 2443 | Post to a team channel: the step `channel.post` | HIGH | AGENT-SAFE build. **OWNER-GATE** for the first live send of each adapter to real people (CLAUDE.md §3a rule 3) | CH-TEAM-1. The email adapter needs a sending mailbox (task 733 for a shared one) | `tests/unit/test_workflow_channel_post.py` (planned) |
 | **CH-TEAM-3** | 2444 | The daily standup and other group digests | STANDARD | AGENT-SAFE. Unblocked by the answer to Q-CHT-5 (2026-11-08) | CH-TEAM-2, the team pulse T1 (built), Q-CHT-5 | `tests/unit/test_team_digest.py` (planned) |
 | **CH-TEAM-4** | 2445 | Mira in a WhatsApp group | HIGH | Unblocked by the answers to Q-CHT-2 (both halves) and Q-CHT-1 (half B), 2026-11-08. AGENT-SAFE to build. **OWNER-GATE** for the OBA, the live number (WAC-0) and a live group | CH-TEAM-1, WAC-8. Half B: CH-TEAM-2 | `tests/unit/test_wac_group_tag.py` (planned) |
 | **CH-TEAM-5** | 2446 | Metorite's own number and Mira's email address | HIGH | Unblocked by the answer to Q-CHT-4 (2026-11-08). AGENT-SAFE build. **Do not dispatch before PR 1999 merges.** **OWNER-GATE** for the OBA and a live address | CH-TEAM-1, task 733 (SM-3 to SM-9), `ai_studio.md` O17 (task 2421), Q-CHT-4 | `tests/unit/test_mira_inbound_address.py` (planned) |
 | **CH-TEAM-6** | 2447 | Slack, later | HIGH | Unblocked by the answer to Q-CHT-6 (2026-11-08). AGENT-SAFE build. **OWNER-GATE** for the Slack app and its secrets | CH-TEAM-1, CH-TEAM-2, Q-CHT-6 | `tests/unit/test_slack_connector.py` (planned) |
-| **CH-TEAM-1b** | 5124 | The read rule `channel_read_scope`, the named tool list and the send check. | HIGH. | AGENT-SAFE. Do not dispatch before FO-43b merges (D-CHT-1). | CH-TEAM-1a (branch `ch-team-1`, task 2442), FO-43b. | `tests/unit/test_team_channel_audience.py` and `tests/unit/test_team_channel_read_scope_r8.py` (planned). |
+| **CH-TEAM-1b** | 5124 | The read rule `channel_read_scope`, the named tool list and the send check. | HIGH. | AGENT-SAFE. Do not dispatch before FO-43b merges (D-CHT-1). | CH-TEAM-1a (branch `ch-team-1`, task 2442), FO-43b. | `tests/unit/test_team_channel_audience.py` and `tests/unit/test_team_channel_read_scope_r8.py` (built 2026-12-07, dark). |
 | **FO-43b** | 5512 | The policy store `team_channel_policies`, its admin API, the helper `bound_group_read` and the channel case of `assert_group_rule_gate`. Rules 1 and 2 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No UI. | CH-TEAM-1a (branch `ch-team-1`, task 2442). | `tests/unit/test_team_channel_policy_r8.py` (built 2026-12-07, dark). |
 | **FO-43c** | 5513 | The run-time guards: rules 3a, 3b, 4 and 7 of `front_office_apps.md` §2.7. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. Rule 4: C9 (FO-8, task 1417). | Four files (planned), named in the FO-43c block. |
 
 #### CH-TEAM-1. The team channel and the audience check (task 2442)
 
-**Status: CH-TEAM-1a BUILT (2026-12-04). CH-TEAM-1b waits on a spec edit.**
+**Status: CH-TEAM-1a BUILT (2026-12-04). CH-TEAM-1b BUILT (2026-12-07, task 5124), dark.**
 
 - Migration 647 adds `team_channels` and `team_channel_participants`. Each table has FORCE RLS. One provider id binds one org only.
 - `gateway/team_channels/` resolves a channel in the bound org. It adds and removes participants, and each change raises `participants_version`.
@@ -2403,11 +2407,25 @@ A channel with no policy row reads nothing. No interim rule exists (D-CHT-1).
 
 The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The write guard, the restricted field and the tag rule (rules 3a, 4 and 7) move to FO-43c.
 
-**Fence.** `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a, on branch `ch-team-1`) and `tests/unit/test_team_channel_read_scope_r8.py` (planned, CH-TEAM-1b). The R8 file holds two members, an outsider, a second group and a second org. The structural tests of items 6, 8 and 13 are in the CH-TEAM-1b file.
+**Fence.** `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a) and `tests/unit/test_team_channel_read_scope_r8.py` (CH-TEAM-1b, built 2026-12-07). The R8 file holds two members, an outsider, a second group and a second org. The structural tests of items 6, 8 and 13 are in the CH-TEAM-1b file.
 
 #### CH-TEAM-1b. The read rule, the tool list and the send check (task 5124)
 
 **Gate.** AGENT-SAFE. **HIGH tier**: privacy and identity. **Do not dispatch before FO-43b merges** (D-CHT-1). No migration.
+
+**Status: BUILT (2026-12-07, task 5124), dark behind `TEAM_CHANNELS_ORGS`.** No route and no real adapter call it yet. The parts:
+
+- `read_scope.py` holds `channel_read_scope` and `reads_record`. The reader's own read comes from `resolve_visibility_for` and a new helper, `crm_access_for` in `routes/crm/access.py`.
+- `run_tools.py` holds `CHANNEL_RUN_TOOLS`, `ROW_FILTERS`, the guard pair and `open_channel_run`. A run opens only while the flag holds the org.
+- `send_check.py` holds the send check. `adapters.py` holds the registry with no adapter.
+- The tools live outside the gateway. So `acb_skills/team_channel.py` holds the pin that the gateway sets on a run, and it decides nothing. `crm_tools.py` and the Projects `list_tasks` ask the pin about each row.
+
+**Choices of the build (the owner may change each one):**
+
+- A CRM row keeps only its id, its title and the fields that the policy names. A task passes when its own project is a named project. A task in a child project does not pass.
+- The send check removes each LINE that holds a failed reference. A uuid that the check cannot type is a failed reference, so the id or the link of a mail thread never passes.
+- `crm_deal_contacts` needs the deal to pass first. It prints no role on the deal, because the role is no field of a contact.
+- Done-when 10 is proven at the seam: a run opens with no history, and its thread comes from the channel only. No run engine exists yet, so CH-TEAM-4 proves it again on a live tag run.
 
 **Build.** In `apps/services/gateway/gateway/team_channels/`, beside the CH-TEAM-1a modules:
 
@@ -2420,7 +2438,7 @@ The policy store and its save check (rules 1 and 2 of §2.7) move to FO-43b. The
 
 **Done when.** Items 1, 2 (the empty read), 3, 4, 6 to 8, 9 (the send check) and 10 to 14 of the CH-TEAM-1 list.
 
-**Fence.** `tests/unit/test_team_channel_read_scope_r8.py` (planned), R8. `tests/unit/test_team_channel_audience.py` stays green.
+**Fence.** `tests/unit/test_team_channel_read_scope_r8.py` (built 2026-12-07), R8. Its docstring maps each done-when to a test. `tests/unit/test_team_channel_audience.py` stays green.
 
 **Verification.** §8, with `uv run pytest tests/unit/test_team_channel_*.py -q` and the `ruff` line.
 
