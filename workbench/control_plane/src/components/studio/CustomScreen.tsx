@@ -347,7 +347,13 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     (e: CcConsoleEvent) => {
       if (e.level === "render") {
         const painted = e.message.startsWith("painted");
-        renderedRef.current?.(painted, e.message.replace(/^(painted|blank):?\s*/, ""));
+        const note = e.message.replace(/^(painted|blank):?\s*/, "");
+        // Task 6001: a late "drawn" is for the bar of the editor only. The check keeps its first, strict report.
+        if (painted && note === "drawn") {
+          tellRef.current?.({ kind: "painted", painted: true });
+          return;
+        }
+        renderedRef.current?.(painted, note);
         tellRef.current?.({ kind: "painted", painted });
         return;
       }

@@ -34,7 +34,8 @@ import * as blocks from "@cc/ui/blocks";
 import { ToastProvider } from "@/components/ui/Toast";
 import { rootPainted } from "@/lib/studio/rootPainted";
 import { runLayoutLint } from "@/lib/studio/layoutLint";
-import { runViewWalk, viewBlank } from "@/lib/studio/viewWalk";
+import { runViewWalk } from "@/lib/studio/viewWalk";
+import { somethingDrawn } from "@/lib/studio/drawnFact";
 import { codeFirstFrame } from "@/lib/studio/frameFact";
 import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
 import { BYTES_REASON, holdsBytes } from "@/lib/studio/outsideKit/writeBody";
@@ -96,22 +97,28 @@ function RenderBeacon(): null {
   React.useEffect(() => {
     let done = false;
     let repeat: ReturnType<typeof setInterval> | undefined;
-    // Task 6001: one rule for "drawn", the one of the view walk. A canvas, an image, an svg, a video, an input or a
-    // coloured box counts. A screen that draws late (a library that loads, a skeleton that turns into text) says so
-    // when it does, so the page can leave its "empty" line. The first report still comes once, as before.
+    // Task 6001: the report for the CHECK is as before: `rootPainted`, once. For the bar of the editor, a frame that was
+    // empty says "drawn" when something is drawn later (a canvas, an image, an svg, an input, a coloured box, or text).
+    // The note "drawn" never reaches the check (`CustomScreen`), so the rule of the check stays strict.
     const isPainted = () => {
       const root = document.getElementById("root");
-      return !!root && (rootPainted(root) || !viewBlank(root));
+      return !!root && rootPainted(root);
     };
     const later = () => {
       let tries = 0;
+      const look = () => {
+        const root = document.getElementById("root");
+        if (!threw && root && (rootPainted(root) || somethingDrawn(root))) {
+          clearInterval(repeat);
+          reportRender(true, "drawn");
+          return true;
+        }
+        return false;
+      };
+      if (look()) return;
       repeat = setInterval(() => {
         tries += 1;
-        if (!threw && isPainted()) {
-          clearInterval(repeat);
-          reportRender(true);
-          setTimeout(() => runLayoutLint(), LAYOUT_LINT_DELAY_MS);
-        } else if (tries >= 120) clearInterval(repeat);
+        if (!look() && tries >= 120) clearInterval(repeat);
       }, 500);
     };
     const report = () => {

@@ -24,6 +24,7 @@ import {
   blankLate, hasTests, ideScreens, runState, stagePages, withFact,
 } from "./ideShell";
 import { viewBlank } from "./viewWalk";
+import { somethingDrawn } from "./drawnFact";
 import { OUTSIDE_REFUSAL, TEST_LINE, isTestDoor, makeRefusingDoor, makeTestDoor } from "./sampleRows";
 import { testDoorKey } from "./useTestDoor";
 
@@ -320,10 +321,10 @@ function rootOf(...kids: Fake[]) {
   return wrap(fake("DIV", { kids }));
 }
 
-describe("what counts as drawn (one rule: viewBlank)", () => {
+describe("what counts as drawn for the bar (drawnFact), while the check keeps viewBlank", () => {
   const blank = (root: unknown) => {
     vi.stubGlobal("getComputedStyle", (el: { __bg?: string }) => ({ backgroundColor: el.__bg ?? "rgba(0, 0, 0, 0)" }));
-    return viewBlank(root as never);
+    return !somethingDrawn(root as never);
   };
   afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -356,7 +357,12 @@ describe("what counts as drawn (one rule: viewBlank)", () => {
 
   it("the frame runtime asks the same rule, and reports again when a late paint comes", () => {
     const rt = read("./screenRuntime.ts");
-    expect(rt).toContain("rootPainted(root) || !viewBlank(root)");
-    expect(rt).toContain("reportRender(true);");
+    expect(rt).toContain("somethingDrawn(root)");
+    expect(rt).toContain('reportRender(true, "drawn");');
+    // The first report, which the check reads, is the strict one of main.
+    expect(rt).toContain("return !!root && rootPainted(root);");
+    expect(rt).not.toMatch(/viewBlank/);
+    expect(read("./viewWalk.ts")).not.toContain("coloured box");
+    expect(read("../../components/studio/CustomScreen.tsx")).toContain('note === "drawn"');
   });
 });
