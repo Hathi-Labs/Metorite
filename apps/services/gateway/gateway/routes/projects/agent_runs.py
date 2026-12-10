@@ -135,6 +135,7 @@ from acb_common.db import current_tenant
 from acb_common.image_probe import RASTER_MIMES
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, HTTPException, Query, Response
+from gateway import agent_places
 from gateway.routes.projects import agent_results, limit_pause
 from gateway.routes.projects.attachments import served_url
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
@@ -5789,6 +5790,18 @@ def _state_clauses(clauses: list[str], params: dict[str, Any], status: str | Non
         params["open_runs"] = list(AGENT_RUN_OPEN_STATUSES)
 
 
+def _name_sessions(rows: list[dict[str, Any]], sessions: bool) -> None:
+    """FORGE-W4. Give each row of a ``sessions=true`` read its ``name``
+    (:func:`agent_places.session_name`, spec §11.4): its label, else the number
+    and the title of its task. Both are in the row already, so the name shows
+    nothing new. The read of the edge never sends ``sessions``, so this text
+    never reaches an outside agent with no frame."""
+    for row in rows if sessions else ():
+        task = row.get("task") or {}
+        row["name"] = agent_places.session_name(
+            row.get("agent_label"), task.get("number"), task.get("title"))
+
+
 @router.get("/agent-runs", dependencies=_ENABLED)
 async def list_my_agent_runs(
     status: str | None = None,
@@ -5810,8 +5823,8 @@ async def list_my_agent_runs(
     the oldest run first (the "Waiting for you" list). ``with_task=true`` adds
     ``task: {number, title, project_name}`` to each row, from one more query.
     ``sessions=true`` (FORGE-W4) keeps the open runs, and the runs that ended
-    in the last :data:`SESSIONS_ENDED_H` hours. The chat tool ``agent_sessions``
-    sends it.
+    in the last :data:`SESSIONS_ENDED_H` hours, and it gives each row its
+    ``name`` (:func:`_name_sessions`). The chat tool ``agent_sessions`` sends it.
 
     SW-122. ``waiting_on`` names a person. Then the rows are the runs that For
     me of that person lists (:func:`waits_on_sql`), from each member, and not
@@ -5899,6 +5912,7 @@ async def list_my_agent_runs(
             }
             for item in out:
                 item["task"] = facts.get(item["task_id"])
+        _name_sessions(out, sessions)
     return {"rows": out, "next_cursor": str(offset + limit) if more else None}
 
 

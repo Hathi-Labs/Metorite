@@ -115,7 +115,6 @@ SENT_FIRST = (
     "Started from the Metorite chat. The assistant wrote this text, and the member approved it."
 )
 SESSIONS_OFF = "Agents are switched off in this organization, so there is no agent session."
-STARTS_UNKNOWN = "It is not known when it starts"
 #: The answer of a start whose connection broke.
 START_UNKNOWN = (
     "The connection broke, so it is not known if the agent started. Look at the agent "
@@ -138,8 +137,9 @@ _DESCRIPTION_RANK = 4
 _CLOSING = frozenset({"done", "cancelled"})
 #: How many of the newest sessions say which machine the member used last.
 _RUNS_READ = 50
-#: The right that a connection needs (``agent_oauth.PROJECTS_WRITE``).
-_WRITE_SCOPE = "projects:write"
+#: The values of ``place.starts`` that the tool reads (``gateway.agent_places``). The
+#: third one, ``when_open``, starts an agent when the member opens the editor.
+_NOW, _OFFLINE = "now", "offline"
 
 #: The state of a session (``filters.AGENT_RUN_STATE_SQL``) in plain words.
 STATE_WORDS = {
@@ -238,47 +238,29 @@ def _sent(instruction: str) -> str:
 
 
 class _Place(NamedTuple):
-    """One sign-in of the member where an agent can start."""
+    """One sign-in of the member where an agent can start. The server makes each
+    word of it (``gateway.agent_places.make_places``, FORGE-W3)."""
 
     id: str
     name: str
     detail: str
-    #: ``now``, ``when_open``, ``offline``, or ``""`` when the row says nothing.
+    #: ``now``, ``when_open`` or ``offline``.
     starts: str
     starts_text: str
     order: int
     row: dict[str, Any]
 
 
-def _day(stamp: Any) -> str:
-    try:
-        when = datetime.fromisoformat(str(stamp))
-    except ValueError:
-        return ""
-    return f"{when.day} {when:%b %Y}"
-
-
-def _place_of(row: dict[str, Any], index: int) -> _Place | None:
-    """The place of one connection, or None when no agent can start there.
-
-    The server names it (``place``, FORGE-W3). A server from before FORGE-W3
-    sends no ``place``, so the name is the client and the sign-in day, and the
-    start is not known."""
-    if _WRITE_SCOPE not in (row.get("scopes") or ()):
-        return None
-    cid = str(row.get("id") or "")
+def _place_of(row: dict[str, Any]) -> _Place | None:
+    """The place of one connection, or None when the server does not offer it
+    (``offer``): a sign-in that may not write, one with no use, or an older twin.
+    The route gives each row a place, so a row with none starts nothing."""
     place = row.get("place")
-    if not isinstance(place, dict):
-        name = f"{row.get('client_name') or 'An agent'}, signed in {_day(row.get('created_at'))}"
-        return _Place(cid, name, "", "", STARTS_UNKNOWN, index, row)
-    if place.get("offer") is False:
+    if not isinstance(place, dict) or place.get("offer") is not True:
         return None
-    order = place.get("order")
-    return _Place(
-        cid, str(place.get("name") or row.get("client_name") or "An agent"),
-        str(place.get("detail") or ""), str(place.get("starts") or ""),
-        str(place.get("starts_text") or STARTS_UNKNOWN),
-        order if isinstance(order, int) else index, row)
+    return _Place(str(row.get("id") or ""), str(place.get("name") or ""),
+                  str(place.get("detail") or ""), str(place.get("starts") or ""),
+                  str(place.get("starts_text") or ""), int(place.get("order") or 0), row)
 
 
 async def _places() -> tuple[list[_Place], str]:
@@ -288,7 +270,7 @@ async def _places() -> tuple[list[_Place], str]:
     rows, why = await my_agent_connections()
     if why:
         return [], why
-    found = [p for i, row in enumerate(rows) if (p := _place_of(row, i)) is not None]
+    found = [p for row in rows if (p := _place_of(row)) is not None]
     return sorted(found, key=lambda p: p.order), "" if found else NO_PLACE
 
 
@@ -329,21 +311,27 @@ async def _pick_place(wanted: str, places: list[_Place]) -> _Place | str:
     if wanted:
         hits = _matching(places, wanted)
         if len(hits) == 1:
-            return hits[0]
+            return hits[0] if hits[0].starts != _OFFLINE else _off(hits[0], places)
         if not hits:
             return (f"No connected machine is called {data(wanted)}. Ask the member which "
                     f"one, and do not guess:\n{_place_list(places)}")
         return f"Which machine? More than one fits {data(wanted)}:\n{_place_list(hits)}"
-    ready = [p for p in places if p.starts == "now"]
+    ready = [p for p in places if p.starts == _NOW]
     if ready:
         last = await _last_place() if len(ready) > 1 else ""
         return next((p for p in ready if p.id == last), ready[0])
-    if any(p.starts for p in places):
-        return (f"No machine of the member starts an agent right now:\n{_place_list(places)}\n"
-                f"Tell the member, and ask if one of these is right. {HOW_TO_CONNECT}")
-    if len(places) == 1:
-        return places[0]
-    return f"Which machine?\n{_place_list(places)}"
+    return (f"No machine of the member starts an agent right now:\n{_place_list(places)}\n"
+            f"Tell the member, and ask if one of these is right. {HOW_TO_CONNECT}")
+
+
+def _off(place: _Place, places: list[_Place]) -> str:
+    """The answer for a machine that the member named and that is off. A start
+    there waits for a machine that may never come back, so nothing starts."""
+    on = [p for p in places if p.starts != _OFFLINE]
+    said = f"{data(place.name)} is off, so nothing was started: {data(place.starts_text)}."
+    if not on:
+        return f"{said} Ask the member to turn it on. {HOW_TO_CONNECT}"
+    return f"{said} Ask the member if another machine is right:\n{_place_list(on)}"
 
 
 # ── The task ────────────────────────────────────────────────────────────────
@@ -735,9 +723,18 @@ def _state(run: dict[str, Any]) -> str:
 
 
 def _label(run: dict[str, Any]) -> str:
-    """The name of a session: its label, else its task, as data."""
-    task = run.get("task") if isinstance(run.get("task"), dict) else {}
-    return data(run.get("agent_label") or task.get("title") or "An agent session")
+    """The name of a session, as data. The server makes it on the read of the
+    sessions (``gateway.agent_places.session_name``, FORGE-W3)."""
+    return data(run.get("name") or "An agent session")
+
+
+async def _session(rid: str, task_id: str) -> dict[str, Any]:
+    """The row of one open session of the member, or an empty one. The read of
+    one run goes to agents outside Metorite too, so it has no name."""
+    page = (await get("/projects/agent-runs", {
+        "sessions": "true", "with_task": "true", "task_id": task_id,
+        "limit": SESSIONS_PAGE})) or {}
+    return next((r for r in page.get("rows") or [] if str(r.get("id")) == rid), {})
 
 
 def _minutes(run: dict[str, Any]) -> str:
@@ -827,8 +824,8 @@ async def stop_agent(run_id: str) -> str:
     run = ((await get(f"/projects/agent-runs/{rid}")) or {}).get("run") or {}
     if stop := _cannot_stop(run):
         return stop
-    _tid, task = await _task(str(run.get("task_id") or ""))
-    label = _label({**run, "task": task})
+    tid, task = await _task(str(run.get("task_id") or ""))
+    label = _label(await _session(rid, tid))
     if not await _confirm(
         title="Stop this agent?",
         detail=f"{label} · #{task.get('task_number')} {_brief(task.get('title'))}",

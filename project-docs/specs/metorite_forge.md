@@ -640,7 +640,8 @@ As built:
 - **The press is for what the card showed.** After the press, the tool reads the flag, the task or the project, and the machine again. A change gives no start.
 - **Open tasks only.** An archived or a closed task is refused. A hit that is only in a description gives a question.
 - **One agent for each task.** A task with an open session is refused before the card. Else the route puts the text on that session, which can be on another machine.
-- **The sessions** come from `GET /projects/agent-runs?sessions=true`: the open runs, and those of the last 24 hours.
+- **The machine comes from `place` (§11.4).** The tool shows the rows that the server offers, in its order. A machine that is off is never started, also when the member names it. The tool says so and asks.
+- **The sessions** come from `GET /projects/agent-runs?sessions=true`: the open runs, and those of the last 24 hours. This read alone gives each row its `name` (`agent_places.session_name`, §11.4).
 
 Fences: `tests/unit/test_start_agent_tool.py`, `tests/unit/test_agents_pack_off.py` (the flag off), `tests/unit/test_start_agent_tool_r8.py` (R8) and `startAgentCard.test.ts` (the card).
 

@@ -22,7 +22,9 @@ What a fake cannot prove, and this file does:
 * a new task and its agent are one act, and a declined card writes no row;
 * the search of the real route: a closed task never takes a start, and a hit in
   a description gives a question;
-* a task that moved while the card was open gets no start.
+* a task that moved while the card was open gets no start;
+* the ``place`` of the real connections route (FORGE-W3) picks the machine, and
+  the sessions have the name that the server makes.
 
 Run (a private pgvector database, one R8 suite at a time)::
 
@@ -43,6 +45,11 @@ Run (a private pgvector database, one R8 suite at a time)::
   ``test_r8_a_hit_in_a_description_only_gives_a_question``.
 * D6. ``agent_starts.py`` ``start_agent``: drop the read after the press.
   ``test_r8_a_task_that_changed_while_the_card_was_open_gets_no_start``.
+* D7. ``agent_starts.py`` ``_place_of``: take a row with ``offer`` false, or
+  ``_pick_place``: take a machine that is off.
+  ``test_r8_the_place_of_the_real_route_picks_the_machine``.
+* D8. ``agent_runs.py`` ``_name_sessions``: name the rows of each read.
+  ``test_r8_the_sessions_are_the_open_ones_and_those_of_one_day``.
 """
 
 from __future__ import annotations
@@ -60,6 +67,7 @@ from tests.unit.r8_roles import alter_role
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
+from acb_auth import agent_oauth
 from acb_common import get_settings
 from skill_projects.agent_starts import SENT_FIRST
 from sqlalchemy import create_engine, text
@@ -314,9 +322,70 @@ async def test_r8_the_places_are_the_members_own_connections(on, monkeypatch) ->
     assert on.c["write"] in said and other not in said and "Other" not in said, said
 
 
+@pytest.fixture
+def boxes(on):
+    """Three machines of the member: one that is on, one that is off, and one that
+    never called. They go at the end, so each other test sees one editor only."""
+    ids: dict[str, str] = {}
+    with on.admin.begin() as c:
+        for name, seen in (("w4-on", "now()"), ("w4-off", "now() - interval '2 days'"),
+                           ("w4-never", "NULL")):
+            ids[name] = str(c.execute(text(
+                "INSERT INTO agent_connection (organization_id, member_email, client_id,"
+                " client_name, client_origin, scopes, include_personal, expires_at,"
+                " credential, last_used_at) VALUES (CAST(:o AS uuid), :m, :client, :name,"
+                " :origin, CAST(:s AS text[]), true, now() + interval '1 day', 'box',"
+                f" {seen}) RETURNING id"),
+                {"o": on.org, "m": MEMBER, "client": agent_oauth.BOX_CLIENT_ID, "name": name,
+                 "origin": w.ORIGIN, "s": list(w.WRITE_SCOPES)}).scalar())
+    yield ids
+    with on.admin.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE connection_id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": list(ids.values())})
+        c.execute(text("DELETE FROM agent_connection WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": list(ids.values())})
+
+
+async def test_r8_the_place_of_the_real_route_picks_the_machine(on, boxes, monkeypatch) -> None:
+    """D7. ``GET /agent-access/connections`` on a real database says which machine
+    starts an agent now. The member names none, and the one that is on gets it. A
+    machine that is off and one that the route does not offer get nothing."""
+    from acb_skills.integrations_admin_tools import my_agent_connections
+    from skill_projects import agent_places, start_agent
+
+    asked = approve(monkeypatch)
+    # The route itself. Each row has a place, and the server decides the offer.
+    rows, why = await _chat(on, monkeypatch, my_agent_connections)
+    assert why == ""
+    place = {r["id"]: r["place"] for r in rows}
+    assert place[boxes["w4-on"]]["starts"] == "now" and place[boxes["w4-on"]]["offer"] is True
+    assert place[boxes["w4-off"]]["starts"] == "offline" and place[boxes["w4-off"]]["offer"] is True
+    assert place[boxes["w4-never"]]["offer"] is False
+    assert place[on.c["write"]]["offer"] is False, "an editor with no machine beside a box"
+
+    said = await _chat(on, monkeypatch, agent_places)
+    assert said.index(boxes["w4-on"]) < said.index(boxes["w4-off"]), "the order of the server"
+    assert boxes["w4-never"] not in said and on.c["write"] not in said, said
+
+    task = on.seeder.task(on.team, on.doing, "W4 place")
+    for wanted, word in (("w4-off", "is off"), (boxes["w4-off"], "is off"),
+                         ("w4-never", "No connected machine"),
+                         (on.c["write"], "No connected machine")):
+        got = await _chat(on, monkeypatch, lambda p=wanted: start_agent("Go", task=task, place=p))
+        assert word in got, got
+    assert asked == [] and _runs_of(on, task) == []
+
+    said = await _chat(on, monkeypatch, lambda: start_agent("Go", task=task))
+    assert said.startswith("Asked «w4-on» ") and "Starts right away" in said, said
+    assert "machine: «w4-on» («Starts right away»)" in asked[0]["context"].split("\n")
+    (run,) = _runs_of(on, task)
+    assert str(run.connection_id) == boxes["w4-on"]
+
+
 async def test_r8_the_sessions_are_the_open_ones_and_those_of_one_day(on, monkeypatch) -> None:
-    """D1 and D2."""
+    """D1, D2 and D8."""
     from skill_projects import agent_sessions
+    from skill_projects.client import get
 
     approve(monkeypatch)
     ids: dict[str, str] = {}
@@ -337,6 +406,20 @@ async def test_r8_the_sessions_are_the_open_ones_and_those_of_one_day(on, monkey
     assert f"run_id: {ids['open']}" in said and f"run_id: {ids['today']}" in said, said
     assert ids["old"] not in said and ids["theirs"] not in said
     assert "«W4 session open»" in said and "«Team»" in said
+    # The name that the server makes of the task, and then the label of the agent.
+    page = await _chat(on, monkeypatch, lambda: get(
+        "/projects/agent-runs", {"sessions": "true", "with_task": "true"}))
+    named = {r["id"]: (r["name"], r["task"]) for r in page["rows"]}
+    name, task = named[ids["open"]]
+    assert name == f"#{task['number']} W4 session open" and f"- «{name}» · " in said
+    with on.admin.begin() as c:
+        c.execute(text("UPDATE pm_agent_runs SET agent_label = 'backend-3'"
+                       " WHERE id = CAST(:r AS uuid)"), {"r": ids["open"]})
+    assert "- «backend-3» · " in await _chat(on, monkeypatch, agent_sessions)
+    # No other read gets the key, so it never reaches an agent outside Metorite.
+    plain = await _chat(on, monkeypatch, lambda: get(
+        "/projects/agent-runs", {"with_task": "true"}))
+    assert plain["rows"] and not [r for r in plain["rows"] if "name" in r]
     assert said.index(ids["today"]) < said.index(ids["open"]), "newest first"
 
 
