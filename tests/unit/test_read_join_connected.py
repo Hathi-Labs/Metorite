@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import types
 from collections.abc import Iterator
 from typing import Any
 
@@ -54,8 +55,9 @@ from tests.unit import test_perm_read_grant as PERM
 from tests.unit._maf_mcp_fakes import RegistrySpy, local_mcp_server, row, set_flag
 from tests.unit._native_maf_harness import ScriptedModel, parse_frames, text_turn, tool_turn
 
-store = LS.store
-_fresh_loggers = PERM._fresh_loggers
+#: The autouse fixtures of the two files that this one builds on.
+store, _fresh_pack_costs = LS.store, LS._fresh_pack_costs
+_fresh_loggers, _clean = PERM._fresh_loggers, PERM._clean
 
 ORG, MEMBER, EA = LS.ORG, LS.MEMBER, LS.EA
 SERVER = "probe-srv"
@@ -237,12 +239,14 @@ def _no_write_ran(turn: _Turn) -> None:
     assert turn.sent == [], "no mail left"
 
 
-def test_after_a_late_join_each_write_still_asks(store, monkeypatch) -> None:
+@pytest.mark.parametrize("seamless", ["", "*"], ids=["packs", "seamless"])
+def test_after_a_late_join_each_write_still_asks(seamless, store, monkeypatch) -> None:
     """(b) THE fence that blocks a merge. The run holds a connected system,
     the mail pack joins in the middle, and a mail tool runs. Then a write of
     the system, a mail send, a platform tool that reaches outside and a store
-    write each meet their guard."""
+    write each meet their guard, with ``SEAMLESS_TOOLS_ORGS`` off and on."""
     _flag(monkeypatch, ORG)
+    monkeypatch.setattr(get_settings(), "seamless_tools_orgs", seamless, raising=False)
     turn = _run(monkeypatch, [LOAD, READ_MAIL, *_WRITES], run_id="run-6023-b")
     assert turn.results[tp.LOAD_TOOL].startswith("Loaded the Email tools"), "non-vacuity"
     assert ECHO in LS._tool_names(turn.first), "non-vacuity: the system came first"
@@ -382,6 +386,23 @@ async def test_each_other_run_refuses_as_before(why, store, monkeypatch) -> None
         answer, _ = await LS._call(loader, "email", [*LS._dummies(20), _mcp_tool()])
     assert answer == tp.LOAD_BESIDE_MCP.format(label="Email", owner=EA)
     assert loader.record.holds() == ()
+
+
+@pytest.mark.parametrize("flag", [ORG, ""])
+async def test_a_load_before_the_first_request_follows_the_same_rule(
+        flag, store, monkeypatch) -> None:
+    """Layer (c): the pack that the turn kind asks for joins before the first
+    request. MAF keeps the server apart from the tool list there."""
+    _flag(monkeypatch, flag)
+    LS._stub_email(monkeypatch)
+    loader = LS._loader(LS._record())
+    loader.set_early(("email",))
+    agent = types.SimpleNamespace(
+        default_options={"tools": LS._dummies(20)}, mcp_tools=[_mcp_tool()])
+    with _member_run(loader):
+        out = await loader._build_early(agent, types.SimpleNamespace(tools=[]))
+    assert loader.record.holds() == (("email",) if flag else ())
+    assert len(out) == (1 if flag else 0)
 
 
 @pytest.mark.parametrize("flag", [ORG, ""])
