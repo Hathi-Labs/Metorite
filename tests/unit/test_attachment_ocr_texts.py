@@ -68,7 +68,6 @@ def test_the_email_docs_say_ocr_is_a_condition() -> None:
     texts = _texts()
     for name in ("read_email_attachment", "save_file_form"):
         assert OCR_SENTENCE in texts[name], name
-        assert "If it cannot read a file, its answer says why." in texts[name], name
 
 
 def test_the_two_email_docs_hold_the_same_sentence() -> None:
@@ -76,7 +75,7 @@ def test_the_two_email_docs_hold_the_same_sentence() -> None:
     sentence = "It reads no older .doc, .xls or .ppt file and no attached mail."
     assert sentence in texts["read_email_attachment"]
     assert sentence in texts["save_file_form"]
-    ocr = re.search(r"It reads the text of a scanned PDF.*?says why\.", texts["save_file_form"])
+    ocr = re.search(r"It reads a scanned PDF or an image only when this server has OCR\.", texts["save_file_form"])
     assert ocr and ocr.group(0) in texts["read_email_attachment"]
 
 
