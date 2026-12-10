@@ -446,7 +446,7 @@ class TestAGonePlace:
         form, pipes = await _split_deal(p)
         stage = form["routing"]["rules"][2]["stage_id"]
         if how == "pipeline":
-            _exec(p, "DELETE FROM crm_pipelines WHERE id = CAST(:p AS uuid)", p=pipes["Spare parts"])
+            _exec(p, "DELETE FROM crm_pipelines WHERE id = CAST(:pl AS uuid)", pl=pipes["Spare parts"])
         elif how == "stage":
             _exec(p, "DELETE FROM crm_pipeline_stages WHERE status_id = CAST(:s AS uuid)", s=stage)
         else:
@@ -467,27 +467,27 @@ class TestAGonePlace:
         rest, stage = _deal_pipe(p, a, "Rest")
         form, pipes = await _split_deal(p, deal_pipeline_id=rest, deal_stage_id=stage)
         for pipe in (pipes["Spare parts"], rest):
-            _exec(p, "DELETE FROM crm_pipelines WHERE id = CAST(:p AS uuid)", p=pipe)
+            _exec(p, "DELETE FROM crm_pipelines WHERE id = CAST(:pl AS uuid)", pl=pipe)
         await _send(p, form, _person("Asha", need="Spare parts"))
         assert _places(p, form) == [("needs_fix", p.deal[a]["sales"], "deal")]
         assert "pipeline of this form is gone" in _task_body(p, _record(p, form))
 
     async def test_a_lead_rule_falls_back_and_then_to_no_pipeline(self, ns) -> None:  # noqa: F811
         form, pipes = await _split_lead(ns)
-        _exec(ns, "DELETE FROM crm_pipelines WHERE id = CAST(:p AS uuid)", p=pipes["Spare parts"])
+        _exec(ns, "DELETE FROM crm_pipelines WHERE id = CAST(:pl AS uuid)", pl=pipes["Spare parts"])
         await _send(ns, form, _person("Asha", need="Spare parts"))
         assert _places(ns, form) == [("needs_fix", pipes["else"], "lead")]
         assert 'sends "Spare parts"' in _task_body(ns, _record(ns, form))
-        _exec(ns, "DELETE FROM crm_lead_pipeline_stages WHERE pipeline_id = CAST(:p AS uuid)",
-              p=pipes["else"])
+        _exec(ns, "DELETE FROM crm_lead_pipeline_stages WHERE pipeline_id = CAST(:pl AS uuid)",
+              pl=pipes["else"])
         await _send(ns, form, _person("Ben", need="Other"))
         assert _places(ns, form)[-1] == ("needs_fix", None, "lead")
         assert "this lead is in no pipeline" in _task_body(ns, _record(ns, form))
 
     async def test_a_lead_rule_with_an_empty_pipeline_falls_back(self, ns) -> None:  # noqa: F811
         form, pipes = await _split_lead(ns)
-        _exec(ns, "DELETE FROM crm_lead_pipeline_stages WHERE pipeline_id = CAST(:p AS uuid)",
-              p=pipes["A printer"])
+        _exec(ns, "DELETE FROM crm_lead_pipeline_stages WHERE pipeline_id = CAST(:pl AS uuid)",
+              pl=pipes["A printer"])
         await _send(ns, form, _person("Asha", need="A printer"))
         assert _places(ns, form) == [("needs_fix", pipes["else"], "lead")]
 
@@ -760,9 +760,9 @@ class TestTheRace:
         form = await _form(p, a)
         res = await _post_behind_a_move(
             p, form, _person("Asha"),
-            "target = 'deal', fields = CAST(:x AS jsonb), deal_pipeline_id = CAST(:p AS uuid), "
+            "target = 'deal', fields = CAST(:x AS jsonb), deal_pipeline_id = CAST(:pl AS uuid), "
             "deal_stage_id = CAST(:s AS uuid)", x=json.dumps(_deal_fields()),
-            p=p.deal[a]["events"], s=p.deal[a]["intro"])
+            pl=p.deal[a]["events"], s=p.deal[a]["intro"])
         assert res.status_code == 200, res.text
         assert _places(p, form) == [("created", p.deal[a]["events"], "deal")]
         assert _writes(p, a)[0] == 0, "no lead"
@@ -934,7 +934,7 @@ class TestTheTest:
             got = await land(**answers)
             assert (got["pipeline"], got["choice"], got["other"], got["gone"]) == (
                 "Sales", None, True, False), answers
-        _exec(p, "DELETE FROM crm_pipelines WHERE id = CAST(:p AS uuid)", p=pipes["Spare parts"])
+        _exec(p, "DELETE FROM crm_pipelines WHERE id = CAST(:pl AS uuid)", pl=pipes["Spare parts"])
         got = await land(need="Spare parts")
         assert (got["pipeline"], got["other"], got["gone"]) == ("Sales", True, True)
         assert _places(p, form) == [] and _writes(p, a) == (0, 0, 0, 0)
