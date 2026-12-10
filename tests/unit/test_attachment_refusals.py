@@ -118,7 +118,7 @@ class TestTooManyFonts:
         cmap = b"".join(b"100 beginbfchar\n" + b"".join(
             b"<%02X> <%04X>\n" % (k, 0x20 + k) for k in range(first, first + 100))
             + b"endbfchar\n" for first in (0, 100))
-        got = at.extract_text(_pdf((at.PDF_MAX_FONTS, "normal words"), cmap=cmap), ".pdf")
+        got = at.extract_text(_pdf((256, "normal words"), cmap=cmap), ".pdf")
         assert "[Page 1]" in got.text and at.PAGE_UNREADABLE not in got.text
 
     async def test_ocr_reads_the_pages_when_it_is_on(self, ocr) -> None:

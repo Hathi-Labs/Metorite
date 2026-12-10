@@ -25,12 +25,14 @@ import asyncio
 import base64
 import email.policy
 import imaplib
+import importlib.util
 import threading
 import uuid
 import zlib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -876,5 +878,84 @@ class TestOnARealDatabase:
             assert rows[0].received_at is not None
             assert asked == [("1", 6, "<A@test>", rows[0].received_at)]
             assert len(redis.store) == 6
+        finally:
+            _purge(promoted.admin_engine, [acc])
+
+
+@_DB_GATE
+class TestTheBackfill:
+    async def test_it_adds_each_inline_file_once_and_nothing_else(
+        self, monkeypatch, promoted, app_engine,  # noqa: F811
+    ) -> None:
+        """``scripts/backfill_imap_inline_files.py``, under the row level
+        security of the organization. The mail was stored before task 6040."""
+        path = Path(__file__).parents[2] / "scripts/backfill_imap_inline_files.py"
+        spec = importlib.util.spec_from_file_location("backfill_imap_inline_files", path)
+        assert spec is not None and spec.loader is not None
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+
+        _assert_non_priv(app_engine)
+        box = _Mailbox(monkeypatch, _inline_files(), _mail("B"))
+        monkeypatch.undo()  # the real session, SQL and seam
+        rows = await box.rows()
+        received = rows[0].received_at
+        monkeypatch.setattr(core, "_decrypt_credentials", lambda _blob: ({}, None))
+        monkeypatch.setattr(core, "_instantiate_provider", lambda *_a: box.provider())
+        with promoted.admin_engine.begin() as c:
+            acc = str(c.execute(text(
+                "INSERT INTO email_accounts (user_id, provider, email_address, "
+                "credentials_encrypted, organization_id) VALUES (:u, 'imap', :u, 'x', "
+                "CAST(:o AS uuid)) RETURNING id"),
+                {"u": f"bf-{uuid.uuid4().hex[:8]}@em-t11.test", "o": promoted.org_a},
+            ).scalar_one())
+            ids = [str(c.execute(text(
+                "INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
+                "folder, from_address, to_addresses, subject, body_text, received_at, "
+                "organization_id) VALUES (CAST(:a AS uuid), :p, :t, 'inbox', "
+                "'{}'::jsonb, '[]'::jsonb, 's', 'b', :r, CAST(:o AS uuid)) RETURNING id"),
+                {"a": acc, "p": p, "t": t, "r": received, "o": promoted.org_a},
+            ).scalar_one()) for p, t in (("1", "<A@test>"), ("2", "<another@test>"))]
+            for r in rows:
+                if r.provider_attachment_id.isdigit():
+                    c.execute(text(
+                        "INSERT INTO email_attachments (message_id, filename, mime_type, "
+                        "size_bytes, provider_attachment_id, provider_part_id, organization_id) "
+                        "VALUES (CAST(:m AS uuid), :n, :t, :s, :p, :p, CAST(:o AS uuid))"),
+                        {"m": ids[0], "n": r.filename, "t": r.mime_type, "s": r.size_bytes,
+                         "p": r.provider_attachment_id, "o": promoted.org_a})
+
+        def _stored() -> list[tuple[str, str]]:
+            with promoted.admin_engine.begin() as c:
+                return [(r.filename, r.provider_part_id) for r in c.execute(text(
+                    "SELECT filename, provider_part_id FROM email_attachments "
+                    "WHERE message_id = ANY(CAST(:m AS uuid[])) ORDER BY filename"), {"m": ids})]
+
+        async def _run(apply: bool, org: str = promoted.org_a) -> dict[str, Any]:
+            return await script.run(
+                org, acc, days=400, mails=10, apply=apply,
+                before=datetime(2030, 1, 1, tzinfo=UTC))
+
+        before = [("last.pdf", "2"), ("quote.pdf", "1")]
+        dsn = promoted.app_url.render_as_string(hide_password=False)
+        try:
+            async with tenant_engine_scope(dsn):
+                assert (await _run(True, promoted.org_b))["read"] == 0
+                dry = await _run(False)
+                assert (dry["read"], dry["files"], dry["other_mail"]) == (2, 3, 1)
+                assert _stored() == before
+                assert (await _run(True))["files"] == 3
+                after = _stored()
+                again = await _run(True)
+            assert [x for x in after if x in before] == before
+            assert {n for n, _p in after} == {
+                "inline.pdf", "last.pdf", "photo.png", "quote.pdf", "scan.xls"}
+            assert (again["read"], again["files"]) == (1, 0), "a mail is done once"
+            assert box.server.boxes["INBOX"][1][1] == set(), "the read set a flag"
+            with promoted.admin_engine.begin() as c:
+                flags = [r.has_attachments for r in c.execute(text(
+                    "SELECT has_attachments FROM email_messages WHERE id = ANY("
+                    "CAST(:m AS uuid[])) ORDER BY provider_message_id"), {"m": ids})]
+            assert flags[0] is True and flags[1] is not True
         finally:
             _purge(promoted.admin_engine, [acc])

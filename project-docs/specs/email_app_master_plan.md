@@ -5362,7 +5362,7 @@ summarise a PDF that came in a mail. Each chat must quote the file.
 
 1. **An inline picture.** Gmail and Outlook show it in the body, so it stays out of the list. IMAP shows none. So the IMAP import lists a picture with a name, of 50 KB or more. A smaller one is the logo of a signature.
 2. **The id on IMAP.** An inline file has the id `i` and its place in `walk()`. So no stored ordinal moves, and the change needs no migration. Fences: `test_email_imap_files.py::test_an_inline_file_moves_no_stored_ordinal` and `test_email_attachment_part_key_r8.py` (R8).
-3. **The mail that is stored already.** It keeps its rows. Its inline files come only with a new read of the mail.
+3. **The mail that is stored already.** It keeps its rows. Its inline files come only with a new read of the mail. `scripts/backfill_imap_inline_files.py` does that for one mailbox, with bounds and no model call. It is a dry run unless you pass `--apply`.
 
 **A file that the reader refuses (task 6040, 2026-12-11).** Fence: `tests/unit/test_attachment_refusals.py`.
 
