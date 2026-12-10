@@ -6645,6 +6645,8 @@ _OTHER_STATUS = "The app answered with status {status}. Read the records before 
 #: gives the sentence of the door.
 WRITE_REFUSALS: dict[str, str] = {
     "approval_required": _WRITES_OFF,
+    "not_published": ("This app is not published yet, so nothing was saved. Publish the app first, "
+                      "then try again."),
     "request_not_found": ("No request of yours has this request_id, so nothing was saved. To "
                           "ask the member again, call this tool with no request_id."),
     "request_declined": ("The member declined this change, so nothing was written. Tell the "
@@ -7132,6 +7134,9 @@ _APP_DOOR_SHUT = ("Reads of other apps from a package are not open for this orga
                   "Nothing was read.")
 _APP_READ_MAYBE = "The app could not be reached. Nothing was changed. Try again."
 _APP_READ_REFUSED = "The app refused this read (status {status}{code}). Nothing was read."
+#: STU-RUN-2. A 409 ``not_published`` of the door: the app has no published version, so nothing of it runs.
+_APP_PUBLISH_FIRST = ("This app is not published yet, so nothing was read. Publish the app first, then "
+                      "try again.")
 
 
 def _door_detail(reply: _Reply, key: str) -> str:
@@ -7160,6 +7165,8 @@ def _door_refusal(reply: _Reply) -> dict[str, Any]:
     if reply.status == 422 and code == "bad_args":
         field = _door_detail(reply, "field")
         return _refusal(_APP_BAD_ARG.format(field=field) if field else _APP_BAD_ARGS, status=422)
+    if code == "not_published":
+        return _refusal(_APP_PUBLISH_FIRST, status=reply.status)
     if reply.status == 503:
         return _refusal(_APP_DOWN, status=503)
     return _refusal(_APP_READ_REFUSED.format(status=reply.status, code=_door_code(reply)),
@@ -11544,10 +11551,10 @@ _FILES_SAVE_NOTE = ("Approve to save these file changes in the draft. Nothing go
                     "Reject to save nothing.")
 #: The card of a file save of a LIVE app in a chat that read outside mail, for an org on
 #: ``STUDIO_CODE_FIRST_ORGS`` (the owner's rule of 2026-12-07: after outside mail, writes keep their card).
-#: The app page of the OWNER draws the draft files on the real records, so a save is more than a draft.
-_LIVE_SAVE_NOTE = ("This chat read outside mail, and this app is live. Your own page of the app runs the saved "
-                   "code on your real records, before any publish. Approve to let this chat change the code of "
-                   "this app. It covers each later change in this chat. Reject to save nothing.")
+#: The save changes the draft only (STU-RUN-2, task 6019): the draft runs on test data, for its owner, until a publish.
+_LIVE_SAVE_NOTE = ("This chat read outside mail, and people use this app now. The change stays in the draft, on "
+                   "test data, until you publish the app. Approve to let this chat change the code of this app. "
+                   "It covers each later change in this chat. Reject to save nothing.")
 _LIVE_SAVE_DETAIL = "One approval for this app, in this chat."
 _FILES_WONT_FIT = ("The changes do not fit on one card, so nothing was saved. Send fewer "
                    "changes in each call.")
@@ -11699,9 +11706,8 @@ async def _code_plan(pid: str) -> _CodeApp | dict[str, Any]:
 async def _build_open(pid: str, manifest: dict[str, Any], live: Any) -> bool:
     """True when a file save of an org on ``STUDIO_CODE_FIRST_ORGS`` may go on: the app is live, or the
     member approved its plan, or its draft holds files already. So an update never asks for the plan card
-    again. A save publishes nothing, and no other member sees it. But the app page of the OWNER draws the
-    draft files, on the real records when the app is live. So a chat that read outside mail shows one card
-    for that app (:func:`_file_save_card`). The code right, the hash of the read and each check of the text stay
+    again. A save publishes nothing: the draft runs on test data, in the Studio of its owner (STU-RUN-2). A
+    chat that read outside mail still shows one card for a live app (:func:`_file_save_card`). The code right, the hash of the read and each check of the text stay
     (:func:`_save_files`)."""
     if live:
         return True
@@ -12145,8 +12151,8 @@ async def _file_save_card(
 
     For an org on the flag, a save shows no card (owner decision Q5, 2026-12-07), with one exception. In a
     chat that read outside mail (:func:`_must_ask`), the first save of an app that is LIVE shows ONE card
-    (the owner's rule of 2026-12-07: after outside mail, writes keep their card). The page of the owner
-    runs the saved code on real records. The approval covers that app in that chat, and it names no hash,
+    (the owner's rule of 2026-12-07: after outside mail, writes keep their card). The save changes the
+    draft only (STU-RUN-2). The approval covers that app in that chat, and it names no hash,
     so the next save shows no second card. A clear chat shows none. Raise :class:`_Refused`."""
     if not _code_first():
         # Task 5988: the diff runs in a thread, so a slow one never stops the loop.

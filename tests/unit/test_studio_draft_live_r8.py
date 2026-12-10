@@ -53,6 +53,9 @@ not a pass.
 * M12. ``packages._owner_screen``: drop the pause of the org. The same test.
 * M13. ``packages_store._LIVE_LIST_SQL``: drop ``a.owner_email = :m``.
   ``test_r8_another_member_and_another_org_get_nothing`` goes red.
+* M14. ``files._read``: take the file fields of the owner from the draft
+  manifest. ``test_r8_a_file_of_the_published_version_opens`` goes red.
+* M15. ``files._runs``: answer ``reached.owned``, as M5. The same test.
 """
 
 from __future__ import annotations
@@ -74,7 +77,7 @@ from fastapi import HTTPException
 from gateway.package_host.viewer import InstalledApp
 from gateway.routes.studio import csv_import, files, invoke, packages
 from gateway.routes.studio.actions import NOT_FOUND
-from gateway.studio import objects_store, search
+from gateway.studio import files_store, objects_store, search
 from gateway.studio import packages_store as store
 from sqlalchemy import text
 
@@ -422,6 +425,69 @@ def test_r8_a_draft_declaration_opens_no_other_door(
     assert bare["upload"] == ("not_declared", 403), bare
     assert bare["csv"] == "not_declared"
     assert bare["workflow_live"] is None
+
+
+def test_r8_a_file_of_the_published_version_opens(world, flags_on) -> None:  # noqa: F811
+    """The owner opens a file of a record of the published version, while the
+    draft has dropped the field and the read of the table. The draft changes
+    nothing, and its publish is refused, so the file stays open. With no
+    published version, no file opens for the owner."""
+    who = _people(world)
+    pdf = b"%PDF-1.4\n\x00\xff live \x80\n%%EOF"
+
+    async def go() -> dict[str, Any]:
+        mid = f"dl{uuid.uuid4().hex[:8]}"
+        live = _live_manifest(mid)
+        live["objects"][0]["fields"].append({"key": "paper", "type": "file"})
+        live["actions"] = [{"id": "open", "uses": "object:visit.get"},
+                           {"id": "add", "uses": "object:visit.create"}]
+        made = await _call(who.ana, packages.create_package, request=_Request(live))
+        assert not isinstance(made, HTTPException), made.detail
+        pid = str(made["package"]["id"])
+        put = await _put(who.ana, pid, LIVE_FILES)
+        assert not isinstance(put, HTTPException), put.detail
+        assert await _publish_now(who.ana, pid) == 1
+        async with tenant_session(world.a) as db:
+            obj = await objects_store.get_object_by_name(db, "visit", package_id=pid)
+            rec = await objects_store.create_record(
+                db, who.ana.email, obj.id, {"site": "Plant 4"}, package_id=pid,
+                viewer=Viewer(who.ana.email))
+            fid = await files_store.put_file(
+                db, who.ana.email, package_id=pid, object_id=obj.id, record_id=rec.id,
+                field_key="paper", name="Paper.pdf", mime="application/pdf", content=pdf,
+                app_version=1)
+            assert await objects_store.update_record(
+                db, who.ana.email, obj.id, rec.id, {"paper": {"id": fid}}, package_id=pid,
+                viewer=Viewer(who.ana.email)) is not None
+
+        async def read(user: Any) -> Any:
+            return await _call(user, files.get_record_file, package_id=pid, object_name="visit",
+                               record_id=rec.id, file_id=fid)
+
+        got: dict[str, Any] = {"before": await read(who.ana)}
+        # The draft drops the field, and the action that reads a record.
+        draft = _live_manifest(mid)
+        draft["actions"] = [{"id": "add", "uses": "object:visit.create"}]
+        await _save_draft(who.ana, pid, draft)
+        got["drafted"] = await read(who.ana)
+        got["bob"], got["outsider"] = await read(who.bob), await read(who.outsider)
+        got["publish"] = await _publish(who.ana, pid, files_based_on=_sha(LIVE_FILES))
+        got["refused"] = await read(who.ana)
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE apps SET live_version = NULL WHERE id = CAST(:p AS uuid)"),
+                      {"p": pid})
+        got["no_version"] = await read(who.ana)
+        return got
+
+    got = _run(world, go)
+    assert _is_http(got["publish"], 409, "objects_out_of_sync"), got["publish"]
+    for step in ("before", "drafted", "refused"):
+        assert not isinstance(got[step], HTTPException), (step, got[step])
+        assert bytes(got[step].body) == pdf, step
+    # Bob has no install, and Ana of the other org is not the owner.
+    for step in ("bob", "outsider", "no_version"):
+        assert isinstance(got[step], HTTPException), (step, got[step])
+        assert got[step].status_code == 404, step
 
 
 # ── What the owner reads in Live ───────────────────────────────────────────

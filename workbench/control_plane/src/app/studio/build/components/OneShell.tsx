@@ -61,7 +61,7 @@ import ProblemsPanel, { type ProblemsPanelProps } from "./ProblemsPanel";
 import { HistorySheet, ShareSheet } from "./ShellSheets";
 import type { LiveRead } from "./LiveApp";
 import Stage, { type StageDevice } from "./Stage";
-import { draftDiffers, draftHashes, getVersionHashes, shownView, type AppView } from "@/lib/studio/draftLive";
+import { draftDiffers, draftHashes, getVersionHashes, pickFor, shownView, type AppView, type ViewPick } from "@/lib/studio/draftLive";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 export interface OneShellProps {
@@ -164,12 +164,15 @@ export default function OneShell(p: OneShellProps) {
   const [device, setDevice] = useState<StageDevice>("desktop");
   const [selecting, setSelecting] = useState(false);
   // STU-RUN-2: Draft at first. A version never changes, so one read of its hashes is enough.
-  const [pickedView, setPickedView] = useState<AppView>("draft");
-  const appView = shownView(pickedView, draft.liveVersion);
+  const [heldPick, setHeldPick] = useState<ViewPick>({ pkg, view: "draft" });
+  // The page keeps this part when the address moves to another app, so the pick of the old app goes here.
+  const viewPick = pickFor(heldPick, pkg);
+  if (viewPick !== heldPick) setHeldPick(viewPick);
+  const appView = shownView(viewPick.view, draft.liveVersion);
   const onView = (next: AppView) => {
     if (next === appView) return;
     setSelecting(false);
-    setPickedView(next);
+    setHeldPick({ pkg, view: next });
     p.onAppView();
   };
   const liveHashes = useCachedResource(
@@ -218,7 +221,7 @@ export default function OneShell(p: OneShellProps) {
     return () => clearTimeout(t);
   }, [waitingBlank, frameNow.blankAt]);
   // STU-RUN-2: the same question about the live app, so the bar always answers "does it run" for the app on screen.
-  const liveKey = `${draft.liveVersion}:${runKey}`;
+  const liveKey = `${pkg}:${draft.liveVersion}:${runKey}`;
   const [liveSeen, setLiveSeen] = useState<LiveSeen>({ key: "", read: "loading", frame: NO_FRAME });
   const liveNow = liveSeen.key === liveKey ? liveSeen : { key: liveKey, read: "loading" as const, frame: NO_FRAME };
   const onLiveRead = useCallback((read: LiveRead) => {

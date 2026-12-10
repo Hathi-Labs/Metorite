@@ -307,6 +307,17 @@ async def test_a_503_says_a_retry_can_work(gw: Gateway) -> None:
     assert "retry can work" in out["errors"][0]["message"]
 
 
+async def test_an_app_that_is_not_published_names_the_next_step(gw: Gateway) -> None:
+    """STU-RUN-2: the door runs the published version only, so a draft answers 409. The sentence says what to
+    do next, and it shows no code. Mutation: drop the ``not_published`` branch of ``_door_refusal`` -> red."""
+    gw.door_status = 409
+    gw.door_body = {"detail": {"code": "not_published", "message": "x"}}
+    out = await st.studio_app_read(PID, "spaces")
+    message = out["errors"][0]["message"]
+    assert out["status"] == 409 and "Publish the app first" in message
+    assert "not_published" not in message and "409" not in message
+
+
 async def test_a_door_that_is_shut_gives_an_honest_sentence(gw: Gateway) -> None:
     gw.door_status = 403
     gw.door_body = {"detail": {"code": "source_not_open", "message": "x"}}

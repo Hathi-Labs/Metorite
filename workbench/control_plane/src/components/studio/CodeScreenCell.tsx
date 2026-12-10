@@ -39,6 +39,9 @@ import { useCachedResource } from "@/lib/useCachedResource";
  */
 export const CODE_SCREENS_ON = process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "1";
 
+/** A link of a screen does not leave the Studio editor. */
+const STAY = () => {};
+
 export interface CodeScreenCellProps {
   pkg: string;
   access: PackageAccess;
@@ -53,11 +56,16 @@ export interface CodeScreenCellProps {
    * the new files arrive.
    */
   version?: string | null;
+  /**
+   * STU-RUN-2. True inside the Studio editor: a link of the screen does not leave the editor. Such a move asks nothing,
+   * so it would lose the code that the member did not save.
+   */
+  stay?: boolean;
   /** STU-FILE Q6. The app name and the field labels of the button "Choose a file for <field> in <app>". */
   pickWords?: PickWords;
 }
 
-function ScreenRead({ pkg, access, from, screen, door, version = null, pickWords }: CodeScreenCellProps) {
+function ScreenRead({ pkg, access, from, screen, door, version = null, stay = false, pickWords }: CodeScreenCellProps) {
   const router = useRouter();
   const ask = useScreenAsk(door);
   const read = useCachedResource<ScreenLoad>(screenCacheKey(pkg, from, screen, version),
@@ -80,7 +88,7 @@ function ScreenRead({ pkg, access, from, screen, door, version = null, pickWords
           </div>
         ) : null}
         <CustomScreen screenId={`screen:${screen}`} files={source.files} entry={source.entry} door={door} author={access === "owner"}
-          onNavigate={(href) => router.push(href)} onAsk={ask.onAsk} pickWords={pickWords} />
+          onNavigate={stay ? STAY : (href) => router.push(href)} onAsk={ask.onAsk} pickWords={pickWords} />
         {ask.card}
       </div>
     );

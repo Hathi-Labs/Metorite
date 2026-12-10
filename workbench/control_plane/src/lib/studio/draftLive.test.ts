@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { NOT_LIVE_YET, appViewTabs, draftDiffers, draftHashes, getVersionHashes, liveViewLine, readVersionHashes, shownView, switchedQuery } from "./draftLive";
+import { NOT_LIVE_YET, appViewTabs, draftDiffers, draftHashes, getVersionHashes, liveViewLine, readVersionHashes, pickFor, shownView, switchedQuery } from "./draftLive";
 import { PackageReadError, getLivePackage } from "./realDoor";
 import { TEST_LINE } from "./sampleRows";
 
@@ -115,5 +115,17 @@ describe("getLivePackage", () => {
     const viewer = await getLivePackage(PKG, reply({ package: { id: PKG, name: "Visits", access: "viewer", version: 1, manifest }, objects: [] }));
     expect(viewer).toMatchObject({ access: "viewer", liveVersion: 1 });
     expect(viewer.live).toBeUndefined();
+  });
+});
+
+describe("the pick of the switch", () => {
+  it("holds for the app that it was made in, and another app starts on Draft", () => {
+    const held = { pkg: "a", view: "live" as const };
+    // The same object, so the shell sets no state on each draw.
+    expect(pickFor(held, "a")).toBe(held);
+    expect(pickFor(held, "b")).toEqual({ pkg: "b", view: "draft" });
+    // App b has nothing published now, and then it publishes version 1. It stays on Draft.
+    expect(shownView(pickFor(held, "b").view, null)).toBe("draft");
+    expect(shownView(pickFor(held, "b").view, 1)).toBe("draft");
   });
 });

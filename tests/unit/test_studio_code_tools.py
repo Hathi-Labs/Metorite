@@ -1230,9 +1230,9 @@ def _chat(session: str = "chat-1") -> None:
 
 
 async def test_a_held_chat_asks_once_before_it_changes_a_live_app(gw: Gateway, card: Card, mark: Mark) -> None:
-    """The owner's rule of 2026-12-07: after a chat read outside mail, writes keep their card. The owner's own
-    page of a LIVE app runs the draft files on real records, so the first save shows ONE card for that app in
-    that chat. The approval names no hash, so a later save shows none, though each save moves the files.
+    """The owner's rule of 2026-12-07: after a chat read outside mail, writes keep their card. So the first save
+    of a LIVE app shows ONE card for that app in that chat. Its words are those of STU-RUN-2: the change stays
+    in the draft, on test data, until a publish, so the card never says that a save reaches a real record. The approval names no hash, so a later save shows none, though each save moves the files.
     Mutations: drop the ``_must_ask`` test of ``_file_save_card`` -> red. Do not write the approval -> red."""
     gw.live_version, mark.held = 2, True
     _chat()
@@ -1240,7 +1240,9 @@ async def test_a_held_chat_asks_once_before_it_changes_a_live_app(gw: Gateway, c
     assert one["ok"] is True and one["decision"] == "approved", one
     [shown] = card.shown
     assert shown["title"] == "Change the code of «Site visits» in this chat?"
-    assert "read outside mail" in shown["context"] and "real records" in shown["context"]
+    assert "read outside mail" in shown["context"]
+    assert "stays in the draft, on test data, until you publish" in shown["context"]
+    assert "real record" not in shown["context"] and "before any publish" not in shown["context"]
     assert "Write «screens/App.tsx»: new file" in shown["context"]
     based = one["based_on"]
     for n in range(3):

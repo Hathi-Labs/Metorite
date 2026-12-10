@@ -47,6 +47,20 @@ export function shownView(picked: AppView, liveVersion: number | null): AppView 
   return liveVersion === null ? "draft" : picked;
 }
 
+/** The pick of the switch, and the app that the member made it for. */
+export interface ViewPick {
+  pkg: string;
+  view: AppView;
+}
+
+/**
+ * The pick for the app on screen. A pick of another app is no pick, so each app starts on Draft. Else Live would stay
+ * picked for an app with nothing published, and that app would turn to its real data at its first publish.
+ */
+export function pickFor(held: ViewPick, pkg: string): ViewPick {
+  return held.pkg === pkg ? held : { pkg, view: "draft" };
+}
+
 /** The hashes of one side: the manifest, and the code files. `undefined` is not known, and `null` is no files. */
 export interface VersionHashes {
   manifest: string | null | undefined;

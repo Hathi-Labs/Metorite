@@ -20,6 +20,8 @@ const ON = process.env.NEXT_PUBLIC_STUDIO_ONE_IDE === "1" && process.env.NEXT_PU
   && process.env.NEXT_PUBLIC_STUDIO_CODE_SCREENS === "1" && process.env.NEXT_PUBLIC_STUDIO_FILES === "1"
   && process.env.NEXT_PUBLIC_STUDIO_APP_FRAME === "1";
 const PKG = "11111111-2222-3333-4444-555555555555";
+/** A second app of the same member, also live. */
+const OTHER = "77777777-2222-3333-4444-555555555555";
 const REQUEST = "99999999-2222-3333-4444-555555555555";
 
 const ADMIN = {
@@ -46,6 +48,7 @@ export default function Cats({ door }: { door: StudioDataDoor }) {
           </li>
         ))}
       </ul>
+      <a href="/tasks">My tasks</a>
     </div>
   );
 }
@@ -119,6 +122,15 @@ async function open(page: Page, o: { live?: boolean; same?: boolean } = {}): Pro
     card: { app_name: "Reminds me how", title: "Change a record of feed.", class_line: "This changes your data." },
     call: { method: "POST", path: "/x", query: [], body: { id: "real-1", data: { fed: true } } },
   } }));
+  const other = `/api/studio/packages/${OTHER}`;
+  await page.route((u) => u.pathname === other, (r) =>
+    r.fulfill({ json: { package: { id: OTHER, name: "The second app", live_version: 1, status: "live", manifest: { ...LIVE, id: "second-app", name: "The second app" }, manifest_hash: "s".repeat(64) }, objects: ROWS } }));
+  await page.route((u) => u.pathname === `${other}/versions/1`, (r) =>
+    r.fulfill({ json: { version: { version: 1, manifest: LIVE }, manifest_hash: "s".repeat(64), files_sha256: "sf" } }));
+  await page.route((u) => u.pathname === `${other}/connections`, (r) => r.fulfill({ json: { connections: [] } }));
+  await page.route((u) => u.pathname === `${other}/revisions`, (r) => r.fulfill({ json: { revisions: [], next_before: null } }));
+  await page.route((u) => u.pathname === `${other}/files`, (r) =>
+    r.fulfill({ json: { files: { "screens/Cats.tsx": DRAFT_SCREEN }, draft_files_sha256: "sf", writable: true, refusal: null } }));
   await page.goto(`/studio/build?pkg=${PKG}`);
   await page.locator("[data-one-ide]").waitFor({ timeout: 120_000 });
   return seen;
@@ -205,18 +217,62 @@ test.describe("the Draft / Live switch", () => {
     const label = page.getByRole("textbox", { name: "Label of the toy object" });
     await label.fill("Cat toys");
     await label.press("Enter");
-    await expect(page.getByText("Unsaved changes").first()).toBeVisible();
+    await expect(page.getByText("Unsaved changes", { exact: true }).first()).toBeVisible();
     const form = page.getByRole("tab", { name: /toy/i });
 
     await page.getByRole("tab", { name: "App" }).click();
     await tab(page, "Live v1").click();
     await expect(liveFrame(page).getByText("Real breakfast")).toBeVisible({ timeout: 90_000 });
+    // A link of the live screen does not leave the editor, so it cannot lose the edit.
+    const moves: string[] = [];
+    page.on("request", (r) => { if (new URL(r.url()).pathname === "/tasks") moves.push(r.url()); });
+    await liveFrame(page).getByRole("link", { name: "My tasks" }).click();
+    await page.waitForTimeout(1_500);
+    expect(moves).toEqual([]);
+    await expect(page).toHaveURL(new RegExp(`/studio/build\\?pkg=${PKG}`));
     // The unsaved edit is of the draft, so the way to publish says to save first.
     await expect(page.getByRole("button", { name: "Publish changes" })).toBeDisabled();
     await tab(page, "Draft").click();
     await form.click();
     await expect(label).toHaveValue("Cat toys");
-    await expect(page.getByText("Unsaved changes").first()).toBeVisible();
+    await expect(page.getByText("Unsaved changes", { exact: true }).first()).toBeVisible();
+  });
+
+  test("another app starts on Draft, and a link to it asks about an edit that is not saved", async ({ page }) => {
+    await open(page);
+    await expect(tab(page, "Live v1")).toBeVisible({ timeout: 60_000 });
+    const files = page.locator("aside[aria-label=Files]");
+    await files.getByText("Settings", { exact: true }).click();
+    await files.getByText("Toy", { exact: true }).click();
+    const label = page.getByRole("textbox", { name: "Label of the toy object" });
+    await label.fill("Cat toys");
+    await label.press("Enter");
+    await expect(page.getByText("Unsaved changes", { exact: true }).first()).toBeVisible();
+    // The link asks. The answer is no, so the member stays, and the edit stays.
+    let asked = "";
+    page.once("dialog", (d) => { asked = d.message(); void d.dismiss(); });
+    await page.evaluate((href) => {
+      const a = document.createElement("a");
+      a.href = href;
+      document.body.append(a);
+      a.click();
+      a.remove();
+    }, `/studio/build?pkg=${OTHER}`);
+    expect(asked).toBe("You have unsaved changes. Leave this page and lose them?");
+    await expect(page).toHaveURL(new RegExp(`pkg=${PKG}`));
+    await expect(label).toHaveValue("Cat toys");
+    await page.getByRole("button", { name: "Revert", exact: true }).click();
+    await page.getByRole("button", { name: "Drop my changes" }).click();
+    await expect(page.getByText("Unsaved changes", { exact: true })).toHaveCount(0);
+
+    // Live is picked, and the address moves to the other app with no load of the page, as a link of the shell does.
+    await page.getByRole("tab", { name: "App" }).click();
+    await tab(page, "Live v1").click();
+    await expect(page.locator("[data-app-view]")).toHaveAttribute("data-app-view", "live");
+    await page.evaluate((href) => window.history.pushState(null, "", href), `/studio/build?pkg=${OTHER}`);
+    await expect(page.getByText("The second app").first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator("[data-app-view]")).toHaveAttribute("data-app-view", "draft");
+    await expect(page.locator("[data-live-pane]")).toHaveCount(0);
   });
 
   test("with nothing published, Live is off and the bar says so", async ({ page }) => {

@@ -611,7 +611,7 @@ A save of new code keeps the changed rows while the fields of the objects stay. 
 - A paused app is 423 for its owner and 404 for a member. A paused organization, and a version that an admin rejected, run no screen for anybody.
 - The Draft view sends no call to a record, a connection or a workflow. The live read of I11b (§8.1 rule 7) stays in the older IDE only (`NEXT_PUBLIC_STUDIO_ONE_IDE` off), behind `STUDIO_LIVE_PREVIEW_ORGS`. The gateway still takes that one `preview=1` read from the draft, and it reads no record and sends nothing.
 
-Fences: `test_studio_draft_live_r8.py` (R8, with ten mutations), `draftLive.test.ts`, `draftLiveView.test.tsx` and `e2e/studio-draft-live.spec.ts`.
+Fences: `test_studio_draft_live_r8.py` (R8, with 15 mutations), `draftLive.test.ts`, `draftLiveView.test.tsx` and `e2e/studio-draft-live.spec.ts`.
 
 **The Problems panel** opens from the strip, only when a problem exists, with a count of errors and warnings. Each problem names its file and its line, and a click opens the file at that line. The browser checks of `lib/studio/draftProblems.ts` stay as a fast hint. The save answers the errors of the one validator, `validate_manifest`, at their file (ONE-3). That answer is the authority.
 

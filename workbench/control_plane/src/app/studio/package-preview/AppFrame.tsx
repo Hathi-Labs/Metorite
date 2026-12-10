@@ -708,7 +708,7 @@ export default function AppFrame({ pkg, detail, door: liveDoor, controls, onDele
         return (
           <div className={PANEL} data-code-view={view!.id}>
             <CodeScreenCell pkg={pkg} access={detail.access} from={draft || detail.draft ? "draft" : "live"} screen={model.screen} door={door} version={draft ? filesKey : liveScreenVersion(detail.liveVersion)}
-              pickWords={pickWordsOf(detail.name, detail.objects)} />
+              stay={inside} pickWords={pickWordsOf(detail.name, detail.objects)} />
           </div>
         );
       case "recordPdf":
