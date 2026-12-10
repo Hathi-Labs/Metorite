@@ -99,6 +99,10 @@ The supervisor refreshes a `heartbeat.<turn>` file. A reader works out the state
 - `not answering`: the heartbeat is stale, for example after a PC sleep. The job holds its slot. A fresh heartbeat brings it back to `running`.
 - `lost`: the heartbeat has been stale for more than 10 minutes. The job holds no slot. `foreman tell` writes the stop request of the old turn, then starts a new turn.
 
+`foreman stop <id> --force` is for a job that does not answer. It writes the stop request, waits, and then marks the job `gone` in a file of that turn. The slot is free at once. Foreman signals no pid. A fresh heartbeat refuses `--force`. A supervisor that wakes later finds its stop request and ends, and it changes nothing of a newer turn.
+
+A heartbeat that is ahead of the clock reads as stale. A job whose `job.json` cannot be read still holds its slot, and `stop` works from the turn files in the folder.
+
 Only the supervisor of a job writes a final status (`done`, `failed` or `stopped`). A supervisor of an old turn writes nothing after a new turn began.
 
 ## The rules that Foreman enforces
