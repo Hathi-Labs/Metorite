@@ -565,6 +565,28 @@ async def test_a_plan_of_a_live_app_compares_the_package_and_not_the_manifest_id
     assert card.shown == []
 
 
+async def test_an_app_in_progress_shows_no_second_plan_card(gw, card, monkeypatch) -> None:  # noqa: F811
+    """P3 (a) of round 2: the owner's complaint. The approval of a plan ends after two hours, and the build of
+    an app goes on for longer. A draft that holds files needs no second plan card. Mutation: drop ``started``
+    from ``_plan_not_needed`` -> red."""
+    pid = _app(gw)
+    out = await st.studio_plan(_visit(), package_id=pid)
+    assert out["ok"] and "decision" not in out and out["note"] == st._PLAN_APP_STARTED, out
+    # With no package, the manifest id alone never says which app it is, and no card shows.
+    out = await st.studio_plan(_visit())
+    assert out["ok"] is False and _msg(out) == st._PLAN_WHICH_APP, out
+    monkeypatch.setattr(st, "_bound_package", lambda: (pid, "", None))
+    out = await st.studio_plan(_visit())
+    assert out["note"] == st._PLAN_APP_STARTED and out["package_id"] == pid, out
+    assert card.shown == []
+    # A new app, and an app with no file yet, show the plan card.
+    monkeypatch.setattr(st, "_bound_package", lambda: ("", "", None))
+    assert (await st.studio_plan(_visit("other")))["decision"] == "approved"
+    empty = _app(gw, _visit("empty"), files={})
+    assert (await st.studio_plan(_visit("empty"), package_id=empty))["decision"] == "approved"
+    assert len(card.shown) == 2
+
+
 async def test_a_plan_that_the_member_turned_down_shows_again(gw, card) -> None:  # noqa: F811
     m = _visit()
     card.answer = ask_tools.REVISED
@@ -596,6 +618,40 @@ async def test_off_the_flag_the_plan_card_is_still_the_approval(gw, card, monkey
     assert out["ok"] is False and _msg(out) == st._NO_PLAN and card.shown == []
     assert (await st.studio_plan(m))["decision"] == "approved"
     assert (await st.studio_publish(saved["package_id"]))["ok"] and len(card.shown) == 1
+
+
+@pytest.mark.parametrize("how", ["off", "fault"])
+async def test_a_plan_that_starts_a_build_never_publishes(gw, card, monkeypatch, how) -> None:  # noqa: F811
+    """P2 of round 2. The plan card of the flag says that nothing goes live. The org leaves the flag, or the
+    read of the flag fails, and the same record must open no publish. A new plan card, with the words of
+    before, opens it. Mutation: drop the ``plan.first`` test of ``_publish_by_plan`` -> red."""
+    m = _visit()
+    pid = (await st.studio_save(m))["package_id"]
+    assert (await st.studio_plan(m, package_id=pid))["decision"] == "approved"
+    if how == "off":
+        monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "")
+    else:
+        def fail(_org: Any) -> bool:
+            raise RuntimeError("the read of the flag")
+
+        monkeypatch.setattr("acb_common.studio_flags.code_first_on", fail)
+    out = await st.studio_publish(pid)
+    assert out["ok"] is False and _msg(out) == st._PLAN_BUILDS_ONLY and gw.posts() == [], out
+    assert len(card.shown) == 1
+    assert (await st.studio_plan(m, package_id=pid))["decision"] == "approved"
+    out = await st.studio_publish(pid)
+    assert out["ok"] and out["version"] == 1 and len(card.shown) == 2, out
+
+
+async def test_the_mark_of_such_a_plan_stays(gw, card, redis) -> None:  # noqa: F811
+    """A move of the record to another manifest id keeps the mark, and a mark that cannot be read counts."""
+    old, new = _visit("old"), _visit("new")
+    assert await st._record_plan(old, first=True) and await st._move_plan(old, new)
+    found = await st._approved_plan(new)
+    assert found is not None and found.first is True
+    raw = {"hash": "a", "at": 1.0}
+    assert [st._approval(json.dumps({**raw, **x})).first for x in (
+        {}, {"first": False}, {"first": True}, {"first": None}, {"first": "no"})] == [False, False, True, True, True]
 
 
 def test_the_instructions_of_the_agent_order_no_plan_before_a_publish_or_a_save() -> None:
@@ -762,6 +818,16 @@ def test_a_provider_never_takes_the_label_of_a_table() -> None:
     assert "It no longer connects to Gmail" in gone["other"]
 
 
+def test_three_connections_of_one_name_read_apart() -> None:
+    """P3 (b) of round 2. ``gmail``, ``api:gmail`` and ``mcp:gmail`` are three things. Mutation: drop the
+    ending of ``_service`` -> red."""
+    rows, _text, _payload = _shown({"name": "x", "connections": [
+        {"name": name, "as": "org"} for name in ("gmail", "api:gmail", "mcp:gmail")]})
+    assert sorted(rows["access"]) == [
+        "Connects to Gmail (an API connection) with one shared account",
+        "Connects to Gmail (an MCP server) with one shared account", "Connects to Gmail with one shared account"]
+
+
 def test_each_workflow_has_its_own_row() -> None:
     """P1-2. Three workflows with one title, and three saved workflows, give six rows, each with its name.
     Mutation: drop the rows with the same words (``dict.fromkeys``) -> red."""
@@ -810,11 +876,7 @@ def test_a_row_that_widens_the_app_never_hides() -> None:
         assert f"New table: Table {n} (" in text and f"New workflow: Flow {n}" in text, n
     for row in (r for g in groups for r in g["rows"] if r.get("reach")):
         assert row["text"] in text or row["short"] in text, row
-    # A reach that does not fit refuses the card. The tool then publishes nothing.
-    doc["connections"] = [{"name": f"service_{n}", "as": "org", "scopes": GOOGLE} for n in range(30)]
-    data = pc.publish_card_data(None, doc, {}, {}, version=1, replaces=None)
-    assert pc.fit_card(data, 4_000, manifest_hash="a" * 64, files_hash=None) is None
-    # So does a card that is too big to send.
+    # A card that is too big to send is refused. The tool then publishes nothing.
     doc = {"name": "x", "pages": [{"id": f"p{n}", "title": "t" * 100} for n in range(500)]}
     assert pc.fit_card(pc.publish_card_data(None, doc, {}, {}, version=1, replaces=None), 10**6,
                        manifest_hash="a", files_hash=None) is None
@@ -859,6 +921,65 @@ async def test_a_held_chat_never_gets_a_cut_publish_card(gw, card, mark) -> None
     assert out["decision"] == "stopped" and "- and " in card.shown[1]["context"], out
     assert len(card.shown[1]["plan"]["groups"][0]["rows"]) == 121
     assert gw.versions[pid] == [1]
+
+
+def _big(tables: int, rules: int) -> dict[str, Any]:
+    """A new app of *tables* tables, each with its actions, a view and *rules* rules."""
+    made = [{"name": "one", "kind": "unique", "fields": ["name"]},
+            {"name": "some", "kind": "range", "field": "total", "min": 0}][:rules]
+    return {"studio": 1, "id": "big", "name": "Big app", "purpose": "Run the works.",
+            "objects": [{"name": f"work_{n}", "label": f"Purchase requests of plant {n}", "rules": copy.deepcopy(made),
+                         "fields": [{"key": k, "type": t, "label": k.title(), "hot": k == "name"} for k, t in (
+                             ("name", "text"), ("total", "number"), ("due", "date"))]} for n in range(tables)],
+            "actions": [{"id": f"{op}_{n}", "uses": f"object:work_{n}.{op}"} for n in range(tables)
+                        for op in ("list", "get", "create", "update", "delete")],
+            "views": [{"id": f"v{n}", "block": "table", "source": {"object": f"work_{n}"}} for n in range(tables)]}
+
+
+@pytest.mark.parametrize("tables,rules", [(10, 2), (25, 0), (50, 2)])  # a package holds at most 50 tables
+async def test_a_big_new_app_publishes_in_a_clear_chat(gw, card, mark, tables, rules) -> None:  # noqa: F811
+    """P1 of round 2. On a first publish each table, read, write and rule widens the app. The text for the model
+    holds 4,000 characters, so it may count those rows too, and the card of the member still shows each one. In a
+    chat that read outside mail the card is refused, and the words give the way out. Mutation: drop the tries
+    with a *reach* from ``fit_card`` -> red."""
+    doc = _big(tables, rules)
+    pid = _app(gw, doc)
+    mark.held = True
+    out = await st.studio_publish(pid)
+    assert out["ok"] is False and _msg(out) == st._PUBLISH_HELD_WONT_FIT and card.shown == [] and gw.posts() == []
+    assert "press Publish in the Studio editor" in _msg(out)
+    mark.held = False
+    out = await st.studio_publish(pid)
+    assert out["ok"] and out["version"] == 1, out
+    [shown] = card.shown
+    assert len(shown["context"]) <= st.CARD_CLIP and pc._ON_THE_CARD in shown["context"]
+    _holds_every_row(shown["plan"], doc, gw.packages[pid]["files"], (2 + rules) * tables)
+
+
+def _holds_every_row(payload: dict[str, Any], doc: dict[str, Any], files: dict[str, str], reach: int) -> None:
+    said = " ".join(r["text"].removeprefix(pc._GOES_ON) for g in payload["groups"] for r in g["rows"])
+    want = [r for g in pc.groups_of(None, doc, {}, files, first=True) for r in g["rows"]]
+    for row in want:
+        assert row["text"] in said, row
+    assert sum(bool(r.get("reach")) for r in want) >= reach, "non-vacuity"
+
+
+@pytest.mark.parametrize("tables,rules", [(10, 2), (25, 0), (60, 0), (60, 2)])
+def test_the_card_of_a_big_app_holds_every_row(tables, rules) -> None:
+    doc = _big(tables, rules)
+    _rows, text, payload = _shown(doc)
+    assert pc._ON_THE_CARD in text
+    _holds_every_row(payload, doc, {}, (2 + rules) * tables)
+
+
+def test_the_text_fits_also_with_rows_of_any_length() -> None:
+    """The last try of a clear chat counts each row, so one long row refuses no publish."""
+    doc = {"name": "Desk", "connections": [{"name": f"service_{n}", "as": "org", "scopes": GOOGLE} for n in range(30)]}
+    rows, text, _payload = _shown(doc)
+    assert pc._ON_THE_CARD in text
+    assert all(any(f"Service {n} " in r for r in rows["access"]) for n in range(30))
+    data = pc.publish_card_data(None, doc, {}, {}, version=1, replaces=None)
+    assert pc.fit_card(data, 4_000, manifest_hash="a" * 64, files_hash=None, whole=True) is None
 
 
 async def test_a_card_that_does_not_fit_publishes_nothing(gw, card, monkeypatch) -> None:  # noqa: F811

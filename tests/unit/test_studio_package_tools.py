@@ -892,7 +892,7 @@ async def test_the_record_keeps_the_package_the_files_and_the_custom_kinds(gw, c
     assert plain["decision"] == "approved"
     [value] = redis.records().values()
     assert json.loads(value) | {"hash": "", "at": 0} == {
-        "hash": "", "at": 0, "pid": None, "files": None, "custom": []}
+        "hash": "", "at": 0, "pid": None, "files": None, "custom": [], "first": False}
 
 
 async def test_an_old_record_reads_as_no_files_approved(gw, redis) -> None:

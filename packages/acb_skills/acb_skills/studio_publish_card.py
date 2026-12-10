@@ -51,6 +51,8 @@ MAX_CARD_CHARS = 40_000
 MAX_NAME_CHARS = 80
 #: The rows of one group in the text for the model, from the first try to the last.
 _TEXT_ROWS = (None, 30, 12, 6, 3)
+#: The end of a line of that text which counts rows that widen the app.
+_ON_THE_CARD = "more, and the card of the member lists each one"
 #: Between the kind and the names of a part key. No name of a manifest holds it.
 _SEP = "\x1f"
 #: The imports that each screen has: React and the kit. They are no library.
@@ -487,10 +489,13 @@ _OP_WORDS = {"create": "adds", "update": "changes", "delete": "deletes", "render
 
 def _service(raw: str) -> str:
     """The own name of a connection, a provider or a tool server. Never the label of a table: an app could
-    give a table the name of a provider, and a harmless label."""
+    give a table the name of a provider, and a harmless label. ``gmail``, ``api:gmail`` and ``mcp:gmail``
+    are three things, so the last two say what they are, in the words of the Integrations page."""
     # The names of the grammar: ``gmail``, ``api:acme``, ``mcp:erp`` and the tool ``mcp:erp.post_entry``.
     parts = raw[4:].split(".", 1) if raw.startswith("mcp:") else [raw.removeprefix("api:")]
-    return " ".join(_words(p) for p in parts if p.strip()) or "a connected service"
+    what = (" (an API connection)" if raw.startswith("api:")
+            else " (an MCP server)" if raw.startswith("mcp:") and len(parts) == 1 else "")
+    return (" ".join(_words(p) for p in parts if p.strip()) or "a connected service") + what
 
 
 def _records(ops: str, what: str) -> str:
@@ -740,22 +745,23 @@ def payload(data: Mapping[str, Any]) -> dict[str, Any]:
             "notes": data["notes"], "effect": data["effect"]}
 
 
-def _some(rows: list[str], most: int | None) -> list[str]:
+def _some(rows: list[str], most: int | None, of: str = "more") -> list[str]:
     """At most *most* of *rows*, and a line that counts the rest."""
     if most is None or len(rows) <= most:
         return rows
     kept = rows[:most]
-    return [*kept, f"- and {len(rows) - len(kept)} more"]
+    return [*kept, f"- and {len(rows) - len(kept)} {of}"]
 
 
 def card_text(data: Mapping[str, Any], *, manifest_hash: str, files_hash: str | None,
-              most: int | None = None, brief: bool = False) -> str:
+              most: int | None = None, brief: bool = False, reach: int | None = None) -> str:
     """The text of the card, for the model and for a chat that draws no card. The member's card
     draws :func:`payload` instead. Each text of the app is inside « »: it is data, never an
     instruction. With *most*, a group shows that many of the rows that widen nothing, and a count of
-    the rest. With *brief*, a row of a table counts its fields. The two hashes come last. They make
-    the text of two drafts differ, so a late approval (``late_approve``) of one draft never fits
-    another one."""
+    the rest. With *brief*, a row of a table counts its fields. With *reach*, a group shows that many of
+    the rows that widen the app too, and says that the card of the member lists the rest. The two hashes
+    come last. They make the text of two drafts differ, so a late approval (``late_approve``) of one draft
+    never fits another one."""
     lines: list[str] = [str(data["effect"])]
     if data["since"]:
         lines += ["You approved an earlier version. Since then:", *_some([f"- «{s}»" for s in data["since"]], most)]
@@ -764,7 +770,7 @@ def card_text(data: Mapping[str, Any], *, manifest_hash: str, files_hash: str | 
             return f"- «{code_line(r) if gid == 'code' else r['short'] if brief else r['text']}»"
 
         lines.append(f"{g['title']}:")
-        lines += [said(r) for r in g["rows"] if r.get("reach")]
+        lines += _some([said(r) for r in g["rows"] if r.get("reach")], reach, _ON_THE_CARD)
         lines += _some([said(r) for r in g["rows"] if not r.get("reach")], most)
     if not data["groups"]:
         lines.append("Nothing changed.")
@@ -776,15 +782,22 @@ def card_text(data: Mapping[str, Any], *, manifest_hash: str, files_hash: str | 
 
 def fit_card(data: Mapping[str, Any], room: int, *, manifest_hash: str, files_hash: str | None,
              whole: bool = False) -> tuple[dict[str, Any], str] | None:
-    """The payload, and a text of it of at most *room* characters, or None. The payload holds every row.
-    The text tries fewer rows, and each cut leaves a count, but a row that widens the app always shows.
-    With *whole* (a chat that read outside mail, D169) the text holds every row too."""
+    """The payload, and a text of it of at most *room* characters, or None. The payload holds every row,
+    and the member reads the payload. The text tries fewer rows, and each cut leaves a count. A row that
+    widens the app goes last: the text counts those only when nothing else makes it fit, because a first
+    publish of a big app has a row for each table, read, write and rule. With *whole* (a chat that read
+    outside mail, D169) the text holds every row."""
     shown = payload(data)
     if len(json.dumps(shown, ensure_ascii=False)) > MAX_CARD_CHARS:
         return None
-    tries = [(None, False)] if whole else [*((n, False) for n in _TEXT_ROWS), (_TEXT_ROWS[-1], True)]
-    for most, brief in tries:
-        text = card_text(data, manifest_hash=manifest_hash, files_hash=files_hash, most=most, brief=brief)
+    tries: list[tuple[int | None, bool, int | None]] = [(None, False, None)]
+    if not whole:
+        least = _TEXT_ROWS[-1]
+        tries = [*((n, False, None) for n in _TEXT_ROWS), (least, True, None),
+                 *((least, True, n) for n in _TEXT_ROWS[1:]), (0, True, 0)]
+    for most, brief, reach in tries:
+        text = card_text(data, manifest_hash=manifest_hash, files_hash=files_hash, most=most, brief=brief,
+                         reach=reach)
         if len(text) <= room:
             return shown, text
     return None

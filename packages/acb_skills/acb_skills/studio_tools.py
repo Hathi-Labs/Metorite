@@ -1327,7 +1327,7 @@ async def studio_plan(manifest: dict[str, Any],
         decision = "approved"
         # STU-G1c: the proof that studio_publish reads. Only this branch writes
         # it, so revised, stopped and no_card leave no record.
-        if not await _record_plan(doc, pid=pid, files=files_hash, custom=custom_kinds(pieces)):
+        if not await _record_plan(doc, pid=pid, files=files_hash, custom=custom_kinds(pieces), first=first):
             extra["note"] = _PLAN_NOT_KEPT_FIRST if first else _PLAN_NOT_KEPT
     elif answer is ask_tools.REVISED:
         decision = "revised"
@@ -3817,6 +3817,11 @@ _PROBLEMS_NOTE = ("Each «» value in the errors is a name from the manifest or 
 _NO_PLAN = ("No approved plan matches the stored draft of this package. Nothing was published. "
             "Call studio_plan with this manifest, and publish only after the member approves "
             "it. A manifest that changed after its plan needs a new plan.")
+#: A plan of the code-first flow, read in the flow of before: the org left the flag, or the read of the
+#: flag failed. Its card said that nothing goes live.
+_PLAN_BUILDS_ONLY = ("The card that the member approved starts the build and publishes nothing, so nothing was "
+                     "published. Call studio_plan with this manifest and the package_id, then publish "
+                     "after the member approves it.")
 _PLAN_UNREAD = ("The approval of the plan could not be read, so nothing was published. Try "
                 "again.")
 _PLAN_NOT_KEPT = ("The approval could not be kept, so a publish of this manifest asks for the "
@@ -3840,9 +3845,11 @@ _PLAN_APP_LIVE = ("This app is live already, so it needs no plan card and none w
                   "one card with what changed.")
 _PLAN_HELD_ALREADY = ("The member approved the plan of this app already, so no card was shown. Go on "
                       "with the build. At the end, call studio_publish once. It shows its own card.")
+_PLAN_APP_STARTED = ("The build of this app started already, so no card was shown. Go on with the build. "
+                     "At the end, call studio_publish once. It shows its own card.")
 _PLAN_NOT_KEPT_FIRST = "The approval could not be kept, so the first file save may ask for the plan again."
 _APPROVAL_WITHDRAWN = "Any earlier approval of this app is withdrawn."
-_PLAN_WHICH_APP = ("You have a live app with this manifest id, so no card was shown. To change that app, "
+_PLAN_WHICH_APP = ("You have an app with this manifest id, so no card was shown. To change that app, "
                    "send its package_id: it needs no plan card. For a new app, use another manifest id.")
 _PUBLISH_WITHDRAWN = "Any earlier approval to publish this app is withdrawn."
 _APPROVAL_NOT_WITHDRAWN = ("An earlier approval of this app could not be withdrawn, and it can last 2 "
@@ -3868,10 +3875,10 @@ _PUBLISH_REVISED = ("The member wrote in the chat in place of an answer, so noth
 _PUBLISH_STOPPED = ("The card closed with no approval (Not yet, or no answer in time), so nothing was "
                     "published. The draft is saved. Say so, and publish only when the member asks for it.")
 _PUBLISH_HELD_WONT_FIT = ("This chat read outside mail, and the list of changes does not fit on one card, so "
-                          "no card was shown and nothing was published. Ask the member to publish it in "
-                          "AI Studio, or to ask again in a new chat.")
+                          "no card was shown and nothing was published. Ask the member to press Publish in "
+                          "the Studio editor, or to ask again in a new chat.")
 _PUBLISH_WONT_FIT = ("The list of changes does not fit on one card, so no card was shown and nothing was "
-                     "published. Ask the member to publish it in AI Studio.")
+                     "published. Ask the member to press Publish in the Studio editor.")
 _FILES_NO_PLAN_FIRST = ("This new app has no approved plan card, so nothing was saved. Show the plan "
                         "card once with studio_plan, with the manifest and the package_id. Save files "
                         "after the member approves it.")
@@ -3989,21 +3996,24 @@ class _Plan:
     ``pid`` is the package that the plan read, ``files`` the
     ``draft_files_sha256`` that its card showed, and ``custom`` the kinds of
     its custom pieces. A value from before G16b has none of the three, so it
-    reads as "no files approved"."""
+    reads as "no files approved". ``first`` is True when the card said that
+    nothing goes live (an org on ``STUDIO_CODE_FIRST_ORGS``). Such a plan opens
+    no publish, also after the org left the flag."""
 
     hash: str
     at: float
     pid: str | None = None
     files: str | None = None
     custom: tuple[str, ...] = ()
+    first: bool = False
 
     def value(self) -> str:
         return json.dumps({"hash": self.hash, "at": self.at, "pid": self.pid,
-                           "files": self.files, "custom": list(self.custom)})
+                           "files": self.files, "custom": list(self.custom), "first": self.first})
 
 
 async def _record_plan(manifest: Any, *, pid: str | None = None, files: str | None = None,
-                       custom: tuple[str, ...] = ()) -> bool:
+                       custom: tuple[str, ...] = (), first: bool = False) -> bool:
     """Write the approval record of the plan of *manifest*, for the member of
     the run, in the org of the run, for :data:`PLAN_TTL_SECONDS`.
 
@@ -4016,7 +4026,7 @@ async def _record_plan(manifest: Any, *, pid: str | None = None, files: str | No
     org, member, app = _run_org(), _member_part(), _app_part(manifest)
     if not (org and member and app):
         return False
-    value = _Plan(manifest_hash(manifest), _clock(), pid, files, tuple(custom)).value()
+    value = _Plan(manifest_hash(manifest), _clock(), pid, files, tuple(custom), first).value()
     try:
         from acb_common.tenant_redis import key, organization_scope
 
@@ -4055,7 +4065,8 @@ def _approval(raw: Any) -> _Plan | None:
         files = None
     kinds = found.get("custom")
     custom = tuple(k for k in kinds if k in PIECE_KINDS) if isinstance(kinds, list) else ()
-    return _Plan(digest, float(at), pid, files, custom)
+    # A value of before has no ``first``. Any other value but false opens no publish.
+    return _Plan(digest, float(at), pid, files, custom, found.get("first", False) is not False)
 
 
 def _stamp(raw: Any) -> float | None:
@@ -4276,45 +4287,51 @@ async def _withdrawn_note(manifest: Any, first: bool) -> str:
 async def _plan_not_needed(pid: str | None, doc: dict[str, Any]) -> dict[str, Any] | None:
     """The answer of a plan that shows no card, or None to show it (an org on
     ``STUDIO_CODE_FIRST_ORGS``). An app that is live needs no plan card: its publish card says what
-    changed. A plan that the member approved already shows no second card.
+    changed. A plan that the member approved already shows no second card. Nor does an app whose draft
+    holds files: its build started, and the approval of the plan ends after two hours.
 
     The PACKAGE says which app it is: *pid*, or the package that this build is bound to
     (:func:`_bound_package`). A manifest id alone says it never, because a new app can take the manifest
     id of a live one. Such a plan gets a refusal that asks which app it is. A read that fails shows the
     card."""
     try:
-        found, live = await _app_of_plan(pid, doc)
-        plan = None if live or found is False else await _approved_plan(doc)
+        found, live, same = await _app_of_plan(pid, doc)
+        if found is False:
+            return None  # the refusals of :func:`_plan_files`
+        plan = None if live else await _approved_plan(doc)
+        # With no package known, the approval on record is the approval of the draft with this manifest id,
+        # so no second card shows. A plan opens no publish, so that is safe.
+        held = plan is not None and (plan.pid is None or found is None or plan.pid == found)
+        started = not live and not held and same is not None and await _holds_files(same)
     except _Refused:
         return None
-    if found is False:
-        return None  # the refusals of :func:`_plan_files`
-    if live and found is None:
+    if found is None and (live or started):
         return _refusal(_PLAN_WHICH_APP, code=_PACKAGE_EXISTS)
-    # With no package known, the approval on record is the approval of the draft with this manifest id, so
-    # no second card shows. A plan opens no publish, so that is safe.
-    held = plan is not None and (plan.pid is None or found is None or plan.pid == found)
-    if not live and not held:
+    if not (live or held or started):
         return None
     extra = {"package_id": found} if found else {}
-    return _result(True, [], [], note=_PLAN_APP_LIVE if live else _PLAN_HELD_ALREADY, **extra)
+    note = _PLAN_APP_LIVE if live else _PLAN_HELD_ALREADY if held else _PLAN_APP_STARTED
+    return _result(True, [], [], note=note, **extra)
 
 
-async def _app_of_plan(pid: str | None, doc: dict[str, Any]) -> tuple[str | Literal[False] | None, bool]:
-    """The package of a plan and whether it is live. False for a *pid* that is not the app of *doc*. With
-    no package known, None, and True when ANOTHER app of the member with this manifest id is live. Raise
-    :class:`_Refused` when a read fails."""
+async def _app_of_plan(pid: str | None, doc: dict[str, Any]
+                       ) -> tuple[str | Literal[False] | None, bool, str | None]:
+    """The package of a plan, whether it is live, and the id of the app of the member with this manifest
+    id. The first is False for a *pid* that is not the app of *doc*, and None with no package known. Then
+    the other two say whether ANOTHER app of the member has this manifest id. Raise :class:`_Refused` when
+    a read fails."""
     for at in dict.fromkeys(x for x in (pid, None if pid else _bound_package()[0]) if x):
         package = _package_of(await _pkg_get(f"{PACKAGES_PATH}/{at}"))
         stored = package.get("manifest")
         if isinstance(stored, dict) and stored.get("id") == doc.get("id"):
-            return at, bool(package.get("live_version"))
+            return at, bool(package.get("live_version")), at
         if pid:
-            return False, False
+            return False, False, None
     listed = await _pkg_get(PACKAGES_PATH)
     rows = listed.data.get("packages") if listed.ok and isinstance(listed.data, dict) else None
-    return None, any(isinstance(p, dict) and p.get("manifest_id") == doc.get("id") and bool(p.get("live_version"))
-                     for p in (rows if isinstance(rows, list) else []))
+    same = [p for p in (rows if isinstance(rows, list) else [])
+            if isinstance(p, dict) and p.get("manifest_id") == doc.get("id")]
+    return None, any(p.get("live_version") for p in same), _skill_path(same[0].get("id")) if same else None
 
 
 async def _delete_record(manifest: Any) -> bool:
@@ -4918,7 +4935,7 @@ async def _move_plan(original: dict[str, Any], doc: dict[str, Any]) -> bool:
             if isinstance(left, bool) or not isinstance(left, int | float) or left <= 0:
                 return False
             # G16b: the package, the files and the kinds of the plan move too.
-            value = _Plan(manifest_hash(doc), at, found.pid, found.files, found.custom).value()
+            value = _Plan(manifest_hash(doc), at, found.pid, found.files, found.custom, found.first).value()
             await client.setex(key(PLAN_NAMESPACE, member, new_app),
                                min(int(left), PLAN_TTL_SECONDS), value)
             await client.delete(old)
@@ -5067,6 +5084,8 @@ async def _publish_by_plan(pid: str, notes: str) -> dict[str, Any]:
     plan = await _plan_on_record(stored, pid)
     if plan is None:
         return _refusal(_NO_PLAN, package_id=pid)
+    if plan.first:
+        return _refusal(_PLAN_BUILDS_ONLY, package_id=pid)
     if await _must_ask():
         held = await _held_publish(pid, current, stored, digest, notes, plan)
         if held is not None:
@@ -11675,6 +11694,11 @@ async def _build_open(pid: str, manifest: dict[str, Any], live: Any) -> bool:
     plan = await _approved_plan(manifest)
     if plan is not None and (plan.pid is None or plan.pid == pid):
         return True
+    return await _holds_files(pid)
+
+
+async def _holds_files(pid: str) -> bool:
+    """True when the draft of the package *pid* holds files. Only its owner can read them."""
     draft = await _read_draft(pid)
     return isinstance(draft, _Draft) and bool(draft.files)
 
