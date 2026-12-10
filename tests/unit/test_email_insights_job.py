@@ -1,0 +1,1182 @@
+"""WS-17 EM-T14b-2 — the Insights job: ON by default, history in, the budget.
+
+Spec: ``project-docs/specs/email_app_master_plan.md`` §13.5, §13.6 and §13.9.2.
+Decisions D-EM-43 and D-EM-76 (owner 2026-12-08: "facts on history and on by
+default").
+
+R7 fences named here:
+
+* ``email-insights-job-gate``: with ``EMAIL_INSIGHTS`` off, or the screen not
+  ``on``, the hook opens no session and reads no owner (§13.5 item 1).
+* ``email-insights-job-default-on`` (R8): a mailbox with no settings row gets
+  facts from a new invoice mail AND from a history mail. A mailbox whose
+  member chose OFF (a stamped false) gets none and makes no model call.
+* ``email-insights-job-one-writer`` (R8): the job writes facts through
+  ``write_facts`` only. Its source holds no SQL that writes ``email_insights``.
+* ``email-insights-job-filters`` (R8): each free filter marks its message read
+  and makes no model call.
+* ``email-insights-job-screen`` (R8): an undecided screen leaves
+  ``insights_at`` NULL and adds a try. A screen with no domain marks the
+  message read with no extraction call. The screen names the proven owner.
+* ``email-insights-job-budget`` (R8): at 100 % of the daily calls the job
+  makes no call. Above 50 %, or with no count, it reads mail of the last 24
+  hours only. ``LLMBudgetExhausted`` leaves each row unread. ``max_calls`` is
+  a hard cap.
+* ``email-insights-job-no-session``: no session is open during a model call.
+* ``email-insights-job-overdue`` (R8): the list route that ``query_insights``
+  calls answers "overdue invoices" from the facts that the job wrote.
+* ``email-insights-job-file`` (R8): a file of another mailbox answers None
+  from ``fetch_attachment_for_account``. A file fact keeps its attachment id,
+  and the body is written last.
+
+**R8.** The real SQL against the phase-4-promoted two-org catalog of
+``test_h3_rls_promotion_rehearsal``, as the role ``acb_app_h3rls``
+(NOSUPERUSER, NOBYPASSRLS). The model, the screen and the provider are fakes.
+
+Run (real Postgres)::
+
+    bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_email_insights_job.py -v -rs
+"""
+from __future__ import annotations
+
+import inspect
+import json
+import re
+import uuid
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant
+from email_ingestion import llm_cap
+from gateway import decide_features
+from gateway.routes.email import core as email_core
+from gateway.routes.email import scheduler_hooks
+from gateway.routes.email.automation import assistant as assistant_mod
+from gateway.routes.email.automation import insights as insights_route
+from gateway.routes.email.automation import insights_job as job
+from gateway.routes.email.automation import insights_store as store
+from gateway.routes.email.transport import attachments as att_mod
+from sqlalchemy import text
+
+from tests.unit._tenant_ladder import tenant_engine_scope
+
+# ``promoted`` and ``app_engine`` are fixtures, used by name.
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+_ROOT = Path(__file__).resolve().parents[2]
+_LADDER = _ROOT / "infra" / "postgres"
+_SUFFIX = "@t14b2.test"
+_INVOICE = "Invoice INV-204 for INR 5,000 is due on 15 Jan 2027."
+
+
+# ── harness ──────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def ready(monkeypatch):
+    """The flag on for every org, the screen ``on``, and a budget at 0."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "email_insights", True, raising=False)
+    monkeypatch.setattr(settings, "email_insights_orgs", "*", raising=False)
+    monkeypatch.setattr(settings, "email_llm_daily_calls", 100, raising=False)
+    monkeypatch.setattr(decide_features, "mode_for", lambda _f: "on")
+
+    async def _zero(_aid):
+        return 0
+    monkeypatch.setattr(llm_cap, "calls_today", _zero)
+
+
+class Model:
+    """The fakes of the screen and of stage 2, with a record of each call."""
+
+    def __init__(self, monkeypatch, *, screen: Any = frozenset({"finance"}),
+                 answer: Any = None, raises: BaseException | None = None):
+        self.screens: list[dict[str, Any]] = []
+        self.calls: list[list[dict[str, str]]] = []
+        self.screen_answer = screen
+        self.answer = answer
+        self.raises = raises
+
+        async def _screen(account_id, message_id, state, domains, *, member=None):
+            self.screens.append({"message_id": message_id, "member": member,
+                                 "domains": tuple(domains), "state": state})
+            return self.screen_answer
+
+        async def _llm_json(model, messages, *, max_tokens, feature=None, **_kw):
+            self.calls.append(messages)
+            if self.raises is not None:
+                raise self.raises
+            src = messages[-1]["content"]
+            if self.answer is not None:
+                return self.answer, "", model
+            quote = _INVOICE if _INVOICE in src else None
+            facts = [] if quote is None else [{
+                "type": "invoice", "quote": quote, "ref": "INV-204",
+                "amount": "INR 5,000", "due_on": "15 Jan 2027",
+                "direction": "payable"}]
+            return {"facts": facts}, "", model
+
+        monkeypatch.setattr(job.insights_screen, "screen", _screen)
+        monkeypatch.setattr(email_core, "_llm_json", _llm_json)
+
+
+def _account(admin, *, org: str, owner: str, history: bool = False) -> str:
+    with admin.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO email_accounts (user_id, provider, email_address, "
+            "credentials_encrypted, organization_id, history_before, "
+            "history_set_at) VALUES (:u, 'microsoft', :u, 'x', "
+            "CAST(:o AS uuid), :hb, :hs) RETURNING id"),
+            {"u": owner, "o": org,
+             "hb": datetime.now(UTC) - timedelta(days=30) if history else None,
+             "hs": datetime.now(UTC) - timedelta(days=1) if history else None,
+             }).scalar_one())
+
+
+def _message(admin, *, org: str, aid: str, body: str = _INVOICE,
+             sender: str = "billing@acme.test", folder: str = "inbox",
+             age: timedelta = timedelta(hours=2), stamped: bool = False,
+             categories: tuple[str, ...] = (), unsubscribe: str | None = None) -> str:
+    with admin.begin() as c:
+        return str(c.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, "
+            "folder, from_address, to_addresses, subject, body_text, "
+            "received_at, categories, unsubscribe_link, rules_processed_at, "
+            "organization_id) VALUES (CAST(:a AS uuid), :p, :f, "
+            "CAST(:frm AS jsonb), '[]'::jsonb, 'Your invoice', :b, :r, "
+            "CAST(:cats AS text[]), :u, :rp, CAST(:o AS uuid)) RETURNING id"),
+            {"a": aid, "p": f"pm-{uuid.uuid4().hex[:10]}", "f": folder,
+             "frm": json.dumps({"name": "Acme", "email": sender}), "b": body,
+             "r": datetime.now(UTC) - age, "cats": list(categories),
+             "u": unsubscribe, "rp": datetime.now(UTC) if stamped else None,
+             "o": org}).scalar_one())
+
+
+def _choose(admin, *, org: str, aid: str, on: bool) -> None:
+    with admin.begin() as c:
+        c.execute(text(
+            "INSERT INTO email_assistant_settings (account_id, insights_enabled, "
+            "insights_chosen_at, organization_id) "
+            "VALUES (CAST(:a AS uuid), :on, now(), CAST(:o AS uuid))"),
+            {"a": aid, "on": on, "o": org})
+
+
+def _row(admin, mid: str):
+    with admin.connect() as c:
+        return c.execute(text(
+            "SELECT insights_at, insights_tries FROM email_messages "
+            "WHERE id = CAST(:m AS uuid)"), {"m": mid}).one()
+
+
+def _busy_since(admin, mid: str):
+    with admin.connect() as c:
+        return c.execute(text(
+            "SELECT insights_busy_since FROM email_messages "
+            "WHERE id = CAST(:m AS uuid)"), {"m": mid}).scalar_one()
+
+
+def _age_busy(admin, mid: str, hours: int) -> None:
+    with admin.begin() as c:
+        c.execute(text(
+            "UPDATE email_messages SET insights_busy_since = "
+            "now() - make_interval(hours => :h) WHERE id = CAST(:m AS uuid)"),
+            {"m": mid, "h": hours})
+
+
+def _facts(admin, aid: str) -> list:
+    with admin.connect() as c:
+        return list(c.execute(text(
+            "SELECT * FROM email_insights WHERE account_id = CAST(:a AS uuid) "
+            "ORDER BY created_at, id"), {"a": aid}).mappings())
+
+
+def _purge(admin, tag: str) -> None:
+    with admin.begin() as c:
+        c.execute(text("DELETE FROM email_accounts WHERE user_id LIKE :u"),
+                  {"u": f"%-{tag}{_SUFFIX}"})
+
+
+@asynccontextmanager
+async def _as_app(p, org: str):
+    token = bind_tenant(org)
+    try:
+        async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+            yield
+    finally:
+        release_tenant(token)
+
+
+def _box(p, org: str, tag: str, **kw: Any) -> SimpleNamespace:
+    owner = f"m-{uuid.uuid4().hex[:8]}-{tag}{_SUFFIX}"
+    return SimpleNamespace(owner=owner, aid=_account(p.admin_engine, org=org,
+                                                     owner=owner, **kw))
+
+
+# ── hermetic ─────────────────────────────────────────────────────────────────
+
+
+class TestTheGate:
+    """``email-insights-job-gate``."""
+
+    @pytest.mark.parametrize(("flag", "mode"), [(False, "on"), (True, "off"),
+                                                 (True, "shadow")])
+    async def test_the_hook_opens_no_session(self, monkeypatch, flag, mode):
+        settings = get_settings()
+        monkeypatch.setattr(settings, "email_insights", flag, raising=False)
+        monkeypatch.setattr(settings, "email_insights_orgs", "*", raising=False)
+        monkeypatch.setattr(decide_features, "mode_for", lambda _f: mode)
+
+        def _boom(*_a, **_k):
+            raise AssertionError("the hook opened a session")
+        monkeypatch.setattr(job, "_tenant_session", _boom)
+        monkeypatch.setattr(scheduler_hooks, "mailbox_owner", _boom)
+        token = bind_tenant(str(uuid.uuid4()))
+        try:
+            assert await job.extract_insights(str(uuid.uuid4())) is None
+        finally:
+            release_tenant(token)
+
+    def test_the_hook_is_registered_unwrapped(self):
+        src = inspect.getsource(scheduler_hooks.register_email_post_sync_hooks)
+        assert "extract_insights=extract_insights," in src
+        assert "as_mailbox_owner(extract_insights)" not in src
+        gate = inspect.getsource(job.extract_insights)
+        assert gate.index("if not job_ready():") < gate.index("import as_mailbox_owner")
+
+
+class TestTheOneWriter:
+    """``email-insights-job-one-writer``: the job holds no SQL that writes the
+    fact table, so ``write_facts`` stays the one writer (D-EM-42)."""
+
+    def test_the_job_source_writes_no_fact_row(self):
+        src = inspect.getsource(job)
+        assert not re.search(r"(?i)(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+email_insights", src)
+        assert "write_facts(" in src
+
+
+class TestTheOptInRule:
+    """``insights_on`` (Python) and ``opt_in_sql`` (SQL) state one rule."""
+
+    @pytest.mark.parametrize(("row", "on"), [
+        (None, True),
+        (SimpleNamespace(insights_enabled=False, insights_chosen_at=None), True),
+        (SimpleNamespace(insights_enabled=True, insights_chosen_at=None), True),
+        (SimpleNamespace(insights_enabled=True, insights_chosen_at=1), True),
+        (SimpleNamespace(insights_enabled=False, insights_chosen_at=1), False),
+    ], ids=["no-row", "unstamped-false", "unstamped-true", "chose-on", "chose-off"])
+    def test_the_python_rule(self, row, on):
+        assert assistant_mod.insights_on(row) is on
+
+    def test_the_sql_rule_names_the_stamp(self):
+        assert store.opt_in_sql("s") == (
+            "(s.insights_chosen_at IS NULL OR s.insights_enabled IS NOT FALSE)")
+        with pytest.raises(ValueError):
+            store.opt_in_sql("s; DROP")
+
+    def test_the_migration_is_expand_only(self):
+        hits = [p for p in sorted(_LADDER.glob("*.sql"))
+                if "ADD COLUMN IF NOT EXISTS insights_chosen_at TIMESTAMPTZ"
+                in p.read_text(encoding="utf-8")]
+        assert len(hits) == 1, hits
+        body = "\n".join(line for line in hits[0].read_text(encoding="utf-8").splitlines()
+                         if not line.lstrip().startswith("--")).upper()
+        for word in ("DROP ", "RENAME", "UPDATE ", "DELETE ", "NOT NULL"):
+            assert word not in body, word
+
+
+# ── R8 ───────────────────────────────────────────────────────────────────────
+
+
+@_DB_GATE
+class TestDefaultOnAndHistory:
+    """``email-insights-job-default-on``."""
+
+    async def test_no_settings_row_gets_facts_from_new_and_history_mail(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag, history=True)
+        model = Model(monkeypatch)
+        new = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        # A history mail: received before history_before, stored after
+        # history_set_at. The rules never stamp it.
+        old = _message(p.admin_engine, org=p.org_a, aid=box.aid,
+                       body=_INVOICE.replace("INV-204", "INV-77"),
+                       age=timedelta(days=200))
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert stats is not None and stats.stopped is None
+            facts = _facts(p.admin_engine, box.aid)
+            assert {str(f["message_id"]) for f in facts} == {new}
+            # The history mail has a quote of its own source only when the
+            # fake answer matches its body, so it gives no fact here but is
+            # READ (insights_at set), which proves the batch selected it.
+            assert _row(p.admin_engine, old).insights_at is not None
+            assert facts[0]["amount"] is not None and facts[0]["currency"] == "INR"
+            # The screen named the proven owner (§13.9.2 item 7).
+            assert {s["member"] for s in model.screens} == {box.owner}
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_history_mail_gives_its_own_fact(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag, history=True)
+        Model(monkeypatch)
+        old = _message(p.admin_engine, org=p.org_a, aid=box.aid,
+                       age=timedelta(days=200))
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert [str(f["message_id"]) for f in _facts(p.admin_engine, box.aid)] == [old]
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_stored_off_gets_nothing_and_calls_nothing(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        _choose(p.admin_engine, org=p.org_a, aid=box.aid, on=False)
+        model = Model(monkeypatch)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert stats.stopped == "opted_out"
+            assert model.screens == [] and model.calls == []
+            assert _facts(p.admin_engine, box.aid) == []
+            assert _row(p.admin_engine, mid).insights_at is None
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_the_job_writes_through_write_facts(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        Model(monkeypatch)
+        seen: list[tuple[str, str | None]] = []
+        real = job.write_facts
+
+        async def _spy(db, aid, mid, att, version, facts):
+            seen.append((mid, att))
+            return await real(db, aid, mid, att, version, facts)
+        monkeypatch.setattr(job, "write_facts", _spy)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert seen == [(mid, None)]
+            assert len(_facts(p.admin_engine, box.aid)) == 1
+        finally:
+            _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+class TestTheOverdueAnswer:
+    """``email-insights-job-overdue``: the done-when of task 5644."""
+
+    async def test_the_route_of_query_insights_answers_overdue_invoices(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        late = "Invoice INV-9 for INR 1,200 was due on 3 Mar 2025."
+        Model(monkeypatch, answer={"facts": [{
+            "type": "invoice", "quote": late, "ref": "INV-9",
+            "amount": "INR 1,200", "due_on": "3 Mar 2025",
+            "direction": "payable"}]})
+        _message(p.admin_engine, org=p.org_a, aid=box.aid, body=late)
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+                body = await insights_route.list_insights(
+                    user=SimpleNamespace(email=box.owner), account_id=None,
+                    domain="finance", fact_type="invoice", window="overdue",
+                    counterpart=None, state="open", limit=20, offset=0)
+            assert body["enabled"] is True
+            assert [r["ref"] for r in body["rows"]] == ["INV-9"]
+            assert body["rows"][0]["due_on"] == "2025-03-03"
+        finally:
+            _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+class TestTheFreeFilters:
+    """``email-insights-job-filters``."""
+
+    async def test_each_filter_marks_read_with_no_call(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        a = p.admin_engine
+        with a.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_cold_senders (account_id, from_email, "
+                "organization_id) VALUES (CAST(:a AS uuid), 'cold@x.test', "
+                "CAST(:o AS uuid))"), {"a": box.aid, "o": p.org_a})
+            c.execute(text(
+                "INSERT INTO email_newsletters (account_id, email, "
+                "organization_id) VALUES (CAST(:a AS uuid), 'news@x.test', "
+                "CAST(:o AS uuid))"), {"a": box.aid, "o": p.org_a})
+        mids = {
+            "folder": _message(a, org=p.org_a, aid=box.aid, folder="sent"),
+            "self": _message(a, org=p.org_a, aid=box.aid, sender=box.owner),
+            "label": _message(a, org=p.org_a, aid=box.aid, categories=("Cold Email",)),
+            "cold": _message(a, org=p.org_a, aid=box.aid, sender="cold@x.test"),
+            "newsletter": _message(a, org=p.org_a, aid=box.aid, sender="news@x.test"),
+            "unsubscribe": _message(a, org=p.org_a, aid=box.aid, unsubscribe="https://u"),
+            "empty": _message(a, org=p.org_a, aid=box.aid, body=""),
+        }
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert dict(stats.skipped) == dict.fromkeys(mids, 1)
+            assert model.screens == [] and model.calls == []
+            for mid in mids.values():
+                assert _row(a, mid).insights_at is not None
+        finally:
+            _purge(a, tag)
+
+    async def test_a_new_mail_waits_for_the_rules(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        waits = _message(p.admin_engine, org=p.org_a, aid=box.aid,
+                         age=timedelta(minutes=5))
+        stamped = _message(p.admin_engine, org=p.org_a, aid=box.aid,
+                           age=timedelta(minutes=5), stamped=True)
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert [s["message_id"] for s in model.screens] == [stamped]
+            assert _row(p.admin_engine, waits).insights_at is None
+        finally:
+            _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+class TestTheScreen:
+    """``email-insights-job-screen``."""
+
+    async def test_undecided_adds_a_try_and_no_extraction(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch, screen=None)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                for _ in range(job.MAX_TRIES):
+                    await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert model.calls == []
+            # After MAX_TRIES undecided screens the message is read, no facts.
+            assert row.insights_tries == job.MAX_TRIES and row.insights_at is not None
+            assert _facts(p.admin_engine, box.aid) == []
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_one_undecided_leaves_the_row_unread(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        Model(monkeypatch, screen=None)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 1)
+        finally:
+            _purge(p.admin_engine, tag)
+
+    @pytest.mark.parametrize(("reason", "outcome"), [
+        (None, "try"), ("request_invalid", "try"),
+        ("unreadable:ValueError", "try"), ("unreadable answer: x", "try"),
+        ("budget", "budget"), ("cooldown", "no_call"), ("mode_off", "no_call"),
+        ("no_question", "no_call"), ("build_failed:KeyError", "no_call"),
+        ("timeout", "wait"), ("HTTP 503", "wait"), ("HTTP 500", "wait"),
+        ("unavailable", "pause"), ("insufficient_credits", "pause"),
+        ("forbidden", "pause"), ("tier_unknown", "pause"), ("HTTP 429", "pause"),
+        ("ConsoleRouterUnavailable", "pause"),
+    ])
+    def test_each_no_answer_reason_has_one_outcome(self, reason, outcome):
+        assert job._screen_outcome(reason) == outcome
+
+    @pytest.mark.parametrize(("exc", "transient"), [
+        (TimeoutError("t"), True),
+        (ConnectionError("c"), True),
+        (ValueError("Attachment not found"), False),
+        (RuntimeError("x"), False),
+        (KeyError("k"), False),
+    ])
+    def test_which_errors_pass_with_time(self, exc, transient):
+        assert job._transient(exc) is transient
+
+    @pytest.mark.parametrize(("status", "transient"), [
+        (400, False), (404, False), (422, False), (401, True), (402, True), (403, True),
+        (408, True), (429, True), (500, True), (503, True),
+    ])
+    def test_each_status_has_one_class(self, status, transient):
+        from acb_llm.routed import RoutedRefusal
+
+        assert job._transient(RoutedRefusal(status, "x")) is transient
+        http = Exception("http")
+        http.response = SimpleNamespace(status_code=status)  # type: ignore[attr-defined]
+        assert job._transient(http) is transient
+        wrapped = RuntimeError("wrapped")
+        wrapped.__cause__ = RoutedRefusal(status, "x")
+        assert job._transient(wrapped) is transient
+
+    @pytest.mark.parametrize(("exc", "gone"), [
+        (ValueError("Attachment not found"), True),
+        (FileNotFoundError("x"), True),
+        (KeyError("k"), False),
+        (TimeoutError("t"), False),
+        (RuntimeError("provider down"), False),
+        (ValueError("bad"), False),
+    ])
+    def test_which_fetch_errors_mean_the_file_is_gone(self, exc, gone):
+        assert job._file_gone(exc) is gone
+
+    @pytest.mark.parametrize(("status", "gone"), [
+        (404, True), (410, True), (401, False), (429, False), (500, False), (503, False),
+    ])
+    def test_a_fetch_status_is_gone_only_for_404_and_410(self, status, gone):
+        http = Exception("http")
+        http.response = SimpleNamespace(status_code=status)  # type: ignore[attr-defined]
+        assert job._file_gone(http) is gone
+
+    def test_a_sign_in_probe_with_no_answer_waits(self):
+        """Review of b860c28001, P1-a: ``ProviderSignInUnchecked`` holds a
+        5xx of the probe as text only, with no status and no cause."""
+        from email_ingestion.providers.base import ProviderSignInUnchecked
+
+        exc = ProviderSignInUnchecked("gmail", "probe", "HTTP 503")
+        assert job._transient(exc) is True
+        assert job._file_gone(exc) is False
+
+    @pytest.mark.parametrize(("status", "org"), [
+        (401, True), (402, True), (403, True), (429, True),
+        (408, False), (500, False), (503, False), (400, False),
+    ])
+    def test_a_condition_of_the_mailbox_or_the_org_runs_no_clock(self, status, org):
+        """Review of 105955bc65, P1: a sign-in, no credits or a rate limit
+        comes from the mailbox or the org, not from this mail."""
+        from acb_llm.routed import RoutedRefusal
+
+        assert job._org_wide(RoutedRefusal(status, "x")) is org
+
+    def test_a_sign_in_and_a_router_outage_are_org_wide(self):
+        from email_ingestion.providers.base import ProviderSignInUnchecked
+
+        class ConsoleRouterUnavailable(Exception):
+            pass
+        assert job._org_wide(ProviderSignInUnchecked("gmail", "probe", "HTTP 503"))
+        assert job._org_wide(ConsoleRouterUnavailable())
+        assert not job._org_wide(TimeoutError("t"))
+
+    @pytest.mark.parametrize(("text_", "org"), [
+        ("HTTP 401", True), ("HTTP 429", True), ("unwired", True),
+        ("HTTP 502", False), ("HTTP 503", False), ("ReadTimeout('timed out')", False),
+    ])
+    def test_a_stage_2_router_error_runs_the_clock_unless_org_wide(self, text_, org):
+        """Review of a0d7719645, P1: on the Router path a stage 2 timeout or
+        5xx is ``ConsoleRouterUnavailable``. It is a fault of this call."""
+        from acb_auth.console_resolve import ConsoleRouterUnavailable
+
+        assert job._stage2_org_wide(ConsoleRouterUnavailable(text_)) is org
+        assert job._transient(ConsoleRouterUnavailable(text_)) is True
+
+    def test_a_name_that_passes_with_time(self):
+        class RefreshError(Exception):
+            pass
+
+        class ConsoleRouterUnavailable(Exception):
+            pass
+        assert job._transient(RefreshError()) and job._transient(ConsoleRouterUnavailable())
+
+    @pytest.mark.parametrize(("reason", "counted"), [("cooldown", 0), ("timeout", 1)])
+    async def test_a_router_that_gave_no_answer_counts_no_try(
+        self, promoted, app_engine, ready, monkeypatch, reason, counted,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch, screen=None)
+        monkeypatch.setattr(decide_features, "last_no_answer", lambda: reason)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                for _ in range(job.MAX_TRIES + 1):
+                    stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
+            assert stats.busy == 1 and stats.calls == counted and model.calls == []
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_an_unreadable_screen_answer_adds_a_try(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        Model(monkeypatch, screen=None)
+        monkeypatch.setattr(decide_features, "last_no_answer",
+                            lambda: "unreadable:ValueError")
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert _row(p.admin_engine, mid).insights_tries == 1
+            assert stats.calls == 1 and stats.busy == 0
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_stage_2_outage_keeps_the_mail_and_counts_the_call(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+
+        async def _down(model_name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            raise TimeoutError("router down")
+        monkeypatch.setattr(email_core, "_llm_json", _down)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                for _ in range(job.MAX_TRIES + 1):
+                    stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
+            # The screen and the failed stage 2 call both stay counted.
+            assert stats.busy == 1 and stats.calls == 2
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_stage_2_refusal_of_the_request_counts_a_try(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of 6c2eee28e9, P1: a 400 is the fault of the request. It
+        must leave the queue after MAX_TRIES, and never loop for ever."""
+        from acb_llm.routed import RoutedRefusal
+
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+
+        async def _bad(model_name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            raise RoutedRefusal(400, "the request is wrong")
+        monkeypatch.setattr(email_core, "_llm_json", _bad)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                for _ in range(job.MAX_TRIES + 2):
+                    await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert row.insights_tries == job.MAX_TRIES
+            assert row.insights_at is not None
+            assert len(model.calls) == job.MAX_TRIES
+            assert _facts(p.admin_engine, box.aid) == []
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_wait_that_never_ends_leaves_the_queue(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of b860c28001, P1-b: the start of a wait is in the
+        database, so a restart never resets it. A wait past
+        BUSY_LIMIT_HOURS adds one try, so a mail that is busy for ever
+        leaves the queue after MAX_TRIES such waits."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+
+        from acb_auth.console_resolve import ConsoleRouterUnavailable
+
+        async def _down(model_name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            # The shape of a 5xx on the Router path in production.
+            raise ConsoleRouterUnavailable("HTTP 502")
+        monkeypatch.setattr(email_core, "_llm_json", _down)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert _row(p.admin_engine, mid).insights_tries == 0
+            first = _busy_since(p.admin_engine, mid)
+            assert first is not None
+            # A second wait inside the limit keeps the first start.
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert _busy_since(p.admin_engine, mid) == first
+            assert _row(p.admin_engine, mid).insights_tries == 0
+            for n in range(1, job.MAX_TRIES + 1):
+                _age_busy(p.admin_engine, mid, job.BUSY_LIMIT_HOURS + 1)
+                async with _as_app(p, p.org_a):
+                    await job.extract_insights(box.aid)
+                assert _row(p.admin_engine, mid).insights_tries == n
+                assert _busy_since(p.admin_engine, mid) is None
+                if n < job.MAX_TRIES:
+                    async with _as_app(p, p.org_a):
+                        await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert row.insights_tries == job.MAX_TRIES and row.insights_at is not None
+            calls = len(model.calls)
+            # The mail is read now: one more cycle makes no call.
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert len(model.calls) == calls
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_mail_that_waits_goes_after_the_others(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of 6c2eee28e9, P1: waits never block the queue."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        old = _message(p.admin_engine, org=p.org_a, aid=box.aid, age=timedelta(days=40))
+        new = _message(p.admin_engine, org=p.org_a, aid=box.aid, age=timedelta(days=30))
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET insights_busy_since = now() "
+                           "WHERE id = CAST(:m AS uuid)"), {"m": old})
+        try:
+            async with _as_app(p, p.org_a):
+                await job.run_batch(box.aid, limit=1, backlog=True)
+            assert [s["message_id"] for s in model.screens] == [new]
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_mode_change_in_a_batch_adds_no_try(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of d15ff221b9, P2: the screen returned before ``ask``, so
+        the last reason is stale. The mail must not take a try."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        Model(monkeypatch, screen=None)
+        seen = {"n": 0}
+
+        def _mode(_f):
+            seen["n"] += 1
+            return "on" if seen["n"] == 1 else "off"
+        monkeypatch.setattr(decide_features, "mode_for", _mode)
+        monkeypatch.setattr(decide_features, "last_no_answer", lambda: None)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert _row(p.admin_engine, mid).insights_tries == 0
+            assert stats.busy == 1 and stats.calls == 0
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_skip_ids_are_not_read_again(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        a = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        b = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                await scheduler_hooks.as_mailbox_owner(job.run_batch)(
+                    box.aid, backlog=True, skip_ids=frozenset({a}))
+            assert [s["message_id"] for s in model.screens] == [b]
+            assert _row(p.admin_engine, a).insights_at is None
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_screen_past_the_budget_stops_the_batch(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        Model(monkeypatch, screen=None)
+        monkeypatch.setattr(decide_features, "last_no_answer", lambda: "budget")
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert stats.stopped == "budget"
+            assert _row(p.admin_engine, mid).insights_tries == 0
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_an_answer_that_does_not_parse_adds_a_try(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+
+        async def _cut(model_name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            return None, '{"facts": [{"type": "invoice"', model_name
+        monkeypatch.setattr(email_core, "_llm_json", _cut)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 1)
+            assert stats.failed == 1 and _facts(p.admin_engine, box.aid) == []
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_no_domain_marks_read_with_no_extraction(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch, screen=frozenset())
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert model.calls == []
+            assert _row(p.admin_engine, mid).insights_at is not None
+        finally:
+            _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+class TestTheBudget:
+    """``email-insights-job-budget``."""
+
+    def _count(self, monkeypatch, value):
+        async def _calls(_aid):
+            return value
+        monkeypatch.setattr(llm_cap, "calls_today", _calls)
+
+    async def test_at_the_limit_no_call(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        self._count(monkeypatch, 100)
+        model = Model(monkeypatch)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert stats.stopped == "daily_cap"
+            assert model.screens == [] and model.calls == []
+            assert _row(p.admin_engine, mid).insights_at is None
+        finally:
+            _purge(p.admin_engine, tag)
+
+    @pytest.mark.parametrize("count", [60, None], ids=["over-half", "unknown"])
+    async def test_over_half_or_unknown_reads_recent_mail_only(
+        self, promoted, app_engine, ready, monkeypatch, count,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        self._count(monkeypatch, count)
+        model = Model(monkeypatch)
+        recent = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        old = _message(p.admin_engine, org=p.org_a, aid=box.aid,
+                       age=timedelta(days=3))
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert [s["message_id"] for s in model.screens] == [recent]
+            assert _row(p.admin_engine, old).insights_at is None
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_recent_mail_goes_first_then_the_oldest_backlog(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        a = p.admin_engine
+        older = _message(a, org=p.org_a, aid=box.aid, age=timedelta(days=9))
+        old = _message(a, org=p.org_a, aid=box.aid, age=timedelta(days=3))
+        r2 = _message(a, org=p.org_a, aid=box.aid, age=timedelta(hours=5))
+        r1 = _message(a, org=p.org_a, aid=box.aid, age=timedelta(hours=2))
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert [s["message_id"] for s in model.screens] == [r1, r2, older, old]
+        finally:
+            _purge(a, tag)
+
+    async def test_budget_exhausted_leaves_each_row_unread(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        Model(monkeypatch, raises=llm_cap.LLMBudgetExhausted("spent"))
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            assert stats.stopped == "budget"
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_max_calls_is_a_hard_cap(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        for _ in range(3):
+            _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await scheduler_hooks.as_mailbox_owner(job.run_batch)(
+                    box.aid, backlog=True, max_calls=5, daily_cap=False)
+            # Each message costs a screen and a body call: 2 + 2, then stop.
+            assert stats.calls == 4 and stats.stopped == "max_calls"
+            assert len(model.screens) + len(model.calls) == 4
+        finally:
+            _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+class TestNoSessionAcrossAModelCall:
+    """``email-insights-job-no-session``."""
+
+    async def test_no_session_is_open_during_a_call(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        open_now = {"n": 0}
+        real = job._tenant_session
+
+        @asynccontextmanager
+        async def _counted(*a, **k):
+            async with real(*a, **k) as db:
+                open_now["n"] += 1
+                try:
+                    yield db
+                finally:
+                    open_now["n"] -= 1
+        monkeypatch.setattr(job, "_tenant_session", _counted)
+        seen: list[int] = []
+        inner_screen = job.insights_screen.screen
+        inner_llm = email_core._llm_json
+
+        async def _screen(*a, **k):
+            seen.append(open_now["n"])
+            return await inner_screen(*a, **k)
+
+        async def _llm(*a, **k):
+            seen.append(open_now["n"])
+            return await inner_llm(*a, **k)
+        monkeypatch.setattr(job.insights_screen, "screen", _screen)
+        monkeypatch.setattr(email_core, "_llm_json", _llm)
+        _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert seen == [0, 0] and len(model.calls) == 1
+        finally:
+            _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+class TestTheFiles:
+    """``email-insights-job-file``."""
+
+    def _file(self, admin, *, org: str, mid: str, name: str = "inv.txt") -> str:
+        with admin.begin() as c:
+            return str(c.execute(text(
+                "INSERT INTO email_attachments (message_id, filename, size_bytes, "
+                "organization_id) VALUES (CAST(:m AS uuid), :n, 100, "
+                "CAST(:o AS uuid)) RETURNING id"),
+                {"m": mid, "n": name, "o": org}).scalar_one())
+
+    async def test_a_file_of_another_mailbox_answers_none(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        mine, other = _box(p, p.org_a, tag), _box(p, p.org_a, tag)
+        mid = _message(p.admin_engine, org=p.org_a, aid=other.aid)
+        fid = self._file(p.admin_engine, org=p.org_a, mid=mid)
+
+        async def _never(*_a, **_k):
+            raise AssertionError("the provider was reached")
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _never)
+        try:
+            async with _as_app(p, p.org_a), email_core._tenant_session() as db:
+                assert await att_mod.fetch_attachment_for_account(
+                    db, fid, mine.aid, max_bytes=10_000) is None
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_broken_body_answer_after_a_file_writes_nothing(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Every call comes before any write: a failed body call after a good
+        file call leaves the mail unread with one try (verifier round 1)."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        good = email_core._llm_json
+
+        async def _body_breaks(model_name, messages, *, max_tokens, feature=None, **kw):
+            if _INVOICE in messages[-1]["content"]:
+                return await good(model_name, messages, max_tokens=max_tokens,
+                                  feature=feature, **kw)
+            model.calls.append(messages)
+            return None, '{"facts": [', model_name
+        monkeypatch.setattr(email_core, "_llm_json", _body_breaks)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid, body="See the file.")
+        self._file(p.admin_engine, org=p.org_a, mid=mid)
+
+        async def _bytes(db, row, **_kw):
+            return SimpleNamespace(row=row, content=_INVOICE.encode(), stopped=None)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 1)
+            assert stats.failed == 1 and len(model.calls) == 2
+            assert _facts(p.admin_engine, box.aid) == []
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_file_fetch_error_keeps_the_mail_and_its_tries(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of d15ff221b9, P1: a sign-in that expired, an outage or a
+        429 is no fault of the mail. No try, no screen call, still unread."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        self._file(p.admin_engine, org=p.org_a, mid=mid)
+
+        async def _down(*_a, **_k):
+            raise TimeoutError("provider down")
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _down)
+        try:
+            async with _as_app(p, p.org_a):
+                for _ in range(job.MAX_TRIES + 1):
+                    stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
+            assert stats.busy == 1 and stats.calls == 0
+            assert model.screens == [] and model.calls == []
+            assert stats.busy_ids == {mid}
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_file_that_the_provider_no_longer_has_is_skipped(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """Review of 6c2eee28e9, P1: a permanent fetch error (IMAP "not
+        found") skips that file only. The mail is screened and read, and it
+        never waits for ever at the head of the queue."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        self._file(p.admin_engine, org=p.org_a, mid=mid)
+
+        async def _gone(*_a, **_k):
+            raise ValueError("Attachment not found")
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _gone)
+        try:
+            async with _as_app(p, p.org_a):
+                stats = await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert stats.busy == 0 and stats.busy_ids == set()
+            assert len(model.screens) == 1
+            assert row.insights_at is not None and row.insights_tries == 0
+        finally:
+            _purge(p.admin_engine, tag)
+
+    @pytest.mark.parametrize("status", [401, 402])
+    async def test_a_long_disconnect_or_no_credits_uses_no_try(
+        self, promoted, app_engine, ready, monkeypatch, status,  # noqa: F811
+    ):
+        """Review of 105955bc65, P1: a mailbox that stays disconnected (401)
+        or an org with no credits (402) for days loses no try and no fact."""
+        from fastapi import HTTPException
+
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        model = Model(monkeypatch)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+        self._file(p.admin_engine, org=p.org_a, mid=mid)
+
+        async def _out(*_a, **_k):
+            raise HTTPException(status_code=status, detail="x")
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _out)
+        try:
+            for _ in range(job.MAX_TRIES + 1):
+                _age_busy(p.admin_engine, mid, job.BUSY_LIMIT_HOURS + 1)
+                async with _as_app(p, p.org_a):
+                    await job.extract_insights(box.aid)
+            row = _row(p.admin_engine, mid)
+            assert (row.insights_at, row.insights_tries) == (None, 0)
+            assert model.screens == [] and model.calls == []
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_a_file_fact_keeps_its_file_and_the_body_goes_last(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        box = _box(p, p.org_a, tag)
+        Model(monkeypatch)
+        mid = _message(p.admin_engine, org=p.org_a, aid=box.aid, body="See the file.")
+        fid = self._file(p.admin_engine, org=p.org_a, mid=mid)
+
+        async def _bytes(db, row, **_kw):
+            return SimpleNamespace(row=row, content=_INVOICE.encode(), stopped=None)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+        order: list[str | None] = []
+        real = job.write_facts
+
+        async def _spy(db, aid, m, att, version, facts):
+            order.append(att)
+            return await real(db, aid, m, att, version, facts)
+        monkeypatch.setattr(job, "write_facts", _spy)
+        try:
+            async with _as_app(p, p.org_a):
+                await job.extract_insights(box.aid)
+            assert order == [fid, None]
+            facts = _facts(p.admin_engine, box.aid)
+            assert [str(f["attachment_id"]) for f in facts] == [fid]
+            assert _row(p.admin_engine, mid).insights_at is not None
+        finally:
+            _purge(p.admin_engine, tag)

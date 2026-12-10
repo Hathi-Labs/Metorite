@@ -30,6 +30,7 @@ export type NeedsKind =
   | "approval"
   | "connection_ask"
   | "connection_broken"
+  | "connection_attention"
   | "due_today"
   | "notification"
   | "form_record"
@@ -82,7 +83,8 @@ export const NEEDS_SOURCE_KINDS: Readonly<Record<NeedsSource, readonly NeedsKind
   projects: ["notification"],
   email: ["needs_reply"],
   reminders: ["reminder_due", "reminder_check", "reminder_unconfirmed"],
-  integrations: ["connection_ask"],
+  // LCJ-5: the same source gives the link rows that need an admin, so they join the count of the app.
+  integrations: ["connection_ask", "connection_attention"],
   crm_forms: ["form_record"],
 };
 
@@ -269,6 +271,10 @@ export const KIND_ORDER: readonly NeedsKind[] = [
   // `NEEDS_SOURCE_APP`: `countsByApp` writes one count for each app, so a second source on
   // `integrations` would overwrite the count of the asks.
   "connection_broken",
+  // LCJ-5 (`needs.py` `KIND_ORDER`): a connection of the org that needs an admin, such as a Tally
+  // computer that needs a new code. The bell drops an unknown kind while the badge counts it, so this
+  // line ships with the server kind, before CONNECT_GUIDE_ORGS goes on for a real org.
+  "connection_attention",
   "due_today",
   "notification",
   // CRM-FORMS S8 (`needs.py` `KIND_ORDER`): a lead, contact or deal that holds an open form task of

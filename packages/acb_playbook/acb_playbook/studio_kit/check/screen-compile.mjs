@@ -332,14 +332,16 @@ globalThis.${SCREEN_RUNTIME_GLOBAL}.mount(Screen);
 }
 var TAILWIND_CANDIDATE_LIMIT = 4e3;
 var QUOTED_RE = /"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
-var CANDIDATE_RE = /^[!-]?[A-Za-z0-9_@\[][^\s"'`<>{}\\;,$]*$/;
+var CANDIDATE_RE = /^[!-]?[A-Za-z0-9_@\[][^\s"'`<{}\\;$]*$/;
+var BRACKETED_RE = /\[[^\]]*\]|\([^)]*\)/g;
+var isCandidate = (w) => CANDIDATE_RE.test(w) && !/[,>]/.test(w.replace(BRACKETED_RE, ""));
 function tailwindCandidates(files) {
   const out = /* @__PURE__ */ new Set();
   for (const src of Object.values(files)) {
     for (const m of src.matchAll(QUOTED_RE)) {
       const text = m[1] ?? m[2] ?? m[3] ?? "";
       for (const w of text.split(/\s+/)) {
-        if (w && w.length <= 120 && CANDIDATE_RE.test(w)) out.add(w);
+        if (w && w.length <= 120 && isCandidate(w)) out.add(w);
         if (out.size >= TAILWIND_CANDIDATE_LIMIT) return [...out];
       }
     }

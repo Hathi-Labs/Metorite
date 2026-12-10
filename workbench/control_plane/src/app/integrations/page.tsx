@@ -62,7 +62,14 @@ import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections, refreshConnect
 import IntegrationsRail from "./components/IntegrationsRail";
 import PluginsView from "./components/PluginsView";
 import SkillsView from "./components/SkillsView";
-import { guideEntries, type GuideKind } from "./lib/connectGuide";
+import {
+  RECONNECT_PARAM,
+  guideEntries,
+  guideKindOf,
+  reconnectTarget,
+  withoutReconnect,
+  type GuideKind,
+} from "./lib/connectGuide";
 import { READ_DENIED, addMcpAsk, consoleAccess, mcpName, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
 import { isReturnAddress, parseView, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
 
@@ -106,8 +113,6 @@ function IntegrationsPageInner() {
   const [addingMcp, setAddingMcp] = useState(false);
   // LNK-4: the pairing dialog of a local connector.
   const [pairing, setPairing] = useState(false);
-  // LCJ-6: "Add another office" on a link row. The name of the row it adds to.
-  const [anotherOf, setAnotherOf] = useState<string | null>(null);
   // The server says whether LINK_CONNECTOR_ORGS holds this org. A failed read is off.
   const linkFlag = useCachedResource(canRead && canManage ? "integrations:link-flag" : null, api.getLinkConnectorsFlag);
   const linkOn = mcpOpen && linkFlag.data === true;
@@ -116,7 +121,30 @@ function IntegrationsPageInner() {
   // LCJ-1: "Connect Tally" and "Connect Business Central", while CONNECT_GUIDE_ORGS holds the org.
   const guides = guideEntries(linkOn, api.connectGuideOn(list.data));
   const [guide, setGuide] = useState<GuideKind | null>(null);
+  // LCJ-5: the dialog opened from "Connect again" or from the bell: the name of the link row that
+  // pairs again. Its code box takes the focus, and the approval keeps that name. Null: a new link.
+  const [guideAgain, setGuideAgain] = useState<string | null>(null);
+  const guideOn = guides.length > 0;
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+
+  // LCJ-5: the bell's deep link (`?reconnect=<name>`) opens the guide of that link row once, on the
+  // code step. Only a row that needs an admin opens it, and only while the guide is on.
+  const target = guideOn ? reconnectTarget(searchParams, list.data) : null;
+  const reconnectKey = target ? searchParams.toString() : null;
+  const [seenReconnect, setSeenReconnect] = useState<string | null>(null);
+  if (target && reconnectKey !== null && reconnectKey !== seenReconnect) {
+    setSeenReconnect(reconnectKey);
+    setGuide(guideKindOf(target));
+    setGuideAgain(target.detail?.name ?? null);
+  }
+  // The address drops the link once the dialog holds it, or once the reads show that nothing opens.
+  const asksReconnect = searchParams.get(RECONNECT_PARAM) !== null;
+  const reconnectSettled =
+    !accessLoading && (!canManage || (list.data !== undefined && linkFlag.data !== undefined));
+  useEffect(() => {
+    if (!asksReconnect || (reconnectKey === null && !reconnectSettled)) return;
+    router.replace(withoutReconnect(pathname || "/integrations", searchParams), { scroll: false });
+  }, [asksReconnect, reconnectKey, reconnectSettled, pathname, router, searchParams]);
 
   // I8a: Studio's ask opens the Add form once, with the name, when this member may add a server.
   const ask = useMemo(() => addMcpAsk(searchParams), [searchParams]);
@@ -224,7 +252,15 @@ function IntegrationsPageInner() {
             <CatalogView mode={view} canRead={canRead} canManage={canManage} onAddCustom={() => setAddingMcp(true)} />
           ) : view === "connections" ? (
             canRead ? (
-              <ConnectionsView canManage={canManage} catalog={catalog} onAddOffice={linkOn ? setAnotherOf : undefined} />
+              <ConnectionsView
+                canManage={canManage}
+                catalog={catalog}
+                guideOn={guideOn}
+                onLinkReconnect={(row) => {
+                  setGuide(guideKindOf(row));
+                  setGuideAgain(row.detail?.name ?? null);
+                }}
+              />
             ) : (
               <EmptyState icon="Lock" message={READ_DENIED} />
             )
@@ -257,7 +293,14 @@ function IntegrationsPageInner() {
             ...(linkOn
               ? [{ kind: "item" as const, label: "Connect a computer", onSelect: () => setPairing(true) }]
               : []),
-            ...guides.map((g) => ({ kind: "item" as const, label: g.label, onSelect: () => setGuide(g.kind) })),
+            ...guides.map((g) => ({
+              kind: "item" as const,
+              label: g.label,
+              onSelect: () => {
+                setGuide(g.kind);
+                setGuideAgain(null);
+              },
+            })),
             {
               kind: "item" as const,
               label: "API key",
@@ -274,18 +317,11 @@ function IntegrationsPageInner() {
         />
       )}
 
-      {(pairing || anotherOf !== null) && (
+      {pairing && (
         <ConnectorPairModal
           rows={list.data ?? null}
-          anotherOf={anotherOf}
-          {...(anotherOf !== null
-            ? { title: "Add another office", description: "Approve the program on the other computer. It gets a new name." }
-            : {})}
           download={linkOn && downloadFlag.data === true}
-          onClose={() => {
-            setPairing(false);
-            setAnotherOf(null);
-          }}
+          onClose={() => setPairing(false)}
           onPaired={() => {
             invalidateConnections();
             if (view !== "connections") router.push(viewHref("connections", {}, catalog));
@@ -298,6 +334,8 @@ function IntegrationsPageInner() {
           kind={guide}
           rows={list.data ?? null}
           download={linkOn && downloadFlag.data === true}
+          codeFocus={guideAgain !== null}
+          reconnectName={guideAgain}
           onClose={() => setGuide(null)}
           onPoll={refreshConnectionsList}
           onPaired={() => {

@@ -361,9 +361,9 @@ class Settings(FlagRegistry):
     # grant `enforcement-flip`. Fence: tests/unit/test_tool_result_spill.py.
     tool_result_spill: str = "off"
     # A result longer than this many characters spills (mode `on`).
-    tool_result_spill_chars: int = 24000
+    tool_result_spill_chars: int = 60000
     # The preview keeps about this many characters of the head of a result.
-    tool_result_preview_chars: int = 4000
+    tool_result_preview_chars: int = 16000
 
     # ── The My Day loop (WS-58 MD-5b, 2026-10-14) ───────────────────────────
     #
@@ -1335,9 +1335,11 @@ class Settings(FlagRegistry):
     # in `gateway/routes/email/automation/insights_store.py`. It reads the
     # organization from `current_tenant()`, never from request input.
     #
-    # A member also turns Insights on for each mailbox
-    # (`email_assistant_settings.insights_enabled`, D-EM-39). The job sends
-    # mail text to a model only for a mailbox with both (D-EM-44).
+    # Each mailbox is ON by default (D-EM-76, owner 2026-12-08, amends
+    # D-EM-39). Only a member who chose OFF keeps it off
+    # (`email_assistant_settings.insights_chosen_at`, migration 682, read
+    # through `insights_store.opt_in_sql`). The job sends mail text to a
+    # model only with this switch on and the mailbox ON (D-EM-44).
     #
     # 🔴 OWNER ONLY. The §3a window does NOT open it. The job sends unread
     # mail to a model provider and costs money, so CLAUDE.md §3a rule 3
@@ -1590,6 +1592,13 @@ class Settings(FlagRegistry):
     # reads as 1 (D187.3), and a negative value reads as 0. A change needs a
     # restart. Fence: tests/unit/test_user_tool_repair.py.
     user_tool_repairs_per_run: int = 1
+    # SBX-12b1 (agent_sandbox.md §12.12, SBX-12b1 D6; owner answer q4a,
+    # 2026-12-10). A platform setting, default OFF. True lets the repair run
+    # for a tool that writes: version N+1 keeps the write scopes of version
+    # N, and its smoke rounds and first run are dry. It needs
+    # user_tool_repairs_per_run above 0 too. A fault reads as off. A change
+    # needs a restart. Fence: tests/unit/test_user_tool_repair.py.
+    user_tool_repair_writes: bool = False
     user_tool_max_total: int = 1
     user_tool_step_seconds_build: int = 600
     # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the
@@ -2087,6 +2096,16 @@ class Settings(FlagRegistry):
     # `acb_auth.agent_oauth.mcp_2026_enabled` is the one reader. 🔴 A flip on
     # a box is gate `enforcement-flip`, after the two-terminal Claude Code test of EA-3c-5.
     agent_mcp_2026_enabled: bool = False
+    # Task 2474 (external_agent_access.md §12.5b): the tool-list hint. Default
+    # OFF. On, `initialize` puts the fingerprint of the tool list in the
+    # `Mcp-Session-Id`, and `my_work` and `whoami` tell a session whose
+    # fingerprint differs to reconnect. Off, the edge mints the id of before
+    # and adds no hint. It needs `agent_mcp_sessions_enabled` too. Only the
+    # edge reads it. `acb_auth.agent_oauth.mcp_tools_hint_enabled` is the one
+    # reader. After the flip, a rollback to code before task 2474 gives each
+    # live session a 404, and the client sends `initialize` again.
+    # 🔴 A flip on a box is gate `enforcement-flip`.
+    agent_mcp_tools_hint_enabled: bool = False
     # EA-19b (external_agent_access.md §10.9, D-EA-5): box tokens, the one
     # access token of a headless agent box, with no refresh token. Default
     # OFF. While it is false, the edge bearer check and the connection read
@@ -2587,9 +2606,9 @@ def _positive_int(name: str, default: int) -> int:
 
 def tool_result_spill_chars() -> int:
     """``TOOL_RESULT_SPILL_CHARS``: the size above which a result spills."""
-    return _positive_int("tool_result_spill_chars", 24000)
+    return _positive_int("tool_result_spill_chars", 60000)
 
 
 def tool_result_preview_chars() -> int:
     """``TOOL_RESULT_PREVIEW_CHARS``: the head of a result that stays in the prompt."""
-    return _positive_int("tool_result_preview_chars", 4000)
+    return _positive_int("tool_result_preview_chars", 16000)
