@@ -7642,6 +7642,16 @@ and one thing that cannot be written until a second person exists.
 > `specs/agent_coordination.md` §5.11 SW-64 is the authority. No plan-guard
 > rule names this flag, so this text is the only fence.
 >
+> **WS-MCP — `MCP_FILE_UPLOAD_ORGS`, an agent attaches a file to a task.**
+> *(Registered 2026-12-10 with FORGE-W6, task 5995. Gate id `enforcement-flip`.)*
+> With the flag on, an outside agent may put a file of a closed list on a task
+> that it can write. A flip sets the same value in two env files of the box:
+> `.env` and `apps/services/agent_edge/.env`. The gateway and the agent edge
+> each read their own. `scripts/flag_flip.py` writes both. Flip it only after the
+> release that installs the Caddyfile of FORGE-W6, because the old one refuses a
+> file over 6 MiB. The grant `enforcement-flip` covers the flip.
+> `specs/metorite_forge.md` §11.7 is the authority.
+>
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships
 > dark. To turn on `NEXT_PUBLIC_SHELL_BAR`, `NEXT_PUBLIC_SHELL_NAV`,

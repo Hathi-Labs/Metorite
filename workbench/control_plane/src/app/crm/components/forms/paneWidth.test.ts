@@ -23,6 +23,17 @@ describe("forms editor answers to its pane, not the window", () => {
     expect(bad).toEqual([]);
   });
 
+  it("lets the preview shrink to its pane: a one-column track and min-w-0 down the chain", () => {
+    // A grid item and a frame of 720 px grow to their content unless each may shrink (task 5016).
+    const editor = readFileSync(join(DIR, "FormEditor.tsx"), "utf-8");
+    expect(editor).toContain("grid-cols-[minmax(0,1fr)]");
+    expect(editor).toMatch(/min-w-0 \$\{mobilePreview \? "" : "hidden @4xl:block"\}/);
+    expect(editor).toContain("data-forms-pane");
+    const preview = readFileSync(join(DIR, "FormPreview.tsx"), "utf-8");
+    expect(preview).toMatch(/<section ref=\{section\} aria-label="Form preview" className="min-w-0 /);
+    expect(preview).toMatch(/ref=\{box\} className="w-full min-w-0 overflow-hidden/);
+  });
+
   it("keeps the two-column rule on a container query with a 22rem settings column", () => {
     const s = readFileSync(join(DIR, "FormEditor.tsx"), "utf-8");
     expect(s).toContain("@4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]");
