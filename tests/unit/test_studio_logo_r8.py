@@ -141,6 +141,8 @@ def world(promoted, monkeypatch):  # noqa: F811
         c.execute(text("DELETE FROM studio_package_logos WHERE package_id = ANY(CAST(:ids AS uuid[]))"),
                   {"ids": ids})
         c.execute(text("DELETE FROM app_audit WHERE app_id = ANY(CAST(:ids AS uuid[]))"), {"ids": ids})
+        # The daily cap counts the rows of the member, also of a package that a test deleted.
+        c.execute(text("DELETE FROM app_audit WHERE user_email LIKE :e"), {"e": _EMAIL_LIKE})
         c.execute(text("DELETE FROM apps WHERE slug LIKE :t"), {"t": _SLUG_LIKE})
         c.execute(text("DELETE FROM app_user WHERE email LIKE :e"), {"e": _EMAIL_LIKE})
 
@@ -335,6 +337,75 @@ def test_r8_the_daily_cap_counts_the_audit_rows_of_the_member(world, monkeypatch
 
     async def ana_count() -> Any:
         async with tenant_session(world.a) as db:
-            return await logo_store.generates_today(db, ANA, op=logo.GENERATE_OP)
+            return await logo_store.generates_today(db, ANA)
 
     assert _run(world, ana_count) == 0
+
+
+def _new_package(world: Any, suffix: str) -> str:
+    async def go() -> Any:
+        return await _as(world.a, lambda: packages.create_package(
+            request=_Request(json.dumps(_manifest(f"logo{TAG}-{suffix}")).encode()),
+            user=_user(world.a, OWEN)))
+
+    status, got = _run(world, go)
+    assert status == 200, got
+    return str(got["package"]["id"])
+
+
+def test_r8_a_delete_and_a_new_package_do_not_start_the_cap_again(world, monkeypatch) -> None:
+    """PR 4187 re-review P2-1, as the re-review measured it: with a cap of 2, one logo, a delete
+    of the package, a new package and two more generates gave 3 pictures. The count now names no
+    package, so the third generate is 429. Mutation: count only the packages of the member -> 200
+    -> red."""
+    monkeypatch.setattr(logo, "DAILY_GENERATE_CAP", 2)
+    assert _generate(world, world.a, OWEN, world.pid)[0] == 200
+    _admin(world, "DELETE FROM apps WHERE id = CAST(:p AS uuid)", p=world.pid)
+    fresh = _new_package(world, "two")
+    logo._last.clear()
+    assert _generate(world, world.a, OWEN, fresh)[0] == 200
+    logo._last.clear()
+    status, detail = _generate(world, world.a, OWEN, fresh)
+    assert status == 429 and detail["code"] == "logo_daily_cap", detail
+    assert world.calls == 2
+
+
+def test_r8_a_parallel_burst_over_four_packages_passes_the_cap_only_twice(world, monkeypatch) -> None:
+    """PR 4187 re-review P2-2, as the re-review measured it: four generates at once over four
+    packages, with a cap of 2, all got 200. The lock of the member now comes before the count, in
+    the transaction of the insert, so exactly 2 get 200 and 2 get the cap. Mutation: drop
+    ``lock_generates`` -> 4 x 200 -> red."""
+    monkeypatch.setattr(logo, "DAILY_GENERATE_CAP", 2)
+    pids = [world.pid] + [_new_package(world, f"burst{i}") for i in range(3)]
+    real_count = logo_store.generates_today
+
+    async def slow_count(db: Any, member: str) -> int:
+        made = await real_count(db, member)
+        await asyncio.sleep(0.05)  # hold the gap between the count and the insert open
+        return made
+
+    monkeypatch.setattr(logo_store, "generates_today", slow_count)
+
+    async def burst() -> list[tuple[int, Any]]:
+        async def one(pid: str) -> tuple[int, Any]:
+            return await _as(world.a, lambda: logo.generate_logo(
+                pid, _Request(b'{"hint": "a basket"}'), user=_user(world.a, OWEN)))
+        return list(await asyncio.gather(*(one(pid) for pid in pids)))
+
+    got = _run(world, burst)
+    statuses = sorted(status for status, _ in got)
+    assert statuses == [200, 200, 429, 429], got
+    assert {d["code"] for status, d in got if status == 429} == {"logo_daily_cap"}
+    assert world.calls == 2
+    rows = _admin(world, "SELECT count(*) FROM app_audit WHERE lower(user_email) = :e "
+                         "AND detail->>'op' = :op", e=OWEN, op=logo.GENERATE_OP)
+    assert rows[0][0] == 2
+
+
+def test_r8_the_partial_index_of_the_daily_cap_is_on_the_ladder(world) -> None:
+    """PR 4187 re-review P2-1. Migration 672 adds ``app_audit_logo_generates``, so the count reads
+    the generate rows only, and not each audit row of the org."""
+    rows = _admin(world, "SELECT indexdef FROM pg_indexes WHERE tablename = 'app_audit' "
+                         "AND indexname = 'app_audit_logo_generates'")
+    assert len(rows) == 1, rows
+    assert "(at)" in rows[0][0] and "package.logo.generate" in rows[0][0]
