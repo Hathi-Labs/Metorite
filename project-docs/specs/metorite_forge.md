@@ -629,6 +629,8 @@ The flag is `AGENT_CHAT_START_ORGS`. It closes the start, the read and the stop 
 
 ### 11.6 The agent block of the task card (FORGE-W5)
 
+**Status: BUILT on branch `forgew5-mt-45b5f81e` (draft pull request, task 5994), not merged.** The block, its results read and the app viewer for task files are in. The board word "Ready" waits for a seen mark that the list row does not carry yet. The places come from FORGE-W3, so until it merges the block reads a plain fallback.
+
 **Owner, 2026-12-10, in chat:** "I think the UI/UX for the asking an agent can also be better", and "ensure that the feedback from those agentic sessions are coming back to metorite appropriately, and artifacts attached to the task cards (like a PDF, PPT generation, PR link etc) and shows up properly on the tsk card with proper UI/UX".
 
 The drawing is `project-docs/research/forge_task_card_2026-12/index.html`. **One block, at the top of the card, with five states:**

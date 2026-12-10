@@ -1,0 +1,103 @@
+/**
+ * The words of the agent block of the task card, in ONE file (task 5994,
+ * the spec of the card).
+ *
+ * The words are "agent", "machine" and "session". `agentBlock.test.ts` scans
+ * this file for the words of the old model, so a word that breaks the rule
+ * fails a test.
+ */
+
+export const BLOCK_COPY = {
+  // Ask
+  askLine: "Ask an agent to do this task…",
+  askLabel: "Ask an agent",
+  start: "Start",
+  starting: "Starting…",
+  change: "Change",
+  connect: "Connect a machine",
+  boxLabel: "What should the agent do?",
+  boxPlaceholder: "Tell the agent what to do on this task…",
+  defaultBody: "Work on this task",
+  pickLabel: "Machine",
+  startOn: (name: string) => `Start on ${name}`,
+  failed: "The agent could not start. Try again.",
+  listFailed: "Could not load your machines. Try again.",
+
+  // Starting
+  startingOn: (name: string) => `Starting on ${name}`,
+  cancel: "Cancel",
+  didNotStart: (name: string) => `${name} did not start it`,
+  tryAgain: "Try again",
+  waitsForOpen: (name: string) => `Waits until you open ${name}`,
+
+  // Works
+  works: (who: string) => `${who} works on it`,
+  onMachine: (name: string) => `On ${name}`,
+  stop: "Stop",
+  tell: "Tell the agent something…",
+  send: "Send",
+  stopping: "Stopping…",
+  waiting: (who: string) => `${who} waits`,
+
+  // Asks
+  asks: (who: string) => `${who} asks you`,
+
+  // Finished
+  finished: (who: string) => `${who} finished`,
+  stoppedWithError: (who: string) => `${who} stopped with an error`,
+  closeTask: "Looks good, close the task",
+  askChange: "Ask for a change",
+  changeBoxLabel: "What should change?",
+  changePlaceholder: "Say what should change…",
+  sendChange: "Send",
+  nothingToSum: "The agent gave no summary.",
+  earlier: (n: number) => (n === 1 ? "1 earlier session" : `${n} earlier sessions`),
+  askAgain: "Ask again",
+
+  // Works, Asks and the answer
+  stopTitle: "Stop the agent?",
+  stopBody: (who: string) => `${who} stops at its next step. After that, it cannot continue this session.`,
+  stopConfirm: "Stop agent",
+  yesSend: "Yes, send it",
+  goBack: "Go back",
+  changeAnswer: "Change",
+  keepAnswer: "Keep my answer",
+  withdrawAnswer: "Withdraw my answer",
+  moreInFiles: (n: number) => `and ${n} more, in Files and Related`,
+
+  // The fold
+  details: "Details",
+
+  // Results
+  results: "Results",
+  pullRequest: (n: number | null) => (n ? `Pull request ${n}` : "Pull request"),
+  link: "Link",
+  download: "Download",
+  open: "Open",
+
+  // The Add row
+  waitOnSomeone: "Wait on someone",
+
+  // The board
+  ready: "Ready",
+} as const;
+
+/** The three starters. Each fills plain text that the member may edit. */
+export const STARTERS: ReadonlyArray<{ id: string; label: string; text: string }> = [
+  {
+    id: "do",
+    label: "Do this task",
+    text: "Do this task from start to finish. Attach what you make to the task, and tell me in plain words what you did.",
+  },
+  {
+    id: "plan",
+    label: "Plan it first",
+    text: "Read this task and write a plan first. Change nothing until I say yes.",
+  },
+  {
+    id: "review",
+    label: "Review it",
+    text: "Review the work on this task. Tell me what is good, and what is wrong or missing.",
+  },
+];
+

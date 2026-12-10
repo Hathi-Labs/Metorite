@@ -105,13 +105,30 @@ import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
 import { hostSourceWord } from "../lib/agentPlace";
 import { type VerifiedBy, keepVerifiedBy, verifiedByOf, verifiedByText } from "../lib/runRole";
-import { ASK_COPY, hasOpenRunOf } from "../lib/askAgent";
+import { hasOpenRunOf } from "../lib/askAgent";
+import {
+  blockRunOf,
+  blockState,
+  machineNameOf,
+  resultTiles,
+  startingView,
+  summaryOf,
+  tookText,
+} from "../lib/agentBlock";
+import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import { AgentAskLine } from "./AgentAskLine";
+import { AgentBlockDetails } from "./AgentBlockDetails";
+import { AgentBlockFrame } from "./AgentBlockFrame";
+import { AgentBlockHead } from "./AgentBlockHead";
+import { AgentFinished } from "./AgentFinished";
+import { AgentReplyBox } from "./AgentReplyBox";
+import { AgentStarting, useStartingClock } from "./AgentStarting";
+import { useAgentPlaces } from "./useAgentPlaces";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
 import { PausedLimitChip } from "./AgentSessionCard";
 import { AGENT_SUBMIT_HINT, AgentQuestionCard } from "./AgentQuestionCard";
 import AgentRunPlan from "./AgentRunPlan";
-import { AskAgentDialog } from "./AskAgentDialog";
 import { HandoffCard } from "./HandoffCard";
 import { MarkdownBody } from "@/components/MarkdownMessage";
 
@@ -144,6 +161,13 @@ interface Props {
   onTaskChanged?: (task: TaskRow) => void;
   /** A write added a comment row. The host reads its discussion again. */
   onActivity?: () => void;
+  /**
+   * FORGE-W5. "Looks good, close the task": the host moves the task to its
+   * done status. `null` when the project has none, or the task is done.
+   */
+  onCloseTask?: (() => void) | null;
+  /** The task is in a done status. A finished session then draws nothing. */
+  taskDone?: boolean;
 }
 
 
@@ -160,7 +184,7 @@ export function SteerNotReadLine({ value }: { value: unknown }) {
   ) : null;
 }
 
-export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }: Props) {
+export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onCloseTask = null, taskDone = false }: Props) {
   const { access } = useAccess();
   const me = access.email;
   /** `null` until the first read. `false` when the routes are off. */
@@ -190,7 +214,10 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
   const [confirmRelease, setConfirmRelease] = useState(false);
   /** The caller has an open run on this task that the panel does not show. */
   const [otherOpenMine, setOtherOpenMine] = useState(false);
-  const [asking, setAsking] = useState(false);
+  /** FORGE-W5. Sessions before the one that shows. */
+  const [earlier, setEarlier] = useState(0);
+  /** FORGE-W5. After Try again or Change: the Ask state opens with this. */
+  const [seed, setSeed] = useState<{ text: string; picking: boolean; n: number } | null>(null);
   /** Failed sends of the question card's own answer. A bump gives the card a new exit gate. */
   const [retryToken, setRetryToken] = useState(0);
   /** SW-24. The newest handoff note of a task that has no open run. */
@@ -200,11 +227,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
   const runRef = useRef<AgentRun | null>(null);
   const activitiesRef = useRef<AgentActivity[]>([]);
   const meRef = useRef(me);
+  const taskDoneRef = useRef(taskDone);
   useEffect(() => {
+    taskDoneRef.current = taskDone;
     runRef.current = run;
     activitiesRef.current = activities;
     meRef.current = me;
-  }, [run, activities, me]);
+  }, [run, activities, me, taskDone]);
 
   /** Read the run again: the activities after the newest `seq` held. */
   const refresh = useCallback(async (runId: string) => {
@@ -230,7 +259,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     setChanging(false);
     setPendingAnswer(null);
     setOtherOpenMine(false);
-    setAsking(false);
+    setSeed(null);
+    setEarlier(0);
     setIdleNote(null);
     void (async () => {
       try {
@@ -243,7 +273,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         setEnabled(true);
         const verifier = verifiedByOf(runs);
         setVerifiedBy((held) => keepVerifiedBy(held, verifier));
-        const shown = runToShow(runs);
+        const shown = blockRunOf(runs, runToShow(runs), taskDoneRef.current);
+        setEarlier(shown ? Math.max(runs.length - 1, 0) : 0);
         setOtherOpenMine(hasOpenRunOf(runs.filter((r) => r.id !== shown?.id), meRef.current));
         if (!shown) {
           // SW-24. No open run: the newest finished run may hold a note.
@@ -256,7 +287,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         }
         runRef.current = shown;
         setRun(shown);
-        const detail = await agentRunsApi.get(shown.id);
+        // A session that ended is read once, so it takes the NEWEST page: a
+        // long one still gives its last response for the summary.
+        const detail = await agentRunsApi.get(shown.id, undefined, isOpenRun(shown) ? undefined : "newest");
         if (!live) return;
         setRun(mergeRun(shown, detail.run));
         setActivities(mergeActivities([], detail.activities));
@@ -320,27 +353,49 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, state, run?.stranded, run?.paused_limit, run?.paused_resets_at, run?.client_via, run?.member_email, run?.agent_label]);
 
-  // M1 (ORC-3): the panel sits above the task card's tabs, so its first read
+  // FORGE-W5. The places of the member, and the clock of the 90 seconds. Both
+  // are hooks, so they stay above each early return.
+  const placesState = useAgentPlaces(enabled === true);
+  const startingNow = useStartingClock(run?.status === "created", run?.created_at);
+  /** The session that the member sent away with Try again, Change or Ask again. */
+  const [dismissed, setDismissed] = useState<string | null>(null);
+
+  // M1 (ORC-3): the block sits above the task card's tabs, so its first read
   // must not move the Add row and the tab bar. Until the read answers, keep
-  // the space of the "Ask an agent" row, the most common result. A run card
-  // is taller and still moves them, and it is the thing to see. Routes that
-  // are off (`false`) draw nothing.
-  if (enabled === null) {
-    return (
-      <div className="invisible mb-3 flex items-center" aria-hidden data-ask-agent-placeholder="">
-        <Button variant="ghost" size="sm" icon="Bot" tabIndex={-1} disabled>
-          {ASK_COPY.open}
+  // the space of the Ask state, the most common result, with the real frame.
+  // A finished session is taller and still moves them, and it is the thing to
+  // see. Routes that are off (`false`) draw nothing.
+  const placeholder = (
+    <div className="invisible" aria-hidden data-ask-agent-placeholder="">
+      <AgentBlockFrame
+        state="placeholder"
+        label={BLOCK_COPY.askLabel}
+        foot={
+          <Button variant="ghost" size="sm" tabIndex={-1} disabled>
+            {BLOCK_COPY.change}
+          </Button>
+        }
+      >
+        <Button size="sm" tabIndex={-1} disabled>
+          {BLOCK_COPY.start}
         </Button>
-      </div>
-    );
-  }
+      </AgentBlockFrame>
+    </div>
+  );
+  if (enabled === null) return placeholder;
   if (!enabled) return null;
 
   // EA-12d: the caller may ask an agent while they have no open run here.
   const canAsk = !otherOpenMine && !(run && isOpenRun(run) && hasOpenRunOf([run], me));
+  /** A session that the block draws: an open one, or one that ended and waits to be read. */
+  const shownRun =
+    run && run.id !== dismissed && (isOpenRun(run) || (run.status === "completed" && !taskDone) || run.status === "failed")
+      ? run
+      : null;
 
   function started(result: AgentStartResult) {
-    setAsking(false);
+    setSeed(null);
+    setDismissed(null);
     setActivities([]);
     setOptimistic(null);
     setSent(null);
@@ -352,27 +407,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     void refresh(result.run.id).catch(() => undefined);
   }
 
-  const askDialog = (
-    <AskAgentDialog
-      open={asking}
-      taskId={task.id}
-      onClose={() => setAsking(false)}
-      onStarted={started}
-    />
-  );
-  const askButton = canAsk ? (
-    <Button
-      variant="ghost"
-      size="sm"
-      icon="Bot"
-      data-ask-agent=""
-      onClick={() => setAsking(true)}
-    >
-      {ASK_COPY.open}
-    </Button>
-  ) : null;
-
-  // SW-24. The newest handoff note, above the run card and the comments.
+  // SW-24. The newest handoff note: it lives in the Details fold now.
   const noteActivity = run ? newestHandoff(activities) : idleNote;
   const noteCard = noteActivity ? (
     <HandoffCard activity={noteActivity} labels={personLabels} />
@@ -382,7 +417,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
   const verifiedLine =
     verifiedBy && verifiedBy.runId !== run?.id ? (
       <p
-        className="mb-3 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+        className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
         data-agent-verified-by=""
         title="The agent chose its own role. It is evidence for a reviewer and no gate."
       >
@@ -391,52 +426,83 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
       </p>
     ) : null;
 
-  if (!run) {
-    if (!canAsk && !noteCard && !verifiedLine) return null;
+  if (!shownRun) {
+    const askUi =
+      canAsk && !placesState.none && !placesState.failed ? (
+        placesState.places === null ? (
+          placeholder
+        ) : (
+          <AgentAskLine
+            key={seed?.n ?? 0}
+            taskId={task.id}
+            projectId={task.project_id}
+            email={me}
+            places={placesState.places}
+            onStarted={started}
+            initialText={seed?.text}
+            startOpen={Boolean(seed)}
+            startPicking={seed?.picking}
+          />
+        )
+      ) : canAsk && placesState.failed ? (
+        <AgentBlockFrame state="places-failed" label={BLOCK_COPY.askLabel}>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
+            <span className="min-w-0 flex-1">{BLOCK_COPY.listFailed}</span>
+            <Button size="sm" variant="secondary" onClick={placesState.reload}>
+              {BLOCK_COPY.tryAgain}
+            </Button>
+          </div>
+        </AgentBlockFrame>
+      ) : null;
+    const rare = noteCard || verifiedLine;
+    if (!askUi && !rare) return null;
     return (
       <>
-        {verifiedLine}
-        {noteCard}
-        {canAsk ? (
-          <div className="mb-3 flex items-center" data-ask-agent-row="">
-            {askButton}
-            {askDialog}
+        {askUi}
+        {rare ? (
+          <div className="mb-3 rounded-lg border border-border bg-card px-3 py-1.5" data-agent-idle-details="">
+            <AgentBlockDetails>
+              {verifiedLine}
+              {noteCard}
+            </AgentBlockDetails>
           </div>
         ) : null}
       </>
     );
   }
+  const live = shownRun;
 
-  const client = clientName(run.client_via);
-  const placeLook = agentPlaceLine(run);
+  const client = clientName(live.client_via);
+  const who = live.client_name?.trim() || client;
+  const placeLook = agentPlaceLine(live);
   // The closures below cannot see the narrowing of `run` above.
-  const shownRunId = run.id;
-  const host = httpsHost(run.external_link);
+  const shownRunId = live.id;
+  const host = httpsHost(live.external_link);
   const ephemeral = newestEphemeral(activities);
   // CIV-14b: the images that the agent put on the line that shows.
   const lineImages = activityImages(newestEphemeralActivity(activities));
-  const elicitation = latestElicitation(activities, run);
+  const elicitation = latestElicitation(activities, live);
   const answer =
     elicitation &&
     (answerTo(activities, elicitation) ??
       (sent && sent.in_reply_to === elicitation.id ? sent : null));
-  const cardOpen = Boolean(elicitation && !answer && run.status === "awaiting");
+  const cardOpen = Boolean(elicitation && !answer && live.status === "awaiting");
   // EA-6g: a typed archive request. Only the run's member may answer it.
   const archiveRequest = cardOpen ? archiveRequestOf(elicitation) : null;
-  const archiveMine = isRunMember(run, me);
+  const archiveMine = isRunMember(live, me);
   // An expired request is stale: the server takes a reply, and a decline.
   const archiveStale = archiveRequest !== null && archiveExpired(archiveRequest);
-  const canStop = STOPPABLE.has(run.status);
+  const canStop = STOPPABLE.has(live.status) && state !== "stopping";
   // EA-14a: one AI for each task. The card says who holds the task, and the
   // run's member, an assignee or an admin may release it. H-409 item 2: the
   // admin is a holder of the gateway's release permission, not `is_admin`.
-  const holding = isOpenRun(run);
-  const canRelease = canReleaseRun(run, {
+  const holding = isOpenRun(live);
+  const canRelease = canReleaseRun(live, {
     me,
     isAdmin: hasCapability(access, RELEASE_ADMIN_PERMISSION),
     assignees: task.assignees,
   });
-  const canReply = REPLYABLE.has(run.status) && (!cardOpen || archiveStale);
+  const canReply = REPLYABLE.has(live.status) && (!cardOpen || archiveStale);
   // One control for both holder layouts. It ends the row that holds it.
   const releaseControl = canRelease ? (
     <Button
@@ -613,66 +679,34 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     if (ok) setConfirmStop(false);
   }
 
-  return (
-    <>
-    {noteCard}
-    <section
-      aria-label={`Agent run of ${client}`}
-      data-agent-run-panel={run.status}
-      className="@container mb-3 space-y-2 rounded-lg border border-border bg-card p-3"
-    >
-      {/* One row that never wraps: the name and the pill give way, and the
-          Stop control keeps its place at the end. The docked panel is about
-          340 px wide, and a wrapped Stop read as a second control row. */}
-      <div className="flex min-w-0 items-center gap-2" data-agent-run-header="">
-        <Icon name="Bot" size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-        <span
-          className="min-w-0 truncate text-sm font-medium text-foreground"
-          // EA-13d: "Claude Code · claude.ai". The host is the one that the
-          // gateway verified, so a client cannot name its own.
-          data-agent-run-client=""
-        >
-          {runIdentity(run)}
-        </span>
-        <span className="flex min-w-0">
-          <AgentPill
-            state={state}
-            size="sm"
-            clientVia={run.client_via}
-            memberEmail={run.member_email}
-            thought={ephemeral}
-            labels={personLabels}
-          />
-        </span>
-        {canStop ? (
-          // In the docked panel the control is its icon, with its name as
-          // the label and the tip. A wider panel shows the words too.
-          <Button
-            className="ml-auto shrink-0"
-            variant="ghost"
-            size="sm"
-            icon="CircleStop"
-            aria-label="Stop agent"
-            title="Stop agent"
-            disabled={busy}
-            onClick={() => setConfirmStop(true)}
-          >
-            <span className="hidden @md:inline">Stop agent</span>
-          </Button>
-        ) : null}
-      </div>
 
-      {/* LIMIT-1c: a run that waits on the Claude limit of its machine. Its
-          own row, so the narrow panel clips neither the name nor the pill. */}
-      {pausedLimitOf(run.paused_limit) ? (
-        <div className="flex" data-agent-run-paused="">
-          <PausedLimitChip limit={pausedLimitOf(run.paused_limit)} onTask resetsAt={run.paused_resets_at} />
-        </div>
-      ) : null}
+  /** The words that the member first sent, for Try again. */
+  function firstWords(): string {
+    const first = activities.find((a) => a.type === "prompt" && a.content.body?.trim());
+    const body = first?.content.body?.trim() ?? "";
+    return body === BLOCK_COPY.defaultBody ? "" : body;
+  }
 
-      {/* SW-64b: the agent did not read a steer in 10 minutes. */}
-      <SteerNotReadLine value={run.steer_unread} />
+  /** Try again and Change: stop the session that did not start, then ask anew. */
+  async function startOver(picking: boolean) {
+    const text = firstWords();
+    const ok = await write(
+      () => agentRunsApi.post(shownRunId, stopPayload()),
+      "stopping",
+      "Could not stop the agent.",
+    );
+    if (ok) setSeed({ text, picking, n: (seed?.n ?? 0) + 1 });
+  }
 
+  const blk = blockState(live, cardOpen);
+  const place = placesState.places?.find((p) => p.id === live.connection_id) ?? null;
+  const machine = machineNameOf(live, placesState.places);
+  const elapsed = tookText(live.started_at ?? live.created_at, new Date().toISOString());
+
+  // The rare parts, behind ONE fold: who holds the task and Release, a strand,
+  // the verify line, the machine and the model, the session link, the note.
+  const details = (
+    <AgentBlockDetails open={Boolean(live.stranded)}>
       {/* EA-14a: who holds the task, and the Release control. The holder
           wraps and never truncates. A strand takes a second row, and Release
           sits at its end, so the narrow panel clips nothing (task 1045c). */}
@@ -680,9 +714,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         <div className="flex min-w-0 flex-col gap-1 text-xs" data-agent-held-by="">
           <div className="flex min-w-0 items-center gap-1.5">
             <p className="min-w-0 break-words text-muted-foreground" data-agent-holder="">
-              {heldByLine(run, personLabels)}
+              {heldByLine(live, personLabels)}
             </p>
-            {runHolderFree(run) ? (
+            {runHolderFree(live) ? (
               <span
                 className="shrink-0 rounded border border-border px-1 text-[10px] uppercase tracking-wide text-muted-foreground"
                 data-agent-held-stale=""
@@ -691,29 +725,26 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
                 {STALE_HOLD_TEXT}
               </span>
             ) : null}
-            {run.stranded ? null : releaseControl}
+            {live.stranded ? null : releaseControl}
           </div>
-          {run.stranded ? (
+          {live.stranded ? (
             <div className="flex min-w-0 items-center gap-2">
               <p
                 className="min-w-0 break-words text-warning"
                 data-agent-stranded=""
-                title="The run went quiet. Release it to give the task back."
+                title="The session went quiet. Release it to give the task back."
               >
-                {strandedLine(run.stranded)}
+                {strandedLine(live.stranded)}
               </p>
               {releaseControl}
             </div>
           ) : null}
         </div>
       ) : null}
-
       {verifiedLine}
-
       {/* SW-106: where the session runs, and on which model. It shows only when
-          the session reported a machine, a kind or a model, so a run with none
-          adds no line. Task 3887: the mark of the machine follows its name, as
-          on the Map, and it does not truncate. */}
+          the session reported a machine, a kind or a model. Task 3887: the
+          mark of the machine follows its name, as on the Map. */}
       {placeLook.none ? null : (
         <p
           className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
@@ -730,170 +761,24 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           <span className="min-w-0 truncate">{`\u00b7 Model: ${placeLook.model}`}</span>
         </p>
       )}
-
-      {/* The second line: the newest thought, and the session link. */}
-      {(ephemeral && run.status !== "failed") || host ? (
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          {ephemeral && run.status !== "failed" ? (
-            <p
-              className="min-w-0 flex-1 truncate text-muted-foreground"
-              title={ephemeral}
-              data-agent-ephemeral=""
-            >
-              <MarkdownBody content={ephemeral} inline />
-            </p>
-          ) : null}
-          {host ? (
-            <a
-              href={run.external_link ?? undefined}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="ml-auto inline-flex min-w-0 shrink-0 items-center gap-1 text-primary hover:underline"
-              title={`Open the session on ${host}`}
-            >
-              <Icon name="ExternalLink" size={12} className="shrink-0" aria-hidden />
-              <span className="truncate">{host}</span>
-            </a>
-          ) : null}
-        </div>
-      ) : null}
-      {ephemeral && run.status !== "failed" && lineImages.length > 0 ? (
-        <div data-agent-ephemeral-images="">
-          <AgentImageStrip images={lineImages} agentLabel={client} />
-        </div>
-      ) : null}
-
-      <AgentRunPlan plan={run.plan} />
-
-      {elicitation ? (
-        // EA-18b: the answer part is ONE component, shared with the Questions list.
-        <AgentQuestionCard
-          key={`${elicitation.id}:${cardNonce}`}
-          retryToken={retryToken}
-          elicitation={elicitation}
-          run={run}
-          clientLabel={client}
-          answer={answer}
-          open={cardOpen}
-          canAnswer={run.can_answer !== false}
-          archiveMine={archiveMine}
-          busy={busy}
-          personLabels={personLabels}
-          onAnswer={(answers) => askBeforeSending(answers, false)}
-          onDecision={(decision) => void sendDecision(decision)}
-        />
-      ) : null}
-
-      {pendingAnswer ? (
-        <div
-          data-agent-confirm=""
-          className="space-y-1.5 rounded-md border border-border p-2 text-xs"
+      {host ? (
+        <a
+          href={live.external_link ?? undefined}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex min-w-0 items-center gap-1 text-xs text-primary hover:underline"
+          title={`Open the session on ${host}`}
         >
-          <p className="text-foreground">
-            <strong>{ARE_YOU_SURE}</strong> You picked: {pendingAnswer.labels.join(", ")}
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              icon="Check"
-              disabled={busy}
-              data-agent-confirm-yes=""
-              onClick={() => {
-                const next = pendingAnswer;
-                setPendingAnswer(null);
-                void (next.change ? submitChange(next.answers) : submitAnswer(next.answers));
-              }}
-            >
-              Yes, send it
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              icon="X"
-              disabled={busy}
-              onClick={() => setPendingAnswer(null)}
-            >
-              Go back
-            </Button>
-          </div>
-        </div>
+          <Icon name="ExternalLink" size={12} className="shrink-0" aria-hidden />
+          <span className="truncate">{host}</span>
+        </a>
       ) : null}
+      {noteCard}
+    </AgentBlockDetails>
+  );
 
-      {withdrawShown(run, answer, archiveMine, canReply) ? (
-        run.answer?.changeable ? (
-          <div className="space-y-1.5" data-agent-withdraw="">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                icon="Pencil"
-                disabled={busy}
-                data-agent-change=""
-                onClick={() => setChanging((open) => !open)}
-              >
-                {changing ? "Keep my answer" : "Change"}
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon="Undo2"
-                disabled={busy}
-                onClick={() => void withdraw()}
-              >
-                Withdraw my answer
-              </Button>
-            </div>
-            {changing && elicitation ? (
-              <ElicitationCard
-                key={`change-${cardNonce}`}
-                id={`agent-run-change:${elicitation.id}`}
-                questions={[cardQuestion(elicitation)]}
-                onSubmit={(answers) => askBeforeSending(answers, true)}
-                disabled={busy}
-                hint={AGENT_SUBMIT_HINT}
-              />
-            ) : null}
-          </div>
-        ) : (
-          <p className="text-xs text-muted-foreground" data-agent-held="">
-            {answerHeldLine(client)}
-          </p>
-        )
-      ) : null}
-
-      {canReply ? (
-        <div className="space-y-1.5">
-          <Textarea
-            value={reply}
-            onChange={(e) => setReply(e.target.value)}
-            aria-label={`Reply to ${client}`}
-            placeholder={`Reply to ${client}…`}
-            rows={2}
-            inputSize="sm"
-            className="resize-none"
-            disabled={busy}
-          />
-          <Button
-            size="sm"
-            variant="secondary"
-            icon="Send"
-            disabled={busy || !reply.trim()}
-            onClick={() => void sendReply()}
-          >
-            Send reply
-          </Button>
-        </div>
-      ) : null}
-
-      {error ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-
-      {askButton ? <div className="flex items-center">{askButton}</div> : null}
-      {askDialog}
-
+  const confirms = (
+    <>
       <ConfirmDialog
         open={confirmRelease}
         title={RELEASE_COPY.title}
@@ -904,19 +789,272 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         onConfirm={() => void release()}
         onCancel={() => setConfirmRelease(false)}
       />
-
       <ConfirmDialog
         open={confirmStop}
-        title="Stop the agent?"
-        body={`${client} stops at its next step. After that, it cannot continue this run.`}
-        confirmLabel="Stop agent"
+        title={BLOCK_COPY.stopTitle}
+        body={BLOCK_COPY.stopBody(client)}
+        confirmLabel={BLOCK_COPY.stopConfirm}
         confirmVariant="destructive"
         icon="CircleStop"
         busy={busy}
         onConfirm={() => void stop()}
         onCancel={() => setConfirmStop(false)}
       />
-    </section>
+    </>
+  );
+
+  const stopControl = canStop ? (
+    // In the docked panel the control is its icon, with its name as the label
+    // and the tip. A wider panel shows the word too.
+    <Button
+      variant="ghost"
+      size="sm"
+      icon="CircleStop"
+      aria-label="Stop agent"
+      title="Stop agent"
+      data-agent-stop=""
+      disabled={busy}
+      onClick={() => setConfirmStop(true)}
+    >
+      <span className="hidden @md:inline">{BLOCK_COPY.stop}</span>
+    </Button>
+  ) : null;
+
+  const errorLine = error ? (
+    <p role="alert" className="text-xs text-destructive">
+      {error}
+    </p>
+  ) : null;
+
+  if (blk === "starting") {
+    return (
+      <>
+        <AgentStarting
+          view={startingView(live, place, machine ?? who, startingNow)}
+          busy={busy}
+          canChange={(placesState.places?.length ?? 0) > 1}
+          onCancel={() => void stop()}
+          onTryAgain={() => void startOver(false)}
+          onChange={() => void startOver(true)}
+        />
+        {errorLine}
+        {confirms}
+      </>
+    );
+  }
+
+  if (blk === "finished") {
+    const failed = live.status === "failed";
+    const ended = live.ended_at ? new Date(live.ended_at) : null;
+    const clock = ended
+      ? ended.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : null;
+    const took = tookText(live.started_at ?? live.created_at, live.ended_at);
+    return (
+      <>
+        <AgentFinished
+          who={who}
+          failed={failed}
+          when={[clock, took ? `took ${took}` : null].filter(Boolean).join(", ") || null}
+          summary={summaryOf(activities)}
+          tiles={resultTiles(live.results)}
+          earlier={earlier}
+          busy={busy}
+          onCloseTask={onCloseTask}
+          onSendChange={(text) =>
+            write(
+              () => agentRunsApi.post(shownRunId, replyPayload(text)),
+              "answered",
+              "Could not send the request.",
+            )
+          }
+          onAskAgain={() => {
+            setDismissed(shownRunId);
+            setSeed({ text: "", picking: false, n: (seed?.n ?? 0) + 1 });
+          }}
+          details={details}
+          error={error}
+        />
+        {confirms}
+      </>
+    );
+  }
+
+  const asking = blk === "asks";
+  return (
+    <>
+      <AgentBlockFrame
+        state={blk}
+        status={live.status}
+        tone={asking ? "warn" : "plain"}
+        label={`Agent session of ${client}`}
+        foot={
+          canReply && !asking ? (
+            <AgentReplyBox
+              value={reply}
+              onChange={setReply}
+              onSend={() => void sendReply()}
+              busy={busy}
+              label={`Reply to ${client}`}
+              placeholder={BLOCK_COPY.tell}
+              sendLabel={BLOCK_COPY.send}
+            />
+          ) : null
+        }
+      >
+        <AgentBlockHead
+          icon={asking ? "CircleHelp" : state === "stopping" ? "CircleStop" : "Bot"}
+          iconClass={asking ? "text-warning" : "text-primary"}
+          title={
+            asking ? BLOCK_COPY.asks(who) : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
+          }
+          time={elapsed}
+          end={stopControl}
+          sub={
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              {machine ? <span className="min-w-0 truncate">{BLOCK_COPY.onMachine(machine)}</span> : null}
+              {state && state !== "working" && state !== "answered" && !asking ? (
+                <AgentPill
+                  state={state}
+                  size="sm"
+                  clientVia={live.client_via}
+                  memberEmail={live.member_email}
+                  thought={ephemeral}
+                  labels={personLabels}
+                />
+              ) : null}
+            </span>
+          }
+        />
+
+        {/* LIMIT-1c: a session that waits on the Claude limit of its machine. */}
+        {pausedLimitOf(live.paused_limit) ? (
+          <div className="flex" data-agent-run-paused="">
+            <PausedLimitChip limit={pausedLimitOf(live.paused_limit)} onTask resetsAt={live.paused_resets_at} />
+          </div>
+        ) : null}
+
+        {/* SW-64b: the agent did not read a steer in 10 minutes. */}
+        <SteerNotReadLine value={live.steer_unread} />
+
+        {/* The newest thought, and the images that the agent put on it. */}
+        {!asking && ephemeral && live.status !== "failed" ? (
+          <p
+            className="min-w-0 truncate text-xs text-muted-foreground"
+            title={ephemeral}
+            data-agent-ephemeral=""
+          >
+            <MarkdownBody content={ephemeral} inline />
+          </p>
+        ) : null}
+        {!asking && ephemeral && live.status !== "failed" && lineImages.length > 0 ? (
+          <div data-agent-ephemeral-images="">
+            <AgentImageStrip images={lineImages} agentLabel={client} />
+          </div>
+        ) : null}
+
+        <AgentRunPlan plan={live.plan} />
+
+        {elicitation ? (
+          // EA-18b: the answer part is ONE component, shared with the Questions list.
+          <AgentQuestionCard
+            key={`${elicitation.id}:${cardNonce}`}
+            retryToken={retryToken}
+            elicitation={elicitation}
+            run={live}
+            clientLabel={client}
+            answer={answer}
+            open={cardOpen}
+            canAnswer={live.can_answer !== false}
+            archiveMine={archiveMine}
+            busy={busy}
+            personLabels={personLabels}
+            onAnswer={(answers) => askBeforeSending(answers, false)}
+            onDecision={(decision) => void sendDecision(decision)}
+          />
+        ) : null}
+
+        {pendingAnswer ? (
+          <div
+            data-agent-confirm=""
+            className="space-y-1.5 rounded-md border border-border p-2 text-xs"
+          >
+            <p className="text-foreground">
+              <strong>{ARE_YOU_SURE}</strong> You picked: {pendingAnswer.labels.join(", ")}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                icon="Check"
+                disabled={busy}
+                data-agent-confirm-yes=""
+                onClick={() => {
+                  const next = pendingAnswer;
+                  setPendingAnswer(null);
+                  void (next.change ? submitChange(next.answers) : submitAnswer(next.answers));
+                }}
+              >
+                {BLOCK_COPY.yesSend}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="X"
+                disabled={busy}
+                onClick={() => setPendingAnswer(null)}
+              >
+                {BLOCK_COPY.goBack}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {withdrawShown(live, answer, archiveMine, canReply) ? (
+          live.answer?.changeable ? (
+            <div className="space-y-1.5" data-agent-withdraw="">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="Pencil"
+                  disabled={busy}
+                  data-agent-change=""
+                  onClick={() => setChanging((open) => !open)}
+                >
+                  {changing ? BLOCK_COPY.keepAnswer : BLOCK_COPY.changeAnswer}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="Undo2"
+                  disabled={busy}
+                  onClick={() => void withdraw()}
+                >
+                  {BLOCK_COPY.withdrawAnswer}
+                </Button>
+              </div>
+              {changing && elicitation ? (
+                <ElicitationCard
+                  key={`change-${cardNonce}`}
+                  id={`agent-run-change:${elicitation.id}`}
+                  questions={[cardQuestion(elicitation)]}
+                  onSubmit={(answers) => askBeforeSending(answers, true)}
+                  disabled={busy}
+                  hint={AGENT_SUBMIT_HINT}
+                />
+              ) : null}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground" data-agent-held="">
+              {answerHeldLine(client)}
+            </p>
+          )
+        ) : null}
+
+        {errorLine}
+        {details}
+      </AgentBlockFrame>
+      {confirms}
     </>
   );
 }

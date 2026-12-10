@@ -134,7 +134,7 @@ from acb_common.brand import branded, product_name
 from acb_common.image_probe import RASTER_MIMES
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, HTTPException, Query, Response
-from gateway.routes.projects import limit_pause
+from gateway.routes.projects import agent_results, limit_pause
 from gateway.routes.projects.attachments import served_url
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
 from gateway.routes.projects.claim_gate import check_claim_gate
@@ -5780,6 +5780,12 @@ async def _read_run(
             getattr(user, "organization_id", None),
         ):
             out_run["can_answer"] = await may_answer_run(db, run, user)
+        # FORGE-W5: the files and links added to the task while the run lived.
+        # The run is visible, so the task is. Two bounded queries.
+        # A person's read only: the agent has no use for it, and its long poll
+        # reads again every 2 seconds.
+        if _agent_via(user) is None:
+            out_run["results"] = await agent_results.results_of(db, run)
         return out_run, [_activity_out(r) for r in rows]
 
 

@@ -38,13 +38,14 @@ organization. Fences: ``test_mcp_upload_image_types.py`` and
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_common.image_probe import RASTER_MIMES, looks_like_svg, sniff_image_mime
-from fastapi import Depends, HTTPException, UploadFile
+from fastapi import Depends, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from gateway.routes.projects.core import (
     ListResponse,
@@ -69,6 +70,9 @@ from gateway.routes.tasks.attachments import (
     _storage_dir,
 )
 from sqlalchemy import text
+
+#: The most bytes that the preview of the app viewer reads (FORGE-W5).
+MAX_PREVIEW_BYTES = 25 * 1024 * 1024
 
 #: The types served INLINE, so the browser renders them in place.
 #:
@@ -461,6 +465,14 @@ async def serve_attachment(
     attachment_id: str,
     filename: str,  # cosmetic — the stored name wins, as in the personal route
     user: UserContext = Depends(get_current_user),
+    format_: Literal["table", "slides", "text"] | None = Query(
+        None,
+        alias="format",
+        description=(
+            "FORGE-W5. `table` gives a sheet as JSON, `slides` a deck, `text` an "
+            "OpenDocument text, for the app viewer (FV-1, FV-2, FV-4)."
+        ),
+    ),
 ) -> FileResponse:
     """Serve the bytes if the caller can see a task this file is attached to.
 
@@ -475,6 +487,17 @@ async def serve_attachment(
         row = await visible_task_attachment(db, user, attachment_id)
     if row is None or not Path(row.path).is_file():
         raise HTTPException(status_code=404, detail="Attachment not found")
+    if format_ is not None:
+        # FORGE-W5. The preview of the app viewer. The visibility check above
+        # is the download's own, so the preview has the download's access and
+        # never more. It is ONE seam with the workspace and email routes.
+        from gateway.table_preview import preview_response
+
+        path = Path(row.path)
+        if path.stat().st_size > MAX_PREVIEW_BYTES:
+            raise HTTPException(status_code=413, detail="This file is too large to show here.")
+        data = await asyncio.to_thread(path.read_bytes)
+        return await preview_response(format_, data, Path(row.name or "").suffix.lower())  # type: ignore[return-value]
     mime = (row.mime or "application/octet-stream").split(";")[0].strip().lower()
     inline = mime in _INLINE_MIMES
     return FileResponse(

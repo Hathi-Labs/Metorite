@@ -28,11 +28,17 @@
  * renderer; the browser has one.
  */
 
+import dynamic from "next/dynamic";
+
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 
 import type { AttachmentRow } from "../lib/api";
-import { previewKind, readableSize } from "../lib/preview";
+import { appViewerKind, previewKind, readableSize } from "../lib/preview";
+
+// FORGE-W5: the app's own viewer for a sheet, a deck and a Word file. It is
+// heavy, so it loads only when a member opens such a file.
+const ArtifactViewerModal = dynamic(() => import("@/components/ArtifactViewerModal"), { ssr: false });
 
 interface Props {
   /** The attachment to show. `null` closes the dialog. */
@@ -45,6 +51,24 @@ interface Props {
 
 export function AttachmentViewer({ file, onClose, onRemove, busy }: Props) {
   if (!file) return null;
+
+  if (appViewerKind(file.name, file.mime)) {
+    return (
+      <ArtifactViewerModal
+        sessionId=""
+        entry={{
+          path: file.name,
+          name: file.name,
+          size: file.size,
+          modified_at: file.created_at ?? "",
+          mime_type: file.mime || "application/octet-stream",
+        }}
+        downloadUrl={file.url}
+        readOnly
+        onClose={onClose}
+      />
+    );
+  }
 
   const kind = previewKind(file.mime);
   const size = readableSize(file.size);

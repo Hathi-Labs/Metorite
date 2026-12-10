@@ -1,0 +1,73 @@
+"use client";
+
+/**
+ * One line to tell the agent something (FORGE-W5): a box and Send. The Works
+ * state keeps it in the foot of the block, and Finished uses it for "Ask for a
+ * change". The host owns the write (`replyPayload` through `agentRunsApi.post`).
+ */
+
+import { useEffect, useRef } from "react";
+
+import Button from "@/components/ui/Button";
+import { Textarea } from "@/components/ui/Input";
+
+export function AgentReplyBox({
+  value,
+  onChange,
+  onSend,
+  busy,
+  label,
+  placeholder,
+  sendLabel,
+  autoFocus = false,
+  rows = 1,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  onSend: () => void;
+  busy: boolean;
+  label: string;
+  placeholder: string;
+  sendLabel: string;
+  /** Put the cursor in the box when it mounts. */
+  autoFocus?: boolean;
+  rows?: number;
+}) {
+  const box = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    if (autoFocus) box.current?.focus();
+  }, [autoFocus]);
+  return (
+    <div className="flex min-w-0 flex-1 items-end gap-2" data-agent-reply="">
+      <Textarea
+        ref={box}
+        className="min-w-0 flex-1 resize-none"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && value.trim() && !busy) {
+            e.preventDefault();
+            onSend();
+          }
+        }}
+        aria-label={label}
+        placeholder={placeholder}
+        rows={rows}
+        inputSize="sm"
+        disabled={busy}
+      />
+      <Button
+        className="shrink-0"
+        size="sm"
+        variant="secondary"
+        icon="Send"
+        disabled={busy || !value.trim()}
+        aria-label={sendLabel}
+        title={sendLabel}
+        onClick={onSend}
+      >
+        <span className="hidden @md:inline">{sendLabel}</span>
+      </Button>
+    </div>
+  );
+}

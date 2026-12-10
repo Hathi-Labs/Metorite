@@ -1,0 +1,97 @@
+"use client";
+
+/**
+ * The Starting state of the agent block (FORGE-W5, `metorite_forge.md` §11.6).
+ *
+ * The session is `created` and no agent has taken it. The block says "Starting
+ * on <machine>" with Cancel (the stop of the panel). After 90 seconds with no
+ * agent it says "<machine> did not start it", with Try again and Change. A
+ * machine that starts when the member opens it says "Waits until you open
+ * <machine>", with no clock.
+ */
+
+import { useEffect, useState } from "react";
+
+import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
+
+import { STARTING_LIMIT_MS, type StartingView } from "../lib/agentBlock";
+import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import { AgentBlockFrame } from "./AgentBlockFrame";
+
+interface Props {
+  view: StartingView;
+  busy: boolean;
+  onCancel: () => void;
+  /** Cancel, then ask again on the same machine. */
+  onTryAgain: () => void;
+  /** Cancel, then open the Ask state with the list of machines. */
+  onChange: () => void;
+  /** The place has more than one machine to pick from. */
+  canChange: boolean;
+}
+
+export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canChange }: Props) {
+  const stalled = view.kind === "stalled";
+  return (
+    <AgentBlockFrame
+      state={view.kind}
+      tone={stalled ? "warn" : "plain"}
+      label={BLOCK_COPY.askLabel}
+      foot={
+        stalled ? (
+          <>
+            <Button size="sm" icon="RotateCw" disabled={busy} data-agent-try-again="" onClick={onTryAgain}>
+              {BLOCK_COPY.tryAgain}
+            </Button>
+            {canChange ? (
+              <Button variant="secondary" size="sm" disabled={busy} data-agent-change-place="" onClick={onChange}>
+                {BLOCK_COPY.change}
+              </Button>
+            ) : null}
+            <Button className="ml-auto" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
+              {BLOCK_COPY.cancel}
+            </Button>
+          </>
+        ) : null
+      }
+    >
+      <div className="flex min-w-0 items-center gap-2 text-sm" data-agent-starting="">
+        <Icon
+          name={stalled ? "CircleAlert" : view.kind === "waits" ? "Hourglass" : "Loader"}
+          size={14}
+          className={`shrink-0 ${stalled ? "text-warning" : "text-primary"} ${view.kind === "starting" ? "animate-spin" : ""}`}
+          aria-hidden
+        />
+        <span className="min-w-0 flex-1 break-words text-foreground">
+          {view.kind === "stalled"
+            ? BLOCK_COPY.didNotStart(view.name)
+            : view.kind === "waits"
+              ? BLOCK_COPY.waitsForOpen(view.name)
+              : BLOCK_COPY.startingOn(view.name)}
+        </span>
+        {stalled ? null : (
+          <Button className="shrink-0" variant="ghost" size="sm" disabled={busy} data-agent-cancel="" onClick={onCancel}>
+            {BLOCK_COPY.cancel}
+          </Button>
+        )}
+      </div>
+    </AgentBlockFrame>
+  );
+}
+
+/** A clock that ticks once a second, only while `active`, for the 90 seconds. */
+export function useStartingClock(active: boolean, from: string | null | undefined): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNow(Date.now());
+    const made = Date.parse(from ?? "");
+    const left = Number.isFinite(made) ? made + STARTING_LIMIT_MS - Date.now() : STARTING_LIMIT_MS;
+    if (left <= 0) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), left + 50);
+    return () => window.clearTimeout(timer);
+  }, [active, from]);
+  return now;
+}

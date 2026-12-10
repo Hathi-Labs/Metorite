@@ -1,0 +1,460 @@
+/**
+ * FORGE-W5 (task 5994) — the agent block of the task card
+ * (`metorite_forge.md` §11.6). One block with five states: Ask, Starting,
+ * Works, Asks and Finished. The rules are pure, and the states draw through
+ * `renderToStaticMarkup` in the node env.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import type { AgentConnection } from "@/app/integrations/lib/agents";
+import { isKnownIcon } from "@/lib/icons";
+
+import { AgentAskLine } from "../components/AgentAskLine";
+import { AgentFinished } from "../components/AgentFinished";
+import { AgentResultTiles } from "../components/AgentResultTiles";
+import { AgentStarting } from "../components/AgentStarting";
+import {
+  STARTING_LIMIT_MS,
+  type BlockPlace,
+  blockRunOf,
+  blockState,
+  chooseStart,
+  fileLook,
+  instructionOf,
+  lastPlaceKey,
+  machineNameOf,
+  placesOf,
+  prStateWords,
+  readLastPlace,
+  resultTiles,
+  startingView,
+  summaryOf,
+  tookText,
+  writeLastPlace,
+} from "./agentBlock";
+import { BLOCK_COPY, STARTERS } from "./agentBlockCopy";
+import type { AgentResultFile, AgentResultLink, AgentRun } from "./agentRuns";
+import { appViewerKind } from "./preview";
+
+const here = join(__dirname, "..");
+const source = (...p: string[]) => readFileSync(join(here, ...p), "utf8");
+
+const row = (over: Partial<AgentConnection> & { place?: unknown } = {}): AgentConnection =>
+  ({
+    id: "c1",
+    member_email: "me@x.test",
+    client_name: "Claude Code",
+    client_origin: "https://claude.ai",
+    scopes: ["projects:read", "projects:write"],
+    pinned_projects: [],
+    include_personal: false,
+    created_at: "2026-12-01T00:00:00Z",
+    last_used_at: null,
+    expires_at: "2027-12-01T00:00:00Z",
+    ...over,
+  }) as AgentConnection;
+
+const place = (over: Partial<BlockPlace> = {}): BlockPlace => ({
+  id: "p1",
+  name: "metorite-home",
+  detail: "Server, Claude Code",
+  starts: "now",
+  startsText: "Starts right away",
+  order: 0,
+  ...over,
+});
+
+const run = (over: Partial<AgentRun> = {}): AgentRun =>
+  ({
+    id: "r1",
+    task_id: "t1",
+    member_email: "me@x.test",
+    client_via: "mcp:claude.ai:claude-code",
+    status: "in_progress",
+    state: "working",
+    created_at: "2026-12-10T10:00:00Z",
+    ...over,
+  }) as AgentRun;
+
+const file = (over: Partial<AgentResultFile> = {}): AgentResultFile => ({
+  attachment_id: "a1",
+  kind: "file",
+  name: "Form demo.pptx",
+  mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  size: 1_258_291,
+  url: "/api/projects/attachments/a1/Form demo.pptx",
+  ...over,
+});
+
+const link = (over: Partial<AgentResultLink> = {}): AgentResultLink => ({
+  id: "l1",
+  kind: "pull_request",
+  provider: "github",
+  ref: "acme/widgets#4310",
+  repo: "acme/widgets",
+  number: 4310,
+  url: "https://github.com/acme/widgets/pull/4310",
+  title: "Demo form in our colours",
+  state: "open",
+  checks_state: "passing",
+  ...over,
+});
+
+describe("the words (one file, and the old words are out)", () => {
+  // Mutation caught: a word of the old model in the copy file.
+  it("never says Forge, Foreman, lane, seat, run, job or runner", () => {
+    const text = source("lib", "agentBlockCopy.ts");
+    for (const word of ["Forge", "Foreman", "lane", "seat", "run", "job", "runner"]) {
+      expect(text, word).not.toMatch(new RegExp(`\\b${word}s?\\b`, "i"));
+    }
+  });
+
+  it("holds the words of the contract", () => {
+    expect(BLOCK_COPY.askLine).toBe("Ask an agent to do this task\u2026");
+    expect(BLOCK_COPY.start).toBe("Start");
+    expect(BLOCK_COPY.defaultBody).toBe("Work on this task");
+    expect(BLOCK_COPY.closeTask).toBe("Looks good, close the task");
+    expect(BLOCK_COPY.askChange).toBe("Ask for a change");
+    expect(BLOCK_COPY.startingOn("metorite-home")).toBe("Starting on metorite-home");
+    expect(BLOCK_COPY.didNotStart("metorite-home")).toBe("metorite-home did not start it");
+    expect(BLOCK_COPY.waitsForOpen("VS Code")).toBe("Waits until you open VS Code");
+    expect(STARTERS.map((c) => c.label)).toEqual(["Do this task", "Plan it first", "Review it"]);
+    for (const chip of STARTERS) expect(chip.text.length).toBeGreaterThan(10);
+  });
+
+  it("uses only icons that exist", () => {
+    const names = [
+      "Bot", "Play", "Server", "Cloud", "Monitor", "Code", "Loader", "CircleAlert", "Hourglass",
+      "RotateCw", "CircleCheck", "Check", "MessageSquarePlus", "History", "ChevronDown",
+      "ChevronRight", "Presentation", "FileSpreadsheet", "FileText", "Image", "FileArchive",
+      "File", "GitMerge", "GitPullRequest", "Link", "CircleHelp", "CircleStop", "Send",
+    ];
+    for (const name of names) expect(isKnownIcon(name), name).toBe(true);
+  });
+
+  it("the starters send plain text that a member can edit", () => {
+    expect(instructionOf("")).toBe("Work on this task");
+    expect(instructionOf("   ")).toBe("Work on this task");
+    expect(instructionOf(" Make the form ")).toBe("Make the form");
+  });
+});
+
+describe("the places", () => {
+  // Mutation caught: a row that may not write is offered.
+  it("drops a row that may not write to Projects", () => {
+    expect(placesOf([row({ scopes: ["projects:read"] })])).toEqual([]);
+  });
+
+  it("reads `place` of the contract, and hides a row with offer false", () => {
+    const rows = [
+      row({ id: "a", place: { name: "VS Code on Ingenuity", detail: "Computer", starts: "when_open", starts_text: "Starts when you open it", offer: true, order: 2 } }),
+      row({ id: "b", place: { name: "metorite-home", detail: "Server, Claude Code", starts: "now", starts_text: "Starts right away", offer: true, order: 0 } }),
+      row({ id: "c", place: { name: "old", offer: false, order: 1 } }),
+    ];
+    const got = placesOf(rows);
+    expect(got.map((p) => p.name)).toEqual(["metorite-home", "VS Code on Ingenuity"]);
+    expect(got[0]).toMatchObject({ id: "b", starts: "now", startsText: "Starts right away" });
+  });
+
+  it("falls back to a plain place while a gateway sends no `place`", () => {
+    const got = placesOf([row({ credential: "box", client_name: "box-1" })]);
+    expect(got).toHaveLength(1);
+    expect(got[0].starts).toBe("now");
+  });
+
+  // Mutation caught: the last machine is ignored.
+  it("chooses the last place of the member, else the first that starts now", () => {
+    const a = place({ id: "a", starts: "when_open" });
+    const b = place({ id: "b", starts: "now" });
+    const c = place({ id: "c", starts: "now" });
+    expect(chooseStart([a, b, c], "c")?.id).toBe("c");
+    expect(chooseStart([a, b, c], null)?.id).toBe("b");
+    expect(chooseStart([a, b, c], "gone")?.id).toBe("b");
+    expect(chooseStart([a], null)?.id).toBe("a");
+    expect(chooseStart([], "x")).toBeNull();
+  });
+
+  it("keeps the last place for each member and project in a store", () => {
+    const mem = new Map<string, string>();
+    const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
+    expect(readLastPlace("Me@X.test", "p1", store)).toBeNull();
+    writeLastPlace("Me@X.test", "p1", "c9", store);
+    expect(readLastPlace("me@x.test", "p1", store)).toBe("c9");
+    expect(readLastPlace("me@x.test", "p2", store)).toBeNull();
+    expect(lastPlaceKey("A@b.c", "p")).toBe("metorite.agent-ask:a@b.c:p");
+    const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
+    expect(readLastPlace("a@b.c", "p", broken)).toBeNull();
+    expect(() => writeLastPlace("a@b.c", "p", "x", broken)).not.toThrow();
+  });
+});
+
+describe("the Ask state", () => {
+  const draw = (places: BlockPlace[]) =>
+    renderToStaticMarkup(
+      createElement(AgentAskLine, { taskId: "t1", projectId: "p1", email: "me@x.test", places, onStarted: () => undefined }),
+    );
+
+  it("draws one line, Start, the machine, its words, and no Change for one place", () => {
+    const html = draw([place()]);
+    expect(html).toContain("Ask an agent to do this task\u2026");
+    expect(html).toContain(">Start<");
+    expect(html).toContain("metorite-home");
+    expect(html).toContain("Starts right away");
+    expect(html).not.toContain("data-agent-change-place");
+  });
+
+  it("draws Change for two places", () => {
+    expect(draw([place(), place({ id: "p2", name: "My PC" })])).toContain("data-agent-change-place");
+  });
+
+  it("says Connect a machine, with the existing link, for no place", () => {
+    const html = draw([]);
+    expect(html).toContain("Connect a machine");
+    expect(html).toContain("/integrations?view=agents");
+    expect(html).not.toContain(">Start<");
+  });
+
+  it("opens the box with the three chips", () => {
+    const html = renderToStaticMarkup(
+      createElement(AgentAskLine, { taskId: "t1", projectId: "p1", email: "me@x.test", places: [place()], onStarted: () => undefined, startOpen: true }),
+    );
+    for (const label of ["Do this task", "Plan it first", "Review it"]) expect(html).toContain(label);
+    expect(html).toContain("Start on metorite-home");
+  });
+});
+
+describe("the state of the block", () => {
+  it("picks one of five", () => {
+    expect(blockState(null, false)).toBe("ask");
+    expect(blockState(run({ status: "created", state: "queued" }), false)).toBe("starting");
+    expect(blockState(run(), false)).toBe("works");
+    expect(blockState(run({ status: "awaiting", state: "awaiting" }), true)).toBe("asks");
+    expect(blockState(run({ status: "completed", state: "completed" }), false)).toBe("finished");
+    expect(blockState(run({ status: "failed", state: "failed" }), false)).toBe("finished");
+  });
+
+  // Mutation caught: a stopped session reads as finished.
+  it("shows a finished session, a failed one, and nothing for a stopped one", () => {
+    const done = run({ id: "d", status: "completed" });
+    expect(blockRunOf([done], null)?.id).toBe("d");
+    expect(blockRunOf([done], null, true)).toBeNull();
+    expect(blockRunOf([run({ id: "f", status: "failed" })], null)?.id).toBe("f");
+    expect(blockRunOf([run({ status: "stopped" })], null)).toBeNull();
+    expect(blockRunOf([], null)).toBeNull();
+    const open = run({ id: "o" });
+    expect(blockRunOf([open, done], open)?.id).toBe("o");
+  });
+});
+
+describe("the Starting state", () => {
+  const made = "2026-12-10T10:00:00Z";
+  const at = (s: number) => Date.parse(made) + s * 1000;
+
+  // Mutation caught: the limit is not 90 seconds.
+  it("says Starting for 90 seconds, then that the machine did not start it", () => {
+    expect(STARTING_LIMIT_MS).toBe(90_000);
+    expect(startingView({ created_at: made }, place(), "x", at(89)).kind).toBe("starting");
+    expect(startingView({ created_at: made }, place(), "x", at(90))).toEqual({ kind: "stalled", name: "metorite-home" });
+  });
+
+  // Mutation caught: a place that starts when opened gets a clock.
+  it("gives a place that starts when opened no clock", () => {
+    const editor = place({ name: "VS Code on Ingenuity", starts: "when_open" });
+    expect(startingView({ created_at: made }, editor, "x", at(9999)).kind).toBe("waits");
+  });
+
+  it("draws each of the three views", () => {
+    const draw = (kind: "starting" | "waits" | "stalled") =>
+      renderToStaticMarkup(
+        createElement(AgentStarting, { view: { kind, name: "metorite-home" }, busy: false, canChange: true, onCancel: () => undefined, onTryAgain: () => undefined, onChange: () => undefined }),
+      );
+    expect(draw("starting")).toContain("Starting on metorite-home");
+    expect(draw("starting")).toContain("Cancel");
+    const stalled = draw("stalled");
+    expect(stalled).toContain("metorite-home did not start it");
+    expect(stalled).toContain("Try again");
+    expect(stalled).toContain("Change");
+    expect(draw("waits")).toContain("Waits until you open metorite-home");
+  });
+
+  it("names the machine of a session", () => {
+    const p = [place({ id: "c9", name: "My PC" })];
+    expect(machineNameOf({ connection_id: "c9" }, p)).toBe("My PC");
+    expect(machineNameOf({ agent_host: "box-2" }, p)).toBe("box-2");
+    expect(machineNameOf({}, p)).toBeNull();
+  });
+});
+
+describe("the results", () => {
+  // Mutation caught: a state word is dropped or reworded.
+  it("says the state of a pull request in words", () => {
+    expect(prStateWords("open", "passing")).toBe("Open, tests passed");
+    expect(prStateWords("open", "failing")).toBe("Tests failed");
+    expect(prStateWords("open", "pending")).toBe("Open, tests running");
+    expect(prStateWords("open", "none")).toBe("Open");
+    expect(prStateWords("draft", "passing")).toBe("Draft, tests passed");
+    expect(prStateWords("merged", "passing")).toBe("Merged");
+    expect(prStateWords("closed", null)).toBe("Closed");
+    expect(prStateWords(null, null)).toBeNull();
+  });
+
+  it("makes one tile for each file and link, pull requests first", () => {
+    const tiles = resultTiles({ files: [file()], links: [link({ id: "x", kind: "url", ref: "https://a.test/x", url: "https://a.test/x", title: null, state: null, checks_state: null, number: null, repo: null }), link()] });
+    expect(tiles.map((t) => t.type)).toEqual(["pull_request", "link", "file"]);
+    expect(tiles[0]).toMatchObject({ title: "Demo form in our colours", meta: "Pull request 4310", note: "Open, tests passed", tone: "success" });
+    expect(tiles[2]).toMatchObject({ title: "Form demo.pptx", meta: "Slides", note: "1.2 MB" });
+    expect(resultTiles(null)).toEqual([]);
+    expect(resultTiles({ files: [], links: [] })).toEqual([]);
+  });
+
+  it("takes the colour of statusAccent for each state", () => {
+    const tone = (state: string, checks: string | null) => resultTiles({ files: [], links: [link({ state, checks_state: checks })] })[0].tone;
+    expect(tone("merged", "passing")).toBe("success");
+    expect(tone("open", "failing")).toBe("danger");
+    expect(tone("open", "pending")).toBe("warning");
+    expect(tone("closed", null)).toBe("muted");
+  });
+
+  it("draws the tiles, with the words of the drawing", () => {
+    const html = renderToStaticMarkup(
+      createElement(AgentResultTiles, { tiles: resultTiles({ files: [file()], links: [link()] }) }),
+    );
+    expect(html).toContain("Demo form in our colours");
+    expect(html).toContain("Pull request 4310");
+    expect(html).toContain("Open, tests passed");
+    expect(html).toContain("Form demo.pptx");
+    expect(html).toContain("https://github.com/acme/widgets/pull/4310");
+  });
+
+  it("gives a file a look by its name", () => {
+    expect(fileLook({ name: "a.pdf", mime: "application/pdf" }).word).toBe("PDF");
+    expect(fileLook({ name: "a.xlsx", mime: "" }).word).toBe("Spreadsheet");
+    expect(fileLook({ name: "a.png", mime: "image/png" }).word).toBe("Image");
+    expect(fileLook({ name: "a.bin", mime: "" }).word).toBe("File");
+  });
+
+  it("opens a deck, a sheet and a Word file in the app viewer", () => {
+    expect(appViewerKind("Form demo.pptx", "")).toBe("deck");
+    expect(appViewerKind("sales.xlsx", "")).toBe("sheet");
+    expect(appViewerKind("brief.docx", "")).toBe("docx");
+    expect(appViewerKind("shot.png", "image/png")).toBeNull();
+    expect(appViewerKind("guide.pdf", "application/pdf")).toBeNull();
+  });
+});
+
+describe("the Finished state", () => {
+  const draw = (over: Partial<Parameters<typeof AgentFinished>[0]> = {}) =>
+    renderToStaticMarkup(
+      createElement(AgentFinished, {
+        who: "Claude Code",
+        failed: false,
+        when: "14:32, took 18 min",
+        summary: "The demo form works.",
+        tiles: resultTiles({ files: [file()], links: [link()] }),
+        earlier: 2,
+        busy: false,
+        onCloseTask: () => undefined,
+        onSendChange: async () => true,
+        onAskAgain: () => undefined,
+        details: null,
+        error: null,
+        ...over,
+      }),
+    );
+
+  it("shows the summary, the tiles, the two buttons and one line for earlier sessions", () => {
+    const html = draw();
+    expect(html).toContain("Claude Code finished");
+    expect(html).toContain("14:32, took 18 min");
+    expect(html).toContain("The demo form works.");
+    expect(html).toContain("Pull request 4310");
+    expect(html).toContain("Looks good, close the task");
+    expect(html).toContain("Ask for a change");
+    expect(html).toContain("2 earlier sessions");
+  });
+
+  it("offers no close button when the task has no done status", () => {
+    expect(draw({ onCloseTask: null })).not.toContain("Looks good, close the task");
+  });
+
+  it("says so when the agent gave no summary", () => {
+    expect(draw({ summary: null })).toContain("The agent gave no summary.");
+  });
+
+  it("offers Ask again after an error", () => {
+    const html = draw({ failed: true });
+    expect(html).toContain("stopped with an error");
+    expect(html).toContain("Ask again");
+    expect(html).not.toContain("Looks good, close the task");
+  });
+
+  it("reads the newest response as the summary, and the time as words", () => {
+    const acts = [
+      { type: "response", content: { body: "first" } },
+      { type: "thought", content: { body: "t" } },
+      { type: "response", content: { body: " second " } },
+    ];
+    expect(summaryOf(acts)).toBe("second");
+    expect(summaryOf([])).toBeNull();
+    expect(tookText("2026-12-10T10:00:00Z", "2026-12-10T10:18:00Z")).toBe("18 min");
+    expect(tookText("2026-12-10T10:00:00Z", "2026-12-10T10:00:20Z")).toBe("under a minute");
+    expect(tookText("2026-12-10T10:00:00Z", "2026-12-10T12:05:00Z")).toBe("2 h 5 min");
+    expect(tookText(null, null)).toBeNull();
+  });
+});
+
+describe("the wiring", () => {
+  // Mutation caught: the old dialog comes back into the card.
+  it("draws the block, and the dialog stays out of the panel", () => {
+    const panel = source("components", "AgentRunPanel.tsx");
+    expect(panel).toContain("<AgentAskLine");
+    expect(panel).toContain("<AgentStarting");
+    expect(panel).toContain("<AgentFinished");
+    expect(panel).toContain("<AgentBlockDetails");
+    expect(panel).not.toContain("<AskAgentDialog");
+    // The question stays the ONE answer component.
+    expect(panel).toContain("<AgentQuestionCard");
+  });
+
+  // Mutation caught: a feature of the old panel is lost.
+  it("keeps release, strand, verify line, handoff note, limit chip, withdraw and archive", () => {
+    const panel = source("components", "AgentRunPanel.tsx");
+    for (const needle of [
+      "data-agent-release",
+      "data-agent-stranded",
+      "data-agent-verified-by",
+      "{noteCard}",
+      "<PausedLimitChip",
+      "data-agent-withdraw",
+      "sendDecision",
+      "archiveApprovalPayload",
+      "<SteerNotReadLine",
+      "agentRunsApi.replaceAnswer",
+    ]) {
+      expect(panel, needle).toContain(needle);
+    }
+  });
+
+  it("keeps the menu and bulk bar dialog, and moves Wait on someone to the Add row", () => {
+    expect(source("components", "AskAgentDialog.tsx")).toContain("MAX_BULK_ASK");
+    const body = source("components", "TaskBody.tsx");
+    expect(body).toContain("BLOCK_COPY.waitOnSomeone");
+    expect(body).toContain("onAskReady={setOpenWait}");
+    const panel = source("components", "DecisionPanel.tsx");
+    expect(panel).toContain("canAsk && !asking && !onAskReady");
+    expect(panel).toContain("if (bare) return null;");
+  });
+
+  it("reserves the space of the Ask state until the first read answers", () => {
+    expect(source("components", "AgentRunPanel.tsx")).toContain("data-ask-agent-placeholder");
+  });
+
+  it("the file viewer takes a task file to the app viewer", () => {
+    expect(source("components", "AttachmentViewer.tsx")).toContain("ArtifactViewerModal");
+  });
+});

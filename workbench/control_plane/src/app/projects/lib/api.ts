@@ -3568,8 +3568,13 @@ export const agentRunsApi = {
   },
 
   /** One run, with the activities after the cursor `after` (a `seq`). */
-  get: async (runId: string, after?: number): Promise<AgentRunDetail> => {
-    const query = after !== undefined ? `?after=${after}` : "";
+  get: async (runId: string, after?: number, order?: "newest"): Promise<AgentRunDetail> => {
+    const parts = [
+      after !== undefined ? `after=${after}` : "",
+      // A closed session is read once: the newest page holds its summary.
+      order ? `order=${order}` : "",
+    ].filter(Boolean);
+    const query = parts.length ? `?${parts.join("&")}` : "";
     const raw = await call<unknown>(`agent-runs/${encodeURIComponent(runId)}${query}`);
     return normalizeRunDetail(raw);
   },
