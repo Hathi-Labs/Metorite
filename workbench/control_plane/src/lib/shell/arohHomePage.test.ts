@@ -68,8 +68,8 @@ describe("/ in an Aroh build", () => {
     expect(html).toContain("Your personal apps, your team&#x27;s work, and the agents doing it.");
     expect(html).toContain('class="ah-banner-rule"');
     expect(html.match(/<h1[\s>]/g)?.length).toBe(1);
-    // The waves are decoration: hidden from a screen reader.
-    expect(html).toMatch(/<div class="ah-banner-waves" aria-hidden="true">/);
+    // The waves are the picture of the one banner class of the look (AROH-10b).
+    expect(html).toMatch(/<section class="ah-banner aroh-banner" data-testid="aroh-banner">/);
   });
 
   it("says Welcome back with no comma when the session has no name", async () => {
@@ -145,8 +145,10 @@ describe("the seams of the Aroh Home", () => {
   const section = css.slice(start, end);
 
   it("reads the brand once, from the one helper", () => {
-    expect(page).toContain('import { brand } from "@/lib/brand";');
-    expect(page).toContain('brand().key === "aroh"');
+    expect(page).toContain('import { arohLook } from "@/lib/brand";');
+    expect(page).toContain("const AROH_HOME = arohLook();");
+    // No second check of the brand: the page compares no brand key itself.
+    expect(page).not.toMatch(/\.key\s*===|NEXT_PUBLIC_BRAND/);
     // The Home itself makes no second brand check: it imports no brand helper.
     expect(home).not.toMatch(/NEXT_PUBLIC_BRAND|from "@\/lib\/brand/);
   });
@@ -158,21 +160,39 @@ describe("the seams of the Aroh Home", () => {
     }
   });
 
-  it("writes no colour in its CSS section: tokens and mixes only", () => {
+  it("holds layout only in its CSS section: the look is the classes of the brand layer", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
-    // `#000` is the opaque stop of a mask, not a paint.
-    const literals = section.replace(/#000\b/g, "").match(/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab)\(/gi);
-    expect(literals).toBeNull();
-    expect(section).not.toMatch(/data-brand/);
+    const rules = section.replace(/\/\*[\s\S]*?\*\//g, "");
+    // No colour, and no mix of one: a paint is a token, whole.
+    expect(rules.match(/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|color-mix)\(/gi)).toBeNull();
+    // No gradient, no shadow and no mask: AROH-10b owns each of them.
+    expect(rules).not.toMatch(/gradient\(|box-shadow|(?<![\w-])mask/);
+    // No motion of its own: the drift, the lift and the fade are classes of the layer.
+    expect(rules).not.toMatch(/@keyframes|(?<![\w-])(?:animation|transition)\s*:/);
+    // No brand selector, and no class of the layer defined a second time.
+    expect(rules).not.toMatch(/data-brand|\.aroh-/);
   });
 
-  it("runs every animation and every lift only for a member with no motion preference", () => {
-    const calm = section.slice(section.indexOf("@media (prefers-reduced-motion: no-preference)"));
-    const before = section.slice(0, section.indexOf("@media (prefers-reduced-motion: no-preference)"));
-    expect(before.replace(/@keyframes[\s\S]*$/, "")).not.toMatch(/(?<![\w-])(?:animation|transition)\s*:/);
-    for (const name of ["ah-drift-a", "ah-drift-b", "ah-drift-c", "ah-fade-in"]) expect(calm).toContain(name);
-    // Calm: each wave loop is 20 s or more.
-    for (const m of calm.matchAll(/ah-drift-[abc] (\d+)s/g)) expect(Number(m[1])).toBeGreaterThanOrEqual(20);
+  it("draws the look with the classes of the brand layer, and each one exists there", () => {
+    const layer = css.slice(css.indexOf("BRAND-LAYER-START"), css.indexOf("BRAND-LAYER-END"));
+    const used = ["aroh-banner", "aroh-card", "aroh-card-glow", "aroh-card-wave", "aroh-icon-tile", "aroh-lift", "aroh-page-in"];
+    for (const name of used) {
+      expect(home, name).toMatch(new RegExp(`(?<![\\w-])${name}(?![\\w-])`));
+      // Each rule of the layer names the brand (`brandLayer.test.ts`, 2b).
+      expect(layer, name).toMatch(new RegExp(` \\.${name}(?![\\w-])`));
+    }
+    // The one token that the section reads from the layer exists there too.
+    expect(section).toContain("var(--aroh-tile)");
+    expect(layer).toMatch(/--aroh-tile:/);
+  });
+
+  it("rests for a member who asked for less motion: the layer holds each motion behind no-preference", async () => {
+    const layer = css.slice(css.indexOf("BRAND-LAYER-START"), css.indexOf("BRAND-LAYER-END"));
+    const calm = layer.slice(layer.indexOf("@media (prefers-reduced-motion: no-preference)"));
+    for (const rule of [".aroh-banner::before", ".aroh-lift", ".aroh-page-in"]) expect(calm, rule).toContain(rule);
+    // The Home draws no inline motion and no SVG animation.
+    const html = await renderHome("aroh");
+    expect(html).not.toMatch(/<animate|style="[^"]*(?:animation|transition)/);
   });
 });

@@ -4238,47 +4238,23 @@ html[data-refresh] [data-drawer-row="active"] {
 
 /* ── THE AROH HOME (AROH-10e, task 6049, `aroh_look.md` §8.2) ─────────────
    `ArohHome.tsx` draws these classes, and only a build with BRAND=aroh mounts
-   it (`app/page.tsx`). No Metorite page carries an `ah-` class, so these
-   rules match nothing there. Fence: `src/lib/shell/arohHomePage.test.ts`.
+   it (`app/page.tsx` reads `arohLook()`). No Metorite page carries an `ah-`
+   class, so these rules match nothing there.
+   Fence: `src/lib/shell/arohHomePage.test.ts`.
 
-   No colour is written here. Each surface, each tint and each wave stop is a
-   shared token or a mix of two, so the brand layer (AROH-10b) and a member's
-   accent recolour all of it. Dark and light share every size and every space
-   (the one UX decision of the spec): only the tokens differ, and the two
-   wave tones below that a mode turns over.
+   LAYOUT ONLY. The look is the classes of the brand layer above (AROH-10b):
+   `aroh-banner`, `aroh-card`, `aroh-card-glow`, `aroh-card-wave`,
+   `aroh-icon-tile`, `aroh-lift` and `aroh-page-in`. This section holds no
+   colour, no gradient, no shadow, no keyframe and no transition. It sets the
+   grid, the sizes and the space, so dark and light share every size (the one
+   UX decision of the spec) and only the tokens differ.
 
-   Shape: 12 px for a tile and a row (`--radius`), 16 px for a card and the
-   banner. Space: the 8 px system, with 32 px between sections.
+   Space: the 8 px system, with 32 px between sections.
    Layout: a container query on `.ah-home`, so the page follows the width it
-   has, with the sidebar open or folded, and not the width of the window.
-   Motion (decision 15, calm): every animation and every lift stands in the
-   `no-preference` block at the foot, so a member who asked for less motion
-   gets a still page. Fence: `src/lib/theme/motion.test.ts`. */
+   has, with the sidebar open or folded, and not the width of the window. */
 .ah-home {
   container: ah-home / inline-size;
-  --ah-surface: var(--card);
-  --ah-radius: var(--radius);
-  --ah-radius-card: calc(var(--radius) + 0.25rem);
-  --ah-line-bright: color-mix(in oklab, var(--foreground) 24%, var(--border));
-  --ah-tint: color-mix(in oklab, var(--primary) 12%, var(--ah-surface));
-  --ah-tint-line: color-mix(in oklab, var(--primary) 18%, transparent);
-  /* The soft gradient of a card: a faint glow in one corner, and a sheen
-     from the top. The text area stays calm. */
-  --ah-card-fill:
-    radial-gradient(72% 58% at 100% 0%, color-mix(in oklab, var(--primary) 8%, transparent), transparent 72%),
-    linear-gradient(180deg, color-mix(in oklab, var(--foreground) 2.5%, var(--ah-surface)), var(--ah-surface) 58%);
-  /* The wave tones. Dark: deep emerald that rises to a bright crest. */
-  --ah-wave-soft: color-mix(in oklab, var(--primary) 16%, var(--ah-surface));
-  --ah-wave-mid: color-mix(in oklab, var(--primary) 50%, var(--ah-surface));
-  --ah-wave-strong: var(--primary);
-  --ah-wave-deep: color-mix(in oklab, var(--primary) 60%, var(--ah-surface));
-  --ah-wave-glint: color-mix(in oklab, var(--primary) 70%, var(--foreground));
   color: var(--foreground);
-}
-/* Light: mint that falls to the forest tone, with pale edges. */
-html.light .ah-home {
-  --ah-wave-deep: var(--primary);
-  --ah-wave-glint: color-mix(in oklab, var(--ah-surface) 84%, var(--primary));
 }
 .ah-page {
   display: flex;
@@ -4290,56 +4266,13 @@ html.light .ah-home {
   padding: 1.5rem 2rem 3rem;
 }
 
-/* The banner. The text sits on the calm left. The waves fill the right and
-   fade out before the text, so no line of text stands on a strong tone. */
+/* The banner. The text sits on the calm left, and `.aroh-banner` draws the
+   waves on the right. */
 .ah-banner {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
   display: flex;
   align-items: center;
   min-height: 13.75rem;
   padding: 2.5rem 2.75rem;
-  border: 1px solid var(--border);
-  border-radius: var(--ah-radius-card);
-  background:
-    radial-gradient(90% 150% at 100% 0%, color-mix(in oklab, var(--primary) 14%, transparent), transparent 64%),
-    linear-gradient(180deg, color-mix(in oklab, var(--foreground) 3%, var(--ah-surface)), var(--ah-surface));
-  box-shadow: var(--card-shadow);
-}
-.ah-banner-waves {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  -webkit-mask-image: linear-gradient(90deg, transparent 20%, #000 60%);
-  mask-image: linear-gradient(90deg, transparent 20%, #000 60%);
-}
-.ah-banner-waves svg {
-  position: absolute;
-  top: -8%;
-  right: -3%;
-  width: 88%;
-  height: 116%;
-}
-.ah-wave {
-  transform-box: fill-box;
-  transform-origin: 100% 50%;
-}
-.ah-stop-soft {
-  stop-color: var(--ah-wave-soft);
-}
-.ah-stop-mid {
-  stop-color: var(--ah-wave-mid);
-}
-.ah-stop-strong {
-  stop-color: var(--ah-wave-strong);
-}
-.ah-stop-deep {
-  stop-color: var(--ah-wave-deep);
-}
-.ah-stop-glint {
-  stop-color: var(--ah-wave-glint);
 }
 .ah-banner-text {
   position: relative;
@@ -4357,7 +4290,6 @@ html.light .ah-home {
   font-weight: 500;
   line-height: 1.15;
   letter-spacing: -0.02em;
-  color: color-mix(in oklab, var(--foreground) 86%, var(--ah-surface));
 }
 .ah-banner-name {
   font-size: 3.5rem;
@@ -4370,15 +4302,15 @@ html.light .ah-home {
   margin: 0.875rem 0 0;
   font-size: 1.0625rem;
   line-height: 1.5;
-  color: color-mix(in oklab, var(--foreground) 84%, var(--ah-surface));
+  color: var(--foreground);
 }
 .ah-banner-rule {
   display: block;
-  width: 5.5rem;
+  width: 3rem;
   height: 3px;
   margin-top: 1.125rem;
   border-radius: 9999px;
-  background: linear-gradient(90deg, var(--primary) 0 46%, transparent 100%);
+  background-color: var(--primary);
 }
 
 /* A section: a title with the 3 px emerald bar, then its cards. */
@@ -4412,7 +4344,7 @@ html.light .ah-home {
   width: 3px;
   height: 1.25em;
   border-radius: 2px;
-  background: var(--primary);
+  background-color: var(--primary);
 }
 .ah-view-all {
   gap: 0.375rem;
@@ -4423,7 +4355,7 @@ html.light .ah-home {
 }
 
 /* Needs you: the list is the wide card, and Today and the agents stand
-   beside it. The shared `HomeCard` takes the card shape of this page. */
+   beside it. Each is the shared `HomeCard`, with the card of the look. */
 .ah-work {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -4436,13 +4368,6 @@ html.light .ah-home {
   gap: 1rem;
   min-width: 0;
 }
-.ah-home [data-home-card] {
-  --card: var(--ah-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--ah-radius-card);
-  background: var(--ah-card-fill);
-  box-shadow: var(--card-shadow);
-}
 .ah-home [data-home-card] > header {
   padding-top: 1rem;
 }
@@ -4450,16 +4375,16 @@ html.light .ah-home {
   font-size: 1rem;
   line-height: 1.35;
 }
-/* Decision 10: every icon is emerald, on the tint. A reminder row keeps its
-   amber tile, because that hue is a status and not an identity. */
+/* Decision 10: every icon is emerald, on the tint of the icon tile. A
+   reminder row keeps its amber tile: that hue is a status, not an identity. */
 .ah-home [data-home-card] > header > svg,
 .ah-home [data-activity-row] > span:first-child,
 .ah-home [data-needs-list] li a > span.bg-secondary {
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .ah-home [data-activity-row] > span:first-child,
 .ah-home [data-needs-list] li a > span.bg-secondary {
-  background: var(--ah-tint);
+  background-color: var(--aroh-tile);
 }
 
 /* The launcher. A card describes: a tile, a name, one line and an arrow. */
@@ -4479,21 +4404,10 @@ html.light .ah-home {
 }
 .ah-app,
 .ah-wide {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
   flex: 1;
   min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--ah-radius-card);
-  background: var(--ah-card-fill);
-  box-shadow: var(--card-shadow);
   color: var(--foreground);
   text-decoration: none;
-}
-.ah-app:hover,
-.ah-wide:hover {
-  border-color: var(--ah-line-bright);
 }
 /* Below 36rem a card is one compact row, so eight apps fit two screens. */
 .ah-app {
@@ -4513,15 +4427,8 @@ html.light .ah-home {
 }
 .ah-tile {
   grid-area: tile;
-  display: grid;
-  flex: none;
-  place-items: center;
   width: 2.75rem;
   height: 2.75rem;
-  border-radius: var(--ah-radius);
-  background: var(--ah-tint);
-  box-shadow: inset 0 0 0 1px var(--ah-tint-line);
-  color: var(--primary);
 }
 .ah-tile-lg {
   width: 3.25rem;
@@ -4560,30 +4467,11 @@ html.light .ah-home {
   height: 2rem;
   border: 1px solid var(--border);
   border-radius: 9999px;
-  background: color-mix(in oklab, var(--foreground) 4%, var(--ah-surface));
+  background-color: var(--card);
   color: var(--foreground);
-}
-/* The shape of a wide card: on the right half, and it fades out before the
-   words. It is decoration, so it never takes a pointer. */
-.ah-wide-shape {
-  position: absolute;
-  inset: 0 0 0 44%;
-  z-index: -1;
-  pointer-events: none;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 60%);
-  mask-image: linear-gradient(90deg, transparent, #000 60%);
-}
-.ah-wide-shape svg {
-  display: block;
-  width: 100%;
-  height: 100%;
 }
 .ah-empty {
   padding: 1.5rem;
-  border: 1px solid var(--border);
-  border-radius: var(--ah-radius-card);
-  background: var(--ah-card-fill);
-  box-shadow: var(--card-shadow);
 }
 .ah-empty-title {
   font-size: 1rem;
@@ -4606,14 +4494,6 @@ html.light .ah-home {
   .ah-banner {
     min-height: 0;
     padding: 1.375rem 1.25rem 1.5rem;
-  }
-  .ah-banner-waves {
-    opacity: 0.7;
-    -webkit-mask-image: linear-gradient(100deg, transparent 54%, #000 100%);
-    mask-image: linear-gradient(100deg, transparent 54%, #000 100%);
-  }
-  .ah-banner-waves svg {
-    width: 100%;
   }
   .ah-banner-hello {
     font-size: 1.375rem;
@@ -4681,74 +4561,6 @@ html.light .ah-home {
   }
   .ah-work:not([data-solo]) {
     grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
-  }
-}
-
-/* Calm motion. The waves drift on slow loops of different lengths, so the
-   picture never repeats in step. A card lifts 2 px. The page fades in. Each
-   one moves `transform` or `opacity` only, and none runs for a member who
-   asked for less motion. */
-@keyframes ah-drift-a {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(-18px, 6px, 0);
-  }
-}
-@keyframes ah-drift-b {
-  from {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  to {
-    transform: translate3d(14px, -8px, 0) scale(1.03);
-  }
-}
-@keyframes ah-drift-c {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(-12px, -6px, 0);
-  }
-}
-@keyframes ah-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .ah-page {
-    animation: ah-fade-in 180ms ease-out both;
-  }
-  .ah-wave-a {
-    animation: ah-drift-a 34s ease-in-out infinite alternate;
-  }
-  .ah-wave-b {
-    animation: ah-drift-b 26s ease-in-out infinite alternate;
-  }
-  .ah-wave-c {
-    animation: ah-drift-c 30s ease-in-out infinite alternate;
-  }
-  .ah-app,
-  .ah-wide {
-    transition:
-      transform 180ms var(--motion-easing),
-      border-color 180ms var(--motion-easing);
-  }
-  .ah-app:hover,
-  .ah-wide:hover {
-    transform: translateY(-2px);
-  }
-  .ah-arrow {
-    transition: transform 180ms var(--motion-easing);
-  }
-  .ah-app:hover .ah-arrow,
-  .ah-wide:hover .ah-arrow {
-    transform: translateX(2px);
   }
 }
 

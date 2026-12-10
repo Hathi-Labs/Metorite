@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 import { visibleSections } from "@/lib/nav";
 import { useAccess } from "@/components/AccessProvider";
 import ThemedIcon from "@/components/Icon";
-import { brand } from "@/lib/brand";
+import { arohLook } from "@/lib/brand";
 import ArohHome from "@/lib/shell/ArohHome";
 import MyDay from "@/lib/shell/MyDayPage";
 import { myDayOn, myDayOnServer } from "@/lib/shell/myDayFlag";
@@ -35,7 +35,7 @@ const noSubscribe = () => () => {};
 // and the browser agree. A Metorite build never takes this branch, and its
 // `/` is the two forms below, unchanged. Fence:
 // `src/lib/shell/arohHomePage.test.ts`.
-const AROH_HOME = brand().key === "aroh";
+const AROH_HOME = arohLook();
 
 export default function Home() {
   const on = useSyncExternalStore(noSubscribe, myDayOn, myDayOnServer);
