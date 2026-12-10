@@ -61,6 +61,13 @@ button word goes into ``C.t.send`` too, because the script puts it back after a
 refused post (``public_form`` sets it). The CSP gains ``img-src data:`` only for
 a page that draws a logo.
 
+**The landing page** (WF-4 LP-1, task 5900). ``form_landing.py`` draws a form
+with parts around it. :func:`render_form` hands the page over to it when the
+caller gives a ``form_landing.Page``. That module calls :func:`_head`,
+:func:`form_block` and :func:`script_tag`, so the form, the script and the CSP
+are the ones of the plain page. With no ``landing``, the page is byte for byte
+the page of before (``test_crm_form_landing.py``, the golden).
+
 This module holds no SQL. Fences: ``tests/unit/test_crm_public_form.py`` and
 ``tests/unit/test_crm_form_design.py``.
 """
@@ -71,7 +78,7 @@ import html
 import json
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Protocol
 
 from gateway import form_targets
 from gateway.routes.crm import form_design
@@ -254,24 +261,27 @@ def page_csp(nonce: str, origins: Sequence[str], *, script: bool, preview: bool 
 
 
 def _head(title: str, nonce: str, design: Mapping[str, Any], *, preview: bool = False,
-          image: bool = False) -> str:
+          image: bool = False, css: str = "", description: str = "") -> str:
     """The head of a page. The app shows the preview in an ``srcdoc`` frame,
-    which has no response header, so the preview says its CSP in a tag too."""
+    which has no response header, so the preview says its CSP in a tag too.
+    *css* comes last, and each character of it is the server's own."""
     meta = ""
     if preview:
         policy = (f"default-src 'none'; style-src 'nonce-{nonce}'; base-uri 'none'; "
                   "form-action 'none'" + ("; img-src data:" if image else ""))
         meta = f'<meta http-equiv="Content-Security-Policy" content="{esc(policy)}">'
-    css = form_design.page_css(design, opaque=preview)
+    first = form_design.page_css(design, opaque=preview)
     # The button of a preview is off. It keeps its colour, because the member
     # picks that colour here.
     off = "button[disabled]{opacity:1}" if preview else ""
+    if description:
+        meta += f'<meta name="description" content="{esc(description)}">'
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">{meta}'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<meta name="robots" content="noindex">'
-        f"<title>{esc(title)}</title><style nonce=\"{esc(nonce)}\">{css}{_STYLE}"
-        f"{form_design.look_css(design)}{off}</style></head>"
+        f"<title>{esc(title)}</title><style nonce=\"{esc(nonce)}\">{first}{_STYLE}"
+        f"{form_design.look_css(design)}{off}{css}</style></head>"
     )
 
 
@@ -390,22 +400,48 @@ def consent_html(notice: str | None, box: str | None, *, two: bool = False) -> s
     return out
 
 
+class LandingPage(Protocol):
+    """A ``form_landing.Page``. That module imports this one, so this one
+    names its shape only."""
+
+    def draw(self, name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
+             config: Mapping[str, Any] | None, *, notice: str | None, box: str | None,
+             design: Mapping[str, Any] | None, logo: form_design.Logo | None) -> bytes: ...
+
+
 def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
                 config: Mapping[str, Any] | None, *, notice: str | None = None,
                 box: str | None = None, design: Mapping[str, Any] | None = None,
-                logo: form_design.Logo | None = None, embedded: bool = False) -> bytes:
+                logo: form_design.Logo | None = None, embedded: bool = False,
+                landing: LandingPage | None = None) -> bytes:
     """The page of a live form. *config* is the value of the script: the
     fields, ``ft``, the submit path, the tag, the context, the texts and
     ``nv``, the version of the consent texts. With no *config*, the page is
     the preview: no script, and the button is off. *notice* and *box* are
     the rendered consent texts (S4). A *box* of None shows no box. *design*
     is a value of ``form_design.design_of``, and *logo* of
-    ``form_design.read_logo``. *embedded* is True in a frame of a website. The
+    ``form_design.read_logo``. *embedded* is True in a frame of a website.
+    *landing* draws the form as a landing page. The
     page of a draft can hold any text, so a letter that UTF-8 has not becomes
     ``?``."""
+    if landing is not None:
+        return landing.draw(name, fields, nonce, config, notice=notice, box=box, design=design,
+                            logo=logo)
     look = design or {}
-    two = look.get("columns") == 2
     title = form_design.headline(look, name)
+    return (
+        _head(title, nonce, look, preview=config is None, image=logo is not None)
+        + f"<body{_ground(embedded)}><main>{_title(title, look, logo)}"
+        + form_block(fields, look, live=config is not None, notice=notice, box=box)
+        + f"</main>{script_tag(nonce, config)}</body></html>"
+    ).encode("utf-8", "replace")
+
+
+def form_block(fields: Sequence[Mapping[str, Any]], look: Mapping[str, Any], *, live: bool,
+               notice: str | None = None, box: str | None = None) -> str:
+    """The form of a page, with the line of its state and the link after a
+    post. With *live* False the button is off."""
+    two = look.get("columns") == 2
     wide = _wide(fields) if two else [False] * len(fields)
     body = ("".join(_field(f, wide=w) for f, w in zip(fields, wide, strict=True))
             + consent_html(notice, box, two=two))
@@ -414,19 +450,20 @@ def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
         f'<input type="text" id="hp" name="{HONEYPOT_NAME}" tabindex="-1" autocomplete="off">'
         "</div>"
     )
-    disabled = "" if config is not None else " disabled"
-    page = (
-        _head(title, nonce, look, preview=config is None, image=logo is not None)
-        + f"<body{_ground(embedded)}><main>{_title(title, look, logo)}"
-        + f'<form id="form" method="post" novalidate>{body}{honeypot}'
-        + f'<button type="submit" id="send"{disabled}>{esc(send_word(look))}</button></form>'
-        + '<p id="status" role="status" aria-live="polite"></p>'
-        + f'<p><a id="go" href="#" target="_top" rel="noopener" hidden>{esc(TEXTS["go"])}</a></p>'
-        + "</main>"
+    disabled = "" if live else " disabled"
+    return (
+        f'<form id="form" method="post" novalidate>{body}{honeypot}'
+        f'<button type="submit" id="send"{disabled}>{esc(send_word(look))}</button></form>'
+        '<p id="status" role="status" aria-live="polite"></p>'
+        f'<p><a id="go" href="#" target="_top" rel="noopener" hidden>{esc(TEXTS["go"])}</a></p>'
     )
-    if config is not None:
-        page += f'<script nonce="{esc(nonce)}">var C={script_json(config)};{_SCRIPT}</script>'
-    return (page + "</body></html>").encode("utf-8", "replace")
+
+
+def script_tag(nonce: str, config: Mapping[str, Any] | None) -> str:
+    """The one script of a live page, or nothing for a preview."""
+    if config is None:
+        return ""
+    return f'<script nonce="{esc(nonce)}">var C={script_json(config)};{_SCRIPT}</script>'
 
 
 __all__ = [
@@ -436,10 +473,12 @@ __all__ = [
     "TEXTS",
     "consent_html",
     "esc",
+    "form_block",
     "frame_ancestors",
     "page_csp",
     "render_form",
     "render_message",
     "script_json",
+    "script_tag",
     "send_word",
 ]

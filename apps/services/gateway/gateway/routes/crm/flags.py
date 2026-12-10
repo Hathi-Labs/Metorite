@@ -168,6 +168,14 @@ gateway reads them.
   ``GET /crm/mode`` leaves out ``forms``. :func:`forms_allowed` is the one
   check, and :func:`require_crm_forms` is the dependency. The flip is the
   owner's act (CRM-M10 "Gate"). Fence: ``tests/unit/test_crm_forms.py``.
+* ``CRM_FORM_LANDING_ORGS`` — the organization ids whose web forms may be a
+  landing page (CRM-FORMS WF-4 LP-1, task 5900, ``crm_conversational.md``
+  "WF-4 build notes"). The grammar is the one of ``CRM_ORGS``. An empty list
+  allows no organization: each public page is the plain form, a new landing
+  page is 409 ``landing_off``, and ``GET /crm/mode`` leaves out
+  ``form_landing``. :func:`form_landing_allowed` is the one check, and it
+  needs :func:`forms_allowed` too. 🔴 The flip is the owner's act. Fence:
+  ``tests/unit/test_crm_form_landing.py``.
 * ``CRM_FORMS_MAIL_ORGS`` — the organization ids whose web forms may queue
   the thank-you mail (CRM-FORMS S13b, task 5349, ``crm_conversational.md``
   CRM-M12 and "S13 build notes" B9). The grammar is the one of ``CRM_ORGS``.
@@ -321,6 +329,25 @@ def forms_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_forms_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_form_landing_orgs() -> frozenset[str]:
+    """The organization ids whose forms may be a landing page (LP-1). Empty
+    means none."""
+    return _parse_orgs(str(get_settings().crm_form_landing_orgs or ""))
+
+
+def form_landing_allowed(organization_id: str | None) -> bool:
+    """True when the forms of this org may be a landing page (task 5900).
+
+    It needs :func:`forms_allowed` AND a place on ``CRM_FORM_LANDING_ORGS``, or
+    ``*`` there. It reads the settings on each call, so a reload applies a flip.
+    """
+    if not forms_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_form_landing_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 

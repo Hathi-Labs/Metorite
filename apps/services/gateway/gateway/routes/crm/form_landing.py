@@ -1,0 +1,624 @@
+"""CRM · the landing page of a web form (CRM-FORMS WF-4, slice LP-1, task 5900).
+
+Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-4 build
+notes". Column: ``crm_forms.landing`` (migration 687). Epic 4933.
+
+A landing page is a form with parts around it. It is the same row, the same
+token, the same answers and the same submit route. This module is the one
+reader, writer and renderer of ``landing``. ``form_page`` draws the form in it,
+so the fields, the consent texts and the script are the ones of the plain page.
+
+**The value.** ``{"parts": [...]}``, or NULL for a plain form. There are 1 to
+:data:`PARTS_MAX` parts in the order of the page, and exactly one has the kind
+``form``. The other kinds are ``points``, ``text``, ``quote`` and ``questions``.
+The top of the page takes the headline, the intro and the button of ``design``.
+A page that starts with ``form`` shows it beside the headline on a wide screen.
+
+**The security rules.**
+
+* No part takes an address, HTML, CSS or a script. Each value is text, and
+  :func:`esc` escapes it. So ``#form`` is the only link that a part brings.
+* The style is constants of this module. A colour comes from ``form_design``,
+  which checks it. There is no ``style=`` attribute, because the CSP of the
+  page stops one. The CSP is the one of the plain page.
+* :func:`landing_of` checks each part again on each read. It never raises,
+  because a public page calls it. A part that is not valid is left out, and a
+  page with no form gets one.
+* The foot of the page is the server's own: the name of the organization, and
+  :data:`FOOT_NOTE`. :func:`secret_label` stops a publish of a landing page
+  that asks for a password or a card number.
+
+**When it shows** (:func:`shown`). The org is on ``CRM_FORM_LANDING_ORGS``, the
+form is open, and the page is not inside the frame of a website (``embed=1``).
+Else the page is the plain form, byte for byte.
+
+**After a post** the form hides. The CSS then hides each other part, so the
+thank-you is on the screen.
+
+Fences: ``tests/unit/test_crm_form_landing.py`` and
+``tests/unit/test_crm_form_landing_r8.py`` (R8).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal
+
+from gateway.routes.crm import flags, form_design, form_page
+from gateway.routes.crm.form_page import esc
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
+
+#: The most parts of a page, the form with them.
+PARTS_MAX = 8
+#: The most letters of each text.
+TITLE_MAX = 80
+POINT_MAX = 60
+POINT_TEXT_MAX = 200
+TEXT_MAX = 1200
+QUOTE_MAX = 300
+NAME_MAX = 80
+QUESTION_MAX = 120
+ANSWER_MAX = 600
+#: How many points and how many questions one part holds.
+POINTS_MIN = 2
+POINTS_MAX = 6
+QUESTIONS_MAX = 8
+#: The most letters of the whole value as Postgres writes it. The CHECK of
+#: migration 687 stops at 16384, and this stops first.
+LANDING_MAX = 16000
+
+#: The fixed line at the foot of each landing page.
+FOOT_NOTE = "Never type a password or a card number here."
+#: The button at the top of a page whose form has no button words.
+GO_WORD = "Go to the form"
+
+#: A control character but the line feed, or a lone UTF-16 surrogate.
+_BAD_TEXT_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f\ud800-\udfff]")
+_BAD_TEXT = "This text has a character that a page cannot show."
+_EMPTY = "This text is empty."
+
+
+# ── The value ───────────────────────────────────────────────────────────────
+
+
+def _line(value: str) -> str:
+    """*value* as one line."""
+    value = " ".join(value.split())
+    if _BAD_TEXT_RE.search(value):
+        raise ValueError(_BAD_TEXT)
+    return value
+
+
+def _lines(value: str) -> str:
+    """*value* as paragraphs: one line feed is a new line, two are a new one."""
+    value = re.sub(r"\r\n?", "\n", value)
+    value = "\n".join(" ".join(line.split()) for line in value.split("\n"))
+    value = re.sub(r"\n{3,}", "\n\n", value).strip("\n")
+    if _BAD_TEXT_RE.search(value):
+        raise ValueError(_BAD_TEXT)
+    return value
+
+
+def _full(value: str) -> str:
+    if not value:
+        raise ValueError(_EMPTY)
+    return value
+
+
+def _none_is_empty(value: Any) -> Any:
+    return "" if value is None else value
+
+
+def _text(limit: int, clean: Any, *, needed: bool) -> Any:
+    """The type of one text. An optional text takes null as empty."""
+    if needed:
+        return Annotated[str, Field(max_length=limit), AfterValidator(clean), AfterValidator(_full)]
+    return Annotated[str, BeforeValidator(_none_is_empty), Field(max_length=limit),
+                     AfterValidator(clean)]
+
+
+_Title = _text(TITLE_MAX, _line, needed=False)
+_Point = _text(POINT_MAX, _line, needed=True)
+_PointText = _text(POINT_TEXT_MAX, _line, needed=False)
+_Text = _text(TEXT_MAX, _lines, needed=True)
+_Quote = _text(QUOTE_MAX, _line, needed=True)
+_Name = _text(NAME_MAX, _line, needed=True)
+_Role = _text(NAME_MAX, _line, needed=False)
+_Question = _text(QUESTION_MAX, _line, needed=True)
+_Answer = _text(ANSWER_MAX, _lines, needed=True)
+
+
+class _Part(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class FormPart(_Part):
+    kind: Literal["form"]
+    title: _Title = ""
+
+
+class Point(_Part):
+    title: _Point
+    text: _PointText = ""
+
+
+class PointsPart(_Part):
+    kind: Literal["points"]
+    title: _Title = ""
+    items: list[Point] = Field(min_length=POINTS_MIN, max_length=POINTS_MAX)
+
+
+class TextPart(_Part):
+    kind: Literal["text"]
+    title: _Title = ""
+    text: _Text
+
+
+class QuotePart(_Part):
+    kind: Literal["quote"]
+    text: _Quote
+    name: _Name
+    role: _Role = ""
+
+
+class Question(_Part):
+    question: _Question
+    answer: _Answer
+
+
+class QuestionsPart(_Part):
+    kind: Literal["questions"]
+    title: _Title = ""
+    items: list[Question] = Field(min_length=1, max_length=QUESTIONS_MAX)
+
+
+Part = Annotated[FormPart | PointsPart | TextPart | QuotePart | QuestionsPart,
+                 Field(discriminator="kind")]
+
+#: The kinds of a part. LP-3 adds ``picture``.
+KINDS: tuple[str, ...] = ("form", "points", "text", "quote", "questions")
+
+_PART: TypeAdapter[Any] = TypeAdapter(Part)
+
+
+class Landing(_Part):
+    """The landing page of a form, as a member or the chat sends it."""
+
+    parts: list[Part] = Field(min_length=1, max_length=PARTS_MAX)
+
+    @model_validator(mode="after")
+    def _whole(self) -> Landing:
+        if sum(p.kind == "form" for p in self.parts) != 1:
+            raise ValueError("A landing page has one part of the kind form.")
+        if _size(stored(self)) > LANDING_MAX:
+            raise ValueError("This page is too long. Make its texts shorter.")
+        return self
+
+
+def _size(value: Any) -> int:
+    """The letters of *value* as Postgres writes a jsonb: ``", "`` and ``": "``."""
+    return len(json.dumps(value, ensure_ascii=False))
+
+
+def stored(landing: Landing | None) -> dict[str, Any] | None:
+    """The page as ``crm_forms.landing`` stores it: an empty text is no key."""
+    return landing.model_dump(exclude_defaults=True) if landing is not None else None
+
+
+def stored_json(landing: Landing | None) -> str | None:
+    """:func:`stored` as the JSON text of a save, or None for a plain form."""
+    value = stored(landing)
+    return None if value is None else json.dumps(value)
+
+
+def landing_of(raw: Any) -> dict[str, Any] | None:
+    """The page of a stored value or of a draft, or None for a plain form. A
+    part that is not valid is left out, and so is a second form. A page with
+    no form gets one at its end. It never raises."""
+    if isinstance(raw, str | bytes):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+    given = raw.get("parts") if isinstance(raw, dict) else None
+    if not isinstance(given, list) or not given:
+        return None
+    parts: list[dict[str, Any]] = []
+    for item in given[: PARTS_MAX * 2]:
+        try:
+            part = _PART.validate_python(item).model_dump(exclude_defaults=True)
+        except ValidationError:
+            continue
+        if part["kind"] != "form" or not any(p["kind"] == "form" for p in parts):
+            parts.append(part)
+    parts = parts[:PARTS_MAX]
+    if not any(p["kind"] == "form" for p in parts):
+        parts = [*parts[: PARTS_MAX - 1], {"kind": "form"}]
+    return {"parts": parts}
+
+
+def shown(raw: Any, org: str | None, *, embedded: bool = False) -> dict[str, Any] | None:
+    """The page that a visitor sees of a stored value, or None for the plain
+    form: the flag of *org* is off, or the page is in the frame of a website."""
+    if embedded or not flags.form_landing_allowed(org):
+        return None
+    return landing_of(raw)
+
+
+# ── The words that a landing page must not ask for ──────────────────────────
+
+#: A password, a one-time code, the code of a card or its number. "PIN code" is
+#: a postal code in India, so it passes.
+_SECRET_RE = re.compile(
+    r"\bpass ?(?:word|code|phrase|key)s?\b|\bpwd\b|\botps?\b|\bone ?time (?:pass\w*|pin|code)s?\b"
+    r"|\bcv[vc]2?s?\b|\bcard ?(?:numbers?|nos?|num)\b"
+)
+
+
+def _plain(value: Any) -> str:
+    """*value* in small letters, with one space for each run of other
+    characters, no accent and no character that a person cannot see."""
+    folded = unicodedata.normalize("NFKD", str(value or ""))
+    seen = "".join(c for c in folded if unicodedata.category(c) not in ("Cf", "Mn"))
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", seen.casefold()).split())
+
+
+def secret_label(fields: Sequence[Mapping[str, Any]]) -> str | None:
+    """The first label or hint of *fields* that asks for a secret, or None."""
+    for field in fields:
+        for key in ("label", "placeholder"):
+            if _SECRET_RE.search(_plain(field.get(key))):
+                return str(field.get(key))
+    return None
+
+
+# ── The colours ─────────────────────────────────────────────────────────────
+
+
+def _mix(over: str, under: str, share: float) -> str:
+    """*share* of the colour *over* on the colour *under*."""
+    pairs = zip(form_design._rgb(over), form_design._rgb(under), strict=True)
+    return "#" + "".join(f"{round(a * share + b * (1 - share)):02x}" for a, b in pairs)
+
+
+def page_vars(design: Mapping[str, Any]) -> dict[str, str]:
+    """The CSS variables of a landing page. ``form_design`` gives the ones of
+    the form. ``lh``, ``lhf`` and ``lhm`` are the ground, the text and the small
+    text of the top. ``lcb``, ``lcf`` and ``lcl`` are its button. ``lf`` is the
+    ground of the form, ``ld`` the ground of a card, ``lac`` the accent, ``lq``
+    the mark of a quote and ``lln`` a thin line. Each ink reaches 4.5:1 on its ground."""
+    look = design.get("look") if design.get("look") in form_design.LOOKS else "clean"
+    v = form_design.page_vars(design)
+    main = v["fg"] if v["mbg"] == "transparent" else v["mbg"]
+    hero, ink, small, ground = v["bg"], v["fg"], v["mut"], v["bg"]
+    button = (v["mbg"], v["mfg"], v["bb"])
+    card, line = v["bg"], "#dfe3e8"
+    if look == "clean":
+        hero = ground = form_design.tint(main, 0.08)
+    elif look == "soft":
+        hero = ground = v["pg"]
+        small, card, line = v["fg"], "#ffffff", form_design.tint(main, 0.2)
+    elif look == "bold":
+        hero = ground = main
+        ink = small = form_design.ink_on(main)
+        button = (ink, main, f"3px solid {ink}")
+        line = "#111111"
+    elif look == "night":
+        hero = _mix(main, v["bg"], 0.16)
+        ground, card, line = v["pg"], v["fbg"], "#2b3742"
+    accent = v["mfg"] if look == "quiet" else main
+    if min(form_design.contrast(accent, g) for g in (v["bg"], card)) < 4.5:
+        accent = v["fg"]
+    # The mark of a quote in the look ``bold``, which has a dark band.
+    mark = main if form_design.contrast(main, "#111111") >= 4.5 else "#ffffff"
+    return {"lq": mark, "lh": hero, "lhf": ink, "lhm": small, "lcb": button[0], "lcf": button[1],
+            "lcl": button[2], "lf": ground, "ld": card, "lac": accent, "lln": line}
+
+
+# ── The style ───────────────────────────────────────────────────────────────
+
+#: The rules of each landing page. They come after the rules of the form. A
+#: class of this page starts with ``l``, so no rule reaches a plain page.
+_STYLE = (
+    ":root{background:var(--bg)}"
+    "@media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}"
+    ".l{padding:0;font-size:17px;line-height:1.6;overflow-wrap:anywhere}"
+    ".l main{max-width:none;margin:0}"
+    ".l-in{max-width:1120px;margin:0 auto;padding:0 24px}"
+    ".l h1,.l h2,.l h3{text-wrap:balance}"
+    ".l h2{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(27px,3.4vw,40px);"
+    "line-height:1.15;letter-spacing:var(--ht);margin:0 0 clamp(24px,3vw,44px)}"
+    # The bar at the top, and the headline.
+    ".l-top{background:var(--lh);color:var(--lhf)}"
+    ".l-top .l-in{display:flex;align-items:center;justify-content:space-between;gap:24px;"
+    "min-height:76px}"
+    ".l .logo{margin:0;max-height:40px}"
+    ".l-org{margin:0;font-weight:700;font-size:18px;line-height:1.3;letter-spacing:-.01em}"
+    ".l-top a{flex:none;padding:12px 0;font-size:15px;font-weight:600;color:inherit;"
+    "text-underline-offset:5px}"
+    ".l-top a:focus-visible,.l-cta:focus-visible{outline-color:var(--lhf)}"
+    ".l-hero{background:var(--lh);color:var(--lhf);"
+    "padding:clamp(40px,7vw,96px) 0 clamp(56px,9vw,128px)}"
+    ".l-lead{text-align:center}"
+    ".l h1{max-width:15em;margin:0 auto;font-size:clamp(37px,6.2vw,72px);line-height:1.05;"
+    "letter-spacing:-.03em}"
+    ".l .intro{max-width:34em;margin:22px auto 0;font-size:clamp(18px,1.7vw,21px);line-height:1.5;"
+    "color:var(--lhm)}"
+    ".l-act{margin:34px 0 0}"
+    ".l-cta{display:inline-flex;align-items:center;justify-content:center;min-height:56px;"
+    "padding:12px 34px;border:var(--lcl);border-radius:var(--br);background:var(--lcb);"
+    "color:var(--lcf);font-size:18px;font-weight:600;line-height:1.3;text-decoration:none}"
+    ".l-cta:hover{filter:brightness(.93)}"
+    # The parts.
+    ".l-p{padding:clamp(56px,8vw,112px) 0}"
+    ".l-p+.l-p{padding-top:0}"
+    ".l-points ul{display:grid;gap:clamp(28px,3.4vw,44px);margin:0;padding:0;list-style:none}"
+    ".l-points li{padding:22px 0 0;border-top:3px solid var(--lac)}"
+    ".l-points .l-n{margin:0;font-family:inherit;font-size:21px;font-weight:700;line-height:1.3;"
+    "letter-spacing:-.01em}"
+    ".l-points li p{margin:8px 0 0;color:var(--mut)}"
+    ".l-big .l-n{font-size:clamp(30px,3.6vw,44px);line-height:1.1;letter-spacing:-.025em;"
+    "color:var(--lac)}"
+    ".l-say p{max-width:36em;margin:0;font-size:clamp(17px,1.6vw,20px);line-height:1.65}"
+    ".l-say p+p{margin-top:1em}"
+    ".l-quote figure{max-width:840px;margin:0 auto;text-align:center}"
+    ".l-quote blockquote{margin:0;font-family:var(--hf);font-size:clamp(24px,3vw,36px);"
+    "line-height:1.32;letter-spacing:-.015em;text-wrap:balance}"
+    ".l-quote blockquote::before{content:\"\\201C\";display:block;height:.62em;margin:0 0 12px;"
+    "font:700 clamp(72px,8vw,104px)/1 Georgia,'Times New Roman',serif;color:var(--lac)}"
+    ".l-quote figcaption{margin:26px 0 0;font-size:16px;color:var(--mut)}"
+    ".l-quote b{display:block;color:var(--fg)}"
+    ".l-q details{border-top:1px solid var(--lln)}"
+    ".l-q details:last-child{border-bottom:1px solid var(--lln)}"
+    ".l-q summary{display:flex;align-items:center;justify-content:space-between;gap:24px;"
+    "min-height:64px;padding:16px 0;font-size:18px;font-weight:600;line-height:1.4;cursor:pointer;"
+    "list-style:none}"
+    ".l-q summary::-webkit-details-marker{display:none}"
+    ".l-q summary::after{content:\"+\";flex:none;font-size:28px;font-weight:300;line-height:1;"
+    "color:var(--lac)}"
+    ".l-q [open] summary::after{content:\"\\2212\"}"
+    ".l-a{padding:0 0 22px;color:var(--mut)}"
+    ".l-a p{max-width:44em;margin:0}.l-a p+p{margin-top:.8em}"
+    # The form.
+    ".l-form{padding:clamp(56px,8vw,112px) 0;background:var(--lf)}"
+    ".l-form .l-in{padding:0 16px}"
+    ".l-card{max-width:620px;margin:0 auto;padding:28px 20px 24px;background:var(--bg);"
+    "color:var(--fg);border:var(--cb);border-radius:var(--cr);box-shadow:var(--cs)}"
+    ".l-card h2{margin:0 0 24px;font-size:clamp(24px,2.6vw,30px)}"
+    ".l-card label{font-size:16px}"
+    "#form{scroll-margin-top:112px}"
+    ".l-with .l-card{margin-top:44px}"
+    # The foot.
+    ".l-foot{padding:32px 0 44px;border-top:1px solid var(--lln);background:var(--bg);"
+    "color:var(--mut);font-size:14px}"
+    ".l-foot .l-in{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 32px}"
+    ".l-foot p{margin:0;font-size:14px}"
+    # The sizes of the screen.
+    "@media (max-width:519px){.l-top a{display:none}}"
+    "@media (min-width:640px){.l-card{padding:44px 48px 36px}"
+    ".l-points ul{grid-template-columns:repeat(2,minmax(0,1fr))}}"
+    "@media (min-width:960px){.l-3 ul{grid-template-columns:repeat(3,minmax(0,1fr))}"
+    ".l-4 ul{grid-template-columns:repeat(4,minmax(0,1fr))}"
+    ".l-half .l-in{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.55fr);gap:72px}"
+    ".l-half h2{margin:0}"
+    ".l-with .l-in{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:72px;"
+    "align-items:start}"
+    # The headline stays beside a long form.
+    ".l-with .l-lead{position:sticky;top:32px;padding-top:clamp(8px,3vw,48px);text-align:start}"
+    ".l-with h1{margin:0;font-size:clamp(40px,4.5vw,60px)}.l-with .intro{margin-inline:0}"
+    ".l-with .l-act{display:none}.l-with .l-card{width:100%;margin-top:0}}"
+    # After a post the form hides. Then the thank-you is the page.
+    ".l:has(form[hidden]) .l-p,.l:has(form[hidden]) .l-act,.l:has(form[hidden]) .l-top a,"
+    ".l:has(form[hidden]) .l-card h2{display:none}"
+    ".l:has(form[hidden]) .l-hero{padding:32px 0}"
+    ".l:has(form[hidden]) .l-form{padding:32px 0 72px}"
+)
+
+#: The rules of each look that a variable cannot say.
+_LOOK_CSS: dict[str, str] = {
+    "clean": (
+        ".l-hero{padding-bottom:clamp(24px,4vw,56px);"
+        "background:linear-gradient(var(--lh),var(--bg))}"),
+    "soft": (
+        ".l-hero{border-radius:0 0 44px 44px}"
+        ".l-points li{padding:30px 28px;border:0;border-radius:24px;background:var(--ld)}"
+        ".l-quote figure{padding:clamp(32px,5vw,64px) clamp(22px,5vw,64px);border-radius:28px;"
+        "background:var(--ld)}"
+        ".l-q details,.l-q details:last-child{margin:0 0 12px;border:0;border-radius:20px;"
+        "background:var(--ld)}"
+        ".l-q summary{padding:16px 24px}.l-a{padding:0 24px 22px}"),
+    "bold": (
+        ".l-lead{text-align:start}"
+        ".l h1{margin:0;font-size:clamp(42px,8vw,104px);line-height:.96;letter-spacing:-.045em}"
+        ".l .intro{margin-inline:0;font-weight:500}"
+        ".l-hero{border-bottom:3px solid #111111}"
+        ".l-p+.l-p{padding-top:clamp(56px,8vw,112px);border-top:3px solid #111111}"
+        ".l-points li{padding:24px;border:3px solid #111111;box-shadow:8px 8px 0 #111111}"
+        ".l-points ul{padding:0 8px 8px 0}"
+        ".l-quote{background:#111111;color:#ffffff}"
+        ".l-quote figure{max-width:none;text-align:start}"
+        ".l-quote blockquote{max-width:24em;font-weight:700;font-size:clamp(26px,4vw,48px);"
+        "line-height:1.15}"
+        ".l-quote blockquote::before{color:var(--lq)}.l-quote b,.l-quote figcaption{color:#ffffff}"
+        ".l-q details,.l-q details:last-child{border-width:3px 0 0}"
+        ".l-q details:last-child{border-bottom-width:3px}"
+        ".l-form,.l-foot{border-top:3px solid #111111}.l-hero+.l-form{border-top:0}"),
+    "quiet": (
+        ".l-in{max-width:960px}"
+        ".l-lead{text-align:start}"
+        ".l h1{margin:0;font-size:clamp(38px,5.6vw,66px);line-height:1.1;letter-spacing:-.01em}"
+        ".l .intro{margin-inline:0}"
+        ".l-hero{padding-bottom:clamp(48px,6vw,80px)}"
+        ".l-cta{padding:8px 2px;border-bottom:2px solid currentColor;border-radius:0}"
+        # A thin line above each part, as wide as the text.
+        ".l-p,.l-p+.l-p,.l-form{padding:clamp(48px,6vw,80px) 0;background:"
+        "linear-gradient(var(--lln),var(--lln)) 50% 0/min(912px,calc(100% - 48px)) 1px no-repeat}"
+        ".l-points li{border-top-width:1px}"
+        ".l-points .l-n{font-family:var(--hf);font-size:24px;font-weight:400}"
+        ".l-big .l-n{font-size:clamp(32px,4vw,46px)}"
+        ".l-quote figure{margin:0;text-align:start}"
+        ".l-quote blockquote{font-style:italic}"
+        ".l-q summary{font-weight:400}"
+        ".l-form .l-in{padding:0 24px}.l-card{margin:0;padding:0}"
+        "@media (min-width:640px){.l-card{padding:0}}"
+        "@media (min-width:960px){.l-with .l-card{padding:40px;border:1px solid var(--lln)}}"),
+    "night": (
+        ":root{color-scheme:dark}"
+        ".l{background:radial-gradient(100% 720px at 50% 0,var(--lh),var(--bg)) no-repeat var(--bg)}"
+        ".l-top,.l-hero{background:none}.l-hero{padding-bottom:clamp(24px,4vw,56px)}"
+        ".l-points li{padding:28px 26px;border:1px solid var(--lln);border-radius:16px;"
+        "background:var(--ld)}"),
+}
+
+
+def page_css(design: Mapping[str, Any]) -> str:
+    """The style of a landing page. Each rule is a constant of this module."""
+    look = design.get("look") if design.get("look") in form_design.LOOKS else "clean"
+    values = ";".join(f"--{k}:{v}" for k, v in page_vars(design).items())
+    wide = ".l-card{max-width:760px}" if design.get("columns") == 2 else ""
+    return f":root{{{values}}}{_STYLE}{_LOOK_CSS[look]}{wide}"
+
+
+# ── The page ────────────────────────────────────────────────────────────────
+
+
+def _tag(tag: str, value: Any, cls: str = "") -> str:
+    """One text of a member as an element, or nothing for an empty text."""
+    if not value:
+        return ""
+    name = f' class="{cls}"' if cls else ""
+    return f'<{tag}{name} dir="auto">{esc(value)}</{tag}>'
+
+
+def _paragraphs(value: Any) -> str:
+    """A text with one ``<p>`` for each paragraph. A single line feed is a
+    ``<br>``."""
+    return "".join(
+        f'<p dir="auto">{"<br>".join(esc(line) for line in block.split(chr(10)))}</p>'
+        for block in str(value or "").split("\n\n") if block.strip())
+
+
+def _section(cls: str, inner: str) -> str:
+    return f'<section class="l-p {cls}"><div class="l-in">{inner}</div></section>'
+
+
+def _points(part: Mapping[str, Any]) -> str:
+    items = part["items"]
+    cols = {2: "2", 4: "4"}.get(len(items), "3")
+    # Short titles, such as "1,200 mm", show as large figures.
+    big = " l-big" if all(len(i["title"]) <= 14 for i in items) else ""
+    name = "h3" if part.get("title") else "h2"
+    rows = "".join(f'<li>{_tag(name, i["title"], "l-n")}{_tag("p", i.get("text"))}</li>'
+                   for i in items)
+    return _section(f"l-points l-{cols}{big}", f'{_tag("h2", part.get("title"))}<ul>{rows}</ul>')
+
+
+def _words(part: Mapping[str, Any]) -> str:
+    head = _tag("h2", part.get("title"))
+    return _section("l-say l-half" if head else "l-say",
+                    f'{head}<div>{_paragraphs(part["text"])}</div>')
+
+
+def _quote(part: Mapping[str, Any]) -> str:
+    return _section("l-quote", (
+        f'<figure><blockquote dir="auto">{esc(part["text"])}</blockquote>'
+        f'<figcaption>{_tag("b", part["name"])}{_tag("span", part.get("role"))}</figcaption>'
+        "</figure>"))
+
+
+def _questions(part: Mapping[str, Any]) -> str:
+    head = _tag("h2", part.get("title"))
+    rows = "".join(
+        f'<details>{_tag("summary", i["question"])}<div class="l-a">{_paragraphs(i["answer"])}'
+        "</div></details>" for i in part["items"])
+    return _section("l-q l-half" if head else "l-q", f"{head}<div>{rows}</div>")
+
+
+#: How each kind draws. The form draws in :meth:`Page.draw`.
+_DRAW = {"points": _points, "text": _words, "quote": _quote, "questions": _questions}
+
+
+@dataclass(frozen=True, slots=True)
+class Page:
+    """A landing page that ``form_page.render_form`` draws. *landing* is a
+    value of :func:`landing_of`, and *org_name* the name of the organization."""
+
+    landing: Mapping[str, Any]
+    org_name: str
+
+    def draw(self, name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
+             config: Mapping[str, Any] | None, *, notice: str | None, box: str | None,
+             design: Mapping[str, Any] | None, logo: form_design.Logo | None) -> bytes:
+        """The page, with the arguments of ``form_page.render_form``. With no
+        *config*, it is the preview: no script, no link and the button is off."""
+        # A landing page is never in the page of somebody else, so it has a ground.
+        look = {k: v for k, v in (design or {}).items() if k != "background"}
+        live = config is not None
+        title = form_design.headline(look, name)
+        parts = self.landing["parts"]
+        go = look.get("button") or GO_WORD
+        # The preview shows in a frame, where a link of the page leads nowhere.
+        href = ' href="#form"' if live else ""
+        if logo is not None:
+            cls = "logo plate" if logo.plate else "logo"
+            brand = f'<img class="{cls}" src="{esc(logo.src)}" alt="{esc(logo.alt)}">'
+        else:
+            brand = _tag("p", self.org_name, "l-org") or "<span></span>"
+        first = ('<div class="l-lead">'
+                 f'<h1 dir="auto">{esc(title)}</h1>{_tag("p", look.get("intro"), "intro")}'
+                 f'<p class="l-act"><a class="l-cta"{href} dir="auto">{esc(go)}</a></p></div>')
+        block = form_page.form_block(fields, look, live=live, notice=notice, box=box)
+        beside = parts[0]["kind"] == "form"
+        body = ""
+        for n, part in enumerate(parts):
+            if part["kind"] != "form":
+                body += _DRAW[part["kind"]](part)
+                continue
+            card = f'<div class="l-card">{_tag("h2", part.get("title"))}{block}</div>'
+            if beside and n == 0:
+                first += card
+            else:
+                body += f'<section class="l-form"><div class="l-in">{card}</div></section>'
+        top = "" if beside else f"<a{href}>{esc(go)}</a>"
+        hero = "l-hero l-with" if beside else "l-hero"
+        page = (
+            form_page._head(title, nonce, look, preview=not live, image=logo is not None,
+                            css=page_css(look), description=str(look.get("intro") or ""))
+            + f'<body class="l"><header class="l-top"><div class="l-in">{brand}{top}</div></header>'
+            + f'<main><section class="{hero}"><div class="l-in">{first}</div></section>{body}</main>'
+            + f'<footer class="l-foot"><div class="l-in">{_tag("p", self.org_name)}'
+            + f"<p>{esc(FOOT_NOTE)}</p></div></footer>"
+            + f"{form_page.script_tag(nonce, config)}</body></html>"
+        )
+        return page.encode("utf-8", "replace")
+
+
+__all__ = [
+    "FOOT_NOTE",
+    "GO_WORD",
+    "KINDS",
+    "LANDING_MAX",
+    "PARTS_MAX",
+    "Landing",
+    "Page",
+    "landing_of",
+    "page_css",
+    "page_vars",
+    "secret_label",
+    "shown",
+    "stored",
+    "stored_json",
+]

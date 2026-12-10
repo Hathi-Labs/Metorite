@@ -126,6 +126,12 @@ A closed form needs a CRM admin. A member deletes a draft.
 a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
 reader and writer, and ``form_page`` draws with it.
 
+**The landing page** (WF-4 LP-1, task 5900, migration 687). ``landing`` is a key
+of ``FormIn`` (``form_landing.Landing``), and null is a plain form.
+:func:`check_landing` refuses a new page with 409 ``landing_off`` while the org
+is off ``CRM_FORM_LANDING_ORGS``. A publish of a landing page whose label asks
+for a password or a card number is 422 ``asks_for_secret``.
+
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
 statement runs in the one ``tenant_session``, so RLS binds it.
@@ -169,6 +175,7 @@ from gateway.routes.crm import (
     flags,
     form_consent,
     form_design,
+    form_landing,
     form_mail,
     form_routing,
 )
@@ -296,6 +303,8 @@ class FormIn(BaseModel):
     confirmation_mail: form_mail.ConfirmationMailIn | None = None
     #: The words and the look of the page (WF-1a).
     design: form_design.FormDesign | None = None
+    #: The parts of a landing page (WF-4). None is a plain form.
+    landing: form_landing.Landing | None = None
     #: "Depends on an answer" (WF-2b). None is one place.
     routing: form_routing.Routing | None = None
 
@@ -460,6 +469,7 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
         "confirmation_mail": form_mail.input_of(mail),
         "confirmation_mail_approval": form_mail.approval_out(mail),
         "design": form_design.design_of(getattr(row, "design", None)),
+        "landing": form_landing.landing_of(getattr(row, "landing", None)),
         "routing": form_routing.out(getattr(row, "routing", None)),
         "status": row.status,
         "version": int(row.version),
@@ -486,7 +496,7 @@ HISTORY_KEYS: tuple[str, ...] = (
     "name", "status", "target", "lead_pipeline_id", "deal_pipeline_id", "deal_stage_id",
     "fields", "owner_rule", "allowed_origins", "thank_you", "show_marketing_box",
     "source_tags", "daily_cap", "privacy_contact", "campaign_id", "closes_at",
-    "confirmation_mail", "design", "routing",
+    "confirmation_mail", "design", "landing", "routing",
 )
 #: The keys of one field in a history row.
 HISTORY_FIELD_KEYS: tuple[str, ...] = (
@@ -793,8 +803,20 @@ async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         "campaign_id": body.campaign_id,
         "closes_at": body.closes_at,
         "design": json.dumps(form_design.stored_design(body.design)),
+        "landing": form_landing.stored_json(body.landing),
         "routing": json.dumps(routing) if routing is not None else None,
     }
+
+
+def check_landing(body: FormIn, row: Any = None) -> None:
+    """409 ``landing_off`` for a new landing page, or a change of one, of an
+    org off ``CRM_FORM_LANDING_ORGS``. A save that keeps the page or that
+    removes it passes. *row* is the stored form of a PATCH."""
+    given = form_landing.stored(body.landing)
+    if given is None or given == form_landing.landing_of(getattr(row, "landing", None)):
+        return
+    if not flags.form_landing_allowed(current_tenant()):
+        raise _refused("landing_off", "Landing pages are off for your company.", status=409)
 
 
 def _privacy_contact_required() -> HTTPException:
@@ -821,6 +843,10 @@ async def check_publish(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         raise _refused("target_not_ready",
                        f"A {target.label} form cannot go live yet.", target=body.target)
     values = await check_form(db, body, member)
+    if body.landing is not None and (secret := form_landing.secret_label(json.loads(values["fields"]))):
+        raise _refused("asks_for_secret",
+                       f"'{secret[:60]}' asks for a password or a card number. "
+                       "Take it off a landing page.")
     if body.target == "deal":
         await check_deal_place(db, body)
     await check_routing(db, body, publish=True)
@@ -883,7 +909,7 @@ def names_the_person(target: form_targets.FormTarget, fields: list[FormFieldIn])
 
 _COLUMNS = (
     "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, "
-    "owner_rule, allowed_origins, thank_you, show_marketing_box, source_tags, "
+    "owner_rule, allowed_origins, thank_you, show_marketing_box, source_tags, landing, "
     "daily_cap, privacy_contact, campaign_id, closes_at, status, version, door_id, "
     "token, submissions_total, created_by, created_at, updated_at, confirmation_mail, design, "
     "routing"
@@ -893,12 +919,12 @@ _INSERT_SQL = (
     "INSERT INTO crm_forms (name, target, lead_pipeline_id, deal_pipeline_id, "
     "deal_stage_id, fields, owner_rule, allowed_origins, thank_you, show_marketing_box, "
     "source_tags, daily_cap, privacy_contact, campaign_id, closes_at, created_by, "
-    "confirmation_mail, design, routing) VALUES (:name, :target, CAST(:lead_pipeline_id AS uuid), CAST(:deal_pipeline_id AS uuid), "
+    "confirmation_mail, design, landing, routing) VALUES (:name, :target, CAST(:lead_pipeline_id AS uuid), CAST(:deal_pipeline_id AS uuid), "
     "CAST(:deal_stage_id AS uuid), CAST(:fields AS jsonb), CAST(:owner_rule AS jsonb), "
     "CAST(:allowed_origins AS text[]), CAST(:thank_you AS jsonb), :show_marketing_box, "
     "CAST(:source_tags AS text[]), :daily_cap, :privacy_contact, CAST(:campaign_id AS uuid), "
     ":closes_at, :created_by, CAST(:confirmation_mail AS jsonb), CAST(:design AS jsonb), "
-    "CAST(:routing AS jsonb)) "
+    "CAST(:landing AS jsonb), CAST(:routing AS jsonb)) "
     f"RETURNING {_COLUMNS}"
 )
 
@@ -912,7 +938,8 @@ _UPDATE_SQL = (
     "source_tags = CAST(:source_tags AS text[]), daily_cap = :daily_cap, "
     "privacy_contact = :privacy_contact, campaign_id = CAST(:campaign_id AS uuid), "
     "closes_at = :closes_at, confirmation_mail = CAST(:confirmation_mail AS jsonb), "
-    "design = CAST(:design AS jsonb), routing = CAST(:routing AS jsonb), "
+    "design = CAST(:design AS jsonb), landing = CAST(:landing AS jsonb), "
+    "routing = CAST(:routing AS jsonb), "
     "version = version + 1, updated_at = now() "
     f"WHERE id = CAST(:id AS uuid) RETURNING {_COLUMNS}"
 )
@@ -1133,6 +1160,7 @@ async def create_form(request: Request, user: UserContext = Depends(get_current_
         raise _bad_body(exc) from None
     async with _tenant_session() as db:
         await _refuse_mirror(db)
+        check_landing(body)
         values = await check_form(db, body, member)
         values["confirmation_mail"] = await check_mail(db, user, body.confirmation_mail, None)
         row = (await db.execute(text(_INSERT_SQL), {**values, "created_by": member})).first()
@@ -1215,6 +1243,7 @@ async def patch_form(form_id: str, request: Request,
         moved = moved_keys(body, _form_in_of(row))
         if moved:
             await _check_move(db, row, user)
+        check_landing(body, row)
         if row.status in ("live", "paused"):
             values = await check_publish(db, body, member)
         else:

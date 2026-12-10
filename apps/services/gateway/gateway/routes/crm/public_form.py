@@ -24,6 +24,9 @@ and rolls the transaction back.
   CSP of ``form_page.page_csp``, a signed issue time ``ft``, the consent
   notice, the marketing box when it shows, and ``nv``, the version of those
   texts (``form_consent.render``).
+* A live form with a landing page (WF-4, task 5900): ``form_landing.shown``
+  picks it, and ``form_page.render_form`` draws it with the same value of the
+  script and the same CSP. With ``embed=1`` it never shows.
 * The page context (S6, task 4939): :func:`_context` keeps the origin and the
   path of ``page_url`` (with its ``utm_*`` keys) and of ``referrer``. With
   ``embed=1``, :func:`resize_target` picks the origin that the page posts its
@@ -215,6 +218,7 @@ from gateway.routes.crm import (
     flags,
     form_consent,
     form_design,
+    form_landing,
     form_mail,
     form_page,
     form_routing,
@@ -654,7 +658,7 @@ def _tag(raw: Any, form: Any) -> str | None:
 
 _FORM_COLUMNS = (
     "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, owner_rule, "
-    "rr_cursor, allowed_origins, thank_you, show_marketing_box, source_tags, daily_cap, "
+    "rr_cursor, allowed_origins, thank_you, show_marketing_box, source_tags, daily_cap, landing, "
     "privacy_contact, closes_at, status, door_id, created_by, deleted_at, confirmation_mail, "
     "design, routing"
 )
@@ -949,6 +953,7 @@ class FormSurface:
         return _page(form_page.render_form(form.name, fields, nonce, config,
                                            notice=wording.notice, box=box, design=design,
                                            embedded=embedded,
+                                           landing=await _landing(db, org, form, embedded),
                                            logo=logo),
                      form_page.page_csp(nonce, origins, script=True, image=logo is not None))
 
@@ -988,6 +993,15 @@ class FormSurface:
         if errors:
             return _error(400, "invalid", fields=errors)
         return await _store(req, form, fields, answers, body, wording)
+
+
+async def _landing(db: Any, org: str, form: Any, embedded: bool) -> form_landing.Page | None:
+    """The landing page that a visitor of *form* sees (WF-4), or None for the
+    plain form."""
+    landing = form_landing.shown(getattr(form, "landing", None), org, embedded=embedded)
+    if landing is None:
+        return None
+    return form_landing.Page(landing, await form_consent.org_name(db, org))
 
 
 def _version_ok(consent: Any, wording: form_consent.Rendered) -> bool:

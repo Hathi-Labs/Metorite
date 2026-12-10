@@ -746,6 +746,18 @@ Its one reader is `gateway.routes.crm.flags.forms_allowed`. Each route asks it o
 each call. A reload applies a change. The flip is the owner's act (CRM-M10
 "Gate").
 
+`CRM_FORM_LANDING_ORGS` lets a web form be a landing page (`crm_conversational.md`
+CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public page
+of a form that holds a landing page shows its parts around the form. `*` lists
+every org, and the default is empty. Empty keeps each public page byte for byte.
+A new landing page is then 409 `landing_off`, and `GET /crm/mode` leaves out
+`form_landing`. It acts only where `CRM_FORMS_ORGS` names the org too.
+
+Its one reader is `gateway.routes.crm.flags.form_landing_allowed`. The page, the
+preview and each save ask it on each call. A reload applies a change. The flip is
+the owner's act, and for named organizations only (`crm_conversational.md` "WF-4
+build notes").
+
 `CRM_HEALTH_ORGS` turns on the hourly health check of the CRM store
 (`email_app_master_plan.md` §24.2a, DIG-6, task 5257). For each listed org,
 the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Zoho CRM sync for
