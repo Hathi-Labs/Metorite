@@ -1,0 +1,368 @@
+/**
+ * The Aroh shell (AROH-10d, task 6048, `project-docs/specs/aroh_look.md`
+ * §8.1 and §8.5): the sidebar, the member row, the header and the phone
+ * drawer of an Aroh build.
+ *
+ * What this file fences:
+ *
+ * 1. **One switch.** Each layout difference reads `arohLook()` of
+ *    `lib/brand.ts`. No shell file checks the brand a second way.
+ * 2. **A Metorite build is unchanged.** Without the switch, a row, a group
+ *    and the bell draw the marks they drew before.
+ * 3. **The look turns on no flag.** The header's search and bell still need
+ *    `NEXT_PUBLIC_SHELL_BAR` and `NEXT_PUBLIC_SHELL_DOCK`
+ *    (`navigation_shell.md` §13.1, task 6052).
+ * 4. **The shell stays one seam.** The Aroh header adds no key handler and no
+ *    palette. The member row is `AccountFoot`, and the Settings row opens the
+ *    Settings area of `settingsArea.ts` (AROH-10g).
+ *
+ * The model of the sidebar's groups and of the member menu is fenced in
+ * `shellNav.test.ts`.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { headBox } from "@/components/AccountSwitcher";
+import { AROH_ICON_STROKE, NavLink, NavSectionBlock, arohIconTone, arohRowTone } from "@/components/Sidebar";
+import { arohLook, brandFor } from "@/lib/brand";
+import type { NavPane, NavSection } from "@/lib/nav";
+
+import { ArohBarRow } from "./ShellBar";
+import { BellButton } from "./ShellBell";
+
+const SRC = fileURLToPath(new URL("../..", import.meta.url));
+const read = (rel: string) => readFileSync(join(SRC, rel), "utf8");
+/** The source with its comments removed, so a comment cannot satisfy a fence. */
+const code = (text: string) =>
+  text
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+
+const SIDEBAR = code(read("components/Sidebar.tsx"));
+const APP_SHELL = code(read("components/AppShell.tsx"));
+const SHELL_BAR = code(read("lib/shell/ShellBar.tsx"));
+const SWITCHER = code(read("components/AccountSwitcher.tsx"));
+
+const projects: NavPane = {
+  href: "/projects",
+  label: "Projects",
+  icon: "FolderKanban",
+  note: "The company board",
+  team: "across",
+} as NavPane;
+const crm: NavPane = { href: "/crm", label: "CRM", icon: "BarChart3", note: "Pipeline", team: "across" } as NavPane;
+const group: NavSection = { id: "apps", label: "Apps", items: [projects, crm] };
+
+const row = (props: { aroh?: boolean; pathname: string; collapsed?: boolean }) =>
+  renderToStaticMarkup(
+    createElement(NavLink, {
+      pane: projects,
+      pathname: props.pathname,
+      collapsed: props.collapsed,
+      onNavigate: () => {},
+      shellNav: true,
+      aroh: props.aroh,
+    }),
+  );
+
+describe("one switch: the look", () => {
+  it("is the Aroh brand's, and no other build's", () => {
+    expect(arohLook(brandFor("aroh"))).toBe(true);
+    for (const raw of ["metorite", "", "arroh", undefined]) expect(arohLook(brandFor(raw))).toBe(false);
+  });
+
+  it("is the one way a shell file reads the brand", () => {
+    for (const src of [SIDEBAR, APP_SHELL, SHELL_BAR]) {
+      expect(src).toContain('import { arohLook } from "@/lib/brand";');
+      expect(src).not.toMatch(/\bbrand\(\)|key === "aroh"|NEXT_PUBLIC_BRAND|BRAND_ATTRIBUTE/);
+    }
+    // The account file takes the placement from its caller, and reads no brand.
+    expect(SWITCHER).not.toMatch(/arohLook|\bbrand\(\)|key === "aroh"|NEXT_PUBLIC_BRAND/);
+  });
+
+  it("turns on no flag: the shell flags read no brand", () => {
+    for (const rel of ["lib/shell/registry.ts", "lib/shell/dockFlag.ts", "lib/shell/chatFlag.ts"]) {
+      expect(code(read(rel)), rel).not.toMatch(/arohLook|@\/lib\/brand|key === "aroh"/);
+    }
+    const nav = code(read("lib/shell/shellNav.ts"));
+    const navOn = nav.slice(nav.indexOf("export function shellNavOn"), nav.indexOf("export function desktopFrame"));
+    expect(navOn.length).toBeGreaterThan(0);
+    expect(navOn).not.toMatch(/arohLook|brand/);
+    // The header is still behind the bar flag, and the bell behind the dock flag.
+    expect(APP_SHELL).toMatch(/const frame = desktopFrame\(shellBarOn\(\), navOn\);/);
+    expect(SHELL_BAR).toMatch(/bell=\{dockOn \? <ShellBell dot className=\{AROH_ROUND\} \/> : null\}/);
+  });
+});
+
+describe("the Aroh row (§8.1)", () => {
+  it("the open app: a soft fill of the accent, a 3 px bar and an icon in the accent", () => {
+    const html = row({ aroh: true, pathname: "/projects" });
+    expect(html).toContain('aria-current="page"');
+    expect(html).toContain("bg-primary/15");
+    expect(html).toContain("before:w-[3px]");
+    expect(html).toContain("before:bg-primary");
+    expect(html).toMatch(/<svg[^>]*class="[^"]*\btext-primary\b/);
+    // The label keeps the text colour, so it reads at AA on the fill.
+    expect(html).toContain("text-sidebar-foreground");
+  });
+
+  it("every other app: no fill, no bar, and an icon in the second text colour", () => {
+    const html = row({ aroh: true, pathname: "/crm" });
+    expect(html).not.toContain("aria-current");
+    expect(html).not.toContain("bg-primary/15");
+    expect(html).not.toContain("before:w-[3px]");
+    expect(html).toMatch(/<svg[^>]*class="[^"]*\btext-muted-foreground\b/);
+  });
+
+  it("draws a 20 px icon at the one stroke, open or folded", () => {
+    expect(AROH_ICON_STROKE).toBe(1.75);
+    for (const collapsed of [false, true]) {
+      const html = row({ aroh: true, pathname: "/projects", collapsed });
+      expect(html).toMatch(/<svg[^>]*width="20"[^>]*height="20"/);
+      expect(html).toMatch(/<svg[^>]*stroke-width="1.75"/);
+    }
+  });
+
+  it("has one line: the note is the hover text, never a line under the name", () => {
+    const html = row({ aroh: true, pathname: "/crm" });
+    expect(html).toContain('title="The company board"');
+    expect(html).not.toContain(">The company board<");
+  });
+
+  it("has no outline in the accent (§6)", () => {
+    for (const tone of [arohRowTone(true), arohRowTone(false), arohIconTone(true), arohIconTone(false)]) {
+      expect(tone).not.toMatch(/\b(border|ring|outline)-primary\b/);
+    }
+  });
+
+  it("uses tokens only, so a member's accent recolours it", () => {
+    for (const tone of [arohRowTone(true), arohRowTone(false)]) expect(tone).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgb\(|emerald|green/);
+  });
+});
+
+describe("the Aroh group (§8.1)", () => {
+  const block = (aroh: boolean) =>
+    renderToStaticMarkup(
+      createElement(NavSectionBlock, {
+        section: group,
+        pathname: "/projects",
+        collapsed: false,
+        folded: false,
+        onToggle: () => {},
+        onNavigate: () => {},
+        shellNav: true,
+        aroh,
+      }),
+    );
+
+  it("has a plain cap in small capitals, and never folds", () => {
+    const html = block(true);
+    expect(html).toMatch(/<div data-aroh-cap="" class="[^"]*\buppercase\b[^"]*">Apps<\/div>/);
+    expect(html).not.toContain("<button");
+    expect(html).not.toContain("data-nav-heading");
+    expect(html).toContain('data-nav-section="apps"');
+  });
+
+  it("the sidebar never folds an Aroh group", () => {
+    expect(SIDEBAR).toMatch(/folded=\{aroh \? false : isFolded\(foldedSections, section\.id, holdsCurrent\)\}/);
+  });
+});
+
+describe("a Metorite build is unchanged", () => {
+  it("a row keeps its own marks, and takes none of the Aroh ones", () => {
+    for (const collapsed of [false, true]) {
+      const html = row({ pathname: "/projects", collapsed });
+      expect(html).toContain("glass:bg-sidebar-accent");
+      expect(html).not.toMatch(/aria-current|before:w-\[3px\]|stroke-width="1\.75"|rounded-xl/);
+    }
+    expect(row({ aroh: false, pathname: "/projects" })).toBe(row({ pathname: "/projects" }));
+  });
+
+  it("a group keeps its fold button", () => {
+    const html = renderToStaticMarkup(
+      createElement(NavSectionBlock, {
+        section: group,
+        pathname: "/projects",
+        collapsed: false,
+        folded: false,
+        onToggle: () => {},
+        onNavigate: () => {},
+        shellNav: true,
+      }),
+    );
+    expect(html).toMatch(/<button[^>]*data-nav-heading=""/);
+    expect(html).not.toContain("data-aroh-cap");
+  });
+
+  it("the sidebar draws each Aroh part only behind the switch", () => {
+    expect(SIDEBAR).toMatch(/const aroh = arohLook\(\);\s*const navOn = shellNav && !aroh;/);
+    expect(SIDEBAR).toMatch(/\{aroh \? <MemberRow collapsed=\{collapsed\} sections=\{sections\} \/> : null\}/);
+    expect(SIDEBAR).toMatch(/\{aroh \? \(\s*<ArohSettingsFoot /);
+    expect(SIDEBAR.match(/<MemberRow\b/g) ?? []).toHaveLength(1);
+    expect(SIDEBAR.match(/<ArohSettingsFoot\b/g) ?? []).toHaveLength(1);
+    expect(SIDEBAR).toMatch(/data-sidebar-look=\{aroh \? "aroh" : undefined\}/);
+  });
+
+  it("the bell keeps its count badge", () => {
+    const html = renderToStaticMarkup(createElement(BellButton, { count: 3, open: false, onOpen: () => {} }));
+    expect(html).not.toContain("data-shell-bell-dot");
+    expect(html).toContain(">3<");
+  });
+
+  it("the header row of a Metorite build is `ShellBarRow`, behind the same flags as before", () => {
+    expect(SHELL_BAR).toMatch(/\{bar && row && !aroh \? \(\s*<ShellBarRow/);
+    expect(SHELL_BAR.match(/<ShellBarRow\b/g) ?? []).toHaveLength(1);
+  });
+});
+
+describe("the Aroh header (§8.1)", () => {
+  const zone = (name: string) => createElement("i", { "data-zone": name });
+
+  it("holds the wide search, the bell and the colour mode switch, and nothing else", () => {
+    const html = renderToStaticMarkup(
+      createElement(ArohBarRow, { onOpen: () => {}, bell: zone("bell"), mode: zone("mode") }),
+    );
+    expect(html).toMatch(/^<header data-shell-bar="true" data-shell-bar-look="aroh"/);
+    expect(html).toContain("Search anything… (Ctrl + K)");
+    expect(html).toMatch(/<button[^>]*aria-haspopup="dialog"[^>]*data-shell-search=""/);
+    expect(html).toMatch(/<i data-zone="bell"><\/i><i data-zone="mode"><\/i><\/div><\/header>$/);
+    // One button (the search) and the two zones. No chip, no other control.
+    expect(html.match(/<button\b/g) ?? []).toHaveLength(1);
+    expect(html.match(/data-zone=/g) ?? []).toHaveLength(2);
+  });
+
+  it("takes only the shell's own parts: no app can fill it", () => {
+    const props = SHELL_BAR.match(/export function ArohBarRow\(\{([^}]*)\}/)?.[1] ?? "";
+    expect(props.split(",").map((p) => p.trim()).filter(Boolean).sort()).toEqual([
+      "bell", "lead", "mode", "onOpen", "phone = false",
+    ]);
+  });
+
+  it("opens the one palette: no key handler and no palette of its own", () => {
+    const rowSrc = SHELL_BAR.slice(SHELL_BAR.indexOf("export function ArohBarRow"));
+    expect(rowSrc).not.toMatch(/addEventListener|<CommandBar|onKeyDown|metaKey|ctrlKey/);
+    // The one listener and the one palette stay in `ShellFrame`.
+    expect(SHELL_BAR.match(/window\.addEventListener\("keydown"/g) ?? []).toHaveLength(1);
+    expect(SHELL_BAR.match(/<CommandBar\b/g) ?? []).toHaveLength(1);
+    expect(SHELL_BAR).toMatch(/<ArohBarRow\s+onOpen=\{\(\) => openWith\(""\)\}/);
+    expect(SHELL_BAR.match(/<ArohBarRow\b/g) ?? []).toHaveLength(1);
+    // No other file mounts the row.
+    for (const src of [SIDEBAR, APP_SHELL]) expect(src).not.toContain("ArohBarRow");
+  });
+
+  it("draws no assistant button and no activity control", () => {
+    const mount = SHELL_BAR.slice(SHELL_BAR.indexOf("<ArohBarRow"), SHELL_BAR.indexOf("{children}"));
+    expect(mount).not.toMatch(/ShellAssistantButton|ActivityControl|AskField/);
+  });
+
+  it("the bell shows a live dot in the accent, and its name still says the count", () => {
+    const html = renderToStaticMarkup(createElement(BellButton, { count: 3, open: false, onOpen: () => {}, dot: true }));
+    expect(html).toMatch(/<span aria-hidden="true" data-shell-bell-dot="" class="[^"]*\bbg-primary\b/);
+    expect(html).not.toContain(">3<");
+    expect(html).toMatch(/aria-label="[^"]*3[^"]*"/);
+    expect(html).toMatch(/<svg[^>]*stroke-width="1.75"/);
+  });
+
+  it("the bell shows no dot when nothing waits", () => {
+    for (const count of [0, undefined]) {
+      const html = renderToStaticMarkup(createElement(BellButton, { count, open: false, onOpen: () => {}, dot: true }));
+      expect(html).not.toContain("data-shell-bell-dot");
+    }
+  });
+});
+
+describe("the phone (§8.5)", () => {
+  it("the header is the lockup, a search icon, the bell and the switch", () => {
+    const html = renderToStaticMarkup(
+      createElement(ArohBarRow, {
+        onOpen: () => {},
+        phone: true,
+        lead: createElement("i", { "data-zone": "lockup" }),
+        bell: createElement("i", { "data-zone": "bell" }),
+        mode: createElement("i", { "data-zone": "mode" }),
+      }),
+    );
+    expect(html).toMatch(/^<header data-shell-bar="true" data-shell-bar-look="aroh-phone"/);
+    expect(html).toMatch(/<button[^>]*aria-label="Search anything"[^>]*data-shell-search=""/);
+    expect(html).not.toContain("Ctrl + K");
+    expect(html.indexOf('data-zone="lockup"')).toBeLessThan(html.indexOf("data-shell-search"));
+    expect(html).toMatch(/<i data-zone="bell"><\/i><i data-zone="mode"><\/i><\/header>$/);
+  });
+
+  it("the Menu drawer is the sidebar, at the left edge, in an Aroh build only", () => {
+    expect(APP_SHELL).toMatch(/const sideDrawer = aroh && drawerKind === "menu";/);
+    expect(APP_SHELL).toMatch(/data-drawer=\{sideDrawer \? "side" : "sheet"\}/);
+    expect(APP_SHELL).toMatch(/const menuContent = aroh \? arohMenu : \(/);
+  });
+
+  it("the drawer draws the sidebar's own parts, never a copy", () => {
+    const drawer = APP_SHELL.slice(APP_SHELL.indexOf("const arohMenu = ("), APP_SHELL.indexOf("const menuContent = "));
+    expect(drawer).toMatch(/<MemberRow collapsed=\{false\} sections=\{navSections\} \/>/);
+    expect(drawer).toMatch(/<NavSectionBlock\b[\s\S]*?\baroh\b/);
+    expect(drawer).toMatch(/<ArohSettingsFoot collapsed=\{false\} active=\{inSettingsArea\(pathname\)\}/);
+    expect(APP_SHELL).toMatch(/aroh\s*\? arohSidebar\(navSections, home\)/);
+  });
+});
+
+describe("the frame", () => {
+  it("an Aroh build never takes the `full` frame, with the nav flag on or off", () => {
+    expect(APP_SHELL).toMatch(/const \[navOn\] = useState\(\(\) => shellNavOn\(\) && !arohLook\(\)\);/);
+  });
+
+  it("an Aroh frame has no chat key and no one field", () => {
+    expect(SHELL_BAR).toMatch(/const \[chatOn\] = useState\(\(\) => shellChatOn\(\) && !arohLook\(\)\);/);
+  });
+});
+
+describe("the member row (§8.1)", () => {
+  it("is `AccountFoot` at its head placement, with one caller", () => {
+    expect(SWITCHER).toMatch(
+      /export function MemberRow\([^)]*\) \{\s*return <AccountFoot collapsed=\{collapsed\} sections=\{sections\} layout=\{false\} placement="head" \/>;\s*\}/,
+    );
+    expect(SWITCHER.match(/placement="head"/g) ?? []).toHaveLength(1);
+    for (const src of [SIDEBAR, APP_SHELL]) expect(src).not.toMatch(/placement="head"/);
+  });
+
+  it("draws its menu from `arohAccountMenu`, and the foot's from `accountMenu`", () => {
+    expect(SWITCHER).toMatch(/const groups = aroh\s*\? arohAccountMenu\(sections, \{ switcher: accounts\.enabled, others: others\.length, pages, tour \}\)\s*: accountMenu\(/);
+  });
+
+  it("says Online beside a dot in the accent", () => {
+    const head = SWITCHER.slice(SWITCHER.indexOf("export function AccountFoot("), SWITCHER.indexOf("function AccountFootMenu"));
+    expect(head).toMatch(/data-account-online=""[\s\S]*?bg-primary[\s\S]*?Online/);
+  });
+
+  it("opens its menu under the trigger, capped by the room below it, less 8px", () => {
+    const b = headBox({ left: 12, bottom: 140 }, 600);
+    expect(b).toEqual({ left: 12, top: 146, maxHeight: 446 });
+    // Its bottom edge is 8px above the window's bottom.
+    expect(b.top + b.maxHeight).toBe(592);
+    expect(headBox({ left: 2, bottom: 598 }, 600)).toEqual({ left: 8, top: 604, maxHeight: 0 });
+    expect(SWITCHER).toMatch(/style=\{\{ left: below\.left, top: below\.top, maxHeight: below\.maxHeight \}\}/);
+    expect(SWITCHER.match(/setBelow\(headBox\(r, window\.innerHeight\)\)/g) ?? []).toHaveLength(2);
+  });
+});
+
+describe("Settings in the foot (§8.1, §8.4)", () => {
+  it("opens the Settings area of AROH-10g, and is the open row on each of its pages", () => {
+    const foot = SIDEBAR.slice(SIDEBAR.indexOf("export function ArohSettingsFoot"), SIDEBAR.indexOf("function AddAppsRow"));
+    expect(foot).toMatch(/href=\{SETTINGS_AREA_HREF\}/);
+    expect(foot).toMatch(/aria-current=\{active \? "page" : undefined\}/);
+    expect(SIDEBAR).toMatch(/active=\{inSettingsArea\(pathname\)\}/);
+    expect(SIDEBAR).toContain('import { SETTINGS_AREA_HREF, SETTINGS_AREA_LABEL, inSettingsArea } from "@/lib/shell/settingsArea";');
+  });
+
+  it("sits above the hill of the brand layer, and draws no account", () => {
+    const foot = SIDEBAR.slice(SIDEBAR.indexOf("export function ArohSettingsFoot"), SIDEBAR.indexOf("function AddAppsRow"));
+    expect(foot).toContain("aroh-sidebar-hill");
+    expect(foot).not.toMatch(/AccountFoot|SidebarAccountFooter|signOut/);
+    // The class is the brand layer's (AROH-10b), and `brandLayer.test.ts`
+    // holds its rule. This slice defines no colour of its own.
+  });
+});

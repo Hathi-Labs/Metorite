@@ -29,7 +29,6 @@ import {
   ADD_APPS_HINT,
   CHAT_PANE_HREF,
   accountLinks,
-  arohShell,
   arohSidebar,
   homePane,
   isActive,
@@ -52,6 +51,7 @@ import { ContextMenu } from "@/components/ContextMenu";
 import { useToast } from "@/components/ui/Toast";
 import Button from "@/components/ui/Button";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { arohLook } from "@/lib/brand";
 
 /** Mirrors gateway/routes/apps/pins.py's PinnedApp — GET /api/apps/pins. */
 type PinnedApp = { slug: string; name: string; icon?: string };
@@ -134,7 +134,7 @@ export default function Sidebar() {
   // own groups, the member row under the lockup and Settings in the foot. It
   // draws none of the shell nav's rows (My Day, Add apps, All apps), so
   // `navOn` is false there. A Metorite build reads `navOn` as `shellNav`.
-  const aroh = arohShell();
+  const aroh = arohLook();
   const navOn = shellNav && !aroh;
   // WS-63 PZ-25: the "Assistant settings" account row, only with the profile on for this org.
   const assistant = useAssistantProfileEnabled();

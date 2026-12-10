@@ -67,6 +67,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type R
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Icon from "@/components/Icon";
+import { arohLook } from "@/lib/brand";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
 import { visibleSections } from "@/lib/nav";
@@ -87,7 +88,6 @@ import { shellDockOn } from "./dockFlag";
 import { focusPageFilter, pageFilterTarget } from "./pageFilter";
 import { OPEN_COMMAND_BAR, contextPane, heldPanes } from "./registry";
 import { ShellBell } from "./ShellBell";
-import { arohShell } from "./shellNav";
 import { useShellPrefs } from "./shellPrefs";
 
 export { FILL_PAGE_FILTER, OPEN_COMMAND_BAR } from "./registry";
@@ -160,8 +160,8 @@ export function ShellFrame({
   // bell and the colour mode switch, and nothing else. An Aroh build has no
   // assistant dock (`AppShell` gives it the `column` frame), so this frame
   // has no chat key and no one field there: the search opens the one palette.
-  const aroh = arohShell();
-  const [chatOn] = useState(() => shellChatOn() && !arohShell());
+  const aroh = arohLook();
+  const [chatOn] = useState(() => shellChatOn() && !arohLook());
   // D102: with the chat on, a desktop has ONE field, in the middle of this
   // row (owner, 2026-10-14). ⌘K, `/` and "search everywhere for …" put the
   // cursor there with the results open. The row is above the assistant, so

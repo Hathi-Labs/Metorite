@@ -76,7 +76,6 @@ import { GUIDE_MENU_EVENT } from "@/lib/shell/guide";
 import {
   ADD_APPS_HINT,
   accountLinks,
-  arohShell,
   arohSidebar,
   desktopFrame,
   homePane,
@@ -85,6 +84,7 @@ import {
   shellNavOn,
   shellSidebar,
 } from "@/lib/shell/shellNav";
+import { arohLook } from "@/lib/brand";
 import { inSettingsArea } from "@/lib/shell/settingsArea";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
@@ -244,8 +244,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // AROH-10d (`aroh_look.md` §8.1): an Aroh build draws its own sidebar and
   // the slim header over the page column. So it takes the `column` frame with
   // the bar on and the `classic` frame with it off, and never the `full` one.
-  const aroh = arohShell();
-  const [navOn] = useState(() => shellNavOn() && !arohShell());
+  const aroh = arohLook();
+  const [navOn] = useState(() => shellNavOn() && !arohLook());
   // NS-6: the one bell, behind its own flag. Read once, as above.
   const [dockOn] = useState(() => shellDockOn());
   // D99: the chat bar and the one assistant, behind their own flag.
@@ -613,8 +613,8 @@ function MobileBottomNavInner({
   // The shell nav (NS-2): the drawer takes the sidebar's shape (§9).
   // AROH-10d: the Aroh drawer takes the Aroh sidebar's groups, and none of
   // the shell nav's rows, as the desktop sidebar does.
-  const aroh = arohShell();
-  const [shellNav] = useState(() => shellNavOn() && !arohShell());
+  const aroh = arohLook();
+  const [shellNav] = useState(() => shellNavOn() && !arohLook());
   // WS-63 PZ-25: the "Assistant settings" account row, only with the profile on for this org.
   const assistant = useAssistantProfileEnabled();
   const agents = useAgentGuidanceEnabled();

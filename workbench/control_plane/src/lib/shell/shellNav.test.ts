@@ -5,7 +5,6 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { brandFor } from "@/lib/brand";
 import { SETTINGS_AREA_TEAM, settingsAreaItems } from "@/lib/shell/settingsArea";
 import { PANES, visibleSections, type NavPane, type NavSection } from "@/lib/nav";
 import {
@@ -20,7 +19,6 @@ import {
   accountLinks,
   accountMenu,
   arohAccountMenu,
-  arohShell,
   arohSidebar,
   desktopFrame,
   homePane,
@@ -453,16 +451,6 @@ describe("the star model: each category lists only its starred apps (owner, 2026
 
 // AROH-10d (task 6048, `aroh_look.md` §8.1): the Aroh shell's sidebar, its
 // member menu and its Settings. The brand is the one switch.
-describe("the Aroh shell is the Aroh brand's, and no other build's", () => {
-  it("is on for the Aroh brand only", () => {
-    expect(arohShell(brandFor("aroh"))).toBe(true);
-    expect(arohShell(brandFor("metorite"))).toBe(false);
-    // An empty or unknown value is Metorite, so a typo never changes the shell.
-    expect(arohShell(brandFor(""))).toBe(false);
-    expect(arohShell(brandFor("arroh"))).toBe(false);
-  });
-});
-
 describe("the Aroh sidebar groups and orders what the member holds", () => {
   const home = homePane(false);
 

@@ -29,7 +29,6 @@
  *    Day is on (NS-3, `homePane`). A heading over nothing, or a name the
  *    page does not keep, costs trust.
  */
-import { brand, type Brand } from "@/lib/brand";
 import { SETTINGS_AREA_TEAM } from "@/lib/shell/settingsArea";
 import type { NavPane, NavSection } from "@/lib/nav";
 import { shellChatOn } from "@/lib/shell/chatFlag";
@@ -159,19 +158,16 @@ export const CHAT_PANE_HREF = "/chat";
 // The Aroh shell (AROH-10d, task 6048, `aroh_look.md` §8.1)
 // ---------------------------------------------------------------------------
 
-/**
- * Whether this build draws the Aroh shell: the compact sidebar with the
- * member row under the lockup, and the slim header. The brand is the one
- * switch, and `brand()` is the one helper that reads it. A Metorite build
- * answers false, so its shell does not change. Fence: `shellNav.test.ts`.
+/*
+ * An Aroh build draws the Aroh shell: the compact sidebar with the member row
+ * under the lockup, and the slim header. The one switch is `arohLook()` of
+ * `lib/brand.ts`, which reads the brand. A Metorite build answers false, so
+ * its shell does not change. Fence: `arohShell.test.ts`.
  *
- * ⚠️ It turns on no flag. The header's search and bell still need
+ * ⚠️ The look turns on no flag. The header's search and bell still need
  * `NEXT_PUBLIC_SHELL_BAR` and `NEXT_PUBLIC_SHELL_DOCK`, and only the owner
  * turns those on in production (`navigation_shell.md` §13.1, task 6052).
  */
-export function arohShell(b: Brand = brand()): boolean {
-  return b.key === "aroh";
-}
 
 /**
  * The groups of the Aroh sidebar, and the order of the apps in each
