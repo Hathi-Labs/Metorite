@@ -15,7 +15,7 @@
 //
 // Spec: project-docs/specs/crm_app.md §5.1 system 2 (WS-26g).
 
-import { money } from "./format";
+import { money, nameFromEmail } from "./format";
 import type {
   CrmDigest,
   DigestNumbers,
@@ -105,7 +105,7 @@ export function percentLabel(value: number): string {
  * layer's job.
  */
 export function ownerLabel(email: string | null | undefined): string {
-  return (email || "").trim() || "Unassigned";
+  return (email || "").trim() ? nameFromEmail(email) : "Unassigned";
 }
 
 /**
@@ -262,4 +262,24 @@ export function digestValue(row: Pick<DigestTableRow, "value">): string {
 /** The newest digest of a list that the server sends newest first. */
 export function newestDigest(digests: CrmDigest[] | null | undefined): CrmDigest | null {
   return digests && digests.length > 0 ? digests[0] : null;
+}
+
+/**
+ * The fill of a report bar (CRM clean-up 3b). A bar measures a count or an
+ * amount, and it names no kind, so it wears a neutral ramp and never the
+ * accent: the accent would read as a status. The first bar is the darkest and
+ * each next bar steps lighter, down to a floor that stays visible on the
+ * track in light and dark mode. The stage dot beside the name carries the
+ * kind (`statusAccent.ts`).
+ */
+const BAR_RAMP = [
+  "bg-muted-foreground/70",
+  "bg-muted-foreground/60",
+  "bg-muted-foreground/50",
+  "bg-muted-foreground/40",
+] as const;
+
+export function barClass(index: number): string {
+  const step = Math.max(0, Math.floor(index));
+  return BAR_RAMP[Math.min(step, BAR_RAMP.length - 1)];
 }

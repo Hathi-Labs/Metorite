@@ -12,7 +12,7 @@
 
 import { customValue, humanizeKey } from "./connect";
 import type { FieldLayout, FieldSection } from "./fieldLayout";
-import { dateTime, money, shortDate } from "./format";
+import { dateTime, money, nameFromEmail, shortDate } from "./format";
 import type { EntitySlug } from "./types";
 
 type Row = Record<string, unknown>;
@@ -77,6 +77,50 @@ export function hiddenOnRecordPage(key: string): boolean {
 }
 
 /**
+ * The names that Zoho keeps for its own stamps (CRM clean-up 1c), compared
+ * with case and separators removed. The sync brings each one as a custom field.
+ */
+const ZOHO_STAMP_NAMES: ReadonlySet<string> = new Set([
+  "createdby",
+  "createdtime",
+  "modifiedby",
+  "modifiedtime",
+  "lastactivitytime",
+  "fullname",
+  "recordstatus",
+  "lockedfor",
+  "unsubscribedmode",
+  "unsubscribedtime",
+]);
+
+function stampKey(name: string | null | undefined): string {
+  return (name ?? "").toLowerCase().replace(/[^a-z0-9_]/g, "").replace(/_/g, "");
+}
+
+/**
+ * True for a field that an import brought in and that no person types
+ * (CRM clean-up 1c). The rule has three parts, and none reads a label:
+ *
+ * 1. its Zoho name ends in `__s`, which Zoho reserves for system fields
+ *    (Locked, Converted, Record Status);
+ * 2. its Zoho name is a stamp that Zoho writes itself: Created By, Created
+ *    Time, Modified By, Modified Time, Last Activity Time, Full Name;
+ * 3. it is a lookup with no target, which has no list to pick from.
+ *
+ * A system column, a field of the studio and a required field are never
+ * one. `source` is not read: the switch to Native turns it to `metorite`.
+ * The create form and Overview leave such a field out. The Fields tab keeps
+ * it, read only. Nothing is deleted.
+ */
+export function isImportedSystemField(def: FieldDef | null | undefined): boolean {
+  if (!def || def.is_system || def.required) return false;
+  const names = [def.api_name, def.key].filter((n): n is string => typeof n === "string");
+  if (names.some((n) => /__s$/i.test(n))) return true;
+  if (names.some((n) => ZOHO_STAMP_NAMES.has(stampKey(n)))) return true;
+  return def.type === "lookup" && !def.lookup_target;
+}
+
+/**
  * The Zoho name of the owner of a record whose owner is not a member, or
  * null. A record with an `owner_email` names a member, and it wins.
  */
@@ -93,6 +137,19 @@ export function zohoOwnerName(record: Row | null | undefined): string | null {
 /** The owner as text with the note: "Asha Rao (Zoho only)". */
 export function zohoOwnerText(name: string): string {
   return `${name} (${ZOHO_ONLY})`;
+}
+
+/**
+ * The one name of the owner of a record (CRM clean-up 1c). A member reads as
+ * a name made from the address, and an owner who is not a member reads as the
+ * Zoho name with the note. Every surface calls this: the list, the board, the
+ * record and the report. `"—"` is no owner.
+ */
+export function ownerName(record: Row | null | undefined): string {
+  const zoho = zohoOwnerName(record);
+  if (zoho) return zohoOwnerText(zoho);
+  const email = record?.owner_email;
+  return typeof email === "string" && email.trim() ? nameFromEmail(email) : "—";
 }
 
 /** One option of a picklist, with its retired flag (CRM-C4p). */
@@ -351,10 +408,10 @@ export function summaryFacts(
   const text = (value: unknown): FieldValue =>
     isBlank(value) ? EMPTY : { kind: "text", text: customValue(value) };
   // CRM-Q17a-2 item 4: an owner who is not a member shows by the Zoho name.
-  const zohoOwner = zohoOwnerName(record);
-  const owner: FieldValue = zohoOwner
-    ? { kind: "text", text: zohoOwnerText(zohoOwner) }
-    : text(record.owner_email);
+  const owner: FieldValue =
+    isBlank(record.owner_email) && !zohoOwnerName(record)
+      ? EMPTY
+      : { kind: "text", text: ownerName(record) };
   const facts: Record<EntitySlug, FieldRow[]> = {
     deals: [
       {
@@ -624,7 +681,7 @@ export function fillLabel(def: FieldDef): string | null {
  */
 export function defaultColumns(defs: FieldDef[] | null | undefined): string[] {
   return pickable(defs)
-    .filter((d) => fillOf(d) > 0 && !hiddenOnRecordPage(d.key))
+    .filter((d) => fillOf(d) > 0 && !hiddenOnRecordPage(d.key) && !isImportedSystemField(d))
     .map((d, index) => ({ d, index }))
     .sort(
       (a, b) =>

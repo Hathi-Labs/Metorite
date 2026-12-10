@@ -45,13 +45,14 @@ import {
   fieldRows,
   fillRankOn,
   filledFirst,
+  isImportedSystemField,
   foldFields,
   foldLabel,
   hiddenOnRecordPage,
   layoutGroups,
   undefinedRows,
+  ownerName,
   zohoOwnerName,
-  zohoOwnerText,
   type FieldDef,
   type FieldRow,
   type FieldValue as Value,
@@ -112,17 +113,14 @@ export type Field = {
  * an owner who is not a member, with "Zoho only" (CRM-Q17a-2 item 4).
  */
 function ownerShow(row: Row): string {
-  const zoho = zohoOwnerName(row);
-  if (zoho) return zohoOwnerText(zoho);
-  const email = row.owner_email;
-  return email === null || email === undefined || email === "" ? "—" : String(email);
+  return ownerName(row);
 }
 
 /** The owner of the layout's Fields tab, when Zoho names one who is not a member. */
 function zohoOwnerValue(def: FieldDef, record: Row): Value | null {
   if (!def.is_system || def.key !== "owner_email") return null;
-  const zoho = zohoOwnerName(record);
-  return zoho ? { kind: "text", text: zohoOwnerText(zoho) } : null;
+  const text = ownerName(record);
+  return text === "—" ? null : { kind: "text", text };
 }
 
 /** A fixed field holds a value on this record. */
@@ -510,7 +508,11 @@ export function overviewEntries(
   const defOf = (entry: OverviewEntry) =>
     entry.kind === "fixed" ? byKey.get(`s:${entry.field.key}`) : byKey.get(`c:${entry.row.key}`);
   const custom = filledFirst(
-    fieldRows(record, defs).filter((row) => row.value.kind !== "empty"),
+    // CRM clean-up 1c: no stamp of an import (`isImportedSystemField`). The
+    // Fields tab keeps it.
+    fieldRows(record, defs).filter(
+      (row) => row.value.kind !== "empty" && !isImportedSystemField(byKey.get(`c:${row.key}`)),
+    ),
     () => true,
     (row) => byKey.get(`c:${row.key}`),
   )
@@ -959,7 +961,8 @@ export function LayoutFields({
                   statuses={statuses}
                   saving={saving}
                   refusal={refusal}
-                  locked={locked}
+                  // An imported stamp reads only here (CRM clean-up 1c).
+                  locked={locked || isImportedSystemField(def)}
                   onPatch={onPatch}
                 />
               );

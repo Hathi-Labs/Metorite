@@ -64,8 +64,7 @@ import {
   readColumns,
   toggleColumn,
   writeColumns,
-  zohoOwnerName,
-  zohoOwnerText,
+  ownerName,
   type FieldDef,
   type FieldGroup,
 } from "../lib/fields";
@@ -76,7 +75,7 @@ import type { CrmMode } from "../lib/connect";
 import { useCrmModeValue } from "../lib/modeContext";
 import { COLUMNS, shownColumns } from "../lib/columns";
 import { SORTS } from "../lib/filters";
-import { money, shortDate, shortEmail } from "../lib/format";
+import { money, shortDate } from "../lib/format";
 import {
   LIST_OVERLAY,
   LIST_ROW_ATTR,
@@ -131,10 +130,7 @@ const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode>
   amount: (r) => money(r.amount as number | null, (r.currency as string) || "INR"),
   expected_close_date: (r) => shortDate(r.expected_close_date as string | null),
   // CRM-Q17a-2 item 4: an owner who is not a member, by the Zoho name.
-  owner_email: (r) => {
-    const zoho = zohoOwnerName(r);
-    return zoho ? zohoOwnerText(zoho) : shortEmail(r.owner_email as string | null);
-  },
+  owner_email: (r) => ownerName(r),
   first_name: (r) => `${text(r, "first_name")} ${r.last_name ?? ""}`.trim(),
   // CRM-X1: the stage by name, with the dot of `stageAccent`, the one stage
   // colour of the CRM. A stage the vocabulary does not hold draws a muted dot.
