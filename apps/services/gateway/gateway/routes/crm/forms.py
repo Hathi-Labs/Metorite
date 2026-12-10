@@ -1241,21 +1241,42 @@ async def patch_form(form_id: str, request: Request,
     return out
 
 
+async def _publish_version(request: Request) -> int | None:
+    """The ``version`` of the form that a publish names, or None. The card of
+    the chat and the confirm of the Forms tab show one version, so a publish of
+    another one is refused (WF-6a). A call with no body names none."""
+    raw = await _read_json(request)
+    if raw is None:
+        return None
+    version = raw.get("version") if isinstance(raw, dict) else None
+    if (not isinstance(raw, dict) or set(raw) - {"version"} or isinstance(version, bool)
+            or not isinstance(version, int | None)):
+        raise RequestValidationError([{"type": "int_type", "loc": ("body", "version"),
+                                       "msg": "A publish takes the version of the form only."}])
+    return version
+
+
 @router.post("/forms/{form_id}/publish", dependencies=_GATE)
 async def publish_form(form_id: str, request: Request,
                        user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """Make a form live: a draft opens its door, a paused form takes posts
     again. A live form answers with no change. A draft and a paused form
-    take the checks of a publish. A CRM admin only."""
+    take the checks of a publish. A body ``{"version"}`` publishes that version
+    only (WF-6a). A CRM admin only."""
     _require_admin(user)
     member = _member(user)
     fid = _form_id(form_id)
+    shown = await _publish_version(request)
     via = await change_log.via_of(request)
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         row = await _load(db, fid, lock=True)
         if row.status == "closed":
             raise _refused("form_closed", "This form is closed.", status=409)
+        if shown is not None and int(row.version) != shown:
+            raise _refused("version_conflict",
+                           "Someone changed this form. Load it again, then publish.",
+                           status=409, version=int(row.version))
         if row.status == "live":
             return await _out(db, row)
         body = FormIn.model_validate(_form_in_of(row))
