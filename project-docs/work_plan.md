@@ -7238,7 +7238,7 @@ Fence: none. A flag value is production state. `tests/unit/test_decision_ids.py`
 
 D268 (2026-12-10, owner, in chat: "ok, i like the shape, go ahead with the built". On task 5912: "Yes, inside Metorite"). The shape is the product page `docs/forge/index.html` of claude-hub. Owning spec: **`specs/metorite_forge.md`**. Epic 5929.
 
-1. **Metorite is the UI.** The Forge adds no nav entry and no server of its own. It uses the one MCP.
+1. **Metorite is the UI.** The Forge adds no nav entry, no second host and no second MCP.
 2. **The machine calls Metorite.** A small program, the Foreman, asks for work. Metorite never calls a machine, and it holds no SSH key and no login (D252.2).
 3. **No command travels.** An order says only "start agent X in allowed folder Y on task Z". The Foreman is optional, and it starts any coding CLI.
 4. **Four checks for each job:** the person, the project, the account and the room. No third axis (D12). A personal machine is private. A company machine needs its person and an admin.

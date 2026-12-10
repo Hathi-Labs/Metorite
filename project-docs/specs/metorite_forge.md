@@ -28,7 +28,7 @@ one), not only Claude Code.
 **A person gives a task to a coding agent on any machine, from Metorite. Nobody signs in to that machine to do it.** The person picks the agent and the machine. The work starts there, goes on with the editor closed, and reports on the task.
 
 - **Metorite Forge** is the whole system. **Metorite Foreman** is a small program on a machine.
-- **One MCP, the one of Metorite.** The Forge adds no server of its own.
+- **One host, one sign-in and one MCP, those of Metorite.** The Forge adds no second one of these.
 - **The Foreman calls Metorite.** Metorite never calls a machine. It holds no SSH key and no login of a provider (D252).
 - **No shell command ever travels.** An order says only "start agent X in allowed folder Y on task Z".
 - **A job is an agent run.** The Forge adds no second job store (§4.1).
@@ -43,7 +43,7 @@ one), not only Claude Code.
 | Is | The board, the sign-in, the questions and the map | One program for each login on a machine | The rules of one repository: the kit, the hooks, the tests and CI |
 | Decides | Which task, which order, which machine, and who may use it | Nothing about the work. It says yes or no to one start | How the work is done and proved |
 | Does | Writes the order. Takes the answer of a person. Keeps the record | Starts, watches and stops agents. Counts them. Sends one report | Plans, builds, verifies, opens the pull request |
-| Holds | The run, the task, the machine record | The list of allowed folders, the journal of starts | The code |
+| Holds | The run, the task, the machine record | Its own token, the list of allowed folders, the journal of starts | The code |
 | Never | Reaches into a machine. Holds a login. Sends a command | Chooses the work. Opens a login file. Sends a log | Starts a machine |
 
 **Why.** Today one person must hold a terminal on each machine, and a job stops when that terminal closes. The box of HathiLabs has a keeper, a watcher and a queue for this. They are scripts for our own machines, so no customer can use them.
@@ -130,9 +130,11 @@ Each line was read at `3ebf0e8883`. Re-verify each anchor at dispatch.
 
 ### 4.2 The wire
 
-**One MCP tool, `foreman_sync`, over `POST /foreman/sync`.** It needs the scope `box:runner`. The Foreman calls it once a minute, and when a job changes, at most once in 2 seconds. The report goes up, and the orders come down in the answer. FORGE-28 makes the call wait up to 25 seconds for an order.
+**One call, `POST /foreman/sync`, on `mcp.metorite.com`.** It is a plain route and not an MCP tool, as the link door of a local connector is. The path stays the same on every rung: first the agent edge serves it, and from FORGE-28 its own service does. It needs the scope `box:runner`.
 
-**A seat has two tokens.** The token of the Foreman holds `box:runner` and nothing else, as Q18 decided. The agents at the seat use another connection of the same member, with the scopes that the member gave it. So a Foreman can never read a task, and an agent can never take an order.
+The Foreman calls it once a minute, and when a job changes, at most once in 2 seconds. The report goes up, and the orders come down in the answer. FORGE-28 makes the call wait up to 25 seconds for an order.
+
+**A seat has two tokens.** The token of the Foreman holds `box:runner` and nothing else, as Q18 decided. The agents at the seat use another connection of the same member, with the scopes that the member gave it. So a Foreman can never read a task, and an agent can never take an order. The token of the agents stays where `box_connect.sh` puts it, and the CLI reads it there. Only a fix gets another one (§9, B4).
 
 **Up.** Every value is display data of the machine, and the server treats it as untrusted.
 
@@ -229,7 +231,7 @@ A person answers a question on the phone. The process of the agent has often end
 4. The Foreman starts a fresh session. It never wakes an old one (the owner decision of task 1731).
 5. The fixed prompt starts with the marker of CIV-14g, `ANSWER WATCHER HAND-OFF for run`, and the run id.
 
-One answer gives one order. The key is the run id and the id of the answer. The vet of CIV-14f binds: the newest prompt must come from the member of the run, or from a person that D249 lets answer.
+One answer gives one order. The key is the run id and the id of the answer. The vet of CIV-14f binds: the newest prompt must come from the member of the run.
 
 **One starter.** `list_agent_runs` with `needs_agent` leaves out each run that has an open order. So the watcher of task 1731 never starts the same run. A machine with a Foreman runs no watcher.
 
@@ -415,17 +417,19 @@ So the sum after the change is about 76 calls each second, and 36 of them are ch
 
 **What one thought costs today.** A thought goes to the edge, which reads the token in the database. The edge calls the gateway over HTTP. The gateway inserts a row in `pm_agent_run_activities` (`agent_runs.py:2680`). It updates the run. It deletes the 21st such row of that run (`EPHEMERAL_CAP` is 20).
 
+It writes no audit row, because only a door call does.
+
 | | Today at 9,000 jobs | After |
 |---|---|---|
 | Rows inserted each day | 13 million (150 × 86,400). The cap of 20 deletes almost all of them again | None for "alive" |
-| Row writes each second | About 465: an insert, an update and a delete for each thought, and the stamp of each box token | About 44: 37.5 renewed runs, 3 machine rows and 3 stamps |
-| Database calls of the edge | One token read for each of 150 calls, on ONE connection | One for each of about 76 calls |
+| Row writes each second, for "alive" | About 465: an insert, an update and a delete for each thought, and the stamp of each box token | About 44: 37.5 renewed runs, 3 machine rows and 3 stamps |
+| Token reads of the edge | 150 each second, on ONE connection | About 40. The Foremen use the new service |
 
 ### 8.2 The six rules
 
 1. **One report for each machine.** A Foreman speaks for every agent at its seat (§4.2).
 2. **Sub-agents are counts.** The Foreman sends three numbers for a job. Under a Foreman, the hooks of SW-114b tell the Foreman and not Metorite. The table of child runs refuses this scale already. It takes 20 open children for each run (`MAX_OPEN_CHILDREN`), and the target is 33.
-3. **"Alive" is not a row each minute.** The last call of a seat goes to the tenant Redis. The machine row changes only when a value changes, or once in 5 minutes. A lost Redis key reads "not known", never "offline". The stamp of a box token (`touch_box_use`) also moves from once a minute to once in 10 minutes.
+3. **"Alive" is not a row each minute.** The last call of a seat goes to the tenant Redis. The machine row changes once in 5 minutes, or at once when a state word changes. A lost Redis key reads "not known", never "offline". The stamp of a box token (`touch_box_use`) also moves from once a minute to once in 10 minutes.
 4. **One statement renews the runs of a machine.** At most once in 4 minutes, the server sets `last_signal_at` for the running jobs of one report. Task 1045b made that column the life clock of the run, so no read changes. Four minutes is under the 5 minutes of `AGENT_RUN_STALE_AFTER_S`.
 5. **The Forge has its own service and its own database pool** (FORGE-28). A busy fleet then never slows the mail or the CRM. The agent edge is not enough, because each of its calls also costs a call of the gateway. The service does its own work through the `get_db()` seam. So FORGE-28 moves the code that both need into a package. Rungs 2 to 4 use the edge.
 6. **A fair line, with a maximum** for each person, project and machine (§8.4).
@@ -453,7 +457,7 @@ FORGE-27 finds each one with a search, and it changes all of them in one pull re
 | Sub-agents of one job | 50 | The Foreman, where the adapter can count them | Advisory |
 | Orders of one person in one hour | 60 | The server | Yes |
 
-An admin raises a cap. The large case of this section needs an admin to raise two of them.
+An admin raises a cap. The large case of this section needs that.
 
 **The line.** A job that waits for a machine stands in a line. The line takes one job of each person in turn. Inside the jobs of one person, an answer goes first, and then the order of `my_work`. The card shows the place in the line.
 
@@ -463,7 +467,7 @@ The database in front of production takes 15 connections, and 13 of them are in 
 
 ### 8.6 The load test is a gate
 
-FORGE-29 writes `scripts/foreman_load.py`, on the model of `scripts/link_load.py`. It starts 1,000 pretend Foremen with 10 jobs each, against a local stack with a real Postgres and a real Redis. It refuses any address that is not this machine. It restarts the service once in the middle.
+FORGE-29 writes `scripts/foreman_load.py`, on the model of `scripts/link_load.py`. It starts 1,000 pretend Foremen with 10 jobs each. It adds 40 calls of pretend agents each second. It runs against a local stack with a real Postgres and a real Redis. It refuses any address that is not this machine. It restarts the service once in the middle.
 
 It passes when each line is true:
 
@@ -473,7 +477,7 @@ It passes when each line is true:
 4. After the restart, all 1,000 Foremen are back in 2 minutes, and no second sees more than 60 calls.
 5. No "Too many connections" occurs.
 6. Ten thousand orders give ten thousand starts, and no double start.
-7. The database writes at most 60 rows each second for the Forge.
+7. The reports write at most 60 rows each second.
 
 **No customer gets the Forge before this gate passes.** HathiLabs may use rungs 2 to 4 before it.
 
@@ -570,6 +574,7 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 | I cannot install a program | The local jobs of FORGE-1 and the MCP still work. The work stops when you close the editor |
 | I lead from two sessions at one time | Each one sees the jobs of the other. Metorite refuses a second agent on one task |
 | My editor session already holds the task | "Run on…" gives 409 and names the holder. Release the task first |
+| I use Claude, Codex and Antigravity | Each job names its agent. Your session picks it, or you do |
 | I press Run two times | One order. The second press gets 409, and the card shows the first |
 | I run two Foremen with one login | A lock file allows one. The second one ends at once |
 | I run the Foreman as root or as an administrator | It refuses to start |
@@ -579,6 +584,7 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 | The CLI changes its flags in an update | The start fails one time, and the machine row says "untested" for that version |
 | The agent ends and never closes its run | The Foreman reports `ended`. The run then reads quiet, and the normal nudge follows |
 | **Many people** | |
+| Two people sign in to one server | One machine, with two people on it (§6) |
 | Two people want one server | Both run until it is full. Then they take turns |
 | One person fills the server | The cap for each person holds |
 | I run private work on a shared server | The others see "1 private job" |
@@ -590,6 +596,7 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 | I work for two companies | One login of the PC belongs to one company. Make a second login for the second one |
 | **Many projects** | |
 | Each machine of a project is busy | The job waits in line. It never goes to a machine of another project |
+| A project inside a project | It takes the machines of the project above, until it has its own list (§5.3) |
 | A project loses its only machine | Its jobs wait, and Metorite tells the person and the lead |
 | A task moves to another project during a job | The job finishes where it is. For "own machines only", it stops and asks |
 | A member loses access to the project during a job | The job stops at the next check, within 5 minutes |
@@ -603,6 +610,9 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 | The Foreman is old | Metorite gives it no order, and the row says "Update the Foreman". The page says that it updates itself. That needs a signed file, as LNK-5 has, so it is later work |
 | The clock of a machine is wrong | No rule uses it. The database clock decides each lease and each limit |
 | **Trouble** | |
+| A PC goes down | Metorite asks, and a press moves its jobs to another machine of the project (§10) |
+| Metorite is down | Agents continue. The Foreman keeps the results and sends them later (§4.10) |
+| The same order arrives two times | The Foreman starts it one time, by its journal (§4.5) |
 | An account is full | The job waits for the reset. It never changes to another account |
 | Metorite restarts for a release, three times a day | The call ends and the Foreman tries again. No agent stops |
 | Metorite answers 401 by mistake | Agents continue. Only the code `revoked`, two times, stops them |
@@ -626,12 +636,12 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 | 2 | **FLEET rule F1, D252.1** (2026-12-04): the outside orchestrator holds the reach to each machine | With a Foreman, the orchestrator needs no reach for a start, a stop or a move. D252.2 to D252.5 stay: no key, no login, no switch | Owner | FORGE-7 |
 | 3 | **D186.6** and SW-78: the runner is local, in `scripts/home_server/`, and release 2 waits for SW-64, SW-67 and SW-68 | It stays local. Its home is the Foreman. It waits for none of the three. A move uses SW-64 | Agent default of D186 | FORGE-7 |
 | 4 | **The owner decision on task 1731**: the watcher has a read-only token and wakes no old session | The fresh session stays. The Foreman uses `box:runner`, as D186.14 and Q18 allow | Owner | FORGE-6 |
-| 5 | **`box:runner`** covers `report_box_health` and nothing else, and it stands alone on its token | It also covers `foreman_sync`. It still stands alone, so a seat has two tokens (§4.2) | Owner (Q18) and SW-77a | FORGE-4 |
+| 5 | **`box:runner`** covers `report_box_health` and nothing else, and it stands alone on its token | It also covers `POST /foreman/sync`. It still stands alone, so a seat has two tokens (§4.2) | Owner (Q18) and SW-77a | FORGE-4 |
 | 6 | **D140.3 and D183.7**: nothing frees or moves a task by itself. **D140.10**: the lease is two hours | A press of Move ends the old run at once. Nothing moves with no press, so D140.3 and D183.7 stay. The page says "Metorite must free it". This spec reads that as the press | D140.3 is the owner's. The others are agent defaults | FORGE-20 |
 | 7 | **The thought each minute** (owner, 2026-11-07, and D135) | An agent under a Foreman posts only on a change (§8.3) | **Owner** | FORGE-27 |
 | 8 | **SW-114, SW-114b and the kit (KIT-SUB)**: each sub-agent calls `report_subagent` two times | Under a Foreman, the hook tells the Foreman | Agent default | FORGE-27 |
 | 9 | **SW-77b and MCAP**: a holder of `data:org:read` sees each machine with each number. The owner asked for that view (2026-11-30) | Of a personal machine, an admin sees the name, the owner and on or off. The approved page says so | **Owner, two times. §17 Q2** | FORGE-17 |
-| 10 | **SW-77a, one channel**: the health of a box goes through `report_box_health` only | `foreman_sync` carries the same fields to the same writer. The reporter of MCAP-1 stops where a Foreman runs, as §3.12.19 says | Agent default | FORGE-4 |
+| 10 | **SW-77a, one channel**: the health of a box goes through the MCP tool `report_box_health` only, and a box calls nothing outside `/mcp` | The Foreman calls one plain route, with the same fields for the same writer. The reporter of MCAP-1 stops where a Foreman runs, as §3.12.19 says | Agent default | FORGE-4 |
 | 11 | **SW-94**: a policy gives its default while the flag is off | The machine mode of a project fails closed (§5.3) | Agent default | FORGE-24 |
 | 12 | **SW-96 and EOS-1**: a pause stops no run | A pause stays a pause. A stop of a machine is a second button | Owner (EOS plan) | FORGE-22 |
 | 13 | **CONN**, `integrations_console.md` §3.8.16: "No second program" | A separate program. The Connector is a service that reads the data of a company for an organization. The Foreman runs as one person and starts tools. They must not share a credential or a user | Ishaan's fleet, D243 | FORGE-7 |
@@ -656,7 +666,7 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 
 **Common rules of every slice.**
 
-- It ships dark behind its flag. `FORGE_ORGS` opens rung 2. `FORGE_FIX_ORGS` opens rung 3. `FORGE_FLEET_ORGS` opens rungs 4 and 5. Each is a list of organization ids, empty by default. Both the gateway and the edge read it. The slice that adds a flag puts it in `acb_common/flag_registry.py`, and in `work_plan.md` §6.
+- It ships dark behind its flag. `FORGE_PLAYBOOK_ORGS` opens the kit page of rung 1, beside `PLAYBOOK_ORGS`. A second flag is needed because the first can already be open on production (`orchestration_playbook.md` §6f). `FORGE_ORGS` opens rung 2. `FORGE_FIX_ORGS` opens rung 3. `FORGE_FLEET_ORGS` opens rungs 4 and 5. Each is a list of organization ids, empty by default. Both the gateway and the edge read it. The slice that adds a flag puts it in `acb_common/flag_registry.py`, and in `work_plan.md` §6.
 - It also needs older flags that are dark. Rung 2 needs `AGENT_BOX_HEALTH_ORGS`, because the machine record is behind it. Rung 4 also needs `AGENT_NOTICES_ORGS` and `AGENT_POLICY_ORGS`. Each flip row turns them on for the same organization.
 - A migration is expand only (R6). Its number comes at build time (R1). A new table has FORCE ROW LEVEL SECURITY (R5).
 - A query runs on a real database first (R8).
@@ -667,10 +677,10 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 |---|---|---|---|---|---|---|---|
 | FORGE-0 (task 5931) | This spec | 1 | LOW | AGENT-SAFE | none | none | none |
 | FORGE-1 (task 5930) | The Foreman on one PC, for many CLIs. Local only | 1 | STANDARD | AGENT-SAFE | none | none | none |
-| FORGE-2 | The kit teaches a session to lead with the Foreman | 1 | STANDARD | AGENT-SAFE | `PLAYBOOK_ORGS` | FORGE-1 | none |
-| FORGE-D1 | Demo of rung 1 | 1 | LOW | AGENT-SAFE | none | FORGE-2 | none |
+| FORGE-2 | The kit teaches a session to lead with the Foreman | 1 | STANDARD | AGENT-SAFE | `FORGE_PLAYBOOK_ORGS` | FORGE-1 | none |
+| FORGE-D1 | Flip `FORGE_PLAYBOOK_ORGS` for HathiLabs, then the demo of rung 1 | 1 | LOW | OWNER-GATE for the flip | `FORGE_PLAYBOOK_ORGS` | FORGE-2 | none |
 | FORGE-3 | The start order: the store, its routes, the person check and the project check | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-0 | none |
-| FORGE-4 | `foreman_sync`: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
+| FORGE-4 | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-5 | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-6 | An answer makes a new start order | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-5 | The watcher of task 1731, on a machine with a Foreman |
 | FORGE-7 | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
@@ -722,8 +732,8 @@ The Forge moves the **work**, and not the conversation. A new agent starts with 
 - **Verify.** `uv run pytest tests/unit/test_forge_starts_r8.py tests/unit/test_forge_checks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_tenancy_boundary.py tests/unit/test_projects_chat_coverage.py tests/unit/test_chat_parity.py -q`
 - **Fence.** `test_forge_starts_r8.py` and `test_forge_checks_r8.py` (new). Red first: drop the seat check, and drop FORCE RLS.
 
-**FORGE-4 · `foreman_sync`.**
-- **Scope.** The route `POST /foreman/sync`, the edge tool, and the pair in `MCP_WRITE_ROUTES` and `BOX_WRITE_ROUTES`. The report goes to the one writer in `box_health.py`. The columns are `foreman_version`, `agents` and `folders`. The account check and the room check join `forge_checks`. The 401 of a token that a person revoked gets the code `revoked`.
+**FORGE-4 · The call of the Foreman.**
+- **Scope.** The route `POST /foreman/sync` on the edge, beside `connector_link.py`, and its signed call to the gateway. The pair joins `BOX_WRITE_ROUTES`, with a named exception in `test_mcp_edge_coverage.py`, because it has no tool. The report goes to the one writer in `box_health.py`. The columns are `foreman_version`, `agents` and `folders`. The account check and the room check join `forge_checks`. The 401 of a token that a person revoked gets the code `revoked`.
 - **The flag off.** For an organization off the flag, the answer carries `stop` orders and nothing else.
 - **Done when.** R8: a sync takes a waiting order one time, and two syncs at once give it to one of them. A sync of another seat gets nothing. A lease that ends puts the order back for the same seat. An unknown key in the body gets 422. The report updates one machine row. A token without `box:runner` gets 403.
 - **Verify.** `uv run pytest tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_wire.py tests/unit/test_agent_box_health_r8.py tests/unit/test_agent_box_health_no_secret.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_mcp_edge_readonly.py -q`
