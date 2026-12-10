@@ -9180,17 +9180,6 @@ def _look_words(design: Any) -> str:
     return ", ".join(bits) or "the plain look"
 
 
-def _landing_parts(landing: Any) -> list[dict[str, Any]]:
-    """The parts of the landing page of a form (WF-4, task 5900), in order."""
-    return _rows_of(landing.get("parts") if isinstance(landing, dict) else None)
-
-
-def _landing_json(value: Any) -> str:
-    """A landing page or one part of it, whole, in a « » fence. The model sends
-    a page back from these words, so nothing of it is cut."""
-    return data(json.dumps(value, ensure_ascii=False))
-
-
 def _form_lines(form: dict[str, Any]) -> list[str]:
     """One form as lines. It names each field that it prints, so the token
     of a live form never reaches the model."""
@@ -9645,6 +9634,17 @@ _LANDING_NOTE = (
     "It is a landing page of {count} parts. Tell the member to read each fact, "
     "price, name and quote on it before it goes live."
 )
+
+
+def _landing_parts(landing: Any) -> list[dict[str, Any]]:
+    """The parts of the landing page of a form (WF-4, task 5900), in order."""
+    return _rows_of(landing.get("parts") if isinstance(landing, dict) else None)
+
+
+def _landing_json(value: Any) -> str:
+    """A landing page or one part of it, whole, in a « » fence. The model sends
+    a page back from these words, so nothing of it is cut."""
+    return data(json.dumps(value, ensure_ascii=False))
 
 
 def _landing_sent(value: Any) -> Any:

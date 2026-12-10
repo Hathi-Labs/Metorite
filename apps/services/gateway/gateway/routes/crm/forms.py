@@ -122,15 +122,15 @@ and read. The submissions stay (the key from a submission to its form keeps
 them). A live or paused form gives 409 ``form_live`` (Forms UX, Decision 3).
 A closed form needs a CRM admin. A member deletes a draft.
 
-**The look** (WF-1a and UX-6, tasks 5891 and 5016, migration 679). ``design`` is
-a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
-reader and writer, and ``form_page`` draws with it.
-
 **The landing page** (WF-4 LP-1, task 5900, migration 687). ``landing`` is a key
 of ``FormIn`` (``form_landing.Landing``), and null is a plain form.
 :func:`check_landing` refuses a new page with 409 ``landing_off`` while the org
 is off ``CRM_FORM_LANDING_ORGS``. A publish of a landing page whose label asks
 for a password or a card number is 422 ``asks_for_secret``.
+
+**The look** (WF-1a and UX-6, tasks 5891 and 5016, migration 679). ``design`` is
+a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
+reader and writer, and ``form_page`` draws with it.
 
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
