@@ -58,6 +58,7 @@ import {
   type IssueSection,
 } from "../../lib/forms/editorState";
 import { codeOfError, FORM_ERROR_WORDS, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
+import { followRead, keepEdits, takeRead, type Held } from "../../lib/forms/followServer";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
 import type { Form, FormIn, FormsLists } from "../../lib/forms/types";
@@ -68,6 +69,7 @@ import ChipsInput, { ANY_SITE_WARNING, takeOrigins, takeTags } from "./ChipsInpu
 import EmbedTab from "./EmbedTab";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
+import NewerVersionNotice from "./NewerVersionNotice";
 
 export const LIVE_WORDS = "Anyone with the link can send you a submission.";
 export const CLOSE_WORDS = "Closing is final. The form takes no more answers, and it cannot open again.";
@@ -109,7 +111,7 @@ export default function FormEditor({
   onBack,
   contactRefused = false,
 }: {
-  /** Null makes a new form. */
+  /** Null makes a new form. A newer version of the open form follows `lib/forms/followServer.ts`. */
   form: Form | null;
   lists: FormsLists;
   tab: FormTab;
@@ -176,17 +178,26 @@ export default function FormEditor({
   }, [dirty]);
   // Browser Back from an edited form is not guarded. A router-level leave guard is a later slice.
 
+  function hold(next: Held) {
+    setSaved(next.saved);
+    setBaseline(next.baseline);
+    setModel(next.model);
+  }
+
   /** Take the form of the server as the new saved state. */
   function replace(out: Form) {
-    const next = modelOf(out);
-    setSaved(out);
-    setBaseline(next);
-    setModel(next);
+    hold(takeRead(out));
     setGeneration((n) => n + 1);
     setTried(false);
     setError(null);
     setContactAsk(0);
   }
+
+  // WF-6a: the chat saved a newer version of this form. With no edits it shows at once, in the same
+  // tab and place. A save or a status change of this editor answers with its own version.
+  const follow = saving || changing ? "none" : followRead({ saved, baseline, model }, form);
+  if (form && follow === "take") replace(form);
+  else if (form && follow === "keep") hold(keepEdits({ saved, baseline, model }, form));
 
   const set = (patch: Partial<FormModel>) => setModel((m) => patchModel(m, patch));
 
@@ -598,6 +609,9 @@ export default function FormEditor({
       {saved?.status === "closed" ? <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{CLOSED_NOTE}</p> : null}
       {saved && dirty && saved.status !== "closed" ? (
         <p className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground">{SAVE_FIRST} Then you can change the status.</p>
+      ) : null}
+      {form && follow === "ask" ? (
+        <NewerVersionNotice onShow={() => replace(form)} onKeep={() => hold(keepEdits({ saved, baseline, model }, form))} />
       ) : null}
       {statusError ? <p className="border-b border-border px-4 py-1.5 text-xs text-destructive" role="alert">{statusError}</p> : null}
       <div className="border-b border-border px-4">

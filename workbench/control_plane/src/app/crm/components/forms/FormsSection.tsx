@@ -7,20 +7,29 @@
  * the list (`?tab=forms`), the editor of one form (`&form=<id>`, `&ftab=`) or
  * a new form (`&form=new`). It talks to `FormsApi`, and `formsApi.ts` gives it.
  *
+ * WF-6a (task 5905): a form is built by talking too. The open form follows a
+ * write of the chat, a form that the chat made opens here, and the assistant
+ * knows which form is open (`followServer.ts`, `assistantFacts.ts`).
+ *
  * A Mirror org and an org with the flag off get one honest line, never a
  * broken editor (`lib/forms/formsFlag.ts`).
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
+import { useFrontendTool } from "@/hooks/useFrontendTool";
+import { useAssistantFacts } from "@/lib/shell/assistant";
+import { formsAssistantFacts } from "../../lib/forms/assistantFacts";
+import { newerDetail, OPEN_FORM_TOOL, openFormPlan } from "../../lib/forms/followServer";
 import type { FormsGate } from "../../lib/forms/formsFlag";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { codeOfError, FORM_GONE, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
+import { formsDirty } from "../../lib/forms/leaveGuard";
 import type { RowAction } from "../../lib/forms/listModel";
 import type { Form, FormIn, FormSummary, FormsLists } from "../../lib/forms/types";
 import { closeForm, NEW_FORM, openForm, selectFormTab, type CrmView } from "../../lib/urlState";
@@ -116,6 +125,36 @@ export default function FormsSection({
       live = false;
     };
   }, [on, openId, held, attempt]);
+
+  // WF-6a: a reload (a write of the chat, a return to the tab) reads the open form again. The editor
+  // decides what to show. A read that fails keeps what is on screen, except a form that is gone.
+  const readAt = useRef(reloadToken);
+  useEffect(() => {
+    if (!on || !openId || !held || readAt.current === reloadToken) return;
+    readAt.current = reloadToken;
+    let live = true;
+    getFormsApi()
+      .get(openId)
+      .then((form) => live && setDetail((was) => newerDetail(was, form)))
+      .catch((e: unknown) => live && formsErrorMessage(e) === FORM_GONE && setDetail({ id: openId, form: null, error: FORM_GONE }));
+    return () => {
+      live = false;
+    };
+  }, [on, openId, held, reloadToken]);
+
+  useAssistantFacts(on ? formsAssistantFacts(held ? detail.form : null) : null);
+
+  useFrontendTool({
+    name: OPEN_FORM_TOOL,
+    description: "Open a web form in the Forms tab of the CRM.",
+    dispatched: true,
+    handler: (args) => {
+      const plan = openFormPlan(args, { on, openId, dirty: formsDirty() });
+      if ("stay" in plan) return plan.stay;
+      onNavigate(openForm(view, plan.open));
+      return "opened";
+    },
+  });
 
   if (gate === "mirror" || gate === "off") {
     const line = GATE_LINES[gate];

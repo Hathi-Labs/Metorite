@@ -9344,6 +9344,12 @@ async def crm_form_embed(form: str) -> str:
 # drops all seven (D169). Publish, close, the new link and the delete always
 # ask (D164): each card names its effect in plain words.
 #
+# ⚠️ WF-6a (task 5905, owner request of 2026-12-10): a write of a DRAFT shows no
+# card. Only ``crm_create_form`` and ``crm_update_form`` ask
+# :func:`_draft_form_acts_at_once`, the one gate. A draft takes no public post,
+# so no outside person is reached, and a publish keeps its card. Each doubt
+# shows the card.
+#
 # ⚠️ The route is the one gate. No tool checks a role, a field, a target or an
 # origin itself. A tool relays each refusal of the route in words, with its
 # code (:data:`_FORM_CODE_WORDS`). Mirror mode and the flag off are refused in
@@ -9603,6 +9609,78 @@ async def _form_card(title: str, detail: str, card: dict[str, Any]) -> dict[str,
             "context": await _held_fields_block(card, note=_FORM_CARD_NOTE)}
 
 
+async def _draft_form_acts_at_once() -> bool:
+    """True when a write of a DRAFT form needs no card (WF-6a, task 5905).
+
+    The caller proves the draft: a new form is a draft, and a change reads the
+    status in the same call and sends the ``version`` of that read. Two
+    readers of ``acb_skills.egress`` decide the rest, and a fault shows the
+    card. ``write_must_show_card``: a chat that read outside text, a
+    delegated run and a run whose mark is not known show the card.
+    ``member_watches_run``: a run with no person, a WhatsApp run and a member
+    that the run did not verify show it too."""
+    try:
+        from acb_skills import egress
+
+        return egress.member_watches_run() and not await egress.write_must_show_card()
+    except Exception:  # fail closed: the card shows
+        return False
+
+
+#: What the answer of a draft write says of the draft (WF-6a).
+_FORM_DRAFT_NOTE = "It is a draft, so it takes no answer until a CRM admin publishes it."
+
+#: The longest line of the values before a change of a draft.
+_FORM_BEFORE_MAX = 4000
+
+
+def _form_field_changes(before: Any, after: list[Any]) -> list[str]:
+    """What changed in the list of fields, by key. A field that goes shows
+    whole with its place, so the chat can put it back."""
+    old = {str(f.get("key")): (n, f) for n, f in enumerate(_rows_of(before), start=1)}
+    new = {str(f.get("key")): f for f in _rows_of(after)}
+    out = [f"removed field {n}, {_form_field_card(f)}"
+           for key, (n, f) in old.items() if key not in new]
+    out += [f"added {data(f.get('label'))}" for key, f in new.items() if key not in old]
+    out += [f"{_form_field_card(old[key][1])} → {_form_field_card(f)}" for key, f in new.items()
+            if key in old and _form_field_card(old[key][1]) != _form_field_card(f)]
+    kept = [k for k in old if k in new]
+    if kept != [k for k in new if k in old]:
+        out.append("the order before was "
+                   + ", ".join(data(f.get("label")) for _, f in old.values()))
+    return out or ["the fields"]
+
+
+def _form_draft_change(row: dict[str, Any], sent: dict[str, Any]) -> str:
+    """What a change of a draft did, in one line: each value before and after.
+    It is the Undo of WF-6a: the chat sends a value before the arrow back."""
+    bits: list[str] = []
+    for key, value in sent.items():
+        if key == "fields" and isinstance(value, list):
+            bits += _form_field_changes(row.get("fields"), value)
+        else:
+            bits.append(f"{_FORM_KEY_WORDS[key].lower()}: {_form_key_card(key, row.get(key))} "
+                        f"→ {_form_key_card(key, value)}")
+    line = "; ".join(bits)
+    if len(line) > _FORM_BEFORE_MAX:
+        return (", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
+                + ". The values before are too long to show, so the chat cannot undo this change.")
+    return (f"{line}. To undo it, send the values before the change back with "
+            "crm_update_form.")
+
+
+async def _show_form_in_page(record: str) -> None:
+    """Ask the open Forms tab of the member to show a new form (WF-6a). A page
+    that is not open ignores it, and the link of the answer is the way there.
+    It never fails the write."""
+    try:
+        from acb_skills.frontend_tools import emit_frontend_tool
+
+        await emit_frontend_tool("crm.open_form", {"form_id": record})
+    except Exception:  # the write is done, so a page that did not move is no error
+        return
+
+
 async def _form_status_card(row: dict[str, Any], form: str, act: str,
                             effect: str) -> dict[str, Any]:
     """The card of a status move, a new link or a delete: the name, the
@@ -9630,9 +9708,14 @@ async def crm_create_form(
     privacy_contact: str = "",
     closes_at: str = "",
 ) -> str:
-    """Make a new web form of the CRM, as a draft. A draft takes no answer
-    until a CRM admin publishes it (crm_publish_form). The person you act for
-    approves it on a card first. A held chat does not offer this tool.
+    """Make a new web form of the CRM, as a draft. It saves at once. A draft
+    takes no answer until a CRM admin publishes it (crm_publish_form). A chat
+    that cannot prove that it read no outside text shows a card first. A held
+    chat does not offer this tool.
+
+    Build the form yourself: choose the questions that fit, map each one to
+    its CRM field and pick the pipeline. Ask one question at most. The member
+    changes the draft after.
 
     ``name`` is the name of the form. ``fields`` is a list of fields, each
     ``{"key", "label", "type", "required", "placeholder", "options",
@@ -9663,39 +9746,44 @@ async def crm_create_form(
         "closes_at": closes_at,
     }
     body.update({k: v for k, v in optional.items() if v not in (None, "", [])})
-    card: dict[str, Any] = {"name": data(name)}
-    for key in _FORM_KEY_WORDS:
-        if key != "name" and key in body:
-            card[_form_card_key(key)] = _form_key_card(key, body[key])
-    if "owner_rule" not in body:
-        card[_form_card_key("owner_rule")] = "you"
-    card["what changes"] = ("The CRM keeps a new draft form. It takes no answer until a "
-                            "CRM admin publishes it.")
-    from acb_skills.ask_tools import request_confirmation
+    # WF-6a: a new form is a draft, so a clear chat with a member needs no card.
+    if not await _draft_form_acts_at_once():
+        card: dict[str, Any] = {"name": data(name)}
+        for key in _FORM_KEY_WORDS:
+            if key != "name" and key in body:
+                card[_form_card_key(key)] = _form_key_card(key, body[key])
+        if "owner_rule" not in body:
+            card[_form_card_key("owner_rule")] = "you"
+        card["what changes"] = ("The CRM keeps a new draft form. It takes no answer until a "
+                                "CRM admin publishes it.")
+        from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(
-        close_on_steer=True,
-        **await _form_card(f"Make the form {data(name)}?", f"{data(name)} · new form", card))
-    if not answer:
-        return _not_written(answer, unchanged="No form was made.")
+        answer = await request_confirmation(
+            close_on_steer=True,
+            **await _form_card(f"Make the form {data(name)}?", f"{data(name)} · new form", card))
+        if not answer:
+            return _not_written(answer, unchanged="No form was made.")
     try:
         made = await _post("/crm/forms", body)
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
     made = made if isinstance(made, dict) else {}
     record = _record_uuid(str(made.get("id") or ""))
+    await _show_form_in_page(record)
     return _form_done(made, record, f"Made the draft form {data(made.get('name') or name)} "
-                                    f"(id={record}).")
+                                    f"(id={record}). {_FORM_DRAFT_NOTE}")
 
 
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
 async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
-    """Change one web form of the CRM. Only a CRM admin changes a form that is
-    not a draft. The person you act for approves it on a card first. A held
-    chat does not offer this tool.
+    """Change one web form of the CRM. A change of a draft saves at once. Its
+    answer gives each value before the change. To undo, send those values
+    back. Only a CRM admin changes a form that is not a draft, and that
+    change shows a card first. A held chat does not offer this tool.
 
     ``form`` is the id from crm_list_forms, or the exact name of the form.
-    ``changes`` holds only the keys that change, with their new values, in
+    "This form" is the form that the member has open, with the id that the
+    page gives. ``changes`` holds only the keys that change, with their new values, in
     the shape of crm_create_form: name, target, lead_pipeline_id,
     deal_pipeline_id, deal_stage_id, fields, owner_rule, allowed_origins,
     thank_you, show_marketing_box, source_tags, daily_cap, privacy_contact,
@@ -9722,24 +9810,31 @@ async def crm_update_form(form: str, changes: dict[str, Any]) -> str:
     refusal = _form_required_refusal(sent.get("fields"))
     if refusal:
         return refusal
-    card: dict[str, Any] = {"name": data(title)}
-    for key, value in sent.items():
-        card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
-                                     f"{_form_key_card(key, value)}")
-    card["what changes"] = "Only the values above."
     changed = ", ".join(_FORM_KEY_WORDS[k].lower() for k in sent)
-    from acb_skills.ask_tools import request_confirmation
+    # WF-6a: a draft in a clear chat needs no card. The PATCH sends the version
+    # of this read. So the route refuses a form that went live since (409).
+    free = row.get("status") == "draft" and await _draft_form_acts_at_once()
+    if not free:
+        card: dict[str, Any] = {"name": data(title)}
+        for key, value in sent.items():
+            card[_form_card_key(key)] = (f"{_form_key_card(key, row.get(key))} → "
+                                         f"{_form_key_card(key, value)}")
+        card["what changes"] = "Only the values above."
+        from acb_skills.ask_tools import request_confirmation
 
-    answer = await request_confirmation(
-        close_on_steer=True,
-        **await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
-                           card))
-    if not answer:
-        return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
+        answer = await request_confirmation(
+            close_on_steer=True,
+            **await _form_card(f"Change the form {data(title)}?", f"{data(title)} · {changed}",
+                               card))
+        if not answer:
+            return _not_written(answer, unchanged=f"The form {data(title)} did not change.")
     try:
         done = await _patch(f"/crm/forms/{record}", {**sent, "version": row.get("version")})
     except GatewayRefusal as refused:
         return _form_write_refusal(refused)
+    if free:
+        return _form_done(done, record, f"Changed the draft form {data(title)}: "
+                                        f"{_form_draft_change(row, sent)} {_FORM_DRAFT_NOTE}")
     return _form_done(done, record, f"Changed the form {data(title)}: {changed}.")
 
 
@@ -10164,7 +10259,8 @@ _TOOLS = [
     crm_form_submissions,
     crm_form_embed,
     # CRM-M10 S10b (task 5352): the seven writes of the web forms, each on one
-    # card. A held chat drops all seven, and the delete is on `_LISTED_WRITES`.
+    # card. WF-6a (task 5905): a write of a draft shows no card in a clear chat.
+    # A held chat drops all seven, and the delete is on `_LISTED_WRITES`.
     crm_create_form,
     crm_update_form,
     crm_pause_form,

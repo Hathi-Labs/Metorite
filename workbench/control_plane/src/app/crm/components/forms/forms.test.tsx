@@ -12,6 +12,7 @@ import FormEditor, { CLOSED_NOTE, PRIVACY_HINT } from "./FormEditor";
 import FormPreview, { LOCAL_PREVIEW_NOTE } from "./FormPreview";
 import FormsList, { FORMS_EMPTY } from "./FormsList";
 import FormsSection, { GATE_LINES } from "./FormsSection";
+import NewerVersionNotice, { NEWER_WORDS } from "./NewerVersionNotice";
 import { DEFAULT_VIEW } from "../../lib/urlState";
 
 const lists: FormsLists = { pipelines: PIPELINES, owners: OWNERS, targets: TARGETS };
@@ -223,6 +224,16 @@ describe("ChipsInput", () => {
     const out = html(createElement(ChipsInput, { label: "Tags", listLabel: "Source tags", values: ["x"], onChange: noop, take: takeTags, placeholder: "", hint: "h" }));
     expect(out).toContain('aria-label="Source tags"');
     expect(out).toContain('aria-label="Remove x"');
+  });
+});
+
+describe("NewerVersionNotice", () => {
+  it("says what happened in plain words and offers both ways", () => {
+    const out = html(createElement(NewerVersionNotice, { onShow: noop, onKeep: noop }));
+    for (const w of [NEWER_WORDS, "Show the new version", "Keep mine", 'role="status"']) expect(out).toContain(w);
+  });
+  it("is not on a form that has no newer version", () => {
+    expect(html(createElement(FormEditor, { ...editor, form: of("draft") }))).not.toContain("data-forms-newer");
   });
 });
 
