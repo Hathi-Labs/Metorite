@@ -3013,9 +3013,19 @@ async def embeddings_on_console(
 #: `image` task). The door bills one unit for each picture that it returns.
 IMAGE_TIER = "tier-image"
 
-#: A picture takes longer than a chat turn. The Console gives each step of its
-#: chain 120 s, so this bound is longer, and it is still finite.
-_IMAGES_TIMEOUT_SECONDS = 180.0
+#: The Console's worst case for one picture (PR 4187 review P2-2). Its image
+#: door (``customer_console/main.py`` ``images_generations``) calls each step
+#: of its chain with ``"timeout": 120`` and ``"num_retries": 1``, so a step
+#: tries twice. A chain holds at most ``router.MAX_CHAIN_ATTEMPTS`` steps, 3.
+#: ``test_studio_logo.py`` reads the three numbers from the Console code.
+CONSOLE_IMAGE_STEPS = 3
+CONSOLE_IMAGE_TRIES_PER_STEP = 2
+CONSOLE_IMAGE_STEP_SECONDS = 120.0
+#: The bound of this client is LONGER than the Console's worst case, 3 x 2 x
+#: 120 s = 720 s, with 30 s for the door. A shorter bound gives up while the
+#: Console can still bill the picture, and a retry then bills a second one.
+IMAGES_TIMEOUT_SECONDS = (
+    CONSOLE_IMAGE_STEPS * CONSOLE_IMAGE_TRIES_PER_STEP * CONSOLE_IMAGE_STEP_SECONDS + 30.0)
 
 
 async def images_on_console(
@@ -3070,7 +3080,7 @@ async def images_on_console(
     )
 
     try:
-        client = _new_http_client(_IMAGES_TIMEOUT_SECONDS)
+        client = _new_http_client(IMAGES_TIMEOUT_SECONDS)
         async with client:
             response = await client.post(
                 f"{base}/v1/images/generations", headers=headers, json=payload

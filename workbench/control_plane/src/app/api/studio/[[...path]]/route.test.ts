@@ -527,6 +527,6 @@ describe("the logo of an app (STU-LOGO)", () => {
   });
   it("waits longer for the picture of a logo than for any other call", () => {
     const src = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
-    expect(src).toMatch(/method === "POST" && isLogoPath\(path\) \? 190_000 : 60_000/);
+    expect(src).toMatch(/method === "POST" && isLogoPath\(path\) \? 780_000 : 60_000/);
   });
 });

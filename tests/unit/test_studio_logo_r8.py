@@ -254,3 +254,87 @@ def test_r8_a_deleted_package_takes_its_logo(world) -> None:
     _admin(world, "DELETE FROM app_audit WHERE app_id = CAST(:p AS uuid)", p=world.pid)
     _admin(world, "DELETE FROM apps WHERE id = CAST(:p AS uuid)", p=world.pid)
     assert _admin(world, "SELECT count(*) FROM studio_package_logos")[0][0] == 0
+
+
+# ── PR 4187 review: the stamp survives each save, and the daily cap ────────
+
+
+def _stamp_of(world: Any) -> Any:
+    return _admin(world, "SELECT manifest->>'logo', manifest->>'purpose' FROM apps "
+                         "WHERE id = CAST(:p AS uuid)", p=world.pid)[0]
+
+
+def test_r8_a_folder_save_that_names_no_logo_keeps_the_stamp(world, monkeypatch) -> None:
+    """P2-1. A logo, then a folder save whose app.json names no logo and changes the purpose.
+    The purpose moves and the stamp stays. Mutation: drop the keep block of
+    ``save_draft_tree`` -> the stamp is gone -> red."""
+    monkeypatch.setattr(get_settings(), "studio_folder_orgs", "*")
+    stamp = _generate(world, world.a, OWEN, world.pid)[1]["logo"]
+    user = _user(world.a, OWEN)
+
+    async def go() -> Any:
+        status, read = await _as(world.a, lambda: packages.get_draft_tree(world.pid, user=user))
+        assert status == 200, read
+        app = json.loads(next(f["text"] for f in read["files"] if f["path"] == "app.json"))
+        app.pop("logo", None)
+        app["purpose"] = "Track each purchase request to the end."
+        body = {"base": read["tree_sha"], "files": {"app.json": json.dumps(app, indent=2) + "\n"}}
+        return await _as(world.a, lambda: packages.save_draft_tree(
+            world.pid, _Request(json.dumps(body).encode()), user=user))
+
+    status, saved = _run(world, go)
+    assert status == 200, saved
+    assert tuple(_stamp_of(world)) == (stamp, "Track each purchase request to the end.")
+
+
+def test_r8_a_revert_to_a_revision_before_the_logo_keeps_the_stamp(world) -> None:
+    """P2-1. Save A, make a logo, save B, then revert to A. The draft reads A, with the stamp
+    of the logo that the store holds. Mutation: copy the revision as it is -> red."""
+    user = _user(world.a, OWEN)
+
+    def save(purpose: str) -> None:
+        async def go() -> Any:
+            return await _as(world.a, lambda: packages.save_draft(
+                world.pid, _Request(json.dumps({**_manifest(f"logo{TAG}-one"),
+                                                "purpose": purpose}).encode()), user=user))
+        status, got = _run(world, go)
+        assert status == 200, got
+
+    save("Purpose A.")
+    seq_a = _admin(world, "SELECT max(seq) FROM studio_draft_revisions "
+                          "WHERE app_id = CAST(:p AS uuid)", p=world.pid)[0][0]
+    stamp = _generate(world, world.a, OWEN, world.pid)[1]["logo"]
+    save("Purpose B.")
+    assert tuple(_stamp_of(world)) == (stamp, "Purpose B.")
+
+    async def revert() -> Any:
+        async with tenant_session(world.a) as db:
+            return await packages.store.revert_to_revision(
+                db, OWEN, world.pid, int(seq_a), author=packages._draft_author(user))
+
+    assert _run(world, revert) is not None
+    assert tuple(_stamp_of(world)) == (stamp, "Purpose A.")
+
+
+def test_r8_the_daily_cap_counts_the_audit_rows_of_the_member(world, monkeypatch) -> None:
+    """P2-2. Each generate writes one app_audit row before the picture call, and the cap
+    counts them for the member in the last 24 h. Over the cap: 429 and no picture. Ana's
+    count is her own."""
+    monkeypatch.setattr(logo, "DAILY_GENERATE_CAP", 2)
+    for _ in range(2):
+        logo._last.clear()
+        assert _generate(world, world.a, OWEN, world.pid)[0] == 200
+    logo._last.clear()
+    status, detail = _generate(world, world.a, OWEN, world.pid)
+    assert status == 429 and detail["code"] == "logo_daily_cap", detail
+    assert world.calls == 2
+    rows = _admin(world, "SELECT user_email, kind, organization_id::text FROM app_audit "
+                         "WHERE app_id = CAST(:p AS uuid) AND detail->>'op' = :op",
+                  p=world.pid, op=logo.GENERATE_OP)
+    assert [tuple(r) for r in rows] == [(OWEN, "action", world.a)] * 2
+
+    async def ana_count() -> Any:
+        async with tenant_session(world.a) as db:
+            return await logo_store.generates_today(db, ANA, op=logo.GENERATE_OP)
+
+    assert _run(world, ana_count) == 0

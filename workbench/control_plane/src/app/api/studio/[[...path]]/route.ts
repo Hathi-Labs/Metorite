@@ -117,9 +117,12 @@ async function forward(
           : {}),
         ...ifMatchOf(method, path, req),
       },
-      // The picture of a logo takes up to 180 s (the gateway waits that long for the Console). A shorter
-      // abort here would show a failure for a logo that the gateway then bills and keeps.
-      signal: AbortSignal.timeout(method === "POST" && isLogoPath(path) ? 190_000 : 60_000),
+      // The picture of a logo can take up to 750 s: the gateway waits longer than the worst case of the
+      // Console (`console_resolve.IMAGES_TIMEOUT_SECONDS`). A shorter abort here would show a failure for
+      // a logo that the gateway then bills and keeps. `test_studio_logo.py` holds the order of the bounds.
+      // ⚠️ The fetch of Node also stops at 300 s with no headers (the undici default). Past that, the menu
+      // shows a failure, the gateway still keeps the logo, and its busy slot refuses a second generate.
+      signal: AbortSignal.timeout(method === "POST" && isLogoPath(path) ? 780_000 : 60_000),
     };
     if (method === "PUT" && isLogoPath(path)) {
       // The bytes of an uploaded image go on whole. The gateway caps the size and decodes it.
