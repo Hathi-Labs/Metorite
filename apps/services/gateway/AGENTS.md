@@ -39,6 +39,8 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - A chat delete purges the chat's files BEFORE it deletes the row. A failed purge answers 503 and keeps the chat.
    - **The keep (WS-60 AM-10, `artifact_management.md` §11).** With `ARTIFACT_REGISTRY_ENABLED` on, the delete keeps the files. `chat._delete_and_keep` moves them to `outputs/.kept/<uuid>/` in the store and deletes the chat row in ONE transaction, under the lock of the chat id. `chat_keep.py` holds the three steps.
      - ⚠️ The store goes before the disk. `chat_keep.clear` removes a disk file only when the store holds its bytes. Do not remove a thread folder any other way on that path.
+     - ⚠️ The sync pool has three connections for every company. Hash and read with none, and add no statement for each file to `chat_keep.move`. `chat._in_chat_lock` tries the lock and never waits for it.
+     - `chat_keep.stays` is the ONE rule of what a delete keeps. The list gives it on each row (`stays`), and the dialog counts by it.
      - ⚠️ A pass after the delete stops when a new chat holds the id. Otherwise it moves a colleague's files to the member who deleted.
      - `GET /artifacts/{id}/content` is the ONE reader of a kept file. Every session route refuses a kept path through `is_other_thread_rel`.
      - Fence: `test_am10_kept_chat_files.py` (R8).

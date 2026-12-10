@@ -671,36 +671,72 @@ class KeepResult:
     moved: int
 
 
-#: The rows of one thread folder, and of one loose file, for :func:`_kept_keys`.
-_UNDER_PREFIX = "instance IN (:i, '') AND left(path, length(:p)) = :p"
-_AT_PATH = "agent_name = :a AND instance IN (:i, '') AND path = :p"
+@dataclass(frozen=True)
+class KeepScope:
+    """The files of one chat in the store, for :func:`keep_in_session`.
+
+    Under *instance* and the older ``''`` key: every row under each thread
+    folder of *prefixes*, of any agent, and the rows of each loose
+    ``(agent, path)`` of *paths*. The same scope as :func:`purge_files`.
+    """
+
+    instance: str
+    prefixes: tuple[str, ...] = ()
+    paths: tuple[tuple[str, str], ...] = ()
+
+    def sql(self) -> tuple[str, dict[str, Any]]:
+        """The WHERE of the scope, over ``agent_name``, ``instance`` and ``path``."""
+        params: dict[str, Any] = {"i": self.instance}
+        any_of = []
+        for n, prefix in enumerate(self.prefixes):
+            any_of.append(f"left(path, length(:p{n})) = :p{n}")
+            params[f"p{n}"] = prefix
+        if self.paths:
+            any_of.append(
+                "(agent_name, path) IN (SELECT l.a, l.p FROM "
+                "unnest(CAST(:la AS text[]), CAST(:lp AS text[])) AS l(a, p))"
+            )
+            params["la"] = [a for a, _p in self.paths]
+            params["lp"] = [p for _a, p in self.paths]
+        return f"instance IN (:i, '') AND ({' OR '.join(any_of) or 'false'})", params
+
+
+#: The rows that a list of keys names. ``m`` gives the key, and the new path
+#: ``t`` when the statement moves. One statement takes every file, so a chat
+#: of a thousand files holds its connection as long as a chat of ten.
+_KEYS = (
+    "unnest(CAST(:ka AS text[]), CAST(:ki AS text[]), CAST(:kp AS text[]), "
+    "CAST(:kt AS text[])) AS m(a, i, p, t)"
+)
+_AT_KEY = "{x}.agent_name = m.a AND {x}.instance = m.i AND {x}.path = m.p"
+
+_Key = tuple[str, str, str]
 
 
 def keep_in_session(
-    s: Any, *, instance: str, kept: str, session_id: str,
-    to: Callable[[str], str], prefixes: tuple[str, ...] = (),
-    paths: tuple[tuple[str, str], ...] = (), disk: tuple[DiskFile, ...] = (),
+    s: Any, scope: KeepScope, *, kept: str, session_id: str,
+    to: Callable[[str], str], disk: tuple[DiskFile, ...] = (),
     owner_email: str | None, source_title: str | None = None,
-    listable: Callable[[str], bool] = lambda _rel: True,
+    stays: Callable[[str], bool] = lambda _rel: True,
 ) -> KeepResult:
     """Move the stored files of a deleted chat into its kept folder (AM-10).
 
     SYNC, in the caller's open tenant session *s*, as one transaction that the
-    CALLER commits. It raises on every error, and then nothing changed. The
-    scope is that of :func:`purge_files`: under *instance* and the older ``''``
-    key, every row under each thread folder of *prefixes*, and the rows of each
-    loose ``(agent, path)`` of *paths*. *kept* is ``outputs/.kept/<id>/``, and
-    *to* gives the kept path of a path (``acb_skills.agent_paths.kept_rel``).
+    CALLER commits. It raises on every error, and then nothing changed. *kept*
+    is ``outputs/.kept/<id>/``, and *to* gives the kept path of a path
+    (``acb_skills.agent_paths.kept_rel``). The moves are a fixed number of
+    statements, whatever the number of files.
 
     1. Each file of *disk* that the store does not hold with the same bytes is
        stored at its own path first. So the move loses no byte that only the
-       disk holds.
+       disk holds. A delete does the most of it before
+       (:func:`store_disk_files`), so here it is about none.
     2. Each file's ``agent_blob``, ``agent_file_history`` and ``artifacts`` rows
        move. The bytes and the hashes do not change. A kept file of the same
        name with other bytes keeps its name, and the new one takes
        ``name (n).ext``. So no move replaces a kept file. Two kinds go, as the
-       purge takes them, because no route of the chat opened them: a name that
-       *listable* refuses, and an older ``''`` row that the row of *instance*
+       purge takes them, because no route of the chat opened them: a path that
+       *stays* refuses, and an older ``''`` row that the row of the instance
        shadows. To keep one would leave bytes that nobody can read or remove.
     3. Each kept file with no true ``artifacts`` row gets one, owned by
        *owner_email*. Without it no reader could find the file again: a run
@@ -720,48 +756,56 @@ def keep_in_session(
     if not kept.startswith(KEPT_PREFIX) or not kept.endswith("/") or kept == KEPT_PREFIX:
         raise ValueError("a keep needs its own kept folder")
     if owner_email:
-        for found in disk:
-            _keep_disk_bytes(s, found, instance=instance, session_id=session_id)
+        store_disk_files(
+            s, unstored(s, scope.instance, disk), instance=scope.instance,
+            session_id=session_id,
+        )
+    files = _kept_files(s, scope, registered=not owner_email)
+    names = _kept_names(s, kept)
+    moves: dict[_Key, str] = {}
+    merges: list[_Key] = []
+    drops: list[_Key] = []
     safe: set[tuple[str, str, str]] = set()
-    keys = _kept_keys(s, instance, prefixes, paths, registered=not owner_email)
-    held = {k for k in keys if _blob_sha(s, *k) is not None}
-    for agent, inst, path in keys:
-        sha = _blob_sha(s, agent, inst, path)
+    for key, sha in files.items():
+        agent, inst, path = key
         target = to(path)
         if not target.startswith(kept):
             raise ValueError("a keep moves into its own kept folder")
-        shadowed = not inst and (agent, instance, path) in held
-        if shadowed or not listable(target[len(kept):]):
-            _drop_key(s, agent, inst, path)
+        if (not inst and files.get((agent, scope.instance, path))) or not stays(path):
+            drops.append(key)
             continue
-        _move_key(s, agent, inst, path, _free_kept_path(s, agent, inst, target, sha))
+        target, free = _free_kept_path(names, agent, inst, target, sha)
+        moves[key] = target
         if sha:
             safe.add((agent, path, sha))
+            if not free:
+                merges.append(key)
+            names[(agent, inst, target)] = sha
+    _move_files(s, moves, merges=merges, drops=drops)
     if owner_email:
-        _register_kept(s, kept=kept, session_id=session_id, owner_email=owner_email)
+        _register(
+            s, "left(path, length(:kp)) = :kp", {"kp": kept}, session_id=session_id,
+            owner_email=owner_email,
+        )
         s.execute(
             text(_PURGE_SESSION_SQL),
-            {"sid": session_id, "i": instance, "kept": KEPT_PREFIX},
+            {"sid": session_id, "i": scope.instance, "kept": KEPT_PREFIX},
         )
     _artifacts.close_source_in_session(
         s, session_id=session_id, kept=kept, owner_email=owner_email,
         source_title=source_title,
     )
-    return KeepResult(frozenset(safe), len(keys))
+    return KeepResult(frozenset(safe), len(files))
 
 
-def _blob_sha(s: Any, agent: str, instance: str, path: str) -> str | None:
-    from sqlalchemy import text
-
-    row = s.execute(
-        text("SELECT sha256 FROM agent_blob WHERE agent_name = :a AND instance = :i AND path = :p"),
-        {"a": agent, "i": instance, "p": path},
-    ).fetchone()
-    return None if row is None else str(row[0])
+# The three steps below run BEFORE the move, each in short transactions of the
+# caller. So the move has nothing left to read, and no connection of the small
+# sync pool waits for the bytes of a large chat. The chat is still there, and
+# each write is what the file's own mirror should have done.
 
 
-def _keep_disk_bytes(s: Any, found: DiskFile, *, instance: str, session_id: str) -> None:
-    """Store the bytes of *found* at its own path, unless the store holds them.
+def unstored(s: Any, instance: str, disk: tuple[DiskFile, ...]) -> list[DiskFile]:
+    """The files of *disk* that the store does not hold with the same bytes.
 
     The disk wins over the store: a chat reads its file from the disk. A row
     under the older ``''`` key counts only when *instance* holds none, as in
@@ -769,121 +813,187 @@ def _keep_disk_bytes(s: Any, found: DiskFile, *, instance: str, session_id: str)
     """
     from sqlalchemy import text
 
-    held = _blob_sha(s, found.agent_name, instance, found.path)
-    if held is None:
-        held = _blob_sha(s, found.agent_name, "", found.path)
-    if held == found.sha256:
-        return
-    data = found.read()
-    if data is None:
-        return  # gone since the walk
-    sha = _sha256(data)
-    if sha == held:
-        return
-    folder = folder_of(found.path)
-    if folder is None:
-        raise ValueError("a chat's file lies in inputs/ or outputs/")
-    mime = mimetypes.guess_type(found.path)[0] or "application/octet-stream"
-    params = {"a": found.agent_name, "i": instance, "p": found.path, "f": folder,
-              "sha": sha, "sz": len(data), "m": mime}
-    s.execute(text(_PUT_BLOB_SQL), {**params, "c": data})
-    s.execute(text(_PUT_HISTORY_SQL),
-              {**params, "act": "modify", "rid": None, "sid": session_id, "actor": "agent"})
+    if not disk:
+        return []
+    rows = s.execute(
+        text(
+            "SELECT DISTINCT ON (b.agent_name, b.path) b.agent_name, b.path, b.sha256 "
+            "FROM agent_blob b JOIN unnest(CAST(:a AS text[]), CAST(:p AS text[])) AS m(a, p) "
+            "ON b.agent_name = m.a AND b.path = m.p "
+            "WHERE b.instance IN (:i, '') ORDER BY b.agent_name, b.path, (b.instance = '')"
+        ),
+        {"i": instance, "a": [f.agent_name for f in disk], "p": [f.path for f in disk]},
+    ).fetchall()
+    held = {(str(r[0]), str(r[1])): str(r[2]) for r in rows}
+    return [f for f in disk if held.get((f.agent_name, f.path)) != f.sha256]
 
 
-def _kept_keys(
-    s: Any, instance: str, prefixes: tuple[str, ...],
-    paths: tuple[tuple[str, str], ...], *, registered: bool,
-) -> list[tuple[str, str, str]]:
-    """``(agent, instance, path)`` of each file that a keep moves, sorted.
+def store_disk_files(
+    s: Any, files: list[DiskFile], *, instance: str, session_id: str,
+) -> None:
+    """Store the bytes of each of *files* at its own path. A file that is gone
+    by now is skipped."""
+    from sqlalchemy import text
 
-    *registered* keeps the files that a member's library holds: an active
-    ``artifacts`` row with bytes in the store.
+    for found in files:
+        data = found.read()
+        if data is None:
+            continue
+        folder = folder_of(found.path)
+        if folder is None:
+            raise ValueError("a chat's file lies in inputs/ or outputs/")
+        params = {
+            "a": found.agent_name, "i": instance, "p": found.path, "f": folder,
+            "sha": _sha256(data), "sz": len(data),
+            "m": mimetypes.guess_type(found.path)[0] or "application/octet-stream",
+        }
+        s.execute(text(_PUT_BLOB_SQL), {**params, "c": data})
+        # An upload lies in inputs/, so its actor is the member, as the upload
+        # route says.
+        s.execute(text(_PUT_HISTORY_SQL),
+                  {**params, "act": "modify", "rid": None, "sid": session_id,
+                   "actor": "user" if folder == "inputs" else "agent"})
+
+
+def register_stored(
+    s: Any, scope: KeepScope, *, session_id: str, owner_email: str,
+    stays: Callable[[str], bool], most: int,
+) -> int:
+    """Register at most *most* stored files of *scope* that have no true row.
+
+    Call it until it answers 0. :func:`_register` holds the rule.
+    """
+    where, params = scope.sql()
+    return _register(
+        s, where, params, session_id=session_id, owner_email=owner_email,
+        only=stays, most=most,
+    )
+
+
+def _kept_files(s: Any, scope: KeepScope, *, registered: bool) -> dict[_Key, str | None]:
+    """``{(agent, instance, path): sha256}`` of each file that a keep moves, sorted.
+
+    The sha is ``None`` for a file with no bytes: the history and the trashed
+    row of a deleted one. *registered* keeps the files that a member's library
+    holds: an active ``artifacts`` row with bytes in the store.
     """
     from sqlalchemy import text
 
-    wheres = [(_UNDER_PREFIX, {"i": instance, "p": prefix}) for prefix in prefixes]
-    wheres += [(_AT_PATH, {"i": instance, "a": agent, "p": path}) for agent, path in paths]
-    keys: set[tuple[str, str, str]] = set()
-    for where, params in wheres:
-        if registered:
-            sql = (
-                "SELECT agent_name, instance, path FROM agent_blob "
-                "WHERE (agent_name, instance, path) IN (SELECT agent_name, instance, path "
-                f"FROM artifacts WHERE {where} AND status = 'active')"
-            )
-        else:
-            sql = " UNION ".join(
-                f"SELECT agent_name, instance, path FROM {table} WHERE {where}"
-                for table in ("agent_blob", "agent_file_history", "artifacts")
-            )
-        keys |= {(str(r[0]), str(r[1]), str(r[2])) for r in s.execute(text(sql), params).fetchall()}
-    return sorted(k for k in keys if not k[2].startswith(KEPT_PREFIX))
+    where, params = scope.sql()
+    columns = "SELECT agent_name, instance, path FROM"
+    if registered:
+        inner, join = f"{columns} artifacts WHERE {where} AND status = 'active'", "JOIN"
+    else:
+        tables = ("agent_blob", "agent_file_history", "artifacts")
+        inner = " UNION ".join(f"{columns} {table} WHERE {where}" for table in tables)
+        join = "LEFT JOIN"
+    sql = (
+        f"SELECT k.agent_name, k.instance, k.path, b.sha256 FROM ({inner}) k "
+        f"{join} agent_blob b ON b.agent_name = k.agent_name "
+        " AND b.instance = k.instance AND b.path = k.path"
+    )
+    found = {
+        (str(r[0]), str(r[1]), str(r[2])): None if r[3] is None else str(r[3])
+        for r in s.execute(text(sql), params).fetchall()
+        if not str(r[2]).startswith(KEPT_PREFIX)
+    }
+    return dict(sorted(found.items()))
 
 
-def _free_kept_path(s: Any, agent: str, instance: str, target: str, sha: str | None) -> str:
-    """*target*, or ``name (n).ext`` beside it: a kept name that this file may take.
+def _kept_names(s: Any, kept: str) -> dict[_Key, str]:
+    """``{(agent, instance, path): sha256}`` of what the kept folder holds already."""
+    from sqlalchemy import text
 
-    A name is free when the store holds no file there, or the same bytes. A
-    file with no bytes (its history, a trashed row) joins what stands at
-    *target*. So a kept file is never replaced by another one.
+    rows = s.execute(
+        text(
+            "SELECT agent_name, instance, path, sha256 FROM agent_blob "
+            "WHERE left(path, length(:kp)) = :kp"
+        ),
+        {"kp": kept},
+    ).fetchall()
+    return {(str(r[0]), str(r[1]), str(r[2])): str(r[3]) for r in rows}
+
+
+def _free_kept_path(
+    names: dict[_Key, str], agent: str, instance: str, target: str, sha: str | None,
+) -> tuple[str, bool]:
+    """*target*, or ``name (n).ext`` beside it: a kept name that this file may
+    take, and True when no file stands there.
+
+    A name that holds the same bytes serves both. A file with no bytes (its
+    history, a trashed row) joins what stands at *target*. So a kept file is
+    never replaced by another one.
     """
     from pathlib import PurePosixPath
 
     if sha is None:
-        return target
+        return target, True
     p = PurePosixPath(target)
     for n in range(10_000):
         name = target if n == 0 else str(p.with_name(f"{p.stem} ({n}){p.suffix}"))
-        held = _blob_sha(s, agent, instance, name)
+        held = names.get((agent, instance, name))
         if held is None or held == sha:
-            return name
+            return name, held is None
     raise RuntimeError(f"no free kept name near {target[:120]}")
 
 
-def _move_key(s: Any, agent: str, instance: str, path: str, to: str) -> None:
-    """Move the three kinds of row of one file to the path *to*.
+def _keys(moves: dict[_Key, str]) -> dict[str, list[str]]:
+    """The four arrays of :data:`_KEYS`."""
+    return {
+        "ka": [k[0] for k in moves], "ki": [k[1] for k in moves],
+        "kp": [k[2] for k in moves], "kt": list(moves.values()),
+    }
 
-    What stands at *to* names the same bytes (:func:`_free_kept_path`), so a
-    row that would collide there goes first.
+
+def _move_files(
+    s: Any, moves: dict[_Key, str], *, merges: list[_Key], drops: list[_Key],
+) -> None:
+    """Move the three kinds of row of each file of *moves* to its new path, and
+    delete those of each file of *drops*.
+
+    A file of *merges* meets the same bytes at its new path, so its own bytes
+    go, and what would collide there goes too.
     """
     from sqlalchemy import text
 
     from acb_memory import artifacts as _artifacts
 
-    key = {"a": agent, "i": instance, "p": path, "to": to}
-    at = "agent_name = :a AND instance = :i AND path = :p"
+    gone = {k: "" for k in [*merges, *drops]}
+    if gone:
+        at = _AT_KEY.format(x="b")
+        s.execute(text(f"DELETE FROM agent_blob b USING {_KEYS} WHERE {at}"), _keys(gone))
+    if drops:
+        dropped = _keys(dict.fromkeys(drops, ""))
+        at = _AT_KEY.format(x="h")
+        s.execute(text(f"DELETE FROM agent_file_history h USING {_KEYS} WHERE {at}"), dropped)
+        _artifacts.drop_in_session(s, keys_sql=_KEYS, params=dropped)
+    if not moves:
+        return
+    params = _keys(moves)
+    at = _AT_KEY.format(x="b")
     s.execute(text(
-        f"DELETE FROM agent_blob WHERE {at} AND EXISTS (SELECT 1 FROM agent_blob t "
-        "WHERE t.agent_name = :a AND t.instance = :i AND t.path = :to)"), key)
-    s.execute(text(f"UPDATE agent_blob SET path = :to, folder = 'outputs' WHERE {at}"), key)
+        f"UPDATE agent_blob b SET path = m.t, folder = 'outputs' FROM {_KEYS} WHERE {at}"), params)
+    at = _AT_KEY.format(x="h")
     s.execute(text(
-        f"DELETE FROM agent_file_history src WHERE {at} AND EXISTS ("
-        "SELECT 1 FROM agent_file_history t WHERE t.agent_name = :a AND t.instance = :i "
-        "AND t.path = :to AND t.sha256 = src.sha256 AND t.action = src.action)"), key)
-    s.execute(text(f"UPDATE agent_file_history SET path = :to, folder = 'outputs' WHERE {at}"), key)
-    _artifacts.move_in_session(s, agent_name=agent, instance=instance, path=path, to=to)
+        f"DELETE FROM agent_file_history h USING {_KEYS} WHERE {at} AND EXISTS ("
+        "SELECT 1 FROM agent_file_history t WHERE t.agent_name = m.a AND t.instance = m.i "
+        "AND t.path = m.t AND t.sha256 = h.sha256 AND t.action = h.action)"), params)
+    s.execute(text(
+        f"UPDATE agent_file_history h SET path = m.t, folder = 'outputs' FROM {_KEYS} "
+        f"WHERE {at}"), params)
+    _artifacts.move_in_session(s, keys_sql=_KEYS, params=params)
 
 
-def _drop_key(s: Any, agent: str, instance: str, path: str) -> None:
-    """Delete the three kinds of row of one file that a keep does not keep."""
-    from sqlalchemy import text
-
-    from acb_memory import artifacts as _artifacts
-
-    key = {"a": agent, "i": instance, "p": path}
-    for table in ("agent_blob", "agent_file_history"):
-        s.execute(text(
-            f"DELETE FROM {table} WHERE agent_name = :a AND instance = :i AND path = :p"), key)
-    _artifacts.drop_in_session(s, agent_name=agent, instance=instance, path=path)
-
-
-def _register_kept(s: Any, *, kept: str, session_id: str, owner_email: str) -> None:
-    """Give each kept file a true ``artifacts`` row (AM-10).
+def _register(
+    s: Any, where: str, params: dict[str, Any], *, session_id: str, owner_email: str,
+    only: Callable[[str], bool] = lambda _rel: True, most: int | None = None,
+) -> int:
+    """Give each stored file of *where* a true ``artifacts`` row (AM-10).
 
     A file with no row gets one. A row that names other bytes, or that is in
     the trash while its file is back, takes the bytes of the file. It raises
-    when a file gets no row, so a delete never hides one.
+    when a file gets no row, so a delete never hides one. Returns how many it
+    did, at most *most*.
     """
     from sqlalchemy import text
 
@@ -891,20 +1001,29 @@ def _register_kept(s: Any, *, kept: str, session_id: str, owner_email: str) -> N
 
     rows = s.execute(
         text(
-            "SELECT b.agent_name, b.instance, b.path, b.sha256, b.size, b.mime_type, "
-            " substring(b.content from 1 for 65536), "
-            " (SELECT h.actor FROM agent_file_history h WHERE h.agent_name = b.agent_name "
-            "  AND h.instance = b.instance AND h.path = b.path AND h.action <> 'delete' "
-            "  ORDER BY h.created_at LIMIT 1) "
-            "FROM agent_blob b WHERE left(b.path, length(:kp)) = :kp "
+            f"SELECT b.agent_name, b.instance, b.path FROM agent_blob b WHERE {where} "
             "AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.agent_name = b.agent_name "
             " AND a.instance = b.instance AND a.path = b.path "
             " AND a.sha256 = b.sha256 AND a.status = 'active') "
             "ORDER BY b.path"
         ),
-        {"kp": kept},
+        params,
     ).fetchall()
-    for agent, inst, path, sha, size, mime, head, actor in rows:
+    todo = [(str(r[0]), str(r[1]), str(r[2])) for r in rows if only(str(r[2]))][:most]
+    if not todo:
+        return 0
+    files = s.execute(
+        text(
+            "SELECT b.agent_name, b.instance, b.path, b.sha256, b.size, b.mime_type, "
+            " substring(b.content from 1 for 65536), "
+            " (SELECT h.actor FROM agent_file_history h WHERE h.agent_name = b.agent_name "
+            "  AND h.instance = b.instance AND h.path = b.path AND h.action <> 'delete' "
+            "  ORDER BY h.created_at LIMIT 1) "
+            f"FROM agent_blob b JOIN {_KEYS} ON {_AT_KEY.format(x='b')}"
+        ),
+        _keys(dict.fromkeys(todo, "")),
+    ).fetchall()
+    for agent, inst, path, sha, size, mime, head, actor in files:
         by_member = actor == "user"
         got = _artifacts.register_in_session(
             s, agent_name=str(agent), instance=str(inst), path=str(path),
@@ -917,6 +1036,7 @@ def _register_kept(s: Any, *, kept: str, session_id: str, owner_email: str) -> N
         )
         if got is None:
             raise RuntimeError("a kept file got no registry row")
+    return len(files)
 
 
 # ---------------------------------------------------------------------------

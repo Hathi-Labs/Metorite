@@ -767,41 +767,94 @@ def _delete_session_row(s: Any, session_id: str, user_id: str) -> bool:
 
 #: How many times a delete looks for a file that a run wrote meanwhile (AM-10).
 _LATE_KEEPS = 3
+#: How often a delete tries to take the lock of its chat id, and the seconds
+#: between two tries. No connection waits for the lock: the sync pool is three.
+_LOCK_TRIES = 8
+_LOCK_PAUSE_S = 0.25
+
+
+def _in_chat_lock(session_id: str, organization_id: str, work: Any) -> Any:
+    """Call ``work(session)`` in one transaction that holds the lock of a chat id.
+
+    The lock of :func:`_lock_chat_id`, but it never waits on a connection: a
+    failed try gives the connection back, and sleeps. After the last try it
+    raises. It runs in a worker thread.
+    """
+    import time
+
+    from acb_graph import tenant_session
+    from sqlalchemy import text
+
+    for attempt in range(_LOCK_TRIES):
+        if attempt:
+            time.sleep(_LOCK_PAUSE_S)
+        with tenant_session(organization_id) as s:
+            s.execute(
+                text("SELECT set_config('lock_timeout', :t, true)"),
+                {"t": _NEW_CHAT_LOCK_TIMEOUT},
+            )
+            if s.execute(
+                text("SELECT pg_try_advisory_xact_lock("
+                     "hashtextextended('chat_new:' || :id, 0))"),
+                {"id": session_id},
+            ).scalar():
+                return work(s)
+    raise RuntimeError("another step holds this chat")
 
 
 def _delete_and_keep(session_id: str, member: str, *, organization_id: str) -> bool:
     """Delete the chat and keep its files (WS-60 AM-10). False when it is not
     *member*'s to delete. One worker thread, so a cancelled request still ends it.
 
-    **One transaction** moves the files to the kept folder in the store AND
-    deletes the row, under the lock of the chat id. So a failure changes
+    **First, with no lock held long:** the files on disk are read and hashed,
+    and what the store does not hold yet goes into it (``chat_keep.prepare``).
+
+    **One transaction** then moves the files to the kept folder in the store
+    AND deletes the row, under the lock of the chat id. So a failure changes
     nothing: the chat and every file stay, and the member can try again. The
-    second of two deletes at once finds no row.
+    second of two deletes at once finds the lock taken, or no row.
 
     **Then the disk**, in :func:`_keep_late`. Only a file whose bytes the
     commit kept goes, so no order of failures loses one. A failure there does
     not undo the delete: the files are kept, and the door of a new chat with
     this id clears what is left (``workspace.purge_thread_files``).
     """
-    from acb_graph import tenant_session
     from gateway import chat_keep
     from sqlalchemy import text
 
     files = chat_keep.locate(session_id, organization_id, member=member)
-    with tenant_session(organization_id) as s:
-        _lock_chat_id(s, session_id)
-        row = s.execute(
-            text("SELECT s.title FROM chat_session s WHERE " + _MAY_DELETE_SQL),
-            {"id": session_id, "uid": member},
-        ).first()
-        if row is None:
-            return False
-        kept = chat_keep.move(s, files, owner=member, title=row[0])
+    found = chat_keep.scan(files)
+
+    def _with_the_chat(work: Any) -> Any:
+        """``work(session, title)`` while the chat is the member's to delete, else ``None``."""
+
+        def _step(s: Any) -> Any:
+            row = s.execute(
+                text("SELECT s.title FROM chat_session s WHERE " + _MAY_DELETE_SQL),
+                {"id": session_id, "uid": member},
+            ).first()
+            return None if row is None else work(s, row[0])
+
+        return _in_chat_lock(session_id, organization_id, _step)
+
+    if not chat_keep.prepare(
+        files, found, owner=member, run=lambda step: _with_the_chat(lambda s, _t: step(s)),
+    ):
+        return False
+
+    def _move(s: Any, title: str | None) -> tuple[Any, str | None]:
+        kept = chat_keep.move(s, files, found, owner=member, title=title)
         if not _delete_session_row(s, session_id, member):
             raise RuntimeError("the chat changed while its files moved")
+        return kept, title
+
+    done = _with_the_chat(_move)
+    if done is None:
+        return False
+    kept, title = done
     _log.info("chat.deleted_files_kept", session_id=session_id[:12], moved=kept.moved)
     try:
-        _keep_late(session_id, member, organization_id, files, kept.safe, row[0])
+        _keep_late(session_id, member, organization_id, files, kept.safe, title)
     except Exception as exc:
         _log.warning(
             "chat.keep_late_failed", session_id=session_id[:12], error=str(exc)[:200],
@@ -814,25 +867,29 @@ def _keep_late(
     safe: frozenset[tuple[str, str, str]], title: str | None,
 ) -> None:
     """Clear the disk of a deleted chat, and keep a file that a run wrote
-    meanwhile. Each pass holds the lock of the id, and stops when a new chat
-    has it: the files there are that chat's own.
+    meanwhile. Each pass reads and hashes the disk first, and then holds the
+    lock of the id. It stops when a new chat has the id: the files there are
+    that chat's own.
     """
-    from acb_graph import tenant_session
     from gateway import chat_keep
     from sqlalchemy import text
 
     for _ in range(_LATE_KEEPS):
-        with tenant_session(organization_id) as s:
-            _lock_chat_id(s, session_id)
+        found = chat_keep.scan(files)
+
+        def _pass(s: Any, found: list = found, safe: frozenset = safe) -> Any:
             if s.execute(
                 text("SELECT 1 FROM chat_session WHERE id = :id"), {"id": session_id},
             ).first():
-                return
-            chat_keep.clear(files, safe)
-            late = chat_keep.move(s, files, owner=member, title=title)
-        if not late.moved:
+                return None
+            gone = chat_keep.clear(files, found, safe)
+            left = [f for f in found if (f.agent, f.rel, f.sha) not in safe]
+            return gone, chat_keep.move(s, files, left, owner=member, title=title)
+
+        done = _in_chat_lock(session_id, organization_id, _pass)
+        if done is None or (done[0] and not done[1].moved):
             return
-        safe |= late.safe
+        safe |= done[1].safe
 
 
 def _pin_session(

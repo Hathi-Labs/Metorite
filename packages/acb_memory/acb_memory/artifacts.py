@@ -236,6 +236,11 @@ _REGISTER_SQL = (
     " via = CASE WHEN artifacts.status = 'trashed' THEN EXCLUDED.via ELSE artifacts.via END, "
     " labels = CASE WHEN artifacts.status = 'trashed' THEN EXCLUDED.labels ELSE artifacts.labels END, "
     " scope = CASE WHEN artifacts.status = 'trashed' THEN 'personal' ELSE artifacts.scope END, "
+    # AM-10: the trashed row can name a deleted chat. The new file does not.
+    " source_title = CASE WHEN artifacts.status = 'trashed' THEN NULL "
+    "   ELSE artifacts.source_title END, "
+    " source_deleted_at = CASE WHEN artifacts.status = 'trashed' THEN NULL "
+    "   ELSE artifacts.source_deleted_at END, "
     " keep = CASE WHEN artifacts.status = 'trashed' THEN false ELSE artifacts.keep END, "
     " session_id = CASE WHEN artifacts.status = 'trashed' THEN EXCLUDED.session_id "
     "   ELSE COALESCE(artifacts.session_id, EXCLUDED.session_id) END, "
@@ -382,38 +387,44 @@ def purge_in_session(
     return gone
 
 
-def move_in_session(session: Any, *, agent_name: str, instance: str, path: str, to: str) -> None:
-    """Move the row of one file to the kept path *to* (AM-10 item 3).
+def move_in_session(session: Any, *, keys_sql: str, params: dict[str, Any]) -> None:
+    """Move the rows of many files to their kept paths (AM-10 item 3).
 
-    The id, the owner, the chat, the star and every other column stay. When a
-    row stands at *to* already, after an earlier pass, the row at *path* goes,
-    so nothing collides on ``artifacts_store_key``. The row at *to* names the
-    same bytes (the blob store picks *to*), or it is the trashed row of a
-    deleted file, which the keep then registers again.
+    *keys_sql* is the blob store's list of keys (``blob_store._KEYS``): ``m``
+    with the agent, the instance, the path and the new path. The id, the owner,
+    the chat, the star and every other column stay. When a row stands at the
+    new path already, after an earlier pass, the row at the old one goes, so
+    nothing collides on ``artifacts_store_key``. The row that stands there names
+    the same bytes (the blob store picks the path), or it is the trashed row of
+    a deleted file, which the keep then registers again.
     """
     from sqlalchemy import text
 
-    key = {"a": agent_name, "i": instance, "p": path, "to": to}
-    at = "agent_name = :a AND instance = :i AND path ="
+    at = "r.agent_name = m.a AND r.instance = m.i AND r.path = m.p"
     session.execute(
         text(
-            f"DELETE FROM artifacts WHERE {at} :p "
-            f"AND EXISTS (SELECT 1 FROM artifacts WHERE {at} :to)"
+            f"DELETE FROM artifacts r USING {keys_sql} WHERE {at} AND EXISTS ("
+            "SELECT 1 FROM artifacts t WHERE t.agent_name = m.a AND t.instance = m.i "
+            "AND t.path = m.t)"
         ),
-        key,
+        params,
     )
     session.execute(
-        text(f"UPDATE artifacts SET path = :to, updated_at = now() WHERE {at} :p"), key,
+        text(f"UPDATE artifacts r SET path = m.t, updated_at = now() FROM {keys_sql} WHERE {at}"),
+        params,
     )
 
 
-def drop_in_session(session: Any, *, agent_name: str, instance: str, path: str) -> None:
-    """Delete the row of one file that a chat delete does not keep (AM-10)."""
+def drop_in_session(session: Any, *, keys_sql: str, params: dict[str, Any]) -> None:
+    """Delete the rows of the files that a chat delete does not keep (AM-10)."""
     from sqlalchemy import text
 
     session.execute(
-        text("DELETE FROM artifacts WHERE agent_name = :a AND instance = :i AND path = :p"),
-        {"a": agent_name, "i": instance, "p": path},
+        text(
+            f"DELETE FROM artifacts r USING {keys_sql} "
+            "WHERE r.agent_name = m.a AND r.instance = m.i AND r.path = m.p"
+        ),
+        params,
     )
 
 

@@ -26,7 +26,7 @@ import SessionRunDot from "@/components/SessionRunDot";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useActiveSessions, useNeedsInputIds, useUnreadIds } from "@/hooks/useActiveSessions";
-import { confirmDeleteChat } from "@/lib/chatDelete";
+import { askDeleteChat } from "@/lib/chatDelete";
 import type { ChatSession } from "@/lib/sessions";
 
 import {
@@ -86,7 +86,7 @@ export function sessionRowMenuItems(a: {
       icon: themedIcon("Trash2"),
       danger: true,
       onSelect: () => {
-        void confirmDeleteChat(a.session.id, deleteAsk(a.title)).then((yes) => { if (yes) onRemove(); });
+        askDeleteChat(a.session.id, deleteAsk(a.title), onRemove);
       },
     });
   }
@@ -239,7 +239,7 @@ function SessionRow({
             aria-label={`Delete ${title}`}
             title="Delete for good"
             onClick={() => {
-              void confirmDeleteChat(session.id, deleteAsk(title)).then((yes) => { if (yes) onRemove(); });
+              askDeleteChat(session.id, deleteAsk(title), onRemove);
             }}
           />
         ) : null}

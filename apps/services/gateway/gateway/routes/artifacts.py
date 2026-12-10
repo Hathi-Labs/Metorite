@@ -62,6 +62,11 @@ async def list_artifacts(
         q=q, kind=kind, made_by=made_by, via=via, session_id=session_id,
         scope=scope, status=status, sort=sort, limit=limit, offset=offset,
     )
+    from gateway.chat_keep import stays
+
+    # AM-10: whether a delete of the row's chat keeps the file. The delete
+    # dialog counts by it, and the delete acts by the same rule.
+    rows = [{**row, "stays": stays(str(row["path"]))} for row in rows]
     return {"rows": rows, "limit": limit, "offset": offset}
 
 
@@ -94,15 +99,23 @@ def _header_name(name: str) -> str:
     return plain.encode("ascii", "replace").decode("ascii") or "file"
 
 
-def _never_served(path: str) -> bool:
-    """True for a name that no reader serves (``agent_paths.is_blocked_rel``): a
-    secret, a dotfile or build junk. The kept folder itself is a dot dir, so the
-    rule reads what lies below it."""
-    from acb_skills.agent_paths import is_blocked_rel, is_kept_rel
+#: A type that a browser runs. This route sends it as a download: the bytes
+#: come from a member or a model, and they must not run on our own origin.
+_ACTIVE_TYPES = frozenset({
+    "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml",
+})
 
-    if is_kept_rel(path):
-        path = "/".join(path.split("/")[3:])
-    return is_blocked_rel(path)
+
+def _served(path: str) -> bool:
+    """False for a name that no reader serves: a secret, a dotfile or build junk.
+
+    A kept file follows ``chat_keep.stays``, so a member still opens their own
+    upload. The chat of it is gone, and nothing else serves it.
+    """
+    from acb_skills.agent_paths import is_blocked_rel, is_kept_rel
+    from gateway.chat_keep import stays
+
+    return stays(path) if is_kept_rel(path) else not is_blocked_rel(path)
 
 
 async def _chat_admits(row: dict[str, Any], user: UserContext) -> bool:
@@ -114,15 +127,16 @@ async def _chat_admits(row: dict[str, Any], user: UserContext) -> bool:
     shared with each member, so the owner rule is enough for both. A chat that
     is gone, or that never had a row, narrows nothing.
 
-    A LOOSE file of a shared agent's tenant dir (from before the thread
-    folders) opens here for nobody. Another session can have written its newest
+    Only a personal dir (``u:<email>``) holds the files of one member, so
+    every other store key is checked, the older ``''`` key too. A LOOSE file
+    there (from before the thread folders) opens here for nobody. Another session can have written its newest
     bytes, and only the session routes read the history that tells.
     """
-    from acb_skills.agent_paths import is_kept_rel, is_tenant_instance, thread_file_parts
+    from acb_skills.agent_paths import is_kept_rel, is_personal_instance, thread_file_parts
     from gateway.rooms import resolve_room_access
 
     path = str(row["path"])
-    if row.get("scope") == "org" or is_kept_rel(path) or not is_tenant_instance(row["instance"]):
+    if row.get("scope") == "org" or is_kept_rel(path) or is_personal_instance(row["instance"]):
         return True
     found = thread_file_parts(path)
     if found is None:
@@ -145,8 +159,8 @@ async def get_artifact_content(
     /artifacts/{id}`` does. So a row that the member may not read answers 404,
     and no other status tells that it exists. The bytes come from
     ``agent_blob`` by the row's agent, instance and path, under the tenant of
-    the authenticated identity. The size cap and the ``Content-Disposition``
-    are those of ``GET /agent/artifacts/file``.
+    the authenticated identity. The size cap is that of ``GET
+    /agent/artifacts/file``. A type that a browser runs is a download.
     """
     from acb_memory import get_file
     from gateway.routes.workspace import _MAX_FILE_BYTES
@@ -158,7 +172,7 @@ async def get_artifact_content(
     except ValueError:
         raise _off() from None
     row = await registry.get_artifact(parsed, _user.email or "")
-    if row is None or _never_served(str(row["path"])) or not await _chat_admits(row, _user):
+    if row is None or not _served(str(row["path"])) or not await _chat_admits(row, _user):
         raise _off()
     data = await get_file(
         str(row["agent_name"]), str(row["path"]), instance=str(row["instance"]),
@@ -173,8 +187,13 @@ async def get_artifact_content(
         )
     name = str(row["path"]).rsplit("/", 1)[-1]
     mime, _ = mimetypes.guess_type(name)
+    media_type = mime or "application/octet-stream"
+    how = "attachment" if media_type in _ACTIVE_TYPES else "inline"
     return Response(
         content=data,
-        media_type=mime or "application/octet-stream",
-        headers={"Content-Disposition": f'inline; filename="{_header_name(name)}"'},
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'{how}; filename="{_header_name(name)}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )

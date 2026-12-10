@@ -1,43 +1,106 @@
 // ── The question before a chat goes (WS-60 AM-10 item 8, D162.8) ────────────
 //
-// With the artifact registry on, deleting a chat keeps its files: the gateway
-// moves them to the member's library. So the dialog says so, with the count
-// from the registry. With it off the gateway answers 404, the delete removes
-// the files, and the dialog asks what it asked before.
+// Every place that deletes a chat asks through `askDeleteChat`.
 //
-// A chat that the registry knows no file of can still hold one (a zip is
-// registered by the delete itself), so a count of 0 gives no number.
+// With the artifact registry OFF the delete removes the chat's files. The
+// browser asks at once, in the words of the place, and no request goes out.
+//
+// With it ON the delete keeps the files. `components/ChatDeleteDialog` asks at
+// once, and fills in the count when it arrives. One question is open at a
+// time, so a second press opens no second one.
+
+import { useSyncExternalStore } from "react";
+
+import { chatFilesStay } from "@/lib/shell/shellPrefs";
+
+export interface DeleteAsk {
+  chatId: string;
+  onYes: () => void;
+}
+
+let asked: DeleteAsk | null = null;
+const listeners = new Set<() => void>();
+
+function setAsked(next: DeleteAsk | null): void {
+  asked = next;
+  listeners.forEach((l) => l());
+}
+
+/** Ask the member, and call `onYes` when they say yes. *asBefore* is the
+ *  question while the registry is off. */
+export function askDeleteChat(chatId: string, asBefore: string, onYes: () => void): void {
+  if (!chatFilesStay()) {
+    if (window.confirm(asBefore)) onYes();
+    return;
+  }
+  if (asked === null) setAsked({ chatId, onYes });
+}
+
+/** The member's answer to the open question. */
+export function answerDeleteChat(yes: boolean): void {
+  const open = asked;
+  setAsked(null);
+  if (yes) open?.onYes();
+}
+
+/** Live: the open question, or `null`. */
+export function useDeleteAsk(): DeleteAsk | null {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => {
+        listeners.delete(l);
+      };
+    },
+    () => asked,
+    () => null,
+  );
+}
+
+/** Tests only: the open question. */
+export function __askedForTests(): DeleteAsk | null {
+  return asked;
+}
+
+/** How many files of a chat stay after its delete, and how many go. */
+export interface ChatFiles {
+  stay: number;
+  go: number;
+}
 
 /** The most rows one read of the registry gives. */
 const PAGE = 200;
-/** How long the dialog waits for the count. A slow answer asks as before. */
-const WAIT_MS = 2_000;
+/** How long the dialog waits for the count. It is open before that. */
+const WAIT_MS = 5_000;
 
-/** How many files of this chat the registry holds. `null` when it is off, or
- *  when there is no answer: then the dialog must not promise anything. */
-export async function chatFileCount(chatId: string): Promise<number | null> {
+/** The count from the registry, or `null` with no answer. The gateway says of
+ *  each row whether it stays (`chat_keep.stays`), and the delete does so. */
+export async function chatFiles(chatId: string): Promise<ChatFiles | null> {
   try {
     const res = await fetch(`/api/artifacts?session_id=${encodeURIComponent(chatId)}&limit=${PAGE}`, {
       cache: "no-store",
       signal: AbortSignal.timeout(WAIT_MS),
     });
     if (!res.ok) return null;
-    const body = (await res.json()) as { rows?: unknown };
-    return Array.isArray(body.rows) ? body.rows.length : null;
+    const { rows } = (await res.json()) as { rows?: unknown };
+    if (!Array.isArray(rows)) return null;
+    const stay = rows.filter((r) => (r as { stays?: unknown } | null)?.stays === true).length;
+    return { stay, go: rows.length - stay };
   } catch {
     return null;
   }
 }
 
-/** The words of the dialog. *asBefore* is what it says with the registry off. */
-export function deleteWords(count: number | null, asBefore: string): string {
-  if (count === null) return asBefore;
-  if (count === 1) return "Delete this chat? Its 1 file stays in Files.";
-  const files = count === 0 ? "files" : `${count >= PAGE ? `${PAGE}+` : count} files`;
-  return `Delete this chat? Its ${files} stay in Files.`;
-}
-
-/** Ask the member, and answer true when they say yes. */
-export async function confirmDeleteChat(chatId: string, asBefore: string): Promise<boolean> {
-  return window.confirm(deleteWords(await chatFileCount(chatId), asBefore));
+/** The words under "Delete this chat?". With no count they give no number: the
+ *  delete also keeps a file that the registry does not know yet. */
+export function deleteWords(files: ChatFiles | null): string {
+  if (!files) return "Its files stay in Files.";
+  const full = files.stay + files.go >= PAGE;
+  const kept =
+    files.stay === 0 ? "Its files stay in Files."
+    : files.stay === 1 && !full ? "Its 1 file stays in Files."
+    : `Its ${files.stay}${full ? "+" : ""} files stay in Files.`;
+  if (files.go === 0) return kept;
+  const gone = files.go === 1 ? "1 file goes, because its name is" : `${files.go} files go, because their names are`;
+  return `${kept} ${gone} hidden or secret.`;
 }

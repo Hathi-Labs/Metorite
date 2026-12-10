@@ -711,6 +711,10 @@ version stepper and a diff view on the artifact page.
 - **One transaction** moves the files in the store and deletes the chat row, under
   the lock of the chat id (H-242). So there is no half-done move. After the commit,
   `chat_keep.clear` removes a disk copy only when the store holds those bytes.
+- **A large chat holds no connection for long.** The sync pool has three. The
+  delete reads and hashes the disk with no connection. It stores and registers in
+  batches of 50. The move is a fixed number of statements. No connection waits
+  for the lock.
 - **The kept prefix is `outputs/.kept/`.** No thread slug can be `.kept`. A kept
   file has no disk copy, and the rehydrate makes none. So no container and no
   disk quota holds it.
@@ -725,7 +729,8 @@ version stepper and a diff view on the artifact page.
   member who deletes may not read those bytes.
 - **A name that no route serves** (a secret, a dotfile, build output) goes from
   the disk and the store, as today. To keep it would leave bytes that nobody can
-  read or remove. A file over 50 MB opens for nobody today. It stays on the disk
+  read or remove. A member's upload stays, whatever its name is. The dialog
+  names each file that goes. `chat_keep.stays` is the one rule. A file over 50 MB opens for nobody today. It stays on the disk
   until a new chat takes the id.
 - **The content route** also asks the chat room for a file of a live chat. A row keeps
   its owner, so a member who left a room could else read a later version.
@@ -749,7 +754,9 @@ version stepper and a diff view on the artifact page.
    gives an old loose file to the chat that began it.
 6. **The size of the database.** A kept file lives in Postgres, up to 50 MB each, and
    no quota counts it (§7.5).
-7. **A member who is purged** leaves their rows and their kept files behind.
+7. **A member who is purged (DPDP erasure).** The member purge removes the private
+   chat rows directly, and leaves the files behind, on the disk and in the store.
+   It does so today with the flag off, and the flag adds the kept files to them.
 8. **A role with no `feature:artifacts`** (a guest) keeps files that it cannot open.
 9. **A link from company search** to a kept file opens the address of the deleted chat.
 10. **`chat_join_shadow.RECORDS_SQL`** reads rows by chat id and does not leave out a

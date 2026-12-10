@@ -231,16 +231,26 @@ def test_the_content_route_needs_the_feature_of_the_app(monkeypatch: pytest.Monk
 
 
 def test_the_header_name_holds_no_quote_line_break_or_wide_character() -> None:
-    from gateway.routes.artifacts import _header_name, _never_served
+    from gateway.chat_keep import stays
+    from gateway.routes.artifacts import _header_name, _served
 
     assert _header_name('a"b\r\nc\\.md') == "abc.md"
     assert _header_name('"') == "file"
     _header_name("ಯೋಜನೆ.pdf").encode("latin-1")
     kid = str(uuid.uuid4())
-    assert not _never_served(f"outputs/.kept/{kid}/outputs/plan.md")
-    assert _never_served(f"outputs/.kept/{kid}/outputs/.env")
-    assert _never_served(f"outputs/.kept/{kid}/loose/outputs/client_secret.json")
-    assert _never_served(f"outputs/.kept/{kid}")
+    # One rule says what stays, from a path before the move or after it.
+    for tail, kept in (("outputs/plan.md", True), ("outputs/.env", False),
+                       ("outputs/client_secret.json", False),
+                       ("inputs/Doctor credentials.pdf", True), ("inputs/.notes", True),
+                       ("inputs", False), ("outputs/bad\udcff.md", False)):
+        head, _, rest = tail.partition("/")
+        assert stays(f"{head}/s-0000abcd/{rest}" if rest else tail) is kept, tail
+        assert stays(f"outputs/.kept/{kid}/{tail}") is kept, tail
+        assert stays(f"outputs/.kept/{kid}/loose/{tail}") is kept, tail
+        assert _served(f"outputs/.kept/{kid}/{tail}") is kept, tail
+    # A live file keeps the rule of the chat's own file route.
+    assert _served("inputs/s-0000abcd/a.pdf")
+    assert not _served("inputs/s-0000abcd/Doctor credentials.pdf")
 
 
 # ═════════════════════════ R8 ═══════════════════════════════════════════════
@@ -549,7 +559,7 @@ def test_a_failure_in_the_store_keeps_the_chat_and_a_second_delete_finishes_it(
     sid = _sid()
     alice = _chat_and_files(_user(_ALICE, a))
     files = _chat_with_files(graph_as_app, disk, alice, a, _ALICE, sid, "Board pack")
-    before = _registry(graph_as_app, a, sid)
+    before = {r["path"]: (r["id"], r["sha256"]) for r in _registry(graph_as_app, a, sid)}
 
     def _fails(*_a: Any, **_k: Any) -> None:
         raise RuntimeError("the database is gone")
@@ -575,7 +585,7 @@ def test_a_failure_in_the_store_keeps_the_chat_and_a_second_delete_finishes_it(
             m.setattr(graph_db, "_session_factory", lambda: _bad)
         else:
             target, name = {
-                "move": (bs, "_move_key"), "register": (reg, "register_in_session"),
+                "move": (bs, "_move_files"), "register": (bs, "_register"),
                 "source": (reg, "close_source_in_session"), "row": (chat, "_delete_session_row"),
             }[at]
             m.setattr(target, name, _fails)
@@ -583,7 +593,12 @@ def test_a_failure_in_the_store_keeps_the_chat_and_a_second_delete_finishes_it(
     assert failed.status_code == 503, (at, failed.text)
     assert "kept" in failed.json()["detail"]
     assert _chat_exists(graph_as_app, sid)
-    assert _registry(graph_as_app, a, sid) == before, "a row changed"
+    after = _registry(graph_as_app, a, sid)
+    now = {r["path"]: (r["id"], r["sha256"]) for r in after}
+    # The steps before the move may register the zip, at its own path.
+    assert {p: v for p, v in now.items() if p in before} == before, "a row changed"
+    assert set(now) <= {p for p, _d in files.values()}
+    assert all(r["source_deleted_at"] is None for r in after)
     for path, data in files.values():
         got = alice.get(f"/agent/workspace/{sid}/file", params={"path": path})
         assert got.status_code == 200 and got.content == data, (at, path)
@@ -703,7 +718,7 @@ def test_a_file_that_a_run_writes_during_the_delete_is_kept_too(
     late, plan = f"outputs/{slug}/late.md", files["plan"][0]
     real, wrote = chat_keep.clear, []
 
-    def _clear(*args: Any, **kw: Any) -> None:
+    def _clear(*args: Any, **kw: Any) -> bool:
         if not wrote:
             wrote.append(1)
             if mirror:
@@ -713,7 +728,7 @@ def test_a_file_that_a_run_writes_during_the_delete_is_kept_too(
             else:
                 (ws / late).write_bytes(b"LATE")
                 (ws / plan).write_bytes(b"# LATE PLAN")
-        real(*args, **kw)
+        return real(*args, **kw)
 
     monkeypatch.setattr(chat_keep, "clear", _clear)
     assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
@@ -803,6 +818,179 @@ def test_bytes_that_only_the_disk_or_only_the_store_holds_are_kept(
                               "AND organization_id = CAST(:o AS uuid)"),
                          {"a": b"SECRET", "b": b"V0", "o": a}).fetchall()
     assert left == [], "bytes that nobody can read or remove"
+
+
+@_DB_GATE
+def test_a_members_upload_stays_whatever_its_name_is(
+    graph_as_app, disk, registry_on,  # noqa: F811
+) -> None:
+    """A file name can read as a secret ("Secretary minutes"). The chat's file
+    route refuses it, but the member uploaded it, so the delete keeps it, and
+    its owner opens it. The list says of each file whether it stays, and the
+    delete does exactly that: the count in the dialog is true."""
+    from acb_skills.agent_paths import thread_slug
+    from gateway.routes import artifacts as routes
+
+    a = graph_as_app.org_a
+    sid = _sid()
+    alice = _chat_and_files(_user(_ALICE, a))
+    assert _make_chat(alice, sid, "Names").status_code == 200
+    names = {"Secretary minutes.docx": b"MINUTES", "Doctor credentials.pdf": b"DOCTOR"}
+    for name, data in names.items():
+        up = alice.post(f"/agent/workspace/{sid}/upload", files={"files": (name, data)})
+        assert up.status_code == 200, up.text
+    _run(disk, a, sid, _ALICE, lambda: wa.write_artifact("client_secret.json", "{}"))
+    _run(disk, a, sid, _ALICE, lambda: wa.write_artifact("plan.md", "PLAN"))
+
+    async def _rows_of_the_dialog() -> dict[str, Any]:
+        return await routes.list_artifacts(
+            q=None, kind=None, made_by=None, via=None, session_id=sid, scope=None,
+            status="active", sort="recent", limit=200, offset=0, _user=_user(_ALICE, a))
+
+    said = _scoped(graph_as_app, a, _rows_of_the_dialog)["rows"]
+    assert {r["path"].rsplit("/", 1)[-1]: r["stays"] for r in said} == {
+        **dict.fromkeys(names, True), "plan.md": True, "client_secret.json": False}
+    # An upload whose mirror failed is on the disk alone.
+    lost = _tenant_dir(a) / f"inputs/{thread_slug(sid)}/my secrets.txt"
+    lost.write_bytes(b"DIARY")
+    assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
+    assert _read_all(graph_as_app, _ALICE, a, sid) == {
+        **{f"inputs/{n}": d for n, d in names.items()},
+        "inputs/my secrets.txt": b"DIARY", "outputs/plan.md": b"PLAN",
+    }
+    assert len(_registry(graph_as_app, a, sid)) == sum(r["stays"] for r in said) + 1
+
+
+class _Clock:
+    """The statements and the seconds of each transaction of the sync engine."""
+
+    def __init__(self, engine: Any) -> None:
+        import time
+
+        from sqlalchemy import event
+
+        self.engine, self.done, self._open = engine, [], {}
+        self._now, self._event = time.monotonic, event
+        event.listen(engine, "begin", self._begin)
+        event.listen(engine, "before_cursor_execute", self._statement)
+        event.listen(engine, "commit", self._end)
+        event.listen(engine, "rollback", self._end)
+
+    def _begin(self, conn: Any) -> None:
+        self._open[id(conn)] = [self._now(), []]
+
+    def _statement(self, conn: Any, _cur: Any, sql: str, *_rest: Any) -> None:
+        if id(conn) in self._open:
+            self._open[id(conn)][1].append(sql)
+
+    def _end(self, conn: Any) -> None:
+        if id(conn) in self._open:
+            start, said = self._open.pop(id(conn))
+            self.done.append((self._now() - start, said))
+
+    def stop(self) -> None:
+        for name, fn in (("begin", self._begin), ("before_cursor_execute", self._statement),
+                         ("commit", self._end), ("rollback", self._end)):
+            self._event.remove(self.engine, name, fn)
+
+
+@_DB_GATE
+def test_a_chat_of_a_thousand_files_never_holds_a_connection_for_long(
+    graph_as_app, disk, registry_on, monkeypatch,  # noqa: F811
+) -> None:
+    """The sync pool has three connections for every company. So no transaction
+    of a delete grows with the number of files: the move is a fixed number of
+    statements, and the rest comes in short batches. 700 files are in the
+    store and the registry, 150 are in the store alone, and 150 on the disk
+    alone. Mutations: move a file a statement, or prepare with no batches."""
+    import time
+
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_graph import db as graph_db
+    from acb_memory.artifacts import Provenance
+    from acb_memory.blob_store import _sync_put
+    from acb_skills.agent_paths import tenant_instance, thread_slug
+    from gateway import chat_keep
+
+    a = graph_as_app.org_a
+    sid = _sid()
+    alice = _chat_and_files(_user(_ALICE, a))
+    assert _make_chat(alice, sid, "Many").status_code == 200
+    slug, key = thread_slug(sid), tenant_instance(a)
+    folder = _tenant_dir(a) / f"outputs/{slug}"
+    folder.mkdir(parents=True)
+    token = bind_tenant(a)
+    try:
+        for n in range(1000):
+            rel, data = f"outputs/{slug}/f{n:04}.md", f"FILE {n}".encode()
+            (folder / f"f{n:04}.md").write_bytes(data)
+            if n < 850:
+                _sync_put(
+                    _S, rel, data, "text/markdown", action="create", run_id=None,
+                    session_id=sid, actor="agent", instance=key, organization_id=a,
+                    provenance=Provenance(owner_email=_ALICE, made_by=_S, session_id=sid)
+                    if n < 700 else None,
+                )
+    finally:
+        release_tenant(token)
+    hashed_inside: list[bool] = []
+    real_scan = chat_keep.scan
+    clock = _Clock(graph_db._session_factory().kw["bind"])
+
+    def _scan(files: Any) -> Any:
+        hashed_inside.append(bool(clock._open))
+        return real_scan(files)
+
+    monkeypatch.setattr(chat_keep, "scan", _scan)
+    start = time.monotonic()
+    try:
+        gone = alice.delete(f"/chat/sessions/{sid}")
+    finally:
+        took = time.monotonic() - start
+        clock.stop()
+    assert gone.status_code == 204, gone.text
+    assert hashed_inside and not any(hashed_inside), "the hashes hold a connection"
+    [move] = [said for _t, said in clock.done if any("DELETE FROM chat_session" in q for q in said)]
+    assert len(move) <= 40, f"the move runs {len(move)} statements"
+    # A batch is 50 files, with about eight statements each.
+    assert max(len(said) for _t, said in clock.done) <= 500
+    assert max(t for t, _said in clock.done) < 10, "one transaction held a connection too long"
+    assert took < 60, took
+    assert not folder.exists()
+    kept = _registry(graph_as_app, a, sid)
+    assert len(kept) == 1000 and _orphans(graph_as_app, a, sid) == 0
+    assert all(r["path"].startswith("outputs/.kept/") and r["owner_email"] == _ALICE for r in kept)
+    for row in (kept[0], kept[700], kept[999]):
+        n = int(row["path"].rsplit("/f", 1)[1][:4])
+        assert _content(graph_as_app, _user(_ALICE, a), row["id"]) == (200, f"FILE {n}".encode())
+
+
+@_DB_GATE
+def test_no_connection_waits_for_the_lock_of_a_chat(
+    graph_as_app, disk, registry_on, monkeypatch,  # noqa: F811
+) -> None:
+    """Another step holds the lock of the id. The delete gives its connection
+    back after each try, and answers 503 in the end. The chat stays."""
+    import time
+
+    from gateway.routes import chat
+
+    a = graph_as_app.org_a
+    sid = _sid()
+    alice = _chat_and_files(_user(_ALICE, a))
+    files = _chat_with_files(graph_as_app, disk, alice, a, _ALICE, sid, "Busy")
+    monkeypatch.setattr(chat, "_LOCK_PAUSE_S", 0.01)
+    with graph_as_app.admin_engine.connect() as c, c.begin():
+        c.execute(text("SELECT pg_advisory_xact_lock("
+                       "hashtextextended('chat_new:' || :id, 0))"), {"id": sid})
+        start = time.monotonic()
+        busy = alice.delete(f"/chat/sessions/{sid}")
+        took = time.monotonic() - start
+    assert busy.status_code == 503, busy.text
+    assert took < 8, f"a connection waited {took:.1f} s for the lock"
+    assert _chat_exists(graph_as_app, sid)
+    assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
+    assert _read_all(graph_as_app, _ALICE, a, sid) == _tails(files)
 
 
 @_DB_GATE
@@ -981,6 +1169,65 @@ def test_the_content_route_never_widens_what_the_room_narrowed(
     )
     assert meta is not None and meta.artifact_id
     assert _content(graph_as_app, _user(_ALICE, a), meta.artifact_id) == (404, b"")
+    # An older row (the '' key) at a thread path of Bob's private chat. Its
+    # owner wrote it once, and Bob's chat wrote the newer bytes.
+    from acb_skills.agent_paths import thread_slug
+
+    sbob = _sid()
+    assert _make_chat(_chat_and_files(_user(_BOB, a)), sbob, "Bob").status_code == 200
+    for rel in (f"outputs/{thread_slug(sbob)}/old.md", f"outputs/old-{uuid.uuid4().hex[:6]}.md"):
+        old = _sync_put(
+            _S, rel, b"BOB NEWER", "text/markdown", action="modify", run_id=None,
+            session_id=sbob, actor="agent", instance="", organization_id=a,
+            provenance=Provenance(owner_email=_ALICE, made_by=_S, session_id=sid),
+        )
+        assert old is not None and old.artifact_id, rel
+        assert _content(graph_as_app, _user(_ALICE, a), old.artifact_id) == (404, b""), rel
+
+
+@_DB_GATE
+def test_a_page_or_a_drawing_is_a_download_and_no_type_is_guessed(
+    graph_as_app, disk, registry_on,  # noqa: F811
+) -> None:
+    """The bytes come from a model. They must not run on our own origin."""
+    from gateway.routes import artifacts as routes
+
+    a = graph_as_app.org_a
+    sid = _sid()
+    alice = _chat_and_files(_user(_ALICE, a))
+    assert _make_chat(alice, sid, "Page").status_code == 200
+    for name in ("page.html", "art.svg", "feed.xml", "plan.md", "odd"):
+        _run(disk, a, sid, _ALICE, lambda n=name: wa.write_artifact(n, "<svg onload=x>"))
+    assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
+    how = {}
+    for row in _registry(graph_as_app, a, sid):
+        got = _scoped(graph_as_app, a, lambda i=row["id"]: routes.get_artifact_content(
+            i, _user=_user(_ALICE, a)))
+        assert got.headers["x-content-type-options"] == "nosniff", row
+        how[_tail(row["path"])] = got.headers["content-disposition"].split(";")[0]
+    assert how == {"outputs/page.html": "attachment", "outputs/art.svg": "attachment",
+                   "outputs/feed.xml": "attachment", "outputs/plan.md": "inline",
+                   "outputs/odd": "inline"}
+
+
+@_DB_GATE
+def test_a_new_file_on_the_name_of_a_trashed_one_names_no_deleted_chat(
+    graph_as_app, disk, registry_on,  # noqa: F811
+) -> None:
+    """A row in the trash can name a deleted chat. A write makes a NEW file of
+    it, so it names its own chat, and the list of that chat holds it."""
+    a = graph_as_app.org_a
+    sid = _sid()
+    alice = _chat_and_files(_user(_ALICE, a))
+    assert _make_chat(alice, sid, "Two lives").status_code == 200
+    doc = _run(disk, a, sid, _ALICE, lambda: wa.write_artifact("plan.md", "ONE"))["path"]
+    with graph_as_app.admin_engine.begin() as c:
+        c.execute(text("UPDATE artifacts SET status = 'trashed', source_title = 'Old chat', "
+                       "source_deleted_at = now() WHERE path = :p"), {"p": doc})
+    _run(disk, a, sid, _ALICE, lambda: wa.write_artifact("plan.md", "TWO", overwrite=True))
+    [row] = _registry(graph_as_app, a, sid)
+    assert (row["status"], row["source_title"], row["source_deleted_at"]) == ("active", None, None)
+    assert row["id"] in _listed(graph_as_app, _ALICE, a, session_id=sid)
 
 
 @_DB_GATE
@@ -1055,10 +1302,10 @@ def test_a_deleted_file_of_the_chat_gives_no_file_and_no_collision(
     assert [r["status"] for r in _registry(graph_as_app, a, sid)] == ["trashed"]
     real, wrote = chat_keep.clear, []
 
-    def _clear(*args: Any, **kw: Any) -> None:
+    def _clear(*args: Any, **kw: Any) -> bool:
         if not wrote:
             wrote.append(_run(disk, a, sid, _ALICE, lambda: wa.write_artifact("plan.md", again)))
-        real(*args, **kw)
+        return real(*args, **kw)
 
     with pytest.MonkeyPatch.context() as m:
         m.setattr(chat_keep, "clear", _clear)
