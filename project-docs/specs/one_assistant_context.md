@@ -1144,10 +1144,10 @@ organization answers busy at once. It does not wait the 3 s.
 2-core box for 28 s. The box has no swap. Each child peaks near 874 MB and is
 capped at 1.5 GB. The flip task must check the memory and the load of the box.
 
-**Fence.** `TestTheShare` in `tests/unit/test_attachment_ocr.py` (R7). These
-mutations make it fail. (a) Drop the share for each organization. (b) Read the
-organization from a parameter, or skip the check for no tenant. (c) Skip the
-release on an exception. (d) Set `MAX_OCR_CHILDREN` back to 1.
+**Fence.** `TestTheShare` in `tests/unit/test_attachment_ocr.py` (R7). Four
+mutations make it fail. They drop the share for each organization, read the
+organization from a parameter, skip the release on an exception, and set
+`MAX_OCR_CHILDREN` back to 1. A fifth skips the check for no tenant.
 
 **Verify.** `timeout 900 uv run pytest tests/unit/test_attachment_ocr.py -n 2 -q`
 
