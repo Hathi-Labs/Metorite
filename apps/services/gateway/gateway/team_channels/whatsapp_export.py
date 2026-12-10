@@ -1,0 +1,560 @@
+"""Read a WhatsApp "Export chat" file (task 6033, TC-1).
+
+A company exports one WhatsApp group from a phone, and Metorite reads it so
+that the AI chat can answer questions about the group. This module is the
+parser only. It is pure: no database, no network, no route, no flag, no log
+line and no file write. Nothing imports it yet, and ``team_channels/__init__``
+must not import it, because that file keeps the package import light.
+
+Public names: ``parse_export`` (bytes of a ``.txt`` or a ``.zip``),
+``parse_chat_text`` (text that the caller decoded), ``ParsedExport``,
+``ParsedMessage``, ``ExportError``, and the limit constants.
+
+What it reads
+-------------
+* Android ``12/10/26, 4:12 pm - Arun: text`` (also ``16:12``) and iOS
+  ``[10/12/26, 4:12:03 PM] Arun: text``. The date separator is ``/``, ``.``
+  or ``-``. The year has 2 digits (read as 20yy) or 4 digits.
+* The hidden direction marks U+200E, U+200F, U+202A to U+202E and U+2066 to
+  U+2069, the byte-order mark, and the narrow space U+202F.
+* A ``.zip`` that holds exactly one ``.txt`` chat. The zip is read from
+  memory. No archive name is a path, and nothing is ever written.
+
+A line starts a message only when it has a full header (date, time and the
+``" - "`` or ``"] "`` that ends it) and the date is a real date in the
+chosen date order. Every other line is a continuation of the message before.
+A file with more than ``MAX_MESSAGES`` header-shaped lines is refused, and a
+few body lines that look like headers count toward that limit.
+
+Date order
+----------
+Day-first against month-first comes from the whole file. An order is
+possible when every header is a real date in that order and the dates never
+go backward. When exactly one order is possible, the file says it. When none
+or both are possible, ``date_order`` is ``"unknown"`` and ``messages`` is
+empty. The module never guesses. The caller then asks a person and calls
+again with ``date_order="dmy"`` or ``"mdy"``. A caller order is trusted: a
+header that is not a real date in that order becomes a continuation line.
+
+Time
+----
+The caller passes the time zone of the phone that made the export. The result
+is UTC. A local time that a clock change makes ambiguous reads as the first
+occurrence. A local time that does not exist reads with the offset before
+the change. Neither one raises.
+
+The message key
+---------------
+``ParsedMessage.key`` is ``"wa1:"`` and 32 hex digits. It hashes the UTC
+minute, the kind, the normalised text and a repeat number. The sender label
+is NOT in it, so a second person who exports the same group gets the same
+keys. The time is cut to the minute, because iOS has seconds and Android has
+none. A media message hashes its kind and its caption only, and never its
+wording or file name, because iOS and Android word it differently. The
+hidden marks and the edited mark are removed before the hash. A deleted
+message hashes as one kind with no text, because ``You deleted this message``
+and ``This message was deleted`` are the same event seen by two people.
+
+Two equal messages in one minute get repeat numbers 0, 1, 2 by file order,
+so they get two keys. The number counts from the start of the minute.
+
+What the key CANNOT do:
+
+* An edited message keeps no link to its earlier key. A later export holds
+  the new text, so it gets a new key. The same holds for a message that a
+  person deletes after the first export (it gets the deleted key).
+* A system line that names the exporter (``You created group``) differs
+  between two exporters, so it gets two keys.
+* Two exports must use the same ``tz``, or the minutes differ.
+* The repeat number can disagree when one export starts in the middle of a
+  minute that holds equal messages. The earlier ones are missing, so the
+  later ones count from 0. This cannot be solved with one number. The module
+  sets ``repeat_edge=True`` on every message that has an equal twin inside
+  the FIRST minute of the export. A caller may match those by minute and
+  kind, and not by key. A cut at the END of an export is safe, because the
+  numbers count from the start.
+
+Limits (a typed ``ExportError`` on each)
+---------------------------------------
+25 MiB of text, 100,000 messages, a zip with a chat larger than the text
+limit (the declared size AND the bytes read are both checked, because a zip
+can lie), an encrypted chat, no chat, or two chats. The zip itself must be
+under ``MAX_ARCHIVE_BYTES`` and hold at most ``MAX_ZIP_ENTRIES`` entries.
+
+Run time is linear. Every regex is anchored and runs on a bounded prefix of a
+line. The sender label is searched in a bounded prefix only.
+
+Privacy: the module has no logger. Error text is fixed text. The ``repr`` of
+a message hides the sender, phone, body and file name.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+import unicodedata
+import zipfile
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+MAX_TEXT_BYTES = 25 * 1024 * 1024
+MAX_MESSAGES = 100_000
+MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
+MAX_ZIP_ENTRIES = 100_000
+
+_HEADER_SCAN = 80  # a header never needs more characters than this
+_SENDER_SCAN = 66  # the sender label is at most 64 characters
+_MAX_MEDIA_NAME = 255
+_CHUNK = 64 * 1024
+
+KIND_TEXT = "text"
+KIND_MEDIA = "media"
+KIND_SYSTEM = "system"
+KIND_DELETED = "deleted"
+
+ORDER_DMY = "dmy"
+ORDER_MDY = "mdy"
+ORDER_UNKNOWN = "unknown"
+
+
+class ExportError(Exception):
+    """A refused export. ``code`` is one of the ``E_*`` constants."""
+
+    E_TOO_LARGE = "too_large"
+    E_TOO_MANY_MESSAGES = "too_many_messages"
+    E_ZIP_BAD = "zip_bad"
+    E_ZIP_ENCRYPTED = "zip_encrypted"
+    E_ZIP_NO_CHAT = "zip_no_chat"
+    E_ZIP_MANY_CHATS = "zip_many_chats"
+    E_BAD_TIMEZONE = "bad_timezone"
+    E_BAD_DATE_ORDER = "bad_date_order"
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class ParsedMessage:
+    key: str
+    sent_at: datetime  # UTC, timezone-aware
+    kind: str  # text | media | system | deleted
+    edited: bool
+    repeat_edge: bool
+    sender: str | None = field(default=None, repr=False)
+    phone: str | None = field(default=None, repr=False)
+    body: str = field(default="", repr=False)
+    media_name: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class ParsedExport:
+    date_order: str  # dmy | mdy | unknown
+    platform: str  # android | ios | unknown
+    messages: tuple[ParsedMessage, ...]
+
+    @property
+    def needs_date_order(self) -> bool:
+        return self.date_order == ORDER_UNKNOWN
+
+
+# ---------------------------------------------------------------- text helpers
+
+_MARKS = "‎‏‪‫‬‭‮⁦⁧⁨⁩﻿"
+_STRIP_MARKS = {ord(c): None for c in _MARKS}
+_SPACES = {0x202F: " ", 0x00A0: " "}
+
+_SP = "[ \\u202f\\u00a0]"
+_DATE_TIME = (
+    r"(\d{1,2})([/.\-])(\d{1,2})\2(\d{4}|\d{2}),?" + _SP + r"{1,2}"
+    r"(\d{1,2})[:.](\d{2})(?::(\d{2}))?" + _SP + r"?(?:([AaPp])\.?[Mm]\.?)?"
+)
+_ANDROID = re.compile(_DATE_TIME + _SP + r"- ")
+_IOS = re.compile(r"\[" + _DATE_TIME + r"\] ?")
+
+_EDITED = "<This message was edited>"
+_DELETED = ("this message was deleted", "you deleted this message")
+_OMITTED = {
+    "<media omitted>",
+    "image omitted",
+    "video omitted",
+    "audio omitted",
+    "sticker omitted",
+    "document omitted",
+    "gif omitted",
+    "contact card omitted",
+    "video note omitted",
+    "voice message omitted",
+}
+_ATTACHED_SUFFIX = " (file attached)"
+_PHONE = re.compile(r"\+?[\d ()\-.]{6,24}")
+
+
+def _strip_marks(s: str) -> str:
+    return s.translate(_STRIP_MARKS)
+
+
+def _lstrip_marks(s: str) -> str:
+    return s.lstrip(_MARKS)
+
+
+def _norm_text(s: str) -> str:
+    s = _strip_marks(s).translate(_SPACES)
+    return unicodedata.normalize("NFC", s).strip()
+
+
+# ---------------------------------------------------------------- header scan
+
+
+@dataclass
+class _Header:
+    first: int
+    second: int
+    year: int
+    hour: int
+    minute: int
+    second_: int
+    ampm: str
+    style: str
+    line_start: int  # offset of the line in the text
+    rest_start: int  # offset of the first character after the header
+
+
+def _match_header(text: str, start: int, end: int) -> _Header | None:
+    """Return the header of the line ``text[start:end]``, or None.
+
+    Work is bounded: it reads a short prefix of the line, never the whole line.
+    """
+    head = text[start : min(end, start + _HEADER_SCAN + 16)]
+    s = head.lstrip(_MARKS)
+    lead = len(head) - len(s)
+    s = s[:_HEADER_SCAN]
+    if s.startswith("["):
+        m, style = _IOS.match(s), "ios"
+    else:
+        m, style = _ANDROID.match(s), "android"
+    if m is None:
+        return None
+    a, _sep, b, y, hh, mm, ss, ap = m.groups()
+    year = int(y)
+    if len(y) == 2:
+        year += 2000
+    return _Header(
+        int(a),
+        int(b),
+        year,
+        int(hh),
+        int(mm),
+        int(ss) if ss else 0,
+        ap.lower() if ap else "",
+        style,
+        start,
+        start + lead + m.end(),
+    )
+
+
+def _date_in(h: _Header, order: str) -> date | None:
+    day, month = (h.first, h.second) if order == ORDER_DMY else (h.second, h.first)
+    try:
+        return date(h.year, month, day)
+    except ValueError:
+        return None
+
+
+def _time_ok(h: _Header) -> int | None:
+    """Return the 24-hour hour, or None when the time is not valid."""
+    if h.minute > 59 or h.second_ > 59:
+        return None
+    if h.ampm:
+        if not 1 <= h.hour <= 12:
+            return None
+        return h.hour % 12 + (12 if h.ampm == "p" else 0)
+    return h.hour if h.hour <= 23 else None
+
+
+def _order_possible(headers: list[_Header], order: str) -> bool:
+    prev: date | None = None
+    for h in headers:
+        d = _date_in(h, order)
+        if d is None or _time_ok(h) is None:
+            return False
+        if prev is not None and d < prev:
+            return False
+        prev = d
+    return True
+
+
+def _infer_order(headers: list[_Header]) -> str:
+    if not headers:
+        return ORDER_UNKNOWN
+    dmy = _order_possible(headers, ORDER_DMY)
+    mdy = _order_possible(headers, ORDER_MDY)
+    if dmy and not mdy:
+        return ORDER_DMY
+    if mdy and not dmy:
+        return ORDER_MDY
+    return ORDER_UNKNOWN
+
+
+# ---------------------------------------------------------------- one message
+
+
+def _split_sender(rest: str) -> tuple[str | None, str]:
+    """Split ``Name: body``. A system line has no sender."""
+    i = rest.find(": ", 0, _SENDER_SCAN)
+    if i < 0 and rest.endswith(":") and len(rest) < _SENDER_SCAN:
+        i = len(rest) - 1
+    if i <= 0:
+        return None, rest
+    label = rest[:i]
+    if '"' in label:  # `You created group "Ops: Sales"` is a system line
+        return None, rest
+    label = _strip_marks(label).strip().lstrip("~").strip()
+    if not label:
+        return None, rest
+    return label, rest[i + 2 :]
+
+
+def _phone_of(label: str) -> str | None:
+    if not _PHONE.fullmatch(label):
+        return None
+    digits = "".join(c for c in label if c.isdigit())
+    if not 7 <= len(digits) <= 15:
+        return None
+    return ("+" if label.startswith("+") else "") + digits
+
+
+def _classify(body: str) -> tuple[str, str | None, str]:
+    """Return (kind, media_name, text for the key). ``body`` has no marks."""
+    first, _, caption = body.partition("\n")
+    first = first.strip()
+    low = first.lower()
+    if body.strip().lower() in _DELETED:
+        return KIND_DELETED, None, ""
+    if low in _OMITTED:
+        return KIND_MEDIA, None, _norm_text(caption)
+    if low.endswith(_ATTACHED_SUFFIX):
+        name = first[: -len(_ATTACHED_SUFFIX)].strip()
+        if 0 < len(name) <= _MAX_MEDIA_NAME:
+            return KIND_MEDIA, name, _norm_text(caption)
+    if low.startswith("<attached:") and first.endswith(">"):
+        name = first[len("<attached:") : -1].strip()
+        if 0 < len(name) <= _MAX_MEDIA_NAME:
+            return KIND_MEDIA, name, _norm_text(caption)
+    return KIND_TEXT, None, _norm_text(body)
+
+
+def _to_utc(h: _Header, hour: int, order: str, tz: tzinfo) -> datetime | None:
+    d = _date_in(h, order)
+    if d is None:
+        return None
+    try:
+        local = datetime(d.year, d.month, d.day, hour, h.minute, h.second_, tzinfo=tz)
+        return local.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _resolve_tz(tz: str | tzinfo) -> tzinfo:
+    if isinstance(tz, tzinfo):
+        return tz
+    try:
+        return ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError, OSError, TypeError):
+        raise ExportError(ExportError.E_BAD_TIMEZONE) from None
+
+
+# ---------------------------------------------------------------- public parse
+
+
+def _scan_headers(text: str) -> list[_Header]:
+    """Pass 1: every line that has a header shape.
+
+    Only header lines are kept, so a file of 25 million empty lines costs no
+    list of lines. A line whose time is impossible, or whose date is impossible
+    in BOTH orders, is body text. It must not poison the date-order check.
+    """
+    headers: list[_Header] = []
+    pos, n_text = 0, len(text)
+    while pos <= n_text:
+        nl = text.find("\n", pos)
+        end = n_text if nl < 0 else nl
+        h = _match_header(text, pos, end) if end - pos >= 12 else None
+        if (
+            h is not None
+            and _time_ok(h) is not None
+            and (_date_in(h, ORDER_DMY) is not None or _date_in(h, ORDER_MDY) is not None)
+        ):
+            headers.append(h)
+            if len(headers) > MAX_MESSAGES:
+                raise ExportError(ExportError.E_TOO_MANY_MESSAGES)
+        if nl < 0:
+            break
+        pos = nl + 1
+    return headers
+
+
+def parse_chat_text(
+    text: str,
+    *,
+    tz: str | tzinfo,
+    date_order: str | None = None,
+) -> ParsedExport:
+    """Parse decoded chat text. ``date_order`` is ``None``, ``"dmy"`` or ``"mdy"``."""
+    zone = _resolve_tz(tz)
+    if date_order not in (None, ORDER_DMY, ORDER_MDY):
+        raise ExportError(ExportError.E_BAD_DATE_ORDER)
+    if len(text) > MAX_TEXT_BYTES or len(text.encode("utf-8", "replace")) > MAX_TEXT_BYTES:
+        raise ExportError(ExportError.E_TOO_LARGE)
+
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+
+    headers = _scan_headers(text)
+
+    order = date_order or _infer_order(headers)
+    platform = headers[0].style if headers else "unknown"
+    if order == ORDER_UNKNOWN:
+        return ParsedExport(ORDER_UNKNOWN, platform, ())
+
+    # Pass 2: a header that is a real date in the order starts a message. The
+    # message runs to the line before the next one that starts a message.
+    starts: list[tuple[_Header, int, datetime]] = []
+    for h in headers:
+        hour = _time_ok(h)
+        utc = _to_utc(h, hour, order, zone) if hour is not None else None
+        if utc is not None:
+            starts.append((h, hour or 0, utc))
+    raw: list[tuple[datetime, str]] = []
+    for i, (h, _hour, utc) in enumerate(starts):
+        stop = starts[i + 1][0].line_start - 1 if i + 1 < len(starts) else len(text)
+        raw.append((utc, text[h.rest_start : max(stop, h.rest_start)]))
+
+    # Pass 3: build messages and keys.
+    built: list[tuple[ParsedMessage, str, str]] = []  # message, minute, base digest
+    seen: dict[str, int] = {}
+    totals: dict[str, int] = {}
+    for utc, rest in raw:
+        sender, body = _split_sender(_lstrip_marks(rest))
+        body = _strip_marks(body)
+        edited = False
+        stripped = body.rstrip()
+        if stripped.endswith(_EDITED):
+            edited = True
+            body = stripped[: -len(_EDITED)]
+        body = body.strip("\n ")
+        kind, media_name, key_text = _classify(body)
+        if kind == KIND_TEXT and sender is None:
+            kind = KIND_SYSTEM
+        minute = utc.strftime("%Y%m%d%H%M")
+        base = hashlib.sha256(f"wa1|{minute}|{kind}|{key_text}".encode()).hexdigest()
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        totals[base] = n + 1
+        key = "wa1:" + hashlib.sha256(f"{base}|{n}".encode()).hexdigest()[:32]
+        msg = ParsedMessage(
+            key=key,
+            sent_at=utc,
+            kind=kind,
+            edited=edited,
+            repeat_edge=False,
+            sender=sender,
+            phone=_phone_of(sender) if sender else None,
+            body=body,
+            media_name=media_name,
+        )
+        built.append((msg, minute, base))
+
+    first_minute = built[0][1] if built else ""
+    out: list[ParsedMessage] = []
+    for msg, minute, base in built:
+        if minute == first_minute and totals[base] > 1:
+            msg = ParsedMessage(
+                key=msg.key,
+                sent_at=msg.sent_at,
+                kind=msg.kind,
+                edited=msg.edited,
+                repeat_edge=True,
+                sender=msg.sender,
+                phone=msg.phone,
+                body=msg.body,
+                media_name=msg.media_name,
+            )
+        out.append(msg)
+    return ParsedExport(order, platform, tuple(out))
+
+
+def _read_capped(fp: io.BufferedIOBase | zipfile.ZipExtFile) -> bytes:
+    """Read at most ``MAX_TEXT_BYTES``, counting the bytes as they come."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = fp.read(_CHUNK)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_TEXT_BYTES:
+            raise ExportError(ExportError.E_TOO_LARGE)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _chat_bytes_from_zip(data: bytes) -> bytes:
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
+        raise ExportError(ExportError.E_ZIP_BAD) from None
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise ExportError(ExportError.E_TOO_LARGE)
+        chats = []
+        for info in infos:
+            name = info.filename.replace("\\", "/")
+            base = name.rsplit("/", 1)[-1]
+            if info.is_dir() or name.startswith("__MACOSX/") or base.startswith("._"):
+                continue
+            if base.lower().endswith(".txt"):
+                chats.append(info)
+        if not chats:
+            raise ExportError(ExportError.E_ZIP_NO_CHAT)
+        if len(chats) > 1:
+            raise ExportError(ExportError.E_ZIP_MANY_CHATS)
+        info = chats[0]
+        if info.flag_bits & 0x1:
+            raise ExportError(ExportError.E_ZIP_ENCRYPTED)
+        if info.file_size > MAX_TEXT_BYTES:
+            raise ExportError(ExportError.E_TOO_LARGE)
+        try:
+            with zf.open(info) as fp:  # memory only: nothing is extracted
+                return _read_capped(fp)
+        except ExportError:
+            raise
+        except (
+            zipfile.BadZipFile,
+            RuntimeError,
+            OSError,
+            ValueError,
+            NotImplementedError,
+            EOFError,
+        ):
+            raise ExportError(ExportError.E_ZIP_BAD) from None
+
+
+def parse_export(
+    data: bytes,
+    *,
+    tz: str | tzinfo,
+    date_order: str | None = None,
+) -> ParsedExport:
+    """Parse the bytes of an Android ``.txt``, an iOS ``_chat.txt`` or a ``.zip``."""
+    if len(data) > MAX_ARCHIVE_BYTES:
+        raise ExportError(ExportError.E_TOO_LARGE)
+    if data[:2] == b"PK":
+        raw = _chat_bytes_from_zip(data)
+    else:
+        if len(data) > MAX_TEXT_BYTES:
+            raise ExportError(ExportError.E_TOO_LARGE)
+        raw = data
+    return parse_chat_text(raw.decode("utf-8", errors="replace"), tz=tz, date_order=date_order)
