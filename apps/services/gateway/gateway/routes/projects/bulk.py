@@ -574,6 +574,7 @@ async def bulk_edit(
     #: WS-57 TR-5 — each task's row before the patch, for its old text.
     before_rows: dict[str, Any] = {}
     changed_ids: list[str] = []
+    edited: list[tuple[str, list[str]]] = []
     #: D-PM-38 — what the subtree cascades did, across the whole selection.
     cascaded = Cascade()
     completed_by_cascade = 0
@@ -674,6 +675,7 @@ async def bulk_edit(
                 cascaded.events.extend(closed.events)
 
             if outcome["changed"]:
+                edited.append((task_id, list(outcome["changed"])))
                 applied.append(outcome)
                 changed_ids.append(task_id)
             else:
@@ -694,6 +696,12 @@ async def bulk_edit(
 
     # Emitted after the commit, and per task: `emit` is best-effort by
     # construction, so an automation that fails cannot roll back a re-triage.
+    # WS-MCP EOS-4. A bulk edit of a title or a description tells the open run
+    # of that task, AFTER the commit. Imported here because `agent_notices`
+    # imports `agent_runs`.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(user, edited)
     for task_id in changed_ids:
         await emit("pm.task.updated", {"task_id": task_id})
     await emit_all(cascaded.events)

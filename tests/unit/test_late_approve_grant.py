@@ -289,7 +289,7 @@ def _run(r, tid: str, fn: Any = update_deal_status, *, member: str = _ALICE,
     from acb_common import bind_run_context
     from acb_common.db import bind_tenant
 
-    r.store[f"cc:runactor:{tid}"] = member
+    r.store[f"cc:{org}:runactor:{tid}"] = member
     out: dict[str, Any] = {}
     seen = len(_cards(r, tid))
 

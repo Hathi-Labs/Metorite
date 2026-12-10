@@ -4,18 +4,20 @@ Spec: ``project-docs/specs/external_agent_access.md`` §19.16, §19.3, §19.11,
 and AD-2, AD-3, AD-9 and AD-18 of §19.12. Decision D208. Metorite task 2520.
 
 ``acb_common.app_manifests.projects.PROJECTS_DOOR`` is the door table of
-Projects. Database-free. This file walks the REAL
-``gateway.routes.projects.router`` and reads the real chat manifest
-(``skill_projects.manifest.MANIFEST``) and ``agent_oauth.MCP_ROUTES``.
+Projects, and since MCP-G24c (task 2861) the ONE Projects route table: the
+chat manifest ``skill_projects.manifest.MANIFEST`` is the same tuple.
+Database-free. This file walks the REAL ``gateway.routes.projects.router``
+and reads ``agent_oauth.MCP_ROUTES``.
 
 What it holds:
 
 1. **The router, both ways.** A served route with no row fails, and so does a
    row that names a route the router does not serve.
-2. **The chat manifest, row for row.** The table repeats the 215 pairs, so
-   it is an exception to AD-1 and D136.1 for Projects (D208.2). This file
-   holds the pairs, the class and the chat tool equal, so the two cannot
-   drift.
+2. **One table (AD-1, D136.1).** The chat manifest IS ``PROJECTS_DOOR.routes``,
+   and its ``Route`` is ``base.Route``. No module of ``skill_projects``
+   builds a ``Route`` of its own. The exception of D208.2 ended with
+   MCP-G24c. This fence fails on a copy of the tuple and on a ``Route(`` call
+   in ``skill_projects``. It does not find a list of another shape.
 3. **AD-2.** Each A, B or C row names a door ``op`` or an ``off_door``
    reason. A class X row has a reason and neither.
 4. **AD-3.** A row whose route is in ``MCP_ROUTES`` names no op, and it says
@@ -42,8 +44,8 @@ Mutations this file catches (R7):
 
 * a new Projects route with no row -> ``test_every_served_route_has_a_row``;
 * a row for a route that is gone -> ``test_no_row_names_a_route_the_router_does_not_serve``;
-* a class or a tool that differs from the chat manifest ->
-  ``test_each_row_matches_the_chat_manifest``;
+* a copy of the table, or a ``Route(`` call in ``skill_projects`` ->
+  ``test_the_chat_manifest_is_the_door_table``;
 * an op on a pair of ``MCP_ROUTES`` -> ``test_ad3_a_typed_pair_names_no_op``;
 * an op on ``POST /projects/nodes/{project_id}/grants`` ->
   ``test_no_op_on_a_route_of_19_11``;
@@ -58,6 +60,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -134,9 +137,9 @@ def test_every_served_route_has_a_row():
     missing = sorted(_router_routes() - set(_table()))
     assert not missing, (
         "These Projects routes have no row in "
-        "packages/acb_common/acb_common/app_manifests/projects.py. Add one row "
-        "each, with the class and the tool of the chat manifest, and a door op "
-        "or an off_door reason (§19.16):\n  "
+        "packages/acb_common/acb_common/app_manifests/projects.py, the one "
+        "Projects manifest. Add one row each: the class, the chat tool (or "
+        "class X with a reason), and a door op or an off_door reason (§19.16):\n  "
         + "\n  ".join(f"{method} {path}" for method, path in missing)
     )
 
@@ -156,19 +159,43 @@ def test_the_table_is_not_vacuous_and_has_one_row_for_each_pair():
     assert DOOR.router == "gateway.routes.projects" and DOOR.id == "projects"
 
 
-# ── 2. The chat manifest, row for row ───────────────────────────────────────
+# ── 2. One table (AD-1, D136.1, MCP-G24c) ───────────────────────────────────
+
+#: The source of the chat skill. No module of it builds a route row.
+_SKILL_DIR = Path(chat.__file__).resolve().parent
+
+#: A call that builds a route row: ``Route(``, ``manifest.Route(`` or
+#: ``base.Route(``.
+_ROUTE_CALL = re.compile(r"(?<![A-Za-z0-9_])Route\(")
 
 
-def test_each_row_matches_the_chat_manifest():
-    """D136.1: one manifest. The door table repeats the pairs, the class and
-    the tool of the chat manifest, and the fence holds each one."""
-    rows = {(r.method, r.path): r for r in chat.MANIFEST}
-    assert set(rows) == set(_table())
-    differ = sorted(
-        (pair, (c.cls, c.tool), (d.cls, d.tool))
-        for pair, d in _table().items() if (c := rows[pair]).cls != d.cls or c.tool != d.tool
-    )
-    assert not differ, differ
+def test_the_chat_manifest_is_the_door_table():
+    """MCP-G24c: one Projects route list. The chat manifest is the SAME tuple
+    object as the door table, and its row type is the shared one. A copy of
+    the tuple, a ``Route(`` call or a second ``Route`` type fails here."""
+    assert chat.MANIFEST is DOOR.routes, (
+        "skill_projects.manifest.MANIFEST must be PROJECTS_DOOR.routes itself. "
+        "Add a Projects route row in packages/acb_common/acb_common/"
+        "app_manifests/projects.py, never in skill_projects (MCP-G24c, D208.2).")
+    assert chat.Route is base.Route
+    assert chat.CLASSES == base.CLASSES
+    builders = sorted(
+        f"{path.relative_to(_SKILL_DIR)}:{n}"
+        for path in _SKILL_DIR.rglob("*.py")
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if _ROUTE_CALL.search(line.split("#", 1)[0]))
+    assert not builders, (
+        "These lines of skill_projects build a route row. The one Projects "
+        f"route list is PROJECTS_DOOR (MCP-G24c): {builders}")
+
+
+def test_no_other_app_of_the_registry_holds_a_projects_route():
+    """The registry has one Projects table. ``PROJECTS`` is the typed-tool app,
+    and it keeps no rows."""
+    apps = {id(app): app for app in (*am.APPS, *am.TOOL_APPS, *am.SANDBOX_APPS, DOOR)}
+    holders = sorted(app.id for app in apps.values() if app is not DOOR
+                     and any(r.path.startswith("/projects") for r in app.routes))
+    assert not holders, holders
 
 
 # ── 3. AD-2 ─────────────────────────────────────────────────────────────────

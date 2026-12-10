@@ -1,0 +1,9 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "company_id": "1b2c3d4e-0001-4a5b-8c6d-000000000001",
+  "value": [
+    {"id": "e0000000-0000-4000-8000-000000000001", "number": "1000", "displayName": "SYNTHETIC Desk", "inventory": 12, "unitPrice": 649.5, "unitCost": 410.12345, "baseUnitOfMeasureCode": "PCS"},
+    {"id": "e0000000-0000-4000-8000-000000000002", "number": "1001", "displayName": "SYNTHETIC Chair", "inventory": 0, "unitPrice": 120, "unitCost": 80.4, "baseUnitOfMeasureCode": "PCS"},
+    {"id": "e0000000-0000-4000-8000-000000000003", "number": "2000", "displayName": "SYNTHETIC Paint 1 L", "inventory": 37.5, "unitPrice": 9.99, "unitCost": 4.1, "baseUnitOfMeasureCode": "L"}
+  ]
+}

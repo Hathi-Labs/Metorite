@@ -579,6 +579,14 @@ def test_the_tally_bridge_setting_wins_and_the_build_default_is_last(tally_brand
     assert tally_brand.product_name() == "Aroh"
 
 
+@pytest.mark.parametrize("raw,name", [("aroh", "Aroh Connector"), ("metorite", "Metorite Connector"),
+                                      ("", "Metorite Connector")])
+def test_the_connector_name_follows_the_brand(tally_brand, raw, name):
+    """CONN-D1 (task 5628): the one home of the shown name of the program."""
+    tally_brand.use_setting(raw)
+    assert tally_brand.connector_name() == name
+
+
 def test_an_aroh_build_packs_its_default():
     installer = ROOT / "apps/connectors/tally_bridge/installer"
     build = (installer / "build.ps1").read_text(encoding="utf-8")

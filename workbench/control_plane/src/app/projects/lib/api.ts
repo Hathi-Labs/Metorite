@@ -3842,6 +3842,20 @@ export const attentionApi = {
  * and later the My Day card and the Approvals tab. The words are in
  * `agentQuestions.ts`.
  */
+/**
+ * The routes of "Who answers for me" (SW-121). `lib/answerStandIns.ts` reads
+ * the replies. The calls sit here, so the UI action fence holds them.
+ */
+export const answerStandInsApi = {
+  list: () => call<unknown>("answer-stand-ins"),
+  candidates: () =>
+    call<{ rows?: { email?: unknown; display_name?: unknown }[] }>("answer-stand-ins/candidates"),
+  add: (body: Record<string, unknown>) =>
+    call<unknown>("answer-stand-ins", { method: "POST", body: JSON.stringify(body) }),
+  remove: (id: string) =>
+    call<unknown>(`answer-stand-ins/${encodeURIComponent(id)}`, { method: "DELETE" }),
+};
+
 export const questionsApi = {
   /**
    * One page. `null` means the route is OFF: `AGENT_QUESTIONS_ORGS` does not
@@ -3872,7 +3886,15 @@ export interface NotificationRow {
   id: string;
   /** `agent_question`: an outside agent asks on a task (WS-55 EA-12c).
    *  `decision`: one person decides (WS-ALN ALN-2a). */
-  kind: "assigned" | "mention" | "comment" | "nudge" | "agent_question" | "decision";
+  kind:
+    | "assigned"
+    | "mention"
+    | "comment"
+    | "nudge"
+    | "agent_question"
+    | "decision"
+    // SW-18c: an agent's done waits for this member to review it.
+    | "agent_review";
   task_id: string;
   actor: string;
   excerpt?: string | null;

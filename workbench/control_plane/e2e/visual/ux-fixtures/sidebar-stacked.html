@@ -1,0 +1,9 @@
+<!--
+  Owner complaint, 2026-12-08 (a summary): the sidebar of pages of an app
+  draws above the page and not beside it, at a desktop width. The container
+  is flex-col with no row rule at any width. The lint fails on U14.
+-->
+<div class="flex flex-col">
+  <nav class="w-56 border-r"><ul><li>Surveys</li><li>Results</li></ul></nav>
+  <main class="flex-1"><h2>Surveys</h2><p>Your surveys appear here.</p></main>
+</div>

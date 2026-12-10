@@ -589,6 +589,17 @@ def test_each_manifest_row_names_its_tool() -> None:
     assert not [r for r in CRM.routes if r.path.startswith("/crm/forms") and r.planned]
 
 
+def test_the_test_row_names_its_read_tool() -> None:
+    """CRM-M10-UX-4 (task 5014). The test submit keeps nothing, so its row is
+    class A and names ``crm_test_form``. The ledger stays paid."""
+    from acb_common.app_manifests.crm import CRM
+
+    rows = {(r.method, r.path): r for r in CRM.routes}
+    row = rows[("POST", "/crm/forms/{form_id}/test")]
+    assert (row.tool, row.cls, row.planned) == ("crm_test_form", "A", "")
+    assert "crm_test_form" not in TOOLS
+
+
 def test_the_ledger_is_paid() -> None:
     """Done-when 9."""
     from acb_skills import chat_parity as cp

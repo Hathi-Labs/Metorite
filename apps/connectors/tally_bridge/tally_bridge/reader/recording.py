@@ -72,6 +72,12 @@ RECORDINGS: tuple[Recording, ...] = (
         "The open companies, for status and the allow-list",
         lambda c, led, d: envelope.collection("BridgeCompanies", company=None),
     ),
+    Recording(
+        "R14_voucher_types.xml",
+        "list_vouchers with a type (CONN-7e): every voucher type with its parent. "
+        "Check that a child type of Sales names Sales as its parent",
+        lambda c, led, d: envelope.collection("BridgeVoucherTypes", company=c),
+    ),
     # R03b (every ledger with its balance on a date) hung a real TallyPrime for
     # 300 s in run 5, and port 9000 stayed silent until a restart. It is gone,
     # and a fence keeps it out (tests/unit/test_tally_bridge_run5.py).

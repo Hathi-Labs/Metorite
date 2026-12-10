@@ -177,10 +177,15 @@ def test_the_store_enqueues_inside_the_savepoint_after_the_consent_rows() -> Non
 
     from gateway.routes.crm import public_form
 
-    src = inspect.getsource(public_form._store)
+    # UX-4 (task 5014): the write of a post is ONE helper, ``write_post``,
+    # which the door calls inside its savepoint, before the commit.
+    src = inspect.getsource(public_form.write_post)
     at = src.index("form_mail.enqueue(")
-    assert src.index("await _consent_rows(") < at < src.index("await outer.commit()")
+    assert src.index("await _consent_rows(") < at
     assert "made.outcome" in src[at:at + 200]
+    store = inspect.getsource(public_form._store)
+    assert (store.index("outer = await db.begin_nested()") < store.index("await write_post(")
+            < store.index("await outer.commit()"))
 
 
 async def test_a_fault_in_the_enqueue_never_raises(monkeypatch) -> None:

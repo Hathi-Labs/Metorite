@@ -60,8 +60,10 @@ def test_every_projects_route_is_mapped_or_excluded() -> None:
     missing = sorted(_router_routes() - _manifest_routes())
     assert not missing, (
         "These Projects routes are neither mapped to a chat tool nor excluded. "
-        "Add one row each to apps/skills/skill-projects/skill_projects/"
-        "manifest.py — a tool and a class, or class X with a reason:\n  "
+        "Add one row each to packages/acb_common/acb_common/app_manifests/"
+        "projects.py, the one Projects manifest (MCP-G24c) — a tool and a "
+        "class, or class X with a reason, and a door op or an off_door "
+        "reason:\n  "
         + "\n  ".join(f"{method} {path}" for method, path in missing)
     )
 

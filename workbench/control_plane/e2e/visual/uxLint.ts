@@ -29,7 +29,7 @@ import { formatFindings, lintBlocks, lintSnapshot, type UxFinding, type UxNode, 
 /** Read the page into a snapshot. Runs inside the browser. */
 export async function snapshotPage(page: Page): Promise<UxSnapshot> {
   return page.evaluate(() => {
-    type N = { tag: string; attrs: Record<string, string>; children: (N | string)[]; box?: { x: number; y: number; width: number; height: number }; truncated?: boolean };
+    type N = { tag: string; attrs: Record<string, string>; children: (N | string)[]; box?: { x: number; y: number; width: number; height: number }; truncated?: boolean; padLeft?: number };
     const visible = (el: Element): boolean => {
       const cs = getComputedStyle(el);
       if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return false;
@@ -56,6 +56,7 @@ export async function snapshotPage(page: Page): Promise<UxSnapshot> {
         box: { x: r.x + window.scrollX, y: r.y + window.scrollY, width: r.width, height: r.height },
       };
       if (truncated) node.truncated = true;
+      if (/^(input|textarea|select)$/.test(node.tag)) node.padLeft = parseFloat(cs.paddingLeft) || 0;
       for (const c of Array.from(el.childNodes)) {
         if (c.nodeType === Node.TEXT_NODE) {
           const t = c.textContent ?? "";

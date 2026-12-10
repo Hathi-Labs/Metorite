@@ -304,7 +304,7 @@ describe("a name that exists already", () => {
   });
   it("says what a replace does", () => {
     expect(replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-office")).toBe(
-      "This replaces the connector on OFFICE-PC. The program there stops until you pair it again. " +
+      "This replaces the connector on OFFICE-PC. The program there stops until you connect it again. " +
         "This form sets who may use it again.",
     );
     expect(replaceWarning({ kind: "link", machine: "" }, "tally-office")).toContain("on tally-office");

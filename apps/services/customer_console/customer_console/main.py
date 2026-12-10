@@ -120,6 +120,7 @@ from customer_console.auth import (
     PayingCaller,
     ProvisionCaller,
     ResolveCaller,
+    RouterReader,
     SandboxMeterCaller,
     SandboxRecordCaller,
     SandboxRecordDoor,
@@ -10548,6 +10549,36 @@ def _refuse_a_schema_past_the_budget(
         raise HTTPException(status_code=400, detail=rule)
 
 
+#: The Console path of the tier window read (task 5883).
+TIER_WINDOWS_DOOR = "/v1/tiers/windows"
+
+
+@app.post(TIER_WINDOWS_DOOR)
+def tier_windows_for_box(_: RouterReader) -> dict[str, Any]:
+    """The live chat chain of each tier, and the window that fits all of it.
+
+    Task 5883. A box budgets a prompt against the window of a tier. Before
+    this door it read a stale tier map of its own (``acb_llm.client``), and
+    production budgeted the Claude chain at 131,072 tokens while every step
+    holds 1,000,000. Now the box asks the Router, which owns the chain.
+
+    **The credential.** The one that the box presents to the Router: an org
+    key, or a deployment key that holds ``serve``. No member, because the
+    answer names no organization (:func:`auth.router_reader`).
+
+    **The body.** ``{"task": "chat", "tiers": {<tier>: {"models",
+    "context_window", "max_output", "partial", "unprofiled"}}}``, from
+    :func:`router.tier_windows`. Model ids and numbers only, with no price and
+    no credential.
+
+    It reads only. It writes no usage row and no refusal row, and it is not
+    audited: a box that reads on a timer is not an event.
+    """
+    with get_engine().begin() as conn:
+        tiers = router_mod.tier_windows(conn, router_mod.CHAT_TASK)
+    return {"task": router_mod.CHAT_TASK, "tiers": tiers}
+
+
 @app.post("/v1/chat/completions")
 def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
     """Proxy one completion, gate it, and charge it.
@@ -10696,9 +10727,11 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
         )
         # Task 2875: an Anthropic step caches only what its request marks, and
         # only this step knows its model. The marks go on the stable system
-        # block and the last tool. On by default (task 4961). The off switch is
-        # CUSTOMER_CONSOLE_PROMPT_CACHE=0, and then the same dict comes back.
-        # Per step, because a chain may mix vendors.
+        # block, the last tool, and the last message of a request with tools
+        # (task 4962), so a step of a tool loop reads the steps before it. On
+        # by default (task 4961).
+        # The off switch is CUSTOMER_CONSOLE_PROMPT_CACHE=0, and then the same
+        # dict comes back. Per step, because a chain may mix vendors.
         passthrough = prompt_cache_for_step(passthrough, step.model)
         # Task 1128: a thinking parameter reaches only a step whose model
         # takes it. litellm here runs with no `drop_params`, so a step that

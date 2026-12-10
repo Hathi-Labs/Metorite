@@ -71,7 +71,11 @@ def main(argv: list[str]) -> int:
         if not paths:
             print(f"no {tier} fences listed")
             return 0
-        return subprocess.call([sys.executable, "-m", "pytest", *paths, "-q", "-p", "no:cacheprovider"])
+        # A file that does not collect is an ERROR line, and the other fences
+        # still run and print their FAILED lines (task 5640). The exit code
+        # stays non-zero on any failure or error.
+        return subprocess.call([sys.executable, "-m", "pytest", *paths, "-q", "-p", "no:cacheprovider",
+                                "--continue-on-collection-errors"])
     elif cmd == "pytest-ignore":
         print(" ".join(f"--ignore={p}" for p in data["python"]["process"]))
     elif cmd == "vitest":

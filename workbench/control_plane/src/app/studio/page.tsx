@@ -22,6 +22,10 @@
  * write code" (J7-UI). The link shows for every member, and the page says in
  * plain words when the member has no right.
  *
+ * STORE-1 (task 5573): with `NEXT_PUBLIC_STUDIO_STORE` on, the ready apps
+ * leave this page for the one app store (All apps), and a "Browse the app
+ * store" row takes their place. Off, the page is as it was.
+ *
  * Data:  apps       GET /api/apps       (AppsGallery)
  *        workflows  GET /api/workflows  (WorkflowsGallery)
  *        skills     GET /api/studio/skills (SkillsGallery)
@@ -44,8 +48,11 @@ import ModuleStudio from "@/app/workflows/components/ModuleStudio";
 import { useLiveRefresh } from "@/lib/liveRefresh";
 import { useModuleRunsOn } from "@/lib/shell/shellPrefs";
 import { studioLibraryView, type StudioKind } from "@/lib/studio/library";
+import { appStoreOn } from "@/lib/shell/appStoreFlag";
+import { shellNavOn } from "@/lib/shell/shellNav";
 import AppsGallery from "./components/AppsGallery";
 import ReadyApps from "./components/ReadyApps";
+import StoreLink from "./components/StoreLink";
 import SkillsGallery from "./components/SkillsGallery";
 import ToolGapsPanel from "./components/ToolGaps";
 import WorkflowsGallery from "./components/WorkflowsGallery";
@@ -64,6 +71,11 @@ function StudioLibrary() {
   const [librarySeq, setLibrarySeq] = useState(0);
   useLiveRefresh(() => setLibrarySeq((n) => n + 1), "studio");
 
+  // STORE-1: read once, so the page never flips between the two shapes.
+  const [store] = useState(() => appStoreOn());
+  // The store lives in the shell nav's launcher. With that nav off, nothing would open, so the
+  // ready apps stay on this page (STORE-1 review, P3).
+  const [storeLink] = useState(() => store && shellNavOn());
   const view = studioLibraryView(access, params.get("kind"), params.get("tab"), moduleRuns);
 
   function go(next: { kind?: StudioKind; tab?: string }) {
@@ -129,8 +141,8 @@ function StudioLibrary() {
             onChange={(id) => go({ kind: id as StudioKind })}
           />
           <div className="flex-1 overflow-y-auto p-3 sm:p-4 flex flex-col gap-3 sm:gap-4">
-            {view.showApps && <ReadyApps key={`ready-${librarySeq}`} />}
-            {view.showApps && <div key={`apps-${librarySeq}`} className={PANEL}><AppsGallery /></div>}
+            {view.showApps && (storeLink ? <StoreLink /> : <ReadyApps key={`ready-${librarySeq}`} />)}
+            {view.showApps && <div key={`apps-${librarySeq}`} className={PANEL}><AppsGallery wrapNames={store} /></div>}
             {view.showWorkflows && <div key={`workflows-${librarySeq}`} className={PANEL}><WorkflowsGallery /></div>}
             {view.showSkills && <div key={`skills-${librarySeq}`} className={PANEL}><SkillsGallery /></div>}
             {view.activeKind === "all" && <ToolGapsPanel key={`gaps-${librarySeq}`} className={PANEL} />}

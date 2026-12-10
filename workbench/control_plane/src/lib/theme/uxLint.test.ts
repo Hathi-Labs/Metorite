@@ -19,6 +19,7 @@ import {
   UX_RULES,
   decideAppFirst,
   decideCut,
+  findDeveloperWords,
   findRawId,
   lintBlocks,
   lintHtml,
@@ -104,12 +105,12 @@ describe("U1", () => {
 
 describe("U2", () => {
   it("flags each raw term", () => {
-    for (const bad of ["ticket ops: get", "Kind browser", "Action sets: 10", "View sources", "Edit the slug", "kind: browser", "The manifest says", "«ticket»"])
+    for (const bad of ["ticket ops: get", "Kind browser", "Action sets: 10", "View sources", "Edit the slug", "kind: browser", "The manifest says", "«ticket»", "Pair a local connector", "The registry name", "Pair it again"])
       expect(only("U2", `<p>${bad}</p>`), bad).toHaveLength(1);
   });
 
   it("passes ordinary prose", () => {
-    for (const ok of ["What kind of report do you want?", "Kind regards, the team", "A kind word", "Shops: open", "A manifesto", "The view shows your sources", "Be Kind to each other"])
+    for (const ok of ["What kind of report do you want?", "Kind regards, the team", "A kind word", "Shops: open", "A manifesto", "The view shows your sources", "Be Kind to each other", "A pair of shoes", "Connect Tally from OFFICE-PC", "The airport is near", "Export the report", "Add an MCP server", "Port"])
       expect(only("U2", `<p>${ok}</p>`), ok).toEqual([]);
   });
 });
@@ -262,6 +263,79 @@ describe("U11", () => {
   it("passes a receipt that says what happened", () => {
     for (const ok of ["Used the calendar", "Changed the ticket form", "Used your template", "Used by 3 agents", "Used by marketing", "Used storage", "Ran out", "Called yesterday"])
       expect(only("U11", `<li>${ok}</li>`), ok).toEqual([]);
+  });
+});
+
+describe("U12", () => {
+  it("flags the red box of the owner's capture", () => {
+    expect(only("U12", fixture("developer-words.html"))).toHaveLength(1);
+  });
+
+  it("flags each phrase for a builder or a model", () => {
+    for (const bad of [
+      "The door refused the call",
+      "Read its reason and try a new call",
+      "Set based_on to the source",
+      "Enter the package id",
+      "Refresh the page and type continue",
+    ])
+      expect(findDeveloperWords(bad), bad).not.toBeNull();
+  });
+
+  it("passes ordinary member copy", () => {
+    for (const ok of ["Door 4", "Call Asha", "Close the door", "Call us on Monday", "Read the reason in the note", "Refresh the page", "Type continue to the next step", "The package arrived"])
+      expect(findDeveloperWords(ok), ok).toBeNull();
+  });
+});
+
+describe("U13", () => {
+  it("flags a field with an icon over it and no room for the icon", () => {
+    expect(only("U13", fixture("icon-over-field-text.html"))).toHaveLength(1);
+    expect(only("U13", '<div class="relative"><span data-icon="search" class="absolute left-3"></span><input class="px-3" /></div>')).toHaveLength(1);
+  });
+
+  it("passes a field with pl-7 or more, ps-8, or no icon", () => {
+    expect(only("U13", fixture("icon-over-field-text-fixed.html"))).toEqual([]);
+    expect(only("U13", '<div class="relative"><svg class="absolute left-2"></svg><input class="ps-8" /></div>')).toEqual([]);
+    expect(only("U13", '<div class="relative"><svg class="absolute right-2"></svg><input class="px-2.5" /></div>')).toEqual([]);
+    expect(only("U13", '<div class="relative"><input class="px-2.5" /></div>')).toEqual([]);
+  });
+
+  it("compares the icon with the padding of the field when the snapshot has boxes", () => {
+    const html = '<div class="relative"><svg class="absolute left-2"></svg><input class="pl-8" /></div>';
+    const make = (padLeft: number) => {
+      const root = parseHtml(html);
+      const wrap = root.children[0] as { children: { box?: unknown; padLeft?: number }[] };
+      wrap.children[0].box = { x: 8, y: 8, width: 16, height: 16 };
+      wrap.children[1].box = { x: 0, y: 0, width: 200, height: 32 };
+      wrap.children[1].padLeft = padLeft;
+      return { root };
+    };
+    const u13 = UX_RULES.filter((r) => r.id === "U13");
+    expect(lintSnapshot(make(10), u13)).toHaveLength(1);
+    expect(lintSnapshot(make(32), u13)).toEqual([]);
+  });
+});
+
+describe("U14", () => {
+  it("flags a sidebar and a main in a flex-col container with no row rule", () => {
+    expect(only("U14", fixture("sidebar-stacked.html"))).toHaveLength(1);
+  });
+
+  it("passes a container that is a row at some width, or a single column page", () => {
+    expect(only("U14", fixture("sidebar-stacked-fixed.html"))).toEqual([]);
+    expect(only("U14", '<div class="flex flex-row"><aside></aside><main></main></div>')).toEqual([]);
+    expect(only("U14", '<div class="flex flex-col"><main></main></div>')).toEqual([]);
+  });
+
+  it("uses the boxes of a browser snapshot", () => {
+    const root = parseHtml('<div class="flex"><nav></nav><main></main></div>');
+    const div = root.children[0] as { children: { box?: unknown }[] };
+    div.children[0].box = { x: 0, y: 0, width: 224, height: 100 };
+    div.children[1].box = { x: 0, y: 100, width: 224, height: 400 };
+    const u14 = UX_RULES.filter((r) => r.id === "U14");
+    expect(lintSnapshot({ root, viewport: { width: 1440, height: 900 } }, u14)).toHaveLength(1);
+    expect(lintSnapshot({ root, viewport: { width: 390, height: 800 } }, u14)).toEqual([]);
   });
 });
 

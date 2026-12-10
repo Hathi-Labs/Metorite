@@ -145,7 +145,8 @@ def test_a_holder_of_the_share_verb_reads_the_gap_view(store) -> None:
     assert body["counts"] == {"by_outcome": {"no_match": 2, "compose": 1},
                               "by_category": {"documents": 3}}
     assert body["gaps"] == [{"need": SECRET, "category": "documents", "outcome": "no_match",
-                             "created_at": "2026-11-26T00:00:00+00:00"}]
+                             "created_at": "2026-11-26T00:00:00+00:00",
+                             "built_count": 0, "core_candidate": False}]
     assert store["reads"] == 1
 
 

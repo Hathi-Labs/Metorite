@@ -17,12 +17,13 @@ password to anyone.
 data. Install the connector on that computer, and on no other one. Keep it on
 during office hours. Metorite can read the books only while it is on.
 
-**Get the installer.** Your Metorite admin gives you `TallyBridgeSetup.exe`.
+**Get the installer.** Your Metorite admin gives you a file such as
+`MetoriteConnectorSetup-0.1.0.exe`.
 If your admin has the download on, the pairing screen in Metorite has a
 **Download the program** button. Otherwise the admin gives you the file by a
 private path, such as a USB drive. This build has no signature yet.
 
-**Install.** Run `TallyBridgeSetup.exe` as an administrator. Windows
+**Install.** Run that file as an administrator. Windows
 SmartScreen warns about an unsigned program. Click **More info**, then **Run
 anyway**. When the install ends, keep **Show the Tally Bridge icon** and **Open
 the setup page** ticked, and click **Finish**. The setup page opens in your
@@ -77,7 +78,7 @@ company in TallyPrime. Tick the years that you want.
 
 `[CAPTURE 4: the companies card. Not taken: needs Windows with TallyPrime.]`
 
-### 4. The code
+### 4. Give this code to your administrator
 
 1. The card says "Give this code to your administrator". It shows a large
    code, such as `WDJB-MJHT`. The pairing starts only when this card opens.
