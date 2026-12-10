@@ -45,7 +45,7 @@ pytest.importorskip("orchestrator.executor")
 
 import httpx
 from acb_auth import UserContext, UserRole, build_access, get_current_user
-from acb_common import get_settings
+from acb_common import get_run_context, get_settings
 from acb_common.assistant_profile import member_typed
 from acb_common.db import tenant_session
 from acb_common.tenant_redis import TenantRedis
@@ -132,6 +132,7 @@ def stage(scene, monkeypatch):
     monkeypatch.setattr(egress, "write_must_show_card", read)
     monkeypatch.setattr(egress, "chat_is_held", read)
     monkeypatch.setattr(resume, "_Agent", _Mira)
+    monkeypatch.setattr(st, "_current_user_email", lambda: str((get_run_context() or {}).get("user") or ""))
     monkeypatch.setattr(st, "_UNWITHDRAWN", {})
     yield SimpleNamespace(w=w, r=r, tid=w.t_alice, org=w.org_a, held=held, monkeypatch=monkeypatch)
 
