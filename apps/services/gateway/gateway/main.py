@@ -1482,9 +1482,9 @@ async def _tenant_unbound(request: Request, exc: TenantUnbound) -> JSONResponse:
             content={
                 "detail": (
                     "This account is not a member of any organization, so"
-                    " there is no workspace to read. If you were invited just"
-                    " now, reload the page. If not, an administrator has to"
-                    " add you to one."
+                    " there is no workspace to read. If an administrator"
+                    " invited you, sign out and sign in again. If not, an"
+                    " administrator has to add you to one."
                 ),
                 "code": NO_MEMBERSHIP,
             },

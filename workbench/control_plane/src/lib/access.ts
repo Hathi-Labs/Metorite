@@ -330,6 +330,17 @@ export async function resolveAccess(signal?: AbortSignal): Promise<AccessResult>
 }
 
 /**
+ * The "Check again" of the no-company screen (task 6025). It throws when
+ * nobody could answer, so the screen never reads an outage as "still no
+ * access". `resolveAccess` and `refresh` both swallow that.
+ */
+export async function checkAccessAgain(refresh: () => Promise<void>): Promise<void> {
+  const result = await resolveAccess();
+  if (result.kind !== "ok") throw new Error(result.kind);
+  await refresh();
+}
+
+/**
  * Fetch the caller's access. Never throws — failures resolve to NO_ACCESS.
  *
  * ⚠️ **Prefer {@link resolveAccess}** anywhere the answer will be held across

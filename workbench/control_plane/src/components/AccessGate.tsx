@@ -16,7 +16,7 @@ import Icon from "@/components/Icon";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { useAccess } from "@/components/AccessProvider";
-import { canSeePath, isOrgless } from "@/lib/access";
+import { canSeePath, checkAccessAgain, isOrgless } from "@/lib/access";
 import OrgLinkGate from "@/components/OrgLinkGate";
 import { productName } from "@/lib/brand";
 import { NoMembership } from "@/components/onboarding/NoMembership";
@@ -61,7 +61,7 @@ function RouteGate({ children }: { children: React.ReactNode }) {
   // like. (An INVITED colleague never lands here — their first admitted
   // sign-in activates them on both planes, D50.3.)
   if (isOrgless(access)) {
-    return <NoMembership email={access.email ?? ""} onCheckAgain={refresh} />;
+    return <NoMembership email={access.email ?? ""} onCheckAgain={() => checkAccessAgain(refresh)} />;
   }
 
   if (canSeePath(access, pathname)) return <>{children}</>;

@@ -787,6 +787,8 @@ sidebar's foot (`MetoriteFoot.tsx`). This change deletes both.
      other address, member or company. It has three acts: "Sign in with
      another address", "Ask an admin", which copies a short message, and
      "Sign out". "Check again" and the self-serve signup (D51) stay below.
+     An invitation opens the app at the next sign-in, and never from a read. So
+     a check with no access says "sign out and sign in again".
      The gateway decides the state: `no_membership` of `GET /auth/me`.
      Fences: `noMembership.test.tsx`, and "no organization" in
      `e2e/shell-account.spec.ts`.

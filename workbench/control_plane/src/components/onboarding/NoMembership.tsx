@@ -25,7 +25,7 @@ import Icon from "@/components/Icon";
 import { OrglessAccounts } from "@/components/AccountSwitcher";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import Button from "@/components/ui/Button";
-import { addAccount, fetchAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
+import { addAccount, fetchAccounts, readAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
 import { productName } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
@@ -35,20 +35,27 @@ export const NO_MEMBERSHIP_TITLE = "This address is not a member of any company 
 export function adminMessage(email: string): string {
   return (
     `Hello. I signed in to ${productName()} with ${email}, but that address is not a member of our company there. ` +
-    "Please invite it: open Organisation, then Members & roles, then Invite. Thank you."
+    "Please invite it: open Organisation, then Members & roles, then Invite. " +
+    "Then tell me, and I will sign in again. Thank you."
   );
 }
 
-/** The other accounts that this browser holds, read at the press. */
-async function heldAccounts(email: string): Promise<{ enabled: boolean; others: Accounts["others"] }> {
-  const { enabled, others } = await fetchAccounts(false);
+/** The other accounts of a read: those that are not this person's address. */
+function othersOf(email: string, { enabled, others }: Accounts): Accounts["others"] {
   const mine = email.trim().toLowerCase();
-  return { enabled, others: enabled ? others.filter((o) => o.email.trim().toLowerCase() !== mine) : [] };
+  return enabled ? others.filter((o) => o.email.trim().toLowerCase() !== mine) : [];
 }
+
+/**
+ * ⚠️ An invitation does not open the app by itself. `invited` becomes
+ * `active` at the next sign-in (`routes/signin.py`), and never from a read.
+ * So a check that finds no access says what does work.
+ */
+export const STILL_NO_ACCESS = "Still no access. If an admin invited you, sign out and sign in again.";
 
 type Busy = "switch" | "signout" | "check" | null;
 
-function NoMembershipActs({ email, onCheckAgain }: { email: string; onCheckAgain: () => Promise<void> }) {
+export function NoMembershipActs({ email, onCheckAgain }: { email: string; onCheckAgain: () => Promise<void> }) {
   const [busy, setBusy] = useState<Busy>(null);
   const [copied, setCopied] = useState<"no" | "yes" | "failed">("no");
   const [showHeld, setShowHeld] = useState(false);
@@ -72,8 +79,10 @@ function NoMembershipActs({ email, onCheckAgain }: { email: string; onCheckAgain
     run(
       "switch",
       async () => {
-        const held = await heldAccounts(email);
-        if (held.others.length > 0) {
+        // ⚠️ The read that throws. A read that failed must not look like "no
+        // switcher", because that arm signs out of every account.
+        const held = await readAccounts();
+        if (othersOf(email, held).length > 0) {
           setShowHeld(true);
           return false;
         }
@@ -89,7 +98,9 @@ function NoMembershipActs({ email, onCheckAgain }: { email: string; onCheckAgain
     run(
       "signout",
       async () => {
-        const { others } = await heldAccounts(email);
+        // A read that failed signs out of every account: a sign-out that
+        // leaves too little is the safe fault (`signOutThis`).
+        const others = othersOf(email, await fetchAccounts(false));
         if (others.length === 0) await signOutAll();
         else await signOutThis(email, others[0]);
         return true;
@@ -106,8 +117,9 @@ function NoMembershipActs({ email, onCheckAgain }: { email: string; onCheckAgain
     }
   };
 
-  const checkAgain = () =>
-    run(
+  const checkAgain = () => {
+    setChecked(false);
+    return run(
       "check",
       async () => {
         await onCheckAgain();
@@ -116,6 +128,7 @@ function NoMembershipActs({ email, onCheckAgain }: { email: string; onCheckAgain
       },
       "Could not check. Check your connection, then try again.",
     );
+  };
 
   return (
     <div>
@@ -176,10 +189,15 @@ function NoMembershipActs({ email, onCheckAgain }: { email: string; onCheckAgain
         <Button variant="text" loading={busy === "check"} disabled={busy !== null} onClick={() => void checkAgain()}>
           I was invited. Check again
         </Button>
-        {checked && busy === null && (
-          <p role="status" className="text-center text-xs text-muted-foreground">
-            This address is still not a member.
-          </p>
+        {checked && busy !== "check" && (
+          <div className="flex flex-col items-center gap-2">
+            <p role="status" className="text-center text-xs text-muted-foreground">
+              {STILL_NO_ACCESS}
+            </p>
+            <Button variant="secondary" size="sm" icon="LogOut" loading={busy === "signout"} disabled={busy !== null} onClick={() => void signOut()}>
+              Sign out and sign in again
+            </Button>
+          </div>
         )}
         <Button variant="text" href="/signup">
           Create a new organization

@@ -23,6 +23,7 @@ import {
   followUpAfterOutage,
   followUpRetryState,
   owedAfterSteer,
+  settleFollowUpAnswer,
 } from "@/lib/chatSteer";
 
 /** The most runs of one send: the member's own, and three by itself. */
@@ -184,5 +185,19 @@ describe("the follow-up of a steer", () => {
     expect(followUpAfterOutage(thread)).toBe("exhausted");
     expect(getSessionState(thread).steerOwed).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // A run that goes on for a while is no outage. Mutation: count an outage in
+  // `tries`, and the first one here ends the follow-up.
+  it("does not count the waits for a run that still goes on", () => {
+    owedAfterSteer(thread, getSessionState(thread).stopEpoch ?? 0);
+    for (let i = 0; i < 5; i++) settleFollowUpAnswer(thread, "run_in_flight");
+    expect(followUpRetryState(thread)).toEqual({ tries: 5, waiting: true });
+    for (let i = 0; i < FOLLOW_UP_OUTAGE_TRIES; i++) expect(followUpAfterOutage(thread)).toBe("scheduled");
+    // The outages did not spend the tries of the run.
+    expect(followUpRetryState(thread)).toEqual({ tries: 5, waiting: true });
+    // An answer of the app starts the count of outages again.
+    settleFollowUpAnswer(thread, "run_in_flight");
+    expect(followUpAfterOutage(thread)).toBe("scheduled");
   });
 });
