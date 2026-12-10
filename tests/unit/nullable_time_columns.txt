@@ -177,6 +177,7 @@ share_decided_at
 share_requested_at
 shared_since
 snoozed_until
+source_deleted_at
 source_gone_at
 stage_entered_at
 started_at
