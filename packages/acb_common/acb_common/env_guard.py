@@ -540,6 +540,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # teammate's agent run. It widens who may write to a run, so only the
     # owner writes it.
     "APP_LEAD_RUNS_ORGS",
+    # WS-MCP FORGE-W6: MCP_FILE_UPLOAD_ORGS lets an outside agent attach a
+    # file to a task. A tenant must not open it for another org, so only the
+    # owner writes it.
+    "MCP_FILE_UPLOAD_ORGS",
     # WS-55 CIV-14b: MCP_IMAGE_UPLOAD_ORGS lets an outside agent upload an
     # image to a task and show it on a question. A tenant must not open it
     # for another org, so only the owner writes it.

@@ -266,7 +266,9 @@ CLASS_C_WRITES: dict[tuple[str, str], str] = {
         " attach_to_task and its card, so the chat manifest keeps class C. For an"
         " outside agent the upload is a class B write: one png, jpeg, gif or webp"
         " image of 3.75 MB at most, dark behind mcp_image_upload_orgs, and the"
-        " author removes it in the Files tab through the detach route."
+        " author removes it in the Files tab through the detach route. FORGE-W6"
+        " (metorite_forge.md §11.7): or one file of the closed list of"
+        " file_probe, of 10 MB at most, dark behind mcp_file_upload_orgs."
     ),
 }
 
@@ -358,6 +360,7 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         # MCP-P1b-2: the ask of `app_write` (spec §19.5). It runs nothing.
         ("POST", "/agent-access/apps/{app}/requests"),
         # CIV-14b: `upload_task_image` (spec §12.9). One image, multipart.
+        # FORGE-W6: the upload door of `attach_task_file` sends it too.
         ("POST", "/projects/tasks/{task_id}/attachments"),
         # WS-MCP SW-114: `report_subagent` (agent_coordination.md SW-114).
         ("POST", "/projects/agent-runs/{run_id}/children"),
@@ -894,6 +897,12 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     # CIV-14b (spec §12.9). The slot of `add_comment`, keyed by the tool name.
     # The upload route takes a form with one file and no key.
     ("upload_task_image", "idempotency_key"),
+    # FORGE-W6 (metorite_forge.md §11.7). The slot of `add_comment`, keyed by
+    # the tool name. The upload route takes a form with one file. The size and
+    # the SHA-256 are the promise that the upload door holds the file to.
+    ("attach_task_file", "idempotency_key"),
+    ("attach_task_file", "size_bytes"),
+    ("attach_task_file", "sha256"),
     # STU-ONE-5 (ai_studio.md §6.5, spec §9.5 rule 4). The slot of
     # `add_comment` keeps the key of `studio_push`, with the tool name. The
     # edge picks the route from `package_id` and `new_name`. `PUT .../tree`

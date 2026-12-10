@@ -1078,12 +1078,13 @@ def test_caddy_serves_the_mcp_host_to_the_edge():
     assert block, "no mcp.{{BASE}} site"
     body = block.group(1)
     assert "{{TLS}}" in body
-    assert re.search(r"request_body \{\s*max_size 6MiB\s*\}", body)
+    # FORGE-W6: 10MiB, one file of `attach_task_file` at the edge.
+    assert re.search(r"request_body \{\s*max_size 10MiB\s*\}", body)
     assert "reverse_proxy 127.0.0.1:8091 {" in body
     assert "lb_try_duration 30s" in body and "lb_try_interval 250ms" in body
     # The same cap as production.
     prod = _read(HOSTINGER / "caddy" / "Caddyfile")
-    assert re.search(r"mcp\.metorite\.com \{\s*request_body \{\s*max_size 6MiB", prod)
+    assert re.search(r"mcp\.metorite\.com \{\s*request_body \{\s*max_size 10MiB", prod)
 
 
 def test_bootstrap_installs_the_edge_and_its_sandbox():
