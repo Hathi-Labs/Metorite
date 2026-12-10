@@ -10,10 +10,12 @@ const model = () => ({ ...blankModel({ owners: [] }), name: "Contact us", design
 
 describe("what the preview sends", () => {
   it("holds only what a visitor can see", () => {
-    expect(Object.keys(previewInput(model())).sort()).toEqual(["design", "fields", "name", "privacy_contact", "show_marketing_box"]);
+    expect(Object.keys(previewInput(model())).sort()).toEqual(["design", "fields", "landing", "name", "privacy_contact", "show_marketing_box"]);
     const same = JSON.stringify(previewInput(model()));
     expect(JSON.stringify(previewInput({ ...model(), source_tags: ["poster"], daily_cap: 3 }))).toBe(same);
     expect(JSON.stringify(previewInput({ ...model(), design: { look: "bold" } }))).not.toBe(same);
+    // WF-4: the parts of a landing page that the chat wrote (task 5900).
+    expect(JSON.stringify(previewInput({ ...model(), landing: { parts: [{ kind: "form" }] } }))).not.toBe(same);
   });
 });
 

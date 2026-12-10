@@ -64,6 +64,7 @@ import {
   refusalViewOf,
   refusedTurnOf,
   settleFailedTurn,
+  settleReplayedCap,
   showSyncRefusal,
   type SessionRefusedHandler,
 } from "@/lib/chatTurnFailure";
@@ -73,8 +74,11 @@ import {
   idleAfterStaleRecovery,
   isStaleRecovery,
   isUpdateOutage,
+  mayHold,
+  noteSend,
   planSend,
   registerSender,
+  resetResends,
   retryHeldNow,
   type SendOptions,
   type SendOutcome,
@@ -83,7 +87,7 @@ import { chatModelField } from "@/lib/tierRouting";
 import { surfaceField } from "@/lib/shell/surface";
 import { typedField } from "@/lib/typedMark";
 import {
-  cancelFollowUp, followUpDue, owedAfterSteer, scheduleFollowUpRetry, sendSteer,
+  cancelFollowUp, followUpAfterOutage, followUpDue, owedAfterSteer, scheduleFollowUpRetry, sendSteer,
   settleFollowUpAnswer, type SteerOutcome,
 } from "@/lib/chatSteer";
 import {
@@ -504,10 +508,14 @@ export function useAgentChat({
         return;
       }
       if (plan === "requeue") {
+        resetResends(threadId); // no request went out, so none was refused
         holdForUpdate(threadId, text, { front: true, resume: opts?.resume, typed: opts?.typed });
         settleSend("held");
         return;
       }
+
+      // A send of the member's own lets a held send go out by itself again.
+      if (!followUp) noteSend(threadId);
 
       const controller = adopt?.controller ?? new AbortController();
       // Stamp the assistant 1ms after the user so the pair never shares a
@@ -710,6 +718,7 @@ export function useAgentChat({
         // A stream: the server took the turn. A 202 is settled below, by
         // what the server did with it.
         if (res.ok && res.status !== 202) settleSend("sent");
+        if (res.ok) resetResends(threadId);
 
         // ── Stand down: this message was folded into a run already going ──
         // docs/multiplayer/README.md §4.6. A 202 means the gateway steered our
@@ -728,7 +737,7 @@ export function useAgentChat({
           const accepted = res.status !== 202 && res.ok && !!res.body;
           // The app is updating: the gateway never saw the edit. Hold it,
           // target and answer included, and change nothing in the thread.
-          if (!accepted && isUpdateOutage({ status: res.status, gotResponse: true, retryAfter: resRetryAfter })) {
+          if (!accepted && isUpdateOutage({ status: res.status, gotResponse: true, retryAfter: resRetryAfter }) && mayHold(threadId)) {
             if (getSessionState(threadId).abortController === controller) {
               setSessionState(threadId, (prev) => ({ ...prev, isLoading: false, abortController: null }));
             }
@@ -989,7 +998,7 @@ export function useAgentChat({
           if (getSessionState(threadId).abortController === controller) {
             setSessionState(threadId, (prev) => ({ ...prev, isLoading: false, abortController: null }));
           }
-          if (isUpdateOutage({ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter })) holdEdit(!!opts?.fromHold);
+          if (isUpdateOutage({ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter }) && mayHold(threadId)) holdEdit(!!opts?.fromHold);
           else answerEdit({ ok: false, reason: EDIT_UNSENT });
           return;
         }
@@ -1006,15 +1015,17 @@ export function useAgentChat({
         // The app is updating: the gateway did not take this send. Hold it
         // once, show ONE notice, and send it when the gateway is back. The
         // composer stays live (lib/chatRecovery.ts, incident 2026-10-09).
-        if (isUpdateOutage({ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter })) {
+        // It goes out by itself three times at the most (`mayHold`, task
+        // 6025). After that it is a refusal, with its error card and Retry.
+        const outage = isUpdateOutage({ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter });
+        if (outage && (followUp || mayHold(threadId))) {
           setSessionState(threadId, (prev) => ({
             ...prev,
             messages: prev.messages.filter((m) => m.id !== assistantId),
-            // A follow-up is asked again once the app is back. It holds no
-            // words, so it never goes in the held sends.
-            ...(followUp ? { steerOwed: true } : {}),
           }));
-          if (followUp) { heldAgain = true; return; }
+          // A follow-up holds no words, so it never goes in the held sends.
+          // It asks again later, with a growing wait (`lib/chatSteer.ts`).
+          if (followUp) { heldAgain = true; followUpAfterOutage(threadId); return; }
           holdForUpdate(threadId, userMsg.content, {
             userMsgId: userMsg.id, front: !!held, resume: opts?.resume, typed: opts?.typed,
           });
@@ -1039,7 +1050,7 @@ export function useAgentChat({
         const isBrowserNetworkError =
           err instanceof TypeError || err instanceof DOMException;
         const isDisconnect =
-          isBrowserNetworkError && (
+          isBrowserNetworkError && !outage && (
             err instanceof DOMException && err.name === "AbortError" ||
             lc.includes("failed to fetch") ||
             lc.includes("fetch") ||
@@ -1141,6 +1152,7 @@ export function useAgentChat({
     }
     const plan = refusedTurnOf(st.messages, cardId);
     if (!plan) return false;
+    resetResends(threadId);
     setSessionState(threadId, (prev) => ({
       ...prev,
       error: null,
@@ -1592,6 +1604,15 @@ export function useAgentChat({
                 updLast((m) => ({ ...m, streaming: true, isThinkingActive: true }));
                 break;
               case "error":
+                // RUN-CEIL-1 (task 4718): the one failure that a joined run
+                // shows with a notice. The replay commits first, so the reply
+                // that stays above the notice is whole.
+                if (evt.code === "answer_cap" && reconToken && ownsStream(threadId, lastId, reconToken)) {
+                  if (shadow && hasBody(shadow)) commit();
+                  shadow = null;
+                  settleReplayedCap(threadId, lastId, evt);
+                  break;
+                }
                 // The agent emitted an error during its run (e.g. Copilot
                 // SDK "Load failed" during model warmup).  Don't abort the
                 // entire reconnection — the agent may have recovered and
@@ -1954,6 +1975,9 @@ export function useAgentChat({
           showSyncRefusal(threadId, { status: res.status, text, retryAfter: pollRetryAfter }, { autoRetry: true });
           return;
         }
+        // A 401 says the session ended (task 6025). Only a recovery asks on,
+        // until it falls back to idle.
+        if (res.status === 401 && !getSessionState(threadId).recovering) return;
         if (!res.ok) { pollAgain(10000); return; }
         // A load that works says nothing about a blocked save line: its row
         // stays until Retry, so the line never stops in silence (task 5635).

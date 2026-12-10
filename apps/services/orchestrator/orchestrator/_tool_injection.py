@@ -2899,6 +2899,39 @@ def _drop_spawn_tool(agents: list[Any]) -> None:
     _drop_own_tools(agents, names)
 
 
+def _member_chat_tools_open() -> bool:
+    """True when the org of this run is on ``AGENT_CHAT_START_ORGS`` and the run
+    is not covered (H-236, ``egress.covered_chain``). A covered run reads member
+    data in a sandbox, and an agent on a machine of the member is a way out of
+    it. The org is the run's own, never an argument (R5). It fails closed."""
+    try:
+        from acb_common.agent_chat_start_flag import agent_chat_start_on
+        from acb_skills.egress import covered_chain
+
+        return agent_chat_start_on(_run_org()) and not covered_chain()
+    except Exception:  # fail closed
+        return False
+
+
+def _drop_member_chat_tools(agents: list[Any]) -> None:
+    """Take the tools of the member's own chat out of every agent of a run that
+    is not one (FORGE-W4, ``metorite_forge.md`` §11.5).
+
+    ``subagent_contract.MEMBER_CHAT_TOOLS`` names them: they start, show and stop
+    a coding agent on a machine of the member. A delegated run, a workflow
+    step, an assigned agent and a webhook run hold none. Neither does a covered
+    run, nor a run of an organization off ``AGENT_CHAT_START_ORGS``
+    (:func:`_member_chat_tools_open`).
+    The tools refuse such a call too, so this is the second wall. It fails
+    closed on a fault.
+    """
+    try:
+        from acb_skills.subagent_contract import MEMBER_CHAT_TOOLS as names
+    except Exception:
+        names = frozenset({"agent_places", "agent_sessions", "start_agent", "stop_agent"})
+    _drop_own_tools(agents, names)
+
+
 def _own_tool_pools(agent: Any) -> list[tuple[str, list[Any]]]:
     """The tool lists of ONE agent, each list once, with a label for the log.
 
@@ -3256,8 +3289,13 @@ def _inject_agent_tools(
     agent_config: dict[str, Any] | None = None,
     no_egress: bool = False,
     paste_frame: bool = False,
+    member_chat: bool = False,
 ) -> frozenset[str]:
     """Inject cross-agent delegation tools into every loaded agent.
+
+    ``member_chat`` (FORGE-W4) is True only for a top-level streamed run, the
+    member's own chat. Each other run loses the tools of
+    :func:`_drop_member_chat_tools`.
 
     ``paste_frame`` (HRD-14b) is True only for a top-level streamed run, which
     the chat route can bind. A delegated run, a sub-agent and a batch run
@@ -3322,6 +3360,8 @@ def _inject_agent_tools(
     """
     _apply_voice(agents, is_sub_agent=is_sub_agent, agent_name=agent_name)
     _drop_spawn_tool(agents)
+    if not (member_chat and _member_chat_tools_open()):
+        _drop_member_chat_tools(agents)
     # D85 (the interim block) and D129: an agent gets no shell tool until the
     # sandbox broker covers it, a personal agent too. The withheld names leave
     # the SCOPE, so the addendum below never describes a tool this agent does
@@ -5443,6 +5483,11 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
     )
     gated = _gate_injected_tool(fn) if gate_on else fn
     name = _tool_name(fn)
+    from acb_skills import pack_tool_guard
+
+    # Task 6024: a read that timed out runs one more time, INSIDE this wrapper,
+    # so the steps below run once for one call of the model.
+    tried = pack_tool_guard.with_second_try(gated, name=name)
 
     @functools.wraps(gated)
     async def _pack_tool(*args: Any, **kwargs: Any) -> Any:
@@ -5476,7 +5521,7 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
             _clear_card_outcome(notes)
             try:
                 with owner_scope(owner, held_now):
-                    result = await gated(*args, **kwargs)
+                    result = await tried(*args, **kwargs)
             except Exception as exc:
                 _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
                 raise
@@ -5495,12 +5540,11 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
     _pack_tool.__cc_gated__ = True  # type: ignore[attr-defined]
     setattr(_pack_tool, PACK_OWNER_ATTR, owner)
     setattr(_pack_tool, PACK_SLUG_ATTR, slug)
+    setattr(_pack_tool, pack_tool_guard.SECOND_TRY_ATTR, True)  # task 6024
     # HRD-3 (chat_failure_modes.md B3, B4): the ONE guard of a pack tool, on the
     # outside. An exception becomes text with a next step, and a JSON string
     # becomes the shape of its parameter (behind TOOL_ARG_SHAPES). The inner
     # wrapper stays at ``__wrapped__``, and so does the owner's function.
-    from acb_skills import pack_tool_guard
-
     trusted = _register_platform_wrapper(gated, _pack_tool)
     guarded = pack_tool_guard.guard(
         trusted, name=name, shapes=pack_tool_guard.arg_shapes_enabled())
@@ -6034,6 +6078,10 @@ async def _apply_tool_packs(
     allow = _without_closed_repair(allow)
     # STU-LAND: the logo pack is off for an org off STUDIO_LOGO_ORGS, as the repair pack is.
     allow = _without_closed_logo(allow)
+    # FORGE-W4: a read-only turn (WhatsApp, a batch run) is not the member's own
+    # chat, so it holds no pack of the member's coding agents.
+    if read_only:
+        allow -= {tool_packs.AGENTS_PACK}
     # WS-STU F3: the published skills that the words of this turn name. G2: a
     # WhatsApp turn loads none.
     # TOF-3a F12b: the facts of each skill that the turn reads, for the record
