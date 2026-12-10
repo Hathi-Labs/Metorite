@@ -11459,9 +11459,10 @@ def _card_code(before: dict[str, str], after: dict[str, str],
     :data:`MAX_CARD_WRITE_LINES` lines of the new text, and for a delete
     nothing. At most :data:`MAX_FILE_DIFF_LINES` lines in all, with a last
     line that counts the rest. Each code row follows the row of its path."""
-    import difflib
+    from acb_common.bounded_diff import Budget, TooFar, bounded_unified_diff, count_words
 
     out: list[tuple[str, str]] = []
+    budget = Budget()  # task 5988: one ceiling for the whole card
     left = MAX_FILE_DIFF_LINES
     rest = 0
     for i, row in enumerate(rows, start=1):
@@ -11470,9 +11471,13 @@ def _card_code(before: dict[str, str], after: dict[str, str],
         if path not in after:
             continue
         if path in before and "patch" in row["op"]:
-            pairs = [(d[0], d[1:]) for d in difflib.unified_diff(
-                before[path].splitlines(), after[path].splitlines(), lineterm="", n=0)
-                if d.startswith(("-", "+")) and not d.startswith(("---", "+++"))]
+            old_lines, new_lines = before[path].splitlines(), after[path].splitlines()
+            try:
+                diff = bounded_unified_diff(old_lines, new_lines, "", "", budget)
+                pairs = [(d[0], d[1:]) for d in diff
+                         if d.startswith(("-", "+")) and not d.startswith(("---", "+++"))]
+            except TooFar:  # too large: the count, in words
+                pairs = [("~", count_words(old_lines, new_lines))]
         else:
             lines = after[path].splitlines()
             pairs = [("+", line) for n, line in enumerate(lines) if n < MAX_CARD_WRITE_LINES]
@@ -11488,58 +11493,20 @@ def _card_code(before: dict[str, str], after: dict[str, str],
     return out
 
 
-#: Task 5988: the work that one file of a save may cost. The common head and tail
-#: of the two files are cut first. The middle goes to ``difflib`` only when its
-#: two sides have at most :data:`MAX_DIFF_CELLS` lines multiplied, and at most
-#: :data:`MAX_DIFF_SIDE_LINES` lines in all. Above that, the diff is one count line.
-MAX_DIFF_CELLS = 250_000
-MAX_DIFF_SIDE_LINES = 20_000
-_HUNK_HEAD = re.compile(r"^@@ -(\d+)((?:,\d+)?) \+(\d+)((?:,\d+)?) @@")
-
-
-def _bounded_unified_diff(old: list[str], new: list[str], path: str) -> list[str]:
-    """What ``difflib.unified_diff`` gives for one file with ``n=0``, at a cost with a
-    fixed ceiling. A file pair that is too far apart gives a count line instead."""
-    import difflib
-
-    head = 0
-    top = min(len(old), len(new))
-    while head < top and old[head] == new[head]:
-        head += 1
-    tail = 0
-    while tail < top - head and old[-1 - tail] == new[-1 - tail]:
-        tail += 1
-    mid_old = old[head:len(old) - tail]
-    mid_new = new[head:len(new) - tail]
-    if not mid_old and not mid_new:
-        return []
-    gone, came = len(mid_old), len(mid_new)
-    if gone * came > MAX_DIFF_CELLS or gone + came > MAX_DIFF_SIDE_LINES:
-        return [f"--- a/{path}", f"+++ b/{path}",
-                f"@@ -{head + 1},{gone} +{head + 1},{came} @@",
-                f"{came} lines added, {gone} lines removed "
-                "(the change is too large to show line by line)"]
-    out: list[str] = []
-    for line in difflib.unified_diff(mid_old, mid_new, fromfile=f"a/{path}",
-                                     tofile=f"b/{path}", lineterm="", n=0):
-        found = _HUNK_HEAD.match(line) if head and line.startswith("@@") else None
-        if found:
-            line = (f"@@ -{int(found[1]) + head}{found[2]} "
-                    f"+{int(found[3]) + head}{found[4]} @@{line[found.end():]}")
-        out.append(line)
-    return out
-
-
 def _file_diff(before: dict[str, str], after: dict[str, str],
                rows: list[dict[str, Any]]) -> list[str]:
     """The diff of the changed files, at most :data:`MAX_FILE_DIFF_LINES`
     lines with the last line that counts the rest. Each line is cut. It never
     holds a whole file of more than the room."""
+    from acb_common.bounded_diff import Budget, unified_or_summary
+
     lines: list[str] = []
+    budget = Budget()  # task 5988: one ceiling for the whole save
     for row in rows:
         path = row["path"]
-        lines.extend(_bounded_unified_diff(
-            before.get(path, "").splitlines(), after.get(path, "").splitlines(), path))
+        lines.extend(unified_or_summary(
+            before.get(path, "").splitlines(), after.get(path, "").splitlines(),
+            f"a/{path}", f"b/{path}", budget))
     if len(lines) <= MAX_FILE_DIFF_LINES:
         return [_clip(d, MAX_FILE_DIFF_LINE_CHARS) for d in lines]
     shown: list[str] = []

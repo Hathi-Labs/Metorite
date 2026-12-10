@@ -296,7 +296,6 @@ its own. The chat tool of a delete is ``acb_skills.studio_tools``
 from __future__ import annotations
 
 import dataclasses
-import difflib
 import hashlib
 import inspect
 import json
@@ -311,6 +310,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.app_manifests import crm_objects
+from acb_common.bounded_diff import Budget, unified_or_summary
 from acb_common.brand import branded
 from acb_common.secret_shapes import (
     CODE_KEY_SHAPES,
@@ -3853,16 +3853,18 @@ _REVISION_GET_SQL = (
 )
 
 
-def _file_diff(path: str, before: str | None, after: str | None, seq: int) -> str:
+def _file_diff(path: str, before: str | None, after: str | None, seq: int,
+               budget: Budget | None = None) -> str:
     """The unified diff of one file of the draft (G17b). An added file comes
     from ``/dev/null``, and a removed file goes to it. A change of the line
-    ends only, which the line diff cannot show, gives a short note."""
+    ends only, which the line diff cannot show, gives a short note. A change
+    too large for the *budget* (task 5988) gives a count in words."""
     old = f"revision {seq}/{path}" if before is not None else "/dev/null"
     new = f"revision {seq + 1}/{path}" if after is not None else "/dev/null"
-    out = "\n".join(difflib.unified_diff(
+    out = "\n".join(unified_or_summary(
         [] if before is None else before.splitlines(),
         [] if after is None else after.splitlines(),
-        fromfile=old, tofile=new, lineterm=""))
+        old, new, budget or Budget(), 3))
     return out or f"--- {old}\n+++ {new}\n@@ The line ends changed. @@"
 
 
@@ -3887,9 +3889,9 @@ def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
 
     seq = before_seq or 0
     parts: list[str] = []
-    head = "\n".join(difflib.unified_diff(
-        lines(before), lines(after), fromfile=f"revision {seq}",
-        tofile=f"revision {seq + 1}", lineterm=""))
+    budget = Budget()  # task 5988: one ceiling for the manifest and every file
+    head = "\n".join(unified_or_summary(
+        lines(before), lines(after), f"revision {seq}", f"revision {seq + 1}", budget, 3))
     if head:
         parts.append(head)
     size = len(head.encode("utf-8", "surrogatepass"))
@@ -3898,7 +3900,7 @@ def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
         a, b = old_files.get(path), new_files.get(path)
         if a == b:
             continue
-        part = _file_diff(path, a, b, seq)
+        part = _file_diff(path, a, b, seq, budget)
         size += len(part.encode("utf-8", "surrogatepass")) + 1
         if size > MAX_DIFF_BYTES:
             return DIFF_TOO_LARGE
