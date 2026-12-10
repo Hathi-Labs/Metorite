@@ -4423,6 +4423,8 @@ async def test_a_member_mismatch_stops_before_the_card(
     told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     assert told.startswith("build_tool could not start the build"), told
     assert w.ute.MEMBER_MISMATCH in told
+    # Task 6028 (review P2): a pre-card refusal comes back each time.
+    assert told == w.ute.NOT_STARTED_FINAL.format(gap=GAP, why=w.ute.MEMBER_MISMATCH)
     assert w.cards == [] and w.reads == 0 and _acquired(w) == 0
 
 
@@ -6121,20 +6123,34 @@ def _no_read_files() -> dict[str, bytes]:
 
 
 def test_t6028_clean_scopes_takes_no_scope_as_no_read() -> None:
-    """No value and ``[]`` give ``()``, never a default scope. Each other
-    fault still refuses. Mutation: give a default scope for ``[]``, or
-    refuse ``[]`` again -> red."""
+    """Only an explicit ``[]`` gives ``()``, never a default scope. No
+    value still refuses, and its reason names the next step. Each other
+    fault still refuses. Mutation: give a default scope for ``[]``, refuse
+    ``[]`` again, or take no value as ``[]`` -> red."""
     from acb_skills import user_tool_build as ute
 
-    assert ute._clean_scopes(None) == ()
     assert ute._clean_scopes([]) == ()
     assert ute._clean_scopes(()) == ()
-    for bad in ("crm:read", [7], ["crm:write"], ["crm:read"] * 9, ["artifacts:read"]):
+    for bad in (None, "crm:read", [7], ["crm:write"], ["crm:read"] * 9, ["artifacts:read"]):
         assert ute._clean_scopes(bad) is None, bad
-    why = ute._scopes_why("crm:read")
-    assert f"0 to {ute.SCOPES_MAX}" in why and "Send [] for a tool that reads no data" in why
+    missing = ute._scopes_why(None)
+    assert missing.startswith("read_scopes is missing.")
+    for why in (missing, ute._scopes_why("crm:read")):
+        assert f"0 to {ute.SCOPES_MAX}" in why and "Send [] for a tool that reads no data" in why
     doc = " ".join((ute.build_tool.__doc__ or "").split())
+    assert "read_scopes: Required." in doc
     assert "Send [] for a tool that reads no data of this organization" in doc
+
+
+async def test_t6028_a_missing_read_scopes_refuses_before_the_card(chat: Any) -> None:
+    """Item 1, review P2: no value is not "no read". It refuses before any
+    read or card, and the text names the next step. Mutation: map None to
+    ``()`` in ``_clean_scopes`` -> red."""
+    w = chat
+    told = await w.ute.build_tool(GAP, None, BRIEF, INPUTS)
+    assert told.startswith("build_tool refused: read_scopes is missing."), told
+    assert "Send [] for a tool that reads no data" in told
+    assert w.reads == 0 and w.cards == [] and w.sessions == []
 
 
 async def test_t6028_an_empty_read_scopes_mints_no_read(engine: Any) -> None:
@@ -6371,60 +6387,174 @@ _BUILD_SUCCESS = frozenset({"SAVED", "SAVED_WRITES", "SAVED_INLINE", "STUDIO_SAV
 _WHY_CARRIERS = frozenset({"REFUSED_INPUT", "STUDIO_CODE", "STUDIO_WRITE_CODE"})
 
 
-def _answer_names(source: str) -> tuple[set[str], list[str]]:
-    """The module text constants that the answerers of build_tool name, and
-    each literal ``why`` that they pass to a carrier."""
+#: The functions that build_tool reaches whose return is no answer to the
+#: model. Each one names why. A new function of the call graph that returns
+#: text must hold a next step, or come here with its reason.
+_NOT_ANSWERS = {
+    "_studio_need": "the need line of the build session, not an answer",
+    "_session_task": "the first message of the build session",
+    "_session_reply": "the answer of a session tool to the build model",
+    "_session_nudge": "a turn of the build session, not an answer",
+    "_session_command": "the answer of run_command to the build model",
+    "_session_smoke": "the answer of smoke_test to the build model",
+    "_session_hint": "a hint to the build model after a failed round",
+    "plain_reason": "a reason inside FAILED, which names the step",
+    "_studio_code_text": "a why of STUDIO_CODE, checked on its own",
+    "_scopes_why": "a why of REFUSED_INPUT, checked on its own",
+    "_card": "the card of the member, not an answer to the model",
+    "_studio_card": "the card of a Studio build, not an answer to the model",
+    "_studio_read": "a catalog read of the build session, to the build model",
+    "_session_pin": "the refusal of a foreign tool in the build session",
+}
+
+
+def _source_texts(tree: Any) -> dict[str, str]:
+    """Each module text constant of *tree*, with ``{name}`` for a value that
+    the source does not hold as text. It reads the source, not the module, so
+    a constant that only a mutated source holds is in it."""
     import ast
 
-    from acb_skills import user_tool_build as ute
+    table: dict[str, str] = {}
+
+    def text(node: Any) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.JoinedStr):
+            return "".join(text(v) or "{x}" for v in node.values)
+        if isinstance(node, ast.FormattedValue):
+            return "{x}"
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = text(node.left), text(node.right)
+            return None if left is None or right is None else left + right
+        if isinstance(node, ast.Name):
+            return table.get(node.id)
+        if isinstance(node, ast.Call) and node.args and not node.keywords:
+            return text(node.args[0])  # branded("...")
+        return None
+
+    for node in tree.body:
+        if (isinstance(node, ast.Assign | ast.AnnAssign)
+                and isinstance(getattr(node, "target", None) or node.targets[0], ast.Name)):
+            target = getattr(node, "target", None) or node.targets[0]
+            value = text(node.value) if node.value is not None else None
+            if value is not None:
+                table[target.id] = value
+    return table
+
+
+def _reachable(tree: Any, root: str = "build_tool") -> dict[str, Any]:
+    """Each module function that *root* reaches by its name, *root* too."""
+    import ast
+
+    funcs = {n.name: n for n in tree.body
+             if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
+    seen: dict[str, Any] = {}
+    todo = [root]
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in funcs:
+            continue
+        seen[name] = funcs[name]
+        todo += [n.id for n in ast.walk(funcs[name])
+                 if isinstance(n, ast.Name) and n.id in funcs]
+    return seen
+
+
+def _answer_texts(source: str) -> tuple[dict[str, str], list[str], set[str]]:
+    """The answers of build_tool, as label -> text, the literal ``why`` of
+    each carrier, and the constant names that the answerers name.
+
+    It reads three forms. (1) Each ``return`` of each function that
+    build_tool reaches by name: a literal, an f-string, a constant, a
+    ``.format`` of a constant, a tuple, an ``or`` or an ``if`` of those. (2)
+    Each text constant that a function of :data:`_BUILD_ANSWERERS` names,
+    also in an assignment. (3) Each literal ``why`` of a carrier in a
+    reached function. A text in a local variable that a return names is not
+    read, unless form (2) reads its constant."""
+    import ast
 
     tree = ast.parse(source)
+    table = _source_texts(tree)
+    found: dict[str, str] = {}
     names: set[str] = set()
     whys: list[str] = []
-    for fn in ast.walk(tree):
-        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        if fn.name not in _BUILD_ANSWERERS:
-            continue
+    for name, fn in _reachable(tree).items():
         for node in ast.walk(fn):
-            if isinstance(node, ast.Name) and node.id.isupper():
-                value = getattr(ute, node.id, None)
-                if isinstance(value, str) and " " in value:
-                    names.add(node.id)
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "format"
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id in _WHY_CARRIERS):
-                for kw in node.keywords:
-                    if kw.arg != "why":
-                        continue
-                    parts = ([kw.value] if isinstance(kw.value, ast.Constant)
-                             else list(kw.value.values) if isinstance(kw.value, ast.JoinedStr)
-                             else [])
-                    text = "".join(str(p.value) for p in parts if isinstance(p, ast.Constant))
-                    if text:
-                        whys.append(text)
-    return names, whys
+            if (isinstance(node, ast.Return) and node.value is not None
+                    and name not in _NOT_ANSWERS):
+                _returned(node.value, name, table, found)
+            whys += _carrier_whys(node)
+            if (name in _BUILD_ANSWERERS and isinstance(node, ast.Name)
+                    and node.id in table and " " in table[node.id]):
+                names.add(node.id)
+                found[node.id] = table[node.id]
+    return found, whys, names
+
+
+def _literal(node: Any) -> str | None:
+    """The text of one literal or f-string node, as :func:`_source_texts` reads it."""
+    import ast
+
+    module = ast.Module(body=[ast.Assign(targets=[ast.Name(id="_v")], value=node)],
+                        type_ignores=[])
+    return _source_texts(module).get("_v")
+
+
+def _returned(node: Any, where: str, table: dict[str, str], found: dict[str, str]) -> None:
+    """Add each answer text of one ``return`` value to *found*."""
+    import ast
+
+    if isinstance(node, ast.Tuple | ast.BoolOp):
+        for item in node.elts if isinstance(node, ast.Tuple) else node.values:
+            _returned(item, where, table, found)
+    elif isinstance(node, ast.IfExp):
+        _returned(node.body, where, table, found)
+        _returned(node.orelse, where, table, found)
+    elif isinstance(node, ast.Name) and node.id in table:
+        found[node.id] = table[node.id]
+    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+          and node.func.attr == "format" and isinstance(node.func.value, ast.Name)
+          and node.func.value.id in table):
+        found[node.func.value.id] = table[node.func.value.id]
+    elif isinstance(node, ast.Constant | ast.JoinedStr):
+        value = _literal(node)
+        if value is not None:
+            found[f"{where}: return {value[:60]}"] = value
+
+
+def _carrier_whys(node: Any) -> list[str]:
+    """The literal ``why`` of a ``.format`` of a carrier template, if any."""
+    import ast
+
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "format" and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in _WHY_CARRIERS):
+        return []
+    return [text for kw in node.keywords
+            if kw.arg == "why" and isinstance(kw.value, ast.Constant | ast.JoinedStr)
+            and (text := _literal(kw.value))]
 
 
 def _refusals_without_a_step(source: str) -> list[str]:
     from acb_skills import sandbox_meter
     from acb_skills import user_tool_build as ute
 
-    names, whys = _answer_names(source)
-    fill = {"gap": "G", "why": "W", "rounds": 1, "module": "m", "reason": "R.",
-            "version": 1, "package": "p", "result": "r", "based_on": "b", "writes": 1}
+    found, whys, _names = _answer_texts(source)
     missing: list[str] = []
-    for name in sorted(names - _BUILD_SUCCESS - _WHY_CARRIERS):
-        text = getattr(ute, name).format(**fill)
+    for label, text in sorted(found.items()):
+        if label in _BUILD_SUCCESS or label in _WHY_CARRIERS:
+            continue
+        if not re.search(r"[A-Za-z] [A-Za-z]", text):
+            continue  # a code or a frame of other texts, not a sentence
         if not _NEXT_STEP.search(text):
-            missing.append(name)
+            missing.append(label)
     for why in whys:
         if not _NEXT_STEP.search(why):
             missing.append(f"why: {why}")
     from acb_common.studio_limits import ERROR_CODES
 
     dynamic = {
+        "scopes_why_none": ute._scopes_why(None),
         "scopes_why_type": ute._scopes_why("crm:read"),
         "scopes_why_many": ute._scopes_why(["crm:read"] * 9),
         "scopes_why_unknown": ute._scopes_why(["artifacts:read"]),
@@ -6449,54 +6579,87 @@ def test_t6028_each_refusal_of_build_tool_names_a_next_step() -> None:
     from acb_skills import user_tool_build as ute
 
     source = Path(ute.__file__).read_text(encoding="utf-8")
-    names, whys = _answer_names(source)
-    for must in ("REFUSED_OFF", "REFUSED_GAP", "NOT_STARTED", "DECLINED", "FAILED",
-                 "STUDIO_NOT_YOURS", "STUDIO_STALE", "STUDIO_UNREADABLE", "STUDIO_NOT_STARTED",
-                 "STUDIO_DECLINED", "STUDIO_FAILED", "INLINE_USED", "FAILED_INLINE",
-                 "NOT_STARTED_INLINE", "REFUSED_INLINE", "REFUSED_INPUT"):
-        assert must in names, f"the scan lost {must}"
+    found, whys, names = _answer_texts(source)
+    for must in ("REFUSED_OFF", "REFUSED_GAP", "NOT_STARTED", "NOT_STARTED_FINAL", "DECLINED",
+                 "FAILED", "STUDIO_NOT_YOURS", "STUDIO_STALE", "STUDIO_UNREADABLE",
+                 "STUDIO_NOT_STARTED", "STUDIO_NOT_STARTED_FINAL", "STUDIO_DECLINED",
+                 "STUDIO_FAILED", "INLINE_USED", "FAILED_INLINE", "NOT_STARTED_INLINE",
+                 "REFUSED_INLINE", "REFUSED_INPUT"):
+        assert must in found, f"the scan lost {must}"
     assert len(whys) >= 5 and "_BRIEF_WHY" in names, whys
+    reached = _reachable(__import__("ast").parse(source))
+    assert {"_call_refusal", "_enter_chat_build", "_studio_merge", "_not_started"} <= set(reached)
+    assert set(_NOT_ANSWERS) <= set(reached), "a stale entry of _NOT_ANSWERS"
     assert _refusals_without_a_step(source) == []
 
 
 def test_t6028_the_next_step_fence_turns_red() -> None:
-    """Mutations of item 4: a new refusal constant with no step, and a
-    literal ``why`` with no step, each turn the fence red."""
+    """Mutations of item 4, on the source text. Each one turns the fence
+    red: a literal ``why`` with no step (M4a), a literal return in
+    build_tool (M4b), a new constant that a new helper returns (M4c), and a
+    constant of an answerer with its step cut (M4d)."""
     from acb_skills import user_tool_build as ute
 
     source = Path(ute.__file__).read_text(encoding="utf-8")
-    no_step_why = source.replace(
-        'why="set exactly one of gap_id and package_id. Send "\n'
-        '                                        "gap_id for a tool build, or package_id for '
-        'a Studio "\n                                        "build")',
-        'why="set exactly one of gap_id and package_id")')
-    assert no_step_why != source, "the mutation found its text"
-    assert "why: set exactly one of gap_id and package_id" in _refusals_without_a_step(
-        no_step_why)
-    old = ute.NOT_STARTED
-    try:
-        ute.NOT_STARTED = "build_tool could not start the build ({why}). The gap {gap} is open."
-        assert "NOT_STARTED" in _refusals_without_a_step(source)
-    finally:
-        ute.NOT_STARTED = old
+    assert _refusals_without_a_step(source) == []
+
+    def mutated(old: str, new: str) -> list[str]:
+        assert source.count(old) == 1, old
+        return _refusals_without_a_step(source.replace(old, new))
+
+    # M4a: a literal why with no step.
+    got = mutated('why="set exactly one of gap_id and package_id. Send "\n'
+                  '                                        "gap_id for a tool build, or '
+                  'package_id for a Studio "\n                                        "build")',
+                  'why="set exactly one of gap_id and package_id")')
+    assert "why: set exactly one of gap_id and package_id" in got
+    # M4b: a literal return inside build_tool.
+    anchor = "    org, member, thread, run = turn\n    # SBX-5c2b (§12.6 decision 9)"
+    got = mutated(anchor, "    org, member, thread, run = turn\n    if not brief:\n"
+                  "        return \"build_tool refused: the brief is a mutant. Nothing "
+                  "started.\"\n    # SBX-5c2b (§12.6 decision 9)")
+    assert any("return build_tool refused: the brief is a mutant" in g for g in got), got
+    # M4c: a new constant that a new helper returns, and build_tool returns.
+    helper = ('\n\nMUTANT_REFUSAL = "build_tool refused: a mutant. Nothing started."\n\n\n'
+              "def _mutant_refusal() -> str:\n    return MUTANT_REFUSAL\n")
+    both = source.replace(anchor, "    org, member, thread, run = turn\n    if not brief:\n"
+                          "        return _mutant_refusal()\n    # SBX-5c2b (§12.6 decision 9)"
+                          ) + helper
+    assert "MUTANT_REFUSAL" in _refusals_without_a_step(both)
+    # M4d: a constant of an answerer with its next step cut.
+    got = mutated('''"Tell the member that no new tool can be built in this chat, and answer the "
+               "parts of the request that you can.")''', '"")')
+    assert "REFUSED_OFF" in got
 
 
-async def test_t6028_a_container_that_did_not_settle_answers_not_started(
-        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Items 3 and 4. When the broker refuses a start after its one settle
-    retry, build_tool answers ``NOT_STARTED`` with its next step. No raw
-    error of the broker reaches the model, and the gap stays open.
-    Mutation: drop ``SandboxUnavailable`` from the catch of
-    ``_enter_chat_build`` -> red (the error goes up)."""
+@pytest.mark.parametrize(("name", "retry"), [
+    ("SandboxBusy", True), ("SandboxUnavailable", True),
+    ("SandboxRefused", False), ("ValueError", False),
+])
+async def test_t6028_a_start_retries_only_a_busy_or_unsettled_box(
+        chat: Any, monkeypatch: pytest.MonkeyPatch, name: str, retry: bool) -> None:
+    """Items 3 and 4, and review P2. A start that fails answers a fixed
+    text, and no raw error of the broker reaches the model. The gap stays
+    open. A busy box and a container that did not settle (after the one
+    settle retry of the broker) answer ``NOT_STARTED`` with one retry. A
+    refusal and a bad value come back each time, so they answer
+    ``NOT_STARTED_FINAL``: tell the member, and do not try again.
+    Mutations: drop ``SandboxUnavailable`` from the catch of
+    ``_enter_chat_build`` (the error goes up), or answer the retry text for
+    each class -> red."""
     from orchestrator import sandbox_broker as sb
 
     w = chat
+    error = ValueError if name == "ValueError" else getattr(sb, name)
 
-    async def unsettled() -> Any:
-        raise sb.SandboxUnavailable("The sandbox container did not settle after start.")
+    async def refuse() -> Any:
+        raise error("The sandbox container did not settle after start.")
 
-    monkeypatch.setattr(w.broker, "acquire_tool", unsettled)
+    monkeypatch.setattr(w.broker, "acquire_tool", refuse)
     told = await w.ute.build_tool(GAP, [], BRIEF, INPUTS)
-    assert told == w.ute.NOT_STARTED.format(gap=GAP, why="SandboxUnavailable"), told
-    assert "Try build_tool once more" in told
+    want = w.ute.NOT_STARTED if retry else w.ute.NOT_STARTED_FINAL
+    assert told == want.format(gap=GAP, why=name), told
+    assert ("Try build_tool once more" in told) is retry
+    assert ("Do not call build_tool again" in told) is not retry
+    assert "did not settle" not in told
     assert w.moves == [] and w.sessions == []

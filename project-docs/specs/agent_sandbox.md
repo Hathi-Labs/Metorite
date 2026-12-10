@@ -2,9 +2,8 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** ACTIVE, 2026-10-27. Task 6028 (2026-12-10) is built on branch
-  `t6028-build-tool`, and it is not merged (§12.4 decision 17).
-  SBX-12a is merged dark (task 3427, PR
+- **Status:** ACTIVE, 2026-10-27. Task 6028 (2026-12-10) changed
+  `build_tool`: §12.4 decision 17. SBX-12a is merged dark (task 3427, PR
   4158, `3115e58c83`, 2026-12-09, §12.12). SBX-12b1 is merged dark (task
   4888, docs PR 4209 and code PR 4251, `668e5bc84a`, 2026-12-10). The
   setting `user_tool_repair_writes` keeps it off. SBX-12c (task 4889) is
@@ -3912,7 +3911,8 @@ these on the dev stack. None of them is set on a production box.
 
 - **A tool that reads no data sends no read scope.** The code refused an
   empty `read_scopes`. A QR code maker has no scope to name, so six calls
-  refused. Now `read_scopes` holds 0 to 8 scopes, and no value is `[]`. The
+  refused. Now `read_scopes` holds 0 to 8 scopes. The model must send it, and
+  `[]` means no read. No value still refuses, and the refusal names `[]`. The
   description of the tool says so. An empty set is no read. No default scope,
   no wildcard and no fall back to the grants of the member apply. The package
   check then refuses each read scope in `tool.json`. Each capability of the
@@ -3932,13 +3932,27 @@ these on the dev stack. None of them is set on a production box.
   Fence: `test_user_tool_build.py::test_t6028_the_turns_stop_at_the_round_cap`.
 - **A container that does not settle gets one more probe.** The broker
   probes the same container again after `SETTLE_RETRY_S` (1 s). After a
-  second failure, it refuses as before and removes the container. Then
-  `build_tool` answers `NOT_STARTED`, and the raw error does not reach the
-  model. Fence: `test_sandbox_broker_tools.py`, the tests named `t6028`.
+  second failure, it refuses as before and removes the container. A probe
+  that timed out gets no second probe, because it held the start gate of a
+  remote box for its whole timeout. Fence: `test_sandbox_broker_tools.py`,
+  the tests named `t6028`.
+- **A start that fails gives one fixed answer.** A busy box and a container
+  that did not settle answer `NOT_STARTED`, with one more try. A refusal of
+  the broker, a bad value and a refusal before the card (`member_mismatch`,
+  `no_run_bound`) come back each time. They answer `NOT_STARTED_FINAL`: tell
+  the member, and do not call `build_tool` again. The Studio form has the
+  same two answers. No raw error of the broker reaches the model.
 - **Each refusal names the next step.** Each refusal text of `build_tool`
   tells the model what to send or do next. Fence:
   `test_user_tool_build.py::test_t6028_each_refusal_of_build_tool_names_a_next_step`.
-  It reads the source, so a new refusal with no next step fails it.
+  It reads the source of `user_tool_build.py`, and it checks three forms.
+  - It checks each `return` of a literal, an f-string or a text constant.
+    It reads each function that `build_tool` reaches by name.
+  - It checks each text constant that the answer functions of `build_tool` name.
+  - It checks each literal `why` of the three templates that carry one.
+- **The limit of the fence.** It does not read a text in a local name. Some
+  functions on the path return no answer to the model, such as a card. The
+  test lists each of them with its reason.
 
 #### Files (re-verify at dispatch)
 

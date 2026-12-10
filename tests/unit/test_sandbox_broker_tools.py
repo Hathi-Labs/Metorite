@@ -223,6 +223,35 @@ async def test_t6028_a_second_failed_probe_refuses_as_before(
     await broker.stop()
 
 
+async def test_t6028_a_probe_that_timed_out_gets_no_second_probe(
+    broker: sb.SandboxBroker, docker: FakeDocker, tools_on: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 6028 item 3, review P3. A probe that timed out held the start
+    gate for its whole timeout, so the broker refuses at once with no second
+    probe and no pause. Mutation: drop the ``timed_out`` check -> red."""
+    pauses: list[float] = []
+    real_sleep = sb.asyncio.sleep
+
+    async def pause(delay: float, *a: Any, **kw: Any) -> Any:
+        if delay == sb.SETTLE_RETRY_S:
+            pauses.append(delay)
+            return None
+        return await real_sleep(delay, *a, **kw)
+
+    monkeypatch.setattr(sb, "SETTLE_RETRY_S", 0.125)
+    monkeypatch.setattr(sb.asyncio, "sleep", pause)
+    docker.probe_results = [sb.DockerResult(124, "", "", timed_out=True),
+                            sb.DockerResult(0, "7\n", "")]
+    with bound_run(ORG, thread=_thread()), pytest.raises(
+        sb.SandboxUnavailable, match="did not settle after start",
+    ):
+        await broker.acquire_tool()
+    assert len(_probes(docker)) == 1 and pauses == []
+    assert docker.removals() == ["cid-1"]
+    await broker.stop()
+
+
 async def test_one_build_at_a_time_in_a_thread(
     broker: sb.SandboxBroker, docker: FakeDocker, tools_on: dict[str, Any],
 ) -> None:

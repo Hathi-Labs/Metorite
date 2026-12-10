@@ -366,9 +366,38 @@ async def test_another_member_in_the_binding_is_refused_before_the_card(
     w = studio
     monkeypatch.setattr(w.ute, "_binding_member", lambda: OTHER_MEMBER)
     told = await _studio_call(w)
-    assert told == w.ute.STUDIO_NOT_STARTED.format(module=MODULE, why=w.ute.MEMBER_MISMATCH)
+    # Task 6028: a member mismatch comes back each time, so no retry.
+    assert told == w.ute.STUDIO_NOT_STARTED_FINAL.format(
+        module=MODULE, why=w.ute.MEMBER_MISMATCH)
+    assert "Do not call build_tool again" in told
     assert w.cards == [] and w.draft_reads == []
     _nothing_started(w)
+
+
+@pytest.mark.parametrize(("name", "retry"), [
+    ("SandboxBusy", True), ("SandboxUnavailable", True),
+    ("SandboxRefused", False), ("ValueError", False),
+])
+async def test_t6028_a_studio_start_retries_only_a_busy_or_unsettled_box(
+        studio: Any, monkeypatch: pytest.MonkeyPatch, name: str, retry: bool) -> None:
+    """Task 6028 (review P2). A busy box and a container that did not
+    settle answer "try once more". A refusal and a bad value come back each
+    time, so they answer "do not call build_tool again". Mutation: answer
+    the retry text for each class -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    w = studio
+    error = ValueError if name == "ValueError" else getattr(sb, name)
+
+    async def refuse() -> Any:
+        raise error("no start")
+
+    monkeypatch.setattr(w.broker, "acquire_tool", refuse)
+    told = await _studio_call(w)
+    want = w.ute.STUDIO_NOT_STARTED if retry else w.ute.STUDIO_NOT_STARTED_FINAL
+    assert told == want.format(module=MODULE, why=name), told
+    assert ("Try build_tool once more" in told) is retry
+    assert ("Do not call build_tool again" in told) is not retry
 
 
 # ── J7: the code right ─────────────────────────────────────────────────────

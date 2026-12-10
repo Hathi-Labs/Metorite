@@ -2062,6 +2062,13 @@ DECLINED = ("The member did not approve the build ({why}). The gap {gap} is clos
 NOT_STARTED = ("build_tool could not start the build ({why}). The gap {gap} stays open. "
                "Try build_tool once more with the same arguments. If it fails again, tell "
                "the member that the build could not start now. " + NO_OTHER_AGENT)
+#: Task 6028 (review P2): a refusal comes back each time, so its answer says
+#: "do not try again". Only a busy box and a container that did not settle
+#: answer :data:`NOT_STARTED`, with its one retry.
+NOT_STARTED_FINAL = ("build_tool could not start the build ({why}). The gap {gap} stays "
+                     "open. Do not call build_tool again for this request, because it fails "
+                     "the same way. Tell the member that the build could not start, and answer "
+                     "the parts of the request that you can. " + NO_OTHER_AGENT)
 #: Task 5539: *reason* is :func:`plain_reason` of the code, fixed text only.
 FAILED = ("The build of the gap {gap} failed after {rounds} smoke round(s) ({why}). The "
           "reason: {reason} The gap is closed. Tell the member that no tool was made, "
@@ -2460,16 +2467,16 @@ def _clean_scopes(read_scopes: Any) -> tuple[str, ...] | None:
     from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES as SANDBOX_READ_SCOPES
 
     # Task 6028: a tool that reads no data of the organization (a QR code
-    # maker) names no scope. No value and an empty list give ``()``. An
-    # empty set is NO read: no default scope, no wildcard, and no fall back
+    # maker) sends ``[]``, and it gives ``()``. No value still refuses, so
+    # the model must choose. An empty set is NO read: no default scope, no wildcard, and no fall back
     # to the grants of the member. The package check then refuses each read
     # scope of ``tool.json``, and the capability holds no read scope, so the
     # door answers 403 to each read. Fence: test_user_tool_build.py
     # (test_t6028_an_empty_read_scopes_mints_no_read).
-    if read_scopes is None or (isinstance(read_scopes, list | tuple) and not read_scopes):
-        return ()
     if not isinstance(read_scopes, list | tuple):
         return None
+    if not read_scopes:
+        return ()
     if len(read_scopes) > SCOPES_MAX:
         return None
     if any(not isinstance(s, str) or s not in SANDBOX_READ_SCOPES for s in read_scopes):
@@ -2517,7 +2524,9 @@ def _scopes_why(read_scopes: Any) -> str:
     # SBX-2d: the same build set as `_clean_scopes`, until the client slice.
     from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES as SANDBOX_READ_SCOPES
 
-    if not isinstance(read_scopes, list | tuple):
+    if read_scopes is None:
+        fault = "read_scopes is missing"
+    elif not isinstance(read_scopes, list | tuple):
         fault = "read_scopes is not a list"
     elif len(read_scopes) > SCOPES_MAX:
         fault = f"read_scopes names more than {SCOPES_MAX} scopes"
@@ -2526,7 +2535,8 @@ def _scopes_why(read_scopes: Any) -> str:
     known = ", ".join(sorted(SANDBOX_READ_SCOPES))
     # Task 6028: 0 to 8 scopes. A tool that reads no data sends [].
     return (f"{fault}. Send read_scopes as a list of 0 to {SCOPES_MAX} scopes from this "
-            f"list: {known}. Send [] for a tool that reads no data of this organization")
+            f"list: {known}, that the tool needs. Send [] for a tool that reads no data of "
+            "this organization")
 
 
 def _log_build(org: str, run: str, gap: str, outcome: str, wall_ms: int, rounds: int) -> None:
@@ -2713,8 +2723,8 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
 
     Args:
         gap_id: The gap id from the answer of find_tools. A tool build only.
-        read_scopes: The read scopes the tool needs, 0 to 8, for example
-            ["crm:read"]. Send [] for a tool that reads no data of this
+        read_scopes: Required. The read scopes the tool needs, 0 to 8, for
+            example ["crm:read"]. Send [] for a tool that reads no data of this
             organization, such as a QR code maker. Then the tool can read
             no data of the organization.
         brief: What the tool must do, for the build session. Name the keys
@@ -2781,7 +2791,7 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
     why = _member_refusal(member)
     if why is not None:
         _log_build(org, run, gap, f"refused_{why}", 0, 0)
-        return NOT_STARTED.format(gap=gap, why=why)
+        return NOT_STARTED_FINAL.format(gap=gap, why=why)
     # One build_tool call for each gap at a time (fix round P3-2, P3-3). The
     # check and the add have no await between them, so a second call for the
     # gap shows no card and starts nothing. The marker holds through the
@@ -2869,6 +2879,20 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         _OPEN_GAPS.discard(key)
 
 
+def _retry_helps(exc: BaseException) -> bool:
+    """True for a start that can pass on a second try (task 6028): a busy
+    box, or a container that did not settle. A refusal and a bad value come
+    back each time."""
+    from orchestrator import sandbox_broker as sb
+
+    return isinstance(exc, sb.SandboxBusy | sb.SandboxUnavailable)
+
+
+def _not_started(exc: BaseException) -> str:
+    """:data:`NOT_STARTED` with its one retry, or :data:`NOT_STARTED_FINAL`."""
+    return NOT_STARTED if _retry_helps(exc) else NOT_STARTED_FINAL
+
+
 #: Task 6028: the next step after a fixed text of the meter. The meter
 #: texts are shared with ``compute_run``, so this module adds the step.
 METER_NEXT = ("Tell the member this in plain words, and answer the parts of the request "
@@ -2904,8 +2928,9 @@ async def _enter_chat_build(stack: contextlib.AsyncExitStack, start: Any,
         return _meter_text(exc)
     except (sb.SandboxBusy, sb.SandboxRefused, sb.SandboxUnavailable, ValueError) as exc:
         # Task 6028: a container that did not settle (SandboxUnavailable,
-        # after the one retry of the broker) answers NOT_STARTED with its
-        # next step, as a busy box does, and no raw error reaches the model.
+        # after the one retry of the broker) answers as a busy box does, and
+        # no raw error reaches the model. A refusal comes back each time, so
+        # it answers NOT_STARTED_FINAL with no retry (review P2).
         await stack.aclose()
         # The build did not start, so no build row holds the gap, and
         # an inline run keeps its one build (decision 10).
@@ -2917,7 +2942,7 @@ async def _enter_chat_build(stack: contextlib.AsyncExitStack, start: Any,
             # Only a busy box is "full". A refusal comes back each time,
             # so the model must not tell the member to try again later.
             return NOT_STARTED_INLINE if isinstance(exc, sb.SandboxBusy) else REFUSED_INLINE
-        return NOT_STARTED.format(gap=gap, why=type(exc).__name__)
+        return _not_started(exc).format(gap=gap, why=type(exc).__name__)
     except BuildStartFault:
         # A fault after acquire_tool: the build row exists, so the gap
         # must leave no_match or has_build_row refuses every later call.
@@ -3005,6 +3030,11 @@ STUDIO_DECLINED = ("The member did not approve the build of the module ({why}). 
 STUDIO_NOT_STARTED = ("build_tool could not start the build of the module {module} ({why}). "
                       "Nothing was written. Try build_tool once more with the same arguments. "
                       "If it fails again, tell the member that the build could not start now.")
+#: Task 6028: the Studio twin of :data:`NOT_STARTED_FINAL`.
+STUDIO_NOT_STARTED_FINAL = ("build_tool could not start the build of the module {module} "
+                            "({why}). Nothing was written. Do not call build_tool again for "
+                            "this module, because it fails the same way. Tell the member that "
+                            "the build could not start.")
 #: Task 6028: the next step after ``packages_store.TOOL_MODULE_REFUSED_TEXT``.
 STUDIO_TOOL_PACKAGE_NEXT = ("Send the package_id of an AI Studio app that is not a stored "
                             "tool.")
@@ -3178,7 +3208,7 @@ async def _studio_target(turn: tuple[str, str, str, str], gap_id: Any, read_scop
     why = _member_refusal(member)
     if why is not None:
         _studio_log(target, f"refused_{why}", time.monotonic(), 0)
-        return STUDIO_NOT_STARTED.format(module=target.module, why=why)
+        return STUDIO_NOT_STARTED_FINAL.format(module=target.module, why=why)
     refused = await _studio_draft_refusal(target)
     if refused is not None:
         _studio_log(target, "refused_draft", time.monotonic(), 0)
@@ -3232,7 +3262,8 @@ async def _studio_build(target: _StudioTarget, start: Any, started: float) -> st
         except (sb.SandboxBusy, sb.SandboxRefused, sb.SandboxUnavailable, ValueError) as exc:
             await stack.aclose()
             _studio_log(target, "not_started", started, 0)
-            return STUDIO_NOT_STARTED.format(module=target.module, why=type(exc).__name__)
+            text = (STUDIO_NOT_STARTED if _retry_helps(exc) else STUDIO_NOT_STARTED_FINAL)
+            return text.format(module=target.module, why=type(exc).__name__)
         except BuildStartFault:
             await stack.aclose()
             _studio_log(target, "build_failed", started, 0)

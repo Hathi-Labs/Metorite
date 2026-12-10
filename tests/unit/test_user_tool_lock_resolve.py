@@ -526,7 +526,9 @@ async def test_the_age_rule_reads_each_hash_of_a_line() -> None:
 
 
 @pytest.mark.parametrize(("scopes", "fault"), [
-    # Task 6028: no value and [] are a tool that reads no data, not a fault.
+    # Task 6028: [] is a tool that reads no data, not a fault. No value
+    # still refuses.
+    (None, "read_scopes is missing"),
     ("crm:read", "read_scopes is not a list"),
     (["artifacts:read"], "read_scopes names a scope that is not a read scope of the door"),
     (["crm:read"] * 9, "read_scopes names more than 8 scopes"),

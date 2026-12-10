@@ -4888,6 +4888,10 @@ class SandboxBroker:
         the probe runs at most :data:`SETTLE_TRIES` times, with
         :data:`SETTLE_RETRY_S` between them. Each try asks for exactly one
         PID, as before. After the last try it raises the same refusal.
+
+        Only a fast failure gets the retry: no PID, or a non-zero exit. A
+        probe that timed out already held the start gate of a remote box
+        for its whole timeout, so it refuses at once (review P3).
         """
         for attempt in range(1, SETTLE_TRIES + 1):
             result = await self._docker.run(
@@ -4900,6 +4904,8 @@ class SandboxBroker:
                 "sandbox_broker.probe_failed", name=name, rc=result.rc,
                 pids=pids[:5], error=result.stderr[-300:], attempt=attempt,
             )
+            if result.timed_out:
+                break
             if attempt < SETTLE_TRIES:
                 await asyncio.sleep(SETTLE_RETRY_S)
         raise SandboxUnavailable("The sandbox container did not settle after start.")
