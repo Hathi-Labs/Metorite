@@ -599,7 +599,7 @@ def test_a_sensitive_offer_saves_on_two_yeses(offer_chat) -> None:
 
 def test_an_offer_never_asks_for_a_fact_that_is_saved(offer_chat) -> None:
     # The fake profile holds "I work from Pune" as a work fact. Repair round
-    # 2: a refusal before the card of an offer is a silent `no_offer`.
+    # 2: a refusal before the card of an offer is a `no_offer`, with no receipt.
     out = _run(_offer("I work from Pune", "about"))
     text = _refused(out, "no_offer")
     assert text.startswith(pt.FOR_ASSISTANT) and text.endswith("Already saved.")
@@ -627,35 +627,29 @@ def test_an_offer_with_no_card_or_no_record_asks_nothing(offer_chat, why) -> Non
 
 @pytest.mark.parametrize("gate,why", [
     ("shared_room", pt.SHARED_ROOM_WRITE), ("learning_off", pt.LEARNING_OFF),
-    ("marked", pt.MARKED), ("closed_by_read", pt.CLOSED_BY_READ),
     ("closed_run", pt.NOT_OWN_CHAT), ("bad_area", pt.AREA_REFUSED)])
 def test_an_offer_keeps_every_gate_and_draws_nothing(offer_chat, monkeypatch, gate, why) -> None:
     """Repair round 2 (reviewer P1): each refusal before the card of an offer
-    is a silent `no_offer`. The member did not ask to save it, so the chat
-    draws no red receipt (`ProfileToolCards.drawsReceipt`). The old reason
-    follows `FOR_ASSISTANT`, so the model still knows why."""
+    is a `no_offer`, so the chat draws no red receipt
+    (`ProfileToolCards.drawsReceipt`). The old reason follows
+    `FOR_ASSISTANT`, so the model still knows why. Task 6026: the model tells
+    the member. A chat that read outside text asks a card in place of a
+    refusal (`test_profile_outside_card.py`)."""
     area = ""
     if gate == "shared_room":
         monkeypatch.setattr(pt, "_current_user_email", lambda: "room:thread-1")
     if gate == "learning_off":
         offer_chat.profile["learning"] = False
-    if gate == "closed_by_read":
-        ap.close_writes()  # a search or a page read earlier in the turn
     if gate == "closed_run":
         monkeypatch.setattr(pt, "writes_open", lambda: False)
         monkeypatch.setattr(pt, "writes_closed_by_read", lambda: False)
     if gate == "bad_area":
         area = "hobbies"
-
-    async def _marked(ctx: Any = None) -> bool:
-        return True
-
-    if gate == "marked":
-        monkeypatch.setattr(egress, "session_is_marked", _marked)
     out = _run(pt.profile_remember("I run the Pune plant", "work", area=area, offer=True))
     text = _refused(out, "no_offer")
     assert text.startswith(pt.FOR_ASSISTANT), "the receipt shows none of it"
     assert " ".join(why.split()) in text
+    assert pt.TELL_MEMBER in text
     assert offer_chat.cards == [] and offer_chat.writes() == []
     assert offer_chat.redis.store == {}
 

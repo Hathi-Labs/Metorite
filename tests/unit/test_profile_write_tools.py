@@ -255,6 +255,15 @@ def _refused(result: str, reason: str) -> str:
     return _text(result)
 
 
+def _gate_text(name: str, text: str) -> str:
+    """The text of a refusal of the write gate. A refused save also tells the
+    model to tell the member (task 6026). No card shows in these runs: the
+    card writes are off. ``test_profile_outside_card.py`` holds the card."""
+    if name != "profile_remember":
+        return text
+    return f"{text}\n{pt.FOR_ASSISTANT} {pt.TELL_MEMBER}"
+
+
 def _play(gw: _Gateway, undo: dict[str, Any]) -> None:
     """The card's inverse call, through the same fake gateway (no header,
     as the web relay sends it)."""
@@ -273,7 +282,8 @@ class TestRefusals:
     @pytest.mark.parametrize("name", ALL)
     def test_a_shared_room_is_refused_and_sends_nothing(self, own_chat, monkeypatch, name) -> None:
         monkeypatch.setattr(pt, "_current_user_email", lambda: "room:thread-1")
-        assert _refused(_run(_call(name)), "not_your_turn") == pt.SHARED_ROOM_WRITE
+        assert _refused(_run(_call(name)), "not_your_turn") == _gate_text(
+            name, pt.SHARED_ROOM_WRITE)
         assert own_chat.requests == []
 
     @pytest.mark.parametrize("name", ALL)
@@ -282,7 +292,7 @@ class TestRefusals:
         False by default."""
         monkeypatch.setattr(pt, "_current_user_email", lambda: MEMBER)
         assert ap.writes_open() is False
-        assert _refused(_run(_call(name)), "not_your_turn") == pt.NOT_OWN_CHAT
+        assert _refused(_run(_call(name)), "not_your_turn") == _gate_text(name, pt.NOT_OWN_CHAT)
         assert gateway.requests == []
 
     @pytest.mark.parametrize("name", ALL)
@@ -291,7 +301,7 @@ class TestRefusals:
             return True
 
         monkeypatch.setattr(egress, "session_is_marked", _marked)
-        assert _refused(_run(_call(name)), "marked") == pt.MARKED
+        assert _refused(_run(_call(name)), "marked") == _gate_text(name, pt.MARKED)
         assert own_chat.requests == []
 
     @pytest.mark.parametrize("name", TOOLS)
@@ -314,7 +324,8 @@ class TestRefusals:
     @pytest.mark.parametrize("name", ALL)
     def test_a_whatsapp_run_with_writes_off_is_refused(self, own_chat, name) -> None:
         with ap.profile_channel("whatsapp", writes=False):
-            assert _refused(_run(_call(name)), "not_your_turn") == pt.WHATSAPP_OFF
+            assert _refused(_run(_call(name)), "not_your_turn") == _gate_text(
+                name, pt.WHATSAPP_OFF)
         assert own_chat.requests == []
 
 
@@ -1008,7 +1019,7 @@ def test_a_third_party_read_closes_every_write_for_the_rest_of_the_run(
         return await asyncio.create_task(_call(name))
 
     assert ap.writes_open() is True
-    assert _refused(_run(_turn()), "closed_by_read") == pt.CLOSED_BY_READ
+    assert _refused(_run(_turn()), "closed_by_read") == _gate_text(name, pt.CLOSED_BY_READ)
     assert own_chat.requests == []
     assert ap.writes_open() is False
 
@@ -1415,7 +1426,8 @@ def test_a_memory_or_graph_read_closes_the_writes(own_chat, monkeypatch, read) -
         return await asyncio.create_task(_call("profile_remember"))
 
     assert ap.writes_open() is True
-    assert _refused(_run(_turn()), "closed_by_read") == pt.CLOSED_BY_READ
+    assert _refused(_run(_turn()), "closed_by_read") == _gate_text(
+        "profile_remember", pt.CLOSED_BY_READ)
     assert own_chat.requests == []
 
 

@@ -7130,10 +7130,12 @@ async def _run_agent_inner(
         pass
     # WS-63 PZ-6a: the profile writes stay open only for a verified member
     # in a run with no no_egress. ``run_agent`` restores the parent's value.
+    # ``read=False``: such a run never could write, so it opens no card of the
+    # member's own words (task 6026).
     if _no_egress or not _verified_run_member():
         from acb_common.assistant_profile import close_writes
 
-        close_writes()
+        close_writes(read=False)
 
     # ── Tenant binding for this batch run's writes (WS-29 acb_graph slice 6a) ──
     # The batch path now HONOURS the ``organization_id`` its callers pass, exactly

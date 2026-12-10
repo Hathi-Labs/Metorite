@@ -1011,21 +1011,28 @@ def bind_writes(open_: bool) -> contextvars.Token[_Writes | None]:
     return WRITES_OPEN.set(_Writes(open_ is True))
 
 
-def close_writes() -> None:
+def close_writes(*, read: bool = True) -> None:
     """Close the run's profile writes for the rest of the run. It never
     opens. A tool that hands the model text of another person calls it
     (``search_company``, ``read_page``, ``list_spaces``), and so does the
-    end of a delegated or specialist run (PZ-6a fix round 1, §5.5)."""
+    end of a delegated or specialist run (PZ-6a fix round 1, §5.5).
+
+    *read* is False only where a run that may never write closes them at its
+    start (``executor._run_agent_inner``: ``no_egress``, or no verified
+    member). That is no read, and :func:`writes_closed_by_read` stays False.
+    It matters, because a read opens the card of task 6026. Fence:
+    ``tests/unit/test_profile_outside_card.py``."""
     gate = WRITES_OPEN.get()
     if gate is not None:
-        if gate.open:
+        if gate.open and read:
             gate.closed_by_read = True
         gate.open = False
 
 
 def writes_closed_by_read() -> bool:
     """True when this run COULD write until a reader of other people's text
-    closed it. The refusal then asks for a new message (final verify P2-2)."""
+    closed it. The refusal then asks for a new message (final verify P2-2),
+    and the member's own copied words ask a card instead (task 6026)."""
     gate = WRITES_OPEN.get()
     return gate is not None and gate.closed_by_read
 
@@ -1593,6 +1600,32 @@ def grounded(value: Any, words: Any) -> bool:
     spoken = set(_GROUND_WORD.findall(said))
     hits = sum(1 for w in content if w in spoken)
     return hits >= 1 and hits >= CONTENT_SHARE * len(content)
+
+
+#: One word of a copy (:func:`copied`): letters, digits and underscores.
+_COPY_WORD = re.compile(r"\w+")
+
+
+def copied(value: Any, words: Any) -> bool:
+    """True when *value* is ONE unbroken run of the member's typed *words*
+    (task 6026). The case, the marks and the punctuation do not count.
+
+    :func:`grounded` passes a value that holds four of five typed words, so
+    the fifth can come from a mail. In a chat that read outside text, a
+    value must pass both rules before a card shows it
+    (``profile_tools._own_copy``). A run never crosses the break between a
+    message and a steer (:data:`_PART_BREAK`). A value with no word is no
+    copy. Fence: ``tests/unit/test_profile_outside_card.py``.
+    """
+    want = _COPY_WORD.findall(fold(value))
+    size = len(want)
+    if not size:
+        return False
+    for part in str(words or "").split(_PART_BREAK):
+        said = _COPY_WORD.findall(fold(part))
+        if any(said[i:i + size] == want for i in range(len(said) - size + 1)):
+            return True
+    return False
 
 
 # ── The last chat change (PZ-6a fix round 1) ───────────────────────────────
