@@ -4368,8 +4368,7 @@ async def _plan_not_needed(pid: str | None, doc: dict[str, Any]) -> tuple[dict[s
         # so no second card shows. A plan opens no publish, so that is safe.
         # A late yes is for one plan alone (:func:`_late_plan`), so another plan shows its card.
         other = plan is not None and plan.late and plan.hash != manifest_hash(doc)
-        held = not live and plan is not None and not other and (
-            plan.pid is None or found is None or plan.pid == found)
+        held = plan is not None and not other and (plan.pid is None or found is None or plan.pid == found)
         started = not live and not held and same is not None and await _holds_files(same)
     except _Refused:
         return None, pid

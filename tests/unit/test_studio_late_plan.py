@@ -221,6 +221,9 @@ async def test_a_late_plan_of_a_started_app_is_no_dead_end(gw, card, redis, stat
     assert _msg(await st.studio_save(_other(m), pid, based)) == st._SAVE_NOT_APPROVED
     same = await st.studio_plan(copy.deepcopy(m), GAP, pid)
     assert same["ok"] and "decision" not in same and card.shown == [], "the approved plan needs no card"
+    with stored_call.resuming({"tool": "studio_plan"}):
+        again = await st.studio_plan(copy.deepcopy(m), GAP, pid)
+    assert again["manifest"] == m and again["approved_already"] is True, "the run of a late yes gets that plan"
     out = await st.studio_plan(_other(m), GAP, pid)
     assert out["decision"] == "approved" and len(card.shown) == 1, out
     saved = await st.studio_save(_other(m), pid, based)
