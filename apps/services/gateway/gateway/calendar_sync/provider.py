@@ -122,6 +122,13 @@ class RemoteEvent:
     #: CE-16a: the organizer's address, lower case. A synced copy takes the
     #: place of a mailed invite only when both name the same one.
     organizer_email: str | None = None
+    #: MEET-3 (§8.5 rule 16). The guest addresses, lower case, without the
+    #: organizer and without the account itself. ``None`` when the provider
+    #: did not give the whole list (a read that cuts the attendees).
+    guests: tuple[str, ...] | None = None
+    #: MEET-3. The hash of the fields that Metorite sent last, from a private
+    #: extended property of the event. ``None`` on any other event.
+    fields_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +172,10 @@ class OutResult:
     #: MEET-1. True when the provider is still making the call link (Google
     #: answers a Meet request with the status ``pending``). Read it again.
     call_pending: bool = False
+    #: MEET-3. The event as the provider holds it, when the answer carried
+    #: it. A Try again compares it with the row, because an adopted event can
+    #: hold the fields of an older create.
+    event: RemoteEvent | None = None
 
 
 #: MEET-1 (§8.5). The calls that a meeting can carry.
@@ -201,6 +212,30 @@ class OutMeeting:
     end_date: date | None = None
     tz: str | None = None
     busy: bool = True
+    #: MEET-3 (§8.5 rule 16). The hash of the fields of this send. The
+    #: provider stores it in a private extended property of the event.
+    fields_hash: str | None = None
+
+
+#: MEET-3. The name of the private extended property that holds the hash.
+FIELDS_PROPERTY = "metoriteFields"
+
+
+def sent_place(meeting: OutMeeting) -> str | None:
+    """The place that the provider gets for *meeting*. The member's own link
+    stands in for an empty place (rule 2, ``call == "link"``)."""
+    if meeting.call == "link" and meeting.link:
+        return meeting.location or meeting.link
+    return meeting.location
+
+
+def sent_notes(meeting: OutMeeting) -> str | None:
+    """The notes that the provider gets for *meeting*, with the member's own
+    link at the end."""
+    notes = meeting.notes or ""
+    if meeting.call == "link" and meeting.link:
+        notes = f"{notes}\n\nJoin: {meeting.link}".strip()
+    return notes or None
 
 
 class CalendarProvider(Protocol):
@@ -250,6 +285,7 @@ def clean_title(raw: str | None) -> str:
 
 __all__ = [
     "CALLS",
+    "FIELDS_PROPERTY",
     "METORITE_CALENDAR_NAME",
     "OWNING_APP",
     "TITLE_MAX",
@@ -269,4 +305,6 @@ __all__ = [
     "SyncResult",
     "Window",
     "clean_title",
+    "sent_notes",
+    "sent_place",
 ]

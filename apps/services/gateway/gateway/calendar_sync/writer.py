@@ -28,24 +28,38 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
 
 from gateway.calendar_sync.flags import invites_allowed
-from gateway.calendar_sync.provider import RemoteEvent, SyncResult, clean_title
+from gateway.calendar_sync.provider import RemoteEvent, SyncResult, Window, clean_title
 from gateway.connections import store
 
 _COLS = ("title", "notes", "location", "starts_at", "ends_at", "start_date",
          "end_date", "tz", "status", "busy", "conference_url",
          "external_series_id", "original_start", "original_start_date")
+#: MEET-3 (§8.5 rules 16 and 20). A meeting that Metorite sent, with no send
+#: in flight, takes these fields from the provider when its etag changed: a
+#: change at Google or Outlook wins. Never the notes, because Graph cuts them
+#: and a Teams meeting adds join text.
+SENT_MEETING = ("(calendar_entries.push_connection_id IS NOT NULL "
+                "AND calendar_entries.provider_sync_state = 'sent')")
+_MEETING_COLS = ("title", "location", "starts_at", "ends_at", "start_date", "end_date")
+#: MEET-3 (rule 20). A meeting with a send in flight, or a failed one, keeps
+#: its fields, its etag and its ``updated_at``: the sync skips it, and the
+#: If-Match of its send decides.
+_SENDING = ("(calendar_entries.push_connection_id IS NOT NULL "
+            "AND calendar_entries.provider_sync_state IN ('pending', 'failed'))")
 _KEEP = ", ".join(
     f"{c} = CASE WHEN calendar_entries.kind = 'external' "
-    f"THEN EXCLUDED.{c} ELSE calendar_entries.{c} END" for c in _COLS
+    + (f"OR {SENT_MEETING} " if c in _MEETING_COLS else "")
+    + f"THEN EXCLUDED.{c} ELSE calendar_entries.{c} END" for c in _COLS
     if c not in ("conference_url", "status"))
 #: MEET-1 review P1. A meeting that Metorite sent and that the member then
-#: cancelled at Google or Outlook is cancelled here too. Any other change at
-#: the provider waits for MEET-3.
+#: cancelled at Google or Outlook is cancelled here too. MEET-3 takes the
+#: other provider fields of a sent meeting (:data:`SENT_MEETING`).
 _KEEP += (", status = CASE WHEN calendar_entries.kind = 'external' THEN EXCLUDED.status "
           "WHEN EXCLUDED.status = 'cancelled' THEN 'cancelled' "
           "ELSE calendar_entries.status END")
@@ -96,11 +110,12 @@ _UPSERT_SQL = (
     "THEN COALESCE(calendar_entries.external_calendar_id, EXCLUDED.external_calendar_id) "
     "ELSE calendar_entries.external_calendar_id END, "
     "updated_at = now() "
-    "WHERE EXCLUDED.etag IS NULL OR calendar_entries.etag IS DISTINCT FROM EXCLUDED.etag "
+    "WHERE (EXCLUDED.etag IS NULL OR calendar_entries.etag IS DISTINCT FROM EXCLUDED.etag "
     f"OR (calendar_entries.kind = 'external' AND ({_NEW_IDENTITY})) "
     "OR (calendar_entries.kind = 'external' AND calendar_entries.external_calendar_id IS NULL "
-    "AND EXCLUDED.external_calendar_id IS NOT NULL) "
-    "RETURNING id, kind, (xmax = 0) AS inserted")
+    f"AND EXCLUDED.external_calendar_id IS NOT NULL)) AND NOT {_SENDING} "
+    "RETURNING id, kind, (xmax = 0) AS inserted, "
+    "(push_connection_id IS NOT NULL) AS meeting")
 
 #: CE-10e. The rows of ONE calendar. A row from before CE-10e (NULL) came from
 #: the primary calendar. A read with no calendar (``:cal`` NULL) is the old
@@ -146,7 +161,26 @@ _CANCEL_SENT_SQL = (
     "UPDATE calendar_entries SET status = 'cancelled', updated_at = now() "
     "WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:conn AS uuid) "
     "AND external_id = :external_id AND kind = 'event' AND status <> 'cancelled' "
+    f"AND NOT {_SENDING.replace('calendar_entries.', '')} AND " + _OF_CALENDAR)
+
+#: MEET-3 (§8.5 rule 22). A full read that no longer lists a sent meeting
+#: cancels it, as :data:`_CANCEL_SENT_SQL` does, and never deletes it. Only a
+#: meeting well inside the read window, and not written since the read began
+#: (``:read_at``): a create that landed after the list is not in the list.
+_PRUNE_SENT_SQL = (
+    "UPDATE calendar_entries SET status = 'cancelled', updated_at = now() "
+    "WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:conn AS uuid) "
+    "AND kind = 'event' AND push_connection_id IS NOT NULL "
+    "AND provider_sync_state = 'sent' AND status <> 'cancelled' "
+    "AND external_id IS NOT NULL AND NOT (external_id = ANY(:seen)) "
+    "AND updated_at < CAST(:read_at AS timestamptz) "
+    "AND COALESCE(ends_at, CAST(end_date AS timestamptz)) > CAST(:w_start AS timestamptz) "
+    "AND COALESCE(starts_at, CAST(start_date AS timestamptz)) < CAST(:w_end AS timestamptz) "
     "AND " + _OF_CALENDAR)
+#: The margin of :data:`_PRUNE_SENT_SQL`: one day inside each edge of the
+#: window, and a minute before the read for a clock that is not exact.
+_PRUNE_MARGIN = timedelta(days=1)
+_READ_SLACK = timedelta(minutes=1)
 
 _PRUNE_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
@@ -201,7 +235,7 @@ class WriteStats:
 async def apply_changes(
     db: Any, org: str, conn: store.Connection, source: str, result: SyncResult,
     *, on_matched: OnMatched | None = None, calendar_id: str | None = None,
-    primary: bool = True,
+    primary: bool = True, window: Window | None = None, read_at: datetime | None = None,
 ) -> WriteStats:
     """Write one read into ``calendar_entries``. The owner is the connection's
     member, from the row, never from a provider field.
@@ -209,7 +243,11 @@ async def apply_changes(
     CE-10e: *calendar_id* is the calendar of the read. Its delete and its
     prune touch the rows of that calendar only. The member's own answer is
     stored from the *primary* calendar only: in a calendar that a colleague
-    shares, the provider's answer is the colleague's, not the member's."""
+    shares, the provider's answer is the colleague's, not the member's.
+
+    MEET-3: *window* and *read_at* are the window of a full read and the
+    instant it began. With both, the prune also cancels a sent meeting that
+    the read no longer lists (rule 22)."""
     scope = {"cal": calendar_id, "primary": primary}
     owner = (conn.member_email or "").strip().lower()
     if not owner:
@@ -254,6 +292,10 @@ async def apply_changes(
         if row is None:
             continue  # same etag: nothing to do
         if row.kind == "event":
+            if row.meeting and ev.guests is not None:
+                # MEET-3 rule 20: the guests of a sent meeting follow the
+                # provider. A read that cut the list changes no guest.
+                await _follow_guests(db, org, str(row.id), ev, conn, owner)
             if on_matched is not None:
                 await on_matched(db, str(row.id), ev)
         else:
@@ -266,8 +308,7 @@ async def apply_changes(
                 await db.execute(text(_NO_ANSWER_SQL), {
                     "org": org, "entry": row.id, "owner": owner})
     if result.full:
-        removed += (await db.execute(text(_PRUNE_SQL), {
-            "org": org, "conn": conn.id, "seen": seen, **scope})).rowcount or 0
+        removed += await _prune(db, org, conn.id, seen, scope, window, read_at)
     for old in deleted if invites_allowed(org) else ():
         if old.ical_uid:
             await db.execute(text(_CANCEL_INVITE_SQL), {
@@ -275,3 +316,28 @@ async def apply_changes(
                 "rid": old.recurrence_id, "organizer": old.organizer_email,
                 "one": bool(old.recurrence_id) or not old.external_series_id})
     return WriteStats(added, updated, removed, skipped)
+
+
+async def _prune(
+    db: Any, org: str, conn_id: str, seen: list[str], scope: dict[str, Any],
+    window: Window | None, read_at: datetime | None,
+) -> int:
+    """The prune of a full read. A copy goes. A sent meeting is cancelled."""
+    removed = (await db.execute(text(_PRUNE_SQL), {
+        "org": org, "conn": conn_id, "seen": seen, **scope})).rowcount or 0
+    if window is not None and read_at is not None:
+        await db.execute(text(_PRUNE_SENT_SQL), {
+            "org": org, "conn": conn_id, "seen": seen, **scope,
+            "read_at": read_at - _READ_SLACK,
+            "w_start": window.start + _PRUNE_MARGIN, "w_end": window.end - _PRUNE_MARGIN})
+    return int(removed)
+
+
+async def _follow_guests(
+    db: Any, org: str, entry_id: str, ev: RemoteEvent, conn: store.Connection, owner: str,
+) -> None:
+    from gateway.calendar_sync.meetings import replace_guests
+
+    sender = str((conn.provider_meta or {}).get("account_email") or "").strip().lower()
+    await replace_guests(db, org, entry_id, [
+        (g, None) for g in ev.guests or () if g not in (sender, owner)])

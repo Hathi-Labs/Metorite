@@ -24,7 +24,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from acb_common.brand import current_brand
 from acb_common.ical import norm_uid, recurrence_id_date, recurrence_id_timed
 from acb_common.invite import address
-from gateway.calendar_sync.provider import OutEvent, OutMeeting, RemoteEvent, clean_title
+
+from gateway.calendar_sync.provider import (
+    FIELDS_PROPERTY,
+    OutEvent,
+    OutMeeting,
+    RemoteEvent,
+    clean_title,
+    sent_notes,
+    sent_place,
+)
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 
@@ -43,6 +52,12 @@ METORITE_CALENDAR_NAME = current_brand().product_name
 
 _TITLE_MAX = 200
 _ERROR_MAX = 500
+
+#: MEET-3 (§8.5 rule 16). The single-value extended property that holds the
+#: hash of the fields that Metorite sent last. The GUID is Metorite's own
+#: name space, and it never changes.
+FIELDS_PROPERTY_ID = (
+    "String {6f1d6c52-3b0e-4f43-9d2a-6a7c5e0b8f21} Name " + FIELDS_PROPERTY)
 
 
 class GraphParseError(ValueError):
@@ -198,6 +213,32 @@ def _organizer(ev: Mapping[str, Any]) -> str | None:
     return address(mail.get("address")) if isinstance(mail, Mapping) else None
 
 
+def _guests(ev: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """MEET-3. The attendee addresses, without the organizer, or ``None``
+    when the answer has no attendee list."""
+    raw = ev.get("attendees")
+    if not isinstance(raw, list):
+        return None
+    organizer = _organizer(ev)
+    out: list[str] = []
+    for who in raw:
+        if not isinstance(who, Mapping) or who.get("type") == "resource":
+            continue
+        mail = who.get("emailAddress")
+        email = address(mail.get("address")) if isinstance(mail, Mapping) else None
+        if email and email != organizer and email not in out:
+            out.append(email)
+    return tuple(out)
+
+
+def _fields_hash(ev: Mapping[str, Any]) -> str | None:
+    for prop in ev.get("singleValueExtendedProperties") or ():
+        if (isinstance(prop, Mapping) and str(prop.get("id") or "").lower()
+                == FIELDS_PROPERTY_ID.lower() and isinstance(prop.get("value"), str)):
+            return prop["value"][:200] or None
+    return None
+
+
 def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
     """Map one Graph event to column values, or None when it is unusable.
 
@@ -275,6 +316,8 @@ def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
         my_rsvp=_my_rsvp(ev),
         etag=ev.get("@odata.etag") if isinstance(ev.get("@odata.etag"), str) else None,
         url=ev.get("webLink") if isinstance(ev.get("webLink"), str) else None,
+        guests=_guests(ev),
+        fields_hash=_fields_hash(ev),
     )
 
 
@@ -454,24 +497,38 @@ def conference_url(ev: Mapping[str, Any]) -> Optional[str]:
 def meeting_payload(meeting: OutMeeting) -> dict[str, Any]:
     """``OutMeeting`` of MEET-1 to a Graph body: the guests as required
     attendees, a Teams call, and the ``transactionId``."""
-    notes = meeting.notes or ""
-    location = meeting.location
-    if meeting.call == "link" and meeting.link:
-        notes = f"{notes}\n\nJoin: {meeting.link}".strip()
-        location = location or meeting.link
-    body = event_payload(
-        title=meeting.title, starts_at=meeting.starts_at, ends_at=meeting.ends_at,
-        start_date=meeting.start_date, end_date=meeting.end_date,
-        notes=notes or None, location=location, busy=meeting.busy)
+    body = meeting_update_payload(meeting)
     body["transactionId"] = meeting.client_id[:255]
-    if meeting.guests:
-        body["attendees"] = [
-            {"emailAddress": {"address": g.email, **({"name": g.name} if g.name else {})},
-             "type": "required"} for g in meeting.guests]
+    if not meeting.guests:
+        body.pop("attendees")
     if meeting.call == "teams":
         body["isOnlineMeeting"] = True
         body["onlineMeetingProvider"] = "teamsForBusiness"
     return body
+
+
+def meeting_update_payload(meeting: OutMeeting) -> dict[str, Any]:
+    """MEET-3. The fields that a create and an update both send. The whole
+    guest list goes, so a removed guest gets the cancel from Microsoft. The
+    call is not sent, so the Teams link stays."""
+    body = event_payload(
+        title=meeting.title, starts_at=meeting.starts_at, ends_at=meeting.ends_at,
+        start_date=meeting.start_date, end_date=meeting.end_date,
+        notes=sent_notes(meeting), location=sent_place(meeting), busy=meeting.busy)
+    body["attendees"] = [
+        {"emailAddress": {"address": g.email, **({"name": g.name} if g.name else {})},
+         "type": "required"} for g in meeting.guests]
+    if meeting.fields_hash:
+        body["singleValueExtendedProperties"] = [
+            {"id": FIELDS_PROPERTY_ID, "value": meeting.fields_hash}]
+    return body
+
+
+def meeting_read_url(event_id: str) -> str:
+    """MEET-3. One event of the member, with the hash property."""
+    expand = f"singleValueExtendedProperties($filter=id eq '{FIELDS_PROPERTY_ID}')"
+    return (f"{GRAPH_BASE}/me/events/{quote(event_id, safe='')}?"
+            + urlencode({"$expand": expand}))
 
 
 def out_event_payload(ev: OutEvent) -> dict[str, Any]:

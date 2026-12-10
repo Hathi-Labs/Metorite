@@ -47,6 +47,7 @@ from fastapi import FastAPI, Request
 from gateway.calendar_sync import flags, google, meetings, outlook
 from gateway.calendar_sync.provider import Guest, OutMeeting, ProviderError
 from gateway.crm_sources.base import SourceCredential
+from gateway.kb_sources.http import HttpAnswer
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -487,16 +488,6 @@ async def test_r8_the_daily_limit_stops_the_51st_meeting(on) -> None:
     assert len(rows(on)) == meetings.DAILY_LIMIT
 
 
-@pytest.mark.asyncio
-@_DB_GATE
-async def test_r8_a_sent_meeting_is_not_changed_or_deleted_before_meet_3(on) -> None:
-    cid = await _account(on, ANA)
-    on.http.on("POST", "/calendars/primary/events", answer({"error": {}}, 503))
-    entry = (await _request(on, "POST", "/tasks/calendar/entries", body(cid))).json()["id"]
-    assert (await _request(on, "PATCH", f"/tasks/calendar/entries/{entry}",
-                           {"title": "New"})).status_code == 409
-    assert (await _request(on, "DELETE", f"/tasks/calendar/entries/{entry}")).status_code == 409
-    assert len(rows(on)) == 1
 
 
 @pytest.mark.asyncio
@@ -558,3 +549,449 @@ async def test_r8_a_send_that_never_left_may_be_deleted(on) -> None:
     assert entry["invite_error"] == "needs_permission"
     assert (await _request(on, "DELETE", f"/tasks/calendar/entries/{entry['id']}")).status_code == 204
     assert rows(on) == [] and on.http.calls == []
+
+
+# ── MEET-3 (task 5917): change or cancel a sent meeting ────────────────────
+#
+# Mutations (R7). Each one turns a test below red:
+#
+# * ``meetings._UPDATED_SQL``: drop the ``updated_at`` compare.
+#   ``test_r8_two_fast_changes_end_on_the_last_one_in_order``.
+# * ``meetings._update``: drop the read of a Try again.
+#   ``test_r8_a_lost_answer_then_try_again_sends_no_second_update``.
+# * ``meetings.decide``: drop the hash arm.
+#   ``test_r8_a_412_with_only_an_answer_changed_sends_once_more``.
+# * ``meetings.decide``: make the hash arm always true.
+#   ``test_r8_a_change_at_the_provider_wins_and_says_so``.
+# * ``meetings._DROP_SQL``: removed. ``test_r8_a_cancel_removes_the_row_and_sends_one_cancel``.
+# * ``entries._sends_change``: drop the flag check.
+#   ``test_r8_the_flag_off_changes_nothing_and_sends_nothing``.
+# * ``writer._UPSERT_SQL``: drop ``NOT _SENDING``.
+#   ``test_r8_a_sync_during_a_pending_send_leaves_the_row_alone``.
+# * ``writer._PRUNE_SENT_SQL``: not run.
+#   ``test_r8_a_full_read_that_lost_the_meeting_cancels_it_and_keeps_it``.
+# * ``outlook._graph``: drop the ``ErrorIrresolvableConflict`` arm.
+#   ``test_graph_409_irresolvable_conflict_is_a_412``.
+
+
+class FakeGoogle:
+    """The calendar ``primary`` of one Google account, in memory. Each event
+    starts as ``google_meeting_created.json``. A PATCH or a DELETE with a
+    stale ``If-Match`` answers 412, as Google does. No request leaves."""
+
+    def __init__(self, w: Any) -> None:
+        self.events: dict[str, dict[str, Any]] = {}
+        self.tag = 3500
+        self.lose_next = False
+        self.during_patch: Any = None
+        self.cancel_status = 204
+        self.w = w
+        self._real_send = w.http.send_json
+        self._real_get = w.http.get
+        w.http.send_json = self.send_json  # type: ignore[method-assign]
+        w.http.get = self.get  # type: ignore[method-assign]
+
+    def _etag(self) -> str:
+        self.tag += 1
+        return f'"{self.tag}"'
+
+    def requests(self, method: str) -> list[tuple[str, Any, Any]]:
+        return [(u, b, h) for m, u, h, b in self.w.http.calls if m == method]
+
+    def _apply(self, event: dict[str, Any], body: dict[str, Any]) -> None:
+        for key in ("summary", "description", "location", "start", "end",
+                    "extendedProperties", "transparency"):
+            if key in body:
+                event[key] = body[key]
+        if "attendees" in body:
+            old = {a["email"]: a for a in event.get("attendees") or ()}
+            event["attendees"] = [
+                {**a, "responseStatus": old.get(a["email"], {}).get("responseStatus",
+                                                                    "needsAction")}
+                for a in body["attendees"]]
+        event["etag"] = self._etag()
+
+    async def send_json(self, method: str, url: str, *, body: Any = None,
+                        headers: Any = None) -> Any:
+        path = url.split("?")[0]
+        if "/calendars/primary/events" not in path:
+            return await self._real_send(method, url, body=body, headers=headers)
+        self.w.http.calls.append((method, url, dict(headers or {}), body))
+        if method == "POST":
+            event = recorded("google_meeting_created.json", body["id"])
+            self._apply(event, body)
+            self.events[body["id"]] = event
+            return answer(event)
+        event_id = path.rsplit("/", 1)[1]
+        event = self.events.get(event_id)
+        if event is None:
+            return answer({"error": {"code": 404}}, 404)
+        match = (headers or {}).get("If-Match")
+        if match and match != event["etag"]:
+            return answer(recorded("google_precondition_412.json"), 412)
+        if method == "DELETE":
+            if self.cancel_status >= 400:
+                return answer({"error": {"code": self.cancel_status}}, self.cancel_status)
+            del self.events[event_id]
+            return HttpAnswer(status_code=204, body=b"")
+        if self.during_patch is not None:
+            hook, self.during_patch = self.during_patch, None
+            hook()
+        self._apply(event, body)
+        if self.lose_next:
+            self.lose_next = False
+            return answer({"error": {"code": 503}}, 503)  # it landed, the answer did not
+        return answer(event)
+
+    async def get(self, url: str, *, params: Any = None, headers: Any = None) -> Any:
+        path = url.split("?")[0]
+        if "/calendars/primary/events/" not in path:
+            return await self._real_get(url, params=params, headers=headers)
+        self.w.http.calls.append(("GET", url, dict(params or {}), None))
+        event = self.events.get(path.rsplit("/", 1)[1])
+        return answer(event) if event else answer({"error": {"code": 404}}, 404)
+
+    def answer_as(self, event_id: str, email: str) -> None:
+        """A guest says yes. The etag moves, and the fields do not."""
+        event = self.events[event_id]
+        for who in event["attendees"]:
+            if who["email"] == email:
+                who["responseStatus"] = "accepted"
+        event["etag"] = self._etag()
+
+    def edit(self, event_id: str, **fields: Any) -> None:
+        """The member changes the event in Google Calendar."""
+        self.events[event_id].update(fields)
+        self.events[event_id]["etag"] = self._etag()
+
+
+async def _sent(w: Any) -> tuple[str, str, str, FakeGoogle]:
+    """Ana's account, one sent Meet meeting, and the fake calendar."""
+    cid = await _account(w, ANA)
+    fake = FakeGoogle(w)
+    done = await _request(w, "POST", "/tasks/calendar/entries", body(cid))
+    assert done.status_code == 201 and done.json()["invite_state"] == "sent", done.text
+    entry = done.json()["id"]
+    w.http.calls.clear()
+    return cid, entry, meetings.client_id(entry, cid), fake
+
+
+def row_of(w: Any, entry: str) -> Any:
+    with w.p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT title, status, starts_at, etag, updated_at, provider_sync_state AS state, "
+            "provider_sync_error AS error FROM calendar_entries WHERE id = CAST(:e AS uuid)"),
+            {"e": entry}).one_or_none()
+
+
+def _patch(w: Any, entry: str, change: dict[str, Any], **kw: Any) -> Any:
+    return _request(w, "PATCH", f"/tasks/calendar/entries/{entry}", change, **kw)
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_one_change_sends_one_update(on, monkeypatch) -> None:
+    _cid, entry, event_id, fake = await _sent(on)
+    before = row_of(on, entry)
+    open_sessions = {"n": 0, "at_patch": []}
+    real = meetings.tenant_session
+
+    @asynccontextmanager
+    async def counted(org: str):
+        open_sessions["n"] += 1
+        try:
+            async with real(org) as db:
+                yield db
+        finally:
+            open_sessions["n"] -= 1
+
+    monkeypatch.setattr(meetings, "tenant_session", counted)
+    fake.during_patch = lambda: open_sessions["at_patch"].append(open_sessions["n"])
+    later = START + timedelta(hours=2)
+    done = await _patch(on, entry, {
+        "title": "Plan review, moved", "starts_at": later.isoformat(),
+        "ends_at": (later + timedelta(minutes=30)).isoformat(),
+        "guests": [{"email": "guest.one@example.com"}, {"email": "guest.three@example.com"}]})
+    assert done.status_code == 200, done.text
+    assert (done.json()["invite_state"], done.json()["title"]) == ("sent", "Plan review, moved")
+    (url, sent, headers), = fake.requests("PATCH")
+    assert url.startswith(f"{google.API}/calendars/primary/events/{event_id}?")
+    assert "sendUpdates=all" in url and headers["If-Match"] == before.etag
+    assert [a["email"] for a in sent["attendees"]] == ["guest.one@example.com",
+                                                       "guest.three@example.com"]
+    assert sent["extendedProperties"]["private"]["metoriteFields"]
+    assert "conferenceData" not in sent  # the Meet link stays
+    assert open_sessions["at_patch"] == [0]  # no session open during the call
+    assert fake.requests("POST") == [] and fake.requests("DELETE") == []
+    after = row_of(on, entry)
+    assert (after.state, after.etag) == ("sent", fake.events[event_id]["etag"])
+    assert guests(on, entry) == [("organizer", ANA), ("attendee", "guest.one@example.com"),
+                                 ("attendee", "guest.three@example.com")]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_two_fast_changes_end_on_the_last_one_in_order(on) -> None:
+    _cid, entry, event_id, fake = await _sent(on)
+
+    def second_change() -> None:
+        # The route of a second change: the row is pending, so it saves and
+        # starts no send (rule 14).
+        with on.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE calendar_entries SET title = 'Second', updated_at = now() "
+                           "WHERE id = CAST(:e AS uuid)"), {"e": entry})
+
+    fake.during_patch = second_change
+    done = await _patch(on, entry, {"title": "First"})
+    assert done.status_code == 200 and done.json()["invite_state"] == "sent"
+    assert [b["summary"] for _, b, _ in fake.requests("PATCH")] == ["First", "Second"]
+    assert fake.events[event_id]["summary"] == "Second"
+    assert (row_of(on, entry).title, row_of(on, entry).state) == ("Second", "sent")
+    # A change while a send holds the row starts no second send.
+    with on.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET provider_sync_state = 'pending' "
+                       "WHERE id = CAST(:e AS uuid)"), {"e": entry})
+    on.http.calls.clear()
+    assert (await _patch(on, entry, {"title": "Third"})).json()["invite_state"] == "pending"
+    assert on.http.calls == []
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_lost_answer_then_try_again_sends_no_second_update(on) -> None:
+    _cid, entry, event_id, fake = await _sent(on)
+    fake.lose_next = True
+    done = await _patch(on, entry, {"title": "New title"})
+    assert (done.json()["invite_state"], done.json()["invite_error"]) == ("failed", "server_error")
+    assert fake.events[event_id]["summary"] == "New title"  # it landed
+    again = await _request(on, "POST", f"/tasks/calendar/entries/{entry}/send")
+    assert again.status_code == 200 and again.json()["invite_state"] == "sent"
+    assert len(fake.requests("PATCH")) == 1  # the first update only
+    assert row_of(on, entry).etag == fake.events[event_id]["etag"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_412_with_only_an_answer_changed_sends_once_more(on) -> None:
+    _cid, entry, event_id, fake = await _sent(on)
+    fake.answer_as(event_id, "guest.one@example.com")
+    answered = fake.events[event_id]["etag"]
+    done = await _patch(on, entry, {"title": "After the answer"})
+    assert done.json()["invite_state"] == "sent", done.text
+    (_, _, first), (_, _, second) = fake.requests("PATCH")
+    assert first["If-Match"] != answered and second["If-Match"] == answered
+    assert fake.events[event_id]["summary"] == "After the answer"
+    assert fake.events[event_id]["attendees"][0]["responseStatus"] == "accepted"
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_change_at_the_provider_wins_and_says_so(on) -> None:
+    _cid, entry, event_id, fake = await _sent(on)
+    moved = START + timedelta(days=1)
+    fake.edit(event_id, summary="Moved in Google",
+              start={"dateTime": moved.isoformat().replace("+00:00", "Z")},
+              end={"dateTime": (moved + timedelta(hours=1)).isoformat().replace("+00:00", "Z")})
+    done = await _patch(on, entry, {"title": "Mine"})
+    assert (done.json()["invite_state"], done.json()["invite_error"]) == (
+        "failed", "changed_at_provider")
+    assert len(fake.requests("PATCH")) == 1  # the one that got 412
+    assert fake.events[event_id]["summary"] == "Moved in Google"  # never overwritten
+    row = row_of(on, entry)
+    assert (row.title, row.starts_at) == ("Moved in Google", moved)
+    assert row.etag == fake.events[event_id]["etag"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_cancel_removes_the_row_and_sends_one_cancel(on) -> None:
+    _cid, entry, event_id, fake = await _sent(on)
+    fake.cancel_status = 503
+    held = await _request(on, "DELETE", f"/tasks/calendar/entries/{entry}")
+    assert held.status_code == 200
+    assert (held.json()["status"], held.json()["invite_state"]) == ("cancelled", "failed")
+    # A cancelled meeting takes no change. Try again sends the cancel.
+    assert (await _patch(on, entry, {"title": "x"})).status_code == 409
+    fake.cancel_status = 204
+    again = await _request(on, "POST", f"/tasks/calendar/entries/{entry}/send")
+    assert again.status_code == 404  # the cancel went, and the row is gone
+    deletes = fake.requests("DELETE")
+    assert len(deletes) == 2 and event_id not in fake.events
+    for url, _, headers in deletes:
+        assert url.startswith(f"{google.API}/calendars/primary/events/{event_id}?")
+        assert "sendUpdates=all" in url and "If-Match" not in headers
+    assert rows(on) == []
+    # A cancel that goes at once answers 204.
+    _cid2, entry2, event2, fake2 = await _sent(on)
+    assert (await _request(on, "DELETE", f"/tasks/calendar/entries/{entry2}")).status_code == 204
+    assert rows(on) == [] and event2 not in fake2.events
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_only_the_owner_changes_a_meeting(on) -> None:
+    cid, entry, _event_id, _fake = await _sent(on)
+    assert (await _patch(on, entry, {"title": "Bob's"}, member=BOB)).status_code == 404
+    assert (await _request(on, "DELETE", f"/tasks/calendar/entries/{entry}",
+                           member=BOB)).status_code == 404
+    assert (await _patch(on, entry, {"title": "Agent"}, run_agent="worker")).status_code == 403
+    for change in ({"status": "tentative"}, {"recurrence": "RRULE:FREQ=DAILY"},
+                   {"connection_id": cid}, {"call": "teams"}):
+        assert (await _patch(on, entry, change)).status_code == 422, change
+    assert on.http.calls == [] and row_of(on, entry).title == "Plan review"
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_the_flag_off_changes_nothing_and_sends_nothing(on, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    _cid, entry, _event_id, _fake = await _sent(on)
+    before = row_of(on, entry)
+    monkeypatch.setattr(get_settings(), "calendar_send_invites_orgs", "", raising=False)
+    assert (await _patch(on, entry, {"title": "New"})).status_code == 409
+    assert (await _patch(on, entry, {"guests": []})).status_code == 409
+    assert (await _request(on, "DELETE", f"/tasks/calendar/entries/{entry}")).status_code == 409
+    assert on.http.calls == [] and row_of(on, entry) == before
+    # A plain event takes no guests.
+    plain = {"title": "Focus", "starts_at": START.isoformat(),
+             "ends_at": (START + timedelta(hours=1)).isoformat()}
+    own = (await _request(on, "POST", "/tasks/calendar/entries", plain)).json()["id"]
+    assert (await _patch(on, own, {"guests": GUESTS})).status_code == 422
+
+
+def _feed(w: Any, items: list[dict[str, Any]], token: str) -> None:
+    w.http.on("GET", "/calendars/primary/events", answer({
+        "kind": "calendar#events", "nextSyncToken": token, "items": items}))
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_sync_during_a_pending_send_leaves_the_row_alone(on) -> None:
+    cid, entry, event_id, fake = await _sent(on)
+    fake.edit(event_id, summary="Changed in Google", location="Room 4")
+    changed = fake.events[event_id] | {"attendees": [
+        {"email": "guest.one@example.com", "responseStatus": "accepted"},
+        {"email": "new.guest@example.com", "responseStatus": "needsAction"}]}
+    with on.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET provider_sync_state = 'pending' "
+                       "WHERE id = CAST(:e AS uuid)"), {"e": entry})
+    before = row_of(on, entry)
+    _feed(on, [changed], "S10")
+    assert (await _sync(on, cid)).status == "ok"
+    assert row_of(on, entry) == before  # the fields, the etag and updated_at
+    # Rule 20: a sent row with another etag takes the provider fields and guests.
+    with on.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET provider_sync_state = 'sent' "
+                       "WHERE id = CAST(:e AS uuid)"), {"e": entry})
+    _feed(on, [changed], "S11")
+    assert (await _sync(on, cid)).status == "ok"
+    row = row_of(on, entry)
+    assert (row.title, row.etag, row.state) == ("Changed in Google", changed["etag"], "sent")
+    assert guests(on, entry) == [("organizer", ANA), ("attendee", "guest.one@example.com"),
+                                 ("attendee", "new.guest@example.com")]
+    assert [r.kind for r in rows(on)] == ["event"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_full_read_that_lost_the_meeting_cancels_it_and_keeps_it(on) -> None:
+    cid = await _account(on, ANA)
+    FakeGoogle(on)
+    soon = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    entry = (await _request(on, "POST", "/tasks/calendar/entries", body(
+        cid, starts_at=soon.isoformat(),
+        ends_at=(soon + timedelta(minutes=30)).isoformat()))).json()["id"]
+    _feed(on, [], "S20")
+    # A create that landed after the read began is not in the list: kept.
+    assert (await _sync(on, cid, force_full=True)).status == "ok"
+    assert row_of(on, entry).status == "confirmed"
+    with on.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET updated_at = now() - interval '1 hour' "
+                       "WHERE id = CAST(:e AS uuid)"), {"e": entry})
+    assert (await _sync(on, cid, force_full=True)).status == "ok"
+    assert row_of(on, entry).status == "cancelled"  # cancelled, never deleted
+
+
+# ── MEET-3, the providers: no database ─────────────────────────────────────
+
+
+def _graph(http: FakeHttp) -> outlook.OutlookProvider:
+    return outlook.OutlookProvider(http, client_id="c", client_secret="s",
+                                   redirect_uri="https://app.test/cb")
+
+
+@pytest.mark.asyncio
+async def test_graph_409_irresolvable_conflict_is_a_412() -> None:
+    for reply in (answer(recorded("graph_conflict_409.json"), 409),
+                  answer({"error": {"code": "PreconditionFailed"}}, 412)):
+        http = FakeHttp().on("PATCH", "/me/events/AAMk", reply)
+        with pytest.raises(ProviderError) as info:
+            await _graph(http).update_meeting(ocred(), "AAMk", meeting("teams"), 'W/"old"')
+        assert info.value.code == "conflict"
+        ((_method, url, _headers, sent),) = [c for c in http.calls]
+        assert url == "https://graph.microsoft.com/v1.0/me/events/AAMk"
+        assert "transactionId" not in sent and "isOnlineMeeting" not in sent
+    http = FakeHttp().on("PATCH", "/me/events/AAMk", answer({"error": {"code": "x"}}, 404))
+    with pytest.raises(ProviderError) as info:
+        await _graph(http).update_meeting(ocred(), "AAMk", meeting("teams"), 'W/"old"')
+    assert info.value.code == "gone"
+
+
+@pytest.mark.asyncio
+async def test_graph_sends_if_match_and_cancels_with_no_if_match(monkeypatch) -> None:
+    http = FakeHttp()
+    seen: list[Any] = []
+    real = http.send_json
+
+    async def spy(method: str, url: str, *, body: Any = None, headers: Any = None) -> Any:
+        seen.append((method, dict(headers or {})))
+        return await real(method, url, body=body, headers=headers)
+
+    monkeypatch.setattr(http, "send_json", spy)
+    http.on("PATCH", "/me/events/AAMk", answer(recorded("graph_meeting_created.json", "c")))
+    http.on("DELETE", "/me/events/AAMk", answer({"error": {"code": "ErrorItemNotFound"}}, 404))
+    out = await _graph(http).update_meeting(
+        ocred(), "AAMk", meeting("teams", fields_hash="h1"), 'W/"old"')
+    assert out.etag == 'W/"DwAAABYAAAB"' and out.event is not None
+    await _graph(http).cancel_meeting(ocred(), "AAMk")  # 404: already gone
+    assert seen[0][1]["If-Match"] == 'W/"old"' and "If-Match" not in seen[1][1]
+    body = http.calls[0][3]
+    assert body["singleValueExtendedProperties"][0]["value"] == "h1"
+
+
+@pytest.mark.asyncio
+async def test_a_graph_read_gives_the_guests_and_the_hash() -> None:
+    want = meetings.meeting_fields(
+        title="Plan review", starts_at=START, ends_at=START + timedelta(minutes=30),
+        start_date=None, end_date=None, place=None,
+        guests=["guest.one@example.com", "guest.two@example.com"], sender=ANA, call="teams")
+    raw = json.dumps(recorded("graph_meeting_read.json")).replace(
+        "__HASH__", meetings.fields_hash(want))
+    http = FakeHttp().on("GET", "/me/events/AAMk", answer(json.loads(raw)))
+    remote = await _graph(http).read_meeting(ocred(), "AAMk")
+    assert remote is not None
+    assert remote.guests == ("guest.one@example.com", "guest.two@example.com")
+    assert "singleValueExtendedProperties" in http.calls[0][1]
+    # The Teams place of Graph is no change, and a guest's answer is none.
+    assert meetings.decide(remote, want, ANA, "teams") == "same"
+    other = (*want[:1], "2026-11-20T10:30:00+00:00", *want[2:])
+    assert meetings.decide(remote, other, ANA, "teams") == "resend"
+    assert meetings.decide(None, want, ANA, "teams") == "gone"
+
+
+@pytest.mark.asyncio
+async def test_a_google_update_goes_to_primary_with_all_updates_and_the_hash() -> None:
+    http = FakeHttp().on("PATCH", "/calendars/primary/events/cid0123",
+                         answer(recorded("google_precondition_412.json"), 412))
+    prov = google.GoogleCalendar(CLIENT, http)
+    with pytest.raises(ProviderError) as info:
+        await prov.update_meeting(gcred(), "cid0123", meeting(fields_hash="h2"), '"1"')
+    assert info.value.code == "conflict"
+    ((_method, url, _, sent),) = http.calls
+    assert url.startswith(f"{google.API}/calendars/primary/events/cid0123?")
+    assert "sendUpdates=all" in url and "Metorite" not in url
+    assert sent["extendedProperties"] == {"private": {"metoriteFields": "h2"}}
+    with pytest.raises(ProviderError) as info:
+        await prov.update_meeting(gcred(send=False), "cid0123", meeting(), '"1"')
+    assert info.value.code == "needs_permission" and len(http.calls) == 1
