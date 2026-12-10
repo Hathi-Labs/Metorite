@@ -6706,6 +6706,12 @@ pass. A card fails the first test, so it goes in the thread.
   (`lib/typedAnswer.ts`). *Amended 2026-11-27 (§24.11):* with the dock on,
   typed text follows WD-D4 from slice WD-3. This fast path stays first, and
   typed text never approves a card.
+  *Amended 2026-12-10 (ASK-2, task 5888, owner).* Each question of a card takes
+  a typed answer in the card too. "Something else…" is its last option, and it
+  opens one text line. A closed line answers nothing. A CRM question keeps its
+  picks only. While a question waits, the line over the box reads "Answering:"
+  and the question, and Send is named "Answer". Fence:
+  `e2e/chat-question-own-answer.spec.ts`.
 - **C7 — A card that sends shows all that it sends.** Each recipient and the
   whole text are in the thread, with no box that hides the end. This
   carries the §21 rule of the email plan ("a send card never shows less
