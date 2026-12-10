@@ -893,10 +893,11 @@ html[data-brand="aroh"] .ao-card select.cc-control {
 html[data-brand="aroh"] .ao-card input.cc-control::placeholder {
   color: var(--ao-ink-2);
 }
-/* The acts. A full-width button of the card is a pill, 52 px tall. The main
-   act (`data-variant="primary"`) is the forest pill with the seed. Each other
-   act is the ghost pill. A small (sm, 12 px) button keeps the app's shape. */
-html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]) {
+/* The acts. `OnboardingAct` puts `ao-act` on its button, and that button is
+   a pill, 52 px tall. The main act (`data-variant="primary"`) is the forest
+   pill with the seed. Each other act is the ghost pill. Each other button of
+   the card keeps the app's shape. */
+html[data-brand="aroh"] .ao-card .cc-button.ao-act {
   --button-radius: 999px;
   gap: 0.75rem;
   height: 3.25rem;
@@ -914,26 +915,26 @@ html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]) {
     background-color 0.3s,
     color 0.3s;
 }
-html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]):hover:not(:disabled) {
+html[data-brand="aroh"] .ao-card .cc-button.ao-act:hover:not(:disabled) {
   opacity: 1;
   color: var(--ao-ghost-ink);
   background: var(--ao-ghost-hover);
 }
-html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]):active:not(:disabled) {
+html[data-brand="aroh"] .ao-card .cc-button.ao-act:active:not(:disabled) {
   transform: translateY(1px) scale(0.985);
 }
-html[data-brand="aroh"] .ao-card .cc-button.w-full[data-variant="primary"]:not(.text-\[12px\]) {
+html[data-brand="aroh"] .ao-card .cc-button.ao-act[data-variant="primary"] {
   justify-content: space-between;
   padding: 0 0.5rem 0 1.5rem;
   color: var(--ao-pill-ink);
   background: var(--ao-pill);
   box-shadow: var(--ao-pill-shadow);
 }
-html[data-brand="aroh"] .ao-card .cc-button.w-full[data-variant="primary"]:not(.text-\[12px\]):hover:not(:disabled) {
+html[data-brand="aroh"] .ao-card .cc-button.ao-act[data-variant="primary"]:hover:not(:disabled) {
   color: var(--ao-pill-ink);
   background: var(--ao-pill-hover);
 }
-html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]):disabled {
+html[data-brand="aroh"] .ao-card .cc-button.ao-act:disabled {
   opacity: 1;
   color: var(--ao-off-ink);
   background: var(--ao-off);
@@ -957,10 +958,10 @@ html[data-brand="aroh"] .ao-seed {
 html[data-brand="aroh"] .ao-seed svg {
   transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
 }
-html[data-brand="aroh"] .ao-card .cc-button:hover:not(:disabled) .ao-seed svg {
+html[data-brand="aroh"] .ao-card .cc-button.ao-act:hover:not(:disabled) .ao-seed svg {
   transform: translateX(3px);
 }
-html[data-brand="aroh"] .ao-card .cc-button:disabled .ao-seed {
+html[data-brand="aroh"] .ao-card .cc-button.ao-act:disabled .ao-seed {
   color: var(--ao-off-ink);
   background: var(--ao-off-seed);
 }
@@ -990,12 +991,12 @@ html[data-brand="aroh"] .ao-card .cc-button:disabled .ao-seed {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]),
+  html[data-brand="aroh"] .ao-card .cc-button.ao-act,
   html[data-brand="aroh"] .ao-seed svg {
     transition: none;
   }
-  html[data-brand="aroh"] .ao-card .cc-button.w-full:not(.text-\[12px\]):active:not(:disabled),
-  html[data-brand="aroh"] .ao-card .cc-button:hover:not(:disabled) .ao-seed svg {
+  html[data-brand="aroh"] .ao-card .cc-button.ao-act:active:not(:disabled),
+  html[data-brand="aroh"] .ao-card .cc-button.ao-act:hover:not(:disabled) .ao-seed svg {
     transform: none;
   }
 }

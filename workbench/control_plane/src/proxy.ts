@@ -70,6 +70,14 @@ const PUBLIC_PAGES = new Set([
   // no cookie. They are fixed brand files with no member data.
   "/onboarding/aroh.webp",
   "/onboarding/metorite.webp",
+  // AROH-10f (task 6050): the four photographs of the Aroh onboarding frame.
+  // The sign-in page of an Aroh build shows one to a person with no session.
+  // They are fixed brand files with no member data. These exact paths only.
+  // Fences: `proxy.test.ts` and `components/onboarding/arohOnboarding.test.tsx`.
+  "/onboarding/aroh/sky.webp",
+  "/onboarding/aroh/meadow.webp",
+  "/onboarding/aroh/aura.webp",
+  "/onboarding/aroh/night.webp",
   // WS-66 PN-1: the service worker of web push. A browser fetches the script
   // again with no cookie to check for an update, and a redirect to /signin is
   // not a script, so the update fails. It is a fixed file with no member data

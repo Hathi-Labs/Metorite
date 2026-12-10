@@ -5,14 +5,14 @@
  * code", "Create an organization".
  *
  * With the default brand it IS the shared `Button` at size `lg`, with the
- * props the caller gave, so a Metorite screen does not change. `className`
- * must keep `w-full`: the pill rules match a full-width button.
+ * props the caller gave, so a Metorite screen does not change.
  *
  * With BRAND=aroh (AROH-10f, task 6050, `aroh_look.md` §8.3) the rank picks
  * the look of aroh.si. The `main` act is the forest pill with the round seed
  * that holds the arrow. A `second` act is the ghost pill. A view has one main
- * act. The control stays the shared `Button`. The Aroh onboarding block of
- * `globals.css` draws the pill from its `data-variant`.
+ * act. The control stays the shared `Button`, with the class `ao-act`. The
+ * Aroh onboarding block of `globals.css` draws the pill from that class and
+ * from the `data-variant` of the button.
  */
 import Icon from "@/components/Icon";
 import Button, { type ButtonProps } from "@/components/ui/Button";
@@ -36,7 +36,7 @@ export function OnboardingAct({
     );
   }
   return (
-    <Button {...rest} variant={rank === "main" ? "primary" : "secondary"} size="lg" className={className}>
+    <Button {...rest} variant={rank === "main" ? "primary" : "secondary"} size="lg" className={`${className} ao-act`}>
       <span className="ao-act-label">{children}</span>
       {rank === "main" && (
         <span className="ao-seed" aria-hidden="true">

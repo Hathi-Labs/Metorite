@@ -180,7 +180,7 @@ describe("1. the Aroh onboarding block stays in the brand layer", () => {
 
   it("names only its own classes, the shared button and the shared field", () => {
     for (const rule of rules()) {
-      for (const s of rule.selectors) expect(s, s).toMatch(/\.ao-(frame|photo|veil|grid|brand|copy|display|lead|card|act-label|seed)\b/);
+      for (const s of rule.selectors) expect(s, s).toMatch(/\.ao-(frame|photo|veil|grid|brand|copy|display|lead|card|act|act-label|seed)\b/);
     }
   });
 
@@ -210,7 +210,7 @@ describe("2. the glass card and the pill keep the shape of aroh.si", () => {
   });
 
   it("an act is a pill, 52 px tall, and the main act holds the seed at its right", () => {
-    const act = rules().find((r) => r.selectors[0] === `${BRAND} .ao-card .cc-button.w-full:not(.text-\\[12px\\])`);
+    const act = rules().find((r) => r.selectors[0] === `${BRAND} .ao-card .cc-button.ao-act`);
     expect(act?.body).toContain("--button-radius: 999px;");
     expect(act?.body).toContain("height: 3.25rem;");
     const seed = rules().find((r) => r.selectors[0] === `${BRAND} .ao-seed`);
@@ -226,6 +226,16 @@ describe("3. text passes 4.5 : 1 on the photographs and on the glass over them",
       for (const path of [p.light, p.dark]) expect(existsSync(`${PUBLIC}${path}`), path).toBe(true);
     }
     expect(new Set(SCENES.map((s) => arohOnboardingPhotos(s).light)).size).toBe(3);
+  });
+
+  it("lets a person with no session load each photograph", () => {
+    // The proxy passes only the files of its public list. A photograph that
+    // is not on it redirects to sign-in, and the frame shows a flat colour.
+    const proxy = read("../../proxy.ts");
+    for (const scene of SCENES) {
+      const p = arohOnboardingPhotos(scene);
+      for (const path of [p.light, p.dark]) expect(proxy, path).toContain(`"${path}",`);
+    }
   });
 
   it("measures the photographs that ship", () => {
@@ -304,6 +314,7 @@ describe("5. one frame, one control, one main act", () => {
 
   it("default brand: an act is the shared Button, byte for byte", () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "");
+    expect(renderToStaticMarkup(<OnboardingAct>x</OnboardingAct>)).not.toContain("ao-");
     expect(renderToStaticMarkup(<OnboardingAct type="submit">Verify code</OnboardingAct>)).toBe(
       renderToStaticMarkup(
         <Button type="submit" size="lg" className="w-full">
@@ -330,7 +341,7 @@ describe("5. one frame, one control, one main act", () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
     const main = renderToStaticMarkup(<OnboardingAct>Continue</OnboardingAct>);
     expect(main).toContain('data-variant="primary"');
-    expect(main).toContain('class="ao-seed"');
+    expect(main).toMatch(/class="[^"]*\bw-full ao-act"/);
     expect(main).toMatch(/class="ao-seed" aria-hidden="true"/);
     const second = renderToStaticMarkup(
       <OnboardingAct rank="second" variant="ghost">
@@ -339,6 +350,7 @@ describe("5. one frame, one control, one main act", () => {
     );
     expect(second).toContain('data-variant="secondary"');
     expect(second).not.toContain("ao-seed");
+    expect(second).toMatch(/class="[^"]*\bao-act"/);
   });
 
   it("each view gives the main rank to one act", () => {
