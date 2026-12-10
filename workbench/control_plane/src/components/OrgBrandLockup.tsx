@@ -302,6 +302,24 @@ export function BrandMark({
   // and which an accent recoloured. It is the comet now, the same mark as the
   // bar's right end signs with (`MetoriteMark`). It keeps the tile's square box, so the
   // bar does not shift, and it has no fill: the comet carries its own colours.
+  // AROH-10c (task 6047): the Aroh build draws its lockup, the mark with the
+  // word, where the product's own mark and name were. The folded rail keeps
+  // the mark alone through the same `data-brand-mark` / `data-brand-wide`
+  // pair that a customer's logo uses (globals.css, the sidebar head). A logo
+  // the organization has uploaded never reaches this code.
+  if (brand().key === "aroh") {
+    return (
+      <span className="flex min-w-0 items-center">
+        <span data-brand-mark="" className="hidden shrink-0 items-center" style={{ width: height, height }}>
+          <ProductMark size={Math.round(height * 0.86)} mode={mode} />
+        </span>
+        <span data-brand-wide="" className="flex min-w-0 items-center">
+          <ArohLockup height={Math.round(height * 0.86)} mode={mode} label={mark.title} />
+        </span>
+      </span>
+    );
+  }
+
   if (compact) {
     // D51: a logo-less organization still shows its OWN name, here on the
     // same line as our mark. With no organization yet, the product's name.
@@ -311,16 +329,6 @@ export function BrandMark({
         <span className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">
           {orgName.trim() || mark.title}
         </span>
-      </span>
-    );
-  }
-
-  // AROH-10c (task 6047): the Aroh build shows its lockup, the mark with the
-  // word, in the open bar. The folded bar and the compact case keep the mark.
-  if (brand().key === "aroh") {
-    return (
-      <span data-our-lockup="" className="flex min-w-0 items-center">
-        <ArohLockup height={Math.round(height * 0.86)} mode={mode} label={mark.title} />
       </span>
     );
   }
