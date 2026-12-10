@@ -9,7 +9,7 @@ R7 fences named here, each a test class:
 * ``email-attachment-text-route`` (:class:`TestTheTextRoute`). A member reads
   the text of a PDF, a DOCX, a CSV, a ``.txt`` and a ``.md`` file. A row of
   another member is 404. A file over 15 MB is 413, before the fetch and after
-  it, also after a cache hit. Long text comes back cut at 20,000 characters
+  it, also after a cache hit. Long text comes back cut at 48,000 characters
   with ``truncated``. An unknown type, an image, an attached mail and an IMAP
   mailbox answer with no text and no fetch. A PDF with a password answers its
   reason, not ``no_text``. Empty provider bytes answer ``unsupported`` and are
@@ -345,47 +345,68 @@ class TestTheTextRoute:
         assert h.provider_calls == 0, "the big bytes came from the cache"
 
     async def test_long_text_comes_back_cut(self, monkeypatch) -> None:
-        body = ("0123456789" * 2_500).encode()
+        body = ("0123456789" * 6_000).encode()
         _Harness(monkeypatch, filename="long.txt", payload=body)
         got = await _text()
-        assert len(got.text) == m.MAX_TEXT_OUTPUT_CHARS == 20_000
-        assert got.text == body.decode()[:20_000]
+        assert len(got.text) == m.MAX_TEXT_OUTPUT_CHARS == 48_000
+        assert got.text == body.decode()[:48_000]
         assert got.truncated is True
-        assert got.chars == 25_000
-        assert (got.offset, got.next_offset) == (0, 20_000)
+        assert got.chars == 60_000
+        assert (got.offset, got.next_offset) == (0, 48_000)
 
     async def test_an_offset_reads_the_next_part_from_the_cache(self, monkeypatch) -> None:
-        """2026-10-22: a file over 20,000 characters can be read to its end.
+        """2026-10-22: a file over 48,000 characters can be read to its end.
 
         Mutation: cache the first part only (``text=full[:MAX]``), or ignore
         ``offset``. The second part is then empty or the first part again.
         """
-        body = ("0123456789" * 2_500).encode()
+        body = ("0123456789" * 6_000).encode()
         h = _Harness(monkeypatch, filename="long.txt", payload=body)
         parses = _spy_parse(monkeypatch)
         await _text()
-        rest = await m.attachment_text(ATT_ID, _user(), offset=20_000)
-        assert rest.text == body.decode()[20_000:]
-        assert (rest.offset, rest.next_offset, rest.truncated) == (20_000, None, False)
+        rest = await m.attachment_text(ATT_ID, _user(), offset=48_000)
+        assert rest.text == body.decode()[48_000:]
+        assert (rest.offset, rest.next_offset, rest.truncated) == (48_000, None, False)
         assert parses == [".txt"], "the second part parsed the file again"
         assert h.provider_calls == 1
 
     async def test_an_old_cache_entry_with_the_first_part_only_is_a_miss(
         self, monkeypatch,
     ) -> None:
-        """An entry from before ``offset`` holds 20,000 characters only.
+        """An entry from before ``offset`` holds 48,000 characters only.
 
         Mutation: drop the ``"whole"`` check in ``_cached_text``. The read at
-        offset 20,000 then answers an empty text.
+        offset 48,000 then answers an empty text.
         """
-        body = ("0123456789" * 2_500).encode()
+        body = ("0123456789" * 6_000).encode()
         h = _Harness(monkeypatch, filename="long.txt", payload=body)
         h.text_redis.store[f"cc:{ORG_A}:email-att-text:{ATT_ID}"] = json.dumps({
-            "kind": "txt", "text": body.decode()[:20_000], "truncated": True,
-            "chars": 25_000, "reason": None,
+            "kind": "txt", "text": body.decode()[:48_000], "truncated": True,
+            "chars": 60_000, "reason": None,
         })
-        rest = await m.attachment_text(ATT_ID, _user(), offset=20_000)
-        assert rest.text == body.decode()[20_000:]
+        rest = await m.attachment_text(ATT_ID, _user(), offset=48_000)
+        assert rest.text == body.decode()[48_000:]
+
+    async def test_an_entry_cut_at_the_old_cap_is_a_miss(self, monkeypatch) -> None:
+        """Task 5890: an entry cut at 200,000 reads again, since the cap is higher."""
+        body = ("0123456789" * 40_000).encode()
+        h = _Harness(monkeypatch, filename="huge.txt", payload=body)
+        h.text_redis.store[f"cc:{ORG_A}:email-att-text:{ATT_ID}"] = json.dumps({
+            "kind": "txt", "text": body.decode()[:200_000], "truncated": True,
+            "chars": 200_000, "reason": None, "whole": True,
+        })
+        rest = await m.attachment_text(ATT_ID, _user(), offset=240_000)
+        assert rest.text == body.decode()[240_000:288_000]
+
+    async def test_an_offset_reads_past_the_old_200000_end(self, monkeypatch) -> None:
+        """Task 5890: the cache holds 1,000,000 characters, so a page past
+        the old 200,000 end reads on. Mutation: cap the cache at 200,000."""
+        body = ("0123456789" * 40_000).encode()  # 400,000 characters
+        _Harness(monkeypatch, filename="huge.txt", payload=body)
+        await _text()
+        rest = await m.attachment_text(ATT_ID, _user(), offset=240_000)
+        assert rest.text == body.decode()[240_000:288_000]
+        assert rest.next_offset == 288_000
 
     async def test_a_read_that_the_reader_stopped_is_truncated_too(self, monkeypatch) -> None:
         monkeypatch.setattr(at, "MAX_TEXT_LINES", 2)
@@ -1572,6 +1593,6 @@ def test_the_cache_holds_at_most_the_cap() -> None:
     furthest that an offset can reach."""
     from gateway.routes.email.transport import attachments as at
 
-    assert at.MAX_CACHED_TEXT_CHARS == 200_000
+    assert at.MAX_CACHED_TEXT_CHARS == 1_000_000
     src = Path(at.__file__).read_text(encoding="utf-8")
     assert "kept = full[:MAX_CACHED_TEXT_CHARS]" in src

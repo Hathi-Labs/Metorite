@@ -1046,7 +1046,8 @@ def test_the_byte_backstop_refuses_a_save(fake_db, store_log, monkeypatch) -> No
     from acb_common import get_settings
     from acb_common.settings import Settings
 
-    assert Settings.model_fields["maf_session_max_bytes"].default == 2 * 1024 * 1024
+    assert Settings.model_fields["maf_session_max_bytes"].default == 8 * 1024 * 1024
+    assert store.DEFAULT_MAX_BYTES == 8 * 1024 * 1024
     monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 300)
     tid = "thread-f20-too-big"
     fake_db.chat(tid, rows=[("user", "hi")])
@@ -1056,6 +1057,160 @@ def test_the_byte_backstop_refuses_a_save(fake_db, store_log, monkeypatch) -> No
     assert fake_db.writes == []
     refused = store_log.named("native_session.save_refused")
     assert refused and refused[0]["limit"] == 300 and refused[0]["bytes"] > 300
+
+
+def _tool_group(n: int, result: str) -> list[Any]:
+    """One answered tool call, as a run appends it to its session."""
+    from agent_framework import Content
+
+    return [
+        agent_framework.Message(role="assistant", contents=[
+            Content.from_function_call(call_id=f"call_{n}", name="propose_items", arguments="{}"),
+        ]),
+        agent_framework.Message(role="tool", contents=[
+            Content.from_function_result(call_id=f"call_{n}", result=f"itm-{n} {result}"),
+        ]),
+    ]
+
+
+def _tool_heavy_turn(
+    fake_db, tid: str, groups: list[Any], before: list[Any] | None = None, answer: str = "hello",
+) -> Any:
+    """A fresh turn whose session holds *before*, then *groups*, then *answer*."""
+    fake_db.chat(tid, rows=[("user", "hi")])
+    turn = _begin(tid, "hi")
+    turn.session.state[store.HISTORY_SOURCE_ID] = {
+        "messages": [*(before or []), _message("user", "hi"), *groups,
+                     _message("assistant", answer)],
+    }
+    return turn
+
+
+def _three_megabytes() -> list[Any]:
+    """Ten tool groups: 3 MB of JSON, and about 250,000 tokens.
+
+    Each character is three bytes, so the bytes pass 2 MiB far below the
+    500,000-token budget. ASCII text at that budget stays near 2 MB."""
+    return [m for n in range(10) for m in _tool_group(n, "\u0915" * 100_000)]
+
+
+def test_a_tool_heavy_session_of_three_megabytes_saves_at_the_default_limit(
+    fake_db, store_log,
+) -> None:
+    """Task 5883: with a 500,000-token ceiling, 2 MiB refused this save."""
+    tid = "thread-5883-3mb"
+    turn = _tool_heavy_turn(fake_db, tid, _three_megabytes())
+
+    assert _finish(turn, 500_000) == "saved"
+
+    body = fake_db.writes[-1]["body"]
+    assert len(body.encode("utf-8")) > 3_000_000
+    assert not store_log.named("native_session.recompacted_for_size")
+    fake_db.chats[tid]["rows"] = [("user", "hi"), ("assistant", "hello"), ("user", "more")]
+    assert _begin(tid, "more").outcome == "hit"
+
+
+def test_a_session_above_the_byte_limit_compacts_again_and_saves(
+    fake_db, store_log, monkeypatch,
+) -> None:
+    """Task 5883, the review's P1. The save must not keep the OLD row: the
+    next load would be a ``digest_drop``, and the model loses each result."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 2 * 1024 * 1024)
+    tid = "thread-5883-recompact"
+    turn = _tool_heavy_turn(fake_db, tid, _three_megabytes())
+
+    assert _finish(turn, 500_000) == "saved"
+
+    assert len(fake_db.writes[-1]["body"].encode("utf-8")) <= 2 * 1024 * 1024
+    assert not store_log.named("native_session.save_refused")
+    (line,) = store_log.named("native_session.recompacted_for_size")
+    assert line["budget"] == 500_000 and line["budgets_tried"][0] == 250_000
+    assert line["fits"] is True
+    assert "\u0915" not in json.dumps(line, ensure_ascii=False)  # numbers, never text
+    fake_db.chats[tid]["rows"] = [("user", "hi"), ("assistant", "hello"), ("user", "more")]
+    assert _begin(tid, "more").outcome == "hit"
+
+
+def test_a_recompacted_save_keeps_the_folds(fake_db, store_log, monkeypatch) -> None:
+    """The second pass starts from the output of the first. The strategies
+    mark a folded message on the message itself, and the fold is only in the
+    list that they return. A pass over the session's own list would find the
+    tool groups excluded and no fold, so it would drop each tool result."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 410_000)
+    old_talk = [_message("user" if i % 2 == 0 else "assistant", f"t{i} " + "o" * 10_000)
+                for i in range(40)]
+    groups = [m for n in range(4) for m in _tool_group(n, "r" * 400_000)]
+    groups += _tool_group(9, "newest")
+    tid = "thread-5883-folds"
+    turn = _tool_heavy_turn(fake_db, tid, groups, before=old_talk)
+
+    assert _finish(turn, 400_000) == "saved"
+
+    (line,) = store_log.named("native_session.recompacted_for_size")
+    assert line["budgets_tried"] == [200_000, 100_000]
+    body = fake_db.writes[-1]["body"]
+    for n in range(4):
+        assert f"[Tool results: propose_items: itm-{n} " in body, f"fold {n} is gone"
+    assert "itm-9 newest" in body
+
+
+def test_a_session_that_cannot_fit_at_the_floor_is_still_refused(
+    fake_db, store_log, monkeypatch,
+) -> None:
+    """The newest answer always stays whole, so this one cannot shrink. Four
+    tries at most, never under 96,000 tokens, and then today's refusal."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 100_000)
+    tid = "thread-5883-refused"
+    turn = _tool_heavy_turn(fake_db, tid, [], answer="r" * 400_000)
+
+    assert _finish(turn, 500_000) == "too_large"
+
+    assert fake_db.writes == []
+    (line,) = store_log.named("native_session.recompacted_for_size")
+    assert line["budgets_tried"] == [250_000, 125_000, 96_000]
+    assert line["fits"] is False
+    assert store_log.named("native_session.save_refused")
+
+
+def test_a_budget_at_the_floor_makes_no_second_pass(fake_db, store_log, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "maf_session_max_bytes", 100_000)
+    turn = _tool_heavy_turn(fake_db, "thread-5883-floor", [], answer="r" * 400_000)
+
+    assert _finish(turn, store.RECOMPACT_FLOOR_TOKENS) == "too_large"
+    assert not store_log.named("native_session.recompacted_for_size")
+
+
+def test_the_compaction_never_runs_on_the_event_loop(fake_db, monkeypatch) -> None:
+    """Task 5883: MAF folds N tool groups in about N squared time. The load
+    and the save compact on a worker thread, so a long chat of one member
+    never stops the gateway for the others."""
+    import threading
+
+    threads: list[int] = []
+    real = store.compact_history
+
+    async def _spy(messages: Any, budget: int) -> Any:
+        threads.append(threading.get_ident())
+        return await real(messages, budget)
+
+    monkeypatch.setattr(store, "compact_history", _spy)
+    tid = "thread-5883-off-loop"
+    turn = _tool_heavy_turn(fake_db, tid, _tool_group(0, "r"))
+
+    assert _finish(turn) == "saved"
+    fake_db.chats[tid]["rows"] = [("user", "hi"), ("assistant", "hello"), ("user", "more")]
+    assert _begin(tid, "more").outcome == "hit"
+
+    # `_finish` and `_begin` run their loop on this thread.
+    assert len(threads) == 2 and threading.get_ident() not in threads
 
 
 def test_a_foreign_key_failure_on_the_save_is_chat_gone(fake_db, store_log, monkeypatch) -> None:

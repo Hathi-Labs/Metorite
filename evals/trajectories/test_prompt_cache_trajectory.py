@@ -9,6 +9,8 @@ Locks the end-to-end caching contract (specs/llm_caching_memory.md Phase 2/3):
      choke point — consumes that sentinel: Anthropic gets an explicit
      ``cache_control`` breakpoint at exactly that seam; every other provider
      gets the sentinel stripped so it never reaches the model.
+  3. On Anthropic the last message carries a breakpoint too (task 4962), so a
+     step of a tool loop reads the steps before it.
 
 The invariant that must never regress: the sentinel is invisible to the model,
 and a stable Anthropic prefix/tool-array is always cache-marked so the provider
@@ -100,12 +102,34 @@ def test_openai_run_routes_by_agent_no_manual_blocks():
     assert extra["prompt_cache_key"] == "sales-agent"
 
 
-def test_breakpoint_budget_respected_system_plus_tools():
-    """System-split (1) + tool-array (1) = 2 breakpoints, within Anthropic's 4."""
+def test_each_step_of_a_tool_loop_moves_the_last_breakpoint():
+    """A tool loop sends its growing messages on each step. Each step marks its
+    last message, and the messages before it keep their bytes, so the step
+    after it reads the whole of the step before from the cache (task 4962)."""
+    tools = [{"type": "function", "function": {"name": "x", "parameters": {}}}]
+    messages = [_executor_merged_system(), {"role": "user", "content": "go"}]
+    for step in range(3):
+        msgs, _t, _e = apply_prompt_caching(
+            model="anthropic/claude-sonnet-4-5", messages=messages, tools=tools,
+        )
+        # One breakpoint in the messages, on the last one, and no other change.
+        assert msgs[1:-1] == messages[1:-1]
+        assert msgs[-1] == {**messages[-1], "cache_control": {"type": "ephemeral"}}
+        call = {"id": f"c{step}", "type": "function", "function": {"name": "x", "arguments": "{}"}}
+        messages = [
+            *messages,
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": f"c{step}", "content": f"result {step}"},
+        ]
+
+
+def test_breakpoint_budget_respected_system_plus_tools_plus_last_message():
+    """System-split (1) + tool-array (1) + last message (1) = 3 breakpoints,
+    within Anthropic's 4."""
     tools = [{"type": "function", "function": {"name": "x", "parameters": {}}}]
     msgs, out_tools, _e = apply_prompt_caching(
         model="anthropic/claude-sonnet-4-5",
-        messages=[_executor_merged_system()],
+        messages=[_executor_merged_system(), {"role": "user", "content": "go"}],
         tools=tools,
     )
     sys_breaks = sum(
@@ -114,5 +138,6 @@ def test_breakpoint_budget_respected_system_plus_tools():
     tool_breaks = sum(
         1 for t in out_tools if "cache_control" in t.get("function", {})
     )
-    assert sys_breaks + tool_breaks == 2
-    assert sys_breaks + tool_breaks <= 4
+    message_breaks = sum(1 for m in msgs if "cache_control" in m)
+    assert (sys_breaks, tool_breaks, message_breaks) == (1, 1, 1)
+    assert sys_breaks + tool_breaks + message_breaks <= 4

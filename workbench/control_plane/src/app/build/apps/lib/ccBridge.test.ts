@@ -541,7 +541,7 @@ describe("the screen SDK (L1a D4, D5)", () => {
     const cc = win.cc as Record<string, Record<string, unknown>>;
     // STU-CF-R3: `rendered` reports the first paint to the render check, and it is no nav or runtime method.
     // STU-CF-R4: `me` is a value, the viewer of the screen.
-    expect(Object.keys(cc)).toEqual(["door", "me", "rendered"]);
+    expect(Object.keys(cc)).toEqual(["door", "me", "walk", "rendered"]);
     // STU-L1c D2: `door.read` and `door.run`, and no other method.
     expect(Object.keys(cc.door)).toEqual(["read", "run"]);
     expect(cc.nav).toBeUndefined();
@@ -1388,5 +1388,18 @@ describe("the app frame gate (task 4899)", () => {
     old.ask("old-frame");
     next.ask("new-frame");
     expect(p.calls).toEqual(["new-frame"]);
+  });
+});
+
+describe("the walk flag of the screen SDK (task 5761)", () => {
+  it("is false for a member's frame and true only for the author check, on the code-first fact", () => {
+    expect(buildScreenSdk({ slug: "s", nonce: "n", codeFirst: true })).toContain("walk: false,");
+    expect(buildScreenSdk({ slug: "s", nonce: "n", codeFirst: true, walk: false })).toContain("walk: false,");
+    expect(buildScreenSdk({ slug: "s", nonce: "n", codeFirst: true, walk: true })).toContain("walk: true,");
+    expect(buildScreenSdk({ slug: "s", nonce: "n", codeFirst: true, walk: true })).not.toContain("__WALK__");
+  });
+  it("off the fact the walk flag stays out of the script, so it is main's", () => {
+    expect(buildScreenSdk({ slug: "s", nonce: "n", walk: true })).toBe(buildScreenSdk({ slug: "s", nonce: "n" }));
+    expect(buildScreenSdk({ slug: "s", nonce: "n", walk: true })).not.toMatch(/walk|__WALK__/);
   });
 });

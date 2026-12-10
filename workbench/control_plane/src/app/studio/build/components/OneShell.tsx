@@ -22,6 +22,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CcConsoleEvent } from "@/app/build/apps/lib/ccBridge";
 import { AppTopBar } from "@/components/AppTopBar";
+import LogoMenu from "@/components/studio/LogoMenu";
 import Tabs from "@/components/Tabs";
 import CardMenu, { type CardMenuItem } from "@/components/studio/CardMenu";
 import { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
@@ -30,7 +31,7 @@ import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 import { openAssistant } from "@/lib/shell/assistant";
 import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
-import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
+import { useStudioCodeFirstOn, useStudioLogoOn } from "@/lib/shell/shellPrefs";
 import { fileOutline, settingsNode, type OutlineNode } from "@/lib/studio/buildOutline";
 import {
   FILES_FAILED, FILES_LOADING, FILES_WAITING, NO_TESTS, NO_TESTS_HINT, cleanAppName, compileWords, consoleLine, filesRead,
@@ -89,6 +90,8 @@ export interface OneShellProps {
   publishBlock: string | null;
   onPublish: () => void;
   onRun: () => void;
+  /** A logo was kept: read the draft again, because the logo key moves its hash. */
+  onLogoChanged: () => void;
   menu: readonly CardMenuItem[];
   menuBusy: boolean;
   rail: { open: boolean; onToggle: () => void; noun: string };
@@ -122,6 +125,10 @@ const NO_LOGS: readonly CcConsoleEvent[] = [];
 export default function OneShell(p: OneShellProps) {
   const { pkg, draft, files, tabs, phone } = p;
   const name = cleanAppName(draft.name, draft.manifest);
+  const stamped = (draft.manifest as { logo?: unknown } | null)?.logo;
+  const logoStamp = typeof stamped === "string" ? stamped : null;
+  // STU-LOGO: the menu shows only for an org on STUDIO_LOGO_ORGS. Off, the bar is main's: no Generate, no Upload.
+  const logoOn = useStudioLogoOn();
 
   // The running app draws the STORED files, so typing in a file does not restart it.
   const stored = files.state.loaded?.files;
@@ -307,6 +314,7 @@ export default function OneShell(p: OneShellProps) {
 
   const title = (
     <>
+      {logoOn ? <LogoMenu pkg={pkg} name={name} stamp={logoStamp} onChanged={p.onLogoChanged} /> : null}
       {name}
     </>
   );

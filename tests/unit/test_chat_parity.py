@@ -726,6 +726,8 @@ UPLOAD_ROWS = {
     "POST /api/email/signature/images": "email",
     "POST /api/agent/artifacts/upload": "chat",
     "POST /api/agent/workspace/{}/upload": "chat",
+    # STU-LOGO (task 5588): the app logo that the member picks on the device.
+    "PUT /api/studio/packages/{}/logo": "studio",
     # STORE-2 (task 5573): the zip of an app folder that the member picks on the device.
     "POST /api/studio/folder/check": "studio",
     "POST /api/studio/packages/tree": "studio",

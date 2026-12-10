@@ -190,3 +190,20 @@ def test_the_bc_settings_round_trip(tmp_path):
 def test_the_tally_url_stays_loopback_only():
     with pytest.raises(SettingsError, match="TALLY_URL"):
         Settings(tally_url="http://192.168.1.20:9000").validate()
+
+
+# --- BC-OP-BJ4 (task 5907): Bjain's OData port is 1095 -------------------------------
+
+
+def test_bjain_port_1095_passes_settings_and_the_env():
+    place = {"bc_url": "https://bc01.office.lan:1095", "bc_instance": "BC230"}
+    Settings(kind="business-central", bc_enabled=True, **place).validate()
+    s = EnvSettingsStore(
+        {
+            "TALLY_BRIDGE_KIND": "business-central",
+            "TALLY_BRIDGE_BC_ENABLED": "true",
+            "TALLY_BRIDGE_BC_URL": "https://bc01.office.lan:1095",
+            "TALLY_BRIDGE_BC_INSTANCE": "BC230",
+        }
+    ).load()
+    assert s.bc_url == "https://bc01.office.lan:1095"

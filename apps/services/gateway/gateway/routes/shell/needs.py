@@ -677,7 +677,12 @@ async def _projects(user: UserContext) -> Found:
 #: `agent_question` asks the member to answer an agent (EA-12a, §12.1).
 #: `decision` asks the member to decide (WS-ALN ALN-2b, project_alignment.md
 #: §3.2): the card needs an answer, so it is a "needs you" card.
-ASKING_NOTIFICATIONS = frozenset({"assigned", "mention", "nudge", "agent_question", "decision"})
+#: `agent_review` asks the reviewer, or the nearest lead, to approve agent
+#: work or to ask for changes (SW-18c and SW-18d, agent_coordination.md). A
+#: later `comment` on the task must not hide it.
+ASKING_NOTIFICATIONS = frozenset({
+    "assigned", "mention", "nudge", "agent_question", "decision", "agent_review",
+})
 
 
 def _note_signals(notes: list[dict[str, Any]]) -> list[Signal]:
@@ -690,7 +695,7 @@ def _note_signals(notes: list[dict[str, Any]]) -> list[Signal]:
     ⚠️ **A task's unread notifications are one signal, with one ``read``
     act** (§14.1a). ``act_refs`` lists every unread id on the task, the
     newest first, and ``act_ref`` is the first of them. The reason is the
-    newest ASKING notification (assigned, mention, nudge) when there is one,
+    newest ASKING notification (:data:`ASKING_NOTIFICATIONS`) when there is one,
     else the newest one. So a later comment never hides an earlier mention,
     and the mention never stays unread behind it (review round 1, P1).
     """

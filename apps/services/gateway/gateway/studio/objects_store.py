@@ -958,6 +958,33 @@ def collect_change_ids() -> Iterator[list[int | None]]:
         _CHANGE_IDS.reset(token)
 
 
+@dataclass
+class FileCounts:
+    """STU-FILE Q9. The staged uploads that the batches of a block claimed, and
+    the uploads that they released."""
+
+    claimed: int = 0
+    released: int = 0
+
+
+#: STU-FILE Q9. The sink of :func:`collect_file_counts`, or None.
+_FILE_COUNTS: ContextVar[FileCounts | None] = ContextVar("studio_file_counts", default=None)
+
+
+@contextmanager
+def collect_file_counts() -> Iterator[FileCounts]:
+    """STU-FILE Q9. Count the staged uploads that the batches that commit in
+    this block claim, and the uploads that they release. A batch that rolls
+    back adds nothing. The door puts the counts in its audit row. They never
+    come from a payload or a request."""
+    found = FileCounts()
+    token = _FILE_COUNTS.set(found)
+    try:
+        yield found
+    finally:
+        _FILE_COUNTS.reset(token)
+
+
 #: C4a-2. The rows of the change history of one record. The index
 #: ``(organization_id, object_id, record_id, id)`` serves each statement below.
 #: The bound org filters it beside RLS.
@@ -4428,6 +4455,10 @@ class _Batch:
         self.now: str | None = None
         #: The sources, the deadline and the count of the lookups (C19).
         self.lookups: _Lookups = _Lookups()
+        #: STU-FILE Q9. The staged uploads that the batch claimed, and the
+        #: uploads that it released, for the audit row of the door.
+        self.files_claimed = 0
+        self.files_released = 0
 
 
 @dataclass(frozen=True)
@@ -5298,15 +5329,15 @@ async def _fill_notes(db: Any, batch: _Batch, held: _Held, data: Any) -> Any:
     return out
 
 
-#: D13b-2. The one sentence of a file id that an update may not set. It is the
-#: same for each cause: a file of another org, package, object, record or field,
+#: D13b-2 and STU-FILE Q3. The one sentence of a file id that a write may not
+#: set. It is the same for each cause: a file of another org, package, object,
+#: record, field or member, a released file, a file that another write claimed,
 #: or an id that names no file. So a refusal tells nothing of a file elsewhere.
-_FILE_NOT_HELD = ("Field `{key}` takes the id of a file that this field of this record "
-                  "holds. This record holds no such file.")
-#: D13b-2. A create names no file id: a file row names a record, and a new record
-#: has none yet.
-_FILE_ON_CREATE = ("Field `{key}` takes no file id on a new record. Save the record "
-                   "first, then add the file.")
+_FILE_NOT_CLAIMED = ("Field `{key}` takes a file that you uploaded to this field. "
+                     "Upload it again.")
+#: STU-FILE Q5. The most files of one ``many`` file field.
+MAX_FILES_PER_FIELD = 20
+_TOO_MANY_FILES = "Field `{key}` holds at most {n} files."
 
 
 def _file_ids(value: Any) -> list[str]:
@@ -5317,43 +5348,81 @@ def _file_ids(value: Any) -> list[str]:
     return [v["id"] for v in items if isinstance(v, Mapping) and isinstance(v.get("id"), str)]
 
 
-def _refuse_files_on_create(held: _Held, checked: Mapping[str, Any]) -> None:
-    """D13b-2. A create that names a file id is refused. A file row names its
-    record by a foreign key, so no row can name a record that does not exist
-    yet. No statement runs."""
+@dataclass
+class _FileMoves:
+    """STU-FILE Q3. The file ids that one write adds to its file fields, and
+    the ids that it takes out, each as ``(field_key, id)`` in field order."""
+
+    added: list[tuple[str, str]] = dc_field(default_factory=list)
+    removed: list[tuple[str, str]] = dc_field(default_factory=list)
+
+
+def _file_moves(held: _Held, changes: Mapping[str, Any] | None,
+                before: Mapping[str, Any] | None, checked: Mapping[str, Any]) -> _FileMoves:
+    """STU-FILE Q3 and Q5. The file ids that a write adds and removes. A create
+    (*changes* None) adds each id. An update reads only a key that it names, so
+    a value that the write does not name stays, and an id that the field held
+    before is not added again: the Form block sends each field on an edit. A
+    ``many`` field that the write names holds at most
+    :data:`MAX_FILES_PER_FIELD` ids. No statement runs."""
+    moves = _FileMoves()
     for f in held.fields:
-        if f.type == "file" and _file_ids(checked.get(f.key)):
-            raise FieldError(f.key, _FILE_ON_CREATE.format(key=f.key))
+        if f.type != "file" or (changes is not None and f.key not in changes):
+            continue
+        new = _file_ids(checked.get(f.key))
+        if len(new) > MAX_FILES_PER_FIELD:
+            raise FieldError(f.key, _TOO_MANY_FILES.format(key=f.key, n=MAX_FILES_PER_FIELD))
+        old = _file_ids((before or {}).get(f.key))
+        for fid in new:
+            if fid not in old and (f.key, fid) not in moves.added:
+                moves.added.append((f.key, fid))
+        for fid in old:
+            if fid not in new and (f.key, fid) not in moves.removed:
+                moves.removed.append((f.key, fid))
+    return moves
+
+
+async def _claim_files(db: Any, batch: _Batch, oid: str, rid: str,
+                       wanted: Sequence[tuple[str, str]], *, held_first: bool) -> None:
+    """STU-FILE Q3. Each pair of *wanted* must name a file that the record
+    *rid* already holds in that field (:func:`files_store.held_files`, an
+    update only), or a staged upload that this write claims for the record
+    (:func:`files_store.claim_staged`, ONE statement). The claim binds the
+    bound org, the package, the object, the field and the member of the
+    batch. A pair that neither reads is refused with one sentence, and the
+    SAVEPOINT of the batch rolls the claim back."""
+    if not wanted:
+        return
+    found: set[tuple[str, str]] = set()
+    if held_first:
+        found = await files_store.held_files(db, package_id=batch.pid, object_id=oid,
+                                             record_id=rid, wanted=wanted)
+    rest = [pair for pair in wanted if pair not in found]
+    if rest:
+        found |= await files_store.claim_staged(db, batch.who, package_id=batch.pid,
+                                                object_id=oid, record_id=rid, wanted=rest)
+        batch.files_claimed += sum(1 for pair in rest if pair in found)
+    for key, fid in wanted:
+        if (key, fid) not in found:
+            raise FieldError(key, _FILE_NOT_CLAIMED.format(key=key))
 
 
 async def _check_files(db: Any, batch: _Batch, oid: str, rid: str, held: _Held,
                        changes: Mapping[str, Any], before: Mapping[str, Any] | None,
                        checked: Mapping[str, Any]) -> None:
-    """D13b-2. Each file id that an update sets must name a row of
-    ``studio_record_files`` of the bound org, this package, this object, this
-    record and this field. One statement reads all the ids of the write
-    (:func:`files_store.held_files`).
-
-    Only a key that the update names is checked, so a value that the write
-    does not name stays. An id that the field held before this write is not
-    checked again: the Form block sends each field on an edit, so an edit
-    that does not touch the file still names it. Each id of a ``many`` list is
-    checked."""
-    wanted: list[tuple[str, str]] = []
-    for f in held.fields:
-        if f.type != "file" or f.key not in changes:
-            continue
-        old = set(_file_ids((before or {}).get(f.key)))
-        for fid in _file_ids(checked.get(f.key)):
-            if fid not in old and (f.key, fid) not in wanted:
-                wanted.append((f.key, fid))
-    if not wanted:
-        return
-    found = await files_store.held_files(db, package_id=batch.pid, object_id=oid,
-                                         record_id=rid, wanted=wanted)
-    for key, fid in wanted:
-        if (key, fid) not in found:
-            raise FieldError(key, _FILE_NOT_HELD.format(key=key))
+    """D13b-2 and STU-FILE Q3, for an update. Each file id that the update adds
+    names a file that this field of this record holds, or a staged upload of
+    the member that the update claims (:func:`_claim_files`). Then each upload
+    that the update takes out of a field is released
+    (:func:`files_store.release_files`): the row stays until the sweep, and a
+    later write cannot take it back. A render row is not released: the sweep
+    of D13c-3 owns it. Only a key that the update names is read, and each id
+    of a ``many`` list is checked."""
+    moves = _file_moves(held, changes, before, checked)
+    await _claim_files(db, batch, oid, rid, moves.added, held_first=True)
+    if moves.removed:
+        batch.files_released += await files_store.release_files(
+            db, package_id=batch.pid, object_id=oid, record_id=rid, released=moves.removed)
 
 
 async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
@@ -5380,8 +5449,8 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         checked = validate_record(plain, data)
         # Fix round 3 (rule 2): the access rules come before each formula.
         _check_write(held, None, checked, _sent(held, step.data) | _lookup_pins(held, checked))
-        # D13b-2: a new record holds no file yet.
-        _refuse_files_on_create(held, checked)
+        # STU-FILE Q3: the file ids of a create, and the cap of a `many` field.
+        file_moves = _file_moves(held, None, None, checked)
         # C19: the lookups come after the access rules and before the formulas.
         checked = await _fill_lookups(db, batch, held, None, checked)
         clean = run_formulas(held.plan, held.name, checked)
@@ -5391,6 +5460,9 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
             "hot": _hot_rows(held.fields, clean)})).one()
         batch.lookups.forget(oid)
         made = _record(row)
+        # STU-FILE Q3: the create claims its staged uploads, after the INSERT
+        # gives the record an id, in the SAVEPOINT of the batch.
+        await _claim_files(db, batch, oid, made.id, file_moves.added, held_first=False)
         await _record_change(db, batch, "create", oid, made.id, _changes(None, clean))
         batch.marks[(oid, made.id)] = _Mark(oid, batch.index, None, clean)
         batch.made[batch.index] = made.id
@@ -5428,7 +5500,8 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     # formula error or rule refusal comes first. The formulas then keep the
     # stored value of each frozen target (`_formulas`).
     _check_write(held, mark.after, checked)
-    # D13b-2: each file id that the update sets names a file of this record.
+    # D13b-2 and STU-FILE Q3: each file id that the update sets names a file of
+    # this record or a staged upload that it claims. A removed upload is released.
     await _check_files(db, batch, oid, str(step.record_id), held, changes, mark.after,
                        checked)
     # C19: the lookups come after the access rules and before the formulas.
@@ -5913,6 +5986,10 @@ async def _apply_batch(db: Any, who: str, pid: str, steps: list[Write],
     sink = _CHANGE_IDS.get()
     if sink is not None:
         sink.extend(batch.change_ids.get(i) for i in range(len(steps)))
+    counts = _FILE_COUNTS.get()
+    if counts is not None:
+        counts.claimed += batch.files_claimed
+        counts.released += batch.files_released
     return answers
 
 

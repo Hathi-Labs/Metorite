@@ -317,7 +317,7 @@ RUN_TIMEOUT_S = 4 * 60
 #: ``chat_run_continuity.md`` §4.11). Shorter than ``LONG_STALE_S``.
 LONG_RUN_TIMEOUT_S = 7 * 60
 #: The prior turns that the run sees.
-HISTORY_TURNS = 20
+HISTORY_TURNS = 100
 SWEEP_EVERY_S = 60
 SWEEP_BATCH = 20
 #: The typing indicator is a nicety. It never holds the run longer than this.
