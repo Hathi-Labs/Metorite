@@ -171,11 +171,11 @@ test.describe("a second question starts empty", () => {
 
     const second = page.locator('[data-elicitation-card="open"]');
     await expect(second).toContainText(`Which place, ${"d".repeat(32)}?`);
-    await expect(second.getByRole("textbox", { name: "Your own answer" })).toHaveValue("");
-    const submit = second.getByRole("button", { name: "Submit", exact: true });
-    await expect(submit).toBeDisabled();
+    // ASK-2 (task 5888): the new card starts empty. One question with one
+    // choice sends on the tap, with no Submit.
+    await expect(second.getByRole("textbox", { name: "Your own answer" })).toHaveCount(0);
+    await expect(second.getByRole("button", { name: "Submit", exact: true })).toHaveCount(0);
     await second.getByRole("button", { name: "production" }).click();
-    await submit.click();
 
     await expect.poll(async () => (await respond(page)).length).toBe(2);
     const bodies = await respond(page);

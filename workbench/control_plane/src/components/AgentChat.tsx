@@ -80,7 +80,7 @@ import ContinueOffer from "@/components/ContinueOffer";
 import { newestOfferId, type ContinueOpened } from "@/lib/chatContinue";
 import {
   ANSWER_CAPTION, ANSWERED_IN_CHAT, type CardPicks, cardPicksOf, isBareStop, QUESTION_RESOLVED, questionResolvedFold,
-  typedAnswers, typedAnswerTarget,
+  typedAnswers, typedAnswerTarget, answeringCaption, ANSWER_PLACEHOLDER, ANSWER_SEND_LABEL,
 } from "@/lib/typedAnswer";
 import { RollupRegistry, TURN_ATTR, turnThenArrival } from "@/lib/cardRollup";
 import { attachStickToBottom, nearAfterScroll, showJumpToBottom } from "@/lib/stickToBottom";
@@ -2394,6 +2394,8 @@ export default function AgentChat({
     }
   }, [input]);
 
+  // ASK-2: the waiting card's pick by number (`ElicitationCard` sets it).
+  const cardPickRef = useRef<((n: number) => boolean) | null>(null);
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Task 4419: Tab takes the gray text while it shows, and only then. Shift+Tab
     // and a Tab with no gray text keep their usual meaning. Esc and a typed
@@ -2413,6 +2415,13 @@ export default function AgentChat({
         e.preventDefault();
         return;
       }
+    }
+    // ASK-2 (task 5888): a number key picks an option of the waiting card of
+    // one question while the box is empty. The focus stays in the box.
+    if (!input && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey
+      && !e.nativeEvent.isComposing && cardPickRef.current?.(Number(e.key))) {
+      e.preventDefault();
+      return;
     }
     // VOX-1: while the mic records, Enter stops it and Escape cancels it.
     // Neither sends: the transcript goes in the box first.
@@ -2796,6 +2805,9 @@ export default function AgentChat({
   // A message typed while one question waits answers it
   // (`lib/typedAnswer.ts`, owner report 2026-10-23). Else it steers.
   const typedTarget = typedAnswerTarget({ userInput, elicitation });
+  // ASK-2 (task 5888): while a question waits, the box says that it answers
+  // it, before any typing ("Answering: <question>").
+  const answering = answeringCaption({ userInput, elicitation });
   // ASK-1: the picks on the waiting card, so a steer can carry them.
   const cardPicksRef = useRef<{ requestId?: string; answers: ElicitationAnswers } | null>(null);
   cardPicksGetterRef.current = () =>
@@ -2832,6 +2844,8 @@ export default function AgentChat({
         declined={elicitation.declined}
         initial={elicitation.picks}
         onPicksChange={(answers) => { cardPicksRef.current = { requestId: elicitation.requestId, answers }; }}
+        pickRef={cardPickRef}
+        tapToAnswer
         // Only a blocking card parks a run, so only it can be declined.
         // A decline that cannot pass now opens the card again. A 4xx
         // keeps it declined: no run waits, and nothing goes as a message.
@@ -3129,7 +3143,7 @@ export default function AgentChat({
   // steer, the composer names the emails that a message changes ("Changing:
   // Email to Kim", "Changing: 2 emails"). After a Stop, it claims nothing.
   const changing = steerOpen ? changingLine(confirmations.cards) : null;
-  const composerRowShown = !phoneChrome || !!runView || ringInComposer || composerOverflow || steerShown || !!changing;
+  const composerRowShown = !phoneChrome || !!runView || ringInComposer || composerOverflow || steerShown || !!changing || !!answering;
   // The phone's tap size, on Attach and on Send (CF-8).
   const tap = phoneChrome ? "h-11 w-11" : "h-8 w-8";
   // A new chat in the full view centres its composer, with the greeting
@@ -3470,6 +3484,10 @@ export default function AgentChat({
             <span data-redraft-changing="" className="max-w-[60%] shrink-0 truncate text-[10px] text-primary">
               {changing}
             </span>
+          ) : answering ? (
+            <span data-answer-caption="" className="max-w-[60%] shrink-0 truncate text-[10px] text-primary" title={answering}>
+              {answering}
+            </span>
           ) : steerShown && (
             <span data-steer-caption className="shrink-0 text-[10px] text-primary">
               {typedTarget ? ANSWER_CAPTION : STEER_CAPTION}
@@ -3604,6 +3622,8 @@ export default function AgentChat({
                     ? "Transcribing…"
                     : loadingHistory
                   ? "Loading previous messages…"
+                  : answering
+                    ? ANSWER_PLACEHOLDER
                   : isRunActive
                     ? `Add to the reply of ${currentAgentLabel}…`
                     : ghost
@@ -3882,7 +3902,7 @@ export default function AgentChat({
                 onClick={primary === "stop" ? handleStop : undefined}
                 // A Stop waits for the server's answer (UXD-4).
                 loading={primary === "stop" ? stopping : uploadingFiles}
-                label={primary === "stop" ? (stopping ? "Stopping the reply" : undefined) : uploadingFiles ? "Uploading…" : undefined}
+                label={primary === "stop" ? (stopping ? "Stopping the reply" : undefined) : uploadingFiles ? "Uploading…" : answering ? ANSWER_SEND_LABEL : undefined}
                 title={
                   primary === "stop"
                     ? stopping ? "Stopping…" : undefined

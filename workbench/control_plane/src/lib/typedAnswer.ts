@@ -38,7 +38,7 @@ interface Waits {
 
 export interface TypedAnswerSources {
   /** An `ask_user` prompt. */
-  userInput: (Waits & { requestId: string; allowFreeform: boolean }) | null;
+  userInput: (Waits & { requestId: string; allowFreeform: boolean; question?: string }) | null;
   /** A question card. Only one with a request id parks a run. */
   elicitation: (Waits & { requestId?: string; questions: readonly ElicitationQuestion[] }) | null;
 }
@@ -46,6 +46,40 @@ export interface TypedAnswerSources {
 export type TypedAnswerTarget = "userInput" | "elicitation" | null;
 
 const waits = (w: Waits | null): boolean => !!w && w.answered === undefined && !w.declined;
+
+// ── ASK-2 (task 5888): the message box is the answer box ─────────────────
+
+/** The placeholder of the empty box while a question waits. */
+export const ANSWER_PLACEHOLDER = "Type your answer, or pick one above";
+/** The name of the Send control while a question waits. */
+export const ANSWER_SEND_LABEL = "Answer";
+/** The longest question that the caption names. The row is one line. */
+const CAPTION_CAP = 80;
+
+function oneLine(text: string): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length > CAPTION_CAP ? `${t.slice(0, CAPTION_CAP - 1)}…` : t;
+}
+
+/**
+ * The caption over the box while a question waits, before any typing:
+ * "Answering: <question>" (owner, 2026-12-10). Null when the words do not
+ * answer a question: no question waits, two cards wait, an `ask_user` prompt
+ * takes picks only, or a CRM card waits (its pick saves a rule, so words
+ * steer). A card of several questions takes the words with its picks
+ * (ASK-1), so it names the count.
+ */
+export function answeringCaption(s: TypedAnswerSources): string | null {
+  const u = waits(s.userInput) ? s.userInput : null;
+  const e = waits(s.elicitation) && s.elicitation?.requestId ? s.elicitation : null;
+  if (u && e) return null;
+  if (u) return u.allowFreeform && "question" in u && typeof u.question === "string" && u.question.trim()
+    ? `Answering: ${oneLine(u.question)}` : null;
+  if (!e || e.questions.length === 0 || e.questions.some((q) => q.crm_question)) return null;
+  if (e.questions.length > 1) return `Answering: ${e.questions.length} questions`;
+  const q = e.questions[0];
+  return `Answering: ${oneLine(q.question || q.header || "the question above")}`;
+}
 
 /** The question that typed text answers, or null for a steer. */
 export function typedAnswerTarget(s: TypedAnswerSources): TypedAnswerTarget {

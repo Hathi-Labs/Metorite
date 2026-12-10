@@ -237,9 +237,12 @@ test.describe("words typed while a question card waits never sit unread", () => 
 
     const card = page.locator('[data-elicitation-card="open"]');
     await expect(card).toContainText("Which topics?", { timeout: 15_000 });
-    // One text box for each question, the several-pick question too.
+    // One "Something else…" for each question, the several-pick question
+    // too (ASK-2, task 5888). Each opens its own text line.
+    const other = card.getByRole("button", { name: "Something else…" });
+    await expect(other).toHaveCount(4);
     const own = card.getByRole("textbox", { name: "Your own answer" });
-    await expect(own).toHaveCount(4);
+    await expect(own).toHaveCount(0);
     const submit = card.getByRole("button", { name: "Submit", exact: true });
 
     await card.getByRole("button", { name: "Staff" }).first().click();
@@ -247,7 +250,9 @@ test.describe("words typed while a question card waits never sit unread", () => 
     await card.getByRole("button", { name: "Short" }).click();
     await expect(submit).toBeDisabled();
     // Topics: typed words only, no option picked. Submit opens.
-    await own.nth(3).fill("The new office hours");
+    await other.nth(3).click();
+    await expect(own).toHaveCount(1);
+    await own.first().fill("The new office hours");
     await expect(submit).toBeEnabled();
     await submit.click();
 
@@ -310,6 +315,62 @@ test.describe("words typed while a question card waits never sit unread", () => 
       await expect(page.getByText("Booked at the office.").first()).toBeVisible({ timeout: 15_000 });
       await page.waitForTimeout(1500);
       await expect(page.locator('[data-elicitation-card="open"]')).toHaveCount(1);
+    });
+  });
+
+  test.describe("ASK-2 (task 5888): the message box is the answer box", () => {
+    const ROOM: Card = {
+      rid: "e".repeat(32),
+      questions: [{ header: "Room", question: "Which room do I book?", allowFreeformInput: true,
+        options: [{ label: "Blue" }, { label: "Green" }] }],
+    };
+
+    test("before any typing the box says what it answers, and one tap sends", async ({ page }) => {
+      await install(page, ROOM);
+      const box = await startTurn(page);
+      const card = page.locator('[data-elicitation-card="open"]');
+      await expect(card).toContainText("Which room do I book?", { timeout: 15_000 });
+      await expect(page.locator("[data-answer-caption]")).toHaveText("Answering: Which room do I book?");
+      await expect(box).toHaveAttribute("placeholder", "Type your answer, or pick one above");
+      // Said once: no line on the card says that the assistant waits.
+      await expect(card).not.toContainText("waits for your answer");
+      await expect(card.getByRole("button", { name: "Submit", exact: true })).toHaveCount(0);
+      // The bar shows only for a card out of view.
+      await expect(page.locator("[data-ask-pin]")).toHaveCount(0);
+      await box.fill("x");
+      await expect(page.locator('[data-chat-primary="send"]')).toHaveAttribute("aria-label", "Answer");
+      await box.fill("");
+      await card.getByRole("button", { name: "Green" }).click();
+      await expect.poll(async () => (await respondBodies(page)).length).toBe(1);
+      expect((await respondBodies(page))[0]).toMatchObject({ request_id: ROOM.rid, answer: "Green" });
+      await expect(page.locator('[data-elicitation-card="answered"]')).toHaveCount(1);
+      await expect(page.locator("[data-answer-caption]")).toHaveCount(0);
+    });
+
+    test("a number key in the empty box picks the option, and the focus stays in the box", async ({ page }) => {
+      await install(page, ROOM);
+      const box = await startTurn(page);
+      await expect(page.locator('[data-elicitation-card="open"]')).toContainText("Which room", { timeout: 15_000 });
+      await box.focus();
+      await page.keyboard.press("2");
+      await expect.poll(async () => (await respondBodies(page)).length).toBe(1);
+      expect((await respondBodies(page))[0]).toMatchObject({ answer: "Green" });
+      await expect(box).toBeFocused();
+      await expect(box).toHaveValue("");
+    });
+
+    test("Something else opens one line in the card, and Enter sends it", async ({ page }) => {
+      await install(page, ROOM);
+      await startTurn(page);
+      const card = page.locator('[data-elicitation-card="open"]');
+      await expect(card).toContainText("Which room", { timeout: 15_000 });
+      await card.getByRole("button", { name: "Something else…" }).click();
+      const line = card.getByRole("textbox", { name: "Your own answer" });
+      await expect(line).toBeFocused();
+      await line.fill("The big hall");
+      await line.press("Enter");
+      await expect.poll(async () => (await respondBodies(page)).length).toBe(1);
+      expect((await respondBodies(page))[0]).toMatchObject({ answer: "The big hall", was_freeform: true });
     });
   });
 });

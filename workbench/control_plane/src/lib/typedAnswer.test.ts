@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { blockingAnswer, userInputAnswer } from "./elicitationAnswer";
 import { cardPicksOf, isBareStop, questionResolvedFold, typedAnswers, typedAnswerTarget } from "./typedAnswer";
+import { ANSWER_PLACEHOLDER, ANSWER_SEND_LABEL, answeringCaption } from "./typedAnswer";
 
 const ask = { requestId: "r1", allowFreeform: true };
 const q = (over: Record<string, unknown> = {}) => ({ header: "Email", question: "What is Venna's email?", ...over });
@@ -93,5 +96,49 @@ describe("isBareStop (ASK-1)", () => {
     expect(isBareStop("stop the deploy")).toBe(false);
     expect(isBareStop("Office")).toBe(false);
     expect(isBareStop("")).toBe(false);
+  });
+});
+
+describe("answeringCaption (ASK-2, task 5888)", () => {
+  const q = (over: Record<string, unknown> = {}) => ({ header: "Room", question: "Which room do I book?", ...over });
+  const card = (questions: Record<string, unknown>[], over: Record<string, unknown> = {}) =>
+    ({ requestId: "r1", questions: questions as never, ...over });
+
+  it("names the one question while it waits, before any typing", () => {
+    expect(answeringCaption({ userInput: null, elicitation: card([q()]) })).toBe("Answering: Which room do I book?");
+    expect(answeringCaption({ userInput: null, elicitation: card([q(), q({ header: "Time" })]) })).toBe("Answering: 2 questions");
+    expect(answeringCaption({ userInput: { requestId: "u", allowFreeform: true, question: "Who?" }, elicitation: null }))
+      .toBe("Answering: Who?");
+  });
+
+  it("says nothing when the words do not answer a question", () => {
+    expect(answeringCaption({ userInput: null, elicitation: null })).toBeNull();
+    expect(answeringCaption({ userInput: null, elicitation: card([q()], { answered: "Blue" }) })).toBeNull();
+    expect(answeringCaption({ userInput: null, elicitation: card([q()], { declined: true }) })).toBeNull();
+    expect(answeringCaption({ userInput: null, elicitation: card([q({ crm_question: "x" })]) })).toBeNull();
+    expect(answeringCaption({ userInput: { requestId: "u", allowFreeform: false, question: "Pick" }, elicitation: null })).toBeNull();
+    expect(answeringCaption({
+      userInput: { requestId: "u", allowFreeform: true, question: "Who?" }, elicitation: card([q()]),
+    })).toBeNull();
+    // A card with no request id parks no run.
+    expect(answeringCaption({ userInput: null, elicitation: { questions: [q()] as never } })).toBeNull();
+  });
+
+  it("keeps the caption to one short line", () => {
+    const long = "word ".repeat(40);
+    const got = answeringCaption({ userInput: null, elicitation: card([q({ question: long })]) })!;
+    expect(got.length).toBeLessThanOrEqual("Answering: ".length + 80);
+    expect(got.endsWith("…")).toBe(true);
+    expect(ANSWER_PLACEHOLDER).toBe("Type your answer, or pick one above");
+    expect(ANSWER_SEND_LABEL).toBe("Answer");
+  });
+
+  it("AgentChat shows it in the caption row, the placeholder and the Send name", () => {
+    const chat = readFileSync(fileURLToPath(new URL("../components/AgentChat.tsx", import.meta.url)), "utf8");
+    expect(chat).toContain("const answering = answeringCaption({ userInput, elicitation });");
+    expect(chat).toContain("? ANSWER_PLACEHOLDER");
+    expect(chat).toContain(": answering ? ANSWER_SEND_LABEL : undefined");
+    expect(chat).toContain("data-answer-caption");
+    expect(chat).toContain("cardPickRef.current?.(Number(e.key))");
   });
 });
