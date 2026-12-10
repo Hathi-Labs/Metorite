@@ -442,14 +442,18 @@ class TestTheBudgetAndTheFlag:
         """Mutation: drop the ``_agent_day_refusal`` call of ``attach_file``."""
         from acb_auth import agent_upload_link as links
 
+        from gateway.routes.projects import attachments
+
+        folder, writes = attachments._storage_dir, []
+        monkeypatch.setattr(attachments, "_storage_dir",
+                            lambda: (writes.append(1), folder())[1])
         monkeypatch.setattr(links, "AGENT_BYTES_PER_DAY", len(PDF))
         assert (await _send(live, await _link(live, "day"))).status_code == 200
-        on_disk = sorted(os.listdir(live.store))
+        assert len(writes) == 1
         assert _error(await _send(live, await _link(live, "day"))) == (
             429, tools.TEXT_FILE_DAY)
-        # No row and no byte on the disk.
-        assert len(_files(live, "day")) == 1
-        assert sorted(os.listdir(live.store)) == on_disk
+        # No row, and the route never asked for the folder of the files.
+        assert len(_files(live, "day")) == 1 and len(writes) == 1
         # Another organization has its own day, and a person has none.
         assert (await _send(live, await _link(live, "theirs_day", who="b"))).status_code == 200
         r = await tenant._person(

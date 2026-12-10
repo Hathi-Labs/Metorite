@@ -134,8 +134,8 @@ def slots_free() -> bool:
 def _slot(whose: links.Link) -> Iterator[None]:
     """One slot for a file of *whose* connection, or raise 503. It goes back
     when the block ends, on every path."""
-    caps = {("all", ""): UPLOADS_AT_ONCE,
-            ("org", whose.organization_id): UPLOADS_PER_ORG,
+    caps = {("every", ""): UPLOADS_AT_ONCE,
+            ("company", whose.organization_id): UPLOADS_PER_ORG,
             ("connection", whose.connection_id): UPLOADS_PER_CONNECTION}
     if any(_HELD.get(name, 0) >= cap for name, cap in caps.items()):
         raise _Refused(503, TEXT_FILES_BUSY, BUSY_RETRY_AFTER_S)
