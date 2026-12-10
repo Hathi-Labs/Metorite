@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 689, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. No route, sweep, chat tool or page exists yet.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. No route, sweep, chat tool or page exists yet.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
 **What it is.** A company keeps the messages of its work groups in Metorite. A named person asks the AI chat about a group, and gets the few things that need a person. WhatsApp groups come first. Slack and Teams use the same store later.
 

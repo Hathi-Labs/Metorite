@@ -26,6 +26,7 @@ function pageOf(url: string): { host: string; address: string } {
 /** The lines of the confirm of a publish or a resume. The host stands alone on its line. */
 export function publishWords(form: Form): string {
   const out = [LIVE_WORDS];
+  if (form.landing) out.push(`This is a landing page with ${form.landing.parts.length} parts. Read it in the preview first.`);
   if (form.thank_you.kind === "redirect") {
     const page = pageOf(form.thank_you.url);
     out.push("", "After they send it, visitors go to:", page.host, page.address);
@@ -41,7 +42,7 @@ export function publishWords(form: Form): string {
   return out.join("\n");
 }
 
-/** True when a publish asks first: the first time, and each time that the form sends visitors to another page. */
+/** True when a publish asks first: the first time, and each time for a landing page or a page that visitors are sent to. */
 export function publishAsks(form: Form, asked: boolean): boolean {
-  return !asked || form.thank_you.kind === "redirect";
+  return !asked || form.thank_you.kind === "redirect" || !!form.landing;
 }

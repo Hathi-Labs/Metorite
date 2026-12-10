@@ -1,6 +1,6 @@
 """How a message comes into a team chat (TC-2a, task 6036).
 
-Spec: ``project-docs/specs/team_chats.md`` §5. Migration 689
+Spec: ``project-docs/specs/team_chats.md`` §5. Migration 693
 (``team_channel_messages`` and ``team_channel_imports``).
 
 :func:`ingest_messages` is the ONE writer of ``team_channel_messages``. Each

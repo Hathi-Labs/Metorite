@@ -1,6 +1,6 @@
 """Who may read a team chat (TC-2a, task 6036).
 
-Spec: ``project-docs/specs/team_chats.md`` §4. Migration 689
+Spec: ``project-docs/specs/team_chats.md`` §4. Migration 693
 (``team_channel_readers``).
 
 :func:`readable_channels` is the ONE read rule of a team chat. Each read of a
