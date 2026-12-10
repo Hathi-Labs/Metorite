@@ -966,8 +966,9 @@ def test_with_the_registry_off_the_delete_purges_and_leaves_no_row_with_no_bytes
 
 
 @_DB_GATE
+@pytest.mark.parametrize("again", ["NEW", "GONE"], ids=["other-bytes", "same-bytes"])
 def test_a_deleted_file_of_the_chat_gives_no_file_and_no_collision(
-    graph_as_app, disk, registry_on,  # noqa: F811
+    graph_as_app, disk, registry_on, again,  # noqa: F811
 ) -> None:
     """A member deleted plan.md in the chat, so its row is trashed and its
     bytes are gone. The chat delete moves that row too, and a late plan.md of
@@ -986,11 +987,11 @@ def test_a_deleted_file_of_the_chat_gives_no_file_and_no_collision(
 
     def _clear(*args: Any, **kw: Any) -> None:
         if not wrote:
-            wrote.append(_run(disk, a, sid, _ALICE, lambda: wa.write_artifact("plan.md", "NEW")))
+            wrote.append(_run(disk, a, sid, _ALICE, lambda: wa.write_artifact("plan.md", again)))
         real(*args, **kw)
 
     with pytest.MonkeyPatch.context() as m:
         m.setattr(chat_keep, "clear", _clear)
         assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
-    assert _read_all(graph_as_app, _ALICE, a, sid) == {"outputs/plan.md": b"NEW"}
+    assert _read_all(graph_as_app, _ALICE, a, sid) == {"outputs/plan.md": again.encode()}
     assert _orphans(graph_as_app, a, sid) == 0
