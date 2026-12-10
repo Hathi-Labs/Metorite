@@ -129,7 +129,7 @@ export default function CrmViewBar({
             anchor={anchor}
             open={optionsOpen}
             align="end"
-            className="w-56"
+            className="w-72"
             // Eight rows and a heading. The default of 256 px cut the sort
             // choices off (CRM-X8b). The panel still stops at the window edge.
             maxHeight={360}

@@ -19,7 +19,7 @@
 
 import { orderStageList } from "./board";
 import { localStore } from "./emptyStages";
-import { CLAMPED_PROBABILITY, POSITION_STEP, STATUS_TYPE_LABELS } from "./settings";
+import { CLAMPED_PROBABILITY, POSITION_STEP } from "./settings";
 import type { Status, StatusKind, StatusType } from "./types";
 
 /** The largest count of proposals that the card draws. */
@@ -190,7 +190,8 @@ export function wordsOf(t: Tidy, counts: Readonly<Record<string, number | undefi
       action: `Rename “${t.status.name}”`,
     };
   }
-  const names = t.closed.map((s) => `${s.name} (${STATUS_TYPE_LABELS[s.type]})`).join(", ");
+  const list = t.closed.map((s) => s.name);
+  const names = list.length > 1 ? `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}` : list[0];
   return {
     title: `${names} ${t.closed.length === 1 ? "stands" : "stand"} before an open stage in the saved order. Move ${t.closed.length === 1 ? "it" : "them"} to the end?`,
     effect: "The lists, the reports and the settings then read the same order as the board.",
