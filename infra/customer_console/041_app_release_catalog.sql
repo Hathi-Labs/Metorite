@@ -13,7 +13,7 @@
 -- statement is IF NOT EXISTS, and the file holds no CONCURRENTLY. The test
 -- ladder runs each file in a transaction, and CONCURRENTLY fails there.
 --
--- R6: expand only. Three new tables, and no change to an old table.
+-- R6: expand only. Three new tables, and one new index on `control_audit`.
 --
 -- ⚠️ A CHECK or a column that a later file adds to these tables must be an
 -- ALTER in that later file. A change to a CREATE TABLE here never reaches a
@@ -61,7 +61,10 @@ CREATE TABLE IF NOT EXISTS app_release_slug (
 -- One version of one app, with the bytes of its zip (§6.2, "The catalog
 -- keeps the bytes"). A version never changes: UNIQUE (slug, version).
 -- `release_json` holds the exact bytes that the ingest parsed and, for a
--- publisher key, verified. `components` and `deprecated` are JSON lists of
+-- publisher key, verified. `signature` holds the bytes of release.json.sig,
+-- or NULL for the proof `none`. `publisher` and `tier` are copies from the
+-- source row at the ingest, so a later edit of the source row changes no
+-- trust of a stored version. `components` and `deprecated` are JSON lists of
 -- component keys, for the version rule of §6.2 step 9.
 --
 -- `state` admits 'staged' only. PUB-2b widens the named CHECK in its own
@@ -77,6 +80,9 @@ CREATE TABLE IF NOT EXISTS app_release_version (
     sha256       TEXT NOT NULL,
     size         INTEGER NOT NULL,
     release_json BYTEA NOT NULL,
+    signature    BYTEA,
+    publisher    TEXT NOT NULL,
+    tier         TEXT NOT NULL,
     proof_type   TEXT NOT NULL,
     key_id       TEXT,
     kit_version  TEXT NOT NULL,
@@ -86,6 +92,7 @@ CREATE TABLE IF NOT EXISTS app_release_version (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT app_release_version_slug_version_key UNIQUE (slug, version),
     CONSTRAINT app_release_version_state_known CHECK (state IN ('staged')),
+    CONSTRAINT app_release_version_tier_known CHECK (tier IN ('aroh', 'community')),
     CONSTRAINT app_release_version_sha256_hex CHECK (sha256 ~ '^[0-9a-f]{64}$'),
     CONSTRAINT app_release_version_commit_hex CHECK (commit_sha ~ '^[0-9a-f]{40}$'),
     CONSTRAINT app_release_version_size_is_zip CHECK (size > 0 AND octet_length(zip) = size)
@@ -93,3 +100,15 @@ CREATE TABLE IF NOT EXISTS app_release_version (
 
 CREATE INDEX IF NOT EXISTS app_release_version_source_idx
     ON app_release_version (source_id);
+
+-- The dedup read of the ingest audit (§6.2a item 4). Each refusal looks for
+-- a row of its source and its release SHA-256 before it writes one. The
+-- index is partial, so it holds the ingest rows only.
+--
+-- ⚠️ A plain CREATE INDEX blocks writes to `control_audit` while it scans.
+-- The table is small, and the release applies the ladder before the Console
+-- restarts. The test ladder runs each file in a transaction, so this file
+-- holds no CONCURRENTLY.
+CREATE INDEX IF NOT EXISTS control_audit_app_release_idx
+    ON control_audit ((detail->>'source_id'), (detail->>'release_sha256'))
+    WHERE action IN ('app_release.ingest_refused', 'app_release.refusals_capped');

@@ -1078,3 +1078,11 @@ def test_check_slug_owner() -> None:
     ar.check_slug_owner(None, 7)
     ar.check_slug_owner(7, 7)
     _refused("slug_owned", ar.check_slug_owner, 8, 7)
+
+
+def test_check_one_app() -> None:
+    one = _source(app_root="")
+    ar.check_one_app(one, "a", ())
+    ar.check_one_app(one, "a", ("a",))
+    _refused("source_one_app", ar.check_one_app, one, "b", ("a",))
+    ar.check_one_app(_source(), "b", ("a",))

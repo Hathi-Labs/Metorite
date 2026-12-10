@@ -14,6 +14,9 @@ and the audit are ``test_app_release_ingest_r8.py`` (R8).
    route imports it yet.
 4. The Console declares ``acb-common``, and ``uv.lock`` agrees.
 5. The fake reader stops each read one byte after its cap.
+6. Fix round 1: the order and the cap of the releases, the short
+   transactions, the session lock, the reader deadline, the reasons that
+   end a release early and the partial index of the audit dedup.
 """
 
 from __future__ import annotations
@@ -94,7 +97,7 @@ def test_the_migration_is_on_the_console_ladder() -> None:
 
 def test_each_create_replays() -> None:
     creates = [s for s in _statements() if s.upper().startswith("CREATE")]
-    assert len(creates) == 4
+    assert len(creates) == 5
     for stmt in creates:
         assert re.match(r"CREATE (TABLE|INDEX) IF NOT EXISTS ", stmt), stmt[:60]
 
@@ -158,7 +161,8 @@ def test_the_order_of_the_checks() -> None:
     before the zip read. The whole ladder comes before the slug claim."""
     text = _MODULE.read_text(encoding="utf-8")
     body = text[text.index("def _stage("):text.index("def _ingest(")]
-    order = ["ar.parse_tag(", "ar.check_slug_owner(", "ar.RELEASE_FILE, ar.MAX_RELEASE_BYTES",
+    order = ["ar.parse_tag(", "ar.check_slug_owner(", "ar.check_one_app(",
+             "ar.RELEASE_FILE, ar.MAX_RELEASE_BYTES",
              "ar.check_source(", "ar.check_signature(", "ar.check_commit_place(",
              "ar.MAX_ZIP_BYTES", "ar.check_release(", "INSERT INTO app_release_slug",
              "INSERT INTO app_release_version"]
@@ -211,3 +215,78 @@ def test_the_fake_reader_raises_what_it_is_told() -> None:
         reader.tree(1, "0" * 40)
     with pytest.raises(LookupError):
         reader.repository(2)
+
+
+# --- 6. fix round 1 ----------------------------------------------------------
+
+
+def _ref(tag: str, i: int) -> cr.ReleaseRef:
+    return cr.ReleaseRef(release_id=i, tag=tag, assets=())
+
+
+def test_the_order_is_ascending_by_version_with_each_bad_tag_last() -> None:
+    """GitHub lists the newest first. The ingest reads the lowest first."""
+    refs = [_ref("a@1.10.0", 1), _ref("Bad", 2), _ref("a@1.2.0", 3), _ref("b@0.9.0", 4)]
+    chosen, skipped = cr._order(refs, 50)
+    assert [r.tag for r in chosen] == ["b@0.9.0", "a@1.2.0", "a@1.10.0", "Bad"]
+    assert skipped == 0
+
+
+def test_the_order_keeps_the_newest_versions_under_the_cap() -> None:
+    refs = [_ref(f"a@1.0.{i}", i) for i in reversed(range(6))] + [_ref("Bad", 99)]
+    chosen, skipped = cr._order(refs, 4)
+    assert [r.tag for r in chosen] == ["a@1.0.2", "a@1.0.3", "a@1.0.4", "a@1.0.5"]
+    assert skipped == 3
+    chosen, skipped = cr._order(refs, 7)
+    assert chosen[-1].tag == "Bad" and skipped == 0
+
+
+def test_the_caps_of_a_sync() -> None:
+    assert cr.MAX_RELEASES_PER_SYNC == 50
+    assert cr.MAX_REFUSALS_PER_SYNC == 20
+    assert cr.ACTION_CAPPED == "app_release.refusals_capped"
+
+
+def test_each_short_transaction_sets_its_timeouts() -> None:
+    text = _MODULE.read_text(encoding="utf-8")
+    body = text[text.index("def _tx("):text.index("def _sha256(")]
+    for name in ("lock_timeout", "statement_timeout", "idle_in_transaction_session_timeout"):
+        assert f"'{name}'" in body, name
+    assert ", true)" in body, "each setting is local to its transaction"
+
+
+def test_the_source_lock_is_a_session_lock_with_a_wait() -> None:
+    """A transaction lock would hold one transaction over each network read."""
+    text = _MODULE.read_text(encoding="utf-8")
+    assert "pg_advisory_lock(" in text and "pg_advisory_unlock(" in text
+    assert "pg_advisory_xact_lock" not in text
+    body = text[text.index("def _give_back("):]
+    assert "conn.invalidate()" in body
+
+
+def test_the_reader_contract_states_a_deadline() -> None:
+    assert 0 < cr.READER_TIMEOUT_SECONDS <= 60
+    assert "READER_TIMEOUT_SECONDS" in (cr.ReleaseReader.__doc__ or "")
+
+
+def test_the_final_reasons_follow_from_the_bytes_only() -> None:
+    """A reason that the network, the date, the source row or the stored
+    versions decide is never final, so the next sync reads it again."""
+    assert set(ar.REASONS) >= cr.FINAL_REASONS
+    for code in ("asset_missing", "sha256_mismatch", "zip_too_large", "signature_invalid",
+                 "commit_not_default", "commit_mismatch", "kit_unsupported",
+                 "version_changed", "slug_owned", "source_one_app"):
+        assert code in ar.REASONS and code not in cr.FINAL_REASONS, code
+
+
+def test_the_audit_dedup_has_a_partial_index() -> None:
+    body = " ".join(" ".join(_statements()).split())
+    assert ("CREATE INDEX IF NOT EXISTS control_audit_app_release_idx ON control_audit "
+            "((detail->>'source_id'), (detail->>'release_sha256')) WHERE action IN "
+            "('app_release.ingest_refused', 'app_release.refusals_capped')") in body
+
+
+def test_the_version_row_keeps_the_signature_and_the_trust() -> None:
+    body = " ".join(" ".join(_statements()).split())
+    for column in ("signature BYTEA,", "publisher TEXT NOT NULL,", "tier TEXT NOT NULL,"):
+        assert column in body, column

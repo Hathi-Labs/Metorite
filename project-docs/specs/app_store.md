@@ -2,7 +2,7 @@
 
 > **Product:** Metorite · **Feature:** how an app reaches the App Store from outside the Metorite repository · **Updated:** 2026-12-08 · **Owner:** vjvarada
 
-> **Status:** 🆕 **ACTIVE, 2026-12-08 (D259, PUB-0, task 5576). PUB-2a-1 (task 5598) is built: the path and size rules of the draft store live in `acb_common/studio_paths.py`. PUB-2a-2 (task 5599) is built: `listing.json` is a named file of the draft store, and it is not code (§4 items 3 to 6). PUB-2a-3 (task 5600) and PUB-2a-4 (task 5601) are built: the pure release checks in `acb_common/app_release.py`, then the catalog tables (`041_app_release_catalog.sql`) and the ingest (`customer_console/app_releases.py`). The GitHub reader, the sync job and each other slice are open.**
+> **Status:** 🆕 **ACTIVE, 2026-12-08 (D259, PUB-0, task 5576). PUB-2a-1 (task 5598) is built: the path and size rules of the draft store live in `acb_common/studio_paths.py`. PUB-2a-2 (task 5599) is built: `listing.json` is a named file of the draft store, and it is not code (§4 items 3 to 6). PUB-2a-3 (task 5600) and PUB-2a-4 (task 5601, with fix round 1) are built: `acb_common/app_release.py`, `041_app_release_catalog.sql` and `customer_console/app_releases.py`. The GitHub reader, the sync job and each other slice are open.**
 
 > **Board:** WS-STU in `work_plan.md` §2. Epic STU-PUB, task 5575, in the AI Studio project. §10 holds the slices.
 
@@ -204,12 +204,18 @@ The slice that first checks an attestation adds a Sigstore verifier. No dependen
 4. The first source that releases a slug owns that slug. No other source can release it.
 5. **The slug owner is a primary key (G11).** A table keyed by the slug names the source that owns it. So two sources cannot take one slug.
 6. The ingest holds an advisory lock for each source while it reads one source. So two runs never ingest one source at the same time.
+   The lock is a session lock, with a wait limit. No transaction stays open while the ingest reads GitHub. Each release commits in its own short transaction. Each transaction sets `lock_timeout`, `statement_timeout` and `idle_in_transaction_session_timeout`.
+   Each call of the reader has a deadline (`READER_TIMEOUT_SECONDS`). When the lock give-back fails, the ingest closes the connection. So the pool never gets back a held lock.
 7. **`app_root` (G5)** is `apps/{slug}` for `aroh-apps`, or empty for a repository of one app. No other value is legal.
+   A source with an empty `app_root` owns one slug at most. A second slug is refused with `source_one_app`.
+   **Open point for PUB-5a:** a Community repository of many apps, and which name wins when two sources want one slug. PUB-5a decides both.
 8. A `community` source never has the publisher `aroh` or `metorite`. An `aroh` source has the publisher `aroh`.
 
 ### 6.2 Ingest
 
 A sync job reads the releases of each source. A webhook may start it sooner. For one release, the ingest does these steps in order. A failed step writes no version and one audit row.
+
+The ingest reads the releases in ascending version order, and each bad tag comes last. So a reader that lists the newest first loses no lower version. One sync reads at most 50 releases, the newest by version.
 
 1. The release has the assets of §5.1.
 2. The zip `sha256` and `size` match `release.json`.
@@ -243,12 +249,15 @@ Each step has these rules too.
 4. The ingest writes one row for each source, tag, release `sha256` and reason. So a sync that reads the same bad release again writes no second row.
    For a refusal, the release `sha256` is the SHA-256 of `release.json`. The row holds the SHA-256 of the tag, not the tag.
 5. A version that is already staged writes no row.
+6. One sync writes at most 20 new refusal rows for one source. It writes one `app_release.refusals_capped` row for the rest. A partial index on `control_audit` serves the dedup read.
+7. Some reasons follow from the bytes of `release.json` alone (`FINAL_REASONS` in `customer_console/app_releases.py`). A refusal row can hold such a reason for the same tag and `release.json` SHA-256. Then the ingest reads no zip again.
+8. A failed audit write is logged. It stops no other release.
 
 **The ingest runs no code of the release.** It builds nothing and installs no package.
 
 **A version never changes.** The same slug and version with another `sha256` is refused. A moved tag changes nothing.
 
-**The catalog keeps the bytes.** So a deleted GitHub release changes no install.
+**The catalog keeps the bytes.** So a deleted GitHub release changes no install. A version row keeps the bytes of `release.json.sig`, and a copy of the publisher and the tier of its source at the ingest.
 
 ### 6.3 States and moves
 

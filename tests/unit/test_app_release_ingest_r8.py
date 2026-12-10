@@ -143,7 +143,7 @@ def _zip(files: Mapping[str, bytes]) -> bytes:
 
 def _build(slug: str, version: str = "1.0.0", *, files: Mapping[str, bytes | None] = (),
            release: Mapping[str, Any] = (), key: Ed25519PrivateKey | None = _KEY,
-           commit: str | None = None) -> Built:
+           commit: str | None = None, root: str = "apps/{slug}") -> Built:
     """A release of the golden folder with the slug *slug*, signed by *key*.
     *files* changes or (with None) drops a file of the folder. *release*
     changes a field of ``release.json``."""
@@ -176,7 +176,8 @@ def _build(slug: str, version: str = "1.0.0", *, files: Mapping[str, bytes | Non
     assets = {ar.zip_name(slug, version): data, ar.RELEASE_FILE: release_bytes}
     if key is not None:
         assets[ar.SIGNATURE_FILE] = base64.b64encode(key.sign(release_bytes)) + b"\n"
-    tree = {f"apps/{slug}/{p}": ar.blob_sha1(b) for p, b in folder.items()}
+    prefix = root.format(slug=slug) + "/" if root else ""
+    tree = {f"{prefix}{p}": ar.blob_sha1(b) for p, b in folder.items()}
     return Built(f"{slug}@{version}", assets, commit, tree)
 
 
@@ -481,6 +482,24 @@ def test_two_sources_that_race_for_one_slug_give_it_to_one(db: Engine) -> None:
     assert len(_versions(db, slug)) == 1
 
 
+def test_a_slug_taken_during_the_read_is_refused_not_unchanged(db: Engine) -> None:
+    """Source A stages the slug while source B reads ``release.json``. B
+    then sees the version of A. It must not answer ``unchanged``."""
+    slug = _slug()
+    (sid_a, rid_a), (sid_b, rid_b) = _source(db), _source(db)
+    built = _build(slug)
+    done: list[cr.SyncResult] = []
+
+    def stage_a() -> None:
+        if not done:
+            done.append(_sync(db, sid_a, _reader(rid_a, built)))
+
+    result = _sync(db, sid_b, _reader(rid_b, built, before_read=stage_a))
+    assert done[0].releases[0].outcome == "staged"
+    assert [(o.outcome, o.reason) for o in result.releases] == [("refused", "slug_owned")]
+    assert [r.source_id for r in _versions(db, slug)] == [sid_a]
+
+
 # --- 5. the proof ------------------------------------------------------------
 
 
@@ -538,8 +557,9 @@ def test_a_reader_error_writes_nothing_and_the_next_release_enters(db: Engine) -
     reader.tree = tree  # type: ignore[method-assign]
     result = _sync(db, sid, reader)
 
-    assert [(o.outcome, o.reason) for o in result.releases] == [
-        ("error", "TimeoutError"), ("staged", None)]
+    outcomes = {o.tag: (o.outcome, o.reason) for o in result.releases}
+    assert outcomes == {broken.tag: ("error", "TimeoutError"),
+                        f"{good}@1.0.0": ("staged", None)}
     assert _versions(db, bad) == [] and len(_versions(db, good)) == 1
     assert [r.action for r in _audit(db, sid)] == [cr.ACTION_STAGED]
 
@@ -672,6 +692,216 @@ def test_the_slug_owner_is_a_primary_key(db: Engine) -> None:
     with pytest.raises(IntegrityError), db.begin() as conn:
         conn.execute(text("INSERT INTO app_release_slug (slug, source_id) VALUES (:s, :id)"),
                      {"s": slug, "id": sid_b})
+
+
+# --- 9. fix round 1: short transactions, order, caps and trust ---------------
+
+
+def test_no_transaction_is_open_while_the_reader_reads(db: Engine) -> None:
+    """Each read of the reader runs outside a database transaction. So a
+    slow GitHub holds no row lock, no table lock and no slug row."""
+    name = f"pub2a4-{uuid.uuid4().hex[:8]}"
+    eng = create_engine(_URL, future=True, connect_args={"application_name": name})
+    sid, rid = _source(db)
+    open_at_read: list[int] = []
+
+    def probe() -> None:
+        with db.connect() as conn:
+            open_at_read.append(conn.execute(text(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE application_name = :n AND xact_start IS NOT NULL"), {"n": name}).scalar())
+
+    reader = _reader(rid, _build(_slug()), _build(_slug()), before_read=probe)
+    try:
+        result = cr.sync_source(eng, sid, reader, today=_TODAY)
+    finally:
+        eng.dispose()
+    assert [o.outcome for o in result.releases] == ["staged", "staged"]
+    assert open_at_read and set(open_at_read) == {0}, open_at_read
+
+
+class _Stop(BaseException):
+    """A crash that no ``except Exception`` takes."""
+
+
+def test_a_crash_keeps_each_release_that_was_done_and_frees_the_lock(db: Engine) -> None:
+    first, second = _slug(), _slug()
+    sid, rid = _source(db)
+    one, two = _build(first, "1.0.0"), _build(second, "1.1.0")
+    reader = _reader(rid, one, two)
+    real_tree = reader.tree
+
+    def tree(repository_id: int, commit: str) -> Mapping[str, str]:
+        if commit == two.commit:
+            raise _Stop
+        return real_tree(repository_id, commit)
+
+    reader.tree = tree  # type: ignore[method-assign]
+    with pytest.raises(_Stop):
+        _sync(db, sid, reader)
+    assert len(_versions(db, first)) == 1, "the release before the crash stays"
+    assert _versions(db, second) == []
+    with db.begin() as conn:
+        key = {"k": cr.lock_key(sid)}
+        assert conn.execute(text("SELECT pg_try_advisory_lock(hashtext(:k))"), key).scalar()
+        conn.execute(text("SELECT pg_advisory_unlock(hashtext(:k))"), key)
+
+
+def test_a_run_that_waits_too_long_for_the_source_is_busy(db: Engine) -> None:
+    sid, rid = _source(db)
+    built = _build(_slug())
+    inside, go = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        if not inside.is_set():
+            inside.set()
+            go.wait(30)
+
+    results: dict[str, cr.SyncResult] = {}
+    first = threading.Thread(
+        target=lambda: results.__setitem__("a", _sync(db, sid, _reader(rid, built,
+                                                                        before_read=hold))))
+    first.start()
+    try:
+        assert inside.wait(30)
+        second = _reader(rid, built)
+        busy = cr.sync_source(db, sid, second, today=_TODAY, lock_wait_ms=200)
+    finally:
+        go.set()
+        first.join(60)
+    assert busy.outcome == "busy" and second.calls == {}
+    assert results["a"].releases[0].outcome == "staged"
+
+
+def test_releases_enter_in_ascending_version_order(db: Engine) -> None:
+    """GitHub lists the newest release first. The ingest sorts by version,
+    so 1.1.0 is not lost behind 1.2.0. A bad tag comes last."""
+    slug = _slug()
+    sid, rid = _source(db)
+    reader = _reader(rid, _build(slug, "1.1.0"), _bad_tag(_build(_slug())),
+                     _build(slug, "1.2.0"))
+    assert reader.list_releases(rid)[0].tag == f"{slug}@1.2.0"
+    result = _sync(db, sid, reader)
+    assert [(o.tag, o.outcome) for o in result.releases] == [
+        (f"{slug}@1.1.0", "staged"), (f"{slug}@1.2.0", "staged"), ("Not A Tag", "refused")]
+    assert [r.version for r in _versions(db, slug)] == ["1.1.0", "1.2.0"]
+
+
+def test_a_repository_of_one_app_owns_one_slug(db: Engine) -> None:
+    first, second = _slug(), _slug()
+    sid, rid = _source(db, app_root="")
+    result = _sync(db, sid, _reader(rid, _build(first, root=""),
+                                    _build(second, "1.1.0", root="")))
+    assert [(o.outcome, o.reason) for o in result.releases] == [
+        ("staged", None), ("refused", "source_one_app")]
+    assert _versions(db, second) == []
+    again = _sync(db, sid, _reader(rid, _build(first, "1.2.0", root="")))
+    assert [o.outcome for o in again.releases] == ["staged"], "its own slug still rises"
+
+
+def test_a_repository_of_many_apps_owns_many_slugs(db: Engine) -> None:
+    sid, rid = _source(db)
+    result = _sync(db, sid, _reader(rid, _build(_slug()), _build(_slug(), "1.1.0")))
+    assert [o.outcome for o in result.releases] == ["staged", "staged"]
+
+
+def test_the_refusal_rows_of_one_sync_are_capped(db: Engine) -> None:
+    sid, rid = _source(db)
+    reader = cr.InMemoryReleaseReader(repository_id=rid, full_name=_REPO)
+    for i in range(25):
+        reader.add_release(f"Bad tag {i}", {}, commit="0" * 40)
+    assert cr.MAX_REFUSALS_PER_SYNC == 20
+
+    def counts() -> tuple[int, int]:
+        rows = _audit(db, sid)
+        return (sum(r.action == cr.ACTION_REFUSED for r in rows),
+                sum(r.action == cr.ACTION_CAPPED for r in rows))
+
+    _sync(db, sid, reader)
+    assert counts() == (20, 1)
+    assert _audit(db, sid, cr.ACTION_CAPPED)[0].detail["suppressed"] == 5
+    _sync(db, sid, reader)
+    assert counts() == (25, 1), "the next sync writes the rest, and no second summary"
+    _sync(db, sid, reader)
+    assert counts() == (25, 1)
+
+
+def test_control_audit_has_the_index_of_the_dedup(db: Engine) -> None:
+    with db.connect() as conn:
+        definition = conn.execute(text(
+            "SELECT indexdef FROM pg_indexes WHERE tablename = 'control_audit' "
+            "AND indexname = 'control_audit_app_release_idx'")).scalar()
+    assert definition is not None and "WHERE" in definition
+
+
+def test_a_sync_reads_the_newest_releases_only(db: Engine) -> None:
+    slug = _slug()
+    sid, rid = _source(db)
+    reader = cr.InMemoryReleaseReader(repository_id=rid, full_name=_REPO)
+    for i in range(55):
+        built = _no_sig(_build(slug, f"1.0.{i}"))
+        reader.add_release(built.tag, built.assets, commit=built.commit)
+    assert cr.MAX_RELEASES_PER_SYNC == 50
+    result = _sync(db, sid, reader)
+    assert result.skipped == 5
+    assert [o.tag for o in result.releases] == [f"{slug}@1.0.{i}" for i in range(5, 55)]
+    assert {o.reason for o in result.releases} == {"asset_missing"}
+
+
+def test_a_final_refusal_reads_no_zip_again(db: Engine) -> None:
+    """``listing_mismatch`` follows from the bytes of ``release.json`` and
+    of the zip it pins. The next sync reads only ``release.json``."""
+    slug = _slug()
+    sid, rid = _source(db)
+    built = _build(slug, release={"changelog": "Another text."})
+    assert _sync(db, sid, _reader(rid, built)).releases[0].reason == "listing_mismatch"
+    reader = _reader(rid, built)
+    again = _sync(db, sid, reader)
+    assert [(o.outcome, o.reason) for o in again.releases] == [("refused", "listing_mismatch")]
+    assert reader.calls["read_asset"] == 1 and "tree" not in reader.calls
+    assert len(_audit(db, sid)) == 1
+
+
+def test_a_transient_refusal_reads_again(db: Engine) -> None:
+    slug = _slug()
+    sid, rid = _source(db)
+    built = _build(slug)
+    for _ in range(2):
+        reader = cr.InMemoryReleaseReader(repository_id=rid, full_name=_REPO)
+        reader.add_release(built.tag, built.assets, commit=built.commit, tree=built.tree,
+                           on_default_branch=False)
+        assert _sync(db, sid, reader).releases[0].reason == "commit_not_default"
+        assert reader.calls["on_default_branch"] == 1
+    fixed = _reader(rid, built)
+    assert _sync(db, sid, fixed).releases[0].outcome == "staged"
+
+
+def test_the_version_keeps_the_signature_and_the_trust_of_its_source(db: Engine) -> None:
+    slug = _slug()
+    sid, rid = _source(db)
+    built = _build(slug)
+    _sync(db, sid, _reader(rid, built))
+    (row,) = _versions(db, slug)
+    assert bytes(row.signature) == built.assets[ar.SIGNATURE_FILE]
+    assert (row.publisher, row.tier) == ("aroh", "aroh")
+
+
+def test_a_failed_refusal_audit_keeps_the_other_releases(db: Engine, monkeypatch: Any) -> None:
+    bad, good = _slug(), _slug()
+    sid, rid = _source(db)
+    real = cr._audit
+
+    def audit(conn: Any, action: str, detail: Mapping[str, Any]) -> None:
+        if action == cr.ACTION_REFUSED:
+            raise RuntimeError("the audit write failed")
+        real(conn, action, detail)
+
+    monkeypatch.setattr(cr, "_audit", audit)
+    result = _sync(db, sid, _reader(rid, _bad_sig(_build(bad)), _build(good, "1.1.0")))
+    outcomes = {o.tag: (o.outcome, o.reason) for o in result.releases}
+    assert outcomes[f"{good}@1.1.0"] == ("staged", None)
+    assert outcomes[f"{bad}@1.0.0"] == ("refused", "signature_invalid")
+    assert len(_versions(db, good)) == 1
 
 
 def test_this_suite_is_in_the_r8_must_run_list() -> None:

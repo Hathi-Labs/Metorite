@@ -99,6 +99,7 @@ __all__ = [
     "check_commit_tree",
     "check_folder",
     "check_kit",
+    "check_one_app",
     "check_release",
     "check_signature",
     "check_slug_owner",
@@ -250,6 +251,8 @@ REASONS: Mapping[str, str] = {
     "commit_not_default": "The default branch of the repository does not hold the commit.",
     "slug_owned": "Another source owns this slug. Only the first source that stages a slug "
                   "releases it.",
+    "source_one_app": "The source is a repository of one app, and it owns another slug "
+                      "already.",
     "zip_invalid": "The zip cannot be read.",
     "zip_too_many_entries": "The zip holds more than 400 entries.",
     "zip_unpacked_too_large": "The zip unpacks to more than 1 MiB.",
@@ -890,6 +893,14 @@ def check_slug_owner(owner: int | None, source_id: int) -> None:
     *owner* is the source id of the slug owner row, or None for a new slug."""
     if owner is not None and owner != source_id:
         raise ReleaseRefused("slug_owned")
+
+
+def check_one_app(source: ReleaseSource, slug: str, owned: Iterable[str]) -> None:
+    """Refuse a second slug from a repository of one app (§6.1 item 7, G5).
+    A source with an empty ``app_root`` owns at most one slug. *owned* holds
+    the slugs that the source owns now."""
+    if source.app_root == "" and any(s != slug for s in owned):
+        raise ReleaseRefused("source_one_app")
 
 
 def check_zip_bytes(release: Release, data: bytes) -> None:
