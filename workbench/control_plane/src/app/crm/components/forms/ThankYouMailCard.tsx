@@ -216,6 +216,7 @@ export default function ThankYouMailCard({
         note="If you change the subject or the message later, you approve it again."
         confirmLabel={APPROVE_LABEL}
         confirmVariant="primary"
+        icon="Mail"
         busy={approving}
         onConfirm={() => {
           setAsking(false);
