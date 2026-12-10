@@ -352,23 +352,23 @@ export function addresseeGoneLine(name?: string | null): string {
 /**
  * SW-121e2. The address of the person that the open question of *run* is
  * for, when the server says nobody can answer it (`addressee_gone` on
- * `open_elicitation`), else null. The newest `addressed` row of the question
- * wins over its `for`, as `filters.addressee_sql` reads it. The card decides
- * no rule: it reads the server's key only.
+ * `open_elicitation`), else null. The `addressed` row of the question with
+ * the highest `seq` wins over its `for`, as `filters.addressee_sql` reads it
+ * (`ORDER BY seq DESC`). The order of the array does not matter. The card
+ * decides no rule: it reads the server's key only.
  */
 export function goneAddressee(
   open: Pick<AgentActivity, "id" | "addressee_gone"> | null | undefined,
   question: Pick<AgentActivity, "id" | "content">,
-  activities: readonly Pick<AgentActivity, "type" | "content">[] = [],
+  activities: readonly Pick<AgentActivity, "type" | "content" | "seq">[] = [],
 ): string | null {
   if (!open || open.id !== question.id || open.addressee_gone !== true) return null;
-  for (let i = activities.length - 1; i >= 0; i -= 1) {
-    const row = activities[i];
-    if (row.type === "addressed" && row.content.question === question.id) {
-      return row.content.for || "";
-    }
+  let newest: Pick<AgentActivity, "content" | "seq"> | null = null;
+  for (const row of activities) {
+    if (row.type !== "addressed" || row.content.question !== question.id) continue;
+    if (newest === null || row.seq > newest.seq) newest = row;
   }
-  return question.content.for || "";
+  return (newest ? newest.content.for : question.content.for) || "";
 }
 
 /* ── Rows of an old query ────────────────────────────────────────────────── */

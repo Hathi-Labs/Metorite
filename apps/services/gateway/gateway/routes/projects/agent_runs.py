@@ -1418,8 +1418,9 @@ def needs_agent_binds(organization_id: str | None) -> dict[str, bool]:
 
 def _bound_needs_agent_binds() -> dict[str, bool]:
     """SW-121e2. :func:`needs_agent_binds` for the bound tenant of the
-    session (``current_tenant``). A read with no user, and a sweep that never
-    calls ``bind_tenant``, reads None, so both binds are false."""
+    session (``current_tenant``). The sweep opens ``tenant_session(org)`` and
+    never calls ``bind_tenant``, so there ``current_tenant()`` is None and
+    both binds are false. Its closers do not read ``needs_agent``."""
     return needs_agent_binds(current_tenant())
 
 
@@ -1493,6 +1494,12 @@ def addressee_gone_sql(run: str, stand_ins: str = f":{STAND_INS_BIND}") -> str:
     )
 
 
+#: SW-121e2. The statuses of a run whose question can be gone. A question
+#: moves its run to ``awaiting`` (``_MOVES``). ONE text for the arm of
+#: :data:`_NEEDS_AGENT_REASON_SQL` and for the key of :func:`_runs_out`.
+GONE_STATUSES: tuple[str, ...] = ("in_progress", "awaiting")
+_GONE_STATUSES = ", ".join(f"'{s}'" for s in GONE_STATUSES)
+
 #: ``needs_agent``: the reason that a run waits for an agent, or NULL. ONE
 #: text for the filter ``needs_agent=true`` (:data:`_NEEDS_AGENT_SQL`) and for
 #: the field of the runs wire, so the two cannot disagree.
@@ -1518,7 +1525,7 @@ _NEEDS_AGENT_REASON_SQL = (
     " WHEN r.status = 'stopping' THEN 'stopping'"
     f" WHEN r.status = 'in_progress' AND {AGENT_RUN_ANSWER_WAITS_SQL} THEN 'answered'"
     f" WHEN {open_strand_sql('r')} THEN 'stranded'"
-    f" WHEN r.status IN ('in_progress', 'awaiting') AND :{ADDR_GONE_BIND}"
+    f" WHEN r.status IN ({_GONE_STATUSES}) AND :{ADDR_GONE_BIND}"
     f"  AND {addressee_gone_sql('r')} THEN 'addressee_gone'"
     " END)"
 )
@@ -1662,7 +1669,8 @@ def _gone_runs_sql() -> str:
     """SW-121e2. The runs of ``:ids`` whose open question nobody can answer,
     by the one text of :data:`_NEEDS_AGENT_REASON_SQL`."""
     return (f"SELECT r.id FROM pm_agent_runs r"
-            f" WHERE r.id = ANY(CAST(:ids AS uuid[])) AND {addressee_gone_sql('r')}")
+            f" WHERE r.id = ANY(CAST(:ids AS uuid[])) AND r.task_id IS NOT NULL"
+            f" AND r.status IN ({_GONE_STATUSES}) AND {addressee_gone_sql('r')}")
 
 
 async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
@@ -5954,7 +5962,8 @@ async def _gone_on_single_read(db: Any, run: Any, out_run: dict[str, Any]) -> No
     no other reason, so ``queued``, ``stopping``, ``answered`` and
     ``stranded`` win."""
     shown = out_run.get("open_elicitation")
-    if not isinstance(shown, dict) or shown.get(ADDRESSEE_GONE_KEY) is not False:
+    if (not isinstance(shown, dict) or shown.get(ADDRESSEE_GONE_KEY) is not False
+            or getattr(run, "status", None) not in GONE_STATUSES):
         return
     question = await _newest_open_question(db, str(run.id))
     named = addressee_of(question)
@@ -5981,11 +5990,17 @@ async def _gone_on_single_read(db: Any, run: Any, out_run: dict[str, Any]) -> No
 
 async def _read_run(
     user: UserContext, run_id: str, after: int | None, order: RunOrder = "oldest",
-) -> tuple[dict, list]:
+    deadline: float | None = None,
+) -> tuple[dict, list, bool]:
     """One read of the long poll. It opens and closes its own session, and it
     checks the task again each time, so a revoke takes effect at the next
     read (EA12-4). SW-125: with *order* ``newest``, the page is the newest
-    :data:`MAX_ACTIVITIES` rows after *after*, newest first."""
+    :data:`MAX_ACTIVITIES` rows after *after*, newest first.
+
+    SW-121e2. The third value is True when this read ends the long poll: it
+    found activities, or *deadline* passed, or there is no *deadline*. Only
+    that read runs :func:`_gone_on_single_read`, so a 2-second tick does not
+    run the visibility test of each person again."""
     async with _tenant_session() as db:
         run = await _load_visible_run(db, user, run_id)
         own = _reads_for_member(run, user)
@@ -6009,8 +6024,10 @@ async def _read_run(
         if own:
             rows = await _stamp_returned(db, run, rows, locked)
         out_run = (await _runs_out(db, [run]))[0]
-        # SW-121e2: the single read adds the test "can open the task".
-        await _gone_on_single_read(db, run, out_run)
+        final = bool(rows) or deadline is None or time.monotonic() >= deadline
+        if final:
+            # SW-121e2: the single read adds the test "can open the task".
+            await _gone_on_single_read(db, run, out_run)
         # EA-18b. With the flag on, a person's read says if they may answer the
         # open question, from the ONE rule of the write route. The run panel
         # shows a read-only card from it. With the flag off the key is absent.
@@ -6018,7 +6035,7 @@ async def _read_run(
             getattr(user, "organization_id", None),
         ):
             out_run["can_answer"] = await may_answer_run(db, run, user)
-        return out_run, [_activity_out(r) for r in rows]
+        return out_run, [_activity_out(r) for r in rows], final
 
 
 @router.get("/agent-runs/{run_id}", dependencies=_ENABLED)
@@ -6043,11 +6060,10 @@ async def get_agent_run(
     run_id = _parse_uuid(run_id, "Agent run")
     deadline = time.monotonic() + wait_s
     while True:
-        run, activities = await _read_run(user, run_id, after, order)
-        left = deadline - time.monotonic()
-        if activities or left <= 0:
+        run, activities, final = await _read_run(user, run_id, after, order, deadline)
+        if final:
             break
-        await _sleep(min(POLL_S, left))
+        await _sleep(max(0.0, min(POLL_S, deadline - time.monotonic())))
     cursor = max((a["seq"] for a in activities), default=after)
     return {"run": run, "activities": activities, "cursor": cursor}
 

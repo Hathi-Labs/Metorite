@@ -284,11 +284,14 @@ describe("the gone addressee (SW-121e2)", () => {
     expect(goneAddressee({ id: "q0", addressee_gone: true }, question)).toBeNull();
     expect(goneAddressee(null, question)).toBeNull();
     const taken = [
-      { type: "addressed" as const, content: { for: "old@x.test", question: "q1" } },
-      { type: "addressed" as const, content: { for: "sam@x.test", question: "q1" } },
-      { type: "addressed" as const, content: { for: "other@x.test", question: "q9" } },
+      { type: "addressed" as const, seq: 5, content: { for: "old@x.test", question: "q1" } },
+      { type: "addressed" as const, seq: 8, content: { for: "sam@x.test", question: "q1" } },
+      { type: "addressed" as const, seq: 9, content: { for: "other@x.test", question: "q9" } },
     ];
     expect(goneAddressee(open, { id: "q1", content: {} }, taken)).toBe("sam@x.test");
+    // The highest seq wins, not the last row of the array.
+    const shuffled = [taken[1], taken[2], taken[0]];
+    expect(goneAddressee(open, { id: "q1", content: {} }, shuffled)).toBe("sam@x.test");
   });
 });
 

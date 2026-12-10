@@ -1183,3 +1183,79 @@ async def test_gone_a_departed_giver_with_a_live_stand_in_is_not_gone(gone) -> N
     assert _gone_of(single) == (None, False)
     assert _gone_of(listed) == (None, False) and needs is None
     assert _gone_of(alone) == ("addressee_gone", True)
+
+
+@contextmanager
+def _moved(w: Any, email: str, org: str):
+    """*email* is an ACTIVE ``app_user`` of *org* for the block, and no longer
+    one of the world's org."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_user SET organization_id = CAST(:o AS uuid), status = 'active'"
+                       " WHERE lower(email) = :e AND organization_id = CAST(:w AS uuid)"),
+                  {"o": org, "e": email.lower(), "w": w.org})
+    try:
+        yield
+    finally:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE app_user SET organization_id = CAST(:w AS uuid)"
+                           " WHERE lower(email) = :e AND organization_id = CAST(:o AS uuid)"),
+                      {"o": org, "e": email.lower(), "w": w.org})
+
+
+@_DB_GATE
+async def test_gone_an_addressee_active_in_another_org_is_gone(gone) -> None:
+    """V3, the tenancy fence. An ``app_user`` that is active in ANOTHER org is
+    no active member of this one, so the question is gone on the list and on
+    the single read. Mutation: drop ``organization_id`` from
+    ``_active_member_sql`` or ``_ACTIVE_PEOPLE_SQL``. FORCE RLS hides the row
+    from the app role too, so the test also runs both texts as the owner of
+    the tables, where only the org test of the text holds."""
+    w = gone
+    async with _session(w.p) as call:
+        run, _q = await _asked(w, call, LEAD)
+        with _moved(w, LEAD, w.org_b):
+            single = (await _run(w, call, run))["run"]
+            listed = await _listed(w, call, run)
+            needs = await _gone_listed(w, call, run)
+            # FORCE RLS already hides the other org's row from the app role.
+            # So the texts run here as the owner of the tables, with the
+            # tenant bound, and the org test of each text must hold alone.
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": w.org})
+                gone_ids = [str(r[0]) for r in c.execute(
+                    text(agent_runs._gone_runs_sql()),
+                    {"ids": [run], agent_runs.STAND_INS_BIND: True})]
+                people = [r[0] for r in c.execute(
+                    text(agent_runs._ACTIVE_PEOPLE_SQL), {"people": [LEAD]})]
+    assert _gone_of(single) == ("addressee_gone", True)
+    assert _gone_of(listed) == ("addressee_gone", True)
+    assert needs is not None and needs["needs_agent"] == "addressee_gone"
+    assert gone_ids == [run] and people == []
+
+
+@_DB_GATE
+async def test_gone_a_stronger_reason_keeps_its_place_on_the_single_read(gone) -> None:
+    """V4. The single read writes ``addressee_gone`` only when the SQL gave no
+    other reason. A route cannot make an ``in_progress`` run with an open
+    question (a question moves its run to ``awaiting``). So the test sets the
+    status and the strand as the owner of the table, as the sweep would see
+    them. The addressee is active but lost the grant: the question reads
+    gone, and ``needs_agent`` keeps ``stranded``. Mutation: the override
+    writes when ``needs_agent`` is not None."""
+    w = gone
+    async with _session(w.p) as call:
+        with _hidden_grant(w, NAMED_ADMIN) as grants:
+            run, _q = await _asked(w, call, NAMED_ADMIN, task=w.task_hidden)
+            _drop_grants(w, list(grants.values()))
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET status = 'in_progress'"
+                               " WHERE id = CAST(:r AS uuid)"), {"r": run})
+                c.execute(text(
+                    "INSERT INTO pm_agent_run_strands"
+                    " (organization_id, run_id, task_id, member_email, reason, seen_activity_at)"
+                    " SELECT r.organization_id, r.id, r.task_id, r.member_email, 'agent_quiet',"
+                    "        GREATEST(r.last_activity_at, r.last_signal_at)"
+                    "   FROM pm_agent_runs r WHERE r.id = CAST(:r AS uuid)"), {"r": run})
+            single = (await _run(w, call, run))["run"]
+    assert single["status"] == "in_progress"
+    assert _gone_of(single) == ("stranded", True)

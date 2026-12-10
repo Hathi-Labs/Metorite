@@ -16,6 +16,9 @@ in ``tests/unit/test_answer_addressee_r8.py`` (the section SW-121e2).
   ``stranded``. ``test_the_gone_arm_comes_after_answered_and_stranded``.
 * G4. ``R`` ``needs_agent_binds`` reads the flag of another org, or a request
   input. ``test_the_binds_follow_the_flags_of_the_org``.
+* G6 (V5). ``R`` a new function builds ``f"{_RUN_SELECT} ..."`` in a variable,
+  then runs ``text(sql)`` with no binds.
+  ``test_the_executors_are_the_listed_ones``.
 * G5. ``R`` ``addressee_gone_sql`` writes a second record test.
   ``test_the_stand_in_arm_reuses_the_one_record_test``.
 """
@@ -55,39 +58,55 @@ EXECUTORS: dict[tuple[str, str], str] = {
 }
 
 
-def _names(node: ast.AST, *, own: bool) -> set[str]:
-    """The names of :data:`RUN_TEXTS` in *node*: ``agent_runs.<name>``, and a
-    bare name only inside ``agent_runs.py`` (*own*). ``crm/cutover.py`` has
-    an ``_OPEN_RUN_SQL`` of its own."""
+def _names(node: ast.AST, texts: frozenset[str], *, own: bool) -> set[str]:
+    """The names of *texts* in *node*: ``agent_runs.<name>``, and a bare name
+    only inside ``agent_runs.py`` (*own*). ``crm/cutover.py`` has an
+    ``_OPEN_RUN_SQL`` of its own."""
     found: set[str] = set()
     for sub in ast.walk(node):
         if (isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name)
-                and sub.value.id == "agent_runs" and sub.attr in RUN_TEXTS):
+                and sub.value.id == "agent_runs" and sub.attr in texts):
             found.add(sub.attr)
-        elif own and isinstance(sub, ast.Name) and sub.id in RUN_TEXTS:
+        elif own and isinstance(sub, ast.Name) and sub.id in texts:
             found.add(sub.id)
     return found
 
 
+def _run_texts() -> frozenset[str]:
+    """V5. Each module constant of ``agent_runs.py`` that holds a run text,
+    also one that a new constant builds from another (to a fixed point)."""
+    tree = ast.parse((GATEWAY / "routes/projects/agent_runs.py").read_text(encoding="utf-8"))
+    texts = set(RUN_TEXTS)
+    while True:
+        more = {target.id for node in tree.body if isinstance(node, ast.Assign | ast.AnnAssign)
+                for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                if isinstance(target, ast.Name) and node.value is not None
+                and _names(node.value, frozenset(texts), own=True)}
+        if more <= texts:
+            return frozenset(texts)
+        texts |= more
+
+
 def _executors() -> dict[tuple[str, str], str]:
+    """V5. Each function that names a run text ANYWHERE in its body, not only
+    in the argument of ``execute``. So a function that builds the SQL in a
+    variable first, and then runs ``text(sql)``, is found too."""
+    texts = _run_texts()
     found: dict[tuple[str, str], str] = {}
     for path in sorted(GATEWAY.rglob("*.py")):
         source = path.read_text(encoding="utf-8")
         own = path.name == "agent_runs.py"
         for fn in ast.walk(ast.parse(source)):
-            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            for call in ast.walk(fn):
-                if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-                        and call.func.attr == "execute" and call.args
-                        and _names(call.args[0], own=own)):
-                    found[(path.name, fn.name)] = ast.get_source_segment(source, fn) or ""
+            if (isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef)
+                    and _names(fn, texts, own=own)):
+                found[(path.name, fn.name)] = ast.get_source_segment(source, fn) or ""
     return found
 
 
 class TestTheBinds:
 
     def test_the_executors_are_the_listed_ones(self) -> None:
+        assert _run_texts() == RUN_TEXTS
         assert set(_executors()) == set(EXECUTORS)
 
     def test_each_executor_of_the_run_select_passes_the_binds(self) -> None:
