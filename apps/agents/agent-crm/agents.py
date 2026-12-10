@@ -7993,8 +7993,9 @@ async def crm_create_module(
 async def _module_contact_name(contact_id: str) -> tuple[str, str]:
     """The name of the contact for a card, or the words that refuse a contact that is
     not in the CRM. A card that shows an id tells a person nothing."""
+    record = _record_uuid(contact_id)
     try:
-        row = await _get(f"/crm/contacts/{contact_id}")
+        row = await _get(f"/crm/contacts/{record}")
     except GatewayRefusal as refused:
         if refused.status == 404:
             return "", "This contact is not in your CRM. Nothing was changed."
