@@ -688,6 +688,7 @@ class Settings(FlagRegistry):
     # that no row names and that is older than one hour. The delete is
     # one-way. Never start it on a box whose database and bucket are not a
     # pair: the sweep deletes each object that THIS database does not name.
+    # Set it to false before a restore (backup_and_restore.md section 3b).
     # Reader: `gateway.studio.files_sweep.sweep_enabled`. Only a restart
     # changes it. A flip on a box is the gate `enforcement-flip`. Spec:
     # ai_studio_rows/STU-FILE.md Q9.

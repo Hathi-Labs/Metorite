@@ -93,6 +93,7 @@ __all__ = [
     "Chunks",
     "ListedKey",
     "ObjectKeyRefused",
+    "ObjectListStopped",
     "ObjectNotFound",
     "ObjectStoreDisabled",
     "ObjectStoreError",
@@ -151,6 +152,10 @@ class ObjectTooLarge(ObjectStoreError):
 
 class ObjectNotFound(ObjectStoreError):
     """No object at that key."""
+
+
+class ObjectListStopped(ObjectStoreError):
+    """The caller of :func:`list_keys` stopped it before its end."""
 
 
 @dataclass(frozen=True)
@@ -668,7 +673,8 @@ def _sync_list(prefix: str, token: str | None) -> tuple[list[tuple[str, Any]], s
     return entries, following
 
 
-async def list_keys(app: str, *, organization_id: str | None = None) -> list[ListedKey]:
+async def list_keys(app: str, *, organization_id: str | None = None,
+                    stop: Callable[[], bool] | None = None) -> list[ListedKey]:
     """Each object of the app slug *app* of the caller's tenant (STU-FILE Q9).
 
     The prefix ``<org>/<app>/`` comes from the tenant check of this seam,
@@ -676,8 +682,10 @@ async def list_keys(app: str, *, organization_id: str | None = None) -> list[Lis
     organization or of another app, and a key of another shape is left out.
 
     It reads each page. A page that fails raises, so a list that stops in the
-    middle never reads as a full one. It holds each key in memory, so it is for
-    a background job and not for a request.
+    middle never reads as a full one. *stop* is asked before each page, and a
+    True raises :class:`ObjectListStopped`, so a job that the process stops
+    does not read a long list to its end. It holds each key in memory, so it is
+    for a background job and not for a request.
     """
     if not enabled():
         raise ObjectStoreDisabled("the object store is off")
@@ -687,6 +695,8 @@ async def list_keys(app: str, *, organization_id: str | None = None) -> list[Lis
     found: list[ListedKey] = []
     token: str | None = None
     while True:
+        if stop is not None and stop():
+            raise ObjectListStopped("the list was stopped before its end")
         entries, token = await _run(_sync_list, f"{org}/{app}/", token)
         for key, modified in entries:
             m = _KEY_RE.fullmatch(key)

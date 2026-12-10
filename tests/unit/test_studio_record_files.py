@@ -867,7 +867,10 @@ def test_the_stale_sql_holds_its_predicate_outside_the_subselect(name) -> None:
     assert outer.startswith("DELETE FROM studio_record_files ")
     assert pred in outer and bound in outer
     assert pred in inner and bound in inner
-    assert inner.rstrip(")").endswith("LIMIT :n FOR UPDATE SKIP LOCKED")
+    # Slice 5: the delete answers the keys, so the sweep can audit them.
+    assert inner.endswith(")) RETURNING object_key")
+    assert inner.removesuffix(" RETURNING object_key").rstrip(")").endswith(
+        "LIMIT :n FOR UPDATE SKIP LOCKED")
 
 
 def test_the_claim_binds_each_column_and_the_member() -> None:

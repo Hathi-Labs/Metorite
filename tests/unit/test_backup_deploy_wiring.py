@@ -320,6 +320,59 @@ def test_restore_db_sends_256mb_to_pg_restore_in_both_modes() -> None:
             ), f"{head}: {restores[0]}"
 
 
+def test_a_live_restore_says_to_switch_the_file_sweep_off_first() -> None:
+    """STU-FILE slice 5 (R7). The sweep of Studio files deletes each stored file
+    that the database does not name, and an older database names fewer. So the
+    REAL restore_db.sh prints the rule on the live path, before it changes a
+    thing and again at its end, in both modes. It says so louder when the switch
+    is on. The two paths that touch nothing live print nothing. Mutation: take
+    the first `warn_file_sweep` call out, or move it below the restore."""
+    import subprocess
+
+    old = '[ "$rc" = 0 ] || cat "$W/out.txt" >> "$CALLS"'
+    assert old in _RESTORE_STUBS
+    stubs = _RESTORE_STUBS.replace(old, 'cat "$W/out.txt" >> "$CALLS"')
+    stubs = stubs.replace("printf 'POSTGRES_USER=acb\\n'",
+                          "printf 'POSTGRES_USER=acb\\nSTUDIO_FILE_SWEEP_ENABLED=true\\n'")
+    assert "STUDIO_FILE_SWEEP_ENABLED=true" in stubs
+    run = subprocess.run(["bash"], input=stubs.encode(), capture_output=True, timeout=60,
+                         cwd=_ROOT, env=_hermetic_env())
+    out = run.stdout.decode(errors="replace")
+    assert run.returncode == 0, run.stderr.decode(errors="replace")[:600]
+    blocks = dict((head.strip(), body) for head, _, body in
+                  (part.partition("\n") for part in out.split("== ")[1:]))
+    assert len(blocks) == 6, out
+    rule = "==> SWITCH THE SWEEP OF STUDIO FILES OFF FIRST: STUDIO_FILE_SWEEP_ENABLED=false"
+    for head, body in blocks.items():
+        if "--force" not in head:
+            assert "STUDIO_FILE_SWEEP_ENABLED" not in body, f"{head}: {body}"
+            continue
+        assert body.count(rule) == 2, f"{head}: {body}"
+        assert body.count("IT IS ON IN") == 2, f"{head}: {body}"
+        assert body.index(rule) < body.index("==> Safety dump") < body.index(
+            "==> Restoring into 'acb' (clean)"), f"{head}: {body}"
+        assert body.rindex(rule) > body.index("==> Restarting gateway"), f"{head}: {body}"
+
+
+def test_the_restore_runbook_holds_the_rule_of_the_file_sweep() -> None:
+    """The script points at section 3b, so the section stays and names the switch,
+    the numbers of the brake and the error line. Mutation: change MAX_ORPHANS
+    with no change of the runbook."""
+    from gateway.studio import files_sweep
+
+    text = (_ROOT / "project-docs/specs/backup_and_restore.md").read_text(encoding="utf-8")
+    start = text.index("## 3b. ")
+    section = " ".join(text[start:text.index("## 4. ", start)].split())
+    for words in ("STUDIO_FILE_SWEEP_ENABLED=false", "restore_db.sh", "point-in-time",
+                  f"More than {files_sweep.MAX_ORPHANS} keys", "a tenth of its files",
+                  f"for {files_sweep.KEPT_AGE.days} days", "`studio.files_sweep.kept`",
+                  files_sweep.NO_APP, f"'{files_sweep.OP_DELETE}', '{files_sweep.OP_KEEP}'"):
+        assert words in section, words
+    assert files_sweep.MAX_ORPHAN_SHARE == 0.10
+    assert "backup_and_restore.md section 3b" in files_sweep.KEPT_TEXT
+    assert "section 3b" in _RESTORE_DB.read_text(encoding="utf-8")
+
+
 def test_no_deploy_script_redirects_into_shared_tmp() -> None:
     """`fs.protected_regular=2` (Ubuntu default) forbids opening an existing
     file in a sticky world-writable dir owned by another user -- ROOT TOO. A

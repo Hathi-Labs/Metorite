@@ -150,7 +150,10 @@ echo "$sum" > "$state"
 # self-serve sign-up. Staging keeps the value that bootstrap_staging.sh wrote.
 # Matched ANYWHERE in the name, not only at its start: PROJECT_REPORT_EMAIL_ENABLED
 # mails real people, and an anchored `^EMAIL_` missed it.
-held='(WHATSAPP|MEETING_BOT|EMAIL|MAIL|REACH_|INVITE|CUSTOMER_CONSOLE|SELF_SERVE|SIGNUP|GMAIL|MSFT|SYNC|SEND|OUTBOUND|NOTIFY|PUSH|DIGEST|WEBHOOK|SMS|SCHEDULER)'
+# FILE_SWEEP is here for another reason (STU-FILE slice 5): the sweep deletes each
+# stored file that its own database does not name, so a reduced copy of the
+# production database must never run it.
+held='(WHATSAPP|MEETING_BOT|EMAIL|MAIL|REACH_|INVITE|CUSTOMER_CONSOLE|SELF_SERVE|SIGNUP|GMAIL|MSFT|SYNC|SEND|OUTBOUND|NOTIFY|PUSH|DIGEST|WEBHOOK|SMS|SCHEDULER|FILE_SWEEP)'
 # The export's own name rule, checked again here: a line that names anything
 # else (DEPLOY_ENV, a URL, a key) is never applied.
 switch='^(NEXT_PUBLIC_[A-Z0-9_]+|[A-Z0-9_]+_ENABLED|[A-Z0-9_]+_LENS|IDENTITY_CUTOVER|ACB_GRAPH_TENANT_BIND)$'

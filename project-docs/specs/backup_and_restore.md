@@ -209,6 +209,7 @@ docker exec -it acb-postgres psql -U acb -d acb_restored_<ts>
 scripts/restore_db.sh --table gtd_task
 
 # full rollback — DESTRUCTIVE, takes a safety dump first, stops the app
+# 🔴 read §3b first: switch the sweep of Studio files off
 scripts/restore_db.sh --target acb --force
 ```
 
@@ -232,6 +233,55 @@ release environment until it passes — do not merge and hope.
 The script's own failure modes are bounded (it writes to a fresh timestamped
 directory, and exits non-zero before touching anything), so a failed run costs
 a directory, not data.
+
+## 3b. 🔴 Switch the sweep of Studio files off before a restore
+
+**The rule: before any restore of the live app database, set
+`STUDIO_FILE_SWEEP_ENABLED=false` and restart the gateway.** It binds
+`restore_db.sh --target acb --force`, a point-in-time restore in Supabase, and
+a table that you copy back by hand.
+
+The sweep (`gateway/studio/files_sweep.py`, STU-FILE slice 5) runs once a day.
+It deletes each object under `<org>/studio-files/` that no row of
+`studio_record_files` names. A restored database names fewer files than the
+bucket holds, so the sweep can read live files as orphans. The delete is one-way.
+
+1. Set `STUDIO_FILE_SWEEP_ENABLED=false` in `/opt/acb/app/.env`.
+2. Run the restore. `restore_db.sh` prints this rule, and it restarts the
+   gateway.
+3. Count the rows: `SELECT count(*) FROM studio_record_files WHERE source = 'upload'`.
+   Compare it with the count before the restore.
+4. Turn the sweep on again only when the rows are right, or when the owner
+   accepts the loss.
+
+**The sweep has a brake, and it is the second line of defence.** It keeps an
+orphan in three cases:
+
+- The database remembers no upload near the time of the object. That is the
+  mark of a restore to an older night.
+- No row of the org names any key. That is the mark of a lost table.
+- More than 20 keys of the org have no row, and they are more than a tenth of
+  its files.
+
+The sweep keeps such a key for 30 days. Each day it writes the error line
+`studio.files_sweep.kept` with the org, the counts and what to do. The brake
+cannot see a restore that lost 20 rows or fewer of an org, when the upload
+audit of those files is still there. So the rule above still binds.
+
+**To bring a deleted file back,** read which keys the sweep deleted. Each choice
+is an `app_audit` row of the org:
+
+```sql
+SELECT at, detail->>'op' AS op, detail->'keys' AS keys
+  FROM app_audit
+ WHERE app_id = '00000000-0000-0000-0000-000000000000'
+   AND organization_id = '<org>'
+   AND detail->>'op' IN ('files_sweep', 'files_sweep_kept')
+ ORDER BY at;
+```
+
+The object of a key is `<org>/studio-files/<key>`. Copy it back from the nightly
+copy of the bucket (MT-1g-2), and bring its row back from the dump.
 
 ## 4. Still open — OWNER-GATE
 

@@ -112,7 +112,9 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; *) WIN=0 ;; esac
 # matches it reaches a person or a third party, so it stays OFF here.
 # tests/unit/test_dev_up.py fails when the two copies differ. MAIL holds
 # CRM_FORMS_MAIL_ORGS, which has no EMAIL in its name (CRM-FORMS S13a).
-HELD='(WHATSAPP|MEETING_BOT|EMAIL|MAIL|REACH_|INVITE|CUSTOMER_CONSOLE|SELF_SERVE|SIGNUP|GMAIL|MSFT|SYNC|SEND|OUTBOUND|NOTIFY|PUSH|DIGEST|WEBHOOK|SMS|SCHEDULER)'
+# FILE_SWEEP reaches no person. It deletes each stored file that its own database
+# does not name, so a copy of production must never run it (STU-FILE slice 5).
+HELD='(WHATSAPP|MEETING_BOT|EMAIL|MAIL|REACH_|INVITE|CUSTOMER_CONSOLE|SELF_SERVE|SIGNUP|GMAIL|MSFT|SYNC|SEND|OUTBOUND|NOTIFY|PUSH|DIGEST|WEBHOOK|SMS|SCHEDULER|FILE_SWEEP)'
 SWITCH='^(NEXT_PUBLIC_[A-Z0-9_]+|[A-Z0-9_]+_ENABLED|[A-Z0-9_]+_LENS|IDENTITY_CUTOVER|ACB_GRAPH_TENANT_BIND)$'
 # Also OFF here: the Console bootstrap needs the Console database, and the
 # local stack does not run one.

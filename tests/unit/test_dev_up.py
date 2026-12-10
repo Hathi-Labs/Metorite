@@ -167,6 +167,17 @@ class TestPreviewSwitches:
         assert held.search("CRM_FORMS_MAIL_ORGS")
         assert not held.search("CRM_FORMS_ORGS")
 
+    def test_the_file_sweep_is_held(self):
+        """STU-FILE slice 5. The sweep of Studio files deletes each stored file that
+        its own database does not name. `dev_up.sh` and `staging_refresh.sh` both
+        take production's *_ENABLED switches, and both run on a reduced copy of
+        the production database. So neither may take this one. The two patterns
+        are equal (above). Mutation: take FILE_SWEEP out of HELD, and this goes
+        red."""
+        held = re.compile(_held(BODY))
+        assert held.search("STUDIO_FILE_SWEEP_ENABLED")
+        assert not held.search("STUDIO_FILE_UPLOAD_ORGS")
+
     @needs_bash
     def test_dev_up_orgs_on_skips_the_forms_mail_switch(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DEV_UP_ORGS_ON", "CRM_FORMS_MAIL_ORGS CRM_FORMS_ORGS")

@@ -33,6 +33,12 @@ e. A failed list writes ``studio.files_sweep.list_failed`` and deletes no
    tries again.
 f. A claim that holds its row lock while a tick runs keeps the row.
 g. The rows commit before any object goes. A skewed clock skips the org.
+j. The brake (review of slice 5, P1). A database that lost rows makes no live
+   file an orphan: no row left, too many orphans, or an object that the database
+   remembers no upload for. The kept keys stay kept for 30 days, an error line
+   names the org, the counts and what to do, and a normal orphan still goes.
+k. The keys of each choice are in an audit row, which commits before the first
+   delete.
 h. With the switch off, or the store off, a tick reads nothing. ``main.py``
    starts and stops the loop.
 i. Only the sweep deletes an object of Studio.
@@ -42,6 +48,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -56,13 +63,14 @@ from acb_common import get_settings, object_store
 from acb_common.db import tenant_session
 from gateway.studio import files_store
 from gateway.studio import files_sweep as sweep
+from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
     promoted,
 )
-from tests.unit.test_studio_file_upload_r8 import (  # noqa: F401
+from tests.unit.test_studio_file_upload_r8 import (
     OWEN,
     ZED,
     _admin,
@@ -73,9 +81,10 @@ from tests.unit.test_studio_file_upload_r8 import (  # noqa: F401
     _render,
     _row,
     _run,
+    _seed_audit,
     _stage,
-    world,
 )
+from tests.unit.test_studio_file_upload_r8 import world as _upload_world  # noqa: F401
 
 _ROOT = Path(__file__).resolve().parents[2]
 _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
@@ -89,6 +98,14 @@ def _fresh_stop(monkeypatch: Any) -> Any:
     monkeypatch.setattr(sweep, "_stopping", asyncio.Event())
     monkeypatch.setattr(sweep, "_task", None)
     yield
+
+
+@pytest.fixture
+def world(_upload_world):  # noqa: F811
+    """The world of the upload suite. The audit rows of the sweep name no app, so
+    that suite does not clear them."""
+    yield _upload_world
+    _admin(_upload_world, "DELETE FROM app_audit WHERE app_id = CAST(:n AS uuid)", n=sweep.NO_APP)
 
 
 @pytest.fixture
@@ -137,27 +154,53 @@ def _ago(**kw: float) -> datetime:
     return datetime.now(UTC) - timedelta(**kw)
 
 
-def _put(bucket: SimpleNamespace, org: str, when: datetime | None = None) -> str:
-    """A new object of *org*, two hours old unless *when* says it."""
+def _trace(world: Any, org: str, when: datetime, outcome: str = "ok") -> None:
+    """The audit row of one upload, as the route of slice 2 writes it seconds
+    after the put."""
+    pid, member = (world.pid, OWEN) if org == world.a else (world.pid_b, ZED)
+    _admin(world, "INSERT INTO app_audit (organization_id, app_id, user_email, kind, detail, at) "
+                  "VALUES (CAST(:o AS uuid), CAST(:p AS uuid), :e, 'action', CAST(:d AS jsonb), :t)",
+           o=org, p=pid, e=member, d=json.dumps({"op": "upload", "outcome": outcome}),
+           t=when + timedelta(seconds=3))
+
+
+def _put(world: Any, bucket: SimpleNamespace, org: str, when: datetime | None = None, *,
+         trace: bool = True) -> str:
+    """A new object of *org* with no row, two hours old unless *when* says it. The
+    database remembers its upload unless *trace* is False."""
     key = _key(org)
     bucket.objects[key] = when or _ago(hours=2)
+    if trace:
+        _trace(world, org, bucket.objects[key], outcome="refused")
     return key
 
 
-def _staged(world: Any, bucket: SimpleNamespace, *, hours: float = 0,  # noqa: F811
-            org: str | None = None, member: str = OWEN) -> tuple[str, str]:
-    """A staged upload *hours* old with its object: the id of the row, and the
-    key. The object is two hours old."""
+def _staged(world: Any, bucket: SimpleNamespace, *, hours: float = 0, org: str | None = None,
+            member: str = OWEN, when: datetime | None = None) -> tuple[str, str]:
+    """A staged upload whose row is *hours* old, with its object: the id of the
+    row, and the key. The object is two hours old unless *when* says it."""
     at = org or world.a
     pid, oid = (world.pid, world.inv) if at == world.a else (world.pid_b, world.inv_b)
-    key = _put(bucket, at)
+    key = _put(world, bucket, at, when)
     fid = _run(world, lambda: _stage(at, member, pid, oid, object_key=key))
     _admin(world, "UPDATE studio_record_files SET created_at = now() - make_interval(mins => :m) "
                   "WHERE id = CAST(:f AS uuid)", f=fid, m=int(hours * 60))
     return fid, key
 
 
-def _claim(world: Any, fid: str) -> None:  # noqa: F811
+def _sweeps(world: Any, org: str, op: str = sweep.OP_DELETE) -> list[str]:
+    """The keys that the audit rows of the sweep name, in order."""
+    rows = _admin(world, "SELECT detail->'keys' FROM app_audit WHERE app_id = CAST(:n AS uuid) "
+                         "AND organization_id = CAST(:o AS uuid) AND detail->>'op' = :op "
+                         "ORDER BY id", n=sweep.NO_APP, o=org, op=op)
+    return [f"{org}/studio-files/{name}" for r in rows for name in r[0]]
+
+
+def _errors(logs: list[tuple[str, str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    return [(event, kw) for level, event, kw in logs if level == "error"]
+
+
+def _claim(world: Any, fid: str) -> None:
     async def go() -> None:
         async with tenant_session(world.a) as db:
             assert await files_store.claim_staged(
@@ -167,7 +210,7 @@ def _claim(world: Any, fid: str) -> None:  # noqa: F811
     _run(world, go)
 
 
-def _release(world: Any, fid: str) -> None:  # noqa: F811
+def _release(world: Any, fid: str) -> None:
     async def go() -> None:
         async with tenant_session(world.a) as db:
             assert await files_store.release_files(
@@ -177,7 +220,7 @@ def _release(world: Any, fid: str) -> None:  # noqa: F811
     _run(world, go)
 
 
-def _tick(world: Any, monkeypatch: Any, **kw: Any) -> sweep.TickResult:  # noqa: F811
+def _tick(world: Any, monkeypatch: Any, **kw: Any) -> sweep.TickResult:
     """One tick over the two orgs of the world. The promoted database can hold
     other orgs, and they are not the business of the test."""
     async def orgs() -> list[str]:
@@ -192,7 +235,7 @@ def _tick(world: Any, monkeypatch: Any, **kw: Any) -> sweep.TickResult:  # noqa:
 
 
 @r8
-def test_r8_a_stale_staged_row_goes_and_a_saved_row_stays(world, bucket, monkeypatch):  # noqa: F811
+def test_r8_a_stale_staged_row_goes_and_a_saved_row_stays(world, bucket, monkeypatch):
     stale, stale_key = _staged(world, bucket, hours=48.1)
     young, young_key = _staged(world, bucket, hours=47.9)
     saved, saved_key = _staged(world, bucket, hours=100)
@@ -206,7 +249,7 @@ def test_r8_a_stale_staged_row_goes_and_a_saved_row_stays(world, bucket, monkeyp
 
 
 @r8
-def test_r8_a_released_row_goes_with_its_object_in_one_tick(world, bucket, monkeypatch):  # noqa: F811
+def test_r8_a_released_row_goes_with_its_object_in_one_tick(world, bucket, monkeypatch):
     """Owner question Q3: the bytes of a removed file go at the next sweep. A
     render row and the file that the field holds now stay."""
     old, old_key = _staged(world, bucket)
@@ -224,61 +267,70 @@ def test_r8_a_released_row_goes_with_its_object_in_one_tick(world, bucket, monke
 
 @r8
 def test_r8_an_old_orphan_goes_and_a_young_one_and_a_held_one_stay(
-        world, bucket, monkeypatch):  # noqa: F811
-    """A put whose row never committed leaves an object with no row. The route
+        world, bucket, monkeypatch, logs):
+    """The normal orphan: a refused upload left an object with no row. The route
     puts the object before the row, so a young orphan can still get one.
-    Mutation: drop the age rule, and the young one goes."""
-    orphan = _put(bucket, world.a, _ago(minutes=61))
-    young = _put(bucket, world.a, _ago(minutes=59))
+    Mutation: drop the age rule, and the young one goes. Or let the brake hold
+    each orphan, and the old one stays."""
+    orphan = _put(world, bucket, world.a, _ago(minutes=61))
+    young = _put(world, bucket, world.a, _ago(minutes=59))
     _, held = _staged(world, bucket)
     result = _tick(world, monkeypatch)
     assert result == sweep.TickResult(orgs=2, objects=1)
     assert bucket.deleted == [orphan] and set(bucket.objects) == {young, held}
+    assert _errors(logs) == [] and _sweeps(world, world.a) == [orphan]
 
 
 @r8
-def test_r8_the_orphans_of_a_deleted_package_go(world, bucket, monkeypatch):  # noqa: F811
-    """The rows cascade with the package, and the sweep finds the keys."""
-    _, key = _staged(world, bucket)
-    _admin(world, "DELETE FROM studio_record_files WHERE package_id = CAST(:p AS uuid)", p=world.pid)
-    assert _tick(world, monkeypatch).objects == 1
-    assert bucket.deleted == [key]
+def test_r8_the_files_of_a_deleted_record_go(world, bucket, monkeypatch):
+    """The rows cascade with the record, and the sweep finds the keys. A full
+    ``many`` field holds 20 files, so that many orphans never reach the brake."""
+    keep = {_staged(world, bucket)[1]}
+    gone = {_staged(world, bucket)[1] for _ in range(sweep.MAX_ORPHANS)}
+    _admin(world, "DELETE FROM studio_record_files WHERE object_key = ANY(CAST(:k AS text[]))",
+           k=sorted(gone))
+    assert _tick(world, monkeypatch).objects == sweep.MAX_ORPHANS
+    assert set(bucket.deleted) == gone and set(bucket.objects) == keep
 
 
 @r8
-def test_r8_more_keys_than_one_read_takes_are_all_checked(world, bucket, monkeypatch):  # noqa: F811
+def test_r8_more_keys_than_one_read_takes_are_all_checked(world, bucket, monkeypatch):
     monkeypatch.setattr(files_store, "MAX_KEYS_PER_READ", 2)
-    orphans = {_put(bucket, world.a) for _ in range(5)}
+    orphans = {_put(world, bucket, world.a) for _ in range(5)}
     held = {_staged(world, bucket)[1] for _ in range(3)}
     assert _tick(world, monkeypatch).objects == 5
     assert set(bucket.deleted) == orphans and set(bucket.objects) == held
+    assert set(_sweeps(world, world.a)) == orphans, "each key is in an audit row"
 
 
 # ── d. Two orgs ────────────────────────────────────────────────────────────
 
 
 @r8
-def test_r8_the_sweep_of_org_a_touches_nothing_of_org_b(world, bucket, monkeypatch):  # noqa: F811
+def test_r8_the_sweep_of_org_a_touches_nothing_of_org_b(world, bucket, monkeypatch):
     """FORCE RLS binds the rows, and the seam binds the keys. Org B has a stale
     row and an orphan. The share of org A leaves both, and lists one prefix."""
     stale_b, stale_b_key = _staged(world, bucket, hours=60, org=world.b, member=ZED)
-    orphan_b = _put(bucket, world.b)
+    _, held_b = _staged(world, bucket, org=world.b, member=ZED)
+    orphan_b = _put(world, bucket, world.b)
     stale_a, stale_a_key = _staged(world, bucket, hours=60)
     result = sweep.TickResult()
     _run(world, lambda: sweep.run_org(world.a, result))
     assert (result.staged, result.objects) == (1, 1)
     assert bucket.deleted == [stale_a_key] and _row(world, stale_a) is None
     assert _row(world, stale_b) is not None
-    assert set(bucket.objects) == {stale_b_key, orphan_b}
+    assert set(bucket.objects) == {stale_b_key, orphan_b, held_b}
     assert bucket.lists == [f"{world.a}/studio-files/"]
+    assert _sweeps(world, world.a) == [stale_a_key] and _sweeps(world, world.b) == []
     # The share of org B then takes its own two objects.
     _run(world, lambda: sweep.run_org(world.b, result))
-    assert _row(world, stale_b) is None and bucket.objects == {}
+    assert _row(world, stale_b) is None and set(bucket.objects) == {held_b}
+    assert set(_sweeps(world, world.b)) == {stale_b_key, orphan_b}
     assert bucket.lists[1:] == [f"{world.b}/studio-files/"]
 
 
 @r8
-def test_r8_a_key_of_org_a_that_only_org_b_lists_is_refused(world, bucket, monkeypatch):  # noqa: F811
+def test_r8_a_key_of_org_a_that_only_org_b_lists_is_refused(world, bucket, monkeypatch):
     """A store that answers a key of org A for org B deletes nothing: the seam
     leaves the key out of the list, and refuses it in a delete too."""
     _, key = _staged(world, bucket)
@@ -290,7 +342,7 @@ def test_r8_a_key_of_org_a_that_only_org_b_lists_is_refused(world, bucket, monke
 
 
 @r8
-def test_r8_a_tick_lists_each_org_of_the_database(world, bucket):  # noqa: F811
+def test_r8_a_tick_lists_each_org_of_the_database(world, bucket):
     """The real discovery read, as the app role."""
     got = _run(world, sweep._organization_ids)
     assert {world.a, world.b} <= set(got) and len(got) == len(set(got))
@@ -301,46 +353,49 @@ def test_r8_a_tick_lists_each_org_of_the_database(world, bucket):  # noqa: F811
 
 @r8
 def test_r8_a_failed_list_deletes_no_object_of_that_org(
-        world, bucket, monkeypatch, logs):  # noqa: F811
+        world, bucket, monkeypatch, logs):
     """The stale row still goes, and its object waits for the next tick. Org B
     is swept. Mutation: read a failed list as no keys, or as the keys so far,
     and the error line is gone."""
     stale, key = _staged(world, bucket, hours=60)
-    orphan_b = _put(bucket, world.b)
+    _staged(world, bucket, org=world.b, member=ZED)
+    orphan_b = _put(world, bucket, world.b)
     bucket.list_error[world.a] = object_store.ObjectStoreError("refused list: 503")
     result = _tick(world, monkeypatch)
     assert (result.staged, result.objects, result.list_failed) == (1, 1, 1)
     assert _row(world, stale) is None
     assert bucket.deleted == [orphan_b] and key in bucket.objects
-    errors = [(event, kw) for level, event, kw in logs if level == "error"]
-    assert errors == [("studio.files_sweep.list_failed",
-                       {"org": world.a, "error": "ObjectStoreError"})]
+    assert _errors(logs) == [("studio.files_sweep.list_failed",
+                              {"org": world.a, "error": "ObjectStoreError"})]
     bucket.list_error.clear()
     assert _tick(world, monkeypatch).objects == 1 and bucket.deleted[-1] == key
 
 
 @r8
 def test_r8_a_failed_delete_is_an_error_and_the_next_tick_tries_again(
-        world, bucket, monkeypatch, logs):  # noqa: F811
-    first, second = sorted([_put(bucket, world.a), _put(bucket, world.a)])
+        world, bucket, monkeypatch, logs):
+    _, held = _staged(world, bucket)
+    first, second = sorted(_put(world, bucket, world.a) for _ in range(2))
     bucket.stuck = {first}
     result = _tick(world, monkeypatch)
     assert (result.objects, result.delete_failed) == (1, 1)
     assert bucket.deleted == [second]
-    errors = [(event, kw) for level, event, kw in logs if level == "error"]
-    assert errors == [("studio.files_sweep.delete_failed",
-                       {"org": world.a, "count": 1, "error": "ObjectStoreError"})]
-    assert first not in str(logs), "no log line holds a key"
+    assert _errors(logs) == [("studio.files_sweep.delete_failed",
+                              {"org": world.a, "count": 1, "error": "ObjectStoreError"})]
+    assert first.rsplit("/", 1)[1] not in str(logs), "no log line holds a key"
     bucket.stuck = set()
-    assert _tick(world, monkeypatch).objects == 1 and bucket.objects == {}
+    assert _tick(world, monkeypatch).objects == 1 and set(bucket.objects) == {held}
+    assert sorted(_sweeps(world, world.a)) == [first, second], "one audit row for each key"
 
 
 @r8
 def test_r8_a_store_that_refuses_each_delete_ends_the_share_of_the_org(
-        world, bucket, monkeypatch):  # noqa: F811
+        world, bucket, monkeypatch):
     monkeypatch.setattr(sweep, "MAX_DELETE_FAILURES", 3)
-    bucket.stuck = {_put(bucket, world.a) for _ in range(10)}
-    orphan_b = _put(bucket, world.b)
+    _staged(world, bucket)
+    _staged(world, bucket, org=world.b, member=ZED)
+    bucket.stuck = {_put(world, bucket, world.a) for _ in range(10)}
+    orphan_b = _put(world, bucket, world.b)
     result = _tick(world, monkeypatch)
     assert result.delete_failed == 3 and bucket.deleted == [orphan_b]
 
@@ -349,7 +404,7 @@ def test_r8_a_store_that_refuses_each_delete_ends_the_share_of_the_org(
 
 
 @r8
-def test_r8_a_claim_in_flight_survives_the_sweep(world, bucket, monkeypatch):  # noqa: F811
+def test_r8_a_claim_in_flight_survives_the_sweep(world, bucket, monkeypatch):
     """STU-FILE Q9, on two connections as the app role. A write claims a stale
     upload and holds its row lock while a whole tick runs. The tick waits for
     nothing, keeps the row and keeps its object. After the claim commits, no
@@ -373,7 +428,7 @@ def test_r8_a_claim_in_flight_survives_the_sweep(world, bucket, monkeypatch):  #
 
 
 @r8
-def test_r8_a_claim_that_waited_for_the_sweep_claims_nothing(world, bucket, monkeypatch):  # noqa: F811
+def test_r8_a_claim_that_waited_for_the_sweep_claims_nothing(world, bucket, monkeypatch):
     """The other order. The sweep commits first, so the claim finds no row."""
     fid, _ = _staged(world, bucket, hours=60)
     assert _tick(world, monkeypatch).staged == 1
@@ -390,20 +445,20 @@ def test_r8_a_claim_that_waited_for_the_sweep_claims_nothing(world, bucket, monk
 
 
 @r8
-def test_r8_the_rows_commit_before_any_object_goes(world, bucket, monkeypatch):  # noqa: F811
+def test_r8_the_rows_commit_before_any_object_goes(world, bucket, monkeypatch):
     """A rollback after a delete would leave a row with no bytes. So each
     delete runs after the delete of its row committed. Mutation: run the list
     and the deletes inside the session of the rows, and this goes red."""
-    fid, _ = _staged(world, bucket, hours=60)
+    fid, stale_key = _staged(world, bucket, hours=60)
     seen: list[Any] = []
-    bucket.on_delete = lambda key: seen.append(_row(world, fid))
+    bucket.on_delete = lambda key: seen.append((_row(world, fid), _sweeps(world, world.a)))
     assert _tick(world, monkeypatch).objects == 1
-    assert seen == [None]
+    assert seen == [(None, [stale_key])]
 
 
 @r8
 @pytest.mark.parametrize("days", [2, -2])
-def test_r8_a_skewed_clock_skips_the_org(world, bucket, monkeypatch, logs, days):  # noqa: F811
+def test_r8_a_skewed_clock_skips_the_org(world, bucket, monkeypatch, logs, days):
     """The host clock is 2 days wrong. Nothing goes: no row, no object, and no
     list runs. Mutation: drop the guard, and the stale row goes."""
     fid, key = _staged(world, bucket, hours=60)
@@ -412,6 +467,228 @@ def test_r8_a_skewed_clock_skips_the_org(world, bucket, monkeypatch, logs, days)
     assert _row(world, fid) is not None and bucket.lists == [] and key in bucket.objects
     assert {kw["skew_secs"] for _, event, kw in logs
             if event == "studio.files_sweep.clock_skew"} <= set(range(172790, 172811))
+
+
+# ── j. The brake: a database that lost rows ────────────────────────────────
+
+
+def _lose_rows(world: Any, *keys: str) -> None:
+    """Take the rows of *keys* out, as a restore does that lacks them."""
+    _admin(world, "DELETE FROM studio_record_files WHERE object_key = ANY(CAST(:k AS text[]))",
+           k=list(keys))
+
+
+@r8
+def test_r8_a_lost_table_deletes_no_live_file(world, bucket, monkeypatch, logs):
+    """The case of the review. Three live files, and a restore that lost their
+    rows. The audit rows of their uploads are still there. One tick deletes
+    nothing, and the error line names the org, the counts and what to do.
+    Mutation: drop the ``NO_ROW_LEFT`` rule, and all three go."""
+    files = [_staged(world, bucket) for _ in range(3)]
+    for fid, _ in files:
+        _claim(world, fid)
+    keys = {key for _, key in files}
+    _lose_rows(world, *keys)
+    assert _tick(world, monkeypatch) == sweep.TickResult(orgs=2, kept=3)
+    assert bucket.deleted == [] and set(bucket.objects) == keys
+    [(event, kw)] = _errors(logs)
+    assert event == "studio.files_sweep.kept"
+    assert kw == {"org": world.a, "reason": "no_row_left", "kept": 3, "listed": 3, "held": 0,
+                  "do": sweep.KEPT_TEXT}
+    assert "STUDIO_FILE_SWEEP_ENABLED=false" in sweep.KEPT_TEXT
+    assert set(_sweeps(world, world.a, sweep.OP_KEEP)) == keys
+    assert _sweeps(world, world.a) == []
+
+
+@r8
+def test_r8_a_new_upload_after_a_restore_does_not_open_the_brake(world, bucket, monkeypatch, logs):
+    """The day after. A member uploads one new file, so the org has a row again,
+    and 3 orphans are fewer than :data:`MAX_ORPHANS`. The kept keys stay kept, and
+    each tick says so. Mutation: forget the kept keys, and all three go."""
+    lost = {_staged(world, bucket)[1] for _ in range(3)}
+    _lose_rows(world, *lost)
+    assert _tick(world, monkeypatch).kept == 3
+    _, new = _staged(world, bucket)
+    orphan = _put(world, bucket, world.a)
+    result = _tick(world, monkeypatch)
+    assert (result.objects, result.kept) == (1, 3)
+    assert bucket.deleted == [orphan], "a normal orphan still goes"
+    assert set(bucket.objects) == lost | {new}
+    assert _errors(logs)[-1][1]["reason"] == "waiting"
+    assert len(_sweeps(world, world.a, sweep.OP_KEEP)) == 3, "a kept key has one audit row"
+
+
+@r8
+def test_r8_a_restore_of_an_older_night_keeps_the_files_of_the_gap(
+        world, bucket, monkeypatch, logs):
+    """The restored database holds neither the row nor the audit row of the files
+    of the last hours. A file of before the backup is held. A normal orphan of
+    before it still goes, and a new upload after the restore opens nothing.
+    Mutation: drop the ``unseen`` rule, and the two files of the gap go."""
+    _, before = _staged(world, bucket, when=_ago(hours=30), hours=30)
+    orphan = _put(world, bucket, world.a, _ago(hours=29))
+    gap = {_put(world, bucket, world.a, _ago(hours=h), trace=False) for h in (3, 5)}
+    _, after = _staged(world, bucket, when=_ago(minutes=20))
+    result = _tick(world, monkeypatch)
+    assert (result.objects, result.kept) == (1, 2)
+    assert bucket.deleted == [orphan] and set(bucket.objects) == {before, after} | gap
+    [(event, kw)] = _errors(logs)
+    assert (event, kw["org"], kw["reason"], kw["kept"]) == (
+        "studio.files_sweep.kept", world.a, "unseen", 2)
+    assert set(_sweeps(world, world.a, sweep.OP_KEEP)) == gap
+
+
+@r8
+def test_r8_an_upload_near_the_orphan_explains_it(world, bucket, monkeypatch):
+    """A put whose row never committed has no audit row. The member sends the file
+    again within minutes, so the orphan goes. An upload an hour later explains
+    nothing. Mutation: widen ``TRACE_AFTER`` to a day, and the second one goes."""
+    _staged(world, bucket)
+    crash = _put(world, bucket, world.a, _ago(hours=9), trace=False)
+    _trace(world, world.a, _ago(hours=9) + timedelta(minutes=14))
+    alone = _put(world, bucket, world.a, _ago(hours=6), trace=False)
+    _trace(world, world.a, _ago(hours=5))
+    result = _tick(world, monkeypatch)
+    assert bucket.deleted == [crash] and alone in bucket.objects and result.kept == 1
+
+
+@r8
+def test_r8_too_many_orphans_of_an_org_stay(world, bucket, monkeypatch, logs):
+    """The count AND the share. Mutation: read one of the two only."""
+    monkeypatch.setattr(sweep, "MAX_ORPHANS", 2)
+    monkeypatch.setattr(sweep, "MAX_ORPHAN_SHARE", 0.5)
+    held = [_staged(world, bucket)[1] for _ in range(3)]
+    few = {_put(world, bucket, world.a) for _ in range(3)}
+    # 3 of 6 is no more than half, so the count alone stops nothing.
+    assert _tick(world, monkeypatch).objects == 3 and set(bucket.deleted) == few
+    many = {_put(world, bucket, world.a) for _ in range(4)}
+    result = _tick(world, monkeypatch)
+    assert (result.objects, result.kept) == (0, 4)
+    assert many < set(bucket.objects) and set(held) < set(bucket.objects)
+    assert _errors(logs)[-1][1]["reason"] == "too_many"
+
+
+@r8
+def test_r8_the_brake_of_one_org_stops_no_other_org(world, bucket, monkeypatch):
+    lost = _staged(world, bucket)[1]
+    _lose_rows(world, lost)
+    _staged(world, bucket, org=world.b, member=ZED)
+    orphan_b = _put(world, bucket, world.b)
+    result = _tick(world, monkeypatch)
+    assert (result.objects, result.kept) == (1, 1)
+    assert bucket.deleted == [orphan_b] and lost in bucket.objects
+
+
+@r8
+def test_r8_a_removed_file_goes_also_when_it_was_the_last_one(world, bucket, monkeypatch):
+    """The brake never stops a key that the sweep chose itself, so Q3 holds: the
+    last file of an org goes at the next tick. A delete that failed is tried
+    again, also after the list failed once. Mutation: run the brake on each key."""
+    fid, key = _staged(world, bucket, when=_ago(minutes=5))
+    _claim(world, fid)
+    _release(world, fid)
+    bucket.list_error[world.a] = object_store.ObjectStoreError("refused list: 503")
+    assert _tick(world, monkeypatch).released == 1
+    bucket.list_error.clear()
+    bucket.stuck = {key}
+    assert _tick(world, monkeypatch).delete_failed == 1
+    bucket.stuck = set()
+    assert _tick(world, monkeypatch).objects == 1
+    assert bucket.deleted == [key] and _sweeps(world, world.a) == [key]
+
+
+@r8
+def test_r8_a_kept_key_goes_after_30_days_and_a_key_whose_row_came_back_never(
+        world, bucket, monkeypatch):
+    """A person has 30 days. The rows of one file come back from the dump, so the
+    sweep keeps it for good. Nobody claims the other one, so it goes."""
+    _, back = _staged(world, bucket)
+    _, gone = _staged(world, bucket)
+    _lose_rows(world, back, gone)
+    assert _tick(world, monkeypatch).kept == 2
+
+    def age(days: int) -> None:
+        _admin(world, "UPDATE app_audit SET at = now() - make_interval(days => :d) "
+                      "WHERE app_id = CAST(:n AS uuid)", d=days, n=sweep.NO_APP)
+
+    age(29)
+    assert _tick(world, monkeypatch).kept == 2 and bucket.deleted == []
+    _run(world, lambda: _stage(world.a, OWEN, world.pid, world.inv, object_key=back))
+    age(31)
+    result = _tick(world, monkeypatch)
+    assert (result.objects, result.kept) == (1, 0)
+    assert bucket.deleted == [gone] and set(bucket.objects) == {back}
+
+
+@r8
+def test_r8_no_audit_row_means_no_delete(world, bucket, monkeypatch, logs):
+    """The audit row commits first, so a person can always read which keys went. A
+    fault of the audit deletes no row and no object. Mutation: audit after the
+    deletes, and the object is gone."""
+    stale, _ = _staged(world, bucket, hours=60)
+    _staged(world, bucket)
+    _put(world, bucket, world.a)
+
+    async def refuse(db: Any, **kw: Any) -> None:
+        raise RuntimeError("no audit")
+
+    monkeypatch.setattr(sweep, "record_app_audit_in", refuse)
+    result = _tick(world, monkeypatch)
+    assert result.failed == 1 and bucket.deleted == []
+    assert _row(world, stale) is not None
+
+
+@r8
+def test_r8_the_two_reads_of_the_brake_use_an_index(world, monkeypatch):
+    """The reads of ``app_audit`` run as the app role, for each org, each day. With
+    5000 rows of other actions, neither one scans the table. Mutation: make
+    ``'upload'`` a bind, and the first plan goes red."""
+    _seed_audit(world)
+
+    async def plan(sql: str, **binds: Any) -> str:
+        async with tenant_session(world.a) as db:
+            rows = (await db.execute(text("EXPLAIN " + sql), binds)).all()
+            return "\n".join(str(r[0]) for r in rows)
+
+    times = _run(world, lambda: plan(files_store._UPLOAD_TIMES_SQL, since=_ago(days=3)))
+    assert "studio_upload_rate_idx" in times and "Seq Scan on app_audit" not in times, times
+    past = _run(world, lambda: plan(sweep._PAST_SQL, app=sweep.NO_APP, days=sweep.PAST_DAYS))
+    assert "idx_app_audit_app" in past and "Seq Scan on app_audit" not in past, past
+
+
+@pytest.mark.parametrize(("listed", "held", "orphans", "want"), [
+    (0, 0, 0, ""), (5, 5, 0, ""), (3, 0, 3, "no_row_left"), (1, 0, 1, "no_row_left"),
+    (21, 1, 20, ""), (22, 1, 21, "too_many"), (210, 189, 21, ""), (209, 188, 21, "too_many"),
+    (1000, 900, 100, ""), (1000, 899, 101, "too_many")])
+def test_the_brake_is_a_count_and_a_share(listed, held, orphans, want) -> None:
+    assert (sweep.MAX_ORPHANS, sweep.MAX_ORPHAN_SHARE) == (20, 0.10)
+    assert sweep.brake(listed, held, orphans) == want
+
+
+def test_a_stop_ends_the_list_with_no_error(monkeypatch: Any, logs: Any) -> None:
+    """The list asks the stop event before each page, and a stop is no fault."""
+    sweep._stopping.set()
+
+    class _Session:
+        async def __aenter__(self) -> Any:
+            return object()
+
+        async def __aexit__(self, *exc: Any) -> None:
+            return None
+
+    async def rows(org: str, **kw: Any) -> Any:
+        return datetime.now(UTC), 0, 0
+
+    async def list_keys(app: str, *, organization_id: str, stop: Any) -> Any:
+        assert stop() is True
+        raise object_store.ObjectListStopped("stopped")
+
+    monkeypatch.setattr(sweep, "tenant_session", lambda org: _Session())
+    monkeypatch.setattr(sweep, "_drop_rows", rows)
+    monkeypatch.setattr(object_store, "list_keys", list_keys)
+    result = sweep.TickResult()
+    asyncio.run(sweep.run_org("org-a", result))
+    assert result == sweep.TickResult() and _errors(logs) == []
 
 
 # ── h. The switch, the start and the stop (hermetic) ──────────────────────
@@ -518,25 +795,13 @@ def test_a_stop_in_a_tick_deletes_no_more(monkeypatch: Any) -> None:
     """A stop between two deletes ends the share of the org."""
     deleted: list[str] = []
 
-    class _Session:
-        async def __aenter__(self) -> Any:
-            return object()
-
-        async def __aexit__(self, *exc: Any) -> None:
-            return None
-
-    async def held(db: Any, keys: Any) -> set[str]:
-        return set()
-
     async def delete(key: str, **kw: Any) -> None:
         deleted.append(key)
         sweep._stopping.set()
 
-    monkeypatch.setattr(sweep, "tenant_session", lambda org: _Session())
-    monkeypatch.setattr(files_store, "held_keys", held)
     monkeypatch.setattr(object_store, "delete", delete)
     result = sweep.TickResult()
-    asyncio.run(sweep._drop_orphans("org-a", [uuid.uuid4().hex for _ in range(3)], result))
+    asyncio.run(sweep._delete("org-a", [uuid.uuid4().hex for _ in range(3)], result))
     assert len(deleted) == 1 and result.objects == 1
 
 

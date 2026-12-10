@@ -489,6 +489,20 @@ async def test_a_list_that_stops_in_the_middle_is_a_failed_list(cfg, org_a, monk
         await store.list_keys("studio-files")
 
 
+async def test_a_list_asks_the_stop_before_each_page(cfg, org_a, monkeypatch) -> None:
+    """The process stops while a long list runs. The list ends at the next page,
+    and it never answers the pages so far. Mutation: drop the check, and the
+    list reads all three pages."""
+    from datetime import UTC, datetime
+
+    when = datetime(2026, 12, 1, tzinfo=UTC)
+    lister = _listed(monkeypatch, *([(_file_key(), when)] for _ in range(3)))
+    with pytest.raises(store.ObjectListStopped):
+        await store.list_keys("studio-files", stop=lambda: len(lister.calls) == 2)
+    assert len(lister.calls) == 2
+    assert issubclass(store.ObjectListStopped, store.ObjectStoreError)
+
+
 async def test_a_list_with_the_flag_off_is_refused(cfg, org_a, monkeypatch) -> None:
     monkeypatch.setattr(cfg, "object_store_enabled", False)
     with pytest.raises(store.ObjectStoreDisabled):
