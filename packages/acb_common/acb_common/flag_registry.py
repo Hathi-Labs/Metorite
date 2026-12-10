@@ -1125,6 +1125,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_health_r8.py, tests/unit/test_data_health_coverage.py.
     crm_health_orgs: str = ""
 
+    # `crm_journey_log_orgs` (CRX rung 4a, task 6058, 2026-12-11) lists the
+    # organization ids whose CRM writes the journey log
+    # (`crm_complete.md` §7, 4a), in the grammar of `crm_orgs`. Default empty
+    # means NO organization: a new lead or deal writes no `entered` row, and
+    # a move writes the seven columns of before. The one reader is
+    # `gateway.routes.crm.flags.journey_log_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). 🔴 Flip it only after
+    # the release serves on every box, because an older release shows an
+    # `entered` row as a stage move. A name in the list spends nothing, so a
+    # flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_journey_log_r8.py.
+    crm_journey_log_orgs: str = ""
+
     # `crm_long_read_orgs` (WS-53 CRM-Q25e part 5, task 2985 HRD-6,
     # 2026-11-13) lists the organization ids whose CRM totals may take a
     # long read of up to 180 s (`crm_platform.md` §18.11, CRM-Q25e), in the

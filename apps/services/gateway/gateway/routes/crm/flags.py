@@ -45,6 +45,14 @@ gateway reads them.
   stay. :func:`modules_allowed` is the one check. A name in the list spends
   nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_own_modules_r8.py``.
+* ``CRM_JOURNEY_LOG_ORGS`` — the organization ids that write the journey log
+  (CRX rung 4a, task 6058, ``crm_complete.md`` §7). The grammar is the one of
+  ``CRM_ORGS``. An empty list allows no organization: a new lead or deal
+  writes no ``entered`` row, and a move writes the columns of before. The
+  readers need no flag. :func:`journey_log_allowed` is the one check. ⚠️ Flip
+  it only after the release serves on every box (R6). A name in the list
+  spends nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_journey_log_r8.py``.
 * ``CRM_FILL_RANK_ORGS`` — the organization ids that get the fill rank and
   the source labels of the mirror (WS-53 CRM-Q17a-1, ``crm_platform.md``
   §18.9.3). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -359,6 +367,26 @@ def forms_mail_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_forms_mail_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_journey_log_orgs() -> frozenset[str]:
+    """The organization ids that write the journey log (CRX 4a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_journey_log_orgs or ""))
+
+
+def journey_log_allowed(organization_id: str | None) -> bool:
+    """True when the CRM of this org writes the journey log (CRX 4a, task 6058).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_JOURNEY_LOG_ORGS``, or ``*`` there. It reads the settings
+    and nothing else, and no module reads it at import, so a SIGHUP reload
+    applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_journey_log_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
