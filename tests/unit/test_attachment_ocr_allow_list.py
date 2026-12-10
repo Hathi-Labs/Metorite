@@ -389,7 +389,8 @@ def _files() -> dict[str, tuple[str, bytes]]:
     black = b"true" if tags[262] == 1 else b"false"
     return {
         "png": (".png", base._image(["PURCHASE ORDER 4471"], "PNG")),
-        # Each of these makes Pillow warn, and a warning opens a source file.
+        # Each of these makes Pillow warn. The source line of a warning does not
+        # open, and the read goes on.
         "png palette": (".png", png.getvalue()),
         "jpeg with bad EXIF": (".jpg", _jpeg(rgb, exif=broken_exif)),
         # A phone photo: Pillow loads one more module for it.

@@ -88,7 +88,6 @@ import math
 import os
 import sys
 import time
-import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -108,7 +107,7 @@ DET_LIMIT_SIDE = 960
 #: wheel of 1.30.0 reports to Microsoft by default. To do that, it started a
 #: thread, forked a shell for ``blkid; hostname``, and wrote a device id. The
 #: confinement refused the shell and the file. Now nothing asks.
-NO_TELEMETRY = ("ORT_DISABLE_TELEMETRY", "1")
+NO_TELEMETRY = {"ORT_DISABLE_TELEMETRY": "1"}
 
 #: The fields of a spec, each with its type. The parent sends every field.
 _SPEC_FIELDS: dict[str, type] = {
@@ -346,12 +345,10 @@ def _preload(kind: str) -> Any:
 
     After ``_allow_only`` no module can load. So the two modules that Pillow
     loads only for some files load here: the reader of a JPEG with a second
-    picture in it (a phone photo), and the one of a file with EXIF. A warning
-    would open a source file to print a line that nobody reads, so it is off.
+    picture in it (a phone photo), and the one of a file with EXIF.
     ``test_the_parse_opens_no_file`` fails on a new one.
     """
-    os.environ[NO_TELEMETRY[0]] = NO_TELEMETRY[1]
-    warnings.simplefilter("ignore")
+    os.environ.update(NO_TELEMETRY)
     from PIL import (  # noqa: F401
         Image,
         ImageDraw,
