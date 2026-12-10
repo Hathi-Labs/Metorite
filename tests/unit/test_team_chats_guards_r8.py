@@ -598,6 +598,23 @@ async def test_4_a_redis_fault_takes_the_column_back(db, monkeypatch) -> None:  
         assert (await _share(db, sid))["ok"] is True
 
 
+async def test_4_a_redis_that_hangs_frees_the_chat(db, monkeypatch) -> None:  # noqa: F811
+    """The Redis client has no timeout, and the mark holds the row."""
+    from gateway import team_chat_mark
+
+    async def _hangs() -> bool:
+        await asyncio.sleep(60)
+        return True
+
+    monkeypatch.setattr(team_chat_mark, "BEFORE_COMMIT_S", 0.3)
+    sid = _chat(db, org=db.org_a, owner=_ALICE)
+    async with tenant_engine_scope(_app_dsn(db)):
+        found = await asyncio.wait_for(team_chat_mark.mark_chat(
+            db.org_a, sid, _ALICE, before_commit=_hangs), 20)
+        assert found == "unavailable"
+        assert (await _share(db, sid))["ok"] is True
+
+
 async def test_4_a_database_fault_is_unavailable(db, monkeypatch) -> None:  # noqa: F811
     from gateway import team_chat_mark
 

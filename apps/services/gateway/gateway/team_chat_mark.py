@@ -39,6 +39,7 @@ binding or from the session, never from a request field. Fences:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -90,6 +91,11 @@ GONE = "gone"        # no such chat in the org: a deleted chat, or a workflow
 UNKNOWN = "unknown"  # no org, or a fault of the read
 
 
+#: The most seconds that *before_commit* may take. The Redis client has no
+#: timeout of its own, and this transaction holds the row of the chat.
+BEFORE_COMMIT_S = 2.0
+
+
 class _NotMarked(Exception):
     """*before_commit* said no. It rolls the column back."""
 
@@ -103,8 +109,8 @@ async def mark_chat(
     ``OK`` only when the record holds. ``NOT_A_CHAT`` when the chat has no row
     in the org, or is the chat of another member. ``SHARED`` when another
     person can read it. *before_commit* runs after the write and before the
-    commit, and a False rolls the write back (``UNAVAILABLE``). So does a
-    fault, which raises. ``egress.mark_team_chat_read`` is the one caller.
+    commit, and a False rolls the write back (``UNAVAILABLE``). So does a wait
+    of more than :data:`BEFORE_COMMIT_S`, and a fault, which raises. ``egress.mark_team_chat_read`` is the one caller.
     """
     try:
         async with tenant_session(organization_id) as db:
@@ -118,9 +124,10 @@ async def mark_chat(
                 _log.info("team_chat.mark_refused_not_solo")
                 return TeamChatMark.SHARED
             await db.execute(text(_MARK_SQL), {"sid": session_id})
-            if not await before_commit():
-                raise _NotMarked
-    except _NotMarked:
+            async with asyncio.timeout(BEFORE_COMMIT_S):
+                if not await before_commit():
+                    raise _NotMarked
+    except (_NotMarked, TimeoutError):
         return TeamChatMark.UNAVAILABLE
     return TeamChatMark.OK
 
