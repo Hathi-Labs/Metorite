@@ -49,7 +49,7 @@ const TREE = [{ id: "p1", name: "Hathi Labs", parent_project_id: null, kind: "pr
   { id: "p2", name: "Metorite", parent_project_id: "p1", kind: "project", children: [] },
 ] }];
 
-/** A live agent connection with the write scope, so "Ask an agent" opens its dialog. */
+/** A live agent connection with the write scope, so "Ask an agent" shows its text box. */
 const CONNECTION = {
   id: "c1",
   member_email: ME,
@@ -135,28 +135,25 @@ test("Escape with the focus off an open list closes the list, and the panel stay
   await expect(panel).toBeVisible();
 });
 
-test("Escape on an open list in a dialog closes the list, and the dialog stays", async ({ page }) => {
+test("Escape in the ask box closes the box, and the panel stays", async ({ page }) => {
+  // FORGE-W5: "Ask an agent" is a text box in the block, no dialog. The first
+  // Escape closes the box and keeps the words. The second is the panel's.
   test.setTimeout(180_000);
   const panel = await openPanel(page);
   const ask = panel.locator("[data-ask-agent]");
   await expect(ask).toBeVisible({ timeout: 20_000 });
   await ask.click();
-  const dialog = page.getByRole("dialog");
-  const trigger = dialog.getByRole("button", { name: "Agent", exact: true });
-  await expect(trigger).toBeVisible({ timeout: 20_000 });
-  await trigger.click();
-  const list = page.getByRole("listbox", { name: "Agent" });
-  await expect(list).toBeVisible();
+  const box = panel.getByRole("textbox", { name: "What should the agent do?" });
+  await expect(box).toBeFocused();
+  await box.fill("Plan it");
 
   await page.keyboard.press("Escape");
-  await expect(list).toHaveCount(0);
-  await expect(dialog).toBeVisible();
-  await expect(trigger).toBeFocused();
-
-  // The second Escape is the dialog's, and the panel under it stays.
-  await page.keyboard.press("Escape");
-  await expect(dialog).toHaveCount(0);
+  await expect(box).toHaveCount(0);
   await expect(panel).toBeVisible();
+  await expect(ask).toBeFocused();
+
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
 });
 
 test("Escape on the open tag list of an empty field closes the list, and the panel stays", async ({ page }) => {

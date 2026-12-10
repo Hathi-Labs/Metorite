@@ -25,7 +25,7 @@ import { useToast } from "@/components/ui/Toast";
 import { useFrontendTool } from "@/hooks/useFrontendTool";
 import { useAssistantFacts } from "@/lib/shell/assistant";
 import { formsAssistantFacts } from "../../lib/forms/assistantFacts";
-import { newerDetail, OPEN_FORM_TOOL, openFormPlan } from "../../lib/forms/followServer";
+import { newerDetail, OPEN_FORM_TOOL, openFormPlan, startSide } from "../../lib/forms/followServer";
 import type { FormsGate } from "../../lib/forms/formsFlag";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { codeOfError, FORM_GONE, formsErrorMessage, PRIVACY_CODE } from "../../lib/forms/formsErrors";
@@ -53,7 +53,12 @@ export const STATUS_DONE: Record<StatusAction, string> = { publish: "Form is liv
 /** The list row of a full form. The 7 day count comes from the list only. */
 function rowOf(form: Form, old?: FormSummary): FormSummary {
   const { id, name, target, status, updated_at } = form;
-  return { id, name, target, status, updated_at, submissions_7d: old?.submissions_7d ?? 0 };
+  return {
+    id, name, target, status, updated_at,
+    submissions_7d: old?.submissions_7d ?? 0,
+    submissions_total: form.submissions_total,
+    seen_host: form.seen_on?.[0]?.host ?? null,
+  };
 }
 
 export default function FormsSection({
@@ -83,6 +88,9 @@ export default function FormsSection({
   const on = gate === "on";
   // The form that a publish from the list refused for its privacy contact.
   const [contactFor, setContactFor] = useState<string | null>(null);
+
+  // The form that the chat opened last. The editor of that form starts on the Preview in a narrow pane.
+  const [chatOpened, setChatOpened] = useState<string | null>(null);
 
   const [attempt, setAttempt] = useState(0);
   const retry = () => {
@@ -154,6 +162,7 @@ export default function FormsSection({
     handler: (args) => {
       const plan = openFormPlan(args, { on, openId, dirty: formsDirty() });
       if ("stay" in plan) return plan.stay;
+      setChatOpened(plan.open);
       onNavigate(openForm(view, plan.open));
       return "opened";
     },
@@ -208,6 +217,7 @@ export default function FormsSection({
     if (!row) return;
     // Open from a fresh read, so the editor holds the newest version.
     if (action === "edit" || action === "embed") {
+      setChatOpened(null);
       setDetail(null);
       return onNavigate(openForm(view, id, action === "embed" ? "embed" : "edit"));
     }
@@ -329,11 +339,16 @@ export default function FormsSection({
           tab={view.formTab ?? "edit"}
           onTab={(tab) => onNavigate(selectFormTab(view, tab), true)}
           contactRefused={contactFor === view.form}
+          startOn={startSide(chatOpened, isNew ? null : view.form)}
           onBack={() => {
+            setChatOpened(null);
             setContactFor(null);
             setDetail(null);
             onNavigate(closeForm(view));
           }}
+          onSeen={(id, seen) =>
+            setRows((all) => all?.map((r) => (r.id === id ? { ...r, seen_host: seen[0]?.host ?? null } : r)) ?? all)
+          }
           onSave={async (input: FormIn, version: number | null) => {
             const api = getFormsApi();
             if (!current || version === null) {

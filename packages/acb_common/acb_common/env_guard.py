@@ -438,12 +438,20 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # of run_my_fleet. The text tells an agent how to switch accounts on a
     # machine, so only the operator writes it.
     "FLEET_PLAYBOOK_ORGS",
+    # FORGE-2: FORGE_PLAYBOOK_ORGS is the second flag of the topic `foreman`.
+    # The text tells an agent to start other agents on the machine, so only the
+    # operator writes it.
+    "FORGE_PLAYBOOK_ORGS",
     # SW-68a: MY_WORK_PLAN_ORDER_ORGS turns on the plan order of `my_work`. It
     # changes which task an agent takes first, so only the operator writes it.
     "MY_WORK_PLAN_ORDER_ORGS",
     # WS-OPS OPM-1: OPS_APPS_ORGS opens the Operations listings for an org. A
     # tenant that set it could open them for every org on the box.
     "OPS_APPS_ORGS",
+    # FORGE-W4: AGENT_CHAT_START_ORGS lets the chat of an org start a coding
+    # agent on a machine of the member. A tenant that set it could open it for
+    # every org on the box, so only the operator writes it.
+    "AGENT_CHAT_START_ORGS",
     # SW-45: AGENT_CLAIM_SCOPE_MODES warns on or refuses an agent claim outside
     # the member's own apps. A tenant that set it would change the claims of
     # every org, so only the operator writes it.
@@ -536,6 +544,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # teammate's agent run. It widens who may write to a run, so only the
     # owner writes it.
     "APP_LEAD_RUNS_ORGS",
+    # WS-MCP FORGE-W6: MCP_FILE_UPLOAD_ORGS lets an outside agent attach a
+    # file to a task. A tenant must not open it for another org, so only the
+    # owner writes it.
+    "MCP_FILE_UPLOAD_ORGS",
     # WS-55 CIV-14b: MCP_IMAGE_UPLOAD_ORGS lets an outside agent upload an
     # image to a task and show it on a question. A tenant must not open it
     # for another org, so only the owner writes it.

@@ -149,6 +149,136 @@ async def test_a_stopped_run_still_stops() -> None:
             await build.tools[0](email_id="m-1")
 
 
+# ── Task 6024: a read that timed out runs one more time ─────────────────────
+
+
+def _late(risk: dict[str, bool] | None, faults: list[BaseException]) -> tuple[Any, list[str]]:
+    """A pack tool that raises each of *faults*, and then answers."""
+    calls: list[str] = []
+
+    async def tool(email_id: str = "") -> str:
+        calls.append(email_id)
+        if faults:
+            raise faults.pop(0)
+        return "the mail"
+
+    tool.__name__ = "read_email"
+    if risk is not None:
+        tool.__tool_risk__ = dict(risk)  # type: ignore[attr-defined]
+    return tool, calls
+
+
+def _timeout(method: str = "GET") -> BaseException:
+    import httpx
+
+    return httpx.ReadTimeout("late", request=httpx.Request(method, "http://gw.test/x"))
+
+
+async def test_a_read_that_timed_out_runs_one_more_time() -> None:
+    """Mutation: drop ``with_second_try`` in ``_pack_call``, and this fails."""
+    tool, calls = _late(_READ, [_timeout()])
+    with _run():
+        build = await _build("email", _stub(tool))
+        assert await build.tools[0](email_id="m-1") == "the mail"
+    assert calls == ["m-1", "m-1"]
+
+
+async def test_a_read_that_timed_out_two_times_says_so() -> None:
+    tool, calls = _late(_READ, [_timeout() for _ in range(4)])
+    with _run():
+        build = await _build("email", _stub(tool))
+        text = await build.tools[0](email_id="m-1")
+    assert len(calls) == 2, "a read ran more than two times"
+    assert text.startswith("The tool failed (ReadTimeout). It did not answer in time.")
+    assert "Nothing changed." in text and "write again in a few minutes" in text
+    assert "name the part that is missing" in text and is_refusal(text)
+
+
+@pytest.mark.parametrize("fault", [_timeout("POST"), TimeoutError()], ids=["post", "a-wait"])
+async def test_only_the_timeout_of_a_get_runs_again(fault) -> None:
+    """Some tools that only read send a POST, or wait for the member on a
+    card. A second one of those is not safe. Mutation: drop ``_late_get``."""
+    tool, calls = _late(_READ, [fault])
+    with _run():
+        build = await _build("email", _stub(tool))
+        text = await build.tools[0](email_id="m-1")
+    assert len(calls) == 1 and "It did not answer in time." in text
+
+
+@pytest.mark.parametrize("off", ["read_only", "idempotent", "open_world"])
+async def test_only_a_read_that_is_safe_to_repeat_runs_again(off) -> None:
+    """A read that is not idempotent, and a read that reaches outside (it can
+    ask a card at each call), run one time. Mutation: use ``_read_only``."""
+    tool, calls = _late({**_READ, off: off == "open_world"}, [_timeout()])
+    with _run():
+        build = await _build("email", _stub(tool))
+        await build.tools[0](email_id="m-1")
+    assert len(calls) == 1
+
+
+def test_the_real_reads_have_a_second_try_and_no_write_has_one() -> None:
+    """Each real pack tool. The risk annotations are on the functions, so the
+    second try reaches real tools and not only stubs."""
+    reads = {tool_name(fn) for _s, _o, fn in _owner_tools()
+             if ptg.with_second_try(ti._pack_func(fn), name="x") is not ti._pack_func(fn)}
+    assert len(reads) > 100 and {"find_tasks", "search_crm", "task_detail"} <= reads
+    for name in ("studio_check_look", "studio_check_screen", "discover_api_setup",
+                 "draft_reply", "create_tasks", "update_task"):
+        assert name not in reads, name
+
+
+@pytest.mark.parametrize("risk", [_WRITE, None], ids=["write", "no-annotation"])
+async def test_a_write_that_timed_out_never_runs_again(risk) -> None:
+    """Production, 2026-12-09: a mail draft was saved two times."""
+    tool, calls = _late(risk, [_timeout()])
+    with _run():
+        build = await _build("email", _stub(tool))
+        text = await build.tools[0](email_id="m-1")
+    assert len(calls) == 1
+    assert "It may have changed part of it. Check before you retry." in text
+
+
+async def test_a_read_with_another_fault_runs_one_time() -> None:
+    tool, calls = _late(_READ, [ValueError("no")])
+    with _run():
+        build = await _build("email", _stub(tool))
+        text = await build.tools[0](email_id="m-1")
+    assert len(calls) == 1 and text.startswith("The tool failed (ValueError).")
+
+
+async def test_a_slow_read_gets_no_second_try(monkeypatch) -> None:
+    """Two tries stay under the tool limit of the watchdog."""
+    ticks = iter([0.0, ptg.SECOND_TRY_WITHIN_S + 1])
+    monkeypatch.setattr(ptg, "time", type("_T", (), {"monotonic": lambda: next(ticks)}))
+    tool, calls = _late(_READ, [_timeout()])
+    text = await ptg.guard(tool, name="read_email")(email_id="m-1")
+    assert len(calls) == 1 and text.startswith("The tool failed (ReadTimeout).")
+
+
+async def test_the_guard_alone_gives_one_second_try() -> None:
+    """A find tool of ``agents.py`` has no pack wrapper. A tool that has its
+    second try already does not get one more."""
+    tool, calls = _late(_READ, [_timeout()])
+    assert await ptg.guard(tool, name="resolve_name")(email_id="a") == "the mail"
+    assert len(calls) == 2
+    tool, calls = _late(_READ, [_timeout() for _ in range(4)])
+    await ptg.guard(ptg.with_second_try(tool, name="x"), name="x")(email_id="a")
+    assert len(calls) == 2
+
+
+async def test_the_second_try_notes_the_call_one_time(monkeypatch) -> None:
+    """The second try sits inside ``_pack_tool``, so a skill run reads one
+    passed call and not a failed one."""
+    noted: list[Any] = []
+    monkeypatch.setattr(ti, "_note_skill_call",
+                        lambda *a, raised=None, result=None: noted.append((raised, result)))
+    tool, _calls = _late(_READ, [_timeout()])
+    with _run():
+        build = await _build("email", _stub(tool))
+        await build.tools[0](email_id="m-1")
+    assert noted == [(None, "the mail")]
+
+
 def test_a_failed_call_text_is_a_failure_for_the_card() -> None:
     """``is_refusal`` counts the text, so the stream marks ``success: false``.
     Mutation: drop ``FAILED`` from ``is_refusal`` → red."""

@@ -60,6 +60,13 @@ export type FormDesign = {
   logo?: boolean | null;
 };
 
+/**
+ * The landing page of a form (WF-4, `form_landing.Landing`): its parts in the
+ * order of the page. The editor of LP-1 only carries it. The server checks each
+ * part, and it draws the page.
+ */
+export type Landing = { parts: ({ kind: string } & Record<string, unknown>)[] };
+
 /** The thank-you mail of a form: the keys a member sends (CRM-FORMS S13d, `ConfirmationMailIn`). */
 export type MailIn = {
   enabled: boolean;
@@ -105,6 +112,8 @@ export type FormIn = {
   campaign_id: string | null;
   closes_at: string | null;
   design?: FormDesign;
+  /** Null: a plain form (WF-4). The server leaves the key out while landing pages are off. */
+  landing?: Landing | null;
   /** Null: one place (WF-2b). */
   routing?: Routing | null;
   /**
@@ -115,7 +124,7 @@ export type FormIn = {
 };
 
 /** The keys that the preview of unsaved edits reads. */
-export type FormPreviewIn = Pick<FormIn, "name" | "fields" | "show_marketing_box" | "privacy_contact" | "design">;
+export type FormPreviewIn = Pick<FormIn, "name" | "fields" | "show_marketing_box" | "privacy_contact" | "design" | "landing">;
 
 /** The consent texts of a form, for members only (`form_consent.wording_out`). */
 export type ConsentWording = {
@@ -127,7 +136,16 @@ export type ConsentWording = {
   box: string;
 };
 
+/**
+ * One website that loaded the form (CRM-M10-UX-5, `form_seen.py`). Outside data:
+ * anybody can claim a website. Draw it as text only. It never holds a page, because
+ * the address of a page can name a visitor.
+ */
+export type SeenOn = { host: string; via: "script" | "iframe"; first_at: string; last_at: string };
+
 export type Form = FormIn & {
+  /** The newest website first. Empty: no website loaded it yet. */
+  seen_on?: SeenOn[];
   consent_wording?: ConsentWording | null;
   /** Null while the form has no mail block. */
   confirmation_mail_approval?: MailApproval | null;
@@ -149,6 +167,9 @@ export type FormSummary = {
   target: string;
   status: FormStatus;
   submissions_7d: number;
+  submissions_total?: number;
+  /** The website that loaded the form last. Outside data. */
+  seen_host?: string | null;
   updated_at: string;
 };
 

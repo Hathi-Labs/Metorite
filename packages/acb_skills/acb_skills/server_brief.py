@@ -258,12 +258,11 @@ REASONS = tuple(REASON_TEXT)
 #: PERM-1 (task 5527): the text of a reason while ``PERM_READ_GRANT_ORGS`` is on for
 #: the run's org. The reason codes and the counts stay the same. No text names a new
 #: chat, and none says that the reads of a granted system are off (the owner,
-#: 2026-12-07). ``mail`` here names a system that the run held whole: it is set to
-#: always confirm, or no tool of it says it only reads.
+#: 2026-12-07). ``mail`` here names a system that the run left out, because no member
+#: watches it and so none can approve a card (task 6023).
 PERM1_REASON_TEXT: dict[str, str] = {
-    "mail": ("This chat read mail, so this system is not in this message. An admin set it "
-             "to ask before each tool, or none of its tools says it only reads. Say so in "
-             "one sentence."),
+    "mail": ("This message reads mail, and no member can approve a step here, so this "
+             "system is not in it. Say so in one sentence."),
     "asks_each_call": ("This chat read mail, so each tool of this system that can change data "
                        "asks the member's approval. A tool that says it only reads runs with "
                        "no approval."),

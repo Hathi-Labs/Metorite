@@ -246,6 +246,36 @@ describe("the nudge (WS-62 CF-2)", () => {
     expect(readNudgeRetired(SCOPE)).toBe(true);
   });
 
+  // Task 6025: each message of the member wrote the mark again while the
+  // server refused it, 276 times in 15 minutes. Mutation: drop the
+  // `markTries` line of `markChatFirstMessage`, and each of these two fails.
+  it("a write that the server keeps refusing goes out three times at the most, each after a longer wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const put503 = vi.fn(async () => new Response("{}", { status: 503 }));
+      vi.stubGlobal("fetch", put503);
+      const at: number[] = [];
+      const from = Date.now();
+      // The member writes once each second for ten minutes.
+      for (let s = 0; s < 600; s++) {
+        const before = put503.mock.calls.length;
+        await markChatFirstMessage(SCOPE);
+        if (put503.mock.calls.length > before) at.push((Date.now() - from) / 1000);
+        vi.advanceTimersByTime(1_000);
+      }
+      expect(at).toEqual([0, 30, 150]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([401, 403])("a %i on that write is final", async (status) => {
+    const refused = vi.fn(async () => new Response("{}", { status }));
+    vi.stubGlobal("fetch", refused);
+    for (let i = 0; i < 5; i++) await markChatFirstMessage(SCOPE);
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
+
   it("a layout save never names the mark as null, so the server keeps the stored one", async () => {
     vi.stubGlobal("fetch", gateway(NEVER));
     await saveShellPrefs({ ...NEVER, pins: ["/chat"] });

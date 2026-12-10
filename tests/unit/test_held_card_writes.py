@@ -61,7 +61,7 @@ PA = "projects-assistant"
 CRM = "crm-assistant"
 PROJECT_PACKS = ("projects", "projects-plan", "projects-structure", "projects-bulk",
                  "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
-                 "projects-waiting")
+                 "projects-waiting", "projects-agents")
 
 # ── 1. The table ────────────────────────────────────────────────────────────
 
@@ -69,6 +69,8 @@ PROJECT_PACKS = ("projects", "projects-plan", "projects-structure", "projects-bu
 #: ``promote_reminder`` is the one class C entry: the member's own private
 #: record, by the owner's words.
 KEPT_PROJECTS = frozenset({
+    # FORGE-W4: a start shows the whole instruction on its one card. See C2.
+    "start_agent", "stop_agent",
     "answer_agent_question", "add_subtasks", "add_task_ref", "assign", "capture_intake", "comment", "complete",
     "create_area", "create_field", "create_personal_task", "create_project",
     "create_status", "create_tag", "create_tags", "create_task", "create_tasks",
@@ -426,10 +428,12 @@ def test_no_pack_tool_of_a_listed_owner_comes_from_mcp(projects_tools, crm_tools
 #: P-1b (task 3922): ``_mail_card`` is the card door of the task from a mail.
 #: P-4g (task 4727): ``_approve`` is the card door of the notes question, and
 #: ``_send`` is its one request.
+#: FORGE-W4: ``_post_start`` is the one start of ``start_agent``, and
+#: ``_post_new_task`` is the create that a start may make first.
 _DOORS = {"_confirm", "_ask_batch", "_ask_reminder", "update_task", "update_project",
           "request_confirmation", "_mail_card", "_approve"}
 _WRITES = {"post", "patch", "put", "delete", "post_file", "_post", "_patch", "_put", "_delete",
-           "_send"}
+           "_send", "_post_start", "_post_new_task"}
 
 
 def _functions(path: Path) -> dict[str, ast.AsyncFunctionDef]:
@@ -439,7 +443,8 @@ def _functions(path: Path) -> dict[str, ast.AsyncFunctionDef]:
 
 def _skill_functions() -> dict[str, ast.AsyncFunctionDef]:
     found: dict[str, ast.AsyncFunctionDef] = {}
-    for name in ("writes.py", "guarded.py", "forms.py", "inbox.py", "cycles.py", "question_answers.py"):
+    for name in ("writes.py", "guarded.py", "forms.py", "inbox.py", "cycles.py", "question_answers.py",
+                 "agent_starts.py"):
         found.update(_functions(SKILL_DIR / name))
     return found
 

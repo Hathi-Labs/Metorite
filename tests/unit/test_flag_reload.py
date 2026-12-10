@@ -268,6 +268,7 @@ _READERS = {
     "AGENT_BULK_RELEASE_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),
+    "AGENT_CHAT_START_ORGS": ("acb_common.agent_chat_start_flag", "agent_chat_start_on"),
     "AGENT_PERSON_REVIEW_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_person_review_allowed",
     ),
@@ -290,6 +291,7 @@ _READERS = {
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
     "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),
+    "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
@@ -400,6 +402,23 @@ def test_fleet_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> 
     assert "FLEET_PLAYBOOK_ORGS" in fr.reload_flags().applied
     assert fleet_playbook_allowed(org)
     assert not fleet_playbook_allowed(other)
+
+
+def test_forge_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FORGE-2. The reader takes an organization id. It needs PLAYBOOK_ORGS too."""
+    from acb_auth.agent_oauth import forge_playbook_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FORGE_PLAYBOOK_ORGS")
+    monkeypatch.setenv("FORGE_PLAYBOOK_ORGS", "")
+    monkeypatch.setenv("PLAYBOOK_ORGS", "*")
+    get_settings.cache_clear()
+    assert not forge_playbook_allowed(org)
+    env(**{**_START, "PLAYBOOK_ORGS": "*", "FORGE_PLAYBOOK_ORGS": org})
+    assert "FORGE_PLAYBOOK_ORGS" in fr.reload_flags().applied
+    assert forge_playbook_allowed(org)
+    assert not forge_playbook_allowed(other)
 
 
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:

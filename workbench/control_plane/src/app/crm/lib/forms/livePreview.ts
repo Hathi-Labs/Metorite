@@ -14,17 +14,29 @@ export type FrameKind = keyof typeof FRAME_WIDTHS;
 
 /** The keys that change the page. An owner or a tag changes nothing that a visitor sees. */
 export function previewInput(m: FormModel): FormPreviewIn {
-  const { name, fields, show_marketing_box, privacy_contact, design } = toInput(m);
-  return { name, fields, show_marketing_box, privacy_contact, design };
+  const { name, fields, show_marketing_box, privacy_contact, design, landing } = toInput(m);
+  return { name, fields, show_marketing_box, privacy_contact, design, landing };
 }
 
 /** A phone shows smaller than life, so that more of a long form fits in the frame. */
 const MOST: Record<FrameKind, number> = { desktop: 1, phone: 0.78 };
 
-/** Shrink a page of `kind` into `room`. It never grows, and an unmeasured room changes nothing more. */
-export function frameScale(room: number, kind: FrameKind): number {
+/** A pane under this width (CSS pixels) shows the Phone page by default, at true size. */
+export const NARROW_PANE = 480;
+
+/** The page to show before the member picks one. An unmeasured pane (0) counts as wide. */
+export function defaultKind(pane: number): FrameKind {
+  return pane > 0 && pane < NARROW_PANE ? "phone" : "desktop";
+}
+
+/**
+ * Shrink a page of `kind` into `room`, so it is never wider than `room`. It never grows.
+ * In a narrow pane the phone page shows at true size, and a wider pane keeps it smaller than life.
+ */
+export function frameScale(room: number, kind: FrameKind, narrow = false): number {
   const width = FRAME_WIDTHS[kind];
-  return Math.min(MOST[kind], room > 0 && room < width ? room / width : 1);
+  const most = kind === "phone" && narrow ? 1 : MOST[kind];
+  return Math.min(most, room > 0 && room < width ? room / width : 1);
 }
 
 /**

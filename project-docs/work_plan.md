@@ -7308,6 +7308,7 @@ D268 (2026-12-10, owner, in chat: "ok, i like the shape, go ahead with the built
 7. **The load follows the machines.** No customer gets it before 1,000 pretend Foremen pass on a test stack.
 8. **"Ask an agent" starts the agent right away** (owner, 2026-12-10, in chat: "yes, let Ask an agent start it right away"). It amends D237.5 and "Metorite starts no session" in one point. The press of a person, or the session of a person that acts as that person, may start an agent. It starts one only on a machine that the person may use. Advice and a timer still start nothing.
 9. **The screens stay simple** (owner, 2026-12-10). "Ask an agent" is the one start. No new screen, and no new button on a task (`specs/metorite_forge.md` §11).
+10. **The chat starts an agent too, each place and session has a clear name, and the results come back to the task card** (owner, 2026-12-10, in chat). `specs/metorite_forge.md` §11.4 to §11.7 hold it. The chat uses the one route, with one card and a person present.
 
 **What it amends.** Each amendment waits for its slice, and until then the older rule binds. `specs/metorite_forge.md` §13 lists all of them. The owner decided the first one, D237.5 (point 8), and it starts with FORGE-W1. The others wait: D252.1, the owner decision on task 1731, and the thought each minute of D135. The owner approved the shape, and not that list.
 
@@ -7333,6 +7334,24 @@ D270 (2026-12-10, owner, in chat: "Please give him full permission to be able to
 This does not give a login. The Google admin gives the rights in `aroh-prod`.
 
 Owning doc: **`deploy/gcp/README.md`** §12a. Task 6020. Fence: advisory. No check can see who approves an act in Google Cloud. **Re-check this number at merge.**
+
+### D271 — The AI chat reads the company's WhatsApp groups, and only the people that the owner names read a group (DECIDED, owner, 2026-12-10)
+
+D271 (2026-12-10, owner, in chat, recorded on task 6030). Owning spec: **`specs/team_chats.md`**. It widens D251 and fixes the store that D241.11 left open.
+
+```text
+"The AI chat should be able to have a backup over all the chats or the WhatsApp group and use that also as another source of information about what is happening inside the company."
+"only people I name can read"
+```
+
+1. **A source for the chat.** A member may search and ask about the groups that the member reads, in the member's own run. D251 gave only a summary.
+2. **Who reads.** Only the people that the admin names for the group. An owner or an admin who is not named reads no message. The list names people, and it is not a `group:<slug>`. So it replaces the answer `d3653868` for a read. The bound group still decides a post.
+3. **What stays.** Memory, Knowledge, the graph and a profile keep no group message. Each post to a group stays under `specs/whatsapp_assistant_channel.md` §19.
+4. **The store.** One new table keyed on `team_channels`. It replaces "FO-46 adds no table".
+
+5. **D115.** The freeze no longer stops the rows of `specs/team_chats.md` §7. Each flag flip stays an owner act.
+
+Fence: `tests/unit/test_team_chats_r8.py` (planned, TC-2a). Until TC-2a lands, the rule is advisory (R7). **Re-check this number at merge.**
 
 ## 4. Single-owner registry (who owns duplicated work)
 
@@ -7640,6 +7659,27 @@ and one thing that cannot be written until a second person exists.
 > owner act. The owner approves the flip after a preview (D218 step 4).
 > `specs/agent_coordination.md` §5.11 SW-64 is the authority. No plan-guard
 > rule names this flag, so this text is the only fence.
+>
+> **Forge — `AGENT_CHAT_START_ORGS`, the chat starts a coding agent.**
+> *(Registered 2026-12-10 with FORGE-W4, task 5993. Gate id `enforcement-flip`.)*
+> With the flag on, a member may start, see and stop a coding agent from the
+> chat. Each start and each stop shows one card, and only the press of that
+> member counts.
+>
+> An agent on a machine holds a shell, so the flip is an owner act. The owner
+> approves it after a preview (D218 step 4). `specs/metorite_forge.md` §11.5 is
+> the authority. No plan-guard rule names this flag, so this text is the only
+> fence.
+>
+> **WS-MCP — `MCP_FILE_UPLOAD_ORGS`, an agent attaches a file to a task.**
+> *(Registered 2026-12-10 with FORGE-W6, task 5995. Gate id `enforcement-flip`.)*
+> With the flag on, an outside agent may put a file of a closed list on a task
+> that it can write. A flip sets the same value in two env files of the box:
+> `.env` and `apps/services/agent_edge/.env`. The gateway and the agent edge
+> each read their own. `scripts/flag_flip.py` writes both. Flip it only after the
+> release that installs the Caddyfile of FORGE-W6, because the old one refuses a
+> file over 6 MiB. The grant `enforcement-flip` covers the flip.
+> `specs/metorite_forge.md` §11.7 is the authority.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships
