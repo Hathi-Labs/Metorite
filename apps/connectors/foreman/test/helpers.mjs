@@ -23,7 +23,7 @@ export function installFake(bin, name, fixture) {
 }
 
 /** A fresh sandbox: FOREMAN_HOME, a work folder (allowed) and a bin with fakes. */
-export function sandbox({ allow = true } = {}) {
+export function sandbox({ allow = true, extraEnv = {} } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-test-')));
   const home = path.join(root, 'home');
   const work = path.join(root, 'work');
@@ -31,7 +31,7 @@ export function sandbox({ allow = true } = {}) {
   for (const d of [home, work, bin]) fs.mkdirSync(d);
   installFake(bin, 'claude', 'fake-claude.cjs');
   installFake(bin, 'codex', 'fake-codex.cjs');
-  const env = { ...process.env, FOREMAN_HOME: home, PATH: bin + path.delimiter + process.env.PATH, FAKE_RECORD: path.join(root, 'record.jsonl'), FOREMAN_STALE_MS: '4000' };
+  const env = { ...process.env, FOREMAN_HOME: home, PATH: bin + path.delimiter + process.env.PATH, FAKE_RECORD: path.join(root, 'record.jsonl'), FOREMAN_TEST: '1', FOREMAN_STALE_MS: '4000', ...extraEnv };
   if (WIN) env.Path = env.PATH;
   const sb = {
     root, home, work, bin, env,

@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
-import { readJson, writeJson } from './store.mjs';
+import { readJson, writeJson, testOn } from './store.mjs';
 import { getAdapter } from './adapters.mjs';
 import { scrubEnv, validSessionId } from './safety.mjs';
 
@@ -21,8 +21,12 @@ if (!dir || !spec) process.exit(2);
 
 const jobFile = path.join(dir, 'job.json');
 const outFile = path.join(dir, 'out.log');
+const resultFile = path.join(dir, 'result.json');
 const errFile = path.join(dir, 'err.log');
-const update = (patch) => writeJson(jobFile, { ...(readJson(jobFile, {}) || {}), ...patch });
+const turn = spec.turn;
+/** Write job.json only while this turn is the current turn. An old turn that wakes late writes nothing. */
+const current = () => (readJson(jobFile, {}) || {}).turn === turn;
+const update = (patch) => { if (current()) writeJson(jobFile, { ...(readJson(jobFile, {}) || {}), ...patch }); };
 
 const adapter = getAdapter(spec.agent);
 const { maxLogBytes, maxLineBytes } = spec.limits;
@@ -96,7 +100,7 @@ function finish(code, spawnError) {
   if (ended) return;
   ended = true;
   if (lineBuf && !dropping) onLine(lineBuf);
-  const stopped = fs.existsSync(path.join(dir, 'stop.req'));
+  const stopped = fs.existsSync(stopFile);
   let status = 'done';
   let error = res.error;
   if (spawnError) { status = 'failed'; error = spawnError; }
@@ -105,7 +109,7 @@ function finish(code, spawnError) {
     status = 'failed';
     error = error || (errTail.trim().split(/\r?\n/).pop() || '').slice(0, 300) || `The agent ended with exit code ${code}.`;
   }
-  writeJson(path.join(dir, 'result.json'), {
+  if (current()) writeJson(resultFile, {
     status, exitCode: code, text: res.text, sessionId: res.sessionId, error, limit: res.limit, question: res.question,
   });
   update({ status, endedAt: new Date().toISOString(), exitCode: code, sessionId: res.sessionId });
@@ -124,12 +128,21 @@ function killChildTree() {
 }
 
 // The heartbeat tells `foreman` that this supervisor lives. The stop request is a file.
-const hbFile = path.join(dir, 'heartbeat');
-const beat = () => { try { fs.writeFileSync(hbFile, String(Date.now()), { mode: 0o600 }); } catch { /* disk */ } };
+// Both files carry the turn number, so a turn obeys only its own stop request.
+const hbFile = path.join(dir, `heartbeat.${turn}`);
+const stopFile = path.join(dir, `stop.${turn}.req`);
+const pauseFile = path.join(dir, `pause.${turn}`);
+let ticks = 0;
+const beat = () => { ticks += 1; try { fs.writeFileSync(hbFile, JSON.stringify({ turn, ticks }), { mode: 0o600 }); } catch { /* disk */ } };
 beat();
-const stopFile = path.join(dir, 'stop.req');
 setInterval(() => {
-  beat();
+  // A test can pause the supervisor, as a sleeping PC would. It works only with FOREMAN_TEST=1.
+  if (testOn() && fs.existsSync(pauseFile)) {
+    const ms = Number(fs.readFileSync(pauseFile, 'utf8')) || 0;
+    try { fs.unlinkSync(pauseFile); } catch { /* gone */ }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  }
+  beat(); // first thing on waking: show that we live
   if (fs.existsSync(stopFile)) { killChildTree(); setTimeout(() => finish(-1), 2000).unref(); }
 }, 250);
 
@@ -143,7 +156,7 @@ try {
   finish(-1, `The agent program could not start: ${e.code || 'error'}. Run: foreman agents`);
 }
 if (child) {
-  update({ status: 'running', supervisorPid: process.pid, childPid: child.pid, turnStartedAt: new Date().toISOString() });
+  update({ status: 'running', turn, supervisorPid: process.pid, childPid: child.pid, turnStartedAt: new Date().toISOString() });
   child.on('error', (e) => finish(-1, `The agent program could not start: ${e.code || 'error'}. Run: foreman agents`));
   child.stdout.on('data', onData);
   child.stderr.on('data', onErr);

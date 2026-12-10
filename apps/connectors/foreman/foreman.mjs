@@ -22,6 +22,14 @@ foreman stop <id> | --all               End a job and all its processes.
 foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes.
 Add --json to any command for machine output.`;
 
+/** One plain sentence for any error. A file error names the file. */
+function sentence(e) {
+  if (e && typeof e.code === 'string' && /^E[A-Z]+$/.test(e.code)) {
+    return e.path ? `Foreman could not use the file "${e.path}". Check that file, or remove it, then run the command again.` : 'Foreman could not use a file. Check the Foreman home folder, then run the command again.';
+  }
+  return String(e && e.message ? e.message : e).split('\n')[0];
+}
+
 /** @param {string[]} argv */
 export async function main(argv) {
   const { values, positionals } = parseArgs({
@@ -96,7 +104,7 @@ export async function main(argv) {
 const isMain = () => { try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 if (isMain()) {
   main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => {
-    const msg = String(e && e.message ? e.message : e).split('\n')[0];
+    const msg = sentence(e);
     if (process.argv.includes('--json')) console.log(JSON.stringify({ error: msg })); else console.error(msg);
     process.exitCode = 1;
   });

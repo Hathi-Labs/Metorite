@@ -99,7 +99,8 @@ export function disallowFolder(folder) {
 
 export const jobsDir = () => {
   const d = path.join(homeDir(), 'jobs');
-  fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  else if (!fs.statSync(d).isDirectory()) throw Object.assign(new Error('not a folder'), { code: 'ENOTDIR', path: d });
   return d;
 };
 export const jobDir = (id) => path.join(jobsDir(), id);
@@ -129,33 +130,65 @@ export function listJobIds() {
   return fs.readdirSync(jobsDir()).filter((n) => /^[0-9a-f]{8}$/.test(n));
 }
 
-/** How old a heartbeat may be before the supervisor counts as gone. */
-export const staleMs = () => Number(process.env.FOREMAN_STALE_MS) || 10000;
+/** The test variables work only when FOREMAN_TEST=1. A real run ignores them. */
+export const testOn = () => process.env.FOREMAN_TEST === '1';
+/** @param {string} name @param {number} dflt @param {number} lo @param {number} hi */
+function tunable(name, dflt, lo, hi) {
+  const v = Number(process.env[name]);
+  return testOn() && Number.isFinite(v) && v > 0 ? Math.min(hi, Math.max(lo, v)) : dflt;
+}
+/** How old a heartbeat may be before the supervisor reads as not answering. */
+export const staleMs = () => tunable('FOREMAN_STALE_MS', 10000, 1000, 600000);
+/** How long a heartbeat may be stale before the job reads as lost. */
+export const lostMs = () => tunable('FOREMAN_LOST_MS', 600000, 2000, 86400000);
+/** How long `stop` waits for the supervisor to confirm. */
+export const stopWaitMs = () => tunable('FOREMAN_STOP_WAIT_MS', 15000, 100, 120000);
+const lockStaleMs = () => tunable('FOREMAN_LOCK_STALE_MS', 20000, 100, 120000);
 
 const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /**
- * Run `fn` while holding the lock. The lock is a folder made with mkdir,
- * which is atomic. A lock older than 20 seconds is stale and is taken over.
- * @template T @param {() => T} fn @returns {T}
+ * Take the lock. The lock is a folder made with mkdir, which is atomic, and it
+ * holds an owner token. A stale lock is first renamed to a name that only this
+ * process knows, so two takers cannot both remove it. Returns the token.
+ * @returns {string}
  */
-export function withLock(fn) {
+export function acquireLock() {
   const lock = path.join(homeDir(), 'lock');
+  const token = crypto.randomBytes(8).toString('hex');
   const end = Date.now() + 30000;
   for (;;) {
     try {
       fs.mkdirSync(lock, { mode: 0o700 });
-      break;
+      fs.writeFileSync(path.join(lock, 'owner'), token, { mode: 0o600 });
+      return token;
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > 20000) { fs.rmdirSync(lock); continue; } } catch { continue; }
-      if (Date.now() > end) throw new Error('Another Foreman command holds the lock. Wait a moment, then run the command again.');
-      wait(25);
     }
+    try {
+      if (Date.now() - fs.statSync(lock).mtimeMs > lockStaleMs()) {
+        const mine = `${lock}.stale.${token}`;
+        fs.renameSync(lock, mine); // only one taker wins this rename
+        fs.rmSync(mine, { recursive: true, force: true });
+        continue;
+      }
+    } catch { continue; }
+    if (Date.now() > end) throw new Error('Another Foreman command holds the lock. Wait a moment, then run the command again.');
+    wait(25);
   }
+}
+
+/** Release the lock only when it still holds our token. @param {string} token */
+export function releaseLock(token) {
+  const lock = path.join(homeDir(), 'lock');
   try {
-    return fn();
-  } finally {
-    try { fs.rmdirSync(lock); } catch { /* gone */ }
-  }
+    if (fs.readFileSync(path.join(lock, 'owner'), 'utf8') !== token) return;
+    fs.rmSync(lock, { recursive: true, force: true });
+  } catch { /* gone, or taken over */ }
+}
+
+/** Run `fn` while holding the lock. @template T @param {() => T} fn @returns {T} */
+export function withLock(fn) {
+  const token = acquireLock();
+  try { return fn(); } finally { releaseLock(token); }
 }

@@ -42,8 +42,14 @@ The supervisor starts the agent with an argument list and never with a shell. It
 - `out.log`: the readable text of the agent. It stops at `maxLogBytes`.
 - `result.json`: the short result, with the final text, the session id, an error, a limit and a question.
 
-`foreman stop` writes a stop request file in the job folder. The supervisor sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. Foreman never signals a pid that it reads from a job record.
-The supervisor refreshes a `heartbeat` file. A job with a stale heartbeat reads as `lost`. It holds no slot, and `foreman stop` kills nothing and says so.
+`foreman stop` writes a stop request file for the current turn of the job, in every state that has no final status. The supervisor of that turn sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. A supervisor that wakes late still finds its request. Foreman never signals a pid that it reads from a job record.
+The supervisor refreshes a `heartbeat.<turn>` file. A reader works out the state in memory and never writes it. The states are:
+
+- `running`: the heartbeat is fresh.
+- `not answering`: the heartbeat is stale, for example after a PC sleep. The job holds its slot. A fresh heartbeat brings it back to `running`.
+- `lost`: the heartbeat has been stale for more than 10 minutes. The job holds no slot. `foreman tell` writes the stop request of the old turn, then starts a new turn.
+
+Only the supervisor of a job writes a final status (`done`, `failed` or `stopped`). A supervisor of an old turn writes nothing after a new turn began.
 
 ## The rules that Foreman enforces
 

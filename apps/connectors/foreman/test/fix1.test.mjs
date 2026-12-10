@@ -19,9 +19,9 @@ function fakeRecord(sb, pid, { heartbeat }) {
   const id = 'deadbeef';
   const dir = path.join(sb.home, 'jobs', id);
   fs.mkdirSync(dir, { recursive: true });
-  const old = new Date(Date.now() - 600000).toISOString();
+  const old = new Date(Date.now() - 3600000).toISOString();
   fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ id, agent: 'claude', folder: sb.work, status: 'running', turn: 1, supervisorPid: pid, childPid: pid, startedAt: old, turnStartedAt: old }));
-  if (heartbeat) fs.writeFileSync(path.join(dir, 'heartbeat'), String(Date.now()));
+  if (heartbeat) fs.writeFileSync(path.join(dir, 'heartbeat.1'), String(Date.now()));
   return id;
 }
 
@@ -34,9 +34,10 @@ test('D2: a job record that names an unrelated live pid is never touched, and re
     const id = fakeRecord(sb, stranger.pid, { heartbeat: false });
     assert.equal(sb.run(['jobs', '--json']).json.jobs.length, 0, 'a reused pid does not keep a job running');
     assert.equal(status(sb, id).job.status, 'lost');
-    const s = sb.run(['stop', id, '--json']);
+    const s = sb.run(['stop', id, '--json'], { env: { FOREMAN_STOP_WAIT_MS: '500' } });
     assert.equal(s.code, 0, s.out + s.err);
-    assert.match(s.json.note, /not running.*nothing was stopped/i);
+    assert.match(s.json.note, /request .*saved/i);
+    assert.ok(fs.existsSync(path.join(sb.home, 'jobs', id, 'stop.1.req')));
     assert.ok(!s.json.note.includes('\n'));
     assert.ok(alive(stranger.pid), 'the stranger lives');
   } finally { stranger.kill(); sb.cleanup(); }
@@ -49,9 +50,9 @@ test('D2: with a fresh heartbeat but no supervisor answer, stop still kills noth
     const id = fakeRecord(sb, stranger.pid, { heartbeat: true });
     const s = sb.run(['stop', id, '--json'], { env: { FOREMAN_STOP_WAIT_MS: '1500' } });
     assert.equal(s.code, 0, s.out + s.err);
-    assert.ok(fs.existsSync(path.join(sb.home, 'jobs', id, 'stop.req')), 'the request is a file');
+    assert.ok(fs.existsSync(path.join(sb.home, 'jobs', id, 'stop.1.req')), 'the request is a file');
     assert.ok(alive(stranger.pid), 'the stranger lives');
-    assert.match(s.json.note, /did not confirm/);
+    assert.match(s.json.note, /saved/);
   } finally { stranger.kill(); sb.cleanup(); }
 });
 
@@ -61,7 +62,7 @@ test('D2: stop asks the supervisor by file and the supervisor ends its own tree'
     const pidFile = path.join(sb.root, 'pids.json');
     const id = start(sb, 'claude', `GRANDCHILD ${pidFile}`);
     const pids = await until(() => { try { return JSON.parse(fs.readFileSync(pidFile, 'utf8')); } catch { return null; } });
-    assert.ok(fs.existsSync(path.join(sb.home, 'jobs', id, 'heartbeat')), 'the supervisor keeps a heartbeat');
+    assert.ok(fs.existsSync(path.join(sb.home, 'jobs', id, 'heartbeat.1')), 'the supervisor keeps a heartbeat');
     const s = sb.run(['stop', id, '--json']);
     assert.equal(s.json.status, 'stopped');
     await until(() => !alive(pids.child) && !alive(pids.grandchild), 8000);
@@ -69,7 +70,7 @@ test('D2: stop asks the supervisor by file and the supervisor ends its own tree'
 });
 
 test('D2: a dead supervisor with a stale heartbeat reads as lost and holds no slot', async () => {
-  const sb = sandbox();
+  const sb = sandbox({ extraEnv: { FOREMAN_LOST_MS: '3000' } });
   try {
     const id = start(sb, 'claude', 'HANG x');
     const j = await until(() => { const s = status(sb, id).job; return s.supervisorPid ? s : null; });
@@ -80,6 +81,7 @@ test('D2: a dead supervisor with a stale heartbeat reads as lost and holds no sl
     await until(() => !alive(j.supervisorPid), 5000);
     await until(() => status(sb, id).job.status === 'lost', 15000, 300);
     assert.equal(sb.run(['jobs', '--json']).json.jobs.length, 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(sb.home, 'jobs', id, 'job.json'), 'utf8')).status, 'running', 'a reader never writes lost');
   } finally { sb.cleanup(); }
 }, { timeout: 60000 });
 
@@ -145,6 +147,7 @@ test('D4: two starts at the same moment with a maximum of 1 give one job and one
     const sb = sandbox();
     try {
       sb.run(['config', 'maxRunning', '1']);
+      assert.ok(true);
       const go = () => new Promise((resolve) => {
         const c = spawn(process.execPath, [FOREMAN, 'start', '--agent', 'claude', '--folder', sb.work, '--job', 'HANG race', '--json'], { env: { ...sb.env, FOREMAN_TEST_PAUSE_MS: '700' }, windowsHide: true });
         let out = '';
