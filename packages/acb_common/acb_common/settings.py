@@ -1603,6 +1603,13 @@ class Settings(FlagRegistry):
     # reads as 1 (D187.3), and a negative value reads as 0. A change needs a
     # restart. Fence: tests/unit/test_user_tool_repair.py.
     user_tool_repairs_per_run: int = 1
+    # SBX-12b1 (agent_sandbox.md §12.12, SBX-12b1 D6; owner answer q4a,
+    # 2026-12-10). A platform setting, default OFF. True lets the repair run
+    # for a tool that writes: version N+1 keeps the write scopes of version
+    # N, and its smoke rounds and first run are dry. It needs
+    # user_tool_repairs_per_run above 0 too. A fault reads as off. A change
+    # needs a restart. Fence: tests/unit/test_user_tool_repair.py.
+    user_tool_repair_writes: bool = False
     user_tool_max_total: int = 1
     user_tool_step_seconds_build: int = 600
     # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the

@@ -67,6 +67,8 @@ AROH_DEMO_EMAIL="${AROH_DEMO_EMAIL:-}"
 AROH_SEED="${AROH_SEED:-}"
 AROH_DEPLOYMENT_LABEL="${AROH_DEPLOYMENT_LABEL:-}"
 AROH_EMAIL_OTP="${AROH_EMAIL_OTP:-}"
+# The members who may connect Gmail (task 5935), separated by ";".
+AROH_GMAIL_CONNECT_MEMBERS="${AROH_GMAIL_CONNECT_MEMBERS:-}"
 [[ "$AROH_SQL_ADDRESS_PREFIX" =~ ^10\.[0-9]{1,3}\.$ ]] || fail "AROH_SQL_ADDRESS_PREFIX must look like 10.41."
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
 case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or off" ;; esac
@@ -77,8 +79,14 @@ AROH_ORG_ADMINS="${AROH_ORG_ADMINS:-}"
 case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be staging or prod" ;; esac
 # A metadata value may hold no comma: gcloud --metadata splits on it. A list
 # of admins uses ";" (lib.sh org_admins).
-for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL"; do
+for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" \
+         "$AROH_GMAIL_CONNECT_MEMBERS"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
+done
+# Check each Gmail address here too, with the regex of lib.sh. Else a typo
+# passes `configure` and then stops the boot of the VM (task 5935 review).
+for e in ${AROH_GMAIL_CONNECT_MEMBERS//;/ }; do
+  [[ "$e" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "AROH_GMAIL_CONNECT_MEMBERS holds '$e', which is not an address"
 done
 
 cmd="${1:-plan}"
@@ -169,6 +177,9 @@ vm_metadata() {  # SQL_IP [REF]
   # Always written: `configure` merges keys (add-metadata) and never removes
   # one, so a key left out would keep an old `on` (AROH-8, task 5001).
   m="$m,aroh-email-otp=${AROH_EMAIL_OTP:-off}"
+  # The Gmail connect list (task 5935). Always written, for the same reason:
+  # `none` clears an old list, and the render then turns Gmail off.
+  m="$m,aroh-gmail-connect-members=${AROH_GMAIL_CONNECT_MEMBERS:-none}"
   [ -z "$AROH_ACB_ENV" ] || m="$m,aroh-acb-env=$AROH_ACB_ENV"
   [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"
   [ -z "$AROH_ORG_DOMAIN" ] || m="$m,aroh-org-domain=$AROH_ORG_DOMAIN"
@@ -397,6 +408,8 @@ SECRETS=(
   "resend-api-key:operator"
   "operator-google-id:operator"
   "operator-google-secret:operator"
+  "gmail-oauth-id:operator"
+  "gmail-oauth-secret:operator"
 )
 
 secrets() {

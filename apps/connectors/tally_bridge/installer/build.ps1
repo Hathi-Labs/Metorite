@@ -48,6 +48,6 @@ $env:TALLY_BRIDGE_VERSION = $Version
 $product = @{ aroh = "Aroh"; metorite = "Metorite" }[$Brand]
 $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { throw "Inno Setup 6 is not installed: $iscc" }
-& $iscc "/DSetupBase=${product}ConnectorSetup" installer\tally_bridge.iss
+& $iscc "/DSetupBase=${product}ConnectorSetup" "/DProductName=$product" installer\tally_bridge.iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (ISCC exit $LASTEXITCODE)" }
 Write-Host "Built dist\${product}ConnectorSetup-$Version.exe"
