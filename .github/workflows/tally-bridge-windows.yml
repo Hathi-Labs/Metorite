@@ -205,6 +205,7 @@ jobs:
         run: |
           & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe -ShotDir "$env:RUNNER_TEMP\window-shots"
           if (-not $?) { throw "smoke.ps1 failed" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\window-shots\window.png")) { throw "smoke.ps1 saved no window.png" }
 
       # CONN-7g: the captures of the window, for the owner's preview.
       - name: Upload the window captures
