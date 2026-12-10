@@ -1400,6 +1400,23 @@ def fleet_playbook_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def forge_playbook_allowed(organization_id: object) -> bool:
+    """True when BOTH ``playbook_orgs`` and ``forge_playbook_orgs`` allow
+    *organization_id*.
+
+    FORGE-2 (``metorite_forge.md`` section 14.1). The ONE reader of
+    ``forge_playbook_orgs``. It keeps the topic ``foreman`` and its text in the
+    prompt ``set_up_agent_team`` dark, also for an organization that has the
+    playbook. The default is empty. It reads the settings at each call. The
+    caller passes the organization of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None or not playbook_allowed(org):
+        return False
+    orgs = _parse_orgs(str(get_settings().forge_playbook_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def _branded_setting(name: str, host: str, path: str) -> str:
     """The setting *name*, or ``https://<host><path>`` while it holds its default.
 
@@ -2777,6 +2794,7 @@ __all__ = [
     "effective_scopes",
     "enabled",
     "fleet_playbook_allowed",
+    "forge_playbook_allowed",
     "granted_scope",
     "image_upload_allowed",
     "is_allowed_redirect_uri",

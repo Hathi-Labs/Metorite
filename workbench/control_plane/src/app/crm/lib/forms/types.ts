@@ -232,7 +232,8 @@ export interface FormsApi {
   get(id: string): Promise<Form>;
   create(input: FormIn): Promise<Form>;
   update(id: string, input: FormIn, version: number): Promise<Form>;
-  publish(id: string): Promise<Form>;
+  /** Publish or resume the version that the member saw. A newer one answers 409 `version_conflict`. */
+  publish(id: string, version: number): Promise<Form>;
   pause(id: string): Promise<Form>;
   close(id: string): Promise<Form>;
   rotateToken(id: string): Promise<{ token: string }>;

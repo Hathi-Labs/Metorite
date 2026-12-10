@@ -122,7 +122,7 @@ export default function LookCard({
           />
           <p id={`${uid}-headline-hint`} className="text-xs text-muted-foreground">{NO_HEADLINE}</p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+        <div className="grid gap-3 @md:grid-cols-[minmax(0,1fr)_10rem]">
           <div className="space-y-1">
             <label htmlFor={`${uid}-intro`} className={label}>Line under it (optional)</label>
             <Input
@@ -147,7 +147,7 @@ export default function LookCard({
 
         <div className="space-y-1.5">
           <span id={`${uid}-look`} className={label}>Pick a look</span>
-          <div role="radiogroup" aria-labelledby={`${uid}-look`} className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <div role="radiogroup" aria-labelledby={`${uid}-look`} className="grid grid-cols-2 gap-2 @lg:grid-cols-5">
             {LOOKS.map((l) => (
               <Button
                 key={l.id}
