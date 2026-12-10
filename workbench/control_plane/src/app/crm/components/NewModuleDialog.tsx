@@ -231,7 +231,7 @@ export function NewModuleForm({
         <p role="alert" className="px-4 pb-2 text-xs text-destructive">{at("form")}</p>
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-3">
-        <p className="min-w-0 flex-1 basis-48 text-[11px] text-muted-foreground">{NO_TAKING_AWAY}</p>
+        <p className="min-w-0 flex-1 basis-48 text-xs text-muted-foreground">{NO_TAKING_AWAY}</p>
         <Button type="button" variant="secondary" size="sm" disabled={saving} onClick={onCancel}>
           Cancel
         </Button>

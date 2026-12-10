@@ -90,7 +90,7 @@ function useModuleList(module: string, view: CrmView, reloadToken: number, own: 
   const [state, setState] = useState<ListState>(START);
   const latest = useRef(0);
   const filters = JSON.stringify([view.owner, view.ranges, view.custom]);
-  const key = `${module}|${view.q}|${view.sort ?? ""}|${view.dir}|${filters}|${reloadToken}|${board ? "board" : "list"}`;
+  const key = `${module}|${own ? "own" : "zoho"}|${view.q}|${view.sort ?? ""}|${view.dir}|${filters}|${reloadToken}|${board ? "board" : "list"}`;
   // A module of the company takes a smaller set of sorts and filters (CRX-1b). A board reads 100 cards at once.
   const query = (page: number) =>
     own ? ownListQuery(view, page, board ? BOARD_CARDS : MODULE_PAGE_SIZE) : moduleListQuery(view, page);

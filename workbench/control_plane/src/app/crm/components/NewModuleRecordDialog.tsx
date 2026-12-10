@@ -150,7 +150,7 @@ function NewRecordForm({
           </div>
         ))}
 
-        {owners && owners.length > 0 && (
+        {(owner.options?.length ?? 0) > 0 && (
           <div className="space-y-1">
             <span className="block text-xs font-medium text-foreground">Owner</span>
             <SelectButton

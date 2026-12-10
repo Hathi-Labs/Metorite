@@ -293,11 +293,23 @@ export type ModuleFieldRow = FieldRow & { link: ModuleLink | null };
  * order of `position`, the label, and only the visible fields. A lookup with
  * a link opens that record, and any other lookup stays text.
  */
-export function moduleFieldRows(page: Pick<ModuleRecordPage, "record" | "field_defs" | "links">): ModuleFieldRow[] {
-  return fieldRows({ custom: page.record.fields }, page.field_defs).map((row) => ({
+export function moduleFieldRows(
+  page: Pick<ModuleRecordPage, "record" | "field_defs" | "links"> & { module?: Pick<CrmModule, "own"> },
+): ModuleFieldRow[] {
+  // A module that the company made shows each field, filled or not, so a member can fill an empty one
+  // (the contact, for one). An imported module shows the fields that its record carries.
+  const custom = page.module?.own === true ? withEmptyFields(page.record.fields, page.field_defs) : page.record.fields;
+  return fieldRows({ custom }, page.field_defs).map((row) => ({
     ...row,
     link: linkOf(page.links, row.key),
   }));
+}
+
+/** The fields of a record, with a null for each visible field that holds no value yet. */
+export function withEmptyFields(fields: Row, defs: readonly FieldDef[]): Row {
+  const out: Row = { ...fields };
+  for (const def of defs) if (def.visible && !(def.key in out)) out[def.key] = null;
+  return out;
 }
 
 /** The lookups of a record, for the Related tab, in field order. */
