@@ -71,8 +71,8 @@ owner preview.
 the chat (`metorite_forge.md` §11.5, FORGE-W4). For each listed org, the chat
 tools `agent_places`, `start_agent`, `agent_sessions` and `stop_agent` work in
 the member's own chat. Each start and each stop shows one card first. `*` lists
-every org, and the default is empty. Empty means that each tool answers one
-sentence and reads nothing. Its one reader is
+every org, and the default is empty. Empty means that no chat holds the tools,
+and their pack is hidden. Its one reader is
 `acb_common.agent_chat_start_flag.agent_chat_start_on`. Only the gateway reads
 it. A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 

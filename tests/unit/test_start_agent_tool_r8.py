@@ -19,7 +19,10 @@ What a fake cannot prove, and this file does:
   one, and no run of another member;
 * the stop of the chat moves the run, and a start while a run is open writes
   nothing;
-* a new task and its agent are one act, and a declined card writes no row.
+* a new task and its agent are one act, and a declined card writes no row;
+* the search of the real route: a closed task never takes a start, and a hit in
+  a description gives a question;
+* a task that moved while the card was open gets no start.
 
 Run (a private pgvector database, one R8 suite at a time)::
 
@@ -34,6 +37,12 @@ Run (a private pgvector database, one R8 suite at a time)::
   The same test.
 * D3. ``agent_starts.py`` ``_holder``: return ``""``.
   ``test_r8_a_second_start_on_a_held_task_writes_nothing``.
+* D4. ``agent_starts.py`` ``_closed_hit``: return False, and ``_open_task``: take
+  each task. ``test_r8_a_closed_task_never_takes_a_start``.
+* D5. ``agent_starts.py``: raise ``_DESCRIPTION_RANK`` to 9.
+  ``test_r8_a_hit_in_a_description_only_gives_a_question``.
+* D6. ``agent_starts.py`` ``start_agent``: drop the read after the press.
+  ``test_r8_a_task_that_changed_while_the_card_was_open_gets_no_start``.
 """
 
 from __future__ import annotations
@@ -60,6 +69,8 @@ from tests.unit import test_mcp_edge_writes as w
 from tests.unit._projects_agent_fakes import approve, deny
 
 pytestmark = w._DB_GATE
+
+from skill_projects.agent_starts import SENT_FIRST
 
 MEMBER = w.MEMBER
 _APP_ROLE = "acb_app_forgew4"
@@ -99,7 +110,9 @@ def world():
     team = a.project("Team", in_space=True)
     doing = a.status(team, "Doing", "in_progress", 1)
     a.status(team, "To do", "todo", 0)
-    world_ = SimpleNamespace(admin=eng, org=org, seeder=a, team=team, doing=doing, c={}, tok={})
+    done = a.status(team, "Done", "done", 2)
+    world_ = SimpleNamespace(admin=eng, org=org, seeder=a, team=team, doing=doing, done=done,
+                             c={}, tok={})
     world_.c["write"], world_.tok["write"] = a.connection(scopes=w.WRITE_SCOPES)
     world_.app_dsn = admin_url.set(
         database=dedicated, username=_APP_ROLE, password=_APP_PW,
@@ -178,7 +191,9 @@ async def test_r8_a_start_of_the_chat_is_a_start_of_the_member(on, monkeypatch) 
     asked = approve(monkeypatch)
     said = await _chat(on, monkeypatch, _start(on, task))
     assert said.startswith("Asked "), said
-    assert len(asked) == 1 and "«Find the cause. Fix it.»" in asked[0]["context"]
+    assert len(asked) == 1
+    assert "instruction 2: «Find the cause.»\ninstruction 3: «Fix it.»" in asked[0]["context"]
+    assert "task status: «Doing»" in asked[0]["context"]
     (run,) = _runs_of(on, task)
     assert run.status == "created" and run.started_by == MEMBER and run.member_email == MEMBER
     assert str(run.connection_id) == on.c["write"]
@@ -186,7 +201,8 @@ async def test_r8_a_start_of_the_chat_is_a_start_of_the_member(on, monkeypatch) 
     assert str(run.organization_id) == on.org
     (prompt,) = _rows(on, "SELECT type, content, actor FROM pm_agent_run_activities"
                           " WHERE run_id = :r", r=run.id)
-    assert prompt.type == "prompt" and prompt.content["body"] == "Find the cause.\nFix it."
+    assert prompt.type == "prompt"
+    assert prompt.content["body"] == f"{SENT_FIRST}\nFind the cause.\nFix it."
     assert prompt.actor == MEMBER
     assert f"run_id: {run.id}" in said
 
@@ -213,6 +229,60 @@ async def test_r8_a_second_start_on_a_held_task_writes_nothing(on, monkeypatch) 
     (run,) = _runs_of(on, task)
     assert len(_rows(on, "SELECT 1 FROM pm_agent_run_activities WHERE run_id = :r",
                      r=run.id)) == 1
+
+
+async def test_r8_a_closed_task_never_takes_a_start(on, monkeypatch) -> None:
+    """D4. The search of the route gives a done task too, and the read by id
+    gives an archived one. The tool takes neither."""
+    title = "W4 quartz pump"
+    asked = approve(monkeypatch)
+    done = on.seeder.task(on.team, on.done, title)
+    filed = on.seeder.task(on.team, on.doing, f"{title} filed")
+    with on.admin.begin() as c:
+        c.execute(text("UPDATE pm_tasks SET completed_at = now() WHERE id = CAST(:t AS uuid)"),
+                  {"t": done})
+        c.execute(text("UPDATE pm_tasks SET archived_at = now() WHERE id = CAST(:t AS uuid)"),
+                  {"t": filed})
+    for wanted, word in ((title, "No open task"), (done, "is closed"), (filed, "is archived")):
+        said = await _chat(on, monkeypatch, _start(on, wanted))
+        assert word in said and "Nothing was started" in said, said
+    assert asked == []
+    open_ = on.seeder.task(on.team, on.doing, f"{title} again")
+    assert (await _chat(on, monkeypatch, _start(on, title))).startswith("Asked ")
+    assert len(_runs_of(on, open_)) == 1 and _runs_of(on, done) == [] == _runs_of(on, filed)
+
+
+async def test_r8_a_hit_in_a_description_only_gives_a_question(on, monkeypatch) -> None:
+    """D5."""
+    asked = approve(monkeypatch)
+    task = on.seeder.task(on.team, on.doing, "W4 plan of the week")
+    with on.admin.begin() as c:
+        c.execute(text("UPDATE pm_tasks SET description = 'Look at the zircon valve first.'"
+                       " WHERE id = CAST(:t AS uuid)"), {"t": task})
+    said = await _chat(on, monkeypatch, _start(on, "zircon valve"))
+    assert "Ask the member" in said and "«W4 plan of the week»" in said, said
+    assert asked == [] and _runs_of(on, task) == []
+
+
+@pytest.mark.parametrize("change", [
+    "title = 'W4 another thing'", "archived_at = now()", "completed_at = now()"])
+async def test_r8_a_task_that_changed_while_the_card_was_open_gets_no_start(
+        on, monkeypatch, change) -> None:
+    """D6."""
+    from acb_skills import ask_tools
+
+    task = on.seeder.task(on.team, on.doing, "W4 press")
+
+    async def press(**_kw: Any) -> bool:
+        with on.admin.begin() as c:
+            c.execute(text(f"UPDATE pm_tasks SET {change} WHERE id = CAST(:t AS uuid)"),
+                      {"t": task})
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", press)
+    said = await _chat(on, monkeypatch, _start(on, task))
+    assert "while the card was open" in said, said
+    assert _runs_of(on, task) == []
 
 
 async def test_r8_one_card_makes_the_task_and_starts_the_agent(on, monkeypatch) -> None:

@@ -131,8 +131,8 @@ class FlagRegistry(BaseSettings):
     # A comma list of organization ids, or `*` for each one. Empty means off,
     # the default. On, the chat tools `agent_places`, `start_agent`,
     # `agent_sessions` and `stop_agent` work in the member's own chat. Each
-    # start and each stop shows one card first. Off, each tool answers one
-    # sentence and reads nothing. The one reader is
+    # start and each stop shows one card first. Off, no chat holds the tools, and
+    # their pack is hidden (`tool_packs.hidden_packs`). The one reader is
     # `acb_common.agent_chat_start_flag.agent_chat_start_on`. A SIGHUP reload
     # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
     # Fence: tests/unit/test_start_agent_tool.py.

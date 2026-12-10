@@ -627,17 +627,21 @@ The name of the machine shows in the line only when the person has two or more.
 
 The flag is `AGENT_CHAT_START_ORGS`. It closes the start, the read and the stop of EA-12e.
 
-**FORGE-W4 is BUILT 2026-12-10 and not merged (branch `forgew4-mt-670e1016`, task 5993). It ships dark.** The tools are in `skill_projects/agent_starts.py`, in the pack `projects-waiting`. The reader of the flag is `acb_common.agent_chat_start_flag.agent_chat_start_on`. Off, each tool answers one sentence and reads nothing.
+**FORGE-W4 is BUILT 2026-12-10 and not merged (branch `forgew4-mt-670e1016`, task 5993). It ships dark.** The tools are in `skill_projects/agent_starts.py`, in a pack of their own, `projects-agents`. The reader of the flag is `acb_common.agent_chat_start_flag.agent_chat_start_on`. **Off is off:** the pack is hidden (`tool_packs.hidden_packs`), so the tools, the rules, the cue words and the pack lines are those of before. A call that comes in spite of this answers one sentence and reads nothing.
 
 As built:
 
 - **C1 has two walls.** `_tool_injection` takes the four tools out of each run but the top chat run. The tools also refuse a batch run, a delegated run, an assigned agent, a WhatsApp turn and a run with no card.
-- **C2 counts one person.** Only the press of the member who asked counts. A late press never stands for a new card.
-- **The agent gets only what the card showed.** The tool drops each character that the member cannot see. Text that does not fit on the card is refused.
+- **C2 counts one person.** Only the press of the member who asked counts. Both tools stay out of the late approve and the stored call (`egress.PRESS_ONLY_TOOLS`), so a late press starts nothing.
+- **The card says who wrote the text.** Each start card has the line "The assistant wrote this. The agent runs it on metorite-home with your sign-ins."
+- **The agent gets only what the card showed, line by line.** The first line is fixed: "Started from the Metorite chat. The assistant wrote this text, and the member approved it." The tool drops each character that the member cannot see. Text that does not fit on the card is refused.
+- **A chat that read a mail** starts nothing on a task whose project the member cannot open, because the card cannot say who will read the text.
+- **The press is for what the card showed.** After the press, the tool reads the flag, the task or the project, and the machine again. A change gives no start.
+- **Open tasks only.** An archived or a closed task is refused. A hit that is only in a description gives a question.
 - **One agent for each task.** A task with an open session is refused before the card. Else the route puts the text on that session, which can be on another machine.
 - **The sessions** come from `GET /projects/agent-runs?sessions=true`: the open runs, and those of the last 24 hours.
 
-Fences: `tests/unit/test_start_agent_tool.py` and `tests/unit/test_start_agent_tool_r8.py` (R8).
+Fences: `tests/unit/test_start_agent_tool.py`, `tests/unit/test_agents_pack_off.py` (the flag off), `tests/unit/test_start_agent_tool_r8.py` (R8) and `startAgentCard.test.ts` (the card).
 
 ### 11.6 The agent block of the task card (FORGE-W5)
 
