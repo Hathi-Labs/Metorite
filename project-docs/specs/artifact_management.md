@@ -718,9 +718,9 @@ version stepper and a diff view on the artifact page.
   and registers a file that has no row. A run with no verified member makes one.
 - **A kept file is never replaced.** A late file with the same name and other bytes
   takes `name (1).ext`.
-- **A new chat with the old id** finds nothing, and it destroys nothing. A run can
-  write after its chat was deleted. Its file leaves the new chat's reach, and it
-  stays in its owner's library (`chat_keep.rescue`).
+- **A new chat with the old id** finds nothing, and it destroys no file of a
+  library. A run can write after its chat was deleted. Its file leaves the new
+  chat's reach, and it stays in its owner's library (`chat_keep.rescue`).
 - **A loose file** whose newest bytes another session wrote goes, as today. The
   member who deletes may not read those bytes.
 - **A name that no route serves** (a secret, a dotfile, build output) goes from
