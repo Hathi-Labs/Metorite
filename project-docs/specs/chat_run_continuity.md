@@ -1832,7 +1832,8 @@ Only a call that can resume stores one (D-RES-2):
 - A plain confirmation card: no rows, no reply form and no held send. Then
   `late_approve.act_of` is the one resumable test (C1). It refuses a cut
   card (C2), a tool that fails the three tests of
-  `egress.is_card_write_tool`, and act keys that do not read. Each listed
+  `egress.is_card_write_tool`, and act keys that do not read. Task 6012 adds
+  `late_approve.BUILD_TOOLS`, for a card that writes no record. Each listed
   tool draws its card before it writes, and the RESUME-1 fence holds that.
 - A question card (`ask_questions`, `ask_user`), in RESUME-1b. Its result is
   the member's answer, so no tool runs again.

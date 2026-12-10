@@ -380,6 +380,16 @@ async def test_a_late_not_now_closes_the_plan(gw, card, redis) -> None:  # noqa:
     assert out["decision"] == "approved" and len(card.shown) == 1, out
 
 
+async def test_a_yes_after_a_late_not_now_counts(gw, card, redis) -> None:  # noqa: F811
+    """Two cards of one plan wait. The member turns one down, and then says yes to the other. The last word
+    of the member counts. Mutation: drop ``resuming_now`` from ``_member_speaks`` -> red."""
+    m = _visit()
+    act = await _park(card, m)
+    assert await st.close_late_plan(ORG, MEMBER, _stored(m)) is True
+    out = await _late(card, act, m)
+    assert out["decision"] == "approved" and len(card.shown) == 1, out
+
+
 async def test_a_late_not_now_of_another_card_or_member_closes_nothing(gw, card, redis) -> None:  # noqa: F811
     m = _visit()
     for stored in (None, {}, _stored(m, "studio_save"), _stored([]), {"tool": "studio_plan"}):
