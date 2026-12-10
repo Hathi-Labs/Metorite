@@ -846,6 +846,27 @@ async def test_the_submissions_read_newest_first_in_this_org_only(ns) -> None:
     assert listed[0]["submissions_7d"] == 3
 
 
+@_DB_GATE
+async def test_the_detail_read_adds_answers_and_whole_form_counts_for_this_org_only(ns) -> None:
+    form = await _live(ns, ns.org_a)
+    other = await _live(ns, ns.org_b)
+    for tag, org, fid in (("fair", ns.org_a, form["id"]), ("fair", ns.org_a, form["id"]),
+                          (None, ns.org_a, form["id"]), ("fair", ns.org_b, other["id"])):
+        _exec(ns, "INSERT INTO crm_form_submissions (organization_id, form_id, outcome, tag, "
+                  "page_url, answers) VALUES (CAST(:o AS uuid), CAST(:f AS uuid), 'created', :t, "
+                  "'https://shop.example/a', CAST(:a AS jsonb))",
+              o=org, f=fid, t=tag, a=json.dumps({"f1": "Rohan"}))
+    plain = (await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions")).json()
+    assert "answers" not in plain["items"][0] and "counts" not in plain
+    res = await _call(ns, _rep(ns.org_a), "GET", f"/forms/{form['id']}/submissions?detail=1")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["items"][0]["answers"] == {"f1": "Rohan"}
+    assert body["items"][0]["page_url"] == "https://shop.example/a"
+    assert body["counts"] == {"total": 3, "by_tag": [{"tag": "fair", "count": 2},
+                                                      {"tag": None, "count": 1}]}
+
+
 # ── 11. The source CHECK ────────────────────────────────────────────────────
 
 

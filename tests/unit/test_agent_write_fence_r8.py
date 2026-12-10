@@ -175,6 +175,9 @@ class TestTheGatewayHalf:
         ("checks", "report_check", "check_task"),
         ("attachments", "attach_file", "check_task"),
         ("agent_runs", "request_task_archive", "check_task"),
+        # MCP-G28b, task 5872: the batch path of update_tasks. `_judge` is its
+        # visibility load: the hidden, archived and stale refusals.
+        ("batch", "_write_set", "outside_of"),
     ])
     def test_each_fenced_route_calls_its_check_after_the_visibility_load(
             self, module, route, check):
@@ -187,8 +190,27 @@ class TestTheGatewayHalf:
         assert at != -1, (module, route, check)
         # The visibility load comes first, so a hidden task stays a 404.
         seen = max(source.find("load_visible_task("), source.find("_load_agent_comment("),
-                   source.find("_plan("))
+                   source.find("_plan("), source.find("_judge("))
         assert -1 < seen < at, (module, route)
+
+    def test_the_batch_path_refuses_then_fences_then_writes(self):
+        """Task 5872. In the one transaction of the batch path, the hidden,
+        archived and stale refusals come first, then the fence of the items
+        that passed them, then the one write of the items that are left."""
+        from gateway.routes.projects import batch
+
+        judge = inspect.getsource(batch._judge)
+        for code in ("ITEM_NOT_FOUND", "ITEM_ARCHIVED", "ITEM_STALE"):
+            assert f"item.error = {code}" in judge, code
+        assert "outside_of" not in judge
+        source = inspect.getsource(batch._write_set)
+        judged = source.find("passing = _judge(items, rows)")
+        fenced = source.find("blocked = await outside_of(db, user, [item.key for item in passing])")
+        kept = source.find("passing = [item for item in passing if item.error is None]")
+        write = source.find("text(_WRITE_SQL)")
+        assert -1 < judged < fenced < kept < write, (judged, fenced, kept, write)
+        assert source.count("await outside_of(") == 1
+        assert source.count("_WRITE_SQL") == 1
 
 
 # ═══════════════════════════════════════════════════════════════════════════

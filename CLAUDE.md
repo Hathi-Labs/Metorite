@@ -305,6 +305,11 @@ Rules that make it work:
   slack to its demo. Rung 0 (a leak, data loss, a broken live feature) goes
   before all rungs. Every plan you make, on the board or for a spec, follows
   `orchestration_playbook.md` §6d.
+- **⚠️ KEEP THE INTENT** *(owner directive, 2026-12-10, D265)*. A feature has
+  one committed intent page, and each of its tasks starts with a **Why** line
+  that links it. A rung closes only after a walk on production with real data.
+  Each thing that ships dark gets a dated flip task. State lives only on the
+  board. `orchestration_playbook.md` §6d "Keep the intent" owns it. Advisory.
 - **The verifier is never the implementer**, and re-derives facts from the code
   instead of trusting the write-up.
 - **Route each dispatch to the model that fits the job.** Owner decision D218,

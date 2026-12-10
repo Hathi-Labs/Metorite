@@ -405,14 +405,17 @@ export function dueChecks(ledger: CheckLedger, sha: string, now: number): { ledg
 /** STU-CF-R2: how long the frame of a screen runs, after its load, before the page calls the screen `ok`. */
 export const RUNTIME_SETTLE_MS = 2_500;
 
-/** The most runtime error lines in one result. */
-export const MAX_RUNTIME_LINES = 5;
+/** The most runtime error lines in one result. The view walk writes a few lines for each view (task 5761). */
+export const MAX_RUNTIME_LINES = 12;
 
 /**
  * STU-CF-R3. How long after its load a frame has to report its first paint. A frame that says nothing in
  * this time is a blank screen: the result is not `ok`.
  */
 export const RENDER_WAIT_MS = 8_000;
+
+/** A blank or crashed frame sends its result after this. The error that says why, and in which view, comes just after it. */
+export const BLANK_SETTLE_MS = 1_200;
 
 /** The words of a screen that never painted, for a member who reads the check lines. */
 export const NO_PAINT_LINE = "The screen did not paint within 8 seconds.";

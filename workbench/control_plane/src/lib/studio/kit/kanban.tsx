@@ -102,25 +102,29 @@ export function initials(name: string | undefined): string {
 /** The default card: a title, a row of chips and an avatar. */
 export function KanbanCardBody({ item }: { item: KanbanCardData }): ReactElement {
   const chips = item.chips ?? [];
+  const title = item.title ?? String(item.id);
   return (
     <>
-      <TaskCardTitle>{item.title ?? String(item.id)}</TaskCardTitle>
-      {item.subtitle ? <p className="truncate text-xs text-muted-foreground">{item.subtitle}</p> : null}
-      {item.meta ? <p className="truncate text-xs tabular-nums text-muted-foreground">{item.meta}</p> : null}
+      {/* The title wraps to two lines at most. The whole text is in the tooltip. */}
+      <div title={title} className="min-w-0">
+        <TaskCardTitle>{title}</TaskCardTitle>
+      </div>
+      {item.subtitle ? <p title={item.subtitle} className="truncate text-xs text-muted-foreground">{item.subtitle}</p> : null}
+      {item.meta ? <p title={item.meta} className="truncate text-xs tabular-nums text-muted-foreground">{item.meta}</p> : null}
       {chips.length > 0 || item.assignee ? (
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <div className="flex min-w-0 flex-wrap items-center gap-1">
             {chips.map((c, i) => {
               const chip = typeof c === "string" ? { label: c, variant: "secondary" as KitBadgeVariant } : c;
               return (
-                <Badge key={`${chip.label}-${i}`} variant={chip.variant ?? "secondary"}>
+                <Badge key={`${chip.label}-${i}`} variant={chip.variant ?? "secondary"} title={chip.label} className="max-w-full truncate">
                   {chip.label}
                 </Badge>
               );
             })}
           </div>
           {item.assignee ? (
-            <Avatar className="h-6 w-6 text-[10px]" title={item.assignee} aria-label={item.assignee}>
+            <Avatar className="h-6 w-6 shrink-0 text-[10px]" title={item.assignee} aria-label={item.assignee}>
               <AvatarFallback>{initials(item.assignee)}</AvatarFallback>
             </Avatar>
           ) : null}
@@ -373,36 +377,36 @@ export function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement {
   };
   const word = (n: number) => `${n} more ${n === 1 ? "stage" : "stages"}`;
 
+  const cueClass =
+    "tech-transition inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground shadow-sm hover:bg-secondary";
   return (
-    <div className={cx("relative w-full min-w-0 max-w-full", className)}>
-      {edge.left > 0 ? (
-        <>
-          <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-background to-transparent" />
-          <button
-            type="button"
-            onClick={() => scrollBy(-1)}
-            aria-label={`Scroll back. ${word(edge.left)} on the left.`}
-            className="tech-transition absolute left-1 top-1 z-20 inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground shadow-sm hover:bg-secondary"
-          >
-            <Icon name="ChevronLeft" size={12} />
-            {edge.left}
-          </button>
-        </>
+    <div className={cx("w-full min-w-0 max-w-full", className)}>
+      {/* The cue has its own row above the lanes. It never sits on a lane title. */}
+      {edge.left > 0 || edge.right > 0 ? (
+        <div data-kanban-cue="" className="mb-1 flex min-h-6 items-center justify-between gap-2">
+          {edge.left > 0 ? (
+            <button type="button" onClick={() => scrollBy(-1)} aria-label={`Scroll back. ${word(edge.left)} on the left.`} className={cueClass}>
+              <Icon name="ChevronLeft" size={12} />
+              {edge.left}
+            </button>
+          ) : (
+            <span />
+          )}
+          {edge.right > 0 ? (
+            <button type="button" onClick={() => scrollBy(1)} aria-label={`Scroll on. ${word(edge.right)} on the right.`} className={cueClass}>
+              {word(edge.right)}
+              <Icon name="ChevronRight" size={12} />
+            </button>
+          ) : null}
+        </div>
       ) : null}
-      {edge.right > 0 ? (
-        <>
-          <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 z-10 w-12 bg-gradient-to-l from-background to-transparent" />
-          <button
-            type="button"
-            onClick={() => scrollBy(1)}
-            aria-label={`Scroll on. ${word(edge.right)} on the right.`}
-            className="tech-transition absolute right-1 top-1 z-20 inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground shadow-sm hover:bg-secondary"
-          >
-            {word(edge.right)}
-            <Icon name="ChevronRight" size={12} />
-          </button>
-        </>
-      ) : null}
+      <div className="relative w-full min-w-0 max-w-full">
+        {edge.left > 0 ? (
+          <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 z-10 w-8 bg-gradient-to-r from-background to-transparent" />
+        ) : null}
+        {edge.right > 0 ? (
+          <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-background to-transparent" />
+        ) : null}
     <div ref={strip} className="relative flex w-full min-w-0 max-w-full items-start gap-3 overflow-x-auto pb-2" role="group" aria-label="Board">
       <p className="sr-only" aria-live="polite">
         {live}
@@ -489,6 +493,7 @@ export function KanbanBoard<T>(raw: KanbanBoardProps<T>): ReactElement {
           </TaskCardShell>
         </div>
       ) : null}
+    </div>
     </div>
     </div>
   );
