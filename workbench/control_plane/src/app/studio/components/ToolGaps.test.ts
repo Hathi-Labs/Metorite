@@ -92,6 +92,24 @@ describe("the Tool gaps read", () => {
     expect(out).toContain("25 Nov 2026");
   });
 
+  it("shows the core tool candidate mark and the count on a marked row only (SBX-22)", async () => {
+    answer(200, {
+      ...FULL,
+      gaps: [
+        { ...FULL.gaps[0], outcome: "built", built_count: 2, core_candidate: true },
+        { ...FULL.gaps[1], built_count: 1, core_candidate: false },
+      ],
+    });
+    const out = html(await loadToolGapsView());
+    expect(out).toContain("Core tool candidate · 2 sandbox builds");
+    expect(out.match(/Core tool candidate/g)?.length).toBe(1);
+  });
+
+  it("draws no mark when the route sends no mark (an older gateway)", async () => {
+    answer(200, FULL);
+    expect(html(await loadToolGapsView())).not.toContain("Core tool candidate");
+  });
+
   it("shows a short empty state on a 200 with no rows", async () => {
     answer(200, { days: 30, counts: { by_outcome: {}, by_category: {} }, gaps: [] });
     const out = html(await loadToolGapsView());

@@ -17,6 +17,8 @@ The checks come in this order:
 
 The answer holds the counts by outcome and by category for 30 days, and the
 50 newest rows with the need, the category, the outcome and the time only.
+Each row also holds ``built_count`` and ``core_candidate`` (SBX-22): the
+distinct sandbox-built tools for the same need, and the mark at two or more.
 It names no member, no chat and no run. A read writes no audit row.
 """
 
@@ -62,5 +64,7 @@ async def list_tool_gaps(user: UserContext = Depends(get_current_user)) -> dict[
         "days": summary.days,
         "counts": {"by_outcome": summary.by_outcome, "by_category": summary.by_category},
         "gaps": [{"need": r.need, "category": r.category, "outcome": r.outcome,
-                  "created_at": r.created_at.isoformat()} for r in summary.rows],
+                  "created_at": r.created_at.isoformat(),
+                  "built_count": r.built_count, "core_candidate": r.core_candidate}
+                 for r in summary.rows],
     }

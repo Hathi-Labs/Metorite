@@ -134,6 +134,9 @@ const PANEL_HIDDEN_EVENTS = new Set([
   // The switch line of a turn that loaded another tool pack (WT-4). The
   // chat draws one line, and the fold must not show the event as data.
   "chat_pack_switched",
+  // The step-line mark of a turn (task 5843, `lib/stepNarration.ts`). A
+  // label: the chat draws the step lines, and the fold shows no data for it.
+  "step_narration",
 ]);
 
 /** A typed renderer for a specific custom-event `name`, returning the card body

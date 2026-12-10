@@ -1111,6 +1111,9 @@ def clean_reply_form(form: dict | None) -> dict | None:
         # Task 1526, item 11: the draft write had an unknown outcome, so the
         # card shows its Send and Save stopped. A form with none is as before.
         **({"draft_unsaved": True} if form.get("draft_unsaved") is True else {}),
+        # Task 5536: a held run sends the text part alone. The card then
+        # previews the text part, so it shows the mail that goes out.
+        **({"held": True} if form.get("held") is True else {}),
         "note": _clip_line(form.get("note")),
         # A notice names addresses, so it is never cut: an over-long one fails.
         "notices": [_whole_line(n) for n in notices if str(n or "").strip()],
@@ -1199,6 +1202,8 @@ def _clean_new_mail_form(form: dict) -> dict:
         "notices": [_whole_line(n) for n in notices if str(n or "").strip()],
         "files": [_whole_line(f) for f in files if str(f or "").strip()],
     }
+    if form.get("held") is True:
+        out["held"] = True  # task 5536: the card previews the text part
     if isinstance(form.get("classes"), dict) and form["classes"]:
         out["classes"] = _reply_classes(form["classes"])
     if isinstance(form.get("ticked"), dict):
@@ -3126,6 +3131,7 @@ async def request_confirmation(
     edit: dict | None = None,
     earlier: dict | None = None,
     timeout_s: float | None = None,
+    plan: dict | None = None,
 ) -> bool | frozenset[str] | ReplyAnswer | RowsAnswer | TaskEdit | _Revised | None:
     """Emit a HITL confirmation card and BLOCK until the user approves/rejects.
 
@@ -3175,6 +3181,8 @@ async def request_confirmation(
         with_answer: with ``rows``, give a :class:`RowsAnswer` (the exact
             text of the answer, its ticked ids and the card's thread) in
             place of the set of ids. ``None`` on no approval.
+        plan: the sections of a Studio plan card (``studio_plan_card.plan_card_data``).
+            The client draws them in place of ``context``. ``None`` leaves the event as it was.
         responder: the run's own member, from the run binding and never
             from input (WS-63 PZ-32). An answer then counts only when the
             gateway's session member who answered (``responder`` of the
@@ -3358,6 +3366,10 @@ async def request_confirmation(
         value.update(_earlier)
         if fenced is not None:
             value["fenced"] = bool(fenced)
+        if plan is not None:
+            # STU-CF-R2: the sections of a Studio plan card (``studio_plan_card``). The text stays
+            # in ``context``, for a client that does not read ``plan``.
+            value["plan"] = plan
         return {"type": "CUSTOM", "name": "confirmation_requested", "value": value}
 
     _replied: list[ReplyAnswer] = []

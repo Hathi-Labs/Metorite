@@ -165,6 +165,10 @@ the full loop:
 2. GitHub `pr-check` passed.
 3. In the PR's worktree, run `bash scripts/premerge.sh`. On exit 1, merge
    `origin/main` into the branch, push, and wait for `pr-check` again.
+   Then read its block "READ BEFORE gh pr merge" (task 5619), if it prints one.
+   A `NEW` line is a process fence that this merge turns red on main. Fix it
+   on the branch first. An `OLD` line fails on main already. An `UNPROVEN`
+   line means that you read the Lint job of the PR by hand.
 4. Run `gh pr merge <number> --squash`. Never pass `--admin` or `--auto`.
 5. Move the task to done, with the merge SHA in a comment.
 

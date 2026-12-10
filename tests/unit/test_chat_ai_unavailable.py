@@ -218,11 +218,13 @@ def test_a_card_alone_still_saves_its_row() -> None:
 
 
 def test_the_label_list_names_the_route_event_and_the_browser_agrees() -> None:
+    from acb_skills.step_narration import EVENT as STEP_NARRATION_EVENT
     from acb_skills.tier_policy import ROUTE_EVENT
 
-    assert frozenset({ROUTE_EVENT}) == LABEL_EVENTS
+    # Task 5843: the step-line mark is a label too (test_step_narration.py).
+    assert frozenset({ROUTE_EVENT, STEP_NARRATION_EVENT}) == LABEL_EVENTS
     ts = (REPO / "workbench/control_plane/src/lib/assistantCheckpoint.ts").read_text(encoding="utf-8")
-    assert "LABEL_EVENTS: ReadonlySet<string> = new Set([ROUTE_EVENT])" in ts
+    assert "LABEL_EVENTS: ReadonlySet<string> = new Set([ROUTE_EVENT, STEP_NARRATION_EVENT])" in ts
     assert "(c.customEvents ?? []).every((e) => LABEL_EVENTS.has(e.name))" in ts
 
 

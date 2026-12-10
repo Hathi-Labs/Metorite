@@ -85,6 +85,7 @@ from collections.abc import Collection
 from typing import Annotated
 
 from acb_common import app_manifests, bind_run_context, db_busy, get_logger, tenant_redis
+from acb_common.api_connections_flag import sandbox_door_api_allowed
 from acb_common.brand import branded
 from acb_common.db import bind_tenant, clear_tenant
 from acb_common.settings import (
@@ -1430,12 +1431,23 @@ def _sandbox_gate(
     batch handler checks each of its rows. A request with a live ticket
     (*ticketed*) passes step 5. Its step 6 is ``SANDBOX_WRITE_ROUTES``, and
     its step 7 is the write scope of the pair's app.
+
+    SBX-2d (§12.2, the slice SBX-2d). Step 5 admits a POST read with no
+    ticket only for a pair of the hand-held set
+    ``app_manifests.SANDBOX_POST_READ_PAIRS``. That pair is 404
+    ``sandbox_route_unknown`` unless ``SANDBOX_DOOR_API_ORGS`` holds the
+    ROW's organization. Steps 6 to 8 then run as for a GET read.
     """
-    # 5. Reads only, the batch pair, or one approved write.
+    # 5. Reads only, the batch pair, a POST read of the hand-held set, or one
+    # approved write.
     if not ticketed and (method, template) == app_manifests.SANDBOX_BATCH_PAIR:
         return
-    if method != "GET" and not ticketed:
+    post_read = not ticketed and (method, template) in app_manifests.SANDBOX_POST_READ_PAIRS
+    if method != "GET" and not ticketed and not post_read:
         raise _refuse_sandbox(403, sandbox_capabilities.READ_ONLY, capability, method,
+                              template)
+    if post_read and not sandbox_door_api_allowed(capability.organization_id):
+        raise _refuse_sandbox(404, sandbox_capabilities.ROUTE_UNKNOWN, capability, method,
                               template)
     # 6. The pair is on the allowlist of the manifests.
     if ticketed:
@@ -1535,10 +1547,12 @@ async def _sandbox_user(request: Request) -> UserContext:
        body reader), and the ticket taken once
        (:func:`_take_sandbox_ticket`). Else 403 ``sandbox_ticket``.
     5. The method is GET, or the pair is the batch pair, or a ticket was
-       taken. Else 403 ``sandbox_read_only``. The batch pair skips steps 6
-       to 8.
-    6. The pair is in ``SANDBOX_ROUTES``, or with a ticket in
-       ``SANDBOX_WRITE_ROUTES``. A class X row of ``SANDBOX_APPS`` gets 403
+       taken, or the pair is in ``SANDBOX_POST_READ_PAIRS`` (SBX-2d). Else
+       403 ``sandbox_read_only``. The batch pair skips steps 6 to 8. A POST
+       read pair is 404 ``sandbox_route_unknown`` unless
+       ``SANDBOX_DOOR_API_ORGS`` holds the ROW's organization.
+    6. The pair is in ``SANDBOX_ROUTES`` or ``SANDBOX_POST_READ_PAIRS``, or
+       with a ticket in ``SANDBOX_WRITE_ROUTES``. A class X row of ``SANDBOX_APPS`` gets 403
        ``sandbox_route_excluded``, and any other pair 404
        ``sandbox_route_unknown``.
     7. The row's read scopes, or with a ticket its write scopes, hold the

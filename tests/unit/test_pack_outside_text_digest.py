@@ -105,6 +105,9 @@ OWNER_FILES: dict[str, str] = {
 #: CAPS-3 (task 5430, 2026-12-06) raised ``_LOAD_PAGES_MAX`` from 3 to 50, so
 #: ``sync_account`` may load up to 50 pages of 100 mails. Its answer still holds
 #: fixed words, counts and the member's own mailbox name. So it stays ``False``.
+#: Task 5536 (2026-12-07) changed the fixed words of ``_FORMATTED_NOTICE`` and
+#: the card form of ``send_email`` (a ``held`` flag). The answer still holds
+#: no outside text beyond what ``reply_to_email_id`` names, so the entry stays.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -132,7 +135,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "be9778e336cecef196d3c4648b09c2f42c0177a9a06bdeb253c5d1821bff1c02",
         (EA, "send_email"):
-            "763eca799f7e6076550f362d17797dbbc4631999ba2c9f96d7a87dd00aa4f452",
+            "31cec7b37cf5c1de720e6dbd554e7dbbb434cd0b5f9aeeefe89687c4fa50e0f8",
         (EA, "sync_account"):
             "81913db52045ada3e9666f30a8042ee7553968b14c4454eb79d900e5feb774da",
         (EA, "update_account"):
@@ -166,7 +169,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "ca686a6d9a4f8cd6fc488c21b6280368f0503676b75fc2316eaa82d3ebafb9ec",
         (EA, "send_email"):
-            "6787515849b6a8a7b9a5882717331dea1e5e210d2a20cb8bd06f468c87217e2c",
+            "1072b73904209037d8d93239819bd94bbd1e1f8a128ab9b490f54086be6f8087",
         (EA, "sync_account"):
             "73f122ae5c7c0e59ce9bffbcd9209dd06d9e6675ff59313993105646d1768cce",
         (EA, "update_account"):

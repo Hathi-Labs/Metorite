@@ -28,7 +28,55 @@ export type { StudioTableProps } from "@/components/studio/StudioTable";
 export { default as StudioBoard } from "@/components/studio/StudioBoard";
 export type { StudioBoardProps } from "@/components/studio/StudioBoard";
 export type { FieldSpec } from "@/lib/studio/fieldCheck";
-export { default as Tabs } from "@/components/Tabs";
+// STU-CF-R1 (task 5547): the shadcn/ui parts of the studio kit, built on the own parts and tokens of
+// the app. They come after the blocks of the app, and `lib/studio/kit/partNames.ts` names them.
+export { TabsContent, TabsList, TabsTrigger } from "@/lib/studio/kit/tabsParts";
+export type { TabsContentProps, TabsListProps, TabsTriggerProps } from "@/lib/studio/kit/tabsParts";
+export type { TabsRootProps } from "@/lib/studio/kit/tabs";
+export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/lib/studio/kit/card";
+export { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/lib/studio/kit/table";
+export { DataTable } from "@/lib/studio/kit/dataTable";
+export type { DataTableColumn, DataTableProps } from "@/lib/studio/kit/dataTable";
+export { OverflowTip } from "@/lib/studio/kit/overflowTip";
+// Money and numbers (task 5554): ₹ in lakh and crore by default. `StatTile` and `DataTable` call them for a money value.
+export { formatMoney, formatNumber } from "@/lib/studio/kit/format";
+export type { FormatOptions, MoneyValue } from "@/lib/studio/kit/format";
+// Value shapes of the store (task 5554): a link is `{ id }`, money is `{ minor, currency }`.
+export { linkId, linkIds, moneyValue, sameLink } from "@/lib/studio/kit/links";
+// STU-CF-R4 (task 5554): totals that name the unit. `moneyValue` gives RUPEES, `moneyMinor` gives PAISE, `sumMoney` adds in paise.
+export { moneyMinor, sumMoney } from "@/lib/studio/kit/money";
+// STU-CF-R4: the signed-in member of the screen, `{ email, name }`. It reads `cc.me` of the frame.
+export { useMe } from "@/lib/studio/screenMe";
+export type { ScreenMe } from "@/lib/studio/screenMe";
+export {
+  Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
+  Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger,
+} from "@/lib/studio/kit/dialog";
+export type { DialogProps, DialogContentProps, SheetContentProps } from "@/lib/studio/kit/dialog";
+export { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/lib/studio/kit/select";
+export type { SelectProps, SelectItemProps } from "@/lib/studio/kit/select";
+export {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
+} from "@/lib/studio/kit/menu";
+export {
+  Alert, AlertDescription, AlertTitle, Avatar, AvatarFallback, AvatarImage, Badge, Label, Progress, Separator, Skeleton, Switch,
+} from "@/lib/studio/kit/parts";
+export { AppShell, EmptyState, FileDrop, PageHeader, StatTile } from "@/lib/studio/kit/app";
+export type { AppNavItem, AppShellProps, FileDropProps } from "@/lib/studio/kit/app";
+// Metorite app patterns (STU-CF-R1, KIT2): the board, the record panel, the view bar, the month, the charts and the feeds.
+export { KanbanBoard } from "@/lib/studio/kit/kanban";
+export type { KanbanBoardProps, KanbanCardData, KanbanColumnDef } from "@/lib/studio/kit/kanban";
+export { FilterBar, RecordPanel, ViewSwitcher } from "@/lib/studio/kit/record";
+export type { FilterBarProps, FilterChipDef, RecordField, RecordPanelProps, SortOption, ViewDef, ViewSwitcherProps } from "@/lib/studio/kit/record";
+export { CalendarMonth } from "@/lib/studio/kit/calendar";
+export type { CalendarEventData, CalendarMonthProps } from "@/lib/studio/kit/calendar";
+export { AreaChartCard, BarChartCard, DonutChartCard, LineChartCard, chartTheme } from "@/lib/studio/kit/charts";
+export type { ChartSeries, ChartTheme, DonutChartCardProps, NumberSystem, BarChartCardProps } from "@/lib/studio/kit/charts";
+export { Stepper, Timeline } from "@/lib/studio/kit/flow";
+export type { StepDef, StepperProps, TimelineItem, TimelineProps } from "@/lib/studio/kit/flow";
+// `Tabs` is one name for the data-driven bar and for the compositional parts (STU-CF-R1).
+export { Tabs } from "@/lib/studio/kit/tabs";
 export type { TabDef, TabsProps } from "@/components/Tabs";
 export { default as Button } from "@/components/ui/Button";
 export type { ButtonProps, ButtonSize, ButtonVariant } from "@/components/ui/Button";
@@ -37,7 +85,9 @@ export type { InputProps, InputSize, TextareaProps } from "@/components/ui/Input
 export { default as Checkbox } from "@/components/ui/Checkbox";
 export type { CheckboxProps, CheckboxSize } from "@/components/ui/Checkbox";
 // The runtime of the frame mounts the provider of these toasts (`screenRuntime.ts`).
-export { useToast } from "@/components/ui/Toast";
+// STU-CF-R3: the kit hook adds `toast(...)`, the shadcn form that Mira writes, to the methods of the app hook.
+export { useToast } from "@/lib/studio/kit/toast";
+export type { KitToastApi, ToastCall } from "@/lib/studio/kit/toast";
 export type { ToastAction, ToastApi, ToastPromiseSpec, ToastVariant } from "@/components/ui/Toast";
 export { default as Icon } from "@/components/Icon";
 export type { IconProps } from "@/components/Icon";

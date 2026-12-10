@@ -117,13 +117,13 @@ describe("the fixture compiles against the frame global", () => {
 
 describe("refuses an import outside the five", () => {
   it("gives compile_failed with the file and the line", async () => {
-    const r = await compileWithEsbuild(node, screen('import { useState } from "react";\nimport { format } from "date-fns";\n' + OK));
+    const r = await compileWithEsbuild(node, screen('import { useState } from "react";\nimport _ from "lodash";\n' + OK));
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.code).toBe("compile_failed");
     expect(r.error.message).toBe(STUDIO_CODE_ERRORS.compile_failed);
     expect(r.error.problems?.[0]).toMatchObject({ file: "index.tsx", line: 2 });
-    expect(r.error.problems?.[0].text).toMatch(/may not import "date-fns"/);
+    expect(r.error.problems?.[0].text).toMatch(/may not import "lodash"/);
   });
 
   it("refuses lucide-react, a node module, a URL and a path out of the map, in a second file too", async () => {
@@ -326,7 +326,7 @@ describe("the start of the compiler and its limits (L1a fix round, P2-1, P2-2)",
         }, 120);
       }),
     });
-    expect(await c.compile(screen(OK), "rt")).toEqual({ ok: true, js: "x" });
+    expect(await c.compile(screen(OK), "rt")).toEqual({ ok: true, js: "x", vendors: [], css: "" });
     expect(log.terminated).toBe(0);
     expect(COMPILER_START_SECONDS).toBe(60);
   });
@@ -388,7 +388,7 @@ describe("the start of the compiler and its limits (L1a fix round, P2-1, P2-2)",
   it("a compile error of the source stays in the cache", async () => {
     const log = { made: 0, terminated: 0, posted: 0 };
     const c = createScreenCompiler({ workerFactory: memoryWorker(log) });
-    const bad = screen('import x from "date-fns";\nexport default function S() { return x; }\n');
+    const bad = screen('import x from "lodash";\nexport default function S() { return x; }\n');
     const r = await c.compile(bad, "rt");
     expect(r.ok ? null : r.error.code).toBe("compile_failed");
     await c.compile(bad, "rt");

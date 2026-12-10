@@ -12,6 +12,9 @@ balance, one bank ledger and the receivables. Task 5221, under TLY-1 (task
 **The rule:** each number from the bridge must equal the number on the
 TallyPrime screen, to the paisa, with the same Dr or Cr side.
 
+The full test of the connector by a person is in `TESTING-windows.md`. On a
+Mac, use `TESTING-macos.md`.
+
 ---
 
 ## 1. Get the installer
@@ -19,10 +22,10 @@ TallyPrime screen, to the paisa, with the same Dr or Cr side.
 1. On GitHub, open the Actions tab, then the workflow `tally-bridge-installer`.
    Click **Run workflow** on `main`, with the brand `aroh`.
    Or run `gh workflow run tally-bridge-installer.yml -f brand=aroh`.
-2. When the run passes, download the artifact:
-   `gh run download <run id> -n tally-bridge-installer`.
+2. When the run passes, download the Windows artifact:
+   `gh run download <run id> -n connector-windows`.
 3. Compare the SHA-256 of the exe with the `.sha256` file and with the run
-   summary. On Windows, run `Get-FileHash -Algorithm SHA256 .\TallyBridgeSetup-<version>.exe`.
+   summary. On Windows, run `Get-FileHash -Algorithm SHA256 .\ArohConnectorSetup-<version>.exe`.
 4. Copy the exe to the finance PC by a private path, such as a USB drive.
    Do not put it on a public site. Nobody signed this build.
 

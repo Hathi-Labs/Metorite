@@ -176,6 +176,9 @@ async def closed_list(db: Any, org_id: str, *, connected_only: bool = False) -> 
     status is not ``connected`` stays off the list, as the chat attaches only
     those rows (``connections.mcp._read``). The self view
     (``my_integrations``, ACC-3b) asks for that. It is the same store read.
+    Task 5688: with *connected_only*, a ``link`` row also passes the flag gates
+    of the metadata read (``mcp._link_meta_pass``, ``"flag"``), so the self
+    view names no dark server.
 
     *kind* is ``mcp`` or ``api``. ⚠️ No key of ``acb_skills.integrations._REGISTRY``
     is on the list (ACC-1 fix round 2). A tool reads those credentials through
@@ -194,9 +197,11 @@ async def closed_list(db: Any, org_id: str, *, connected_only: bool = False) -> 
 
     out.update({f"api-{tid}": "api" for tid in api_templates.TEMPLATES})
     out.update({f"api-{tid}": "api" for tid in await api_org_templates.org_ids(db, org_id)})
-    for conn in await store.list_by_prefix(db, org_id, mcp.PREFIX, mcp.OWNING_APP):
-        if connected_only and conn.status != store.STATUS_CONNECTED:
-            continue
+    conns = await store.list_by_prefix(db, org_id, mcp.PREFIX, mcp.OWNING_APP)
+    if connected_only:
+        conns = [c for c in conns if c.status == store.STATUS_CONNECTED]
+        conns = await mcp._link_meta_pass(org_id, conns, "flag")
+    for conn in conns:
         out[mcp_service(conn.provider[len(mcp.PREFIX):])] = "mcp"
     return {name: kind for name, kind in out.items() if service_name_ok(name)}
 

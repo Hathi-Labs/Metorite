@@ -106,8 +106,8 @@ member approved the scopes on the build card, and the build stored them in
 
 1. **The scopes.** :func:`_stored_tool` takes a write scope of the hashed
    ``tool.json`` only when it is in ``SANDBOX_WRITE_SCOPES``. Any other
-   write scope refuses, and nothing is minted. A build still refuses each
-   write scope (SBX-5c2 lifts that).
+   write scope refuses, and nothing is minted. A build refuses each write
+   scope that its card did not show (SBX-5c2b, below).
 2. **The mint.** :meth:`ToolBuild._run_step` of a stored run mints those
    write scopes, with the package and the version of :func:`start_run`. A
    read-only tool and the first run of a build mint no write scope.
@@ -117,6 +117,24 @@ member approved the scopes on the build card, and the build stored them in
    path. Each write goes through the batch and its card (SBX-3).
 4. **A failed act.** When the watcher stopped its cards, the answer of
    :func:`run_tool` ends with ``sandbox_held.ACT_FAILED_LINE``.
+
+**The build of a tool that writes (SBX-5c2b, task 4567).** Spec §12.6
+decision 9, option b1 (owner answer 67ded74d, 2026-12-09). The first run of a
+new write tool is DRY, and no write lands before its own card.
+
+1. **The card.** :func:`build_tool` takes ``write_scopes``. The card shows
+   them beside the read scopes, fenced (:func:`_card`). They are the
+   approved write scopes of the build (``ToolBuild.approved_writes``).
+2. **The check.** :func:`check_package` takes a write scope only when the
+   card showed it. Any other write scope refuses with :data:`WRITE_SCOPE`.
+3. **The count.** The smoke round and the first run mint no write scope, so
+   each batch is dry (``acb_auth/sandbox_dry_writes.py``). :meth:`ToolBuild._judge`
+   lets a dry write of an approved scope of ``tool.json`` through, and fails
+   any other dry write and each dry refusal. A count that cannot be read
+   fails the round.
+4. **The save.** The answer :data:`SAVED_WRITES` tells the model to call
+   :func:`run_tool`. The stored run mints the write scopes of ``tool.json``
+   (SBX-5c1), and each write asks on its own card.
 """
 from __future__ import annotations
 
@@ -371,8 +389,9 @@ class Package:
     output_schema: Any
     smoke_input: Any
     lock_lines: int
-    #: The write scopes of ``tool.json``. Only the check of a stored tool
-    #: takes one (SBX-5c1, §12.6 decision 9). A build refuses each.
+    #: The write scopes of ``tool.json``. The check of a stored tool takes
+    #: one (SBX-5c1, §12.6 decision 9), and a build takes only the write
+    #: scopes that its card showed (SBX-5c2b).
     write_scopes: tuple[str, ...] = ()
 
 
@@ -556,9 +575,10 @@ def _check_tool_json(raw: bytes, approved: frozenset[str], writable: frozenset[s
     scopes of ``tool.json``.
 
     *writable* holds the write scopes that the caller lets through. A build
-    gives none, so each write scope refuses (until SBX-5c2). The check of a
-    stored tool gives ``SANDBOX_WRITE_SCOPES`` (SBX-5c1). A write scope
-    outside *writable* refuses with :data:`WRITE_SCOPE`."""
+    gives the write scopes of its card (SBX-5c2b), and none when the card
+    showed none. The check of a stored tool gives ``SANDBOX_WRITE_SCOPES``
+    (SBX-5c1). A write scope outside *writable* refuses with
+    :data:`WRITE_SCOPE`."""
     from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
 
     tool = _json(raw, TOOL_JSON)
@@ -660,24 +680,29 @@ def tool_manifest(gap_id: str, need: str, brief: str,
 
 
 def check_package(pkg_dir: Path, approved_scopes: Iterable[str], *,
-                  image_only: bool = False) -> Package:
+                  writable: Iterable[str] = (), image_only: bool = False) -> Package:
     """Check one package on the host (decision 5). Raises :class:`PackageRefused`.
 
     *pkg_dir* is ``<tool-data>/pkg``. Each read goes through the safe opener
     from ``<tool-data>``, so no link at any depth is followed. A container
     writes this dir, so every byte here is untrusted input. *image_only* is
     the rule of an inline build (SBX-20b, §12.8 decision 4).
+
+    *writable* holds the write scopes that the build card showed (SBX-5c2b,
+    §12.6 decision 9). A write scope of ``tool.json`` passes only when it is
+    in *writable*. The default is empty, so each write scope refuses.
     """
-    return _check_files(_read_files(pkg_dir), approved_scopes, image_only=image_only)
+    return _check_files(_read_files(pkg_dir), approved_scopes, writable,
+                        image_only=image_only)
 
 
 def check_and_copy(pkg_dir: Path, approved_scopes: Iterable[str], *,
-                   image_only: bool = False) -> CheckedCopy:
+                   writable: Iterable[str] = (), image_only: bool = False) -> CheckedCopy:
     """:func:`check_package`, and the copy of the same bytes (decision 16).
-    One read through the safe opener gives both. Raises
-    :class:`PackageRefused`."""
+    One read through the safe opener gives both. *writable* is as for
+    :func:`check_package`. Raises :class:`PackageRefused`."""
     raw = _read_files(pkg_dir)
-    package = _check_files(raw, approved_scopes, image_only=image_only)
+    package = _check_files(raw, approved_scopes, writable, image_only=image_only)
     # Each of the five files decoded as UTF-8 in the check.
     files = {name: data.decode("utf-8") for name, data in raw.items()}
     return CheckedCopy(package=package, files=files, sha256=files_sha256(files))
@@ -686,7 +711,8 @@ def check_and_copy(pkg_dir: Path, approved_scopes: Iterable[str], *,
 def _check_files(files: dict[str, bytes], approved_scopes: Iterable[str],
                  writable: Iterable[str] = (), *, image_only: bool = False) -> Package:
     """The checks of decision 5 on the bytes of the five files. *writable*
-    is empty for a build, so a write scope refuses (see
+    holds the write scopes that the build card showed, and it is empty for
+    a build with no write scope, so a write scope refuses (see
     :func:`_check_tool_json`). With *image_only* (an inline build, SBX-20b,
     §12.8 decision 4), a ``requirements.lock`` with a line refuses with
     :data:`LOCK_NOT_EMPTY`, so the install grant never happens."""
@@ -742,6 +768,9 @@ class RoundResult:
     output: str = ""
     #: The value of ``result.json`` of a pass (SBX-5b3). Never logged.
     value: Any = field(default=None, repr=False, compare=False)
+    #: SBX-5c2b: the dry writes of an approved write scope that the round
+    #: counted, and that the door did not make (§12.6 decision 9).
+    dry_writes: int = 0
 
 
 def _as_run(result: RoundResult) -> RoundResult:
@@ -787,6 +816,18 @@ async def _read_faults(org: str, token_sha256: str) -> int | None:
         return None
 
 
+async def _read_dry(org: str, token_sha256: str) -> Any:
+    """The dry write counts of one token (SBX-5c2a, B3 part (a)), or None
+    when they cannot be read. The org is of the run binding (R5e)."""
+    from acb_auth import sandbox_dry_writes
+
+    try:
+        return await sandbox_dry_writes.dry_writes(org, token_sha256)
+    except Exception as exc:
+        _log.warning("user_tool_build.dry_unreadable", error=type(exc).__name__)
+        return None
+
+
 @dataclass
 class ToolBuild:
     """One build: its container, its approval, its rounds and its clock."""
@@ -799,6 +840,10 @@ class ToolBuild:
     approved: frozenset[str]
     deadline: float
     gap_id: str | None = None
+    #: SBX-5c2b: the write scopes that the build card showed (§12.6 decision
+    #: 9). ``approved`` holds the read scopes only. Empty for a build with no
+    #: write scope, for a stored run and for a repair.
+    approved_writes: frozenset[str] = frozenset()
     #: The package and the version of a stored run (SBX-5b4). None for a
     #: build, as §7.3 says for a build that did not persist. A Studio build
     #: of a module (CE-3b-1) sets ``app_id`` to its target package, with no
@@ -851,6 +896,15 @@ class ToolBuild:
     #: next round refuses with :class:`SmokeRestoreFailed`, and the session
     #: file store refuses each read.
     restore_failed: bool = False
+    #: SBX-12a (§12.12 decision 2): the id of the failed run that this repair
+    #: build answers. Each row of the build names it in ``repair_of``.
+    repair_of: str | None = None
+    #: SBX-12a: the id of the ``run`` row that :meth:`_write_row` wrote, or
+    #: None. A repair needs the id of the failed run.
+    row_id: str | None = field(default=None, repr=False)
+    #: SBX-12a: True when the claim of a repair got no row. Then
+    #: :meth:`_record` writes no row for this build.
+    unclaimed: bool = False
 
     @property
     def tool_data(self) -> Path:
@@ -970,7 +1024,8 @@ class ToolBuild:
         broker = _broker()
         async with broker.host_files(self.handle):
             copy = await asyncio.to_thread(
-                functools.partial(check_and_copy, image_only=self.image_only),
+                functools.partial(check_and_copy, writable=self.approved_writes,
+                                  image_only=self.image_only),
                 self.tool_data / PKG_DIR, self.approved,
             )
         self._round_copy = copy
@@ -1152,6 +1207,7 @@ class ToolBuild:
         ran: Any = None
         counts: Any = None
         faults: int | None = None
+        dry: Any = None
         # Task 5354: the smoke command holds the token and can write pkg/.
         # The finally puts back the files of the model, so each later read
         # of the session file store gives bytes that the model wrote.
@@ -1180,6 +1236,9 @@ class ToolBuild:
                 # Decision 20: the 5xx key of the smoke token lives 180 + 60
                 # s, so the round reads it now, never the persist.
                 faults = await _read_faults(self.org, agent_tokens.hash_token(capability.token))
+                # SBX-5c2a: a batch of the smoke round is dry. Its counts
+                # live as long as the smoke token, so the round reads them now.
+                dry = await _read_dry(self.org, agent_tokens.hash_token(capability.token))
         except TimeoutError:
             return RoundResult(False, "timeout", SMOKE_TIMEOUT,
                                getattr(ran, "exit_code", None))
@@ -1205,7 +1264,7 @@ class ToolBuild:
             return RoundResult(False, "failed", REVOKE_FAILED, getattr(ran, "exit_code", None))
         if self.restore_failed:
             return RoundResult(False, "failed", RESTORE_FAILED, getattr(ran, "exit_code", None))
-        return await self._judge(package, ran, counts, faults)
+        return await self._judge(package, ran, counts, faults, dry=dry)
 
     async def _pkg_snapshot(self) -> dict[str, bytes]:
         """The package files of ``pkg/`` on the host, before a smoke command
@@ -1279,11 +1338,24 @@ class ToolBuild:
                          changed=changed, added=added)
 
     async def _judge(self, package: Package, ran: Any, counts: Any,
-                     faults: int | None = 0) -> RoundResult:
+                     faults: int | None = 0, *, dry: Any) -> RoundResult:
         """The four conditions of §6.3, in order. The first that fails names
         the error class. *faults* is the 5xx count of the token (decision
         20): None when it cannot be read. The first run passes 0, because the
-        persist reads the count of the run token."""
+        persist reads the count of the run token.
+
+        *dry* holds the dry write counts of the token (SBX-5c2a, B3 part
+        (a)), or None when they cannot be read. None fails the round with
+        :data:`COUNTS_UNREADABLE`.
+
+        SBX-5c2b (§12.6 decision 9, option b1): a dry write passes only when
+        its scope is one that the build card showed
+        (:attr:`approved_writes`) AND one that ``tool.json`` names. It
+        counts in ``dry_writes`` of the result, and it makes no write. A dry
+        write of any other scope and each dry refusal fail the round with
+        :data:`SCOPE_REFUSAL`, and join the refusals of the result. A build
+        with no approved write scope fails on each dry write, as in
+        SBX-5c2a."""
         reads = int(counts.calls) if counts is not None else 0
         refusals = int(counts.refusals) if counts is not None else 0
         exit_code = ran.exit_code
@@ -1310,16 +1382,19 @@ class ToolBuild:
         if not ok or not _valid(package.output_schema, value):
             return RoundResult(False, "failed", OUTPUT_SCHEMA, exit_code, reads, refusals,
                                output=output)
-        if counts is None or faults is None:
+        if counts is None or faults is None or dry is None:
             return RoundResult(False, "failed", COUNTS_UNREADABLE, exit_code, output=output)
         if faults > 0:
             return RoundResult(False, "failed", DOOR_FAULT, exit_code, reads, refusals,
                                output=output)
+        taken = self.approved_writes & frozenset(package.write_scopes)
+        counted = sum(int(n) for scope, n in dry.scopes.items() if scope in taken)
+        refusals += int(dry.total) - counted
         if refusals:
             return RoundResult(False, "failed", SCOPE_REFUSAL, exit_code, reads, refusals,
                                output=output)
         return RoundResult(True, "succeeded", None, exit_code, reads, refusals, output=output,
-                           value=value)
+                           value=value, dry_writes=counted)
 
     async def _round(self) -> RoundResult:
         """The package check, the install with grant 1, and the smoke step."""
@@ -1481,7 +1556,10 @@ class ToolBuild:
         minted = False
         ran: Any = None
         counts: Any = None
-        writes = copy.package.write_scopes if self.app_id is not None else ()
+        dry: Any = None
+        # SBX-5c2a: only a stored version stamps a write. A Studio build has
+        # an app id and no version, so its first run mints no write scope.
+        writes = copy.package.write_scopes if self.version is not None else ()
         stop = asyncio.Event()
         report = sandbox_held.WatchReport()
         watcher: asyncio.Task[Any] | None = None
@@ -1516,6 +1594,8 @@ class ToolBuild:
                     counts = await sandbox_capabilities.door_counts(self.org, self.run_token)
                 except Exception as exc:
                     _log.warning("user_tool_build.counts_failed", error=type(exc).__name__)
+                # SBX-5c2a: a batch of a run with no write scope is dry.
+                dry = await _read_dry(self.org, self.run_token)
         except TimeoutError:
             return _as_run(RoundResult(False, "timeout", SMOKE_TIMEOUT,
                                        getattr(ran, "exit_code", None)))
@@ -1531,7 +1611,7 @@ class ToolBuild:
             # Task 5354: the run capability may still live (run_revoke_failed).
             return _as_run(RoundResult(False, "failed", REVOKE_FAILED,
                                        getattr(ran, "exit_code", None)))
-        return _as_run(await self._judge(copy.package, ran, counts))
+        return _as_run(await self._judge(copy.package, ran, counts, dry=dry))
 
     async def _watch(self, stop: asyncio.Event, report: Any) -> Any:
         """The held-card watcher of this run (SBX-3b). The run id and the
@@ -1621,7 +1701,12 @@ class ToolBuild:
         the sandbox meter billed (SBX-7b), or None.
 
         With :attr:`hold_rows` set, a ``run`` row waits for the credits of
-        the step, and :meth:`flush_rows` writes it after the record."""
+        the step, and :meth:`flush_rows` writes it after the record.
+
+        SBX-12a: a repair build whose claim got no row (:attr:`unclaimed`)
+        writes no row."""
+        if self.unclaimed:
+            return
         wall_ms = int((time.monotonic() - started) * 1000)
         row = {"phase": phase, "outcome": outcome, "error_class": error_class,
                "exit_code": exit_code, "api_reads": api_reads, "wall_ms": wall_ms,
@@ -1646,9 +1731,12 @@ class ToolBuild:
 
         # The meter off bills nothing, and the call stays as before.
         extra: dict[str, Any] = {} if credits is None else {"credits": credits}
+        if self.repair_of is not None:
+            # SBX-12a: each row of a repair build names the failed run.
+            extra["repair_of"] = self.repair_of
         try:
             async with tenant_session(self.org) as db:
-                await user_tool_runs.record_run(
+                row_id = await user_tool_runs.record_run(
                     db, member=self.member, run_id=self.run_id, thread_id=self.thread,
                     phase=row["phase"], backend=self.backend, outcome=row["outcome"],
                     exit_code=row["exit_code"], wall_ms=row["wall_ms"],
@@ -1656,6 +1744,9 @@ class ToolBuild:
                     gap_id=self.gap_id, app_id=self.app_id, version=self.version,
                     started_at=row["started_at"], **extra,
                 )
+            if row["phase"] == "run":
+                # SBX-12a: the id of the run row, for the claim of a repair.
+                self.row_id = None if row_id is None else str(row_id)
         except Exception as exc:
             _log.warning("user_tool_build.row_failed", phase=row["phase"],
                          error=type(exc).__name__)
@@ -1676,10 +1767,25 @@ async def _reset_package(build: ToolBuild) -> None:
         await asyncio.to_thread(reset)
 
 
+def _door_scopes(reads: Iterable[str],
+                 writes: Iterable[str]) -> tuple[frozenset[str], frozenset[str]]:
+    """The approved read scopes and the approved write scopes of a build, or
+    ``ValueError`` for a scope outside the door lists, or a bare string."""
+    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES, SANDBOX_WRITE_SCOPES
+
+    approved, written = frozenset(reads), frozenset(writes)
+    if isinstance(reads, str) or any(s not in SANDBOX_READ_SCOPES for s in approved):
+        raise ValueError("an approved scope is not a read scope of the sandbox door")
+    if isinstance(writes, str) or any(s not in SANDBOX_WRITE_SCOPES for s in written):
+        raise ValueError("an approved write scope is not a write scope of the sandbox door")
+    return approved, written
+
+
 @contextlib.asynccontextmanager
 async def start_build(
     approved_scopes: Iterable[str], *, gap_id: str | None = None, image_only: bool = False,
-    app_id: str | None = None,
+    app_id: str | None = None, repair_of: str | None = None,
+    approved_writes: Iterable[str] = (),
 ) -> AsyncIterator[ToolBuild]:
     """Start one build of a user tool in the bound run (decisions 1 to 8).
 
@@ -1702,13 +1808,19 @@ async def start_build(
     *app_id* is the Studio package of a module build (CE-3b-1). It goes into
     each ``user_tool_runs`` row of the build, and nothing else reads it. The
     caller takes it from the store read of the member's own package (R5).
+
+    *repair_of* is the id of the failed run of a repair build (SBX-12a,
+    §12.12 decision 6). Each row of the build names it. Only :func:`_repair`
+    passes it, from the row that the failed run wrote.
+
+    *approved_writes* are the write scopes that the build card showed
+    (SBX-5c2b, §12.6 decision 9). The package check takes a write scope of
+    ``tool.json`` only from this set. Only :func:`build_tool` passes it,
+    after the card, from the cleaned scopes of its call.
     """
-    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
     from orchestrator import sandbox_broker as sb
 
-    approved = frozenset(approved_scopes)
-    if isinstance(approved_scopes, str) or any(s not in SANDBOX_READ_SCOPES for s in approved):
-        raise ValueError("an approved scope is not a read scope of the sandbox door")
+    approved, writes = _door_scopes(approved_scopes, approved_writes)
     binding = sb.read_tool_binding()
     member = (binding.member or "").strip().lower()
     if not member:
@@ -1738,7 +1850,8 @@ async def start_build(
                 handle=handle, org=binding.org, member=member, thread=binding.thread,
                 run_id=_run_id(binding.thread), approved=approved,
                 deadline=started + max(budget, 0), gap_id=gap_id, backend=_backend_name(),
-                image_only=bool(image_only), app_id=app_id,
+                image_only=bool(image_only), app_id=app_id, repair_of=repair_of,
+                approved_writes=writes,
             )
             try:
                 try:
@@ -1901,6 +2014,16 @@ CARD_MARKED = "This request came after content from outside your organization."
 CARD_SANDBOX = (branded("Metorite builds and tests the tool in a sandbox, then runs it once for this "
                 "request. The test and the run can only read with the scopes above. A tool "
                 "that works is saved as your private tool."))
+#: SBX-5c2b: the sandbox line of a card that shows write scopes. The test and
+#: the first run are dry, so the line says that they make no write, and that
+#: each write of the saved tool asks on a card (§12.6 decision 9). The gateway
+#: puts the class B rows of one batch on one shared card, so the line says "a
+#: card" and not "its own card".
+CARD_SANDBOX_WRITES = (branded(
+    "Metorite builds and tests the tool in a sandbox, then runs it once for this request. "
+    "The test and the run read with the read scopes above. They make no write: they only "
+    "count each write that the tool tries. A tool that works is saved as your private tool. "
+    "Each write of the saved tool asks you on a card first."))
 #: The gaps with a build_tool call in work, by (org, gap id). One call for
 #: each gap at a time, in this process (fix round P3-2, P3-3).
 _OPEN_GAPS: set[tuple[str, str]] = set()
@@ -1936,6 +2059,17 @@ FAILED = ("The build of the gap {gap} failed after {rounds} smoke round(s) ({why
 SAVED = ("The tool of the gap {gap} passed its smoke test in round {rounds} and its first "
          "run. It is saved as version {version} of the package {package}. The result of "
          "the first run follows as data: {result}")
+#: SBX-5c2b (§12.6 decision 9, option b1): the answer for a tool that writes.
+#: The test and the first run were dry, so no write was made. The model calls
+#: ``run_tool`` for the writes, and each write asks on a card. The id is the
+#: ``pkg:`` form, as the description of ``run_tool`` says.
+SAVED_WRITES = ("The tool of the gap {gap} passed its smoke test in round {rounds} and its "
+                "first run. It is saved as version {version} of the package {package}. It "
+                "writes data, and no write was made yet: the test and the first run only "
+                "counted {writes} write(s) that the tool tried. To make the writes, call "
+                "run_tool with the package id pkg:{package} and the inputs of this request. "
+                "The member then answers a card for the writes, and no write happens before "
+                "its card. The result of the first run follows as data: {result}")
 
 #: The longest plain reason of a failed build.
 REASON_MAX = 200
@@ -2284,22 +2418,35 @@ async def _set_outcome(org: str, gap_id: str, outcome: str) -> bool:
         return False
 
 
-def _card(need: str, scopes: tuple[str, ...], marked: bool) -> tuple[str, str, str]:
+def _card(need: str, scopes: tuple[str, ...], marked: bool,
+          writes: tuple[str, ...] = ()) -> tuple[str, str, str]:
     """The title, the detail and the context of the build card (decision
     12). The need of the gap row and the scopes are fenced. The brief of the
-    model is never here."""
+    model is never here.
+
+    SBX-5c2b (decision 9): *writes* are the write scopes of the call. The
+    card shows them beside the read scopes, fenced, and its sandbox line
+    says that the test and the run make no write. A card with no write scope
+    is the card of SBX-4b2."""
     from acb_common.tool_refusals import data
 
     detail = f"Read scopes: {', '.join(data(s) for s in scopes)}."
-    lines = [f"The need: {data(need)}", "Read scopes:",
-             *(f"- {data(s)}" for s in scopes), CARD_PYPI, CARD_SANDBOX]
+    lines = [f"The need: {data(need)}", "Read scopes:", *(f"- {data(s)}" for s in scopes)]
+    if writes:
+        detail += f" Write scopes: {', '.join(data(s) for s in writes)}."
+        lines += ["Write scopes:", *(f"- {data(s)}" for s in writes)]
+    lines += [CARD_PYPI, CARD_SANDBOX_WRITES if writes else CARD_SANDBOX]
     if marked:
         lines.append(CARD_MARKED)
     return CARD_TITLE, detail, "\n".join(lines)
 
 
 def _clean_scopes(read_scopes: Any) -> tuple[str, ...] | None:
-    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
+    # SBX-2d: the build offers only SANDBOX_BUILD_READ_SCOPES, so no tool asks
+    # for `connections:read` while the box client sends GET only (decision 6).
+    # The client slice removes this filter. Fence: test_user_tool_build.py
+    # (test_sbx2d_clean_scopes_refuses_the_post_read_scope).
+    from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES as SANDBOX_READ_SCOPES
 
     if not isinstance(read_scopes, list | tuple) or not read_scopes:
         return None
@@ -2310,11 +2457,44 @@ def _clean_scopes(read_scopes: Any) -> tuple[str, ...] | None:
     return tuple(sorted(set(read_scopes)))
 
 
+def _clean_write_scopes(write_scopes: Any) -> tuple[str, ...] | None:
+    """The write scopes of a call, sorted, with no repeat (SBX-5c2b, §12.6
+    decision 9). No value and an empty list give ``()``, a tool with no
+    write. A value that is not a list of door write scopes, or a list over
+    :data:`SCOPES_MAX`, gives None, and the call refuses."""
+    from acb_auth.sandbox_capabilities import SANDBOX_WRITE_SCOPES
+
+    if write_scopes is None or write_scopes == []:
+        return ()
+    if not isinstance(write_scopes, list | tuple) or len(write_scopes) > SCOPES_MAX:
+        return None
+    if any(not isinstance(s, str) or s not in SANDBOX_WRITE_SCOPES for s in write_scopes):
+        return None
+    return tuple(sorted(set(write_scopes)))
+
+
+def _call_writes(write_scopes: Any, *, studio: bool) -> tuple[tuple[str, ...], str | None]:
+    """The cleaned write scopes of a call, and the fixed reason to refuse
+    it, or None (SBX-5c2b). A Studio build takes no write scope. The reason
+    names the scopes of the door and never echoes a value of the call."""
+    from acb_auth.sandbox_capabilities import SANDBOX_WRITE_SCOPES
+
+    writes = _clean_write_scopes(write_scopes)
+    if writes is not None and not (studio and writes):
+        return writes, None
+    if studio and writes:
+        return (), "write_scopes is for a tool build only"
+    known = ", ".join(sorted(SANDBOX_WRITE_SCOPES))
+    return (), (f"write_scopes must be a list of at most {SCOPES_MAX} scopes from this list: "
+                f"{known}. Send no write_scopes for a tool that only reads")
+
+
 def _scopes_why(read_scopes: Any) -> str:
     """Why :func:`_clean_scopes` refused *read_scopes*, and what to send
     (task 5539). It names the fault and the scopes of the door, and never
     echoes a value of the call."""
-    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
+    # SBX-2d: the same build set as `_clean_scopes`, until the client slice.
+    from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES as SANDBOX_READ_SCOPES
 
     if not isinstance(read_scopes, list | tuple) or not read_scopes:
         fault = "read_scopes is missing or empty"
@@ -2491,7 +2671,8 @@ async def _persist_or_close(build: ToolBuild, *, org: str, member: str, gap: str
 async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = None,
                      brief: str = "", inputs: dict[str, Any] | None = None, *,
                      package_id: str | None = None, based_on: str | None = None,
-                     module: str | None = None, pypi: bool = False) -> str:
+                     module: str | None = None, pypi: bool = False,
+                     write_scopes: list[str] | None = None) -> str:
     """Build a new tool for a need that no tool covers, run it once for this
     request, and save it when it works. Or build a module into the draft of
     your own AI Studio app. The member approves each build on a card first.
@@ -2524,6 +2705,11 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
             first, at most 40 characters. A Studio build only.
         pypi: True when the tool needs a Python package from PyPI. A tool
             build only.
+        write_scopes: The write scopes the tool needs, for example
+            ["crm:write"]. Leave it out for a tool that only reads. The card
+            shows them to the member. The test and the first run make no
+            write. When the tool is saved, run_tool makes each write, and
+            the member answers a card for each one. A tool build only.
 
     Returns:
         Whether the tool passed, ran and was saved, and the result of its
@@ -2540,6 +2726,13 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
     if turn is None or not build_tool_open(turn[0]):
         return REFUSED_OFF
     org, member, thread, run = turn
+    # SBX-5c2b (§12.6 decision 9): the write scopes of the call are the
+    # approved write scopes after the card, which shows them. A Studio build
+    # runs nothing, so it takes none.
+    writes, why_writes = _call_writes(
+        write_scopes, studio=_studio_form(gap_id, package_id, based_on, module))
+    if why_writes is not None:
+        return REFUSED_INPUT.format(why=why_writes)
     if _studio_form(gap_id, package_id, based_on, module):
         # CE-3b-1: the Studio form. The checks before the card read the
         # store (R5). The card always shows, and the build never runs inline.
@@ -2591,7 +2784,9 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         # Task 5530 (§12.4 decision 12): an inline build uses the packages of
         # the image only, so a need of a PyPI package always shows the card.
         # A gap that a member's build ask made always shows the card too.
-        inline = (inline_on(org) and not marked and not pypi
+        # SBX-5c2b: a tool that writes always shows the card, because the
+        # card is where the member approves its write scopes.
+        inline = (inline_on(org) and not marked and not pypi and not writes
                   and not asked_gap(org, run, gap))
         if inline:
             if not _claim_inline_run(org, run):
@@ -2605,7 +2800,7 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
             # (done-when 6), and a read of the organization's own records is
             # not "from outside".
             title, detail, context = _card(
-                row.need, scopes, marked and await egress.session_is_marked())
+                row.need, scopes, marked and await egress.session_is_marked(), writes)
             approved = await request_confirmation(
                 title, detail, context,
                 non_interactive_default="deny",
@@ -2638,8 +2833,9 @@ async def build_tool(gap_id: str | None = None, read_scopes: list[str] | None = 
         async with quiet, progress_notice.hold_alive(_beat_ceiling(build=True)):
             stack = contextlib.AsyncExitStack()
             build = await _enter_chat_build(
-                stack, lambda: start_build(scopes, gap_id=gap, image_only=inline), turn,
-                gap=gap, inline=inline, started=started)
+                stack, lambda: start_build(scopes, gap_id=gap, image_only=inline,
+                                           approved_writes=writes),
+                turn, gap=gap, inline=inline, started=started)
             if isinstance(build, str):
                 return build
             return await _build_run_persist(
@@ -2721,6 +2917,12 @@ async def _build_run_persist(stack: contextlib.AsyncExitStack, build: ToolBuild,
             result = _result_text(build.run_result.value)
             if inline:
                 return SAVED_INLINE.format(result=result)
+            if build.checked is not None and build.checked.package.write_scopes:
+                # SBX-5c2b (decision 9, option b1): the first run was dry.
+                return SAVED_WRITES.format(
+                    gap=gap, rounds=rounds, version=version.version,
+                    package=version.package_id, writes=build.run_result.dry_writes,
+                    result=result)
             return SAVED.format(gap=gap, rounds=rounds, version=version.version,
                                 package=version.package_id, result=result)
     wall_ms = int((time.monotonic() - started) * 1000)
@@ -3098,8 +3300,10 @@ def _call_refusal(gap_id: Any, read_scopes: Any, brief: Any, inputs: Any,
                   ) -> tuple[tuple[str, ...] | None, str | None, str | None]:
     """The cleaned scopes and the gap id of a call, or the fixed refusal of
     a bad argument, before the card and the acquire. A write scope is not a
-    read scope of the door, so it refuses here, on each path (SBX-20b,
-    decision 12, until SBX-5c2)."""
+    read scope of the door, so it refuses here as a read scope, on each path
+    (SBX-20b, decision 12). The write scopes of a call have their own
+    argument (:func:`_clean_write_scopes`, SBX-5c2b). A tool that only
+    writes still sends one read scope."""
     scopes = _clean_scopes(read_scopes)
     if scopes is None:
         return None, None, REFUSED_INPUT.format(why=_scopes_why(read_scopes))
@@ -3266,12 +3470,13 @@ def _log_run(org: str, run: str, package: str, version: int | None, backend: str
 
 async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     """Run a saved tool of the member again, with no build. Call it only
-    when find_tools names a pkg: id and tells you to call run_tool. The run
-    happens in a sandbox.
+    when find_tools names a pkg: id and tells you to call run_tool, or when
+    the saved answer of build_tool names a pkg: id and tells you to call
+    run_tool. The run happens in a sandbox.
 
     Args:
-        package_id: The pkg: id from the answer of find_tools, for example
-            "pkg:<id>".
+        package_id: The pkg: id from the answer of find_tools or of
+            build_tool, for example "pkg:<id>".
         inputs: The input of this request, a JSON object of at most 16384
             bytes. It must match the input_schema of the tool.
 
@@ -3357,10 +3562,33 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
             told = RAN.format(version=version, package=pid, result=_result_text(result.value))
     else:
         _log_run(org, run, pid, version, backend, result.outcome, wall_ms)
-        told = RUN_FAILED_INLINE if inline else RUN_FAILED.format(
-            version=version, package=pid, why=result.error_class or RUN_FAULT,
-            reason=plain_reason(result.error_class or RUN_FAULT, run=True))
+        # SBX-12a (§12.12 decisions 1 to 6): one repair of a failed run of a
+        # read-only tool of the owner, after the card of the member. It runs
+        # after the block of the run, so the run row and its id exist.
+        told = await _failed_answer(turn, pid, int(version or 0), copy, inputs, tool_run,
+                                    result, inline=inline)
     return told + _cards_stopped_line(report)
+
+
+async def _failed_answer(turn: tuple[str, str, str, str], pid: str, version: int,
+                         copy: CheckedCopy, inputs: Any, failed: ToolBuild,
+                         result: RoundResult, *, inline: bool) -> str:
+    """The answer of :func:`run_tool` after a failed run: the failed answer
+    of version N, or the result of version N+1 after one repair
+    (:func:`_repair`). When the sandbox is busy, an inline answer is
+    :data:`NOT_STARTED_INLINE`, which names no sandbox and no version
+    (§12.11 decision 5). Any other answer adds :data:`REPAIR_BUSY`."""
+    told = RUN_FAILED_INLINE if inline else RUN_FAILED.format(
+        version=version, package=pid, why=result.error_class or RUN_FAULT,
+        reason=plain_reason(result.error_class or RUN_FAULT, run=True))
+    repaired = await _repair(turn, pid, version, copy, inputs, failed, result)
+    if repaired.result is not None:
+        value = _result_text(repaired.result.value)
+        return (RAN_INLINE.format(result=value) if inline
+                else RAN.format(version=repaired.version, package=pid, result=value))
+    if repaired.busy:
+        return NOT_STARTED_INLINE if inline else f"{told} {REPAIR_BUSY.format(version=version)}"
+    return told
 
 
 def _cards_stopped_line(report: Any) -> str:
@@ -3397,6 +3625,433 @@ async def _run_tool_reach(call_kwargs: dict[str, Any]) -> str | None:
 
 
 run_tool.__egress_reach__ = _run_tool_reach  # type: ignore[attr-defined]
+
+
+# ── The repair of a failed run (SBX-12a, §12.12) ────────────────────────────
+#
+# Level (a) of §6.7 for a read-only tool of the owner. ``run_tool`` calls
+# :func:`_repair` after the block of a failed run. It reads the signal
+# (decision 3), checks the gates, asks the member with the build card
+# (decision 1, option ii), checks the gates again, starts one build with the
+# read scopes of version N, claims the repair on the row of the failed run
+# (decision 2), runs the build session on the five files of version N, runs
+# the input of the failed run, and stores version N+1 only when that run
+# passes and the contract of version N holds (decisions 5 and 7). The org,
+# the member, the thread and the run come from the run binding only (R5).
+
+#: The error class of a run step that exits with a code that is not 0, and
+#: of a run whose output fails the output schema (:func:`_as_run`).
+RUN_EXIT_CODE = "run_" + EXIT_CODE[len("smoke_"):]
+RUN_OUTPUT_SCHEMA = "run_" + OUTPUT_SCHEMA[len("smoke_"):]
+#: The signal of each error class that can start a repair (decision 3). A
+#: door 5xx turns either one into :data:`REPAIR_DOOR_5XX`. Each other class
+#: starts no repair.
+_REPAIR_CLASSES: dict[str, str] = {RUN_EXIT_CODE: "exit_code", RUN_OUTPUT_SCHEMA: "schema"}
+REPAIR_DOOR_5XX = "door_5xx"
+#: The line of a repair (decision 10): ids, a signal, an outcome and the time.
+REPAIR_EVENT = "user_tool.repair"
+#: The most bytes of the output of the failed run in the session text
+#: (decision 4), after the scrub.
+REPAIR_OUTPUT_MAX = 4096
+#: The frame label of that output. It must be in ``untrusted.FRAME_LABELS``,
+#: or the frame takes the generic label (task 3849).
+REPAIR_OUTPUT_LABEL = "SANDBOX OUTPUT"
+#: The fixed line after the failed answer when the sandbox is busy (decision 6).
+REPAIR_BUSY = "The sandbox is busy, so no repair started. Version {version} stays live."
+#: The error class of a repair that changed a file of the contract (decision 5).
+CONTRACT_CHANGED = "repair_contract_changed"
+#: The error class of a gate that closed during the repair build (decision 6).
+REPAIR_GATES_CLOSED = "repair_gates_closed"
+#: The files that a repair keeps byte for byte (decision 5).
+REPAIR_KEPT_FILES: tuple[str, ...] = ("tool.json", "smoke.json", "requirements.lock")
+#: The card of a repair (decision 1). Only fixed text, the fenced name of
+#: the tool, the version, the error class and the read scopes fill it.
+REPAIR_CARD_TITLE = "Repair this tool?"
+REPAIR_CARD_SANDBOX = branded(
+    "Metorite makes a new version of the tool in a sandbox, and runs it on the input of the "
+    "run that failed. Metorite keeps the new version only when that run passes. The input, "
+    "the result and the read scopes of the tool do not change.")
+_SKILL_NAME = re.compile(r"^name:[ \t]*(\S[^\r\n]{0,79})$", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class _Repaired:
+    """What :func:`_repair` gives :func:`run_tool`: the result of version
+    N+1 and its number when it ran and persisted, or *busy* when the sandbox
+    was busy at the start of the build."""
+
+    result: RoundResult | None = None
+    version: int | None = None
+    busy: bool = False
+
+
+def _repairs_per_run() -> int:
+    """The setting ``user_tool_repairs_per_run`` (decision 2): 0 or 1. A
+    value above 1 reads as 1, because D187.3 caps a failed run at one
+    repair. A negative value, a value that is not a number, and a fault read
+    as 0. It reads the settings on each call."""
+    try:
+        raw = getattr(get_settings(), "user_tool_repairs_per_run", 0)
+        if isinstance(raw, bool):
+            return 0
+        count = int(raw)
+    except Exception:  # fail closed: no repair
+        return 0
+    return 1 if count >= 1 else 0
+
+
+def _repairs_on() -> bool:
+    """True when :func:`_repairs_per_run` allows one repair."""
+    return _repairs_per_run() > 0
+
+
+def _log_repair(org: str, run: str, package: str, version: int, signal: str | None,
+                outcome: str, started: float) -> None:
+    """The one line of a repair (decision 10): ids, the signal, the outcome
+    and the time. No output, no input and no token."""
+    _log.info(REPAIR_EVENT, org=org, run=run, tool=package, version=version, signal=signal,
+              outcome=outcome, wall_ms=int((time.monotonic() - started) * 1000))
+
+
+async def _repair_signal(failed: ToolBuild, result: RoundResult) -> str | None:
+    """The signal of the failed run *result* of *failed* (decision 3), or
+    None.
+
+    Only ``run_exit_code`` and ``run_output_schema`` can give a signal. Then
+    the counts of the run token must be readable, and each of these must be
+    0: the refusals, the answers (403, 404 and 429), the dry writes and the
+    dry refusals of SBX-5c2a. The run must hold no mark of a lost count. A
+    5xx count above 0 gives ``door_5xx``. ``_run_step`` and ``_judge`` keep
+    their verdict, so this function reads the counts again."""
+    from acb_auth import sandbox_capabilities, sandbox_door_faults
+
+    signal = _REPAIR_CLASSES.get(str(result.error_class or ""))
+    token = failed.run_token
+    if result.passed or signal is None or not token:
+        return None
+    try:
+        counts = await sandbox_capabilities.door_counts(failed.org, token)
+        answers = await sandbox_door_faults.door_answers(failed.org, token)
+        marked = await sandbox_capabilities.refusal_marked(failed.org, failed.run_id)
+    except Exception as exc:
+        _log.warning("user_tool_build.repair_counts_unreadable", error=type(exc).__name__)
+        return None
+    faults = await _read_faults(failed.org, token)
+    dry = await _read_dry(failed.org, token)
+    if counts is None or answers is None or faults is None or dry is None:
+        return None
+    if int(counts.refusals) or int(answers) or bool(marked) or int(dry.total):
+        return None
+    return REPAIR_DOOR_5XX if faults > 0 else signal
+
+
+async def _repair_gates(org: str, member: str, package_id: str, version: int,
+                        base_sha256: str, *, run_id: str | None = None) -> str | None:
+    """The gates of a repair (decision 6, steps 2, 3 and 9), or None when
+    each one is open. A code names the first gate that refuses.
+
+    The switches: ``user_tool_repairs_per_run``, ``inline_on(org)`` and
+    ``build_tool_open(org)``. The session and the run hold no mark of
+    outside content (§5.7, SBX-20c). Then ONE ``tenant_session(org)`` reads
+    the package again with ``packages_store.runnable_tool_files``: the
+    member must be the owner, and the package must not be paused or
+    archived. Its live version must still be *version*, with the files hash
+    *base_sha256*. Each fault refuses.
+
+    With *run_id* (before the claim only), the same session also reads
+    ``user_tool_runs.repair_claimed``. A tool whose repair in this agent run
+    is claimed already gets no second card and no build (``claimed``). The
+    claim UPDATE stays the cap. After the claim, the caller passes no
+    *run_id*, because the claim of this repair is in the table then."""
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store, user_tool_runs
+
+    from acb_skills import egress
+
+    if not _repairs_on():
+        return "repairs_off"
+    if not inline_on(org):
+        return "inline_off"
+    if not build_tool_open(org):
+        return "tools_off"
+    try:
+        if egress.run_read_outside_text() or await egress.session_is_marked():
+            return "marked"
+    except Exception:  # fail closed
+        return "marked"
+    claimed = False
+    try:
+        async with tenant_session(org) as db:
+            live = await packages_store.runnable_tool_files(db, member, package_id)
+            if run_id is not None:
+                claimed = await user_tool_runs.repair_claimed(db, run_id=run_id,
+                                                              app_id=package_id)
+    except Exception as exc:
+        _log.warning("user_tool_build.repair_store_unreadable", error=type(exc).__name__)
+        return PKG_UNREADABLE
+    if claimed:
+        return "claimed"
+    if live is None:
+        return PKG_NOT_FOUND
+    if live.via != packages_store.VIA_OWNER or live.refusal is not None:
+        return "not_owner"
+    if live.status == "archived":
+        return PKG_ARCHIVED
+    if live.paused:
+        return PKG_PAUSED
+    if live.version != version:
+        return "version_moved"
+    if live.files_sha256 is None or str(live.files_sha256) != base_sha256:
+        return PKG_FILES_HASH
+    return None
+
+
+def _tool_label(copy: CheckedCopy, package_id: str) -> str:
+    """The name of the tool for the card: the ``name`` of the front matter
+    of ``SKILL.md``, or the package id."""
+    found = _FRONT_MATTER.match(copy.files.get("SKILL.md", ""))
+    named = _SKILL_NAME.search(found.group(1)) if found else None
+    return named.group(1).strip() if named else package_id
+
+
+def _repair_card(copy: CheckedCopy, package_id: str, version: int,
+                 error_class: str) -> tuple[str, str, str]:
+    """The title, the detail and the context of the repair card (decision
+    1): the tool, version N, the error class and the read scopes of version
+    N. The name and the scopes are fenced. No output of the run is here."""
+    from acb_common.tool_refusals import data
+
+    scopes = copy.package.read_scopes
+    detail = (f"Version {version} failed ({error_class}). Read scopes: "
+              f"{', '.join(data(s) for s in scopes)}.")
+    lines = [f"The tool: {data(_tool_label(copy, package_id))}",
+             f"The version that failed: {version}", f"The error: {error_class}",
+             "Read scopes:", *(f"- {data(s)}" for s in scopes)]
+    if copy.package.lock_lines:
+        lines.append(CARD_PYPI)
+    lines.append(REPAIR_CARD_SANDBOX)
+    return REPAIR_CARD_TITLE, detail, "\n".join(lines)
+
+
+def _output_tail(output: str) -> str:
+    """The output of the failed run after :func:`scrub_for_model`, cut to
+    its last :data:`REPAIR_OUTPUT_MAX` bytes (decision 4). The scrub reads
+    the whole output first, so a cut never splits a secret out of its
+    shape."""
+    from orchestrator import sandbox_broker as sb
+
+    scrubbed: str = sb.scrub_for_model(str(output or ""))
+    return scrubbed.encode("utf-8")[-REPAIR_OUTPUT_MAX:].decode("utf-8", errors="ignore")
+
+
+def _repair_task(copy: CheckedCopy, version: int, result: RoundResult) -> str:
+    """The first message of the repair session (decision 4): the five files
+    of version N, the error class, the exit code, and the tail of the output
+    of the failed run inside the untrusted frame. It holds no value of the
+    input of the run."""
+    from acb_common.tool_refusals import data
+
+    from acb_skills import untrusted
+
+    framed, note = untrusted.frame_untrusted(
+        REPAIR_OUTPUT_LABEL, _output_tail(result.output),
+        what="The last part of the output of the failed run follows.")
+    lines = [
+        f"Repair version {version} of this tool. Its run failed with the error class "
+        f"{result.error_class} and the exit code {result.exit_code}.",
+        "The five files of that version are in pkg/ now. They follow as data.",
+        "Change only main.py and SKILL.md. Keep tool.json, smoke.json and requirements.lock "
+        "as they are, byte for byte. A change to one of them refuses the new version.",
+        "Then call smoke_test. After a pass, the new version runs on the input of the failed "
+        "run.",
+    ]
+    for name in PACKAGE_FILES:
+        lines.append(f"The file {name}: {data(copy.files.get(name, ''))}")
+    return "\n".join([*lines, note, framed])
+
+
+def _same_contract(base: dict[str, str], new: dict[str, str]) -> bool:
+    """True when ``tool.json``, ``smoke.json`` and ``requirements.lock`` of
+    *new* are those of *base*, byte for byte (decision 5)."""
+    return all(name in base and name in new and base[name] == new[name]
+               for name in REPAIR_KEPT_FILES)
+
+
+async def _seed_package(build: ToolBuild, files: dict[str, str]) -> None:
+    """Write the five files of version N into ``pkg/`` (decision 6 step 7),
+    through the safe opener."""
+    await build._write_files(files)
+
+
+async def _repair_build(build: ToolBuild, *, org: str, member: str, package_id: str,
+                        version: int, copy: CheckedCopy, inputs: Any, failed: ToolBuild,
+                        result: RoundResult, signal: str) -> str | None:
+    """Steps 5 to 10 of decision 6, inside the build block. None when the
+    first run of version N+1 passed, ``pkg/`` still holds its checked copy,
+    and the contract of version N holds. Else the error class. A claim that
+    got no row sets :attr:`ToolBuild.unclaimed`, and nothing more runs."""
+    from acb_common.db import tenant_session
+    from gateway.studio import user_tool_runs
+
+    try:
+        async with tenant_session(org) as db:
+            claimed = await user_tool_runs.claim_repair(
+                db, member=member, run_id=failed.run_id, failed_id=str(failed.row_id),
+                app_id=package_id, version=version, signal=signal)
+    except Exception as exc:
+        _log.warning("user_tool_build.repair_claim_failed", error=type(exc).__name__)
+        claimed = False
+    if not claimed:
+        build.unclaimed = True
+        return "repair_unclaimed"
+    # Decision 4: no file of the failed run is left when the session starts.
+    await build._clean_round()
+    await _seed_package(build, copy.files)
+    await _build_session(build, need="", brief="", scopes=copy.package.read_scopes,
+                         task=_repair_task(copy, version, result))
+    if not build.passed:
+        return next((r.error_class for r in reversed(build.results) if r.error_class),
+                    NO_PASS)
+    # Step 9: the session can last 600 s, so each gate is read again.
+    if await _repair_gates(org, member, package_id, version, copy.sha256) is not None:
+        return REPAIR_GATES_CLOSED
+    first = await build.first_run(inputs)
+    if not first.passed:
+        return first.error_class or RUN_FAULT
+    if not await build.package_unchanged():
+        return PACKAGE_CHANGED
+    new = build.checked
+    if new is None or not (_same_contract(copy.files, new.files)
+                           and _same_contract(copy.files, new.files_to_keep())):
+        return CONTRACT_CHANGED
+    return None
+
+
+async def _repair_persist(build: ToolBuild, *, org: str, member: str, package_id: str,
+                          version: int, copy: CheckedCopy, failed: ToolBuild) -> tuple[Any, str]:
+    """Steps 10 and 11 of decision 6, after the build block ended, so each
+    capability is revoked. ``(version N+1, "repaired")``, or ``(None,
+    code)``."""
+    from acb_common.db import tenant_session
+    from gateway.studio import catalog as studio_catalog
+    from gateway.studio import packages_store
+
+    new = build.checked
+    if new is None:
+        return None, NO_PASS
+    refused = await _persist_refusal(build, member)
+    if refused is not None:
+        return None, refused
+    _pins, refused = await _package_refusal(new)
+    if refused is not None:
+        return None, refused
+    try:
+        known = await studio_catalog.load_catalog(may_use=None)
+    except studio_catalog.CatalogUnavailable:
+        return None, CATALOG_UNAVAILABLE
+
+    def gates() -> bool:
+        return bool(build_tool_open(org) and inline_on(org) and _repairs_on())
+
+    try:
+        async with tenant_session(org) as db:
+            stored = await packages_store.persist_repair(
+                db, member, package_id, base_version=version, base_sha256=copy.sha256,
+                files=new.files_to_keep(), catalog=known, gates=gates,
+                repair_of=str(failed.row_id))
+    except packages_store.ToolPersistRefused:
+        return None, "repair_persist_refused"
+    except Exception as exc:
+        _log.warning("user_tool_build.repair_persist_failed", error=type(exc).__name__)
+        return None, PERSIST_FAILED
+    return stored, "repaired"
+
+
+async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int,
+                  copy: CheckedCopy, inputs: Any, failed: ToolBuild,
+                  result: RoundResult) -> _Repaired:
+    """The one repair of a failed run of :func:`run_tool` (§12.12 decisions
+    1 to 7). *failed* is the run that ended, and *result* its result.
+
+    It starts nothing for a run that passed, for an error class that gives no
+    signal, for a version with a write scope (SBX-12b), with repairs off or
+    inline off, and for a run with no row id. Then the signal (decision 3),
+    the gates, the card (option ii: ``responder`` is the member, and a
+    decline or a timeout starts nothing), the gates again, and one build.
+    A busy sandbox gives :attr:`_Repaired.busy`. Each other failure keeps
+    version N, and nothing persists."""
+    import uuid as _uuid
+
+    from orchestrator import sandbox_broker as sb
+
+    from acb_skills import progress_notice
+    from acb_skills.ask_tools import request_confirmation
+
+    org, member, _thread, run = turn
+    started = time.monotonic()
+    if (result.passed or str(result.error_class or "") not in _REPAIR_CLASSES
+            or copy.package.write_scopes or failed.row_id is None
+            or not _repairs_on() or not inline_on(org)):
+        return _Repaired()
+    signal = await _repair_signal(failed, result)
+    if signal is None:
+        _log_repair(org, run, package_id, version, None, "no_signal", started)
+        return _Repaired()
+    why = await _repair_gates(org, member, package_id, version, copy.sha256,
+                              run_id=failed.run_id)
+    if why is not None:
+        _log_repair(org, run, package_id, version, signal, f"refused_{why}", started)
+        return _Repaired()
+    answer = await request_confirmation(
+        *_repair_card(copy, package_id, version, str(result.error_class)),
+        non_interactive_default="deny", fenced=True, request_id=_uuid.uuid4().hex,
+        responder=member, timeout_s=get_settings().sandbox_approval_timeout_seconds)
+    if answer is not True:
+        _log_repair(org, run, package_id, version, signal, "declined", started)
+        return _Repaired()
+    # Step 3: a gate can change while the card waits.
+    why = await _repair_gates(org, member, package_id, version, copy.sha256,
+                              run_id=failed.run_id)
+    if why is not None:
+        _log_repair(org, run, package_id, version, signal, f"refused_{why}", started)
+        return _Repaired()
+    # SBX-21a (§12.11 decisions 3 and 4): a repair runs only inline, so its
+    # build is one quiet step, as the inline build of build_tool is.
+    async with progress_notice.quiet_step(), \
+            progress_notice.hold_alive(_beat_ceiling(build=True)):
+        try:
+            async with start_build(copy.package.read_scopes,
+                                   repair_of=str(failed.row_id)) as build:
+                code = await _repair_build(
+                    build, org=org, member=member, package_id=package_id, version=version,
+                    copy=copy, inputs=inputs, failed=failed, result=result, signal=signal)
+        except sb.SandboxBusy:
+            _log_repair(org, run, package_id, version, signal, "busy", started)
+            return _Repaired(busy=True)
+        except (sandbox_meter.MeterRefused, sb.SandboxRefused, ValueError, BuildStartFault):
+            _log_repair(org, run, package_id, version, signal, "not_started", started)
+            return _Repaired()
+        except (BuildClosed, SmokeRoundsExhausted, BuildBudgetExceeded):
+            _log_repair(org, run, package_id, version, signal, "failed", started)
+            return _Repaired()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.warning("user_tool_build.repair_fault", error=type(exc).__name__)
+            _log_repair(org, run, package_id, version, signal, "failed", started)
+            return _Repaired()
+        if code is not None:
+            outcome = "unclaimed" if build.unclaimed else f"failed_{code}"[:64]
+            _log_repair(org, run, package_id, version, signal, outcome, started)
+            return _Repaired()
+        stored, outcome = await _repair_persist(
+            build, org=org, member=member, package_id=package_id, version=version,
+            copy=copy, failed=failed)
+    if stored is None or build.run_result is None:
+        _log_repair(org, run, package_id, version, signal, f"failed_{outcome}"[:64], started)
+        return _Repaired()
+    _log_repair(org, run, package_id, version, signal, outcome, started)
+    return _Repaired(result=build.run_result, version=int(stored.version))
 
 
 # ── The run of a module (CE-4c-2, ``ai_studio_rows/CE-4.md``) ───────────────
@@ -3598,7 +4253,7 @@ It is the only step that can read Metorite data. You have at most 3 smoke tests.
 The package holds exactly these five files:
 1. `tool.json`: one JSON object with `input_schema`, `output_schema`, \
 `read_scopes` and `write_scopes`. `read_scopes` holds only scopes of the list \
-below. `write_scopes` is `[]`.
+below. {write_rule}
 2. `main.py`: it reads its input from `/workspace/.run/input.json` and \
 writes one JSON value to `/workspace/outputs/result.json`. It reads Metorite \
 data with `import metorite_door as md` and `md.Door(timeout_s=30).get(path)`.
@@ -3627,33 +4282,67 @@ _LOCK_RULE = ("one line `<name>==<version>` for each package that main.py import
               "Each package must have one of these licences: " + _pc_licences() + ". "
               "Each release must be at least 14 days old. Prefer a pure-Python package "
               "with few dependencies. Leave it empty when the image packages are enough.")
+#: SBX-5c2b (§12.6 decision 9, option b1): the rule of ``write_scopes`` in
+#: the session text. A build with no approved write scope keeps ``[]``. A
+#: build with approved write scopes learns that the test and the first run
+#: are dry, so its ``main.py`` must not stop on the answer of a dry write.
+_WRITE_RULE_NONE = "`write_scopes` is `[]`."
+_WRITE_RULE = ("`write_scopes` holds only the write scopes that the first message lists as "
+               "approved, and no other. A write goes through `md.Door().batch(rows)`: each "
+               "row is `{\"method\", \"path\", \"body\"}` for one route that the first "
+               "message lists. In `smoke_test` and in the first run, no write is made: each "
+               "row comes back with status 403 and the code `sandbox_read_only`, and the host "
+               "counts it. `main.py` must not stop with an error on that answer. It must put "
+               "in its result what it tried to write. Each write of the saved tool later asks "
+               "the member on a card.")
 _LOCK_RULE_IMAGE_ONLY = ("leave it empty. This build may use only the packages that the image "
                          "holds, and the check refuses a lock with a line.")
 
 
-def _session_instructions(*, image_only: bool = False) -> str:
+def _session_instructions(*, image_only: bool = False, writes: bool = False) -> str:
     """The text of the build session. *image_only* (an inline build) puts the
-    rule "leave requirements.lock empty" in place of the lock rule."""
+    rule "leave requirements.lock empty" in place of the lock rule. *writes*
+    (SBX-5c2b) puts the rule of the approved write scopes in place of
+    "`write_scopes` is `[]`"."""
     return _SESSION_INSTRUCTIONS.replace(
-        "{lock_rule}", _LOCK_RULE_IMAGE_ONLY if image_only else _LOCK_RULE)
+        "{lock_rule}", _LOCK_RULE_IMAGE_ONLY if image_only else _LOCK_RULE,
+    ).replace("{write_rule}", _WRITE_RULE if writes else _WRITE_RULE_NONE)
 
 
-def _session_task(need: str, brief: str, scopes: tuple[str, ...]) -> str:
+def _session_task(need: str, brief: str, scopes: tuple[str, ...],
+                  writes: Iterable[str] = ()) -> str:
     """The first message of the session: the need of the gap row, the
-    approved scopes, the routes of the door, and the brief of the model."""
-    from acb_common.app_manifests import SANDBOX_APPS
+    approved scopes, the routes of the door, and the brief of the model.
+    SBX-5c2b: *writes* are the approved write scopes. The message lists them
+    with the routes of a write, so the model knows which write scopes it may
+    put in ``tool.json``. The scopes and the routes are fixed text of the
+    door manifest, never text of the member."""
+    from acb_common.app_manifests import SANDBOX_APPS, SANDBOX_BUILD_READ_SCOPES
     from acb_common.tool_refusals import data
 
+    scopes = tuple(s for s in scopes if s in SANDBOX_BUILD_READ_SCOPES)
+    # SBX-2d: name no build-off scope and skip each POST read, because the box client sends GET only
+    # (decision 6). The client slice removes this filter. Fence:
+    # test_user_tool_build.py (test_sbx2d_scopes_why_and_session_task_name_no_post_read).
     routes = sorted(f"{row.method} {row.path} ({app.read_scope})"
                     for app in SANDBOX_APPS if app.read_scope in scopes
-                    for row in app.routes if row.sandbox)
-    return "\n".join([
+                    for row in app.routes if row.sandbox and not row.sandbox_post_read)
+    granted = tuple(sorted(writes))
+    lines = [
         f"The need of the member: {data(need)}",
         f"The approved read scopes: {', '.join(scopes)}",
         "The routes that the tool may read:",
         *(f"- {r}" for r in routes),
-        f"The brief: {data(brief)}",
-    ])
+    ]
+    if granted:
+        written = sorted(f"{row.method} {row.path} ({app.write_scope})"
+                         for app in SANDBOX_APPS if app.write_scope in granted
+                         for row in app.routes if row.sandbox_write)
+        lines += [f"The approved write scopes: {', '.join(granted)}",
+                  "The routes that the tool may write, in a row of a batch:",
+                  *(f"- {r}" for r in written)]
+    lines.append(f"The brief: {data(brief)}")
+    return "\n".join(lines)
 
 
 class PackageFileStore:
@@ -4025,32 +4714,38 @@ def _session_agent(build: ToolBuild, done: asyncio.Event) -> Any:
     client = code_session.harness_client(model, agent="tool-builder", source=BUILD_TOOL)
     return code_session.coding_harness_agent(
         client, name="tool-builder",
-        instructions=_session_instructions(image_only=build.image_only),
+        instructions=_session_instructions(image_only=build.image_only,
+                                           writes=bool(build.approved_writes)),
         tools=_session_tools(build, done), store=_store_of(build), skills=None,
         middleware=_session_pin(), **code_session.HARNESS_FLAGS,
     )
 
 
 async def _build_session(build: ToolBuild, *, need: str, brief: str,
-                         scopes: tuple[str, ...]) -> None:
+                         scopes: tuple[str, ...], task: str | None = None) -> None:
     """Run the build session until a round passes, the round cap stops it,
     or the build budget ends (decision 13). The session model never sees a
-    token. A fault of the model ends the session, and the build then fails."""
+    token. A fault of the model ends the session, and the build then fails.
+
+    SBX-12a (§12.12 decision 6 step 8): *task* replaces the text of
+    :func:`_session_task` as the first message. Only :func:`_repair` passes
+    it, with the text of :func:`_repair_task`."""
     done = asyncio.Event()
     agent = _session_agent(build, done)
     session = agent.create_session()
-    work = asyncio.ensure_future(agent.run(_session_task(need, brief, scopes),
-                                           session=session))
+    first = task if task is not None else _session_task(need, brief, scopes,
+                                                         build.approved_writes)
+    work = asyncio.ensure_future(agent.run(first, session=session))
     stop = asyncio.ensure_future(done.wait())
     try:
         await asyncio.wait({work, stop}, timeout=max(build.remaining(), 0.0),
                            return_when=asyncio.FIRST_COMPLETED)
     finally:
-        for task in (work, stop):
-            task.cancel()
-        for task in (work, stop):
+        for pending in (work, stop):
+            pending.cancel()
+        for pending in (work, stop):
             with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+                await pending
     if build.remaining() <= 0 and not build.passed:
         build.timed_out = True
 

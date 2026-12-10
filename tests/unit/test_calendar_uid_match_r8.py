@@ -350,14 +350,15 @@ async def test_r8_a_copy_of_another_member_or_org_never_matches(world) -> None:
     assert [(r["title"], r["mail_message_id"]) for r in await _read(world, ANA)] == [
         ("Invite", MAIL)]
     _copy(world, ANA, mine, ext="mine")
-    # Bob attends Ana's synced copy. The link to her mail is not for them.
+    # A seat for Bob on Ana's synced copy. The copy, and the link to her mail,
+    # are not for him: CE-10g, a synced copy is its owner's alone.
     with world.p.admin_engine.begin() as c:
         c.execute(text(
             "INSERT INTO calendar_entry_attendees (organization_id, entry_id, member_email, "
             "role, rsvp) SELECT organization_id, id, :b, 'attendee', 'accepted' "
             "FROM calendar_entries WHERE external_id = 'mine'"), {"b": BOB})
     shared = [r for r in await _read(world, BOB) if not r["is_mine"]]
-    assert len(shared) == 1 and "mail_message_id" not in shared[0]
+    assert shared == []
     # Org B: the same UID there matches nothing of org A.
     _insert(world, ZED, org=world.other, uid="only-b", mail=MAIL)
     # The same address holds a copy with that UID in the other org.

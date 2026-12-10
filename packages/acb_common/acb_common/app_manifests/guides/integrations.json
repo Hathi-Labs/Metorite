@@ -1,0 +1,29 @@
+[
+  {
+    "id": "integrations.connect-tally",
+    "app": "integrations",
+    "feature": null,
+    "admin_only": true,
+    "title": "Connect Tally",
+    "asks": [
+      "connect tally",
+      "link my tally",
+      "tally books",
+      "set up tally",
+      "connect business central"
+    ],
+    "steps": [
+      {
+        "kind": "open",
+        "path": "/integrations?view=connections",
+        "say": "Open Connections."
+      },
+      {
+        "kind": "point",
+        "anchor": "integrations.add",
+        "say": "Click Add. Then pick Connect Tally. A dialog lists the steps for your computer."
+      }
+    ],
+    "do_tool": null
+  }
+]

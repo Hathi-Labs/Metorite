@@ -46,6 +46,8 @@ import CardFieldValue from "@/components/CardFieldValue";
 import EarlierDraftQuestion, { declineStep } from "@/components/EarlierDraftQuestion";
 import { splitCardEmailText } from "@/lib/cardEmailText";
 import FencedText from "@/components/FencedText";
+import { StudioPlanBody } from "@/components/studio/StudioPlanBody";
+import type { PlanCard } from "@/lib/studio/planCard";
 import NewMailCardForm from "@/components/NewMailCardForm";
 import ReplyCardForm from "@/components/ReplyCardForm";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
@@ -268,6 +270,11 @@ interface ConfirmationCardProps {
    * (review round 1: a body's « oui » lost its quotes on the consent card).
    */
   fenced?: boolean;
+  /**
+   * STU-CF-R2: the sections of a Studio plan card. The card draws them in place of the detail line
+   * and the body, so no « » mark, id or count reaches the member. With none, the card is as before.
+   */
+  plan?: PlanCard;
   /** The roll-up's id: stable for the card's life (its queue key). */
   id?: string;
   /**
@@ -346,6 +353,7 @@ export default function ConfirmationCard({
   disabled = false,
   position,
   fenced = false,
+  plan,
   id,
   reply,
   onReply,
@@ -497,7 +505,7 @@ export default function ConfirmationCard({
           <p className="break-words text-xs font-medium leading-relaxed text-foreground">
             <CardText text={summary} fenced={fenced} />
           </p>
-          {rest && (
+          {rest && !plan && (
             <p className="mt-0.5 break-words text-[11px] text-muted-foreground">
               <CardText text={rest} fenced={fenced} />
             </p>
@@ -531,7 +539,8 @@ export default function ConfirmationCard({
           onDiscard={rejectCard}
         />
       )}
-      {!slot && !isReply && hasBody && (
+      {!slot && !isReply && plan && <StudioPlanBody plan={plan} />}
+      {!slot && !isReply && !plan && hasBody && (
         <div className="space-y-2">
           {strangerWarning && (
             <p className="flex items-start gap-1 break-words text-xs text-warning" role="status" data-assignee-warning="">

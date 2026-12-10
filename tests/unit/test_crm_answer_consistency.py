@@ -209,6 +209,7 @@ async def test_ask_questions_parks_a_follow_up_and_waits_on_a_clarify(
     token = executor._active_run_queue.set(queue)
     run_holder.follow_ups.add("key:Payments:amount")
     run_holder.notes.append(f"{crm_tools.NOTE_HEAD}: the note.")
+    before = set(executor._pending_user_input)
     try:
         for qid in ("key:Payments:amount", "key:Payments:date"):
             card = {"questions": [{"header": "h", "question": "Which?", "crm_question": qid,
@@ -216,6 +217,14 @@ async def test_ask_questions_parks_a_follow_up_and_waits_on_a_clarify(
             await ask_tools.ask_questions(json.dumps(card))
     finally:
         executor._active_run_queue.reset(token)
+        # Task 5707: the fake ``wait`` never resolves a card, so nothing pops
+        # it (in production ``resolve_user_input`` does). Take the two cards
+        # out, or they stay in the module-level registry for the next test
+        # in this worker (test_progress_notice failed on them).
+        for rid in set(executor._pending_user_input) - before:
+            fut = executor._pending_user_input.pop(rid, None)
+            if fut is not None and not fut.done():
+                fut.cancel()
     assert waits == [crm_tools.FOLLOW_UP_PARK_SECONDS, None]
     events = []
     while not queue.empty():
@@ -433,7 +442,8 @@ async def test_a_client_refusal_keeps_its_aggregate_count(
 
 
 def test_the_budget_numbers_are_the_spec_s() -> None:
-    assert (crm_tools.AGGREGATE_BUDGET, crm_tools.READ_BUDGET) == (8, 20)
+    # CAPS-4 (task 5431): the owner table of task 5428 raised 8 and 20.
+    assert (crm_tools.AGGREGATE_BUDGET, crm_tools.READ_BUDGET) == (50, 200)
     assert crm_tools.FOLLOW_UP_PARK_SECONDS == 2.0
 
 

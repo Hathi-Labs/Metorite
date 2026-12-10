@@ -67,6 +67,14 @@ task (``filters.quiet_blocking_clause``). The lease does not change. The
 marker is a ``system`` row on the task timeline with the run and its life
 clock in meta, under a ``pg_try_advisory_xact_lock`` of the run. So it needs
 no migration, and it writes no strand.
+
+**Steer not read (SW-64b, task 5620).** While ``AGENT_NOTICES_ORGS`` holds
+the org (``filters.agent_notices_allowed``), step 6 of a tick sends ONE bell
+to the SENDER of a steer or a pause that the agent did not read in 10
+minutes, on a run that still takes a notice
+(``agent_notices.unread_bell_sql``). The marker is a ``system`` row on the
+task timeline with the notice in meta, under a ``pg_try_advisory_xact_lock``
+of the notice. It writes no run activity, so no clock of the run moves.
 """
 
 from __future__ import annotations
@@ -82,11 +90,12 @@ from acb_common import get_logger, get_settings
 from sqlalchemy import text
 
 from gateway.db import get_db, tenant_session
-from gateway.routes.projects import agent_runs
+from gateway.routes.projects import agent_notices, agent_runs
 from gateway.routes.projects.core import record_activity
 from gateway.routes.projects.filters import (
     CLOSED_CATEGORIES,
     STRAND_REASON_SQL,
+    agent_notices_allowed,
     agent_run_lease_s,
     agent_runs_enabled,
     blocker_nudge_allowed,
@@ -140,6 +149,8 @@ class TickResult:
     failed: int = 0
     #: EOS-5. The early nudges of quiet runs that block open work.
     early: int = 0
+    #: SW-64b. The bells to the senders of steers that no agent read.
+    steer_unread: int = 0
 
 
 async def _organization_ids() -> list[str]:
@@ -460,6 +471,53 @@ async def _early_nudge(db: Any, row: Any) -> bool:
     return True
 
 
+def _unread_text(client: str, minutes: int) -> str:
+    """The excerpt of the one bell of an unread steer (SW-64b). It holds no
+    body of the steer, so it shows nothing that the sender did not write."""
+    return (f"{client} did not read your steer for {minutes} minutes. "
+            "Open the run to steer it again, or stop it.")
+
+
+def _unread_line(client: str, minutes: int) -> str:
+    """The ``system`` row of an unread steer on the task timeline: the
+    marker. It names no sender and holds no body."""
+    return f"The agent run of {client} did not read a steer for {minutes} minutes."
+
+
+async def _unread_bell(db: Any, row: Any) -> bool:
+    """SW-64b. Write the marker and send ONE bell to the sender of a steer
+    that the agent did not read. False when another process holds the lock,
+    or the notice was read, or the run stopped, or the marker exists.
+
+    The marker is a task timeline row, never a run activity, so no clock of
+    the run moves. ``notify`` drops a sender who can no longer open the task
+    (rule 3), and the marker stays, so that notice counts as belled."""
+    got = (await db.execute(text(_EARLY_LOCK_SQL),
+                            {"k": agent_notices.unread_bell_lock_key(row.id)})).scalar()
+    if not got:
+        return False
+    still = (await db.execute(text(agent_notices.unread_bell_still_sql(SWEEP_ACTOR)),
+                              {"nid": str(row.id)})).fetchone()
+    if still is None:
+        return False
+    minutes = _minutes(row.age_s)
+    client = agent_oauth.client_label(row.client_via)
+    marker = await record_activity(
+        db, activity_type="system", created_by=SWEEP_ACTOR, task_id=str(row.task_id),
+        body=_unread_line(client, minutes),
+        meta={agent_notices.UNREAD_BELL_META_KEY: True, "agent_notice_id": str(row.id),
+              "agent_run_id": str(row.run_id)},
+    )
+    # The actor is the sweep, so `notifiable()` keeps the sender. The bell
+    # goes to the sender only, never to the run's member as such.
+    await notify(
+        db, recipients=[row.sender_email], kind=NUDGE_KIND, task_id=str(row.task_id),
+        actor_id=SWEEP_ACTOR, activity_id=str(marker.id) if marker is not None else None,
+        excerpt=excerpt_of(_unread_text(client, minutes)),
+    )
+    return True
+
+
 async def _one_run(db: Any, row: Any, result: TickResult) -> None:
     """The first miss, or the second miss, or nothing. Any other state writes
     nothing: a nudge inside its window, or a recovery record already open."""
@@ -497,6 +555,8 @@ async def run_org(org: str, result: TickResult) -> None:
     5. EOS-5, only while ``AGENT_BLOCKER_NUDGE_ORGS`` holds the org: the
        early nudge of each quiet run that blocks open work. A paused run
        gets none.
+    6. SW-64b, only while ``AGENT_NOTICES_ORGS`` holds the org: one bell to
+       the sender of each steer or pause that no agent read in 10 minutes.
     """
     async with tenant_session(org) as db:
 
@@ -531,6 +591,16 @@ async def run_org(org: str, result: TickResult) -> None:
                 "n": MAX_PER_ORG, "closed": list(CLOSED_CATEGORIES),
             })).fetchall()
             await _each(db, list(early), early_one, result)
+        if agent_notices_allowed(org):
+
+            async def unread_one(row: Any) -> None:
+                result.steer_unread += int(await _unread_bell(db, row))
+
+            unread = (await db.execute(
+                text(agent_notices.unread_bell_sql(SWEEP_ACTOR)),
+                {"n": agent_notices.UNREAD_BELL_MAX},
+            )).fetchall()
+            await _each(db, list(unread), unread_one, result)
 
 
 async def run_tick() -> TickResult:
@@ -551,10 +621,11 @@ async def run_tick() -> TickResult:
             result.failed += 1
             _log.warning("projects.agent_run_sweep.org_failed", error=type(exc).__name__)
     if (result.closed or result.cleared or result.nudged or result.recovered
-            or result.failed or result.early):
+            or result.failed or result.early or result.steer_unread):
         _log.info("projects.agent_run_sweep.tick", orgs=result.orgs, closed=result.closed,
                   cleared=result.cleared, nudged=result.nudged,
-                  recovered=result.recovered, failed=result.failed, early=result.early)
+                  recovered=result.recovered, failed=result.failed, early=result.early,
+                  steer_unread=result.steer_unread)
     return result
 
 

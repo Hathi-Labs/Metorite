@@ -23,6 +23,7 @@ import {
   toggleOneThing,
   oneThingIdFor,
 } from "@/app/tasks/lib/focusPrefs";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 const BREATHE_SECS = 60;
 
@@ -258,6 +259,7 @@ export function StartupRitual({
                   <button
                     type="button"
                     onClick={onRollover}
+                    {...(DESIGN_REFRESH ? { "data-rf-cal-warn": "sheet" } : {})}
                     className="tech-transition mt-2 inline-flex items-center gap-1.5 rounded-md bg-warning/20 px-2.5 py-1.5 text-[11.5px] font-medium text-warning hover:bg-warning/30"
                   >
                     <Icon name="RotateCcw" className="h-3.5 w-3.5" />

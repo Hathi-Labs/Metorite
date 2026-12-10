@@ -157,9 +157,10 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
 #: References header. The re-thread job fills it for stored mail, so a count
 #: of it would grow a mailbox with no choice by the member.
 MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = ("fts", "attachment_names", "thread_refs")
+#: Task 5779 (migration 660) added ``provider_part_id``, the dedupe key.
 ATTACHMENT_COLUMNS: tuple[str, ...] = (
     "filename", "mime_type", "provider_attachment_id", "download_url",
-    "storage_path",
+    "storage_path", "provider_part_id",
 )
 EMBEDDING_COLUMNS: tuple[str, ...] = (
     "embedding", "model", "content_hash",

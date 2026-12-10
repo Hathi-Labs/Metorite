@@ -21,6 +21,30 @@
       "expect": [["uuid", "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"]]
     },
     {
+      "name": "a task URL with the org of the connection after the task",
+      "body": "Fixes https://app.metorite.com/projects?task=1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d&org=9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+      "head_ref": "",
+      "expect": [["uuid", "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"]]
+    },
+    {
+      "name": "a task URL with the org before the task",
+      "body": "Fixes https://app.metorite.com/projects?org=9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f&task=1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d",
+      "head_ref": "",
+      "expect": [["uuid", "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"]]
+    },
+    {
+      "name": "a task URL with an org in Markdown link syntax, then a full stop",
+      "body": "See [the task](https://app.metorite.com/projects?task=1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d&org=9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f).",
+      "head_ref": "",
+      "expect": [["uuid", "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"]]
+    },
+    {
+      "name": "a task URL with an org at the end of a sentence",
+      "body": "Task: https://app.metorite.com/projects?task=1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d&org=9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f.",
+      "head_ref": "",
+      "expect": [["uuid", "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"]]
+    },
+    {
       "name": "a full UUID in the head branch",
       "body": "",
       "head_ref": "agent/1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d",

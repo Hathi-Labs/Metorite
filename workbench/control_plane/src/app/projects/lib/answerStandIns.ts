@@ -19,7 +19,7 @@
  */
 import type { SearchHit } from "@/components/ui/SearchPicker";
 
-import { ProjectsApiError } from "./api";
+import { answerStandInsApi, ProjectsApiError } from "./api";
 import type { QuestionWhy } from "./agentQuestions";
 
 /** The query value that opens the panel: `?app=questions&panel=stand-ins`. */
@@ -164,36 +164,11 @@ export function cardActionShown(why: QuestionWhy | null | undefined, on: boolean
   return on && why === "asked_you";
 }
 
-async function send<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api/projects/${path}`, {
-    ...init,
-    headers: { ...(init?.body ? { "Content-Type": "application/json" } : {}) },
-  });
-  const text = await res.text();
-  let body: unknown = null;
-  try {
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    body = null;
-  }
-  if (!res.ok) {
-    const detail = (body as { detail?: unknown } | null)?.detail;
-    const message =
-      typeof detail === "string"
-        ? detail
-        : detail && typeof detail === "object" && typeof (detail as { message?: unknown }).message === "string"
-          ? (detail as { message: string }).message
-          : `The server answered ${res.status}.`;
-    throw new ProjectsApiError(message, res.status, detail);
-  }
-  return body as T;
-}
-
 export const standInsApi = {
   /** `null` means the flag is OFF (404). A failed read throws, and is never an empty list. */
   list: async (): Promise<StandInsPage | null> => {
     try {
-      const page = parseStandIns(await send<unknown>("answer-stand-ins"));
+      const page = parseStandIns(await answerStandInsApi.list());
       if (!page) throw new ProjectsApiError("The list could not be read.", 200);
       return page;
     } catch (err) {
@@ -202,7 +177,7 @@ export const standInsApi = {
     }
   },
   candidates: async (): Promise<SearchHit[]> => {
-    const got = await send<{ rows?: { email?: unknown; display_name?: unknown }[] }>("answer-stand-ins/candidates");
+    const got = await answerStandInsApi.candidates();
     return (got.rows ?? [])
       .filter((r) => typeof r.email === "string")
       .map((r) => ({
@@ -211,6 +186,6 @@ export const standInsApi = {
       }));
   },
   add: (email: string, day: string, via: StandInVia) =>
-    send<unknown>("answer-stand-ins", { method: "POST", body: JSON.stringify(addBody(email, day, via)) }),
-  remove: (id: string) => send<unknown>(`answer-stand-ins/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    answerStandInsApi.add({ ...addBody(email, day, via) }),
+  remove: (id: string) => answerStandInsApi.remove(id),
 };

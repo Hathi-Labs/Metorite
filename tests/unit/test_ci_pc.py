@@ -488,3 +488,21 @@ def test_a_later_step_reads_the_output_of_an_earlier_step_when_it_runs(tmp_path)
     assert out.stdout.strip() == "3", out
     with pytest.raises(SystemExit, match="unknown expression"):
         steps._sub("${{ steps.other.outputs.code }}", {}, "t", frozenset({"suite"}))
+
+
+def test_each_pr_check_test_service_has_a_container_in_the_local_lane():
+    """Task 5796. pr-check's `test` job starts two Postgres services and a
+    Redis 7. The local lane skips the step that writes their URLs, so it
+    starts each one in the shard pod and passes the URL with --set. A
+    service with no local container leaves an R8 gate disarmed, and the
+    guard then turns every full local run red."""
+    services = set(steps.load_jobs()["test"]["services"])
+    assert services == {"platform-postgres", "tenant-postgres", "redis"}, (
+        f"pr-check's `test` services changed: {sorted(services)}. Start the new one "
+        "in run_suite.sh, and add it here."
+    )
+    assert re.search(r'^\s*pg "ci-cc-\$i-\$TAG" postgres:16 5433', _RUN_SUITE, re.M)
+    assert re.search(r'^\s*pg "ci-tn-\$i-\$TAG" pgvector/pgvector:pg16 5434', _RUN_SUITE, re.M)
+    assert re.search(r'^\s*redis "ci-rd-\$i-\$TAG" "ci-cc-\$i-\$TAG"', _RUN_SUITE, re.M)
+    assert "redis:7-alpine" in _RUN_SUITE
+    assert "--set LINK_R8_REDIS_URL=redis://127.0.0.1:6379/0" in _RUN_SUITE

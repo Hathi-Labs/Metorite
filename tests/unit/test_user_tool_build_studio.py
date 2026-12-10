@@ -355,8 +355,10 @@ def test_no_argument_names_an_org_or_a_member() -> None:
 
     params = set(inspect.signature(ute.build_tool).parameters)
     # Task 5530: pypi only sends a build to the card. It names no org.
+    # SBX-5c2b: write_scopes are door scope names, which the card shows. They
+    # name no org and no member, and a Studio build refuses them.
     assert params == {"gap_id", "read_scopes", "brief", "inputs", "package_id", "based_on",
-                      "module", "pypi"}
+                      "module", "pypi", "write_scopes"}
 
 
 async def test_another_member_in_the_binding_is_refused_before_the_card(

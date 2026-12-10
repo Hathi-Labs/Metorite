@@ -26,6 +26,13 @@ from ..import_window import CEILING_DAYS
 logger = logging.getLogger(__name__)
 
 
+class ProviderListRefused(Exception):
+    """The provider itself refused a one-time list with an answer that does
+    not change on a second try: a 400, a 403 or a 404 (CE-16h2). A refused
+    token refresh is not this error, so a mailbox that connects again still
+    gets its list."""
+
+
 class ProviderRateLimited(Exception):
     """A provider refused a request for a rate limit, and its tries are spent.
 
@@ -544,6 +551,25 @@ class Attachment:
     mime_type: str
     size_bytes: int
     provider_attachment_id: str
+    #: The stable id of the part inside its mail, the dedupe key of the
+    #: stored row (task 5779). Gmail: ``partId``. IMAP: the part number.
+    #: Outlook: the attachment id. ``provider_attachment_id`` is only the
+    #: download handle, and Gmail changes it on each fetch.
+    provider_part_id: str | None = None
+
+
+@dataclass(frozen=True)
+class MailInvite:
+    """The calendar part of one mail and the sender check of its receiver
+    (WS-CAL CE-16i item 1).
+
+    ``auth_results`` is the FIRST ``Authentication-Results`` header of the
+    mail, or None. ``sender_auth.verdict`` reads it. A
+    stranger writes ``text``, so it is data only.
+    """
+
+    text: str
+    auth_results: str | None = None
 
 
 @dataclass(frozen=True)

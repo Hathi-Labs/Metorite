@@ -83,6 +83,13 @@ describe("the People directory refresh (AROH-8 stage 8c)", () => {
     }
   });
 
+  it("sizes the department heading above the THEME-1f floor (task 5634)", () => {
+    // The floor rule on `.text-xs` beats a bare `> h2`, so the selector names the class.
+    expect(read("./page.tsx")).toMatch(/<h2 className="[^"]*\btext-xs\b/);
+    const rule = peopleBlock().match(/\[data-rf-group\] > h2\.text-xs \{([^}]*)\}/)?.[1];
+    expect(rule).toContain("font-size: max(12px, var(--text-subhead));");
+  });
+
   it("spells no colour and sets no accent token", () => {
     const body = peopleBlock().replace(/\/\*[\s\S]*?\*\//g, "");
     expect(body).not.toMatch(/#[0-9a-f]{3,8}\b/i);

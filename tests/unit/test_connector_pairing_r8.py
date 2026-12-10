@@ -23,7 +23,8 @@ What this proves:
   bearer check of ``/mcp`` and the sandbox door, and a box token gets nothing
   from ``lookup_link_credential``;
 - the lookup route, the lockout of one org, 20 wrong codes at once that
-  record exactly 5 misses, the pause of every org with one ERROR line, and
+  record exactly 5 misses, the pause of each org with a miss in the window
+  (LCJ-10: a clean org passes) with one ERROR line, and
   the sweep;
 - the approve: a row in org A only, single use, 409 over a URL row, the
   domain warning, the notice, the access rule and its rights, a failed rule
@@ -120,8 +121,11 @@ def _wipe(p: Any) -> None:
 async def lnk(ns, monkeypatch):  # noqa: F811 - a fixture
     """The two orgs on the app role, the flag on for both, the keys, a
     domain for org A, and an audit recorder. Each table starts empty."""
+    from acb_auth import connector_pairing as cp
     from gateway.routes import integrations_connectors
 
+    # Each test starts with no ERROR line of the ceiling in this process.
+    monkeypatch.setattr(cp, "_ceiling_alert_at", None)
     settings = get_settings()
     monkeypatch.setattr(settings, "link_connector_orgs", f"{ns.org_a},{ns.org_b}", raising=False)
     monkeypatch.setattr(settings, "agent_edge_signing_key", KEY, raising=False)
@@ -286,6 +290,142 @@ async def test_twenty_starts_at_once_give_exactly_ten(lnk) -> None:
     assert codes == [200] * 10 + [429] * 10, codes
     [row] = _q(lnk, "SELECT count(*) AS n FROM connector_pairing WHERE source_key = '198.51.100.30'")
     assert row["n"] == 10
+
+
+def _fill_starts(p: Any, n: int, *, minutes: int = 10) -> None:
+    """*n* pairing rows of *minutes* ago, each of its own source. Each one
+    expired one minute after its start."""
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO connector_pairing (kind, device_code_hash, user_code_hash, "
+            "connector_kind, machine, program_version, typed_domain, source_addr, source_key, "
+            "created_at, expires_at) "
+            "SELECT 'pairing', md5('d' || i || '-' || CAST(:m AS text)) || md5('e' || i), "
+            "md5('u' || i || '-' || CAST(:m AS text)) || md5('v' || i), "
+            "'tally', 'PC', '1', 'x.example', '', 'fill-' || CAST(:m AS text) || '-' || i, "
+            "now() - make_interval(mins => CAST(:m AS integer)), "
+            "now() - make_interval(mins => CAST(:m AS integer) - 1) "
+            "FROM generate_series(1, :n) AS i"), {"n": n, "m": minutes})
+
+
+def _ceiling_lines(logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [e for e in logs if e.get("event") == "connector_pair.start_ceiling"]
+
+
+async def test_the_alert_at_2000_refuses_nothing_and_writes_one_error_line(lnk) -> None:
+    """Row b, the owner's numbers: the start that takes all sources to 2000
+    in the hour succeeds, and writes one ERROR line. The next start succeeds
+    too, and the throttle holds back a second line."""
+    from acb_auth import connector_pairing as cp
+
+    assert (cp.START_ALERT, cp.START_CEILING) == (2000, 20000)
+    _fill_starts(lnk, cp.START_ALERT - 2)
+    with structlog.testing.capture_logs() as logs:
+        await _start(addr="198.51.100.49")
+        assert _ceiling_lines(logs) == []
+        await _start(addr="198.51.100.50")
+        await _start(addr="198.51.100.51")
+    errors = _ceiling_lines(logs)
+    assert len(errors) == 1 and errors[0]["log_level"] == "error", errors
+    assert errors[0]["starts"] == cp.START_ALERT and errors[0]["refused"] is False
+    assert _q(lnk, "SELECT count(*) AS n FROM connector_pairing "
+                   "WHERE kind = 'pairing'")[0]["n"] == cp.START_ALERT + 1
+
+
+async def test_the_ceiling_refuses_every_source_with_the_true_retry_after(lnk,
+                                                                        monkeypatch) -> None:
+    """Row b with small numbers: alert at 2, refuse at 4. Four starts of 50,
+    40, 30 and 20 minutes ago fill the hour, so the oldest one frees a place
+    in 10 minutes. A Retry-After from the alert (2) would say 30 minutes."""
+    from acb_auth import connector_pairing as cp
+
+    monkeypatch.setattr(cp, "START_ALERT", 2)
+    monkeypatch.setattr(cp, "START_CEILING", 4)
+    for minutes in (50, 40, 30, 20):
+        _fill_starts(lnk, 1, minutes=minutes)
+    with structlog.testing.capture_logs() as logs:
+        for addr in ("198.51.100.52", "2001:db8:9::1", "198.51.100.52"):
+            res = await _edge("/connectors/pair/start", START, addr=addr)
+            assert res.status_code == 429 and res.json() == {"error": "rate_limited"}
+            assert 590 <= int(res.headers["retry-after"]) <= 601, res.headers["retry-after"]
+    errors = _ceiling_lines(logs)
+    assert len(errors) == 1 and errors[0]["refused"] is True, errors
+    assert _q(lnk, "SELECT count(*) AS n FROM connector_pairing "
+                   "WHERE kind = 'pairing'")[0]["n"] == 4
+
+
+async def test_over_the_ceiling_the_retry_after_counts_from_the_ceiling(lnk,
+                                                                       monkeypatch) -> None:
+    """Six starts in the hour and a ceiling of 4: three starts must leave the
+    hour before a start fits, so the answer waits for the third oldest start
+    (30 minutes ago). A Retry-After from the alert (2) would say 45 minutes."""
+    from acb_auth import connector_pairing as cp
+
+    monkeypatch.setattr(cp, "START_ALERT", 2)
+    monkeypatch.setattr(cp, "START_CEILING", 4)
+    for minutes in (50, 40, 30, 20, 15, 12):
+        _fill_starts(lnk, 1, minutes=minutes)
+    res = await _edge("/connectors/pair/start", START, addr="198.51.100.53")
+    assert res.status_code == 429
+    assert 1790 <= int(res.headers["retry-after"]) <= 1801, res.headers["retry-after"]
+
+
+async def test_starts_of_many_sources_at_once_stop_at_the_ceiling(lnk, monkeypatch) -> None:
+    """20 starts at once from 20 sources, 10 under the ceiling and over the
+    alert: exactly 10 pass, and the throttle lets exactly one ERROR line out."""
+    from acb_auth import connector_pairing as cp
+
+    monkeypatch.setattr(cp, "START_ALERT", 15)
+    monkeypatch.setattr(cp, "START_CEILING", 30)
+    _fill_starts(lnk, 20)
+    with structlog.testing.capture_logs() as logs:
+        answers = await asyncio.gather(*[
+            _edge("/connectors/pair/start", START, addr=f"198.51.100.{100 + i}")
+            for i in range(20)])
+    codes = sorted(a.status_code for a in answers)
+    assert codes == [200] * 10 + [429] * 10, codes
+    assert len(_ceiling_lines(logs)) == 1
+    assert _q(lnk, "SELECT count(*) AS n FROM connector_pairing "
+                   "WHERE kind = 'pairing'")[0]["n"] == 30
+
+
+async def test_old_starts_leave_the_ceiling_after_one_hour(lnk, monkeypatch) -> None:
+    from acb_auth import connector_pairing as cp
+
+    monkeypatch.setattr(cp, "START_ALERT", 5)
+    monkeypatch.setattr(cp, "START_CEILING", 8)
+    _fill_starts(lnk, 8)
+    res = await _edge("/connectors/pair/start", START, addr="198.51.100.60")
+    assert res.status_code == 429
+    with lnk.admin_engine.begin() as c:
+        c.execute(text("UPDATE connector_pairing SET created_at = now() - interval '61 minutes', "
+                       "expires_at = now() - interval '60 minutes' "
+                       "WHERE source_key = 'fill-10-1'"))
+    await _start(addr="198.51.100.60")
+
+
+async def test_a_refill_at_the_alert_writes_no_second_line_in_ten_minutes(lnk,
+                                                                          monkeypatch) -> None:
+    """Review round 1: when old starts leave the hour, the next start reaches
+    the alert again. One process writes the line at most once in 10 minutes,
+    for a start that passes and for a start that the ceiling refuses."""
+    from acb_auth import connector_pairing as cp
+
+    monkeypatch.setattr(cp, "START_ALERT", 5)
+    monkeypatch.setattr(cp, "START_CEILING", 6)
+    _fill_starts(lnk, 4)
+    with structlog.testing.capture_logs() as logs:
+        await _start(addr="198.51.100.70")
+        with lnk.admin_engine.begin() as c:
+            c.execute(text("UPDATE connector_pairing SET created_at = now() - interval '61 minutes', "
+                           "expires_at = now() - interval '60 minutes' "
+                           "WHERE source_key = 'fill-10-1'"))
+        await _start(addr="198.51.100.71")
+        await _start(addr="198.51.100.72")
+        res = await _edge("/connectors/pair/start", START, addr="198.51.100.73")
+        assert res.status_code == 429
+    errors = _ceiling_lines(logs)
+    assert len(errors) == 1, errors
 
 
 # ── The poll ────────────────────────────────────────────────────────────────
@@ -501,45 +641,233 @@ async def test_twenty_wrong_codes_at_once_record_exactly_five(lnk) -> None:
     assert _q(lnk, "SELECT count(*) AS n FROM connector_pairing WHERE kind = 'miss'")[0]["n"] == 5
 
 
-async def test_more_than_200_misses_pause_every_org_with_one_error_line(lnk) -> None:
+def _misses(c: Any, org: str, n: int, minutes: int) -> None:
+    c.execute(text(
+        "INSERT INTO connector_pairing (kind, organization_id, created_at) "
+        "SELECT 'miss', CAST(:o AS uuid), now() - make_interval(mins => :m) "
+        "FROM generate_series(1, :n)"), {"o": org, "m": minutes, "n": n})
+
+
+@pytest.fixture
+def more_orgs(lnk, monkeypatch):
+    """Twenty more orgs on the flag, so the misses of every org can pass 200
+    with each org in its share of 10 (row a). The delete cascades to their
+    misses."""
+    ids = [str(uuid.uuid4()) for _ in range(20)]
+    monkeypatch.setattr(get_settings(), "link_connector_orgs",
+                        ",".join([lnk.org_a, lnk.org_b, *ids]), raising=False)
+    with lnk.admin_engine.begin() as c:
+        for org in ids:
+            c.execute(text("INSERT INTO organization (id, slug, display_name) "
+                           "VALUES (CAST(:id AS uuid), :s, :s)"),
+                      {"id": org, "s": f"lnk-open-ab-{org[:8]}"})
+    try:
+        yield ids
+    finally:
+        with lnk.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM organization WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                      {"ids": ids})
+
+
+def test_the_share_is_ten() -> None:
+    from acb_auth import connector_pairing as cp
+
+    assert cp.ORG_PAUSE_SHARE == 10
+
+
+class _Orgs:
+    """Extra orgs, made by the admin role and deleted at the end. The delete
+    cascades to their miss rows."""
+
+    def __init__(self, p: Any, n: int) -> None:
+        self.p = p
+        self.ids = [str(uuid.uuid4()) for _ in range(n)]
+
+    def __enter__(self) -> list[str]:
+        with self.p.admin_engine.begin() as c:
+            for oid in self.ids:
+                slug = f"lcj10-{oid[:8]}"
+                c.execute(text("INSERT INTO organization (id, slug, display_name) "
+                               "VALUES (CAST(:id AS uuid), :s, :s)"), {"id": oid, "s": slug})
+        return self.ids
+
+    def __exit__(self, *exc: Any) -> None:
+        with self.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM organization WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                      {"ids": self.ids})
+
+
+async def test_more_than_200_misses_pause_each_org_with_a_miss_and_one_error_line(
+        lnk, more_orgs) -> None:
+    """LCJ-10 with the share of 10 (row a): 19 orgs at their share of 10 and
+    org B with 30 (counts 10) make a capped count of 200. The next miss of
+    org A crosses it. Org A and org B have misses, so they pause. A clean org
+    passes. The ERROR line comes once."""
+    clean = more_orgs[19]
     started = await _start()
     with lnk.admin_engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
-            "SELECT 'miss', CAST(:o AS uuid), now() - interval '30 minutes' "
-            "FROM generate_series(1, 200)"), {"o": lnk.org_b})
+        for org in more_orgs[:19]:
+            _misses(c, org, 10, 30)
+        _misses(c, lnk.org_b, 30, 30)
     admin_a = _admin(ADMIN_A, lnk.org_a)
     with structlog.testing.capture_logs() as logs:
         crossing = await _lookup(admin_a, _wrong(started["user_code"]))
-        assert crossing.status_code == 422
+        assert crossing.status_code == 422, crossing.text
         for admin in (admin_a, _admin(ADMIN_B, lnk.org_b)):
             paused = await _lookup(admin, started["user_code"])
             assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
+        open_c = await _lookup(_admin("admin-c@lnk2-r8.test", clean), started["user_code"])
+        assert open_c.status_code == 200, open_c.text
     errors = [e for e in logs if e.get("event") == "connector_pair.paused"]
     assert len(errors) == 1 and errors[0]["log_level"] == "error"
+    assert errors[0]["misses"] == 201
 
 
-async def test_the_retry_after_of_a_pause_is_when_the_rolling_count_falls(lnk) -> None:
-    """The pause lasts until the rolling 60-minute count is 200 or less. With
-    203 misses, the third oldest decides: 50 minutes old, so 10 minutes are
-    left, not a fixed 15."""
+async def test_orgs_with_misses_do_not_pause_a_clean_org(lnk) -> None:
+    """LCJ-10 with the share of 10: 22 other orgs hold 10 misses each, 20
+    minutes old, and org B holds 1 miss, 50 minutes old. The capped count is
+    221. Org A has none, so it passes: the right code is 200 and a wrong one
+    is 422. Org B has a miss, so it pauses. Its newest miss is 50 minutes
+    old, so its pause ends in 10 minutes. The capped count falls to 200 in
+    40, so the earlier time is the 10 of org B."""
+    started = await _start()
+    with _Orgs(lnk, 22) as others:
+        with lnk.admin_engine.begin() as c:
+            _misses(c, lnk.org_b, 1, 50)
+            for org in others:
+                _misses(c, org, 10, 20)
+        admin_a = _admin(ADMIN_A, lnk.org_a)
+        open_a = await _lookup(admin_a, started["user_code"])
+        assert open_a.status_code == 200, open_a.text
+        paused = await _lookup(_admin(ADMIN_B, lnk.org_b), started["user_code"])
+        assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
+        assert 590 <= int(paused.headers["retry-after"]) <= 601, paused.headers["retry-after"]
+        # The remainder: in a pause, a new org gets one guess, then it pauses.
+        guess = await _lookup(admin_a, _wrong(started["user_code"]))
+        assert guess.status_code == 422 and guess.json()["detail"] == {"code": "wrong_code"}
+        after = await _lookup(admin_a, started["user_code"])
+        assert after.status_code == 429 and after.json()["detail"] == {"code": "paused"}
+
+
+async def test_one_org_counts_at_most_its_share_toward_the_pause(lnk) -> None:
+    """Row a: 300 wrong codes of org B count 10, so no org is paused."""
     started = await _start()
     with lnk.admin_engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
-            "SELECT 'miss', CAST(:o AS uuid), now() - interval '55 minutes' "
-            "FROM generate_series(1, 2)"), {"o": lnk.org_b})
-        c.execute(text(
-            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
-            "SELECT 'miss', CAST(:o AS uuid), now() - interval '50 minutes' "
-            "FROM generate_series(1, 1)"), {"o": lnk.org_b})
-        c.execute(text(
-            "INSERT INTO connector_pairing (kind, organization_id, created_at) "
-            "SELECT 'miss', CAST(:o AS uuid), now() - interval '20 minutes' "
-            "FROM generate_series(1, 200)"), {"o": lnk.org_b})
-    paused = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+        _misses(c, lnk.org_b, 300, 30)
+    for admin in (_admin(ADMIN_A, lnk.org_a), _admin(ADMIN_B, lnk.org_b)):
+        res = await _lookup(admin, started["user_code"])
+        assert res.status_code == 200, res.text
+
+
+async def test_a_miss_of_an_org_over_its_share_does_not_cross(lnk, more_orgs) -> None:
+    """At a capped count of 200, a miss of org B (already at 10) adds nothing.
+    No ERROR line, and the form stays open."""
+    started = await _start()
+    with lnk.admin_engine.begin() as c:
+        for org in more_orgs[:19]:
+            _misses(c, org, 10, 30)
+        _misses(c, lnk.org_b, 15, 30)
+    admin_b = _admin(ADMIN_B, lnk.org_b)
+    with structlog.testing.capture_logs() as logs:
+        miss = await _lookup(admin_b, _wrong(started["user_code"]))
+        assert miss.status_code == 422, miss.text
+        res = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+        assert res.status_code == 200, res.text
+    assert not [e for e in logs if e.get("event") == "connector_pair.paused"]
+
+
+async def test_the_retry_after_of_a_pause_is_when_the_rolling_count_falls(lnk, more_orgs) -> None:
+    """The pause lasts until the rolling 60-minute count is 200 or less. With
+    203 misses, the third oldest decides: 50 minutes old, so 10 minutes are
+    left, not a fixed 15. Org B asks: since LCJ-10, only an org with a miss in
+    the window pauses. Its newest miss ends in 40 minutes, so the earlier
+    time is still the 10 minutes of the count."""
+    started = await _start()
+    with lnk.admin_engine.begin() as c:
+        _misses(c, lnk.org_b, 2, 55)
+        _misses(c, lnk.org_b, 1, 50)
+        for org in more_orgs:
+            _misses(c, org, 10, 20)
+    paused = await _lookup(_admin(ADMIN_B, lnk.org_b), started["user_code"])
     assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
     assert 590 <= int(paused.headers["retry-after"]) <= 601, paused.headers["retry-after"]
+
+
+async def test_the_retry_after_reads_only_the_misses_inside_each_share(lnk, more_orgs) -> None:
+    """Org B has 20 misses over its share, 50 minutes old. They change no
+    count when they leave the window, so they never decide the end of the
+    pause. The capped count is 203, and the third oldest counted miss is 55
+    minutes old: 5 minutes are left. An uncapped count reads 10 minutes."""
+    started = await _start()
+    with lnk.admin_engine.begin() as c:
+        _misses(c, more_orgs[19], 3, 55)
+        _misses(c, lnk.org_b, 20, 50)
+        _misses(c, lnk.org_b, 10, 10)
+        for org in more_orgs[:19]:
+            _misses(c, org, 10, 20)
+    paused = await _lookup(_admin(ADMIN_B, lnk.org_b), started["user_code"])
+    assert paused.status_code == 429 and paused.json()["detail"] == {"code": "paused"}
+    assert 290 <= int(paused.headers["retry-after"]) <= 301, paused.headers["retry-after"]
+
+
+# ── The goal of row a, through the real route (review round 1) ──────────────
+
+
+def _pass_15_minutes(p: Any) -> None:
+    """Move every miss 15 minutes and 1 second back, as if that time passed.
+    The lock of 5 in 15 minutes then lets each org try again."""
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE connector_pairing SET created_at = created_at "
+                       "- interval '15 minutes 1 second' WHERE kind = 'miss'"))
+
+
+async def _feed(p: Any, orgs: list[str], rounds: int, right: str) -> list[int]:
+    """Each org sends wrong codes through the lookup route until its lock
+    refuses, in *rounds* windows of 15 minutes. The route runs lock_org, gate
+    and record_miss. The status codes of the last try of each org and round."""
+    last: list[int] = []
+    for n in range(rounds):
+        if n:
+            _pass_15_minutes(p)
+        for org in orgs:
+            admin = _admin(f"feeder@{org[:8]}.test", org)
+            for _ in range(5):
+                res = await _lookup(admin, _wrong(right))
+                assert res.status_code in (422, 429), res.text
+            res = await _lookup(admin, _wrong(right))
+            last.append(res.status_code)
+    return last
+
+
+async def test_eleven_orgs_at_their_lock_do_not_pause_the_others(lnk, more_orgs) -> None:
+    """The case of row a: 11 orgs each send 5 wrong codes, wait 15 minutes,
+    4 times in one hour. That is 220 wrong codes, and each org counts 10, so
+    the count is 110. The pause of every org stays off."""
+    started = await _start()
+    feeders = [lnk.org_b, *more_orgs[:10]]
+    with structlog.testing.capture_logs() as logs:
+        last = await _feed(lnk, feeders, 4, started["user_code"])
+    assert set(last) == {429}, last  # the lock of each org holds
+    counted = _q(lnk, "SELECT count(*) AS n FROM connector_pairing WHERE kind = 'miss' "
+                      "AND created_at > now() - interval '1 hour'")[0]["n"]
+    assert counted == 220, counted
+    res = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+    assert res.status_code == 200, res.text
+    assert not [e for e in logs if e.get("event") == "connector_pair.paused"]
+
+
+async def test_twenty_one_orgs_at_their_share_pause_every_org(lnk, more_orgs) -> None:
+    """ceil(201 / 10) = 21 orgs that each send 10 wrong codes in the hour
+    pass the 200, and the pause of every org goes on with one ERROR line."""
+    started = await _start()
+    feeders = [lnk.org_b, *more_orgs]
+    with structlog.testing.capture_logs() as logs:
+        await _feed(lnk, feeders, 2, started["user_code"])
+    res = await _lookup(_admin(ADMIN_B, lnk.org_b), started["user_code"])
+    assert res.status_code == 429 and res.json()["detail"] == {"code": "paused"}, res.text
+    clean = await _lookup(_admin(ADMIN_A, lnk.org_a), started["user_code"])
+    assert clean.status_code == 200, clean.text  # org A has no miss (LCJ-10)
+    assert len([e for e in logs if e.get("event") == "connector_pair.paused"]) == 1
 
 
 async def test_the_sweep_deletes_rows_older_than_two_hours(lnk) -> None:
