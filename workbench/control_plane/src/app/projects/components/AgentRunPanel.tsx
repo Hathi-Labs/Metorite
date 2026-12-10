@@ -77,6 +77,7 @@ import {
   steerNotRead,
   steerNotReadTitle,
   clientName,
+  firstName,
   heldByLine,
   RELEASE_ADMIN_PERMISSION,
   RELEASE_COPY,
@@ -101,6 +102,7 @@ import {
   withdrawTarget,
   writeFailure,
 } from "../lib/agentRuns";
+import { goneAddressee } from "../lib/agentQuestions";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
 import { hostSourceWord } from "../lib/agentPlace";
@@ -421,6 +423,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     (answerTo(activities, elicitation) ??
       (sent && sent.in_reply_to === elicitation.id ? sent : null));
   const cardOpen = Boolean(elicitation && !answer && run.status === "awaiting");
+  // SW-121e2: the server says nobody can answer the open question. The card
+  // reads the key only, and decides no rule.
+  const gone = elicitation ? goneAddressee(run.open_elicitation, elicitation, activities) : null;
   // EA-6g: a typed archive request. Only the run's member may answer it.
   const archiveRequest = cardOpen ? archiveRequestOf(elicitation) : null;
   const archiveMine = isRunMember(run, me);
@@ -781,6 +786,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           personLabels={personLabels}
           onAnswer={(answers) => askBeforeSending(answers, false)}
           onDecision={(decision) => void sendDecision(decision)}
+          addresseeGone={gone === null ? null : firstName(gone, personLabels)}
         />
       ) : null}
 
