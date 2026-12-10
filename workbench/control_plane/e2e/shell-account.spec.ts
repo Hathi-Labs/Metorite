@@ -683,13 +683,44 @@ test.describe("no organization", () => {
   const ORGLESS = { ...MEMBER, features: [], organization: {} };
   const TWO = { ...THREE, others: [THREE.others[0]] };
   const card = (page: Page) => page.locator("[data-orgless-accounts]");
+  const title = "This address is not a member of any company here";
+  // Task 6025: the screen names no other address until the person asks.
+  const openCard = async (page: Page) => {
+    await page.getByRole("button", { name: "Sign in with another address" }).click();
+    await expect(card(page)).toBeVisible();
+  };
 
-  test("the org-less card shows the account, the other account, Add and Sign out", async ({ page }) => {
+  test("one screen: the address, the three acts, and no app around it", async ({ page }) => {
+    const asked: string[] = [];
+    page.on("request", (r) => {
+      const { pathname } = new URL(r.url());
+      // The one read of the layout starts beside the access read, so it may go.
+      if (/^\/api\/(agent|chat)\b/.test(pathname) || (pathname === "/api/auth/me/shell" && r.method() !== "GET")) {
+        asked.push(`${r.method()} ${pathname}`);
+      }
+    });
+    await flags(page);
+    await stub(page, TWO, [], {}, NO_LOGO, ORGLESS);
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+    await expect(page.getByText("vjvarada@hathilabs.com")).toBeVisible();
+    for (const name of ["Sign in with another address", "Ask an admin", "Sign out"]) {
+      await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+    }
+    // No other address, and no part of the app.
+    await expect(page.getByText(TWO.others[0].email)).toHaveCount(0);
+    await expect(page.locator("[data-app-shell], [data-phone-nav-bar]")).toHaveCount(0);
+    await expect(bar(page)).toHaveCount(0);
+    expect(asked).toEqual([]);
+  });
+
+  test("the org-less screen shows the account, the other account, Add and Sign out", async ({ page }) => {
     await flags(page);
     await stub(page, TWO, [], {}, NO_LOGO, ORGLESS);
     await page.goto("/settings/appearance");
-    await expect(page.getByRole("heading", { name: "No organization is linked to this email" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await expect(aside(page)).toHaveCount(0);
+    await openCard(page);
     await expect(card(page).locator("[data-current-account]")).toContainText("vjvarada@hathilabs.com");
     await expect(card(page).getByRole("list", { name: "Other accounts" }).getByRole("listitem")).toHaveCount(1);
     await expect(card(page).getByRole("button", { name: "Add another account" })).toBeVisible();
@@ -707,6 +738,7 @@ test.describe("no organization", () => {
     await flags(page);
     await stub(page, TWO, calls, {}, NO_LOGO, ORGLESS);
     await page.goto("/settings/appearance");
+    await openCard(page);
     await card(page).getByRole("button", { name: /Vijay Raghav Varada/ }).click();
     await page.waitForURL((u) => u.pathname === "/");
     expect(calls).toEqual(['/api/accounts/switch {"slot":2}']);
@@ -717,7 +749,7 @@ test.describe("no organization", () => {
     await flags(page);
     await stub(page, TWO, calls, {}, NO_LOGO, ORGLESS);
     await page.goto("/settings/appearance");
-    await card(page).getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.waitForURL((u) => u.pathname === "/");
     expect(calls).toEqual(['/api/accounts/switch {"slot":2}', '/api/accounts/remove {"slot":2}']);
   });
@@ -727,7 +759,7 @@ test.describe("no organization", () => {
     await flags(page);
     await stub(page, TWO, calls, { remove: 500 }, NO_LOGO, ORGLESS);
     await page.goto("/settings/appearance");
-    await card(page).getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.waitForURL((u) => u.pathname === "/signin");
     expect(calls).toEqual([
       '/api/accounts/switch {"slot":2}',
@@ -747,8 +779,8 @@ test.describe("no organization", () => {
     await flags(page);
     await stub(page, ONE, calls, {}, NO_LOGO, ORGLESS);
     await page.goto("/settings/appearance");
-    await expect(card(page).getByRole("button", { name: /^Sign out/ })).toHaveCount(1);
-    await card(page).getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(page.getByRole("button", { name: /^Sign out/ })).toHaveCount(1);
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.waitForURL((u) => u.pathname === "/signin");
     expect(calls).toEqual(["/api/accounts/signout-all "]);
   });
