@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import email.policy
+import imaplib
 import re
 import threading
 import uuid
@@ -294,7 +295,10 @@ async def test_each_file_comes_back_byte_for_byte(monkeypatch, name, shape) -> N
     assert [r.filename for r in rows] == [file for file, _data in want]
     for row, (file, data) in zip(rows, want, strict=True):
         box.forget()
-        assert await box.download(row) == data, file
+        if data:
+            assert await box.download(row) == data, file
+        else:  # an attached mail has no bytes of its own
+            assert (await box.refused(row)).status_code == 422
 
 
 async def test_the_text_route_reads_the_pdf_of_an_imap_mail(monkeypatch) -> None:
@@ -385,7 +389,12 @@ async def test_a_row_with_no_stored_size_or_message_id_still_reads(monkeypatch) 
 @pytest.mark.parametrize("header", [
     "Message-ID: <a@b@c>", "Message-ID: <a:b@x>", "MESSAGE-ID:\r\n <folded@test>",
     "message-id:   bare@test  ", "Message-ID: <cut", "Message-ID: <a@b> (a comment)",
-    "X-None: 1", "In-Reply-To: <parent@test>",
+    "X-None: 1", "In-Reply-To: <parent@test>", "Message-ID: <user@domain.com@host>",
+    "Message-ID: <a@HOST NAME.local>", "Message-ID: <a@x:8080>",
+    "Message-ID: <a@LAPTOP(1)>", "Message-ID: <a b@x>", "Message-ID: <@x>",
+    "Message-ID: <a@[1.2.3.4]>", "Message-ID: \"q\" <a@x>", "Message-ID: <a..b@x>",
+    "Message-ID: <a@x> <b@x>", "Message-ID: =?utf-8?q?=3Ca=40x=3E?=",
+    "Message-ID: <\u00fc@x>",
 ])
 async def test_any_shape_of_the_message_id_reads(monkeypatch, header) -> None:
     """The stored id and the id of the mail come from one parse, so no shape
@@ -500,17 +509,52 @@ async def test_a_mail_over_the_cap_is_413_and_is_never_fetched(monkeypatch) -> N
     assert insights_job._file_gone(err)
 
 
-async def test_a_server_that_fails_is_502_and_is_not_kept(monkeypatch) -> None:
-    box = _Mailbox(monkeypatch, _nested())
+@pytest.mark.parametrize("fault", [
+    OSError("the connection is gone"), TimeoutError("read"), imaplib.IMAP4.abort("EOF"),
+    imaplib.IMAP4.error("BAD"), RuntimeError("NO"), ("NO", [b"no"]), ("OK", [None]),
+], ids=["os", "timeout", "abort", "bad", "runtime", "no", "expunged"])
+@pytest.mark.parametrize("step", ["login", "select", "size", "mail"])
+async def test_a_fault_of_the_server_is_502_with_words(monkeypatch, step, fault) -> None:
+    """Never a 500, on the download and on the text read. The next open asks
+    the server again. A NO of EXAMINE and no size are a mail that is gone."""
+    gone = step in ("select", "size") and isinstance(fault, tuple)
+    if isinstance(fault, tuple) and (step == "login" or (step, fault[0]) == ("select", "OK")):
+        pytest.skip("no such answer")
+    box = _Mailbox(monkeypatch, _add(_mail(), "notes.txt", b"the price"))
     [row] = await box.rows()
 
-    def _drop(*_a: Any, **_k: Any) -> Any:
-        raise OSError("the connection is gone")
+    def _act(real: Any, hit: Any) -> Any:
+        def _call(*args: Any, **kw: Any) -> Any:
+            if not hit(args):
+                return real(*args, **kw)
+            if isinstance(fault, tuple):
+                return fault
+            raise fault
+        return _call
 
-    monkeypatch.setattr(box.server, "select", _drop)
-    assert (await box.refused(row)).status_code == 502
-    monkeypatch.delattr(box.server, "select")
-    assert await box.download(row) == PDF
+    with monkeypatch.context() as patch:
+        if step == "login":
+            real = box.provider
+
+            def _refused() -> IMAPProvider:
+                p = real()
+                p._get_imap = AsyncMock(side_effect=fault)  # type: ignore[method-assign]
+                return p
+
+            patch.setattr(box, "provider", _refused)
+        elif step == "select":
+            patch.setattr(box.server, "select", _act(box.server.select, lambda _a: True))
+        else:
+            item = {"size": "RFC822.SIZE", "mail": "BODY.PEEK[]"}[step]
+            patch.setattr(box.server, "uid", _act(
+                box.server.uid, lambda a: item in str(a[-1])))
+        for read in (box.download(row), _text(att=row.id)):
+            with pytest.raises(HTTPException) as err:
+                await read
+            assert err.value.status_code == (404 if gone else 502)
+            assert gone or "mail server did not answer" in err.value.detail
+            f._REFUSED.clear()
+    assert await box.download(row) == b"the price"
 
 
 # ── The cost of a read ──────────────────────────────────────────────────────

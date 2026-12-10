@@ -61,7 +61,7 @@ _BUSY = (
     "I am reading other files of this mailbox now. Try this file again in a "
     "minute."
 )
-_FAILED = "The mail provider did not give the file."
+_FAILED = "Your mail server did not answer. Try again in a minute."
 
 #: The files of the mail that one row belongs to. The caller proved that it
 #: may read that row, and each file of one mail has the same owner.

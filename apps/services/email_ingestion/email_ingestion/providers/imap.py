@@ -1793,9 +1793,14 @@ def _find_moved(imap: Any, mailbox: str, wanted: str) -> tuple[str, str] | None:
             if imap.select(_imap_quote(name), readonly=True)[0] != "OK":
                 continue
             for hit in _search_uids(imap, "HEADER", "Message-ID", _imap_quote(wanted))[-5:]:
-                # SEARCH HEADER finds a part of a value, so check the hit.
-                ids = _message_id_at(imap, str(hit))
-                size = None if ids and wanted not in ids else _mail_size(imap, str(hit))
+                # SEARCH HEADER finds a part of a value, so check the hit, with
+                # the one compare of the two ids.
+                _s, data = imap.uid(
+                    "FETCH", str(hit), "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+                header = b"".join(p[1] for p in data or [] if isinstance(p, tuple))
+                if header.strip() and not _is_the_mail(_parse_as_import(header), wanted):
+                    continue
+                size = _mail_size(imap, str(hit))
                 if size is not None:
                     hits.append((name, str(hit), size))
             if time.monotonic() > end:

@@ -377,6 +377,16 @@ async def fetch_attachment_for_account(
                                user_email=None, max_bytes=max_bytes)
 
 
+#: The bytes of one chunk of a download. A ``BytesIO`` gives one chunk for
+#: each LINE, so a file of 26 MB took 30 s (task 6029).
+DOWNLOAD_CHUNK_BYTES = 64 * 1024
+
+_NO_BYTES = (
+    "The mail provider gave no bytes for this file. It can be an attached "
+    "mail or a link to a cloud file. Open it in the mail app."
+)
+
+
 @router.get("/attachments/{attachment_id}/download")
 async def download_attachment(
     attachment_id: str,
@@ -408,6 +418,10 @@ async def download_attachment(
 
     got = await read_pending(got)
     row = got.row
+    attached_mail = _mime_base(row.mime_type).startswith("message/")
+    if not got.content and (attached_mail or getattr(row, "size_bytes", None)):
+        # Task 6029: an attached mail came back as a file of 0 bytes.
+        raise HTTPException(status_code=422, detail=_NO_BYTES)
     if format_ in ("table", "slides", "text"):
         # The ownership check and the provider fetch above are the download's,
         # so the preview has the download's access (FV-1, FV-2).
@@ -418,8 +432,9 @@ async def download_attachment(
     # A hit keeps the octet-stream default, and a miss sends the row's type
     # as it is, exactly as the route did before EM-T11.
     media_type = (row.mime_type or "application/octet-stream") if got.cached else row.mime_type
+    content, step = got.content, DOWNLOAD_CHUNK_BYTES
     return StreamingResponse(
-        io.BytesIO(got.content),
+        (content[i:i + step] for i in range(0, len(content), step)),
         media_type=media_type,
         headers={
             # A sender chooses the name. The one builder drops the quotes and

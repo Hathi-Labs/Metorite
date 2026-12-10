@@ -1121,6 +1121,30 @@ class TestTheDownloadRouteIsUnchanged:
             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}")
         assert not set("\r\n") & set("".join(headers.values()))
 
+    async def test_a_download_is_not_cut_at_each_line(self, monkeypatch) -> None:
+        """Task 6029. Mutation caught: ``BytesIO`` gives one chunk for each
+        line, and 26 MB then took 30 s."""
+        payload = b"x\n" * 100_000
+        _Harness(monkeypatch, filename="a.bin", payload=payload)
+        resp = await m.download_attachment(ATT_ID, _user())
+        chunks = [c async for c in resp.body_iterator]
+        assert b"".join(chunks) == payload
+        assert len(chunks) == 4
+
+    @pytest.mark.parametrize(("mime", "size", "status"), [
+        ("message/rfc822", 0, 422), ("application/pdf", 900, 422), ("text/plain", 0, 200),
+    ], ids=["attached-mail", "cloud-link", "an-empty-file"])
+    async def test_a_file_with_no_bytes_says_so(
+        self, monkeypatch, mime, size, status,
+    ) -> None:
+        _Harness(monkeypatch, filename="a", payload=b"", mime=mime, size=size)
+        if status == 200:
+            assert (await _download())[1] == b""
+            return
+        with pytest.raises(HTTPException) as err:
+            await _download()
+        assert (err.value.status_code, "no bytes" in err.value.detail) == (status, True)
+
     async def test_another_member_downloads_nothing(self, monkeypatch) -> None:
         h = _Harness(monkeypatch, filename="a.txt", payload=b"x")
         with pytest.raises(HTTPException) as err:
