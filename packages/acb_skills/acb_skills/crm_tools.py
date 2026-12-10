@@ -1527,6 +1527,50 @@ async def crm_list_records(
     ) + note
 
 
+#: Each filter of ``crm_list_records`` that a channel run can take, and the
+#: core field that it reads. The filter passes only when the policy names
+#: that field (``ChannelRunPin.crm_fields``). Else the rows that match would
+#: show the hidden value: a status bisects the stage, a date range bisects
+#: the close date.
+_CHANNEL_FILTER_FIELDS: dict[str, str] = {
+    "_status": "status_id",
+    "owner": "owner_email",
+    "pipeline_id": "pipeline_id",
+    "created_from": "created_at",
+    "created_to": "created_at",
+    "close_from": "expected_close_date",
+    "close_to": "expected_close_date",
+}
+
+#: Filters that a channel run always refuses, whatever the policy names.
+#: ``q`` matches email, phone and the related names of a record
+#: (``routes/crm/core.py`` ``Entity.search``), and the route cannot narrow
+#: it to the title. ``updated_*`` reads ``ext_modified_at``, a mirror field
+#: that a policy never names (A9). A ``custom.<key>`` filter is refused too.
+_CHANNEL_REFUSED_FILTERS = frozenset({"q", "updated_from", "updated_to"})
+
+#: The sort of a channel list: the title, A to Z. The default sort of the
+#: route is ``last_activity_at``, so its order would show a hidden field.
+_CHANNEL_SORT: dict[str, str] = {
+    "leads": "lead_name", "deals": "name", "contacts": "first_name",
+    "organizations": "name",
+}
+
+
+def _channel_filters_pass(pin: ChannelRunPin, slug: str, params: dict[str, Any]) -> bool:
+    """True when each filter of *params* reads only a field that the policy
+    names. An unknown filter fails, so a new filter fails closed."""
+    named = pin.crm_fields(slug)
+    for key, value in params.items():
+        if value in (None, "", {}):
+            continue
+        if key in _CHANNEL_REFUSED_FILTERS or key.startswith("custom."):
+            return False
+        if _CHANNEL_FILTER_FIELDS.get(key) not in named:
+            return False
+    return True
+
+
 async def _channel_list(pin: ChannelRunPin, slug: str, params: dict[str, Any],
                         number: int, size: int) -> str:
     """``crm_list_records`` in a team channel run (CH-TEAM-1b).
@@ -1534,11 +1578,14 @@ async def _channel_list(pin: ChannelRunPin, slug: str, params: dict[str, Any],
     It reads the core route as the member, and the pin cuts each row. It
     prints no total, no paging line and no short-read note, because each
     one counts the rows that the pin removed (D-CHT-4). A kind that the pin
-    does not read gives the channel error, and the tool reads nothing.
+    does not read gives the channel error, and the tool reads nothing. So
+    does a filter on a field that the policy does not name
+    (:func:`_channel_filters_pass`). The rows come in title order.
     """
-    if not pin.reads_crm(slug):
+    if not pin.reads_crm(slug) or not _channel_filters_pass(pin, slug, params):
         return channel_refusal("crm_list_records")
     params["status_id"] = await _resolve_status(slug, params)
+    params.update(sort=_CHANNEL_SORT[slug], dir="asc")
     data = await _get_rows(f"/crm/{slug}", params, number, size)
     kept = _channel_rows(pin, slug, (data or {}).get("rows") or [])
     if not kept:

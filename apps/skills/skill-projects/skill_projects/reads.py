@@ -32,12 +32,16 @@ from skill_projects.priority import change_view, level_detail, level_fact
 
 try:
     from acb_skills.team_channel import channel_pin as _channel_pin
+    from acb_skills.team_channel import channel_refusal as _channel_refusal
 except Exception:  # pragma: no cover — platform package absent in isolation
 
     def _channel_pin():  # type: ignore[misc]
         # Only the gateway sets a pin, through acb_skills. With no
         # acb_skills no pin can exist, so there is no channel run.
         return None
+
+    def _channel_refusal(tool: str = "") -> str:  # type: ignore[misc]
+        return "Refused by the team channel rule."
 
 
 try:
@@ -613,13 +617,10 @@ async def list_tasks(  # noqa: C901 - one branch per filter, and one for a chann
         params["q"] = term
 
     pin = _channel_pin()
-    if pin is not None and not pin.reads_tasks():
-        # A channel run that reads no task reads nothing (CH-TEAM-1b).
-        return f"No task that this team channel shares matches those filters on page {params['page']}."
+    if pin is not None:
+        return await _channel_tasks(pin, params)
     payload = await get("/projects/tasks", params)
     rows = (payload or {}).get("rows") or []
-    if pin is not None:
-        return await _channel_tasks(pin, rows, params["page"])
     total = int((payload or {}).get("total") or 0)
     if not rows:
         return "No task matches those filters."
@@ -637,24 +638,94 @@ async def list_tasks(  # noqa: C901 - one branch per filter, and one for a chann
     return "\n".join(out)
 
 
-async def _channel_tasks(pin: Any, rows: list[Any], page: int) -> str:
+#: The filters of ``list_tasks`` that match a part of a task that the task
+#: line does not print: ``q`` reads the description, ``watching`` the
+#: watchers and ``tags`` the tags. A channel run refuses each one, or the
+#: rows that match would show the hidden value (CH-TEAM-1b fix round).
+CHANNEL_HIDDEN_TASK_FILTERS: tuple[str, ...] = ("q", "watching", "tags")
+
+#: The most projects that one channel read walks. It is the cap of a list in
+#: a channel policy (``gateway/team_channels/policy.MAX_ITEMS``). This
+#: package cannot import the gateway, so it names the number again.
+CHANNEL_PROJECT_CAP = 200
+
+
+async def _channel_page(
+    pin: Any, base: dict[str, Any], projects: list[str], start: int, size: int,
+) -> list[dict[str, Any]]:
+    """The rows *start* to *start* + *size* of the named projects, one project
+    after the other, through the pin.
+
+    Each project is one read of ``/projects/tasks`` with ``project_id`` and
+    no subtree. The route ``total`` of a project only finds where the page
+    starts, and no answer prints it (D-CHT-4). One call sends at most one GET
+    for each project and one more for each route page of this tool page.
+    """
+    kept: list[dict[str, Any]] = []
+    skip = start
+    for project in projects:
+        query = {**base, "project_id": project, "page_size": MAX_PAGE}
+        first = await get("/projects/tasks", {**query, "page": 1}) or {}
+        total = int(first.get("total") or 0)
+        if skip >= total:
+            skip -= total
+            continue
+        route_page = skip // MAX_PAGE + 1
+        offset = skip - (route_page - 1) * MAX_PAGE
+        skip = 0
+        payload = first if route_page == 1 else (
+            await get("/projects/tasks", {**query, "page": route_page}) or {})
+        while True:
+            for row in (payload.get("rows") or [])[offset:]:
+                cut = pin.task_row(row) if isinstance(row, dict) else None
+                if cut is not None:
+                    kept.append(cut)
+                if len(kept) >= size:
+                    return kept
+            offset = 0
+            if route_page * MAX_PAGE >= total:
+                break
+            route_page += 1
+            payload = await get("/projects/tasks", {**query, "page": route_page}) or {}
+    return kept
+
+
+async def _channel_tasks(pin: Any, params: dict[str, Any]) -> str:
     """``list_tasks`` in a team channel run (CH-TEAM-1b,
     ``whatsapp_assistant_channel.md`` §19.3).
 
-    The pin of ``acb_skills.team_channel`` cuts each row. The answer prints
-    no total and no paging line, because each one counts the rows that the
-    pin removed (D-CHT-4). The caller asks ``pin.reads_tasks()`` before the
-    read, so a run that reads no task sends no request.
+    * It reads only the projects of the scope (``pin.task_projects()``),
+      each one alone, so a member who sees many other tasks still gets the
+      tasks of the channel. A ``project_id`` outside the scope gets the
+      channel error.
+    * A filter of :data:`CHANNEL_HIDDEN_TASK_FILTERS` gets the channel error.
+    * The pin cuts each row. The answer prints no total (D-CHT-4). A full
+      page ends with a line that names the next page and no number.
     """
-    kept = [t for t in (pin.task_row(r) for r in rows if isinstance(r, dict)) if t is not None]
+    page, size = params["page"], params["page_size"]
+    if any(key in params for key in CHANNEL_HIDDEN_TASK_FILTERS):
+        return _channel_refusal("list_tasks")
+    projects = [str(p) for p in pin.task_projects()][:CHANNEL_PROJECT_CAP]
+    if "project_id" in params:
+        if str(params["project_id"]) not in projects:
+            return _channel_refusal("list_tasks")
+        projects = [str(params["project_id"])]
+    empty = f"No task that this team channel shares matches those filters on page {page}."
+    if not projects:
+        return empty
+    base = {k: v for k, v in params.items() if k not in ("page", "page_size", "project_id")}
+    base["include_subtree"] = False
+    kept = await _channel_page(pin, base, projects, (page - 1) * size, size)
     if not kept:
-        return f"No task that this team channel shares matches those filters on page {page}."
+        return empty
     names = await _status_names(
         {str(r.get("root_project_id")) for r in kept if r.get("root_project_id")}
     )
     out = [legend(), f"Tasks that this team channel shares, page {page}:"]
     for row in kept:
         out.extend(_task_line(row, names.get(str(row.get("status_id")), "")))
+    if len(kept) >= size:
+        out.append(f"More may exist: call again with page={page + 1}.")
     return "\n".join(out)
 
 

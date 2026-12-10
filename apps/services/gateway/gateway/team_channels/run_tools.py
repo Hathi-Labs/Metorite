@@ -123,8 +123,15 @@ class ChannelPin:
     def reads_crm(self, kind: str) -> bool:
         return self.scope.reads_crm(kind)
 
-    def reads_tasks(self) -> bool:
-        return self.scope.reason is None and bool(self.scope.projects)
+    def crm_fields(self, kind: str) -> frozenset[str]:
+        if not self.scope.reads_crm(kind):
+            return frozenset()
+        return frozenset(self.scope.fields.get(kind, frozenset()))
+
+    def task_projects(self) -> tuple[str, ...]:
+        if self.scope.reason is not None:
+            return ()
+        return tuple(sorted(self.scope.projects))
 
     def crm_row(self, kind: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
         out = self.scope.crm_row(kind, row)

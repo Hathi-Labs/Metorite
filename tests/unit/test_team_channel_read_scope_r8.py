@@ -38,6 +38,15 @@ Done-when of the CH-TEAM-1 list → test (the CH-TEAM-1b items):
 | 13 | ``test_dw13_the_package_never_names_resolve_session_access``, ``test_dw13_the_read_runs_with_resolve_session_access_broken`` |
 | 14 | ``test_dw14_data_org_read_does_not_widen_the_read_of_the_group`` |
 
+The fix round of the review (2026-12-10). Each test fails on a8cef13b92:
+
+| Fix | Test |
+|---|---|
+| 1. The send check stops on any reason of the scope | ``test_fix1_a_policy_deleted_during_the_run_stops_the_send``, ``test_fix1_a_group_deleted_during_the_run_stops_the_send``, ``test_fix1_a_reader_suspended_during_the_run_stops_the_send`` |
+| 2. A CRM filter reads only a named field | ``test_fix2_a_crm_filter_on_a_hidden_field_gets_the_channel_error``, ``test_fix2_a_filter_on_a_named_field_passes_in_title_order`` |
+| 3. A task filter on a hidden part is refused | ``test_fix3_a_task_filter_on_a_hidden_part_gets_the_channel_error`` |
+| 4. ``list_tasks`` reads each scope project alone | ``test_fix4_list_tasks_reads_the_scope_projects_past_the_portfolio``, ``test_fix4_list_tasks_pages_a_large_scope_project`` |
+
 Done-when 5 stays with CH-TEAM-1a (``test_a1_a_channel_of_another_org_never_resolves``).
 This file adds ``test_r8_a_channel_and_a_record_of_org_b_never_pass``.
 
@@ -486,8 +495,9 @@ def world(promoted):  # noqa: F811 - a fixture
     dora = _person(p, a, "dora", ("data:org:read", *crm))
     carl = _person(p, a, "carl", crm)
     _person(p, a, "erin", ("admin:access:manage",))
+    fay = _person(p, a, "fay", crm)
     bob = _person(p, b, "bob", crm)
-    _group(p, a, SALES, [asha, ben, dora])
+    _group(p, a, SALES, [asha, ben, dora, fay])
     _group(p, a, OPS, [carl])
     _group(p, b, SALES, [bob])
     w = SimpleNamespace(p=p, a=a, b=b, dsn=p.app_url.render_as_string(hide_password=False))
@@ -519,6 +529,10 @@ def world(promoted):  # noqa: F811 - a fixture
     w.ch_noatlas = _channel(p, a, "Contacts only", members)
     _policy(p, a, w.ch_noatlas, f"group:{SALES}", {"apps": ["crm"], "crm_kinds": ["contacts"]})
     w.ch_nopolicy = _channel(p, a, "No policy", members)
+    w.ch_fields = _channel(p, a, "Owners and close dates", members)
+    _policy(p, a, w.ch_fields, f"group:{SALES}", {
+        "apps": ["crm"], "crm_kinds": ["deals"],
+        "fields": {"deals": ["owner_email", "expected_close_date"]}})
     w.ch_out = _channel(p, a, "With a stranger", [*members, OUTSIDER])
     _policy(p, a, w.ch_out, f"group:{SALES}", full)
     w.ch_b = _channel(p, b, "B floor", [_email("bob")])
@@ -544,7 +558,7 @@ def world(promoted):  # noqa: F811 - a fixture
 @pytest.fixture
 def ns(world, monkeypatch):
     """The flag on for org A, the CRM open to the bound group, and one fake
-    adapter for WhatsApp groups."""
+    adapter for the kind ``email``, the kind of each channel of this file."""
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "team_channels_orgs", world.a, raising=False)
@@ -615,18 +629,32 @@ def _fake_crm(monkeypatch: Any, routes: dict[str, Any]) -> list[str]:
     return calls
 
 
-def _fake_tasks(monkeypatch: Any, rows: list[dict[str, Any]], total: int) -> None:
+def _fake_tasks(monkeypatch: Any, by_project: dict[str, list[dict[str, Any]]],
+                portfolio: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """``/projects/tasks`` as the route answers it: one project with
+    ``project_id``, else one page of the member's whole portfolio. The
+    portfolio is every row of *by_project*, or *portfolio*. It records the
+    params of each GET."""
     from skill_projects import reads
+
+    calls: list[dict[str, Any]] = []
+    every = portfolio if portfolio is not None else [
+        r for rows in by_project.values() for r in rows]
 
     async def _get(path: str, params: dict[str, Any] | None = None) -> Any:
         assert path == "/projects/tasks"
-        return {"rows": rows, "total": total}
+        params = dict(params or {})
+        calls.append(params)
+        rows = by_project.get(str(params["project_id"]), []) if "project_id" in params else every
+        size, page = int(params.get("page_size", 25)), int(params.get("page", 1))
+        return {"rows": rows[(page - 1) * size:page * size], "total": len(rows)}
 
     async def _names(_ids: Any) -> dict[str, str]:
         return {}
 
     monkeypatch.setattr(reads, "get", _get)
     monkeypatch.setattr(reads, "_status_names", _names)
+    return calls
 
 
 def _task_row(rid: str, project: str, title: str) -> dict[str, Any]:
@@ -875,7 +903,10 @@ async def test_dw4_list_tasks_holds_only_rows_that_pass(ns, monkeypatch) -> None
             _task_row(ns.t_asha, ns.p_asha, "Asha alone"),
             _task_row(ns.t_ops, ns.p_ops, "Ops work"),
             _task_row(ns.t_none, ns.p_none, "Nobody's work")]
-    _fake_tasks(monkeypatch, rows, total=5)
+    by_project: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_project.setdefault(row["project_id"], []).append(row)
+    calls = _fake_tasks(monkeypatch, by_project)
     run = await _run(ns, ns.ch_main, "asha")
     with run.pinned():
         shown = await list_tasks()
@@ -883,6 +914,8 @@ async def test_dw4_list_tasks_holds_only_rows_that_pass(ns, monkeypatch) -> None
     for title in ("Unnamed board work", "Asha alone", "Ops work", "Nobody's work"):
         assert title not in shown
     assert run.pin.returned == {ns.t1: TASK_KIND}
+    assert {c["project_id"] for c in calls} == {ns.p1}
+    assert all(c["include_subtree"] is False for c in calls)
 
 
 @_DB_GATE
@@ -903,18 +936,20 @@ async def test_dw11_crm_list_records_prints_no_total(ns, monkeypatch) -> None:
 @_DB_GATE
 async def test_dw11_list_tasks_prints_no_total(ns, monkeypatch) -> None:
     """Done-when 11 (D-CHT-4): the route says 41 in total, and the answer
-    holds no total and no paging line."""
+    holds no total. A full page names the next page with no number."""
     from skill_projects.reads import list_tasks
 
-    _fake_tasks(monkeypatch, [_task_row(ns.t1, ns.p1, "Ship the brochure"),
-                              _task_row(ns.t2, ns.p2, "Unnamed board work")], total=41)
+    rows = [_task_row(ns.t1, ns.p1, "Ship the brochure")]
+    rows += [_task_row(str(uuid.uuid4()), ns.p1, f"Board item {i}") for i in range(40)]
+    _fake_tasks(monkeypatch, {ns.p1: rows})
     run = await _run(ns, ns.ch_main, "asha")
     with run.pinned():
         shown = await list_tasks(page_size=2)
     assert "Ship the brochure" in shown
     assert not re.search(r"\b41\b", shown)
-    for word in ("total", "showing 2", "page=2"):
+    for word in ("total", "showing 2"):
         assert word not in shown
+    assert shown.endswith("More may exist: call again with page=2.")
 
 
 @_DB_GATE
@@ -1056,3 +1091,184 @@ async def test_dw10_a_channel_run_holds_no_line_of_the_askers_one_to_one_thread(
     one_to_one = new_thread_id(ns.a, _email("asha"), "wamid.1")
     assert asha.thread_id != one_to_one
     assert isinstance(asha.pin, ChannelPin) and asha.pin.returned == {}
+
+
+# ── R8: the fix round of the review (2026-12-10) ────────────────────────────
+
+_ATLAS_LINE = "Atlas closes on Friday, and the buyer agreed."
+
+
+@_DB_GATE
+async def test_fix1_a_policy_deleted_during_the_run_stops_the_send(ns) -> None:
+    """Fix 1: an admin deletes the policy while the run works. The send
+    check finds no policy, and the post with no uuid sends nothing."""
+    channel = _channel(ns.p, ns.a, "Fix 1 policy", [_email("asha"), _email("ben")])
+    _policy(ns.p, ns.a, channel, f"group:{SALES}", {"apps": ["crm"], "crm_kinds": ["deals"]})
+    run = await _run(ns, channel, "asha")
+    assert run.scope.reason is None
+    _admin_sql(ns.p, ns.a, "DELETE FROM team_channel_policies "
+               "WHERE channel_id = CAST(:c AS uuid)", c=channel)
+    result = await _send(ns, run, _ATLAS_LINE)
+    assert not result.sent and result.reason == NO_POLICY
+    assert ns.fake.sent == []
+
+
+@_DB_GATE
+async def test_fix1_a_group_deleted_during_the_run_stops_the_send(ns) -> None:
+    """Fix 1: the bound group goes while the run works. The send check finds
+    no group, and the post sends nothing."""
+    from gateway.team_channels.read_scope import NO_GROUP
+
+    slug = f"gone{TAG}"
+    asha = _admin_sql(ns.p, ns.a, "SELECT id::text FROM app_user WHERE email = :e",
+                      e=_email("asha"))[0]
+    _group(ns.p, ns.a, slug, [asha])
+    channel = _channel(ns.p, ns.a, "Fix 1 group", [_email("asha")])
+    _policy(ns.p, ns.a, channel, f"group:{slug}", {"apps": ["crm"], "crm_kinds": []})
+    run = await _run(ns, channel, "asha")
+    assert run.scope.reason is None
+    _admin_sql(ns.p, ns.a, "DELETE FROM org_group_member WHERE group_id IN "
+               "(SELECT id FROM org_group WHERE slug = :s)", s=slug)
+    _admin_sql(ns.p, ns.a, "DELETE FROM org_group WHERE slug = :s", s=slug)
+    result = await _send(ns, run, _ATLAS_LINE)
+    assert not result.sent and result.reason == NO_GROUP
+    assert ns.fake.sent == []
+
+
+@_DB_GATE
+async def test_fix1_a_reader_suspended_during_the_run_stops_the_send(ns) -> None:
+    """Fix 1: an admin suspends the asker while the run works. The reader
+    is no active member of the org, and the post sends nothing."""
+    run = await _run(ns, ns.ch_main, "fay")
+    assert run.scope.reason is None
+    _admin_sql(ns.p, ns.a, "UPDATE app_user SET status = 'suspended' WHERE email = :e",
+               e=_email("fay"))
+    try:
+        result = await _send(ns, run, _ATLAS_LINE)
+    finally:
+        _admin_sql(ns.p, ns.a, "UPDATE app_user SET status = 'active' WHERE email = :e",
+                   e=_email("fay"))
+    assert not result.sent and result.reason == NO_READER
+    assert ns.fake.sent == []
+
+
+def _fake_crm_params(monkeypatch: Any, rows: list[dict[str, Any]]) -> list[tuple[str, dict]]:
+    """``crm_tools._get``: each list route answers *rows*, and each call is
+    kept with its params."""
+    calls: list[tuple[str, dict]] = []
+
+    async def _get(path: str, params: dict[str, Any] | None = None,
+                   timeout: float = 30.0) -> Any:
+        calls.append((path, dict(params or {})))
+        return {"rows": rows, "total": len(rows)}
+
+    monkeypatch.setattr(crm_tools, "_get", _get)
+    return calls
+
+
+@_DB_GATE
+@pytest.mark.parametrize(("entity", "kwargs"), [
+    ("deals", {"status": "Negotiation"}),
+    ("deals", {"owner": "owner@x.test"}),
+    ("deals", {"close_from": "2026-01-01", "close_to": "2026-01-31"}),
+    ("deals", {"created_from": "2026-01-01"}),
+    ("deals", {"updated_from": "2026-01-01"}),
+    ("deals", {"pipeline_id": str(uuid.UUID(int=7))}),
+    ("deals", {"q": "Atlas"}),
+    ("contacts", {"q": "+91 99999"}),
+    ("contacts", {"q": "cora@acme.test"}),
+    ("deals", {"custom": {"margin": "secret-margin"}}),
+])
+async def test_fix2_a_crm_filter_on_a_hidden_field_gets_the_channel_error(
+        ns, monkeypatch, entity, kwargs) -> None:
+    """Fix 2: the policy of the main channel names only ``amount`` of a
+    deal, and no field of a contact. Each filter on another field, each
+    ``q`` and each custom field gets the channel error, with no request."""
+    calls = _fake_crm_params(monkeypatch, [_deal_row(ns.atlas, "Atlas")])
+    run = await _run(ns, ns.ch_main, "asha")
+    with run.pinned():
+        shown = await crm_tools.crm_list_records(entity, **kwargs)
+    assert shown == f"{CHANNEL_REFUSAL} Tool: crm_list_records."
+    assert calls == [] and run.pin.returned == {}
+
+
+@_DB_GATE
+async def test_fix2_a_filter_on_a_named_field_passes_in_title_order(ns, monkeypatch) -> None:
+    """Fix 2: the policy names ``owner_email`` and ``expected_close_date``,
+    so those filters pass. Each list reads in title order, never in the
+    order of a hidden field. A status filter still gets the channel error."""
+    calls = _fake_crm_params(monkeypatch, [_deal_row(ns.atlas, "Atlas")])
+    run = await _run(ns, ns.ch_fields, "asha")
+    with run.pinned():
+        shown = await crm_tools.crm_list_records(
+            "deals", owner="owner@x.test", close_from="2026-01-01", close_to="2026-12-31")
+        refused = await crm_tools.crm_list_records("deals", status="Negotiation")
+    assert "Atlas" in shown and "owner@x.test" in shown
+    [(path, params)] = calls
+    assert path == "/crm/deals" and params["owner"] == "owner@x.test"
+    assert params["close_from"] == "2026-01-01"
+    assert params["sort"] == "name" and params["dir"] == "asc"
+    assert refused == f"{CHANNEL_REFUSAL} Tool: crm_list_records."
+
+
+@_DB_GATE
+@pytest.mark.parametrize("kwargs", [
+    {"query": "brochure"},
+    {"query": "#7"},
+    {"watching": True},
+    {"tags": "urgent"},
+    {"project_id": str(uuid.UUID(int=9))},
+])
+async def test_fix3_a_task_filter_on_a_hidden_part_gets_the_channel_error(
+        ns, monkeypatch, kwargs) -> None:
+    """Fix 3: ``query`` matches the description, ``watching`` the watchers
+    and ``tags`` the tags, and the task line prints none of them. A project
+    outside the scope is refused too. No request goes out."""
+    from skill_projects.reads import list_tasks
+
+    calls = _fake_tasks(monkeypatch, {ns.p1: [_task_row(ns.t1, ns.p1, "Ship the brochure")]})
+    run = await _run(ns, ns.ch_main, "asha")
+    with run.pinned():
+        shown = await list_tasks(**kwargs)
+    assert shown == f"{CHANNEL_REFUSAL} Tool: list_tasks."
+    assert calls == [] and run.pin.returned == {}
+
+
+@_DB_GATE
+async def test_fix4_list_tasks_reads_the_scope_projects_past_the_portfolio(
+        ns, monkeypatch) -> None:
+    """Fix 4: the first page of the member's whole portfolio holds 50 tasks
+    of other projects. The three older tasks of P1 still list, because the
+    tool reads P1 alone."""
+    from skill_projects.reads import list_tasks
+
+    other = [_task_row(str(uuid.uuid4()), ns.p2, f"Other work {i}") for i in range(50)]
+    mine = [_task_row(str(uuid.uuid4()), ns.p1, f"Old board task {i}") for i in range(3)]
+    _fake_tasks(monkeypatch, {ns.p1: mine, ns.p2: other}, portfolio=[*other, *mine])
+    run = await _run(ns, ns.ch_main, "asha")
+    with run.pinned():
+        shown = await list_tasks(page_size=50)
+    for i in range(3):
+        assert f"Old board task {i}" in shown
+    assert "Other work" not in shown and "More" not in shown
+
+
+@_DB_GATE
+async def test_fix4_list_tasks_pages_a_large_scope_project(ns, monkeypatch) -> None:
+    """Fix 4: P1 holds 60 tasks. Page 1 shows 50 and names page 2. Page 2
+    shows the last 10. No answer prints the count."""
+    from skill_projects.reads import list_tasks
+
+    mine = [_task_row(str(uuid.uuid4()), ns.p1, f"Board task {i:02d}") for i in range(60)]
+    _fake_tasks(monkeypatch, {ns.p1: mine})
+    run = await _run(ns, ns.ch_main, "asha")
+    with run.pinned():
+        first = await list_tasks(page_size=50)
+        second = await list_tasks(page=2, page_size=50)
+    assert "Board task 00" in first and "Board task 49" in first
+    assert "Board task 50" not in first
+    assert first.endswith("More may exist: call again with page=2.")
+    assert "Board task 50" in second and "Board task 59" in second
+    assert "Board task 49" not in second and "More" not in second
+    for text_ in (first, second):
+        assert not re.search(r"\b60\b", text_) and "total" not in text_

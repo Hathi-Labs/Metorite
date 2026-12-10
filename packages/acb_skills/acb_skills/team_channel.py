@@ -17,7 +17,9 @@ Rules that must stay true:
 * A tool that finds a pin prints no total and no paging line that counts the
   rows that the pin removed (D-CHT-4).
 * A tool asks the pin before its read. When no row of the kind can pass,
-  the tool reads nothing (``reads_crm``, ``reads_tasks``).
+  the tool reads nothing (``reads_crm``, ``task_projects``).
+* A tool refuses a filter on a field that the policy does not name
+  (``crm_fields``), because the rows that match would show its value.
 * A tool that the pin does not allow answers :func:`channel_refusal` and
   reads nothing. The middleware pair of ``tool_guard`` does the same before
   the call (``gateway/team_channels/run_tools.py``).
@@ -70,8 +72,14 @@ class ChannelRunPin(Protocol):
         """True when a record of the CRM kind *kind* can pass. A tool asks
         it before its read, so a kind that cannot pass is never read."""
 
-    def reads_tasks(self) -> bool:
-        """True when a task can pass. A tool asks it before its read."""
+    def crm_fields(self, kind: str) -> frozenset[str]:
+        """The fields of the CRM kind *kind* that the policy names, or an
+        empty set. A tool refuses a filter on any other field, because the
+        rows that match would show the hidden value."""
+
+    def task_projects(self) -> tuple[str, ...]:
+        """The projects whose tasks can pass, sorted, or an empty tuple. A
+        tool reads only these projects."""
 
     def crm_row(self, kind: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
         """*row* of the CRM kind *kind*, cut to the fields that the policy

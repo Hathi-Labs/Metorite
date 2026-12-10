@@ -8,7 +8,9 @@ Before a send, :func:`send_check` does three things:
 1. It reads the scope again through ``read_scope.channel_read_scope``. That
    read holds the audience, so a new outsider or an archived channel pauses
    the post. The check compares ``participants_version`` with its value at
-   the start of the run, and it says when the list changed.
+   the start of the run, and it says when the list changed. A scope with
+   any reason sends nothing: a pause, no channel, no policy, no group, or a
+   reader who is no longer an active member of the org.
 2. It finds each typed reference of the message. A typed reference is a
    record id that a channel tool returned in this run, with its kind, or a
    Metorite record URL in the text. A CRM link is the link that
@@ -37,7 +39,6 @@ from gateway.retrieval.sources import CRM_KINDS as _LINK_KINDS
 from gateway.retrieval.sources import crm_href
 from gateway.team_channels.policy import CRM_KINDS
 from gateway.team_channels.read_scope import (
-    NO_CHANNEL,
     TASK_KIND,
     channel_read_scope,
     reads_record,
@@ -156,7 +157,9 @@ async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
     scope = await channel_read_scope(db, run.channel_id, run.reader)
     version = scope.participants_version
     changed = version != run.started_version
-    if scope.paused or scope.reason == NO_CHANNEL:
+    if scope.reason is not None:
+        # Fail closed: a pause, no channel, no policy, no group and a reader
+        # who left the org each stop the whole post (CH-TEAM-1b fix round).
         return SendVerdict(None, scope.reason, (), version, changed)
     refs = typed_references(text, run.pin.returned)
     failed: set[TypedRef] = set()
