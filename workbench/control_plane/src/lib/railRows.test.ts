@@ -28,6 +28,8 @@ const RAILS: Record<string, string> = {
   "app/crm/components/CrmRail.tsx": "the views, from Pipeline to Reports, and Pipeline settings",
   "app/knowledge/components/KnowledgeRail.tsx": "Search, Sources, Spaces, each space, the page tree of the open space, and the Directories rows",
   "components/studio/StudioAppFrame.tsx": "the pages of a Studio app",
+  // AROH-10g: the left list of the Settings area, in an Aroh build only.
+  "lib/shell/SettingsAreaFrame.tsx": "the items of the Settings area",
 };
 
 const strip = (text: string) =>
