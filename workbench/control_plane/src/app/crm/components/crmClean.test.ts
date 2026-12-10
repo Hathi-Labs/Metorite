@@ -22,6 +22,7 @@ import { laneChoices, shownChoice } from "../lib/phoneLane";
 import { createGroups } from "../lib/recordForm";
 import { barClass, ownerLabel } from "../lib/reports";
 import { ACTIONS, CONNECT_FROM_NATIVE, hubActions, removesRecords } from "../lib/setup";
+import { accentForHue } from "@/lib/statusAccent";
 import { stageAccent } from "../lib/board";
 import { overviewEntries } from "./FieldsPanel";
 import { SetupHubView } from "./SetupHub";
@@ -237,15 +238,15 @@ describe("3b · colour follows the kind of a stage", () => {
   it("draws Discovery Meeting Done as open, not green", () => {
     const open = stageAccent({ color: null as never, type: "open", name: "Discovery Meeting Done" }, "native");
     const won = stageAccent({ color: null as never, type: "won", name: "PO Received" }, "native");
-    expect(open.dot).not.toBe(won.dot);
-    expect(open.dot).toContain("gray");
+    expect(open).toEqual(accentForHue("gray"));
+    expect(open).not.toEqual(won);
   });
 
   it("draws won green and lost red by the kind, whatever the words", () => {
     const lost = stageAccent({ color: null as never, type: "lost", name: "Re-Evaluate" }, "native");
     const won = stageAccent({ color: null as never, type: "won", name: "In progress" }, "native");
-    expect(lost.dot).toContain("red");
-    expect(won.dot).toContain("green");
+    expect(lost).toEqual(accentForHue("red"));
+    expect(won).toEqual(accentForHue("green"));
   });
 
   it("draws the bars of a report on a neutral ramp, never the accent", () => {
