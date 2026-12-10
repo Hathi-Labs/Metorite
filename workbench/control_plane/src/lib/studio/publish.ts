@@ -13,7 +13,9 @@
  * Every answer carries words that say what happened and the next step.
  */
 import type { Problem } from "./draftProblems";
+import { invalidate } from "@/lib/dataCache";
 import { serverMessage, serverProblems } from "./draftSave";
+import { APP_PAGE_KEY_PREFIX } from "./liveKey";
 import { StudioOff } from "./realDoor";
 
 export const MAX_NOTES = 2000;
@@ -142,6 +144,8 @@ export async function publishDraft(
   if (!res.ok) return { kind: "failed", message: PUBLISH_FAILED };
   const v = isObject(body) && isObject(body.version) ? body.version : {};
   const sync = isObject(body) && isObject(body.sync) ? body.sync : {};
+  // The app page of this package reads the new version, so it never draws the screen of the old one.
+  invalidate(`${APP_PAGE_KEY_PREFIX}${pkg}`);
   if (typeof v.version !== "number") return { kind: "unknown", message: PUBLISH_UNKNOWN };
   return {
     kind: "published", version: v.version, created: strings(sync.objects_created),

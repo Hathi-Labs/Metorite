@@ -876,6 +876,11 @@ export interface PackageDetail {
    * page reads it on the preview door with its own samples. Absent for a live app and for a viewer.
    */
   draft?: boolean;
+  /**
+   * The published version that the answer names: `live_version` for the owner, and `version` (the installed
+   * one) for a viewer. Absent while nothing is live. The owner's page draws the DRAFT files, not that version.
+   */
+  liveVersion?: number;
 }
 
 /** A `manifest_hash`: 64 hexadecimal digits. */
@@ -983,7 +988,9 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
     ? pkg.manifest_hash : null;
   const withHash = hash ? { ...detail, draftHash: hash } : detail;
-  const withDraft = access === "owner" && pkg.status === "draft" ? { ...withHash, draft: true } : withHash;
+  const version = access === "owner" ? pkg.live_version : pkg.version;
+  const withVersion = typeof version === "number" && version > 0 ? { ...withHash, liveVersion: version } : withHash;
+  const withDraft = access === "owner" && pkg.status === "draft" ? { ...withVersion, draft: true } : withVersion;
   return access === "owner" && pkg.manifest !== undefined ? { ...withDraft, manifest: pkg.manifest } : withDraft;
 }
 
