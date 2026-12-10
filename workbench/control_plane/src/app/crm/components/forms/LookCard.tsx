@@ -36,7 +36,7 @@ const NO_COLOR = "#000000";
 
 export const LOOK_NOTE = "What your visitors see. The preview shows each change.";
 export const NO_HEADLINE = "With no headline, visitors read the form name.";
-export const NO_LOGO = "Your company has no logo yet, so the form shows none. An admin adds one in Settings, Organisation, Branding.";
+export const NO_LOGO = "There is no logo to show yet. An admin adds it in Settings, Organisation, Branding.";
 
 /** The shapes of one swatch: the page, the headline, a field and the button. */
 const SWATCHES: Record<FormLook, { page: string; title: string; field: string; button: string }> = {

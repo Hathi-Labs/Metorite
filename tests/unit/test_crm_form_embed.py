@@ -334,6 +334,12 @@ def test_the_embed_answer() -> None:
     assert out["iframe_snippet"] == (
         f'<iframe src="{url}?embed=1" title="Contact &quot;us&quot; &lt;b&gt;" width="100%" '
         f'height="{form_embed.IFRAME_HEIGHT}" style="border:0" loading="lazy"></iframe>')
+    # A longer form gets a higher frame, so the button always shows.
+    fields = [{"type": "text"}, {"type": "email"}, {"type": "longText"}, {"type": "checkbox"}]
+    longer = form_embed.embed_out(_row(fields=fields), "https://forms.shop.test")
+    assert f'height="{form_embed.IFRAME_HEIGHT + 104 + 104 + 184 + 72}"' in longer["iframe_snippet"]
+    as_text = form_embed.embed_out(_row(fields=json.dumps(fields)), "https://forms.shop.test")
+    assert as_text["iframe_snippet"] == longer["iframe_snippet"]
     assert out["links"] == [{"tag": None, "url": url}, {"tag": "website", "url": f"{url}?tag=website"},
                             {"tag": "stall", "url": f"{url}?tag=stall"}]
     assert [q["tag"] for q in out["qr"]] == [None, "website", "stall"]

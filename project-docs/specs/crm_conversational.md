@@ -1796,7 +1796,7 @@ Fence: `TestTheMinimalTwin` and `TestTheMinimalTwinOfALead` in `tests/unit/test_
 
 **The plain page.** A form with no design is the look `clean`. It has no headline of its own, so it shows the form name. Production held no form on 2026-12-10, so the new plain page changes no live form.
 
-**The card.** The hosted page is a card on a ground, from 640 px. An embed has no card and no ground, so it fits the website. Both embed codes send `embed=1`, and that key changes the look only. A see-through form has no card either.
+**The card.** The hosted page is a card on a ground, from 640 px. An embed has no card and no ground, so it fits the website. Both embed codes send `embed=1`. With that key, the page also tells its frame its height when `resize_target` allows it. A see-through form has no card either. The plain iframe code gets a height from its fields, because no script sizes it.
 
 **Security.** No stored value reaches the CSS as it is. A look, a corner and a background pick constants of the module. A colour must match `#` and six hex digits. The save checks it, and each read checks it again. `esc` escapes the three texts. The button word also goes through `script_json`, because the script puts it back after a refused post.
 

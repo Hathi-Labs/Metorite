@@ -180,8 +180,7 @@ _PLAIN = {
               "border-radius:10px;background:#1f2328;color:#fff;cursor:pointer",
     ":focus-visible": "outline:3px solid #0969da;outline-offset:2px",
     "[aria-invalid=true]": "border-color:#cf222e",
-    ".err": "display:block;min-height:26px;padding:4px 0 2px;color:#cf222e;font-size:14px;"
-            "line-height:20px",
+    ".err": "display:block;padding:6px 0 0;color:#cf222e;font-size:14px;line-height:20px",
     ".notice": "font-size:13px;color:#57606a;margin:4px 0 20px",
     "input[type=text],input[type=email],input[type=tel],input[type=number],input[type=date],"
     "select,textarea": "width:100%;min-height:48px;padding:10px 14px;font:inherit;"
@@ -269,7 +268,8 @@ def test_two_columns_never_bring_a_sent_form_back() -> None:
     css = _style(page)
     assert "form:not([hidden]){display:grid" in css and "form{display" not in css
     assert "@media (min-width:520px)" in css
-    assert page.count('<div class="f w">') == 3, "the long text and both tick boxes"
+    wide = 3 + len(FIELDS) % 2
+    assert page.count('<div class="f w">') == wide, "the long text, both tick boxes, a lone field"
     assert '<div class="f w">' not in _page(fields=fields, box="Box")
 
 
@@ -585,3 +585,11 @@ def test_a_contact_that_utf8_has_not_never_answers_500(member) -> None:
     res = member.post("/crm/forms/preview", content=body,
                       headers={"content-type": "application/json"})
     assert res.status_code == 200, res.text
+
+
+@pytest.mark.parametrize(("kinds", "want"), [
+    ("tt", "ff"), ("t", "w"), ("ttt", "ffw"), ("tLt", "www"), ("ttLtt", "ffwff"), ("tcL", "www"), ("", "")])
+def test_no_field_stands_alone_in_a_row_of_two_columns(kinds: str, want: str) -> None:
+    names = {"t": "text", "L": "textarea", "c": "checkbox"}
+    wide = form_page._wide([{"type": names[k]} for k in kinds])
+    assert "".join("w" if w else "f" for w in wide) == want

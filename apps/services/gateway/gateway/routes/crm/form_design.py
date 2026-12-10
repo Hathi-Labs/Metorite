@@ -229,7 +229,8 @@ _CORNERS: dict[str, tuple[str, str, str]] = {
 _LOOK_CSS: dict[str, str] = {
     "clean": "",
     "soft": "", "bold": "",
-    "quiet": "button{border-bottom:2px solid currentColor}",
+    "quiet": ("button{border-bottom:2px solid currentColor}"
+              "textarea{border-width:1px;padding:8px 10px}"),
     "night": "input,select,textarea{color-scheme:dark}",
 }
 

@@ -129,7 +129,7 @@ _STYLE = (
     ".intro{margin:-14px 0 24px;color:var(--mut)}"
     ".logo{display:block;max-width:min(240px,100%);max-height:56px;margin:0 0 24px}"
     ".plate{padding:8px;border-radius:8px;background:#fff}"
-    ".f{margin:0 0 6px}"
+    ".f{margin:0 0 22px}"
     "label{display:block;font-weight:var(--lw);margin:0 0 6px}"
     ".req{font-weight:400;font-size:14px;color:var(--mut)}"
     "input[type=text],input[type=email],input[type=tel],input[type=number],input[type=date],"
@@ -142,8 +142,8 @@ _STYLE = (
     "input[type=checkbox]{flex:none;width:20px;height:20px}"
     ":focus-visible{outline:3px solid var(--ring);outline-offset:2px}"
     "[aria-invalid=true]{border-color:var(--err)}"
-    ".err{display:block;min-height:26px;padding:4px 0 2px;color:var(--err);font-size:14px;"
-    "line-height:20px}"
+    ".err{display:block;padding:6px 0 0;color:var(--err);font-size:14px;line-height:20px}"
+    ".err:empty{display:none}"
     "button{min-height:50px;width:var(--bw);padding:var(--bp);font:inherit;font-weight:600;"
     "border:var(--bb);border-radius:var(--br);background:var(--mbg);color:var(--mfg);"
     "cursor:pointer}"
@@ -151,9 +151,9 @@ _STYLE = (
     "button[disabled]{opacity:.6;cursor:default;filter:none}"
     ".hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}"
     ".notice{font-size:13px;color:var(--mut);margin:4px 0 20px}"
-    "#status{margin:16px 0 0}"
+    "#status{margin:16px 0 0;color:var(--err);font-weight:600}"
     # After a post the form hides, so the thank-you is the page.
-    "form[hidden]~#status{font-size:20px;line-height:1.4}"
+    "form[hidden]~#status{color:inherit;font-weight:400;font-size:20px;line-height:1.4}"
     "main:has(form[hidden]) .intro{display:none}"
     # The hosted page (the class ``h``) is a card on a ground. A phone and an
     # embed have neither: the form fills its frame.
@@ -345,12 +345,29 @@ def _input(field: Mapping[str, Any]) -> str:
     return f'<input type="{html_type}" {joined}{extra} dir="auto">'
 
 
-def _field(field: Mapping[str, Any], *, two: bool = False) -> str:
-    """One field with its label and its error line. With *two* columns, a
-    long text and a tick box take the whole row (the class ``w``)."""
+def _wide(fields: Sequence[Mapping[str, Any]]) -> list[bool]:
+    """Which fields take a whole row of two columns: a long text, a tick box,
+    and a field that would stand alone in its row."""
+    kinds = [form_targets.form_type(str(f.get("type") or "text")) in ("textarea", "checkbox")
+             for f in fields]
+    out = list(kinds)
+    left = True
+    for i, whole in enumerate(kinds):
+        if whole:
+            left = True
+        elif left and (i + 1 == len(kinds) or kinds[i + 1]):
+            out[i] = True
+        else:
+            left = not left
+    return out
+
+
+def _field(field: Mapping[str, Any], *, wide: bool = False) -> str:
+    """One field with its label and its error line. A *wide* field takes the
+    whole row of two columns (the class ``w``)."""
     key = str(field.get("key") or "")
     kind = form_targets.form_type(str(field.get("type") or "text"))
-    cls = "f w" if two and kind in ("textarea", "checkbox") else "f"
+    cls = "f w" if wide else "f"
     label = esc(field.get("label") or key)
     mark = f' <span class="req">({esc(TEXTS["required"])})</span>' if field.get("required") else ""
     error = f'<span class="err" id="e_{esc(key)}" role="alert"></span>'
@@ -389,7 +406,9 @@ def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
     look = design or {}
     two = look.get("columns") == 2
     title = form_design.headline(look, name)
-    body = "".join(_field(f, two=two) for f in fields) + consent_html(notice, box, two=two)
+    wide = _wide(fields) if two else [False] * len(fields)
+    body = ("".join(_field(f, wide=w) for f, w in zip(fields, wide, strict=True))
+            + consent_html(notice, box, two=two))
     honeypot = (
         f'<div class="hp" aria-hidden="true"><label for="hp">Leave this empty</label>'
         f'<input type="text" id="hp" name="{HONEYPOT_NAME}" tabindex="-1" autocomplete="off">'

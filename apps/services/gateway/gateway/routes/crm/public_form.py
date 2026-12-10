@@ -874,7 +874,8 @@ class FormSurface:
         # WF-1a: the words and the look. A visitor reads the headline, and the
         # name of the form only when it has none.
         design = form_design.design_of(getattr(form, "design", None))
-        # Both embed codes send ``embed=1``. It changes the look only.
+        # Both embed codes send ``embed=1``. The page then has no card. It also
+        # tells its frame its height, when ``resize_target`` allows that.
         embedded = req.query.get("embed") == "1"
         if form.status == "closed" or _past(form):
             return _page(form_page.render_message(form.name, form_page.CLOSED_TEXT, nonce, design,

@@ -44,13 +44,18 @@ import segno
 from acb_auth import UserContext, get_current_user
 from acb_common import brand
 from fastapi import Depends, HTTPException, Query
+from gateway import form_targets
 from gateway.routes.crm import flags, form_design, form_page
 from gateway.routes.crm.core import _tenant_session, router
-from gateway.routes.crm.forms import TAG_RE, _form_id, _load, _refused
+from gateway.routes.crm.forms import TAG_RE, _form_id, _json, _load, _refused
 from starlette.responses import Response
 
-#: The height of the plain iframe code. No script sizes it.
-IFRAME_HEIGHT = 720
+#: The height of the plain iframe code of a form with no field. No script
+#: sizes that frame, so :func:`iframe_height` adds each field. Too low hides
+#: the button, and too high leaves a little space under it.
+IFRAME_HEIGHT = 400
+_FIELD_HEIGHT = 104
+_FIELD_HEIGHTS: dict[str, int] = {"textarea": 184, "checkbox": 72}
 
 #: The headers of a QR image.
 QR_HEADERS: dict[str, str] = {
@@ -97,11 +102,23 @@ def script_snippet(base: str, token: str) -> str:
     return f'<script src="{src}" data-form="{form_page.esc(token)}" async></script>'
 
 
-def iframe_snippet(url: str, name: str) -> str:
-    """The plain iframe code, with a fixed height. ``embed=1`` gives the page
+def iframe_height(row: Any, design: dict[str, Any]) -> int:
+    """The height of the frame of one form, in pixels."""
+    out = IFRAME_HEIGHT
+    for field in _json(getattr(row, "fields", None)) or []:
+        kind = form_targets.form_type(str(field.get("type") or "text"))
+        out += _FIELD_HEIGHTS.get(kind, _FIELD_HEIGHT)
+    out += 72 if getattr(row, "show_marketing_box", False) else 0
+    out += 64 if design.get("intro") else 0
+    out += 80 if design.get("logo") else 0
+    return min(out, 4000)
+
+
+def iframe_snippet(url: str, name: str, height: int = IFRAME_HEIGHT) -> str:
+    """The plain iframe code. ``embed=1`` gives the page
     with no card, so it fits the website."""
     return (f'<iframe src="{form_page.esc(url + "?embed=1")}" title="{form_page.esc(name)}" '
-            f'width="100%" height="{IFRAME_HEIGHT}" style="border:0" loading="lazy"></iframe>')
+            f'width="100%" height="{height}" style="border:0" loading="lazy"></iframe>')
 
 
 def qr_path(form_id: str, tag: str | None) -> str:
@@ -113,12 +130,13 @@ def embed_out(row: Any, base: str) -> dict[str, Any]:
     """The answer of ``GET /crm/forms/{id}/embed`` for an open form."""
     url = hosted_url(base, row.token)
     tags: list[str | None] = [None, *[t for t in (row.source_tags or []) if t]]
+    design = form_design.design_of(getattr(row, "design", None))
     return {
         "hosted_url": url,
         "script_snippet": script_snippet(base, row.token),
         # A visitor reads the title, so it is the headline (WF-1a).
-        "iframe_snippet": iframe_snippet(url, form_design.headline(
-            form_design.design_of(getattr(row, "design", None)), row.name)),
+        "iframe_snippet": iframe_snippet(url, form_design.headline(design, row.name),
+                                         iframe_height(row, design)),
         "links": [{"tag": t, "url": tagged(url, t)} for t in tags],
         "qr": [{"tag": t, "svg_url": qr_path(str(row.id), t)} for t in tags],
     }
@@ -161,6 +179,7 @@ async def form_qr(
 
 __all__ = [
     "IFRAME_HEIGHT",
+    "iframe_height",
     "embed_out",
     "form_embed",
     "form_qr",
