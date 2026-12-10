@@ -17,6 +17,10 @@ Rules that must stay true:
   turns, and a remove of the group waits for an import that runs.
 * A repeat of a ``source_key`` changes nothing and counts as ``skipped``. A
   message older than ``keep_days`` goes nowhere and counts as ``too_old``.
+* A message with ``repeat_edge`` counts as ``skipped`` when the channel held
+  an equal message before the call: the same minute, kind and text. An export
+  that starts inside a minute cannot tell which of three equal messages it
+  holds. It is better to miss a second "ok" than to double it.
 * A long body and a long name are cut, and never refused. A NUL character
   goes, because Postgres cannot store it.
 * **No text, name or phone reaches a log.** A log line holds counts and ids.
@@ -31,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Any
 
@@ -84,6 +88,8 @@ class SourceMessage:
     edited: bool = False
     from_bot: bool = False
     reply_to_key: str | None = None
+    #: The key may name another of some equal messages of one minute (TC-1).
+    repeat_edge: bool = False
 
 
 @dataclass(frozen=True)
@@ -113,6 +119,7 @@ def from_export(message: ParsedMessage) -> SourceMessage:
         body=message.body,
         media_name=message.media_name,
         edited=message.edited,
+        repeat_edge=message.repeat_edge,
     )
 
 
@@ -148,6 +155,22 @@ WITH added AS (
     RETURNING 1
 )
 SELECT count(*) FROM added
+"""
+
+#: Which of the minutes, kinds and texts the channel holds already, from any
+#: source.
+_HELD_SQL = f"""
+SELECT e.n
+  FROM unnest(CAST(:n AS integer[]), CAST(:at AS timestamptz[]),
+              CAST(:kind AS text[]), CAST(:body AS text[])) AS e (n, at, kind, body)
+ WHERE EXISTS (
+       SELECT 1 FROM team_channel_messages m
+        WHERE m.organization_id = {_BOUND_ORG}
+          AND m.channel_id = CAST(:cid AS uuid)
+          AND m.sent_at >= e.at
+          AND m.sent_at < e.at + interval '1 minute'
+          AND m.kind = e.kind
+          AND m.body = e.body)
 """
 
 _RECORD_SQL = f"""
@@ -203,6 +226,7 @@ def _row(m: SourceMessage) -> dict[str, Any]:
         "edited": bool(m.edited),
         "from_bot": bool(m.from_bot),
         "reply_to_key": _opt(m.reply_to_key, _MAX_KEY),
+        "repeat_edge": bool(m.repeat_edge),
     }
 
 
@@ -240,6 +264,35 @@ class _Tally:
             read=self.read, added=self.added,
             skipped=self.read - self.added - self.too_old,
             too_old=self.too_old, first_sent_at=self.first_sent_at, last_sent_at=self.last_sent_at)
+
+
+_Edge = tuple[datetime, str, str]
+
+
+def _edge(row: dict[str, Any]) -> _Edge:
+    """The minute, the kind and the text of one message."""
+    minute = row["sent_at"].astimezone(UTC).replace(second=0, microsecond=0)
+    return minute, row["kind"], row["body"]
+
+
+async def _without_held_edges(
+    db: Any, cid: str, chunk: Iterable[dict[str, Any]], held: dict[_Edge, bool],
+) -> list[dict[str, Any]]:
+    """*chunk* with no ``repeat_edge`` message that the channel holds already.
+
+    *held* keeps each answer for the whole call. So the rows of an earlier
+    batch of this call never count as held.
+    """
+    rows = list(chunk)
+    new = list({_edge(r) for r in rows if r["repeat_edge"]} - held.keys())
+    if new:
+        found = (await db.execute(text(_HELD_SQL), {
+            "cid": cid, "n": list(range(len(new))), "at": [e[0] for e in new],
+            "kind": [e[1] for e in new], "body": [e[2] for e in new],
+        })).scalars().all()
+        hits = set(found)
+        held.update({edge: n in hits for n, edge in enumerate(new)})
+    return [r for r in rows if not (r["repeat_edge"] and held[_edge(r)])]
 
 
 def _failure(exc: SQLAlchemyError) -> str:
@@ -284,10 +337,14 @@ async def ingest_messages(
     cutoff = None if keep is None else now - timedelta(days=int(keep))
 
     tally = _Tally()
+    held: dict[_Edge, bool] = {}
     failed: str | None = None
     try:
         for chunk in batched(tally.kept(messages, cutoff), BATCH):
-            values: dict[str, Any] = {f: [row[f] for row in chunk] for f in _FIELDS}
+            rows = await _without_held_edges(db, cid, chunk, held)
+            if not rows:
+                continue
+            values: dict[str, Any] = {f: [row[f] for row in rows] for f in _FIELDS}
             values.update(cid=cid, source=source, import_id=iid)
             tally.added += int((await db.execute(text(_INSERT_SQL), values)).scalar_one())
     except SQLAlchemyError as exc:
