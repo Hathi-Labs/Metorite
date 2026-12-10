@@ -204,7 +204,7 @@ function WindowList({
                   value={t.label}
                   onChange={(e) => patch(i, { label: e.target.value })}
                   placeholder={isBlock ? "Gym, school run" : "Deep work"}
-                  className="min-w-0 flex-1"
+                  className="min-w-[8rem] flex-1"
                 />
                 {!isBlock && (
                   <Input
@@ -213,7 +213,7 @@ function WindowList({
                     value={t.theme}
                     onChange={(e) => patch(i, { theme: e.target.value })}
                     placeholder="Calls, writing"
-                    className="min-w-0 flex-1"
+                    className="min-w-[8rem] flex-1"
                   />
                 )}
                 <HourRange

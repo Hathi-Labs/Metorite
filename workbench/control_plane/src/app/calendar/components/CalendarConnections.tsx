@@ -413,7 +413,7 @@ export function AccountCard({
               );
             })}
           </ul>
-          {unticked && row.calendars.some((c) => c.name === unticked && !c.on) && (
+          {unticked && !tickLine && row.calendars.some((c) => c.name === unticked && !c.on) && (
             <p className="mt-1 text-xs text-muted-foreground">{calendarOffNote(unticked)}</p>
           )}
         </CollapsibleSection>

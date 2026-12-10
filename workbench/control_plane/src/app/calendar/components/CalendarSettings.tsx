@@ -78,7 +78,7 @@ export function CalendarSettings({
       icon="Settings2"
       size="4xl"
       closeLabel="Close calendar settings"
-      headerEnd={<SaveMark action={save} />}
+      headerEnd={<SaveMark action={save} className="w-24 sm:w-48" />}
       // The active tab takes the focus, not the X. A blue ring on the X reads like an alarm.
       initialFocus={() =>
         document.querySelector<HTMLElement>('nav[aria-label="Calendar settings"] [role="tab"][aria-selected="true"]')
