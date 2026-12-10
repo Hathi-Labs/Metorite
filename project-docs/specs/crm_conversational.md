@@ -1341,7 +1341,9 @@ A held chat does not change. The tools say no `card_write`, so the run assembly 
 1. **No switch of its own.** The change is live where `CRM_FORMS_ORGS` is on.
 2. **With the packs off, or in a delegated run, a draft keeps its card.**
 
-**Fences.** Sections 9 to 12 of `tests/unit/test_crm_form_write_tools.py`, `tests/unit/test_crm_forms_pack.py`, the WF-6a cases in `tests/unit/test_crm_form_tools_r8.py` (R8), and `src/app/crm/lib/forms/followServer.test.ts`. A browser walk on the local stack passed on 2026-12-10. It covered the open editor, the two choices, the open of a new form and the page facts. No model ran in it.
+**Fences.** Sections 9 to 12 of `tests/unit/test_crm_form_write_tools.py`, `tests/unit/test_crm_forms_pack.py`, the WF-6a cases in `tests/unit/test_crm_form_tools_r8.py` (R8), and `src/app/crm/lib/forms/followServer.test.ts`. A browser walk on the local stack passed on 2026-12-10. It covered the open editor, the two choices, the open of a new form and the page facts.
+
+**A real model.** On 2026-12-10, `gemini-4-hydrogen` ran the chat of Mira on the local stack, with the pack list of production. On the Forms tab and on `/chat`, "Make a quote form with name, work email and what do you need to print" made the draft with no card. "Add an optional phone question" then changed it with no card. On the Forms tab, the new form opened in the editor, and "publish it" showed the card. A Reject kept the draft. The 18 model calls cost about USD 0.34.
 
 #### The builder (UI), tasks 4934 and 4942
 
