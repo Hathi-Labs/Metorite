@@ -1142,21 +1142,13 @@ def test_the_words_of_a_mail_get_no_card_and_save_nothing(offer_chat, monkeypatc
     for out in (fact, name, note):
         assert _refused(out, "not_your_words") == pt.NOT_YOUR_WORDS_TEXT
     assert _refused(offer, "no_offer") == pt.OFFER_NOT_TYPED
+    # A tapped pill grounds nothing, so the gate refuses as before, with its
+    # member line. Mutation: `_outside_card` reads `member_sent`.
+    with ap.member_typed("", sent=CRITICAL_FACT):
+        tap = _run(pt.profile_remember(CRITICAL_FACT, "preference"))
+    assert _refused(tap, how) == (pt.CLOSED_BY_READ if how == "closed_by_read" else pt.MARKED)
     assert offer_chat.cards == [] and offer_chat.writes() == []
     assert offer_chat.redis.store == {}
-
-
-@pytest.mark.parametrize("how", OUTSIDE)
-def test_a_tap_or_a_turn_with_no_typed_words_gets_no_outside_card(own_chat, monkeypatch,
-                                                                 how) -> None:
-    """(b) After outside text a tap grounds nothing, so the gate refuses as
-    before, with its member line."""
-    _outside(monkeypatch, how)
-    want = pt.CLOSED_BY_READ if how == "closed_by_read" else pt.MARKED
-    with ap.member_typed("", sent=CRITICAL_FACT):  # a tapped pill
-        out = _run(pt.profile_remember(CRITICAL_FACT, "preference"))
-    assert _refused(out, how) == want
-    assert own_chat.cards == [] and own_chat.writes() == []
 
 
 def test_a_refusal_with_no_card_tells_the_member(offer_chat, monkeypatch) -> None:

@@ -103,6 +103,11 @@ See §14.4 "PZ-30 as built".
 
 **PZ-20a and PZ-20c BUILT 2026-10-30, dark.** The pane has "What the assistant sees", the block as text. A test pins the footer on solo turns. **PZ-20b BUILT 2026-10-31, dark.** The mark is a "Profile" link in the message footer. See the PZ-20 rows of §9.
 
+**Task 6026 BUILT 2026-12-10 (Rung 0, no new flag).** Nothing fails without
+a word to the member. After outside text, the member's typed words of the
+turn ask one card, and only the approve saves. A refusal with no card tells
+the member in one line. See §5.5 "As built (task 6026)".
+
 **PZ-32 BUILT 2026-10-30. The card writes are dark.** The interview gains
 the areas `name` and `language`, and asks them first. A stop holds for the
 new areas too. Migration 317 gives a stop from before PZ-32 its
@@ -1044,7 +1049,8 @@ remember (D-PZ-21, D-PZ-22).
 - **The fences of `_write_gate` stay first.** A shared room, a closed run, a
   WhatsApp run with writes off and a marked session get no card. After an
   approve, `_still_open` checks the run again. A read of other content or a
-  mark while the card waits refuses the write.
+  mark while the card waits refuses the write. Task 6026 amends this for
+  the member's typed words after outside text (see below).
 - **Where no card can show.** On WhatsApp, and in a run with no card
   channel, the typed-words rule refuses with `not_your_words`, as before.
   A removal of an alias shows no card, so only the typed words ground it.
@@ -1067,17 +1073,14 @@ remember (D-PZ-21, D-PZ-22).
 - **Only the typed words ground an offer** (repair round 1). The card says
   "You said it in this chat". So a text from a memory, the pre-read or a
   Continue turn refuses with `no_offer`, and the chat keeps its one offer.
-- **A refusal before the card of an offer is silent** (repair round 2). An
-  offer asks `_offer_ground` first. Then each refusal before the card is
-  `no_offer`, and the old reason follows "For the assistant:". Examples are
-  a closed turn, a marked session, learning off and an unknown area. The
-  member did not ask to save the fact, so the chat must not show "Not
-  saved". This holds with the flag off too, because the schema of the tool
-  shows `offer` in each org.
-- **The receipt of an offer.** `ProfileToolCards.tsx` draws nothing for
-  `no_offer`. It draws nothing for "Already saved" when the call holds
-  `offer=true` either. The member saw no question, so the chat shows no
-  answer.
+- ~~**A refusal before the card of an offer is silent** (repair round 2).~~
+  Task 6026 replaces this rule. Each refusal before the card is still
+  `no_offer`, but it starts with one line for the member (see below).
+- **The receipt of an offer.** `ProfileToolCards.tsx` draws "Not saved"
+  for `no_offer` with its member line, in the neutral tone (task 6026). A
+  result from before task 6026 has no member line, and it draws nothing.
+  The receipt draws nothing for "Already saved" when the call holds
+  `offer=true`, because the member lost nothing.
 - **An unknown area refuses** (P1-2). `profile_remember` with an area that
   is not in `AREAS` refuses. The member reads only "I could not save that."
   The ids and the tool name follow for the model only. Before, it saved the
@@ -1096,6 +1099,59 @@ remember (D-PZ-21, D-PZ-22).
 Fences: `tests/unit/test_profile_pz32.py`,
 `tests/unit/test_profile_write_tools.py` and
 `tests/unit/test_assistant_profile_interview_r8.py`.
+
+**As built (task 6026, 2026-12-10).** Production, 2026-12-09: a member
+typed which two things are always the most critical. The chat had read
+mail, so the egress mark held the session. The offer refused with a silent `no_offer`,
+and the member never heard. The same class came from `closed_by_read` on
+2026-11-27. The owner rule of 2026-12-07 applies here
+(`agent_architecture.md` §12.2 WS-8c items 34 and 35). After outside
+content, each write keeps the card.
+
+- **The card after outside text.** `profile_tools._outside_gate` runs in
+  `profile_remember` and `profile_set`. A run that a read closed, or a
+  marked session, refused each write before. Now the member's typed words
+  of this turn ask ONE card. The card shows the exact value and names the
+  reason "This chat read text from outside" (`ASK_OUTSIDE`). Only the
+  approve of the run's own member writes. An offer on this path asks the
+  offer card, once a chat, as before.
+- **Only typed words reach that card.** On this path `_ground` runs with
+  `card=False`. So the card exception "You did not type it" never applies.
+  A text that only a mail holds refuses with `not_your_words`, and no card
+  shows. A tap, a Continue and a paste have no typed words, so they get no
+  such card.
+- **What still refuses.** A shared room, a run that is not the member's own
+  chat, a WhatsApp run with writes off and learning off refuse as before.
+  `profile_alias`, `profile_forget`, `profile_undo`, `profile_interview` and
+  the voice language keep the refusal after outside text. Each refusal
+  already holds a member line.
+- **A close that is no read.** `assistant_profile.close_writes(by_read=False)`
+  closes the writes and does not set `closed_by_read`. The batch path calls
+  it for a run with no verified member or with `no_egress`. So such a run
+  never gets the card. After an approve, `_still_open(outside=True)` lets a
+  read or a mark pass, and it refuses a run that closed for another reason.
+- **Where no card can show.** The gate refusal stands, and its first line
+  tells the member where to change it: WhatsApp, the flag off, no card
+  channel. The offer texts `OFFER_USED`, `OFFER_NO_CARD` and
+  `OFFER_NOT_TYPED` start with a member line that names Settings → Assistant.
+  `_offer_refusal` replaces `_silent_offer`. It keeps the line of the old
+  refusal, or `OFFER_NOT_KEPT` for a fault of the call. The model reads
+  "Tell the member the line above once, in plain words".
+- **The choice for a pure offer.** A pure offer (`offer=true`, a fact said
+  in passing) that cannot show also tells the member in one line. The
+  tool cannot know if the member asked. The evidence case used
+  `offer=true` for a preference that the member stated. The persona line
+  of the offer comes only with the card writes on. So the line is rare
+  where no card can show: on WhatsApp, a second offer in a chat, or words
+  that the member did not type. "Already saved" stays quiet on the
+  receipt of an offer, because the member lost nothing.
+- **No flag.** This is a Rung 0 repair. The card path uses the PZ-32 flag
+  `ASSISTANT_PROFILE_CARD_WRITES_ORGS`, so an org with the card writes off
+  gets the member line and no card.
+- **Fences.** `tests/unit/test_profile_pz32.py` section J, and
+  `test_no_profile_tool_text_tells_the_model_to_keep_quiet`.
+  `src/components/profile/ProfileToolCards.test.ts` and
+  `src/lib/toolSteps.test.ts` hold the receipt and the step label.
 
 ---
 
