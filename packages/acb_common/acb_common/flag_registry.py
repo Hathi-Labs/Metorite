@@ -2289,6 +2289,19 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio.md section 14 B2b-2.
     studio_door_ops_orgs: str = ""
 
+    # STU-FILE (task 5770): STUDIO_FILE_UPLOAD_ORGS lists the org ids where a
+    # member uploads a file to a `file` field of a Studio record
+    # (POST /studio/packages/{id}/objects/{name}/files). `*` opens every org.
+    # Empty opens none, and the route answers 404 with no session and no body
+    # read. The route also needs the object store: with OBJECT_STORE_ENABLED
+    # off it answers 503 `files_off`. Reader:
+    # `gateway.routes.studio.flags.file_upload_allowed`, which also needs
+    # STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md). A
+    # flip in production is the gate `enforcement-flip`, after MT-1g-2 (the
+    # bucket) and the sweep of removed files (task 5773). Spec:
+    # ai_studio_rows/STU-FILE.md.
+    studio_file_upload_orgs: str = ""
+
     # STU-ONE-3: STUDIO_FOLDER_ORGS lists the org ids where the owner of a
     # Studio draft reads and saves it as a folder (GET and PUT
     # /studio/packages/{id}/tree). `*` opens every org. Empty opens none, and
