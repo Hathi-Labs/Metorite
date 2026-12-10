@@ -202,6 +202,20 @@ def test_each_message_read_takes_a_readable_channel() -> None:
         assert "team_channel_messages" not in src, path.name
 
 
+def test_no_answer_can_hold_the_sequence() -> None:
+    """``seq`` counts over every org, so it tells one company how much the
+    others write. A caller pages by the id of a message."""
+    from dataclasses import fields
+
+    from gateway.routes.team_chats import reads
+
+    message = chat_messages.ChatMessage(MISSING, MISSING, datetime.now(UTC), "text", False)
+    assert "seq" not in {f.name for f in fields(message)} | set(reads._row(message))
+    for route in team_chats_router.routes:
+        names = {p.name for p in route.dependant.query_params}
+        assert not names & {"seq", "cursor"}, route.path
+
+
 def _called(path: Path) -> set[str]:
     out: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -1250,6 +1264,10 @@ async def test_dw7_the_search_finds_the_words_in_the_groups_of_the_caller(ns) ->
 
     both = ["Pune order from Nashik", "The Pune ORDER is late", "pune order, old"]
     assert await find(q="pune order") == both, "each word, any case, newest first, all groups"
+    r = await _http(ns, "asha", "GET", "/team-chats/search?q=pune")
+    assert {frozenset(m) for m in r.json()["messages"]} == {frozenset((
+        "id", "sent_at", "kind", "sender", "body", "media_name", "edited", "chat_id",
+        "chat_title"))}, "an answer holds no `seq`"
     assert await find(q="order pune") == both
     assert await find(q="pune order", chat=pune) == both[1:]
     assert await find(q="pune order", chat=pune.upper()) == both[1:]

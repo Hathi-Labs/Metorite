@@ -253,6 +253,7 @@ Fence: `tests/unit/test_team_chats_routes_r8.py`, R8.
 - `date_order` is `dmy` or `mdy`. A form with no field lets the file decide.
 - The fields of an upload are in the body. A URL reaches the access log, and a title and an email must not.
 - A page of messages is oldest first, and with no place it is the newest page. `around` puts the message in the middle.
+- No answer and no cursor holds `seq`, because it counts over every company. A page starts at a message id.
 - A search needs `q` or `sender`. Each word of `q` must be in the message. `after` is the first time that counts, and `before` is the first that does not.
 
 **The answers.**

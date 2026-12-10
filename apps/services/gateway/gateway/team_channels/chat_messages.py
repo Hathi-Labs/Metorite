@@ -14,6 +14,9 @@ Rules that must stay true:
   ``seq``. It is the order of ``idx_team_channel_messages_newest``, so a read
   needs no sort. An Android file holds minutes only, so many rows share one
   ``sent_at``. Each cursor is the pair ``(sent_at, seq)``, so a page is stable.
+* **``seq`` never leaves this module.** It counts over every org, so it would
+  tell one company how much the others write. A caller pages by the id of a
+  message, and :func:`_find` looks its pair up.
 * **The same message from two sources shows once** (§5): the same minute, kind
   and text. The row that came in first shows, so a link to it stays good. Two
   equal messages of ONE source are two messages, and both show.
