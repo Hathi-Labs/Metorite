@@ -2435,6 +2435,23 @@ async def lock_org(db: Any) -> None:
     await _lock_org(db)
 
 
+async def lock_package(db: Any, package_id: str) -> bool:
+    """STU-FILE Q2. The first two locks of :func:`lock_record`, for a write of a
+    file row that names no record: the ``apps`` row of the package *package_id*
+    ``FOR KEY SHARE``, then the org lock. False when the bound org holds no
+    Studio package of the id, and then no org lock is held.
+
+    The INSERT of a file row reads the ``apps`` row for its foreign key, so the
+    row comes first here too, in the one lock order. The locks hold to the end
+    of the caller's transaction. Raises :class:`StoreBusy` past the bound of a
+    wait, and the caller's transaction stays usable. Fence:
+    ``test_r8_an_upload_and_a_package_delete_never_deadlock``."""
+    if not await _lock_org(db, share_package=_uuid(package_id, "package_id")):
+        return False
+    await _lock_org(db)
+    return True
+
+
 @asynccontextmanager
 async def bounded_wait(db: Any, ms: int) -> AsyncIterator[None]:
     """Run the block with a LOCAL ``lock_timeout`` of *ms*, and put the old

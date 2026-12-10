@@ -47,8 +47,10 @@ import json as _json
 from acb_common.paging import bounds, page_line
 
 #: Hard ceilings. The model may ask for less, never more.
-_MAX_LIMIT = 20
-_CONTENT_CAP = 500
+_MAX_LIMIT = 50
+_CONTENT_CAP = 2000
+#: CTX-2 (task 5890): the whole answer stays under the spill size (60000).
+_RESULT_MAX = 56_000
 
 #: The only two tables this tool returns rows from, ever. Not configurable — a
 #: table name that arrives as data is the hole this module was rewritten to
@@ -129,6 +131,19 @@ def _acting_user() -> str | None:
         return None
 
 
+def _fit(output: list[dict], start: int, line: str) -> tuple[str, str]:
+    """``(the JSON text, the page line)`` of *output*, in at most
+    :data:`_RESULT_MAX` characters. It drops the last rows until the text fits,
+    and then the line says that more exist (CTX-2, task 5890)."""
+    text_out = _json.dumps(output, indent=2, default=str)
+    if len(text_out) <= _RESULT_MAX:
+        return text_out, line
+    while len(output) > 1 and len(text_out) > _RESULT_MAX:
+        output.pop()
+        text_out = _json.dumps(output, indent=2, default=str)
+    return text_out, page_line(None, start, len(output), more=True, noun="messages")
+
+
 async def query_history(
     search: str | None = None,
     thread_id: str | None = None,
@@ -149,7 +164,7 @@ async def query_history(
         agent_name: Restrict to conversations with one agent, e.g.
                 ``"orchestrator"``.
         since_days: Only messages from the last N days.
-        limit: How many messages to return, newest first. Capped at 20.
+        limit: How many messages to return, newest first. Capped at 50.
         offset: Where the page starts. 0 is the newest.
 
     Returns:
@@ -240,5 +255,5 @@ async def query_history(
             entry[col] = val
         output.append(entry)
 
-    text_out = _json.dumps(output, indent=2, default=str)
+    text_out, line = _fit(output, start, line)
     return "\n".join((text_out, line)) if line else text_out

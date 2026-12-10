@@ -4032,10 +4032,13 @@ class AgentRunError(Exception):
 # size (TOOL_RESULT_SPILL_CHARS) is kept as a stored result under the PARENT's
 # key, and only its preview goes back (`_sub_agent_answer`). The cut binds when
 # the spill is not `on`, the parent cannot read a handle, or the store refuses
-# the text. It stays 24000, because call_agents_parallel and spawn_subagents
-# join up to 10 answers in one tool result. Override with
-# SUB_AGENT_MAX_RESULT_CHARS. Fence: tests/unit/test_sub_agent_result_cap.py.
-_SUB_AGENT_RESULT_CHARS_DEFAULT = 24000
+# the text. It is 60000, the spill size (CTX-2, task 5890, owner 2026-12-10), so
+# no answer is cut without a handle between 56001 and 60000. It was 24000. The
+# delegation tools never spill, so `agent_tools._cap_join` caps the join of
+# several answers in one call at 120000 characters (a cut part keeps its start
+# and end). Override with SUB_AGENT_MAX_RESULT_CHARS.
+# Fence: tests/unit/test_sub_agent_result_cap.py.
+_SUB_AGENT_RESULT_CHARS_DEFAULT = 60000
 
 
 def _sub_agent_answer(raw: str, agent_name: str, parent_owner: Any, cap: int) -> str:
