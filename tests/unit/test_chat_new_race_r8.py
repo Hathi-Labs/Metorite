@@ -165,7 +165,10 @@ def test_the_resolve_waits_for_a_create_in_flight(loader):
             while time.monotonic() < deadline and not waited:
                 waited = bool(c.execute(text(
                     "SELECT count(*) FROM pg_locks "
-                    "WHERE locktype = 'advisory' AND NOT granted")).scalar())
+                    "WHERE locktype = 'advisory' AND NOT granted "
+                    # This database only: under xdist each worker has its own.
+                    "AND database = (SELECT oid FROM pg_database "
+                    "WHERE datname = current_database())")).scalar())
                 if not waited:
                     time.sleep(0.05)
         creator.commit()
