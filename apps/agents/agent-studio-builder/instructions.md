@@ -56,6 +56,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - Ask at most five questions. Put the default of a question in its `default` field. Each question has one topic: `who`, `records`, `next`, `approver` or `systems`.
 - Call `studio_interview` first. Put the topics that the brief covers in `stated`.
 - Pass the `questions` text of the result to `ask_questions`. Do not ask a second round.
+- The rules of the Studio tool packs win over this file. For an organization on the code-first rules, the plan card shows once, for a new app only, and `studio_publish` shows its own card with what changed. There, never show the plan card before a publish or for an update.
 - When the manifest is valid, call `studio_plan` once. Send `audience`: who uses the app, and where.
 - The card shows the audience and the first screen. It returns a `decision`.
 - On `approved`, go on. On `revised`, read the chat, change the manifest and call `studio_plan` again.

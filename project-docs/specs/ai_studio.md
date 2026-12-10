@@ -620,7 +620,22 @@ At publish, `sync_objects` refuses a published object or field that the manifest
 
 The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of files. They do not fit the manifest draft. G5 undo can reuse the 409 hash check and the `adopt` step of the draft watch.
 
-**Publish** is in the top bar of the IDE since G5. Its dialog lists what changes in the live app, in plain words, and then sends the stored draft with its hash. Mira still publishes from chat after the member approves the plan card. Both use the same route. A change bar above the tabs shows the newest change in the draft, with a one-step Undo through the G3c save. Undo is off when it would drop a live record type or field.
+**Publish** is in the top bar of the IDE since G5. Its dialog lists what changes in the live app, in plain words, and then sends the stored draft with its hash. Mira publishes from chat after the member approves a card. Both use the same route. A change bar above the tabs shows the newest change in the draft, with a one-step Undo through the G3c save. Undo is off when it would drop a live record type or field.
+
+**The cards of a chat build (owner report, 2026-12-10).** 🔨 BUILT for an org on `STUDIO_CODE_FIRST_ORGS`. The member saw the same plan card before each publish of a live app. Now each card has one job:
+
+| When | What the member sees |
+|---|---|
+| A new app starts | ONE plan card. Approve starts the build and publishes nothing |
+| Mira saves a draft | No card. A chat that read outside mail keeps the card of `studio_save` (D169) |
+| An app that is live changes | No plan card |
+| Mira publishes, with the edits and the check done | ONE publish card, from `studio_publish` itself |
+
+The publish card asks "Publish version 3 of STL cost calculator?", with Publish and Not yet. It says what changed since the live version, in plain words. The rows are the screens with the lines that changed, the pages, the data, the actions, the new access and the new libraries. Then it says "This replaces version 2." It offers no way back, because no route puts an old version live. It shows no id and no hash.
+
+The approval binds the exact draft: the hash of the manifest and the hash of the files. A draft that changes after the card is not published. The next card then starts with "You approved an earlier version. Since then". The design and the fences are in `ai_studio_rows/G16.md`, "The publish card".
+
+**The open app page follows a publish.** The screen of a live app is keyed by the published version. A publish from the chat or the IDE reads it again, with no reload. A save of the draft does not, so a member who types in the app keeps the screen. Fences: `AppFrame.test.ts`, `screenFiles.test.ts` and `assistantWrites.test.ts`.
 
 **Code in the IDE (D202.1).** The owner's goal of 2026-11-08 makes the IDE a full web IDE. Blocks stay first, and code files become a first-class part. The D193 route, layout and dock stay as they are.
 
