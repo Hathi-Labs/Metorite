@@ -53,7 +53,7 @@ const SWATCHES: Record<FormLook, { page: string; title: string; field: string; b
   },
   bold: {
     page: "bg-white",
-    title: "h-3 w-12 bg-black",
+    title: "h-3 w-10 bg-black",
     field: "h-2.5 border-2 border-black",
     button: "h-3 w-7 border-2 border-black bg-black",
   },
@@ -76,7 +76,7 @@ function Swatch({ look, color }: { look: FormLook; color: string | null }) {
   // The text button of Quiet has no fill, so its line takes the colour.
   const paint = !color ? undefined : look === "quiet" ? { color } : { backgroundColor: color };
   return (
-    <span aria-hidden="true" className={`flex w-full flex-col gap-1.5 rounded-md border border-border p-2 ${s.page}`}>
+    <span aria-hidden="true" className={`flex h-20 w-full flex-col gap-1.5 rounded-md border border-border p-2 ${s.page}`}>
       <span className={s.title} />
       <span className={`w-full ${s.field}`} />
       <span className={`w-full ${s.field}`} />
