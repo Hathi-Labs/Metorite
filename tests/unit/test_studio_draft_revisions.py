@@ -201,6 +201,8 @@ def test_each_product_caller_names_an_author_and_only_persist_tool_is_exempt() -
     calls = sorted(set(_writer_calls()))
     routes = "apps/services/gateway/gateway/routes/studio/packages.py"
     assert calls == sorted({
+        # STU-LOGO (task 5588): the logo route keeps the stamp in the draft, as the session member.
+        ("apps/services/gateway/gateway/routes/studio/logo.py", "_keep", "_draft_author(user)"),
         (routes, "_create_checked", "_draft_author(user)"),
         (routes, "save_draft", "_draft_author(user)"),
         (routes, "save_draft_files", "_draft_author(user)"),

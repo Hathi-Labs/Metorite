@@ -116,8 +116,11 @@ export function refreshConnectionsList(): void {
 export default function ConnectionsView({
   canManage,
   catalog = false,
+  onAddOffice,
 }: {
   canManage: boolean;
+  /** LCJ-6: the page opens the pairing dialog for another office, while the link flag is on. */
+  onAddOffice?: (name: string) => void;
   /** INT-UX: the page passes the shell switch. With it, Browse is the home. */
   catalog?: boolean;
 }) {
@@ -639,6 +642,7 @@ export default function ConnectionsView({
           connecting={connecting}
           onApiReconnect={() => void reconnectApi(open.provider)}
           reconnecting={reconnecting === open.provider}
+          onAddOffice={onAddOffice ? () => onAddOffice(mcpName(open) ?? open.label) : undefined}
         />
       )}
       {/* The dialog waits for the status, so its row never reads "Connect" first. */}

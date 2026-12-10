@@ -853,11 +853,19 @@ STUCK_FAILED_SQL = (
 
 _SUBMISSIONS_SQL = (
     f"SELECT s.id, s.created_at, {STUCK_FAILED_SQL} AS outcome, s.tag, s.utm, "
-    "s.record_kind, s.record_id "
+    "s.record_kind, s.record_id, s.page_url, s.answers "
     "FROM crm_form_submissions s WHERE s.form_id = CAST(:id AS uuid) "
     "AND (CAST(:after_at AS timestamptz) IS NULL "
     "     OR (s.created_at, s.id) < (CAST(:after_at AS timestamptz), CAST(:after_id AS uuid))) "
     "ORDER BY s.created_at DESC, s.id DESC LIMIT :limit"
+)
+
+
+#: The count of the stored submissions of one form for each source tag. The
+#: Results tab reads it with ``?detail=1`` (CRM-M10-UX-2).
+_SUBMISSION_COUNTS_SQL = (
+    "SELECT s.tag, count(*) AS n FROM crm_form_submissions s "
+    "WHERE s.form_id = CAST(:id AS uuid) GROUP BY s.tag"
 )
 
 
@@ -1230,27 +1238,44 @@ async def delete_form(form_id: str, user: UserContext = Depends(get_current_user
 async def list_submissions(
     form_id: str,
     cursor: str | None = Query(default=None, max_length=200),
+    detail: bool = Query(default=False),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """One page of the submissions of one form, newest first. The answers are
-    not in the list."""
+    not in the list, so the chat tool never reads them. The Results tab sends
+    ``detail=1``. Then each item also holds ``page_url`` and ``answers`` (by
+    field key, outside data), and the answer holds ``counts``: the ``total``
+    and one count for each source tag. ``counts`` is the whole form, never the
+    page."""
     fid = _form_id(form_id)
     after_at, after_id = decode_cursor(cursor)
+    counts: list[Any] = []
     async with _tenant_session() as db:
         await _load(db, fid)
         rows = (await db.execute(text(_SUBMISSIONS_SQL), {
             "id": fid, "after_at": after_at, "after_id": after_id, "limit": PAGE_SIZE + 1,
         })).fetchall()
+        if detail:
+            counts = list((await db.execute(text(_SUBMISSION_COUNTS_SQL), {"id": fid})).fetchall())
     page = rows[:PAGE_SIZE]
     items = [{
         "id": str(r.id), "created_at": _iso(r.created_at), "outcome": r.outcome, "tag": r.tag,
         "utm": _json(r.utm),
         "record": ({"kind": r.record_kind, "id": str(r.record_id)}
                    if r.record_id is not None else None),
+        **({"page_url": r.page_url, "answers": _json(r.answers) or {}} if detail else {}),
     } for r in page]
     more = len(rows) > PAGE_SIZE
-    return {"items": items,
-            "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
+    out: dict[str, Any] = {
+        "items": items,
+        "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
+    if detail:
+        out["counts"] = {
+            "total": sum(int(c.n) for c in counts),
+            "by_tag": sorted(({"tag": c.tag, "count": int(c.n)} for c in counts),
+                             key=lambda c: (-c["count"], str(c["tag"] or ""))),
+        }
+    return out
 
 
 @router.get("/forms/{form_id}/preview", dependencies=_GATE)
