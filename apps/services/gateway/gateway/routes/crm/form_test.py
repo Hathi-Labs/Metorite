@@ -291,15 +291,17 @@ async def _task_to(db: Any, fid: str, made: form_targets.Made) -> str | None:
 
 
 async def answer_of(db: Any, fid: str, wrote: public_form.Wrote, *, door: str,
-                    mail_is_on: bool, place: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The answer of a test, read in the savepoint before the rollback.
-    *place* is the value of :func:`_place`."""
+                    mail_is_on: bool,
+                    post: tuple[Any, list[dict[str, Any]], dict[str, Any]] | None = None,
+                    ) -> dict[str, Any]:
+    """The answer of a test, read in the savepoint before the rollback. *post*
+    is the form, its questions and the answers, for :func:`_place`."""
     made = wrote.made
     return {
         "outcome": made.outcome,
         "record_kind": made.record_kind,
         "record": await _record(db, made),
-        "place": place,
+        "place": await _place(db, made, *post) if post is not None else None,
         "task_to": await _task_to(db, fid, made),
         "consent": list(wrote.consent),
         "mail": wrote.mail,
@@ -351,9 +353,8 @@ async def run_form_test(db: Any, org: str, fid: str, fields: list[dict[str, Any]
             answers, public_form._tag(tag_raw, locked),
             consent={"marketing": True} if marketing else None, wording=wording,
             idem=None, utm=None, page_url=None, referrer=None, address_hash=None)
-        place = await _place(db, wrote.made, locked, fields, answers)
         return await answer_of(db, fid, wrote, door=door, mail_is_on=mail_on(org, locked),
-                               place=place)
+                               post=(locked, fields, answers))
     except HTTPException:
         raise
     except Exception as exc:  # the test keeps nothing, and says so

@@ -200,7 +200,8 @@ class TestTheSavepoint:
         out = await form_test.run_form_test(db, "org-a", FID, [], {}, "stall", True)
         assert out == {"outcome": "created"}
         assert db.log == ["begin_nested", "lock", "door", "write", "answer", "rollback"]
-        assert run["answer_kw"] == {"door": "draft", "mail_is_on": False}
+        assert run["answer_kw"] == {"door": "draft", "mail_is_on": False,
+                                    "post": (run["locked"], [], {})}
         kw = run["kw"]
         assert kw["idem"] is None and kw["address_hash"] is None and kw["utm"] is None
         assert kw["consent"] == {"marketing": True}
