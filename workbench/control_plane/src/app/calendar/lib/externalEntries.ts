@@ -33,6 +33,8 @@ export type CallKind = "meet" | "teams" | "link";
 
 export interface MeetingView {
   state: InviteState;
+  /** Pending for longer than `STUCK_AFTER_MS` on this page: show the long line and Try again. */
+  stuck?: boolean;
   /** The short code of a failure (`needs_permission`, `no_teams` ...), or null. */
   error: string | null;
   call: CallKind | null;

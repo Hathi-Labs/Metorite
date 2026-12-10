@@ -62,10 +62,18 @@ describe("the merge with the read", () => {
     expect(mergeCreated([server], { e1: row() })).toEqual([server]);
   });
 
-  it("keeps the local state while the read is older (a failed send, tried again)", () => {
+  it("keeps the local state while its Try again is in flight", () => {
     const old = row({ invite_state: "failed", invite_error: "no_teams", conference_url: null });
-    const merged = mergeCreated([old], { e1: row() });
+    const merged = mergeCreated([old], { e1: row() }, new Set(["e1"]));
     expect(merged).toHaveLength(1);
+    expect(merged[0].meeting?.state).toBe("sent");
+  });
+
+  it("lets the read win once nothing is in flight: a stale failed row never hides a sent one (review P1)", () => {
+    const sent = row();
+    const stale = row({ invite_state: "failed", invite_error: "server_error", conference_url: null });
+    const merged = mergeCreated([sent], { e1: stale });
+    expect(merged).toEqual([sent]);
     expect(merged[0].meeting?.state).toBe("sent");
   });
 });

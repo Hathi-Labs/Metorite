@@ -76,6 +76,7 @@ const ERROR_LINES: Record<string, string> = {
   not_connected: "This account is not connected any more.",
   deleted_at_provider: "This event was deleted in your calendar.",
   server_error: "Your calendar had a problem. Try again in a minute.",
+  not_configured: "Sending invites is not set up for this account type yet.",
 };
 
 export function inviteErrorLine(code: string | null | undefined): string {

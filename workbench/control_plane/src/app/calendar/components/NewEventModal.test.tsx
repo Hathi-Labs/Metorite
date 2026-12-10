@@ -16,6 +16,8 @@ import {
 } from "../lib/newEvent";
 import {
   meetingMode,
+  OPTIONS_FAILED_LINE,
+  OPTIONS_LOADING_LINE,
   NewEventView,
   NO_ACCOUNT_LINE,
   PERMISSION_BUTTON,
@@ -256,6 +258,20 @@ describe("the mode of the guest part", () => {
     expect(meetingMode(one, accounts, MEET)).toBe("ready");
     expect(meetingMode(one, accounts, { ...MEET, calls: [], needsPermission: true })).toBe("permission");
     expect(meetingMode(one, accounts, { ...MEET, status: "needs_reconnect" })).toBe("reconnect");
+  });
+
+  it("says it checks while send-options loads, and says so when the read fails (review P2)", () => {
+    const one = list([conn(G.id, "google")]);
+    const accounts = sendAccounts(one);
+    expect(meetingMode(one, accounts, undefined)).toBe("loading");
+    expect(meetingMode(one, accounts, undefined, true)).toBe("unknown");
+    const loading = draw({ mode: "loading" });
+    expect(loading).toContain(OPTIONS_LOADING_LINE);
+    expect(loading).toMatch(/type="submit"[^>]*disabled/);
+    const failed = draw({ mode: "unknown", onRetryOptions: () => undefined });
+    expect(failed).toContain(OPTIONS_FAILED_LINE);
+    expect(failed).toContain("Try again");
+    expect(failed).toContain(">Save<");
   });
 
   it("lists only the connected accounts that can send", () => {

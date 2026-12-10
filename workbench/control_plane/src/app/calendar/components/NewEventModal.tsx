@@ -52,10 +52,12 @@ import {
 import type { Provider } from "../lib/calendarIds";
 
 /** What the window shows for the guest part. */
-export type MeetingMode = "off" | "no_account" | "permission" | "reconnect" | "ready";
+export type MeetingMode = "off" | "loading" | "unknown" | "no_account" | "permission" | "reconnect" | "ready";
 
 export const NO_ACCOUNT_LINE = "Connect Google or Outlook to send invites.";
 export const PERMISSION_BUTTON = "Let Metorite send invites";
+export const OPTIONS_LOADING_LINE = "Checking what this account can send…";
+export const OPTIONS_FAILED_LINE = "We could not check what this account can send. The event can still be saved with no guest.";
 
 export function permissionLine(provider: Provider): string {
   return `Metorite may not send invites from this ${PROVIDER_NAME[provider]} account yet.`;
@@ -78,11 +80,14 @@ export function meetingMode(
   list: ConnectionsList | null | undefined,
   accounts: readonly SendAccount[],
   options: SendOptions | null | undefined,
+  failed = false,
 ): MeetingMode {
   if (!list || !list.enabled) return "off";
   if (accounts.length === 0) return list.connections.length === 0 ? "no_account" : "reconnect";
-  // `undefined` is a read in flight, and `null` is a 404: the send flag is off.
-  if (!options) return "off";
+  // `null` is a 404: the send flag is off. `undefined` is a read in flight,
+  // or a read that failed (review P2: never hide the guests with no reason).
+  if (options === null) return "off";
+  if (options === undefined) return failed ? "unknown" : "loading";
   if (options.status !== "connected") return "reconnect";
   if (options.needsPermission) return "permission";
   return "ready";
@@ -108,6 +113,8 @@ export interface NewEventViewProps {
   onConnect: (p: Provider) => void;
   onSubmit: () => void;
   onClose: () => void;
+  /** Read `send-options` again, after a failed read. */
+  onRetryOptions?: () => void;
   titleRef?: React.Ref<HTMLInputElement>;
 }
 
@@ -328,6 +335,21 @@ export function NewEventView(p: NewEventViewProps) {
         </>
       )}
 
+      {mode === "loading" && <p className="text-xs text-muted-foreground">{OPTIONS_LOADING_LINE}</p>}
+
+      {mode === "unknown" && (
+        <div className="flex flex-col gap-1.5">
+          <p role="alert" className="text-xs text-muted-foreground">{OPTIONS_FAILED_LINE}</p>
+          {p.onRetryOptions && (
+            <div>
+              <Button type="button" variant="secondary" size="sm" onClick={p.onRetryOptions}>
+                Try again
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
       {mode === "no_account" && (
         <div className="flex flex-col gap-1.5">
           <p className="text-xs text-muted-foreground">{NO_ACCOUNT_LINE}</p>
@@ -396,7 +418,7 @@ export function NewEventView(p: NewEventViewProps) {
         <Button type="button" variant="secondary" size="sm" onClick={p.onClose}>
           Cancel
         </Button>
-        <Button type="submit" variant="primary" size="sm">
+        <Button type="submit" variant="primary" size="sm" disabled={mode === "loading"}>
           {label}
         </Button>
       </div>
@@ -430,7 +452,7 @@ export function NewEventModal({ zone, at, busy, onSave, onClose }: NewEventModal
     account ? `calendar:send-options:${account.id}` : null,
     () => getSendOptions(account?.id ?? ""),
   );
-  const mode = meetingMode(list, accounts, account ? sendOptions.data : null);
+  const mode = meetingMode(list, accounts, account ? sendOptions.data : null, !!sendOptions.error);
   const options = sendOptions.data ?? null;
   const provider = account?.provider ?? null;
   const live: EventForm = { ...form, accountId };
@@ -481,6 +503,7 @@ export function NewEventModal({ zone, at, busy, onSave, onClose }: NewEventModal
         onConnect={(p) => void connect(p)}
         onSubmit={submit}
         onClose={onClose}
+        onRetryOptions={sendOptions.refresh}
         titleRef={titleRef}
       />
     </Modal>

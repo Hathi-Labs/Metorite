@@ -27,6 +27,17 @@ function view(over: Record<string, unknown>): ExternalView {
   return v;
 }
 
+describe("a send that takes long (review P2)", () => {
+  it("says so after 2 minutes, and offers Try again", () => {
+    const v = view({ invite_state: "pending" });
+    expect(meetingFacts(v)?.canRetry).toBe(false);
+    const stuck = { ...v, meeting: { ...v.meeting!, stuck: true } };
+    const f = meetingFacts(stuck);
+    expect(f?.line).toBe("The invites are taking long. The event is saved.");
+    expect(f?.canRetry).toBe(true);
+  });
+});
+
 const draw = (v: ExternalView, compact = false) =>
   renderToStaticMarkup(createElement(MeetingActions, { view: v, onCopy: noop, onRetry: noop, compact }));
 

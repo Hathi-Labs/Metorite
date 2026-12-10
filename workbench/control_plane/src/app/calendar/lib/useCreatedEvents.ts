@@ -15,6 +15,8 @@ import { readExternal, type ExternalView } from "./externalEntries";
 import { createEntry, sendAgain, type MeetingBody } from "./meetingSend";
 
 const LOCAL = "local-";
+/** Matches meetings.STALE_PENDING_MINUTES on the server (2 minutes). */
+export const STUCK_AFTER_MS = 2 * 60 * 1000;
 
 export interface Say {
   (variant: "success" | "error", title: string): void;
@@ -43,10 +45,16 @@ export function draftView(id: string, body: MeetingBody): ExternalView | null {
 }
 
 /** The server's views, and my local ones that the server does not hold yet. */
-export function mergeCreated(server: readonly ExternalView[], local: Readonly<Record<string, ExternalView>>): ExternalView[] {
+export function mergeCreated(
+  server: readonly ExternalView[],
+  local: Readonly<Record<string, ExternalView>>,
+  inFlight: ReadonlySet<string> = new Set(),
+): ExternalView[] {
+  // A local copy of a row that the server holds wins only while its request
+  // is in flight (review P1): after that, the server's state is the truth.
   const extra = Object.values(local).filter((v) => {
     const held = server.find((s) => s.id === v.id);
-    return !held || held.meeting?.state !== v.meeting?.state;
+    return !held || (inFlight.has(v.id) && held.meeting?.state !== v.meeting?.state);
   });
   if (extra.length === 0) return server as ExternalView[];
   const ids = new Set(extra.map((v) => v.id));
@@ -59,6 +67,15 @@ export function useCreatedEvents(server: ExternalView[], refresh: () => void, sa
   const [local, setLocal] = useState<Record<string, ExternalView>>({});
   const counter = useRef(0);
   const busy = useRef(new Set<string>());
+  const [inFlight, setInFlight] = useState<ReadonlySet<string>>(() => new Set());
+  const mark = useCallback((id: string, on: boolean) => {
+    setInFlight((s) => {
+      const next = new Set(s);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
 
   const put = useCallback((view: ExternalView) => setLocal((m) => ({ ...m, [view.id]: view })), []);
   const drop = useCallback(
@@ -77,22 +94,39 @@ export function useCreatedEvents(server: ExternalView[], refresh: () => void, sa
       let next = m;
       for (const v of Object.values(m)) {
         const held = server.find((s) => s.id === v.id);
-        if (held && held.meeting?.state === v.meeting?.state) {
+        if (held && !busy.current.has(v.id)) {
           if (next === m) next = { ...m };
           delete next[v.id];
         }
       }
       return next;
     });
+    // A Try again that answered stays shown until this read (no flicker back).
+    setInFlight((f) => {
+      const keep = [...f].filter((id) => busy.current.has(id));
+      return keep.length === f.size ? f : new Set(keep);
+    });
   }, [server]);
 
-  // A meeting that the server still holds as pending: read again in a few seconds.
-  const waiting = server.some((v) => v.meeting?.state === "pending" && !v.id.startsWith(LOCAL));
+  // A meeting that the server still holds as pending: read again in a few
+  // seconds, for 2 minutes. After that it is "stuck": one line and Try again,
+  // and no more reads (review P2).
+  const pendingSince = useRef(new Map<string, number>());
+  const [now, setNow] = useState(() => Date.now());
+  const pendingIds = server.filter((v) => v.meeting?.state === "pending" && !v.id.startsWith(LOCAL)).map((v) => v.id);
+  for (const id of pendingIds) if (!pendingSince.current.has(id)) pendingSince.current.set(id, now);
+  for (const id of [...pendingSince.current.keys()]) if (!pendingIds.includes(id)) pendingSince.current.delete(id);
+  const stuck = new Set(pendingIds.filter((id) => now - (pendingSince.current.get(id) ?? now) >= STUCK_AFTER_MS));
+  const waiting = pendingIds.some((id) => !stuck.has(id));
   useEffect(() => {
     if (!waiting) return;
-    const t = setTimeout(refresh, 4000);
+    const t = setTimeout(() => {
+      setNow(Date.now());
+      refresh();
+    }, 4000);
     return () => clearTimeout(t);
-  }, [waiting, server, refresh]);
+  }, [waiting, server, now, refresh]);
+  const stuckKey = [...stuck].sort().join(",");
 
   const create = useCallback(
     async (body: MeetingBody) => {
@@ -118,12 +152,15 @@ export function useCreatedEvents(server: ExternalView[], refresh: () => void, sa
     async (id: string, current: ExternalView) => {
       if (busy.current.has(id) || !current.meeting) return;
       busy.current.add(id);
+      mark(id, true);
       put({ ...current, pending: true, meeting: { ...current.meeting, state: "pending", error: null } });
       const out = await sendAgain(id);
       busy.current.delete(id);
       if (out.kind === "error") {
+        mark(id, false);
+        // Never put the old row back: a 409 can mean that the invite went.
         say("error", out.message);
-        put(current);
+        drop(id);
         refresh();
         return;
       }
@@ -131,9 +168,14 @@ export function useCreatedEvents(server: ExternalView[], refresh: () => void, sa
       if (view) put(view);
       refresh();
     },
-    [put, say, refresh],
+    [put, drop, mark, say, refresh],
   );
 
-  const views = useMemo(() => mergeCreated(server, local), [server, local]);
+  const views = useMemo(() => {
+    const merged = mergeCreated(server, local, inFlight);
+    if (!stuckKey) return merged;
+    const ids = new Set(stuckKey.split(","));
+    return merged.map((v) => (ids.has(v.id) && v.meeting ? { ...v, meeting: { ...v.meeting, stuck: true } } : v));
+  }, [server, local, inFlight, stuckKey]);
   return { views, create, retry };
 }

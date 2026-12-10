@@ -26,10 +26,11 @@ export function meetingFacts(view: ExternalView): MeetingFacts | null {
   const url = m.state === "sent" || m.state === "failed" ? safeHttps(view.conferenceUrl) : null;
   return {
     // A sent meeting with a link needs no line: Join says it. Without a link, the line says it went.
-    line: m.state === "sent" && url ? null : inviteStateLine(m.state, m.error),
+    line: m.state === "sent" && url ? null : inviteStateLine(m.state, m.error, !!m.stuck),
     joinUrl: url,
     canCopy: !!url,
-    canRetry: m.state === "failed",
+    // The server takes a Try again on a row pending for 2 minutes (meetings._CLAIM_SQL).
+    canRetry: m.state === "failed" || (m.state === "pending" && !!m.stuck),
   };
 }
 
