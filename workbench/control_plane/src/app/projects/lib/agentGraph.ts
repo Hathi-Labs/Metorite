@@ -347,7 +347,7 @@ export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 12
  * AMR-27: the gap after a person, a machine and an agent is 64 here and in `TREE_X`.
  * `GRAPH_X` below is the scoped map of one person, and it keeps its own gaps.
  */
-export const TREE_X_BY_MACHINE = { root: 0, person: 166, machine: 436, orch: 706, session: 1014, sub: 1342, rail: 1694 } as const;
+export const TREE_X_BY_MACHINE = { root: 0, person: 206, machine: 476, orch: 746, session: 1054, sub: 1382, rail: 1734 } as const;
 /** How far the card columns move left when the machine column is gone. */
 const MACHINE_STEP = TREE_X_BY_MACHINE.orch - TREE_X_BY_MACHINE.machine;
 /**
