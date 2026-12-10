@@ -298,6 +298,12 @@ const SEAM: {
       "lib/studio/frameRuntime.ts":
         "a name in the icon map of a Studio screen (KIT_ICON_NAMES). The " +
         "frame draws no parent crumb, and a Studio record is not a subtask",
+      "components/MarkdownMessage.tsx":
+        "a step line of a chat turn that still works (task 5843, " +
+        "projects_ai_chat.md §24.13). A progress line, not a subtask",
+      "components/ThinkingContainer.tsx":
+        "the same step line, in the trail of a finished turn (task 5843). " +
+        "A progress line, not a subtask",
     },
   },
   {
