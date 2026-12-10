@@ -213,7 +213,7 @@ def test_a_mail_word_never_takes_a_landing_page_out(words: str, production) -> N
 @pytest.mark.parametrize("words", [
     "Write an email about landing pages to Ravi", "Draft an email about landing page ideas",
     "draft a mail on landing pages and send it to Priya", "create a task about a landing page",
-    "add a note on landing pages to my inbox",
+    "add a note on landing pages to my inbox", "write our landing page address in an email to Ravi",
 ])
 def test_a_mail_about_landing_pages_is_mail(words: str, production) -> None:
     """Mutation: let "write" or a word of a mail stand before the page -> the
