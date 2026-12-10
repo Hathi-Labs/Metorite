@@ -3860,8 +3860,8 @@ _PUBLISH_LIVE_UNREAD = ("The live version of the app could not be read, so no ca
 _PUBLISH_REVISED = ("The member wrote in the chat in place of an answer, so nothing was published. "
                     "Do what the message asks, check the screens, then call studio_publish again. "
                     "Show no plan card.")
-_PUBLISH_STOPPED = ("The member pressed Not yet, so nothing was published. The draft is saved. Ask "
-                    "what to change, and publish only when the member asks for it.")
+_PUBLISH_STOPPED = ("The card closed with no approval (Not yet, or no answer in time), so nothing was "
+                    "published. The draft is saved. Say so, and publish only when the member asks for it.")
 _PUBLISH_HELD_WONT_FIT = ("This chat read outside mail, and the list of changes does not fit on one card, so "
                           "no card was shown and nothing was published. Ask the member to publish it in "
                           "AI Studio, or to ask again in a new chat.")
