@@ -1,0 +1,107 @@
+// @ts-check
+/**
+ * The safety rules of the Foreman. Pure functions, no state.
+ * Rule 2: no flag that skips permissions. Rule 3: start only in an allowed
+ * folder. Rule 5: scrub the environment of a child.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+const WIN = process.platform === 'win32';
+
+/** A flag name that skips a permission check, whatever the vendor calls it. */
+const UNSAFE_FLAG = /^-{1,2}(?:dangerously[\w-]*|yolo|y|full-auto|bypass[\w-]*|allow-all(?:-tools|-paths|-urls)?|skip-permissions?[\w-]*|no-sandbox|always-proceed|trust-all[\w-]*|auto-approve[\w-]*|approve-all[\w-]*)$/i;
+/** A value that turns a safe flag into an unsafe one. */
+const UNSAFE_VALUE = /^(?:bypassPermissions|bypass|danger-full-access|yolo|dangerously[\w-]*|always-proceed|full-access)$/i;
+
+/**
+ * Find the first argument that skips a permission check.
+ * Handles `--flag`, `--flag=value` and `--flag value`.
+ * @param {Array<string|{if?:string,args:string[]}>} template
+ * @returns {string|null} the offending token, or null
+ */
+export function findUnsafeArg(template) {
+  const flat = [];
+  for (const item of template || []) {
+    if (typeof item === 'string') flat.push(item);
+    else if (item && Array.isArray(item.args)) flat.push(...item.args.map(String));
+  }
+  for (const raw of flat) {
+    const eq = raw.indexOf('=');
+    const name = eq > 0 && raw.startsWith('-') ? raw.slice(0, eq) : raw;
+    const value = eq > 0 && raw.startsWith('-') ? raw.slice(eq + 1) : null;
+    if (raw.startsWith('-') && UNSAFE_FLAG.test(name)) return raw;
+    if (value !== null && UNSAFE_VALUE.test(value)) return raw;
+    if (!raw.startsWith('-') && UNSAFE_VALUE.test(raw)) return raw;
+  }
+  return null;
+}
+
+/**
+ * Remove the markers that tell a child it runs inside another agent session.
+ * Never prints a value. Returns a new object.
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function scrubEnv(env) {
+  const out = { ...env };
+  for (const key of Object.keys(out)) {
+    const up = key.toUpperCase();
+    if (up === 'CLAUDECODE' || up === 'CLAUDE_CODE_ENTRYPOINT') delete out[key];
+  }
+  return out;
+}
+
+const norm = (p) => (WIN ? p.toLowerCase() : p);
+
+/**
+ * True when `child` is `parent` or lies inside it. Both must be real paths.
+ * @param {string} parent
+ * @param {string} child
+ */
+export function isInside(parent, child) {
+  const rel = path.relative(norm(parent), norm(child));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Resolve a folder to its real path (links followed). Throws one sentence.
+ * @param {string} folder
+ */
+export function realFolder(folder) {
+  let real;
+  try {
+    real = fs.realpathSync.native(path.resolve(folder));
+  } catch {
+    throw new Error(`The folder "${folder}" does not exist. Give the path of a folder that exists.`);
+  }
+  if (!fs.statSync(real).isDirectory()) {
+    throw new Error(`"${folder}" is not a folder. Give the path of a folder.`);
+  }
+  return real;
+}
+
+/**
+ * Check that a folder lies inside an allowed folder, after links are followed.
+ * @param {string} folder
+ * @param {string[]} allowed real paths
+ * @returns {string} the real path to run in
+ */
+export function requireAllowed(folder, allowed) {
+  const real = realFolder(folder);
+  if (!allowed.some((a) => isInside(a, real))) {
+    throw new Error(`The folder "${folder}" is not allowed. Run: foreman allow "${folder}"`);
+  }
+  return real;
+}
+
+/**
+ * A value for --model or --name must not look like a flag.
+ * @param {string} label
+ * @param {string|undefined} value
+ */
+export function requirePlainValue(label, value) {
+  if (value === undefined) return;
+  if (typeof value !== 'string' || value.startsWith('-') || /[\r\n\0]/.test(value)) {
+    throw new Error(`The ${label} value is not valid. Give a plain name that does not start with "-".`);
+  }
+}

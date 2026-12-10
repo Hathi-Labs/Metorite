@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+// @ts-check
+/**
+ * Metorite Foreman: start, read, message, wait for and stop coding agents.
+ * Run `foreman help` for the commands. Every command takes --json.
+ */
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
+import { allowFolder, allowedFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
+
+const HELP = `foreman agents                          Show each known coding agent and what it can do.
+foreman allow <folder> | --list         Allow agents to work in a folder, or list the folders.
+foreman disallow <folder>               Remove a folder from the list.
+foreman start --agent <id> --folder <path> [--name n] [--model m] [--task n] (--job "text" | text on stdin)
+foreman jobs [--all]                    List running jobs, or all jobs.
+foreman read <id> [--tail N]            Show the last lines and the result of a job.
+foreman wait <id...> [--timeout s]      Wait until each job ends.
+foreman tell <id> <text>                Send a follow-up turn into the same conversation.
+foreman stop <id> | --all               End a job and all its processes.
+foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes.
+Add --json to any command for machine output.`;
+
+/** @param {string[]} argv */
+export async function main(argv) {
+  const { values, positionals } = parseArgs({
+    args: argv, allowPositionals: true, strict: false,
+    options: {
+      json: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
+      name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
+    },
+  });
+  const [cmd, ...rest] = positionals;
+  const out = (data, text) => console.log(values.json ? JSON.stringify(data) : text);
+  const line = (j) => `${j.id}  ${String(j.status).padEnd(8)} ${j.agent}${j.name ? ` "${j.name}"` : ''}${j.task ? ` task ${j.task}` : ''}  ${j.folder}`;
+
+  switch (cmd) {
+    case undefined: case 'help': console.log(HELP); return 0;
+    case 'agents': {
+      const r = agentsReport();
+      out(r, r.agents.map((a) => `${a.id.padEnd(12)} ${a.found ? 'found' : 'not found'}${a.version ? `  ${a.version}` : ''}  signed in: ${a.signedIn}  start: ${a.can.start ? 'yes' : 'no'} message: ${a.can.message ? 'yes' : 'no'}  proof: start ${a.proof.start}, resume ${a.proof.resume}, read ${a.proof.parse}${a.path ? `\n             ${a.path}` : ''}`).concat(r.problems.map((p) => `PROBLEM: ${p}`)).join('\n'));
+      return 0;
+    }
+    case 'allow': case 'disallow': {
+      if (cmd === 'allow' && (values.list || !rest[0])) { const l = allowedFolders(); out({ allowed: l }, l.length ? l.join('\n') : 'No folder is allowed. Run: foreman allow <folder>'); return 0; }
+      if (!rest[0]) throw new Error('Give the folder after the command.');
+      if (cmd === 'allow') { const f = allowFolder(rest[0]); out({ allowed: f }, `Allowed: ${f}`); }
+      else { const r = disallowFolder(rest[0]); out(r, r.removed ? `Removed: ${r.folder}` : `That folder was not in the list: ${r.folder}`); }
+      return 0;
+    }
+    case 'start': {
+      if (!values.agent || !values.folder) throw new Error('Give --agent <id> and --folder <path>. Run: foreman agents');
+      let text = values.job;
+      if (text === undefined && !process.stdin.isTTY) text = fs.readFileSync(0, 'utf8');
+      const j = startJob({ agent: values.agent, folder: values.folder, job: text || '', name: values.name, model: values.model, task: values.task });
+      out(j, `Started job ${j.id}. Run: foreman wait ${j.id}`);
+      return 0;
+    }
+    case 'jobs': { const l = listJobs({ all: values.all }); out({ jobs: l }, l.length ? l.map(line).join('\n') : 'No jobs.'); return 0; }
+    case 'read': {
+      if (!rest[0]) throw new Error('Give the job id. Run: foreman jobs --all');
+      const r = readJob(rest[0], values.tail ? Number(values.tail) : 40);
+      out(r, [...r.lines, '', line(r.job), ...(r.result ? [`result: ${r.result.status}${r.result.error ? ` - ${r.result.error}` : ''}${r.result.question ? ` - question: ${r.result.question}` : ''}`] : [])].join('\n'));
+      return 0;
+    }
+    case 'wait': {
+      if (!rest.length) throw new Error('Give one or more job ids. Run: foreman jobs');
+      const r = await waitJobs(rest, values.timeout ? Number(values.timeout) : 600);
+      out(r, r.jobs.map(line).join('\n') + (r.timedOut ? '\nThe wait timed out. The jobs keep running.' : ''));
+      return r.timedOut ? 2 : r.jobs.every((j) => j.status === 'done') ? 0 : 1;
+    }
+    case 'tell': {
+      if (rest.length < 2) throw new Error('Give the job id and the text. Run: foreman tell <id> "text"');
+      const j = tellJob(rest[0], rest.slice(1).join(' '));
+      out(j, `Sent turn ${j.turn} to job ${j.id}. Run: foreman wait ${j.id}`);
+      return 0;
+    }
+    case 'stop': {
+      if (values.all) { const l = await stopAll(); out({ stopped: l }, l.length ? l.map(line).join('\n') : 'No job is running.'); return 0; }
+      if (!rest[0]) throw new Error('Give the job id, or use --all.');
+      const j = await stopJob(rest[0]);
+      out(j, line(j));
+      return 0;
+    }
+    case 'config': {
+      if (rest.length >= 2) setSetting(rest[0], rest[1]);
+      const s = settings();
+      out(s, Object.entries(s).map(([k, v]) => `${k} ${v}`).join('\n'));
+      return 0;
+    }
+    default: throw new Error(`There is no command "${cmd}". Run: foreman help`);
+  }
+}
+
+const isMain = () => { try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (isMain()) {
+  main(process.argv.slice(2)).then((c) => { process.exitCode = c; }, (e) => {
+    const msg = String(e && e.message ? e.message : e).split('\n')[0];
+    if (process.argv.includes('--json')) console.log(JSON.stringify({ error: msg })); else console.error(msg);
+    process.exitCode = 1;
+  });
+}

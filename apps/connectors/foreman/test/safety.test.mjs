@@ -1,0 +1,167 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { findUnsafeArg, scrubEnv, requireAllowed, requirePlainValue } from '../src/safety.mjs';
+import { ADAPTERS, sampleArgv, loadCustom, expand } from '../src/adapters.mjs';
+import { sandbox } from './helpers.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const src = path.join(here, '..');
+
+// ---- Rule 2: a flag that skips permissions ----
+
+test('rule 2 fence: the scanner flags each known unsafe shape (it goes red when planted)', () => {
+  const bad = [
+    ['--dangerously-skip-permissions'], ['--dangerously-bypass-approvals-and-sandbox'], ['--yolo'], ['-y'], ['--full-auto'],
+    ['--allow-all-tools'], ['--allow-all'], ['--approval-mode', 'yolo'], ['--approval-mode=yolo'], ['--permission-mode', 'bypassPermissions'],
+    ['--sandbox', 'danger-full-access'], ['--sandbox=danger-full-access'], ['--bypass-approvals'], ['--always-proceed'],
+    [{ if: 'model', args: ['--yolo'] }],
+  ];
+  for (const t of bad) assert.ok(findUnsafeArg(t), `should flag ${JSON.stringify(t)}`);
+});
+
+test('rule 2 fence: safe flags pass the scanner', () => {
+  assert.equal(findUnsafeArg(['-p', '--permission-mode', 'acceptEdits', '--sandbox', 'workspace-write', '--approval-mode', 'auto_edit']), null);
+});
+
+test('rule 2 fence: no built-in adapter passes an unsafe flag, in start or resume', () => {
+  for (const a of ADAPTERS) {
+    for (const argv of sampleArgv(a)) assert.equal(findUnsafeArg(argv), null, `${a.id}: ${argv.join(' ')}`);
+    assert.equal(findUnsafeArg(a.start.args), null, a.id);
+  }
+});
+
+test('rule 2: a custom entry with an unsafe flag is refused, unless allowUnsafe is set', () => {
+  const sb = sandbox({ allow: false });
+  try {
+    process.env.FOREMAN_HOME = sb.home;
+    fs.writeFileSync(path.join(sb.home, 'agents.json'), JSON.stringify({ agents: {
+      risky: { program: 'x', args: ['--yolo', '{job}'] },
+      knowing: { program: 'x', args: ['--yolo', '{job}'], allowUnsafe: true },
+    } }));
+    const { adapters, problems } = loadCustom();
+    assert.deepEqual(adapters.map((a) => a.id), ['knowing']);
+    assert.match(problems[0], /risky.*--yolo.*allowUnsafe/);
+  } finally { delete process.env.FOREMAN_HOME; sb.cleanup(); }
+});
+
+test('model and name values may not look like flags', () => {
+  assert.throws(() => requirePlainValue('model', '--yolo'), /does not start with "-"/);
+  assert.throws(() => requirePlainValue('name', 'a\nb'));
+  requirePlainValue('model', 'haiku');
+});
+
+test('placeholders are whole arguments, and the job text is one argument', () => {
+  const argv = expand(['-p', '{job}', { if: 'model', args: ['--model', '{model}'] }], { job: 'a b "c" --yolo; rm -rf /' });
+  assert.deepEqual(argv, ['-p', 'a b "c" --yolo; rm -rf /']);
+});
+
+// ---- Rule 3: allowed folders ----
+
+test('rule 3: a folder outside the allowed list is refused, and ".." cannot escape', () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-allow-')));
+  try {
+    const ok = path.join(root, 'ok'); const other = path.join(root, 'other');
+    fs.mkdirSync(path.join(ok, 'sub'), { recursive: true }); fs.mkdirSync(other);
+    assert.equal(requireAllowed(path.join(ok, 'sub'), [ok]), path.join(ok, 'sub'));
+    assert.throws(() => requireAllowed(other, [ok]), /not allowed.*foreman allow/);
+    assert.throws(() => requireAllowed(path.join(ok, '..', 'other'), [ok]), /not allowed/);
+    assert.throws(() => requireAllowed(path.join(ok, 'missing'), [ok]), /does not exist/);
+    // A sibling whose name starts with the allowed name is not inside it.
+    fs.mkdirSync(path.join(root, 'ok2'));
+    assert.throws(() => requireAllowed(path.join(root, 'ok2'), [ok]), /not allowed/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('rule 3: a link out of an allowed folder is refused', () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-link-')));
+  try {
+    const ok = path.join(root, 'ok'); const outside = path.join(root, 'outside');
+    fs.mkdirSync(ok); fs.mkdirSync(outside);
+    const link = path.join(ok, 'escape');
+    fs.symlinkSync(outside, link, 'junction'); // a junction needs no admin right on Windows
+    assert.throws(() => requireAllowed(link, [ok]), /not allowed/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('rule 3: start refuses a folder that is not allowed (CLI)', () => {
+  const sb = sandbox({ allow: false });
+  try {
+    const r = sb.run(['start', '--agent', 'claude', '--folder', sb.work, '--job', 'hi', '--json']);
+    assert.equal(r.code, 1);
+    assert.match(r.json.error, /not allowed/);
+    assert.equal(sb.run(['jobs', '--all', '--json']).json.jobs.length, 0);
+  } finally { sb.cleanup(); }
+});
+
+// ---- Rule 5: environment ----
+
+test('rule 5: the agent markers leave the child environment', () => {
+  const env = scrubEnv({ CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', KEEP: 'x' });
+  assert.deepEqual(env, { KEEP: 'x' });
+});
+
+// ---- Rule 6: no network ----
+
+/** Return the network imports found in a source text. */
+export function findNetwork(text) {
+  const re = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"](?:node:)?(?:http|https|http2|net|tls|dgram|dns)['"]|\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b/g;
+  return text.match(re) || [];
+}
+
+test('rule 6 fence: the network scanner flags each planted import', () => {
+  for (const s of ["import http from 'node:http'", "import { x } from 'https'", "const n = require('net')", "await import('node:tls')", "import d from 'node:dgram'", 'await fetch(url)']) {
+    assert.ok(findNetwork(s).length, s);
+  }
+  assert.deepEqual(findNetwork("import fs from 'node:fs'; const n = 'network'"), []);
+});
+
+test('rule 6: no network import anywhere in the Foreman', () => {
+  const files = [path.join(src, 'foreman.mjs'), ...fs.readdirSync(path.join(src, 'src')).map((f) => path.join(src, 'src', f))];
+  for (const f of files) assert.deepEqual(findNetwork(fs.readFileSync(f, 'utf8')), [], f);
+});
+
+/** Return the shell uses found in a source text. */
+export function findShell(text) {
+  return text.match(/shell:\s*true|(?<![.\w])(?:exec|execSync)\s*\(/g) || [];
+}
+
+test('rule 1 fence: the shell scanner flags planted shell use', () => {
+  for (const s of ['spawn(c, a, { shell: true })', "execSync('ls')", "exec('ls')"]) assert.ok(findShell(s).length, s);
+  assert.deepEqual(findShell("/x/.exec(y); spawn(c, a, { shell: false })"), []);
+});
+
+test('rule 1: no shell is used anywhere', () => {
+  for (const f of fs.readdirSync(path.join(src, 'src'))) {
+    assert.deepEqual(findShell(fs.readFileSync(path.join(src, 'src', f), 'utf8')), [], f);
+  }
+});
+
+test('rule 5: the CLI never prints an environment value or a status payload', () => {
+  const sb = sandbox();
+  try {
+    const r = sb.run(['agents', '--json'], { env: { SECRET_TOKEN_X: 'topsecret-value-123' } });
+    assert.equal(r.code, 0);
+    assert.ok(!r.out.includes('topsecret-value-123'));
+    assert.ok(!r.out.includes('secret@example.invalid'), 'the status output of a CLI is not echoed');
+    const claude = r.json.agents.find((a) => a.id === 'claude');
+    assert.equal(claude.found, true);
+    assert.equal(claude.signedIn, 'yes');
+    assert.match(claude.version, /Fake Claude/);
+  } finally { sb.cleanup(); }
+});
+
+test('adapters: every entry names a source and a proof, and untested ones say so', () => {
+  for (const a of ADAPTERS) {
+    assert.ok(a.source.url && a.source.date, a.id);
+    for (const k of ['start', 'resume', 'parse']) assert.match(a.proof[k], /^(live|docs|help|untested)$/, `${a.id}.${k}`);
+  }
+  const sb = sandbox();
+  try {
+    const r = sb.run(['agents']);
+    assert.match(r.out, /opencode .*proof: start untested/);
+  } finally { sb.cleanup(); }
+});

@@ -1,0 +1,141 @@
+// @ts-check
+/**
+ * One supervisor per job turn. `foreman start` spawns it detached, so it
+ * outlives the caller. It owns the child CLI and writes three things into the
+ * job folder: job.json (state), out.log (readable text) and result.json (the
+ * short result). It talks to nothing else. A stop request is a file.
+ *
+ * Usage: node supervisor.mjs <job folder>      (spec.json is in that folder)
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
+import { readJson, writeJson } from './store.mjs';
+import { getAdapter } from './adapters.mjs';
+import { scrubEnv } from './safety.mjs';
+
+const dir = process.argv[2];
+const spec = readJson(path.join(dir, 'spec.json'), null);
+if (!dir || !spec) process.exit(2);
+
+const jobFile = path.join(dir, 'job.json');
+const outFile = path.join(dir, 'out.log');
+const errFile = path.join(dir, 'err.log');
+const update = (patch) => writeJson(jobFile, { ...(readJson(jobFile, {}) || {}), ...patch });
+
+const adapter = getAdapter(spec.agent);
+const { maxLogBytes, maxLineBytes } = spec.limits;
+
+let written = 0;
+let truncated = false;
+/** Append to out.log until the cap, then keep draining and drop. */
+function emit(text) {
+  if (truncated) return;
+  const buf = Buffer.from(text);
+  if (written + buf.length > maxLogBytes) {
+    const room = Math.max(0, maxLogBytes - written);
+    fs.appendFileSync(outFile, buf.subarray(0, room), { mode: 0o600 });
+    fs.appendFileSync(outFile, '\n[output cut: the log reached its size limit]\n');
+    truncated = true;
+    return;
+  }
+  fs.appendFileSync(outFile, buf, { mode: 0o600 });
+  written += buf.length;
+}
+
+const res = { sessionId: spec.session || null, text: '', error: null, limit: null, question: null, done: false };
+let midChunk = false;
+/** @param {import('./adapters.mjs').Event} ev */
+function onEvent(ev) {
+  if (ev.sessionId) res.sessionId = ev.sessionId;
+  if (ev.limit) res.limit = ev.limit;
+  if (ev.question) { res.question = ev.question; emit(`\n[question] ${ev.question}\n`); }
+  if (ev.error) { res.error = ev.error; emit(`\n[error] ${ev.error}\n`); }
+  if (ev.text) {
+    // A final text that repeats what we already wrote is not written twice.
+    const dup = ev.done && res.text.trim() === ev.text.trim();
+    if (!dup) {
+      if (ev.chunk) { emit(ev.text); midChunk = true; res.text = (res.text + ev.text).slice(-4000); }
+      else { emit((midChunk ? '\n' : '') + ev.text + '\n'); midChunk = false; res.text = ev.text.slice(-4000); }
+    } else if (ev.done) res.text = ev.text.slice(-4000);
+  }
+  if (ev.done) res.done = true;
+}
+
+let lineBuf = '';
+let dropping = false;
+const decoder = new StringDecoder('utf8');
+function onLine(line) {
+  let ev = null;
+  try { ev = adapter.parse(line.replace(/\r$/, '')); } catch { ev = null; }
+  if (ev) onEvent(ev);
+}
+function onData(chunk) {
+  lineBuf += decoder.write(chunk);
+  let i;
+  while ((i = lineBuf.indexOf('\n')) >= 0) {
+    const line = lineBuf.slice(0, i);
+    lineBuf = lineBuf.slice(i + 1);
+    if (dropping) dropping = false; else onLine(line);
+  }
+  // A line with no end is cut at the cap, and its rest is dropped.
+  if (lineBuf.length > maxLineBytes) { if (!dropping) onLine(lineBuf.slice(0, maxLineBytes)); dropping = true; lineBuf = ''; }
+}
+
+let errTail = '';
+let errWritten = 0;
+function onErr(chunk) {
+  const s = chunk.toString('utf8');
+  errTail = (errTail + s).slice(-2000);
+  if (errWritten < 64 * 1024) { fs.appendFileSync(errFile, s.slice(0, 64 * 1024 - errWritten), { mode: 0o600 }); errWritten += s.length; }
+}
+
+let ended = false;
+function finish(code, spawnError) {
+  if (ended) return;
+  ended = true;
+  if (lineBuf && !dropping) onLine(lineBuf);
+  const stopped = fs.existsSync(path.join(dir, 'stop.req'));
+  let status = 'done';
+  let error = res.error;
+  if (spawnError) { status = 'failed'; error = spawnError; }
+  else if (stopped) status = 'stopped';
+  else if (code !== 0 || res.error) {
+    status = 'failed';
+    error = error || (errTail.trim().split(/\r?\n/).pop() || '').slice(0, 300) || `The agent ended with exit code ${code}.`;
+  }
+  writeJson(path.join(dir, 'result.json'), {
+    status, exitCode: code, text: res.text, sessionId: res.sessionId, error, limit: res.limit, question: res.question,
+  });
+  update({ status, endedAt: new Date().toISOString(), exitCode: code, sessionId: res.sessionId });
+  process.exit(0);
+}
+
+let child;
+try {
+  child = spawn(spec.command, spec.args, {
+    cwd: spec.cwd, env: scrubEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'], shell: false,
+    windowsHide: true, detached: process.platform !== 'win32',
+  });
+} catch (e) {
+  finish(-1, `The agent program could not start: ${e.code || 'error'}. Run: foreman agents`);
+}
+if (child) {
+  update({ status: 'running', supervisorPid: process.pid, childPid: child.pid, turnStartedAt: new Date().toISOString() });
+  child.on('error', (e) => finish(-1, `The agent program could not start: ${e.code || 'error'}. Run: foreman agents`));
+  child.stdout.on('data', onData);
+  child.stderr.on('data', onErr);
+  child.stdin.on('error', () => {});
+  child.stdin.end(spec.stdin ? spec.stdin : undefined);
+  child.on('close', (code) => finish(code ?? -1));
+  // A grandchild can hold the pipes open. Wait a moment after exit, then end.
+  child.on('exit', (code) => setTimeout(() => finish(code ?? -1), 500).unref());
+  // A stop request on POSIX arrives as a signal, and a Windows stop kills us.
+  for (const sig of ['SIGTERM', 'SIGINT']) {
+    process.on(sig, () => {
+      try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill(); } catch { /* gone */ }
+      setTimeout(() => finish(-1), 300);
+    });
+  }
+}
