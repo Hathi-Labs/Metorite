@@ -53,6 +53,7 @@ import {
   hasPipeline,
   hasWinLoss,
   newestDigest,
+  barClass,
   ownerLabel,
   percentLabel,
   plusLabel,
@@ -80,7 +81,7 @@ export default function Reports({
     );
   }
   return (
-    <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
+    <div className="pb-askbar flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
       <DigestCard />
       <Forecast reports={reports} />
       <Funnel reports={reports} />
@@ -194,7 +195,7 @@ function Forecast({ reports }: { reports: CrmReports }) {
               </span>
               <span className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
                 <span
-                  className="block h-full rounded-full bg-primary"
+                  className={`block h-full rounded-full ${barClass(index)}`}
                   style={{ width: `${widths[index]}%` }}
                 />
               </span>
@@ -265,7 +266,7 @@ function Funnel({ reports }: { reports: CrmReports }) {
                   </span>
                   <span className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
                     <span
-                      className="block h-full rounded-full bg-primary"
+                      className={`block h-full rounded-full ${barClass(index)}`}
                       style={{ width: `${widths[index]}%` }}
                     />
                   </span>
