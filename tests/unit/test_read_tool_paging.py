@@ -1543,6 +1543,19 @@ def test_query_history_says_the_last_page_and_past_the_end(history: dict[str, An
     assert json.loads(run(query_history()))[2]["content"] == "message 2"
 
 
+def test_query_history_trims_a_page_to_the_whole_result_bound(history: dict[str, Any]) -> None:
+    """CTX-2 (task 5890): 50 messages of 2,000 characters, one answer, 56,000 or less."""
+    from acb_skills.history_tools import query_history
+
+    history["rows"] = [("user", "x" * 5000, "2026-10-01", "t1", "orchestrator", "T")
+                       for _ in range(60)]
+    out = run(query_history(limit=50))
+    rows, line = _history_rows(out)
+    assert 0 < len(rows) < 50 and len(out) <= 56_000
+    assert all(len(r["content"]) == 2003 for r in rows)
+    assert "More messages exist" in line and f"offset={len(rows)}" in line
+
+
 def _notes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str) -> Any:
     from acb_skills import note_tools
 
