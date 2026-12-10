@@ -474,7 +474,8 @@ def _plain_fields(fields: dict[str, Any]) -> dict[str, Any]:
 MINE_SQL = "owner_email = :me AND kind = 'event'"
 
 _MINE_FOR_UPDATE_SQL = (
-    "SELECT id, starts_at, ends_at, start_date, end_date, push_connection_id "
+    "SELECT id, starts_at, ends_at, start_date, end_date, push_connection_id, "
+    "status, provider_sync_state, provider_sync_error "
     "FROM calendar_entries "
     f"WHERE id = CAST(:id AS uuid) AND {MINE_SQL} FOR UPDATE"
 )
@@ -873,8 +874,17 @@ def _refuse_sent_meeting(stored: Any) -> None:
     """Until MEET-3, a meeting that Metorite sends (or sent) is not changed or
     deleted here: the guests would not hear of it, and a delete during the
     send would leave a live invite that Metorite no longer tracks (audit
-    P1-3). It holds with the send flag off too."""
+    P1-3). It holds with the send flag off too.
+
+    Two rows are free (review P1 and P2): a meeting cancelled at Google or
+    Outlook (the sync wrote ``cancelled``), and a failed send whose code says
+    that no request went out."""
     if getattr(stored, "push_connection_id", None) is None:
+        return
+    if getattr(stored, "status", None) == "cancelled":
+        return
+    if (getattr(stored, "provider_sync_state", None) == "failed"
+            and getattr(stored, "provider_sync_error", None) in meetings.NOTHING_SENT):
         return
     raise HTTPException(
         status_code=409,

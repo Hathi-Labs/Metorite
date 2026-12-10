@@ -196,6 +196,12 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - A save needs an approved plan card of the app with a custom screen or module and its gap. Without it, call `studio_plan` first with the manifest, the `package_id` and that custom piece. A publish ends the plan.
 - Before a publish of a draft with files, call `studio_plan` again with the `package_id`. The card names each file. Publish only after the member approves it. After a later save, plan again. The pack rules of `studio-code` carry the same rule, because the main assistant reads those rules and not this file.
 
+## The logo of an app
+
+- `studio_logo` is its own tool pack, `studio-logo`. It makes the logo of one app, once, with the picture service.
+- Call it after the member approved the plan and the app is saved. Call it again only when the member asks for a new logo. Each picture is charged.
+- The logo does not change the hash of the draft. The plan card and the next save still count.
+
 ## The look of the first page
 
 - `studio_check_look` is its own tool pack, `studio-look`. It acts as the member of the run, and takes no member and no org. It needs no code right.

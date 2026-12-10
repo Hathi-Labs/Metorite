@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.5.
 
 The route saves the event first, as ``pending``, with ``push_connection_id``
-(migration 675), and commits. Then :func:`send` makes ONE provider create, with
+(migration 679), and commits. Then :func:`send` makes ONE provider create, with
 NO database session open during the call. The answer goes on the SAME row:
 ``connection_id``, ``external_id``, ``etag``, ``external_url``, the call link,
 and ``sent``. A failure puts ``failed`` and a short code, and keeps the event.
@@ -143,6 +143,11 @@ _CLAIM_SQL = (
     f"AND updated_at < now() - interval '{STALE_PENDING_MINUTES} minutes')) "
     "RETURNING id")
 
+#: The codes of a send that failed BEFORE any provider request. Nothing went
+#: out, so the member may delete such a meeting (review P2).
+NOTHING_SENT = frozenset({"needs_permission", "not_connected", "not_configured",
+                          "no_teams"})
+
 #: Rule 5. The meetings that a member sent in the last 24 hours.
 COUNT_SQL = (
     "SELECT count(*) FROM calendar_entries WHERE owner_email = :me "
@@ -256,13 +261,23 @@ async def send(
     except Exception as exc:
         return await _mark_failed(org, entry_id, me, _code(exc))
     # 3. The answer on the SAME row.
-    async with tenant_session(org) as db:
-        await db.execute(text(_DROP_COPY_SQL), {
-            "org": org, "cid": str(conn.id), "eid": result.external_id})
-        done = await db.execute(text(_SENT_SQL), {
-            "org": org, "id": entry_id, "me": me, "cid": str(conn.id),
-            "eid": result.external_id, "etag": result.etag, "url": result.url,
-            "link": result.conference_url})
+    # A sync can add the copy between the delete and the update (review P2).
+    # The unique key then refuses the update, and one more round takes it.
+    from sqlalchemy.exc import IntegrityError
+
+    for attempt in (1, 2):
+        try:
+            async with tenant_session(org) as db:
+                await db.execute(text(_DROP_COPY_SQL), {
+                    "org": org, "cid": str(conn.id), "eid": result.external_id})
+                done = await db.execute(text(_SENT_SQL), {
+                    "org": org, "id": entry_id, "me": me, "cid": str(conn.id),
+                    "eid": result.external_id, "etag": result.etag, "url": result.url,
+                    "link": result.conference_url})
+            break
+        except IntegrityError:
+            if attempt == 2:
+                raise
     if not done.rowcount:
         # The row changed under the send (a delete, or a disconnect). The
         # invite went once, and nothing sends it again.
