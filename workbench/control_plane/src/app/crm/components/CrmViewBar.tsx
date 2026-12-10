@@ -156,18 +156,18 @@ export default function CrmViewBar({
                   Empty stages
                 </Button>
               ) : null}
-              {shape?.entity === "deals" ? (
+              {shape ? (
                 <Button
                   variant="ghost"
                   size="sm"
                   className="w-full justify-start"
                   icon="Archive"
-                  selected={shape.shape.mergeClosed}
-                  aria-pressed={shape.shape.mergeClosed}
-                  title="Show the won and the lost stages in one lane at the end"
-                  onClick={() => shape.change({ mergeClosed: !shape.shape.mergeClosed })}
+                  selected={shape.shape.keepOrder}
+                  aria-pressed={shape.shape.keepOrder}
+                  title="Draw Won and Lost where the settings put them, not apart at the end"
+                  onClick={() => shape.change({ keepOrder: !shape.shape.keepOrder })}
                 >
-                  Won and lost in one lane
+                  Keep Won and Lost in the saved order
                 </Button>
               ) : null}
               {shape ? (

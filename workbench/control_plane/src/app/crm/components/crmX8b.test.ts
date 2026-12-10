@@ -140,7 +140,7 @@ beforeEach(() => {
 describe("CRM-X8b the choices stay in this browser", () => {
   it("reads back what it wrote, for one member, organization and board", () => {
     const s = memStore();
-    const shape = { cardFields: ["owner"], folded: ["q"], mergeClosed: true, openClosed: ["w"] };
+    const shape = { cardFields: ["owner"], folded: ["q"], keepOrder: true, openClosed: ["w"] };
     writeBoardShape("a@x.io|org1", "deals", shape, s);
     expect(Object.keys(s.m)).toEqual([`${BOARD_SHAPE_PREFIX}deals:a@x.io|org1`]);
     expect(readBoardShape("a@x.io|org1", "deals", s)).toEqual(shape);
@@ -153,7 +153,7 @@ describe("CRM-X8b the choices stay in this browser", () => {
     const s = memStore();
     expect(boardShapeKey(null, "deals")).toBeNull();
     expect(boardShapeKey("nobar", "deals")).toBeNull();
-    writeBoardShape(null, "deals", { ...DEFAULT_SHAPE, mergeClosed: true }, s);
+    writeBoardShape(null, "deals", { ...DEFAULT_SHAPE, keepOrder: true }, s);
     expect(s.m).toEqual({});
   });
 
@@ -163,7 +163,7 @@ describe("CRM-X8b the choices stay in this browser", () => {
       expect(readBoardShape("a@x.io|o", "deals", s), raw).toEqual(DEFAULT_SHAPE);
     }
     const s = memStore({
-      [`${BOARD_SHAPE_PREFIX}deals:a@x.io|o`]: '{"folded":[1,"q"],"mergeClosed":"yes"}',
+      [`${BOARD_SHAPE_PREFIX}deals:a@x.io|o`]: '{"folded":[1,"q"],"keepOrder":"yes","mergeClosed":true}',
     });
     expect(readBoardShape("a@x.io|o", "deals", s)).toEqual({ ...DEFAULT_SHAPE, folded: ["q"] });
   });
@@ -356,7 +356,7 @@ describe("CRM-X8b the won and lost lane", () => {
   });
 
   it("draws one lane, with the figures of each stage and no sum of two", () => {
-    const markup = draw(control({ mergeClosed: true }).value);
+    const markup = draw(control().value);
     expect(markup).toContain(`aria-label="${CLOSED_LANE_TITLE}"`);
     expect(markup).toContain('data-closed-stage="w"');
     expect(markup).toContain('data-closed-stage="l"');
@@ -381,7 +381,7 @@ describe("CRM-X8b the won and lost lane", () => {
   });
 
   it("shows the deals of an open stage, with the rest behind Show more", () => {
-    const markup = draw(control({ mergeClosed: true, openClosed: ["w"] }).value, {
+    const markup = draw(control({ openClosed: ["w"] }).value, {
       onMore: () => {},
     });
     expect(markup).toContain("Closed Won deal 0");
@@ -391,14 +391,35 @@ describe("CRM-X8b the won and lost lane", () => {
     expect(markup).toContain('aria-label="Hide the Closed Won deals"');
   });
 
-  it("merges nothing on the Leads board, or when the member did not ask", () => {
+  it("keeps the saved order when the member asks, and with no shape", () => {
     for (const markup of [
-      draw(control().value),
-      draw(control({ mergeClosed: true }, "leads").value, { entity: "leads" }),
+      draw(control({ keepOrder: true }).value),
+      draw(null),
     ]) {
       expect(markup).not.toContain("data-closed-stage");
       expect(markup).toContain('aria-label="Closed Won"');
     }
+    draw(control({ keepOrder: true }).value);
+    expect(columns.map((c) => c.header.title)).toEqual([
+      "Qualification",
+      "Closed Won",
+      "Parked",
+      "Closed Lost",
+    ]);
+  });
+
+  it("draws the closed lane on the Leads board too, with the word lead", () => {
+    const markup = draw(control({}, "leads").value, { entity: "leads" });
+    expect(markup).toContain('data-closed-stage="w"');
+    expect(markup).toContain('aria-label="Show the Closed Won leads"');
+    expect(markup).not.toContain("deals</");
+    const closed = columns.find((c) => c.header.title === CLOSED_LANE_TITLE);
+    expect(closed?.quiet).toBe(true);
+  });
+
+  it("draws the closed lane narrow and quiet, and no open lane that way", () => {
+    draw(control().value);
+    expect(columns.filter((c) => c.quiet).map((c) => c.header.title)).toEqual([CLOSED_LANE_TITLE]);
   });
 });
 
@@ -444,12 +465,12 @@ describe("CRM-X8b the page and the toolbar are wired", () => {
     expect(page).toMatch(/useBoardShape\(memberScope, view\.tab === "leads" \? "leads" : "deals"\)/);
     expect(page).toMatch(/shape=\{boardOn \? boardShape : null\}/);
     expect(page).toMatch(/shape=\{boardShape\}/);
-    expect(page).toMatch(/boardShape\.shape\.mergeClosed && ctx\.mode !== "mirror"/);
+    expect(page).toMatch(/groupsClosed\(boardShape\.shape\) && ctx\.mode !== "mirror"/);
   });
 
   it("offers the two choices in Board options, from the shared controls", async () => {
     const bar = await read("./CrmViewBar.tsx");
-    expect(bar).toContain("Won and lost in one lane");
+    expect(bar).toContain("Keep Won and Lost in the saved order");
     expect(bar).toContain("Card fields");
     expect(bar).toContain("<CardFieldsDialog");
     const dialog = await read("./CardFieldsDialog.tsx");

@@ -80,6 +80,11 @@ export interface BoardColumnProps extends FrameProps {
    * (CRM-X10b). Off, the lane is the standard `w-72`.
    */
   fullWidth?: boolean;
+  /**
+   * A narrow, quiet lane: the CRM won and lost lane (tidy 3a). A dashed edge
+   * and no fill, so it reads as a place to drop and not as a work lane.
+   */
+  quiet?: boolean;
   /** The body element. A board that draws `<li>` cards asks for `ul`. */
   as?: "div" | "ul";
   /**
@@ -107,6 +112,7 @@ export function BoardColumn({
   guideAnchor = false,
   folded = false,
   fullWidth = false,
+  quiet = false,
   children,
   ...frame
 }: BoardColumnProps) {
@@ -133,8 +139,11 @@ export function BoardColumn({
     "aria-label": strip ? `${header.title}, folded` : header?.title,
     ...frame,
     className: [
-      "tech-transition relative flex shrink-0 flex-col rounded-lg border border-border bg-muted/30",
-      strip ? "w-12 items-center gap-2 px-1 py-2" : `${fullWidth ? "w-full" : "w-72"} p-2`,
+      "tech-transition relative flex shrink-0 flex-col rounded-lg border",
+      quiet && !strip ? "border-dashed border-border bg-transparent" : "border-border bg-muted/30",
+      strip
+        ? "w-12 items-center gap-2 px-1 py-2"
+        : `${fullWidth ? "w-full" : quiet ? "w-56" : "w-72"} p-2`,
       dropTarget ? "ring-2 ring-primary/40" : "",
     ].join(" "),
   };

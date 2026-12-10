@@ -114,7 +114,7 @@ import {
 } from "./lib/board";
 import { railOpenFor, readBoardRail, writeBoardRail } from "./lib/boardRail";
 import { readShowEmpty, showEmptyStages, writeShowEmpty } from "./lib/emptyStages";
-import { shownLanes } from "./lib/boardShape";
+import { groupsClosed, shownLanes } from "./lib/boardShape";
 import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
@@ -672,8 +672,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const dealLanes = shownLanes(
     orderLanes(store.lanes, ctx.mode, places),
     showEmpty,
-    // A merged board where a card moves keeps each won and lost stage, to drop on.
-    boardShape.shape.mergeClosed && ctx.mode !== "mirror",
+    // Won and lost draw apart at the end. A board where a card moves keeps
+    // each of them, to drop on (CRM tidy 3a).
+    groupsClosed(boardShape.shape) && ctx.mode !== "mirror",
   );
   // AH-6: the dashboard is no board, so its rail follows `rail`, as on a list.
   const dealBoard = !showHome && boardOn && view.tab === "deals";
@@ -1336,6 +1337,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" ? (
             <PipelineSettings
               section={settingsSection}
+              memberScope={memberScope}
               setup={
                 // CRM-X0: the one setup hub. It holds the connection too.
                 ctx.isAdmin ? (
