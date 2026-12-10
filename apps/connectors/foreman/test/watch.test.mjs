@@ -114,7 +114,7 @@ world('a job that a person forced to end frees its run for new words', { extraEn
   f.run(['stop', '--all']);
 });
 
-world('a lost job blocks its run until the watcher saw it as lost for a time', { extraEnv: { FOREMAN_LOST_SEEN_MS: '1500', FOREMAN_STOP_WAIT_MS: '200' } }, async (f) => {
+world('a lost job blocks its run until the watcher saw it as lost for a time', { extraEnv: { FOREMAN_LOST_SEEN_MS: '1500' } }, async (f) => {
   f.set({ noClaim: true });
   const r = f.add(run());
   // The power failed one hour ago: the job has no heartbeat and no end.
@@ -126,8 +126,9 @@ world('a lost job blocks its run until the watcher saw it as lost for a time', {
   fs.writeFileSync(path.join(attempts(f), `${r.id}.0123456789.1`), JSON.stringify({ job: 'aaaaaaaa' }));
   once(f); once(f);
   assert.equal(asks(f).length, 0, 'one look is not enough: a PC that just woke looks the same');
-  f.start(['watch']);
-  await until(() => asks(f).length === 1, 30000);
+  const w = f.start(['watch']);
+  await until(() => /Started job/.test(w.out), 12000); // it does not wait the 15 seconds of a stop
+  assert.equal(asks(f).length, 1);
   assert.ok(fs.existsSync(path.join(dir, 'stop.1.req')), 'the lost job stops if it ever wakes');
 });
 

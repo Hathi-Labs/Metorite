@@ -201,14 +201,15 @@ function jobOf(a, runId) {
  * minute: after a PC wakes, the heartbeat of a good job is old for a moment.
  * @param {Attempt} a @param {string} runId @param {Watcher} w @param {number} now
  */
-async function canAct(a, runId, w, now) {
+function canAct(a, runId, w, now) {
   const job = jobOf(a, runId);
   if (!job) return now - a.at < CRASHED_MS;
   const s = jobState(job);
   if (s !== 'lost') { w.lostSince.delete(job); return s === 'open'; }
   if (!w.lostSince.has(job)) w.lostSince.set(job, now);
   if (now - w.lostSince.get(job) < lostSeenMs()) return true;
-  await stopJob(job); // if it ever wakes, it stops
+  // If it ever wakes, it stops. The request is written at once, one time, and the watcher does not wait for an answer.
+  if (w.lostSince.get(job) !== 0) { w.lostSince.set(job, 0); stopJob(job).catch(() => {}); }
   return false;
 }
 
@@ -216,9 +217,9 @@ async function canAct(a, runId, w, now) {
  * The number of the next attempt for a wake, or null when nothing may start.
  * @param {Wake} c @param {Watcher} w @param {number} now
  */
-async function nextAttempt(c, w, now) {
+function nextAttempt(c, w, now) {
   const all = attemptsOf(c.id);
-  for (const a of all) if (await canAct(a, c.id, w, now)) return null; // one run, one session
+  for (const a of all) if (canAct(a, c.id, w, now)) return null; // one run, one session
   const same = all.filter((a) => a.wake === c.wake);
   if (same.some((a) => jobOf(a, c.id) && now - a.at < RETRY_MS)) return null;
   const n = same.reduce((x, a) => Math.max(x, a.n), 0) + 1;
@@ -319,7 +320,7 @@ export async function tick(w) {
   for (const c of wanted(await listRuns(w.reader), me, now)) {
     const key = `${c.id}.${c.wake}`;
     if ((w.notBefore.get(c.id)?.at ?? 0) > now || now - (w.rejected.get(key) ?? 0) < 600000) continue;
-    const n = await nextAttempt(c, w, now);
+    const n = nextAttempt(c, w, now);
     if (n === null) continue;
     if (runningCount() >= settings().maxRunning) { waits = true; sayOnce(w, 'full', `${settings().maxRunning} jobs run here, which is the limit. The next one waits.`); break; }
     if (freeMb() < floorMb()) { waits = true; sayOnce(w, 'full', `Less than ${Math.round(floorMb())} MB of memory is free. The next job waits.`); break; }
@@ -328,7 +329,7 @@ export async function tick(w) {
     const still = found && wanted([found.run], me, now).find((x) => x.id === c.id && x.wake === c.wake && x.kind === c.kind);
     if (!still) continue;
     if (!mayStart(c.kind, found.activities, me.email)) { w.rejected.set(key, now); w.say(`Run ${c.id} starts nothing: its newest words are not of the person of this machine.`); continue; }
-    const job = await startOne(w, c, n, now);
+    const job = startOne(w, c, n, now);
     if (job) started.push({ run: c.id, task: c.taskId, job: job.id });
   }
   if (!waits) w.said.delete('full');
@@ -336,12 +337,12 @@ export async function tick(w) {
 }
 
 /** Take the attempt and start the job. Returns the job, or null. @param {Watcher} w @param {Wake} c @param {number} n @param {number} now */
-async function startOne(w, c, n, now) {
+function startOne(w, c, n, now) {
   const mine = takeAttempt(c.id, c.wake, n);
   if (!mine) return null;
   // Another watcher may have started this run for another wake a moment ago.
   for (const a of attemptsOf(c.id)) {
-    if (a.file !== mine && await canAct(a, c.id, w, now)) { dropAttempt(mine); return null; }
+    if (a.file !== mine && canAct(a, c.id, w, now)) { dropAttempt(mine); return null; }
   }
   let job;
   try {
