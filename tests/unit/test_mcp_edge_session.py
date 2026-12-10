@@ -520,6 +520,8 @@ class TestTheMintOfAGivenKey:
 #   ``test_h4_with_the_flag_off_no_hint_and_the_id_still_verifies``.
 # * H5. ``T`` ``tools_fingerprint``: hash the names only.
 #   ``test_h5_the_fingerprint_is_stable_and_follows_the_list``.
+# * H6. ``T`` ``offered_fingerprint``: hash all of ``TOOLS``, not the
+#   offered list. ``test_h6_a_dark_tool_gives_no_hint_and_its_flag_gives_it``.
 
 #: A fingerprint that no release has: the list of an older release.
 OLD_FINGERPRINT = "0" * 12
@@ -564,26 +566,25 @@ class TestTheToolsHint:
         assert mcp.CAPABILITIES["tools"] == {"listChanged": False}
 
     def test_h5_the_fingerprint_is_stable_and_follows_the_list(self) -> None:
-        import dataclasses
-
-        now = list(tools.TOOLS.values())
-        assert tools.tools_fingerprint(now) == tools.TOOLS_FINGERPRINT
-        assert tools.tools_fingerprint(reversed(now)) == tools.TOOLS_FINGERPRINT
-        assert len(tools.TOOLS_FINGERPRINT) == tools.TOOLS_FINGERPRINT_CHARS
-        added = [*now, dataclasses.replace(tools.WHOAMI, name="a_new_tool")]
-        assert tools.tools_fingerprint(added) != tools.TOOLS_FINGERPRINT
-        changed = [dataclasses.replace(t, input_schema={
-            **t.input_schema, "properties": {"x": {"type": "string"}}})
-            if t.name == "whoami" else t for t in now]
-        assert tools.tools_fingerprint(changed) != tools.TOOLS_FINGERPRINT
+        now = tools.listed(frozenset({"projects:read"}), organization_id=ORG)
+        one = tools.tools_fingerprint(now)
+        assert tools.tools_fingerprint(list(reversed(now))) == one
+        assert tools.offered_fingerprint({"projects:read"}, ORG) == tools.offered_fingerprint(
+            frozenset({"projects:read"}), ORG)
+        assert len(one) == tools.TOOLS_FINGERPRINT_CHARS
+        added = [*now, {"name": "a_new_tool", "inputSchema": {"type": "object"}}]
+        assert tools.tools_fingerprint(added) != one
+        changed = [{**e, "inputSchema": {"type": "object", "properties": {"x": {}}}}
+                   if e["name"] == "whoami" else e for e in now]
+        assert tools.tools_fingerprint(changed) != one
         # A description is not in the fingerprint.
-        reworded = [dataclasses.replace(t, description="other") for t in now]
-        assert tools.tools_fingerprint(reworded) == tools.TOOLS_FINGERPRINT
+        assert tools.tools_fingerprint([{**e, "description": "other"} for e in now]) == one
 
     async def test_h1_initialize_carries_the_fingerprint_and_a_match_gets_no_hint(
             self, hint_on):
         sid = await _initialize()
-        assert sid.endswith("." + tools.TOOLS_FINGERPRINT)
+        part = sid.rsplit(".", 1)[1]
+        assert len(part) == tools.TOOLS_FINGERPRINT_CHARS and part != OLD_FINGERPRINT
         assert agent_signing.read_mcp_session(sid.rsplit(".", 1)[0], CONN, [KEY])
         for name in ("whoami", "my_work"):
             result = await _result_of(name, {}, sid)
@@ -645,3 +646,22 @@ class TestTheToolsHint:
             r = await _send(_call("whoami", {}), session=bad)
             assert r.status_code == 404, (bad, r.text)
         assert hint_on.gateway.requests == []
+
+    async def test_h6_a_dark_tool_gives_no_hint_and_its_flag_gives_it(
+            self, hint_on, monkeypatch):
+        """Review P2. A release merges a tool dark: an older session gets no
+        hint, because the tool is not in its list. A flip of the org list
+        that shows the tool to this caller gives the hint."""
+        import dataclasses
+
+        monkeypatch.setattr(get_settings(), "sequence_marks_orgs", "")
+        sid = await _initialize()
+        dark = dataclasses.replace(tools.WHOAMI, name="a_dark_tool", marks=True)
+        monkeypatch.setitem(tools.TOOLS, dark.name, dark)
+        for name in ("whoami", "my_work"):
+            result = await _result_of(name, {}, sid)
+            assert result["isError"] is False and not _hinted(result), result
+        monkeypatch.setattr(get_settings(), "sequence_marks_orgs", "*")
+        for name in ("whoami", "my_work"):
+            result = await _result_of(name, {}, sid)
+            assert result["isError"] is False and _hinted(result), result

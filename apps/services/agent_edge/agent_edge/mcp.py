@@ -866,19 +866,24 @@ def _split_tools(value: str) -> tuple[str, str | None]:
     return value, None
 
 
-def _tools_changed(request: Request, session: str | None, *, stateless: bool) -> bool:
-    """Task 2474 (spec §12.5b). True when the verified ``Mcp-Session-Id`` of
-    this request carries a fingerprint that differs from
-    :data:`tools.TOOLS_FINGERPRINT`, while ``agent_mcp_tools_hint_enabled``
-    is on. No fingerprint is "unknown" and gives False. A 2026-07-28 request
-    reads no ``Mcp-Session-Id``, so it gives False too."""
-    if stateless or session is None or not agent_oauth.mcp_tools_hint_enabled():
+def _tools_changed(request: Request, session: str | None, caller: bearer.Caller,
+                   tool: tools.Tool | None, *, stateless: bool) -> bool:
+    """Task 2474 (spec §12.5b). True when this is a call of ``my_work`` or
+    ``whoami``, and its verified ``Mcp-Session-Id`` carries a fingerprint
+    that differs from :func:`tools.offered_fingerprint` of this caller,
+    while ``agent_mcp_tools_hint_enabled`` is on. Only such a call computes
+    the fingerprint. No fingerprint is "unknown" and gives False. A
+    2026-07-28 request reads no ``Mcp-Session-Id``, so it gives False too."""
+    if (stateless or session is None or tool is None
+            or tool.name not in tools.TOOLS_HINT_TOOLS
+            or not agent_oauth.mcp_tools_hint_enabled()):
         return False
     sent = request.headers.getlist(SESSION_HEADER)
     if len(sent) != 1:
         return False
     fingerprint = _split_tools(sent[0])[1]
-    return fingerprint is not None and fingerprint != tools.TOOLS_FINGERPRINT
+    return fingerprint is not None and fingerprint != tools.offered_fingerprint(
+        caller.scopes, caller.lookup.organization_id)
 
 
 def _session_of(request: Request, caller: bearer.Caller,
@@ -1201,7 +1206,7 @@ async def _serve_body(request: Request, raw: bytes, key: str, *,
         return Response(status_code=202)
     return await _dispatch(message["id"], str(method), params, tool, caller, key,
                            session, stateless=stateless, bad_handle=bad_handle,
-                           tools_changed=_tools_changed(request, session,
+                           tools_changed=_tools_changed(request, session, caller, tool,
                                                         stateless=stateless))
 
 
@@ -1255,7 +1260,7 @@ def _initialize(request_id: Any, params: dict[str, Any], caller: bearer.Caller,
         # Task 2474 (spec §12.5b): the fingerprint of the tool list that this
         # session reads now. Off, the id stays as before.
         if agent_oauth.mcp_tools_hint_enabled():
-            sid = f"{sid}.{tools.TOOLS_FINGERPRINT}"
+            sid = f"{sid}.{tools.offered_fingerprint(caller.scopes, caller.lookup.organization_id)}"
         answer.headers[SESSION_HEADER] = sid
     return answer
 

@@ -1220,7 +1220,7 @@ class Context:
     handles: bool = False
     #: Task 2474 (spec §12.5b). True when the ``Mcp-Session-Id`` of the
     #: request carries a tool-list fingerprint that differs from
-    #: :data:`TOOLS_FINGERPRINT`, while ``agent_mcp_tools_hint_enabled`` is
+    #: :func:`offered_fingerprint` of the caller, while ``agent_mcp_tools_hint_enabled`` is
     #: on. Then :func:`call` adds the hint to ``my_work`` and ``whoami``.
     #: Only ``mcp.py`` sets it. No tool input sets it.
     tools_changed: bool = False
@@ -16644,7 +16644,8 @@ async def listed_for(ctx: Context) -> list[dict[str, Any]]:
 
 # ── The tool-list hint (task 2474, spec §12.5b) ────────────────────────────
 
-#: The length of :data:`TOOLS_FINGERPRINT`, in lower-case hex characters.
+#: The length of a fingerprint of :func:`offered_fingerprint`, in lower-case
+#: hex characters.
 TOOLS_FINGERPRINT_CHARS = 12
 
 #: The only tools whose result gets the hint. An agent calls them at the
@@ -16674,22 +16675,31 @@ def _plain_schema(value: Any) -> Any:
     return value
 
 
-def tools_fingerprint(records: Any) -> str:
+def tools_fingerprint(entries: Any) -> str:
     """The fingerprint of a tool list (task 2474): the first
     :data:`TOOLS_FINGERPRINT_CHARS` hex characters of the SHA-256 of each
-    tool name and its static input schema, sorted by name.
-
-    It reads the full list, never one caller's view. So the scopes and the
-    flags of a caller do not change it, and only a release that adds,
-    removes or changes a tool does."""
-    rows = sorted(([t.name, _plain_schema(t.input_schema)] for t in records),
+    ``name`` and ``inputSchema`` of the ``tools/list`` *entries*, sorted by
+    name. A description is not in it."""
+    rows = sorted(([e["name"], _plain_schema(e.get("inputSchema"))] for e in entries),
                   key=lambda row: row[0])
     text = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:TOOLS_FINGERPRINT_CHARS]
 
 
-#: The fingerprint of :data:`TOOLS`, the tool list of this release.
-TOOLS_FINGERPRINT: str = tools_fingerprint(TOOLS.values())
+def offered_fingerprint(scopes: Any, organization_id: object) -> str:
+    """The fingerprint of the list that ``tools/list`` offers THIS caller
+    (task 2474, review P2). It reads :func:`listed`, the function of
+    ``tools/list``, so a dark tool is not in it, and a flag or an org list
+    that shows a tool changes it.
+
+    Two inputs stay fixed, so the fingerprint needs no gateway read and one
+    caller always gets one value. *delete_on* is True, so the member's
+    delete switch does not change it. *handles* is False, because only a
+    2026-07-28 request lists ``open_session``, and that request gets no hint.
+    ``mcp.py`` computes it at ``initialize``, and again only for a call of
+    ``my_work`` or ``whoami``."""
+    return tools_fingerprint(listed(frozenset(scopes), delete_on=True,
+                                    organization_id=organization_id))
 
 
 def with_tools_hint(result: dict[str, Any]) -> dict[str, Any]:
@@ -17247,7 +17257,6 @@ __all__ = [
     "TIP_RULES",
     "TOOLS",
     "TOOLS_CHANGED_META_KEY",
-    "TOOLS_FINGERPRINT",
     "TOOLS_FINGERPRINT_CHARS",
     "TOOLS_HINT_TOOLS",
     "TOOL_TIMEOUT_S",
@@ -17308,6 +17317,7 @@ __all__ = [
     "map_run",
     "map_session",
     "offered",
+    "offered_fingerprint",
     "plain_shape",
     "preview_id",
     "reference",
