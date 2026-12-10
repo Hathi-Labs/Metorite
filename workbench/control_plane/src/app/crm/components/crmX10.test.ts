@@ -202,7 +202,7 @@ describe("the board wires the phone lane", () => {
   it("fills the width on a phone, and folds nothing there", () => {
     expect(board).toContain("const isFolded = !phone && folded.has(lane.status.id);");
     expect(board).toContain("fullWidth={phone}");
-    expect(column).toContain('`${fullWidth ? "w-full" : "w-72"} p-2`');
+    expect(column).toContain('`${fullWidth ? "w-full" : quiet ? "w-56" : "w-72"} p-2`');
   });
   it("leaves the move gates in the page: the board only calls onMove", () => {
     const page = read("../page.tsx");
