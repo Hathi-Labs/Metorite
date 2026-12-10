@@ -132,6 +132,8 @@ const rapidtool: Theme = {
     path: "hsl(156 72% 67%)",
     keyword: "hsl(199 95% 74%)",
     output: "hsl(168 53% 55%)",
+    success: "hsl(142 69% 58%)",
+    error: "hsl(0 91% 71%)",
   },
   colors: {
     dark: {

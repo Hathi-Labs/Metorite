@@ -33,11 +33,23 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Task 5350 (CRM-FORMS slice S13c) is built (2026-12-06, in review, no migration, dark behind `CRM_FORMS_MAIL_ORGS`).** The job `routes/crm/form_mail_job.py` sends each queued thank-you mail from the private mailbox of the approver, through `routes/email/transport/send.py::send_plain_as_owner`. It sends nothing while the owner's flag is empty. See "S13c build notes".
 
+**Task 5014 (CRM-FORMS slice CRM-M10-UX-4) is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A CRM admin tests a saved form with `POST /crm/forms/{id}/test`, and the chat tool `crm_test_form` reaches it. The route runs the one write of a post in a savepoint, answers what it did, and rolls it back, so nothing stays. The door has no test mode. The editor button waits for CRM-M10-UX-3. See "UX-4 build notes" under CRM-M10.
+
+**Task 5018 (CRM-FORMS slice CRM-M10-UX-8) is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS`).** The owner of a private mailbox gets one bell row when thank-you mails wait for a reconnect (FX-47). A static fence keeps the form path free of credit, plan and lifecycle reads (FX-22, decision 5). The suspended-org rule of FX-21 and the plan banner of FX-22 wait for WS-CM and WS-PLN. See "UX-8 build notes" under CRM-M10.
+
+**Task 5558 (CRM-FORMS slice CRM-M10-UX-1c) is built (2026-12-07, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A form lead or deal gets a fallback owner when the rule members and the maker left. A CRM admin sees a bell row for a failed submission and for a form that is full today. The banners are a UI gap. See "UX-1c build notes" under CRM-M10.
+
+**Task 5569 is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS`).** When the full write of a form lead or deal fails, the minimal write now makes no second record for a twin. See "The twin of a minimal write" under the UX-1b build notes.
+
+**Task 5557 (CRM-FORMS slice CRM-M10-UX-1b) is built (2026-12-08, in review, migration 651, dark behind `CRM_FORMS_ORGS` and `JOB_QUEUE`).** A lead or deal write that fails at the door gets the outcome `retrying` and one `crm.form_retry` job on the shared queue. The job tries the write 5 times, then sets `failed`. The admin Retry is UX-1b2 (task 5568). See "UX-1b build notes" under CRM-M10.
+
+**Task 5011 (CRM-FORMS slice CRM-M10-UX-1a) is built (2026-12-07, in review, migration 650, dark behind `CRM_FORMS_ORGS` and `PUBLIC_DOOR_ORGS`).** For each page load, the page of a form sends one retry key, `idem`. A post whose key is already stored for its form gets the thank-you and writes nothing. So a retry never makes a second lead. See "UX-1a build notes" under CRM-M10. UX-1b, UX-1c and UX-1d keep the rest of UX-1.
+
 **Task 5009 (CRM-FORMS slice S3b) is built (2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS`).** A stored post that makes or links a record emits `crm.form.submitted` after the commit, on the one workflow bus. The Trigger panel offers "CRM forms" when the org takes forms. See "S3b build notes".
 
 The door gives one static HTML 404 page to a page read. The CRM agent fences the text of a form record, a note and a task (FX-62). Do not flip `CRM_FORMS_ORGS` for a real site before S4 and S5 merge.
 
-**Task 4938 (CRM-FORMS slice S5 part A) is built (2026-12-04, in review, no migration, no flag).** It adds `forms_host` to the brand table, the setting `FORMS_PUBLIC_BASE_URL` and the one reader `brand.forms_base_url()`. The local stack serves the forms on its gateway port with a local session secret. Part B, the Caddy sites, waits for the owner's `CADDY-AUTH-APPROVED` line. See "S5 build notes".
+**Task 4938 (CRM-FORMS slice S5 part A) is built (2026-12-04, in review, no migration, no flag).** It adds `forms_host` to the brand table, the setting `FORMS_PUBLIC_BASE_URL` and the one reader `brand.forms_base_url()`. The local stack serves the forms on its gateway port with a local session secret. Part B, the Caddy sites, is built (2026-12-04, task 4938, no migration). It cannot merge until the owner adds its `CADDY-AUTH-APPROVED` line. See "S5 build notes".
 
 Verified against code on 2026-11-02 at `main` `930839f2e`. The research notes are the comment "Research notes, 2026-11-02" on Metorite epic #477. They were made at `fc1b5edb6`.
 
@@ -809,7 +821,7 @@ These rules close the open points of slice S3. They win over the text above wher
 
 **Scope of S3.** `GET /f/{token}`, `POST /f/{token}/submit`, the renderer, the member `/preview` route, and the lead `create` of the target registry. S3 adds no migration. Consent is S4. The script embed, resize and QR are S6. The deal is S7. The notice is S8. The trigger is S3b. UX-1 to UX-8 keep their own rows.
 
-**UX-1 boundary.** S3 takes only these from UX-1: the plain pages (FX-19, FX-20, FX-21, FX-63), the fallback owner, the kept answer of a broken mapping (FX-7, no banner), the 2000-letter cap (FX-36), the date as typed (FX-37) and the honeypot rule of FX-38. The idempotency key, the retry job, banners, `is_test` and new outcomes stay in UX-1.
+**UX-1 boundary.** S3 takes only these from UX-1. It takes the plain pages (FX-19, FX-20, FX-21, FX-63), the fallback owner and the kept answer of a broken mapping (FX-7, no banner). It also takes the 2000-letter cap (FX-36), the date as typed (FX-37) and the honeypot rule of FX-38. The idempotency key, the retry job, banners and new outcomes stay in UX-1.
 
 **Plain pages.**
 
@@ -829,9 +841,11 @@ These rules close the open points of slice S3. They win over the text above wher
 
 Two posts at the same time take `pg_advisory_xact_lock` on the org plus the email key, then the phone key, in that order.
 
-**Failed write.** S3 writes the lead inside a savepoint. On failure it writes a minimal lead (name, email, phone, all answers in `description`) with its task, outcome `needs_fix`. If that fails too, it stores the submission as `failed`, logs it and still answers with the thank-you. A `failed` row gets no task in S3, because an activity needs a record. This replaces the S3 task in "Edge cases the backend owns". A failed submission insert answers 503.
+**Failed write.** S3 writes the lead inside a savepoint. On failure it writes a minimal lead (name, email, phone, all answers in `description`) with its task, outcome `needs_fix`. A twin of the post gives `duplicate` instead (task 5569, under the UX-1b build notes). If that fails too, it stores the submission as `failed`, logs it and still answers with the thank-you. A `failed` row gets no task in S3, because an activity needs a record. This replaces the S3 task in "Edge cases the backend owns". A failed submission insert answers 503.
 
-**Owner and first task.** The task is `type='task'`, `created_by` is the owner, and `due_at` is today at 00:00 UTC. Round robin skips members who are not active, and moves `rr_cursor` under a row lock for new leads only. With no active member of the rule, the owner is the member who made the form. If that member left too, the lead has no owner and no task. A match gives its task to its active owner first. This is the rule of S3 for FX-10 and FX-11, and it wins over their text until UX-1.
+**Owner and first task.** The task is `type='task'`, `created_by` is the owner, and `due_at` is today at 00:00 UTC. Round robin skips members who are not active, and moves `rr_cursor` under a row lock for new leads only. With no active member of the rule, the owner is the member who made the form. If that member left too, the owner is the fallback owner of UX-1c (see "UX-1c build notes"). With no active admin, the lead has no owner and no task.
+
+A match gives its task to its active owner first.
 
 **Lead write.** Use `insert_row` with `source='form'`, `compute_lead_name` and `custom_for_create(system=True)`. The lead takes the pipeline of the form and its first open status by position from `crm_lead_pipeline_stages`. A deleted or empty pipeline gives no pipeline and the default status.
 
@@ -978,7 +992,7 @@ These rules split slice S5 into two pull requests. They win over the text above 
 
 **S5 B (a later pull request).** It adds the Caddy sites under `deploy/`. It waits for the owner's `CADDY-AUTH-APPROVED` line in `.claude/OWNER_GRANTS.md`. These rules bind it:
 
-1. The site sends only `/f/*` to `127.0.0.1:8080`. Every other path gets 404.
+1. The site sends only the door forms to `127.0.0.1:8080`: `GET` or `HEAD /f/<token>`, `POST /f/<token>/submit` and `GET` or `HEAD /f/embed.js`. The match reads the raw request target. Each other request gets 404.
 2. The site removes `Cookie`, `Authorization`, `X-User-Email`, `X-User-Role` and `X-Actor-Via` before it sends a request upstream. It removes `Set-Cookie` from each answer.
 3. The site sets `X-Real-IP` to `{remote_host}`.
 4. The GCP test VM sets `FORMS_PUBLIC_BASE_URL` to its own forms address.
@@ -987,7 +1001,17 @@ These rules split slice S5 into two pull requests. They win over the text above 
 
 **Done when (S5 A).** `brand.py` and both `brand.ts` copies hold `forms_host` for both brands. `forms_base_url()` gives the override, the brand host or `""`. A local post of a published form through the gateway makes a lead, and does not answer `too_fast`. `tests/unit/test_forms_host.py` passes and is in `tests/fences.json`.
 
-**Done when (S5 B).** The owner's line covers the new Caddyfile. A request to the forms host for a path outside `/f/` gets 404. A request to `/f/<token>` reaches the gateway with no cookie, no `Authorization` and no identity header.
+**S5 B as built (2026-12-04, fixed 2026-12-05).** The forms site is `forms.metorite.com` in `deploy/hostinger/caddy/Caddyfile` and `forms.{{BASE}}` in `deploy/gcp/caddy/Caddyfile.template`. Each site has one allowlist line, `@notform expression ...`, and `respond @notform 404`. The line reads `{http.request.orig_uri}`, the target as the client sent it, with its query. Three forms pass: `GET` or `HEAD /f/<token>`, `POST /f/<token>/submit`, and `GET` or `HEAD /f/embed.js`. `<token>` is the 43 characters of `public_door.TOKEN_RE`.
+
+**Why the raw target (review P1, 2026-12-05).** The first rule, `not path_regexp ^/f/[^/]`, read the cleaned, decoded path. Caddy sends the raw target upstream. So `DELETE /settings/llm/enabled-models/../../../../f/abc` passed the rule and reached the stub with its dot segments. The token set has no `.` and no `%`, so a dot segment or an escape never passes the new line.
+
+**The live check (2026-12-05).** A live check with Caddy 2.11.4, a stub upstream on loopback and `curl --path-as-is` gave 404 for 40 requests, and the stub saw none of them. They include `/x/../f/abc`, `/internal/../f/abc`, `/a/%2e%2e/f/abc`, `/a/..%2ff/abc`, that `DELETE`, `OPTIONS` and `POST /f/<token>`. The page, the page with `?tag=`, the submit and `embed.js` reached the stub with no cookie, no `Authorization` and no identity header. `tests/unit/test_forms_host.py` holds each request.
+
+**The GCP site.** The GCP render sets `FORMS_PUBLIC_BASE_URL` to `https://forms.<base>`. On aroh-prod that is `forms.aroh.si`, and it needs a DNS record before it serves. `Caddyfile.staging` has no forms site.
+
+**Owner steps for S5 B.** (1) Add the `CADDY-AUTH-APPROVED` line that `tests/unit/test_caddy_auth_gate.py` prints. (2) Merge, and the next release installs the site. `forms.metorite.com` resolves already, so the release gets its certificate. (3) For Aroh, confirm the name `forms.aroh.si`, then add its DNS record to the static IP.
+
+**Done when (S5 B).** The owner's line covers the new Caddyfile. Each request to the forms host that is not a door form gets 404. A dot segment or an escape in the raw target also gets 404. A request to `/f/<token>` reaches the gateway with no cookie, no `Authorization` and no identity header.
 
 **Demo of S5 A.** On the local stack, a visitor opens `http://localhost:<gateway port>/f/<token>`, sends the form, and the lead shows in the CRM.
 
@@ -1106,7 +1130,7 @@ Else a new deal goes in, with `record_kind` `deal`. The outcome is `linked` when
 
 **B10. A failed write.** The full write runs in a savepoint. When it fails, a minimal write runs in a new savepoint. It writes the contact, the deal and the task. The deal holds every answer in `description`, at most 8000 letters.
 
-The minimal write makes no company, and its outcome is `needs_fix`. When that fails too, the pipeline stores `failed`, as for a lead. S7 builds no retry job.
+The minimal write makes no company, and its outcome is `needs_fix`. When that fails too, the pipeline stores `failed`, as for a lead. S7 builds no retry job. A twin of the post gives `duplicate` before the minimal write (task 5569, under the UX-1b build notes).
 
 **Tenancy (R5).** Each statement runs in the session of the door, bound to the org of the token row. No body key names an org. The thank-you bytes are the same for each outcome. A Mirror org keeps the flat 404. The consent rows and the event `crm.form.submitted` carry `record_kind` `deal`.
 
@@ -1127,7 +1151,7 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 | S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits (see S3 build notes). MERGED 2026-12-04 (PR #3609), no migration |
 | S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine (see S3b build notes). BUILT 2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS` |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6, see S4 build notes). MERGED 2026-12-05 (PR #3680), migration 622 |
-| S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A BUILT 2026-12-04, in review, no migration. Part B waits for the owner |
+| S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A MERGED 2026-12-05 (#3714), no migration. Part B BUILT 2026-12-04 (PR #3739), waits for the owner's `CADDY-AUTH-APPROVED` line |
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG (see S6 build notes). MERGED 2026-12-05 (#3776), no migration, dark behind `CRM_FORMS_ORGS` |
 | S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline (see S7 build notes). MERGED 2026-12-05 (#3809), no migration, dark behind `CRM_FORMS_ORGS` |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44, see S8 build notes). MERGED 2026-12-05 (#3835), no migration, dark behind `CRM_FORMS_ORGS` |
@@ -1168,7 +1192,7 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 
 - **Item.** One row for each lead, contact or deal that has an open form task of this member. The read takes `crm_activities` of the organization where `lower(created_by)` is the member, `completed_at` is null, `type` is `task` and `meta->>'source'` is `form`. It gives one row for each record, newest first, and at most one more than the cap.
 - **No date filter.** The row clears when the member completes or deletes the task. There is no read state and `act` is null.
-- **Outcomes.** `created`, `linked` and `needs_fix` make a task, so they show. `duplicate` makes none. A `failed` submission has no record and shows no row. UX-1 (task 5011) owns that notice.
+- **Outcomes.** `created`, `linked` and `needs_fix` make a task, so they show. `duplicate` makes none. A `failed` submission has no record and no task. UX-1c (task 5558) gives its row to a CRM admin.
 - **Names.** Source `crm_forms`, app `crm`, feature `crm`, kind `form_record`, id `crm_forms:<record kind>:<record id>`. The title is the task subject and the detail is the record name.
 - **Gates.** The forms flag with the CRM switch, then CRM access. A refusal reads `absent` and sends no SQL, and never reads `failed`. The read lives in `routes/crm`, so the provider writes no SQL.
 - **No feed card.** The provider emits no signal.
@@ -1344,7 +1368,7 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 | 1.4 | Adds fields. The list of CRM fields comes from the target | BUILT (UI) | `FieldRow.tsx`, `GET /crm/forms/targets`. The route is BUILT (S2) |
 | 1.5 | Sees the mapping on each field ("Saves to") and what it does not map | BUILT (UI) | `FieldRow.tsx`, `lib/forms/editorState.ts` |
 | 1.6 | Sees a live preview that matches the embed | BUILT in part | `FormPreview.tsx` shows a local preview only. The renderer is PLANNED (S3). A parity test is a GAP (CRM-M10-UX-3) |
-| 1.7 | Sends a test submit that makes no real record | GAP | CRM-M10-UX-4. The record carries `is_test` and shows a "Test" tag |
+| 1.7 | Sends a test submit that makes no real record | BUILT 2026-12-08 (server and chat), dark, in review. The editor button waits for CRM-M10-UX-3 | CRM-M10-UX-4. The editor shows what the post would do. No record, no submission and no mail stay |
 | 1.8 | Publishes. The first go-live asks once | BUILT (UI) | `FormEditor.tsx` Publish button. The route is BUILT (S2) |
 | 1.9 | Pauses a form for a while | BUILT | `FormsList.tsx`, `FormEditor.tsx`. The route is BUILT (S2, Decision 4) |
 | 1.10 | Closes a form on a date | PLANNED in the API (`closes_at`). UI GAP | `FormIn.closes_at`. The editor has no date field (CRM-M10-UX-3) |
@@ -1387,7 +1411,7 @@ Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fail
 | 3.5 | Counts for each source tag | GAP | CRM-M10-UX-2. The list has `submissions_total` and `submissions_7d` only |
 | 3.6 | "Show today's form leads" in chat | BUILT, dark | S10a, task 4943. `crm_form_submissions` with `since` |
 
-**Submission statuses** (Flow 3.2). Each row shows one: **Created**, **Linked to existing**, **Duplicate**, **Blocked as spam**, **Failed, retrying**, **Needs a fix** (the mapping broke), **Test**. The `outcome` field of the route must carry these values (CRM-M10-UX-1).
+**Submission statuses** (Flow 3.2). Each row shows one: **Created**, **Linked to existing**, **Duplicate**, **Blocked as spam**, **Failed, retrying**, **Needs a fix** (the mapping broke). A test makes no submission row, so no row shows **Test** (UX-4). The `outcome` field of the route must carry these values (CRM-M10-UX-1).
 
 ##### Edge-case catalogue
 
@@ -1402,17 +1426,17 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-3 | A field has no CRM mapping | The choice "No CRM field (keep on the submission only)" | Stores the answer on the submission. It goes to no CRM field | `test_crm_public_form.py` | BUILT (UI). Server BUILT (S3) |
 | FX-4 | The type does not fit the CRM field (a phone into a date) | The mapping list shows only fields that fit | Clears a mapping when the type changes. The server re-checks | `forms/editorState.test.ts` | BUILT (UI). Server BUILT (S2) |
 | FX-5 | A visitor types a bad phone, date or number | Under the field: "Enter a phone number with 10 digits." | Checks on the page and again on the server. 400 `invalid` with the field | `test_crm_public_form.py` | BUILT (S3) |
-| FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | GAP (CRM-M10-UX-1) |
-| FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "A field this form saves to changed. Fix the mapping." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_forms_broken_mapping_r8.py` | GAP (CRM-M10-UX-1) |
+| FX-6 | A dropdown value is not a CRM picklist value | "Choice 'Gold' is not in the CRM list. Add it or remove it." | Refuses the save. Never writes a value the CRM lacks | `test_crm_forms_r8.py` | BUILT (UX-1d): 422 `choice_not_in_list`, and the editor shows the server message |
+| FX-7 | A CRM field is deleted or renamed after publish | Banner on the form: "A field this form saves to changed. Fix the mapping." Row status "Needs a fix" | Keeps the form live. Stores the submission. Puts the answer on the submission only. Tells the owner | `test_crm_public_form_r8.py` (server half) | Server half BUILT (S3): the post stores, the answer stays on the submission, and the outcome is `needs_fix`. The banner and the owner notice are a GAP (CRM-M10-UX-1c) |
 | FX-8 | A CRM field becomes required after publish | The same banner as FX-7 | Makes the lead with no value when the CRM allows it. Else stores and flags it | same file | GAP (CRM-M10-UX-1) |
-| FX-9 | The Deal stage or pipeline is deleted | Banner: "The stage for new deals is gone. Pick one." | Stores the submission. Makes a lead in its place. Tells the owner | `test_crm_public_form_deal.py` | GAP (CRM-M10-UX-1) |
+| FX-9 | The Deal stage or pipeline is deleted | Banner: "The stage for new deals is gone. Pick one." | Stores the submission. Makes a lead in its place. Tells the owner | `test_crm_public_form_deal.py` | Server half BUILT (S7, B4): the post stores, the deal starts in the start stage of the pipeline or of the default pipeline, and the outcome is `needs_fix`. S7 makes a deal, not a lead. The banner and the owner notice are a GAP (CRM-M10-UX-1c) |
 
 **Owner rule**
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-10 | The owner member is deactivated | Banner: "The owner of this form left. New leads go to {fallback}." | Uses the fallback owner. Writes no lead with no owner | `test_crm_public_form_r8.py` | GAP (CRM-M10-UX-1) |
-| FX-11 | Round robin has no member available (all away or removed) | Same banner | Uses the fallback owner, set at publish. The cursor does not move | same file | GAP (CRM-M10-UX-1) |
+| FX-10 | The owner member is deactivated | Banner: "The owner of this form left. New leads go to {fallback}." | Uses the fallback owner. Writes no lead with no owner | `test_crm_public_form_r8.py` | Server half BUILT (UX-1c). With no active admin, the lead has no owner. The banner is a UI GAP |
+| FX-11 | Round robin has no member available (all away or removed) | Same banner | Uses the fallback owner, derived at the post. The cursor does not move | same file | Server half BUILT (UX-1c). The banner is a UI GAP |
 | FX-12 | Round robin with two posts at the same time | Nothing | Takes the cursor under `FOR UPDATE`. The two leads get two owners | `test_crm_public_form_r8.py` | BUILT (S3) |
 
 **Editing a live form**
@@ -1428,13 +1452,13 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-17 | The daily cap is reached | Visitor: "This form is full today. Please try again tomorrow." | 429 `form_full`. Tells the owner once per day | `test_crm_public_form.py` | BUILT (S3). The owner notice is a GAP (CRM-M10-UX-1) |
+| FX-17 | The daily cap is reached | Visitor: "This form is full today. Please try again tomorrow." | 429 `form_full`. Tells a CRM admin once per day | `test_crm_public_form.py`, `test_crm_form_bell_r8.py` | BUILT (S3). The bell row is BUILT (UX-1c) |
 | FX-18 | One address posts too fast | Visitor: "We could not send this. Please try again in a minute, or write to {contact}." | 429 `rate_limited` with `Retry-After`. Keeps the typed answers on the page | `test_public_door.py` | PLANNED (S1) |
 | FX-19 | The form is closed or past `closes_at` | The page shows "This form is closed." | The page answers 200 with that text. The submit route stays a flat 404 | `test_crm_public_form.py` | BUILT (S3) |
 | FX-63 | The form is paused | The page shows "This form is not taking answers right now." The owner sets it back at once | The page answers 200 with that text. The submit route stays a flat 404. S2 adds the `paused` status | `test_crm_public_form.py` | BUILT (S3) |
 | FX-20 | The form is deleted, or the token was rotated | The page shows "This form is not available." Never a broken frame | The same page for both. The page runs no script and posts no height, so the frame keeps the fixed start height of the script | `test_crm_public_form.py`, `test_crm_form_embed.py` | BUILT (S3), with the page text of the S3 build notes. The iframe height is S6 |
-| FX-21 | The org is suspended or off `CRM_FORMS_ORGS` | The page shows "This form is not available." | Flat 404 on submit. Stores nothing | `test_public_door_r8.py` | BUILT (S1). The page text is BUILT (S3) |
-| FX-22 | The org is over its plan limit (seats or credits) | Owner banner: "Your plan is at its limit. Forms keep taking leads." | A form never drops a lead for a credit limit. The submission is stored and the owner is told. The thank-you mail waits | `test_crm_forms_plan.py` | GAP (CRM-M10-UX-8) |
+| FX-21 | The org is suspended or off `CRM_FORMS_ORGS` | The page shows "This form is not available." | Flat 404 on submit. Stores nothing | `test_public_door_r8.py` | BUILT (S1) for an org off `CRM_FORMS_ORGS` or `PUBLIC_DOOR_ORGS`. The page text is BUILT (S3). The "suspended" half is NOT BUILT: no gateway code reads the org lifecycle. It waits for WS-CM and WS-PLN (see "Rules for a suspended org") |
+| FX-22 | The org is over its plan limit (seats or credits) | Owner banner: "Your plan is at its limit. Forms keep taking leads." | A form never drops a lead for a credit limit. The submission is stored and the owner is told. The thank-you mail waits | `test_crm_forms_plan.py` | The server rule is BUILT by construction, and UX-8 fences it (`test_crm_forms_plan.py`). The banner waits for WS-PLN. UX-8 drops "The mail waits" (UX-8 build notes) |
 
 **Visitor side**
 
@@ -1443,10 +1467,10 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-23 | A required field is empty | Under the field: "Enter your email." Focus moves to the first error | Checks on the page and on the server | `forms.test.tsx`, `test_crm_public_form.py` | BUILT (S3, server and page) |
 | FX-24 | A keyboard or screen reader visitor | Labels tied to inputs. Errors read out. A visible focus ring | Uses the shared inputs. No placeholder as a label | `test_crm_form_a11y.py` (axe on the hosted page) | GAP (CRM-M10-UX-6) |
 | FX-25 | A phone width of 320 px | One column. Buttons 44 px high. No sideways scroll | The hosted page has a viewport meta and fluid width | Browser test at 320 px | GAP (CRM-M10-UX-6) |
-| FX-26 | The network fails or is slow on send | "No connection. We keep your answers. Try again." The Send button shows "Sending" | Retries with one idempotency key. A retry never makes a second lead | `test_crm_public_form_idem_r8.py` | GAP (CRM-M10-UX-1) |
-| FX-27 | The visitor presses Send twice | Nothing extra | Disables the button. The idempotency key of FX-26 covers the rest | same file | GAP (CRM-M10-UX-1) |
+| FX-26 | The network fails or is slow on send | "No connection. We keep your answers. Try again." The Send button shows "Sending" | Retries with one idempotency key. A retry never makes a second lead | `test_crm_public_form_idem_r8.py` | BUILT (UX-1a). The page does not retry by itself. The visitor presses Send again, and the page sends the same key |
+| FX-27 | The visitor presses Send twice | Nothing extra | Disables the button. The idempotency key of FX-26 covers the rest | same file | BUILT (S3 disables the button, UX-1a adds the key) |
 | FX-28 | The visitor uses Back after sending | The thank-you shows again. The form does not refill | The page sets `no-store`. The thank-you state sits in the page | Browser test | GAP (CRM-M10-UX-6) |
-| FX-29 | A spam rule blocks a real person (fast fill or rate limit) | "We could not send this. Please try again in a minute, or write to {contact}." A honeypot hit gets a silent 200 | The fast fill gets an honest answer and writes nothing. `{contact}` is the org contact address | `test_crm_public_form.py` | GAP (CRM-M10-UX-1) |
+| FX-29 | A spam rule blocks a real person (fast fill or rate limit) | "We could not send this. Please try again in a minute, or write to {contact}." A honeypot hit gets a silent 200 | The fast fill gets an honest answer and writes nothing. `{contact}` is the org contact address | `test_crm_public_form.py` | BUILT (S3 and S4). `{contact}` is the `privacy_contact` of the form. The page shows the same text for the 429 `rate_limited` of the door |
 | FX-35 | Right-to-left text (Arabic, Urdu) | The form and the labels mirror | Sets `dir="auto"` on inputs and `lang` on the page | Browser test | GAP (CRM-M10-UX-6) |
 | FX-36 | A very long answer | "Keep this under 2000 letters." A counter shows | 413 over 16 KiB. A field cap of 2000 letters | `test_public_door.py` | BUILT (S1). The field cap is BUILT (S3). The counter is a GAP |
 | FX-37 | A date field in another time zone | Nothing | Stores the date as typed (`YYYY-MM-DD`). It never converts a time zone | `test_crm_public_form.py` | BUILT (S3) |
@@ -1474,7 +1498,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 |---|---|---|---|---|---|
 | FX-45 | The visitor's address is bad or bounces | Owner sees "Mail not delivered" on the row | Marks the address. Sends no retry after a hard bounce | `test_crm_thank_you_queue.py` | PLANNED (CRM-M12) |
 | FX-46 | The address is on the suppression list | Row note "No mail: opted out" | Sends nothing | `test_crm_suppression.py` | PLANNED (CRM-M11) |
-| FX-47 | The form owner's mailbox is disconnected | Owner notice: "Reconnect your mailbox. {n} thank-you mails wait." | Queues the mails. Sends them after the reconnect. Drops a mail older than 7 days | `test_crm_thank_you_queue.py` | PLANNED (CRM-M12). The notice is a GAP |
+| FX-47 | The form owner's mailbox is disconnected | Owner notice: "Reconnect your mailbox. {n} thank-you mails wait." | Queues the mails. Sends them after the reconnect. Drops a mail older than 7 days | `test_crm_thank_you_queue.py` | The queue, the back-off and the 7-day drop are BUILT (S13c). The notice is BUILT (UX-8) |
 | FX-48 | The org's outbound switch is off | The form says "Thank-you mail is off" | Sends nothing. The submission still saves | `test_crm_thank_you_queue.py` | PLANNED (CRM-M12) |
 | FX-49 | The visitor types no email | No mail field shows. The form owner sees "No email on this form" | Sends nothing | same file | PLANNED (CRM-M12) |
 
@@ -1494,7 +1518,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 
 | ID | Trigger | The person sees | The system does | Fence | Status |
 |---|---|---|---|---|---|
-| FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Failed, retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | GAP (CRM-M10-UX-1) |
+| FX-57 | The lead or deal write fails (database, lock, a rule) | Visitor sees the thank-you. Owner sees row "Failed, retrying" and a notice | Stores the submission first. Retries 5 times with back-off. Then marks "Failed" with a "Retry" button. Nothing is lost | `test_crm_public_form_retry_r8.py` | The bell row for a CRM admin is BUILT (UX-1c). Store first is BUILT (S3: the submission and its consent rows go in when the write fails). The retry is BUILT (UX-1b: 5 tries on the job queue, about 8.5 minutes). The admin Retry is UX-1b2. The row status is a UI GAP (UX-2) |
 | FX-58 | The Deal write makes the contact but fails on the deal | Row "Needs a fix" with the contact link | Runs the three writes in one transaction. A failure rolls all back and stores the submission | `test_crm_public_form_deal.py` | BUILT (S7, B10: a failed full write makes a minimal contact and deal) |
 | FX-59 | The same person sends the form twice | One person, two submissions. Row 2 shows "Linked to existing" | Dedupes by email and phone. Adds a note and a task. Makes no second lead | `test_crm_public_form_r8.py` | BUILT (S3). The row text is a GAP |
 | FX-60 | A bot burst of 500 posts | Owner notice once: "Spam burst blocked on {form}." | The limiter counts by form and by address. The daily cap stops the rest | `test_public_door_r8.py` | PLANNED (S1). The notice is a GAP |
@@ -1529,7 +1553,7 @@ An Opus reviewer added these. Nobody has decided them. "Must" marks a case to se
 | FX-83 | A page stays open for hours | Set an age limit for the signed issue time, and refuse a replay | should |
 | FX-84 | A redirect address as the thank-you, inside a frame | Move the top window or tell the parent. Put no answer in the address | should |
 | FX-85 | A lead pipeline is deleted, or the fallback owner leaves too | Fall back to the default pipeline and to a CRM admin. Tell the admin | should |
-| FX-86 | A test submit uses a real address | A test moves no turn order, gives no other member a task and is purged | should |
+| FX-86 | A test submit uses a real address | A test keeps no row, so it moves no turn order, gives no task and needs no purge (UX-4) | done by UX-4 |
 | FX-87 | An event form takes hundreds of sign-ups | Above a set rate, send one digest in place of many tasks | should |
 | FX-88 | The status words have no rule | Define each status. A honeypot hit writes nothing, so "Blocked as spam" needs a counter. Send the retry key in the submit body | should |
 
@@ -1539,14 +1563,478 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 
 | Slice | What it builds | Tier | Closes | Layer |
 |---|---|---|---|---|
-| CRM-M10-UX-1 (task 5011) | Server rules that keep a lead safe: submission-first write, retry with back-off, idempotency key, broken-mapping check, fallback owner, "closed" and "not available" page text, owner notices | HIGH (public door, tenancy, migration for `outcome` values and `is_test`) | FX-6 to FX-11, FX-17, FX-19 to FX-21, FX-26, FX-27, FX-37, FX-38, FX-57 | Gateway, with a small UI banner |
+| CRM-M10-UX-1 (task 5011) | Server rules that keep a lead safe: submission-first write, retry with back-off, idempotency key, broken-mapping check, fallback owner, "closed" and "not available" page text, owner notices | HIGH (public door, tenancy, migration for `outcome` values) | FX-6 to FX-11, FX-17, FX-19 to FX-21, FX-26, FX-27, FX-37, FX-38, FX-57 | Gateway, with a small UI banner |
+| CRM-M10-UX-1a (task 5011) | The retry key: one key for each page load, and a replay that writes nothing (see UX-1a build notes) | HIGH (public door, migration 650) | FX-26, FX-27 | Gateway. BUILT 2026-12-07, in review, migration 650 |
+| CRM-M10-UX-1b (task 5557) | Retry only: a job on the shared queue tries a failed lead or deal write again, 5 times. The submission already goes in first (S3). See UX-1b build notes | HIGH (public door, a job, a migration for the outcome `retrying`) | FX-57 | Gateway. BUILT 2026-12-08, in review, migration 651 |
+| CRM-M10-UX-1b2 (task 5568) | The admin Retry route of a failed submission (see "UX-1b2" under the UX-1b build notes). It ships with UX-2 | HIGH (an admin write, a job) | FX-57 | Gateway |
+| CRM-M10-UX-1c (task 5558) | The fallback owner and the bell rows for a failed submission and a full form (see UX-1c build notes). The banners of FX-7 to FX-11 are not in it | HIGH (public door owner pick, grants) | FX-10, FX-11 server half, FX-17 notice, FX-57 notice | Gateway. BUILT 2026-12-07, in review, no migration |
+| CRM-M10-UX-1d (task 5559) | The picklist check at save: a dropdown value that the CRM list does not hold refuses the save (see UX-1d build notes) | STANDARD | FX-6 | Gateway. BUILT 2026-12-07, in review, no migration |
 | CRM-M10-UX-2 (task 5012) | Submissions tab, status for each row, counts for each source tag, removed-field display, who may see | STANDARD (UI over the route of S2) | FX-14, FX-52, Flow 3.2, 3.5 | UI |
 | CRM-M10-UX-3 (task 5013) | Templates, clone, test mode switch in the editor, "closes on" date, "changes go live" warning, copy-to-change-target | STANDARD | FX-13, FX-15, Flow 1.1, 1.7 (UI half), 1.10, 1.11 | UI |
-| CRM-M10-UX-4 (task 5014) | Test submit: a post flagged `is_test` that makes a lead tagged "Test" and no mail | HIGH (a write on the public door) | Flow 1.7 | Both |
+| CRM-M10-UX-4 (task 5014) | Test submit: an admin sends test answers from the editor. The server runs the write of a real post, answers what it did, and keeps nothing (see UX-4 build notes) | HIGH (it shares the write path of the public door) | Flow 1.7, FX-86 | Gateway and the chat tool. The editor button is UI (CRM-M10-UX-3). BUILT 2026-12-08, in review, no migration |
 | CRM-M10-UX-5 (task 5015) | Install steps for eight platforms, a load beacon, "Connected" state, diagnostics for CSP and ad blockers, "Seen on" list | HIGH (the beacon is a public-door write) for the beacon. STANDARD for the text | FX-30 to FX-34, FX-40, FX-41, Flow 2.2, 2.4, 2.5 | Both |
 | CRM-M10-UX-6 (task 5016) | Style panel (light, dark, auto, accent, corners, transparent, width), accessibility, 320 px, right-to-left, Back button | STANDARD | FX-24, FX-25, FX-28, FX-35, Flow 2.6 | Both (the hosted page is gateway) |
 | CRM-M10-UX-7 (task 5017) | Delete a submission, DPDP erasure of a person, form audit history | HIGH (personal data, deletes) | FX-53 to FX-55 | Both |
-| CRM-M10-UX-8 (task 5018) | Plan and suspended-org rules for forms, and the owner notice for a mail that waits | HIGH (plan, mail to real people) | FX-22, FX-47 notice | Gateway |
+| CRM-M10-UX-8 (task 5018) | Plan and suspended-org rules for forms, and the owner notice for a mail that waits | HIGH (plan, mail to real people) | FX-22, FX-47 notice | Gateway. BUILT 2026-12-08, in review, no migration: the FX-47 notice and the FX-22 fence. The suspended-org rule and the plan banner wait for WS-CM and WS-PLN (see UX-8 build notes) |
+
+#### UX-1a build notes (task 5011, 2026-12-07, after the Opus audit)
+
+**Scope.** UX-1a builds only the retry key of FX-26 and FX-27. Store first and retry is UX-1b. The notices and the fallback owner are UX-1c. The picklist check is UX-1d.
+
+**The page.** On each page load, the script of `form_page.py` makes one key with `crypto.getRandomValues`. The key is 24 url-safe letters. Each post of that page sends it as `idem`. A retry after a network failure sends the same key again. A page with no `crypto` sends no key.
+
+**The key.** Only a value that matches `^[A-Za-z0-9_-]{22,64}$` counts. Any other value, and no value, is no key. That post works as before and stores NULL in `idem_key`. So an old cached page never fails.
+
+**The replay.** `public_form._store` looks for the key under the `FOR UPDATE` lock of the form, before the counts. The lookup reads the org of the door row and the form only. A stored key gets the thank-you of the form and writes nothing. It writes no submission row, no consent row, no mail row, no `submissions_total` bump and no event. It does not count against the daily cap or the minute limit.
+
+**The same bytes.** A replay gets the thank-you of the form, also with other answers. So the answer never shows what the first post did, or who is a contact. The answers of a replay are not stored.
+
+**The backstop.** Migration 650 adds the nullable column `crm_form_submissions.idem_key`, a CHECK of its shape, and the partial unique index `crm_form_submissions_idem_uniq` on `(organization_id, form_id, idem_key)`. A clash on that index at the INSERT rolls the savepoint back and answers the thank-you, never 503. Another INSERT error is still 503 (FX-72).
+
+**Limits.** The door counts the address before the surface runs, so a replay still counts against the address limit. No log line holds the key or an answer.
+
+**Known.** A replay after the form closes, pauses or passes `closes_at` gets the flat 404, as each post to such a form does. The lookup runs after the state check, so the first post stays stored and the visitor sees "This form is not available."
+
+**Accepted trades.** UX-1a accepts two trades.
+
+- **An edited resend keeps the first values.** The answer of a post can get lost after the server stored the post. Then the visitor can change the answers and press Send again with the same key. That post gets the thank-you, and the CRM keeps the values of the first post.
+- **A check before the lookup can refuse a replay.** The checks of the fill time, the consent version and the values run before the key lookup. So a replay of an old page can get 422 `reload`, for example after a change of the consent texts. The reload makes a new key. So a lost answer plus a change of the form can give a second submission.
+
+**Fence.** `tests/unit/test_crm_public_form_idem_r8.py` (R8, two orgs), `tests/unit/test_crm_public_form.py` (the key shape, the replay path, the backstop and the page script in node) and `tests/unit/test_crm_public_form_deal.py` (the replay of a deal form).
+
+#### UX-1d build notes (task 5559, 2026-12-07)
+
+**The check.** `forms.check_mappings` refuses a dropdown choice that the picklist of its CRM field does not hold. The answer is 422 `choice_not_in_list`, with the words of FX-6 and the list `choices`. A choice that names two options is 422 `choice_ambiguous`. A create, a PATCH, a publish and a resume run it. So a PATCH of a live or paused form gets the same code (FX-13).
+
+**In the list.** A choice names an active option by its `value` or by its `label`, with an exact match. A retired option is not in the list. The field studio makes the value `gold` for the label "Gold", so a check of the value only refuses each normal choice.
+
+**Two options.** A text can name two different active options: two options with one label, or the value of one option that is also the label of another. No record takes such a text. The admin renames an option in the CRM, or changes the form choice. A text that is the value and the label of one option is fine.
+
+**The post.** `public_form._create` gives the record the `value` of the option. The submission and the note keep the text that the visitor saw.
+
+**A picklist.** Only a custom field of the type `select` has a picklist. No fixed column of a lead or a deal form has one, so `industry` and `lead_source` take any text. A field with a Zoho source keeps its options after a cutover, so the check covers it. A Mirror org gets 409 `mirror_mode_create` before the check runs. No read reaches a Salesforce field.
+
+**A live form.** A list can change after the publish. No post runs the check, so the form keeps taking posts. The next PATCH of the form needs the fix, and pause and close still work.
+
+- **A choice that left the list, new person.** The full write fails. The minimal lead keeps only the name, the email, the phone, the mobile and the `description`. The other answers stay in the `description` and in the submission. The outcome is `needs_fix`.
+- **A choice that left the list, a person who exists.** A lead form adds a note and a task, and the outcome is `linked`. A deal form makes the minimal deal, and the outcome is `needs_fix`.
+- **A choice that names two options.** The post does not write that answer, and it writes the other answers. The outcome of a new record is `needs_fix`.
+
+**The editor.** `formsErrorMessage` shows the server message for `choice_not_in_list` and `choice_ambiguous`, because it names the choice. The words in `FORM_ERROR_WORDS` stand in for a refusal with no message.
+
+**Fence.** `tests/unit/test_crm_forms.py`, `tests/unit/test_crm_forms_r8.py` (R8, two orgs), `tests/unit/test_crm_public_form_r8.py` (the post) and `formsApi.test.ts` (the editor words).
+
+#### UX-1c build notes (task 5558, 2026-12-07)
+
+**The fallback owner.** The rule members come first, then the maker of the form, as before. When none of them is active, the owner is the earliest active member of the org with `admin:access:manage`. "Earliest" is `joined_at`, or `created_at` with no join date.
+
+**What the fallback changes.** The lead or the deal gets that owner, and the first task goes to that member. The round-robin cursor does not move. A match still gives its task to its active owner first. With no active admin, the record has no owner and no task. A failed read of the fallback gives no owner, and the post still stores.
+
+**Decision: derived at the post, not stored.** FX-11 said "set at publish". UX-1c stores nothing, because a stored fallback member can leave too, and a column needs a migration. So the answer always follows the members of today.
+
+**One session.** `public_form._first_admin` reads on the session of the door. `resolve_access_in_org` opens a second session, and a burst of posts under the form lock can then empty the pool. The grant read and the matcher are those of `projects.core.resolve_visibility_for`.
+
+**The bell rows.** The needs source `crm_forms` gives them, with the kind `form_record`, so the client does not change. `forms.my_form_notices` reads them. They are derived on each read, so the public door does no more work.
+
+**Limits.** The source gives 5 notice rows at most. A failed or slow notice read keeps the record rows.
+
+| Row | Id | Shows when | Leaves when |
+|---|---|---|---|
+| Failed answers, one for each form | `crm_forms:failed:<form id>` | The form has a `failed` submission of the last 7 days | The 7 days end, or an admin deletes the form |
+| Full today, one for each form and UTC day | `crm_forms:full:<form id>:<day>` | The stored posts of a live form reached `daily_cap` today | The day ends, or the cap goes up, or the form is not live, or `closes_at` passes |
+
+**Who.** Only a CRM admin (`admin:access:manage`) of the org gets these rows, because only an admin can change a live form (FX-13). The forms flag and the CRM access rule of S8 apply first. A row holds the form name and a count. It holds no answer of a visitor. It opens the form (`/crm?tab=forms&form=<id>`).
+
+**The cache.** As in S8, the public door bumps no feed version, so `MY_DAY_CACHE` can show a new row late. The admin grant is part of the cache key (`hash_permission`).
+
+**Not built.** The banners of FX-7 to FX-11 are a UI gap. The rows have no dismiss and no Retry.
+
+**Before the `CRM_FORMS_ORGS` flip.** These gaps block it.
+
+- The bell labels these rows "New from a form". `lib/shell/myDay.ts` and `lib/shell/feed.ts` need a new label (task 5567). The waiting-mail row of UX-8 (`crm_forms:mail_wait:<mailbox id>`) gets the same wrong label, so task 5567 covers it too.
+- The failed row opens an editor that shows no failed answer. UX-2 (the Submissions tab) and UX-1b2 (the admin Retry) close that. UX-1b (the automatic retry) is built.
+- `JOB_QUEUE` must be on, or a failed write never tries again (UX-1b).
+
+**Fence.** `tests/unit/test_crm_public_form_r8.py` and `test_crm_public_form_deal.py` (the fallback, two orgs), `tests/unit/test_crm_form_bell_r8.py` (the rows, two orgs) and `TestTheFormBell` in `tests/unit/test_shell_needs.py`.
+
+#### UX-1b build notes (task 5557)
+
+**Scope.** UX-1b retries a failed lead or deal write with the shared job queue. It adds the outcome `retrying`. The admin Retry route is UX-1b2, and it ships with UX-2. The banner and the status words in the UI are UX-2.
+
+**Store first.** The door already stores the submission when the write fails. `_create` runs in its own savepoint. A failed write gives the row `failed`, with its answers and its consent rows. UX-1b does not change this order and adds no `pending` state.
+
+**The states.**
+
+| Outcome | Meaning |
+|---|---|
+| `retrying` | The write failed, and a job `crm.form_retry` waits for the next try |
+| `failed` | The write failed, and no job will try again |
+| `created`, `linked`, `duplicate`, `needs_fix` | As at the door. A retry can end in each of them |
+
+A `retrying` row older than 1 hour (`public_form.RETRY_STUCK`) reads as `failed`. The bell and the submissions list apply this rule, through `forms.STUCK_FAILED_SQL`. The age counts from `created_at`, the time of the post. A lost lease on the last try leaves such a row. Any other failure of the last try outside the write leaves one too, for example a failed commit or a database error in the handler. That try raises, the job ends `failed`, and the row stays `retrying` until it reads as `failed`.
+
+**The queue.** At the door, `_store` inserts the row as `failed`. When `worker.worker_enabled()` is true and the target has a `create`, `public_form._queue_retry` opens one more savepoint. In it, the door calls `queue.enqueue(db, "crm.form_retry", {"submission_id": id}, run_at=now + 60 s, dedupe_key="form_retry:<id>", max_attempts=5)`. Then it sets the outcome to `retrying`.
+
+A failure of that savepoint keeps `failed`, and the visitor still gets the thank-you. The payload holds the id only. It holds no answer and no org.
+
+**The tries.** The queue runs 5 tries, with its own backoff of 30 s times 2 to the power n minus 1. The last try runs about 8.5 minutes after the post. A database outage uses no try.
+
+**The handler.** `routes/crm/form_retry.py` registers `crm.form_retry` as a detached kind, with `idempotent=True`, `effect="write"` and a `POLICY`. It needs the detached mode for `claim.attempts`, and it calls no provider. The handler binds the org for the try and opens one `tenant_session(org)`. The org comes from the worker, never from the payload. The bind is needed because `core.insert_row` reads the Mirror guard of the bound org. In that session, the handler does these steps in this order:
+1. It runs `queue.hold`. When `hold` gives False, the handler writes nothing.
+2. It calls `public_form.retry_one`, which holds all the SQL of a try. That function reads the form id of the submission with no lock. Then it reads the mode of the org `FOR SHARE`, as the door does. Then it locks the form row `FOR UPDATE`, and it reads deleted forms too.
+3. It locks the submission row `FOR UPDATE`. When the row is gone, or its outcome is not `retrying`, the job completes and nothing is written.
+4. It runs `_create` with the form of now and the stored answers, in its own savepoint.
+5. On a success, it sets the outcome, `record_kind` and `record_id` of the row, and calls `form_mail.enqueue`. Then the handler calls `queue.complete`.
+6. After the session commits, the handler awaits `core_events.emit_form_submitted` once.
+
+Built as: the code splits the steps between two modules. So `forms.py` and `public_form.py` stay the only modules that run SQL on `crm_forms` and `crm_form_submissions`. The mode read before the form lock keeps the lock order of the door. That order is `crm_settings`, then the form, then the submission, then the advisory locks of the target.
+
+**A failed try.** Before the last try, the handler raises `RetryFailed("create_failed")`. The session rolls back, and the queue takes the next try. The error text never holds the SQL error, because that text can hold an answer of the visitor. Any other error of a try becomes `RetryFailed(<error class>)`, and the try rolls back. On the last try, a failed write sets the outcome to `failed`, and the job completes as `done`.
+
+**Two workers.** The queue claim, the fence token and the dedupe key give one live job for each submission. The handler locks the form, then the submission, and acts only on `retrying`. The record and the new outcome commit in one transaction. So a second worker sees the new outcome and writes nothing. No retry makes a second lead.
+
+**Tenancy (R5).** The worker binds the org of the job row, the handler binds it again, and RLS binds each statement. Each statement of the handler also names the org. An id of another org reads no row, and the job completes with no write.
+
+**The twin window of a retry.** The door counts the 10 minutes of a twin from now. A try can run many minutes after the post, so a window from now can miss the twin that the door saw. So a try counts the window from the `created_at` of its row. Another submission with the same answers to the same record, made from 10 minutes before the row up to now, gives `duplicate` (`public_form._RECENT_SINCE_SQL`). The row itself never counts. The deal target reads its candidate deals from the same anchor (`SubmitContext.window_since`, `form_deal._LINKED_DEALS_SQL`). The door passes no anchor, so its window does not change.
+
+**Each window of now on the write path, for a late try:**
+
+| Window | Where | A late try |
+|---|---|---|
+| The twin answers, 10 minutes | `public_form._RECENT_SQL` | Counts from the post of the row (`_RECENT_SINCE_SQL`) |
+| The candidate deals, 10 minutes | `form_deal._LINKED_DEALS_SQL` | Counts from the post of the row |
+| The lead and contact match | `form_lead`, `form_deal` | No window. The newest match wins, at any age |
+| The mail caps, 24 hours | `form_mail._COUNTS_SQL` | Counts from now. That is right, because the cap limits the sends of now |
+| The due date of the first task | `form_lead.today_utc` | Today of the try. A try runs within 1 hour, so the day moves only at midnight UTC |
+| `last_activity_at`, `occurred_at`, `closed_at` | `core.py`, `form_deal` | The time of the write. That is right, because the try makes the row now |
+
+**The dedupe.** The retry uses `target.create` as the door does. So a person who already exists gets `linked`, with a note and a task, and no field of the match changes (FX-67). The same answers to the same record within 10 minutes give `duplicate`.
+
+A lead that another post made in the meantime is a match, so the full write makes no second lead. When the match of the full write fails, the minimal write matches no lead. It stops only a twin (see below). So a person who exists can then get a second record, marked `needs_fix`.
+
+**The twin of a minimal write (task 5569).** A twin is a submission of the same form with the same answers that names a record, inside the 10-minute window. The window counts from now at the door, and from the post of the row in a retry. The row of the try never counts (`public_form._TWINS_SQL`, `SubmitContext.twins`).
+
+The check needs no match of the person. It runs before the minimal write (`form_lead.minimal_twin`). A twin gives `duplicate`, with no new record, note, task, mail or event.
+
+The record of the twin must still count:
+- A lead form takes a lead that is not converted, or a contact.
+- A deal form takes a form deal that is as new as the full write asks.
+
+The minimal record still goes in, marked `needs_fix`, in each of these cases:
+- The check fails. It runs in its own savepoint, so the write goes on.
+- The post has no email and no phone. The full write never calls such a post a twin.
+- The first post stored no record, for example a `failed` or `retrying` row.
+- The record of the twin is gone, or the lead is converted.
+
+Fence: `TestTheMinimalTwin` and `TestTheMinimalTwinOfALead` in `tests/unit/test_crm_public_form_retry_r8.py`.
+
+**The form of now.** The retry uses the fields, the mappings and the owner rule of the form now. It does not check the stored answers again.
+- An answer whose form field is gone stays on the submission only (FX-16).
+- A broken mapping gives `needs_fix` (FX-7).
+- The owner rule and the fallback owner of UX-1c apply. A round robin moves `rr_cursor` under the form lock.
+
+**The form state.**
+- A paused or closed form, or a form past `closes_at`, still gets the record. The door took the post while the form was live.
+- A deleted form gives `failed` with no write.
+- An org off `CRM_FORMS_ORGS`, or an org in Mirror mode, gives `failed` with no write.
+- A submission older than 1 hour (`RETRY_STUCK`) gives `failed` with no write. This is the one age of the retry. The bell shows such a row as failed, and an admin can then type the person in by hand. So no try may make the record after that point. The rule also stops a late lead after the queue was off.
+
+**Mail, event and consent.** Each happens at most once.
+- The thank-you mail goes through `form_mail.enqueue` in the success transaction. The unique index `crm_form_mails_submission_key` keeps one mail row for each submission. The rules of S13b apply, including `CRM_FORMS_MAIL_ORGS`.
+- The event goes out once after the commit. A failed commit gives no event, and nothing sends it again.
+- The consent rows of the door stay as they are, with no record. The record links through the submission. No code updates `crm_consents`, so `public_form.py` stays its one writer, and only with INSERT.
+
+**The retry key (UX-1a).** A replay of a `retrying` or `failed` post gets the thank-you and writes nothing. It does not start a second job.
+
+**The daily cap.** A retry adds no submission row, no `submissions_total` count and no count against the daily cap or the minute limit. The cap and the minute limit do not refuse a retry.
+
+**Retention.** The answers stay on the submission, as before. UX-7 owns their erasure. The job row holds only the submission id, and `jobs.prune` deletes it after 30 days. When UX-7 deletes a submission, its job finds no row and writes nothing. No log line holds an answer or a retry key.
+
+**Not built.** The admin Retry is UX-1b2. The status words "Failed, retrying" and "Failed" are UX-2.
+
+**Before the `CRM_FORMS_ORGS` flip.** `JOB_QUEUE` must be on, or a failed write never tries again.
+
+**Fence.** `tests/unit/test_crm_public_form_retry_r8.py` is the R8 suite. It runs with two orgs, as the app role with no BYPASSRLS, through the real `worker.run_one` under `no_person_scope`. `tests/unit/test_crm_public_form.py` holds the queue off. `tests/unit/test_crm_form_bell_r8.py` holds the stuck row. `tests/unit/test_job_effects_fence.py` holds the effect and the policy.
+
+#### UX-1b2 (split, ships with UX-2): the admin Retry
+
+`POST /crm/forms/{form_id}/submissions/{submission_id}/retry`.
+- Only a CRM admin may call it. Anyone else gets 403 `not_crm_admin`. A Mirror org gets the refusal of `_refuse_mirror`. A deleted form gets 404.
+- The row must be `failed` or a stuck `retrying` row. Else the answer is 409 `not_failed`. With `JOB_QUEUE` off, the answer is 409 `retry_unavailable`.
+- The route locks the form, then the submission. It queues the same job with the same dedupe key and the same 5 tries, due now. A live job answers `created=False`, so no second job starts. It sets `retrying` and answers 202.
+- UX-1b2 must add its own retry timestamp to the row, for example `retried_at`, in a migration. UX-1b counts both rules from `created_at`: the stuck rule of the bell and the 1-hour age of a try. An admin retry of an old row must run, so the age of a try must count from the retry timestamp. The row must not read as `failed` while its job waits, so the stuck rule must count from the retry timestamp too.
+- An admin retry queues no thank-you mail for a submission older than 24 hours.
+- The route ledger in `test_crm_ui_actions.py` gets one planned row.
+
+#### UX-8 build notes (task 5018, audit of 2026-12-08)
+
+**Scope.** UX-8 builds two things. The bell row of FX-47 tells the owner of a
+mailbox how many thank-you mails wait for a reconnect. A static fence keeps
+the form path free of credit, plan and lifecycle reads (decision 5). UX-8
+adds no migration and no flag. It ships dark behind `CRM_FORMS_ORGS` and
+`CRM_FORMS_MAIL_ORGS`.
+
+**Not in UX-8.** These depend on billing work that is not built.
+- The suspended-org rule of FX-21. The gateway has no reader of the org
+  lifecycle for a feature gate. `organization.registry_status` and
+  `registry_capabilities` are display data, and no code may gate on them
+  (`console_resolve.py`, `admin/me.py`). The rule waits for the Console to
+  send a feature capability to the deployment (WS-CM, WS-PLN).
+- The owner banner of FX-22. No gateway read says "the plan is at its
+  limit". The banner waits for WS-PLN. It is UI, and UX-8 is gateway only.
+- UX-8 drops "The thank-you mail waits" of FX-22. The mail spends no credit
+  and no seat. A mail that waits for a state that no code holds never sends.
+  A later plan slice that sets a mail quota adds its own rule.
+
+**The rule of decision 5.** A form never drops a lead for a credit, seat or
+plan limit. No module of the form path reads a credit balance, calls the
+Router or reads the org lifecycle. The fence is
+`tests/unit/test_crm_forms_plan.py`.
+
+**The waiting-mail row (FX-47).**
+- Who: the member who owns the private mailbox of the mail. The match uses
+  `private_predicate` of the mailbox seam. The member needs no admin right,
+  because only the owner can reconnect a private mailbox. An admin who does
+  not own the mailbox gets no row. A shared mailbox gives no row.
+- When: the org is on `CRM_FORMS_MAIL_ORGS`, and so on `CRM_FORMS_ORGS`.
+  The CRM access rule passes for the member. The member holds
+  `feature:email`, because the row opens the Email page.
+- The mailbox needs a reconnect. The rule is
+  `email_ingestion.auth_failure.needs_reconnect`, the same rule that sets
+  `needs_reconnect` for the reconnect banner of the Email page. The code
+  `sign_in_failed` alone is not enough: the send job also writes it for a
+  timeout, a 429 or a 5xx, and `attempts` counts each claim, a pause too.
+  So a healthy mailbox gives no row.
+- What counts: rows of `crm_form_mails` in the bound org with status
+  `queued`, `error_code = 'sign_in_failed'`, `attempts >= 2`, and
+  `created_at` in the last 7 days (`form_mail.EXPIRE_DAYS`).
+- One row for each mailbox. The id is `crm_forms:mail_wait:<mailbox id>`.
+  The kind is `form_record`, so the client does not change.
+- The title is "Reconnect your mailbox. {n} thank-you mails wait." For 1
+  mail, it is "Reconnect your mailbox. 1 thank-you mail waits."
+- The detail is the address of the mailbox. It is the member's own text. The
+  row holds no visitor address, no answer and no form text.
+- The link is `/email?account=<mailbox id>`. The Email page shows its
+  reconnect banner for that mailbox.
+- The row leaves when the mailbox no longer needs a reconnect, or when no
+  row counts: a send passes, the 7 days end, or the row fails.
+- The SQL lives in `form_mail.py`, the one module that runs SQL on
+  `crm_form_mails` (`waiting_for_reconnect`). Each table of the statement
+  names the org. The index `crm_form_mails_mailbox_idx` serves it.
+  `form_mail.my_waiting_mails` opens the one tenant session.
+- The read runs in the `crm_forms` needs source, in its own time limit, as
+  the UX-1c notices do. The two notice reads run at the same time. A failed
+  or slow read drops only its own rows, and keeps the other rows. It logs
+  the error type only.
+- The notice rows keep their cap of 5 (`FORM_NOTICE_MAX`), and the
+  waiting-mail rows come first.
+
+**A reconnect.** The reconnect in `email/transport/oauth.py` sets
+`sync_status = 'idle'` and clears `sync_error`. So the bell row leaves at
+the next read of `GET /shell/needs`, which has no cache. The My Day feed can
+show it for one more cache life (see "The cache").
+
+Decision of 2026-12-08 (task 5018): a reconnect does not wake a waiting
+mail. The mail sends at its next try, at the normal back-off of N3, at most
+6 hours after the reconnect. No code in `email/transport/oauth.py` changes.
+A row older than 7 days drops, as N3 says.
+
+**The cache.** The answer key of `MY_DAY_CACHE` holds the member, so one
+member never sees the row of another. UX-8 adds no part to the hash. The
+send job bumps no feed version, so the row can show or leave late by one
+cache life.
+
+**Fence.** `TestTheWaitingMail` in `tests/unit/test_crm_thank_you_queue.py`
+(R8, two orgs, two members, a shared mailbox, the count and the row through
+the real needs read). `TestTheFormBell` in `tests/unit/test_shell_needs.py`
+(the row, the flag, the faults and the cap).
+`tests/unit/test_crm_forms_plan.py` (static, decision 5). That fence reads
+direct imports and literal names only. It covers `forms.py` too.
+
+#### Rules for a suspended org (deferred, waits for WS-CM and WS-PLN)
+
+⚠️ **The owner has not decided these rules.** The UX-8 audit wrote them so
+that the builder of the later slice does not choose alone. The owner must
+confirm them before that slice starts. The open point is decision 5 against
+FX-21: does the form of a suspended org stop, or keep taking leads? This
+text keeps FX-21, so the form stops.
+
+**The source.** The door never calls the Console. It reads one org fact that
+the Console sends to the deployment, from the one lifecycle machine
+(`customer_console/lifecycle.py`). No code reads `registry_status` for it.
+
+**The states.** `trial`, `active` and `past_due` take posts. `past_due` is
+grace, so it shows nothing to the visitor. `suspended`, `cancelled` and
+`deleted` take no posts.
+
+**The visitor.** A form of an org that takes no posts shows "This form is not
+available." The page and the post use the bytes of FX-20 and FX-21. No answer
+names the plan, the bill or the state.
+
+**The cache.** The handler reads the fact in its own `tenant_session`, one
+row by key, on each request. No process cache. A suspend then applies at the
+next request.
+
+**A failed read.** The door fails OPEN. It serves the form and stores the
+post. A fault must not drop a lead of a paying org (decision 5). The cost of
+fail open is a few posts of a suspended org, data that the org owns, with no
+AI and no money spent.
+
+**The retry job.** A retry of a post that the door took still writes the
+record. The door took the post while it served the org (the rule of a
+paused form in UX-1b).
+
+**Queued mail.** The send job pauses a mail of an org that takes no posts.
+The row stays `queued` with the code `org_suspended`, and it drops at 7
+days (N2, N3).
+
+**The admin.** A suspended org's admin sees the billing banner of the
+Console. The forms list shows "Your forms are off until the account is
+active." No forms notice names an amount.
+
+
+#### UX-4 build notes (task 5014)
+
+**Status: BUILT 2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS`.** The build follows the two recommendations of the audit of 2026-12-08: a result card in place of a "Test" lead, and a CRM admin only. The owner confirms both at the preview of the flag flip.
+
+**Scope.** UX-4 builds the server half of the test submit, and its chat tool. The
+editor button is the UI half (CRM-M10-UX-3). No migration. Dark behind `CRM_FORMS_ORGS`.
+
+**Not in scope.** No test on the public door. No `is_test` key, column or tag. No
+purge. No test of unsaved editor changes: the test reads the saved form. No send of
+mail, not even to the tester.
+
+**Why not the door.** The door is anonymous, and its token is public. A test flag on
+the door is a flag that any outsider can set. It could stop the thank-you mail, skip
+a limit, or mark a real enquiry for the purge. So the door has no test mode. The door
+reads no `is_test` key, and a post that sends one is a normal post.
+
+**Why no kept test record.** A kept test lead is a real row that each reader of the
+CRM must filter. The dedupe makes it worse. A real post can link to a test lead, or
+read a test submission as its twin, and a purge then deletes the real enquiry. A
+rollback leaves no row for a later post to find.
+
+**The route.** `POST /crm/forms/{form_id}/test`, body `{fields, tag, marketing}`.
+`fields` is the same object as the `fields` of a public post. `tag` is optional.
+`marketing` is the JSON `true` or absent.
+
+**The gates, in order.** The CRM router gates. `flags.require_crm_forms` (404 off
+the flag). `admin:access:manage`, else 403 `not_crm_admin`.
+
+A Mirror org is 409 `mirror_mode_create`. An unknown or deleted form is 404. A
+closed form, and a form past `closes_at`, is 409 `form_closed`, as at the door.
+
+A draft has never passed a publish, so the checks of a publish
+(`forms.check_publish`) run next for a draft only. A refusal is their 422 code. A
+live or paused form gets no such check, so the test does what the door does. A
+mapping that broke gives `needs_fix`, and an owner who left gives the fallback
+owner. Then `public_form.check_values`: 400 `invalid` with `fields`, the same
+texts as the door.
+
+**The run.** In one savepoint, in the lock order of the door: the mode `FOR
+SHARE`, the form `FOR UPDATE`, then the write of a post. The write is ONE helper of
+`public_form.py`, which the door also calls. It holds the `create` of the target,
+the submission row, the consent rows and `form_mail.enqueue`. The route reads what the
+post wrote. Then it rolls the savepoint back.
+
+The test skips the honeypot, the fill time, the consent version and the retry key.
+It also skips the daily cap, the minute limit, the retry job and the event.
+
+**The answer.** `{outcome, record_kind, record, task_to, consent, mail, mail_on, door}`.
+
+- `outcome`: `created`, `linked`, `duplicate`, `needs_fix` or `failed`.
+- `record_kind`: `lead`, `contact`, `deal` or null.
+- `record`: for a NEW lead or deal. That is `created`, `needs_fix`, and a `linked`
+  deal post, which makes a new deal for a known contact. It holds the values that
+  the post wrote on that record, and its `owner_email`. For a `linked` lead post and
+  for `duplicate` it is null. The answer names no id, no owner and no value of the
+  match.
+- `task_to`: the address of the task owner. For a new record, that is its owner.
+  It is `match_owner` only when the task goes to the owner of a matched lead or
+  contact. `form_lead` gives the task to the owner of the form when the owner of the
+  match is not active, and then `task_to` names the owner of the form. Null for no
+  task.
+- `consent`: the purposes of the consent rows that the post wrote.
+- `mail`: the value of `form_mail.enqueue`: `queued`, a skip reason, or null.
+- `mail_on`: true when the thank-you mail of the form is on (`CRM_FORMS_MAIL_ORGS`
+  and the stored block). The chat says "off" only when it is false.
+- `door`: what the door does with a real post now. `open` takes it. `draft`,
+  `paused`, `full_today` (the day count reached `daily_cap`) and `door_off`
+  (`public_door.door_allowed` is false) take none. The chat says so in its first
+  line.
+
+**What stays.** Nothing. No lead, contact, company, deal, link, note, task, submission,
+consent row, mail row, job or event. `rr_cursor`, `submissions_total` and `version`
+of the form do not change. The daily count does not change. So a later real post
+finds no twin and no match from a test.
+
+**The log.** One line `crm.forms.tested` with the form id, the outcome and the door
+state. No answer. With the mail on, the write also logs `crm.form_mail.enqueued`
+with the form id and the result, as a real post does. That line holds no address.
+
+**The chat.** The tool `crm_test_form` (class A) reaches the route. Its manifest row
+names it. A held chat keeps it, because it writes nothing.
+
+**Known limits.** The test reads the saved form, so the editor saves first. A live
+form save goes live at once (FX-13). The test holds the form lock for one write, so
+a real post to that form waits that long.
+
+**Built as (2026-12-08).** These points are additions of the build. The audit did
+not record them.
+
+- **One test at a time for each org.** Before the savepoint, the route takes
+  `pg_try_advisory_xact_lock` on `crm-form-test:<org>`. A second test of the org
+  while one runs gets 429 `test_busy` at once. A member who presses Test again and
+  again holds the form lock for one write at a time. So a real post waits for one
+  test at most. The lock needs no Redis and no new table.
+- **The body shape.** Three bodies are 422 before the session opens. They are
+  a body that is not an object, a key other than `fields`, `tag` and
+  `marketing`, and a `marketing` other than `true`. A NUL or a lone surrogate in an answer is 400 `invalid` with
+  `fields: {}`, as at the door.
+- **The answer.** `record` is `{values, owner_email}`. `values` holds only the
+  keys that a form can fill, and the lead name or deal name, never an id. The
+  route reads the task of the post by `created_at = now()`, so a task of an
+  earlier post never counts.
+- **A fault.** A raise in the run rolls the savepoint back and answers 503
+  `unavailable`. A refusal in the run also rolls it back. When the rollback itself
+  raises (a dead connection), the answer is 503 `unavailable`, never 500. The raise
+  leaves the session, so the session commits nothing.
+- **No audit row.** The test keeps no row, so it writes no Change history row
+  and no audit row. The log line is its record.
+- **The advisory locks.** The rollback of the savepoint frees the form row lock,
+  the email, phone and company locks of the write and the lock of the mail caps at
+  once. Postgres frees each lock that a savepoint took when it rolls back. Only the
+  mode `FOR SHARE` and the test lock of the org stay, to the end of the request.
+- **The chat words.** `apps/agents/agent-crm/agents.py` holds the words of each
+  code of the route. A 400 `invalid` names the field keys. The mail skips
+  `suppressed`, `cap_address_form` and `cap_address_org` get one sentence, so the
+  chat tells nothing about the address. The `needs_fix` words name each cause: a
+  broken mapping, a pipeline or stage that is gone, or a failed full write that
+  keeps every answer in the description. `chatPlacement.ts` draws the answer as evidence, because the
+  tool is a read.
+
+**Fence.** `tests/unit/test_crm_form_test.py`, `tests/unit/test_crm_form_test_r8.py`
+(R8, two orgs), `tests/unit/test_crm_public_form.py` (the door reads no test key)
+and `tests/unit/test_crm_form_write_tools.py` (the manifest row).
+
+**Verify with.**
+
+```
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest -q tests/unit/test_crm_form_test.py tests/unit/test_crm_form_test_r8.py \
+  tests/unit/test_crm_public_form.py tests/unit/test_crm_public_form_r8.py \
+  tests/unit/test_crm_public_form_deal.py tests/unit/test_crm_public_form_idem_r8.py \
+  tests/unit/test_crm_public_form_retry_r8.py tests/unit/test_crm_consent.py tests/unit/test_crm_consent_r8.py \
+  tests/unit/test_crm_forms.py tests/unit/test_crm_forms_r8.py \
+  tests/unit/test_crm_form_write_tools.py tests/unit/test_crm_ui_actions.py
+```
+
+The R8 files must report PASSED, not SKIPPED.
+
+**Rung (R10).** UX-4 is rung 3 of CRM-M10 (the form builder). Demo: on the local
+stack, an admin presses Test in the editor of a draft lead form. The card says "A
+new lead, owner Asha, a task for Asha, thank-you mail: off". The Leads list shows
+no new row. The demo needs the button of CRM-M10-UX-3.
 
 ##### Decisions (metorite-78, 2026-12-02, task 4963)
 
@@ -1571,6 +2059,46 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | 7 | Delete, pause, spam, closed | Decisions 1 to 4 above | Client and server |
 
 Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4933. UX-2 and UX-3 go to the builder UI lane after the walkthrough. UX-4, UX-5, UX-7 and UX-8 are HIGH and keep the full review loop.
+
+#### Web forms, the plan of 2026-12-10 (owner, in chat)
+
+**Intent page:** `project-docs/research/web_forms_2026-12/index.html`. Read it first. It holds the user stories and a drawing of each screen. This section holds only the rules and the slices.
+
+**What is new.** The owner asked for four things. A form can feed any pipeline. A form can feed any module. A person can design a form. A person can make a landing page.
+
+**The rules.**
+
+1. **Every module is a destination.** A module that a member may create records in shows up in the picker by itself. The registry of `gateway/form_targets.py` gets one resolver for the bound org. It serves a CRM module (CRX-1, task 2734) and a Studio target (S12, task 5010).
+2. **A form names its pipeline, and one form may split.** One dropdown question can choose the pipeline, the stage and the owner. The server picks the rule. "Anything else" is required.
+3. **A live form may move.** New answers go to the new place, and old answers stay. The token stays, so no website needs new code. This replaces FX-15.
+4. **Each answer links to one person.** A record in any module links to the CRM contact, when the form has an email or a phone.
+5. **The editor is the real page.** The builder shows the server's own page, and not a local drawing.
+6. **A landing page is a form with parts around it.** It is one object with one list of answers. It is not a second app. It holds no customer script.
+7. **One brand.** The look of a form reads the brand kit of the org (CON-3, task 3043). Do not make a second one.
+8. **An address is for ever.** A printed QR code cannot change. A change of brand or of host keeps each old address working.
+9. **The chat can do what a click can do** (owner, 2026-12-10: "similar to how we do the AI studio"). A slice that adds a control ships its chat tool in the same pull request. A write of a draft shows no card, and the member can undo it. A draft takes no post, so no outside person sees it. Publish, a change of a live form, a new link and a delete keep their card. A held chat keeps its rule.
+
+**The slices.** Each one ships dark behind `CRM_FORMS_ORGS` or a new flag. The intent page names the step of each rung.
+
+| Slice | Task | Rung | Tier | Scope |
+|---|---|---|---|---|
+| S5 B | 4938 | 0 | HIGH | The forms address. It goes first, because no public form works without it |
+| WF-1a | 5891 | 1 | HIGH | The headline, the intro line and the button words of a visitor |
+| WF-1b | 5892 | 1 | STANDARD | The lead pipeline picker |
+| UX-2, UX-5, UX-6, S13d | 5012, 5015, 5016, 5351 | 1 | As listed above | The list of answers, the connect steps, the look, the thank-you mail |
+| WF-6a | 5905 | 1 | HIGH | Build a form by talking: the open form follows the chat, and a draft needs no card |
+| WF-2a | 5894 | 2 | HIGH | A live form changes where answers go |
+| WF-2b | 5895 | 2 | HIGH | "Depends on an answer" |
+| WF-2c | 5896 | 2 | HIGH | Every module is a destination |
+| WF-2d | 5897 | 2 | HIGH | A new module from a form |
+| WF-3 | 5899 | 3 | HIGH | The start box, the editor on the page, the looks, the draft. To be cut after the Rung 1 demo |
+| WF-6b | 5906 | 3 | STANDARD | A form that the chat makes draws in the chat, and opens beside it |
+| WF-4 | 5900 | 4 | HIGH | Landing pages. Its first slice is an audit, because the page shows no picture today and the address needs an owner decision |
+| WF-5 | 5901 | 5 | HIGH | The results of each form |
+
+The demo tasks are 5893 (rung 1) and 5898 (rung 2).
+
+**The flags on production (2026-12-10).** `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` are `*` (D266). A form can be published, and its link does not work until S5 B ships. The thank-you mail has no screen until S13d ships.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 

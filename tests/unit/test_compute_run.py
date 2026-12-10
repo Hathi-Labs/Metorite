@@ -388,6 +388,42 @@ class TestTheOutput:
         assert out["ok"] is False and out["timed_out"] is True
         assert cr.STOPPED not in out["stderr"]
 
+    async def test_a_missing_package_gives_the_next_step_and_marks_the_run(
+            self, box, monkeypatch) -> None:
+        # Task 5530: the fixed line goes outside the frame, and the run mark
+        # lets the gap path of find_tools give a gap.
+        from acb_skills.write_artifact import bind_artifact_context
+
+        monkeypatch.setattr(cr, "_MISSING_RUNS", {})
+        bind_artifact_context(session_id=THREAD, member=MEMBER, run_id="run-5530")
+        box["result"] = _Result(exit_code=1, stdout="", stderr=(
+            "Traceback (most recent call last):\nModuleNotFoundError: No module named 'qrcode'"))
+        out = await cr.compute_run("import qrcode", [])
+        assert out["ok"] is False and out["next"] == cr.MISSING_PACKAGE
+        assert cr.MISSING_PACKAGE not in out["stderr"]
+        assert cr.missed_package(ORG, "run-5530") is True
+        assert cr.missed_package(ORG, "run-other") is False
+
+    async def test_an_import_error_of_a_name_gives_no_next_step(self, box, monkeypatch) -> None:
+        # Fix round 1: only a missing module counts, not a bad name.
+        from acb_skills.write_artifact import bind_artifact_context
+
+        monkeypatch.setattr(cr, "_MISSING_RUNS", {})
+        bind_artifact_context(session_id=THREAD, member=MEMBER, run_id="run-5530")
+        box["result"] = _Result(exit_code=1, stdout="", stderr=(
+            "ImportError: cannot import name 'X' from 'collections'"))
+        out = await cr.compute_run("from collections import X", [])
+        assert "next" not in out and cr.missed_package(ORG, "run-5530") is False
+
+    async def test_another_failure_gives_no_next_step(self, box, monkeypatch) -> None:
+        from acb_skills.write_artifact import bind_artifact_context
+
+        monkeypatch.setattr(cr, "_MISSING_RUNS", {})
+        bind_artifact_context(session_id=THREAD, member=MEMBER, run_id="run-5530")
+        box["result"] = _Result(exit_code=1, stdout="", stderr="ZeroDivisionError")
+        out = await cr.compute_run("1/0", [])
+        assert "next" not in out and cr.missed_package(ORG, "run-5530") is False
+
     async def test_a_run_stopped_with_no_exit_code_says_so_in_the_frame(self, box) -> None:
         # Task 5399: a kill at the memory limit gives rc 137, and the broker
         # gives exit_code None with no timeout. The slot stays spent.
@@ -750,7 +786,8 @@ def test_the_rules_say_files_go_into_out() -> None:
     from acb_skills import addendum
 
     assert "out/" in addendum.COMPUTE_RULE and "out/result.csv" in addendum.COMPUTE_RULE
-    assert "out/" in cr.compute_run.__doc__
+    assert "xlsx" in addendum.COMPUTE_RULE  # SBX-CX2
+    assert "out/" in cr.compute_run.__doc__ and "xlsx" in cr.compute_run.__doc__
 
 
 def test_the_tool_text_says_to_call_it_at_once() -> None:
@@ -821,12 +858,12 @@ class TestTheBrokerContract:
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as tar:
             for name, data in (("./result.csv", b"a,b\n1,2\n"), ("./chart.png", b"\x89PNG-x" * 10),
-                               ("./notes.exe", b"nope")):
+                               ("./book.xlsx", b"PK\x03\x04xl"), ("./notes.exe", b"nope")):
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
         parsed = broker.parse_compute_tar(buf.getvalue())
-        assert set(parsed) == {"result.csv", "chart.png"}  # the .exe is dropped by the broker
+        assert set(parsed) == {"result.csv", "chart.png", "book.xlsx"}  # the .exe is dropped by the broker
         box["result"] = _Result(files=parsed)
 
         out = await cr.compute_run("print(1)", [ref])
@@ -834,8 +871,10 @@ class TestTheBrokerContract:
         assert broker.build_compute_tar(files)  # (1) every name passes the real check
         assert set(files) == {"main.py", f"inputs/{ref}.txt"}
         assert {(f["name"], f["size"]) for f in out["files"]} == {
-            ("result.csv", 8), ("chart.png", 60)}
-        assert sorted(p for p, _ in box["written"]) == ["outputs/chart.png", "outputs/result.csv"]
+            ("result.csv", 8), ("chart.png", 60), ("book.xlsx", 6)}
+        assert sorted(p for p, _ in box["written"]) == [
+            "outputs/book.xlsx", "outputs/chart.png", "outputs/result.csv"]
+        assert all(f["shown_in_chat"] for f in out["files"])  # SBX-CX2: the xlsx is a card
 
     def test_the_signature_and_the_fields_are_what_the_tool_reads(self) -> None:
         import inspect

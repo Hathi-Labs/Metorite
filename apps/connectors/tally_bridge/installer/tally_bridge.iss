@@ -5,6 +5,11 @@
 ; certificate (brief §10 question 8).
 
 #define AppVersion GetEnv("TALLY_BRIDGE_VERSION")
+; CONN-D1: the file name takes the product name. build.ps1 passes
+; /DSetupBase=<Brand>ConnectorSetup from its -Brand.
+#ifndef SetupBase
+  #define SetupBase "MetoriteConnectorSetup"
+#endif
 
 [Setup]
 AppId={{6C1E2A1D-5B0F-4E9A-9C3B-2F7D8A4E1B60}
@@ -17,7 +22,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\dist
-OutputBaseFilename=TallyBridgeSetup-{#AppVersion}
+OutputBaseFilename={#SetupBase}-{#AppVersion}
 UninstallDisplayName=Tally Bridge
 Compression=lzma2
 SolidCompression=yes
@@ -30,12 +35,16 @@ Filename: "{app}\tally_bridge_service.exe"; Parameters: "--startup auto install"
 Filename: "{sys}\sc.exe"; Parameters: "failure TallyBridge reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden waituntilterminated
 Filename: "{sys}\sc.exe"; Parameters: "failureflag TallyBridge 1"; Flags: runhidden waituntilterminated
 Filename: "{app}\tally_bridge.exe"; Parameters: "apply-windows --windows"; Flags: runhidden waituntilterminated
+; CONN-7h: record the person signed in to this session, before the service
+; starts. Its setup pipe then gives that person a setup key with no prompt.
+Filename: "{app}\tally_bridge.exe"; Parameters: "set-installer-sid --windows --from-session"; Flags: runhidden waituntilterminated
 Filename: "{app}\tally_bridge_service.exe"; Parameters: "start"; Flags: runhidden waituntilterminated
 Filename: "{app}\tally_bridge.exe"; Parameters: "setup-link --windows --wait --url-file ""{tmp}\setup-url.txt"""; Flags: runhidden waituntilterminated
-; The icon starts now for the person who ran the setup, and not as administrator.
-Filename: "{app}\tally_bridge_tray.exe"; Flags: runasoriginaluser postinstall nowait skipifsilent; Description: "Show the Tally Bridge icon"
-; The page opens as the person who signed in, never in the administrator's browser.
-Filename: "{code:SetupUrl}"; Flags: shellexec runasoriginaluser postinstall nowait skipifsilent; Description: "Open the setup page"; Check: HasSetupUrl
+; The program starts now for the person who ran the setup, and not as
+; administrator. CONN-7g: it shows the setup page in its own window (the
+; browser only when WebView2 is missing), never in the administrator's browser.
+Filename: "{app}\tally_bridge_tray.exe"; Parameters: "--open-url ""{code:SetupUrl}"""; Flags: runasoriginaluser postinstall nowait skipifsilent; Description: "Open the connector and its setup"; Check: HasSetupUrl
+Filename: "{app}\tally_bridge_tray.exe"; Flags: runasoriginaluser postinstall nowait skipifsilent; Description: "Show the connector icon"; Check: not HasSetupUrl
 
 ; TLY-3: the tray icon starts at each sign-in, for every user of this PC.
 [Registry]

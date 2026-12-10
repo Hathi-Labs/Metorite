@@ -1046,6 +1046,71 @@ async def test_s4fu_a_reconnect_between_pages_keeps_the_seen_set(monkeypatch, of
     assert [e["reason"] for e in _s4_refused(logs)] == ["duplicate_listing"]
 
 
+class _ClosingPages:
+    """A session that sends a page with a cursor each time, and closes its
+    stream after *close_after* pages. ``served`` counts the pages of every
+    session of one load. Past *stop_at* pages in all it sends no cursor, so
+    a load that the caps do not stop still ends."""
+
+    def __init__(self, close_after: int, served: list[int], stop_at: int) -> None:
+        self.close_after, self.served, self.stop_at = close_after, served, stop_at
+        self.pages = 0
+
+    async def send_ping(self) -> None:
+        return None
+
+    async def list_tools(self, params: Any = None) -> Any:
+        from anyio import ClosedResourceError
+        from mcp import types
+
+        if self.pages >= self.close_after:
+            raise ClosedResourceError
+        self.pages += 1
+        self.served[0] += 1
+        n = self.served[0]
+        more = f"page-{n + 1}" if n < self.stop_at else None
+        return types.ListToolsResult(
+            tools=[types.Tool(**{**S4_PLAIN, "name": f"t{n}"})], nextCursor=more)
+
+
+async def test_caps_a_reconnect_between_pages_keeps_the_page_count(monkeypatch, offline):
+    """Task 5224. The server closes its stream every 2 pages, and MAF
+    reconnects with the old cursor on a new session. The page count lives on
+    the tool for the whole load (CAPS-2), and a call that meets the closed
+    stream counts too. So with a cap of 5 the cap stops the load at the 6th
+    call, on the second session, after 4 served pages. Mutation: a count for each
+    session (``count=None`` in ``_cap_tool_session``) → the count starts
+    again on each session, the load runs to *stop_at* pages, and this test
+    goes red."""
+    tool, _logs, _state = await _s4_attach(monkeypatch, [S4_PLAIN], None)
+    monkeypatch.setattr(_maf_mcp, "MAX_TOOL_PAGES", 5)
+    served, sessions = [0], []
+
+    def _session() -> _ClosingPages:
+        made = _ClosingPages(close_after=2, served=served, stop_at=40)
+        sessions.append(made)
+        return made
+
+    async def _reconnect() -> None:
+        # MAF: ``_reconnect_without_loading`` sets a new session. The old cursor stays.
+        tool.session = _session()
+
+    monkeypatch.setattr(tool, "_reconnect_without_loading", _reconnect, raising=False)
+    tool.session = _session()
+    with pytest.raises(_maf_mcp.McpListTooLong, match="pages"):
+        await tool.load_tools()
+    assert served[0] == 4, served
+    assert len(sessions) == 2, "non-vacuity: the load crossed a reconnect"
+    assert tool.__dict__[_maf_mcp._LIST_COUNT_KEY]["pages"] == 6
+
+    # A new load starts at the page with no cursor, so the count starts again.
+    served[0] = 0
+    tool.session = _ClosingPages(close_after=99, served=served, stop_at=3)
+    await tool.load_tools()
+    assert served[0] == 3
+    assert tool.__dict__[_maf_mcp._LIST_COUNT_KEY]["pages"] == 3
+
+
 async def test_s4fu_a_clean_page_after_a_record_fault_does_not_clear_it(monkeypatch, offline):
     """Review P3-2. The record raises on page 1 (pinned tool, changed text).
     Page 2 records cleanly with the approved text. MAF built from page 1, so

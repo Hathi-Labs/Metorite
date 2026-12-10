@@ -115,6 +115,47 @@ def test_agent_answer_addressee_orgs_reloads_and_its_reader_follows(env, monkeyp
     assert not answer_addressee_only("globex")
 
 
+def test_agent_answer_stand_ins_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-MCP SW-121a, agent_coordination.md §5.13.8. The reload list holds the
+    key, and the one reader sees a change with no restart. It acts only where
+    ``AGENT_ANSWER_ADDRESSEE_ORGS`` (and so ``AGENT_QUESTIONS_ORGS``) also
+    names the org."""
+    from gateway.routes.projects.filters import answer_stand_ins_on
+
+    assert fr.reloadable("AGENT_ANSWER_STAND_INS_ORGS")
+    # `setenv` records each key, so the teardown takes out what the reload writes.
+    for key in ("AGENT_ANSWER_STAND_INS_ORGS", "AGENT_ANSWER_ADDRESSEE_ORGS",
+                "AGENT_QUESTIONS_ORGS"):
+        monkeypatch.setenv(key, "")
+    get_settings.cache_clear()
+    assert not answer_stand_ins_on("acme")
+    env(**{**_START, "AGENT_ANSWER_STAND_INS_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_ANSWER_STAND_INS_ORGS",)
+    # The addressee flag is still off, so the stand-ins stay off.
+    assert not answer_stand_ins_on("acme")
+    env(**{**_START, "AGENT_ANSWER_STAND_INS_ORGS": "acme",
+           "AGENT_ANSWER_ADDRESSEE_ORGS": "acme", "AGENT_QUESTIONS_ORGS": "acme"})
+    fr.reload_flags()
+    assert answer_stand_ins_on("acme")
+    assert not answer_stand_ins_on("globex")
+
+
+def test_agent_notices_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-MCP SW-64, agent_coordination.md §3.11.1. The reload list holds the
+    key, and the one reader sees a change with no restart."""
+    from gateway.routes.projects.filters import agent_notices_allowed
+
+    assert fr.reloadable("AGENT_NOTICES_ORGS")
+    # `setenv` records the key, so the teardown takes out what the reload writes.
+    monkeypatch.setenv("AGENT_NOTICES_ORGS", "")
+    get_settings.cache_clear()
+    assert not agent_notices_allowed("acme")
+    env(**{**_START, "AGENT_NOTICES_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AGENT_NOTICES_ORGS",)
+    assert agent_notices_allowed("acme")
+    assert not agent_notices_allowed("globex")
+
+
 def test_tool_search_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-67 TS-2a, one_assistant_context.md §4.2.9. The reload list holds the
     key, and the one reader sees a change with no restart."""
@@ -221,11 +262,17 @@ def test_github_app_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> Non
 # CIV-HS slice 3 (task 3284): one line for each flag whose reader is `reader(org) -> bool`.
 # Keep the lines SORTED by flag name. A new flag adds one line here, at its sorted place.
 _READERS = {
+    "AGENT_BLOCKER_NUDGE_ORGS": (
+        "gateway.routes.projects.filters", "blocker_nudge_allowed",
+    ),
     "AGENT_BULK_RELEASE_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
     ),
     "AGENT_PERSON_REVIEW_ORGS": (
         "gateway.routes.projects.agent_summary", "agent_person_review_allowed",
+    ),
+    "AGENT_WRITE_FENCE_ORGS": (
+        "gateway.routes.projects.write_fence", "fence_on",
     ),
     "API_CHAT_ORGS": ("acb_common.api_connections_flag", "api_chat_allowed"),
     "API_DISCOVERY_ORGS": ("acb_common.api_connections_flag", "api_discovery_allowed"),
@@ -237,6 +284,9 @@ _READERS = {
     "CHAT_CONTINUE_ORGS": ("acb_common.chat_continue_flag", "continue_allowed"),
     "CHAT_GLOSSARY_ORGS": ("gateway.routes.notes.glossary", "chat_glossary_allowed"),
     "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
+    "CONNECT_GUIDE_ORGS": (
+        "gateway.routes.integrations_connections", "connect_guide_allowed",
+    ),
     "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
     "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
     "CRM_FORMS_ORGS": ("gateway.routes.crm.flags", "forms_allowed"),
@@ -256,13 +306,17 @@ _READERS = {
     "PERM_READ_GRANT_ORGS": ("acb_skills.permission_policy", "read_grant_on"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
+    "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
     "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
+    "STUDIO_CODE_FIRST_ORGS": ("acb_common.studio_flags", "code_first_on"),
+    "STUDIO_CODE_OPEN_ORGS": ("gateway.routes.studio.flags", "code_open_allowed"),
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),
+    "STUDIO_INSTALL_WORDS_ORGS": ("acb_common.studio_flags", "install_words_on"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
     "STUDIO_PRESS_ORGS": ("gateway.routes.studio.flags", "press_allowed"),
@@ -274,6 +328,7 @@ _READERS = {
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TEAM_CHANNELS_ORGS": ("gateway.team_channels.flags", "team_channels_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
+    "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
     "WHATSAPP_CHANNEL_EVENTS_ORGS": (
         "gateway.routes.whatsapp.org_events", "channel_events_enabled",
@@ -306,6 +361,20 @@ def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     assert fr.reload_flags().applied == (flag,)
     assert reader("acme")
     assert not reader("globex")
+
+
+def test_sandbox_door_api_orgs_second_reader_follows_a_reload(env, monkeypatch) -> None:
+    """SBX-2d. ``SANDBOX_DOOR_API_ORGS`` has two readers. ``_READERS`` holds the
+    check of the door gate. The body cap reads ``sandbox_door_api_on``, which
+    takes no org, so it has its own test here."""
+    from acb_common.api_connections_flag import sandbox_door_api_on
+
+    monkeypatch.setenv("SANDBOX_DOOR_API_ORGS", "")
+    get_settings.cache_clear()
+    assert not sandbox_door_api_on()
+    env(**{**_START, "SANDBOX_DOOR_API_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("SANDBOX_DOOR_API_ORGS",)
+    assert sandbox_door_api_on()
 
 
 def test_the_reader_table_is_sorted_by_flag_name() -> None:

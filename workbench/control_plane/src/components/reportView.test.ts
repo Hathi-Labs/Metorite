@@ -335,7 +335,8 @@ describe("the view says what it left out", () => {
     sections: [
       { heading: "Board", bullets: Array.from({ length: 18 }, (_, i) => `b${i}`),
         visual: { kind: "board", columns: [{ name: "Doing", cards: Array.from({ length: 9 }, (_, i) => ({ title: `c${i}` })) }] } },
-      { visual: { kind: "table", columns: ["a"], rows: Array.from({ length: 25 }, () => [1]) } },
+      // CAPS-4 (task 5431): a table draws 500 rows, so 505 leave 5 out.
+      { visual: { kind: "table", columns: ["a"], rows: Array.from({ length: 505 }, () => [1]) } },
       ...Array.from({ length: 31 }, (_, i) => ({ heading: `h${i}` })),
     ],
     sources: Array.from({ length: 33 }, (_, i) => `src${i}`),
@@ -359,6 +360,65 @@ describe("the view says what it left out", () => {
     expect(html).toContain(">Three<");
     const many = renderToStaticMarkup(TEMPLATE_REGISTRY.report(big));
     expect(many).toContain("+3 more sections");
+  });
+});
+
+// ── CAPS-4 (task 5431), option A: the card draws 50 rows of a table ─────────
+describe("a long table in the chat card", () => {
+  const report = (rows: number, columns = 15) => ({
+    title: "Invoices",
+    path: "outputs/invoices.report.json",
+    sections: [{
+      heading: "All invoices",
+      visual: {
+        kind: "table",
+        columns: Array.from({ length: columns }, (_, j) => `Col ${j}`),
+        rows: Array.from({ length: rows }, (_, i) => Array.from({ length: columns }, (_, j) => `r${i}c${j}`)),
+      },
+    }],
+  });
+  const files = { sessionId: "s1", openPanel: () => {}, openModal: () => {} };
+  const card = (data: unknown, openers: unknown = files) =>
+    renderToStaticMarkup(h(ArtifactOpenContext.Provider, { value: openers }, TEMPLATE_REGISTRY.report(data as Record<string, unknown>)));
+  /** The last row that the markup holds, by its first cell. */
+  const drawsRow = (html: string, i: number) => html.includes(`r${i}c0<`);
+
+  it("500 rows draw 50 and 15 columns, and the note is above the table", () => {
+    const html = card(report(500));
+    expect(drawsRow(html, 49)).toBe(true);
+    expect(drawsRow(html, 50)).toBe(false);
+    expect(html).toContain("r49c14<");
+    expect(html).toContain(">+450 more rows, open the report for the full table<");
+    expect(html.indexOf("data-report-more")).toBeLessThan(html.indexOf("data-grid-layout"));
+    expect(html).not.toContain("Excel");
+  });
+
+  it("50 rows draw all, with no note", () => {
+    const html = card(report(50));
+    expect(drawsRow(html, 49)).toBe(true);
+    expect(html).not.toContain("data-report-more");
+  });
+
+  it("says 1 more row in the singular", () => {
+    expect(card(report(51))).toContain(">+1 more row, open the report for the full table<");
+  });
+
+  it("names no full report when the chat cannot open one", () => {
+    const html = card(report(500), null);
+    expect(html).toContain(">+450 more rows, not shown here<");
+    expect(html).not.toContain("open the report");
+  });
+
+  it("does not promise the full table when the data holds more than the view draws", () => {
+    expect(card(report(505))).toContain(">+455 more rows, open the report for the first 500<");
+  });
+
+  it("the full report and the report data keep all 500 rows", () => {
+    const html = full(report(500));
+    expect(drawsRow(html, 499)).toBe(true);
+    expect(html).not.toContain("data-report-more");
+    const kept = reportFrom(report(500)).sections[0].visual?.data.rows;
+    expect(kept).toHaveLength(500);
   });
 });
 

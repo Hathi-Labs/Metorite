@@ -40,6 +40,22 @@ fold into ``other``. The totals cover every matched row. A list gives at most
 :data:`MAX_LIST_ROWS` rows. Each answer names the set, its state and its
 bound (``partial``, ``stopped_by``), the matched row count and the query as
 it ran. The caller frames the values as untrusted text.
+
+**The age of a date (DATA-2d, §6.2).** The dataset store takes the bucket
+list :data:`BUCKETS`, which adds ``age`` to the shared ``day`` and
+``month``. ``{"field": <date key>, "bucket": "age", "edges": [30, 60, 90]}``
+groups the rows by their age in whole days: the day of the query less the
+day of the row. The days are in the zone of the org that
+``field_sql.crm_zone`` reads, or in UTC. The compiler binds the marker
+``store.ORG_ZONE``, and ``store.query_set`` puts the zone in its place in the
+same session. A ``date`` value is its own day. A ``datetime`` value takes its
+day in the zone. The groups are ``not due`` (0 or less), ``1-30``,
+``31-60``, ``61-90``, ``over 90`` and ``no date`` (no value, or a value that
+is not a date). An edge is the last day of its group, so 90 is in ``61-90``.
+The groups come in that order, ages rising and then ``no date``, and not in
+the order of the first measure. A group with no row is not in the answer.
+An ``age`` query shows every age group: its limit is at least the count of
+edges plus 3, so no age group folds into ``other``. Each edge and each label is a bound parameter.
 """
 
 from __future__ import annotations
@@ -54,6 +70,7 @@ from typing import Any
 from acb_common import get_logger, jsonb_casts, studio_query
 from acb_common.studio_fields import NAME_PATTERN, FieldSpec
 from acb_common.studio_query import (
+    AGE_BUCKET,
     VALUE_INVALID,
     Aggregate,
     Condition,
@@ -98,6 +115,16 @@ LIMITER_DOWN_TEXT = "The query limit cannot be checked now. Try again soon."
 
 #: The keys of a query (§6.2).
 QUERY_KEYS: tuple[str, ...] = ("filter", "group_by", "measures", "sort", "limit")
+#: The buckets of a date group of a dataset (DATA-2d): the shared pair and
+#: ``age``. The Studio store and the CRM do not take ``age``.
+BUCKETS: tuple[str, ...] = (*studio_query.BUCKETS, AGE_BUCKET)
+#: The group of an age of 0 or less: a date of today or of the future.
+NOT_DUE = "not due"
+#: The group of a row with no date, or with a value that is not a date.
+NO_DATE = "no date"
+#: The refusal of a ``sort`` on an aggregate. The model reads it.
+AGGREGATE_SORT_TEXT = ("A query with group_by or measures takes no sort. The groups come "
+                       "in the order of the first measure, or in age order for the bucket age.")
 
 #: The type of the grammar of each column type of a set (§6.1). A type that
 #: is not here reads as text.
@@ -252,6 +279,46 @@ def _compile_list(parsed: Query, limit: int, binds: _Binds) -> str:
             f"ORDER BY {order} LIMIT CAST(:{cap} AS integer)")
 
 
+def age_labels(edges: Sequence[int]) -> tuple[str, ...]:
+    """The labels of the groups of an age with *edges*, in their order:
+    ``not due``, ``1-30``, ``31-60``, ``61-90``, ``over 90`` and ``no date``
+    for ``[30, 60, 90]``."""
+    labels = [NOT_DUE]
+    low = 1
+    for edge in edges:
+        labels.append(f"{low}-{edge}")
+        low = edge + 1
+    return (*labels, f"over {edges[-1]}", NO_DATE)
+
+
+def _age_sql(agg: Aggregate, binds: _Binds) -> tuple[str, str, str]:
+    """The label and the order of the age group of a row (DATA-2d), and the
+    join that computes the age ``ag.a`` once for each row.
+
+    The age is the day of the query less the day of the row, both in the
+    org zone. A ``date`` value is its own day, so it reads in UTC, as its
+    cast does. A row with no date has no age."""
+    assert agg.group is not None
+    spec = agg.group.field
+    expr = _value_sql(spec, binds.key(spec.key))
+    zone = f"CAST(:{binds.add(store.ORG_ZONE)} AS text)"
+    day_zone = zone if spec.type == "datetime" else "'UTC'"
+    age = (f"(CAST(now() AT TIME ZONE {zone} AS date) "
+           f"- CAST({expr} AT TIME ZONE {day_zone} AS date))")
+    labels = age_labels(agg.group.edges)
+    # Each test, with the index of its label. The first test that holds wins.
+    tests = [("ag.a IS NULL", len(labels) - 1), ("ag.a <= 0", 0)]
+    tests += [(f"ag.a <= CAST(:{binds.add(edge)} AS integer)", i)
+              for i, edge in enumerate(agg.group.edges, start=1)]
+    last = len(labels) - 2  # over the last edge
+    names = [f"CAST(:{binds.add(label)} AS text)" for label in labels]
+    label_sql = " ".join(f"WHEN {test} THEN {names[i]}" for test, i in tests)
+    rank_sql = " ".join(f"WHEN {test} THEN {i}" for test, i in tests)
+    return (f"(CASE {label_sql} ELSE {names[last]} END)",
+            f"(CASE {rank_sql} ELSE {last} END)",
+            f" CROSS JOIN LATERAL (SELECT {age} AS a) ag")
+
+
 def _group_sql(agg: Aggregate, binds: _Binds) -> str:
     """The key of the group of a row: a value, or the bucket text of a date."""
     assert agg.group is not None
@@ -276,9 +343,15 @@ def _compile_aggregate(agg: Aggregate, limit: int, binds: _Binds) -> tuple[str, 
         present = jsonb_casts.present(_DOC, kref)
         inner.append(f"{value} AS v{i}")
         inner.append(f"{present} AS e{i}")
-    group = _group_sql(agg, binds) if agg.group is not None else "NULL"
+    aged = agg.group is not None and agg.group.bucket == AGE_BUCKET
+    rank_col = lateral = ""
+    if aged:
+        group, rank_expr, lateral = _age_sql(agg, binds)
+        rank_col = f"{rank_expr} AS o"
+    else:
+        group = _group_sql(agg, binds) if agg.group is not None else "NULL"
     where = _where(agg.conditions, binds)
-    cols = ", ".join([f"{group} AS g", *inner])
+    cols = ", ".join([f"{group} AS g", *([rank_col] if aged else []), *inner])
     sums = "".join(
         f", sum(m.v{i}) AS s{i}, count(m.v{i}) AS c{i}, "
         f"count(*) FILTER (WHERE m.e{i} AND m.v{i} IS NULL) AS x{i}"
@@ -289,11 +362,16 @@ def _compile_aggregate(agg: Aggregate, limit: int, binds: _Binds) -> tuple[str, 
     else:
         j = slots[first.field.key]  # type: ignore[union-attr]
         rank = f"sum(m.v{j})" if first.op == "sum" else f"avg(m.v{j})"
-    source = f"(SELECT {cols} FROM {store.QUERY_SOURCE} d WHERE {where}) m"
+    source = f"(SELECT {cols} FROM {store.QUERY_SOURCE} d{lateral} WHERE {where}) m"
     if agg.group is None:
         return f"SELECT 1 AS total, NULL AS g, count(*) AS n{sums} FROM {source}", slots
     # The totals row, the groups shown, and one more, which says that more exist.
     cap = binds.add(limit + 2)
+    if aged:  # the age groups in their own order: ages rising, then no date
+        return (f"SELECT GROUPING(m.g) AS total, m.g AS g, count(*) AS n{sums} FROM {source} "
+                f"GROUP BY GROUPING SETS ((m.g, m.o), ()) "
+                f"ORDER BY GROUPING(m.g) DESC, m.o "
+                f"LIMIT CAST(:{cap} AS integer)"), slots
     return (f"SELECT GROUPING(m.g) AS total, m.g AS g, count(*) AS n{sums} FROM {source} "
             f"GROUP BY GROUPING SETS ((m.g), ()) "
             f"ORDER BY GROUPING(m.g) DESC, {rank} DESC NULLS LAST, m.g NULLS LAST "
@@ -308,35 +386,45 @@ def _checked_query(query: Any) -> Mapping[str, Any]:
     return query
 
 
-def build(fields: Sequence[FieldSpec], query: Any) -> Compiled:
+def build(fields: Sequence[FieldSpec], query: Any, *, list_cap: int = MAX_LIST_ROWS) -> Compiled:
     """Parse *query* with the one grammar against *fields*, and compile it.
 
+    *list_cap* is the most rows of a list, and the default is
+    :data:`MAX_LIST_ROWS`. Only the bound table of ``documents.make_document``
+    passes ``bounds.MAX_TABLE_ROWS`` (DATA-2g, §7a). The chat tool never
+    passes it. An aggregate keeps :data:`MAX_GROUPS`.
+
     A query with ``group_by`` or ``measures`` is an aggregate
-    (``parse_aggregate``). It takes no ``sort``, because its groups come in
-    the order of its first measure. Each other query is a list
+    (``parse_aggregate``, with the bucket list :data:`BUCKETS`). It takes no
+    ``sort``, because its groups come in the order of its first measure, or
+    in the order of the ages for ``age``. Each other query is a list
     (``parse_query``). Raises :class:`QueryError` with the grammar's code."""
     q = _checked_query(query)
     binds = _Binds()
     if q.get("group_by") is not None or q.get("measures") is not None:
         if q.get("sort") is not None:
-            raise QueryError(VALUE_INVALID, "A query with group_by or measures takes no sort. "
-                                            "Its groups come in the order of the first measure.")
+            raise QueryError(VALUE_INVALID, AGGREGATE_SORT_TEXT)
         agg = studio_query.parse_aggregate(fields, q.get("filter"), q.get("group_by"),
-                                           q.get("measures"))
+                                           q.get("measures"), buckets=BUCKETS)
         limit = _limit(q.get("limit"), MAX_GROUPS)
+        if agg.group is not None and agg.group.bucket == AGE_BUCKET:
+            # Every age group shows, and none folds into ``other``. A fold
+            # would put overdue rows and rows with no date in one group.
+            limit = max(limit, len(agg.group.edges) + 3)
         sql, slots = _compile_aggregate(agg, limit, binds)
         return Compiled(sql=sql, params=binds.params, kind="aggregate", limit=limit,
                         measures=agg.measures, slots=slots,
                         group=agg.group.field.key if agg.group is not None else None)
     parsed = studio_query.parse_query(fields, q.get("filter"), q.get("sort"))
-    limit = _limit(q.get("limit"), MAX_LIST_ROWS)
+    limit = _limit(q.get("limit"), list_cap)
     return Compiled(sql=_compile_list(parsed, limit, binds), params=binds.params, kind="list",
                     limit=limit, columns=tuple(f.key for f in fields))
 
 
-def compile_query(columns: Sequence[Any], query: Any) -> Compiled:
+def compile_query(columns: Sequence[Any], query: Any, *,
+                  list_cap: int = MAX_LIST_ROWS) -> Compiled:
     """:func:`build` against the columns of a set."""
-    return build(fields_of(columns), query)
+    return build(fields_of(columns), query, list_cap=list_cap)
 
 
 # ── The answer ──────────────────────────────────────────────────────────────
@@ -472,6 +560,10 @@ class Outcome:
     body: dict[str, Any] | None
     refusal: str | None
     code: str
+    #: The fields of the set, as ``(key, label)``, for the headers of a
+    #: bound table (DATA-2g, §7a). The chat tool does not read them, so its
+    #: answer does not change.
+    fields: tuple[tuple[str, str], ...] = ()
 
 
 async def _spend(caller: store.Caller) -> Outcome | None:
@@ -503,8 +595,12 @@ async def _spend(caller: store.Caller) -> Outcome | None:
     return None
 
 
-async def run_query(caller: store.Caller, handle: Any, query: Any) -> Outcome:
+async def run_query(caller: store.Caller, handle: Any, query: Any, *,
+                    list_cap: int = MAX_LIST_ROWS) -> Outcome:
     """Run *query* over the set *handle* of the caller (§6.2).
+
+    *list_cap* is the most rows of a list (:func:`build`). Its default is
+    :data:`MAX_LIST_ROWS`, and only the bound table of DATA-2g passes more.
 
     The org, the member and the permission check come from *caller*, which
     the chat builds from the run binding only. With ``DATASETS_ORGS`` off, it
@@ -524,8 +620,9 @@ async def run_query(caller: store.Caller, handle: Any, query: Any) -> Outcome:
     if refused is not None:
         return refused
     try:
-        got = await store.query_set(caller, handle, lambda found: compile_query(found.columns, q),
-                                    timeout_ms=QUERY_SECONDS * 1000)
+        got = await store.query_set(
+            caller, handle, lambda found: compile_query(found.columns, q, list_cap=list_cap),
+            timeout_ms=QUERY_SECONDS * 1000)
     except QueryError as exc:
         return Outcome(None, exc.message, exc.code)
     except store.DataSetQueryTimeout:
@@ -541,22 +638,28 @@ async def run_query(caller: store.Caller, handle: Any, query: Any) -> Outcome:
     except Exception as exc:  # the class only: a row can echo a value
         _log.warning("datasets.query_answer_failed", error=type(exc).__name__)
         return Outcome(None, FAILED_TEXT, "failed")
-    return Outcome(body, None, "ok")
+    fields = tuple((f.key, f.label or f.key) for f in fields_of(found.columns))
+    return Outcome(body, None, "ok", fields=fields)
 
 
 __all__ = [
+    "AGGREGATE_SORT_TEXT",
     "BAD_QUERY_TEXT",
+    "BUCKETS",
     "FAILED_TEXT",
     "GRAMMAR_TYPES",
     "LIMITED_TEXT",
     "LIMITER_DOWN_TEXT",
     "MAX_GROUPS",
     "MAX_LIST_ROWS",
+    "NOT_DUE",
+    "NO_DATE",
     "QUERY_KEYS",
     "QUERY_SECONDS",
     "TOO_SLOW_TEXT",
     "Compiled",
     "Outcome",
+    "age_labels",
     "answer",
     "build",
     "compile_query",

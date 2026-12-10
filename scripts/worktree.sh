@@ -26,6 +26,9 @@
 # So the safe case succeeds and the dangerous case stops, with no test for
 # "is this a junction" that could get the answer wrong.
 #
+# `remove` first unlinks EVERY symlink and junction inside the worktree, nested
+# ones too (task 5853), and aborts if one cannot be unlinked.
+#
 # `remove` also refuses a worktree with uncommitted or untracked work (LD-6).
 # Another session may be editing there. Fence: tests/unit/test_worktree_remove.py.
 set -euo pipefail
@@ -44,7 +47,7 @@ fi
 REPO="$(git rev-parse --show-toplevel)"
 cmd="${1:-}"
 
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
 wt_path() { printf '%s-%s' "$WT_ROOT" "$1"; }
 
@@ -188,6 +191,40 @@ remove)
         || echo "   node_modules is a real directory (left alone)"
     fi
   fi
+
+  # ⚠️ EVERY OTHER LINK TOO (task 5853). The block above covers only
+  # <worktree>/node_modules. A link at workbench/control_plane/node_modules, or
+  # any nested link, would be followed by `git worktree remove`, which would
+  # empty the TARGET checkout's packages. So find each symlink and each
+  # node_modules entry inside the worktree and unlink it, never following it.
+  # `find` does not descend through a symlink, and -prune stops it entering a
+  # node_modules (a junction that find cannot see as a link). On Windows the
+  # unlink is `cmd //c rmdir`, as above. A link that cannot be unlinked aborts
+  # the remove before git touches anything.
+  links=()
+  while IFS= read -r -d '' l; do links+=("$l"); done < <(
+    find "$path" \( -type l -o -name node_modules \) -print0 -prune 2>/dev/null)
+  unlinkable=()
+  for l in "${links[@]+"${links[@]}"}"; do
+    if [ -L "$l" ]; then
+      if [ ! -w "$(dirname "$l")" ]; then
+        echo "!! cannot unlink $l (its folder is not writable). Nothing was removed."
+        exit 1
+      fi
+      unlinkable+=("$l")
+    elif [ -d "$l" ] && command -v cmd >/dev/null 2>&1; then
+      unlinkable+=("$l")   # maybe a junction. `rmdir` refuses a real full directory.
+    fi
+  done
+  for l in "${unlinkable[@]+"${unlinkable[@]}"}"; do
+    if [ -L "$l" ]; then
+      rm -- "$l" || { echo "!! cannot unlink $l. Aborting before the remove."; exit 1; }
+      echo "   unlinked ${l#"$path"/}"
+    elif winl="$(cd "$l" && pwd -W 2>/dev/null)" && [ -n "$winl" ] \
+        && cmd //c rmdir "$(printf '%s' "$winl" | tr '/' '\\')" >/dev/null 2>&1; then
+      echo "   unlinked ${l#"$path"/}"
+    fi
+  done
 
   if [ "$force" = 1 ]; then
     git -C "$REPO" worktree remove --force "$path"

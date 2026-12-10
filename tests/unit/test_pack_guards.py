@@ -476,7 +476,7 @@ async def test_the_card_row_names_the_runs_agent_as_for_a_delegation(monkeypatch
     async def client() -> Any:
         return _Redis()
 
-    async def actor(_thread: str) -> str:
+    async def actor(_thread: str, *, organization_id) -> str:
         return MEMBER
 
     async def bump(*_a: Any) -> None:
@@ -1263,7 +1263,9 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
                                      "project_authorities",  # SF-2: find_similar_tasks
                                      "triage_verdict",  # SF-5b: the verdict read
                                      # AGA-11: the agents at work and the runs of one
-                                     "agents_list", "agent_recent_runs"}),
+                                     "agents_list", "agent_recent_runs",
+                                     # SW-121c: who answers for the member
+                                     "answer_stand_ins"}),
     "projects-cycles": frozenset({"cycle_detail", "list_cycles"}),  # WS-39 SP-5a
     # WS-AP AP-10a: both tools write, so a child holds none of them.
     "projects-waiting": frozenset(),

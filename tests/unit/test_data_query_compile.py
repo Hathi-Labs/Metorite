@@ -579,3 +579,143 @@ def test_7_the_query_numbers_live_in_bounds() -> None:
     assert (dq.QUERY_SECONDS, dq.MAX_LIST_ROWS, dq.MAX_GROUPS) == (
         bounds.QUERY_SECONDS, bounds.MAX_LIST_ROWS, bounds.MAX_GROUPS)
     assert "QUERY_SECONDS =" not in Path(dq.__file__).read_text(encoding="utf-8")
+
+
+# ── 8. The `age` bucket of a dataset (DATA-2d, task 5411) ──────────────────
+#
+# Spec: ``datasets.md`` §6.2. The dataset list adds ``age`` to the shared
+# ``day`` and ``month``. ``test_data_query_r8.py`` test 9 proves the groups
+# on Postgres. Mutations, each red here: pass no ``buckets`` in ``build``
+# (the dataset takes age). Interpolate an edge or a label into the SQL text
+# (the bound values). Read a ``date`` value in the org zone (the zone of a
+# day). Order the age groups by the first measure (the order).
+
+_AGE = {"field": "due_date", "bucket": "age", "edges": [30, 60, 90]}
+_AGE_LABELS = ("not due", "1-30", "31-60", "61-90", "over 90", "no date")
+
+
+def test_8_the_dataset_list_takes_age_and_keeps_day_and_month() -> None:
+    assert dq.BUCKETS == ("day", "month", "age")
+    compiled = dq.compile_query(COLUMNS, {"group_by": _AGE, "measures": [{"op": "count"}]})
+    assert compiled.kind == "aggregate" and compiled.group == "due_date"
+    for bucket in ("day", "month"):
+        dq.compile_query(COLUMNS, {"group_by": {"field": "due_date", "bucket": bucket}})
+
+
+def test_8_the_labels_follow_the_edges() -> None:
+    assert dq.age_labels([30, 60, 90]) == _AGE_LABELS
+    assert dq.age_labels([1]) == ("not due", "1-1", "over 1", "no date")
+    assert dq.age_labels([7, 14]) == ("not due", "1-7", "8-14", "over 14", "no date")
+
+
+@pytest.mark.parametrize(("group_by", "code"), [
+    ({"field": "customer_name", "bucket": "age", "edges": [30]}, VALUE_INVALID),
+    ({"field": "balance", "bucket": "age", "edges": [30]}, VALUE_INVALID),
+    ({"field": "due_date", "bucket": "age"}, VALUE_INVALID),
+    ({"field": "due_date", "bucket": "age", "edges": [60, 30]}, VALUE_INVALID),
+    ({"field": "due_date", "bucket": "month", "edges": [30]}, VALUE_INVALID),
+    ({"field": "due_date", "bucket": "week"}, VALUE_INVALID),
+])
+def test_8_a_bad_age_group_is_refused_with_the_grammar_code(group_by: Any, code: str) -> None:
+    with pytest.raises(QueryError) as err:
+        dq.compile_query(COLUMNS, {"group_by": group_by})
+    assert err.value.code == code
+
+
+def test_8_each_edge_label_and_the_zone_are_bound() -> None:
+    compiled = dq.compile_query(COLUMNS, {"group_by": _AGE,
+                                          "measures": [{"op": "sum", "field": "balance"}]})
+    values = list(compiled.params.values())
+    assert [v for v in values if v is store.ORG_ZONE] == [store.ORG_ZONE]
+    assert [v for v in values if isinstance(v, int) and v in (30, 60, 90)] == [30, 60, 90]
+    assert set(_AGE_LABELS) <= {v for v in values if isinstance(v, str)}
+    for text in ("not due", "over", "no date", " 30", " 60", " 90", "UTC'", "due_date"):
+        assert text not in compiled.sql.replace("AT TIME ZONE 'UTC'", "")
+    assert set(re.findall(r"(?<![:\w]):(\w+)", compiled.sql)) == set(compiled.params)
+    assert f"FROM {store.QUERY_SOURCE} d CROSS JOIN LATERAL" in compiled.sql
+    assert "data_set" not in compiled.sql
+
+
+def test_8_a_date_is_its_own_day_and_a_datetime_reads_the_org_zone() -> None:
+    date_sql = dq.compile_query(COLUMNS, {"group_by": _AGE}).sql
+    zone = next(k for k, v in dq.compile_query(COLUMNS, {"group_by": _AGE}).params.items()
+                if v is store.ORG_ZONE)
+    assert date_sql.count(f"AT TIME ZONE CAST(:{zone} AS text)") == 1  # the query day only
+    assert "AS timestamptz) END) END) END) AT TIME ZONE 'UTC' AS date)" in date_sql
+    at = dq.compile_query(COLUMNS, {"group_by": {**_AGE, "field": "updated_at"}})
+    at_zone = next(k for k, v in at.params.items() if v is store.ORG_ZONE)
+    assert at.sql.count(f"AT TIME ZONE CAST(:{at_zone} AS text)") == 2  # today and the row
+
+
+def test_8_the_age_groups_come_in_age_order_and_no_date_last() -> None:
+    compiled = dq.compile_query(COLUMNS, {"group_by": _AGE,
+                                          "measures": [{"op": "sum", "field": "balance"}]})
+    assert "GROUP BY GROUPING SETS ((m.g, m.o), ())" in compiled.sql
+    assert compiled.sql.endswith(
+        f"ORDER BY GROUPING(m.g) DESC, m.o LIMIT CAST(:{next(reversed(compiled.params))} "
+        "AS integer)")
+    assert "DESC NULLS LAST" not in compiled.sql
+    # The rank of each label: no date is last, over 90 is before it.
+    assert "WHEN ag.a IS NULL THEN 5 WHEN ag.a <= 0 THEN 0" in compiled.sql
+    assert "ELSE 4 END) AS o" in compiled.sql
+
+
+def test_8_an_age_answer_keeps_the_order_and_never_folds_an_age_group() -> None:
+    """Fix round P3: a limit under the count of age groups folds nothing into
+    ``other``, so overdue rows and rows with no date never mix. Mutation:
+    drop the ``max`` of the age limit in ``build`` -> red."""
+    query = {"group_by": _AGE, "measures": [{"op": "count"}], "limit": 3}
+    compiled = dq.compile_query(COLUMNS, query)
+    assert compiled.limit == len(_AGE_LABELS) == 6
+    rows = [{"total": 1, "g": None, "n": 10}] + [
+        {"total": 0, "g": label, "n": n} for label, n in
+        (("not due", 1), ("1-30", 4), ("61-90", 2), ("over 90", 2), ("no date", 1))]
+    body = dq.answer(_set(), compiled, rows, query)
+    assert [g["key"] for g in body["groups"]] == [
+        "not due", "1-30", "61-90", "over 90", "no date"]
+    assert body["other"] is None
+    assert body["query"]["group_by"] == _AGE and body["query"]["limit"] == 6
+    # A limit over the count of the groups stays, and a value group keeps its limit.
+    assert dq.compile_query(COLUMNS, {"group_by": _AGE, "limit": 9}).limit == 9
+    assert dq.compile_query(COLUMNS, {"group_by": {"field": "customer_name"},
+                                      "limit": 3}).limit == 3
+
+
+def test_8_the_sort_refusal_names_the_age_order_too() -> None:
+    """Fix round P3: the model reads this text, so it is true for an age group.
+    Mutation: the old text with the first measure only -> red."""
+    for group in (_AGE, {"field": "customer_name"}):
+        with pytest.raises(QueryError) as err:
+            dq.compile_query(COLUMNS, {"group_by": group, "sort": {"field": "balance"}})
+        assert err.value.message == dq.AGGREGATE_SORT_TEXT
+    assert "first measure" in dq.AGGREGATE_SORT_TEXT and "age order" in dq.AGGREGATE_SORT_TEXT
+
+
+def test_8_age_takes_a_filter_and_an_average() -> None:
+    compiled = dq.compile_query(COLUMNS, {
+        "filter": [{"field": "branch_name", "op": "eq", "value": "Pune"}],
+        "group_by": _AGE, "measures": [{"op": "average", "field": "balance"}]})
+    assert "avg(" not in compiled.sql.split("ORDER BY")[1], "the age order, not the mean"
+    assert "Pune" in compiled.params.values() and "Pune" not in compiled.sql
+    assert set(re.findall(r"(?<![:\w]):(\w+)", compiled.sql)) == set(compiled.params)
+
+
+def test_8_a_hostile_key_with_age_changes_no_sql_text() -> None:
+    fields = _fields("k")
+    plain = dq.build(fields, {"group_by": {"field": "d", "bucket": "age", "edges": [30]}})
+    hostile_fields = [*fields[:2], FieldSpec(key=HOSTILE_KEY, type="date", hot=True), *fields[3:]]
+    hostile = dq.build(hostile_fields,
+                       {"group_by": {"field": HOSTILE_KEY, "bucket": "age", "edges": [30]}})
+    assert hostile.sql == plain.sql and HOSTILE_KEY not in hostile.sql
+
+
+def test_8_the_tool_schema_offers_age_with_its_edges() -> None:
+    from acb_common.studio_query import MAX_AGE_DAYS, MAX_AGE_EDGES
+    from orchestrator import data_tools
+
+    query = data_tools._input_schema()["properties"]["query"]
+    group = query["properties"]["group_by"]["anyOf"][0]["properties"]
+    assert group["bucket"]["enum"] == ["day", "month", "age"]
+    assert group["edges"]["maxItems"] == MAX_AGE_EDGES
+    assert group["edges"]["items"]["maximum"] == MAX_AGE_DAYS
+    assert "age" in query["description"] and "[30, 60, 90]" in query["description"]

@@ -348,6 +348,29 @@ function subscribeWidth(listener: () => void): () => void {
 const getWidth = () => window.innerWidth;
 const getServerWidth = () => 1440;
 
+/**
+ * The width that the assistant holds at the right of the page: a dock BESIDE
+ * the page only. A dock that floats, a full view and a phone sheet are overlays
+ * themselves, so a page overlay keeps the whole width there (task 5611).
+ */
+export function assistantRoom(
+  s: { open: boolean; mode: AssistantMode; width: number },
+  viewportWidth: number,
+  isMobile: boolean,
+): number {
+  if (!s.open || isMobile || dockFloats(viewportWidth, isMobile)) return 0;
+  return effectiveMode(s.mode, viewportWidth, isMobile) === "dock" ? s.width : 0;
+}
+
+/**
+ * Whether the full view covers the page on a desktop. The page column is then
+ * `inert`, so a fixed overlay of the page hides: it would paint over the chat
+ * and take no input (task 5646).
+ */
+export function assistantCovers(s: { open: boolean; mode: AssistantMode }): boolean {
+  return s.open && effectiveMode(s.mode, 0, false) === "full";
+}
+
 /** The window's width, live. The server answers a desktop width. */
 export function useViewportWidth(): number {
   return useSyncExternalStore(subscribeWidth, getWidth, getServerWidth);
@@ -417,6 +440,20 @@ export interface AssistantState {
   focusSeq: number;
   /** The side panel's width. */
   width: number;
+  /**
+   * STU-CF-R2: the Studio app that the page builds, or null. While it is set, the dock shows ONE
+   * build thread of that app and lists only that app's threads, and its header reads "Building · name".
+   * The IDE page sets it (`useAssistantBuild`) and clears it when it unmounts.
+   */
+  build?: StudioBuild | null;
+  /** STU-CF-R2: the regular chat to show again when the build ends. Null: the newest regular chat. */
+  returnTo?: string | null;
+}
+
+/** The Studio app that the dock builds: the package id, and the app name for the header. */
+export interface StudioBuild {
+  pkg: string;
+  name: string;
 }
 
 const PREFS_KIND = "assistant" as const;
@@ -461,6 +498,8 @@ const CLOSED: AssistantState = {
   hello: false,
   focusSeq: 0,
   width: DOCK_DEFAULT,
+  build: null,
+  returnTo: null,
 };
 
 let _state: AssistantState = CLOSED;
@@ -623,6 +662,45 @@ export function setDockWidth(width: number, persist = true): void {
 export function setAssistantSession(sessionId: string | null): void {
   if (_state.sessionId === sessionId) return;
   _set({ ..._state, sessionId });
+}
+
+/**
+ * Point the dock at a Studio app, or back at the regular chat (STU-CF-R2). Entering a build keeps
+ * the chat on screen as `returnTo` and clears the choice, so the dock picks the build thread of the
+ * app (`useAssistantChat`). Leaving gives the member their regular chat back. A move from one app
+ * to another keeps the first `returnTo`.
+ */
+export function setAssistantBuild(build: StudioBuild | null): void {
+  const cur = _state.build ?? null;
+  if (cur === build || (cur && build && cur.pkg === build.pkg && cur.name === build.name)) return;
+  if (build && cur && cur.pkg === build.pkg) {
+    // Only the name moved (a rename of the app): the thread stays.
+    _set({ ..._state, build });
+    return;
+  }
+  if (build) {
+    _set({ ..._state, build, sessionId: null, returnTo: cur ? (_state.returnTo ?? null) : _state.sessionId });
+    return;
+  }
+  _set({ ..._state, build: null, sessionId: _state.returnTo ?? null, returnTo: null });
+}
+
+/**
+ * The page builds a Studio app: the assistant is for that app until the page leaves. Call it with
+ * null to say nothing. It sits beside `useAssistantFacts`, and the IDE calls it BEFORE the facts,
+ * so a held brief that asks for a fresh chat makes the build thread and no second one.
+ */
+export function useAssistantBuild(build: StudioBuild | null): void {
+  const pkg = build?.pkg ?? "";
+  const name = build?.name ?? "";
+  useEffect(() => {
+    if (!pkg) return;
+    setAssistantBuild({ pkg, name });
+  }, [pkg, name]);
+  useEffect(() => {
+    if (!pkg) return;
+    return () => setAssistantBuild(null);
+  }, [pkg]);
 }
 
 /** Ask for the cursor in the assistant's composer. */

@@ -22,7 +22,7 @@ from __future__ import annotations
 import copy
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -43,6 +43,7 @@ __all__ = [
     "parse_version",
     "read_json",
     "registry_errors",
+    "undeclared_removals",
 ]
 
 _DIR = Path(__file__).resolve().parent
@@ -61,7 +62,11 @@ _TEXT_KEYS = ("publisher", "category", "description", "support", "data_statement
 STAGE_1_PUBLISHER = "metorite"
 
 #: ASCII digits only: ``\d`` also takes other scripts, and ``$`` takes an end of line.
-_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+#: Each number has at most 9 digits. A longer number is no version, so
+#: ``int()`` never meets a text past its digit limit (PUB-2a-3).
+_VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
+#: The longest text of a version: three numbers of 9 digits and two dots.
+MAX_VERSION_CHARS = 29
 
 #: The top-level keys that have their own component keys (section 9.2). Each
 #: other top-level key of a manifest is one component, ``top:<key>``.
@@ -94,10 +99,19 @@ _read = read_json
 
 def parse_version(version: object) -> tuple[int, int, int] | None:
     """The three numbers of a semantic version such as ``1.0.0``, or None."""
-    if not isinstance(version, str):
+    if not isinstance(version, str) or len(version) > MAX_VERSION_CHARS:
         return None
     m = _VERSION_RE.fullmatch(version)
     return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def undeclared_removals(before: Iterable[str], deprecated: Iterable[str],
+                        after: Iterable[str]) -> list[str]:
+    """The sorted component keys that the version after removes, and that the
+    version before does not list in ``deprecated`` (rule 3 of section 5.3).
+    The bundle lock and the release ingest (``acb_common.app_release``) read
+    this one rule."""
+    return sorted(set(before) - set(after) - set(deprecated))
 
 
 def component_keys(manifest: Mapping[str, Any]) -> list[str]:
@@ -266,8 +280,9 @@ def _version_errors(
     # Rule 3: deprecate before removal.
     for (_, old), (_, new) in pairwise(order):
         before, after = released[old], released[new]
-        removed = set(before.get("components") or []) - set(after.get("components") or [])
-        undeclared = sorted(removed - set(before.get("deprecated") or []))
+        undeclared = undeclared_removals(before.get("components") or [],
+                                         before.get("deprecated") or [],
+                                         after.get("components") or [])
         if undeclared:
             errors.append(
                 f"{lid}: version {new} removes {undeclared}, "

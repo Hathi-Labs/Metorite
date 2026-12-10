@@ -15,6 +15,7 @@ layout, and the server joins and splits it HERE, beside the one validator
 ``pages/<rest>``           a stored ``screens/<rest>`` file (a custom screen)
 ``logic/<rest>``           a stored ``modules/<rest>`` file (a logic module)
 each other path            a stored file at its own path, such as ``AGENTS.md``
+                           or ``listing.json``
 =========================  ===================================================
 
 :func:`split_folder` takes the stored draft (one manifest and one file map)
@@ -54,6 +55,7 @@ from json.decoder import scanstring
 from typing import Any
 
 from acb_common.studio_manifest import held_targets, parse_uses, validate_manifest
+from acb_common.studio_paths import AGENTS_FILE, LISTING_FILE, MODULES_DIR, SCREENS_DIR
 
 __all__ = [
     "AGENTS_FILE",
@@ -82,11 +84,9 @@ SKILL_FILE = "skill/SKILL.md"
 SKILL_JSON = "skill/skill.json"
 PAGE_SUFFIX = ".page.json"
 JSON_SUFFIX = ".json"
-#: The stored folders of a custom screen (G16) and a logic module (CE-3). The
-#: store keeps them (``packages_store.SCREENS_DIR`` and ``MODULES_DIR``), and
-#: ONE-3 renames no stored key (R6).
-SCREENS_DIR = "screens"
-MODULES_DIR = "modules"
+#: The stored folders of a custom screen (G16) and a logic module (CE-3) are
+#: ``SCREENS_DIR`` and ``MODULES_DIR`` of ``acb_common.studio_paths``. ONE-3
+#: renames no stored key (R6).
 #: The fixed indent of each JSON file of the folder, so a line locator works.
 JSON_INDENT = 2
 #: The lists of a manifest whose order ``app.json`` keeps (rule 1).
@@ -650,9 +650,13 @@ def join_folder(folder: Mapping[str, str], *,
     return manifest, joined.files, _placed(folder, joined, errors, manifest)
 
 
-#: STU-ONE-5. The guide of a coding agent, a code file of the table of §6.5.
-AGENTS_FILE = "AGENTS.md"
+#: STU-ONE-5. The guide of a coding agent, a code file of the table of §6.5,
+#: is ``AGENTS_FILE`` of ``acb_common.studio_paths``.
 _TSX_SUFFIX = ".tsx"
+#: PUB-2a (``app_store.md`` §4). The named files of the folder that are not
+#: code: the listing file of a release. :func:`_named_code` does not hold it,
+#: because it runs nothing.
+_NAMED_FILES = frozenset({LISTING_FILE})
 
 
 def other_paths(folder: Mapping[str, Any]) -> list[str]:
@@ -660,9 +664,10 @@ def other_paths(folder: Mapping[str, Any]) -> list[str]:
     name, in path order (STU-ONE-5). The join reads no such path. It keeps
     the file in the stored draft as it is, and ``studio_check`` names each
     one in ``other_paths``, so the agent sees it. A part of the manifest,
-    ``pages/*.tsx``, ``logic/*`` and ``AGENTS.md`` are not other paths."""
+    ``pages/*.tsx``, ``logic/*``, ``AGENTS.md`` and ``listing.json`` are not
+    other paths."""
     return sorted(p for p in folder if isinstance(p, str) and _part(p) is None
-                  and not _named_code(p))
+                  and not _named_code(p) and p not in _NAMED_FILES)
 
 
 def _named_code(path: str) -> bool:

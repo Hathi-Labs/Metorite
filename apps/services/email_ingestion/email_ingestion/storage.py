@@ -154,9 +154,10 @@ MESSAGE_COLUMNS: tuple[str, ...] = (
 #: LOOP-19 (migration 496) added ``attachment_names``, a copy of the file names
 #: that ``email_attachments`` holds and the meter counts there already.
 MESSAGE_DERIVED_COLUMNS: tuple[str, ...] = ("fts", "attachment_names")
+#: Task 5779 (migration 660) added ``provider_part_id``, the dedupe key.
 ATTACHMENT_COLUMNS: tuple[str, ...] = (
     "filename", "mime_type", "provider_attachment_id", "download_url",
-    "storage_path",
+    "storage_path", "provider_part_id",
 )
 EMBEDDING_COLUMNS: tuple[str, ...] = (
     "embedding", "model", "content_hash",

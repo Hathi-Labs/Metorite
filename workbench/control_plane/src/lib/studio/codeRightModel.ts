@@ -16,8 +16,21 @@
  * a status number. The server's own `message` shows only for a 412 and a 422,
  * because the server writes plain text there.
  *
+ * Task 5540: the add field is the shared `SearchPicker` over the one directory
+ * of the org (`fetchDirectory`, `/api/chat/directory`). `writerHits` turns the
+ * people and the groups of a search into hits, and keeps a typed email or
+ * `group:<slug>` that the directory does not hold.
+ *
+ * Task 5540, D258: an org on `STUDIO_CODE_OPEN_ORGS` gets `restricted` in each
+ * answer. False means each member who can use AI Studio writes code, and the
+ * card says "Everyone who can use AI Studio". True means only the list writes
+ * code, and an empty list is nobody. With no key, the card is as before.
+ *
  * Fence: `codeRightModel.test.ts`.
  */
+
+import type { SearchHit } from "@/components/ui/SearchPicker";
+import type { DirectoryEntry } from "@/lib/rooms";
 
 /** The most writers in the list: `MAX_WRITERS` in `gateway/studio/code_right.py`. */
 export const MAX_WRITERS = 200;
@@ -33,6 +46,12 @@ export interface CodeSetting {
   updated_by: string | null;
   updated_at: string | null;
   changed?: boolean;
+  /**
+   * Task 5540, D258. Only for an org on `STUDIO_CODE_OPEN_ORGS`: false while
+   * each member who can use AI Studio writes code, true while only the list
+   * writes code. Absent for every other org.
+   */
+  restricted?: boolean;
 }
 
 const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
@@ -54,6 +73,7 @@ export function readSetting(body: unknown): CodeSetting | null {
     updated_by: text(b.updated_by),
     updated_at: text(b.updated_at),
     ...(typeof b.changed === "boolean" ? { changed: b.changed } : {}),
+    ...(typeof b.restricted === "boolean" ? { restricted: b.restricted } : {}),
   };
 }
 
@@ -209,14 +229,123 @@ export function whenText(iso: string | null | undefined): string {
   });
 }
 
+// ── The people-and-group picker (task 5540) ────────────────────────────────
+
+/** The most hits in the list under the add field. */
+export const MAX_HITS = 20;
+export const PICK_PLACEHOLDER = "Search people and groups, or type an email";
+export const ADD_EMAIL_HINT = "Add this email address";
+export const ADD_GROUP_HINT = "Add this group";
+
+/** The muted line of a group hit. */
+export function groupHint(entry: Pick<DirectoryEntry, "memberCount">): string {
+  const n = entry.memberCount;
+  if (typeof n !== "number") return "Group";
+  return `Group, ${n} ${n === 1 ? "member" : "members"}`;
+}
+
+/**
+ * The hits of one search: the people and the groups of the directory that are
+ * not on the list yet, at most `MAX_HITS`. A person shows the name and the
+ * email. A group shows the name and its count. The id is the writer that the
+ * server stores: the email in lower case, or `group:<slug>`.
+ *
+ * The people come first and the groups after them. Groups keep at least half
+ * of the places when the directory has that many, so many people never hide
+ * every group. A place that one kind does not use goes to the other kind.
+ *
+ * When the typed text is a whole email or `group:<slug>` that no hit holds,
+ * one more hit adds it. So a person that the directory does not list can
+ * still be added, also when the read of the directory failed (`entries` is
+ * then empty).
+ */
+export function writerHits(entries: readonly DirectoryEntry[], query: string, current: readonly string[]): SearchHit[] {
+  const people: SearchHit[] = [];
+  const groups: SearchHit[] = [];
+  const seen = new Set(current);
+  for (const e of entries) {
+    const id = (e.subject ?? "").trim().toLowerCase();
+    if (!id || seen.has(id)) continue;
+    if (e.kind !== "person" && e.kind !== "group") continue;
+    seen.add(id);
+    const name = (e.displayName ?? "").trim() || writerLabel(id).name;
+    if (e.kind === "group") groups.push({ id, name, hint: groupHint(e) });
+    else people.push({ id, name, hint: id });
+  }
+  const groupPlaces = Math.min(groups.length, Math.max(MAX_HITS - people.length, Math.floor(MAX_HITS / 2)));
+  const peoplePlaces = Math.min(people.length, MAX_HITS - groupPlaces);
+  const hits = [...people.slice(0, peoplePlaces), ...groups.slice(0, groupPlaces)];
+  const typed = checkWriter(query, current);
+  if (typed.ok && !seen.has(typed.writer)) {
+    const group = typed.writer.startsWith("group:");
+    hits.push({ id: typed.writer, name: typed.writer, hint: group ? ADD_GROUP_HINT : ADD_EMAIL_HINT });
+  }
+  return hits;
+}
+
+/** The line under the add field when the read of the directory failed. */
+export const SEARCH_FAILED_HINT =
+  "The search of people and groups failed. Type a whole email address or group:<slug>, then pick it.";
+
+// ── Everyone, or named people (task 5540, D258) ─────────────────────────────
+
+export const OPEN_LABEL = "Everyone who can use AI Studio";
+export const OPEN_HINT = "Each member who can use AI Studio writes code. No list is needed.";
+export const RESTRICT_LABEL = "Restrict to named people";
+export const OPEN_AGAIN_LABEL = "Allow everyone again";
+export const RESTRICTED_LINE = "Only the people and groups on this list write code.";
+/** The words of the dialog that asks before code opens to every Studio member. */
+export const OPEN_CONFIRM_TITLE = "Allow everyone to write code?";
+export const OPEN_CONFIRM_BODY =
+  "Each member who can use AI Studio can then write code in Studio. Drafts stay private, and approval rules do not change.";
+export const OPEN_CONFIRM_LABEL = "Allow everyone";
+
+/** True when each member who can use AI Studio writes code: the server sent `restricted: false`. */
+export function openToEveryone(s: Pick<CodeSetting, "restricted">): boolean {
+  return s.restricted === false;
+}
+
+/** True when the card offers "Allow everyone again": the server sent `restricted: true`. */
+export function canOpenAgain(s: Pick<CodeSetting, "restricted">): boolean {
+  return s.restricted === true;
+}
+
+/** The line in the open state when the server keeps a list that does not count now. */
+export function keptListLine(s: Pick<CodeSetting, "writers" | "restricted">): string | null {
+  if (!openToEveryone(s) || s.writers.length === 0) return null;
+  const n = s.writers.length;
+  return `The list of ${n} named ${n === 1 ? "person or group" : "people and groups"} is kept. It counts again when you restrict code.`;
+}
+
+/** True when nobody can write code: the list decides, and it is empty. */
+export function nobodyWrites(s: Pick<CodeSetting, "writers" | "restricted">): boolean {
+  return s.writers.length === 0 && !openToEveryone(s);
+}
+
 export const EMPTY_LIST = "Nobody can write code yet. Add a person or a group.";
 export const EMPTY_LIST_HINT = "Until then, code is off for every member. Each member still builds with blocks.";
+/** The empty state when an admin restricted code and named nobody (D258). */
+export const EMPTY_RESTRICTED = "Nobody can write code. Code is restricted to named people, and nobody is named.";
+export const EMPTY_RESTRICTED_HINT = "Add a person or a group, or allow everyone again. Each member still builds with blocks.";
 
-/** The state of the switch, in words. */
-export function switchLine(s: Pick<CodeSetting, "paused" | "paused_at" | "paused_by">): string {
+/** The sentence under the title of the card. It must be true in each state. */
+export const INTRO_LIST = "A person or group on this list writes code in Studio. Every other member builds with blocks.";
+export const INTRO_OPEN =
+  "Each member who can use AI Studio writes code in Studio. An admin can restrict code to named people.";
+
+export function introLine(s: Pick<CodeSetting, "restricted"> | null): string {
+  return s && openToEveryone(s) ? INTRO_OPEN : INTRO_LIST;
+}
+
+/** The state of the switch, in words. With no list given, the words are those of a list with writers. */
+export function switchLine(
+  s: Pick<CodeSetting, "paused" | "paused_at" | "paused_by"> & Partial<Pick<CodeSetting, "writers" | "restricted">>,
+): string {
   if (s.paused) {
     return `Code is paused since ${whenText(s.paused_at)} by ${s.paused_by ?? "an unknown admin"}.`;
   }
+  if (s.restricted === false) return "Code is on for everyone who can use AI Studio.";
+  if (s.writers && s.writers.length === 0) return "Code is off for every member, because the list is empty.";
   return "Code is on for the people below.";
 }
 

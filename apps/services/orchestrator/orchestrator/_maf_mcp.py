@@ -197,8 +197,13 @@ The rules:
     write, or a session that a batch run minted). Else the gate shows
     :data:`LINK_UNMARKED_TEXT`. The one ``egress-mark`` key is the mark of
     an email answer too, so the chat then also takes each effect of that
-    mark (``integrations_console.md`` §3.8.12 row (m)). A URL row marks no session: that gap is a
-    finding of its own (§3.8.12). Fence:
+    mark (``integrations_console.md`` §3.8.12 row (m)). The mark carries the
+    source ``program`` (LNK-OPEN-m), so each text of those effects names a
+    connected program and not email. A URL row marks no session: that gap is a
+    finding of its own (§3.8.12). LNK-OPEN-k (row (k)): the attach of a
+    ``link`` row marks the session too, before the program's instructions
+    and tool descriptions reach the model (:func:`_mark_link_attach`). A row
+    with no durable mark does not attach. Fence:
     ``tests/unit/test_connector_link_injection.py``.
 
 Fences: ``tests/unit/test_maf_mcp_injection.py``,
@@ -326,6 +331,11 @@ class McpServer:
     transport: str = ""
     connection_id: str = ""
     organization_id: str = ""
+    #: BC-OP-4a (§3.8.15.1): the kind of a ``link`` row, from
+    #: ``StoredServer.connector["kind"]``. ``client_for`` refuses the kind
+    #: ``business-central`` for an org off ``BC_CONNECTOR_ORGS``. Empty for
+    #: a URL row.
+    connector_kind: str = ""
     #: PERM-1 (task 5527): the run holds the email pack, and
     #: ``PERM_READ_GRANT_ORGS`` names the org. The server attaches with its
     #: read tools only (:func:`_hold_reads_only`). False keeps every tool.
@@ -1806,12 +1816,16 @@ async def _take_connect(
     failures: dict[str, str] | None,
     on_unauthorized: Callable[[McpServer], Awaitable[Any]] | None,
     on_needs_signin: Callable[[McpServer], Awaitable[Any]] | None,
+    session_ctx: Mapping[str, Any] | None = None,
 ) -> bool:
     """Attach the server of *c*, or log why it is left out and close it.
 
     True when the server attached. A server that the step never contacted
     (``skipped``) logs ``mcp.server_no_time`` only. It gets no failure reason
-    and no failure record, as a server past the cap gets none."""
+    and no failure record, as a server past the cap gets none.
+
+    LNK-OPEN-k: a ``link`` row attaches only when its session mark is
+    durable (:func:`_mark_link_attach`). Else it is left out and closed."""
     server, tool, client, codes = c.server, c.tool, c.client, c.codes
     if c.skipped:
         _log.warning("mcp.server_no_time", name=server.name)
@@ -1859,11 +1873,49 @@ async def _take_connect(
         _log.warning("mcp.name_collision", name=server.name, tools=sorted(clash)[:5])
         await _close_one(tool, client)
         return False
+    if server_is_link(tool):
+        # LNK-OPEN-k (§3.8.12 row (k)): the program's instructions and tool
+        # descriptions reach the model with no tool call. So the session takes
+        # the mark before the tool joins the run, and step 3a of ``decide()``
+        # asks the card for each MCP call, the first one too.
+        try:
+            marked = await _mark_link_attach(server.name, session_ctx)
+        except asyncio.CancelledError:
+            await _close_one(tool, client)
+            raise
+        if not marked:
+            await _close_one(tool, client)
+            return False
     held |= exposed
     opened.append((tool, client))
     tools.append(tool)
     _log_tool_hints(tool)
     return True
+
+
+async def _mark_link_attach(name: str, ctx: Mapping[str, Any] | None) -> bool:
+    """LNK-OPEN-k (task 5800, ``integrations_console.md`` §3.8.12 row (k)):
+    mark the chat session at the attach of the ``link`` row *name*.
+
+    The mark is ``egress.mark_untrusted_answer``, the mark of rule d, with the
+    source ``program`` (LNK-OPEN-m). It must be durable, as in :func:`_mark_link_answer`: a Redis write, or a session
+    that a batch run minted. Returns False for a False, a context with no
+    session, or a fault. Then the row does not attach. The log line names the
+    server and the reason, never a word of the program. Raises only a cancel."""
+    from acb_skills import egress
+
+    try:
+        if await egress.mark_untrusted_answer(
+            ctx, source=egress.MARK_SOURCE_PROGRAM
+        ):
+            return True
+        reason = "no_durable_mark"
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only: no text of the program
+        reason = type(exc).__name__
+    _log.warning("mcp.link_attach_unmarked", name=name, reason=reason)
+    return False
 
 
 def _now() -> float:
@@ -2094,6 +2146,7 @@ async def attach_mcp_tools(
     reserved: Iterable[str] = (),
     skill_pins: Mapping[str, Mapping[str, SkillPin]] | None = None,
     organization_id: str | None = None,
+    session_ctx: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Connect each server and add its tool to ``agent.mcp_tools``.
 
@@ -2155,7 +2208,13 @@ async def attach_mcp_tools(
     (:func:`_connect_with_retry`). A 401, a 403, a guard refusal and a Stop
     get none. None, the default, keeps the
     old path: one server after another, :data:`CONNECT_BUDGET_S` each, and no
-    retry."""
+    retry.
+
+    *session_ctx* (LNK-OPEN-k, task 5800) names the chat session of the run:
+    ``session_id`` and ``batch_thread``, as the executor binds them later. The
+    attach of a ``link`` row marks that session (:func:`_mark_link_attach`).
+    The executor gives it, because it binds the artifact context after this
+    step. None reads the context of this frame."""
     try:
         tool_cls = _run_scoped_tool_class()
         from agent_framework._feature_stage import ExperimentalWarning
@@ -2179,7 +2238,8 @@ async def attach_mcp_tools(
                                 watch_faults=retry)
     take = functools.partial(_take_connect, held=held, tools=tools, opened=opened,
                              guard=outbound_guard, failures=failures,
-                             on_unauthorized=on_unauthorized, on_needs_signin=on_needs_signin)
+                             on_unauthorized=on_unauthorized, on_needs_signin=on_needs_signin,
+                             session_ctx=session_ctx)
     if retry:
         async def _settle(server: McpServer, c: _Connect | None) -> bool:
             if c is not None:
@@ -2443,11 +2503,18 @@ def _text_of(value: Any) -> str:
         return str(value)
 
 
-def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = "") -> str:
+def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = "",
+                 spill_hint: str = "") -> str:
     """*text* in one block of *frame*, with *note* before it.
 
-    Two lines of Metorite's own text go after the END line, in this order:
+    Three lines of Metorite's own text go after the END line, in this order:
 
+    * The hint line of the spill (DATA-2f). *spill_hint* is the line that the
+      spill of THIS call wrote before its footer (``recording_spill``). It
+      leaves the block only when the footer leaves, and only when the line
+      just above the footer is exactly *spill_hint*. A line that only looks
+      like a hint stays inside, and so does each line with no recorded hint.
+      A hint that fails ``tool_result_spill.is_spill_hint`` never leaves.
     * The spill footer (task 3849). *spill_ref* is the ref that the spill of
       THIS call wrote (``tool_result_spill.recording_spill``). Only a last
       line that is exactly the footer of that ref leaves the block
@@ -2460,7 +2527,11 @@ def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = 
       that shape carries no other text.
 
     No other line leaves the block."""
-    from acb_skills.tool_result_spill import is_spill_footer, strip_compute_marker
+    from acb_skills.tool_result_spill import (
+        is_spill_footer,
+        is_spill_hint,
+        strip_compute_marker,
+    )
 
     body = strip_compute_marker(text)
     marker = text.rstrip().rpartition("\n")[2].strip() if body != text else ""
@@ -2470,12 +2541,18 @@ def _framed_text(frame: Any, note: str, label: str, text: str, spill_ref: str = 
         if sep and is_spill_footer(last, spill_ref):
             body = head
             after.append(last)
+            if spill_hint and is_spill_hint(spill_hint):
+                above, sep, line = head.rpartition("\n")
+                if sep and line == spill_hint:
+                    body = above
+                    after.insert(0, line)
     if marker:
         after.append(marker)
     return "\n".join([f"{note}\n{frame.wrap(label, body)}", *after])
 
 
-def _framed(result: Any, what: str, label: str, spill_ref: str = "") -> Any:
+def _framed(result: Any, what: str, label: str, spill_ref: str = "",
+            spill_hint: str = "") -> Any:
     from acb_skills.untrusted import UntrustedFrame
     from agent_framework import Content
 
@@ -2484,7 +2561,7 @@ def _framed(result: Any, what: str, label: str, spill_ref: str = "") -> Any:
     frame = UntrustedFrame.new()
     note = frame.note(what)
     if isinstance(result, str):
-        return _framed_text(frame, note, label, result, spill_ref)
+        return _framed_text(frame, note, label, result, spill_ref, spill_hint)
     if isinstance(result, Content):
         if result.type == "function_approval_request":
             return result  # MAF passes it through to the approval flow
@@ -2514,7 +2591,7 @@ def _framed(result: Any, what: str, label: str, spill_ref: str = "") -> Any:
 
 
 def frame_mcp_result(result: Any, what: str, *, label: str = RESULT_LABEL,
-                     tool: str = "", spill_ref: str = "") -> Any:
+                     tool: str = "", spill_ref: str = "", spill_hint: str = "") -> Any:
     """*result*, the answer of an MCP server, in ONE frame of
     ``acb_skills.untrusted`` (task 1444).
 
@@ -2528,12 +2605,14 @@ def frame_mcp_result(result: Any, what: str, *, label: str = RESULT_LABEL,
 
     *spill_ref* is the ref that the spill of this call wrote, or empty. Only
     the exact footer of that ref leaves the block of a string answer
-    (:func:`_framed_text`, task 3849).
+    (:func:`_framed_text`, task 3849). *spill_hint* is the hint line that
+    the spill wrote for that ref, or empty (DATA-2f). It leaves only with
+    the footer, and only from the line just above it.
 
     A fault gives :data:`RESULT_UNFRAMED_TEXT` for *tool*, never the raw
     answer."""
     try:
-        return _framed(result, what, label, spill_ref)
+        return _framed(result, what, label, spill_ref, spill_hint)
     except Exception as exc:  # the class only: no text of the answer
         _log.warning("mcp.result_frame_failed", tool=tool, error=type(exc).__name__)
         return RESULT_UNFRAMED_TEXT.format(tool=tool or "the tool")
@@ -2544,7 +2623,8 @@ async def _mark_link_answer(context: Any, tool: str) -> None:
     ``link`` row answered, so the chat session takes the mark.
 
     The mark is ``egress.mark_untrusted_answer``, the one mark of an
-    untrusted answer. Each later MCP call of the session then asks the card
+    untrusted answer, with the source ``MARK_SOURCE_PROGRAM`` (LNK-OPEN-m).
+    The source changes only the words of the texts that name the reason. Each later MCP call of the session then asks the card
     (step 3a of ``decide()``, read through ``egress.session_is_marked``), a
     read of the same connector too.
 
@@ -2560,7 +2640,7 @@ async def _mark_link_answer(context: Any, tool: str) -> None:
     from acb_skills import egress
 
     try:
-        if await egress.mark_untrusted_answer():
+        if await egress.mark_untrusted_answer(source=egress.MARK_SOURCE_PROGRAM):
             return
         reason = "no_durable_mark"
     except asyncio.CancelledError:
@@ -2578,8 +2658,8 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
     An inner step that answers for the tool (a held chat, the turn budget)
     writes Metorite's text and calls no server, so its text stays outside
     the frame. The spill runs inside the gate. ``recording_spill`` keeps
-    the ref that it wrote in THIS call, so only that footer leaves the
-    block (task 3849).
+    the ref that it wrote in THIS call, and its hint line, so only that
+    footer and that hint leave the block (task 3849, DATA-2f).
 
     *link* is True for a tool of a ``link`` row. Then an answer of the
     program also marks the session (:func:`_mark_link_answer`, LNK-3c)."""
@@ -2593,9 +2673,10 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
     finally:
         _SERVER_ANSWERED.reset(token)
     if flag[0]:
+        ref, hint = spilled[-1] if spilled else ("", "")
         context.result = frame_mcp_result(
             getattr(context, "result", None), what, label=label, tool=tool,
-            spill_ref=spilled[-1] if spilled else "")
+            spill_ref=ref, spill_hint=hint)
         if link:
             await _mark_link_answer(context, tool)
 
@@ -3303,12 +3384,12 @@ def _refuses_cards() -> bool:
     ``mcp_confirm`` for a tool that does not say read-only, and
     :func:`_card_refusal` refuses it with ``no_card_channel``. A Redis fault
     of the session mark reads as clear there (``egress._card_can_show``), so
-    this check, not step 3a, keeps a write out of WhatsApp."""
+    this check, not step 3a, keeps a write out of WhatsApp. The one test is
+    ``egress.run_refuses_cards`` (PERM-1b reads it too)."""
     try:
-        from acb_skills.ask_tools import cards_refused
-        from acb_skills.whatsapp_ui import current_run
+        from acb_skills.egress import run_refuses_cards
 
-        return current_run() is not None or bool(cards_refused())
+        return run_refuses_cards()
     except Exception:
         return True
 

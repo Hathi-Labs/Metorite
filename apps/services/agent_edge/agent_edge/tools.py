@@ -88,8 +88,10 @@ import re
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from functools import partial
+from types import MappingProxyType
 from typing import Any
 
 from acb_auth import agent_oauth, agent_signing
@@ -117,6 +119,7 @@ from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL
 
 from agent_edge import cursor as cursor_mod
 from agent_edge import idempotency, prompts
+from agent_edge import notices as notices_mod
 from agent_edge.bearer import Caller
 from agent_edge.gateway_client import (
     Answer,
@@ -124,7 +127,6 @@ from agent_edge.gateway_client import (
     GatewayUnreachable,
     RouteRefused,
     actor_via,
-    new_batch_key,
     send_call,
 )
 from agent_edge.gateway_client import get as gateway_get
@@ -461,6 +463,15 @@ TASK_HELD_CODE = "task_held"
 #: ARC-2b. The 409 detail of a task write into an archived project. One source
 #: with the gateway and the chat: ``acb_common.tool_refusals``.
 TEXT_PROJECT_ARCHIVED = ARCHIVED_PROJECT_REFUSAL
+#: SW-16b. The code of the gateway's 403 for a write outside the write fence
+#: of the session (``write_fence.WRITE_FENCE``). A pin test holds them equal.
+WRITE_FENCE_CODE = "outside_write_fence"
+#: SW-16b. The fixed text of that 403, for every write tool. The gateway's
+#: message never reaches the agent.
+TEXT_WRITE_FENCE = (
+    "The write fence of this agent session refuses this change. Change only"
+    " the tasks that you hold and their subtasks. Comment only on their"
+    " direct parents. Make a new task with create_task for other work.")
 #: The fixed texts of ``delete_task`` (EA-6h, EA3-51).
 TEXT_DELETE_OFF = (
     branded("The member has not let agents delete tasks. The member can turn this on"
@@ -752,6 +763,11 @@ def _written(answer: Answer, not_found: str, *,
     if answer.status == 409 and detail == TEXT_PROJECT_ARCHIVED:
         # ARC-2b: before `details` and `texts`, so no per-tool 409 text hides it.
         raise ToolError(TEXT_PROJECT_ARCHIVED)
+    if (answer.status == 403 and isinstance(detail, dict)
+            and detail.get("error") == WRITE_FENCE_CODE):
+        # SW-16b: the write fence, in the same place, so no per-tool 403 text
+        # hides it. Every write tool names the fence with no map of its own.
+        raise ToolError(TEXT_WRITE_FENCE)
     if details and isinstance(detail, str) and (answer.status, detail) in details:
         raise ToolError(details[(answer.status, detail)])
     if prefixes and isinstance(detail, str):
@@ -1002,8 +1018,10 @@ def _type_ok(value: Any, kind: str | list[str]) -> bool:
     if kind == "number":
         # SP-8a: the appetite of an epic contract. A bool is not a number, and
         # neither is an infinity or a NaN, which JSON cannot carry back.
+        # FLEET-8 verify: an int never overflows. math.isfinite(10**400)
+        # raised OverflowError, a 500 for each number field of each tool.
         return (isinstance(value, int | float) and not isinstance(value, bool)
-                and math.isfinite(value))
+                and (isinstance(value, int) or math.isfinite(value)))
     if kind == "boolean":
         return isinstance(value, bool)
     if kind == "object":
@@ -1149,7 +1167,10 @@ def _check_members(name: str, rule: Mapping[str, Any], value: dict[str, Any]) ->
     each = rule.get("additionalProperties")
     if properties is not None:
         for key in value:
-            if key not in properties:
+            # MCP-G28b: an explicit ``additionalProperties: true`` leaves
+            # the other keys to the tool. Only the item of ``update_tasks``
+            # sets it (``_BATCH_ITEM_INPUT``).
+            if key not in properties and each is not True:
                 raise ToolError(f"The input {name}.{str(key)[:40]} is not known.")
         for key in rule.get("required", ()):
             if value.get(key) is None:
@@ -1180,10 +1201,10 @@ class Context:
     tool signs it in as ``X-Agent-Session``.
 
     MCP-G28a (D209): *batch* is the batch key of one bulk call, or ``None``.
-    Only ``update_tasks`` sets it, with a fresh key for each call
-    (``gateway_client.new_batch_key``). Each write of the call signs it in as
-    ``X-Agent-Batch``, so branch 0 counts the call once and each row once.
-    No tool input sets it.
+    Each write of the call signs it in as ``X-Agent-Batch``, so branch 0
+    counts the call once and each row once. No tool input sets it.
+    MCP-G28b: ``update_tasks`` sends one write to the batch route, which
+    branch 0 counts from its body, so no tool sets a key now.
 
     EA-3c-5 (spec §12.5a): on a 2026-07-28 request, *session* is the key of
     the header ``Metorite-Session`` or of a verified ``open_session`` handle.
@@ -3461,6 +3482,15 @@ NEEDS_AGENT_REASONS: tuple[str, ...] = ("queued", "stopping", "answered", "stran
 #: on (AP-16). ``agent_runs.ASK_FOR_KEY`` holds the same, and a pin test
 #: compares the two.
 ASK_FOR_KEY = "for"
+#: SW-121f (task 5042). The ``content`` key of a question that names a second
+#: person beside ``for`` (Q24g choice (d)). ``filters.ALSO_FOR_KEY`` holds the
+#: same, and a pin test compares the two.
+ALSO_FOR_KEY = "also_for"
+#: SW-121g (task 5459). The kinds of question that only the addressee answers,
+#: and the ``content`` key that holds the mark. ``agent_runs.GIVER_ONLY_KINDS``
+#: and ``GIVER_ONLY_KEY`` hold the same, and a pin test compares them.
+GIVER_ONLY_KINDS: tuple[str, ...] = ("flag_flip", "production", "money", "identity")
+GIVER_ONLY_KEY = "giver_only"
 #: SW-121d (``agent_coordination.md`` §5.13.8, "What the agent reads"). The
 #: values of the stamp ``content.answered_as``: the right by which a person
 #: answered (``agent_runs.answer_right``). A pin test compares them with the
@@ -3488,6 +3518,8 @@ _OPTION_SCHEMA = _object({
 })
 _OPTIONS_OR_NULL: dict[str, Any] = {"anyOf": [
     {"type": "array", "items": _OPTION_SCHEMA}, {"type": "null"}]}
+_GIVER_ONLY_SCHEMA: dict[str, Any] = {"anyOf": [
+    {"type": "string", "enum": list(GIVER_ONLY_KINDS)}, {"type": "null"}]}
 _QUESTION_SCHEMA = _object({
     "id": {"type": "string"}, "seq": _NULLABLE_INTEGER, "body": _UNTRUSTED_OR_NULL,
     "options": _OPTIONS_OR_NULL, "allow_multiple": {"type": "boolean"},
@@ -3495,6 +3527,10 @@ _QUESTION_SCHEMA = _object({
     # SW-123. The member that the question waits on (AP-16), or null for the
     # run's own member. An address, never free text.
     "for": _SHAPED_OR_NULL,
+    # SW-121f. The second named person, or null. An address, never free text.
+    "also_for": _SHAPED_OR_NULL,
+    # SW-121g. The kind of a question that only the addressee answers, or null.
+    "giver_only": _GIVER_ONLY_SCHEMA,
 })
 _LINE_SCHEMA = _object({
     "type": {"type": "string"}, "body": _UNTRUSTED_OR_NULL,
@@ -3610,6 +3646,9 @@ _RUN_ACTIVITY_SCHEMA = _object({
     "in_reply_to": _NULLABLE_STRING,
     # SW-123. The member that a question waits on (AP-16), or null.
     "for": _SHAPED_OR_NULL,
+    # SW-121f. The second named person of a question, or null.
+    "also_for": _SHAPED_OR_NULL,
+    "giver_only": _GIVER_ONLY_SCHEMA,
     "created_at": _NULLABLE_STRING,
     # MCP-G4. True only for the prompt that a member's Resume wrote.
     "resume": {"type": "boolean"},
@@ -3676,6 +3715,8 @@ def _question(row: Any) -> dict[str, Any] | None:
         "allow_multiple": _bool(meta.get("allow_multiple")),
         "created_at": _str_or_none(row.get("created_at")),
         "for": _member_of(content.get(ASK_FOR_KEY)),
+        "also_for": _member_of(content.get(ALSO_FOR_KEY)),
+        "giver_only": _giver_only_of(content.get(GIVER_ONLY_KEY)),
     }
 
 
@@ -3756,6 +3797,11 @@ def _plan(raw: Any) -> list[dict[str, Any]] | None:
 def _member_of(value: Any) -> str | dict[str, str] | None:
     """A member address by :func:`assignee`, or ``None``."""
     return assignee(value) if isinstance(value, str) else None
+
+
+def _giver_only_of(value: Any) -> str | None:
+    """SW-121g. A kind of :data:`GIVER_ONLY_KINDS`, or ``None`` for any other value."""
+    return value if isinstance(value, str) and value in GIVER_ONLY_KINDS else None
 
 
 def _answered_as(value: Any) -> str | None:
@@ -3887,6 +3933,8 @@ def run_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         "parameters": _parameters(content.get("parameters")),
         "in_reply_to": _id(row.get("in_reply_to")),
         "for": _member_of(content.get(ASK_FOR_KEY)),
+        "also_for": _member_of(content.get(ALSO_FOR_KEY)),
+        "giver_only": _giver_only_of(content.get(GIVER_ONLY_KEY)),
         "created_at": _str_or_none(row.get("created_at")),
         "resume": kind == "prompt" and content.get("resume") is True,
         # EA-6g: the member's answer to an archive request says whether the
@@ -3949,19 +3997,22 @@ def handoff_note(raw: Any) -> dict[str, Any] | None:
 
 async def _open_runs_and_handoff(
     ctx: Context, where: Mapping[str, str],
-) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]] | None]:
     """:func:`_open_runs`, and the newest handoff note that rides on the same
-    read (SW-24), so ``get_task_context`` makes no new gateway call."""
+    read (SW-24), so ``get_task_context`` makes no new gateway call. SW-64:
+    and the unread notices of the caller's own open run, or ``None`` when the
+    gateway sends no ``notices`` key."""
     if not agent_oauth.runs_enabled():
-        return [], None
+        return [], None, None
     try:
         body = await _get(ctx, TASK_RUNS_ROUTE, TEXT_TASK_NOT_FOUND, path_params=where)
     except ToolError as exc:
         if exc.text == TEXT_TASK_NOT_FOUND:
-            return [], None
+            return [], None, None
         raise
     runs = [agent_run(r) for r in _rows_of(body) if r.get("status") in OPEN_RUN_STATUSES]
-    return runs, handoff_note(body.get("handoff") if isinstance(body, dict) else None)
+    return (runs, handoff_note(body.get("handoff") if isinstance(body, dict) else None),
+            notices_mod.notices_of(body))
 
 
 # ── get_task ────────────────────────────────────────────────────────────────
@@ -4503,7 +4554,7 @@ def _work_stage_item(item: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def work_stage(row: Mapping[str, Any]) -> dict[str, Any]:
+def work_stage(row: Mapping[str, Any], organization_id: object) -> dict[str, Any]:
     """SW-119. The system stages of a task row of the gateway, the current
     stage, and the flag of a person wait. A word that is not known reads null
     or drops the stage, and each link is shaped as a reference URL is
@@ -4522,7 +4573,8 @@ def work_stage(row: Mapping[str, Any]) -> dict[str, Any]:
         "stage_link": _capped(row.get("stage_link"), _URL_RE, MAX_LINK_CHARS),
         "waiting_on_person": waiting,
         "waiting_since": _str_or_none(row.get("waiting_since")) if waiting else None,
-        "waiting_link": task_url(str(row.get("id"))) if waiting and row.get("id") else None,
+        "waiting_link": (task_url(str(row.get("id")), organization_id)
+                         if waiting and row.get("id") else None),
     }
 
 
@@ -4590,17 +4642,37 @@ def _custom_fields(value: Any) -> dict[str, Any]:
     return {k: field_value(v) for k, v in value.items() if _key(k) is not None}
 
 
-def task_url(task_id: str) -> str:
-    """The Metorite URL of a task, ``<app_public_url>/projects?task=<id>``.
+def org_link(url: str, organization_id: object) -> str:
+    """*url*, which has a query, with ``&org=<organization id>`` (MT-1k,
+    "Org-aware links"). The web app then opens the link in the account of that
+    organization, as for ``withOrg`` of ``lib/orgLink.ts``.
+
+    *organization_id* is the id of the token row
+    (``ctx.caller.lookup.organization_id``), the value that ``whoami`` gives.
+    Never take it from a tool input or from a row of the gateway, and never
+    keep it past the call: one process serves every organization. A value
+    that is not a UUID gives *url* as it was.
+    """
+    org = _id(str(organization_id))
+    return f"{url}&org={org}" if org else url
+
+
+def task_url(task_id: str, organization_id: object) -> str:
+    """The Metorite URL of a task,
+    ``<app_public_url>/projects?task=<id>&org=<organization id>``.
 
     The agent puts it in the description of a pull request, and GitHub then
     links the pull request to the task (``github_integration.md`` §10.1). The
     host is the host of ``app_public_url``, which the gateway matches too, so a
     staging URL never links in production. The id is a UUID that the gateway
     gave, so it needs no quoting.
+
+    ``task`` stays the first parameter, because the box tools match a task URL
+    by its ``/projects?task=<id>`` start (``scripts/home_server``).
+    *organization_id* follows the rule of :func:`org_link`.
     """
     base = str(get_settings().app_public_url or "").rstrip("/")
-    return f"{base}/projects?task={task_id}"
+    return org_link(f"{base}/projects?task={task_id}", organization_id)
 
 
 def task_short_id(task_id: str) -> str:
@@ -4610,7 +4682,8 @@ def task_short_id(task_id: str) -> str:
     return "mt-" + str(task_id).replace("-", "").lower()[:8]
 
 
-def _task(row: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, Any]:
+def _task(row: Mapping[str, Any], names: Mapping[str, str],
+          organization_id: object) -> dict[str, Any]:
     status_id = row.get("status_id")
     assignees = row.get("assignees")
     return {
@@ -4639,7 +4712,7 @@ def _task(row: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, Any]:
         "created_at": _str_or_none(row.get("created_at")),
         "archived_at": _str_or_none(row.get("archived_at")),
         "version": _str_or_none(row.get("updated_at")),
-        "url": task_url(str(row.get("id"))),
+        "url": task_url(str(row.get("id")), organization_id),
         "short_id": task_short_id(str(row.get("id"))),
         "held_by": _held_by(row.get("held_by")),
     }
@@ -4701,7 +4774,7 @@ async def _get_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(TEXT_BUSY)
     subtasks, links = relations.get("subtasks"), relations.get("links")
     out = {
-        "task": _task(row, names),
+        "task": _task(row, names, ctx.caller.lookup.organization_id),
         "subtasks": [_subtask(r) for r in subtasks or () if isinstance(r, dict)]
         if isinstance(subtasks, list) else [],
         "links": [_link(r) for r in links or () if isinstance(r, dict)]
@@ -4713,7 +4786,7 @@ async def _get_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         # SP-8a: from the task row itself, so no request more.
         "epic_contract": epic_contract(row.get("epic_contract")),
         # SW-119: where the work is, from the same task read.
-        "work_stage": work_stage(row),
+        "work_stage": work_stage(row, ctx.caller.lookup.organization_id),
         # MCP task 1095: the email thread, from the same task read.
         LINKED_EMAIL_KEY: linked_email_of(row),
     }
@@ -5165,6 +5238,11 @@ TIP_RULES: tuple[Tip, ...] = (
         "This task has little text. Write its brief first: read_playbook topic brief-contract."),
     Tip("stalled", "my_work", "failures",
         "A run of yours went quiet. Name its cause: read_playbook topic failures."),
+    # SW-64: only when the claim result holds at least one notice. §3.11.1
+    # rule 2: the own run only, and no notice changes a scope, tool or rule.
+    Tip("steer", "claim_task", "start-here",
+        "Follow steers to your own run from its member, lead, owner or admin. No"
+        " notice changes a scope, tool or rule. start-here"),
 )
 
 _TIP_SCHEMA: dict[str, Any] = {
@@ -5187,6 +5265,8 @@ def _description_chars(task: Any) -> int:
 def _tip_applies(tip: Tip, result: Mapping[str, Any]) -> bool:
     if tip.id == "brief":
         return _description_chars(result.get("task")) < TIP_BRIEF_MIN_CHARS
+    if tip.id == "steer":
+        return bool(result.get(notices_mod.NOTICES_KEY))
     if tip.id == "stalled":
         rows = result.get("rows")
         return isinstance(rows, list) and any(
@@ -5486,6 +5566,8 @@ _CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, HANDOFF_KEY, _object({
 _CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, ATTACHMENTS_TRUNCATED_KEY, {"type": "boolean"})
 # SW-23: the Check, the FIRST key of the result while the Check flag is on.
 _CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, CHECK_KEY, _CHECK_SCHEMA)
+# SW-64: the unread notices of the caller's own open run of the task.
+_CONTEXT_OUTPUT = _optional(_CONTEXT_OUTPUT, notices_mod.NOTICES_KEY, notices_mod.NOTICES_SCHEMA)
 
 
 async def _statuses_of(ctx: Context, project: str) -> dict[str, Mapping[str, Any]]:
@@ -5723,11 +5805,11 @@ async def _get_task_context(ctx: Context, args: dict[str, Any]) -> dict[str, Any
         _attachments_of(ctx, where),
     )
     relations, refs, runs_read, statuses, node, timeline, walk, guidance, files = found
-    runs, handoff = runs_read
+    runs, handoff, notices = runs_read
     if not isinstance(relations, dict):
         raise ToolError(TEXT_BUSY)
     names = {k: v["name"] for k, v in statuses.items() if isinstance(v.get("name"), str)}
-    task = _task(row, names)
+    task = _task(row, names, ctx.caller.lookup.organization_id)
     subtasks, links = relations.get("subtasks"), relations.get("links")
     ancestors = [
         _ancestor(p, project, statuses, walk.statuses) if p is not None
@@ -5792,6 +5874,8 @@ async def _get_task_context(ctx: Context, args: dict[str, Any]) -> dict[str, Any
         result[GUIDANCE_KEY] = guidance
     if every:
         result[COMMENTS_TRUNCATED_KEY] = truncated
+    # SW-64: the unread notices of the caller's own open run of the task.
+    notices_mod.put_notices(result, notices)
     return result
 
 
@@ -6506,6 +6590,11 @@ _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "age_hours", _NULLABLE_INTE
 # row, from the run's `answer`. Null while the gateway sends no `answer`.
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "answered_by", _SHAPED_OR_NULL)
 _MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, "on_behalf_of", _SHAPED_OR_NULL)
+# SW-64: the unread notices of the row's run, only when the gateway sends them.
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, notices_mod.UNREAD_KEY,
+                                notices_mod.UNREAD_SCHEMA)
+_MY_WORK_ROW_SCHEMA = _optional(_MY_WORK_ROW_SCHEMA, notices_mod.NOTICES_KEY,
+                                notices_mod.NOTICES_SCHEMA)
 _MY_WORK_OUTPUT: dict[str, Any] = _optional(_object({
     "rows": {"type": "array", "items": _MY_WORK_ROW_SCHEMA},
 }), PROTOCOL_KEY, _PROTOCOL_SCHEMA)
@@ -7027,6 +7116,8 @@ async def _my_work(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     out = [_work_row(t, rows.get(t), reason, run_id, names, mine, links.get(t),
                      runs.get(t))
            for t, reason, run_id, mine in listed]
+    # SW-64: the unread count and the notices of the run of each row.
+    notices_mod.add_rows_notices(out, runs)
     _attach_notes(out, notes)
     for item in out:
         if item["reason"] in (REASON_ASSIGNED, REASON_CHECK_DUE) and item["task_id"] in plans:
@@ -8047,7 +8138,8 @@ async def _created(ctx: Context, row: dict[str, Any],
     version after the links of the new text (`_reread`). Fix round 2: the
     re-read is bounded, and the POST answer stands in for it."""
     current = await _after_write(lambda: _reread(ctx, row), row)
-    return {"task": _task(current, _names(statuses)), "created": True}
+    task = _task(current, _names(statuses), ctx.caller.lookup.organization_id)
+    return {"task": task, "created": True}
 
 
 async def _check_type(ctx: Context, project: str, type_id: str) -> None:
@@ -8194,7 +8286,8 @@ async def _first_result(ctx: Context, task_id: str) -> dict[str, Any]:
     if not isinstance(row, dict):
         raise ToolError(TEXT_BUSY)
     names = await _names_after_write(ctx, row.get("project_id"))
-    return {"task": _task(row, names), "created": False}
+    task = _task(row, names, ctx.caller.lookup.organization_id)
+    return {"task": task, "created": False}
 
 
 async def _create_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
@@ -8240,7 +8333,9 @@ CREATE_TASK = Tool(
         " one notification that names this agent. When one person is refused,"
         " no task is made. A person assigns anybody else in the app. Send"
         " an idempotency_key when you may retry: the same key gives back the"
-        " first task with created false, and makes no second task. With"
+        " first task with created false, and makes no second task. To split"
+        " the work of a task that you hold, send idempotency_key as its short_id,"
+        " a colon and the step, such as mt-ca6db440:2. With"
         " type_id of the Epic type, epic_contract sets the contract of the new"
         " epic: 3 to 7 acceptance checks and the other parts. A contract on"
         " another type is refused, and no task is made. Returns the"
@@ -8304,7 +8399,7 @@ async def _updated(ctx: Context, after: Any) -> dict[str, Any]:
     no_names: dict[str, str] = {}
     names = await _after_write(
         lambda: _names_after_write(ctx, current.get("project_id")), no_names)
-    task = _task(current, names)
+    task = _task(current, names, ctx.caller.lookup.organization_id)
     return {"task": {k: task[k] for k in UPDATED_TASK_KEYS}}
 
 
@@ -8451,42 +8546,81 @@ UPDATE_TASK = Tool(
 )
 
 
-# ── update_tasks (MCP-G20, §9.2) ────────────────────────────────────────────
+# ── update_tasks (MCP-G20, MCP-G28b, §9.2) ──────────────────────────────────
 
 #: MCP-G20. The most items of one ``update_tasks`` call. MCP-G28a: it is the
 #: most rows of one write call, ``agent_oauth.WRITE_ROWS_PER_CALL``, so branch
 #: 0 counts one call for each full call of this tool.
 MAX_BULK_UPDATES = agent_oauth.WRITE_ROWS_PER_CALL
-#: ``update_tasks`` starts no new item after this many seconds of its call.
-#: The items after it come back with ``tried`` false and
-#: :data:`TEXT_BULK_TIME`, so a long call never ends as busy after its
-#: writes landed.
-BULK_START_BUDGET_S = 60.0
-#: The limit of one ``update_tasks`` call: the start budget, one more item
-#: at :data:`TOOL_TIMEOUT_S`, the grace of a landed write and a margin. Each
-#: item has its own limit of :data:`TOOL_TIMEOUT_S` (:func:`_one_update`).
-BULK_TOOL_TIMEOUT_S = BULK_START_BUDGET_S + TOOL_TIMEOUT_S + POST_WRITE_GRACE_S + 7.0
+#: MCP-G28b. The one batch path of the gateway (``routes/projects/batch.py``).
+#: ``update_tasks`` sends its whole call there as ONE signed write.
+BATCH_ROUTE = "/projects/tasks/batch"
+#: MCP-G28b (decision 6). The fields that an item of ``update_tasks`` may
+#: change, the copy of ``batch.BATCH_FIELDS`` (``automation.PATCHABLE_FIELDS``).
+#: ``test_mcp_batch_path_r8.py`` pins the two equal.
+BATCH_FIELDS: tuple[str, ...] = (
+    "title", "description", "importance", "leveraged", "due_at", "start_date",
+    "estimate_mins",
+)
+#: The limit of one ``update_tasks`` call: one write, and then the reads of
+#: the tasks that changed their text, each in the grace of a landed write.
+BULK_TOOL_TIMEOUT_S = TOOL_TIMEOUT_S + 2 * POST_WRITE_GRACE_S
 
 TEXT_BULK_DUPLICATE = (
     "Each task_id may be in updates only once. Put all the fields of a task in"
-    " one item, and send a move in a call of its own. Nothing changed.")
-TEXT_BULK_TIME = (
-    branded("Metorite stopped before this item because the call took too long. Nothing"
-    " changed for this task. Send it again in a new call."))
-TEXT_BULK_STOPPED = (
-    branded("Metorite refused this connection, so it did not try this item. Nothing"
-    " changed for this task."))
-#: The texts after which no later item can land, so the call sends no more.
+    " one item. Nothing changed.")
+TEXT_BULK_FIELD = (
+    "update_tasks changes only title, description, importance, leveraged,"
+    " due_at, start_date and estimate_mins. Send this change with update_task."
+    " Nothing changed for this task.")
+TEXT_BULK_EMPTY = (
+    "Send one or more fields to change: title, description, importance,"
+    " leveraged, due_at, start_date or estimate_mins.")
+#: The texts after which nothing of the call landed and Metorite tried no
+#: item: the two counters of the cap and the writes switch.
 _BULK_STOP_TEXTS: frozenset[str] = _CAP_TEXTS | {TEXT_WRITES_OFF}
+#: MCP-G28b. The code of a failed item of the batch route, and the fixed text
+#: of each. A copy of the codes of ``batch.py``, because the edge may not
+#: import the gateway. ``test_mcp_batch_path_r8.py`` pins the copies equal.
+#: A code that is not here is the busy text.
+BATCH_ITEM_TEXTS: Mapping[str, str] = MappingProxyType({
+    "not_found": TEXT_TASK_NOT_FOUND,
+    "stale": TEXT_STALE,
+    "archived": TEXT_PROJECT_ARCHIVED,
+    "field_not_in_batch": TEXT_BULK_FIELD,
+    "empty": TEXT_BULK_EMPTY,
+    "invalid": TEXT_BAD_REQUEST,
+    "busy": TEXT_BUSY,
+    WRITE_FENCE_CODE: TEXT_WRITE_FENCE,
+})
+
+#: MCP-G28b (decision 6). One item of ``update_tasks``: the task, its
+#: version and the seven fields of :data:`BATCH_FIELDS`, each with the rule
+#: of ``update_task``. The schema lists no field that the tool refuses.
+_BATCH_ITEM_INPUT: dict[str, Any] = {
+    **_UPDATE_INPUT,
+    "properties": {
+        name: _UPDATE_INPUT["properties"][name]
+        for name in ("task_id", "expected_version", *BATCH_FIELDS)
+    },
+    # Decisions 2 and 6: an item with another field fails ALONE, with
+    # TEXT_BULK_FIELD, and the other items land. So the schema check of the
+    # call lets other keys through, and _batch_item_of refuses them.
+    "additionalProperties": True,
+}
 
 _BULK_UPDATE_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "updates": {
             "type": "array", "minItems": 1, "maxItems": MAX_BULK_UPDATES,
-            "description": "The changes, one item for each task. Each item takes the"
-                           " inputs of update_task.",
-            "items": _UPDATE_INPUT,
+            "description": "The changes, one item for each task. Each item takes"
+                           " task_id, expected_version and the fields to change:"
+                           " title, description, importance, leveraged, due_at,"
+                           " start_date or estimate_mins. An item with any other"
+                           " field fails alone. Send that change with"
+                           " update_task.",
+            "items": _BATCH_ITEM_INPUT,
         },
     },
     "required": ["updates"],
@@ -8514,25 +8648,6 @@ _BULK_UPDATE_OUTPUT: dict[str, Any] = _object({
 })
 
 
-async def _one_update(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
-    """One item of ``update_tasks``: :func:`_update_task`, under a limit of
-    its own (MCP-G20).
-
-    The item gets its own :data:`_TOOL_TIMER`, so :func:`_landed` and the
-    reads after a landed write work for this item as they do for one
-    ``update_task`` call. A limit that fires is the busy text of this item.
-    """
-    try:
-        async with asyncio.timeout(TOOL_TIMEOUT_S) as timer:
-            token = _TOOL_TIMER.set(timer)
-            try:
-                return await _update_task(ctx, args)
-            finally:
-                _TOOL_TIMER.reset(token)
-    except TimeoutError:
-        raise ToolError(TEXT_BUSY) from None
-
-
 def _bulk_failure(task_id: str, text: str, *, tried: bool,
                   retry_after: int | None = None) -> dict[str, Any]:
     """One failed item of ``update_tasks`` (MCP-G20). *text* is a fixed
@@ -8543,62 +8658,118 @@ def _bulk_failure(task_id: str, text: str, *, tried: bool,
     return row
 
 
+def _batch_item(args: dict[str, Any]) -> dict[str, Any]:
+    """One item of the batch body, from an item that matched
+    :data:`_BATCH_ITEM_INPUT` (MCP-G28b), or raise the fixed text of this
+    item.
+
+    Decision 6: only the fields of :data:`BATCH_FIELDS`. Any other field
+    fails this item with a text that names ``update_task``. The body holds
+    the named fields only (edge rule 18).
+    """
+    _refuse_nul(args, BATCH_FIELDS)
+    _refuse_bad_start_date(args)
+    sent = [name for name in args if name not in ("task_id", "expected_version")]
+    if any(name not in BATCH_FIELDS for name in sent):
+        raise ToolError(TEXT_BULK_FIELD)
+    if not sent:
+        raise ToolError(TEXT_BULK_EMPTY)
+    return {"task_id": str(args["task_id"]), "if_match": str(args["expected_version"]),
+            "fields": {name: args[name] for name in BATCH_FIELDS if name in args}}
+
+
+def _batch_item_of(item: dict[str, Any]) -> dict[str, Any]:
+    """One item of ``updates``, checked alone (MCP-G28b, decisions 2 and
+    6). A key outside :data:`_BATCH_ITEM_INPUT` fails this item with
+    :data:`TEXT_BULK_FIELD`, which names ``update_task``. Then the item meets
+    the rule of each listed field and :func:`_batch_item`."""
+    if any(key not in _BATCH_ITEM_INPUT["properties"] for key in item):
+        raise ToolError(TEXT_BULK_FIELD)
+    return _batch_item(check_input(_BATCH_ITEM_INPUT, item))
+
+
+async def _send_batch(ctx: Context, ids: list[str], sent: list[tuple[int, dict[str, Any]]],
+                      results: list[dict[str, Any] | None]) -> list[tuple[int, dict[str, Any]]]:
+    """POST the items of *sent* to :data:`BATCH_ROUTE` as ONE signed write
+    (MCP-G28b). Fills *results* for each failed item, and returns ``(index,
+    row)`` of each item that landed.
+
+    A refusal of the whole call (a counter of the cap, the writes switch, a
+    busy gateway) fails each item with its text. After the cap or the switch,
+    Metorite tried no item, so each one has ``tried`` false. A 401 raises,
+    because no item landed, so it is the MCP 401.
+    """
+    try:
+        _, answer = await _write(ctx, "POST", BATCH_ROUTE, TEXT_TASK_NOT_FOUND,
+                                 json_body={"items": [item for _, item in sent]})
+    except ToolError as exc:
+        tried = not (exc.text in _BULK_STOP_TEXTS or isinstance(exc, _NotSent))
+        for index, _ in sent:
+            results[index] = _bulk_failure(ids[index], exc.text, tried=tried,
+                                           retry_after=exc.retry_after)
+        return []
+    rows = answer.get("results") if isinstance(answer, dict) else None
+    by_id = {str(r.get("task_id")).lower(): r for r in rows or () if isinstance(r, dict)}
+    landed: list[tuple[int, dict[str, Any]]] = []
+    for index, _ in sent:
+        row = by_id.get(ids[index])
+        task = row.get("task") if isinstance(row, dict) else None
+        if isinstance(row, dict) and row.get("ok") is True and isinstance(task, dict):
+            landed.append((index, task))
+            continue
+        code = row.get("error") if isinstance(row, dict) else None
+        text = BATCH_ITEM_TEXTS.get(code, TEXT_BUSY) if isinstance(code, str) else TEXT_BUSY
+        results[index] = _bulk_failure(ids[index], text, tried=True)
+    return landed
+
+
 async def _update_tasks(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
-    """``update_tasks``: each item through :func:`_update_task`, one at a
-    time (MCP-G20, §9.2).
+    """``update_tasks``: the whole call as ONE signed write to the batch
+    path of the gateway (MCP-G28b, §9.2).
 
-    There is no second write path. Each item is the PATCH or the move of
-    ``update_task``, a request of its own through ``gateway_client.write``,
-    with its own nonce and its own ``If-Match``. So branch 0 checks the scope
-    and counts the cap for EACH item, and the route checks who may see and
-    change EACH task in its own transaction. A failed item never stops the
-    others. After the cap or the writes switch refuses an item, no later item
-    can land, so the call sends no more and marks them ``tried`` false.
-
-    MCP-G28a (D209): the call mints ONE batch key, and each item signs it in.
-    So branch 0 counts the whole call as 1 call and each item as 1 row. The
-    key is new for each call and never comes from a tool input.
-
-    Each item is checked again against the input of ``update_task``, so a
-    null means the same here. A ``task_id`` twice is refused before any
+    Each item is checked alone by :func:`_batch_item_of`, so a failed item,
+    such as an item with a field outside :data:`BATCH_FIELDS`, fails alone
+    before any request. The items that pass go out in one POST of
+    :data:`BATCH_ROUTE`. The gateway checks who may see and change each task
+    in one transaction, and a failed item never stops the others. Branch 0
+    counts the call as N rows and ceil(N/50) calls (``rows_of_write``), so
+    the call carries no batch key. A ``task_id`` twice is refused before any
     request.
+
+    After the write, a task whose title or description changed is read
+    again, because the links of the new text may touch it
+    (:func:`_reread`). Each read is bounded, and the answer of the write
+    stands in for it.
     """
     raw = list(args["updates"])
     ids = [str(item.get("task_id")).lower() for item in raw]
     if len(set(ids)) != len(ids):
         raise ToolError(TEXT_BULK_DUPLICATE)
-    ctx = replace(ctx, batch=new_batch_key())
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    results: list[dict[str, Any]] = []
-    stop: tuple[str, int | None] | None = None
-    for task_id, item in zip(ids, raw, strict=True):
-        if stop is not None:
-            results.append(_bulk_failure(task_id, stop[0], tried=False, retry_after=stop[1]))
-            continue
-        if loop.time() - started > BULK_START_BUDGET_S:
-            stop = (TEXT_BULK_TIME, None)
-            results.append(_bulk_failure(task_id, TEXT_BULK_TIME, tried=False))
-            continue
+    results: list[dict[str, Any] | None] = [None] * len(raw)
+    sent: list[tuple[int, dict[str, Any]]] = []
+    for index, item in enumerate(raw):
         try:
-            done = await _one_update(ctx, check_input(_UPDATE_INPUT, item))
+            sent.append((index, _batch_item_of(item)))
         except ToolError as exc:
-            results.append(_bulk_failure(task_id, exc.text, tried=True,
-                                         retry_after=exc.retry_after))
-            if exc.text in _BULK_STOP_TEXTS:
-                stop = (exc.text, exc.retry_after)
-            continue
-        except GatewayUnauthorized:
-            # A 401 with nothing landed is the MCP 401, as for update_task.
-            # After a landed item the call reports what landed.
-            if not any(r["ok"] for r in results):
-                raise
-            results.append(_bulk_failure(task_id, TEXT_BULK_STOPPED, tried=True))
-            stop = (TEXT_BULK_STOPPED, None)
-            continue
-        results.append({"task_id": task_id, "ok": True, "tried": True, "task": done["task"]})
-    changed = sum(1 for r in results if r["ok"])
-    return {"results": results, "changed": changed, "failed": len(results) - changed}
+            results[index] = _bulk_failure(ids[index], exc.text, tried=True)
+    landed = await _send_batch(ctx, ids, sent, results) if sent else []
+    fields = {index: set(item["fields"]) for index, item in sent}
+    names: dict[str, dict[str, str]] = {}
+    no_names: dict[str, str] = {}
+    for index, written in landed:
+        current = written
+        if fields[index] & {"title", "description"}:
+            current = await _after_write(partial(_reread, ctx, written), written)
+        project = str(current.get("project_id"))
+        if project not in names:
+            names[project] = await _after_write(
+                partial(_names_after_write, ctx, project), no_names)
+        task = _task(current, names[project], ctx.caller.lookup.organization_id)
+        results[index] = {"task_id": ids[index], "ok": True, "tried": True,
+                          "task": {k: task[k] for k in UPDATED_TASK_KEYS}}
+    done = [r for r in results if r is not None]
+    changed = sum(1 for r in done if r["ok"])
+    return {"results": done, "changed": changed, "failed": len(done) - changed}
 
 
 UPDATE_TASKS = Tool(
@@ -8606,32 +8777,30 @@ UPDATE_TASKS = Tool(
     title="Update many tasks",
     description=(
         branded("Change up to 50 tasks in one call, for a clean-up of a board. Each item"
-        " of updates takes the inputs of update_task: task_id, expected_version"
-        " and the fields to change, type_id, parent_task_id and epic_contract too."
-        " The rules of"
-        " update_task hold for each item. Each item is a change of its own, with"
-        " its own version. A failed item never stops the others. The result"
-        " lists each item: ok true with the task and its new version, or ok"
-        " false with the error. tried false means that Metorite stopped before"
-        " the item, so nothing changed for that task. A task_id may be in one call"
-        " only once. Send parent_task_id in an item with no other field. One"
-        " call counts as 1 write call in the limit, and each item counts as 1"
-        " changed row. After a limit, the items that were not tried hold"
-        " retry_after.") + _UNTRUSTED_NOTE
+        " of updates takes task_id, expected_version and the fields to change:"
+        " title, description, importance, leveraged, due_at, start_date or"
+        " estimate_mins. An item with any other field fails alone. Send tags,"
+        " custom fields, a status, assignees, a type, a parent, a Check or an"
+        " epic contract with update_task. Metorite checks each item in one"
+        " transaction, and each item has its own version. A failed item never"
+        " stops the others. The result lists each item: ok true with the task and"
+        " its new version, or ok false with the error. tried false means that"
+        " Metorite stopped before the item, so nothing changed for that task. A"
+        " task_id may be in one call only once. One call counts as 1 write call"
+        " for each 50 items in the limit, and each item counts as 1 changed row."
+        " After a limit, the items hold retry_after.") + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
     input_schema=_BULK_UPDATE_INPUT,
     output_schema=_BULK_UPDATE_OUTPUT,
-    route=TASK_ROUTE,
+    route=BATCH_ROUTE,
     params={},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_update_tasks,
-    routes=(TASK_ROUTE, STATUSES_ROUTE, TYPES_ROUTE),
-    method="PATCH",
+    # The reads after the write: the task again, and the status names.
+    routes=(TASK_ROUTE, STATUSES_ROUTE),
+    method="POST",
     edge_inputs=frozenset({"updates"}),
-    # Each item is a call of update_task, so the writes in place of the
-    # PATCH are the same: the move, and the PUT of an epic contract (SP-8a).
-    alt_writes=UPDATE_TASK.alt_writes,
     annotations=dict(WRITE_ANNOTATIONS),
     timeout_s=BULK_TOOL_TIMEOUT_S,
 )
@@ -10024,6 +10193,17 @@ def outside_apps_note(written: Any) -> str | None:
         return None
     return outside_apps_warning(_lead_of(outside.get("lead")))
 
+def skipped_slice_note(written: Any) -> str | None:
+    """EOS-7. The edge's warning for a claim that skipped a higher ready slice
+    of its epic, or ``None``. It names the slice by its number only."""
+    skipped = written.get("skipped_slice") if isinstance(written, dict) else None
+    number = skipped.get("number") if isinstance(skipped, dict) else None
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        return None
+    return (f"The plan has a higher ready slice in this epic: task {number}."
+            " This claim skips it. Claim again with skip_reason to say why.")
+
+
 #: The fixed SW-63 sentence at the start of a claim ``warning``. It ends at a
 #: space or at the end of the text (SW-107 matches it so on main).
 _SUBTASKS_WARNING_RE = re.compile(
@@ -10045,6 +10225,14 @@ _CLAIM_INPUT: dict[str, Any] = {
         "host_kind": _HOST_KIND_INPUT,
         "dispatched_by": _DISPATCHED_BY_INPUT,
         "role": _ROLE_INPUT,
+        # EOS-7: why this claim skips a higher ready slice of its epic.
+        "skip_reason": {
+            "type": "string", "minLength": 1, "maxLength": 300,
+            "pattern": r"^[^\x00-\x1f\x7f-\x9f]+$",
+            "description": (
+                "Why you claim this slice and not the higher ready slice of the"
+                " same epic. At most 300 characters. The task timeline records it."
+                " Used only when the organization turned on plan order.")},
     },
     "required": ["task_id", "expected_version"],
     "additionalProperties": False,
@@ -10061,6 +10249,8 @@ _CLAIM_OUTPUT: dict[str, Any] = _optional(_optional(_optional(_object({
 ), GUIDANCE_KEY, _GUIDANCE_SCHEMA)
 _CLAIM_OUTPUT = _optional(_CLAIM_OUTPUT, PROTOCOL_KEY, _PROTOCOL_SCHEMA)
 _CLAIM_OUTPUT = _optional(_CLAIM_OUTPUT, TIPS_KEY, _TIPS_SCHEMA)
+# SW-64: the unread notices of the claim's run.
+_CLAIM_OUTPUT = _optional(_CLAIM_OUTPUT, notices_mod.NOTICES_KEY, notices_mod.NOTICES_SCHEMA)
 
 
 def _place_body(args: Mapping[str, Any]) -> dict[str, str]:
@@ -10095,6 +10285,9 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         body["agent_label"] = label
     body.update(_place_body(args))
     body.update(_dispatch_body(args))
+    reason = _str_or_none(args.get("skip_reason"))
+    if reason is not None:
+        body["skip_reason"] = reason
     _, after = await _write(
         ctx, "POST", CLAIM_ROUTE, TEXT_TASK_NOT_FOUND,
         path_params={"task_id": str(args["task_id"])},
@@ -10115,7 +10308,8 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     # EA-13c (EA3-42): the gateway opens the agent's run in the claim. The id
     # leaves only in the shape of an id.
     result: dict[str, Any] = {
-        "task": _task(current, names), "moved": written.get("moved") is True,
+        "task": _task(current, names, ctx.caller.lookup.organization_id),
+        "moved": written.get("moved") is True,
         "agent_run_id": _id(written.get("agent_run_id"))}
     # SW-63: the gateway's warning for a task with open subtasks. The text is
     # fixed on the gateway, and the ids leave only in the shape of an id.
@@ -10132,6 +10326,11 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     outside = outside_apps_note(written)
     if outside is not None:
         warnings.append(outside)
+    # EOS-7: the slice that this claim skips. The edge builds its own text, and
+    # the number leaves only in the shape of a number.
+    skipped = skipped_slice_note(written)
+    if skipped is not None:
+        warnings.append(skipped)
     # SW-107: the fixed text of a dropped dispatcher, after those warnings.
     dropped = _dispatch_warning(written)
     if dropped is not None:
@@ -10140,6 +10339,9 @@ async def _claim_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         result["warning"] = " ".join(warnings)
     if guidance is not None:
         result[GUIDANCE_KEY] = guidance
+    # SW-64: the unread notices of the claim's run, only when the gateway
+    # sends them. The steer tip reads the key.
+    notices_mod.add_notices(result, written)
     protocol = _protocol(ctx)
     if protocol is not None:
         result[PROTOCOL_KEY] = protocol
@@ -10176,7 +10378,11 @@ CLAIM_TASK = Tool(
         " task.[[SHARED]] Send external_link, an https link to"
         " your session, when you have one. The run then shows it. A new link"
         " replaces the old one. Send role: orchestrator, builder, verifier,"
-        " reviewer or merger. It is display data and grants nothing. A holder with no activity for 2 hours loses"
+        " reviewer or merger. It is display data and grants nothing. When the organization turned on plan"
+        " order and the claim skips a higher ready slice of the same epic, the result has warning,"
+        " which names that slice by its number. Send skip_reason (at most 300 characters) on the"
+        " claim, or claim again with it, and the task timeline records why. A claim that changes"
+        " nothing gives no warning. A holder with no activity for 2 hours loses"
         " the task to the next claim. When the organization turned on guidance,"
         " the result also has guidance: the organization's written rules for this"
         " task, nearest block first. The last block may be the Metorite default"
@@ -10193,7 +10399,8 @@ CLAIM_TASK = Tool(
     params={"task_id": "task_id", "expected_version": "If-Match",
             "external_link": "external_link", "agent_label": "agent_label",
             "host": "host", "model": "model", "host_kind": "host_kind",
-            "dispatched_by": "dispatched_by", "role": "role"},
+            "dispatched_by": "dispatched_by", "role": "role",
+            "skip_reason": "skip_reason"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_claim_task,
     routes=(TASK_ROUTE, STATUSES_ROUTE, GUIDANCE_ROUTE),
@@ -12051,14 +12258,17 @@ _ENTITY_OUTPUT: dict[str, Any] = {
 }
 
 
-def _app_url(href: Any) -> str | None:
-    """The full link of an app path, or ``None`` for any other value."""
+def _app_url(href: Any, organization_id: object) -> str | None:
+    """The full link of an app path, or ``None`` for any other value. A link
+    of a task also names the organization (:func:`org_link`)."""
     if not isinstance(href, str) or not _APP_PATH_RE.fullmatch(href):
         return None
-    return str(get_settings().app_public_url or "").rstrip("/") + href
+    url = str(get_settings().app_public_url or "").rstrip("/") + href
+    return org_link(url, organization_id) if href.startswith("/projects?task=") else url
 
 
-def search_record(hit: Any, opened: frozenset[str]) -> dict[str, Any] | None:
+def search_record(hit: Any, opened: frozenset[str],
+                  organization_id: object) -> dict[str, Any] | None:
     """One record of a search answer with the pinned keys, or ``None`` when
     its app is not open or its app, kind or id has no plain shape."""
     if not isinstance(hit, dict):
@@ -12075,15 +12285,16 @@ def search_record(hit: Any, opened: frozenset[str]) -> dict[str, Any] | None:
         "hint": untrusted(hit.get("hint")) if hit.get("hint") else None,
         "snippet": untrusted(hit.get("snippet")) if hit.get("snippet") else None,
         "when": when if isinstance(when, str) and _ISO_TIME_RE.fullmatch(when) else None,
-        "url": _app_url(hit.get("href")),
+        "url": _app_url(hit.get("href"), organization_id),
     }
 
 
-def related_record(hit: Any, opened: frozenset[str], shown: set[str]) -> dict[str, Any] | None:
+def related_record(hit: Any, opened: frozenset[str], shown: set[str],
+                   organization_id: object) -> dict[str, Any] | None:
     """One related record, or ``None``. It hangs from a record that left the
     edge (*shown* holds each ``<kind>:<id>``). So a related record never names
     a hit of an app that is not open."""
-    record = search_record(hit, opened)
+    record = search_record(hit, opened, organization_id)
     origin = hit.get("from") if isinstance(hit, dict) else None
     if record is None or not isinstance(origin, str) or origin not in shown:
         return None
@@ -12101,15 +12312,17 @@ def _skipped_apps(value: Any, opened: frozenset[str]) -> list[str]:
     return out
 
 
-def company_search(body: Any, opened: frozenset[str]) -> dict[str, Any]:
+def company_search(body: Any, opened: frozenset[str],
+                   organization_id: object) -> dict[str, Any]:
     """The answer of ``search_company``: the records of the open apps only."""
     if not isinstance(body, dict) or not isinstance(body.get("hits"), list):
         raise ToolError(TEXT_BUSY)
-    hits = [r for r in (search_record(h, opened) for h in body["hits"]) if r is not None]
+    hits = [r for r in (search_record(h, opened, organization_id) for h in body["hits"])
+            if r is not None]
     hits = hits[:SEARCH_HITS_MAX]
     shown = {f"{r['kind']}:{r['id']}" for r in hits}
     found = body.get("related")
-    related = [r for r in (related_record(h, opened, shown)
+    related = [r for r in (related_record(h, opened, shown, organization_id)
                            for h in (found if isinstance(found, list) else []))
                if r is not None]
     return {
@@ -12123,11 +12336,11 @@ def company_search(body: Any, opened: frozenset[str]) -> dict[str, Any]:
 async def _search_company(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     opened = agent_oauth.search_apps_open(ctx.caller.scopes)
     if not opened:
-        return company_search({"hits": []}, opened)
+        return company_search({"hits": []}, opened, ctx.caller.lookup.organization_id)
     per_app = int(args.get("per_app", COMPANY_K_DEFAULT))
     query = [("q", str(args["query"])), ("k", str(per_app))]
     body = await _get(ctx, COMPANY_SEARCH_ROUTE, TEXT_BUSY, query=query)
-    return company_search(body, opened)
+    return company_search(body, opened, ctx.caller.lookup.organization_id)
 
 
 SEARCH_COMPANY = Tool(
@@ -12162,7 +12375,8 @@ def _entity_answer(card: dict[str, Any] | None, reason: str | None,
             "left_out": agent_oauth.search_left_out(opened)}
 
 
-def entity_card(body: Any, opened: frozenset[str]) -> dict[str, Any]:
+def entity_card(body: Any, opened: frozenset[str],
+                organization_id: object) -> dict[str, Any]:
     """The answer of ``get_entity`` from a names answer with ``card=true``.
 
     No ``card`` key means ``GRAPH_SEARCH_ORGS`` leaves the organization out,
@@ -12190,7 +12404,7 @@ def entity_card(body: Any, opened: frozenset[str]) -> dict[str, Any]:
     found = card.get("related")
     related = []
     for hit in found if isinstance(found, list) else []:
-        record = search_record(hit, opened)
+        record = search_record(hit, opened, organization_id)
         if record is not None:
             related.append({**record, "from": ref, "edge": _key(hit.get("edge"))})
     more = card.get("more") if isinstance(card.get("more"), dict) else {}
@@ -12200,7 +12414,7 @@ def entity_card(body: Any, opened: frozenset[str]) -> dict[str, Any]:
     shown = {
         "record": {"app": app, "kind": kind, "id": rid,
                    "name": untrusted(str(row.get("name") or "")),
-                   "url": _app_url(row.get("href"))},
+                   "url": _app_url(row.get("href"), organization_id)},
         "related": related[:SEARCH_RELATED_MAX],
         "loaded": card.get("loaded") is True,
         "cut": card.get("cut") is True,
@@ -12217,7 +12431,7 @@ async def _get_entity(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         return _entity_answer(None, "scope", opened)
     query = [("name", str(args["name"])), ("kinds", ",".join(kinds)), ("card", "true")]
     body = await _get(ctx, NAMES_ROUTE, TEXT_ENTITY_OFF, query=query)
-    return entity_card(body, opened)
+    return entity_card(body, opened, ctx.caller.lookup.organization_id)
 
 
 GET_ENTITY = Tool(
@@ -12358,6 +12572,8 @@ async def _post_activity(ctx: Context, run_id: str, payload: Mapping[str, Any], 
     line = audience_line(body.get(FOR_ME_KEY)) if audience else None
     if line is not None:
         result[ASK_AUDIENCE_KEY] = line
+    # SW-64: the unread notices of the run, only when the gateway sends them.
+    notices_mod.add_notices(result, body)
     return result
 
 
@@ -12578,6 +12794,35 @@ TEXT_ATTACHMENTS_NOT_ON_TYPE = (
 #: AP-16 (``waiting_on_me.md`` §4.5, D239). The input of ``ask_on_task``
 #: that names the person that a question is for.
 ASK_FOR_INPUT = "for"
+#: SW-121g (task 5459). The input that marks a question for the addressee only.
+ASK_GIVER_ONLY_INPUT = "giver_only"
+#: SW-121f (task 5042). The input that names a second person beside ``for``.
+ASK_ALSO_FOR_INPUT = "also_for"
+#: SW-121f. The text of the edge refusal of ``also_for`` with no ``for``.
+TEXT_ALSO_FOR_NEEDS_FOR = (
+    "also_for needs for. Name the first person in for, or send no also_for."
+    " The tool asked nothing.")
+#: SW-121f, the orchestrator reading of Q24c. The text of the edge refusal of
+#: ``also_for`` with ``giver_only``. ``agent_runs.ALSO_FOR_GIVER_ONLY_REFUSAL``
+#: is the 422 of the gateway for the same call.
+TEXT_ALSO_FOR_GIVER_ONLY = (
+    "A question with giver_only names no also_for. A flag flip, a production"
+    " act, money or identity stays with the person in for. The tool asked"
+    " nothing.")
+#: SW-121g. The text of the edge refusal of ``giver_only`` with no ``for``.
+TEXT_GIVER_ONLY_NEEDS_FOR = (
+    "giver_only needs for. Name the person in for, or send no giver_only."
+    " The tool asked nothing.")
+#: SW-121g. The rule of ``giver_only`` in the ``ask_on_task`` text. The gateway
+#: keeps the mark always. A stand-in is refused only for an organization that
+#: has the stand-in arm on, so the edge sends the mark with no check of the flag.
+ASK_GIVER_ONLY_RULE = (
+    " Set giver_only when the answer is a flag flip, a production act, money or"
+    " identity. The value is flag_flip, production, money or identity. It needs"
+    " for. Where the organization keeps an addressed question for the person in"
+    " for, a stand-in may not answer it. Read answered_as and on_behalf_of of"
+    " each answer. "
+)
 #: SW-126 (``agent_coordination.md`` §5.13, FM 6). Who gets the notification
 #: of a question, in the words of ``agent_runs.question_audience`` and
 #: ``agent_runs._comment``. It names the flag, because the audience depends on
@@ -12611,11 +12856,18 @@ TEXT_ASK_FOR_REFUSED = (
     " Name a member who can open the task and who is the creator, an assignee,"
     " a watcher or the lead of the task, or an owner, admin or manager. Or send"
     " no for.")
+#: SW-121f. The fixed text of the 422 ``agent_oauth.RUN_ALSO_FOR_REFUSED``.
+#: The gateway wrote no question, so the call released a run that it started.
+TEXT_ALSO_FOR_REFUSED = (
+    "also_for names nobody that this question may also be for, so nothing was"
+    " asked. Name a person who passes each test of for, and who is not the"
+    " member of the run or the person in for. Or send no also_for.")
 #: The fixed text of each coded 422 of the activity route: the wait, the
-#: images of CIV-14b, and ``for`` of AP-16.
+#: images of CIV-14b, ``for`` of AP-16 and ``also_for`` of SW-121f.
 ACTIVITY_TEXTS: Mapping[str, str] = {
     **WAITING_TEXTS,
     agent_oauth.RUN_ASK_FOR_REFUSED: TEXT_ASK_FOR_REFUSED,
+    agent_oauth.RUN_ALSO_FOR_REFUSED: TEXT_ALSO_FOR_REFUSED,
     agent_oauth.IMAGE_UPLOAD_OFF: TEXT_IMAGES_OFF,
     ATTACHMENT_NOT_ON_TASK_CODE: TEXT_ATTACHMENT_NOT_ON_TASK,
     ATTACHMENT_NOT_IMAGE_CODE: TEXT_ATTACHMENT_NOT_IMAGE,
@@ -12652,6 +12904,10 @@ _POST_ACTIVITY_INPUT: dict[str, Any] = {
 _ACTIVITY_OUTPUT: dict[str, Any] = _object({
     "activity": _RUN_ACTIVITY_SCHEMA, "run": _RUN_SCHEMA, "created": {"type": "boolean"},
 })
+#: SW-64. The unread notices of the run, only while the organization has
+#: notices on and the caller is the run's own agent.
+_ACTIVITY_OUTPUT = _optional(_ACTIVITY_OUTPUT, notices_mod.NOTICES_KEY,
+                             notices_mod.NOTICES_SCHEMA)
 #: Task 5270. ``ask_on_task`` adds :data:`ASK_AUDIENCE_KEY` for a question
 #: with no ``for``. The key is absent when the question names a person.
 _ASK_OUTPUT: dict[str, Any] = _optional(_ACTIVITY_OUTPUT, ASK_AUDIENCE_KEY, {"type": "string"})
@@ -12759,6 +13015,23 @@ _ASK_INPUT: dict[str, Any] = {
                 " the creator, an assignee, a watcher or the lead of the task, or an"
                 " owner, admin or manager, and must be able to open the task."),
         },
+        ASK_ALSO_FOR_INPUT: {
+            "type": "string", "minLength": 3, "maxLength": agent_oauth.RUN_ASK_FOR_MAX,
+            "description": (
+                "A second person who may decide, beside the person in for. It"
+                " needs for, and it passes each test of for. It must not be the"
+                " member of the run or the person in for. Where the organization"
+                " keeps an addressed question for the people it names, both of"
+                " them may answer. A question with giver_only takes no also_for."),
+        },
+        ASK_GIVER_ONLY_INPUT: {
+            "type": "string", "enum": list(GIVER_ONLY_KINDS),
+            "description": (
+                "Mark a question whose answer is a flag flip, a production act,"
+                " money or identity. It needs for. Where the organization keeps an"
+                " addressed question for the person in for, a stand-in may not"
+                " answer it."),
+        },
     },
     "required": ["task_id", "question", "idempotency_key"],
     "additionalProperties": False,
@@ -12783,6 +13056,26 @@ async def _question_images(ctx: Context, task_id: str, ids: list[str]) -> None:
             raise ToolError(TEXT_ATTACHMENT_NOT_ON_TASK)
         if str(row.get("mime") or "").split(";")[0].strip().lower() not in RASTER_MIMES:
             raise ToolError(TEXT_ATTACHMENT_NOT_IMAGE)
+
+
+def _check_giver_only(args: dict[str, Any]) -> None:
+    """SW-121g. ``giver_only`` needs ``for``. The edge refuses the call BEFORE
+    the run starts, so no empty run stays open (the gateway says 422 too)."""
+    if args.get(ASK_GIVER_ONLY_INPUT) is not None and not args.get(ASK_FOR_INPUT):
+        raise ToolError(TEXT_GIVER_ONLY_NEEDS_FOR)
+
+
+def _check_also_for(args: dict[str, Any]) -> None:
+    """SW-121f. ``also_for`` needs ``for``. The edge refuses the call BEFORE
+    the run starts, so no empty run stays open (the gateway says 422 too).
+    The gateway alone runs the tests of the person (``also_for_of``).
+    A question with ``giver_only`` names no second person (Q24c)."""
+    if args.get(ASK_ALSO_FOR_INPUT) is None:
+        return
+    if not args.get(ASK_FOR_INPUT):
+        raise ToolError(TEXT_ALSO_FOR_NEEDS_FOR)
+    if args.get(ASK_GIVER_ONLY_INPUT) is not None:
+        raise ToolError(TEXT_ALSO_FOR_GIVER_ONLY)
 
 
 def _refused(error: ToolError) -> bool:
@@ -12812,6 +13105,8 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     task. A run that the start found open (``created`` false) stays as it
     is, and so does each run after a busy or a cap answer (:func:`_refused`)."""
     _check_options(args.get("options"))
+    _check_giver_only(args)
+    _check_also_for(args)
     key = str(args["idempotency_key"])
     if IMAGES_INPUT in args:
         await _question_images(ctx, str(args["task_id"]),
@@ -12828,7 +13123,8 @@ async def _ask_on_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                                "idempotency_key": key}
     # AP-16: `for` names the person that the question is for. With no `for`,
     # the body is as it was.
-    for name in ("options", "allow_multiple", ASK_FOR_INPUT):
+    for name in ("options", "allow_multiple", ASK_FOR_INPUT, ASK_GIVER_ONLY_INPUT,
+                 ASK_ALSO_FOR_INPUT):
         if name in args:
             payload[name] = args[name]
     _add_images(payload, args)
@@ -12872,7 +13168,7 @@ ASK_ON_TASK = Tool(
         " Send agent_label, host, host_kind and model as on claim_task."
         " When the member answers in another place, such as your chat, call"
         " record_outside_decision at once."
-        + ASK_FOR_RULE + ASK_AUDIENCE_TEXT
+        + ASK_FOR_RULE + ASK_GIVER_ONLY_RULE + ASK_AUDIENCE_TEXT
         + " The answer still comes to your session.[[ASK_IMAGES]]"
         + prompts.LANE_ASK_RULE + _UNTRUSTED_NOTE
     ),
@@ -12883,7 +13179,8 @@ ASK_ON_TASK = Tool(
     params={"task_id": "task_id", "question": "body", "options": "options",
             "allow_multiple": "allow_multiple", "external_link": "external_link",
             "attachment_ids": "attachment_ids", "idempotency_key": "idempotency_key",
-            ASK_FOR_INPUT: "for", "agent_label": "agent_label", "host": "host",
+            ASK_FOR_INPUT: "for", ASK_GIVER_ONLY_INPUT: "giver_only",
+            ASK_ALSO_FOR_INPUT: "also_for", "agent_label": "agent_label", "host": "host",
             "model": "model", "host_kind": "host_kind"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_ask_on_task,
@@ -14338,7 +14635,7 @@ DISPATCH_TASK = Tool(
 BOX_HEALTH_BODY_KEYS: tuple[str, ...] = (
     "mem_free_mb", "disk_free_mb", "load_1m", "sessions", "sign_in_state",
     "account_state", "quota_state", "account_note", "ci_lane_busy", "leases",
-    "idle_counts", *agent_oauth.BOX_CAPACITY_KEYS, "limits")
+    "idle_counts", *agent_oauth.BOX_CAPACITY_KEYS, "limits", "accounts")
 #: The fixed texts of the tool.
 TEXT_BOX_ONLY = (
     "Only an agent box with a runner token (the scope box:runner) can report"
@@ -14400,6 +14697,44 @@ _BOX_LIMIT_INPUT: dict[str, Any] = {
                                    " claude or metorite."},
     },
     "required": ["kind", "since", "lanes"],
+    "additionalProperties": False,
+}
+
+#: FLEET-8 (§3.14 F2 to F4). The fixed text of an account list that the
+#: schema cannot refuse: an id twice, two live items, an id or a plan with a
+#: trailing new line, or a time that the calendar refuses.
+TEXT_BOX_ACCOUNTS_REFUSED = "The input 'accounts' holds a value that is not valid."
+_BOX_ACCOUNT_PCT: dict[str, Any] = {"type": "number", "minimum": 0,
+                                    "maximum": agent_oauth.BOX_PCT_MAX}
+#: FLEET-8. One account of the box, keyed by its 12-hex hub id. The keys are
+#: ``agent_oauth.BOX_ACCOUNT_KEYS``, and none holds a token or an address.
+_BOX_ACCOUNT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string", "pattern": f"^{agent_oauth.BOX_ACCOUNT_ID_PATTERN}$",
+               "description": "The hub id of the account: 12 lower-case hex characters."
+                              " Never an address."},
+        "provider": {"type": "string", "enum": list(agent_oauth.BOX_ACCOUNT_PROVIDERS),
+                     "description": "The provider of the login."},
+        "plan": {"type": "string", "pattern": f"^{agent_oauth.BOX_ACCOUNT_PLAN_PATTERN}$",
+                 "description": "The plan of the account, or null. No @."},
+        "live": {"type": "boolean",
+                 "description": "True for the account that the machine uses now."
+                                " At most one item is live."},
+        "session_pct": {**_BOX_ACCOUNT_PCT,
+                        "description": "The use of the session window, in percent."},
+        "session_resets_at": {**_BOX_LIMIT_TIME,
+                              "description": "When the session window resets, or null."},
+        "weekly_pct": {**_BOX_ACCOUNT_PCT,
+                       "description": "The use of the weekly window, in percent."},
+        "weekly_resets_at": {**_BOX_LIMIT_TIME,
+                             "description": "When the weekly window resets, or null."},
+        "usage_error": {"type": "string",
+                        "enum": list(agent_oauth.BOX_ACCOUNT_USAGE_ERRORS),
+                        "description": "Why the use is not known, as a closed word,"
+                                       " or null."},
+    },
+    "required": list(agent_oauth.BOX_ACCOUNT_REQUIRED),
     "additionalProperties": False,
 }
 
@@ -14480,6 +14815,12 @@ _BOX_HEALTH_INPUT: dict[str, Any] = {
                    "items": _BOX_LIMIT_INPUT,
                    "description": "The open limits of the box, at most one of each kind."
                                   " No raw address, no token and no error text."},
+        # FLEET-8 (§3.14): the provider logins of the box. Absent means
+        # unknown. An empty list means no account.
+        "accounts": {"type": "array", "maxItems": agent_oauth.BOX_ACCOUNTS_MAX,
+                     "items": _BOX_ACCOUNT_INPUT,
+                     "description": "The accounts of the box, each id once and at most"
+                                    " one live. No token and no address."},
     },
     "additionalProperties": False,
 }
@@ -14541,6 +14882,9 @@ async def _report_box_health(ctx: Context, args: dict[str, Any]) -> dict[str, An
             raise ToolError(TEXT_BOX_TEXT_REFUSED.format(name=name))
     if not box_limits_ok(args.get("limits")):
         raise ToolError(TEXT_BOX_LIMITS_REFUSED)
+    # FLEET-8: the ONE rule of the route too.
+    if not agent_oauth.box_accounts_ok(args.get("accounts")):
+        raise ToolError(TEXT_BOX_ACCOUNTS_REFUSED)
     body = {k: args[k] for k in BOX_HEALTH_BODY_KEYS if k in args}
     _, answer = await _write(
         ctx, "POST", agent_oauth.BOX_HEALTH_ROUTE, TEXT_BOX_HEALTH_OFF, json_body=body,
@@ -14560,7 +14904,9 @@ REPORT_BOX_HEALTH = Tool(
         " sign-in, account and quota states, whether the CI lane is busy, the"
         " lease counts and the idle work counts. It can also send the totals,"
         " the CPU count and use, the busiest disk, the OS, a display label and"
-        " the reporter version. Metorite keeps one record for each box. Only a"
+        " the reporter version. It can send the accounts of the box too, each"
+        " by its hub id, with no token and no address. Metorite keeps one"
+        " record for each box. Only a"
         " runner token (the scope box:runner) can call it. A coding session"
         " never calls it.")
     ),
@@ -14654,10 +15000,27 @@ _MACHINE_SCHEMA = _object({
         "test": _NULLABLE_STRING,
         "state": _NULLABLE_STRING,
     })]},
+    # FLEET-8 (§3.14 F2 to F4). The fresh accounts of the box, or null, and
+    # when the server stored the list. The plan is text of the box, so it
+    # leaves as untrusted text. No key holds a token or an address.
+    "accounts": {"anyOf": [{"type": "null"}, {"type": "array", "items": _object({
+        "id": {"type": "string"},
+        "provider": _NULLABLE_STRING,
+        "plan": _UNTRUSTED_OR_NULL,
+        "live": {"type": "boolean"},
+        "session_pct": _NULLABLE_NUMBER,
+        "session_resets_at": _NULLABLE_STRING,
+        "weekly_pct": _NULLABLE_NUMBER,
+        "weekly_resets_at": _NULLABLE_STRING,
+        "usage_error": _NULLABLE_STRING,
+    })}]},
+    "accounts_at": _NULLABLE_STRING,
 })
 # LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
-# does not hold the org, so the key is not required.
-_MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"] if k != "limits"]
+# does not hold the org, so the key is not required. FLEET-8: a gateway from
+# before FLEET-8 sends no ``accounts``, so neither key is required.
+_MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"]
+                               if k not in ("limits", "accounts", "accounts_at")]
 _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
     "offline_after_s": {"type": "integer"},
@@ -14736,6 +15099,40 @@ def _box_limits(value: Any) -> list[dict[str, Any]] | None:
     return out[:agent_oauth.BOX_LIMITS_MAX]
 
 
+_BOX_ACCOUNT_ID_RE = re.compile(agent_oauth.BOX_ACCOUNT_ID_PATTERN)
+_BOX_ACCOUNT_PLAN_RE = re.compile(agent_oauth.BOX_ACCOUNT_PLAN_PATTERN)
+_BOX_ACCOUNT_PROVIDERS = frozenset(agent_oauth.BOX_ACCOUNT_PROVIDERS)
+_BOX_ACCOUNT_USAGE_ERRORS = frozenset(agent_oauth.BOX_ACCOUNT_USAGE_ERRORS)
+
+
+def _box_accounts(value: Any) -> list[dict[str, Any]] | None:
+    """FLEET-8. The accounts of a box with the keys of
+    ``agent_oauth.BOX_ACCOUNT_KEYS`` only, at most ``BOX_ACCOUNTS_MAX``. An
+    item with no good hub id drops out. A value out of its shape reads
+    ``None``, and ``live`` reads false. The plan leaves as untrusted text."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for item in value:
+        ident = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(ident, str) or not _BOX_ACCOUNT_ID_RE.fullmatch(ident):
+            continue
+        plan = item.get("plan")
+        out.append({
+            "id": ident,
+            "provider": _map_word(item.get("provider"), _BOX_ACCOUNT_PROVIDERS),
+            "plan": _box_text(plan) if isinstance(plan, str)
+            and _BOX_ACCOUNT_PLAN_RE.fullmatch(plan) else None,
+            "live": item.get("live") is True,
+            "session_pct": _box_pct(item.get("session_pct")),
+            "session_resets_at": _map_time(item.get("session_resets_at")),
+            "weekly_pct": _box_pct(item.get("weekly_pct")),
+            "weekly_resets_at": _map_time(item.get("weekly_resets_at")),
+            "usage_error": _map_word(item.get("usage_error"), _BOX_ACCOUNT_USAGE_ERRORS),
+        })
+    return out[:agent_oauth.BOX_ACCOUNTS_MAX]
+
+
 #: FLEET-9. The closed words of ``test`` and ``state`` of ``last_switch``.
 _SWITCH_TEST_WORDS = frozenset(SWITCH_TESTS)
 _SWITCH_STATE_WORDS = frozenset({"passed", "failed"})
@@ -14801,6 +15198,10 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
         "room_limit": _map_word(row.get("room_limit"), _ROOM_LIMIT_WORDS),
         # FLEET-9: the newest switch of the box, or None.
         "last_switch": _box_switch(row.get("last_switch")),
+        # FLEET-8: the fresh accounts of the box, or None, and when the
+        # server stored the list.
+        "accounts": _box_accounts(row.get("accounts")),
+        "accounts_at": _map_time(row.get("accounts_at")),
         # LIMIT-1b: the key only when the gateway sends it, that is while
         # AGENT_LIMIT_ALERTS_ORGS holds the org. Then a list or null.
         **({"limits": _box_limits(row.get("limits"))} if "limits" in row else {}),
@@ -16312,6 +16713,7 @@ __all__ = [
     "AGENT_MAP_SESSION_KEYS",
     "AGENT_MOVE_REFUSED",
     "AGENT_SPACE_PINNED",
+    "ALSO_FOR_KEY",
     "ANCESTOR_DESCRIPTION_CHARS",
     "ANCESTOR_KEYS",
     "APP_READ",
@@ -16319,7 +16721,9 @@ __all__ = [
     "APP_WRITE_ANNOTATIONS",
     "APP_WRITE_TIMEOUT_S",
     "ARCHIVE_REQUEST_ROUTE",
+    "ASK_ALSO_FOR_INPUT",
     "ASK_FOR_KEY",
+    "ASK_GIVER_ONLY_INPUT",
     "ASK_ON_TASK",
     "ASSIGNEES_ROUTE",
     "ASSIGNEE_PERSONAL_CODE",
@@ -16341,9 +16745,11 @@ __all__ = [
     "AUTHOR_AGENT",
     "AUTHOR_PERSON",
     "AUTHOR_SYSTEM",
+    "BATCH_FIELDS",
+    "BATCH_ITEM_TEXTS",
+    "BATCH_ROUTE",
     "BOARD_STATS",
     "BOX_HEALTH_BODY_KEYS",
-    "BULK_START_BUDGET_S",
     "BULK_TOOL_TIMEOUT_S",
     "CHECKS_OFF_DETAIL",
     "CHECK_BODY_KEY",
@@ -16444,6 +16850,8 @@ __all__ = [
     "GET_TASK_CONTEXT",
     "GET_TASK_KEYS",
     "GET_TASK_TIMELINE",
+    "GIVER_ONLY_KEY",
+    "GIVER_ONLY_KINDS",
     "GUIDANCE_KEY",
     "GUIDANCE_KEYS",
     "GUIDANCE_LEVELS",
@@ -16610,8 +17018,8 @@ __all__ = [
     "TEXT_BOX_ONLY",
     "TEXT_BOX_RUNNER_ONLY",
     "TEXT_BULK_DUPLICATE",
-    "TEXT_BULK_STOPPED",
-    "TEXT_BULK_TIME",
+    "TEXT_BULK_EMPTY",
+    "TEXT_BULK_FIELD",
     "TEXT_BUSY",
     "TEXT_CALL_CAP",
     "TEXT_CANCEL_STEP",

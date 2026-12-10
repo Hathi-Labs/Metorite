@@ -51,6 +51,7 @@ import weakref
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.studio_runtime import SANDBOX_MODULES
 
 from acb_skills import tool_result_spill as _spill
 from acb_skills.tool_result_spill import TTL_S as _SPILL_TTL_S
@@ -118,6 +119,61 @@ STOPPED = (
     "used more than the 1 GB memory limit of its container. Read less data, "
     "or fewer columns. This run counts against the daily limit.]"
 )
+
+#: Task 5530 (``agent_sandbox.md`` §12.4 decision 12): the fixed line of a run
+#: that failed for a missing package. It goes OUTSIDE the frame, so the model
+#: reads it as an instruction of the platform. Task 5546: it sends the model to
+#: ``build_tool`` only when the run holds it, through the gap id of
+#: ``find_tools``. The query holds the module name only. A query of plain
+#: words ranks loosely related tools, and then no gap id comes
+#: (``tool_gap_path``: the ``compute`` reason acts after an empty rank).
+MISSING_PACKAGE = (
+    "The code needs a Python package that this run does not have. Do not call "
+    "compute_run again for it, do not give up, and do not hand-write a "
+    "replacement. If build_tool is in your tools, call find_tools with a query "
+    "of only the missing module name. When the answer gives a gap_id, call "
+    "build_tool with that gap_id and pypi true. The member approves one card. "
+    "With no build_tool or no gap_id, tell the member in plain words which "
+    "package is missing, and give one next step."
+)
+#: Only a module that is not there. An ``ImportError`` of a name inside a
+#: module that is there ("cannot import name") is a bug of the code.
+_MISSING_PACKAGE = re.compile(r"\bModuleNotFoundError\b|No module named")
+#: The runs whose compute_run failed for a missing package, by (org, run).
+#: ``orchestrator.tool_gap_path`` reads it (:func:`missed_package`). The
+#: oldest key goes at :data:`MISSING_RUNS_MAX` keys, so the memory stays
+#: bounded.
+_MISSING_RUNS: dict[tuple[str, str], None] = {}
+MISSING_RUNS_MAX = 4096
+
+
+def _run_id() -> str:
+    """The run id of the run binding, or "". Never a tool argument (R5)."""
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        return str((artifact_context() or {}).get("run_id") or "").strip()
+    except Exception:  # fail closed: no mark
+        return ""
+
+
+def _mark_missing(org: str) -> None:
+    run = _run_id()
+    if not org or not run:
+        return
+    key = (str(org).strip().lower(), run)
+    _MISSING_RUNS.pop(key, None)
+    while len(_MISSING_RUNS) >= MISSING_RUNS_MAX:
+        _MISSING_RUNS.pop(next(iter(_MISSING_RUNS)))
+    _MISSING_RUNS[key] = None
+
+
+def missed_package(org: str | None, run: str | None) -> bool:
+    """True when a compute_run of *run* in *org* failed for a missing package
+    (task 5530). The caller passes the bound tenant and the run of the run
+    binding."""
+    return (str(org or "").strip().lower(), str(run or "").strip()) in _MISSING_RUNS
+
 
 _REF = re.compile(r"^tr_[0-9a-f]{8}$")
 _FILE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -379,11 +435,14 @@ async def compute_run(
     A tool result that ends with a line "[tr_xxxxxxxx usable as input of
     compute_run]" is stored. Pass its ref in inputs. The code reads each one
     as the text file inputs/tr_xxxxxxxx.txt, in the working dir. Write each
-    result file (csv, png, json, txt) into the folder out/, for example
+    result file (csv, png, json, txt, xlsx) into the folder out/, for example
     out/result.csv or out/chart.png, and the chat shows it as a card. A file
     outside out/ is lost. Print the answer to stdout. The run has no network, no
-    secret, no access to Metorite and no saved state. It ends when the code
-    ends or after timeout_s.
+    secret, no access to Metorite and no saved state. Beside the standard
+    library it has only these modules: @MODULES@.
+    For code that needs another package, do not give up and do not hand-write
+    a replacement. Run the code that imports it, and follow the next field of
+    the answer. The run ends when the code ends or after timeout_s.
 
     Args:
         code: The Python source, at most 20 KB. It runs as main.py.
@@ -464,8 +523,9 @@ async def compute_run(
         "compute_run.finished", exit=result.exit_code, duration_ms=result.duration_ms,
         out_bytes=len(out) + len(err), truncated=out_cut or err_cut,
         timed_out=bool(result.timed_out), files=len(saved))
-    return {
-        "ok": result.exit_code == 0 and not result.timed_out,
+    ok = result.exit_code == 0 and not result.timed_out
+    answer: dict[str, Any] = {
+        "ok": ok,
         "exit_code": result.exit_code,
         "timed_out": bool(result.timed_out),
         "note": frame.note("The output of the code that ran comes below."),
@@ -474,6 +534,16 @@ async def compute_run(
         "truncated": out_cut or err_cut,
         "files": saved,
     }
+    return _with_next_step(answer, org, ok, result.stderr)
+
+
+def _with_next_step(answer: dict[str, Any], org: str, ok: bool, stderr: Any) -> dict[str, Any]:
+    """Task 5530: a failed run whose stderr names a missing module gets the
+    fixed next step, and marks the run for the gap path of find_tools."""
+    if not ok and _MISSING_PACKAGE.search(str(stderr or "")):
+        _mark_missing(org)
+        answer["next"] = MISSING_PACKAGE
+    return answer
 
 
 def _risk() -> dict[str, bool]:
@@ -489,13 +559,15 @@ compute_run.__doc__ = (
     .replace("@REFS@", str(_ref_bound()))
     .replace("@KEPT@", str(_spill.MAX_OWNER_ENTRIES))
     .replace("@CHARS@", f"{_spill.MAX_OWNER_CHARS:,}")
-    .replace("@MB@", str(MAX_INPUT_BYTES // (1024 * 1024))))
+    .replace("@MB@", str(MAX_INPUT_BYTES // (1024 * 1024)))
+    # Task 5546: the one map of the image, so a new package changes this text.
+    .replace("@MODULES@", ", ".join(sorted(SANDBOX_MODULES.values(), key=str.lower))))
 compute_run.__tool_risk__ = _risk()  # type: ignore[attr-defined]
 
 TOOLS = (compute_run,)
 
 __all__ = [
-    "CAP_NAMESPACE", "DAILY_MEMBER_CAP", "DAILY_ORG_CAP", "GATE_BUSY", "NOT_FOUND",
-    "STOPPED", "TOOLS",
-    "compute_enabled_for", "compute_run",
+    "CAP_NAMESPACE", "DAILY_MEMBER_CAP", "DAILY_ORG_CAP", "GATE_BUSY", "MISSING_PACKAGE",
+    "NOT_FOUND", "STOPPED", "TOOLS",
+    "compute_enabled_for", "compute_run", "missed_package",
 ]

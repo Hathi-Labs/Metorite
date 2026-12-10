@@ -28,6 +28,15 @@ The rules, for each locked package:
 Each fault fails closed: a timeout, a transport error, a status that is not
 200, bad JSON or a missing field refuses. An empty lock is ok, with no call.
 A log line names the package and the reason code only, never a body.
+
+**The resolve of a lock (task 5539).** :func:`resolve_lock` gives each
+``name==version`` line of a build the SHA-256 of each wheel of that exact
+release, before the install. It uses the same client, limits and hosts as
+the check. It keeps the ``bdist_wheel`` files that are not yanked. A line
+that holds a hash already keeps that hash only when PyPI lists it as such a
+wheel, and else it refuses. A yanked release, a release with no wheel and
+each fault refuse. In a build round it also applies the licence, age and
+OSV rules of the check before the grant (task 5563 added OSV).
 """
 from __future__ import annotations
 
@@ -36,7 +45,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
@@ -100,6 +109,20 @@ ADVISORY_HIGH = "advisory_high"
 ADVISORY_NO_SEVERITY = "advisory_no_severity"
 ADVISORY_UNSCORED = "advisory_unscored"
 OSV_PAGED = "osv_paged"
+#: The codes of the resolve (task 5539).
+YANKED = "yanked"
+NO_WHEEL = "no_wheel"
+TOO_MANY_WHEELS = "too_many_wheels"
+#: Task 5563: OSV gave no usable answer for a line of a build round. It
+#: stands for each OSV refusal that is not an advisory, so a fault of OSV
+#: never reads as a fault of PyPI.
+OSV_FAULT = "osv_fault"
+#: The advisory codes of OSV. In a build round they refuse the line.
+ADVISORY_CODES = frozenset({ADVISORY_HIGH, ADVISORY_NO_SEVERITY, ADVISORY_UNSCORED})
+
+#: The most wheel hashes of one resolved line. A release with more wheels
+#: refuses, so that a resolved lock stays inside the size of a package.
+MAX_WHEELS = 200
 
 
 @dataclass(frozen=True)
@@ -117,10 +140,40 @@ OK = Verdict(ok=True)
 
 class Pin(NamedTuple):
     """One lock line: the exact version and the SHA-256 of the locked file
-    (``--hash=sha256:`` in ``user_tool_build._LOCK_LINE``)."""
+    (``--hash=sha256:`` in ``user_tool_build._LOCK_LINE``). *more* holds
+    each other hash of the line (task 5539). The age rule reads each one."""
 
     version: str
     sha256: str
+    more: tuple[str, ...] = ()
+
+
+class LockLine(NamedTuple):
+    """One line of a lock for :func:`resolve_lock`. *hashes* is empty when
+    the host must fill them."""
+
+    name: str
+    version: str
+    hashes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """The result of :func:`resolve_lock`. ``ok`` is true and ``lines`` holds
+    each line with its hashes, or ``reason`` and ``package`` name the first
+    refusal in the order of the lock."""
+
+    ok: bool
+    lines: tuple[LockLine, ...] = ()
+    reason: str | None = None
+    package: str | None = None
+
+    def text(self) -> str:
+        """The lock that pip reads: one line for each package, with one
+        ``--hash=sha256:`` option for each hash. Empty for no line."""
+        rows = [line.name + "==" + line.version
+                + "".join(f" --hash=sha256:{h}" for h in line.hashes) for line in self.lines]
+        return "".join(f"{row}\n" for row in rows)
 
 
 class _Refused(Exception):
@@ -142,13 +195,19 @@ def normalise_name(name: str) -> str:
 #: The SPDX ids of the allowed list of ``ai_studio.md`` §19.5, in lower case.
 #: BSD is ``BSD-2-Clause`` or ``BSD-3-Clause``. ``0BSD`` and the other BSD
 #: forms refuse, so the list stays closed. Apache is ``Apache-2.0``, and MPL is
-#: ``MPL-2.0``. A ``+``, a ``WITH`` exception or a ``LicenseRef-`` refuses.
-_ALLOWED_SPDX = frozenset({"mit", "apache-2.0", "isc", "mpl-2.0"})
+#: ``MPL-2.0``. ``MIT-CMU``, the licence of Pillow, is on the list by the owner
+#: decision of 2026-12-08 (task 5539). Its parent ``HPND`` and the other MIT
+#: forms refuse. A ``+``, a ``WITH`` exception or a ``LicenseRef-`` refuses.
+_ALLOWED_SPDX = frozenset({"mit", "mit-cmu", "apache-2.0", "isc", "mpl-2.0"})
 _BSD_SPDX = re.compile(r"bsd-[23]-clause")
+#: Task 5539: the allowed list as the build model reads it. The rule is
+#: :func:`_check_licence`, and this text only names it.
+ALLOWED_LICENCES_TEXT = "MIT, MIT-CMU, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC or MPL-2.0"
 
 #: The ``License ::`` classifiers of the allowed list. Any other one refuses.
 _ALLOWED_CLASSIFIERS = frozenset({
     "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: CMU License (MIT-CMU)",
     "License :: OSI Approved :: BSD License",
     "License :: OSI Approved :: Apache Software License",
     "License :: OSI Approved :: ISC License (ISCL)",
@@ -508,7 +567,10 @@ async def _check_pypi(client: httpx.AsyncClient, name: str, pin: Pin,
     info = data.get("info")
     if not isinstance(info, dict) or "urls" not in data:
         raise _Refused(BAD_FIELD)
-    _check_age(data["urls"], now, pin.sha256)
+    # Task 5539: a resolved line holds the hash of each wheel. pip can take
+    # any of them, so each one must pass the age rule.
+    for sha256 in (pin.sha256, *pin.more):
+        _check_age(data["urls"], now, sha256)
     _check_licence(info)
 
 
@@ -562,6 +624,16 @@ def _refuse(reason: str, package: str) -> Verdict:
     return Verdict(ok=False, reason=reason, package=package[:100])
 
 
+def _own_client() -> httpx.AsyncClient:
+    """The client of a check or a resolve with no client of the caller: the
+    timeouts of decision 19, no redirect and no proxy from the environment."""
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(CALL_TIMEOUT_S, connect=CONNECT_TIMEOUT_S),
+        follow_redirects=False,
+        trust_env=False,
+    )
+
+
 def _validated(lock: Mapping[str, tuple[str, str]]) -> list[tuple[str, Pin]] | Verdict:
     """The lock as (normalised name, pin) pairs in name order, or the
     refusal of the first bad entry. No call runs before this passes."""
@@ -571,16 +643,18 @@ def _validated(lock: Mapping[str, tuple[str, str]]) -> list[tuple[str, Pin]] | V
         if not isinstance(raw_name, str) or _NAME_RE.fullmatch(raw_name) is None:
             return _refuse(BAD_NAME, str(raw_name))
         name = normalise_name(raw_name)
-        if not isinstance(entry, tuple) or len(entry) != 2:
+        if not isinstance(entry, tuple) or len(entry) not in (2, 3):
             return _refuse(BAD_VERSION, name)
-        version, sha256 = entry
+        version, sha256 = entry[0], entry[1]
+        more = entry[2] if len(entry) == 3 else ()
         if not isinstance(version, str) or _VERSION_RE.fullmatch(version) is None:
             return _refuse(BAD_VERSION, name)
-        if not isinstance(sha256, str) or _SHA256_RE.fullmatch(sha256) is None:
+        if not isinstance(more, tuple) or not all(
+                isinstance(h, str) and _SHA256_RE.fullmatch(h) for h in (sha256, *more)):
             return _refuse(BAD_HASH, name)
         if name in pairs:
             return _refuse(DUPLICATE_NAME, name)
-        pairs[name] = Pin(version, sha256)
+        pairs[name] = Pin(version, sha256, more)
     return sorted(pairs.items())
 
 
@@ -608,11 +682,7 @@ async def check_lock(lock: Mapping[str, tuple[str, str]], *,
         return OK
     clock = now if now is not None else datetime.now(UTC)
     own = client is None
-    http = client or httpx.AsyncClient(
-        timeout=httpx.Timeout(CALL_TIMEOUT_S, connect=CONNECT_TIMEOUT_S),
-        follow_redirects=False,
-        trust_env=False,
-    )
+    http = client or _own_client()
     gate = asyncio.Semaphore(MAX_PARALLEL)
     done: dict[str, str | None] = {}
     try:
@@ -635,3 +705,180 @@ async def check_lock(lock: Mapping[str, tuple[str, str]], *,
         if reason is not None:
             return _refuse(reason, name)
     return OK
+
+
+# ── The resolve of a lock (task 5539) ─────────────────────────────────────
+
+
+def _wheel_hashes(data: Any) -> list[str]:
+    """The SHA-256 of each wheel of one release that is not yanked, in order
+    of the hash. A yanked release, a release with no such wheel, or a bad
+    field refuses."""
+    if not isinstance(data, dict):
+        raise _Refused(BAD_FIELD)
+    info, urls = data.get("info"), data.get("urls")
+    if not isinstance(info, dict) or not isinstance(urls, list):
+        raise _Refused(BAD_FIELD)
+    if info.get("yanked") is True:
+        raise _Refused(YANKED)
+    found: set[str] = set()
+    for entry in urls:
+        if not isinstance(entry, dict):
+            raise _Refused(BAD_FIELD)
+        if entry.get("packagetype") != "bdist_wheel" or entry.get("yanked") is True:
+            continue
+        digests = entry.get("digests")
+        sha256 = digests.get("sha256") if isinstance(digests, dict) else None
+        if not isinstance(sha256, str) or _SHA256_RE.fullmatch(sha256) is None:
+            raise _Refused(BAD_FIELD)
+        found.add(sha256)
+    if not found:
+        raise _Refused(NO_WHEEL)
+    return sorted(found)
+
+
+def _old_enough(urls: Any, now: datetime, sha256: str) -> bool:
+    """True when the file of *sha256* passes the age rule of
+    :func:`_check_age`. Only :data:`YOUNG` gives False. Each other refusal
+    of that rule raises, so a bad field still fails closed."""
+    try:
+        _check_age(urls, now, sha256)
+    except _Refused as refused:
+        if refused.reason == YOUNG:
+            return False
+        raise
+    return True
+
+
+async def _resolve_one(client: httpx.AsyncClient, gate: asyncio.Semaphore, line: LockLine,
+                       done: dict[str, LockLine | str], now: datetime | None) -> None:
+    """Resolve one line into *done*, as a :class:`LockLine` or a reason code.
+    The key is the normalised name. With *now* (the rules of a build round),
+    the release must pass :func:`_check_licence`, the line keeps only the
+    wheels that pass the age rule at *now*, and OSV must list no advisory
+    that refuses (task 5563)."""
+    key = normalise_name(line.name)
+    async with gate:
+        try:
+            data = await _call(client, "GET", PYPI_HOST,
+                               f"https://{PYPI_HOST}/pypi/{line.name}/{line.version}/json")
+            wheels = _wheel_hashes(data)
+            if now is not None:
+                # The same licence rule as the persist check, on the same
+                # JSON answer, so a build never installs a package that the
+                # persist refuses for its licence.
+                _check_licence(data["info"])
+            if line.hashes:
+                # A hash of the line must be a wheel of this release that
+                # PyPI lists. The line keeps its own hashes only.
+                if any(h not in wheels for h in line.hashes):
+                    raise _Refused(HASH_UNKNOWN)
+                kept = tuple(dict.fromkeys(line.hashes))
+            else:
+                if len(wheels) > MAX_WHEELS:
+                    raise _Refused(TOO_MANY_WHEELS)
+                kept = tuple(wheels)
+            if now is not None:
+                # The age rule of the persist check. A young wheel stays out
+                # of the lock, so the stored set passes that check.
+                kept = tuple(h for h in kept if _old_enough(data["urls"], now, h))
+                if not kept:
+                    raise _Refused(YOUNG)
+                # Task 5563: the OSV rule of the persist check, before the
+                # grant. An advisory keeps its code. Each other OSV refusal
+                # is OSV_FAULT. The name is normalised, as in check_lock.
+                try:
+                    await _check_osv(client, key, line.version)
+                except _Refused as refused:
+                    if refused.reason in ADVISORY_CODES:
+                        raise
+                    raise _Refused(OSV_FAULT) from refused
+            done[key] = LockLine(line.name, line.version, kept)
+        except _Refused as refused:
+            done[key] = refused.reason
+        except Exception as exc:
+            # Each fault refuses (fail closed). The log names the exception
+            # class only, with no body and no trace.
+            log.info("user tool lock resolve fault package=%r error=%s", line.name[:100],
+                     type(exc).__name__)
+            done[key] = INTERNAL
+
+
+def _resolve_refused(reason: str, package: str) -> Resolved:
+    log.info("user tool lock resolve refused package=%r reason=%s", package[:100], reason)
+    return Resolved(ok=False, reason=reason, package=package[:100])
+
+
+async def resolve_lock(lines: Sequence[LockLine], *,
+                       client: httpx.AsyncClient | None = None,
+                       rules: bool = False,
+                       now: datetime | None = None) -> Resolved:
+    """Give each line of *lines* the SHA-256 of each wheel of its release on
+    PyPI (task 5539). The install of a user tool calls it before the grant.
+
+    Each name and version must match the strict patterns before any call,
+    and a name may be in the lock once. Each line asks the JSON API of PyPI
+    for that name and version once, with the client, the timeouts and the
+    deadline of :func:`check_lock`. A line with no hash
+    gets every wheel hash of that release that is not yanked. A line with a
+    hash keeps it only when PyPI lists it as such a wheel. A yanked release,
+    a release with no wheel, a release with more than :data:`MAX_WHEELS`
+    wheels and each fault refuse.
+
+    *rules* is true for a build round. Then each release must also pass the
+    licence rule of :func:`check_lock` (:data:`LICENCE_OUTSIDE`,
+    :data:`LICENCE_MISSING`), and each line keeps only the wheels that pass
+    its age rule. A line with no such wheel refuses :data:`YOUNG`. Then the
+    line asks OSV with the advisory rule of :func:`check_lock` (task 5563).
+    An advisory refuses with its own code. Each other OSV refusal refuses
+    :data:`OSV_FAULT`. A stored run passes False, so a wheel that PyPI adds
+    later changes nothing, and it asks no OSV.
+    *now* is the clock of the age rule, in UTC by default. A *now* with no
+    time zone raises ``ValueError`` before any call.
+
+    Returns :class:`Resolved` with the lines in the order of the lock, or
+    the refusal of the first line in that order.
+    """
+    if now is not None and now.utcoffset() is None:
+        raise ValueError("resolve_lock needs a now with a time zone")
+    clock = (now if now is not None else datetime.now(UTC)) if rules else None
+    seen: set[str] = set()
+    checked: list[LockLine] = []
+    for line in lines:
+        name, version, hashes = line
+        if not isinstance(name, str) or _NAME_RE.fullmatch(name) is None:
+            return _resolve_refused(BAD_NAME, str(name))
+        if not isinstance(version, str) or _VERSION_RE.fullmatch(version) is None:
+            return _resolve_refused(BAD_VERSION, name)
+        if not isinstance(hashes, tuple) or not all(
+                isinstance(h, str) and _SHA256_RE.fullmatch(h) for h in hashes):
+            return _resolve_refused(BAD_HASH, name)
+        if normalise_name(name) in seen:
+            return _resolve_refused(DUPLICATE_NAME, name)
+        seen.add(normalise_name(name))
+        checked.append(LockLine(name, version, hashes))
+    if not checked:
+        return Resolved(ok=True)
+    own = client is None
+    http = client or _own_client()
+    gate = asyncio.Semaphore(MAX_PARALLEL)
+    done: dict[str, LockLine | str] = {}
+    try:
+        async with asyncio.timeout(CHECK_TIMEOUT_S):
+            async with asyncio.TaskGroup() as group:
+                for line in checked:
+                    group.create_task(_resolve_one(http, gate, line, done, clock))
+    except TimeoutError:
+        late = next((ln.name for ln in checked if normalise_name(ln.name) not in done),
+                    checked[0].name)
+        return _resolve_refused(DEADLINE, late)
+    finally:
+        if own:
+            await http.aclose()
+    out: list[LockLine] = []
+    for line in checked:
+        got = done[normalise_name(line.name)]
+        if isinstance(got, str):
+            return _resolve_refused(got, line.name)
+        out.append(got)
+    return Resolved(ok=True, lines=tuple(out))

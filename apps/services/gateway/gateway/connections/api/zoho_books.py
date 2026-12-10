@@ -390,6 +390,68 @@ _CURRENCY_FIELDS: tuple[str, ...] = (
     "effective_date", "is_base_currency",
 )
 
+
+# ── The column types of each projection (DATA-3a, task 5415) ────────────────
+
+
+def _typed(**names: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """The ``Projection.types`` pairs: each keyword is a column type, and its
+    value names the kept fields of that type (``datasets.md`` §6.1)."""
+    return tuple((name, kind) for kind, fields in names.items() for name in fields)
+
+
+#: The column types of each projection. Zoho sends a date as ``YYYY-MM-DD``
+#: text, a money field and a count as a JSON number, and a flag as a JSON
+#: boolean. A field with no type here reads as text, or by the summary rule.
+#: An id, a number of a document, a status and a time of day (``log_time``,
+#: ``total_hours``) stay text. A value that does not fit its type reads as
+#: null in a query, and never fails it.
+#:
+#: A ``money`` column keeps a currency field of ``xlsx_export.CURRENCY_KEYS``
+#: in its row, so a query can group by currency, and the file total refuses
+#: a mix. A base-currency (``bcy_*``) field is money only where the row has
+#: no currency field. Otherwise it is a number, because the file labels each
+#: money column with the currency of the row, and a ``bcy_*`` value is not
+#: in that currency. These fields stay text, as the totals of "The totals"
+#: above refuse them: ``amount`` and ``balance`` of a payment (no currency field),
+#: ``total`` of a journal (``currency_id`` only), ``total`` of a recurring
+#: expense (one cycle each), ``amount`` of a bank transaction (debits and
+#: credits together), ``current_balance`` of an account (no currency field)
+#: and ``rate`` of a project. ``test_api_projection.py`` fences the rule.
+_INVOICE_TYPES = _typed(date=("date", "due_date"), money=("total", "balance"))
+_ESTIMATE_TYPES = _typed(date=("date", "expiry_date", "accepted_date", "declined_date"),
+                         money=("total",))
+_SALES_ORDER_TYPES = _typed(date=("date", "shipment_date"),
+                            money=("sub_total", "total"), number=("bcy_total",))
+_SALES_RECEIPT_TYPES = _typed(date=("date",), money=("sub_total", "tax_total", "total"))
+_RECURRING_INVOICE_TYPES = _typed(
+    date=("start_date", "end_date", "last_sent_date", "next_invoice_date"))
+_CREDIT_NOTE_TYPES = _typed(date=("date",), money=("total", "balance"))
+_CUSTOMER_PAYMENT_TYPES = _typed(date=("date",), money=("bcy_amount",))
+_RETAINER_INVOICE_TYPES = _typed(date=("date", "last_payment_date"),
+                                 money=("total", "balance"))
+_CONTACT_PERSON_TYPES = _typed(email=("email",), checkbox=("is_primary_contact",))
+_EXPENSE_TYPES = _typed(date=("date",), money=("total",), number=("bcy_total",),
+                        checkbox=("is_billable",))
+_RECURRING_EXPENSE_TYPES = _typed(date=("last_created_date", "next_expense_date"),
+                                  checkbox=("is_billable",))
+_PURCHASE_ORDER_TYPES = _typed(date=("date", "delivery_date"), money=("total",))
+_BILL_TYPES = _typed(date=("date", "due_date"), money=("total", "balance"))
+_RECURRING_BILL_TYPES = _typed(date=("start_date", "end_date"))
+_VENDOR_CREDIT_TYPES = _typed(date=("date",), money=("total", "balance"))
+_VENDOR_PAYMENT_TYPES = _typed(date=("date",), money=("bcy_amount", "bcy_balance"))
+_BANK_ACCOUNT_TYPES = _typed(money=("balance", "bank_balance"),
+                             number=("bcy_balance", "uncategorized_transactions"),
+                             checkbox=("is_active", "is_primary_account"))
+_BANK_TRANSACTION_TYPES = _typed(date=("date",))
+_ACCOUNT_TYPES = _typed(checkbox=("is_active", "is_system_account"))
+_JOURNAL_TYPES = _typed(date=("journal_date",), money=("bcy_total",))
+_TIME_ENTRY_TYPES = _typed(date=("log_date",), checkbox=("is_billable",))
+_USER_TYPES = _typed(email=("email",), checkbox=("is_current_user",))
+_TAX_TYPES = _typed(number=("tax_percentage",), checkbox=("is_default_tax", "is_value_added"))
+_CURRENCY_TYPES = _typed(date=("effective_date",), number=("exchange_rate",),
+                         checkbox=("is_base_currency",))
+
 #: The ``filter_by`` words of the ledger lists. Each Zoho value holds a dot,
 #: so the chat sends the word and the builder puts in the value (§2.16 rule
 #: 7). Each value is copied from the ``filter_by`` text of the OpenAPI file
@@ -529,7 +591,8 @@ ZOHO_BOOKS = Template(
             total=Total(items="invoices", field="total", currency="currency_code"),
             shape_read=True,
             projection=Projection(items="invoices", fields=_INVOICE_FIELDS,
-                                  raw_cap=_INVOICE_RAW_CAP, keep=("page_context",)),
+                                  raw_cap=_INVOICE_RAW_CAP, keep=("page_context",),
+                                  types=_INVOICE_TYPES),
             summary=Summary(
                 fields=("balance", "total"),
                 by=(
@@ -632,7 +695,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="contact_persons", fields=_CONTACT_PERSON_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_CONTACT_PERSON_TYPES),
         ),
         # contact-persons.yml,
         # GET /contacts/{contact_id}/contactpersons/{contact_person_id}.
@@ -669,7 +733,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="estimates", field="total", currency="currency_code"),
             projection=Projection(items="estimates", fields=_ESTIMATE_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_ESTIMATE_TYPES),
         ),
         # estimates.yml, GET /estimates/{estimate_id}.
         Operation(
@@ -687,8 +752,9 @@ ZOHO_BOOKS = Template(
             path="/books/v3/salesorders",
             cls="A",
             title=(
-                "List the sales orders. Filter by status, customer_id, one word of the customer"
-                " name or the order number, the date or the shipment date, or search_text."
+                "List the sales orders: the orders that customers placed with us. Filter by"
+                " status, customer_id, one word of the customer name or the order number, the"
+                " date or the shipment date, or search_text."
             ),
             query=(
                 ("page", _PAGE),
@@ -705,7 +771,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="salesorders", field="total", currency="currency_code"),
             projection=Projection(items="salesorders", fields=_SALES_ORDER_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_SALES_ORDER_TYPES),
         ),
         # sales-order.yml, GET /salesorders/{salesorder_id}.
         Operation(
@@ -738,7 +805,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_RECEIPTS_PAGE_SIZE),
             total=Total(items="salesreceipts", field="total", currency="currency_code"),
             projection=Projection(items="salesreceipts", fields=_SALES_RECEIPT_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_SALES_RECEIPT_TYPES),
         ),
         # sales-receipt.yml, GET /salesreceipts/{sales_receipt_id}.
         Operation(
@@ -774,7 +842,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="recurring_invoices", fields=_RECURRING_INVOICE_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_RECURRING_INVOICE_TYPES),
         ),
         # recurring-invoices.yml, GET /recurringinvoices/{recurring_invoice_id}.
         Operation(
@@ -815,7 +884,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="creditnotes", field="total", currency="currency_code"),
             projection=Projection(items="creditnotes", fields=_CREDIT_NOTE_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_CREDIT_NOTE_TYPES),
             summary=Summary(
                 fields=("balance", "total"),
                 by=(
@@ -848,8 +918,9 @@ ZOHO_BOOKS = Template(
             path="/books/v3/customerpayments",
             cls="A",
             title=(
-                "List the payments that customers made. Filter by customer_id, one word of the"
-                " customer name, the payment date, or search_text."
+                "List the payments that customers made, to see whether a customer paid. Filter"
+                " by customer_id, one word of the customer name, the payment date, or"
+                " search_text."
             ),
             query=(
                 ("page", _PAGE),
@@ -862,7 +933,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="customer_payments", fields=_CUSTOMER_PAYMENT_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_CUSTOMER_PAYMENT_TYPES),
         ),
         # customer-payments.yml, GET /customerpayments/{payment_id}.
         Operation(
@@ -895,7 +967,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="retainerinvoices", field="total", currency="currency_code"),
             projection=Projection(items="retainerinvoices", fields=_RETAINER_INVOICE_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_RETAINER_INVOICE_TYPES),
             summary=Summary(
                 fields=("balance", "total"),
                 by=(GroupBy(word="customer", key="customer_id", label="customer_name"),),
@@ -941,7 +1014,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="expenses", field="total", currency="currency_code"),
             projection=Projection(items="expenses", fields=_EXPENSE_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_EXPENSE_TYPES),
         ),
         # expenses.yml, GET /expenses/{expense_id}.
         Operation(
@@ -981,7 +1055,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="recurring_expenses", fields=_RECURRING_EXPENSE_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_RECURRING_EXPENSE_TYPES),
         ),
         # recurring-expenses.yml, GET /recurringexpenses/{recurring_expense_id}.
         Operation(
@@ -1001,8 +1076,9 @@ ZOHO_BOOKS = Template(
             path="/books/v3/purchaseorders",
             cls="A",
             title=(
-                "List the purchase orders. Filter by status, vendor_id, one word of the vendor"
-                " name, the order number or the reference, the date, or search_text."
+                "List the purchase orders: the orders that we placed with vendors. Filter by"
+                " status, vendor_id, one word of the vendor name, the order number or the"
+                " reference, the date, or search_text."
             ),
             query=(
                 ("page", _PAGE),
@@ -1019,7 +1095,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="purchaseorders", field="total", currency="currency_code"),
             projection=Projection(items="purchaseorders", fields=_PURCHASE_ORDER_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_PURCHASE_ORDER_TYPES),
         ),
         # purchase-order.yml, GET /purchaseorders/{purchaseorder_id}.
         Operation(
@@ -1062,7 +1139,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="bills", field="total", currency="currency_code"),
             projection=Projection(items="bills", fields=_BILL_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_BILL_TYPES),
             summary=Summary(
                 fields=("balance", "total"),
                 by=_VENDOR_GROUPS,
@@ -1103,7 +1181,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_RECURRING_BILLS_PAGE_SIZE),
             projection=Projection(items="recurringbills", fields=_RECURRING_BILL_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_RECURRING_BILL_TYPES),
         ),
         # recurring-bills.yml names the read of one profile on
         # ``/recurring_bills/{recurring_bill_id}``, with an underscore. Its
@@ -1145,7 +1224,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             total=Total(items="vendorcredits", field="total", currency="currency_code"),
             projection=Projection(items="vendorcredits", fields=_VENDOR_CREDIT_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_VENDOR_CREDIT_TYPES),
             summary=Summary(
                 fields=("balance", "total"),
                 by=_VENDOR_GROUPS,
@@ -1187,7 +1267,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="vendorpayments", fields=_VENDOR_PAYMENT_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_VENDOR_PAYMENT_TYPES),
         ),
         # vendor-payments.yml, GET /vendorpayments/{payment_id}.
         Operation(
@@ -1221,7 +1302,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             secret_fields=_BANK_NUMBERS,
             projection=Projection(items="bankaccounts", fields=_BANK_ACCOUNT_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_BANK_ACCOUNT_TYPES),
             choices=(("filter_by", _STATUS_ACTIVE),),
         ),
         # bank-accounts.yml, GET /bankaccounts/{account_id}. The full record
@@ -1266,7 +1348,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             secret_fields=_BANK_NUMBERS,
             projection=Projection(items="banktransactions", fields=_BANK_TRANSACTION_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_BANK_TRANSACTION_TYPES),
             choices=(("filter_by", _BANK_TRANSACTION_FILTER),),
         ),
         # bank-transactions.yml, GET /banktransactions/{bank_transaction_id}.
@@ -1313,7 +1396,8 @@ ZOHO_BOOKS = Template(
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             secret_fields=_BANK_NUMBERS,
             projection=Projection(items="chartofaccounts", fields=_ACCOUNT_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_ACCOUNT_TYPES),
             choices=(("showbalance", _BOOL_WORDS), ("filter_by", _ACCOUNT_FILTER)),
         ),
         # chart-of-accounts.yml, GET /chartofaccounts/{account_id}. The
@@ -1361,7 +1445,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="journals", fields=_JOURNAL_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_JOURNAL_TYPES),
             choices=(("filter_by", _JOURNAL_FILTER),),
         ),
         # journals.yml, GET /journals/{journal_id}.
@@ -1431,7 +1516,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="time_entries", fields=_TIME_ENTRY_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_TIME_ENTRY_TYPES),
             choices=(("filter_by", _TIME_ENTRY_FILTER),),
         ),
         # time-entries.yml, GET /projects/timeentries/{time_entry_id}.
@@ -1458,7 +1544,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="users", fields=_USER_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_USER_TYPES),
             choices=(("filter_by", _USER_FILTER),),
         ),
         # users.yml, GET /users/{user_id}.
@@ -1483,7 +1570,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="taxes", fields=_TAX_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_TAX_TYPES),
         ),
         # taxes.yml, GET /settings/taxes/{tax_id}. The file types the answer
         # key ``tax`` as an array. A get op keeps the full record, so the
@@ -1514,7 +1602,8 @@ ZOHO_BOOKS = Template(
             ),
             paging=Paging(page_key="page", size_key="per_page", size=_PAGE_SIZE),
             projection=Projection(items="currencies", fields=_CURRENCY_FIELDS,
-                                  raw_cap=MAX_RAW_CAP, keep=_KEEP),
+                                  raw_cap=MAX_RAW_CAP, keep=_KEEP,
+                                  types=_CURRENCY_TYPES),
             choices=(("filter_by", _CURRENCY_FILTER),),
         ),
         # currency.yml, GET /settings/currencies/{currency_id}.

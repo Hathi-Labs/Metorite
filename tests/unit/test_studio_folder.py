@@ -9,7 +9,8 @@ routes are ``test_studio_folder_r8.py`` (R8, a real database).
    so a seeded generator makes the cases, and a failure names its seed.
 2. A JSON syntax error and a validator error name their file and their line.
 3. A path that no round trip keeps raises ``FolderRefused`` (409 ``path_collision``).
-4. No second join exists in the tree.
+4. No second join exists in the tree. The release checks of
+   ``acb_common.app_release`` read this join (PUB-2a-3).
 """
 
 from __future__ import annotations
@@ -220,9 +221,14 @@ def test_a_stored_path_maps_both_ways() -> None:
     assert stored_path("pages/a/b/C.tsx") == "screens/a/b/C.tsx"
     assert stored_path("logic/scan/main.py") == "modules/scan/main.py"
     # The stored folders keep the names of the store (R6: no stored key is renamed).
+    # PUB-2a: ``acb_common.studio_paths`` holds the one definition of each name,
+    # and the folder and the store both import it.
+    from acb_common import studio_paths
     from gateway.studio import packages_store as store
 
     assert (sf.SCREENS_DIR, sf.MODULES_DIR) == (store.SCREENS_DIR, store.MODULES_DIR)
+    assert (sf.SCREENS_DIR, sf.MODULES_DIR) == ("screens", "modules")
+    assert sf.AGENTS_FILE is store.AGENTS_FILE is studio_paths.AGENTS_FILE
     assert store.AGENTS_FILE == "AGENTS.md"
 
 
@@ -363,7 +369,20 @@ _LAYOUT = re.compile(r"""["'`](?:[^"'`\n]*\.page\.json|skill/SKILL\.md|skill/ski
 _LAYOUT_KEYS = re.compile(r"""["'`](?:app\.json|data/[^"'`\n]*)["'`]""")
 #: TypeScript files that may name the layout, each with its reason. Empty on
 #: 2026-12-05: no file of workbench/ names it. A new entry needs a reason here.
-_TS_ALLOWED: dict[str, str] = {}
+_TS_ALLOWED: dict[str, str] = {
+    "workbench/control_plane/src/lib/studio/folderUpload.test.ts": (
+        "STORE-2 (task 5573). The test of the zip upload builds zips whose entries "
+        "are layout paths, and it stubs an answer of the server whose problem names "
+        "a page file. The reader that it tests, folderUpload.ts, sends the whole "
+        "folder to POST /studio/folder/check and joins nothing. This file reads no "
+        "folder."
+    ),
+    "workbench/control_plane/e2e/visual/appstore.visual.ts": (
+        "STORE-2 (task 5573). The capture of the upload panel builds one zip whose "
+        "entries are layout paths, and it stubs the check answer of the server with "
+        "two problem lines. It reads no folder and joins nothing."
+    ),
+}
 #: Python modules that may name the layout, each with its reason. A new entry
 #: needs a reason here.
 _PY_ALLOWED: dict[str, str] = {
@@ -396,7 +415,8 @@ def test_no_workbench_file_reads_the_folder_layout() -> None:
     """A TypeScript file outside ``studio_folder.py`` that names
     ``skill/SKILL.md`` (or ``skill.json``, or a ``.page.json`` path) and
     ``app.json`` or a ``data/`` path joins the folder itself."""
-    found = sorted(str(p.relative_to(_ROOT)) for p in _workbench_sources()
+    # The POSIX form, so an allow-list key names one file on Windows and on Linux.
+    found = sorted(p.relative_to(_ROOT).as_posix() for p in _workbench_sources()
                    if _ts_reads_the_layout(p.read_text(encoding="utf-8", errors="replace")))
     assert [f for f in found if f not in _TS_ALLOWED] == [], "the folder has ONE join"
     assert set(_TS_ALLOWED) <= set(found), "drop an allow-list entry that no file needs"
@@ -447,6 +467,16 @@ def test_the_fence_finds_a_second_join() -> None:
     assert _DEF.search("export function splitFolder(m) {")
     assert _LAYOUT.search('open(root / "skill/SKILL.md")')
     assert _LAYOUT.search("p = f'pages/{name}.page.json'")
+
+
+def test_the_release_ingest_reads_the_one_join() -> None:
+    """PUB-2a-3 (``app_store.md`` §9): the release checks of
+    ``acb_common.app_release`` call this join, and not a copy of it.
+    Mutation: give ``app_release`` its own join -> red."""
+    from acb_common import app_release
+
+    assert app_release.join_folder is join_folder
+    assert app_release.stored_path is stored_path
 
 
 # ── member input never gives a 500 (ONE-3 review round 1) ─────────────────

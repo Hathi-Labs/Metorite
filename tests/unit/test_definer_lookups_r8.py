@@ -77,12 +77,17 @@ _OWNER2_PW = "defl_owner2_scratch_pw"
 #: A role that the owner grants EXECUTE to, after 550.
 _PROBE = "acb_probe_defl"
 
-#: The two tenant-bound definer functions. Each raises unless app.tenant_id is
-#: bound, and it touches only rows of the bound org, so the tenant policy
-#: admits them for the owner. The body must hold this bind check.
+#: The tenant-bound definer functions. Each touches only rows of the org that
+#: app.tenant_id binds, so the tenant policy admits them for the owner. The
+#: first two raise with no bind. `email_search_ids` (FS-5b, D264, migration
+#: 670) returns no row with no bind, and it is the ONE definer that reads
+#: `email_messages` (`test_email_search_ids_source.py`). The body must hold
+#: this bind check.
 _TENANT_BOUND = {
     "record_detached_purges(uuid)",
     "failure_tally(text,text,text,text,text,text,text,text,integer)",
+    "email_search_ids(uuid[],tsquery,integer,timestamp with time zone,"
+    "timestamp with time zone)",
 }
 _BIND_CHECK = "current_setting('app.tenant_id', true)"
 

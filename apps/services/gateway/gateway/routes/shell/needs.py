@@ -553,7 +553,9 @@ _VERB = {"assigned": "assigned you", "mention": "mentioned you on",
          # WS-ALN ALN-2a. A decision is not in KIND_ORDER: that registry is
          # for the needs kinds. ALN-2b gives it to My Day as a feed-only kind
          # (`_decisions` below), and the bell shows this verb for its row.
-         "decision": "asked you to decide on"}
+         "decision": "asked you to decide on",
+         # SW-18c. The reviewer of agent work hears that a wait started.
+         "agent_review": "asked you to review its work on"}
 
 
 def _who(actor: Any) -> str:
@@ -1599,14 +1601,74 @@ async def _connection_breaks(user: UserContext) -> Found:
 # Fences: `TestTheFormBell` in `tests/unit/test_shell_needs.py`, and
 # `TestTheFormBell` in `tests/unit/test_shell_needs_r8.py` (R8).
 
+# UX-1c (task 5558): the same source gives a CRM admin one row for each form
+# with a failed submission (`forms.my_form_notices`), and one row for each
+# form that is full today. The rows keep the kind `form_record`, so the client
+# draws them with no change. Each holds the form name, never a visitor value.
+# They are derived on each read, so the public door does nothing for them.
+
+# UX-8 (task 5018, FX-47): the same source gives the member who owns a
+# private mailbox one row for each mailbox with thank-you mails that wait for
+# a reconnect (`form_mail.my_waiting_mails`). No admin right is needed, since
+# only the owner can reconnect. `CRM_FORMS_MAIL_ORGS` and `feature:email` gate
+# the read, and a row shows only while the mailbox needs a reconnect by the
+# rule of the Email page (`auth_failure.needs_reconnect`). The row
+# holds the count and the mailbox address, never a visitor value. These rows
+# come first among the notices, inside the same cap of 5.
+
 FORM_KINDS = frozenset({"form_record"})
+#: The most notice rows, so they never push each record row out of the source.
+FORM_NOTICE_MAX = 5
+#: Seconds the notice read may take inside the provider.
+FORM_NOTICE_TIMEOUT_S = 1.0
+
+
+def _mail_wait_items(rows: list[dict[str, Any]]) -> list[Item]:
+    """The rows of the mails that wait for a reconnect (UX-8), one for each
+    mailbox. The link opens the Email page on that mailbox, which shows its
+    reconnect banner."""
+    out: list[Item] = []
+    for row in rows:
+        n, mailbox = int(row["waiting"]), str(row["mailbox_id"]).lower()
+        out.append(_item(
+            id=f"crm_forms:mail_wait:{mailbox}", app="crm", kind="form_record",
+            title=("Reconnect your mailbox. 1 thank-you mail waits." if n == 1
+                   else f"Reconnect your mailbox. {n} thank-you mails wait."),
+            detail=row.get("address"), href="/email?" + urlencode({"account": mailbox}),
+            at=row.get("last_at")))
+    return out
+
+
+def _form_notice_items(notices: list[dict[str, Any]]) -> list[Item]:
+    """The rows of the form notices. The id of a full row holds the UTC day, so
+    a form gives at most one such row for each day."""
+    from gateway.retrieval.sources import crm_form_href
+
+    out: list[Item] = []
+    for row in notices:
+        form_id, name = row["form_id"], row.get("name")
+        href = crm_form_href(form_id)
+        if row["failed"]:
+            many = row["failed"] > 1
+            out.append(_item(
+                id=f"crm_forms:failed:{form_id}", app="crm", kind="form_record",
+                title=(f"{row['failed']} form answers did not reach the CRM" if many
+                       else "A form answer did not reach the CRM"),
+                detail=name, href=href, at=row.get("failed_at")))
+        if row["full_today"]:
+            out.append(_item(
+                id=f"crm_forms:full:{form_id}:{row['day']}", app="crm", kind="form_record",
+                title="A form is full for today", detail=name, href=href,
+                at=row.get("last_at")))
+    return out
 
 
 async def _crm_forms(user: UserContext) -> Found:
     from gateway.retrieval.sources import crm_href
-    from gateway.routes.crm import access, activities, flags
+    from gateway.routes.crm import access, activities, flags, form_mail, forms
 
-    if not flags.forms_allowed(getattr(user, "organization_id", None)):
+    org = getattr(user, "organization_id", None)
+    if not flags.forms_allowed(org):
         raise SourceAbsent("CRM_FORMS_ORGS or the CRM switch does not hold the org")
     try:
         await access.require_crm_access(user)
@@ -1615,16 +1677,49 @@ async def _crm_forms(user: UserContext) -> Found:
             raise SourceAbsent("the CRM access rule refuses the member") from None
         raise
     found = await activities.my_form_records(user, limit=PER_APP + 1)
-    items = [
+    records = [
         _item(id=f"crm_forms:{row['record_kind']}:{row['record_id']}", app="crm",
               kind="form_record", title=row.get("subject"), detail=row.get("label"),
               href=crm_href(row["record_kind"], row["record_id"]), at=row.get("created_at"))
         for row in found
     ]
-    shown = _sort(items)[:PER_APP]
-    # The read asks for one row more than the cap, so more rows than the cap
+
+    # Each notice read has its own session and its own time limit, and the two
+    # run at once: a fault costs only its own rows, never the record rows or
+    # the other notices. The log holds the error type only.
+    async def admin_notices() -> list[Item]:
+        if not user.has_permission(access.ADMIN_PERMISSION):
+            return []
+        try:
+            return _sort(_form_notice_items(await asyncio.wait_for(
+                forms.my_form_notices(user, limit=PER_APP + 1), FORM_NOTICE_TIMEOUT_S)))
+        except Exception as exc:
+            logger.warning("shell.needs form notices failed",
+                           extra={"provider": "crm_forms", "error": type(exc).__name__})
+            return []
+
+    async def mail_waits() -> list[Item]:
+        # The row opens the Email page, so a member without it gets none.
+        if not flags.forms_mail_allowed(org) or not user.has_permission("feature:email"):
+            return []
+        try:
+            return _sort(_mail_wait_items(await asyncio.wait_for(
+                form_mail.my_waiting_mails(user, limit=PER_APP + 1), FORM_NOTICE_TIMEOUT_S)))
+        except Exception as exc:
+            logger.warning("shell.needs form mail waits failed",
+                           extra={"provider": "crm_forms", "error": type(exc).__name__})
+            return []
+
+    waits, admin = await asyncio.gather(mail_waits(), admin_notices())
+    # The waiting mails come first, then the admin notices. The notices come
+    # before the records, so new records never push them out.
+    notices = waits + admin
+    items = notices[:FORM_NOTICE_MAX] + _sort(records)
+    shown = _sort(items[:PER_APP])
+    # Each read asks for one row more than the cap, so more rows than the cap
     # make the count a floor.
-    return Found(shown, len(shown), capped=len(items) > PER_APP)
+    return Found(shown, len(shown),
+                 capped=len(items) > PER_APP or len(notices) > FORM_NOTICE_MAX)
 
 
 # Approvals runs LAST of the needs providers (the module note). Three of them
@@ -1659,7 +1754,10 @@ register(Provider("studio_timers", ("studio",), _studio_timers, TIMER_KINDS, app
 # CRM-FORMS S8: a new record from a web form registers right after
 # `studio_timers` and before `providers`, so approvals stays last. The gate is
 # `feature:crm`, and the forms flag and the access rule live inside (SourceAbsent).
-register(Provider("crm_forms", ("crm",), _crm_forms, FORM_KINDS, app="crm"))
+# UX-1c: `admin:access:manage` chooses the form notices inside the run, so it
+# joins the cache key (`hash_permission`).
+register(Provider("crm_forms", ("crm",), _crm_forms, FORM_KINDS, app="crm",
+                  hash_permission="admin:access:manage"))
 # AO-2: the AI vendor alerts of the operator org, for its admins only. It
 # registers before the reminders, so approvals stays last and the reminders
 # stay beside it. The gate is `feature:chat`: the alert says the chat fell

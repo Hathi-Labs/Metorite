@@ -990,7 +990,7 @@ echo "$*" >>"$STUB_LOG"
 case "$1" in
   run) echo 0123abcd ;;
   exec) printf '%s\\n' "$STUB_PROBE" ;;
-  diff) [[ -n "${STUB_DIFF:-}" ]] && printf '%s\\n' "$STUB_DIFF"; true ;;
+  diff) [[ -n "${STUB_DIFF:-}" ]] && printf '%s\\n' "$STUB_DIFF"; exit "${STUB_DIFF_RC:-0}" ;;
   inspect) printf '%s\\n' "$STUB_INSPECT" ;;
   rm) ;;
   *) exit 9 ;;
@@ -1031,6 +1031,23 @@ def test_prove_compute_passes_a_whole_box(tmp_path: Path) -> None:
     assert "rm -f metorite-prove-compute-" in log
 
 
+def test_prove_compute_ignores_the_init_mount_point(tmp_path: Path) -> None:
+    # Live on aroh-sandbox-1, 2026-12-06: `--init` alone gives these lines.
+    diff = "C /usr\nC /usr/sbin\nA /usr/sbin/docker-init"
+    res = _sh("prove_compute.sh", "--check", env=_prove_env(tmp_path, diff=diff))
+    assert res.returncode == 0, res.stderr
+    assert "PASS (d)" in res.stdout
+
+
+def test_prove_compute_fails_when_docker_diff_fails(tmp_path: Path) -> None:
+    # Task 5634: `|| true` read a failed `docker diff` as "no path" and passed (d).
+    env = {**_prove_env(tmp_path), "STUB_DIFF_RC": "1"}
+    res = _sh("prove_compute.sh", "--check", env=env)
+    assert res.returncode != 0, res.stdout
+    assert "PASS (d)" not in res.stdout
+    assert "diff 'docker diff failed'" in res.stderr
+
+
 @pytest.mark.parametrize(
     ("item", "over"),
     [
@@ -1046,6 +1063,8 @@ def test_prove_compute_passes_a_whole_box(tmp_path: Path) -> None:
         ("(d)", {"root_write": "open"}),
         ("(d)", {"tmp_fs": "overlay"}),
         ("(d)", {"diff": "A /compute-proof"}),
+        ("(d)", {"diff": "C /usr\nC /usr/sbin\nA /usr/sbin/docker-init\nA /usr/sbin/evil"}),
+        ("(d)", {"diff": "C /usr/sbin/docker-init"}),
         ("(e)", {"inspect": _GOOD_INSPECT.replace(" 64 ", " 256 ")}),
         ("(e)", {"inspect": _GOOD_INSPECT.replace("runsc", "runc")}),
         ("(e)", {"passwd": "listed"}),
@@ -1053,7 +1072,7 @@ def test_prove_compute_passes_a_whole_box(tmp_path: Path) -> None:
     ],
     ids=["runc-kernel", "wrong-sum", "no-duckdb", "metadata-open", "dns-open", "timeout-and-eth0",
          "timeout-only-lo", "refused-but-eth0", "root-rw-eacces",
-         "root-write-open", "tmp-not-tmpfs", "diff-path", "pids-256", "runtime-runc", "passwd-listed", "caps-left"],
+         "root-write-open", "tmp-not-tmpfs", "diff-path", "diff-init-plus-path", "diff-init-changed", "pids-256", "runtime-runc", "passwd-listed", "caps-left"],
 )
 def test_prove_compute_fails_a_wrong_box(tmp_path: Path, item: str, over: dict[str, str]) -> None:
     res = _sh("prove_compute.sh", "--check", env=_prove_env(tmp_path, **over))

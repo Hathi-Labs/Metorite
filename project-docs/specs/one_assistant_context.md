@@ -48,6 +48,8 @@ OA-9b and the OA-9a worker half are BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2
 
 OA-9b hardening is BUILT (2026-10-28, "As built, OA-9b hardening" in §4.5). It closes the seven faults of the Opus review. The flag flip stays OWNER-GATE.
 
+PERM-1b (task 5527, 2026-12-07, dark behind `PERM_READ_GRANT_ORGS`) amends the OA-7b hold. In a member's chat that read mail, a held pack keeps each platform read of its owner, and each write and send stays dropped. The owner said: "Those kinds of restrictions should not be there across the app." `agent_architecture.md` §12.2 item 35 owns the rule. D-number: requested in the PR.
+
 Task 2492 NARROWS the pack mark (2026-11-09, "Each call" in "As built, OA-7b"). Only a pack call whose answer can bring outside text marks the chat. A new `send_email` leaves the chat clear. `send_draft`, `schedule_send` and `manage_inbox` mark, because their answer can quote a draft or a mail. The map is `tool_packs.PACK_OUTSIDE_TEXT`, and the fence is `tests/unit/test_pack_outside_text.py`.
 
 Task 4053 is BUILT (2026-11-27). The map keys on the pair `(owner, tool)`, so two owners never share an entry. `tests/unit/test_pack_outside_text_digest.py` pins the source of each tool that does not always mark, and of the helpers that build its answer. An edit fails that test until a person classifies the tool again.
@@ -1011,6 +1013,7 @@ calls only.
 | The chat tool `read_attachment` (`attachment_tools.py`) | none: a tool call | yes |
 | The email text route `GET /email/attachments/{id}/text` (`attachment_text`), for `read_email_attachment` | 60 s | yes, inside a deadline of 55 s |
 | The reply drafter `draft_files._read_text`: the reply card, the composer and a rule draft | 10 s, 8 s and 20 s for all files | no (`ocr=False`) |
+| The viewer text preview `table_preview.text_response` (FV-4): an OpenDocument text, never a scan | the 20 s of the parse | no (`ocr=False`) |
 
 A no-OCR read also uses the flag-off cache name. So it never writes a "no
 text" answer where an OCR read looks, and it never reads an OCR answer.
@@ -1230,7 +1233,7 @@ The first build of a pack in a process imports the owner module once. A delegati
 - A load in the middle of a turn makes the next request miss. The next turn moves its rules into the persona, and that costs one more miss.
 - `find_tools` (PROPOSED, D222) has the same cost. A miss on a request of 30 thousand tokens costs about USD 0.019, 2 to 3 times a warm pack turn (audit of 2026-11-14). Layer (a′) exists for this reason: it moves most loads to the start of the turn. Found tools come after the pack tools, in their first-load order, so the list stays byte-stable.
 - A turn keeps one tier (`acb_skills/tier_policy.py:24-29`), so a load never changes the model.
-- On an Anthropic tier, the cache mark sits on the last tool (`llm_caching_memory.md:33`). DeepSeek caches a prefix with no mark (`:46`).
+- On an Anthropic tier, the cache marks sit on the stable system block, the last tool and the last message (`llm_caching_memory.md`, rows 3.2 to 3.4). A load in the middle of a turn loses all three. DeepSeek caches a prefix with no mark.
 
 **Native sessions.** `MAF_NATIVE_SESSIONS` is off by default (`acb_common/settings.py:1299`). With it on, a session stores messages and tool calls. It never stores the persona or the per-turn context (`maf_coding_engine.md:4752-4757`). A load changes neither the digest nor the fingerprint (`:4724-4737`, `:4758-4764`), so a load drops no session. A sticky pack keeps the tool of each stored call on offer.
 

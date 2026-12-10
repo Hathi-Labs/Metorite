@@ -38,6 +38,15 @@ the real ``/crm`` router and the real door routes:
 9. Two posts at the same time of one address queue one mail. A fault in the
    enqueue keeps the submission. Company B reads no row of company A.
 10. Migration 644 replays with no change.
+11. UX-8 (task 5018, FX-47): only ``queued`` rows with ``sign_in_failed``,
+    2 tries or more and an age under 7 days count, and only while the
+    mailbox needs a reconnect (``auth_failure.needs_reconnect``, the rule of
+    the Email page). A healthy mailbox gives nothing, and a reconnect ends
+    the row at once. The count is for each private mailbox of one member in
+    the bound org. A shared box, the box of
+    another member and a row of company B give nothing. The bell row goes to
+    the owner with the Email app only, with or without the admin right, and
+    holds no visitor address and no mail text.
 
 Without the database the R8 tests SKIP, and the run reads green. A skip is
 not a pass.
@@ -168,10 +177,15 @@ def test_the_store_enqueues_inside_the_savepoint_after_the_consent_rows() -> Non
 
     from gateway.routes.crm import public_form
 
-    src = inspect.getsource(public_form._store)
+    # UX-4 (task 5014): the write of a post is ONE helper, ``write_post``,
+    # which the door calls inside its savepoint, before the commit.
+    src = inspect.getsource(public_form.write_post)
     at = src.index("form_mail.enqueue(")
-    assert src.index("await _consent_rows(") < at < src.index("await outer.commit()")
+    assert src.index("await _consent_rows(") < at
     assert "made.outcome" in src[at:at + 200]
+    store = inspect.getsource(public_form._store)
+    assert (store.index("outer = await db.begin_nested()") < store.index("await write_post(")
+            < store.index("await outer.commit()"))
 
 
 async def test_a_fault_in_the_enqueue_never_raises(monkeypatch) -> None:
@@ -262,6 +276,7 @@ from tests.unit.test_crm_forms_r8 import (  # noqa: E402
     _principal,
     _q,
     _rep,
+    _rep_email,
 )
 from tests.unit.test_crm_public_form_r8 import _form, _submit, ns  # noqa: E402,F401 — the fixture
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: E402,F401
@@ -612,3 +627,209 @@ class TestTheQueue:
             c.commit()
         assert shape() == before
         assert before[1] >= 5 and before[2] == 1
+
+
+# ── 11. The mail that waits for a reconnect (UX-8, task 5018, FX-47) ────────
+
+
+def _waiting(p: Any, org: str, form_id: str, *, mailbox: str, attempts: int = 2,
+             code: str | None = "sign_in_failed", status: str = "queued",
+             days: float = 0.0, address: str = "asha@shop.test") -> None:
+    """One queue row of *form_id* in *org*, with its own submission, as the
+    send job leaves it after *attempts* tries. A skipped row keeps no address."""
+    from gateway import mail_suppression as ms
+
+    skipped = status == "skipped"
+    with p.admin_engine.begin() as c:
+        sub = c.execute(text(
+            "INSERT INTO crm_form_submissions (organization_id, form_id, outcome) "
+            "VALUES (CAST(:o AS uuid), CAST(:f AS uuid), 'created') RETURNING id"),
+            {"o": org, "f": form_id}).scalar()
+        c.execute(text(
+            f"INSERT INTO {_TABLE} (organization_id, form_id, submission_id, status, "
+            "skip_reason, mailbox_account_id, to_address, address_hash, attempts, error_code, "
+            "created_at) VALUES (CAST(:o AS uuid), CAST(:f AS uuid), :s, :st, :r, "
+            "CAST(:m AS uuid), :a, :h, :n, :code, now() - make_interval(secs => :age))"),
+            {"o": org, "f": form_id, "s": sub, "st": status,
+             "r": "cap_mailbox" if skipped else None, "m": mailbox,
+             "a": None if skipped else address,
+             "h": None if skipped else ms.address_hash(org, address),
+             "n": attempts, "code": code, "age": days * 86400 + 60})
+
+
+async def _count(p: Any, org: str, member: str) -> list[dict[str, Any]]:
+    """``form_mail.waiting_for_reconnect`` as the app role, in *org*."""
+    from gateway.db import tenant_session
+    from gateway.routes.crm import form_mail
+
+    from tests.unit._tenant_ladder import tenant_engine_scope
+
+    async with tenant_engine_scope(_app_dsn(p)), tenant_session(org) as db:
+        return await form_mail.waiting_for_reconnect(db, org, member, limit=10)
+
+
+def _waits(answer: dict[str, Any]) -> list[dict[str, Any]]:
+    return [i for i in answer["items"] if i["id"].startswith("crm_forms:mail_wait:")]
+
+
+#: A sync error that ``auth_failure.needs_reconnect`` reads as a sign-in failure.
+SIGN_IN_ERROR = "Provider authentication failed"
+
+
+def _box_state(p: Any, box: str, status: str, error: str | None) -> None:
+    """Set the sync state of a mailbox, as the sync loop and the reconnect do."""
+    _exec(p, "UPDATE email_accounts SET sync_status = :s, sync_error = :e "
+             "WHERE id = CAST(:i AS uuid)", s=status, e=error, i=box)
+
+
+def _broken(p: Any, box: str) -> None:
+    """The mailbox needs a reconnect, by the rule of the Email page."""
+    _box_state(p, box, "error", SIGN_IN_ERROR)
+
+
+def _reconnect(p: Any, box: str) -> None:
+    """The write of a reconnect in ``transport/oauth.py``."""
+    _box_state(p, box, "idle", None)
+
+
+def _emailer(email: str, org: str, *admin: str) -> Any:
+    """A member with CRM and Email. *admin* adds the admin right."""
+    return _principal(email, org, "feature:crm", "feature:email", *admin)
+
+
+@_DB_GATE
+class TestTheWaitingMail:
+    """UX-8: the count of the mails that wait for a reconnect, and the bell
+    row of the owner of the mailbox, as the app role with no BYPASSRLS. A
+    mailbox counts only while ``needs_reconnect`` holds for it."""
+
+    async def test_only_the_rows_that_wait_count(self, mail) -> None:
+        a = mail.org_a
+        form = await _form(mail, a)
+        box = mail.box[a]
+        _broken(mail, box)
+        for n in range(2):
+            _waiting(mail, a, form["id"], mailbox=box, address=f"w{n}@shop.test")
+        # None of these count (criterion 3).
+        _waiting(mail, a, form["id"], mailbox=box, attempts=1)
+        _waiting(mail, a, form["id"], mailbox=box, code="mailbox_not_found")
+        _waiting(mail, a, form["id"], mailbox=box, code=None)
+        for status in ("sent", "failed", "dropped", "skipped", "sending"):
+            _waiting(mail, a, form["id"], mailbox=box, status=status)
+        _waiting(mail, a, form["id"], mailbox=box, days=7.0)
+        assert len(_rows(mail, a, form["id"])) == 11, "non-vacuity: each row is real"
+
+        (got,) = await _count(mail, a, _admin_email(a))
+        assert (got["mailbox_id"], got["waiting"]) == (box, 2)
+        assert got["address"].startswith("box-") and set(got) == {
+            "mailbox_id", "address", "waiting", "last_at"}
+
+    async def test_a_healthy_mailbox_gives_no_row(self, mail) -> None:
+        """``sign_in_failed`` also marks a timeout, a 429 or a 5xx, and a claim
+        counts a pause. With a mailbox that signs in, nothing counts."""
+        a = mail.org_a
+        form = await _form(mail, a)
+        box = mail.box[a]
+        # Two short faults, then pauses and one fault.
+        _waiting(mail, a, form["id"], mailbox=box, attempts=2, address="t1@shop.test")
+        _waiting(mail, a, form["id"], mailbox=box, attempts=6, address="t2@shop.test")
+        for status, error in (("idle", None), ("syncing", None),
+                              ("error", "Server error '503 Service Unavailable'"),
+                              ("error", "Client error '429 Too Many Requests'")):
+            _box_state(mail, box, status, error)
+            assert await _count(mail, a, _admin_email(a)) == [], (status, error)
+        _broken(mail, box)
+        (got,) = await _count(mail, a, _admin_email(a))
+        assert got["waiting"] == 2, "non-vacuity: the same rows count for a box that needs it"
+
+    async def test_the_other_org_the_other_member_and_a_shared_box_give_nothing(
+            self, mail) -> None:
+        a, b = mail.org_a, mail.org_b
+        form_a, form_b = await _form(mail, a), await _form(mail, b)
+        # Company B: its own admin, and a box in company B under my address.
+        _waiting(mail, b, form_b["id"], mailbox=mail.box[b])
+        mine_in_b = _mailbox(mail, b, _admin_email(a))
+        _waiting(mail, b, form_b["id"], mailbox=mine_in_b)
+        # Another member of my org, and a shared box that I connected.
+        theirs = _mailbox(mail, a, _other_admin_email(a))
+        _waiting(mail, a, form_a["id"], mailbox=theirs)
+        shared = _mailbox(mail, a, _admin_email(a), shared=True)
+        _waiting(mail, a, form_a["id"], mailbox=shared)
+        for box in (mail.box[b], mine_in_b, theirs, shared):
+            _broken(mail, box)
+
+        assert await _count(mail, a, _admin_email(a)) == [], "nothing of mine waits in A"
+        (other,) = await _count(mail, a, _other_admin_email(a))
+        assert other["mailbox_id"] == theirs
+        (own_b,) = await _count(mail, b, _admin_email(b))
+        assert own_b["mailbox_id"] == mail.box[b]
+        # My address in company B reads only through company B.
+        (in_b,) = await _count(mail, b, _admin_email(a))
+        assert in_b["mailbox_id"] == mine_in_b
+
+    async def test_the_owner_gets_one_bell_row_and_nobody_else_does(
+            self, mail, monkeypatch) -> None:
+        from tests.unit.test_crm_form_bell_r8 import _needs
+
+        a, b = mail.org_a, mail.org_b
+        form = await _form(mail, a)
+        box = mail.box[a]
+        _broken(mail, box)
+        for n in range(2):
+            _waiting(mail, a, form["id"], mailbox=box, address=f"visitor{n}@shop.test")
+        address = _q(mail, "SELECT email_address FROM email_accounts "
+                           "WHERE id = CAST(:i AS uuid)", i=box)[0].email_address
+        owner = _emailer(_admin_email(a), a, "admin:access:manage")
+
+        answer = await _needs(mail, owner)
+        assert answer["sources"]["crm_forms"] == "ok"
+        (row,) = _waits(answer)
+        assert row["id"] == f"crm_forms:mail_wait:{box}"
+        assert row["title"] == "Reconnect your mailbox. 2 thank-you mails wait."
+        assert (row["detail"], row["href"]) == (address, f"/email?account={box}")
+        stored = {r.to_address for r in _rows(mail, a, form["id"])}
+        assert stored == {"visitor0@shop.test", "visitor1@shop.test"}
+        assert not any(s in str(row) for s in stored), "no visitor address"
+        assert "visitor" not in str(row) and SUBJECT not in str(row) and BODY not in str(row)
+
+        # The owner without the Email app, an admin who does not own the box,
+        # and company B see no wait row.
+        assert _waits(await _needs(mail, _admin(a))) == []
+        assert _waits(await _needs(mail, _emailer(
+            _other_admin_email(a), a, "admin:access:manage"))) == []
+        assert _waits(await _needs(mail, _emailer(_admin_email(b), b))) == []
+        # With the mail flag off, the row goes.
+        monkeypatch.setattr(get_settings(), "crm_forms_mail_orgs", "", raising=False)
+        assert _waits(await _needs(mail, owner)) == []
+
+    async def test_a_member_with_no_admin_right_gets_the_row_of_own_box(self, mail) -> None:
+        from tests.unit.test_crm_form_bell_r8 import _needs
+
+        a = mail.org_a
+        form = await _form(mail, a)
+        box = _mailbox(mail, a, _rep_email(a))
+        _broken(mail, box)
+        _waiting(mail, a, form["id"], mailbox=box, attempts=5)
+        (row,) = _waits(await _needs(mail, _emailer(_rep_email(a), a)))
+        assert row["id"] == f"crm_forms:mail_wait:{box}"
+        assert row["title"] == "Reconnect your mailbox. 1 thank-you mail waits."
+        assert _waits(await _needs(mail, _emailer(_admin_email(a), a))) == []
+
+    async def test_a_reconnect_or_a_send_clears_the_row_at_once(self, mail) -> None:
+        from tests.unit.test_crm_form_bell_r8 import _needs
+
+        a = mail.org_a
+        form = await _form(mail, a)
+        box = mail.box[a]
+        owner = _emailer(_admin_email(a), a)
+        _broken(mail, box)
+        _waiting(mail, a, form["id"], mailbox=box)
+        assert len(_waits(await _needs(mail, owner))) == 1
+        _reconnect(mail, box)
+        assert _waits(await _needs(mail, owner)) == [], "the reconnect ends the row"
+        assert len(_rows(mail, a, form["id"])) == 1, "the mail still waits for its try"
+        _broken(mail, box)
+        assert len(_waits(await _needs(mail, owner))) == 1
+        _exec(mail, f"UPDATE {_TABLE} SET status = 'sent', error_code = NULL "
+                    "WHERE organization_id = CAST(:o AS uuid)", o=a)
+        assert _waits(await _needs(mail, owner)) == []

@@ -39,8 +39,11 @@ import StudioDetail from "@/components/studio/StudioDetail";
 import StudioForm from "@/components/studio/StudioForm";
 import AppConnectCard from "@/components/studio/AppConnectCard";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
+import AppInstallBar from "@/components/studio/AppInstallBar";
 import InstallConsent, { RunAsConsent } from "@/components/studio/InstallConsent";
 import { runAsConsentOn } from "@/lib/studio/installConsent";
+import { objectLabels } from "@/lib/studio/installWords";
+import { INSTALL_WORDS_ON } from "@/lib/studio/installWordsFlag";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
@@ -55,6 +58,8 @@ import {
   previewControls, previewHref, recordTitle, tableFields,
 } from "@/lib/studio/packagePreview";
 import { buildHref } from "@/lib/studio/packageDraft";
+import { DRAFT_PAGE_LINE, pageDoorFor } from "@/lib/studio/draftFrame";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import {
   READ_ONLY_SENTENCE, STUDIO_OFF, createDoorKeeper, getPackage, listPackages, verbMap,
 } from "@/lib/studio/realDoor";
@@ -113,7 +118,16 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   // page draws no edit, no delete and no IDE for it.
   const controls = useMemo(() => previewControls(detail.data?.access ?? "owner", detail.data?.actions),
     [detail.data?.access, detail.data?.actions]);
-  const door = detail.data ? keeper(pkg, controls.actions) : null;
+  // STU-CF-R3, dark by STU-LAND (task 5554): for an org on STUDIO_CODE_FIRST_ORGS a draft has no records, so its page
+  // reads the app's own samples. A live app keeps the real door. Each other org reads the real door, as on main.
+  const codeFirst = useStudioCodeFirstOn();
+  const d = detail.data;
+  const door = useMemo(
+    () => (d ? (codeFirst ? pageDoorFor(pkg, d, () => keeper(pkg, controls.actions, true)) : keeper(pkg, controls.actions)) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [codeFirst, pkg, d?.draft, d?.draftHash, d?.manifest, keeper, controls.actions],
+  );
+  const draftLine = codeFirst && d?.draft ? <p role="status" className="text-xs text-muted-foreground">{DRAFT_PAGE_LINE}</p> : null;
   const object = detail.data ? pickObject(detail.data.objects, objectName) : undefined;
   const fields = useMemo(() => (object ? fieldSpecs(object) : []), [object]);
   const computed = useMemo(() => computedKeys(object?.rules), [object?.rules]);
@@ -140,8 +154,11 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   const onDeleted = () => { setDeleted(true); router.push("/studio"); };
   const [editing, setEditing] = useState(false);
   // The owner's actions of the top bar. A viewer gets none (J2a).
+  // STU-UX-1 (dark by STU-LAND): with the plain-words dialog on, the install and the end date sit in
+  // the owner bar. Off, the page holds the install panel and the end-date bar, as before.
   const ownerBar = controls.owner ? (
     <>
+      {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.data?.purpose} labels={objectLabels(detail.data?.objects ?? [])} />}
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
@@ -164,6 +181,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
       <LayoutProbe draftHash={detail.data.draftHash} />
       <AppFrame pkg={pkg} detail={detail.data} door={door} controls={controls} onDeleted={onDeleted}
         above={controls.owner || RUN_AS_LINE ? <>
+          {draftLine}
           {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
           <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
         </> : undefined} />
@@ -172,8 +190,9 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   if (!object) {
     return (
       <Shell title={detail.data.name} actions={ownerBar}>
+        {draftLine}
         {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
-        {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+        {INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
         <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
         <EmptyState icon="PackageOpen" message={controls.owner
           ? "This app has no object yet. Ask Mira to add one, then publish it." : VIEWER_NO_OBJECT} />
@@ -197,9 +216,10 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
         {controls.owner ? null : <span role="status" className="text-xs text-muted-foreground">{READ_ONLY_SENTENCE}</span>}
       </>
     }>
+      {draftLine}
       {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
-      <PackageLifetimeBar pkg={pkg} />
-      {controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+      {INSTALL_WORDS_ON ? null : <PackageLifetimeBar pkg={pkg} />}
+      {INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
       {!canList ? (
         <p role="status" className={`${PANEL} text-sm text-muted-foreground`}>{noListLine(object.label ?? object.name)}</p>

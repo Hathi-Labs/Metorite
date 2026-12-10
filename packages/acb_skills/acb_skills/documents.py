@@ -17,7 +17,18 @@ that ``gateway.pdf_render`` lays out in its child process (source kind
   chart comes from the chart engine in its light mode. A deck has the look of
   a chart on WhatsApp.
 
-Fence: ``tests/unit/test_wac_documents.py``.
+**A table of a dataset (DATA-2g, ``datasets.md`` §7a).** A section of a
+report can hold ``{"kind": "table", "dataset", "query", "columns"}``.
+:func:`make_document` checks the shape of each one, then runs the whole of
+:func:`prepare` with a pending table in its place, so a spec error spends no
+count. Then it runs each query ONCE, as the run's Binding, and fills the
+pending table with the clean rows. No spec value can stand in for them. The paged text writer of ``pdf_render``
+draws the rows, and no cell reaches the tool answer or a log line. A deck,
+the WhatsApp path and ``make_report`` refuse such a visual with a fixed text.
+
+Fences: ``tests/unit/test_wac_documents.py``,
+``tests/unit/test_document_dataset_tables.py`` and
+``tests/unit/test_document_dataset_tables_r8.py`` (R8).
 """
 
 from __future__ import annotations
@@ -45,6 +56,14 @@ VISUAL_KINDS = ("chart", "stats", "table", "board", "timeline", "gantt", "agenda
 MAX_SLIDES = 20
 MAX_SECTIONS = 30
 MAX_VISUALS = 12
+#: CAPS-4 (task 5431, the owner table of task 5428): the most columns and rows
+#: of a table visual. It was 6 x 20, the size of one table image. The page
+#: draws the first ``whatsapp_render.MAX_COLUMNS`` columns and
+#: ``whatsapp_render.MAX_ROWS`` rows, and its subtitle names what it leaves
+#: out. On the web, every row goes to an Excel file of the same name
+#: (:func:`table_workbook`). Fence: ``tests/unit/test_caps4_files_tables.py``.
+TABLE_MAX_COLUMNS = 15
+TABLE_MAX_ROWS = 500
 MAX_BULLETS = 8
 TITLE_MAX = 120
 SUBTITLE_MAX = 200
@@ -63,6 +82,38 @@ _REFUSED_KEYS = frozenset({
 #: The deepest nesting a spec may have. A visual's data is three levels deep.
 _MAX_DEPTH = 8
 _FILENAME_UNSAFE = re.compile(r"[^\w .,()&+-]+", re.UNICODE)
+
+# ── A table of a dataset (DATA-2g, ``datasets.md`` §7a) ─────────────────────
+
+#: The keys of a visual that binds a dataset query.
+BOUND_KEYS = ("kind", "dataset", "query", "columns", "title")
+#: The refusal of a bound table on a slide.
+DECK_TABLE_TEXT = ("a slide cannot hold a table of a dataset, because a slide is one "
+                   'page. Use "format": "report" for the table. Nothing was made.')
+#: The refusal of a bound table that no make_document of the web chat ran:
+#: the WhatsApp path and ``make_report`` (through ``reports.layout_of``).
+UNBOUND_TABLE_TEXT = ('only make_document with "format": "report" in the web chat draws '
+                      "a table of a dataset. Nothing was made.")
+#: The refusal of a visual with typed rows and a dataset together.
+ROWS_AND_DATASET_TEXT = 'a table takes "rows" or "dataset", never both.'
+#: The refusal of a list over the rows of a table, with no limit.
+TOO_MANY_ROWS_TEXT = (
+    "the query matched {matched:,} rows, and a table shows at most {cap}. Nothing "
+    'was made. Give the query a "limit" to show the top rows, or make the whole '
+    'list as a file: "format": "spreadsheet" or "csv" with the source '
+    '{{"type": "dataset", "dataset": "dset_..."}}.')
+#: The line under a table that shows the top rows of a limit.
+SHOWN_OF_TEXT = "{shown:,} of {matched:,} rows"
+#: The line under a table of a partial set.
+PARTIAL_TABLE_TEXT = ('Partial: the fetch of this dataset stopped at its bound "{bound}", '
+                      "so the table holds only the rows read before it.")
+#: The line under a table that no row matched.
+NO_ROWS_TEXT = "No row matched the query."
+#: The group cell of the row that folds the groups past the cap of an
+#: aggregate. Fixed text, so a real group named "other" stays distinct.
+OTHER_GROUPS_TEXT = "All other groups"
+#: The group cell of the rows with no value in the group column.
+NO_GROUP_TEXT = "(none)"
 
 
 class DocumentError(ValueError):
@@ -124,7 +175,143 @@ def filename_of(title: str, given: str = "") -> str:
     return f"{stem}.pdf"
 
 
-def _visual(raw: Any, where: str) -> dict[str, Any]:
+def _over_page(data: dict[str, Any]) -> bool:
+    """True for table data with more columns or rows than one table image."""
+    from acb_skills import whatsapp_render as render
+
+    columns, rows = data.get("columns"), data.get("rows")
+    return (isinstance(columns, list) and isinstance(rows, list)
+            and (len(columns) > render.MAX_COLUMNS or len(rows) > render.MAX_ROWS))
+
+
+def _table_page(data: dict[str, Any], where: str, *, table_file: bool) -> dict[str, Any]:
+    """CAPS-4: the part of a table visual that one page draws.
+
+    A table holds at most :data:`TABLE_MAX_COLUMNS` columns and
+    :data:`TABLE_MAX_ROWS` rows. The page draws the first columns and rows
+    that one table image holds, and its subtitle says so plainly. With
+    *table_file*, the subtitle names the Excel file that holds every row."""
+    from acb_skills import whatsapp_render as render
+
+    columns, rows = data.get("columns"), data.get("rows")
+    if not isinstance(columns, list) or not isinstance(rows, list):
+        return data  # the renderer refuses the shape with its own words
+    if len(columns) > TABLE_MAX_COLUMNS or len(rows) > TABLE_MAX_ROWS:
+        raise DocumentError(
+            f"{where}.visual: a table holds at most {TABLE_MAX_COLUMNS} columns and "
+            f"{TABLE_MAX_ROWS} rows. For more, make a spreadsheet with format "
+            '"spreadsheet"')
+    # Fix round 1: a row with more cells than the header is cut to the
+    # header, here and in the Excel file, and the subtitle says so.
+    heads = len(columns)
+    over_wide = any(isinstance(r, list) and len(r) > heads for r in rows)
+    if over_wide:
+        rows = [r[:heads] if isinstance(r, list) else r for r in rows]
+    width_note = "Extra cells are cut." if over_wide else ""
+    if not _over_page(data):
+        if not over_wide:
+            return data
+        return {**data, "rows": rows, "subtitle": _with_note(data, width_note)}
+    wide, long = min(len(columns), render.MAX_COLUMNS), min(len(rows), render.MAX_ROWS)
+    note = f"The first {long} of {len(rows)} rows"
+    if len(columns) > wide:
+        note += f" and {wide} of {len(columns)} columns"
+    note += (". Every row is in the Excel file of the same name." if table_file
+             else " are on this page.")
+    if width_note:
+        note += f" {width_note}"
+    return {**data, "columns": columns[:wide], "subtitle": _with_note(data, note),
+            "rows": [r[:wide] if isinstance(r, list) else r for r in rows[:long]]}
+
+
+def _with_note(data: dict[str, Any], note: str) -> str:
+    """The subtitle of a cut table: the given subtitle and *note*, or *note*
+    alone when both pass 120 characters."""
+    given = str(data.get("subtitle") or "").strip()
+    return f"{given} · {note}" if given and len(given) + len(note) + 3 <= 120 else note
+
+
+def _over_header(columns: list[Any], rows: list[Any]) -> int:
+    """The count of *rows* with more cells than the header *columns*."""
+    return sum(1 for r in rows if isinstance(r, list) and len(r) > len(columns))
+
+
+def _items(spec: dict[str, Any], key: str) -> list[Any]:
+    """The list at *key*, or none. :func:`prepare` refuses another shape, so
+    a scan of the raw spec must not raise on it first."""
+    items = spec.get(key)
+    return items if isinstance(items, list) else []
+
+
+def wide_rows(spec: Any) -> int:
+    """Fix round 2: the count of rows, over every table visual of *spec*,
+    that hold cells past the header. The page and the file cut them."""
+    n = 0
+    if not isinstance(spec, dict):
+        return n
+    for key in ("slides", "sections"):
+        for item in _items(spec, key):
+            visual = item.get("visual") if isinstance(item, dict) else None
+            if (isinstance(visual, dict)
+                    and str(visual.get("kind") or "").strip().lower() == "table"
+                    and isinstance(visual.get("columns"), list)
+                    and isinstance(visual.get("rows"), list)):
+                n += _over_header(visual["columns"], visual["rows"])
+    return n
+
+
+#: Fix round 2: the last row of a sheet whose rows were cut to the header.
+SHEET_CUT_NOTE = ("Note: {n} rows had cells past the header. This sheet holds the header "
+                  "columns only.")
+
+
+def full_tables(spec: Any) -> list[tuple[str, list[Any], list[Any]]]:
+    """CAPS-4: ``(title, columns, rows)`` of each table visual of *spec* that
+    one page does not hold, in the order of the document."""
+    out: list[tuple[str, list[Any], list[Any]]] = []
+    if not isinstance(spec, dict):
+        return out
+    for key in ("slides", "sections"):
+        for item in _items(spec, key):
+            visual = item.get("visual") if isinstance(item, dict) else None
+            if (isinstance(visual, dict)
+                    and str(visual.get("kind") or "").strip().lower() == "table"
+                    and _over_page(visual)):
+                out.append((str(visual.get("title") or ""), list(visual["columns"]),
+                            list(visual["rows"])))
+    return out
+
+
+def table_workbook(tables: list[tuple[str, list[Any], list[Any]]]) -> bytes:
+    """CAPS-4: ONE ``.xlsx`` with a sheet for each table of *tables*, every
+    row and column, through the one XLSX writer (``gateway.xlsx_export``).
+    Raises ``ValueError`` (``SpreadsheetError``) past its caps."""
+    from gateway import xlsx_export as xe
+
+    if len(tables) > xe.MAX_SHEETS:
+        raise DocumentError(
+            f"a document holds at most {xe.MAX_SHEETS} tables of more than one page")
+    names = xe.sheet_names([title or f"Table {i + 1}" for i, (title, _c, _r) in enumerate(tables)])
+    plans, data = [], []
+    for name, (_title, columns, rows) in zip(names, tables, strict=True):
+        # Fix round 1: a row is cut to the header, as on the page.
+        keys = [f"c{j + 1}" for j in range(len(columns))]
+        heads = [str(c) for c in columns]
+        plans.append(xe.SheetPlan(name=name, source={"type": "rows"},
+                                  columns=tuple(xe.Column(field=k, header=h)
+                                                for k, h in zip(keys, heads, strict=True))))
+        sheet_rows = [dict(zip(keys, r if isinstance(r, list) else [r], strict=False))
+                      for r in rows]
+        cut = _over_header(columns, rows)
+        if cut and keys:
+            sheet_rows.append({keys[0]: SHEET_CUT_NOTE.format(n=cut)})
+        data.append(xe.Table(
+            fields=[xe.Field(k, h) for k, h in zip(keys, heads, strict=True)],
+            rows=sheet_rows))
+    return xe.build(plans, data).data
+
+
+def _visual(raw: Any, where: str, *, table_file: bool = False) -> dict[str, Any]:
     """One visual, drawn by the chat image builder in print mode."""
     from acb_skills import whatsapp_ui as wui
 
@@ -134,6 +321,8 @@ def _visual(raw: Any, where: str) -> dict[str, Any]:
     if kind not in VISUAL_KINDS:
         raise DocumentError(f'{where}: "visual.kind" must be one of: {", ".join(VISUAL_KINDS)}')
     data = {k: v for k, v in raw.items() if k != "kind"}
+    if kind == "table":
+        data = _table_page(data, where, table_file=table_file)
     try:
         with wui.printing():
             msg = wui.build(kind, data)
@@ -144,6 +333,16 @@ def _visual(raw: Any, where: str) -> dict[str, Any]:
     if msg.png:
         return {"png": base64.b64encode(msg.png).decode("ascii"), "rendition": msg.rendition}
     raise DocumentError(f"{where}.visual: it could not be drawn")
+
+
+def _bound(raw: Any, where: str) -> bool:
+    """True when *raw* is a visual that binds a dataset (DATA-2g). A visual
+    with typed ``rows`` and a ``dataset`` together is refused."""
+    if not isinstance(raw, dict) or "dataset" not in raw:
+        return False
+    if "rows" in raw:
+        raise DocumentError(f"{where}.visual: {ROWS_AND_DATASET_TEXT}")
+    return True
 
 
 def _slide(raw: Any, i: int) -> dict[str, Any]:
@@ -186,11 +385,19 @@ def _section(raw: Any, i: int) -> dict[str, Any]:
     return section
 
 
-def prepare(data: Any, *, today: date | None = None) -> dict[str, Any]:
+def prepare(data: Any, *, today: date | None = None, table_file: bool = False,
+            tables: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
     """The checked spec as a layout for ``pdf_render``, or :class:`DocumentError`.
 
     Every visual is drawn here, once, by code. The layout holds text, the
-    SVG of our own renderers and the PNG of our own chart engine.
+    SVG of our own renderers and the PNG of our own chart engine. With
+    *table_file*, a table that one page does not hold names the Excel file
+    of :func:`table_workbook` (CAPS-4).
+
+    *tables* holds the table of each section whose visual binds a dataset,
+    by the index of the section (DATA-2g). Only :func:`make_document` gives
+    it, with a pending table that it fills after the reads. A bound visual
+    with no table here is refused, and so is a bound visual on a slide.
     """
     if not isinstance(data, dict):
         raise DocumentError('"data" must be an object')
@@ -224,8 +431,19 @@ def prepare(data: Any, *, today: date | None = None) -> dict[str, Any]:
     if sum(1 for it in items if "visual" in it) > MAX_VISUALS:
         raise DocumentError(f"a document holds at most {MAX_VISUALS} visuals")
     for i, item in enumerate(items):
-        if "visual" in item:
-            item["visual"] = _visual(item["visual"], f"{key}[{i}]")
+        if "visual" not in item:
+            continue
+        where = f"{key}[{i}]"
+        if not _bound(item["visual"], where):
+            item["visual"] = _visual(item["visual"], where, table_file=table_file)
+            continue
+        if fmt == "deck":
+            raise DocumentError(f"{where}.visual: {DECK_TABLE_TEXT}")
+        part = (tables or {}).get(i)
+        if part is None:
+            raise DocumentError(f"{where}.visual: {UNBOUND_TABLE_TEXT}")
+        del item["visual"]
+        item["table"] = part
     layout[key] = items
     return layout
 
@@ -242,13 +460,18 @@ def rendition(layout: dict[str, Any], filename: str) -> str:
 
 
 __all__ = [
+    "BOUND_KEYS",
     "CSV",
+    "DECK_TABLE_TEXT",
     "FORMATS",
     "MAX_SECTIONS",
     "MAX_SLIDES",
     "MAX_VISUALS",
+    "ROWS_AND_DATASET_TEXT",
     "SLIDE_TYPES",
     "SPREADSHEET",
+    "TOO_MANY_ROWS_TEXT",
+    "UNBOUND_TABLE_TEXT",
     "VISUAL_KINDS",
     "DocumentError",
     "announce_saved",
@@ -305,7 +528,9 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
     - chart: {"type": bar|line|area|donut|funnel|progress|waterfall|...,
       "labels", "values" (or "series": [{"name", "values"}]), "unit"}
     - stats: {"tiles": [{"label", "value", "delta", "good": "up"|"down"}]}
-    - table: {"columns" (6), "rows": [[cell]] (20)}
+    - table: {"columns" (15), "rows": [[cell]] (500)}, or in a report
+      {"dataset": "dset_...", "query" (as data_query), "columns"}: the
+      server draws up to 200 rows of the dataset. Never type its rows.
     - board: {"columns": [{"name", "cards": [{"title", "meta"}]}]}
     - timeline: {"events": [{"date", "title", "state"}]}
     - gantt: {"rows": [{"label", "start", "end"}]}
@@ -336,8 +561,21 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
         return await make_csv({k: v for k, v in spec.items() if k != "format"})
     if current_run() is not None:
         return {"ok": False, "error": 'on WhatsApp, call whatsapp_ui kind "document"'}
+    full = full_tables(spec)
+    counts: list[dict[str, Any]] = []
     try:
-        layout = await asyncio.to_thread(prepare, spec)
+        # DATA-2g: every check that needs no read runs first, the whole of
+        # prepare included. A pending table stands in for each bound visual,
+        # and the reads fill it after. So a bad spec spends no count.
+        shapes = _bound_shapes(spec) if fmt == "report" else []
+        layout = await asyncio.to_thread(
+            lambda: prepare(spec, table_file=bool(full),
+                            tables={shape.index: {} for shape in shapes}))
+        # CAPS-4: every row of a typed table that one page does not hold. It
+        # needs no read, so it also runs before the reads.
+        sheet = await asyncio.to_thread(table_workbook, full) if full else b""
+        if shapes:
+            counts = await _bind_tables(shapes, layout["sections"])
     except (ValueError, TypeError, OverflowError) as exc:
         return {"ok": False, "error": str(exc)}
     given = spec.get("filename") if isinstance(spec, dict) else None
@@ -351,17 +589,218 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
                                member=_member(), org=_org())
     except ValueError as exc:  # pdf_render.PdfRenderError says what to fix
         return {"ok": False, "error": f"the PDF could not be made: {exc}"}
-    saved = await save_outputs(name[: -len(".pdf")], (".pdf",), lambda _rels: {".pdf": pdf},
-                               announce=True)
+    suffixes = (".pdf", ".xlsx") if full else (".pdf",)
+    saved = await save_outputs(name[: -len(".pdf")], suffixes,
+                               lambda _rels: {".pdf": pdf, ".xlsx": sheet}, announce=True)
     if "error" in saved:
         # A quota, no thread folder, no workspace, a link: nothing was
         # written, so no "ok" (review of H-315).
         return {"ok": False, "error": f"the PDF was made but not saved: {saved['error']}"}
     written = saved["files"][".pdf"]
-    return {"ok": True, "path": written["path"],
-            "download_url": written.get("download_url"),
-            "note": "A card in the chat shows the file. Name it in words, say in "
-                    "one line what it holds, and paste no link."}
+    out: dict[str, Any] = {
+        "ok": True, "path": written["path"], "download_url": written.get("download_url"),
+        "note": "A card in the chat shows the file. Name it in words, say in "
+                "one line what it holds, and paste no link."}
+    if full:
+        out["table_file"] = saved["files"][".xlsx"]["path"]
+        out["note"] = ("Two cards in the chat show the PDF and an Excel file. A table of the "
+                       "PDF shows its first rows only, and the Excel file holds every row. "
+                       "Say so in words, and paste no link.")
+    cut = wide_rows(spec)
+    if cut:
+        held = "The PDF and the Excel file hold" if full else "The PDF holds"
+        out["note"] += (f" {cut} rows had cells past the header. {held} the header columns "
+                        "only. Say so.")
+    if counts:
+        # DATA-2g: the counts of each table, never a cell.
+        out["tables"] = counts
+        out["note"] += " Say how many rows each table shows."
+        if full:
+            out["note"] += " The Excel file does not hold a table of a dataset."
+        if any(c["partial"] for c in counts):
+            out["note"] += " A table comes from a partial dataset: say that its data is partial."
+    return out
+
+
+# ── A table of a dataset (DATA-2g, ``datasets.md`` §7a) ─────────────────────
+
+
+class _Bound:
+    """The checked shape of one bound visual, before its query runs."""
+
+    def __init__(self, index: int, handle: Any, query: Any, columns: list[str] | None,
+                 title: str) -> None:
+        self.index, self.where = index, f"sections[{index}]"
+        self.handle, self.query = handle, query
+        self.columns, self.title = columns, title
+
+
+def _bound_shapes(spec: Any) -> list[_Bound]:
+    """The checked shape of each bound visual of a report, by its section.
+
+    These checks need no read. :func:`make_document` runs them, then the
+    whole of :func:`prepare`, before the first query. So a spec error spends
+    no count of the limiter and reads no row."""
+    sections = spec.get("sections") if isinstance(spec, dict) else None
+    if not isinstance(sections, list):
+        return []
+    return [_bound_shape(s["visual"], i) for i, s in enumerate(sections)
+            if isinstance(s, dict) and _bound(s.get("visual"), f"sections[{i}]")]
+
+
+def _aggregate_query(query: Any) -> bool:
+    """True for a query of the grammar with ``group_by`` or ``measures``."""
+    return isinstance(query, dict) and (
+        query.get("group_by") is not None or query.get("measures") is not None)
+
+
+def _bound_shape(raw: dict[str, Any], index: int) -> _Bound:
+    """The checks of one bound visual that need no read (see :func:`_bound_shapes`)."""
+    from gateway.datasets.bounds import MAX_TABLE_COLUMNS
+
+    at = f"sections[{index}].visual"
+    if str(raw.get("kind") or "").strip().lower() != "table":
+        raise DocumentError(f'{at}: a visual with "dataset" is a table: "kind": "table"')
+    unknown = sorted(str(k) for k in raw if k not in BOUND_KEYS)
+    if unknown:
+        raise DocumentError(f"{at}: a table of a dataset takes {', '.join(BOUND_KEYS)}, "
+                            f"not {', '.join(k[:40] for k in unknown[:5])}")
+    query = raw.get("query")
+    if query is not None and not isinstance(query, dict):
+        raise DocumentError(f'{at}: "query" is an object, as data_query takes it')
+    columns = raw.get("columns")
+    if columns is not None:
+        if (not isinstance(columns, list) or not 1 <= len(columns) <= MAX_TABLE_COLUMNS
+                or not all(isinstance(c, str) and c.strip() for c in columns)):
+            raise DocumentError(
+                f'{at}: "columns" is a list of 1 to {MAX_TABLE_COLUMNS} column names')
+        columns = [c.strip() for c in columns]
+    elif not _aggregate_query(query):
+        raise DocumentError(f'{at}: a table of rows needs "columns": 1 to '
+                            f"{MAX_TABLE_COLUMNS} column names of the dataset")
+    return _Bound(index, raw.get("dataset"), query, columns,
+                  _text(raw, "title", TITLE_MAX, at))
+
+
+def _cell(value: Any) -> str:
+    """One value of a row as text, cut at ``bounds.MAX_TABLE_CELL_CHARS``."""
+    import json
+    from decimal import Decimal
+
+    from gateway.datasets.bounds import MAX_TABLE_CELL_CHARS
+
+    if value is None:
+        text = ""
+    elif isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, float) and value.is_integer():
+        text = str(int(value))
+    elif isinstance(value, (str, int, float, Decimal)):
+        text = str(value)
+    else:
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) > MAX_TABLE_CELL_CHARS:
+        text = text[:MAX_TABLE_CELL_CHARS - 1] + "…"
+    return text
+
+
+def _aggregate_part(body: dict[str, Any], shape: _Bound,
+                    labels: dict[str, str]) -> tuple[list[str], list[list[str]]]:
+    """The headers and the rows of an aggregate: the group, then each measure."""
+    measures = [k for k in body.get("totals", {}) if k != "rows"] or ["rows"]
+    group = body.get("group_by")
+    names = ([group] if group else []) + measures
+    columns = shape.columns or names
+    unknown = [c for c in columns if c not in names]
+    if unknown:
+        raise DocumentError(f'{shape.where}.visual: "{unknown[0][:64]}" is not a column of '
+                            f"this query. Use: {', '.join(names)}")
+
+    def line(key: Any, values: dict[str, Any]) -> list[str]:
+        cells = {**values, **({group: NO_GROUP_TEXT if key is None else key} if group else {})}
+        return [_cell(cells.get(c)) for c in columns]
+
+    if not group:
+        return [labels.get(c, c) for c in columns], [line(None, body.get("totals", {}))]
+    rows = [line(g.get("key"), g) for g in body.get("groups", [])]
+    if body.get("other"):
+        rows.append([OTHER_GROUPS_TEXT if c == group else _cell(body["other"].get(c))
+                     for c in columns])
+    return [labels.get(c, c) for c in columns], rows
+
+
+async def _bind_tables(shapes: list[_Bound], sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Run the query of each bound table of a report ONCE (DATA-2g, §7a), and
+    put its table into the pending ``table`` of its section of the layout.
+
+    The caller runs :func:`_bound_shapes` and :func:`prepare` first. Two
+    checks need the read, so they run after it and spend the count by
+    design: a column that the set or the query does not have, and a list
+    that matches more rows than the table shows, with no ``limit``.
+
+    Returns the counts of each table for the answer. The caller is the run's
+    Binding (``spreadsheets._dataset_caller``), never a value of the spec.
+    Each table spends one count of the ``data_query`` limiter, in
+    ``run_query``. A refusal raises :class:`DocumentError` with a fixed
+    text, and no cell."""
+
+    from acb_common import get_logger
+    from gateway.datasets import bounds
+    from gateway.datasets import query as dq
+
+    from acb_skills.spreadsheets import _dataset_caller
+
+    log = get_logger("acb_skills.documents")
+    try:
+        caller = _dataset_caller()
+    except ValueError as exc:
+        log.info("document.dataset_table", handle=None, rows=None, matched=None,
+                 code="refused")
+        raise DocumentError(f"{shapes[0].where}.visual: {exc} Nothing was made.") from None
+    counts: list[dict[str, Any]] = []
+    for shape in shapes:
+        outcome = await dq.run_query(caller, shape.handle, shape.query,
+                                     list_cap=bounds.MAX_TABLE_ROWS)
+        if outcome.body is None:
+            log.info("document.dataset_table", handle=None, rows=None, matched=None,
+                     code=outcome.code)
+            raise DocumentError(f"{shape.where}.visual: {outcome.refusal} Nothing was made.")
+        body = outcome.body
+        labels = {key: label for key, label in outcome.fields}
+        matched = int(body.get("matched") or 0)
+        notes: list[str] = []
+        if "totals" in body:
+            columns, rows = _aggregate_part(body, shape, labels)
+        else:
+            wanted = shape.columns or []  # _bound_shape asks a list for its columns
+            missing = [c for c in wanted if c not in labels]
+            if missing:
+                raise DocumentError(f'{shape.where}.visual: "{missing[0][:64]}" is not a '
+                                    "column of the dataset")
+            listed = body.get("rows") or []
+            limited = isinstance(shape.query, dict) and shape.query.get("limit") is not None
+            if matched > len(listed) and not limited:
+                raise DocumentError(f"{shape.where}.visual: " + TOO_MANY_ROWS_TEXT.format(
+                    matched=matched, cap=bounds.MAX_TABLE_ROWS))
+            columns = [labels.get(c, c) for c in wanted]
+            rows = [[_cell(r.get(c)) for c in wanted] for r in listed]
+            if matched > len(listed):
+                notes.append(SHOWN_OF_TEXT.format(shown=len(listed), matched=matched))
+        if not rows:
+            notes.append(NO_ROWS_TEXT)
+        partial = bool(body.get("partial"))
+        if partial:
+            stop = body.get("stopped_by")
+            notes.append(PARTIAL_TABLE_TEXT.format(
+                bound=stop if isinstance(stop, str) and stop.isidentifier() else "a bound"))
+        sections[shape.index]["table"] = {
+            "title": shape.title, "columns": [_cell(c) for c in columns],
+            "rows": rows, "notes": notes}
+        counts.append({"section": shape.index, "rows": len(rows), "matched": matched,
+                       "partial": partial})
+        log.info("document.dataset_table", handle=body.get("dataset"), rows=len(rows),
+                 matched=matched, code=outcome.code)
+    return counts
 
 
 def _member() -> str:

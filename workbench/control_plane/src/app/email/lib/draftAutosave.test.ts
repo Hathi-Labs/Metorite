@@ -688,7 +688,7 @@ describe("email-autosave-flush: each composer flushes on a close, a switch and a
     for (const [name, send, drain] of SENDS.slice(0, 2)) {
       const before = between(send, "async", drain);
       expect(before, name).not.toContain("draftIdRef.current");
-      comesBefore(send, drain, "if (draftIdRef.current ||");
+      comesBefore(send, drain, "draftIdRef.current ||");
     }
   });
 
@@ -1368,7 +1368,7 @@ describe("email-popout-handover: the record of the hand-over (review round 1)", 
   });
 
   it("writes lastSaveRef only through recordSave, in each composer", () => {
-    for (const [name, src, writes] of [["compose", compose, 3], ["detail", detail, 2]] as const) {
+    for (const [name, src, writes] of [["compose", compose, 4], ["detail", detail, 3]] as const) {
       expect(src.match(/lastSaveRef\.current = /g)?.length, name).toBe(writes);
       expect(src.match(/lastSaveRef\.current = recordSave\(lastSaveRef\.current, /g)?.length, name).toBe(writes);
     }

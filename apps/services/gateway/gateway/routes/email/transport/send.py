@@ -20,7 +20,7 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
 #: The words of a send that the member's own mail server (IMAP/SMTP) did not
@@ -49,6 +49,14 @@ class SendAttachment(BaseModel):
     filename: str
     mime_type: str = "application/octet-stream"
     content_b64: str  # base64-encoded file content
+
+    @field_validator("mime_type", mode="before")
+    @classmethod
+    def _a_type_with_two_parts(cls, value: object) -> str:
+        """A browser gives no type for a file that it does not know. Such a
+        value, and one with no ``/``, is ``application/octet-stream``."""
+        main, _, sub = str(value or "").strip().partition("/")
+        return f"{main}/{sub}" if main and sub else "application/octet-stream"
 
 
 class ArtifactAttachment(BaseModel):
@@ -331,9 +339,21 @@ async def send_email(
 
             # Resolve any workspace-artifact attachments (agent-created files)
             # to bytes and merge them in alongside base64 attachments.
-            artifact_atts = load_artifact_attachments(req.artifacts, user.email)
+            # Task 5785: an `email-attachment:<id>` entry is a pasted reference to
+            # an attachment of the member's own mail. It reads through the owned
+            # fetch of the download route, and never as a workspace path.
+            from gateway.routes.email.transport.attachments import (
+                owned_attachment_files,
+                split_email_attachment_refs,
+            )
+
+            mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
+            artifact_atts = load_artifact_attachments(workspace_refs, user.email)
             if artifact_atts:
                 attachments = (attachments or []) + artifact_atts
+            if mail_ids:
+                attachments = (attachments or []) + await owned_attachment_files(
+                    db, user, mail_ids)
             # H-392: each Metorite file resolves again as the member, and it
             # goes only while its bytes are the bytes that the card named.
             if req.metorite_files:

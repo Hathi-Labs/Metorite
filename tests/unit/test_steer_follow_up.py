@@ -98,6 +98,18 @@ class _FakeRedis:
     async def get(self, key: str) -> str | None:
         return self.kv.get(key)
 
+    def pipeline(self, transaction: bool = False) -> Any:
+        """MT-1e slice 2b-2b: ``push_event`` sends its writes in one pipeline."""
+        from tests.unit.test_chat_deploy_recovery import _FakePipeline
+
+        return _FakePipeline(self)
+
+
+def _listener_of_org(_tid: str, *, organization_id: str) -> None:
+    """A stand-in for ``_start_control_listener`` that asserts the run's org
+    (B9, MT-1e slice 2b-2b: the listener hears that org's channel only)."""
+    assert organization_id == _ORG, organization_id
+
 
 class _World:
     def __init__(self) -> None:
@@ -125,19 +137,29 @@ def world(monkeypatch):
     async def _noop(*_a, **_k):
         return None
 
-    async def _is_active(_tid):
+    # B9 (MT-1e slice 2b-2b): each run-key fake asserts the session's org,
+    # so a WRONG org turns a test red, not only a missing one.
+    async def _is_active(_tid, *, organization_id):
+        assert organization_id == _ORG, organization_id
         return w.active
 
-    async def _source(_tid):
+    async def _source(_tid, *, organization_id):
+        assert organization_id == _ORG, organization_id
         return "chat"
 
-    async def _alive(_tid):
+    async def _floor(_tid, *, organization_id):
+        assert organization_id == _ORG, organization_id
+
+    async def _alive(_tid, *, organization_id):
+        assert organization_id == _ORG, organization_id
         return "alive"
 
     async def _false(*_a, **_k):
+        assert _k.get("organization_id") == _ORG, _k
         return False
 
     async def _dispatch(_tid, _cmd, **_k):
+        assert _k.get("organization_id") == _ORG, _k
         w.calls.append("dispatch")
         return True
 
@@ -175,7 +197,7 @@ def world(monkeypatch):
     monkeypatch.setattr(steer, "get_tenant_redis", lambda **_k: TenantRedis(w.redis))
     monkeypatch.setattr(stream_relay, "is_active", _is_active)
     monkeypatch.setattr(stream_relay, "get_run_source", _source)
-    monkeypatch.setattr(stream_relay, "get_run_floor", _noop)
+    monkeypatch.setattr(stream_relay, "get_run_floor", _floor)
     monkeypatch.setattr(stream_relay, "dispatch_control", _dispatch)
     monkeypatch.setattr(stream_relay, "run_detached", _run_detached)
     monkeypatch.setattr(run_liveness, "recovery_in_progress", _false)
@@ -411,7 +433,7 @@ def test_a_new_run_start_clears_the_stop_mark(monkeypatch):
     for name in ("mark_active", "register_live_run", "mark_inactive",
                  "unregister_live_run", "_stop_control_listener_wait"):
         monkeypatch.setattr(stream_relay, name, _noop)
-    monkeypatch.setattr(stream_relay, "_start_control_listener", lambda *_a, **_k: None)
+    monkeypatch.setattr(stream_relay, "_start_control_listener", _listener_of_org)
     monkeypatch.setattr(run_liveness, "record_instance_run", _noop)
     monkeypatch.setattr(run_liveness, "forget_instance_run", _noop)
 
@@ -445,7 +467,7 @@ def test_a_buffered_steer_survives_the_owner_dying(world):
     steer._PENDING_GUIDANCE.clear()
     steer._SEEN_STEER_IDS.clear()
     world.active = False
-    asyncio.run(stream_relay.push_event("t-crash", {"type": "RUN_FINISHED", "interrupted": True}))
+    asyncio.run(stream_relay.push_event("t-crash", {"type": "RUN_FINISHED", "interrupted": True}, organization_id=_ORG))
     code, _ = _post(_body("t-crash", "", followup=True))
     assert code == 200
     assert world.payloads[-1]["message"] == f"[steer from {_ALICE}] and the owner"
@@ -653,7 +675,7 @@ def test_pz31_the_applier_and_the_run_end_keep_the_typed_flag(monkeypatch):
     for name in ("mark_active", "register_live_run", "mark_inactive",
                  "unregister_live_run", "_stop_control_listener_wait"):
         monkeypatch.setattr(stream_relay, name, _noop)
-    monkeypatch.setattr(stream_relay, "_start_control_listener", lambda *_a, **_k: None)
+    monkeypatch.setattr(stream_relay, "_start_control_listener", _listener_of_org)
     monkeypatch.setattr(run_liveness, "record_instance_run", _noop)
     monkeypatch.setattr(run_liveness, "forget_instance_run", _noop)
 

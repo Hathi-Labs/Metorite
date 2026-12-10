@@ -768,6 +768,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "contract of an epic: read the pinned pages, pin or unpin one, "
             "read, post or delete an update, set the contract of an epic, "
             "list or answer the questions that agents put to the member, "
+            "name or remove an admin who answers them for the member, "
             "find the tasks most like a report, read or act on the triage "
             "verdict of an intake item, and list the agents at work and the "
             "recent runs of one agent."
@@ -784,16 +785,20 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "report (\"is this a known bug?\"), the read of the stored triage "
             "verdicts, and the card that acts on the verdict of one item. "
             "It also holds the reads of the agents that the member can see "
-            "and of the recent runs of one agent. "
+            "and of the recent runs of one agent, and the tools that list, "
+            "add and remove an admin who answers agent questions for the "
+            "member. "
             "Each change asks the member first. A run loads a pack only "
             "where tool packs are on, so until then this switch has no "
             "effect."
         ),
         "tools": (
+            "add_answer_stand_in",
             "agent_questions",
             "agent_recent_runs",
             "agents_list",
             "answer_agent_question",
+            "answer_stand_ins",
             "check_known_bug",
             "delete_project_update",
             "find_similar_tasks",
@@ -801,6 +806,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "pin_authority",
             "post_project_update",
             "project_authorities",
+            "remove_answer_stand_in",
             "set_epic_contract",
             "triage_verdict",
             "unpin_authority",
@@ -812,21 +818,27 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     },
     # WS-AP AP-10a: the two tools that ask a member about a task. The pack has
     # its own slug, because the reminders pack is at its budget in its measured
-    # turns. It follows `projects` (tool_packs.FOLLOWS).
+    # turns. It follows `projects` (tool_packs.FOLLOWS). SW-18c adds
+    # approve_agent_work here: after SW-121c the authority pack holds 17 tools,
+    # and one more leaves no room beside the plan pack (test_pack_requests.py).
     "projects-waiting": {
         "label": "Projects waiting asks",
         "summary": (
-            "Ask a member a question about a task, and withdraw the ask."
+            "Ask a member a question about a task, withdraw the ask, and "
+            "approve the agent work that waits for review or send it back."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools to ask one "
             "member a question about one task, and to withdraw an open ask, "
             "for the main assistant to load when a turn says to wait for "
-            "someone or to ask a person. Each change asks the member first. "
+            "someone or to ask a person. It also holds the card that "
+            "approves the agent work that waits for review or sends it "
+            "back. Each change asks the member first. "
             "A run loads a pack only where tool packs are on, so until then "
             "this switch has no effect."
         ),
         "tools": (
+            "approve_agent_work",
             "ask_person",
             "withdraw_ask",
         ),
@@ -1267,8 +1279,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # change the code files of the draft of an app. G16c-1 (task 4902) adds the
     # check. A pack of the same owner, before studio-share. It has no surface, and
     # it is NOT in tool_packs.FOLLOWS: it ships dark, and only the owner's pack list
-    # turns it on. The orchestrator also drops each tool of the pack for a member
-    # without the code right (J7). Fence:
+    # turns it on. STU-LAND (task 5554): an org on STUDIO_CODE_FIRST_ORGS is the
+    # exception (tool_packs.CODE_FIRST_FOLLOWS). The orchestrator also drops each
+    # tool of the pack for a member without the code right (J7). Fence:
     # test_studio_code_tools.py.
     "studio-code": {
         "label": "AI Studio code files",
@@ -1654,16 +1667,19 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Read the agents, their skill switches, an agent repository's config, the "
             "self-mutation queue, the office roster, the AI cost, the activity, the run "
-            "history and the agent machines with their room, and give an agent an avatar, turn its skill families off or on, set "
-            "its display name, or register, pull or remove an agent."
+            "history and the agent machines with their room, and give an agent an avatar, "
+            "turn its skill families off or on, set its display name, register, pull or "
+            "remove an agent, or reject, clear, delete or dismiss a commit of the "
+            "self-mutation queue."
         ),
         "description": (
             "A tool pack: the Agent Registry and its office view, for the main assistant "
             "to load when a turn asks about the agents of the organization. Each tool "
             "calls the routes as the member. The tools change the skills, the display "
             "name and the avatar of an agent, and register, pull or remove an agent, each "
-            "on one card. No tool reviews a commit. A run loads a pack only where tool "
-            "packs are on, "
+            "on one card. They reject, clear for a new try, delete or dismiss a row of "
+            "the self-mutation queue, each on one card. No tool approves a commit or reads "
+            "a diff. A run loads a pack only where tool packs are on, "
             "so until then this switch has no effect."
         ),
         "tools": (
@@ -1680,6 +1696,10 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_register",
             "agent_registry_pull",
             "agent_registry_remove",
+            "agent_registry_reject_mutation",
+            "agent_registry_remutate",
+            "agent_registry_delete_mutation",
+            "agent_registry_dismiss_mutation",
         ),
         "owner": "org-admin",
         "core": False,

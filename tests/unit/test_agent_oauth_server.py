@@ -1368,9 +1368,9 @@ class TestTheStructuralFences:
         parsed arguments and a :class:`Context` of the caller and the key, and
         never the request object. SW-7 adds the session key, a string that
         ``mcp.py`` verified from ``Mcp-Session-Id``, still no request.
-        MCP-G28a adds the batch key, a string that the edge mints itself for
-        one call of ``update_tasks`` (``gateway_client.new_batch_key``). No
-        request and no tool input sets it. EA-3c-5 adds ``handles``, a bool
+        MCP-G28a adds the batch key, a string that only the edge can mint
+        (``gateway_client.new_batch_key``). MCP-G28b leaves no tool that
+        mints it. No request and no tool input sets it. EA-3c-5 adds ``handles``, a bool
         that ``mcp.py`` sets from the revision and two flags, still no
         request."""
         import dataclasses

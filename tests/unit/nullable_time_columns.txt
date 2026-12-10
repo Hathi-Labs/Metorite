@@ -2,6 +2,7 @@
 # Each nullable time column with no default, in the public schema.
 access_read_at
 account_state_at
+accounts_at
 acted_at
 actual_end
 actual_start
@@ -77,6 +78,8 @@ import_since
 initial_done_at
 insights_at
 invalidated_at
+invite_backfill_at
+invite_graph_backfill_at
 invited_at
 joined_at
 labeled_at
@@ -130,6 +133,7 @@ paused_at
 pinned_at
 planned_end
 pr_updated_at
+preset_rules_seeded_at
 provider_updated
 published_at
 pushed_at

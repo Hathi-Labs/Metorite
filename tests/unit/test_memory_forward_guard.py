@@ -186,8 +186,9 @@ async def test_forward_blocks_memory_reads_no_thread_as_false(wired) -> None:
 
 
 def test_every_web_path_to_mem0_asks_the_forward_rule() -> None:
-    """The three paths that save a web thread to Mem0 each call the one rule.
-    Mutation: drop a call, and this fails."""
+    """The paths that save a web thread to Mem0 each call the one rule.
+    Mutation: drop a call, and this fails. Task 5519 removed the third path,
+    the run end of ``/copilot/chat``, so main.py must name no Mem0 add."""
     gw = ROOT / "apps/services/gateway/gateway"
     agent_src = (gw / "routes/agent.py").read_text(encoding="utf-8")
     body = agent_src[agent_src.index("async def _extract_run_memory("):]
@@ -195,7 +196,6 @@ def test_every_web_path_to_mem0_asks_the_forward_rule() -> None:
     assert "forward_blocks_memory(organization_id, thread_id)" in body
     assert "organization_id=_room_org," in agent_src[agent_src.index("await _extract_run_memory("):][:400]
     main_src = (gw / "main.py").read_text(encoding="utf-8")
-    at = main_src.index("await add_memories_background(user_id, conv)")
-    assert "forward_blocks_memory(_organization_id, _thread_id)" in main_src[at - 2500: at]
+    assert "add_memories_background" not in main_src
     mem_src = (gw / "routes/memory.py").read_text(encoding="utf-8")
     assert 'forward_blocks_memory(getattr(user, "organization_id", None), req.thread_id)' in mem_src

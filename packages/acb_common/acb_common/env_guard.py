@@ -240,6 +240,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",
+    # projects_ai_chat.md §24.13 (task 5843): the orgs whose chat run reads
+    # the rule of the step lines. It changes the prompt of each turn, so only
+    # the operator writes it. The `CHAT_` prefix covers it too, and the exact
+    # name keeps the fence if that prefix ever narrows.
+    "CHAT_STEP_NARRATION_ORGS",
     # my_day_command_centre.md §9.2 (WS-MDC CC-2): the orgs where the Today
     # chip reads the one Today predicate. It changes what each member sees, so
     # only the owner writes it (gate enforcement-flip).
@@ -289,11 +294,19 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the pairing of a program on a customer's machine. It opens a credential
     # path for the org, so only the owner writes it.
     "LINK_CONNECTOR_ORGS",
+    # integrations_console.md §3.8.15.7 BC-OP-4a: the orgs whose admins may
+    # approve and use the Business Central kind of a local connector. It
+    # opens a path to a customer's ERP data, so only the owner writes it.
+    "BC_CONNECTOR_ORGS",
     # WS-LNK LNK-5: LINK_DOWNLOAD_ON opens the public download of the program
     # on the agent edge, and CONNECTOR_DIST_DIR names the folder that holds the
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # WS-LNK LCJ-1: CONNECT_GUIDE_ORGS shows the guided connect dialogs of a
+    # local connector in the Add menu of an org. The owner previews them
+    # first, so only the owner writes it.
+    "CONNECT_GUIDE_ORGS",
     # crm_conversational.md CRM-M10, STU-O1 (task 1506): the orgs whose public
     # doors answer with no sign-in. It opens a surface to the internet for the
     # org, so only the owner writes it.
@@ -319,6 +332,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # writes it. The `EMAIL_` prefix covers it too, and the exact name keeps
     # the fence if that prefix ever narrows.
     "EMAIL_MARK_DONE_ORGS",
+    # Task 5636: the orgs whose mailboxes get the preset rules and Auto-run
+    # ON by default. It starts automatic writes in members' mailboxes, so
+    # only the operator writes it.
+    "EMAIL_DEFAULT_RULES_ORGS",
     # WS-17 task 1966: the orgs whose Outlook push watches all mail. It changes
     # what Microsoft sends to the box, so only the operator writes it.
     "OUTLOOK_ALL_MAIL_WEBHOOK_ORGS",
@@ -340,6 +357,15 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.
     "MCP_CONNECT_RETRY_ORGS",
+    # FS-5b (task 5873, D264): the orgs whose keyword mail read takes its
+    # candidates from the GIN index, through the one SECURITY DEFINER
+    # function of migration 670. It moves a tenant read, so only the
+    # operator writes it.
+    "MAIL_SEARCH_INDEX_ORGS",
+    # FS-2 (task 5829): the orgs whose chat full-text mail read goes in
+    # windows, with a time budget. It changes what the read returns, so only
+    # the operator writes it.
+    "MAIL_SEARCH_WINDOWS_ORGS",
     # CSY-4: the orgs where a turn that names a connected server evicts a
     # sticky mail pack. It moves the precedence of a mail rule, so only the
     # owner writes it.
@@ -499,6 +525,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP SW-121: AGENT_ANSWER_ADDRESSEE_ORGS lets only the addressee answer
     # an addressed agent question, so only the owner writes it.
     "AGENT_ANSWER_ADDRESSEE_ORGS",
+    # WS-MCP SW-121a: AGENT_ANSWER_STAND_INS_ORGS lets an admin answer an
+    # addressed agent question for the addressee, so only the owner writes it.
+    "AGENT_ANSWER_STAND_INS_ORGS",
     # WS-MCP SW-48: APP_LEAD_RUNS_ORGS lets the app lead Release and Resume a
     # teammate's agent run. It widens who may write to a run, so only the
     # owner writes it.
@@ -538,10 +567,16 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
+    # WS-MCP SW-64: AGENT_NOTICES_ORGS lets a person write to a running agent
+    # of the org. It widens who may write to a run, so only the owner writes it.
+    "AGENT_NOTICES_ORGS",
     # WS-MCP SW-77a: AGENT_BOX_HEALTH_ORGS opens the box heartbeat for an org.
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
     "AGENT_BOX_HEALTH_ORGS",
+    # EOS-5: AGENT_BLOCKER_NUDGE_ORGS sends an early bell to the members of an
+    # org and changes its Needs attention list, so only the owner writes it.
+    "AGENT_BLOCKER_NUDGE_ORGS",
     # WS-MCP LIMIT-1b: AGENT_LIMIT_ALERTS_ORGS keeps the Claude limit of a
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
@@ -557,6 +592,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MCP AMR-1: AGENT_LENSES_ORGS shows the new Agents view to the members
     # of an org. The owner previews it first, so only the owner writes it.
     "AGENT_LENSES_ORGS",
+    # WS-MCP SW-16b: AGENT_WRITE_FENCE_ORGS refuses the task writes of an
+    # agent session outside the tasks that it holds. It changes what an agent
+    # may write, so only the owner writes it.
+    "AGENT_WRITE_FENCE_ORGS",
+    # WS-MCP AMR-16: WAIT_SHARE_ORGS shows the share of run time that waits on
+    # people in the Agents view of an org. The owner previews it first, so
+    # only the owner writes it.
+    "WAIT_SHARE_ORGS",
     # WS-42 PST-4: STATUS_SET_GUARD_ORGS turns on the shared-set refusal of the
     # chat status tools. It changes what a chat write may do, so only the owner
     # writes it.
@@ -617,6 +660,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "KIT_FRAME_SHOTS",
+    # STU-CF-R1 (task 5554): the rig of e2e/studio-kit-mount.visual.ts. Only a local capture run
+    # sets them. They name the screen, the rows, the width, the name and the folder of a capture.
+    "KIT_NAME", "KIT_ROWS", "KIT_SCREEN", "KIT_SHOTS", "KIT_WIDTH",
     # Server: uvicorn reads these from the env of acb-gateway.service.
     "FORWARDED_ALLOW_IPS", "WEB_CONCURRENCY",
     # CIV-14f: the answer watcher of the home box (scripts/home_server). The
@@ -696,6 +742,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "FAILED", "FORENSICS", "OURS_FAILED", "ROUTES", "SCRATCH", "STAMP",
     "SVC_USER", "UNITS", "UNITS_CHANGED", "VENV_OWNER", "VERIFY_RESTORE",
     "UX_OUT",
+    # Task 5593: the UX lint of the visual rig (warn, fail or off).
+    "UX_LINT",
     # STU-B2c-1: vps_apply.sh holds the key of the Studio direct proof here.
     # Do not name that key in this file: only the proof module and the
     # settings may name it (test_studio_direct_proof.py).
@@ -703,6 +751,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-D2b-1: scripts/dev_seed_studio.py reads the gateway token of a local
     # dev_up.sh stack. It never runs on a box.
     "DEV_UP_GATEWAY_TOKEN",
+    # Task 5638: scripts/demo_seed/seed_demo.py lets host.docker.internal pass its local-only
+    # guard only inside the dev container, which sets this to 1. It holds no secret.
+    "DEV_UP_IN_CONTAINER",
     # WS-49 BH-6: the scripts of the root copy (root_lib_files.txt) are in
     # the scan now. These are their own variables and the BH-6 deploy steps.
     "ACK", "DROPIN", "EXPIRES", "EXPIRY_WHY", "HEALTH_TRIES", "NAME",
@@ -723,6 +774,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
     # measure for a scratch database. No tenant or tool may write them.
     "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",
+    # DEVX-LOCAL (task 5594): the local model router of dev_up.sh --model
+    # (scripts/dev_up/run_model_router.py). It runs on a developer's machine,
+    # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
+    # tool may point it elsewhere.
+    "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

@@ -1,5 +1,9 @@
 "use client";
 
+import { PasteRefChip } from "@/components/PasteRefChip";
+import { readRef, refToArtifact, type ClipRef } from "@/lib/appClipboard";
+import { useFileDrop } from "@/lib/useFileDrop";
+import { DropOverlay } from "@/components/DropOverlay";
 import Button from "@/components/ui/Button";
 import AppIcon, { themedIcon } from "@/components/Icon";
 import { useState, useEffect, useRef } from "react";
@@ -39,6 +43,7 @@ import { AttachmentList } from "./AttachmentList";
 import { getSignatureText, seededBody, stripSignature } from "../lib/signature";
 import { RecipientInput } from "./RecipientInput";
 import { ConversationView, DraftCard, isDraftEmail } from "./ConversationView";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { ContactTrigger, RecipientSummary } from "./ContactCard";
 import { LabelMenu } from "./LabelMenu";
 import { LabelChip } from "./LabelChip";
@@ -53,11 +58,14 @@ import { useLiveRefresh } from "@/lib/liveRefresh";
 import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, draftsToDiscard, failedSaveStatus,
   continuedBody, draftToContinue, isForwardSubject, draftToUpdate, holdPick, pickProblem, recordSave,
+  sendsFilesDirect,
+  DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
   saveFailureText, sendFailureText,
   supersededDraft, NO_COMPOSER_DRAFTS, draftsAfterSend, markGone, newReplyDrafts, ownDraft,
   retireDrafts, threadWithoutComposerDrafts,
   type ComposerDrafts, type DraftHandOver, type DraftStatus, type SavedDraft,
 } from "../lib/draftAutosave";
+import { sendWithFiles, settleSaves } from "../lib/sendWithFiles";
 
 interface EmailDetailProps {
   email: Email | null;
@@ -206,6 +214,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
   const lastSaveRef = useRef<SavedDraft | null>(null);
   // `hasAttachments` of the row that the last save returned (EM-G3c-2 item 12).
   const replyHasFileRef = useRef(false);
+  // The files that a save before a send put on a draft (task 4965).
+  const draftFilesRef = useRef<DraftFiles | null>(null);
   // The bytes of the picks that are being read (EM-G3c-3 item 5).
   const readingRef = useRef(0);
   const [loadingFullBody, setLoadingFullBody] = useState(false);
@@ -632,6 +642,21 @@ export function EmailDetail({ email }: EmailDetailProps) {
     runAiDraftRef.current();
   }, [autoDraftTick]);
 
+  // Task 5783: this hook sits above the `if (!email)` return below, so the
+  // order of hooks never changes. `addReplyFiles` is a closure and runs later.
+  // Task 5783: a drop or a paste goes through the same add path as the button.
+  const attachReplyRef = (r: ClipRef) => {
+    const a = refToArtifact(r);
+    replyDirty.current = true;
+    setReplyArtifacts((prev) => (prev.some((x) => x.path === a.path) ? prev : [...prev, a]));
+  };
+  const drop = useFileDrop({
+    enabled: replyMode !== null && !sending,
+    guardWindow: replyMode !== null,
+    reference: { read: () => readRef(), onRef: attachReplyRef },
+    onFiles: (f) => void addReplyFiles(f),
+  });
+
   // Keep state in sync when email changes
   if (email && starred !== email.isStarred) setStarred(email.isStarred);
   if (email && read !== email.isRead) setRead(email.isRead);
@@ -1017,6 +1042,10 @@ export function EmailDetail({ email }: EmailDetailProps) {
     // The send starts here, after the early returns and before the drain, so
     // the Send button shows it while the drain waits (EM-T10 item 7).
     sendingRef.current = true;
+    // Task 4965: an IMAP draft holds no file, so a reply with files goes out
+    // with `sendWithFiles`, which waits for the server.
+    const direct = !isForward
+      && sendsFilesDirect(fromAccount?.provider, replyAttachments.length + replyArtifacts.length);
     setSending(true);
     setOfferNoFiles(false);
     setForwardUnsure(false);
@@ -1027,6 +1056,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
       // that runs settles first: a first save gives its draft id, and no older
       // text without Cc lands after this save (EM-G3c-2 review round 2). A
       // save of a reply that the member closed still runs (EM-G3c-3 item 1).
+      // A direct send saves no draft of its own, so the pending save runs
+      // first: after a failure, the draft holds the last text and Bcc.
+      if (direct) await settleSaves(autosave);
       await autosave.drain(replySessionRef.current);
       // Native draft-send now carries Cc/Bcc AND attachments (all stored on the
       // provider draft), so whenever there's a draft OR attachments we save the
@@ -1034,6 +1066,17 @@ export function EmailDetail({ email }: EmailDetailProps) {
       // reply stays threaded). A plain reply with no draft/attachments still
       // sends fresh.
       const hasAtt = replyAttachments.length > 0 || replyArtifacts.length > 0;
+      // Task 4965: each file goes on the draft once. A draft that holds a
+      // removed file gives way to a new draft, and it goes after the send.
+      const { freshAtt, freshArt, removed } = filesForSave(
+        draftFilesRef.current, { id: draftIdRef.current, session },
+        replyAttachments, replyArtifacts);
+      if (!isForward && !direct && removed === "refuse") throw new Error(DRAFT_HOLDS_REMOVED_FILE);
+      if (!isForward && !direct && removed === "replace" && draftIdRef.current) {
+        staleDraftsRef.current.push(draftIdRef.current);
+        draftIdRef.current = null;
+        replyHasFileRef.current = false;
+      }
       // A change of From with an old draft takes the draft path too: it awaits
       // the real send, so the old draft goes only after the send (§11.6
       // case 8). The direct path returns before the send runs.
@@ -1047,6 +1090,31 @@ export function EmailDetail({ email }: EmailDetailProps) {
           note: replyBody,
           files,
         }));
+      } else if (direct) {
+        await sendWithFiles(
+          {
+            accountId: fromId,
+            to: toArr,
+            cc: ccArr.length ? ccArr : undefined,
+            bcc: bccArr.length ? bccArr : undefined,
+            subject: replySubject(),
+            bodyText: composedReply(replyBody),
+            replyToMessageId: sameConversation ? target.providerMessageId : undefined,
+            attachments: replyAttachments.length ? replyAttachments : undefined,
+            artifacts: replyArtifacts.length ? replyArtifacts : undefined,
+          },
+          {
+            autosave,
+            session,
+            live: () => ({ session: replySessionRef.current, draftId: draftIdRef.current }),
+            last: () => lastSaveRef.current,
+            stale,
+          },
+          (id) => {
+            setComposerDrafts((d) => markGone(d, [id]));
+            void deleteEmail(id);
+          },
+        );
       } else if (draftIdRef.current || hasAtt || staleDraftsRef.current.length > 0) {
         const saved = await saveDraft({
           accountId: fromId,
@@ -1057,11 +1125,18 @@ export function EmailDetail({ email }: EmailDetailProps) {
           bcc: bccArr,
           subject: replySubject(),
           body: composedReply(replyBody),
-          attachments: replyAttachments.length ? replyAttachments : undefined,
-          artifacts: replyArtifacts.length ? replyArtifacts : undefined,
+          attachments: freshAtt.length ? freshAtt : undefined,
+          artifacts: freshArt.length ? freshArt : undefined,
         });
-        // When the send fails, the next autosave updates this draft, and it
-        // holds the files now (EM-G3c-2 item 12).
+        draftFilesRef.current = filesSaved(
+          draftFilesRef.current, { id: saved.id, session }, replyAttachments, replyArtifacts,
+          replyHasFileRef.current);
+        // When the send fails, the next Send and the next autosave update this
+        // draft, a new one too, and it holds the files now (EM-G3c-2 item 12).
+        if (replySessionRef.current === session) {
+          draftIdRef.current = saved.id;
+          lastSaveRef.current = recordSave(lastSaveRef.current, { session, from: fromId, id: saved.id });
+        }
         if (saved.id === draftIdRef.current) replyHasFileRef.current = saved.hasAttachments;
         // The reply holds this draft too, so the reset ends it. A reply that
         // the member opened since then does not take it (review round 1, P2).
@@ -1125,10 +1200,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
     refreshThreadAfterSend(sent);
   };
 
+
   /** Read picked files into base64 and append them to the reply's attachments.
    *  A pick that makes the files pass 7.5 MB is refused whole (EM-G3c-2 item 10).
    *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
-  const addReplyFiles = async (files: FileList | null) => {
+  const addReplyFiles = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
     const picked = Array.from(files);
     const problem = pickProblem(replyAttachments, picked, readingRef.current);
@@ -1495,7 +1571,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
       >
         {/* Subject + status badges */}
         <div className="flex items-start gap-2 mb-4">
-          <h2 className="flex-1 select-text text-foreground text-lg font-semibold">
+          <h2 className="flex-1 select-text text-foreground text-lg font-semibold" {...(DESIGN_REFRESH ? { "data-rf-mail-subject": "" } : {})}>
             {email.subject}
           </h2>
           <div className="flex items-center gap-1 flex-shrink-0 mt-1">
@@ -1570,7 +1646,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
             {initials(email.from.name)}
           </ContactTrigger>
           <div className="flex-1 min-w-0 select-text">
-            <div className="flex items-baseline gap-2 flex-wrap">
+            <div className="flex items-baseline gap-2 flex-wrap" {...(DESIGN_REFRESH ? { "data-rf-mail-from": "" } : {})}>
               <ContactTrigger
                 contact={email.from}
                 accountId={email.accountId}
@@ -1592,7 +1668,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
               accountId={email.accountId}
               className="mt-0.5"
             />
-            <div className="text-xs text-muted-foreground">
+            <div className="text-xs text-muted-foreground" {...(DESIGN_REFRESH ? { "data-rf-mail-time": "" } : {})}>
               {fullDateLabel(email.receivedAt)}
             </div>
           </div>
@@ -1696,9 +1772,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
             ref={composerRef}
             data-email-composer=""
             data-ask-clear=""
+            {...drop.zoneProps}
             style={composerSize.rootStyle}
-            className={`mt-8 border border-primary/30 rounded-lg bg-secondary/30 ${composerSize.rootClass || "overflow-hidden"}`}
+            className={`relative mt-8 border border-primary/30 rounded-lg bg-secondary/30 ${composerSize.rootClass || "overflow-hidden"}`}
           >
+            <DropOverlay show={drop.over} />
             <div className="px-4 py-2 bg-secondary text-xs text-muted-foreground border-b border-border flex items-center justify-between">
               <div className="flex items-center gap-2">
                 {replyMode === "forward" ? (
@@ -1828,6 +1906,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
             <ComposerBody size={composerSize} value={replyBody}>
             <textarea
               ref={replyBoxRef}
+              onPaste={drop.onPaste}
               value={replyBody}
               readOnly={forwarding}
               onChange={(e) => { replyDirty.current = true; setReplyBody(e.target.value); }}
@@ -1962,6 +2041,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 </Button>
               </div>
             )}
+            <PasteRefChip attachedPaths={replyArtifacts.map((a) => a.path)} onPaste={attachReplyRef} className="px-3 pt-2" />
             {/* Footer — on phones the labels compress to icons so the full
                 action row (incl. Send) always fits inside the card. */}
             <div className="px-3 sm:px-4 py-2 bg-secondary/50 border-t border-border flex items-center justify-between gap-2">

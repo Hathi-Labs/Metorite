@@ -104,10 +104,10 @@ def test_cancel_run_remote_unconfirmed_reports_false(monkeypatch):
     async def _dispatch(_tid: str, _cmd: dict[str, Any], **_k) -> bool:
         return False
 
-    async def _active(_tid: str) -> bool:
+    async def _active(_tid: str, *, organization_id) -> bool:
         return True
 
-    async def _mark_inactive(_tid: str) -> None:
+    async def _mark_inactive(_tid: str, *, organization_id) -> None:
         cleanup.append("mark_inactive")
 
     async def _push(_tid: str, _evt: dict[str, Any], **_kw: Any) -> str:
@@ -133,7 +133,7 @@ def test_cancel_run_remote_confirmed_reports_true(monkeypatch):
     async def _dispatch(_tid: str, _cmd: dict[str, Any], **_k) -> bool:
         return True
 
-    async def _mark_inactive(_tid: str) -> None:
+    async def _mark_inactive(_tid: str, *, organization_id) -> None:
         pass
 
     async def _push(_tid: str, _evt: dict[str, Any], **_kw: Any) -> str:
