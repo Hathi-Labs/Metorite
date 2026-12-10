@@ -369,7 +369,7 @@ export default function FormEditor({
               />
             ) : null}
             {model.target === "deal" ? (
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 @md:grid-cols-2">
                 <div className="space-y-1">
                   <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
                   <SelectButton
@@ -470,7 +470,7 @@ export default function FormEditor({
                 value={model.owner_rule.email}
                 options={lists.owners.map((o) => ({ value: o.email, label: o.name ?? o.email }))}
                 onChange={(email) => set({ owner_rule: { kind: "member", email } })}
-                widthClass="w-full sm:w-72"
+                widthClass="w-full @md:w-72"
               />
             </div>
           ) : (
@@ -635,7 +635,7 @@ export default function FormEditor({
                 setContactAsk(0);
                 set({ privacy_contact: e.target.value || null });
               }}
-              className="w-full sm:w-72"
+              className="w-full @md:w-72"
             />
             {contactAsk ? (
               <p id={`${uid}-privacy-refused`} className="text-xs text-destructive" role="alert">
@@ -715,36 +715,39 @@ export default function FormEditor({
       </div>
 
       {tab === "embed" && saved ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
             <EmbedTab form={saved} dirty={dirty} onRotate={() => act(onRotate)} lists={lists} />
           </div>
         </div>
       ) : tab === "results" && saved ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="@container min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-3xl">
             <ResultsTab form={saved} onShare={() => onTab("embed")} />
           </div>
         </div>
       ) : (
         <>
-          <div className="flex items-center gap-2 border-b border-border px-4 py-2 lg:hidden">
-            <Tabs
-              tabs={[
-                { id: "settings", label: "Settings" },
-                { id: "preview", label: "Preview" },
-              ]}
-              activeTab={mobilePreview ? "preview" : "settings"}
-              onTabChange={(id) => setMobilePreview(id === "preview")}
-              variant="segmented"
-              chrome="inline"
-            />
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
-            <div className="mx-auto grid max-w-6xl items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,28rem)]">
-              <div className={mobilePreview ? "hidden lg:block" : ""}>{settings}</div>
-              <div className={`${mobilePreview ? "" : "hidden lg:block"} lg:sticky lg:top-0`}>
-                <FormPreview form={model} wording={previewWording} />
+          {/* The pane decides, not the window: the docked chat can leave the editor 500 px wide on a 1440 px screen. */}
+          <div className="@container flex min-h-0 flex-1 flex-col">
+            <div className="flex items-center gap-2 border-b border-border px-4 py-2 @4xl:hidden">
+              <Tabs
+                tabs={[
+                  { id: "settings", label: "Settings" },
+                  { id: "preview", label: "Preview" },
+                ]}
+                activeTab={mobilePreview ? "preview" : "settings"}
+                onTabChange={(id) => setMobilePreview(id === "preview")}
+                variant="segmented"
+                chrome="inline"
+              />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="mx-auto grid max-w-6xl items-start gap-6 @4xl:grid-cols-[minmax(22rem,1fr)_minmax(0,28rem)]">
+                <div className={`@container ${mobilePreview ? "hidden @4xl:block" : ""}`}>{settings}</div>
+                <div className={`${mobilePreview ? "" : "hidden @4xl:block"} @4xl:sticky @4xl:top-0`}>
+                  <FormPreview form={model} wording={previewWording} />
+                </div>
               </div>
             </div>
           </div>

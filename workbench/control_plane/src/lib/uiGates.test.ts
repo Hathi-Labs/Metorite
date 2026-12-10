@@ -174,7 +174,6 @@ const SIZELESS_IMG_DEBT: Record<string, number> = {
   "app/notes/meeting/[id]/page.tsx": 1,
   "app/observability/office-topdown.tsx": 6,
   "app/people/components/Avatar.tsx": 1,
-  "app/projects/components/AttachmentViewer.tsx": 1,
   "app/whatsapp/page.tsx": 1,
   "components/ArtifactCard.tsx": 1,
   "components/ArtifactViewerModal.tsx": 1,
