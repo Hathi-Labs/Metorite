@@ -1979,11 +1979,11 @@ A failure at any step rolls back all four. `before` holds the submission id, its
 
 **Route ledger.** The route is a planned row `CRM-M10 S10` in the CRM manifest. D5 gives the chat a tool with a card, and that tool is not in UX-7b. So the ceiling of `tests/unit/test_crm_ui_actions.py` rises from 13 to 14. This is a recorded exception to "the ceiling only goes down". The slice of the chat tool pays it.
 
-`tests/unit/test_crm_change_history.py` lists the route as logged.
+`test_crm_form_write_tools.py` names this row as the one planned form row. `tests/unit/test_crm_change_history.py` lists the route as logged.
 
 **Not in UX-7b.** The chat tool and its `_LISTED_WRITES` entry (D5). The delete in the Submissions tab (UX-7d). The erasure of a person (UX-7c).
 
-**Verification.** `tests/unit/test_crm_forms_erasure_r8.py` (R8, two orgs), `test_crm_forms.py`, `test_crm_consent.py`, `test_crm_change_history_scan.py`, `test_crm_ui_actions.py`, `test_crm_thank_you_queue.py` and `test_crm_public_form_retry_r8.py`.
+**Verification.** `tests/unit/test_crm_forms_erasure_r8.py` (R8, two orgs), `test_crm_forms.py`, `test_crm_consent.py`, `test_crm_change_history_scan.py`, `test_crm_ui_actions.py`, `test_crm_form_write_tools.py`, `test_crm_thank_you_queue.py` and `test_crm_public_form_retry_r8.py`.
 
 
 #### UX-2, UX-5 text half and WF-1b build notes (tasks 5012, 5015, 5892, 2026-12-10)

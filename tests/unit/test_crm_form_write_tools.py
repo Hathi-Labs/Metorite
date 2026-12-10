@@ -586,7 +586,12 @@ def test_each_manifest_row_names_its_tool() -> None:
         row = rows[pair]
         assert row.cls == "X" and not row.tool and not row.planned, pair
         assert "crm_get_form and crm_form_embed give its link" in row.reason
-    assert not [r for r in CRM.routes if r.path.startswith("/crm/forms") and r.planned]
+    # CRM-M10-UX-7b (task 5017): the delete of one submission is the one form
+    # row that waits for its chat tool (owner answer D5). Its slice pays it.
+    planned = [(r.method, r.path, r.planned) for r in CRM.routes
+               if r.path.startswith("/crm/forms") and r.planned]
+    assert planned == [("DELETE", "/crm/forms/{form_id}/submissions/{submission_id}",
+                        "CRM-M10 S10")]
 
 
 def test_the_test_row_names_its_read_tool() -> None:
@@ -606,7 +611,8 @@ def test_the_ledger_is_paid() -> None:
 
     ledger = (REPO / "tests/unit/test_crm_ui_actions.py").read_text(encoding="utf-8")
     assert cp.DEBT_CEILING["crm"] == 0
-    assert re.search(r"^PLANNED_CEILING = 13$", ledger, re.M)
+    # S10b paid each row (13). UX-7b (task 5017) adds one planned row (14).
+    assert re.search(r"^PLANNED_CEILING = 14$", ledger, re.M)
 
 
 def test_the_instructions_name_each_tool() -> None:
