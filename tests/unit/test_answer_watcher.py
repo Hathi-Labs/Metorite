@@ -1396,3 +1396,31 @@ def test_a_tick_that_used_120_seconds_starts_no_second_session(tmp_path):
     # The clock reads 0 until the first start, and 130 s after it.
     assert go_units(runs, tmp_path, s, [], clock=lambda: 130.0 if s.calls else 0.0, began=0.0) == [R1]
     assert go_units(runs, tmp_path / "b", Starter(), [], clock=lambda: 5.0, began=0.0) == [R1, R2]
+
+
+# ── One machine takes each run (home watcher here, PC watcher of W2) ────────
+
+
+def _pc_takes(run_, pc_name):
+    """The rule of the PC watcher of W2: it takes only a run whose box is its own name."""
+    return aw._plain(run_.get("box")) == pc_name
+
+
+def test_exactly_one_machine_takes_each_run(tmp_path):
+    """box is null for a connection that is not a box token (a normal Claude Code
+    sign-in). The home watcher takes it. It leaves alone a run that names another
+    machine. The PC watcher takes only its own. So each run has one taker."""
+    pc = "vj-pc"
+    cases = {
+        R1: queued(R1, box=None),                             # OAuth sign-in: home
+        R2: queued(R2, box={"untrusted_text": HOME}),         # the home box token: home
+        R3: queued(R3, box={"untrusted_text": pc}),           # the PC box token: the PC
+    }
+    home = set(go_box(list(cases.values()), tmp_path, Starter(), HOME))
+    for rid, r in cases.items():
+        takers = [m for m, took in (("home", rid in home), ("pc", _pc_takes(r, pc))) if took]
+        if rid == R1:
+            assert takers == ["home"], "a run with no box goes to the home box, as today"
+        else:
+            assert len(takers) == 1, (rid, takers)
+    assert home == {R1, R2}
