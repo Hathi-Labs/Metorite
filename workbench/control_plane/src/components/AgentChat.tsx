@@ -2980,7 +2980,7 @@ export default function AgentChat({
   // The approval cards that wait. AgentChat draws them after a turn, or (STU-CHAT, task 5842) the
   // coding trail of a build turn holds them at its foot (`codingTrail.confirmInTrail`).
   const confirmCard = (): React.ReactNode => (
-    <RollupCard key="confirm" id={HITL_TARGET} title="Waiting for you" pending>
+    <RollupCard id={HITL_TARGET} key="confirm" title="Waiting for you" pending>
     <ConfirmationQueue
       cards={confirmations.cards}
       errors={confirmations.errors}
