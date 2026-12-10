@@ -78,6 +78,7 @@ jobs:
       operator: ${{ steps.diff.outputs.operator }}
       database: ${{ steps.diff.outputs.database }}
       caddy: ${{ steps.diff.outputs.caddy }}
+      wa_group_trial: ${{ steps.diff.outputs.wa_group_trial }}
       # CIV-29d (D218). The browser specs that this diff can affect. `e2e_files`
       # is empty for every spec. `e2e_shards` is a JSON list: `[]` runs no
       # browser job. Empty text here means `changes` failed, and the e2e job
@@ -170,7 +171,7 @@ jobs:
           if git rev-parse -q --verify HEAD^2 >/dev/null 2>&1; then range="HEAD^1 HEAD"; else range="$BASE...HEAD"; fi
           if files="$(git diff --name-only $range 2>/dev/null)" && [ -n "$files" ]; then :; else
             echo "cannot read the diff, so every area runs"
-            for a in frontend operator database caddy; do echo "$a=true" >> "$GITHUB_OUTPUT"; done
+            for a in frontend operator database caddy wa_group_trial; do echo "$a=true" >> "$GITHUB_OUTPUT"; done
             printf 'e2e_files=\ne2e_shards=[1,2,3]\ne2e_total=3\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -185,6 +186,7 @@ jobs:
             echo "operator=$(hit '^workbench/operator_console/')"
             echo "database=$(hit '^(infra/|scripts/|deploy/)')"
             echo "caddy=$(hit '^deploy/hostinger/caddy/')"
+            echo "wa_group_trial=$(hit '^apps/services/wa_group_trial/')"
           } | tee -a "$GITHUB_OUTPUT"
           # CIV-29d (D218). Which browser specs cover this diff. A selector error
           # keeps the full suite.
@@ -1384,6 +1386,30 @@ jobs:
                 echo "$f is not formatted. Run: caddy fmt --overwrite"; cat /tmp/fmt.diff; exit 1
               fi
             done'
+
+  # FO-70a: the listen-only WhatsApp group service is Go, so no other job reads
+  # it. Fence: tests/unit/test_wa_trial_isolation.py.
+  wa-group-trial:
+    name: "WhatsApp group trial (Go vet + tests)"
+    runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    needs: changes
+    if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.wa_group_trial == 'true')"
+    defaults:
+      run:
+        working-directory: apps/services/wa_group_trial
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26"
+          cache-dependency-path: apps/services/wa_group_trial/go.sum
+
+      - name: Vet and test
+        env:
+          CGO_ENABLED: "0"
+        run: go vet ./... && go test ./...
 
   secret-scan:
     name: "Secret scan"

@@ -564,6 +564,36 @@ def test_every_dynamic_user_unit_has_no_new_privileges() -> None:
         assert _last_value(u, "User") not in ("acb", "root", "0"), u.name
 
 
+#: Units that run as a user of their own, neither acb nor a DynamicUser. Each
+#: has a full sandbox in its own file. FO-70a:
+#: tests/unit/test_wa_trial_isolation.py.
+OWN_USER_UNITS = {"acb-wa-group-trial": "acb-wa-trial"}
+
+
+@pytest.mark.parametrize("name", sorted(OWN_USER_UNITS))
+def test_each_own_user_unit_has_the_full_sandbox(name: str) -> None:
+    unit = UNITS / f"{name}.service"
+    assert _last_value(unit, "User") == OWN_USER_UNITS[name]
+    for ln in (*THREE_LINES[1:], "ProtectSystem=strict", "ProtectHome=yes", "CapabilityBoundingSet=",
+               "AmbientCapabilities=", "ProtectProc=invisible", "LockPersonality=yes", "ProtectKernelTunables=yes",
+               "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes",
+               "ProtectHostname=yes", "RestrictRealtime=yes"):
+        key, value = ln.split("=", 1)
+        assert _last_value(unit, key) == value, f"{name}: {ln}"
+    hidden = {p.lstrip("-") for ln in _conf_lines(unit) if ln.startswith("InaccessiblePaths=")
+              for p in ln.split("=", 1)[1].split()}
+    assert {"/opt/acb", "/etc/acb", "/run/user", "/run/docker.sock", "/var/run/docker.sock", "/etc/sudoers.d"} <= hidden
+    assert _last_value(unit, "ReadWritePaths") is None
+    assert _bytes(_last_value(unit, "MemoryMax")) == 256 * 1024 ** 2
+
+
+def test_every_unit_has_a_scan() -> None:
+    """A unit whose user is on none of the lists is a unit that no test reads."""
+    root_units = {"acb", "acb-backup", "acb-health-watchdog"}
+    known = {u.stem for u in _acb_units()} | set(DYNAMIC_USER_UNITS) | set(OWN_USER_UNITS) | root_units
+    assert {u.stem for u in UNITS.glob("*.service")} == known
+
+
 @pytest.mark.parametrize("unit", OTHER_UNITS)
 def test_each_other_unit_gets_the_three_lines_and_no_more(unit: str) -> None:
     conf = UNITS / f"{unit}.service.d" / "50-hardening.conf"

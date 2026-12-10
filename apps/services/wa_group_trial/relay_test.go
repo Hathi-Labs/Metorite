@@ -1,0 +1,559 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	signalLog "go.mau.fi/libsignal/logger"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+)
+
+// fakeDevice stands in for WhatsApp.
+type fakeDevice struct {
+	mu           sync.Mutex
+	calls        []string
+	groups       []*types.GroupInfo
+	groupsErr    error
+	groupsAsked  int
+	codes        chan whatsmeow.QRChannelItem
+	secret       *waE2E.Message
+	afterConnect func()
+}
+
+func (f *fakeDevice) note(call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
+}
+
+func (f *fakeDevice) did() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.calls, " ")
+}
+
+func (f *fakeDevice) Connect() error {
+	f.note("connect")
+	if f.afterConnect != nil {
+		f.afterConnect()
+	}
+	return nil
+}
+
+func (f *fakeDevice) Disconnect() { f.note("disconnect") }
+
+func (f *fakeDevice) GetQRChannel(context.Context) (<-chan whatsmeow.QRChannelItem, error) {
+	return f.codes, nil
+}
+
+func (f *fakeDevice) GetJoinedGroups(context.Context) ([]*types.GroupInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.groupsAsked++
+	return f.groups, f.groupsErr
+}
+
+func (f *fakeDevice) DecryptSecretEncryptedMessage(context.Context, *events.Message) (*waE2E.Message, error) {
+	if f.secret == nil {
+		return nil, errors.New("no key")
+	}
+	return f.secret, nil
+}
+
+// door is a fake gateway. It answers each request with the status `answer`.
+type door struct {
+	*httptest.Server
+	answer atomic.Int64
+	mu     sync.Mutex
+	taken  []batch
+}
+
+func newDoor(t *testing.T, answer int) *door {
+	t.Helper()
+	d := &door{}
+	d.answer.Store(int64(answer))
+	d.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		raw, _ := io.ReadAll(req.Body)
+		var b batch
+		if err := json.Unmarshal(raw, &b); err != nil {
+			t.Error(err)
+		}
+		d.mu.Lock()
+		d.taken = append(d.taken, b)
+		d.mu.Unlock()
+		w.WriteHeader(int(d.answer.Load()))
+		_, _ = w.Write(raw) // the answer shows the message again
+	}))
+	t.Cleanup(d.Close)
+	return d
+}
+
+func (d *door) got() []batch {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.taken)
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// bench is a relay with a fake WhatsApp, a fake gateway and a real store.
+type bench struct {
+	*relay
+	device *fakeDevice
+	out    *syncBuffer
+	ended  chan int
+}
+
+func newBench(t *testing.T, gatewayURL string) *bench {
+	t.Helper()
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &bench{device: &fakeDevice{}, out: &syncBuffer{}, ended: make(chan int, 8)}
+	b.relay = &relay{
+		ctx: ctx, device: b.device, gateway: testGateway(gatewayURL),
+		store: testStore(t, filepath.Join(dir, storeFile), testKey),
+		state: newState(filepath.Join(dir, stateFile)), log: log.New(b.out, "", 0),
+		end: func(code int) { b.ended <- code }, stopped: map[string]bool{},
+		pause: func(int) time.Duration { return time.Millisecond },
+	}
+	t.Cleanup(cancel)
+	return b
+}
+
+// stay keeps the service away from WhatsApp for the rest of the test.
+func (b *bench) stay() { b.pause = func(int) time.Duration { return time.Hour } }
+
+func (b *bench) counts() stateFields {
+	b.state.mu.Lock()
+	defer b.state.mu.Unlock()
+	return b.state.now
+}
+
+func eventually(t *testing.T, what string, is func() bool) {
+	t.Helper()
+	for range 1000 {
+		if is() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("never happened: %s", what)
+}
+
+func TestAFailedDeliveryIsNotAcknowledged(t *testing.T) {
+	for status, acknowledged := range map[int]bool{
+		200: true, 204: true, 404: true,
+		400: false, 401: false, 403: false, 422: false, 500: false, 503: false,
+	} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			b := newBench(t, newDoor(t, status).URL)
+			b.stay()
+			if got := b.onEvent(groupEvent(textOf("hello"))); got != acknowledged {
+				t.Errorf("acknowledged: %v", got)
+			}
+		})
+	}
+	t.Run("no answer", func(t *testing.T) {
+		d := newDoor(t, 200)
+		d.Close()
+		b := newBench(t, d.URL)
+		b.stay()
+		if b.onEvent(groupEvent(textOf("hello"))) {
+			t.Error("acknowledged a message that nobody took")
+		}
+	})
+}
+
+func TestTheServiceLeavesWhatsAppUntilTheGatewayAnswers(t *testing.T) {
+	d := newDoor(t, 503)
+	b := newBench(t, d.URL)
+	var tries []int
+	open := make(chan struct{})
+	b.pause = func(try int) time.Duration {
+		tries = append(tries, try)
+		if try == 3 {
+			<-open
+			d.answer.Store(200)
+		}
+		return time.Millisecond
+	}
+	if b.onEvent(groupEvent(textOf("one"))) {
+		t.Fatal("acknowledged the first message")
+	}
+	eventually(t, "three more tries", func() bool { return len(d.got()) == 4 })
+	// While it waits, a second message is kept too, and goes nowhere yet.
+	if b.onEvent(groupEvent(textOf("two"))) || len(d.got()) != 4 {
+		t.Error("the second message passed the one that waits")
+	}
+	if b.device.did() != "disconnect" {
+		t.Errorf("the device did %q", b.device.did())
+	}
+	close(open)
+	eventually(t, "the return to WhatsApp", func() bool { return b.device.did() == "disconnect connect" })
+	got := d.got()
+	if len(got) != 6 || got[4].Messages[0].Body != "one" || got[5].Messages[0].Body != "two" {
+		t.Fatalf("the gateway got %+v", got)
+	}
+	if !slices.Equal(tries, []int{0, 1, 2, 3}) {
+		t.Errorf("the pauses were %v", tries)
+	}
+	// WhatsApp sends it again, and now it passes.
+	if !b.onEvent(groupEvent(textOf("one"))) {
+		t.Error("the message did not pass after the wait")
+	}
+}
+
+func TestA404EndsTheWait(t *testing.T) {
+	d := newDoor(t, 500)
+	b := newBench(t, d.URL)
+	b.pause = func(int) time.Duration { d.answer.Store(404); return time.Millisecond }
+	b.onEvent(groupEvent(textOf("hello")))
+	eventually(t, "the return to WhatsApp", func() bool { return b.device.did() == "disconnect connect" })
+	if n := b.counts(); n.Dropped[dropNotLinked] != 1 || n.Delivered != 0 {
+		t.Errorf("counts %+v", n)
+	}
+}
+
+func TestThePauseGrows(t *testing.T) {
+	last := time.Duration(0)
+	for try := range 7 {
+		if p := pauseFor(try); p <= last {
+			t.Errorf("try %d waits %s after %s", try, p, last)
+		} else {
+			last = p
+		}
+	}
+	if pauseFor(0) != 5*time.Second || pauseFor(1000) != 5*time.Minute {
+		t.Errorf("%s to %s", pauseFor(0), pauseFor(1000))
+	}
+}
+
+// Each event that is no group message is done at once. An answer of false
+// would stop its acknowledgement too.
+func TestNoOtherEventIsHeldBack(t *testing.T) {
+	d := newDoor(t, 500)
+	b := newBench(t, d.URL)
+	private := groupEvent(textOf("hello"))
+	private.Info.Chat = testPhone
+	for _, evt := range []any{
+		private, &events.UndecryptableMessage{}, &events.Receipt{}, &events.Presence{}, &events.HistorySync{},
+		&events.Connected{}, &events.Disconnected{}, &events.JoinedGroup{}, &events.GroupInfo{}, &events.StreamError{},
+		&events.PushName{}, &events.OfflineSyncCompleted{}, &events.IdentityChange{}, "something new",
+	} {
+		if !b.onEvent(evt) {
+			t.Errorf("%T is held back", evt)
+		}
+	}
+	if len(d.got()) != 0 {
+		t.Errorf("the gateway got %+v", d.got())
+	}
+	if n := b.counts().Dropped; n[dropDirect] != 1 || n[dropUnreadable] != 1 {
+		t.Errorf("counts %+v", n)
+	}
+}
+
+func TestAGroupWithATimerIsNotRead(t *testing.T) {
+	d := newDoor(t, 200)
+	b := newBench(t, d.URL)
+	b.device.groups = []*types.GroupInfo{{JID: testGroup, GroupEphemeral: types.GroupEphemeral{IsEphemeral: true}}}
+	say := func() int { b.onEvent(groupEvent(textOf("hello"))); return len(d.got()) }
+	if say() != 0 {
+		t.Error("read a group with a timer")
+	}
+	b.onEvent(&events.GroupInfo{JID: testGroup, Ephemeral: &types.GroupEphemeral{}})
+	if say() != 1 {
+		t.Error("did not read it after the timer went")
+	}
+	b.onEvent(&events.GroupInfo{JID: testGroup, Ephemeral: &types.GroupEphemeral{IsEphemeral: true, DisappearingTimer: 86400}})
+	if say() != 1 {
+		t.Error("read it after the timer came back")
+	}
+	b.onEvent(&events.JoinedGroup{GroupInfo: types.GroupInfo{JID: testGroup}})
+	if say() != 2 || b.device.groupsAsked != 1 {
+		t.Errorf("%d messages, and %d questions to WhatsApp", len(d.got()), b.device.groupsAsked)
+	}
+	// A new connection asks again: the timer may be back.
+	b.onEvent(&events.Connected{})
+	if say() != 2 || b.device.groupsAsked != 2 {
+		t.Errorf("%d messages, and %d questions to WhatsApp", len(d.got()), b.device.groupsAsked)
+	}
+}
+
+func TestAGroupIsNotReadBeforeItsTimerIsKnown(t *testing.T) {
+	d := newDoor(t, 200)
+	b := newBench(t, d.URL)
+	b.device.groupsErr = errors.New("no answer")
+	if b.onEvent(groupEvent(textOf("hello"))) || len(d.got()) != 0 {
+		t.Error("read a group with no known timer")
+	}
+	eventually(t, "a new connection", func() bool { return b.device.did() == "disconnect connect" })
+}
+
+func privacyOn() *events.Message {
+	return groupEvent(&waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		Type:         waE2E.ProtocolMessage_LIMIT_SHARING.Enum(),
+		LimitSharing: &waCommon.LimitSharing{SharingLimited: proto.Bool(true)},
+	}})
+}
+
+func TestAGroupWithPrivacyIsStopped(t *testing.T) {
+	d := newDoor(t, 200)
+	b := newBench(t, d.URL)
+	if !b.onEvent(privacyOn()) || !b.onEvent(groupEvent(textOf("hello"))) || len(d.got()) != 0 {
+		t.Errorf("the gateway got %+v", d.got())
+	}
+	other := groupEvent(textOf("hello"))
+	other.Info.Chat = types.NewJID("120363000000000002", types.GroupServer)
+	if !b.onEvent(other) || len(d.got()) != 1 {
+		t.Error("the other group stopped too")
+	}
+	if kept, err := b.store.stoppedGroups(b.ctx); err != nil || !kept[testGroup.String()] || len(kept) != 1 {
+		t.Errorf("the store keeps %v, %v", kept, err)
+	}
+	if n := b.counts(); n.StoppedGroups != 1 || n.Dropped[dropPrivacy] != 2 || n.LastError != "group_privacy_on" {
+		t.Errorf("state %+v", n)
+	}
+}
+
+func TestAStopThatTheStoreDoesNotKeepIsNotAcknowledged(t *testing.T) {
+	b := newBench(t, newDoor(t, 200).URL)
+	_ = b.store.Close()
+	for range 2 {
+		if b.onEvent(privacyOn()) {
+			t.Error("acknowledged a stop that nobody kept")
+		}
+	}
+	if !b.isStopped(testGroup.String()) {
+		t.Error("the group is read until a restart")
+	}
+}
+
+func TestASecretEditIsAnEdit(t *testing.T) {
+	secret := func() *events.Message {
+		return groupEvent(&waE2E.Message{SecretEncryptedMessage: &waE2E.SecretEncryptedMessage{
+			SecretEncType:    waE2E.SecretEncryptedMessage_MESSAGE_EDIT.Enum(),
+			TargetMessageKey: &waCommon.MessageKey{ID: proto.String("3EB0TARGET")},
+		}})
+	}
+	for name, inner := range map[string]*waE2E.Message{
+		"the text":         textOf("The truck is here"),
+		"a wrapped edit":   edited(textOf("The truck is here")),
+		"an edit protocol": edited(textOf("The truck is here")).GetEditedMessage().GetMessage(),
+	} {
+		d := newDoor(t, 200)
+		b := newBench(t, d.URL)
+		b.device.secret = inner
+		if !b.onEvent(secret()) || len(d.got()) != 1 {
+			t.Fatalf("%s: the gateway got %+v", name, d.got())
+		}
+		if m := d.got()[0].Messages[0]; m.Op != "edit" || m.TargetID != "3EB0TARGET" || m.Body != "The truck is here" {
+			t.Errorf("%s: got %+v", name, m)
+		}
+	}
+	b := newBench(t, newDoor(t, 200).URL)
+	if !b.onEvent(secret()) || b.counts().Dropped[dropUnreadable] != 1 {
+		t.Errorf("counts %+v", b.counts().Dropped)
+	}
+}
+
+func TestTheProcessEndsWithTheLink(t *testing.T) {
+	for code, evt := range map[string]events.PermanentDisconnect{
+		"whatsapp_logged_out":      &events.LoggedOut{Reason: events.ConnectFailureLoggedOut},
+		"whatsapp_banned":          &events.TemporaryBan{Code: events.TempBanBlockedByUsers},
+		"whatsapp_replaced":        &events.StreamReplaced{},
+		"whatsapp_client_outdated": &events.ClientOutdated{},
+		"whatsapp_refused_409":     &events.ConnectFailure{Reason: events.ConnectFailureBadUserAgent, Message: "CANARY"},
+	} {
+		b := newBench(t, "http://127.0.0.1:1")
+		b.onEvent(evt)
+		if exit := <-b.ended; exit != exitEnded || b.counts().LastError != code {
+			t.Errorf("exit %d with %q, want %q", exit, b.counts().LastError, code)
+		}
+	}
+}
+
+func TestAConnectionThatBreaksAgainAndAgainEndsTheProcess(t *testing.T) {
+	b := newBench(t, "http://127.0.0.1:1")
+	for range maxBreaks {
+		b.onEvent(&events.Disconnected{})
+	}
+	if len(b.ended) != 0 {
+		t.Fatal("the process ended too soon")
+	}
+	b.onEvent(&events.Disconnected{})
+	if exit := <-b.ended; exit != exitFailed {
+		t.Errorf("exit %d", exit)
+	}
+}
+
+// whatsmeow takes a panic in a handler for a success.
+func TestAPanicIsNotAcknowledged(t *testing.T) {
+	b := newBench(t, newDoor(t, 200).URL)
+	b.gateway = nil
+	if b.onEvent(groupEvent(textOf("hello"))) || b.counts().LastError != "handler_panic" {
+		t.Error("acknowledged a message that the service did not handle")
+	}
+}
+
+// No text, name, phone or group reaches a log, the state file or the screen.
+func TestNothingReadableLeavesExceptToTheGateway(t *testing.T) {
+	const text, name, phone, group = "CANARY-text", "CANARY-name", "919811111111", "919822222222-1400000000"
+	screen, err := os.Create(filepath.Join(t.TempDir(), "screen"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = screen, screen
+	defer func() { os.Stdout, os.Stderr = stdout, stderr }()
+
+	d := newDoor(t, 500)
+	b := newBench(t, d.URL)
+	say := func(m *waE2E.Message) *events.Message {
+		e := groupEvent(m)
+		e.Info.PushName = name
+		e.Info.Sender = types.NewJID(phone, types.DefaultUserServer)
+		e.Info.Chat = types.NewJID(group, types.GroupServer) // the shape of an older group
+		return e
+	}
+	b.onEvent(say(textOf(text)))
+	eventually(t, "a second try", func() bool { return len(d.got()) > 1 })
+	d.answer.Store(200)
+	eventually(t, "the return to WhatsApp", func() bool { return strings.HasSuffix(b.device.did(), " connect") })
+	for _, evt := range []any{
+		say(textOf(text)), say(revoked()), say(edited(textOf(text))),
+		say(&waE2E.Message{ViewOnceMessage: wrapped(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String(text)}})}),
+		say(&waE2E.Message{LimitSharingMessage: wrapped(&waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type: waE2E.ProtocolMessage_LIMIT_SHARING.Enum()}})}),
+		&events.UndecryptableMessage{Info: say(textOf(text)).Info},
+		&events.ConnectFailure{Reason: 418, Message: text}, &events.Connected{}, &events.Disconnected{},
+	} {
+		b.onEvent(evt)
+	}
+	quiet := quietLog{b.relay.log}
+	for _, warn := range []func(string, ...any){quiet.Warnf, quiet.Errorf, quiet.Infof, quiet.Debugf, quiet.Sub(phone).Warnf} {
+		warn("a warning about %s in %s: %v", phone, group, text)
+	}
+	// Two libraries print by themselves.
+	silence()
+	signalLog.Error(text)
+	log.Print(text)
+	b.state.save()
+	if !strings.Contains(b.out.String(), "whatsmeow: a warning about %s in %s: %v") {
+		t.Error("the pattern of a warning is lost")
+	}
+	if got := d.got()[0].Messages[0]; got.Body != text || got.SenderPhone != phone {
+		t.Fatalf("the gateway got %+v", got)
+	}
+	file, err := os.ReadFile(b.state.path)
+	if err != nil || !bytes.Contains(file, []byte(`"stopped_groups": 1`)) {
+		t.Fatalf("the state file: %v\n%s", err, file)
+	}
+	shown, err := os.ReadFile(screen.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for place, all := range map[string]string{"the log": b.out.String(), "the state file": string(file), "the screen": string(shown)} {
+		for _, secret := range []string{text, name, phone, "919822222222", testSecret, testKey} {
+			if strings.Contains(all, secret) {
+				t.Errorf("%s holds %q:\n%s", place, secret, all)
+			}
+		}
+	}
+	if info, err := os.Stat(b.state.path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the state file: %v", err)
+	}
+}
+
+// `pair` and `groups` connect too. A group message that comes then is for `run`.
+func TestThePairingTakesNoGroupMessage(t *testing.T) {
+	connected := make(chan struct{}, 1)
+	handler := leaveForRun(connected)
+	private := groupEvent(textOf("hello"))
+	private.Info.Chat = testPhone
+	if handler(groupEvent(textOf("hello"))) || !handler(private) || !handler(&events.Connected{}) || len(connected) != 1 {
+		t.Error("the handler of `pair` took a group message")
+	}
+}
+
+func TestThePairingShowsTheCode(t *testing.T) {
+	handOver = time.Millisecond
+	run := func(items ...whatsmeow.QRChannelItem) (string, error) {
+		device := &fakeDevice{codes: make(chan whatsmeow.QRChannelItem, len(items))}
+		for _, i := range items {
+			device.codes <- i
+		}
+		close(device.codes)
+		connected := make(chan struct{}, 1)
+		connected <- struct{}{}
+		var screen bytes.Buffer
+		err := pair(context.Background(), device, connected, &screen)
+		if device.did() != "connect disconnect" {
+			t.Errorf("the device did %q", device.did())
+		}
+		return screen.String(), err
+	}
+	code := whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "2@abc,def,ghi", Timeout: time.Minute}
+	if out, err := run(code, whatsmeow.QRChannelSuccess); err != nil || !strings.Contains(out, "█") || !strings.HasSuffix(out, "Paired.\n") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if _, err := run(code, whatsmeow.QRChannelTimeout); err == nil {
+		t.Error("a timeout passed for a pairing")
+	}
+	if _, err := run(whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventPasskeyRequest}); err == nil || !strings.Contains(err.Error(), "passkey") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestTheListOfGroups(t *testing.T) {
+	connected := make(chan struct{}, 1)
+	device := &fakeDevice{afterConnect: func() { connected <- struct{}{} }, groups: []*types.GroupInfo{
+		{JID: testGroup, GroupName: types.GroupName{Name: "Factory floor"}},
+		{JID: types.NewJID("2", types.GroupServer), GroupName: types.GroupName{Name: "Secrets"}, GroupEphemeral: types.GroupEphemeral{IsEphemeral: true}},
+		{JID: types.NewJID("3", types.GroupServer), GroupName: types.GroupName{Name: "Quiet"}},
+	}}
+	var screen bytes.Buffer
+	if err := listGroups(context.Background(), device, map[string]bool{"3@g.us": true}, connected, &screen); err != nil {
+		t.Fatal(err)
+	}
+	const want = "120363000000000001@g.us  Factory floor\n" +
+		"2@g.us  Secrets  (not read: disappearing messages)\n" +
+		"3@g.us  Quiet  (not read: Advanced Chat Privacy)\n"
+	if screen.String() != want || device.did() != "connect disconnect" {
+		t.Errorf("%s\n%s", device.did(), screen.String())
+	}
+}
