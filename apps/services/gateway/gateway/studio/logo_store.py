@@ -5,7 +5,8 @@ Migration: the file that adds ``studio_package_logos`` (672, R1).
 **One module names the table.** This is the one module that runs SQL on
 ``studio_package_logos``. It also counts the ``app_audit`` rows of the logo
 generates of one member (:func:`generates_today`), for the daily cap of the
-route. The route writes each row through ``record_app_audit_in``.
+route, under the lock of that member (:func:`lock_generates`). The route
+writes each row through ``record_app_audit_in``, in the same transaction.
 
 **Tenancy (R5).** Each function takes a session that the caller opened with
 ``tenant_session()``, so RLS binds each statement. No function takes an org.
@@ -25,7 +26,8 @@ from typing import Any
 
 from sqlalchemy import text
 
-__all__ = ["LogoRow", "LogoStoreError", "generates_today", "put_logo", "read_logo"]
+__all__ = ["GENERATE_OP", "LogoRow", "LogoStoreError", "generates_today", "lock_generates", "put_logo",
+           "read_logo"]
 
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 SOURCES = frozenset({"generated", "uploaded"})
@@ -45,16 +47,33 @@ _READ_SQL = (
 )
 
 
-#: The generates of ONE member in the bound org in the last 24 h. Only the
-#: owner generates, so the read names the packages of the member first, and the
-#: index ``idx_app_audit_app_kind_at`` serves each one. The member test is on
-#: the lower case, as the audit writer keeps the address as given.
+#: The generates of ONE member in the bound org in the last 24 h. It names the
+#: org, the member, the op and the time only (PR 4187 re-review P2-1): a row of
+#: a package that was deleted still counts, so a delete and a new package do not
+#: start the cap again. The member test is on the lower case, as the audit
+#: writer keeps the address as given.
+#:
+#: The op is a literal of the SQL, never a parameter, so the partial index
+#: ``app_audit_logo_generates`` of migration 672 serves each plan, a generic
+#: plan of a prepared statement too. Its key is ``at`` alone: the plain ladder
+#: has no ``app_audit.organization_id`` (only the generated MT-1b phases add
+#: it), and under FORCE RLS ``lower()`` is no index condition. So the org and
+#: the member are filters on the few generate rows of the last 24 h.
+GENERATE_OP = "package.logo.generate"
 _GENERATES_SQL = (
     "SELECT count(*) FROM app_audit "
-    f"WHERE organization_id = {_BOUND_ORG} AND app_id IN (SELECT id FROM apps "
-    f"WHERE organization_id = {_BOUND_ORG} AND lower(owner_email) = :me) "
-    "AND kind = 'action' AND at > now() - interval '24 hours' "
-    "AND detail->>'op' = :op AND lower(user_email) = :me"
+    f"WHERE organization_id = {_BOUND_ORG} AND kind = 'action' "
+    f"AND detail->>'op' = '{GENERATE_OP}' AND lower(user_email) = :me "
+    "AND at > now() - interval '24 hours'"
+)
+
+#: The lock of the generates of ONE member in the bound org (PR 4187 re-review
+#: P2-2). It holds until the transaction ends, so the count and the insert of a
+#: second request wait for the first to commit, and a burst over many packages
+#: cannot pass the cap. The key names the bound tenant, never an argument (R5).
+_LOCK_SQL = (
+    "SELECT pg_advisory_xact_lock(hashtextextended('studio.logo.generate:' || "
+    "coalesce(current_setting('app.tenant_id', true), '') || ':' || :me, 0))"
 )
 
 
@@ -100,10 +119,19 @@ async def read_logo(db: Any, *, package_id: str) -> LogoRow | None:
                    source=str(row[3]))
 
 
-async def generates_today(db: Any, member: str, *, op: str) -> int:
+async def generates_today(db: Any, member: str) -> int:
     """How many logos *member* generated in the bound org in the last 24 h,
-    counted from the ``app_audit`` rows with this *op*."""
+    counted from the ``app_audit`` rows with the op :data:`GENERATE_OP`."""
     who = (member or "").strip().lower()
     if not who:
         raise LogoStoreError("A count needs the member.")
-    return int((await db.execute(text(_GENERATES_SQL), {"op": op, "me": who})).scalar() or 0)
+    return int((await db.execute(text(_GENERATES_SQL), {"me": who})).scalar() or 0)
+
+
+async def lock_generates(db: Any, member: str) -> None:
+    """Take the lock of the generates of *member* in the bound org, until the
+    transaction of *db* ends. Call it before :func:`generates_today`."""
+    who = (member or "").strip().lower()
+    if not who:
+        raise LogoStoreError("A lock needs the member.")
+    await db.execute(text(_LOCK_SQL), {"me": who})

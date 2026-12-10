@@ -250,9 +250,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             raise w.error
         return w.picture
 
-    async def _count(db: Any, member: str, *, op: str) -> int:
+    async def _lock(db: Any, member: str) -> None:
+        w.trace.append("lock")
+        assert member == ANA
+
+    async def _count(db: Any, member: str) -> int:
         w.trace.append("count")
-        assert op == route.GENERATE_OP and member == ANA
+        assert member == ANA
         return w.made
 
     async def _audit(db: Any, **kw: Any) -> None:
@@ -266,6 +270,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     from acb_llm import routed
 
     monkeypatch.setattr(route, "_tenant_session", _session)
+    monkeypatch.setattr(route.logo_store, "lock_generates", _lock)
     monkeypatch.setattr(route.logo_store, "generates_today", _count)
     monkeypatch.setattr(route, "record_app_audit_in", _audit)
     monkeypatch.setattr(route, "_log", _Log())
@@ -430,14 +435,32 @@ def test_the_daily_cap_of_a_member_is_429_and_buys_nothing(world: SimpleNamespac
     assert "image" not in world.trace and world.audits == []
     world.made = route.DAILY_GENERATE_CAP - 1
     assert _generate({})[0] == 200
-    assert world.trace.index("count") < world.trace.index("audit") < world.trace.index("image")
+    assert (world.trace.index("lock") < world.trace.index("count") < world.trace.index("audit")
+            < world.trace.index("image"))
+    assert world.trace[world.trace.index("audit") + 1] == "image"  # no session opens before the call
     assert world.audits == [{"app_id": PID, "user_email": ANA, "kind": "action",
                              "detail": {"op": route.GENERATE_OP}}]
 
 
+def test_the_cap_counts_the_org_the_member_the_op_and_the_time_only() -> None:
+    """PR 4187 re-review P2-1. The count names no package, so a delete and a new package do not
+    start the cap again. The lock key names the bound tenant and the member, never an argument
+    org (R5). Mutation: join the count to ``apps`` -> red."""
+    sql = " ".join(logo_store._GENERATES_SQL.split())
+    assert "apps" not in sql and "app_id" not in sql
+    for part in ("organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)",
+                 "kind = 'action'", "detail->>'op' = 'package.logo.generate'", "lower(user_email) = :me",
+                 "at > now() - interval '24 hours'"):
+        assert part in sql, part
+    lock = " ".join(logo_store._LOCK_SQL.split())
+    assert lock.startswith("SELECT pg_advisory_xact_lock(hashtextextended(")
+    assert "current_setting('app.tenant_id', true)" in lock and ":me" in lock and ":org" not in lock
+
+
 def test_an_upload_counts_no_generate(world: SimpleNamespace) -> None:
     status, _ = _run(route.upload_logo(PID, _Req(_image()), user=_user()))
-    assert status == 200 and "count" not in world.trace and world.audits == []
+    assert status == 200 and "count" not in world.trace and "lock" not in world.trace
+    assert world.audits == []
 
 
 def test_the_image_bound_outlasts_the_console_worst_case() -> None:
@@ -541,6 +564,12 @@ def test_the_migration_is_expand_only_and_tenant_scoped() -> None:
     assert "DROP TABLE" not in sql and "RENAME" not in sql
     policies = (_ROOT / "infra/postgres/generated/04_policies.sql").read_text(encoding="utf-8")
     assert "ALTER TABLE studio_package_logos FORCE  ROW LEVEL SECURITY" in policies
+    # PR 4187 re-review P2-1: the partial index of the daily cap names the op of the count, as a literal.
+    index = " ".join(sql[sql.index("CREATE INDEX IF NOT EXISTS app_audit_logo_generates"):].split())
+    assert index.startswith("CREATE INDEX IF NOT EXISTS app_audit_logo_generates ON app_audit "
+                            f"(at) WHERE detail->>'op' = '{logo_store.GENERATE_OP}';")
+    assert "organization_id" not in index, "a numbered migration adds no app_audit.organization_id"
+    assert f"detail->>'op' = '{logo_store.GENERATE_OP}'" in logo_store._GENERATES_SQL
 
 
 def test_one_module_runs_sql_on_the_table() -> None:

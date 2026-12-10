@@ -14,8 +14,9 @@ installed viewer, through ``reach.reach_package``. Every other failure is 404.
 **The order of a generate.** The flag (404). The owner read, which gives the
 name and the purpose and holds no session after it. The cooldown of one package
 (429), which also refuses a second generate while one runs. The daily cap of the
-member (429, :data:`DAILY_GENERATE_CAP`): a short session counts the ``app_audit``
-rows of the member's generates in the last 24 h and writes one more row. ONE
+member (429, :data:`DAILY_GENERATE_CAP`): a short session takes the lock of the
+member, counts the ``app_audit`` rows of the member's generates in the org in
+the last 24 h, and writes one more row. ONE
 call of ``acb_llm.routed.image_on_router``, which the Console bills
 (``tier-image``, one picture). Then one session: the picture goes through
 ``studio/logo.make_logo``, the store writes the two sizes, and the draft
@@ -91,7 +92,7 @@ CREDITS_TEXT = "Your organization is out of AI credits. An admin can add credits
 DAILY_GENERATE_CAP = 20
 DAILY_TEXT = "You made {cap} logos in the last 24 hours. Try again tomorrow, or upload an image."
 #: The ``op`` of the ``app_audit`` row of one generate. The daily cap counts these rows.
-GENERATE_OP = "package.logo.generate"
+GENERATE_OP = logo_store.GENERATE_OP
 MAX_HINT_BODY = 2_000
 
 _last: dict[tuple[str, str], float] = {}
@@ -129,9 +130,12 @@ def _release(key: tuple[str, str], *, billed: bool) -> None:
 async def _count_and_record(user: UserContext, pid: str) -> None:
     """The daily cap of the member, and the ``app_audit`` row of this generate,
     in one short session before the picture call. Over the cap is 429, and it
-    writes no row."""
+    writes no row. The lock of the member comes first, in the same transaction
+    as the count and the insert, so parallel generates over many packages
+    count one by one (PR 4187 re-review P2-2)."""
     async with _tenant_session() as db:
-        made = await logo_store.generates_today(db, user.email, op=GENERATE_OP)
+        await logo_store.lock_generates(db, user.email)
+        made = await logo_store.generates_today(db, user.email)
         if made >= DAILY_GENERATE_CAP:
             raise HTTPException(status_code=429, detail={
                 "code": "logo_daily_cap", "message": DAILY_TEXT.format(cap=DAILY_GENERATE_CAP)})
