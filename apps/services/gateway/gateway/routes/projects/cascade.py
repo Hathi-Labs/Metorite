@@ -230,6 +230,10 @@ async def archive_subtree(
     restores exactly ``ids``, which are the tasks THIS cascade shelved.
 
     ARC-2b: a descendant in an archived project is skipped, as a hidden one is.
+
+    SW-18f (task 5946). It closes no review bell. The caller does, once, with
+    ``agent_review.close_review_bells_many`` over the task it archived and
+    ``ids`` here, so the bells lock in one order.
     """
     out = Cascade()
     filed: dict[str, bool] = {}
@@ -239,12 +243,6 @@ async def archive_subtree(
         if await in_archived_project(db, row, filed):
             continue
         await update_row(db, "pm_tasks", str(row.id), {"archived_at": now()})
-        # WS-MCP SW-18e (task 5932): an archived task's review bell asks no
-        # more, as `tasks.archive_task_in` does. Imported here: `agent_review`
-        # imports the projects package through `tasks.py`.
-        from gateway.routes.projects.agent_review import close_review_bells
-
-        await close_review_bells(db, str(row.id))
         await record_activity(
             db, activity_type="system", created_by=by, task_id=str(row.id),
             body=archive_note(
