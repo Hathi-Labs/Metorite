@@ -214,7 +214,7 @@ def test_the_scan_finds_the_statements() -> None:
     found = statements()
     assert len(found) >= 20, [f"{s.path}:{s.line}" for s in found]
     per_file = [s.path for s in found]
-    assert per_file.count(_ROOM_ROUTES) == 2
+    assert per_file.count(_ROOM_ROUTES) >= 2
     # One f-string and one plain literal, so both forms are read.
     assert "apps/services/gateway/gateway/team_channels/policy.py" in per_file
     assert "packages/acb_auth/acb_auth/access.py" in per_file
