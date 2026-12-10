@@ -784,7 +784,7 @@ function MessageBubble({
               {isEdited(message) && (
                 <span className="text-[10px] text-muted-foreground">Edited</span>
               )}
-              <div className="text-[10px] text-muted-foreground">{timestamp}</div>
+              <div className="whitespace-nowrap text-[10px] text-muted-foreground">{timestamp}</div>
             </div>
           </div>
         )}

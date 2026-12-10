@@ -83,7 +83,7 @@ export default function MessageActionBar({
       {role === "user" && onMove && (
         <button
           onClick={onMove}
-          className={btn}
+          className={`${btn} whitespace-nowrap`}
           title={MOVE_LABEL}
           aria-label={MOVE_LABEL}
           data-chat-move=""
