@@ -102,10 +102,10 @@ these exact words", and only an approve of the run's own member writes it
 (``request_confirmation(responder=...)``). The card comes AFTER
 :func:`_write_gate`, so a marked session, a closed run and a shared room
 never see one for a value that the member did not type. After an approve
-the tool checks the run again (:func:`_still_open`). On WhatsApp, in a run with no card, and in a turn
-with no typed words, the value still refuses with ``not_your_words``. A
-style note never gets the card, because it goes into each later block. A
-sensitive value asks a second card (D-PZ-16).
+the tool checks the run again (:func:`_still_open`). On WhatsApp, in a run
+with no card, and in a turn with no typed words, the value still refuses
+with ``not_your_words``. A style note never gets the card, because it goes
+into each later block. A sensitive value asks a second card (D-PZ-16).
 
 **The offer (PZ-32).** ``profile_remember(offer=True)`` is the assistant's
 offer to keep a fact that the member said in passing. The offer IS the

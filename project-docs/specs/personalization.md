@@ -8,6 +8,11 @@ one parser of the profile. Repair round 1 (2026-10-24): only a private room
 of one is solo, and a detached run is never solo. A profile write ends the
 cached block.
 
+**The card after outside text BUILT 2026-12-11** (task 6026, no new flag). A
+chat that read a mail now asks one card for the member's own words. Before,
+it refused in silence. See §5.5 "As built (task 6026)". Fence:
+`tests/unit/test_profile_outside_card.py`.
+
 **PZ-52 and PZ-53 BUILT 2026-11-09 on branch `mt-0261187d-langs`** (task 2505,
 no flag, owner approved the preview). `style.languages` holds up to 6 tags
 (§5.3a). Settings → Assistant shows "Languages I speak" as a ranked list.
@@ -861,7 +866,8 @@ routes as the member, with the internal bearer and `X-User-Email`.
   a solo room, a verified member, and a run with no `no_egress`. A delegated,
   background, scheduled, workflow or shared-room run stays closed, and each
   tool then refuses. A tool also refuses in a session that read an
-  untrusted answer. Fence: `tests/unit/test_profile_write_tools.py`.
+  untrusted answer. `profile_remember` asks a card there (task 6026 below).
+  Fence: `tests/unit/test_profile_write_tools.py`.
 - **CODE: close after another person's text** (fix rounds 1 and 2). The
   switch is one object for each run, so a close in one tool call reaches
   the next. `search_company`, `read_page`, `list_spaces`,
@@ -1044,7 +1050,8 @@ remember (D-PZ-21, D-PZ-22).
 - **The fences of `_write_gate` stay first.** A shared room, a closed run, a
   WhatsApp run with writes off and a marked session get no card. After an
   approve, `_still_open` checks the run again. A read of other content or a
-  mark while the card waits refuses the write.
+  mark while the card waits refuses the write. Task 6026 changes the marked
+  session and the read for a copy of the member's own words.
 - **Where no card can show.** On WhatsApp, and in a run with no card
   channel, the typed-words rule refuses with `not_your_words`, as before.
   A removal of an alias shows no card, so only the typed words ground it.
@@ -1067,13 +1074,12 @@ remember (D-PZ-21, D-PZ-22).
 - **Only the typed words ground an offer** (repair round 1). The card says
   "You said it in this chat". So a text from a memory, the pre-read or a
   Continue turn refuses with `no_offer`, and the chat keeps its one offer.
-- **A refusal before the card of an offer is silent** (repair round 2). An
-  offer asks `_offer_ground` first. Then each refusal before the card is
-  `no_offer`, and the old reason follows "For the assistant:". Examples are
-  a closed turn, a marked session, learning off and an unknown area. The
-  member did not ask to save the fact, so the chat must not show "Not
-  saved". This holds with the flag off too, because the schema of the tool
-  shows `offer` in each org.
+- **A refusal before the card of an offer draws no receipt** (repair round
+  2). An offer asks `_offer_ground` first. Then each refusal before the card
+  is `no_offer`, and the old reason follows "For the assistant:". Examples
+  are a closed turn, learning off and an unknown area. This holds with the
+  flag off too, because the schema of the tool shows `offer` in each org.
+  Since task 6026, that line also tells the model to tell the member.
 - **The receipt of an offer.** `ProfileToolCards.tsx` draws nothing for
   `no_offer`. It draws nothing for "Already saved" when the call holds
   `offer=true` either. The member saw no question, so the chat shows no
@@ -1096,6 +1102,44 @@ remember (D-PZ-21, D-PZ-22).
 Fences: `tests/unit/test_profile_pz32.py`,
 `tests/unit/test_profile_write_tools.py` and
 `tests/unit/test_assistant_profile_interview_r8.py`.
+
+**As built (task 6026, 2026-12-11).** A chat that read a mail refused each
+save, and the refusal of an offer told the model to say nothing. So the wish
+of a member went away in silence. Two owner rules bind here. A read of outside
+text blocks nothing, and a write keeps its card (2026-12-07). Nothing fails
+without a word to the member (2026-12-10).
+
+- **The card.** `_fact_gate` turns two refusals into ONE card: `marked` and
+  `closed_by_read`. It is the card of the offer, with the exact words. Only
+  the press of the run's member saves them. It shows in the member's own web
+  chat only, where `_card_channel` is true. So it needs
+  `ASSISTANT_PROFILE_CARD_WRITES_ORGS`.
+- **CODE: only a copy of the member's own words** (`_own_copy`). The typed
+  words of this message must ground the text (`grounded`). The text must also
+  be one unbroken run of them (`assistant_profile.copied`). `grounded` alone
+  passes four of five words, so the fifth can come from a mail. The text of a
+  mail, a page or a tool result gives no card and no claim of the offer. The
+  model gets one try with an exact copy.
+- **The press holds.** `_still_open` does not refuse a copy of the member's
+  own words when a tool of the same turn reads outside text while the card
+  waits. Each other refusal stays.
+- **A run that never could write is no read.** A `no_egress` batch run and a
+  run with no verified member call `close_writes(read=False)`. So they never
+  read as `closed_by_read`, and they get no card.
+- **The word to the member.** Where no card can show, the result holds
+  `TELL_MEMBER`. The model says in one line that the fact is not saved, and
+  that Settings → Assistant can add it. No text of `profile_tools.py` tells
+  the model to be silent.
+- **An old client.** The card is the event `confirmation_requested`, with no
+  new field. When a client draws none, the card gets no answer, nothing saves,
+  and the model says so.
+- **Left as is.** `profile_set`, `profile_alias`, `profile_forget`,
+  `profile_undo` and `profile_interview` still refuse in such a chat. Some of
+  their values hold no words of the member, so no check tells a mail from the
+  member. WhatsApp still refuses too, because its Confirm builds the card
+  again in a run that holds no mark.
+
+Fence: `tests/unit/test_profile_outside_card.py`.
 
 ---
 

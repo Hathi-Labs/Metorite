@@ -231,6 +231,10 @@ INJECTIONS = [
     # A longer address that starts with the typed one.
     ("remember that raj@acme.com signs each invoice",
      "raj@acme.com.evil.example signs each invoice"),
+    # The start of a longer address, and of a longer number, that is typed:
+    # the copy rule alone lets it pass.
+    ("remember that invoices go to raj@acme.com.au", "invoices go to raj@acme.com"),
+    ("remember that my desk line is 98450 12345", "my desk line is 98450"),
     # A number of the mail.
     ("remember that my desk number is 42", "my desk number is 42 998877665"),
 ]
@@ -342,6 +346,41 @@ def test_a_run_that_never_could_write_is_no_read(ex, monkeypatch, no_egress, ver
     with pytest.raises(_Stop):
         asyncio.run(ex.run_agent("orchestrator", {"user_email": MEMBER}, solo_room=True))
     assert seen == [(False, False)]
+
+
+@pytest.mark.parametrize("where", ["shared_room", "no_member", "closed_run", "whatsapp_off"])
+def test_the_members_own_words_open_no_other_gate(chat, monkeypatch, where) -> None:
+    """``own=True`` skips the two refusals of a read, and no other."""
+    token, writes = None, True
+    if where == "shared_room":
+        monkeypatch.setattr(pt, "_current_user_email", lambda: "room:thread-1")
+    if where == "no_member":
+        monkeypatch.setattr(pt, "_current_user_email", lambda: "")
+    if where == "closed_run":
+        token = ap.bind_writes(False)
+    if where == "whatsapp_off":
+        writes = False
+    try:
+        with ap.profile_channel("whatsapp" if not writes else "chat", writes=writes), \
+                pytest.raises(pt._Refused) as refused:
+            _run(pt._write_gate(own=True))
+    finally:
+        ap.release_writes(token)
+    assert refused.value.reason == "not_your_turn"
+
+
+def test_a_press_in_a_run_that_lost_its_right_saves_nothing(chat, monkeypatch) -> None:
+    """The press never outranks a run that may not write at all."""
+    _read_outside(monkeypatch, "marked")
+
+    async def _card(title: str, detail: str = "", context: str = "", **kw: Any) -> Any:
+        ap.close_writes(read=False)
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", _card)
+    out = _run(_remember(OWN, False))
+    assert _refused(out, "not_your_turn") == pt.NOT_OWN_CHAT
+    assert chat.writes() == []
 
 
 def test_a_close_that_is_no_read_stays_no_read() -> None:

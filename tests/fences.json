@@ -167,6 +167,7 @@
       "tests/unit/test_profile_chat_delete.py",
       "tests/unit/test_profile_chat_delete_r8.py",
       "tests/unit/test_profile_concern.py",
+      "tests/unit/test_profile_outside_card.py",
       "tests/unit/test_projects_migration.py",
       "tests/unit/test_projects_org_vocabularies.py",
       "tests/unit/test_projects_timeline_page_size.py",
