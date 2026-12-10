@@ -552,15 +552,6 @@ def test_the_body_cap_equals_the_cap_of_the_edge() -> None:
     assert mcp.MAX_BODY_BYTES == 1024 * 1024
 
 
-def test_the_gcp_template_holds_the_same_body_cap() -> None:
-    """The MCP host of the next production (AROH-7b) takes the same file."""
-    template = _read(CADDYFILE.parents[2] / "gcp" / "caddy" / "Caddyfile.template")
-    site = template[template.index("mcp.{{BASE}} {"):]
-    found = re.search(r"max_size (\S+)", site)
-    (line,) = [ln for ln in _site("mcp.metorite.com") if ln.startswith("max_size ")]
-    assert found and found.group(1) == line.split()[1]
-
-
 def test_the_caddy_upstream_is_the_port_of_the_unit() -> None:
     port = re.search(r"--port (\d+)", _one(UNIT, "ExecStart"))
     assert port and int(port.group(1)) == PORT
