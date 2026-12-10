@@ -20,6 +20,10 @@ What this file fences (the review of 2026-11-06 found the first six):
 11. With no token, ``main`` exits 0 and starts nothing.
 12. The units, and the sweep of the worktrees.
 13. CIV-14g: the prompt starts with the marker of the edge and the run id.
+14. FORGE-W1 (task 5944): a queued run that no agent has written on starts at
+    the next tick, an answered run keeps the quiet time, two ticks 30 seconds
+    apart never start two sessions, a run that names another box is left alone,
+    and the log line of a start says the seconds since the press.
 """
 from __future__ import annotations
 
@@ -520,7 +524,7 @@ def test_the_sweep_removes_only_idle_clean_worktrees(tmp_path):
 def test_the_units():
     timer = (_DIR / "metorite-answer-watcher.timer").read_text(encoding="utf-8")
     service = (_DIR / "metorite-answer-watcher.service").read_text(encoding="utf-8")
-    assert "OnUnitActiveSec=2min" in timer
+    assert "OnUnitActiveSec=30s" in timer
     assert "EnvironmentFile=-%h/.config/metorite/watcher.env" in service
     # The oneshot kills what stays in its cgroup, so a session must not stay in it.
     assert "Type=oneshot" in service
@@ -724,7 +728,7 @@ AID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
 def _unread(age_s, rid=R1):
     import datetime as dt
 
-    when = dt.datetime.fromtimestamp(NOW - age_s, dt.timezone.utc).isoformat()
+    when = dt.datetime.fromtimestamp(NOW - age_s, dt.UTC).isoformat()
     return {"id": rid, "task_id": R2, "state": "stale", "last_activity_at": when,
             "stranded": {"reason": "answer_unread", "idle_minutes": age_s // 60}}
 
@@ -767,3 +771,254 @@ def test_the_note_uses_labels_first():
         {"id": AID, "type": "prompt", "author": "person", "created_at": "2026-11-13T10:00:00Z",
          "labels": [{"untrusted_text": "Yes"}, {"untrusted_text": "Ship"}], "body": {"untrusted_text": "x"}}]}}}
     assert aw.newest_answer(lambda c: msg) == {"id": AID, "date": "2026-11-13", "text": "Yes, Ship"}
+
+
+# ── FORGE-W1 (task 5944): Ask an agent starts in seconds ───────────────────
+
+HOME = "metorite-home"
+
+
+def queued(rid=R1, ago=5.0, **kw):
+    """A run that a member queued: the status ``created``, no agent wrote."""
+    return run(rid, state="queued", status="created", ago=ago, **kw)
+
+
+def test_an_untouched_queued_run_starts_with_no_quiet_time(tmp_path):
+    s = Starter()
+    assert go([queued(ago=3)], tmp_path, s) == [R1]
+
+
+def test_an_answered_run_keeps_the_quiet_time(tmp_path):
+    s = Starter()
+    assert go([run(ago=aw.QUIET_S - 1)], tmp_path, s) == []
+    assert go([run(ago=aw.QUIET_S + 1)], tmp_path, s) == [R1]
+
+
+def test_only_the_created_status_is_untouched_queued(tmp_path):
+    # An agent wrote: the gateway moved the run off ``created``. A run with no
+    # status, or an unknown one, keeps the quiet time.
+    for n, status in enumerate(("in_progress", "awaiting", None, "bogus")):
+        rid = f"{n + 1:08d}-0000-4000-8000-000000000000"
+        r = queued(rid, ago=5)
+        if status is None:
+            del r["status"]
+        else:
+            r["status"] = status
+        assert go([r], tmp_path / str(n), Starter()) == [], status
+
+
+def test_a_queued_run_that_is_stopping_or_stranded_still_gives_none(tmp_path):
+    s = Starter()
+    stopping = {**queued(R1), "status": "stopping"}
+    runs = [stopping, queued(R2, stranded={"note": "quiet"})]
+    assert go(runs, tmp_path, s) == []
+
+
+def test_the_log_line_of_a_start_says_the_seconds_since_the_press(tmp_path, capsys):
+    go([queued(ago=7)], tmp_path, Starter())
+    assert f"started a session for run {R1}, 7 s after the press" in capsys.readouterr().out
+
+
+def test_an_answered_start_names_no_press_time(tmp_path, capsys):
+    go([run(ago=600)], tmp_path, Starter())
+    out = capsys.readouterr().out
+    assert f"started a session for run {R1}" in out and "after the press" not in out
+
+
+def test_the_press_time_is_never_inf_or_negative():
+    assert aw.press_age_s(queued(ago=-40), NOW) == 0  # the clock of the box runs behind
+    assert aw.press_age_s({**queued(), "last_activity_at": "not a date"}, NOW) is None
+    assert aw.press_age_s({**queued(), "last_activity_at": None}, NOW) is None
+    assert aw.press_age_s(run(), NOW) is None
+
+
+# Two ticks, 30 seconds apart.
+
+
+def test_a_second_tick_inside_a_slow_start_starts_nothing(tmp_path):
+    """The start takes longer than a tick: a tick that runs meanwhile finds the
+    attempt file, which was taken BEFORE the start."""
+    inner: list[list[str]] = []
+
+    def slow_start(r):
+        inner.append(go([queued()], tmp_path, Starter(), now=NOW + 30))
+        return True
+
+    assert go([queued()], tmp_path, slow_start) == [R1]
+    assert inner == [[]]
+
+
+def test_a_tick_30_seconds_later_finds_the_attempt_of_a_slow_state_dir(tmp_path):
+    s = Starter()
+    assert go([queued()], tmp_path, s) == [R1]
+    for n in range(1, 40):  # 20 minutes of ticks
+        assert go([queued()], tmp_path, s, now=NOW + 30 * n) == []
+    assert s.calls == [R1]
+
+
+def test_two_threads_take_one_attempt(tmp_path):
+    import threading
+    import time
+
+    wins: list[bool] = []
+    gate = threading.Barrier(8)
+
+    def worker():
+        gate.wait()
+        wins.append(aw.take_attempt(tmp_path, "k.abc", time.time()))
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join(timeout=20) for t in threads]
+    assert wins.count(True) == 1 and len(wins) == 8
+
+
+def test_a_start_that_timed_out_keeps_the_wake_taken(tmp_path):
+    def timed_out(_r):
+        raise aw.StartOutcomeUnknown("slug")
+
+    s = Starter()
+    assert go([queued()], tmp_path, timed_out) == []
+    assert len(list(tmp_path.glob("*.attempt"))) == 1
+    assert go([queued()], tmp_path, s, now=NOW + 30) == []
+    assert s.calls == []
+
+
+def test_systemd_run_that_times_out_raises_the_unknown_outcome(tmp_path, monkeypatch):
+    def fake_run(cmd, **kw):
+        if cmd and cmd[0] == "systemd-run":
+            raise aw.subprocess.TimeoutExpired(cmd, 30)
+
+    monkeypatch.setattr(aw, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(aw, "REPO", tmp_path / "repo")
+    monkeypatch.setattr(aw.subprocess, "run", fake_run)
+    with pytest.raises(aw.StartOutcomeUnknown):
+        aw.start_session(run())
+
+
+def test_the_unit_name_of_a_wake_is_fixed_by_its_key():
+    a = aw.wake_key(queued())
+    assert a == aw.wake_key(queued()) and a != aw.wake_key(queued(ago=9))
+
+
+def test_the_timer_ticks_every_30_seconds_and_the_service_cannot_overlap():
+    timer = (_DIR / "metorite-answer-watcher.timer").read_text(encoding="utf-8")
+    service = (_DIR / "metorite-answer-watcher.service").read_text(encoding="utf-8")
+    assert "OnUnitActiveSec=30s" in timer
+    assert re.search(r"^AccuracySec=([1-5])s$", timer, re.M)
+    assert re.search(r"^Type=oneshot$", service, re.M)
+    assert "ExecStartPre" not in service and "Restart=" not in service
+
+
+# One box, one name.
+
+
+def test_a_run_that_names_another_box_is_left_alone(tmp_path):
+    s = Starter()
+    r = queued(box={"untrusted_text": "vj-pc"})
+    assert go_box([r], tmp_path, s, HOME) == []
+    assert s.calls == [] and not list(tmp_path.glob("*.attempt"))
+
+
+def test_a_run_that_names_this_box_starts(tmp_path):
+    assert go_box([queued(box={"untrusted_text": HOME})], tmp_path, Starter(), HOME) == [R1]
+    assert go_box([queued(R2, box=HOME)], tmp_path / "b", Starter(), HOME) == [R2]
+
+
+def test_a_run_with_no_box_starts_as_today(tmp_path):
+    # The member picked an OAuth connection (a desktop editor): box is null.
+    s = Starter()
+    assert go_box([queued(R1, box=None), queued(R2)], tmp_path, s, HOME) == [R1, R2]
+    assert go_box([queued(R3, box={"untrusted_text": "  "})], tmp_path / "b", s, HOME) == [R3]
+
+
+def test_with_no_name_from_whoami_no_run_is_skipped(tmp_path):
+    assert go_box([queued(box={"untrusted_text": "vj-pc"})], tmp_path, Starter(), None) == [R1]
+
+
+def test_the_names_are_compared_as_exact_text(tmp_path):
+    for n, box in enumerate(("Metorite-Home", "metorite-home ", "metorite-home2")):
+        assert go_box([queued(box=box)], tmp_path / str(n), Starter(), HOME) == [], box
+
+
+def test_a_lane_run_still_routes_by_label_and_host(tmp_path):
+    em = Emitter()
+    r = queued(agent_label={"untrusted_text": "lane-x"}, agent_host={"untrusted_text": HOME},
+               box={"untrusted_text": "vj-pc"})
+    route = aw.make_route(frozenset({"lane-x"}))
+    got = aw.tick([r], state_dir=tmp_path, start=Starter(), now=NOW, free_mb=lambda: 20000,
+                  live=lambda: 0, route=route, emit=em, own_box=HOME)
+    assert got == [] and len(em.calls) == 1
+
+
+def test_a_skipped_run_takes_no_slot_and_the_log_names_both_boxes(tmp_path, capsys):
+    s = Starter()
+    runs = [queued(R1, box="vj-pc"), queued(R2, box=HOME)]
+    assert go_box(runs, tmp_path, s, HOME, live=aw.MAX_LIVE - 1) == [R2]
+    out = capsys.readouterr().out
+    assert "left 1 run(s) alone" in out and "vj-pc" in out and HOME in out
+
+
+def go_box(runs, tmp_path, starter, own_box, **kw):
+    return aw.tick(runs, state_dir=tmp_path, start=starter, now=NOW,
+                   free_mb=lambda: 20000, live=lambda: kw.get("live", 0), own_box=own_box)
+
+
+def test_fetch_own_box_reads_the_connection_name(monkeypatch):
+    def reply(name):
+        body = {"email": "a@b.c", "connection_name": name}
+        return {"result": {"structuredContent": body}}
+
+    for name, want in (({"untrusted_text": HOME}, HOME), (None, None), ({"untrusted_text": " "}, None)):
+        monkeypatch.setattr(aw, "_rpc", lambda *a, _n=name: reply(_n))
+        assert aw.fetch_own_box("t", "sid") == want
+    seen = []
+    monkeypatch.setattr(aw, "_rpc", lambda tok, sid, rid, name, args: seen.append(name) or reply(None))
+    aw.fetch_own_box("t", "sid")
+    assert seen == ["whoami"]
+
+
+def test_the_box_name_never_comes_from_the_host_name():
+    src = (_DIR / "answer_watcher.py").read_text(encoding="utf-8")
+    assert "gethostname" not in src and "platform.node" not in src and "socket" not in src
+
+
+_REAL_TICK = aw.tick
+
+
+def _main_with(monkeypatch, tmp_path, own_box):
+    monkeypatch.setenv("METORITE_WATCHER_TOKEN", "tok")
+    monkeypatch.setattr(aw, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(aw, "LANES_DIR", tmp_path / "lanes")
+    monkeypatch.setattr(aw, "REPO", tmp_path / "repo")
+    monkeypatch.setattr(aw, "open_session", lambda t: "sid")
+    monkeypatch.setattr(aw, "fetch_runs", lambda t, s: [queued(box={"untrusted_text": "vj-pc"})])
+    monkeypatch.setattr(aw, "make_vet", lambda t, s: (lambda r: True))
+    monkeypatch.setattr(aw, "live_sessions", lambda: 0)
+    monkeypatch.setattr(aw, "mem_available_mb", lambda: 20000)
+    monkeypatch.setattr(aw, "notify_unread", lambda *a, **k: 0)
+    monkeypatch.setattr(aw, "sweep_worktrees", lambda *a, **k: [])
+    calls = []
+    monkeypatch.setattr(aw, "start_session", lambda r: calls.append(r["id"]) or True)
+    monkeypatch.setattr(aw, "fetch_own_box", own_box)
+    real_tick = _REAL_TICK  # the defaults of tick read /proc and systemctl: fake both
+    monkeypatch.setattr(aw, "tick", lambda runs, **kw: real_tick(
+        runs, free_mb=lambda: 20000, live=lambda: 0, **kw))
+    return calls
+
+
+def test_main_skips_the_other_box_and_starts_with_no_name(monkeypatch, tmp_path, capsys):
+    calls = _main_with(monkeypatch, tmp_path, lambda t, s: HOME)
+    assert aw.main() == 0 and calls == []
+    calls = _main_with(monkeypatch, tmp_path / "n", lambda t, s: None)
+    assert aw.main() == 0 and calls == [R1]
+    out = capsys.readouterr().out
+    assert out.count("whoami gave no box name") == 1
+
+
+def test_main_starts_nothing_when_whoami_fails(monkeypatch, tmp_path):
+    def boom(t, s):
+        raise RuntimeError("tool call failed")
+
+    calls = _main_with(monkeypatch, tmp_path, boom)
+    assert aw.main() == 1 and calls == []
