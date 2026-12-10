@@ -167,6 +167,18 @@ def seeded(promoted):  # noqa: F811
                 "INSERT INTO user_settings (user_id, timezone, day_start_hour, "
                 "organization_id) VALUES (:e, :z, :h, CAST(:o AS uuid))"),
                 {"e": email, "z": zone, "h": DAY_START_HOUR, "o": org})
+        # BOSS, the admin of org A, gets the same day as A. With no settings
+        # row, BOSS reads the column defaults (UTC, start 07:00), and a run
+        # that reads NOW in the two minutes after 07:00 UTC puts ``pa_far``
+        # (2 minutes before NOW) before the day start (task 5911).
+        c.execute(text(
+            "INSERT INTO app_user (email, display_name, role, status, "
+            "organization_id) VALUES (:e, :e, 'employee', 'active', "
+            "CAST(:o AS uuid))"), {"e": BOSS, "o": other})
+        c.execute(text(
+            "INSERT INTO user_settings (user_id, timezone, day_start_hour, "
+            "organization_id) VALUES (:e, :z, :h, CAST(:o AS uuid))"),
+            {"e": BOSS, "z": zone, "h": DAY_START_HOUR, "o": other})
         shared, todo = _project(c, org=org, name=f"Handled {TAG}", grant_org=True)
         done = _lane(c, project=shared, name="Done", category="done", position=9)
         private, _plane = _project(c, org=org, name=f"B's own {TAG}", owner=B)

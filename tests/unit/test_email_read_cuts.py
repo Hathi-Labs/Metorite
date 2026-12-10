@@ -50,11 +50,11 @@ def test_a_normal_read_marks_a_cut_body(monkeypatch, ea) -> None:
 
     The marker line is then absent and this test fails.
     """
-    body = "b" * 9000
+    body = "b" * 29000
     _fake_get(monkeypatch, ea, lambda p, q: {"id": MAIL_ID, "body_text": body})
     out = asyncio.run(ea.read_email(MAIL_ID))
-    assert "[Cut at characters 0 to 4000 of 9000. Call read_email with full=true for more.]" in out
-    assert "b" * 4001 not in out
+    assert "[Cut at characters 0 to 20000 of 29000. Call read_email with full=true for more.]" in out
+    assert "b" * 20001 not in out
 
 
 def test_a_short_body_has_no_marker(monkeypatch, ea) -> None:
@@ -106,18 +106,37 @@ def test_a_long_thread_shows_the_newest_page_first(monkeypatch, ea) -> None:
     Mutation: page from the oldest end (the old read). Message 30, the
     newest mail, is then missing from the first page.
     """
-    seen = _fake_get(monkeypatch, ea, _route(_thread(30)))
+    seen = _fake_get(monkeypatch, ea, _route(_thread(60)))
     out = asyncio.run(ea.read_thread(thread_id="t1"))
-    assert out.startswith("Thread: 30 message(s), oldest first:")
-    assert "x30@y.io" in out and "x6@y.io" in out and "x5@y.io" not in out
-    assert out.index("[6]") < out.index("[30]"), "oldest first within the page"
+    assert out.startswith("Thread: 60 message(s), oldest first:")
+    assert "x60@y.io" in out and "x11@y.io" in out and "x10@y.io" not in out
+    assert out.index("[11]") < out.index("[60]"), "oldest first within the page"
     assert [q["page"] for _p, q in seen] == ["1", "2"]
-    assert ("Showing messages 6-30 of 30. Call again with offset=25 for the 5 "
+    assert ("Showing messages 11-60 of 60. Call again with offset=50 for the 10 "
             "messages before these.") in out
-    older = asyncio.run(ea.read_thread(thread_id="t1", offset=25))
-    assert "x1@y.io" in older and "x5@y.io" in older and "x6@y.io" not in older
-    assert "The 25 newer messages are at offset=0." in older
+    older = asyncio.run(ea.read_thread(thread_id="t1", offset=50))
+    assert "x1@y.io" in older and "x10@y.io" in older and "x11@y.io" not in older
+    assert "The 50 newer messages are at offset=0." in older
     assert "These are the oldest messages." in older
+
+
+def test_a_thread_over_the_budget_drops_the_oldest_mail_first(monkeypatch, ea) -> None:
+    """Task 5890: one result stays at 56,000 characters. The NEWEST mails
+    stay whole and the oldest of the page drop, and the paging line says so.
+
+    Mutation: cut from the newest end, or skip the budget. Mail 30 then
+    drops, or the result passes 56,000 characters.
+    """
+    _fake_get(monkeypatch, ea, _route(_thread(30, body="w" * 7000)))
+    out = asyncio.run(ea.read_thread(thread_id="t1"))
+    assert "x30@y.io" in out and "x1@y.io" not in out
+    assert "w" * 7000 in out and "[Cut at" not in out
+    assert len(out) <= 56_000
+    shown = out.count("From: None <")
+    assert 7 <= shown < 30
+    first = 30 - shown + 1
+    assert f"Showing messages {first}-30 of 30." in out
+    assert f"Call again with offset={shown} for the " in out
 
 
 def test_a_short_thread_takes_one_request_and_no_paging_line(monkeypatch, ea) -> None:
@@ -136,10 +155,10 @@ def test_an_offset_past_the_thread_says_where_it_ends(monkeypatch, ea) -> None:
 
 
 def test_a_cut_message_in_a_thread_says_how_to_read_it(monkeypatch, ea) -> None:
-    """Mutation: cut ``body[:1500]`` with no marker (the old read)."""
-    _fake_get(monkeypatch, ea, _route(_thread(2, body="w" * 4000)))
+    """Mutation: cut ``body[:8000]`` with no marker (the old read)."""
+    _fake_get(monkeypatch, ea, _route(_thread(2, body="w" * 12000)))
     out = asyncio.run(ea.read_thread(thread_id="t1"))
-    assert ("[Cut at characters 0 to 1500 of 4000. Call read_email on m2 with "
+    assert ("[Cut at characters 0 to 8000 of 12000. Call read_email on m2 with "
             "full=true for more.]") in out
     assert "id=" not in out, "the chat cards read id= as the id of a mail"
 
