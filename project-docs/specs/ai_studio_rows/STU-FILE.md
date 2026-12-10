@@ -84,7 +84,7 @@ The route names no record. A staged row has `record_id` NULL until a create or a
    - The session closes.
 8. The body read, with no session open. The read stops past `MAX_UPLOAD_BYTES` with 413, as `invoke._read_body` does.
 9. The sniff and the encode, with no session (Q5). The type of the bytes decides, never the name or the client.
-10. The put, with no session. A store fault gives 503 `store_unavailable`.
+10. The limits of Q5 with the real size, in a short session of their own. A refusal here leaves no object. Then the put, with no session. A store fault gives 503 `store_unavailable`.
 11. Session B. It runs the checks of step 7 again on a fresh read, as the door runs `_check` twice. It takes the writer slot of the org (`invoke._writer_slot`, 503 `store_busy`).
     - It locks in the one order of `objects_store.lock_record` and the package delete: the `apps` row `FOR KEY SHARE` first, then `objects_store.lock_org`. The foreign key of the INSERT then needs no new lock class.
     - Under the lock it checks the limits of Q5 again, then writes the staged row and the audit row.
@@ -183,9 +183,9 @@ A refusal names the limit and the next step. The org total answers 429 `storage_
 
 **Slots across processes.** The upload slots and the writer slot count in the memory of the process, as `invoke._slot` does. The gateway runs one uvicorn worker (the note of `WRITERS_PER_ORG` in `invoke.py`), so the count of the process is the count of the box. A deploy with N processes allows N times each bound in flight. The checks of session B run in Postgres under the org lock: the staged count, the rate and the org total. So they stay exact for any number of processes.
 
-**The encoder.** `signature_image._SLOT` holds 2 children for each process, and avatars and email signatures share it. A Studio upload first takes its own semaphore of 1, then the shared slot. So at most one Studio encode runs, and one child slot always stays for the other callers. A Studio upload that waits past `SLOT_WAIT_S` gets 503 `busy`. Each member has one place in that queue, and the member that encoded last lets each other member go first. So one member never holds the encoder of every tenant.
+**The encoder.** `signature_image._SLOT` holds 2 children for each process, and avatars and email signatures share it. A Studio upload first takes its own semaphore of 1, then the shared slot. So at most one Studio encode runs, and one child slot always stays for the other callers. A Studio upload waits longer than one photo can hold the encoder (`files._encode_wait`, from the times of `signature_image`), and then it gets 503 `busy`. Each member has one place in that queue, and the member that encoded last lets each other member go first. So one member never holds the encoder of every tenant.
 
-**The rate.** The rate counts the upload rows of `app_audit` of this member in this package: `detail->>'op' = 'upload'` and the outcome `ok`. It also counts a refused photo that used the encoder (`detail->>'encoder' = 'ran'`). It does not count live file rows. A loop that claims and replaces a file deletes live rows, but its audit rows stay. A member can spread uploads over many packages, and the org total bounds that.
+**The rate.** The rate counts the upload rows of `app_audit` of this member in this package: `detail->>'op' = 'upload'` and the outcome `ok`. It also counts a photo that used the encoder and was refused there or at a limit after it (`detail->>'encoder' = 'ran'`). A fault of the server never counts. It does not count live file rows. A loop that claims and replaces a file deletes live rows, but its audit rows stay. A member can spread uploads over many packages, and the org total bounds that.
 
 **The index of the rate.** The partial index `studio_upload_rate_idx` serves the count. Its conditions are on `app_id`, `user_email` and `at`, and those comparisons are leakproof. `->>` is not leakproof (`docs/rls_and_indexes.md`). So the R8 test reads the plan as the app role with `EXPLAIN`. The slice keeps the partial index only when that plan uses it.
 
@@ -308,10 +308,10 @@ A refusal names the limit and the next step. The org total answers 429 `storage_
 
 **The audit.** Each upload that reaches session A writes ONE `app_audit` row with `record_app_audit_in`.
 
-- The detail is `{op: "upload", object, field, file_id, size_bytes, mime, sha256, outcome, reason}`.
+- The detail is `{op: "upload", object, field, file_id, size_bytes, mime, sha256, key, outcome, reason}`. `key` is the random part of the object key, and the sweep reads it.
 - A refusal in session A writes the row in session A.
 - A success or a refusal in session B writes the row in session B, in the transaction of the file row.
-- The row holds no file name, no bytes and no object key.
+- The row holds no file name and no bytes.
 - A refusal before the package read writes no row, as at the door. Examples are the switch and a bad id.
 - The audit row of the write that claims a file adds `files_claimed` and `files_released` as counts.
 - The rate of Q5 reads these rows.

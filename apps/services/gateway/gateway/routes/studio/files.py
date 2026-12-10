@@ -111,18 +111,21 @@ create or update of the member claims it (Q3). Dark behind
    back when the request ends.
 4. Session A: the door (:func:`_may_upload`), then the limits
    (:func:`_over_limit`). No step before this one opens a session.
-5. The body, the sniff, the encode and the put, with NO session open. The
-   magic bytes decide the type. An image goes through ``encode_capture``, so
-   no EXIF and no GPS tag survives, and the type of the RESULT is the stored
-   type.
+5. The body, the sniff and the encode, with NO session open. The magic bytes
+   decide the type. An image goes through ``encode_capture``, so no EXIF and no
+   GPS tag survives, and the type of the RESULT is the stored type. Then the
+   limits again with the real size (:func:`_check_room`), so a refusal leaves
+   no object. Then the put, with no session open.
 6. A writer slot, then session B: the door again, the ``apps`` row and the org
    lock (``objects_store.lock_package``), the limits again, the staged row and
    the audit row. All of it commits together.
 
 Each upload that reaches session A writes one ``app_audit`` row, also a refused
 one. The row holds ids, the type, the size and the digest. It never holds the
-name of the file, its bytes or the object key. A refusal after the put leaves
-the object, and the sweep (Q9) deletes it. No code of this module deletes one.
+name of the file or its bytes. After a put, it holds the random part of the
+object key (``key``), so the sweep knows which objects the database saw. A
+refusal after the put leaves the object, and the sweep (Q9) deletes it. No code
+of this module deletes one.
 Fences: ``test_studio_file_upload.py`` and ``test_studio_file_upload_r8.py``.
 """
 
@@ -277,9 +280,9 @@ _ENCODE_POLL_S = 0.1
 #: first, so a loop of slow photos of one member holds no other member out.
 _ENCODING: set[str] = set()
 _LAST_ENCODER = ""
-#: The mark of an audit row whose photo used the encoder and was refused.
-#: ``files_store.UPLOAD_RATE_SQL`` counts it, so a loop of bad photos meets the
-#: rate.
+#: The mark of an audit row whose photo used the encoder and was refused, there
+#: or at a limit after it. ``files_store.UPLOAD_RATE_SQL`` counts it, so a loop of
+#: refused photos meets the rate. A fault of this server never gets it.
 ENCODER_RAN = "ran"
 
 #: The magic bytes that the sniff reads, at offset 0.
@@ -556,11 +559,13 @@ class _Upload:
 
 @dataclass(frozen=True)
 class _Stored:
-    """The bytes to store, after the sniff and the encode."""
+    """The bytes to store, after the sniff and the encode. *encoded* says that
+    they used the encoder."""
 
     data: bytes
     mime: str
     name: str
+    encoded: bool = False
 
 
 class _Refuse(Exception):
@@ -714,29 +719,35 @@ async def _over_limit(db: Any, up: _Upload, size: int) -> _Fail | None:
 
 
 def _upload_detail(up: _Upload, fail: _Fail | None, stored: _Stored | None = None,
-                   file_id: str | None = None, sha256: str | None = None, *,
+                   file_id: str | None = None, put: object_store.StoredObject | None = None, *,
                    encoded: bool = False) -> dict[str, Any]:
-    """Q9. The audit row of one upload. It never holds the name of the file, its
-    bytes or its object key. ``op``, ``outcome`` and ``encoder`` are the values
-    that the rate reads (``files_store.UPLOAD_RATE_SQL``). *encoded* marks a
-    refused photo that used the encoder."""
+    """Q9. The audit row of one upload. It never holds the name of the file or
+    its bytes. ``op``, ``outcome`` and ``encoder`` are the values that the rate
+    reads (``files_store.UPLOAD_RATE_SQL``). *encoded* marks a photo that the
+    encoder refused, and *stored* one that a limit refused after it. ``key`` is
+    the random part of the key of *put*."""
     detail: dict[str, Any] = {"op": "upload", "object": up.object_name, "field": up.field,
                               "outcome": "ok" if fail is None else fail.outcome}
     if fail is not None and fail.reason is not None:
         detail["reason"] = fail.reason
     if stored is not None:
         detail["size_bytes"], detail["mime"] = len(stored.data), stored.mime
-    if file_id is not None:
-        detail["file_id"], detail["sha256"] = file_id, sha256
-    if encoded:
+    if put is not None:
+        detail["key"] = put.key.rsplit("/", 1)[1]
+    if file_id is not None and put is not None:
+        detail["file_id"], detail["sha256"] = file_id, put.sha256
+    if fail is not None and (encoded or (stored is not None and stored.encoded)):
         detail["encoder"] = ENCODER_RAN
     return detail
 
 
-async def _audit_alone(up: _Upload, fail: _Fail, *, encoded: bool = False) -> None:
+async def _audit_alone(up: _Upload, fail: _Fail, stored: _Stored | None = None,
+                       put: object_store.StoredObject | None = None, *,
+                       encoded: bool = False) -> None:
     """The audit row of a refusal while no session is open."""
-    await record_app_audit_bound(app_id=up.package_id, user_email=up.member, kind="action",
-                                 detail=_upload_detail(up, fail, encoded=encoded))
+    await record_app_audit_bound(
+        app_id=up.package_id, user_email=up.member, kind="action",
+        detail=_upload_detail(up, fail, stored, put=put, encoded=encoded))
 
 
 async def _upload_body(request: Request) -> bytes:
@@ -790,10 +801,19 @@ async def _wait_until(taken: Callable[[], bool], end: float) -> None:
         await asyncio.sleep(_ENCODE_POLL_S)
 
 
+def _encode_wait() -> float:
+    """The seconds that a photo waits for the encoder of Studio. It is longer than
+    one member can hold it: the wait for a shared child, the decode until its
+    kill, and the reap. So with the turn rule, one slow photo of another
+    member never costs this member a 503 (second review of PR 4249)."""
+    hold = signature_image.SLOT_WAIT_S + signature_image.TIMEOUT_S + signature_image._REAP_S
+    return hold + 10 * _ENCODE_POLL_S
+
+
 @contextlib.asynccontextmanager
 async def _encode_slot(up: _Upload) -> AsyncIterator[None]:
     """Q5. The one encode of Studio, and the one place of the member of *up*
-    (:data:`_ENCODING`). A wait past ``SLOT_WAIT_S`` is 503 ``busy``."""
+    (:data:`_ENCODING`). A wait past :func:`_encode_wait` is 503 ``busy``."""
     global _LAST_ENCODER
     me = f"{up.org}/{up.member}"
 
@@ -808,7 +828,7 @@ async def _encode_slot(up: _Upload) -> AsyncIterator[None]:
             return False  # another member waits, or holds the encoder
         return _STUDIO_ENCODE.acquire(blocking=False)
 
-    end = asyncio.get_running_loop().time() + signature_image.SLOT_WAIT_S
+    end = asyncio.get_running_loop().time() + _encode_wait()
     await _wait_until(place, end)
     try:
         await _wait_until(encoder, end)
@@ -834,17 +854,23 @@ async def _prepare(data: bytes, up: _Upload) -> _Stored:
         if len(data) > files_store.MAX_FILE_BYTES:
             raise _Refuse(_answer(413, FILE_TOO_LARGE, PDF_TOO_LARGE_TEXT))
         return _Stored(data, _PDF_MIME, _stored_name(name, _PDF_MIME))
+    ran = False
     try:
+        # The type check of the encoder, before the wait for it: no child starts.
+        signature_image.check_type(data, signature_image.CAPTURE)
         async with _encode_slot(up):
+            ran = True
             made = await signature_image.encode_capture(data)
     except signature_image.SignatureImageError as exc:
-        # These two codes say that no child ran, so they cost the encoder nothing.
-        ran = exc.code not in ("busy", "no_start")
+        # A code names a fault of this server: busy, no_start or unavailable. It
+        # never counts against the member.
+        ran = ran and not exc.code
         if exc.status == 503:
             raise _Refuse(_encoder_busy(), encoded=ran) from None
         code = FILE_TOO_LARGE if exc.status == 413 else FILE_INVALID
         raise _Refuse(_answer(exc.status, code, str(exc)), encoded=ran) from None
-    return _Stored(made.data, made.content_type, _stored_name(name, made.content_type))
+    return _Stored(made.data, made.content_type, _stored_name(name, made.content_type),
+                   encoded=True)
 
 
 async def _put(stored: _Stored, org: str) -> object_store.StoredObject:
@@ -884,8 +910,20 @@ async def _stage(user: UserContext, up: _Upload, stored: _Stored,
                 object_key=put.key, sha256=str(put.sha256))
         await record_app_audit_in(
             db, app_id=up.package_id, user_email=up.member, kind="action",
-            detail=_upload_detail(up, fail, stored, file_id, put.sha256))
+            detail=_upload_detail(up, fail, stored, file_id, put))
     return fail, file_id
+
+
+async def _check_room(up: _Upload, stored: _Stored) -> _Fail | None:
+    """Step 5, before the put: the limits with the real size of the file, in a
+    session of its own. A refusal here leaves no object in the store. Session
+    B asks again under the org lock, because another upload can come between."""
+    async with _tenant_session() as db:
+        fail = await _over_limit(db, up, len(stored.data))
+        if fail is not None:
+            await record_app_audit_in(db, app_id=up.package_id, user_email=up.member,
+                                      kind="action", detail=_upload_detail(up, fail, stored))
+    return fail
 
 
 async def _run_upload(request: Request, user: UserContext, up: _Upload) -> dict[str, Any]:
@@ -905,6 +943,9 @@ async def _run_upload(request: Request, user: UserContext, up: _Upload) -> dict[
     # No session is open from here to session B.
     try:
         stored = await _prepare(await _upload_body(request), up)
+        fail = await _check_room(up, stored)
+        if fail is not None:
+            raise fail.error
         put = await _put(stored, up.org)
     except _Refuse as exc:
         await _audit_alone(up, exc.fail, encoded=exc.encoded)
@@ -915,7 +956,7 @@ async def _run_upload(request: Request, user: UserContext, up: _Upload) -> dict[
         else:
             fail, file_id = _write_busy(UPLOAD_BUSY_TEXT), None
     if not admitted and fail is not None:
-        await _audit_alone(up, fail)
+        await _audit_alone(up, fail, stored, put)
     if fail is not None:
         raise fail.error
     return {"id": file_id, "name": stored.name, "mime": stored.mime,

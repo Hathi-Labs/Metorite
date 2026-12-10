@@ -1482,7 +1482,8 @@ def test_r8_an_upload_stages_a_row_with_its_audit_row_and_a_write_claims_it(
     [audit] = _uploads_of(world)
     assert audit == {"op": "upload", "outcome": "ok", "object": "invoice", "field": "pdf",
                      "file_id": got["id"], "size_bytes": len(PDF), "mime": "application/pdf",
-                     "sha256": digest, "user_email": OWEN, "org": world.a}
+                     "sha256": digest, "key": key.removeprefix(f"{world.a}/studio-files/"),
+                     "user_email": OWEN, "org": world.a}
 
     async def rate() -> Any:
         async with tenant_session(world.a) as db:

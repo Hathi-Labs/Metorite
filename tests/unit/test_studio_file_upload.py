@@ -168,6 +168,8 @@ def _fake_store(w: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
         w.trace.append("put")
         w.puts.append(SimpleNamespace(app=app, data=data, mime=content_type,
                                       org=organization_id, open=w.open))
+        if w.on_put is not None:
+            w.on_put()
         if w.put_error is not None:
             raise w.put_error
         key = f"{organization_id}/{app}/{uuid.uuid4().hex}"
@@ -189,7 +191,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     that are open now, and ``sessions`` each session that opened."""
     w = SimpleNamespace(open=0, sessions=0, trace=[], reach=_owner(), obj=_obj(), rate=(0, 0),
                         staged=0, bytes=0, puts=[], rows=[], audits=[], deletes=[],
-                        put_error=None, lock=True, encoded=[])
+                        put_error=None, lock=True, on_put=None)
     monkeypatch.setattr(get_settings(), "studio_orgs", ORG)
     monkeypatch.setattr(get_settings(), "studio_file_upload_orgs", ORG)
     for counts in (files._UPLOADS_IN_FLIGHT, files._MEMBER_UPLOADS, invoke._IN_FLIGHT,
@@ -502,7 +504,8 @@ def test_a_missing_connection_is_409_with_the_id_of_the_write(world, monkeypatch
 def test_the_door_order_of_a_good_upload(world) -> None:
     assert _call()[0] == 201
     assert world.trace == [
-        "session", "reach", "object", "limits", "close", "put",
+        "session", "reach", "object", "limits", "close",
+        "session", "limits", "close", "put",
         "session", "reach", "object", "lock", "limits", "row", "audit", "close"]
 
 
@@ -665,7 +668,7 @@ def test_two_studio_encodes_never_run_together_and_an_avatar_gets_a_child(
 
 
 def test_a_studio_encode_that_waits_too_long_is_503_busy(world, monkeypatch) -> None:
-    monkeypatch.setattr(signature_image, "SLOT_WAIT_S", 0.05)
+    monkeypatch.setattr(files, "_encode_wait", lambda: 0.05)
     monkeypatch.setattr(files, "_ENCODE_POLL_S", 0.01)
     assert files._STUDIO_ENCODE.acquire(blocking=False)
     try:
@@ -768,13 +771,88 @@ def test_the_member_that_encoded_last_lets_the_next_member_go_first(world, monke
 
 def test_a_member_whose_place_is_taken_too_long_is_503_busy(world, monkeypatch) -> None:
     monkeypatch.setattr(files, "_ENCODE_POLL_S", 0.01)
-    monkeypatch.setattr(signature_image, "SLOT_WAIT_S", 0.05)
+    monkeypatch.setattr(files, "_encode_wait", lambda: 0.05)
     files._ENCODING.add(f"{ORG}/{ANA_LOW}")
     assert _code(_call(_Body(_jpeg()), name="a.jpg")) == (503, "busy")
     files._ENCODING.add(f"{ORG}/{ANA_LOW}")
     assert _call(_Body(_jpeg()), name="a.jpg", user=_user("ben@example.test"))[0] == 201
     files._ENCODING.clear()
     assert "encoder" not in world.audits[0]["detail"], "no child ran, so the rate counts nothing"
+
+
+def test_the_wait_is_longer_than_one_photo_holds_the_encoder() -> None:
+    """The wait comes from the times of the encoder, so a change of one of them
+    moves it. Mutation: write a number."""
+    hold = signature_image.SLOT_WAIT_S + signature_image.TIMEOUT_S + signature_image._REAP_S
+    assert files._encode_wait() > hold > signature_image.TIMEOUT_S == 10.0
+
+
+def test_a_loop_of_slow_photos_of_one_member_never_refuses_another_member(
+        world, monkeypatch) -> None:
+    """The second review of PR 4249: another member got 503 on 9 of 12 tries. Every
+    time of the encoder is one twentieth of its real value, so the ratios are
+    the real ones. Ana sends two slow photos at once, in a loop, and the parent
+    kills each one at ``TIMEOUT_S``. Each of the 12 photos of Ben passes.
+    Mutation: wait ``SLOT_WAIT_S`` only, and Ben gets 503."""
+    for name in ("SLOT_WAIT_S", "TIMEOUT_S", "_REAP_S"):
+        monkeypatch.setattr(signature_image, name, getattr(signature_image, name) / 20)
+    monkeypatch.setattr(files, "_ENCODE_POLL_S", files._ENCODE_POLL_S / 20)
+    slow = _jpeg() + b"slow"
+
+    async def _child(argv: list[str], data: bytes, timeout: float, cap: int = 0) -> Any:
+        if data.endswith(b"slow"):
+            await asyncio.sleep(timeout)
+            return None, True
+        return await _pure_child(argv, data, timeout, cap)
+
+    monkeypatch.setattr(signature_image, "_run_child", _child)
+
+    async def go() -> list[int]:
+        done = asyncio.Event()
+
+        async def attack() -> None:
+            while not done.is_set():
+                assert (await _send(_Body(slow), name="a.jpg"))[0] == 503
+
+        loops = [asyncio.ensure_future(attack()) for _ in range(2)]
+        got = []
+        for i in range(12):
+            # Each try starts at another moment of the slow photo.
+            await asyncio.sleep(signature_image.TIMEOUT_S * i / 12)
+            got.append((await _send(_Body(_jpeg()), name="b.jpg",
+                                    user=_user("ben@example.test")))[0])
+        done.set()
+        await asyncio.gather(*loops)
+        return got
+
+    assert asyncio.run(go()) == [201] * 12
+
+
+def test_the_type_check_runs_before_the_wait_for_the_encoder(world, monkeypatch) -> None:
+    """No child starts, so the encoder is not held and nothing counts. Mutation:
+    drop the check, and the photo waits for the encoder."""
+    def _check(data: bytes, kind: str = "logo") -> str:
+        assert kind == signature_image.CAPTURE
+        raise signature_image.SignatureImageError("Not an image.", 400)
+
+    monkeypatch.setattr(signature_image, "check_type", _check)
+    assert files._STUDIO_ENCODE.acquire(blocking=False)
+    try:
+        assert _code(_call(_Body(_jpeg()), name="a.jpg")) == (400, "file_invalid")
+    finally:
+        files._STUDIO_ENCODE.release()
+    assert "encoder" not in world.audits[0]["detail"]
+
+
+def test_a_child_that_cannot_confine_itself_is_a_fault_of_the_server() -> None:
+    """The real parse of the answer names it, so it never counts. Mutation: drop
+    the code in ``_parse``."""
+    with pytest.raises(signature_image.SignatureImageError) as caught:
+        signature_image._parse(b'{"refused": "unavailable"}', signature_image.CAPTURE)
+    assert (caught.value.status, caught.value.code) == (503, "unavailable")
+    with pytest.raises(signature_image.SignatureImageError) as caught:
+        signature_image._parse(b'{"refused": "pixels"}', signature_image.CAPTURE)
+    assert caught.value.code == ""
 
 
 def test_the_member_that_encoded_last_gets_the_encoder_when_nobody_waits(world) -> None:
@@ -785,6 +863,7 @@ def test_the_member_that_encoded_last_gets_the_encoder_when_nobody_waits(world) 
 @pytest.mark.parametrize(("exc", "ran"), [
     (signature_image.SignatureImageError("no slot", 503, code="busy"), False),
     (signature_image.SignatureImageError("no start", 503, code="no_start"), False),
+    (signature_image.SignatureImageError("cannot isolate", 503, code="unavailable"), False),
     (signature_image.SignatureImageError("took longer than 10 seconds", 503), True),
     (signature_image.SignatureImageError("Too many pixels.", 400), True),
     (signature_image.SignatureImageError("Too big.", 413), True)])
@@ -875,7 +954,7 @@ def test_no_session_is_open_in_the_body_read_the_encode_and_the_put(world, monke
     assert _call(body, name="a.jpg")[0] == 201
     assert seen == [("body", 0), ("encode", 0)]
     assert world.puts[0].open == 0
-    assert world.sessions == 2
+    assert world.sessions == 3, "session A, the room check, session B"
 
 
 # ── h. Session B and the store ─────────────────────────────────────────────
@@ -891,27 +970,63 @@ def test_no_session_is_open_in_the_body_read_the_encode_and_the_put(world, monke
 ])
 def test_a_refusal_in_session_b_writes_no_row_and_deletes_no_object(
         world, change, status, code) -> None:
-    """Something changes while the bytes move. The object stays for the sweep.
-    Mutation: run no check in session B, and each case goes red."""
-    body = _Body()
-
+    """Something changes while the put runs. The object stays for the sweep, and the
+    audit row names its random part. Mutation: run no check in session B, and
+    each case goes red."""
     def _change() -> None:
         for key, value in change.items():
             setattr(world, key, value)
 
-    body.on_read = _change
-    assert _code(_call(body)) == (status, code)
+    world.on_put = _change
+    assert _code(_call()) == (status, code)
     assert len(world.puts) == 1 and world.rows == [] and world.deletes == []
     [audit] = world.audits
     assert audit["open"] == 1, "the audit row commits in session B"
     assert audit["detail"]["reason"] == code and "file_id" not in audit["detail"]
+    assert len(audit["detail"]["key"]) == 32
+
+
+@pytest.mark.parametrize("change", [
+    {"bytes": files.ORG_FILE_BYTES - 10}, {"staged": 20}, {"rate": (30, 30)}])
+@pytest.mark.parametrize("photo", [False, True])
+def test_a_refusal_before_the_put_leaves_no_object_and_a_photo_counts(
+        world, change, photo) -> None:
+    """The second review of PR 4249. Near the storage cap, session A lets one byte
+    through. The limits run again with the real size before the put, so the
+    refusal leaves no object. A photo used the encoder, so it counts toward
+    the rate. Mutation: drop ``_check_room``, and the object is put. Or drop the
+    ``stored.encoded`` mark, and a loop of photos costs the member nothing."""
+    body = _Body(_jpeg()) if photo else _Body()
+    body.on_read = lambda: [setattr(world, k, v) for k, v in change.items()]
+    status, detail = _call(body, name="a.jpg" if photo else NAME)
+    assert status == 429, detail
+    assert world.puts == [] and world.rows == []
+    [audit] = world.audits
+    assert audit["open"] == 1 and "key" not in audit["detail"]
+    assert audit["detail"].get("encoder") == (files.ENCODER_RAN if photo else None)
+
+
+@pytest.mark.parametrize("change", [{"bytes": files.ORG_FILE_BYTES}, {"reach": _viewer()},
+                                    {"lock": objects_store.StoreBusy("busy")}])
+def test_a_photo_that_session_b_refuses_counts_toward_the_rate(world, change) -> None:
+    world.on_put = lambda: [setattr(world, k, v) for k, v in change.items()]
+    assert _call(_Body(_jpeg()), name="a.jpg")[0] in (403, 429, 503)
+    assert world.audits[-1]["detail"]["encoder"] == files.ENCODER_RAN
+
+
+def test_a_good_photo_and_a_fault_of_the_store_hold_no_mark_of_the_encoder(world) -> None:
+    """A good photo counts once, as ``ok``. A store that does not answer is a fault
+    of the server, so it costs the member nothing."""
+    assert _call(_Body(_jpeg()), name="a.jpg")[0] == 201
+    world.put_error = object_store.ObjectStoreError("the object store refused put: 500")
+    assert _call(_Body(_jpeg()), name="a.jpg")[0] == 503
+    assert ["encoder" in a["detail"] for a in world.audits] == [False, False]
 
 
 @pytest.mark.parametrize("change", [{"reach": None}, {"lock": False}])
 def test_a_package_that_goes_while_the_bytes_move_is_404(world, change) -> None:
-    body = _Body()
-    body.on_read = lambda: [setattr(world, k, v) for k, v in change.items()]
-    assert _call(body) == (404, "Not found")
+    world.on_put = lambda: [setattr(world, k, v) for k, v in change.items()]
+    assert _call() == (404, "Not found")
     assert len(world.puts) == 1 and world.rows == []
 
 
@@ -927,7 +1042,7 @@ def test_a_busy_writer_is_503_with_no_second_session(world) -> None:
     body.on_read = lambda: invoke._IN_FLIGHT.update({ORG: invoke.WRITERS_PER_ORG})
     assert _code(_call(body)) == (503, "store_busy")
     invoke._IN_FLIGHT.clear()
-    assert world.sessions == 1 and world.rows == []
+    assert world.sessions == 2 and world.rows == []
     assert [a["detail"]["reason"] for a in world.audits] == ["store_busy"]
 
 
@@ -940,14 +1055,14 @@ def test_a_fault_of_the_store_is_503_and_writes_no_row(world, error, code) -> No
     status, detail = _call()
     assert (status, detail["code"]) == (503, code)
     assert "object store refused" not in detail["message"]
-    assert world.rows == [] and world.sessions == 1
+    assert world.rows == [] and world.sessions == 2
     assert [a["detail"]["outcome"] for a in world.audits] == ["failed"]
 
 
 # ── i. The audit row ───────────────────────────────────────────────────────
 
 
-def test_the_audit_row_holds_no_name_no_key_and_the_member_in_lower_case(world) -> None:
+def test_the_audit_row_holds_no_name_and_the_member_in_lower_case(world) -> None:
     """STU-FILE Q9, and the note of slice 1: ``UPLOAD_RATE_SQL`` compares
     ``user_email`` as plain text, so the row holds it lower-cased and trimmed.
     Mutation: pass ``user.email``, and this goes red."""
@@ -957,10 +1072,11 @@ def test_the_audit_row_holds_no_name_no_key_and_the_member_in_lower_case(world) 
     assert audit["detail"] == {
         "op": "upload", "outcome": "ok", "object": "invoice", "field": "pdf", "file_id": FID,
         "size_bytes": len(PDF), "mime": "application/pdf",
-        "sha256": hashlib.sha256(PDF).hexdigest()}
+        "sha256": hashlib.sha256(PDF).hexdigest(),
+        "key": world.rows[0]["object_key"].removeprefix(f"{ORG}/studio-files/")}
     text = json.dumps(audit["detail"])
     assert "secret" not in text and "receipt" not in text
-    assert world.rows[0]["object_key"] not in text
+    assert ORG not in text, "the random part of the key only"
 
 
 @pytest.mark.parametrize("data", [PDF, SVG, b""])
