@@ -1116,6 +1116,41 @@ these three, and build none of them:
 Fence: `tests/unit/test_attachment_ocr.py`. Its Linux class
 `TestTheConfinement` runs on the Linux CI.
 
+#### 4.1.1 · C1 as built: a share for each organization
+
+**Status.** Built and dark, 2026-12-11, task 6040. No migration. The flag
+`ATTACHMENT_OCR` is unchanged and stays off. The flip is the owner's gate.
+
+Risk HIGH (a tenant key and concurrency). Gate AGENT-SAFE, because it is dark.
+
+**What changed.** The process has two child slots (`MAX_OCR_CHILDREN = 2`),
+and the pool for the blocking path has two workers. One organization holds at
+most one child (`MAX_OCR_PER_ORG = 1`). The organization is the bound tenant.
+
+`ocr_bounded` reads it from `acb_common.db.current_tenant()`, in the caller.
+It reads it before any hop to a pool thread. It is never a parameter and never
+request input (R5). A read with no bound tenant answers busy and starts no
+child.
+
+The count of an organization is released on every way out. These are an
+answer, a time kill, a cancel, a cancel in the slot wait and an exception.
+The 55 s worst case and the flag-off path do not change.
+
+**The worst case for a second organization.** It gets busy only when the same
+organization already scans, or when both slots run. A second read of the same
+organization answers busy at once. It does not wait the 3 s.
+
+**Capacity note for the flip task.** Two children can take both cores of the
+2-core box for 28 s. The box has no swap. Each child peaks near 874 MB and is
+capped at 1.5 GB. The flip task must check the memory and the load of the box.
+
+**Fence.** `TestTheShare` in `tests/unit/test_attachment_ocr.py` (R7). These
+mutations make it fail. (a) Drop the share for each organization. (b) Read the
+organization from a parameter, or skip the check for no tenant. (c) Skip the
+release on an exception. (d) Set `MAX_OCR_CHILDREN` back to 1.
+
+**Verify.** `timeout 900 uv run pytest tests/unit/test_attachment_ocr.py -n 2 -q`
+
 ### 4.2 OA-7: the email tool pack, and the pack mechanism
 
 **Status.** The design is from 2026-10-26. The owner decided OA-6 on 2026-10-26: D117 is on main (PR #1353, `e089f39d1`). Each anchor below is a line at `e089f39d1`.

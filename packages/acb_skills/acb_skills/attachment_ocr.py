@@ -42,8 +42,12 @@ never holds more than that cap. The child writes each page when it ends it
 The wait for that slot is an ``await`` that holds no thread, and it gives up
 after :data:`OCR_SLOT_WAIT_S`. The child is an ``asyncio`` subprocess, so a
 read holds no pool thread and the event loop keeps serving every other run.
-The slot has no share for each organization (spec §4.1, a condition before
-the flag turns on).
+There are two slots for the process, and one organization holds at most one
+of them (spec §4.1.1, condition C1). The organization is the bound tenant,
+read inside :func:`ocr_bounded` and never passed in. A read with no bound
+tenant answers busy and starts no child. A second read of an organization
+that already scans answers busy at once, so a second organization can still
+get the free slot.
 
 **The wait budget** (fix rounds 1 and 2). With no deadline, the worst case is
 the text parse, then the slot wait, then the OCR kill and the reap:
@@ -91,6 +95,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.child_env import child_env
+from acb_common.db import current_tenant
 
 from acb_skills.attachment_text import (
     _CONTROLS,
@@ -164,7 +169,9 @@ OCR_CPU_SECONDS = 40
 #: connect to the file system rules. A kernel below it fails closed.
 MIN_LANDLOCK_ABI = 4
 #: The OCR children that live at one time in the process.
-MAX_OCR_CHILDREN = 1
+MAX_OCR_CHILDREN = 2
+#: The OCR children that one organization has at one time.
+MAX_OCR_PER_ORG = 1
 #: How long a read waits for a free child slot, then answers busy.
 OCR_SLOT_WAIT_S = 3.0
 _SLOT_POLL_S = 0.1
@@ -253,22 +260,45 @@ def wants_ocr(got: Extracted) -> bool:
 # ── The child slot ───────────────────────────────────────────────────────────
 
 _SLOT = threading.BoundedSemaphore(MAX_OCR_CHILDREN)
+#: The children of each organization, by the bound tenant. An organization
+#: with no child has no key. ``_ORG_LOCK`` guards it.
+_ORG_COUNTS: dict[str, int] = {}
+_ORG_LOCK = threading.Lock()
 #: The child of a loop that cannot spawn one (the Windows selector loop of a
 #: dev server) runs here, never on the default executor.
 _POOL = ThreadPoolExecutor(max_workers=MAX_OCR_CHILDREN, thread_name_prefix="attachment-ocr")
 
 
+def _org_take(org: str) -> bool:
+    """Count one child for *org*. ``False`` when *org* is at its share."""
+    with _ORG_LOCK:
+        if _ORG_COUNTS.get(org, 0) >= MAX_OCR_PER_ORG:
+            return False
+        _ORG_COUNTS[org] = _ORG_COUNTS.get(org, 0) + 1
+        return True
+
+
+def _org_release(org: str) -> None:
+    with _ORG_LOCK:
+        left = _ORG_COUNTS.get(org, 0) - 1
+        if left > 0:
+            _ORG_COUNTS[org] = left
+        else:
+            _ORG_COUNTS.pop(org, None)
+
+
 class _Held:
-    """One held child slot, released once.
+    """One held child slot and one organization count, released once.
 
     The slot is process-wide, never per event loop, so a second loop in the
     process cannot start a second child. A child that a thread waits on keeps
     the slot until that thread ends, also when the caller was cancelled.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, org: str) -> None:
         self._lock = threading.Lock()
         self._held = True
+        self._org = org
         self.thread_owns = False
 
     def release(self) -> None:
@@ -276,17 +306,34 @@ class _Held:
             if not self._held:
                 return
             self._held = False
-        _SLOT.release()
+        try:
+            _SLOT.release()
+        finally:
+            _org_release(self._org)
 
 
-async def _take_slot(wait: float) -> _Held | None:
-    loop = asyncio.get_running_loop()
-    end = loop.time() + wait
-    while not _SLOT.acquire(blocking=False):
-        if loop.time() >= end:
-            return None
-        await asyncio.sleep(_SLOT_POLL_S)
-    return _Held()
+async def _take_slot(wait: float, org: str | None) -> _Held | None:
+    """A process slot and the share of *org*, or ``None`` for busy.
+
+    No organization is busy at once (fail closed). An organization at its
+    share is busy at once, with no wait. The count of *org* is given back on
+    every way out, a cancel of the wait too.
+    """
+    if org is None or not _org_take(org):
+        return None
+    taken = False
+    try:
+        loop = asyncio.get_running_loop()
+        end = loop.time() + wait
+        while not _SLOT.acquire(blocking=False):
+            if loop.time() >= end:
+                return None
+            await asyncio.sleep(_SLOT_POLL_S)
+        taken = True
+        return _Held(org)
+    finally:
+        if not taken:
+            _org_release(org)
 
 
 # ── The child ────────────────────────────────────────────────────────────────
@@ -736,7 +783,10 @@ async def ocr_bounded(
     least = min(_MIN_OCR_S, OCR_TIMEOUT_S)
     if _left() - _REAP_S < least:
         return _TOO_SLOW
-    held = await _take_slot(min(OCR_SLOT_WAIT_S, max(0.0, _left() - _REAP_S - least)))
+    # R5: the organization is the bound tenant, read here in the caller before
+    # any hop to a pool thread. It is never a parameter.
+    wait = min(OCR_SLOT_WAIT_S, max(0.0, _left() - _REAP_S - least))
+    held = await _take_slot(wait, current_tenant())
     if held is None:
         return ReaderBusy(_BUSY)
     timeout = min(OCR_TIMEOUT_S, _left() - _REAP_S)
