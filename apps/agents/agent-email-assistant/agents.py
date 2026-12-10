@@ -2401,6 +2401,26 @@ async def _read_or_save_email_attachment(
 _read_or_save_email_attachment.__name__ = read_email_attachment.__name__
 _read_or_save_email_attachment.__qualname__ = read_email_attachment.__qualname__
 
+#: The words of both forms of the read tool while ``ATTACHMENT_OCR`` is off,
+#: and the words that take their place while it is on (task 6040).
+_NO_IMAGE = "It reads no image, no"
+_WITH_OCR = ("It reads the words of a scanned PDF and of a .png, .jpg or .jpeg image "
+             "by OCR. It reads no")
+_READ_DOCS = {fn: fn.__doc__ or ""
+              for fn in (read_email_attachment, _read_or_save_email_attachment)}
+
+
+def _describe_reads() -> None:
+    """Make the description of the read tool match ``ATTACHMENT_OCR``. Off, it
+    is as written above."""
+    try:
+        from acb_skills.attachment_ocr import ocr_enabled
+    except ImportError:  # an older platform with no OCR
+        return
+    on = ocr_enabled()
+    for fn, doc in _READ_DOCS.items():
+        fn.__doc__ = doc.replace(_NO_IMAGE, _WITH_OCR) if on else doc
+
 
 @_annotate_risk(open_world=False)
 async def read_thread(email_id: str = "", thread_id: str = "",
@@ -13267,6 +13287,7 @@ def _flagged(fn: Any) -> Any:
     """
     if fn is not read_email_attachment:
         return fn
+    _describe_reads()
     try:
         from acb_skills.chat_inputs import save_attachment_on
     except ImportError:

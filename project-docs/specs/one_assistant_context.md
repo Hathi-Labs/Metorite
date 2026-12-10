@@ -60,7 +60,7 @@ OA-9c is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-29, "As built, OA-9c
 
 OA-9f is BUILT, dark behind `SPAWN_SUBAGENTS_ORGS` (2026-10-30, "As built, OA-9f" in §4.5). It changes the rule of §6.3 from a count to a kind of job. A child reads long material or runs a chain of steps. The main assistant makes light reads itself, in parallel. The flag flip stays OWNER-GATE.
 
-OA-3 is built, dark behind `ATTACHMENT_OCR`, and §4.1 holds three conditions
+OA-3 is built, dark behind `ATTACHMENT_OCR`. Task 6040 (2026-12-11) meets the three conditions of §4.1
 for the flip. OA-6 is DECIDED (D117,
 2026-10-26): yes, for all apps. §4.2 (OA-7), §4.3 (OA-8) and §6 (OA-9) hold
 the design of 2026-10-26, with the owner's answers. Each slice waits for an
@@ -910,8 +910,8 @@ ships dark behind `CHAT_CONSTRAINTS`, default off.
   is not a request, so the model does not act on it.
 
 **OA-3 is built and dark (2026-10-25).** The flag `ATTACHMENT_OCR` turns it
-on, and it is off by default. §4.1 records what was built, and the three
-conditions to meet before the flag turns on.
+on, and it is off by default. §4.1 records what was built. Task 6040
+(2026-12-11) meets the three conditions that §4.1 set for the flag.
 
 **Owner:** WS-67. **Amends:** D99 item 2, for conversational work (D117,
 2026-10-26). **Composes with:** `navigation_shell.md` §7.1 (D99, one assistant),
@@ -1029,9 +1029,10 @@ order, before it reads one byte of the file:
    starts later. A thread that runs already stays free.
 2. Landlock lets it read only the Python and shared library dirs. It may
    write nowhere, and it may not bind or connect a TCP socket (ABI 4).
-3. A seccomp filter answers EPERM to each call on its deny list.
-4. It loads its libraries and models. The helper thread of onnxruntime
-   starts here, so it starts confined.
+3. A seccomp filter passes the calls on its allow list, and answers EPERM
+   to every other call (task 6040, the review below).
+4. It loads its libraries and models. The env of the child turns off the
+   telemetry of onnxruntime, so no library starts a thread.
 5. `RLIMIT_NPROC` and `RLIMIT_FSIZE` go to 0. `RLIMIT_AS` and `RLIMIT_CPU`
    cap memory and CPU from the start. `RLIMIT_CORE` is 0 from the start, so
    a crash writes no core file.
@@ -1049,19 +1050,29 @@ attack worked unconfined.
 |---|---|
 | Read a file of the app dir, or the parent's environ | EACCES (Landlock) |
 | Write a file | EACCES (Landlock) |
-| Connect a TCP socket made before the confinement | EACCES (Landlock) |
+| Connect a TCP socket made before the confinement | EPERM (seccomp). With the deny list: EACCES (Landlock) |
 | Open a TCP, UDP or Unix socket | EPERM (seccomp) |
 | Set up io_uring | EPERM (seccomp) |
 | Send a signal to the parent | EPERM (seccomp) |
 | Read or set the parent's limits (`prlimit64`) | EPERM (seccomp) |
 | Make the kernel signal the parent (`F_SETOWN`, `FIOSETOWN`) | EPERM (seccomp) |
 | Set the parent's priority or CPUs | EPERM (seccomp) |
-| Fork | EAGAIN (`RLIMIT_NPROC`) |
+| Fork, start a thread, or run a program | EPERM (seccomp) |
 | Confine while a second thread runs | refused: "unavailable" |
 
 The same calls on the child itself still pass (`prlimit64` on pid 0,
 `fcntl` with `F_GETFL`). So the filter refuses by call and by argument, not
 in a block.
+
+**Whose turn it is (task 6040).** One child serves the whole process. The
+customers take turns at it: the next read is of the organization whose last
+read is the oldest. So a customer waits for one read of each other customer
+at most. One organization holds 4 places in the line at most.
+
+The organization is the bound tenant, and the line is in memory. A read with a
+deadline waits for its turn until 14 s before it: 12 s for a read, and 2 s to
+end the child. A read with none waits 30 s. Only then it says "I am reading
+another file now. Try again in a minute." Fence: `TestTheTurns`.
 
 **Time.** The child writes each page when it ends it. The parent kills the
 child's process group at 28 s, on a cancel, and when its answer passes
@@ -1088,30 +1099,82 @@ waited there answered 504 before the gateway asked the provider.
 
 **Residual risk.**
 
-- The seccomp filter is a DENY list. It refuses each call that it names, and
-  it passes each call that nobody named. The probes prove the calls in the
-  table, and no more. Condition 3 replaces this with an allow list.
+- The allow list holds `mmap` and `mprotect`, because a library loads after
+  the filter. So a bug in a parser can run its own code in the child. That
+  code has the 49 calls of the list, and no other.
+- The four other confined children (the web reader, the signature image, the
+  avatar and the API document) keep the DENY list, because their reads have
+  no trace. That list passes a call that nobody named.
 - A confined child can still read the Python and library dirs, which hold no
   secret.
 - A Windows dev box runs the child unconfined, because Windows has no
   Landlock and no seccomp.
 
-**Conditions before the flag turns on.** The fix rounds of 2026-10-25 record
-these three, and build none of them:
+**Conditions before the flag turns on (met, task 6040, 2026-12-11).** The fix
+rounds of 2026-10-25 recorded these three.
 
-1. **A share for each organization.** One child slot serves the whole
-   process. A long scan holds it for up to 30 s. In that time each other
-   organization gets "busy". Add a share for each organization, or the
-   owner accepts one slot in writing.
-2. **The tool descriptions.** The docstring of `read_email_attachment` says
-   that it reads no image. The docstring of `read_attachment` names only
-   document, sheet and text files. `addendum.ATTACHMENT_FAILURE_RULE` tells
-   the model to suggest a .docx or a .pdf. So the model does not try an
-   image. The pull request that turns the flag on changes these texts.
-3. **An allow list from a trace.** Trace the system calls of a real OCR read
-   on the box, for a PDF scan and for an image. Build an allow list from
-   that trace. Then review the deny list against it, or replace the deny
-   list with it.
+1. **A share for each organization.** Met by the turns, above.
+2. **The tool descriptions.** Met. The two forms of `read_email_attachment`,
+   `read_attachment` and the failure rule of the addendum follow the flag.
+   With the flag off, no byte of them moves. Fence: `TestThePromptTexts`.
+3. **An allow list from a trace.** Met. The review is below, and the allow
+   list takes the place of the deny list for this child.
+
+One step stays before the flip: read a scan and an image on the box with this
+allow list. A call that only the box makes would fail a read there. It fails
+closed, so it opens no hole.
+
+**The system call review (task 6040).** The trace is of 36 reads with `strace`,
+on Ubuntu 24.04 with the library versions of `uv.lock`. It counts the calls
+after the filter is on. The reads are:
+
+- PDF scans with a JPEG, a Flate, a CCITT, a JPEG 2000 and a JBIG2 image, one
+  of 17 pages, one with a password, and one with a font that it does not hold.
+- PNG and JPEG images of each colour form, one of 42 million pixels, and a
+  decompression bomb.
+- Damaged PDF, PNG and JPEG files, a soft time stop and a time kill.
+
+The box gave a trace of a PDF scan and of a PNG (kernel 6.8, 2026-12-10). It
+shows 8 calls that the 36 reads do not show. The telemetry of onnxruntime makes
+`chmod`, `clone3`, `pipe2`, `wait4` and `rt_sigprocmask`, and the 36 reads ran
+with it off. `getpid`, `getrusage` and `sysinfo` are on the list.
+
+Then the 32 files were read again under the allow list. Each answer was the
+same as before, byte for byte.
+
+| Group | Calls on the allow list | What a bug in a parser can do with it |
+|---|---|---|
+| Memory | `mmap` `munmap` `mprotect` `brk` `mremap` `madvise` | Change its own memory |
+| Files | `open` `openat` `read` `pread64` `write` `close` `lseek` `stat` `fstat` `lstat` `newfstatat` `statx` `access` `faccessat2` `getdents64` `readlink` `readlinkat` `getcwd` | Read the Python and library dirs. Landlock refuses every other path, and each write |
+| Facts | `getpid` `gettid` `uname` `sysinfo` `getrusage` `sched_getaffinity` `getrandom` | Learn facts about itself and the machine |
+| Clock | `clock_gettime` `clock_getres` `gettimeofday` `time` `getcpu` | Read the time. The vDSO hides these from a trace on most machines |
+| Waits | `futex` `nanosleep` `clock_nanosleep` `sched_yield` `restart_syscall` `rt_sigaction` `rt_sigprocmask` `rt_sigreturn` | Wait, and handle its own signals |
+| End | `exit` `exit_group` | End itself |
+| By argument | `fcntl` with 5 commands, `ioctl` with `TCGETS`, `prlimit64` on pid 0 | Ask about its own open files, and lower its own limits |
+
+These calls are in a trace and are not on the list. A read goes on without
+each one.
+
+| Call | Who makes it | Why it stays out |
+|---|---|---|
+| `socket` (IPv6, one for each read) | `urllib3` asks at its import if IPv6 works | A socket is a way out. The deny list refused it too |
+| `epoll_create1` `poll` | The `selectors` module of Python at its import | It picks another way, and the child waits on no file |
+| `mbind` | OpenBLAS | Docker refuses it too, and OpenBLAS goes on |
+| `clone3` `pipe2` `wait4` `chmod` (the box) | The telemetry of onnxruntime | Off at the source now |
+
+The 49 calls are all in the default profile of Docker and in the
+`@system-service` group of systemd. Those two pass 231 more calls, such as
+`execve`, `clone`, `connect` and `memfd_create`. This list refuses them. The
+old deny list passed 68 calls that Docker refuses, such as `mount`, `bpf`,
+`unshare`, `keyctl`, `userfaultfd` and `perf_event_open`.
+
+**The telemetry that killed the child (task 6040).** onnxruntime 1.30 holds a
+telemetry client for Linux, and it is on by default. It runs `sh` to name the
+machine, and it starts a thread. About 8 s later, that thread starts a second
+one. `RLIMIT_NPROC` is 0 by then, so that raises an error that nobody catches,
+and the child dies of SIGSEGV. Three of three reads of a 17-page scan died
+after 3 to 5 pages. With `ORT_DISABLE_TELEMETRY=1`, three of three read their
+15 pages. Fence: `test_a_long_read_does_not_die_of_a_library_thread`.
 
 Fence: `tests/unit/test_attachment_ocr.py`. Its Linux class
 `TestTheConfinement` runs on the Linux CI.

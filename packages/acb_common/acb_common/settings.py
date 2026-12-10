@@ -875,12 +875,9 @@ class Settings(FlagRegistry):
     # byte-identical: a scan answers "no text" and an image is refused. The
     # one reader is `acb_skills.attachment_ocr.ocr_enabled`. The flip is the
     # agent's under the dev-phase `enforcement-flip` grant. It spends CPU on
-    # the box and no money, and it sends nothing to a third party. ⚠️ Before
-    # the flip, meet the three conditions of `one_assistant_context.md` §4.1:
-    # a share of the one OCR slot for each organization (or the owner accepts
-    # one slot in writing), the three prompt texts that still say "no image",
-    # and a review of the seccomp deny list against an allow list from a
-    # syscall trace of a real OCR read on the box. Fence:
+    # the box and no money, and it sends nothing to a third party. Task 6040
+    # met the three conditions of `one_assistant_context.md` §4.1. Before the
+    # flip, read a scan and an image on the box with that code. Fence:
     # tests/unit/test_attachment_ocr.py.
     attachment_ocr: bool = False
 

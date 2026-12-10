@@ -347,9 +347,9 @@ async def parse_bounded(
     With ``ATTACHMENT_OCR`` on (WS-67 OA-3), an image of
     ``attachment_ocr.IMAGE_SUFFIXES`` and a PDF whose text layer gives no
     words go to :func:`acb_skills.attachment_ocr.ocr_bounded`, after the text
-    parse has freed its slot. That adds at most ``OCR_SLOT_WAIT_S +
-    OCR_TIMEOUT_S + _REAP_S`` seconds, and never past *deadline* (a time of
-    the running loop) when the caller gives one. With the flag off, nothing
+    parse has freed its slot. With no *deadline* that adds at most
+    ``OCR_SLOT_WAIT_S + OCR_TIMEOUT_S + _REAP_S`` seconds. With one (a time of
+    the running loop), it never goes past it. With the flag off, nothing
     here changes.
 
     *ocr* ``False`` is a read with no OCR, whatever the flag says. A caller
@@ -517,6 +517,23 @@ async def read_attachment(name: str, offset: int = 0) -> str:
         legacy=found.legacy, stopped=got.stopped,
     )
     return _render(where.name, got, offset)
+
+
+#: The description of :func:`read_attachment` with ``ATTACHMENT_OCR`` off.
+_READ_DOC = read_attachment.__doc__ or ""
+_READ_KINDS = "from common document, sheet and text files."
+
+
+def read_attachment_tool() -> Callable[..., Any]:
+    """:func:`read_attachment`, with the description that matches
+    ``ATTACHMENT_OCR`` (task 6040). Off, the description is as written there.
+    """
+    read_attachment.__doc__ = _READ_DOC.replace(
+        _READ_KINDS,
+        "from common document, sheet and text files, and by OCR\n"
+        "    from a scanned PDF and a .png, .jpg or .jpeg image.",
+    ) if attachment_ocr.ocr_enabled() else _READ_DOC
+    return read_attachment
 
 
 async def read_attachment_bytes(name: str) -> tuple[str, bytes] | str:

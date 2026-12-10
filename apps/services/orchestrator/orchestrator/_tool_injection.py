@@ -969,13 +969,14 @@ def _with_attachment_rule(instructions: str, holds_reader: bool) -> str:
     marker, so a second injection adds nothing (KV-cache stable).
     """
     from acb_skills.addendum import (  # noqa: PLC0415
-        ATTACHMENT_FAILURE_RULE,
         FILES_ON_TASK_RULE,
+        attachment_failure_rule,
     )
-    if not holds_reader or ATTACHMENT_FAILURE_RULE in instructions:
+    rule = attachment_failure_rule()
+    if not holds_reader or rule in instructions:
         return instructions
     # IMG-A3 (task 2489): the Projects pack has no room for the files rule.
-    return instructions + "\n\n" + ATTACHMENT_FAILURE_RULE + " " + FILES_ON_TASK_RULE
+    return instructions + "\n\n" + rule + " " + FILES_ON_TASK_RULE
 
 
 # ── The house voice (WS-52, ``specs/agent_writing_voice.md``) ──────────────
@@ -3087,8 +3088,8 @@ def _collect_injectable_platform_tools(agent_name: str | None = None) -> list[An
     # `analyze_image` (WS-VOX VOX-3) sends an attached image to `tier-vision`
     # through the Console, and decodes no pixel here.
     try:
-        from acb_skills.attachment_tools import analyze_image, read_attachment
-        _all_tools = [*_all_tools, read_attachment, analyze_image]
+        from acb_skills.attachment_tools import analyze_image, read_attachment_tool
+        _all_tools = [*_all_tools, read_attachment_tool(), analyze_image]
     except ImportError:
         pass
 

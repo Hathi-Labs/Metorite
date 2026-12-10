@@ -15,7 +15,8 @@ file imports the standard library only. It writes no bytecode when it loads
 descriptor from 3 up. :func:`confine` applies Landlock (read of the Python and
 library dirs only, no write, with ABI 4 no TCP bind or connect) and the seccomp
 filter of :func:`seccomp_program` (no new socket, no signal to another
-process). :func:`close_limits` sets ``RLIMIT_NPROC`` and ``RLIMIT_FSIZE`` to 0.
+process), or the ALLOW list of :func:`seccomp_allow_program` when the child
+asks for it (the OCR child does, task 6040). :func:`close_limits` sets ``RLIMIT_NPROC`` and ``RLIMIT_FSIZE`` to 0.
 Each of the three fails closed on Linux and does nothing on another system.
 ``confine`` raises :class:`Refused` ``("unavailable")`` when a step fails, so
 a child never parses unconfined on Linux.
@@ -29,6 +30,7 @@ import contextlib
 import ctypes
 import os
 import sys
+from collections.abc import Callable
 from typing import Any
 
 # ── Landlock (Linux), by syscall through ctypes ──────────────────────────────
@@ -150,6 +152,74 @@ FCNTL_DENIED: tuple[int, ...] = (8, 10, 15)
 IOCTL_DENIED: tuple[int, ...] = (0x8901, 0x8902)
 
 
+#: The x86-64 calls that the OCR child may make (task 6040). Each other call
+#: answers EPERM: no process, no thread, no socket, no program, no file change.
+#: The list is the trace of 35 reads, with the trace of the box, less the calls
+#: that a read does not need (spec ``one_assistant_context.md`` §4.1 holds the
+#: review). The numbers are of the kernel header ``asm/unistd_64.h``.
+SECCOMP_ALLOWED: dict[str, int] = {
+    # Its own memory.
+    "mmap": 9,
+    "mprotect": 10,
+    "munmap": 11,
+    "brk": 12,
+    "mremap": 25,
+    "madvise": 28,
+    # Files. Landlock says which ones it may read, and that it writes none.
+    "read": 0,
+    "write": 1,
+    "open": 2,
+    "close": 3,
+    "stat": 4,
+    "fstat": 5,
+    "lstat": 6,
+    "lseek": 8,
+    "pread64": 17,
+    "access": 21,
+    "getcwd": 79,
+    "readlink": 89,
+    "getdents64": 217,
+    "openat": 257,
+    "newfstatat": 262,
+    "readlinkat": 267,
+    "statx": 332,
+    "faccessat2": 439,
+    # Facts about itself and the machine.
+    "getpid": 39,
+    "uname": 63,
+    "getrusage": 98,
+    "sysinfo": 99,
+    "gettid": 186,
+    "sched_getaffinity": 204,
+    "getrandom": 318,
+    # The clock. The vDSO answers these with no call, where the clock source
+    # of the machine lets it. So a trace on another machine shows none.
+    "gettimeofday": 96,
+    "time": 201,
+    "clock_gettime": 228,
+    "clock_getres": 229,
+    "getcpu": 309,
+    # Locks, waits and signals of its own.
+    "rt_sigaction": 13,
+    "rt_sigprocmask": 14,
+    "rt_sigreturn": 15,
+    "sched_yield": 24,
+    "nanosleep": 35,
+    "futex": 202,
+    "restart_syscall": 219,
+    "clock_nanosleep": 230,
+    # The end.
+    "exit": 60,
+    "exit_group": 231,
+}
+#: Under the allow list, the ``fcntl`` commands: F_GETFD, F_SETFD, F_GETFL,
+#: F_SETFL and F_DUPFD_CLOEXEC. F_SETFL alone sends no signal to anyone.
+FCNTL_ALLOWED: tuple[int, ...] = (1, 2, 3, 4, 1030)
+#: Under the allow list, the ``ioctl`` requests: TCGETS, which Python asks of
+#: each file that it opens.
+IOCTL_ALLOWED: tuple[int, ...] = (0x5401,)
+
+
 class _SockFilter(ctypes.Structure):
     _fields_ = [
         ("code", ctypes.c_uint16),
@@ -210,6 +280,57 @@ def seccomp_program() -> list[tuple[int, int, int, int]]:
     emit(_BPF_RET_K, _SECCOMP_RET_ALLOW)
     labels["refuse"] = len(program)
     emit(_BPF_RET_K, _SECCOMP_RET_ERRNO | _EPERM)
+    return _linked(program, labels)
+
+
+def seccomp_allow_program() -> list[tuple[int, int, int, int]]:
+    """The ALLOW list, as ``(code, jt, jf, k)`` instructions (task 6040).
+
+    A call of another architecture kills the child. These pass: each call of
+    :data:`SECCOMP_ALLOWED`, ``fcntl`` with a command of :data:`FCNTL_ALLOWED`,
+    ``ioctl`` with a request of :data:`IOCTL_ALLOWED`, and ``prlimit64`` on
+    pid 0, the child itself. Every other call answers EPERM, also one that a
+    later kernel adds. An x32 call has another number, so it is refused too.
+    """
+    program: list[list[Any]] = []
+    labels: dict[str, int] = {}
+
+    def emit(code: int, k: int, jt: int | str = 0, jf: int | str = 0) -> None:
+        program.append([code, jt, jf, k])
+
+    emit(_BPF_LD_W_ABS, _DATA_ARCH)
+    emit(_BPF_JEQ_K, _AUDIT_ARCH_X86_64, jt=1)
+    emit(_BPF_RET_K, _SECCOMP_RET_KILL_PROCESS)
+    emit(_BPF_LD_W_ABS, _DATA_NR)
+    for number in sorted(SECCOMP_ALLOWED.values()):
+        emit(_BPF_JEQ_K, number, jt="allow")
+    emit(_BPF_JEQ_K, _SYS_FCNTL, jt="fcntl")
+    emit(_BPF_JEQ_K, _SYS_IOCTL, jt="ioctl")
+    emit(_BPF_JEQ_K, _SYS_PRLIMIT64, jt="prlimit")
+    emit(_BPF_RET_K, _SECCOMP_RET_ERRNO | _EPERM)
+    for label, allowed in (("fcntl", FCNTL_ALLOWED), ("ioctl", IOCTL_ALLOWED)):
+        labels[label] = len(program)
+        emit(_BPF_LD_W_ABS, _DATA_ARG1_LOW)
+        for value in allowed:
+            emit(_BPF_JEQ_K, value, jt="allow")
+        emit(_BPF_RET_K, _SECCOMP_RET_ERRNO | _EPERM)
+    labels["prlimit"] = len(program)
+    emit(_BPF_LD_W_ABS, _DATA_ARG0_LOW)
+    emit(_BPF_JEQ_K, 0, jf="refuse")
+    emit(_BPF_LD_W_ABS, _DATA_ARG0_HIGH)
+    emit(_BPF_JEQ_K, 0, jt="allow")
+    labels["refuse"] = len(program)
+    emit(_BPF_RET_K, _SECCOMP_RET_ERRNO | _EPERM)
+    labels["allow"] = len(program)
+    emit(_BPF_RET_K, _SECCOMP_RET_ALLOW)
+    return _linked(program, labels)
+
+
+def _linked(
+    program: list[list[Any]], labels: dict[str, int],
+) -> list[tuple[int, int, int, int]]:
+    """*program* with each label as a jump. A jump counts from the next
+    instruction."""
     out: list[tuple[int, int, int, int]] = []
     for index, (code, jt, jf, k) in enumerate(program):
         jt = labels[jt] - (index + 1) if isinstance(jt, str) else jt
@@ -220,8 +341,10 @@ def seccomp_program() -> list[tuple[int, int, int, int]]:
     return out
 
 
-def _install_seccomp(libc: Any) -> None:
-    """Install :func:`seccomp_program` on this process, or refuse.
+def _install_seccomp(
+    libc: Any, build: Callable[[], list[tuple[int, int, int, int]]],
+) -> None:
+    """Install the filter that *build* gives on this process, or refuse.
 
     It needs ``NO_NEW_PRIVS``, which ``confine`` has set. Another machine
     than x86-64, or a filter that does not install, refuses with
@@ -229,7 +352,7 @@ def _install_seccomp(libc: Any) -> None:
     """
     if os.uname().machine != "x86_64":
         raise Refused("unavailable")
-    program = seccomp_program()
+    program = build()
     filters = (_SockFilter * len(program))(*(_SockFilter(*ins) for ins in program))
     prog = _SockFprog(len(program), ctypes.cast(filters, ctypes.POINTER(_SockFilter)))
     if libc.prctl(
@@ -327,15 +450,21 @@ def thread_count() -> int:
     return 0
 
 
-def confine(min_abi: int) -> None:
+def confine(
+    min_abi: int,
+    build: Callable[[], list[tuple[int, int, int, int]]] = seccomp_program,
+) -> None:
     """Landlock and the seccomp filter, BEFORE the preload and the bytes.
+
+    *build* gives the filter: the deny list :func:`seccomp_program`, or the
+    allow list :func:`seccomp_allow_program`. An allow list comes from a trace
+    of that child's own reads, so a child never takes the list of another.
 
     Landlock and seccomp bind the calling thread and the threads that it
     starts later. A thread that runs already stays free, and a parser bug
     shares its memory (fix round 3, LOW-1). So the child must have exactly
     one thread here, and it confines itself before any native library can
-    start one. The onnxruntime helper thread of ``_preload`` then starts
-    confined. It raises ``Refused("unavailable")`` when a step fails, so
+    start one. A thread of ``_preload`` then starts confined. It raises ``Refused("unavailable")`` when a step fails, so
     the child never parses unconfined on Linux. It does nothing on other
     systems.
     """
@@ -379,14 +508,14 @@ def confine(min_abi: int) -> None:
     finally:
         os.close(ruleset)
     # No signal to another process, no ptrace, no new socket (fix rounds 2, 3).
-    _install_seccomp(libc)
+    _install_seccomp(libc, build)
 
 
 def close_limits() -> None:
     """No fork, no new thread and no file growth, after the preload.
 
-    ``RLIMIT_NPROC`` 0 must come after ``_preload``, because onnxruntime
-    starts a thread there. ``setrlimit`` is ``prlimit64`` on the child
+    ``RLIMIT_NPROC`` 0 must come after ``_preload``, because a library can
+    start a thread there. ``setrlimit`` is ``prlimit64`` on the child
     itself, which the filter lets pass (pid 0). It does nothing off Linux.
     """
     if sys.platform != "linux":

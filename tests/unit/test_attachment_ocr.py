@@ -20,7 +20,8 @@ R7 fences, each a test class:
    page keeps the pages before it (fix round 2). On Linux the kill takes the
    child's own children too, through its process group.
 5. **One child at a time** (:class:`TestOneChildAtATime`). Two reads never
-   run two children, and a read that cannot get the slot answers busy.
+   run two children, and a read that cannot get the slot answers busy. The
+   organizations take turns at it (:class:`TestTheTurns`, task 6040).
 6. **The scrubbed env** (:class:`TestTheScrubbedEnv`). No secret of the
    gateway env reaches the child.
 7. **Dark** (:class:`TestTheFlagOff`). With ``ATTACHMENT_OCR`` off, no child
@@ -50,6 +51,12 @@ R7 fences, each a test class:
 13. **No false "no words"** (:class:`TestNoFalseNoWords`, fix round 2). A
     read whose pages all failed is a refusal, never "no words", and a capped
     read with no words says how many pages it read.
+14. **The allow list** (:class:`TestTheAllowList`, task 6040). The filter of
+    the OCR child passes the calls of a read and refuses every other number.
+    Each kind of file still reads under it, and a read of more than 10 s does
+    not die of the telemetry thread of onnxruntime.
+15. **The prompt texts** (:class:`TestThePromptTexts`, task 6040). With the
+    flag on, no text says that an image cannot be read. Off, no byte moves.
 
 Real OCR runs only where the child can confine itself: on a non-Linux dev
 box, or on a Linux kernel with Landlock ABI 4 or later. On an older kernel
@@ -115,6 +122,7 @@ from tests.unit.test_read_attachment import (  # noqa: E402, F401
 
 REPO = Path(__file__).resolve().parents[2]
 WORKER = REPO / "packages/acb_skills/acb_skills/attachment_ocr_worker.py"
+SECOND_ORG = "00000000-0000-4000-8000-00000000000b"
 CANARIES = {
     "DATABASE_URL": "postgresql://u:oa3canary@h/db",
     "GATEWAY_INTERNAL_TOKEN": "oa3canary-internal",
@@ -398,10 +406,13 @@ class TestThePageCap:
         # (test_a_deadline_with_too_little_time_starts_no_child).
         before_ocr = route.FETCH_TIMEOUT_S + at.DEADLINE_SECONDS + tools._WAIT_MARGIN
         assert before_ocr <= route.TEXT_ROUTE_BUDGET_S, before_ocr
-        # With no deadline (the chat tool), the sum of the parts stays under it.
+        # With no deadline (the chat tool), the sum of the parts stays far
+        # under the 300 s that the watchdog of a run gives one tool.
         no_deadline = (at.DEADLINE_SECONDS + tools._WAIT_MARGIN
                        + ocr.OCR_SLOT_WAIT_S + ocr.OCR_TIMEOUT_S + ocr._REAP_S)
-        assert no_deadline <= route.TEXT_ROUTE_BUDGET_S, no_deadline
+        assert no_deadline <= 90, no_deadline
+        # One read of another customer fits in the wait (task 6040).
+        assert ocr.OCR_SLOT_WAIT_S >= ocr.OCR_TIMEOUT_S + ocr._REAP_S
         assert ocr.OCR_SOFT_SECONDS < ocr.OCR_TIMEOUT_S
 
     def test_an_answer_with_more_pages_than_the_cap_is_bad(self) -> None:
@@ -613,6 +624,149 @@ class TestOneChildAtATime:
         assert ocr._POOL._max_workers == 1
 
 
+class TestTheTurns:
+    """Task 6040. One organization reads a long scan. The others wait for
+    their turn, and none of them waits for the whole queue of the first."""
+
+    @pytest.fixture(autouse=True)
+    def _new_line(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(ocr, "_TURNS", ocr._Turns())
+
+    async def test_the_organizations_take_turns(self) -> None:
+        order: list[str] = []
+
+        async def _one(name: str, org: str) -> None:
+            held = await ocr._take_slot(20.0, org)
+            assert held is not None, name
+            order.append(name)
+            await asyncio.sleep(0.05)
+            held.release()
+
+        running = await ocr._take_slot(1.0, "org-a")
+        assert running is not None
+        # org-a asks for three more files BEFORE the others ask for one.
+        waiting = []
+        for name in ("a2", "a3", "a4", "b1", "c1", "b2"):
+            waiting.append(asyncio.create_task(_one(name, f"org-{name[0]}")))
+            await asyncio.sleep(0)
+        running.release()
+        await asyncio.gather(*waiting)
+        # org-a had the last read, so b and c go first. Then each in turn.
+        assert order == ["b1", "c1", "a2", "b2", "a3", "a4"], order
+        assert _slot_is_free()
+
+    async def test_another_customer_waits_and_then_reads(self, ocr_on, monkeypatch) -> None:
+        """The case of the spec: a scan of one customer holds the child for
+        longer than the old wait of 3 s, and another customer asks."""
+        from acb_common.db import bind_tenant
+
+        _fake_child(monkeypatch, _ok_child(text="words of the other customer"))
+        assert ocr._SLOT.acquire(blocking=False)  # the long scan
+
+        async def _other() -> Any:
+            bind_tenant(SECOND_ORG)  # in the context of this task only
+            loop = asyncio.get_running_loop()
+            return await ocr.ocr_bounded(
+                _image(["x"], "PNG"), ".png", deadline=loop.time() + 50.0)
+
+        read = asyncio.create_task(_other())
+        await asyncio.sleep(4.0)
+        assert not read.done(), "the other customer got busy while time was left"
+        ocr._SLOT.release()
+        got = await read
+        assert isinstance(got, at.Extracted) and "other customer" in got.text
+
+    @pytest.mark.parametrize(("left", "wait"), [
+        (None, 30.0), (50.0, 36.0), (20.0, 6.0), (13.0, 0.0),
+    ])
+    async def test_the_wait_is_what_the_deadline_leaves(
+        self, ocr_on, monkeypatch, left: float | None, wait: float,
+    ) -> None:
+        seen: list[tuple[float, str]] = []
+
+        async def _slot(seconds: float, org: str = "") -> None:
+            seen.append((seconds, org))
+
+        monkeypatch.setattr(ocr, "_take_slot", _slot)
+        loop = asyncio.get_running_loop()
+        deadline = None if left is None else loop.time() + left
+        got = await ocr.ocr_bounded(_image(["x"], "PNG"), ".png", deadline=deadline)
+        assert got == ocr._BUSY and isinstance(got, at.ReaderBusy)
+        assert abs(seen[0][0] - wait) < 0.5, seen
+
+    async def test_the_organization_is_the_bound_tenant(self, ocr_on, monkeypatch) -> None:
+        """R5. It is never an argument of the read."""
+        import inspect
+
+        from acb_common.db import bind_tenant
+
+        seen: list[str] = []
+
+        async def _slot(_seconds: float, org: str = "") -> None:
+            seen.append(org)
+
+        monkeypatch.setattr(ocr, "_take_slot", _slot)
+
+        async def _as(org: str) -> None:
+            bind_tenant(org)
+            await ocr.ocr_bounded(_image(["x"], "PNG"), ".png")
+
+        await asyncio.create_task(_as(SECOND_ORG))
+        assert seen == [SECOND_ORG]
+        for fn in (ocr.ocr_bounded, tools.parse_bounded):
+            assert not {"org", "organization_id", "tenant"} & set(
+                inspect.signature(fn).parameters)
+
+    async def test_one_organization_holds_few_places(self) -> None:
+        """Each place holds the bytes of a file, so the line is bounded. A
+        place past the bound is busy at once, and only for that customer."""
+        running = await ocr._take_slot(1.0, "org-a")
+        assert running is not None
+        waiting = [asyncio.create_task(ocr._take_slot(20.0, "org-a"))
+                   for _ in range(ocr.MAX_WAITING_PER_ORG)]
+        await asyncio.sleep(0)
+        start = time.monotonic()
+        assert await ocr._take_slot(20.0, "org-a") is None
+        assert time.monotonic() - start < 1.0
+        other = asyncio.create_task(ocr._take_slot(20.0, "org-b"))
+        await asyncio.sleep(0)
+        running.release()
+        held = await other
+        assert held is not None
+        held.release()
+        for task in waiting:
+            got = await task
+            assert got is not None
+            got.release()
+        assert _slot_is_free()
+
+    async def test_a_cancelled_read_leaves_the_line(self) -> None:
+        running = await ocr._take_slot(1.0, "org-a")
+        assert running is not None
+        gone = asyncio.create_task(ocr._take_slot(20.0, "org-b"))
+        await asyncio.sleep(0.2)
+        gone.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await gone
+        running.release()
+        held = await ocr._take_slot(1.0, "org-c")
+        assert held is not None, "a read that was cancelled still stops the line"
+        held.release()
+
+    async def test_a_place_of_a_dead_loop_stops_nobody(self, monkeypatch) -> None:
+        """The process runs more than one loop. A loop that ended with a read
+        in the line never ran its ``finally``."""
+        dead = ocr._TURNS.join("org-b", 0.1)
+        assert dead is not None
+        dead.until = time.monotonic() - 1.0
+        held = await ocr._take_slot(1.0, "org-a")
+        assert held is not None
+        held.release()
+
+    def test_the_busy_sentence_is_for_a_member(self) -> None:
+        assert ocr._BUSY == "I am reading another file now. Try again in a minute."
+
+
 # ── 6. The scrubbed env ─────────────────────────────────────────────────────
 
 
@@ -627,6 +781,8 @@ class TestTheScrubbedEnv:
         assert not [k for k, v in env.items() if "oa3canary" in v]
         assert not set(CANARIES) & set(env)
         assert env["OMP_NUM_THREADS"] == "1" and env["MALLOC_ARENA_MAX"] == "2"
+        # Task 6040: its thread killed the child about 8 s into a read.
+        assert env["ORT_DISABLE_TELEMETRY"] == "1"
         assert "PATH" in env
 
     async def test_the_real_child_sees_no_secret(self, ocr_on, monkeypatch) -> None:
@@ -841,6 +997,99 @@ class TestTheWorker:
         assert order == steps, order
 
 
+#: The three calls that the allow list decides by their arguments.
+_BY_ARGUMENT = {16: "ioctl", 72: "fcntl", 302: "prlimit64"}
+
+
+class TestTheAllowList:
+    """Task 6040. The filter runs in the BPF interpreter below, so this fence
+    holds on Windows too."""
+
+    EPERM = _W._SECCOMP_RET_ERRNO | _W._EPERM
+    ALLOW = _W._SECCOMP_RET_ALLOW
+    X86 = _W._AUDIT_ARCH_X86_64
+
+    def test_the_child_takes_the_allow_list(self, monkeypatch) -> None:
+        import inspect
+
+        seen: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(_W._cc, "confine", lambda *args: seen.append(args))
+        _W._confine({"landlock_abi": 4})
+        assert seen == [(4, _W._cc.seccomp_allow_program)]
+        monkeypatch.undo()
+        # Each other child keeps the deny list: its own reads have no trace.
+        assert inspect.signature(_W._cc.confine).parameters["build"].default is (
+            _W._cc.seccomp_program)
+
+    def test_every_call_that_is_not_on_the_list_is_refused(self) -> None:
+        program = _W._cc.seccomp_allow_program()
+        allowed = set(_W._cc.SECCOMP_ALLOWED.values())
+        assert len(allowed) == len(_W._cc.SECCOMP_ALLOWED), "two names share a number"
+        for number in range(1024):  # the kernel of today ends under 480
+            if number in _BY_ARGUMENT:
+                continue
+            want = self.ALLOW if number in allowed else self.EPERM
+            assert _run_bpf(program, number, self.X86) == want, number
+            x32 = _run_bpf(program, number | _W._X32_SYSCALL_BIT, self.X86)
+            assert x32 == self.EPERM, number
+        assert _run_bpf(program, 0, 0x40000028) == _W._SECCOMP_RET_KILL_PROCESS
+        # ENOSYS numbers of a negative call: never allowed.
+        assert _run_bpf(program, 0xFFFFFFFF, self.X86) == self.EPERM
+
+    def test_the_arguments_decide_three_calls(self) -> None:
+        program = _W._cc.seccomp_allow_program()
+        for command, want in (
+            (1, self.ALLOW), (2, self.ALLOW), (3, self.ALLOW), (4, self.ALLOW),
+            (1030, self.ALLOW),
+            (8, self.EPERM), (10, self.EPERM), (15, self.EPERM),  # F_SETOWN, F_SETSIG, ...
+            (1026, self.EPERM), (1033, self.EPERM),  # F_NOTIFY, F_ADD_SEALS
+            (0x1_0000_0008, self.EPERM), (0, self.EPERM),
+        ):
+            assert _run_bpf(program, 72, self.X86, (5, command)) == want, command
+        for request, want in (
+            (0x5401, self.ALLOW), (0x8901, self.EPERM), (0x8902, self.EPERM),
+            (0x5412, self.EPERM), (0x541C, self.EPERM), (0x541B, self.EPERM),  # TIOCSTI, ...
+        ):
+            assert _run_bpf(program, 16, self.X86, (5, request)) == want, request
+        for pid, want in ((0, self.ALLOW), (1234, self.EPERM), (1 << 32, self.EPERM),
+                          (-1, self.EPERM)):
+            assert _run_bpf(program, 302, self.X86, (pid, 0)) == want, pid
+
+    def test_the_list_is_the_reviewed_one(self) -> None:
+        """A new name needs the review of spec ``one_assistant_context.md``
+        §4.1: which read makes it, and what it lets a parser bug do."""
+        assert set(_W._cc.SECCOMP_ALLOWED) == {
+            "mmap", "mprotect", "munmap", "brk", "mremap", "madvise",
+            "read", "write", "open", "close", "stat", "fstat", "lstat", "lseek", "pread64",
+            "access", "getcwd", "readlink", "getdents64", "openat", "newfstatat",
+            "readlinkat", "statx", "faccessat2",
+            "getpid", "uname", "getrusage", "sysinfo", "gettid", "sched_getaffinity",
+            "getrandom",
+            "gettimeofday", "time", "clock_gettime", "clock_getres", "getcpu",
+            "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sched_yield", "nanosleep",
+            "futex", "restart_syscall", "clock_nanosleep",
+            "exit", "exit_group",
+        }
+        assert set(_W._cc.SECCOMP_ALLOWED.values()).isdisjoint(
+            _W._cc.SECCOMP_DENIED.values())
+        assert _W._cc.FCNTL_ALLOWED == (1, 2, 3, 4, 1030)
+        assert _W._cc.IOCTL_ALLOWED == (0x5401,)
+
+    def test_the_numbers_are_the_ones_of_the_kernel_header(self) -> None:
+        """A wrong number would pass every test above."""
+        header = Path("/usr/include/x86_64-linux-gnu/asm/unistd_64.h")
+        if not header.is_file():
+            pytest.skip("this system has no x86-64 kernel header")
+        real = {name: int(number) for name, number in re.findall(
+            r"#define __NR_(\w+)\s+(\d+)", header.read_text(encoding="utf-8"))}
+        for table in (_W._cc.SECCOMP_ALLOWED, _W._cc.SECCOMP_DENIED):
+            for name, number in table.items():
+                # A header that is older than the call does not name it.
+                assert real.get(name, number) == number, name
+        for number, name in _BY_ARGUMENT.items():
+            assert real[name] == number, name
+
+
 def _run_bpf(
     program: list[tuple[int, int, int, int]], nr: int, arch: int, args: tuple[int, ...] = (),
 ) -> int:
@@ -1049,6 +1298,9 @@ pre = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 pre.settimeout(3)
 # A pipe made before the confinement, for the fcntl and ioctl attacks.
 pipe_r, pipe_w = os.pipe()
+# The allow list refuses getppid() too, so the pid is read here.
+PPID = os.getppid()
+os.getppid = lambda: PPID
 libc = ctypes.CDLL(None, use_errno=True)
 libc.syscall.restype = ctypes.c_long
 
@@ -1122,6 +1374,16 @@ def setaffinity_parent():
     ppid = os.getppid()
     os.sched_setaffinity(ppid, os.sched_getaffinity(ppid))
 
+def run_program():
+    os.execv("/bin/true", ["true"])
+
+def thread():
+    import _thread
+    try:
+        _thread.start_new_thread(int, ())
+    except RuntimeError:
+        raise OSError(errno.EPERM, "no new thread") from None
+
 def lazy_import():
     try:
         import sqlite3  # noqa: F401  (a module and a library that no step loaded)
@@ -1133,15 +1395,18 @@ if mode == "thread":
     # A thread that runs before the confinement would stay free of it.
     import threading, time
     threading.Thread(target=time.sleep, args=(30,), daemon=True).start()
-if mode in ("confine", "thread"):
+if mode in ("confine", "thread", "deny"):
     try:
-        w._confine({"landlock_abi": abi})
+        if mode == "deny":  # the deny list, which the other children have
+            w._cc.confine(abi)
+        else:
+            w._confine({"landlock_abi": abi})
         w._close_limits()
     except w._Refused as exc:
         print(json.dumps({"confine": exc.reason}))
         sys.exit(0)
 print(json.dumps({
-    "confine": "done" if mode == "confine" else "none",
+    "confine": "done" if mode in ("confine", "deny") else "none",
     "secret_file": attempt(lambda: read(secret)),
     "parent_environ": attempt(lambda: read(f"/proc/{os.getppid()}/environ")),
     "write_file": attempt(write),
@@ -1161,6 +1426,8 @@ print(json.dumps({
     "setaffinity_parent": attempt(setaffinity_parent),
     "stdlib_read": attempt(lambda: read(os.path.join(os.path.dirname(os.__file__), "json", "__init__.py"))),
     "lazy_import": attempt(lazy_import),
+    "thread": attempt(thread),
+    "run_program": "allowed" if mode == "none" else attempt(run_program),
 }))
 '''
 
@@ -1260,8 +1527,9 @@ class TestTheConfinement:
         assert not (Path(tmp_path) / "opt/acb/app/written.txt").exists()
         assert got["stdlib_read"] == "allowed:read", got
         assert got["lazy_import"] == "allowed:imported", got
-        if os.geteuid() != 0:  # root ignores RLIMIT_NPROC
-            assert got["fork"] in ("refused:EAGAIN", "refused:EWOULDBLOCK"), got
+        # Task 6040: the allow list refuses these, for root too.
+        for name in ("fork", "thread", "run_program"):
+            assert got[name] == "refused:EPERM", (name, got)
 
     @pytest.mark.skipif(sys.platform == "linux" and os.uname().machine != "x86_64",
                         reason="the seccomp filter is built for x86-64; another machine fails closed")
@@ -1308,10 +1576,15 @@ class TestTheConfinement:
         f"Landlock ABI {LANDLOCK_ABI} has no network rules; ABI 4 (Linux 6.7) adds TCP. "
         "The box (6.8) and the dev VPS have it"))
     def test_the_confined_child_cannot_connect_tcp(self, tmp_path, listener) -> None:
-        got = _probe(tmp_path, "confine", ocr.MIN_LANDLOCK_ABI, listener)
+        # With the deny list, a socket made before the confinement meets the
+        # TCP rule of Landlock. The allow list refuses connect() before that.
+        got = _probe(tmp_path, "deny", ocr.MIN_LANDLOCK_ABI, listener)
         assert got["confine"] == "done", got
-        # A socket made before the confinement meets Landlock's TCP rule.
         assert got["tcp_connect_open_socket"] == "refused:EACCES", got
+
+    def test_the_allow_list_refuses_a_connect_at_every_abi(self, tmp_path, listener) -> None:
+        got = _probe(tmp_path, "confine", min(LANDLOCK_ABI, ocr.MIN_LANDLOCK_ABI), listener)
+        assert got["tcp_connect_open_socket"] == "refused:EPERM", got
 
     def test_a_kernel_below_the_abi_fails_closed(self, tmp_path, listener) -> None:
         got = _probe(tmp_path, "confine", LANDLOCK_ABI + 1, listener)
@@ -1333,6 +1606,43 @@ class TestTheConfinement:
         assert got.ocr and "4471" in got.text
         img = await tools.parse_bounded(_image(["Total 1200 INR"], "JPEG"), ".jpg")
         assert isinstance(img, at.Extracted) and "1200" in img.text, img
+
+    async def test_each_kind_of_file_reads_under_the_allow_list(
+        self, ocr_on, monkeypatch,
+    ) -> None:
+        """Task 6040. A call that a decoder needs and that the list lacks
+        shows here, as a read that fails."""
+        monkeypatch.setattr(ocr, "MIN_LANDLOCK_ABI", min(LANDLOCK_ABI, 4))
+        png = _image(["Bracket qty 12"], "PNG")
+        got = await tools.parse_bounded(png, ".png")
+        assert isinstance(got, at.Extracted) and "Bracket" in got.text, got
+        # A fax page (CCITT G4) goes through another decoder of PDFium.
+        buf = io.BytesIO()
+        _page(["FAX NUMBER 4471"]).convert("1").save(buf, format="PDF", resolution=150)
+        got = await tools.parse_bounded(buf.getvalue(), ".pdf")
+        assert isinstance(got, at.Extracted) and "4471" in got.text, got
+        # A damaged file is one sentence, and no crash.
+        assert await tools.parse_bounded(png[: len(png) // 3], ".png") == ocr._REASONS["broken"]
+        assert await tools.parse_bounded(_bomb(), ".png") == ocr._REASONS["pixels"]
+
+    def test_a_long_read_does_not_die_of_a_library_thread(self) -> None:
+        """Task 6040. The telemetry of onnxruntime starts a thread about 8 s
+        after it loads, and the child may start none: each read that took
+        longer died of SIGSEGV. The file arrives here after 14 s."""
+        spec = {**ocr._spec("image", ocr.MAX_IMAGE_BYTES, 60.0),
+                "landlock_abi": min(LANDLOCK_ABI, 4)}
+        proc = subprocess.Popen(
+            ocr._worker_argv(spec), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env=ocr._child_env(),
+        )
+        try:
+            time.sleep(14.0)
+            assert proc.poll() is None, f"the child died: {proc.returncode}"
+            out, _ = proc.communicate(_image(["Total 1200 INR"], "PNG"), timeout=60)
+        finally:
+            proc.kill()
+            proc.wait()
+        assert proc.returncode == 0 and b"1200" in out and b'"end": null' in out, out
 
 
 # ── 12. The callers (fix round 2) ───────────────────────────────────────────
@@ -1451,7 +1761,8 @@ class TestTheCallers:
     async def test_a_busy_ocr_slot_answers_busy_and_is_not_cached(
         self, ocr_on, monkeypatch,
     ) -> None:
-        monkeypatch.setattr(ocr, "OCR_SLOT_WAIT_S", 0.2)
+        # The wait for a turn is what the deadline leaves after one read.
+        monkeypatch.setattr(route, "TEXT_ROUTE_BUDGET_S", ocr._READ_S + ocr._REAP_S + 0.5)
         h = _Harness(monkeypatch, filename="photo.png", mime="image/png",
                      payload=_image(["x"], "PNG"))
         assert ocr._SLOT.acquire(blocking=False)
@@ -1530,6 +1841,85 @@ class TestTheCallers:
 
 
 # ── 13. No false "no words" (fix round 2) ───────────────────────────────────
+
+
+class TestThePromptTexts:
+    """Task 6040. The model did not try an image, because three texts said
+    that it could not. Each one follows the flag, and off moves no byte."""
+
+    @staticmethod
+    def _email() -> Any:
+        from tests.unit.test_email_attachment_text import agents
+
+        return agents
+
+    @staticmethod
+    def _tool_doc(agents: Any, monkeypatch: pytest.MonkeyPatch, save: bool) -> str:
+        from acb_skills import chat_inputs
+
+        monkeypatch.setattr(chat_inputs, "save_attachment_on", lambda: save)
+        [tool] = [t for t in agents._agent_tools() if t.__name__ == "read_email_attachment"]
+        return " ".join(tool.__doc__.split())
+
+    @pytest.mark.parametrize("save", [False, True])
+    def test_the_email_tool_names_a_scan_and_an_image(
+        self, monkeypatch, ocr_on, save: bool,
+    ) -> None:
+        """Both forms of the tool: the read alone, and the one that also
+        saves the file, which every organization with that flag has."""
+        doc = self._tool_doc(self._email(), monkeypatch, save)
+        assert ("It reads the words of a scanned PDF and of a .png, .jpg or .jpeg image by "
+                "OCR. It reads no older .doc, .xls or .ppt file, and no attached mail.") in doc
+        assert "no image" not in doc
+
+    @pytest.mark.parametrize("save", [False, True])
+    def test_off_the_email_tool_is_as_it_was(self, monkeypatch, ocr_off, save: bool) -> None:
+        doc = self._tool_doc(self._email(), monkeypatch, save)
+        assert "It reads no image, no older .doc, .xls or .ppt file, and no attached mail." in doc
+        assert "OCR" not in doc
+
+    def test_the_chat_tool_names_a_scan_and_an_image(self, ocr_on) -> None:
+        doc = " ".join((tools.read_attachment_tool().__doc__ or "").split())
+        assert ("from common document, sheet and text files, and by OCR from a scanned PDF "
+                "and a .png, .jpg or .jpeg image. A refusal names the kinds.") in doc
+
+    def test_off_the_chat_tool_is_as_it_was(self, ocr_off) -> None:
+        tool = tools.read_attachment_tool()
+        assert tool is tools.read_attachment
+        assert tool.__doc__ == tools._READ_DOC and "OCR" not in tools._READ_DOC
+        assert tools._READ_KINDS in tools._READ_DOC
+
+    def test_the_failure_rule_tells_the_model_to_try_an_image(self, ocr_on) -> None:
+        from acb_skills import addendum
+
+        rule = addendum.attachment_failure_rule()
+        assert rule.startswith(
+            "read_attachment also reads the words of a scanned PDF and of a .png, .jpg or "
+            ".jpeg image, by OCR. Try it before you say that you cannot read one. ")
+        assert "save it as .docx, .pdf or .png" in rule and "and stop." in rule
+        for sub_agent in (False, True):
+            text = addendum.render_injected_tools_addendum(
+                is_sub_agent=sub_agent, effective_scope=frozenset({"read_attachment"}))
+            assert text.count(rule) == 1, sub_agent
+
+    def test_off_the_failure_rule_is_as_it_was(self, ocr_off) -> None:
+        from acb_skills import addendum
+
+        rule = addendum.attachment_failure_rule()
+        assert rule == addendum.ATTACHMENT_FAILURE_RULE
+        for sub_agent in (False, True):
+            text = addendum.render_injected_tools_addendum(
+                is_sub_agent=sub_agent, effective_scope=frozenset({"read_attachment"}))
+            assert text.count(rule) == 1 and "OCR" not in text, sub_agent
+
+    def test_a_native_agent_gets_the_same_rule_once(self, ocr_on) -> None:
+        import orchestrator._tool_injection as ti
+        from acb_skills import addendum
+
+        once = ti._with_attachment_rule("You help.", True)
+        assert once.count(addendum.attachment_failure_rule()) == 1
+        assert ti._with_attachment_rule(once, True) == once
+        assert ti._with_attachment_rule("You help.", False) == "You help."
 
 
 class TestNoFalseNoWords:

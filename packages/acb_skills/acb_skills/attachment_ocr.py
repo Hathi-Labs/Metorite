@@ -26,9 +26,10 @@ one thread, because the box has two cores.
 So before it loads a library or reads one untrusted byte, it confines itself,
 while it has one thread. Landlock lets it read only the Python and library
 dirs, write nowhere, and not bind or connect a TCP socket (Landlock ABI
-:data:`MIN_LANDLOCK_ABI`). A seccomp DENY list refuses the calls that reach
-another process or open a socket, as spec §4.1 lists them. It may not fork
-or grow a file. A Linux kernel below that ABI, a second thread, another
+:data:`MIN_LANDLOCK_ABI`). A seccomp ALLOW list (task 6040) passes the calls
+that a read makes, as spec §4.1 lists them, and refuses every other call. So
+the child opens no socket, reaches no process, starts no thread and runs no
+program. It may not grow a file. A Linux kernel below that ABI, a second thread, another
 machine than x86-64, or a filter that does not install makes the child answer
 ``unavailable``, so it fails closed. The worker's docstring gives the steps.
 
@@ -38,19 +39,24 @@ grows past :data:`_MAX_ANSWER_BYTES`. The parent reads stdout in chunks and
 never holds more than that cap. The child writes each page when it ends it
 (fix round 2), so after a time kill the parent keeps the pages that arrived.
 
-**Fairness.** At most :data:`MAX_OCR_CHILDREN` children live in the process.
-The wait for that slot is an ``await`` that holds no thread, and it gives up
-after :data:`OCR_SLOT_WAIT_S`. The child is an ``asyncio`` subprocess, so a
-read holds no pool thread and the event loop keeps serving every other run.
-The slot has no share for each organization (spec §4.1, a condition before
-the flag turns on).
+**Fairness** (task 6040). At most :data:`MAX_OCR_CHILDREN` children live in
+the process. The organizations take turns at that slot (:class:`_Turns`): the
+next read is of the organization whose last read is the oldest. So a customer
+waits for one read of each other customer at most, and never for the whole
+queue of one. An organization holds :data:`MAX_WAITING_PER_ORG` places in the
+line at most, because each place holds the bytes of a file. The organization
+is the bound tenant, never an argument (R5). The wait is an ``await`` that
+holds no thread. The child is an ``asyncio`` subprocess, so a read holds no
+pool thread and the event loop keeps serving every other run.
 
-**The wait budget** (fix rounds 1 and 2). With no deadline, the worst case is
-the text parse, then the slot wait, then the OCR kill and the reap:
-``DEADLINE_SECONDS + _WAIT_MARGIN + OCR_SLOT_WAIT_S + OCR_TIMEOUT_S +
-_REAP_S``, 20 + 2 + 3 + 28 + 2 = 55 s. A caller can pass a *deadline*. Then
-the slot wait, the child and the reap all end before it. The email text route
-passes one, so the provider fetch fits in its 60 s too.
+**The wait budget** (fix rounds 1 and 2, task 6040). A caller can pass a
+*deadline*. Then the slot wait ends :data:`_READ_S` before it, and the child
+and the reap end before it too. The email text route passes one, so the
+provider fetch fits in its 60 s too. With no deadline (the chat tool) the slot
+wait is :data:`OCR_SLOT_WAIT_S`, and the worst case is the text parse, that
+wait, the OCR kill and the reap: ``DEADLINE_SECONDS + _WAIT_MARGIN +
+OCR_SLOT_WAIT_S + OCR_TIMEOUT_S + _REAP_S``, 20 + 2 + 30 + 28 + 2 = 82 s. The
+watchdog of a chat run allows 300 s for one tool.
 
 **Who gets OCR.** Only a caller that can wait. A caller with a short budget
 passes ``ocr=False`` to ``parse_bounded``. The spec (§4.1) lists each caller,
@@ -165,8 +171,14 @@ OCR_CPU_SECONDS = 40
 MIN_LANDLOCK_ABI = 4
 #: The OCR children that live at one time in the process.
 MAX_OCR_CHILDREN = 1
-#: How long a read waits for a free child slot, then answers busy.
-OCR_SLOT_WAIT_S = 3.0
+#: How long a read with no deadline waits for its turn, then answers busy. One
+#: read holds the child for at most ``OCR_TIMEOUT_S + _REAP_S``, 30 s.
+OCR_SLOT_WAIT_S = 30.0
+#: The time that a read which waits for its turn keeps for itself. A cold
+#: child took 10 s for one page on the box (2026-12-10).
+_READ_S = 12.0
+#: The reads of one organization that may wait in the line.
+MAX_WAITING_PER_ORG = 4
 _SLOT_POLL_S = 0.1
 #: The bytes of the child's answer that the parent reads. One more byte kills
 #: the child (fix round 1, P1: a child that wrote 600 MB once grew the parent
@@ -183,18 +195,25 @@ _MIN_OCR_S = 5.0
 #: Each library in the child runs on one thread. glibc keeps two malloc
 #: arenas, which took the address space from 3.0 GB to 0.9 GB. None of these
 #: names holds a secret.
-_THREAD_VALUES = {
+#:
+#: ⚠️ ``ORT_DISABLE_TELEMETRY`` is not optional (task 6040). The telemetry of
+#: onnxruntime 1.30 runs ``sh`` to name the machine, and it starts a thread. About
+#: 8 s later that thread starts a second one. The child may start none, so
+#: that raised, and the child died of SIGSEGV: each read of more than some
+#: pages failed. It also wants to send to Microsoft, which the filter stops.
+_CHILD_VALUES = {
     "OMP_NUM_THREADS": "1",
     "OPENBLAS_NUM_THREADS": "1",
     "MKL_NUM_THREADS": "1",
     "MALLOC_ARENA_MAX": "2",
+    "ORT_DISABLE_TELEMETRY": "1",
 }
 
 _WORKER = Path(__file__).resolve().with_name("attachment_ocr_worker.py")
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _JPEG_MAGIC = b"\xff\xd8\xff"
 
-_BUSY = "Another scanned file is being read now. Try again in a moment."
+_BUSY = "I am reading another file now. Try again in a minute."
 _TOO_SLOW = (
     "Reading the scanned pages took too long, so I stopped. Ask the member "
     "for a shorter file or a text copy."
@@ -279,14 +298,93 @@ class _Held:
         _SLOT.release()
 
 
-async def _take_slot(wait: float) -> _Held | None:
+class _Place:
+    """One read that waits for its turn."""
+
+    def __init__(self, org: str, until: float) -> None:
+        self.org = org
+        #: Past this time the place counts for nothing, so a loop that died
+        #: with a read in the line cannot stop the line.
+        self.until = until
+
+
+class _Turns:
+    """The line in front of the one child slot (task 6040).
+
+    The organization whose last read is the oldest goes first, and its reads
+    go in the order that they came. One organization that reads many files
+    then never makes another wait for more than one of them. The line is in
+    memory and is of the process, as the slot is. A lock guards it, because
+    the process can run more than one loop.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._line: list[_Place] = []
+        #: The number of the last read of each organization.
+        self._last: dict[str, int] = {}
+        self._reads = 0
+
+    def join(self, org: str, wait: float) -> _Place | None:
+        """A place in the line, or ``None`` when *org* has too many in it."""
+        with self._lock:
+            if sum(p.org == org for p in self._line) >= MAX_WAITING_PER_ORG:
+                return None
+            place = _Place(org, time.monotonic() + wait + 1.0)
+            self._line.append(place)
+            return place
+
+    def take(self, place: _Place) -> bool:
+        """True when it is the turn of *place* and the slot was free."""
+        with self._lock:
+            now = time.monotonic()
+            # ``min`` keeps the first of equals, so the line order decides.
+            first = min(
+                (p for p in self._line if p is place or p.until > now),
+                key=lambda p: self._last.get(p.org, 0), default=None,
+            )
+            if first is not place or not _SLOT.acquire(blocking=False):
+                return False
+            self._line.remove(place)
+            self._reads += 1
+            self._last[place.org] = self._reads
+            return True
+
+    def leave(self, place: _Place) -> None:
+        with self._lock:
+            if place in self._line:
+                self._line.remove(place)
+
+
+_TURNS = _Turns()
+
+
+def _org() -> str:
+    """The tenant that the request or the run bound, or ``""``. Never an
+    argument (R5). Reads with no tenant share one lane."""
+    try:
+        from acb_common.db import current_tenant
+
+        return str(current_tenant() or "")
+    except Exception:  # a fault here never stops a read
+        return ""
+
+
+async def _take_slot(wait: float, org: str = "") -> _Held | None:
+    """The child slot, when the turn of *org* comes within *wait* seconds."""
     loop = asyncio.get_running_loop()
     end = loop.time() + wait
-    while not _SLOT.acquire(blocking=False):
-        if loop.time() >= end:
-            return None
-        await asyncio.sleep(_SLOT_POLL_S)
-    return _Held()
+    place = _TURNS.join(org, wait)
+    if place is None:
+        return None
+    try:
+        while not _TURNS.take(place):
+            if loop.time() >= end:
+                return None
+            await asyncio.sleep(_SLOT_POLL_S)
+        return _Held()
+    finally:
+        _TURNS.leave(place)  # also when the caller was cancelled
 
 
 # ── The child ────────────────────────────────────────────────────────────────
@@ -316,13 +414,13 @@ def _worker_argv(spec: dict[str, Any]) -> list[str]:
 
 
 def _child_env() -> dict[str, str]:
-    """The child's env: the ``child_env`` allowlist and the thread names only.
+    """The child's env: the ``child_env`` allowlist and :data:`_CHILD_VALUES`.
 
     The gateway env holds the database URLs, the provider keys and the
     internal bearer. A child that reads untrusted bytes must not hold them
     (WS-49 BH-1).
     """
-    return child_env(extra=_THREAD_VALUES)
+    return child_env(extra=_CHILD_VALUES)
 
 
 class _Stream:
@@ -716,8 +814,8 @@ async def ocr_bounded(
     words, the answer is that, marked ``ocr``. *deadline* is a time of the
     running loop: the slot wait, the child and the reap all end before it,
     and too little time left gives the timeout sentence at once. It never
-    raises: a refusal, a busy slot (``ReaderBusy``), a crash, a timeout and a
-    bug each give one sentence.
+    raises: a refusal, a turn that did not come in time (``ReaderBusy``), a
+    crash, a timeout and a bug each give one sentence.
     """
     kind = "pdf" if suffix.lower() == ".pdf" else "image"
     if kind == "image":
@@ -736,8 +834,11 @@ async def ocr_bounded(
     least = min(_MIN_OCR_S, OCR_TIMEOUT_S)
     if _left() - _REAP_S < least:
         return _TOO_SLOW
-    held = await _take_slot(min(OCR_SLOT_WAIT_S, max(0.0, _left() - _REAP_S - least)))
+    # A caller with a deadline waits for its turn as long as a read still fits.
+    wait = OCR_SLOT_WAIT_S if deadline is None else max(0.0, _left() - _REAP_S - _READ_S)
+    held = await _take_slot(wait, _org())
     if held is None:
+        _log.info("attachment_ocr.busy", kind=kind, size=len(data), wait=round(wait, 1))
         return ReaderBusy(_BUSY)
     timeout = min(OCR_TIMEOUT_S, _left() - _REAP_S)
     if timeout < least:

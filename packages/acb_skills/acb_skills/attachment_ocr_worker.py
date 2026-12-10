@@ -39,24 +39,25 @@ in a native parser must find nothing to read and nowhere to send it:
    threads first, and answers ``unavailable`` for any count but 1. Landlock
    lets the child READ only the Python dirs and the shared library dirs, and
    write nowhere. With ABI 4 or later it refuses each TCP bind and connect.
-   The seccomp filter is :func:`seccomp_program`, a DENY list.
+   The seccomp filter is ``child_confine.seccomp_allow_program``, an ALLOW
+   list (task 6040): each call that a read does not make answers EPERM. So
+   the child starts no thread, no process and no program from here.
 4. ``_preload``: every native library loads, all three models load, and one
-   small OCR run warms the engine. Loading onnxruntime starts a helper
-   thread, which now starts confined.
-5. ``_close_limits``: ``RLIMIT_NPROC`` is 0, so no fork and no new thread,
-   and ``RLIMIT_FSIZE`` is 0, so no file grows. The filter lets
+   small OCR run warms the engine. onnxruntime would start a telemetry thread
+   here, so the parent turns its telemetry off (``_CHILD_VALUES``).
+5. ``_close_limits``: ``RLIMIT_NPROC`` is 0, a second stop for a fork or a
+   thread, and ``RLIMIT_FSIZE`` is 0, so no file grows. The filter lets
    ``prlimit64`` act on the child itself only, so these two calls pass.
 6. Only then does the child read the untrusted bytes from stdin.
 
 The probe of ``TestTheConfinement`` proves each of these on a confined child,
 on Linux 6.8 with Landlock ABI 4: it cannot read a file of the app dir or
-its parent's environ, write a file, fork, open a TCP, UDP or Unix socket, or
-set up io_uring. It cannot send a signal to its parent, set the parent's
+its parent's environ, write a file, fork, run a program, open a TCP, UDP or
+Unix socket, or set up io_uring. It cannot send a signal to its parent, set the parent's
 limits or priority, or make the kernel send the parent SIGIO through
 ``F_SETOWN`` or ``FIOSETOWN``. A glibc ``abort()`` still ends the child,
-because abort falls back to a fault. The filter refuses each call that it
-names. It does not refuse a call that it does not name, so it is no proof
-against a call that nobody listed (spec §4.1, the residual risk).
+because abort falls back to a fault. Since task 6040 the filter is an allow
+list, so a call that nobody thought of is refused too (spec §4.1).
 
 Landlock and seccomp are Linux features. On Windows, the dev box only, steps
 2, 3 and 5 do nothing, and the parent logs ``attachment_ocr.unconfined``. On
@@ -153,9 +154,10 @@ _close_limits = _cc.close_limits
 
 
 def _confine(spec: dict[str, Any]) -> None:
-    """Landlock and the seccomp filter of ``child_confine``, BEFORE the
-    preload and the bytes. The child must have ONE thread here (round 3)."""
-    _cc.confine(spec["landlock_abi"])
+    """Landlock and the seccomp ALLOW list of ``child_confine`` (task 6040),
+    BEFORE the preload and the bytes. The child must have ONE thread here
+    (round 3)."""
+    _cc.confine(spec["landlock_abi"], _cc.seccomp_allow_program)
 
 
 def _spec(raw: str) -> dict[str, Any]:
