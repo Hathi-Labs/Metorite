@@ -36,6 +36,7 @@ import hashlib
 import io
 import json
 import sys
+import threading
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -191,8 +192,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
                         put_error=None, lock=True, encoded=[])
     monkeypatch.setattr(get_settings(), "studio_orgs", ORG)
     monkeypatch.setattr(get_settings(), "studio_file_upload_orgs", ORG)
-    for counts in (files._UPLOADS_IN_FLIGHT, files._MEMBER_UPLOADS, invoke._IN_FLIGHT):
+    for counts in (files._UPLOADS_IN_FLIGHT, files._MEMBER_UPLOADS, invoke._IN_FLIGHT,
+                   files._ENCODING):
         counts.clear()
+    monkeypatch.setattr(files, "_LAST_ENCODER", "")
 
     @contextlib.asynccontextmanager
     async def _session() -> AsyncIterator[object]:
@@ -257,7 +260,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     yield w
     # Each slot went back, whatever the answer was.
     assert files._UPLOADS_IN_FLIGHT == {} and files._MEMBER_UPLOADS == {}
-    assert invoke._IN_FLIGHT == {}
+    assert invoke._IN_FLIGHT == {} and set() == files._ENCODING
     assert files._STUDIO_ENCODE.acquire(blocking=False)
     files._STUDIO_ENCODE.release()
     assert w.open == 0 and w.deletes == []
@@ -341,6 +344,36 @@ def test_a_name_that_a_card_cannot_show_is_422(world, name) -> None:
     body = _Body()
     assert _code(_call(body, name=name)) == (422, "file_invalid")
     assert (world.sessions, body.reads) == (0, 0)
+
+
+@pytest.mark.parametrize("name", [
+    "\u3164", "\u2800\u2800.pdf", "invoice\u3164.pdf", "\uffa0", "\u115f\u1160", "\u00a0\u3000",
+    "\u200d", "\u200c\u200d", "\u0301", "\ufe0f"])
+def test_a_name_that_is_blank_to_the_eye_is_422(world, name) -> None:
+    """The review of PR 4249. A Hangul filler (U+3164) is a letter and a blank of
+    Braille (U+2800) is a symbol, so ``is_invisible`` holds neither. Mutation:
+    drop ``_BLANKS``, and U+3164 gives 201."""
+    assert _code(_call(name=name)) == (422, "file_invalid")
+    assert world.sessions == 0
+
+
+@pytest.mark.parametrize("name", [
+    "\u0915\u094d\u200d\u0937.pdf",  # Hindi: ka, virama, U+200D, ssa
+    "\u0930\u094d\u200c\u0915 1.pdf",  # Hindi: ra, virama, U+200C, ka
+    "\u0b95\u0bcd\u200c\u0bb7.pdf",  # Tamil: ka, pulli, U+200C, ssa
+    "\u0d05\u0d35\u0d28\u0d4d\u200d.pdf",  # Malayalam: U+200D at the end of a word
+    "\u0645\u06cc\u200c\u0631\u0648\u062f.pdf"])  # Urdu: U+200C between letters
+def test_a_joiner_inside_an_indian_name_is_legal(world, name) -> None:
+    """The rule of ``app_requests.JOINERS``. The customers write Hindi and
+    Tamil. Mutation: use ``is_invisible`` alone, and each case gives 422."""
+    status, got = _call(name=name)
+    assert status == 201 and got["name"] == name
+
+
+@pytest.mark.parametrize("name", ["inv\u200doice.pdf", "\u200dabc.pdf", "a\u200c.pdf",
+                                  "\u0915\u094d\u200d\u200d.pdf", "1\u200d2.pdf"])
+def test_a_joiner_that_no_script_needs_is_422(world, name) -> None:
+    assert _code(_call(name=name)) == (422, "file_invalid")
 
 
 def test_a_name_in_another_script_passes(world) -> None:
@@ -641,6 +674,132 @@ def test_a_studio_encode_that_waits_too_long_is_503_busy(world, monkeypatch) -> 
     finally:
         files._STUDIO_ENCODE.release()
     assert world.audits[0]["detail"]["outcome"] == "failed"
+
+
+def _slow_child(monkeypatch: pytest.MonkeyPatch) -> tuple[list[bytes], asyncio.Event]:
+    """A child of the encoder that waits for the event. The list holds the bytes
+    of each photo, in the order in which its child started."""
+    started: list[bytes] = []
+    gate = asyncio.Event()
+
+    async def _child(argv: list[str], data: bytes, timeout: float, cap: int = 0) -> Any:
+        started.append(data)
+        await gate.wait()
+        return await _pure_child(argv, data, timeout, cap)
+
+    monkeypatch.setattr(signature_image, "_run_child", _child)
+    return started, gate
+
+
+async def _until(holds: Any) -> None:
+    for _ in range(500):
+        if holds():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the wait never ended")
+
+
+def test_one_member_encodes_one_photo_at_a_time(world, monkeypatch) -> None:
+    """The review of PR 4249: one member held the one encoder of every tenant. This
+    test gives Studio room for two encodes, so only the rule of the member can
+    hold the second photo of Ana back. Ben gets the free room at once.
+    Mutation: drop ``place``, and Ana takes both."""
+    monkeypatch.setattr(files, "_STUDIO_ENCODE", threading.BoundedSemaphore(2))
+    monkeypatch.setattr(files, "_ENCODE_POLL_S", 0.01)
+    monkeypatch.setattr(signature_image, "SLOT_WAIT_S", 30.0)
+
+    async def go() -> None:
+        started, gate = _slow_child(monkeypatch)
+        anas = [asyncio.ensure_future(_send(_Body(_jpeg()), name="a.jpg")) for _ in range(2)]
+        await _until(lambda: files._UPLOADS_IN_FLIGHT.get(ORG) == 2 and len(started) == 1)
+        await asyncio.sleep(0.1)
+        assert len(started) == 1
+        ben = asyncio.ensure_future(_send(_Body(_jpeg()), name="a.jpg",
+                                          user=_user("ben@example.test")))
+        await _until(lambda: len(started) == 2)
+        gate.set()
+        assert [g[0] for g in await asyncio.gather(*anas, ben)] == [201, 201, 201]
+        assert len(started) == 3
+
+    asyncio.run(go())
+
+
+def test_the_member_that_encoded_last_lets_the_next_member_go_first(world, monkeypatch) -> None:
+    """Ana encoded last, and she waits. Ben waits too. The encoder comes free, and
+    Ana asks first. She gets it only after Ben. So a loop of slow photos of one
+    member holds no other member out. The test asks for each member by hand.
+    Mutation: drop the ``_LAST_ENCODER`` rule, and Ana gets it at once."""
+    monkeypatch.setattr(files, "_LAST_ENCODER", f"{ORG}/{ANA_LOW}")
+    held = files._STUDIO_ENCODE
+    assert held.acquire(blocking=False)
+    order: list[str] = []
+
+    async def go() -> None:
+        ask = {"ana": asyncio.Event(), "ben": asyncio.Event()}
+
+        async def wait(taken: Any, end: float) -> None:
+            me = ask[asyncio.current_task().get_name()]  # type: ignore[union-attr]
+            while not taken():
+                await me.wait()
+                me.clear()
+
+        monkeypatch.setattr(files, "_wait_until", wait)
+
+        async def encode(who: str, member: str) -> None:
+            up = files._Upload(ORG, member, PID, "invoice", "pdf", NAME)
+            async with files._encode_slot(up):
+                order.append(who)
+
+        ana = asyncio.create_task(encode("ana", ANA_LOW), name="ana")
+        ben = asyncio.create_task(encode("ben", "ben@example.test"), name="ben")
+        await _settle()
+        held.release()
+        ask["ana"].set()
+        await _settle()
+        assert order == []
+        ask["ben"].set()
+        await ben
+        ask["ana"].set()
+        await ana
+
+    asyncio.run(asyncio.wait_for(go(), 10))
+    assert order == ["ben", "ana"]
+
+
+def test_a_member_whose_place_is_taken_too_long_is_503_busy(world, monkeypatch) -> None:
+    monkeypatch.setattr(files, "_ENCODE_POLL_S", 0.01)
+    monkeypatch.setattr(signature_image, "SLOT_WAIT_S", 0.05)
+    files._ENCODING.add(f"{ORG}/{ANA_LOW}")
+    assert _code(_call(_Body(_jpeg()), name="a.jpg")) == (503, "busy")
+    files._ENCODING.add(f"{ORG}/{ANA_LOW}")
+    assert _call(_Body(_jpeg()), name="a.jpg", user=_user("ben@example.test"))[0] == 201
+    files._ENCODING.clear()
+    assert "encoder" not in world.audits[0]["detail"], "no child ran, so the rate counts nothing"
+
+
+def test_the_member_that_encoded_last_gets_the_encoder_when_nobody_waits(world) -> None:
+    for _ in range(3):
+        assert _call(_Body(_jpeg()), name="a.jpg")[0] == 201
+
+
+@pytest.mark.parametrize(("exc", "ran"), [
+    (signature_image.SignatureImageError("no slot", 503, code="busy"), False),
+    (signature_image.SignatureImageError("no start", 503, code="no_start"), False),
+    (signature_image.SignatureImageError("took longer than 10 seconds", 503), True),
+    (signature_image.SignatureImageError("Too many pixels.", 400), True),
+    (signature_image.SignatureImageError("Too big.", 413), True)])
+def test_a_refused_photo_that_used_the_encoder_counts_toward_the_rate(
+        world, monkeypatch, exc, ran) -> None:
+    """The audit row holds the mark that ``UPLOAD_RATE_SQL`` counts. Mutation:
+    drop ``encoded=ran``, and a loop of slow photos never meets the rate."""
+    async def _encode(data: bytes) -> Any:
+        raise exc
+
+    monkeypatch.setattr(signature_image, "encode_capture", _encode)
+    assert _call(_Body(_jpeg()), name="a.jpg")[0] == exc.status
+    [audit] = world.audits
+    assert audit["detail"].get("encoder") == (files.ENCODER_RAN if ran else None)
+    assert f"detail->>'encoder' = '{files.ENCODER_RAN}'" in files_store.UPLOAD_RATE_SQL
 
 
 @pytest.mark.parametrize(("exc", "status", "code"), [

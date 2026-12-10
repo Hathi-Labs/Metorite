@@ -135,7 +135,7 @@ import threading
 import unicodedata
 import uuid
 import weakref
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
@@ -149,6 +149,7 @@ from acb_skills.untrusted import is_invisible
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from gateway import signature_image
+from gateway.app_requests import JOINERS
 from gateway.db import tenant_session as _tenant_session
 from gateway.package_host import resolve as _resolve
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
@@ -269,6 +270,17 @@ _MEMBER_UPLOADS: dict[str, int] = {}
 #: so a second event loop starts no extra child.
 _STUDIO_ENCODE = threading.BoundedSemaphore(1)
 _ENCODE_POLL_S = 0.1
+#: The members, as ``<org>/<member>``, that hold the encoder or wait for it.
+#: Each member has ONE place, so a member with two slow photos never fills the
+#: queue of every tenant (review of PR 4249). ``_LAST_ENCODER`` is the member
+#: that held the encoder last. That member lets each other waiting member go
+#: first, so a loop of slow photos of one member holds no other member out.
+_ENCODING: set[str] = set()
+_LAST_ENCODER = ""
+#: The mark of an audit row whose photo used the encoder and was refused.
+#: ``files_store.UPLOAD_RATE_SQL`` counts it, so a loop of bad photos meets the
+#: rate.
+ENCODER_RAN = "ran"
 
 #: The magic bytes that the sniff reads, at offset 0.
 _PDF_MAGIC = b"%PDF-"
@@ -552,11 +564,13 @@ class _Stored:
 
 
 class _Refuse(Exception):
-    """A refusal between the two sessions. It carries the :class:`_Fail`."""
+    """A refusal between the two sessions. It carries the :class:`_Fail`, and
+    *encoded* says that the photo used the encoder first."""
 
-    def __init__(self, fail: _Fail) -> None:
+    def __init__(self, fail: _Fail, *, encoded: bool = False) -> None:
         super().__init__(fail.reason)
         self.fail = fail
+        self.encoded = encoded
 
 
 def _answer(status: int, code: str, message: str, *, outcome: str = "refused",
@@ -572,11 +586,36 @@ def _extension(name: str) -> str:
     return f".{ext.lower()}" if dot and stem else ""
 
 
+#: The characters that draw nothing and that ``is_invisible`` does not hold, for
+#: they count as letters: the four Hangul fillers, and the blank of Braille.
+_BLANKS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+#: The categories that draw nothing alone: each space, control and format
+#: character, and each mark that sits on another character.
+_NO_INK = ("Z", "C", "Mn", "Me")
+
+
+def _hides(name: str) -> bool:
+    """True when *name* holds a character that a card cannot show.
+
+    The rule is ``is_invisible`` less ``app_requests.JOINERS``, as on the card. A
+    joiner (U+200C, U+200D) must follow a letter with no case, or a mark. Hindi,
+    Tamil and Urdu use it there, and no Latin name does."""
+    before = ""
+    for ch in name:
+        joins = ch in JOINERS and before and unicodedata.category(before) in ("Lo", "Mn", "Mc")
+        if ch in _BLANKS or unicodedata.category(ch) in ("Cc", "Zl", "Zp") \
+                or (is_invisible(ch) and not joins):
+            return True
+        before = ch
+    return False
+
+
 def _check_name(name: str) -> str:
-    """*name* when a card can show all of it (Q3), else 422 ``file_invalid``."""
-    hidden = any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") or is_invisible(ch) for ch in name)
-    if not 1 <= len(name) <= files_store.MAX_NAME or not name.strip() or hidden \
-            or not storable_text(name):
+    """*name* when a card can show all of it (Q3), else 422 ``file_invalid``. A
+    name that is blank to the eye is refused too."""
+    shows = any(not unicodedata.category(ch).startswith(_NO_INK) for ch in name)
+    if not 1 <= len(name) <= files_store.MAX_NAME or not storable_text(name) \
+            or not shows or _hides(name):
         raise _answer(422, FILE_INVALID, NAME_TEXT).error
     return name
 
@@ -675,10 +714,12 @@ async def _over_limit(db: Any, up: _Upload, size: int) -> _Fail | None:
 
 
 def _upload_detail(up: _Upload, fail: _Fail | None, stored: _Stored | None = None,
-                   file_id: str | None = None, sha256: str | None = None) -> dict[str, Any]:
+                   file_id: str | None = None, sha256: str | None = None, *,
+                   encoded: bool = False) -> dict[str, Any]:
     """Q9. The audit row of one upload. It never holds the name of the file, its
-    bytes or its object key. ``op`` and ``outcome`` are the two values that the
-    rate reads (``files_store.UPLOAD_RATE_SQL``)."""
+    bytes or its object key. ``op``, ``outcome`` and ``encoder`` are the values
+    that the rate reads (``files_store.UPLOAD_RATE_SQL``). *encoded* marks a
+    refused photo that used the encoder."""
     detail: dict[str, Any] = {"op": "upload", "object": up.object_name, "field": up.field,
                               "outcome": "ok" if fail is None else fail.outcome}
     if fail is not None and fail.reason is not None:
@@ -687,13 +728,15 @@ def _upload_detail(up: _Upload, fail: _Fail | None, stored: _Stored | None = Non
         detail["size_bytes"], detail["mime"] = len(stored.data), stored.mime
     if file_id is not None:
         detail["file_id"], detail["sha256"] = file_id, sha256
+    if encoded:
+        detail["encoder"] = ENCODER_RAN
     return detail
 
 
-async def _audit_alone(up: _Upload, fail: _Fail) -> None:
+async def _audit_alone(up: _Upload, fail: _Fail, *, encoded: bool = False) -> None:
     """The audit row of a refusal while no session is open."""
     await record_app_audit_bound(app_id=up.package_id, user_email=up.member, kind="action",
-                                 detail=_upload_detail(up, fail))
+                                 detail=_upload_detail(up, fail, encoded=encoded))
 
 
 async def _upload_body(request: Request) -> bytes:
@@ -738,19 +781,44 @@ def _stored_name(name: str, mime: str) -> str:
     return stem[:files_store.MAX_NAME - len(own[0])] + own[0]
 
 
-@contextlib.asynccontextmanager
-async def _encode_slot() -> AsyncIterator[None]:
-    """Q5. The one encode of Studio. A wait past ``SLOT_WAIT_S`` is 503 ``busy``."""
+async def _wait_until(taken: Callable[[], bool], end: float) -> None:
+    """Try *taken* until it answers True. Past the loop time *end*, 503 ``busy``."""
     loop = asyncio.get_running_loop()
-    end = loop.time() + signature_image.SLOT_WAIT_S
-    while not _STUDIO_ENCODE.acquire(blocking=False):
+    while not taken():
         if loop.time() >= end:
             raise _Refuse(_encoder_busy())
         await asyncio.sleep(_ENCODE_POLL_S)
+
+
+@contextlib.asynccontextmanager
+async def _encode_slot(up: _Upload) -> AsyncIterator[None]:
+    """Q5. The one encode of Studio, and the one place of the member of *up*
+    (:data:`_ENCODING`). A wait past ``SLOT_WAIT_S`` is 503 ``busy``."""
+    global _LAST_ENCODER
+    me = f"{up.org}/{up.member}"
+
+    def place() -> bool:
+        if me in _ENCODING:
+            return False
+        _ENCODING.add(me)
+        return True
+
+    def encoder() -> bool:
+        if me == _LAST_ENCODER and len(_ENCODING) > 1:
+            return False  # another member waits, or holds the encoder
+        return _STUDIO_ENCODE.acquire(blocking=False)
+
+    end = asyncio.get_running_loop().time() + signature_image.SLOT_WAIT_S
+    await _wait_until(place, end)
     try:
-        yield
+        await _wait_until(encoder, end)
+        try:
+            yield
+        finally:
+            _LAST_ENCODER = me
+            _STUDIO_ENCODE.release()
     finally:
-        _STUDIO_ENCODE.release()
+        _ENCODING.discard(me)
 
 
 def _encoder_busy() -> _Fail:
@@ -758,21 +826,24 @@ def _encoder_busy() -> _Fail:
                    retry_after=BUSY_RETRY_AFTER)
 
 
-async def _prepare(data: bytes, name: str) -> _Stored:
+async def _prepare(data: bytes, up: _Upload) -> _Stored:
     """Step 5: the sniff, then the bytes to store. A PDF stays as it is. An image
     goes through the confined encoder of D24a, which writes no metadata."""
+    name = up.name
     if _sniff(data, name) == "pdf":
         if len(data) > files_store.MAX_FILE_BYTES:
             raise _Refuse(_answer(413, FILE_TOO_LARGE, PDF_TOO_LARGE_TEXT))
         return _Stored(data, _PDF_MIME, _stored_name(name, _PDF_MIME))
     try:
-        async with _encode_slot():
+        async with _encode_slot(up):
             made = await signature_image.encode_capture(data)
     except signature_image.SignatureImageError as exc:
+        # These two codes say that no child ran, so they cost the encoder nothing.
+        ran = exc.code not in ("busy", "no_start")
         if exc.status == 503:
-            raise _Refuse(_encoder_busy()) from None
+            raise _Refuse(_encoder_busy(), encoded=ran) from None
         code = FILE_TOO_LARGE if exc.status == 413 else FILE_INVALID
-        raise _Refuse(_answer(exc.status, code, str(exc))) from None
+        raise _Refuse(_answer(exc.status, code, str(exc)), encoded=ran) from None
     return _Stored(made.data, made.content_type, _stored_name(name, made.content_type))
 
 
@@ -833,10 +904,10 @@ async def _run_upload(request: Request, user: UserContext, up: _Upload) -> dict[
         raise fail.error
     # No session is open from here to session B.
     try:
-        stored = await _prepare(await _upload_body(request), up.name)
+        stored = await _prepare(await _upload_body(request), up)
         put = await _put(stored, up.org)
     except _Refuse as exc:
-        await _audit_alone(up, exc.fail)
+        await _audit_alone(up, exc.fail, encoded=exc.encoded)
         raise exc.fail.error from None
     with _writer_slot(up.org, True) as admitted:
         if admitted:

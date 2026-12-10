@@ -100,7 +100,7 @@ from acb_common.studio_access import Viewer
 from acb_common.studio_fields import FieldError
 from fastapi import HTTPException, Response
 from fastapi.responses import JSONResponse
-from gateway import app_requests
+from gateway import app_requests, signature_image
 from gateway.routes.studio import files, invoke, packages
 from gateway.studio import files_store, objects_store, packages_store
 from sqlalchemy import create_engine, text
@@ -1436,14 +1436,14 @@ def uploads(world, monkeypatch) -> Any:
 
 
 async def _send(world: Any, email: str = OWEN, data: bytes = PDF, *, org: str | None = None,
-                pid: str | None = None, field: str = "pdf",
-                obj: str = "invoice") -> tuple[int, Any, dict[str, str]]:
+                pid: str | None = None, field: str = "pdf", obj: str = "invoice",
+                name: str = "Receipt 1.pdf") -> tuple[int, Any, dict[str, str]]:
     """The real upload route."""
     token = bind_tenant(org or world.a)
     try:
         got = await files.upload_record_file(
             pid or world.pid, obj, _UploadRequest(data), field=field,  # type: ignore[arg-type]
-            name="Receipt 1.pdf", user=_user(org or world.a, email))
+            name=name, user=_user(org or world.a, email))
     except HTTPException as exc:
         return exc.status_code, exc.detail, dict(exc.headers or {})
     finally:
@@ -1634,6 +1634,31 @@ def test_r8_the_31st_upload_in_a_minute_is_429_also_after_claims_and_replaces(
            o=world.a, p=world.pid, e=OWEN, d=json.dumps({"op": "upload", "outcome": "ok"}))
     status, detail, _ = _run(world, lambda: _send(world))
     assert (status, detail["code"]) == (429, "upload_rate") and "in a day" in detail["message"]
+
+
+def test_r8_refused_photos_count_toward_the_rate(world, uploads, monkeypatch) -> None:
+    """The review of PR 4249. A photo that the encoder refuses writes no file row,
+    but its audit row counts. A refusal that never reached the encoder does not.
+    Mutation: count only ``ok`` in ``UPLOAD_RATE_SQL``, and the loop never ends."""
+    async def refuse(data: bytes) -> Any:
+        raise signature_image.SignatureImageError("It may be damaged.", 400)
+
+    monkeypatch.setattr(signature_image, "encode_capture", refuse)
+    monkeypatch.setattr(files, "UPLOADS_PER_MINUTE", 3)
+    photo = b"\x89PNG\r\n\x1a\n broken"
+
+    async def go() -> list[tuple[int, Any, dict[str, str]]]:
+        # An SVG stops at the sniff, so it costs the encoder nothing.
+        svgs = [await _send(world, data=b"<svg/>", name="a.svg") for _ in range(3)]
+        return svgs + [await _send(world, data=photo, name="a.png") for _ in range(4)]
+
+    got = _run(world, go)
+    assert [g[0] for g in got] == [415, 415, 415, 400, 400, 400, 429]
+    assert got[-1][1]["code"] == "upload_rate"
+    assert [a.get("encoder") for a in _uploads_of(world)] == [None] * 3 + ["ran"] * 3 + [None]
+    # The rate is for one package, and a good file of it stops there too.
+    assert _run(world, lambda: _send(world))[0] == 429
+    assert _run(world, lambda: _send(world, pid=world.pid2))[0] == 201
 
 
 def test_r8_the_21st_staged_file_is_429_and_an_old_one_does_not_count(world, uploads) -> None:
