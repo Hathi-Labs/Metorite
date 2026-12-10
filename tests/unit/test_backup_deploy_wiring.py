@@ -356,21 +356,23 @@ def test_a_live_restore_says_to_switch_the_file_sweep_off_first() -> None:
 
 def test_the_restore_runbook_holds_the_rule_of_the_file_sweep() -> None:
     """The script points at section 3b, so the section stays and names the switch,
-    the numbers of the brake and the error line. Mutation: change MAX_ORPHANS
-    with no change of the runbook."""
+    the numbers of the sweep, the truth about the copy and the order of a repair.
+    Mutation: change MAX_ORPHANS with no change of the runbook, or put the
+    object before its row."""
     from gateway.studio import files_sweep
 
     text = (_ROOT / "project-docs/specs/backup_and_restore.md").read_text(encoding="utf-8")
     start = text.index("## 3b. ")
     section = " ".join(text[start:text.index("## 4. ", start)].split())
     for words in ("STUDIO_FILE_SWEEP_ENABLED=false", "restore_db.sh", "point-in-time",
-                  f"More than {files_sweep.MAX_ORPHANS} keys", "a tenth of its files",
-                  f"after {files_sweep.KEPT_AGE.days} days", "`studio.files_sweep.kept`",
-                  f"up to {int(files_sweep.TRACE_AFTER.total_seconds() // 60)} minutes after",
-                  f"or {int(files_sweep.TRACE_BEFORE.total_seconds() // 60)} minutes before",
-                  files_sweep.NO_APP, f"'{files_sweep.OP_DELETE}', '{files_sweep.OP_KEEP}'"):
+                  "There is no copy of the bucket today",
+                  f"More than {files_sweep.MAX_ORPHANS} such objects", "more than a tenth of its files",
+                  f"waits {files_sweep.KEPT_AGE.days} days", "`studio.files_sweep.kept`",
+                  files_sweep.NO_APP, f"\'{files_sweep.OP_DELETE}\'", f"\'{files_sweep.OP_KEEP}\'",
+                  f"\'{files_sweep.OP_CLEAR}\'"):
         assert words in section, words
     assert files_sweep.MAX_ORPHAN_SHARE == 0.10
+    assert section.index("Bring the ROW back first") < section.index("Then copy the object back")
     assert "backup_and_restore.md section 3b" in files_sweep.KEPT_TEXT
     assert "section 3b" in _RESTORE_DB.read_text(encoding="utf-8")
 

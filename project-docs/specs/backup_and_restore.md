@@ -236,6 +236,10 @@ a directory, not data.
 
 ## 3b. 🔴 Switch the sweep of Studio files off before a restore
 
+⚠️ **There is no copy of the bucket today.** MT-1g-2 holds the nightly copy, and
+nobody built it yet. So an object that the sweep deletes is gone for good. **Do
+not switch the sweep on before that copy exists.**
+
 **The rule: before any restore of the live app database, set
 `STUDIO_FILE_SWEEP_ENABLED=false` and restart the gateway.** It binds
 `restore_db.sh --target acb --force`, a point-in-time restore in Supabase, and
@@ -244,7 +248,7 @@ a table that you copy back by hand.
 The sweep (`gateway/studio/files_sweep.py`, STU-FILE slice 5) runs once a day.
 It deletes each object under `<org>/studio-files/` that no row of
 `studio_record_files` names. A restored database names fewer files than the
-bucket holds, so the sweep can read live files as orphans. The delete is one-way.
+bucket holds, so a live file then looks like an orphan.
 
 1. Set `STUDIO_FILE_SWEEP_ENABLED=false` in `/opt/acb/app/.env`.
 2. Run the restore. `restore_db.sh` prints this rule, and it restarts the
@@ -254,55 +258,57 @@ bucket holds, so the sweep can read live files as orphans. The delete is one-way
 4. Turn the sweep on again only when the rows are right, or when the owner
    accepts the loss.
 
-**The sweep has a brake, and it is the second line of defence.** It keeps an
-orphan in three cases:
+**What the sweep does when the switch stayed on.**
 
-- The database remembers no upload near the time of the object. That is the
-  mark of a restore to an older night.
-- No row of the org names any key. That is the mark of a lost table.
-- More than 20 keys of the org have no row, and they are more than a tenth of
-  its files.
+- A file that a member removed goes at the next tick. No other object does.
+- Each other object with no row waits 30 days, from the first tick that saw it.
+- More than 20 such objects of an org, when they are more than a tenth of its
+  files, never go. A person must let them go.
+- The error line `studio.files_sweep.kept` names the org, the counts and what to
+  do. It comes each day for the rule above. It comes once when no row of the org
+  is left, or when the database never saw the upload of an object.
 
-Each day the sweep writes the error line `studio.files_sweep.kept` with the org,
-the counts and what to do. While the second or the third mark holds, no orphan
-of the org goes, however old it is. A key with the first mark only goes after
-30 days.
+⚠️ **The blind spot.** An org with a small loss (20 files or fewer, or a tenth of
+its files or fewer) gets at most one error line. After 30 days those files go.
 
-⚠️ **The brake has two blind spots, so the rule above still binds.**
-
-- A restore that lost 20 rows or fewer of an org, when the upload audit of those
-  files is still there. An example is one table that you copy back.
-- A lost file that has another upload of the org near it: up to 15 minutes after
-  it, or 5 minutes before it.
-
-**To let the kept keys of a real bulk delete go,** name them as chosen. The next
-tick deletes them. It still deletes no key that a row names. Put your own
-address in the row:
+**To let the files of a real bulk delete go,** name them as chosen. Take the day
+of the first error line, in UTC. The SQL takes no key that a row names. Put your
+own address in the row. The next tick deletes the files:
 
 ```sql
 INSERT INTO app_audit (organization_id, app_id, user_email, kind, detail)
-SELECT organization_id, app_id, '<your address>', 'action',
-       jsonb_set(detail, '{op}', '"files_sweep"')
-  FROM app_audit
- WHERE app_id = '00000000-0000-0000-0000-000000000000'
-   AND organization_id = '<org>'
-   AND detail->>'op' = 'files_sweep_kept';
+SELECT a.organization_id, a.app_id, '<your address>', 'action',
+       jsonb_build_object('op', 'files_sweep', 'keys', jsonb_agg(DISTINCT k))
+  FROM app_audit a, jsonb_array_elements_text(a.detail->'keys') AS k
+ WHERE a.app_id = '00000000-0000-0000-0000-000000000000'
+   AND a.organization_id = '<org>'
+   AND a.detail->>'op' = 'files_sweep_kept'
+   AND (a.at AT TIME ZONE 'UTC')::date = '<day>'
+   AND NOT EXISTS (
+       SELECT 1 FROM studio_record_files f
+        WHERE f.organization_id = a.organization_id
+          AND f.object_key = a.organization_id::text || '/studio-files/' || k)
+ GROUP BY a.organization_id, a.app_id
 ```
 
-**To bring a deleted file back,** read which keys the sweep deleted. Each choice
-is an `app_audit` row of the org:
+**To bring a deleted file back** (only when a copy of the bucket exists):
+
+1. Read which keys the sweep deleted, with the SQL below. Each choice is an
+   `app_audit` row of the org.
+2. Bring the ROW back first, from the dump.
+3. Then copy the object back to `<org>/studio-files/<key>`.
 
 ```sql
 SELECT at, detail->>'op' AS op, detail->'keys' AS keys
   FROM app_audit
  WHERE app_id = '00000000-0000-0000-0000-000000000000'
    AND organization_id = '<org>'
-   AND detail->>'op' IN ('files_sweep', 'files_sweep_kept')
+   AND detail->>'op' IN ('files_sweep', 'files_sweep_kept', 'files_sweep_cleared')
  ORDER BY at;
 ```
 
-The object of a key is `<org>/studio-files/<key>`. Copy it back from the nightly
-copy of the bucket (MT-1g-2), and bring its row back from the dump.
+⚠️ Do not change that order. An object with no row still has its delete mark, so
+the next tick deletes it again. The sweep takes the mark off when it sees the row.
 
 ## 4. Still open — OWNER-GATE
 

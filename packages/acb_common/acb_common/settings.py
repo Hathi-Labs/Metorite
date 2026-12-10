@@ -684,9 +684,10 @@ class Settings(FlagRegistry):
     # sweep of the files that members upload to Studio apps. Default OFF. While
     # it is false, the gateway starts no loop task, and a tick reads nothing.
     # When it is on, the tick DELETES each staged row that no record claimed in
-    # 48 hours, each released row, and each object under `<org>/studio-files/`
-    # that no row names and that is older than one hour. The delete is
-    # one-way. Never start it on a box whose database and bucket are not a
+    # 48 hours, each released row with its object, and each object under
+    # `<org>/studio-files/` that no row names for 30 days. The delete is
+    # one-way. 🔴 Do not turn it on before MT-1g-2 builds a copy of the bucket:
+    # there is none today. Never start it on a box whose database and bucket are not a
     # pair: the sweep deletes each object that THIS database does not name.
     # Set it to false before a restore (backup_and_restore.md section 3b).
     # Reader: `gateway.studio.files_sweep.sweep_enabled`. Only a restart

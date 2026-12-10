@@ -89,7 +89,7 @@ __all__ = ["ALLOWED_MIMES", "MAX_FILE_BYTES", "MAX_KEYS_PER_READ", "SOURCE_RENDE
            "FileInfo", "FileStoreError", "RecordFile", "claim_staged", "describe",
            "drop_released", "drop_replaced", "drop_stale_staged", "held_files", "held_keys",
            "org_bytes", "put_file", "read_file", "release_files", "stage_file",
-           "staged_count", "upload_rate", "upload_times"]
+           "staged_count", "upload_rate"]
 
 #: The most bytes of one file. The CHECK ``studio_record_files_size`` holds the
 #: same number, and it is ``pdf_render.MAX_DOCUMENT_PDF_BYTES``.
@@ -242,8 +242,7 @@ _DROP_STALE_SQL = (
     "SELECT id FROM studio_record_files "
     f"WHERE organization_id = {_BOUND_ORG} "
     "AND record_id IS NULL AND created_at < :cutoff "
-    "ORDER BY created_at LIMIT :n FOR UPDATE SKIP LOCKED)) "
-    "RETURNING object_key"
+    "ORDER BY created_at LIMIT :n FOR UPDATE SKIP LOCKED))"
 )
 
 #: STU-FILE Q9. The released rows older than the cutoff, in the shape of
@@ -258,18 +257,6 @@ _DROP_RELEASED_SQL = (
     "AND released_at IS NOT NULL AND released_at < :cutoff "
     "ORDER BY released_at LIMIT :n FOR UPDATE SKIP LOCKED)) "
     "RETURNING object_key"
-)
-
-#: STU-FILE slice 5. Each time from *since* on at which the database remembers
-#: an upload of the bound org: the rows, and the audit rows of the upload route.
-#: A cascade deletes a row, and it never deletes an audit row (``app_audit`` has
-#: no foreign key). ``'upload'`` is a literal, so ``studio_upload_rate_idx``
-#: serves the second half (see :data:`UPLOAD_RATE_SQL`).
-_UPLOAD_TIMES_SQL = (
-    "SELECT created_at FROM studio_record_files "
-    f"WHERE organization_id = {_BOUND_ORG} AND source = 'upload' AND created_at >= :since "
-    "UNION ALL SELECT at FROM app_audit "
-    f"WHERE organization_id = {_BOUND_ORG} AND at >= :since AND detail->>'op' = 'upload'"
 )
 
 #: D13c-3. Each row of one record and one field but the row *keep*, in ONE
@@ -575,22 +562,12 @@ def _limit(limit: int) -> int:
     return limit
 
 
-def _took(rows: Sequence[Any], keys: list[str] | None) -> int:
-    """The count of the rows that a delete of the sweep took. *keys* gets the
-    object key of each one."""
-    if keys is not None:
-        keys.extend(str(r[0]) for r in rows)
-    return len(rows)
-
-
-async def drop_stale_staged(db: Any, *, cutoff: datetime, limit: int = SWEEP_LIMIT,
-                            keys: list[str] | None = None) -> int:
+async def drop_stale_staged(db: Any, *, cutoff: datetime, limit: int = SWEEP_LIMIT) -> int:
     """STU-FILE Q9. Delete at most *limit* staged rows of the bound org made
-    before *cutoff*, and answer the count. The delete skips a row that a claim
-    holds, and a row that a claim committed no longer matches. *keys* gets the
-    object key of each row that went."""
-    binds = {"cutoff": cutoff, "n": _limit(limit)}
-    return _took((await db.execute(text(_DROP_STALE_SQL), binds)).all(), keys)
+    before *cutoff*, and answer the count. A row that a claim holds is
+    skipped, and a row that a claim committed no longer matches."""
+    res = await db.execute(text(_DROP_STALE_SQL), {"cutoff": cutoff, "n": _limit(limit)})
+    return int(res.rowcount or 0)
 
 
 async def drop_released(db: Any, *, cutoff: datetime, limit: int = SWEEP_LIMIT,
@@ -599,14 +576,10 @@ async def drop_released(db: Any, *, cutoff: datetime, limit: int = SWEEP_LIMIT,
     before *cutoff*, and answer the count. *keys* gets the object key of each
     row that went."""
     binds = {"cutoff": cutoff, "n": _limit(limit)}
-    return _took((await db.execute(text(_DROP_RELEASED_SQL), binds)).all(), keys)
-
-
-async def upload_times(db: Any, *, since: datetime) -> list[datetime]:
-    """STU-FILE slice 5. Each time from *since* on at which the database
-    remembers an upload of the bound org, in order (:data:`_UPLOAD_TIMES_SQL`)."""
-    rows = (await db.execute(text(_UPLOAD_TIMES_SQL), {"since": since})).all()
-    return sorted(r[0] for r in rows)
+    rows = (await db.execute(text(_DROP_RELEASED_SQL), binds)).all()
+    if keys is not None:
+        keys.extend(str(r[0]) for r in rows)
+    return len(rows)
 
 
 async def drop_replaced(db: Any, *, package_id: str, object_id: str, record_id: str,

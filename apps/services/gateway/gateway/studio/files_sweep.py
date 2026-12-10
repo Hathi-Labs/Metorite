@@ -8,18 +8,23 @@ deletes an object. A record delete and a package delete cascade to the file
 rows and run no code of ours, and a put can commit with no row. So the sweep
 lists the keys of each org and deletes each one that no row names.
 
+**One rule: only a RELEASED row loses its object at the next tick** (owner
+question Q3: a member removed that file). Every other key that no row names
+waits :data:`KEPT_AGE` first, from the tick that saw it first. A restore of the
+database then costs no file for that time.
+
 **One tick, for each org**, in this order:
 
 1. ``files_store.drop_stale_staged``: the staged rows older than
-   :data:`files_store.STAGED_HOURS`, at most 500.
+   :data:`files_store.STAGED_HOURS`, at most 500. Their keys wait.
 2. ``files_store.drop_released``: the released rows, at most 500. The two run in
-   one ``tenant_session(org)`` with the audit row of their keys, and it COMMITS
-   before any object goes. So a rollback never leaves a row whose bytes are
-   gone.
+   one ``tenant_session(org)`` with the audit row of the released keys, and it
+   COMMITS before any object goes. So a rollback never leaves a row whose bytes
+   are gone.
 3. ``object_store.list_keys``: the keys under ``<org>/studio-files/``, with no
    session open. The seam makes the prefix from its tenant check.
-4. :func:`_choose`: which keys go, and which keys the sweep KEEPS (the brake,
-   below). It writes their audit rows, and it COMMITS.
+4. :func:`_choose`: which keys go, and which keys wait. It writes their audit
+   rows, and it COMMITS.
 5. ``object_store.delete`` of each key that goes.
 
 **A failed list deletes no object of that org.** It writes
@@ -27,37 +32,29 @@ lists the keys of each org and deletes each one that no row names.
 error type. A failed delete writes ``studio.files_sweep.delete_failed``. The next
 tick tries both again.
 
-**The brake (review of slice 5, P1).** ``files_store.held_keys`` is the
-dangerous read. A restore of an older night, or a ``pg_restore`` that fails on
-``studio_record_files``, gives an answer that lacks live rows. Each file of
-that gap then looks like an orphan. So an orphan goes only when nothing points
-at a restore. The sweep keeps it in three cases:
+**A database that lost rows (reviews of slice 5).** ``files_store.held_keys`` is
+the dangerous read. A restore of an older night, or a ``pg_restore`` that fails
+on ``studio_record_files``, gives an answer that lacks live rows. Each file of
+that gap then looks like an orphan. So the sweep does three things:
 
-* **no_row_left.** No row of the org names any listed key.
-* **too_many.** More than :data:`MAX_ORPHANS` keys have no row, and they are
-  more than :data:`MAX_ORPHAN_SHARE` of the list.
-* **unseen.** The database remembers no upload of the org near the time of the
-  object (:data:`TRACE_BEFORE`, :data:`TRACE_AFTER`). Each upload leaves an
-  audit row, and no cascade deletes one. So such an object is newer than a
-  restored database, which is the mark of a restore.
+* **It waits**, as above. The box keeps 14 nights of backups.
+* **It brakes.** More than :data:`MAX_ORPHANS` orphans of an org, when they are
+  more than :data:`MAX_ORPHAN_SHARE` of its keys, never go, whatever their age. A
+  person lets the keys of a real bulk delete go (``backup_and_restore.md``
+  section 3b).
+* **It says so**, with ``studio.files_sweep.kept`` at the level error. The brake
+  (``too_many``) says it at each tick. These two say it once, for new orphans:
+  ``no_row_left`` (no row of the org names any key) and ``unseen`` (no audit row
+  of an upload names the key, so this database never saw that upload).
 
-The first two are :func:`brake`. While it holds, NO orphan of the org goes, whatever
-its age. A key that the sweep keeps stays kept for :data:`KEPT_AGE`, also when
-the org uploads new files, because a new upload does not bring the old rows
-back. After that time it goes only at a tick where the brake is clear. Each tick
-writes ``studio.files_sweep.kept`` at the level error, with the counts and what
-to do. A person lets the keys of a real bulk delete go
-(``backup_and_restore.md`` section 3b).
+**The audit rows.** ``app_audit`` holds the random part of each key, and a key
+names no file. An :data:`OP_DELETE` row holds keys that go, and it commits before
+the first delete. An :data:`OP_KEEP` row holds keys that wait. An
+:data:`OP_CLEAR` row takes both marks off a key that a row names again, so a
+second loss starts the wait again. A key that a row names never goes.
 
-**The brake never stops a key that the sweep chose itself.** The key of a row of
-step 1 or 2, and the key of an earlier choice, is in an :data:`OP_DELETE` audit
-row. So a delete that failed is tried again, and a removed file goes at the next
-tick (Q3). A key that a row names never goes, whatever an audit row says.
-
-**The audit rows.** ``app_audit`` holds the keys of each choice, so a person can
-choose what to bring back from the nightly copy of the bucket. A key is random
-hex, and it names no file. :data:`OP_DELETE` rows commit before the first delete,
-and :data:`OP_KEEP` rows hold the kept keys.
+⚠️ **There is no copy of the bucket today** (MT-1g-2 is not built), so a delete is
+final. Do not switch the sweep on before that copy exists.
 
 **The clock guard.** The first statement of an org reads ``now()`` of the
 database. When the host clock differs by more than :data:`MAX_CLOCK_SKEW`, the
@@ -86,8 +83,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from bisect import bisect_left
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -119,67 +115,68 @@ MAX_CLOCK_SKEW = timedelta(minutes=5)
 #: refused with "Upload it again", and nothing is written.
 STAGED_AGE = timedelta(hours=files_store.STAGED_HOURS)
 
-#: An object that no row names goes after this time. The upload route puts the
-#: object and then writes its row, so a young object can still get one.
+#: An object that no row names is an orphan after this time. The upload route puts
+#: the object and then writes its row, so a young object can still get one.
 ORPHAN_AGE = timedelta(hours=1)
 
 #: The failed deletes after which a tick leaves the org. A store that is down
 #: then does not hold the tick for hours.
 MAX_DELETE_FAILURES = 20
 
-# ── The brake ────────────────────────────────────────────────────────────────
+# ── A database that lost rows ────────────────────────────────────────────────
 
-#: The orphans of one org that always go, whatever share of the list they are.
-#: It is the most files that one ``many`` field holds, so the delete of one
-#: record never reaches the brake.
-MAX_ORPHANS = 20
-
-#: Past :data:`MAX_ORPHANS`, the largest share of the listed keys that may have no
-#: row. A day of normal deletes stays far below a tenth of the files of an org.
-#: A restore of a week ago, or the lost rows of a table, passes it.
-MAX_ORPHAN_SHARE = 0.10
-
-#: The database remembers an upload when one of its times is in this window of
-#: the time of the object. The route writes its audit row seconds after the put.
-#: A member who meets a crash sends the file again within minutes. The first
-#: number is the clock skew that the sweep accepts. ⚠️ The limit of the window: an
-#: upload of the org within 15 minutes after a lost file, or 5 minutes before it,
-#: explains that file too.
-TRACE_BEFORE = MAX_CLOCK_SKEW
-TRACE_AFTER = timedelta(minutes=15)
-
-#: How long the sweep keeps a key at least. The box keeps 14 nights of backups,
-#: so a person has two times that to bring the rows back.
+#: How long an orphan waits, from the tick that saw it first. The box keeps 14
+#: nights of backups, so a person has two times that to bring the rows back.
 KEPT_AGE = timedelta(days=30)
 
 #: The audit rows that a tick reads back. It is longer than :data:`KEPT_AGE`.
 PAST_DAYS = 60
 
-#: The app, the actor and the two ops of the audit rows. ``app_audit.app_id`` is
+#: The orphans of one org that the brake lets go, whatever share of the keys they
+#: are. It is the most files that one ``many`` field holds, so the delete of one
+#: record never reaches the brake.
+MAX_ORPHANS = 20
+
+#: Past :data:`MAX_ORPHANS`, the largest share of the keys that may have no row. A
+#: month of normal deletes stays below a tenth of the files of an org. The lost
+#: rows of a table pass it.
+MAX_ORPHAN_SHARE = 0.10
+
+#: The app, the actor and the three ops of the audit rows. ``app_audit.app_id`` is
 #: NOT NULL and has no foreign key, and an orphan names no app.
 NO_APP = "00000000-0000-0000-0000-000000000000"
 ACTOR = "system:studio-files-sweep"
 OP_DELETE = "files_sweep"
 OP_KEEP = "files_sweep_kept"
+OP_CLEAR = "files_sweep_cleared"
 
-#: Why the sweep keeps keys. ``waiting`` names keys of an earlier tick only.
-UNSEEN, NO_ROW_LEFT, TOO_MANY, WAITING = "unseen", "no_row_left", "too_many", "waiting"
+#: Why the sweep writes its error line.
+TOO_MANY, NO_ROW_LEFT, UNSEEN = "too_many", "no_row_left", "unseen"
 
-#: What a person does about kept keys. The error line of the sweep holds it.
+#: What a person does. The error line of the sweep holds it.
 KEPT_TEXT = (
     "Was this database restored, or did it lose rows? Then set STUDIO_FILE_SWEEP_ENABLED=false, "
-    "restart the gateway, and bring the rows back. Did the members delete these files? Then let "
-    "them go. backup_and_restore.md section 3b holds both.")
+    "restart the gateway, and bring the rows back. Did the members delete these files? Then read "
+    "backup_and_restore.md section 3b.")
 
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
-#: Each key that the sweep chose or kept for the bound org, oldest first.
+#: Each mark that the sweep put on a key of the bound org, oldest first.
 _PAST_SQL = (
     "SELECT a.detail->>'op', a.at, k FROM app_audit a, "
     "jsonb_array_elements_text(a.detail->'keys') AS k "
     f"WHERE a.organization_id = {_BOUND_ORG} AND a.app_id = CAST(:app AS uuid) "
     f"AND a.at > now() - make_interval(days => :days) "
-    f"AND a.detail->>'op' IN ('{OP_DELETE}', '{OP_KEEP}') ORDER BY a.at, a.id"
+    f"AND a.detail->>'op' IN ('{OP_DELETE}', '{OP_KEEP}', '{OP_CLEAR}') ORDER BY a.at, a.id"
+)
+
+#: The keys among *names* that an audit row of an upload holds (the upload route
+#: writes ``key``). ``'upload'`` is a literal, so ``studio_upload_rate_idx`` serves
+#: the read (see ``files_store.UPLOAD_RATE_SQL``).
+_SEEN_SQL = (
+    "SELECT detail->>'key' FROM app_audit "
+    f"WHERE organization_id = {_BOUND_ORG} AND detail->>'op' = 'upload' "
+    "AND detail->>'key' = ANY(CAST(:names AS text[]))"
 )
 
 _task: asyncio.Task[None] | None = None
@@ -209,7 +206,7 @@ class TickResult:
 @dataclass
 class Choice:
     """What :func:`_choose` decided for one org: the keys that go, the count of
-    the keys that the sweep keeps, and why it keeps them."""
+    the keys that wait, and why the sweep writes its error line, or ``""``."""
 
     go: list[str] = field(default_factory=list)
     kept: int = 0
@@ -250,14 +247,18 @@ async def db_now(db: Any) -> datetime:
     return (await db.execute(text("SELECT now()"))).scalar_one()
 
 
-async def _audit(db: Any, op: str, keys: Iterable[str], **counts: int) -> None:
-    """One audit row for each 1000 *keys*, in the open session. A key keeps only
-    its random part, because the row belongs to the org already."""
-    names = [key.rsplit("/", 1)[1] for key in keys]
-    for at in range(0, len(names), files_store.MAX_KEYS_PER_READ):
-        batch = names[at:at + files_store.MAX_KEYS_PER_READ]
+def _name(key: str) -> str:
+    """The random part of *key*. An audit row holds no more of it, because the row
+    belongs to the org already."""
+    return key.rsplit("/", 1)[1]
+
+
+async def _audit(db: Any, op: str, keys: Sequence[str]) -> None:
+    """One audit row for each 1000 *keys*, in the open session."""
+    for at in range(0, len(keys), files_store.MAX_KEYS_PER_READ):
+        batch = [_name(key) for key in keys[at:at + files_store.MAX_KEYS_PER_READ]]
         await record_app_audit_in(db, app_id=NO_APP, user_email=ACTOR, kind="action",
-                                  detail={"op": op, "keys": batch, **counts})
+                                  detail={"op": op, "keys": batch})
 
 
 async def _drop_rows(org: str, *, clock: Callable[[], datetime],
@@ -265,85 +266,82 @@ async def _drop_rows(org: str, *, clock: Callable[[], datetime],
                      ) -> tuple[datetime, int, int]:
     """Steps 1 and 2, in ONE session that commits: the time of the database, and
     the counts of the staged and the released rows that went. The audit row of
-    their keys is in the same transaction."""
+    the released keys is in the same transaction."""
     keys: list[str] = []
     async with tenant_session(org) as db:
         now = await db_clock(db)
         skew = abs(now - clock())
         if skew > MAX_CLOCK_SKEW:
             raise _ClockSkew(skew.total_seconds())
-        staged = await files_store.drop_stale_staged(db, cutoff=now - STAGED_AGE, keys=keys)
+        staged = await files_store.drop_stale_staged(db, cutoff=now - STAGED_AGE)
         released = await files_store.drop_released(db, cutoff=now, keys=keys)
-        await _audit(db, OP_DELETE, keys, staged=staged, released=released)
+        await _audit(db, OP_DELETE, keys)
     return now, staged, released
 
 
 async def _past(db: Any, org: str) -> tuple[set[str], dict[str, datetime]]:
-    """The keys that the sweep chose before, and the keys that it kept, each with
-    the time at which it kept the key first."""
+    """The marks of the keys of *org*: the keys that the sweep chose, and the keys
+    that wait, each with the time of its first mark. A cleared key has none."""
     chosen: set[str] = set()
-    kept: dict[str, datetime] = {}
+    waits: dict[str, datetime] = {}
     rows = (await db.execute(text(_PAST_SQL), {"app": NO_APP, "days": PAST_DAYS})).all()
     for op, at, name in rows:
         key = f"{org}/{files_store.UPLOAD_SLUG}/{name}"
         if op == OP_DELETE:
             chosen.add(key)
+        elif op == OP_KEEP:
+            waits.setdefault(key, at)
         else:
-            kept.setdefault(key, at)
-    return chosen, kept
+            chosen.discard(key)
+            waits.pop(key, None)
+    return chosen, waits
 
 
-def brake(listed: int, held: int, orphans: int) -> str:
-    """Why the sweep keeps each orphan of an org, or ``""``. *listed* is the count
-    of the old keys, *held* the ones that a row names, and *orphans* the ones
-    that no row names and that the sweep did not choose itself."""
-    if orphans and not held:
-        return NO_ROW_LEFT
-    if orphans > MAX_ORPHANS and orphans > MAX_ORPHAN_SHARE * listed:
-        return TOO_MANY
-    return ""
+def brake(keys: int, orphans: int) -> bool:
+    """True when the sweep holds each orphan of an org. *keys* is the count of the
+    old keys, less the ones that the sweep chose itself, and *orphans* the ones
+    among them that no row names."""
+    return orphans > MAX_ORPHANS and orphans > MAX_ORPHAN_SHARE * keys
 
 
-async def _unseen(db: Any, orphans: Mapping[str, datetime]) -> set[str]:
-    """The keys of *orphans* near whose time the database remembers no upload."""
-    if not orphans:
-        return set()
-    times = await files_store.upload_times(db, since=min(orphans.values()) - TRACE_BEFORE)
-    out = set()
-    for key, put in orphans.items():
-        at = bisect_left(times, put - TRACE_BEFORE)
-        if at == len(times) or times[at] > put + TRACE_AFTER:
-            out.add(key)
-    return out
+async def _unseen(db: Any, keys: Sequence[str]) -> bool:
+    """True when no audit row of an upload names some key of *keys*."""
+    names = {_name(key) for key in keys}
+    if not names:
+        return False
+    rows = (await db.execute(text(_SEEN_SQL), {"names": sorted(names)})).all()
+    return not names <= {str(r[0]) for r in rows}
 
 
 async def _choose(org: str, listed: list[object_store.ListedKey], now: datetime) -> Choice:
-    """Step 4: the keys that go. It reads which keys a row names, runs the brake
-    (module docstring), and writes the audit rows, in ONE session that commits."""
+    """Step 4: the keys that go, and the keys that wait (module docstring). It
+    reads which keys a row names, and writes the marks, in ONE session that
+    commits."""
     async with tenant_session(org) as db:
-        chosen, kept = await _past(db, org)
-        # A key that the sweep chose needs no age: its row went in step 1 or 2.
-        old = {k.key: k.modified for k in listed
-               if k.key in chosen or k.modified < now - ORPHAN_AGE}
-        names = list(old)
+        chosen, waits = await _past(db, org)
+        # A key that the sweep chose needs no age: its row went before.
+        old = [k.key for k in listed if k.key in chosen or k.modified < now - ORPHAN_AGE]
         held: set[str] = set()
-        for at in range(0, len(names), files_store.MAX_KEYS_PER_READ):
-            held |= await files_store.held_keys(
-                db, names[at:at + files_store.MAX_KEYS_PER_READ])
-        mine = {key for key in names if key in chosen and key not in held}
-        orphans = {key: put for key, put in old.items() if key not in held and key not in mine}
-        fresh = {key: put for key, put in orphans.items() if key not in kept}
-        reason = brake(len(old), len(held), len(orphans))
-        hold = set(fresh) if reason else await _unseen(db, fresh)
-        # The brake is clear: the fresh orphans that the database explains, and
-        # the kept ones whose time is over.
-        new = [] if reason else sorted(
-            key for key in orphans
-            if (key not in hold if key in fresh else kept[key] < now - KEPT_AGE))
-        await _audit(db, OP_KEEP, sorted(hold), kept=len(hold))
-        await _audit(db, OP_DELETE, new, orphans=len(new))
-    return Choice(go=sorted(mine) + new, kept=len(orphans) - len(new), listed=len(old),
-                  held=len(held), reason=reason or (UNSEEN if hold else WAITING))
+        for at in range(0, len(old), files_store.MAX_KEYS_PER_READ):
+            held |= await files_store.held_keys(db, old[at:at + files_store.MAX_KEYS_PER_READ])
+        # A row names the key again, so no old mark may count at the next loss.
+        await _audit(db, OP_CLEAR, sorted(k for k in held if k in chosen or k in waits))
+        mine = [k for k in old if k in chosen and k not in held]
+        orphans = [k for k in old if k not in chosen and k not in held]
+        fresh = [k for k in orphans if k not in waits]
+        keys = len(old) - len(mine)
+        stopped = brake(keys, len(orphans))
+        due = [] if stopped else [k for k in orphans if k in waits and waits[k] < now - KEPT_AGE]
+        await _audit(db, OP_KEEP, fresh)
+        await _audit(db, OP_DELETE, due)
+        if stopped:
+            reason = TOO_MANY
+        elif fresh and not held:
+            reason = NO_ROW_LEFT
+        else:
+            reason = UNSEEN if await _unseen(db, fresh) else ""
+    return Choice(go=mine + due, kept=len(orphans) - len(due), reason=reason, listed=keys,
+                  held=len(held))
 
 
 async def _delete(org: str, keys: list[str], result: TickResult) -> None:
@@ -388,15 +386,15 @@ async def run_org(org: str, result: TickResult, *,
     if not listed:
         return
     choice = await _choose(org, listed, now)
-    if choice.kept:
-        result.kept += choice.kept
+    result.kept += choice.kept
+    if choice.reason:
         _log.error("studio.files_sweep.kept", org=org, reason=choice.reason, kept=choice.kept,
                    listed=choice.listed, held=choice.held, do=KEPT_TEXT)
     before = result.objects
     await _delete(org, choice.go, result)
-    if staged or released or result.objects > before:
+    if staged or released or choice.kept or result.objects > before:
         _log.info("studio.files_sweep.org", org=org, staged=staged, released=released,
-                  objects=result.objects - before)
+                  objects=result.objects - before, kept=choice.kept)
 
 
 async def run_tick(*, clock: Callable[[], datetime] = utc_now) -> TickResult:
@@ -488,14 +486,13 @@ __all__ = [
     "MAX_DELETE_FAILURES",
     "MAX_ORPHANS",
     "MAX_ORPHAN_SHARE",
+    "OP_CLEAR",
     "OP_DELETE",
     "OP_KEEP",
     "ORPHAN_AGE",
     "STAGED_AGE",
     "STOP_GRACE_SECONDS",
     "TICK_SECONDS",
-    "TRACE_AFTER",
-    "TRACE_BEFORE",
     "Choice",
     "TickResult",
     "brake",
