@@ -28,6 +28,13 @@ calls the guard. Each key of ``fields`` must be a live field definition of
 (``field_studio.custom_for_patch``). ``owner_email`` must be an active member.
 There is no create, no delete and no field definition edit in v1.
 
+**The modules that the company makes** (CRX-1a, task 2734). A name that starts
+with ``m_`` is first looked up in ``own_modules.py``, for an org on
+``CRM_MODULES_ORGS``. It is a Studio object, not a row of this table, and the
+shapes of the answers are the same. ``GET /crm/modules`` lists it after the
+mirrored ones. :func:`mirrored_modules` never holds it, because the readers of
+that set run SQL on ``crm_module_records``. The POST routes live there too.
+
 **The module name never reaches SQL text (R5).** Each route checks the name in
 the path against the mirrored set of the profile FIRST. A name outside the set
 is a 404, before any read of a record. The name then goes into each statement
@@ -109,6 +116,8 @@ class ModuleSummary(BaseModel):
     singular_label: str | None = None
     #: The records of the module that the mirror holds.
     count: int = 0
+    #: CRX-1a: True for a module that the company made. Absent otherwise.
+    own: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class ModuleRecordModel(BaseModel):
@@ -560,19 +569,23 @@ async def list_modules(
     """The mirrored generic modules, in the profile order, with a row count.
 
     A Native org gets the modules that still hold records (CRM-Z10d). An org
-    with no profile gets an empty list.
+    with no profile gets an empty list. An org on ``CRM_MODULES_ORGS`` gets
+    the modules that it made after them (CRX-1a).
     """
+    from gateway.routes.crm import own_modules
+
+    counts: dict[str, int] = {}
     async with _tenant_session() as db:
         mirrored = await mirrored_modules(db)
-        if not mirrored:
-            return []
-        counts = {
-            str(r.module): int(r.n)
-            for r in (await db.execute(
-                text(_COUNTS_SQL), {"modules": list(mirrored)},
-            )).fetchall()
-        }
-    return [_summary(row, counts.get(name, 0)) for name, row in mirrored.items()]
+        if mirrored:
+            counts = {
+                str(r.module): int(r.n)
+                for r in (await db.execute(
+                    text(_COUNTS_SQL), {"modules": list(mirrored)},
+                )).fetchall()
+            }
+        made = await own_modules.summaries(db, user)
+    return [_summary(row, counts.get(name, 0)) for name, row in mirrored.items()] + made
 
 
 _KEYS_SQL = (
@@ -657,6 +670,7 @@ async def list_module_records(
     of the four core lists. A key that the module has no definition for is
     ignored, so a stale link or view still opens the list (CRM-Q8 prune).
     """
+    from gateway.routes.crm import own_modules
     from gateway.routes.crm.field_sql import (
         field_filter_refusal,
         field_pairs,
@@ -667,6 +681,13 @@ async def list_module_records(
     if request is not None:
         refuse_nul(request.query_params.multi_items())
     async with _tenant_session() as db:
+        own = await own_modules.find(db, module, user)
+        if own is not None:
+            return await own_modules.list_records(
+                db, own, user, q=q, sort=sort, direction=direction, page=page,
+                page_size=page_size, owner=owner, updated_from=updated_from,
+                updated_to=updated_to,
+                query_params=request.query_params if request is not None else None)
         module = resolve_module(await mirrored_modules(db), module)
         extra_where, extra_params = await _field_filters(
             db, module, updated_from, updated_to,
@@ -902,7 +923,12 @@ async def get_module_record(
 ) -> ModuleRecordPage:
     """One record of a mirrored module, with its field definitions and the
     link of each lookup. 404 for an unknown module or record."""
+    from gateway.routes.crm import own_modules
+
     async with _tenant_session() as db:
+        own = await own_modules.find(db, module, user)
+        if own is not None:
+            return await own_modules.get_page(db, own, record_id, user)
         mirrored = await mirrored_modules(db)
         module = resolve_module(mirrored, module)
         row = mirrored[module]
@@ -940,11 +966,16 @@ async def get_module_record_timeline(
     With ``offset`` the read is a page of the same total order as every
     other timeline (``activities.merge_page``).
     """
+    from gateway.routes.crm import own_modules
+
     if not isinstance(offset, int) or isinstance(offset, bool):
         offset = None  # a direct call passes FastAPI's `Query` object
     strict = offset is not None
     want = (offset or 0) + limit + 1 if strict else limit
     async with _tenant_session() as db:
+        own = await own_modules.find(db, module, user)
+        if own is not None:
+            return await own_modules.get_timeline(db, own, record_id, user, strict=strict)
         module = resolve_module(await mirrored_modules(db), module)
         wanted = checked_uuid(record_id, "id")
         found = (await db.execute(
@@ -1021,6 +1052,7 @@ async def patch_module_record(
     ``mirrored_record`` in Mirror mode), then the values (422). A Native edit
     sets no ``zoho_dirty``: this table has none, and no push reads it.
     """
+    from gateway.routes.crm import own_modules
     from gateway.routes.crm.core import assert_writable
     from gateway.routes.crm.field_studio import custom_for_patch
 
@@ -1030,6 +1062,9 @@ async def patch_module_record(
     if given:
         refuse_nul_tree(given)
     async with _tenant_session() as db:
+        own = await own_modules.find(db, module, user)
+        if own is not None:
+            return await own_modules.edit_record(db, own, record_id, payload, user)
         mirrored = await mirrored_modules(db)
         module = resolve_module(mirrored, module)
         row = mirrored[module]
