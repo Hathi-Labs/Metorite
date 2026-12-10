@@ -3131,6 +3131,7 @@ async def request_confirmation(
     edit: dict | None = None,
     earlier: dict | None = None,
     timeout_s: float | None = None,
+    plan: dict | None = None,
 ) -> bool | frozenset[str] | ReplyAnswer | RowsAnswer | TaskEdit | _Revised | None:
     """Emit a HITL confirmation card and BLOCK until the user approves/rejects.
 
@@ -3180,6 +3181,8 @@ async def request_confirmation(
         with_answer: with ``rows``, give a :class:`RowsAnswer` (the exact
             text of the answer, its ticked ids and the card's thread) in
             place of the set of ids. ``None`` on no approval.
+        plan: the sections of a Studio plan card (``studio_plan_card.plan_card_data``).
+            The client draws them in place of ``context``. ``None`` leaves the event as it was.
         responder: the run's own member, from the run binding and never
             from input (WS-63 PZ-32). An answer then counts only when the
             gateway's session member who answered (``responder`` of the
@@ -3363,6 +3366,10 @@ async def request_confirmation(
         value.update(_earlier)
         if fenced is not None:
             value["fenced"] = bool(fenced)
+        if plan is not None:
+            # STU-CF-R2: the sections of a Studio plan card (``studio_plan_card``). The text stays
+            # in ``context``, for a client that does not read ``plan``.
+            value["plan"] = plan
         return {"type": "CUSTOM", "name": "confirmation_requested", "value": value}
 
     _replied: list[ReplyAnswer] = []

@@ -183,6 +183,13 @@ behaviour.
   owner or Ishaan. Add `ishaanpilar@hathilabs.com` as an assignee before you
   call `ask_on_task`, so that he can answer. The first answer binds. A flag
   flip and the Approve of a new screen stay the owner's.
+- **Whom the Approve names (SW-121f, Q24g).** On a HIGH or shared-seam
+  Approve of the owner's fleet, set `for` to the owner,
+  `vjvarada@hathilabs.com`, and `also_for` to `ishaanpilar@hathilabs.com`.
+  An answer of either person then passes the member rule (D243.5). With
+  `AGENT_ANSWER_ADDRESSEE_ORGS` on, only these two people answer. Name the
+  owner alone in `for` on a flag flip, a production act, money, identity or a
+  new screen. Then send no `also_for`.
 - **Who answered (SW-121d).** Before you act on an answer, read its
   `steers`. When `steers` is false, do not act on the answer. When `steers`
   is true, the member rule of your start note still holds, such as "accept

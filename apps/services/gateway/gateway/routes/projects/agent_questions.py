@@ -41,6 +41,8 @@ from acb_auth import UserContext, agent_oauth, get_current_user
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.projects.agent_runs import (
     _OPEN_ELICITATIONS_SQL,
+    MAIN_READ,
+    ReaderRule,
     _member,
     _parse_uuid,
     addressee_of,
@@ -49,6 +51,7 @@ from gateway.routes.projects.agent_runs import (
     listed_question_sql,
     person_may_answer_sql,
     question_reason_sql,
+    session_reader_rule,
     waits_on_sql,
     with_image_urls,
 )
@@ -93,7 +96,7 @@ async def require_agent_questions(user: UserContext = Depends(get_current_user))
         raise HTTPException(status_code=404, detail="Not Found")
 
 
-def questions_sql(scope_sql: str, vis: Any) -> str:
+def questions_sql(scope_sql: str, vis: Any, rule: ReaderRule = MAIN_READ) -> str:
     """Each run in ``awaiting`` on a task of the scope that the reader sees, with
     ``why`` and the answer set for the reader. It binds ``:me`` and the
     visibility and scope parameters.
@@ -119,14 +122,20 @@ def questions_sql(scope_sql: str, vis: Any) -> str:
     Task 3911. ``member_email`` is a plain column. The name of the member is
     read later, for the rows of one page only (:func:`question_rows`), so the
     60 s badge count reads no name.
+
+    SW-121e (Q24d). *rule* is the :class:`agent_runs.ReaderRule` of the
+    reader's session (:func:`agent_runs.session_reader_rule`). With
+    ``AGENT_ANSWER_ADDRESSEE_ORGS`` on, an addressed question lists for the
+    people whom ``answer_right`` names, and ``may_answer`` reads the same
+    text. With the flag off, the text is the one of ``main``.
     """
     return (
         f"SELECT r.id AS run_id, r.client_via, r.agent_label, r.member_email,"
         f"       COALESCE(r.started_at, r.created_at) AS run_started_at,"
         f"       t.id AS task_id, t.task_number, t.title AS task_title, t.project_id,"
-        f"       (CASE WHEN {waits_on_sql('r')}"
-        f"             THEN {question_reason_sql('r')} END) AS why,"
-        f"       {person_may_answer_sql('r')} AS may_answer"
+        f"       (CASE WHEN {waits_on_sql('r', rule=rule)}"
+        f"             THEN {question_reason_sql('r', rule=rule)} END) AS why,"
+        f"       {person_may_answer_sql('r', rule=rule)} AS may_answer"
         f"  FROM pm_agent_runs r"
         f"  JOIN pm_tasks t ON t.id = r.task_id"
         f" WHERE r.task_id IS NOT NULL"
@@ -148,12 +157,14 @@ _QUESTION_HEADS_SQL = (
 
 async def read_questions(
     db: Any, vis: Any, me: str, scope_sql: str, params: dict[str, Any],
+    rule: ReaderRule = MAIN_READ,
 ) -> list[tuple[Any, Any]]:
     """``(run, head of its question)`` for each open question the reader can
     see, whoever may answer it. The route narrows this to "For me". Oldest
-    first, with the run id as the tie-break."""
+    first, with the run id as the tie-break. *rule* is as
+    :func:`questions_sql` takes it."""
     runs = (await db.execute(
-        text(questions_sql(scope_sql, vis)), {**params, **vis.params, "me": me},
+        text(questions_sql(scope_sql, vis, rule)), {**params, **vis.params, "me": me},
     )).fetchall()
     if not runs:
         return []
@@ -182,12 +193,19 @@ def _person(name: Any, is_you: bool) -> dict[str, Any]:
 def question_row(
     run: Any, question: Any, path: list[dict[str, str]], *, review: bool,
     me: str = "", names: dict[str, str | None] | None = None,
+    addressee_only: bool = False,
 ) -> dict[str, Any]:
     """The wire shape of one row. *question* is the whole activity row. *review*
     is the role test, folded into ``can_answer`` here and nowhere else. So a
     reader outside the answer set reads false, and the write route refuses them
     too. The route gives such a reader no row at all today: "For me" leaves them
-    out, and "Everyone" answers 403."""
+    out, and "Everyone" answers 403.
+
+    SW-121e. *addressee_only* is the flag of the reader's org. On, the role
+    test gives no ``can_answer`` on an addressed question, as
+    ``agent_runs.answer_right`` gives no ``role`` right there. ``may_answer``
+    then decides alone: the addressee, the person in ``also_for`` and a
+    stand-in."""
     via = run.client_via
     meta = from_jsonb(question.signal_metadata) or {}
     content = with_image_urls(from_jsonb(question.content) or {})
@@ -233,13 +251,16 @@ def question_row(
             **({"expires_at": request.get("expires_at")} if request is not None else {}),
             **({"attachments": images} if isinstance(images, list) and images else {}),
         },
-        "can_answer": bool(review or run.may_answer),
+        "can_answer": bool(
+            run.may_answer if addressee_only and named is not None
+            else review or run.may_answer),
         "why": run.why,
     }
 
 
 async def question_rows(
     db: Any, vis: Any, page: list[tuple[Any, Any]], *, review: bool, me: str = "",
+    addressee_only: bool = False,
 ) -> list[dict[str, Any]]:
     """The rows of one page: the whole question and the project path of each.
     A question answered between the two reads leaves the page. *me* is the
@@ -266,7 +287,7 @@ async def question_rows(
     names = await names_of(db, wanted)
     return [
         question_row(run, whole[str(run.run_id)], paths.get(str(run.project_id), []),
-                     review=review, me=me, names=names)
+                     review=review, me=me, names=names, addressee_only=addressee_only)
         for run, _ in page if str(run.run_id) in whole
     ]
 
@@ -284,16 +305,18 @@ async def read_mine(
     With ``agent_runs_enabled`` off, the list is empty, as for the route.
     """
     mine: list[tuple[Any, Any]] = []
+    rule = session_reader_rule(user)
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         scope_sql = await scope_clause(db, vis, None, True)
         if agent_runs_enabled():
             every = await read_questions(
-                db, vis, _member(user), scope_sql, scope_params(None),
+                db, vis, _member(user), scope_sql, scope_params(None), rule,
             )
             mine = [pair for pair in every if pair[0].why is not None]
         rows = await question_rows(
             db, vis, mine[:limit], review=holds_answer_role(user), me=_member(user),
+            addressee_only=rule.addressee_only,
         )
     newest = wire(mine[-1][1].created_at) if mine else None
     return rows, len(mine), newest
@@ -323,18 +346,20 @@ async def list_agent_questions(
         raise HTTPException(status_code=403, detail=EVERYONE_REFUSED)
     project_id = None if project is None else _parse_uuid(project, "Project")
     every: list[tuple[Any, Any]] = []
+    rule = session_reader_rule(user)
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         scope_sql = await scope_clause(db, vis, project_id, True)
         if agent_runs_enabled():
             every = await read_questions(
-                db, vis, _member(user), scope_sql, scope_params(project_id),
+                db, vis, _member(user), scope_sql, scope_params(project_id), rule,
             )
         mine = [pair for pair in every if pair[0].why is not None]
         chosen = every if scope == "everyone" else mine
         ordered = list(reversed(chosen)) if sort == "newest" else chosen
         page = ordered[offset:offset + limit]
-        rows = await question_rows(db, vis, page, review=review, me=_member(user))
+        rows = await question_rows(db, vis, page, review=review, me=_member(user),
+                                   addressee_only=rule.addressee_only)
     return {
         "rows": rows,
         "counts": {"mine": len(mine), "everyone": len(every) if review else None},

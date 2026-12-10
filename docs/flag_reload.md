@@ -160,6 +160,14 @@ the numbers in each write tool. Set both units to the same values. Then
 restart `acb-gateway` and `acb-agent-edge`. A change stays OWNER-GATE
 (`enforcement-flip`).
 
+`AGENT_WRITE_FENCE_ORGS` turns on the write fence of SW-16b for each org
+(`agent_coordination.md` SW-16b). `*` lists every org, and the default is
+empty. On, a signed MCP agent session that holds a task changes only that
+task and its subtasks. It comments only on their direct parents. Other task
+writes get 403 `outside_write_fence`. Its one reader is
+`gateway.routes.projects.write_fence.fence_on`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_WRITE_MOVE_ROWS` (MCP-G28e, task 4124, default off) makes the row
 counter of that cap bind on a bulk move. On, `POST /projects/tasks/move` costs
 one row for each distinct task of its body, and its preview costs no row. It is
@@ -597,6 +605,19 @@ it. Its one reader is `orchestrator.send_once.send_once_on`. The run route
 asks it at each send, so a reload applies to the next send. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`CHAT_STEP_NARRATION_ORGS` turns on the step lines of a long chat turn
+(`projects_ai_chat.md` §24.13, task 5843). For each listed org, a web chat
+run of the orchestrator reads one more rule. The rule asks for one short line
+between the steps of a request of three or more steps. The run also sends the
+CUSTOM event `step_narration`. The chat shows each line while the run works,
+and folds the lines into the step trail after the answer.
+
+`*` lists every org, and the default is empty. Empty gives the prompt and the
+stream of before, byte for byte. Its one reader is
+`acb_skills.step_narration.step_narration_on`. The executor asks it once,
+right after `RUN_STARTED`, so a reload applies to the next run. A flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `CHAT_TOPICS_ORGS` turns on the topics of the chat list
 (`chat_organization.md` §6, CO-2a). For each listed org, `/chat/topics`
 lists the company topics and the member's own topics. A member makes a
@@ -679,6 +700,18 @@ fences it.
 
 Each reader takes the org of the bound tenant, on each call. So a
 reload applies to the next call. A flip is the gate `enforcement-flip`.
+
+`CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
+(`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the
+connections read sends `connect_guide: true`. The Add menu of Connections then
+shows "Connect Tally" and "Connect Business Central (on-premises)". `*` lists
+every org, and the default is empty. Empty sends `false`, and the Add menu does
+not change. The entries also need `LINK_CONNECTOR_ORGS`.
+
+The one reader of `CONNECT_GUIDE_ORGS` is
+`gateway.routes.integrations_connections.connect_guide_allowed`, and only the
+gateway reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`), after the owner preview.
 
 `CORE_EVENTS_ORGS` turns on the events of the core apps on the one event bus
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
@@ -1032,6 +1065,34 @@ applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
 a restart. With either one empty, the job files nothing. The owner answers
 DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`MAIL_SEARCH_INDEX_ORGS` turns on the keyword index of mail (`FS-5b`, task
+5873, D264). For each listed org, a keyword read of `GET /email/messages` and
+of `GET /email/search` gets its candidates from the function
+`email_search_ids` of migration 670. That function reads the GIN index of
+migration 671 as its owner. The route then reads the page with its own SQL,
+as the app role, with one more clause on the ids. `*` lists every org, and
+the default is empty. Empty keeps the old read, with the same SQL text.
+
+Its one reader is `gateway.routes.email.transport.fts_index.index_allowed`. A
+list of 1000 ids or more, or a call that fails, takes the old read. A read
+with the ids takes no FS-2 window.
+
+Apply migrations 670 and 671 before a flip. The role of the gateway must hold
+EXECUTE on the function. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
+`MAIL_SEARCH_WINDOWS_ORGS` turns on the windowed full-text mail read of the
+chat (`FS-2`, task 5829). For each listed org, `query_inbox` with `query` reads
+mail in windows of `received_at`, newest first: 30 days, 90 days, 365 days,
+then the rest. A read stops when the page is full or after about 12 s. The
+answer then carries `total_exact` and `searched_back_to`, and the total of a
+partial read means "at least". `*` lists every org, and the default is empty.
+Empty keeps the old read.
+
+Its one reader is `gateway.routes.email.transport.windows.windows_allowed`. Only
+the chat sends `newest_first_budget_ms`, so the Mail UI list never changes. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
 of a turn connect at the same time, 8 at a time in name order. The whole step
@@ -1294,6 +1355,18 @@ The chat read tools of MIR-4 need it too, beside `API_CONNECTIONS_ORGS`,
 `API_CHAT_ORGS` and `CONNECTED_SYSTEMS_ORGS`. Each call reads the four
 lists again, so a reload closes the tools at the next call.
 
+`SANDBOX_DOOR_API_ORGS` opens the one API read of the sandbox door,
+`POST /connections/api/{name}/read` (`agent_sandbox.md` §12.2, SBX-2d). When
+`SANDBOX_DOOR_ORGS` does not hold the org of the capability, the door answers
+401, as for every pair. When this list does not hold that org, the door
+answers 404 for the pair. `*` lists every org, and the default is empty.
+
+The flag has two readers in `acb_common.api_connections_flag`.
+`sandbox_door_api_allowed(org)` is the check of the door gate.
+`sandbox_door_api_on()` tells the body cap of `SandboxDoorLimits` that the
+list holds a value. A reload applies a change. The flip is OWNER-GATE
+(`enforcement-flip`).
+
 `SANDBOX_DOOR_ORGS` opens the sandbox door (`agent_sandbox.md` §12.2,
 SBX-2). Empty, each request with a capability gets 401 before any read. `*`
 lists every org, and it is allowed only while self-serve signup is off. Its
@@ -1415,6 +1488,28 @@ modules keeps the 409 of today. Its one reader is
 The route also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CODE_FIRST_ORGS` makes Mira build a Studio app code first
+(`ai_studio.md` §6.3, STU-CF-R2, task 5548). For each listed org, the
+`studio-code` pack follows `studio` and has the Studio surface. So each Studio
+turn of a code writer holds the code tools. A file save of a draft shows no
+card there. The code right still decides who may save. `*` lists every org.
+
+The default is empty. Empty means that the pack has no surface and follows no
+pack. Only a `TOOL_PACKS` line turns it on, and each file save shows its card.
+`ai_studio_rows/G16.md` lists each behaviour that the flag holds.
+
+Its one reader is `acb_common.studio_flags.code_first_on`, and each turn and
+each save ask it. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
+Flip it together with `STUDIO_REVISIONS_ORGS`, for the same orgs. The rules of
+the pack tell the member that each file save writes a draft revision that they
+can undo. Only `STUDIO_REVISIONS_ORGS` opens the save history and the revert.
+
+This flag alone also puts the `purpose` of an installed app into its nav entry.
+The store build flag can stay off. A flip back to off does not remove the
+purposes that earlier installs wrote.
+
 `STUDIO_CODE_OPEN_ORGS` opens code in Studio to each member of an org who
 can use AI Studio (`ai_studio_rows/J7.md`, task 5540, D258). For each listed
 org, each member who holds `feature:studio` may write code, until an admin
@@ -1508,6 +1603,16 @@ into the edge env with `flag_flip.py STUDIO_ORGS --set <current value>`.
 `flag_flip.py` refuses a `STUDIO_FOLDER_ORGS` flip that opens the flag while the
 two files hold different `STUDIO_ORGS` values. A flip that closes the flag
 always runs.
+
+`STUDIO_INSTALL_WORDS_ORGS` makes the install card of Mira say the terms of
+a Studio app in six plain rows (STU-UX-1, task 5592). The install dialog of the
+app page says the same words while `NEXT_PUBLIC_STUDIO_INSTALL_WORDS` is on in
+the web build. `*` lists every org, and the default is empty. Empty means that
+the card lists the raw terms, as before. The approve card does not change.
+
+Its one reader is `acb_common.studio_flags.install_words_on`, and each install
+card asks it. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `STUDIO_LIVE_PREVIEW_ORGS` lets a preview of the Studio action door read a
 class A MCP action live (`ai_studio.md` §14 I11a). For each listed org, a

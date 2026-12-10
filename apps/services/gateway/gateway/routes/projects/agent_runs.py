@@ -172,6 +172,7 @@ from gateway.routes.projects.filters import (
     AGENT_RUN_OPEN_STATUSES,
     AGENT_RUN_STATE_SQL,
     AGENT_RUN_WAITING_MAX_MIN,
+    ALSO_FOR_KEY,
     ANSWERER_STAMPS,
     ASK_FOR_KEY,
     BOUND_ORG_SQL,
@@ -217,6 +218,7 @@ from gateway.routes.projects.notifications import (
     task_audience,
 )
 from gateway.routes.projects.tasks import archive_task_in
+from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -533,6 +535,8 @@ class ActivityIn(BaseModel):
     SW-121a: ``giver_only`` goes on an elicitation with ``for`` only. It marks
     a question that only the addressee answers, never a stand-in
     (:data:`GIVER_ONLY_KINDS`).
+    SW-121f (task 5042): ``also_for`` goes on an elicitation with ``for``
+    only. It names a second person (:func:`also_for_of`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -554,6 +558,9 @@ class ActivityIn(BaseModel):
         default=None, min_length=1, max_length=agent_oauth.ACTIVITY_IMAGES_MAX)
     #: SW-121a. The kind of a question that stays with the addressee.
     giver_only: GiverOnlyKind | None = None
+    #: SW-121f. A second named person, beside ``for`` (Q24g choice (d)).
+    also_for: str | None = Field(default=None, min_length=3,
+                                 max_length=agent_oauth.RUN_ASK_FOR_MAX)
 
 
 #: SW-24. The most characters of one text of a handoff note.
@@ -1789,6 +1796,14 @@ def _validate_fields(payload: ActivityIn) -> None:
     if payload.giver_only is not None and (kind != "elicitation" or payload.ask_for is None):
         # SW-121a: only an addressed question has a giver to keep it.
         raise HTTPException(status_code=422, detail="Only an elicitation with for carries giver_only.")
+    if payload.also_for is not None and (kind != "elicitation" or payload.ask_for is None):
+        # SW-121f: the second person stands beside the first, never alone.
+        raise HTTPException(status_code=422, detail="Only an elicitation with for carries also_for.")
+    if payload.also_for is not None and payload.giver_only is not None:
+        # SW-121f, the orchestrator reading of Q24c: a flag flip, a production
+        # act, money or identity stays with the person in `for` alone. So a
+        # question with `giver_only` names no second person.
+        raise HTTPException(status_code=422, detail=ALSO_FOR_GIVER_ONLY_REFUSAL)
 
 
 def _validate_waiting(payload: ActivityIn) -> None:
@@ -2278,15 +2293,22 @@ ASK_FOR_REFUSAL = (
 #: SW-121a reads ``RANKED_SQL`` alone at the create of a stand-in record, with
 #: :data:`STAND_IN_ROLES` as ``:ranks``: the first half of the role test
 #: ("The stand-in record", item 3).
-RANKED_SQL = (
-    "EXISTS (SELECT 1 FROM app_user fu"
-    "   JOIN user_role fur ON fur.user_id = fu.id"
-    "   JOIN org_role fro ON fro.id = fur.role_id"
-    "   WHERE lower(fu.email) = :me AND fu.status = 'active'"
-    f"    AND fu.organization_id = {BOUND_ORG_SQL}"
-    "    AND fro.organization_id = fu.organization_id"
-    "    AND fro.slug = ANY(:ranks))"
-)
+def ranked_sql(me: str = "me", ranks: str = "ranks") -> str:
+    """The text of :data:`RANKED_SQL` over the bind ``:<me>`` and ``:<ranks>``.
+    SW-121e: the bell reads it for each offered address
+    (:func:`question_audience`), because a bell recipient has no session."""
+    return (
+        "EXISTS (SELECT 1 FROM app_user fu"
+        "   JOIN user_role fur ON fur.user_id = fu.id"
+        "   JOIN org_role fro ON fro.id = fur.role_id"
+        f"   WHERE lower(fu.email) = :{me} AND fu.status = 'active'"
+        f"    AND fu.organization_id = {BOUND_ORG_SQL}"
+        "    AND fro.organization_id = fu.organization_id"
+        f"    AND fro.slug = ANY(:{ranks}))"
+    )
+
+
+RANKED_SQL = ranked_sql()
 _ASK_FOR_SQL = (
     "SELECT"
     " EXISTS (SELECT 1 FROM app_user fu"
@@ -2355,15 +2377,21 @@ async def _stamp_answer(
         content["stand_in_id"] = record
 
 
-def _addressed(addressee: str | None, giver_only: str | None = None) -> dict[str, str]:
+def _addressed(addressee: str | None, giver_only: str | None = None,
+               also_for: str | None = None) -> dict[str, str]:
     """AP-16. The ``content`` key of the named person, or nothing. SW-121a:
     with a named person, the ``giver_only`` mark of the asker too. Only an
-    addressed question has a giver to keep it."""
+    addressed question has a giver to keep it. SW-121f: with a named person,
+    the second named person too (:func:`also_for_of`). The key name is
+    :data:`filters.ALSO_FOR_KEY`, written out so the content fence of
+    ``test_edge_projection_fence.py`` sees it."""
     content: dict[str, str] = {}
     if addressee is not None:
         content[ASK_FOR_KEY] = addressee
         if giver_only is not None:
             content["giver_only"] = giver_only
+        if also_for is not None:
+            content["also_for"] = also_for
     return content
 
 
@@ -2413,6 +2441,66 @@ async def ask_for_of(db: Any, run: Any, raw: str | None) -> str | None:
     return address
 
 
+#: SW-121f, the orchestrator reading of Q24c. The text of the 422 of a
+#: question that sets ``giver_only`` and ``also_for`` together. The edge
+#: refuses the same call before the run starts.
+ALSO_FOR_GIVER_ONLY_REFUSAL = (
+    "A question with giver_only carries no also_for. A flag flip, a production"
+    " act, money or identity stays with the person in for."
+)
+#: SW-121f (task 5042). The code of the 422 of an ``also_for`` that
+#: :func:`also_for_of` refuses.
+ALSO_FOR_REFUSED = agent_oauth.RUN_ALSO_FOR_REFUSED
+#: SW-121f. The one text of each refusal of ``also_for``. As
+#: :data:`ASK_FOR_REFUSAL`, it does not say which test failed, and it never
+#: echoes the input.
+ALSO_FOR_REFUSAL = (
+    "also_for must pass each test of for. It must not be the member of the run"
+    " or the person in for."
+)
+
+
+async def also_for_of(db: Any, run: Any, addressee: str | None, raw: str | None) -> str | None:
+    """SW-121f (``agent_coordination.md`` §5.13.8, Q24g choice (d), amends
+    D239.1). The address of the second named person, in lower case, or
+    ``None`` with no ``also_for``. *addressee* is the answer of
+    :func:`ask_for_of` for ``for``. It runs where :func:`ask_for_of` runs,
+    after the replay check and before any write, so a refusal (422
+    :data:`ALSO_FOR_REFUSED`) writes no question, no comment and no bell.
+
+    The person passes each test of :func:`ask_for_of`. Two more tests:
+
+    * the person is not the run's member, so a member never approves their
+      own run;
+    * the person is not the person in ``for``.
+
+    With ``AGENT_ANSWER_ADDRESSEE_ORGS`` on, the person answers as
+    ``addressee`` (:func:`_answer_right_of`). With the flag off, the answer
+    set is as on ``main``. The bell does not add the person."""
+    if raw is None:
+        return None
+    if addressee is None:
+        raise HTTPException(status_code=422, detail="Only an elicitation with for carries also_for.")
+    try:
+        address = await ask_for_of(db, run, raw)
+    except HTTPException as error:
+        # The refusal of a test of `for` becomes the refusal of `also_for`.
+        # Any other status keeps its own answer.
+        if error.status_code != 422:
+            raise
+        raise _also_for_refused() from None
+    if address is None or address == addressee:
+        raise _also_for_refused()
+    if address == str(run.member_email or "").strip().lower():
+        raise _also_for_refused()
+    return address
+
+
+def _also_for_refused() -> HTTPException:
+    return HTTPException(status_code=422, detail={
+        "error": ALSO_FOR_REFUSED, "message": ALSO_FOR_REFUSAL})
+
+
 async def _write_activity(
     db: Any,
     run: Any,
@@ -2439,6 +2527,7 @@ async def _write_activity(
     attachment_ids: list[str] | None = None,
     ask_for: str | None = None,
     giver_only: str | None = None,
+    also_for: str | None = None,
 ) -> _Written:
     """Write one activity on a LOCKED run, inside the caller's transaction.
 
@@ -2500,6 +2589,10 @@ async def _write_activity(
     SW-121a. *giver_only* marks an addressed question that only the addressee
     answers (:data:`GIVER_ONLY_KINDS`). It goes into ``content.giver_only``
     with the flag off too, so a later flip reads the mark of the asker.
+
+    SW-121f. *also_for* names a second person beside *ask_for*.
+    :func:`also_for_of` checks it with the check of *ask_for*, before any
+    write. It goes into ``content.also_for`` with the flag off too.
     """
     run_id = str(run.id)
     task_id = str(run.task_id)
@@ -2521,6 +2614,8 @@ async def _write_activity(
     # AP-16: before any write too, so a refused person leaves no question.
     # `_validate_fields` keeps `for` on an elicitation only.
     addressee = await ask_for_of(db, run, ask_for)
+    # SW-121f: the second person, by the same tests, before any write too.
+    second = await also_for_of(db, run, addressee, also_for)
 
     new_status = transition(run.status, event or _event_of(kind, signal))
     reopened_end: str | None = None
@@ -2562,7 +2657,10 @@ async def _write_activity(
     # SW-121 item 2: the stamp of an answer. After `extra`, so no caller key
     # can stand in for it.
     await _stamp_answer(db, run, user, content, kind=kind, in_reply_to=in_reply_to)
-    content.update(_addressed(addressee, giver_only))
+    # SW-121f: only the server writes the second person, so no caller key of
+    # that name stays.
+    content.pop(ALSO_FOR_KEY, None)
+    content.update(_addressed(addressee, giver_only, second))
     content.update(images)
     if waiting is not None:
         content["waiting"] = {
@@ -5441,6 +5539,19 @@ async def dispatch_task(
     return {"dispatch": dispatch_out(row)}
 
 
+def _waiting_on_clause(user: UserContext, won: str) -> tuple[str, dict[str, Any]]:
+    """SW-122. The clause and the binds of ``waiting_on``: For me of the person
+    *won*, under the rule of the caller's org. SW-121e: that person is not the
+    session, so the role of a stand-in comes from the database, as for a bell
+    recipient (:func:`ranked_sql`)."""
+    rule = reader_rule(getattr(user, "organization_id", None),
+                       stand_in_role=ranked_sql(me="won", ranks="stand_in_ranks"))
+    binds: dict[str, Any] = {"won": won}
+    if rule.stand_ins:
+        binds["stand_in_ranks"] = sorted(STAND_IN_ROLES)
+    return waits_on_sql("r", me="won", rule=rule), binds
+
+
 @router.get("/agent-runs", dependencies=_ENABLED)
 async def list_my_agent_runs(
     status: str | None = None,
@@ -5496,8 +5607,8 @@ async def list_my_agent_runs(
         if won is not None:
             # SW-122. For me of the named person replaces "the caller's own
             # runs". The visibility clause above stays.
-            clauses[0] = waits_on_sql("r", me="won")
-            params["won"] = won
+            clauses[0], binds = _waiting_on_clause(user, won)
+            params.update(binds)
         if status == "stale":
             # `stale` is never stored (§12.1). It is the derived state.
             clauses.append(f"({AGENT_RUN_STATE_SQL}) = 'stale'")
@@ -5736,6 +5847,7 @@ async def post_agent_activity(
             attachment_ids=([str(a) for a in payload.attachment_ids]
                             if payload.attachment_ids is not None else None),
             ask_for=payload.ask_for, giver_only=payload.giver_only,
+            also_for=payload.also_for,
         )
         if not written.created:
             response.status_code = 200
@@ -6023,12 +6135,26 @@ ANSWER_REFUSED_FOR = (
 )
 
 
-def asked_you_sql(run_id: str, *, me: str = "me") -> str:
+def asked_you_sql(run_id: str, *, me: str = "me", also_for: bool = False) -> str:
     """AP-16 (D239). True when the NEWEST open elicitation of the run whose id
     is the SQL expression *run_id* names the reader in ``content.for``. The
     newest open elicitation is the one that :func:`answerable_question_sql`
     reads. It binds ``:me``, or the name in *me*. ``ask_for_of`` writes the
-    address in lower case, and the test folds it again."""
+    address in lower case, and the test folds it again.
+
+    SW-121f. With *also_for* true, the second named person counts too
+    (:func:`filters.ask_for_is_sql`). Only :func:`question_reason_sql` passes
+    it, so ``why`` of For me reads ``asked_you`` for both people, and the
+    answer set stays as on ``main``."""
+    return newest_question_is_sql(run_id, ask_for_is_sql('fn', f':{me}', also_for=also_for))
+
+
+def newest_question_is_sql(run_id: str, test: str) -> str:
+    """True when the NEWEST open elicitation of the run whose id is the SQL
+    expression *run_id* passes *test*, an SQL boolean over the alias ``fn``
+    (``id``, ``run_id`` and ``content``). The newest open elicitation is the
+    one that :func:`answerable_question_sql` reads. :func:`asked_you_sql` and
+    :func:`answer_right_sql` read it (SW-121e)."""
     return (
         "EXISTS (SELECT 1 FROM (SELECT fq.id, fq.run_id, fq.content"
         "   FROM pm_agent_run_activities fq"
@@ -6036,11 +6162,60 @@ def asked_you_sql(run_id: str, *, me: str = "me") -> str:
         "    AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities fp"
         "                     WHERE fp.run_id = fq.run_id AND fp.in_reply_to = fq.id)"
         "  ORDER BY fq.seq DESC LIMIT 1) fn"
-        f" WHERE {ask_for_is_sql('fn', f':{me}')})"
+        f" WHERE {test})"
     )
 
 
-def answer_reason_sql(run: str, *, me: str = "me", run_id: str | None = None) -> str:
+@dataclass(frozen=True)
+class ReaderRule:
+    """SW-121e (spec §5.13.8, Q24d). How a reader text applies the rule of
+    :func:`answer_right`. The caller builds it from the flags of the org, never
+    from request input (R5).
+
+    * ``addressee_only``: :func:`filters.answer_addressee_only` of the org.
+      False gives the text of ``main``, byte for byte.
+    * ``stand_ins``: :func:`filters.answer_stand_ins_on` of the org.
+    * ``stand_in_role``: an SQL boolean, the role test of a stand-in. A reader
+      with a session passes ``TRUE`` or ``FALSE`` from
+      :func:`holds_stand_in_role`. A bell recipient has no session, so the
+      bell passes :func:`ranked_sql` (the database).
+    * ``also_for``: the second named person counts. True for For me and
+      Waiting on me. The bell passes false (D249: the bell follows ``for``).
+    """
+
+    addressee_only: bool = False
+    stand_ins: bool = False
+    stand_in_role: str = "FALSE"
+    also_for: bool = True
+
+
+#: SW-121e. The rule of ``main``: each reader text as it was.
+MAIN_READ = ReaderRule()
+
+
+def reader_rule(organization_id: str | None, *, stand_in_role: str = "FALSE",
+                also_for: bool = True) -> ReaderRule:
+    """SW-121e. The :class:`ReaderRule` of the org *organization_id* (from the
+    session or the run's row, R5). With ``AGENT_ANSWER_ADDRESSEE_ORGS`` off it
+    is :data:`MAIN_READ`."""
+    if not answer_addressee_only(organization_id):
+        return MAIN_READ
+    stand_ins = answer_stand_ins_on(organization_id)
+    return ReaderRule(addressee_only=True, stand_ins=stand_ins,
+                      stand_in_role=stand_in_role if stand_ins else "FALSE",
+                      also_for=also_for)
+
+
+def session_reader_rule(user: UserContext) -> ReaderRule:
+    """SW-121e. The :class:`ReaderRule` of a reader with a session: For me,
+    ``can_answer`` and Waiting on me. The role comes from the session
+    (:func:`holds_stand_in_role`), as :func:`_stand_in_test` reads it."""
+    return reader_rule(getattr(user, "organization_id", None),
+                       stand_in_role="TRUE" if holds_stand_in_role(user) else "FALSE")
+
+
+def answer_reason_sql(run: str, *, me: str = "me", run_id: str | None = None,
+                      also_for: bool = False) -> str:
     """Why a person sees the question of the run alias *run*: ``asked_you``,
     ``created``, ``assigned`` or ``my_agent``, the first true test in that
     order, or NULL.
@@ -6057,11 +6232,15 @@ def answer_reason_sql(run: str, *, me: str = "me", run_id: str | None = None) ->
     also when the person created the task. *run_id* is the SQL expression of
     the run id, ``<run>.id`` when it is not given. The pill row of
     ``filters.agent_focus_clause`` names it ``run_id``.
+
+    SW-121f. *also_for* is as :func:`asked_you_sql` takes it. The answer set
+    (:func:`person_may_answer_sql`) and the right of :func:`_answer_right_of`
+    keep it false.
     """
     rid = run_id if run_id is not None else f"{run}.id"
     return (
         "(CASE"
-        f" WHEN {asked_you_sql(rid, me=me)} THEN 'asked_you'"
+        f" WHEN {asked_you_sql(rid, me=me, also_for=also_for)} THEN 'asked_you'"
         " WHEN EXISTS (SELECT 1 FROM pm_tasks qt"
         f" WHERE qt.id = {run}.task_id AND lower(qt.created_by) = :{me}) THEN 'created'"
         " WHEN EXISTS (SELECT 1 FROM pm_task_assignees qa"
@@ -6114,7 +6293,7 @@ def listed_question_sql(run: str, *, me: str = "me") -> str:
     )
 
 
-def question_reason_sql(run: str, *, me: str = "me") -> str:
+def question_reason_sql(run: str, *, me: str = "me", rule: ReaderRule = MAIN_READ) -> str:
     """``why`` of a row of the list, over the run alias *run* (spec §12.8,
     EA-18a fix round 4). It binds ``:me``, or the name in *me*.
 
@@ -6123,15 +6302,25 @@ def question_reason_sql(run: str, *, me: str = "me") -> str:
     when that member created the task or is an assignee. Any other question
     takes :func:`answer_reason_sql`, in the order created, assigned, own agent.
     The answer set does not change: the member is in it in each case.
+
+    SW-121f (task 5042). The second named person (``content.also_for``)
+    reads ``asked_you`` here, so For me lists the question for both people.
+    The answer set does not read it: with ``AGENT_ANSWER_ADDRESSEE_ORGS``
+    off, that person answers only by the rule of ``main``.
+
+    SW-121e. *rule* is the :class:`ReaderRule` of the reader. With the flag
+    on, an addressed question reads ``asked_you`` or ``stand_in`` for the
+    people whom :func:`answer_right` names, and NULL for each other person
+    (:func:`answer_right_sql`).
     """
     return (
         f"(CASE WHEN NOT {answerable_question_sql(f'{run}.id')}"
         f" AND lower({run}.member_email) = :{me} THEN 'my_agent'"
-        f" ELSE {answer_reason_sql(run, me=me)} END)"
+        f" ELSE {answer_right_sql(run, me=me, also_for=True, rule=rule)} END)"
     )
 
 
-def waits_on_sql(run: str, *, me: str = "me") -> str:
+def waits_on_sql(run: str, *, me: str = "me", rule: ReaderRule = MAIN_READ) -> str:
     """SW-122 (``agent_coordination.md`` §5.13.6). ONE text of "For me of the
     person lists the run alias *run*". It binds ``:me``, or the name in *me*,
     to the address of that person in lower case.
@@ -6146,16 +6335,75 @@ def waits_on_sql(run: str, *, me: str = "me") -> str:
     ``list_my_agent_runs`` reads it for ``waiting_on``. So the two reads cannot
     drift. Neither read checks task visibility here. Each caller adds its own
     ``task_visibility_clause``. Fence: ``tests/unit/test_waiting_on_r8.py``.
+
+    SW-121e. *rule* is the :class:`ReaderRule` of the reader, as
+    :func:`question_reason_sql` takes it.
     """
     return (
         f"({run}.task_id IS NOT NULL AND {run}.status = 'awaiting'"
         f" AND {open_question_sql(f'{run}.id')}"
         f" AND {listed_question_sql(run, me=me)}"
-        f" AND {question_reason_sql(run, me=me)} IS NOT NULL)"
+        f" AND {question_reason_sql(run, me=me, rule=rule)} IS NOT NULL)"
     )
 
 
-def person_may_answer_sql(run: str, *, me: str = "me", run_id: str | None = None) -> str:
+def answer_right_sql(run: str, *, me: str = "me", run_id: str | None = None,
+                     also_for: bool = False, rule: ReaderRule = MAIN_READ) -> str:
+    """SW-121e (spec §5.13.8, Q24d). The reader twin of :func:`answer_right`
+    for the address ``:<me>`` over the run alias *run*: the reason that names
+    the reader, or NULL with no right. *run_id* and *also_for* are as
+    :func:`answer_reason_sql` takes them.
+
+    * *rule* off (:data:`MAIN_READ`): the text of :func:`answer_reason_sql`,
+      byte for byte, as on ``main``.
+    * *rule* on, and the newest open question names a person: ``asked_you``
+      for the addressee, and for the person in ``also_for`` when
+      ``rule.also_for`` is true. ``stand_in`` for an active stand-in of the
+      addressee, with ``rule.stand_ins`` on. The member, the creator, an
+      assignee and the role arm give nothing here.
+    * *rule* on, and the question names nobody: the text of ``main``.
+
+    The stand-in arm holds the four tests of :func:`_stand_in_test`: an active
+    record of the addressee (:func:`_active_stand_in_where`), the role
+    (``rule.stand_in_role``), not the run's member (Q24h) and no
+    ``giver_only`` mark. The fourth test of rule 2, that the stand-in can open
+    the task, is the visibility of each reader. ``notify`` holds it for the
+    bell. Fence: ``tests/unit/test_signal_matrix_r8.py`` (the parity test).
+    """
+    main = answer_reason_sql(run, me=me, run_id=run_id, also_for=also_for)
+    if not rule.addressee_only:
+        return main
+    rid = run_id if run_id is not None else f"{run}.id"
+    arms = f" WHEN {asked_you_sql(rid, me=me, also_for=rule.also_for)} THEN 'asked_you'"
+    if rule.stand_ins:
+        arms += f" WHEN {_stand_in_reader_sql(run, rid, me, rule.stand_in_role)} THEN 'stand_in'"
+    addressed = newest_question_is_sql(rid, f"coalesce({addressee_sql('fn')}, '') <> ''")
+    return f"(CASE WHEN {addressed} THEN (CASE{arms} END) ELSE {main} END)"
+
+
+def _giver_only_sql(question: str) -> str:
+    """SW-121e. The SQL twin of ``content.get(GIVER_ONLY_KEY)`` in
+    :func:`_stand_in_test`: the question alias *question* holds a true mark."""
+    falsy = ", ".join(f"'{v}'::jsonb" for v in ("null", "false", "0", '""', "[]", "{}"))
+    return f"coalesce(({question}.content -> '{GIVER_ONLY_KEY}') NOT IN ({falsy}), false)"
+
+
+def _stand_in_reader_sql(run: str, rid: str, me: str, role: str) -> str:
+    """SW-121e. The stand-in arm of :func:`answer_right_sql`: the four tests of
+    :func:`_stand_in_test` over the newest open question (alias ``fn``) of the
+    run whose id is *rid*. *role* is the SQL role test of the reader."""
+    giver = addressee_sql("fn")
+    test = (
+        f"{role} AND lower({run}.member_email) <> :{me}"
+        f" AND {giver} <> :{me} AND NOT {_giver_only_sql('fn')}"
+        " AND EXISTS (SELECT 1 FROM pm_answer_stand_ins sis"
+        f"{_active_stand_in_where(giver, f':{me}', 'sis')})"
+    )
+    return newest_question_is_sql(rid, test)
+
+
+def person_may_answer_sql(run: str, *, me: str = "me", run_id: str | None = None,
+                          rule: ReaderRule = MAIN_READ) -> str:
     """The three groups of D-EA-14: the creator of the task, an assignee, or
     the run's member, in SQL over the run alias *run*. AP-16 (D239) adds a
     fourth: the person that the open question names in ``for``. *run_id* is
@@ -6166,8 +6414,12 @@ def person_may_answer_sql(run: str, *, me: str = "me", run_id: str | None = None
     route reads it through :func:`may_answer_run`. ``filters.agent_focus_clause``
     reads it for "Waiting on me". So the list never offers a button that the
     route refuses.
+
+    SW-121e. It reads :func:`answer_right_sql`, the reader twin of
+    :func:`answer_right`, under *rule*. With :data:`MAIN_READ` the text is the
+    one of ``main``.
     """
-    return f"({answer_reason_sql(run, me=me, run_id=run_id)} IS NOT NULL)"
+    return f"({answer_right_sql(run, me=me, run_id=run_id, rule=rule)} IS NOT NULL)"
 
 
 def holds_answer_role(user: UserContext) -> bool:
@@ -6235,14 +6487,35 @@ ANSWER_GIVER_ONLY_TEXT = (
 #: chain: only ``giver = :giver`` counts (rule 3). The stand-in must still be
 #: an active member of the bound org, read as :data:`RANKED_SQL` reads it, so
 #: a member who left does not answer on a session that still says admin.
+def _active_stand_in_where(giver: str, me: str | None, alias: str = "s") -> str:
+    """SW-121e. The WHERE of an active record over the alias *alias* (default
+    ``s``; the reader uses ``sis`` so it cannot shadow an outer ``s``): its giver
+    is the SQL expression *giver*, and its stand-in is *me*. With *me* None,
+    any stand-in of the giver (the pool of :func:`question_audience`). The
+    one text of the write test (:data:`_ACTIVE_STAND_IN_SQL`) and of the
+    reader test (:func:`answer_right_sql`)."""
+    a = alias
+    who = "" if me is None else f" AND {a}.stand_in = {me}"
+    return (
+        f" WHERE {a}.giver = {giver}{who} AND {a}.revoked_at IS NULL"
+        f"   AND ({a}.expires_at IS NULL OR {a}.expires_at > now())"
+        "   AND EXISTS (SELECT 1 FROM app_user su"
+        f"     WHERE lower(su.email) = {a}.stand_in AND su.status = 'active'"
+        f"      AND su.organization_id = {BOUND_ORG_SQL})"
+    )
+
+
 _ACTIVE_STAND_IN_SQL = (
     "SELECT s.id FROM pm_answer_stand_ins s"
-    " WHERE s.giver = :giver AND s.stand_in = :me AND s.revoked_at IS NULL"
-    "   AND (s.expires_at IS NULL OR s.expires_at > now())"
-    "   AND EXISTS (SELECT 1 FROM app_user su"
-    "     WHERE lower(su.email) = s.stand_in AND su.status = 'active'"
-    f"      AND su.organization_id = {BOUND_ORG_SQL})"
-    " ORDER BY s.created_at DESC LIMIT 1"
+    + _active_stand_in_where(":giver", ":me")
+    + " ORDER BY s.created_at DESC LIMIT 1"
+)
+
+#: SW-121e. The stand-ins of one giver, for the pool of the bell. The bell
+#: then tests each one with :func:`answer_right_sql`, which decides.
+_STAND_INS_OF_SQL = (
+    "SELECT s.stand_in FROM pm_answer_stand_ins s"
+    + _active_stand_in_where(":giver", None)
 )
 
 
@@ -6264,6 +6537,17 @@ def addressee_of(question: Any) -> str | None:
     return named.strip().lower()
 
 
+def also_for_named(question: Any) -> str | None:
+    """SW-121f. The address that the elicitation row *question* names in
+    ``also_for``, in lower case, or ``None``. :func:`also_for_of` wrote it."""
+    if question is None:
+        return None
+    named = (from_jsonb(getattr(question, "content", None)) or {}).get(ALSO_FOR_KEY)
+    if not isinstance(named, str) or not named.strip():
+        return None
+    return named.strip().lower()
+
+
 def _addressee_only_of(run: Any) -> bool:
     """SW-121. The flag for the org of the run's row (R5: never a request
     input). ``:addressee_only`` of :func:`filters.live_answer_sql` binds it."""
@@ -6278,6 +6562,11 @@ async def _answer_right_of(
     named = addressee_of(question)
     if named is not None and named == me:
         # Rule 1: the addressee answers as the addressee, the run's member too.
+        return "addressee"
+    if named is not None and addressee_only and also_for_named(question) == me:
+        # SW-121f (Q24g choice (d)): the second named person answers as the
+        # addressee, with the flag on only. `also_for_of` kept the run's
+        # member out of the key. With the flag off, the rule of main decides.
         return "addressee"
     if named is not None and addressee_only:
         # The rule table: only the addressee answers here. `answer_right`
@@ -6413,17 +6702,37 @@ async def question_audience(db: Any, run: Any, pool: list[str | None]) -> list[s
     arm reads the newest open question. ``notify`` still drops the actor and
     each person who cannot open the task. Fence:
     ``tests/unit/test_question_bell_audience_r8.py``.
+
+    SW-121e (Q24d). With ``AGENT_ANSWER_ADDRESSEE_ORGS`` on for the run's org,
+    the one text is :func:`answer_right_sql` under the rule of the org
+    (:func:`reader_rule`). On an addressed question, the bell then reaches the
+    addressee, and each active stand-in of the addressee with
+    ``AGENT_ANSWER_STAND_INS_ORGS`` on too. The pool adds those stand-ins
+    (:data:`_STAND_INS_OF_SQL`). A bell recipient has no session, so the role
+    of a stand-in comes from the database (:func:`ranked_sql`). The run's
+    member then keeps the bell only when the rule names them. The person in
+    ``also_for`` gets no bell (D249). With the flag off, it is as on ``main``.
     """
     offered = sorted({str(a).strip().lower() for a in pool if a and str(a).strip()})
     keep: list[str] = [run.member_email]
-    if not offered:
+    on = _addressee_only_of(run)
+    if on:
+        offered = await _with_stand_ins(db, run, offered)
+    if not offered and not on:
         return keep
     binds: dict[str, Any] = {"rid": str(run.id)}
     cols = []
+    if on:
+        member_rule = _bell_rule(run, "cm")
+        if member_rule.stand_ins:
+            binds["stand_in_ranks"] = sorted(STAND_IN_ROLES)
+        binds["cm"] = str(run.member_email or "").strip().lower()
+        cols.append(f"{person_may_answer_sql('r', me='cm', rule=member_rule)} AS am")
     for i, address in enumerate(offered):
         binds[f"c{i}"] = address
+        rule = _bell_rule(run, f"c{i}") if on else MAIN_READ
         cols.append(f"({listed_question_sql('r', me=f'c{i}')}"
-                    f" AND {person_may_answer_sql('r', me=f'c{i}')}) AS a{i}")
+                    f" AND {person_may_answer_sql('r', me=f'c{i}', rule=rule)}) AS a{i}")
     row = (await db.execute(
         text(f"SELECT {', '.join(cols)} FROM pm_agent_runs r"
              " WHERE r.id = CAST(:rid AS uuid) AND r.task_id IS NOT NULL"),
@@ -6431,7 +6740,31 @@ async def question_audience(db: Any, run: Any, pool: list[str | None]) -> list[s
     )).fetchone()
     if row is None:
         return keep
+    if on and not row.am:
+        keep = []
     return keep + [a for i, a in enumerate(offered) if getattr(row, f"a{i}")]
+
+
+def _bell_rule(run: Any, me: str) -> ReaderRule:
+    """SW-121e. The :class:`ReaderRule` of one bell recipient, bound as
+    ``:<me>``: the flags of the run's org, the role from the database, and no
+    ``also_for`` (D249)."""
+    return reader_rule(str(getattr(run, "organization_id", "") or ""),
+                       stand_in_role=ranked_sql(me=me, ranks="stand_in_ranks"),
+                       also_for=False)
+
+
+async def _with_stand_ins(db: Any, run: Any, offered: list[str]) -> list[str]:
+    """SW-121e. *offered*, plus the active stand-ins of the addressee of the
+    open question of *run*, with ``AGENT_ANSWER_STAND_INS_ORGS`` on for the
+    run's org. The pool only offers: :func:`answer_right_sql` decides."""
+    if not answer_stand_ins_on(str(getattr(run, "organization_id", "") or "")):
+        return offered
+    named = addressee_of(await _newest_open_question(db, str(run.id)))
+    if named is None:
+        return offered
+    found = (await db.execute(text(_STAND_INS_OF_SQL), {"giver": named})).scalars().all()
+    return sorted(set(offered) | {str(a).strip().lower() for a in found if a})
 
 
 #: Task 5270. The key of the activity answer that names who sees a question
@@ -8218,6 +8551,8 @@ async def request_task_archive(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         await load_visible_task(db, vis, task_id)
+        # SW-16b: the write fence, after the visibility load.
+        await check_task(db, user, task_id)
         found = await _earlier_archive_request(db, task_id, me, key)
         if found is not None:
             if archive_request_of(found) is None:

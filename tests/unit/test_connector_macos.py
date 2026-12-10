@@ -69,9 +69,14 @@ class FakeKeyring:
 class FakeRunner:
     def __init__(self, code: int = 0) -> None:
         self.calls: list[list[str]] = []
+        self.prints: list[list[str]] = []
         self.code = code
 
     def __call__(self, argv) -> int:
+        if list(argv)[1:2] == ["print"]:
+            # The agent is already gone, so a reinstall does not wait.
+            self.prints.append(list(argv))
+            return 113
         self.calls.append(list(argv))
         return self.code
 
@@ -403,6 +408,58 @@ def test_install_writes_the_plist_and_bootstraps_it(tmp_path):
     ]
 
 
+def test_install_waits_until_the_old_agent_is_gone_then_bootstraps(tmp_path, monkeypatch):
+    naps: list[float] = []
+    monkeypatch.setattr(launchagent, "sleep", naps.append)
+    seen: list[str] = []
+    still_loaded = [0, 0, 113]  # print finds the agent twice, then no more
+
+    def run(argv) -> int:
+        seen.append(argv[1])
+        return still_loaded.pop(0) if argv[1] == "print" else 0
+
+    assert launchagent.install(run, uid=501, home=tmp_path, arguments=["/c"]) == 0
+    assert seen == ["bootout", "print", "print", "print", "bootstrap"]
+    assert naps == [launchagent.UNLOAD_POLL_S] * 2
+
+
+def test_install_retries_a_refused_bootstrap_once_after_the_same_wait(tmp_path, monkeypatch):
+    monkeypatch.setattr(launchagent, "sleep", lambda s: None)
+    seen: list[str] = []
+    boots = [5, 0]
+
+    def run(argv) -> int:
+        seen.append(argv[1])
+        if argv[1] == "bootstrap":
+            return boots.pop(0)
+        return 113 if argv[1] == "print" else 0
+
+    assert launchagent.install(run, uid=501, home=tmp_path, arguments=["/c"]) == 0
+    assert seen == ["bootout", "print", "bootstrap", "print", "bootstrap"]
+    assert boots == []
+    # A second refusal ends the install with that code, and there is no third try.
+    seen.clear()
+    assert (
+        launchagent.install(
+            lambda a: (seen.append(a[1]), 5 if a[1] == "bootstrap" else 113)[1],
+            uid=501,
+            home=tmp_path,
+            arguments=["/c"],
+        )
+        == 5
+    )
+    assert seen.count("bootstrap") == 2
+
+
+def test_install_gives_up_the_wait_after_the_timeout(tmp_path, monkeypatch):
+    naps: list[float] = []
+    monkeypatch.setattr(launchagent, "sleep", naps.append)
+    run = lambda argv: 0  # noqa: E731 - the agent never goes, and bootstrap works
+    assert launchagent.install(run, uid=501, home=tmp_path, arguments=["/c"]) == 0
+    assert len(naps) == launchagent.UNLOAD_POLLS
+    assert sum(naps) == 10
+
+
 def test_uninstall_removes_the_plist_the_keychain_item_and_the_data_folder(tmp_path):
     ring = FakeKeyring()
     p = _protector(ring)
@@ -622,11 +679,11 @@ def test_apply_macos_writes_the_setup_secret_before_the_bootstrap(mac_home, monk
 
     def runner(argv) -> int:
         seen.append((argv[1], stores.secret_store(home).setup_secret_sha256()))
-        return 0
+        return 113 if argv[1] == "print" else 0
 
     assert entry._apply_macos(_args(), runner=runner, opener=lambda url: None) == 0
-    assert [word for word, _ in seen][:2] == ["bootout", "bootstrap"]
-    assert seen[1][1] is not None
+    assert [word for word, _ in seen][:3] == ["bootout", "print", "bootstrap"]
+    assert seen[2][1] is not None
 
 
 def test_apply_macos_stops_when_the_agent_does_not_load(mac_home, monkeypatch):
@@ -636,6 +693,28 @@ def test_apply_macos_stops_when_the_agent_does_not_load(mac_home, monkeypatch):
     monkeypatch.setattr(entry, "_wait_up", lambda url: True)
     assert entry._apply_macos(_args(), runner=FakeRunner(code=5), opener=opened.append) == 1
     assert opened == []
+
+
+def test_apply_macos_exits_3_with_one_plain_line_when_the_keychain_is_refused(
+    mac_home, monkeypatch, capsys
+):
+    from tally_bridge import __main__ as entry
+
+    _home, ring = mac_home
+
+    def refused(service_name, username):
+        raise RuntimeError("the person pressed Deny")
+
+    monkeypatch.setattr(ring, "get_password", refused)
+    monkeypatch.setattr(ring, "set_password", refused)
+    run = FakeRunner()
+    opened: list[str] = []
+    code = entry._apply_macos(_args(), runner=run, opener=opened.append)
+    assert code == entry.MACOS_KEYCHAIN_REFUSED == 3
+    assert run.calls == [] and opened == []
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "Keychain refused" in err
+    assert "Traceback" not in err and "Deny" not in err
 
 
 def test_uninstall_macos_undoes_every_change(mac_home, monkeypatch, tmp_path):

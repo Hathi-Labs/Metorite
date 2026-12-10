@@ -139,13 +139,10 @@ PLANNED: dict[str, str] = {
     # WS-MCP SW-23 (2026-11-11) added the report of a Check for an outside
     # agent. The chat moves a task through `update_task`.
     "report_check": "WS-MCP SW-23 follow-up, in-product chat parity, after EA-12e",
-    # WS-MCP SW-18a (2026-11-11) added the approve of agent work, a person's
-    # act, dark. SW-18b added the request for changes on the same route. The
-    # chat gets both in SW-18c (task 4581), with one card, and a refusal of a
-    # run with no person present before the card. The setting is a key of the
-    # policy store (`POST /agent-policies`, SW-94), not a route of this
-    # manifest.
-    "approve_agent_work": "WS-MCP SW-18c (task 4581), in-product chat parity",
+    # WS-MCP SW-18c (task 4581) built `approve_agent_work`, the chat tool of
+    # the approve (SW-18a) and the request for changes (SW-18b). The setting
+    # is a key of the policy store (`POST /agent-policies`, SW-94), not a
+    # route of this manifest.
     # WS-55 EA-6g (2026-10-15) added the archive request and its approval.
     # The chat archives through `archive_task`.
     "request_task_archive": "WS-55, in-product chat parity, after EA-12e",
@@ -288,6 +285,9 @@ COMPOSITE: dict[str, frozenset[str]] = {
     # SW-43c: before the card, the tool reads the task, the runs of the task
     # and the one run, to name the question and the answer.
     "change_agent_answer": frozenset({"task_detail", "agent_runs"}),
+    # SW-18c: before the card, the tool reads the task for its wait (G1) and
+    # the runs of the task for "Are you sure?" (G5).
+    "approve_agent_work": frozenset({"task_detail", "agent_runs"}),
 }
 
 #: POST routes that WRITE NOTHING. A preview computes what an act would do
@@ -371,6 +371,12 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "selected": "change_agent_answer.option",
         "body": "change_agent_answer.answer",
         "idempotency_key": "change_agent_answer.option",
+    },
+    # ── the review of agent work (SW-18c) ────────────────────────────────
+    ("POST", "/projects/tasks/{task_id}/agent-review"): {
+        "decision": "approve_agent_work.decision",
+        "comment": "approve_agent_work.comment",
+        "If-Match": "approve_agent_work",
     },
     # ── Needs attention (WS-55 SW-11a) ───────────────────────────────────
     ("GET", "/projects/needs-attention"): {
@@ -996,13 +1002,6 @@ _CHECK_REPORT_REASON = (
     "The report of a run of a Check (SW-23). An outside agent sends it over MCP "
     "with report_check. The chat has no report tool."
 )
-#: WS-MCP SW-18a and SW-18b. The approve of agent work and the request for
-#: changes, a person's act in the app. The chat gets both in SW-18c.
-_AGENT_REVIEW_REASON = (
-    "The review of agent work (SW-18a, SW-18b): an approve or a request for "
-    "changes, a person's act that ships dark. The chat tool comes in SW-18c "
-    "(task 4581)."
-)
 _STATUS_PLACE_REASON = (
     "create_status and update_status send it when the model passes slot or after, in "
     "every organization, and the route accepts it at all times. "
@@ -1239,13 +1238,6 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "pr": _REVIEW_READ_REASON,
         "run": _REVIEW_READ_REASON,
         "days": _REVIEW_READ_REASON,
-    },
-    # WS-MCP SW-18a and SW-18b: the approve of agent work and the request for
-    # changes. No chat tool sends a field yet.
-    ("POST", "/projects/tasks/{task_id}/agent-review"): {
-        "decision": _AGENT_REVIEW_REASON,
-        "comment": _AGENT_REVIEW_REASON,
-        "If-Match": _AGENT_REVIEW_REASON,
     },
     # WS-MCP SW-23: the report of a Check. An outside agent sends each field
     # over MCP (`report_check`). The chat has no report tool.
@@ -1553,6 +1545,9 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         # SW-121g (task 5459): the question kind that no stand-in may answer.
         # The chat gets it with the run tools.
         "giver_only": "G23",
+        # SW-121f (task 5042): a second person that an outside agent's
+        # question names, beside `for`. The chat gets it with the run tools.
+        "also_for": "G23",
     },
     ("POST", "/projects/agent-runs/{run_id}/finish"): {
         "summary": "G23", "idempotency_key": "G23", "handoff": "G23",

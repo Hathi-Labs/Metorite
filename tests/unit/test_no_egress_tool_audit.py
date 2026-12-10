@@ -146,6 +146,8 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # SW-43c: a change of the member's answer to an agent is class C, so a
         # held run gets no card.
         "change_agent_answer",
+        # SW-18c: the review of agent work is class C, so a held run gets no card.
+        "approve_agent_work",
         # WS-AP AP-10a: an ask reaches a person, so a held run gets no card.
         "ask_person", "withdraw_ask",
         # SW-121c (task 5039): a stand-in is a grant, so its two writes are
@@ -736,7 +738,16 @@ async def test_an_open_run_forgets_a_pin_after_its_card(gw) -> None:
 
 #: Each text that a held run reads. None may claim what the code does not do.
 _HELD_TEXTS = ("EGRESS_HELD_MAIL_ANSWER", "EGRESS_HOLD_NOTE_MAIL",
-               "EGRESS_HOLD_NOTE_SANDBOX", "EGRESS_WITHHELD_ANSWER")
+               "EGRESS_HOLD_NOTE_SANDBOX", "EGRESS_WITHHELD_ANSWER",
+               "EGRESS_HELD_PROGRAM_ANSWER",
+               # LNK-OPEN-m2: the program forms of the notes and the pack texts.
+               "EGRESS_HOLD_NOTE_PROGRAM", "EGRESS_HOLD_NOTE_PROGRAM_CARDS",
+               "EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES",
+               "EGRESS_HELD_PROGRAM_PACK_ANSWER_NO_WRITES_CONTINUE",
+               "EGRESS_HELD_PROGRAM_PACK_ANSWER_OTHER",
+               "EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES",
+               "EGRESS_HOLD_NOTE_PROGRAM_PACK_NO_WRITES_CONTINUE",
+               "EGRESS_HOLD_NOTE_PROGRAM_PACK_OTHER")
 
 
 @pytest.mark.parametrize("name", _HELD_TEXTS)

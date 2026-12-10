@@ -43,8 +43,10 @@ from acb_common import failure_log, get_logger, get_settings
 from acb_common.child_env import child_env, copilot_env
 from acb_common.no_person import no_person_present
 from acb_common.settings import internal_auth_headers, internal_service_token
+from acb_llm.context import MAX_HISTORY_TURNS as _MAX_HISTORY_TURNS
 from acb_llm.run_errors import classify_run_error, run_error_event
 from acb_skills import run_phase as _run_phase
+from acb_skills import step_narration as _step_narration
 from acb_skills.ask_tools import QUESTION_HEADER_MAX as _QUESTION_HEADER_MAX
 from acb_skills.ask_tools import QUESTION_TEXT_MAX as _QUESTION_TEXT_MAX
 from acb_skills.ask_tools import clip_words as _clip_words
@@ -2890,6 +2892,70 @@ class _RunPhases:
             return None
         self._sent.add(phase)
         return _sse(event)
+
+
+# ── The step lines of a long chat turn (task 5843, projects_ai_chat.md §24.13)
+#: The key of the run binding that names the run with step lines. Its value
+#: is the run id, so a delegated run never reads its parent's rule.
+_STEP_NARRATION_KEY = "step_narration"
+
+
+def _step_narration_slot(
+    agent_name: str,
+    *,
+    organization_id: str | None,
+    delegated: bool,
+    shows_cards: bool,
+    batch_thread: bool,
+) -> bool:
+    """True when this run gets the step lines. ONE decision per run.
+
+    The gates of :func:`_chat_focus_slot`: only the orchestrator, in the
+    member's own web chat (a run that shows cards). Not a delegated run, and
+    not a batch run (WhatsApp). The org is the run's tenant and must be the
+    bound one, and ``CHAT_STEP_NARRATION_ORGS`` must name it. Each input comes
+    from the run boundary, never from the payload (R5). The same answer sends
+    the event and binds the rule, so a run that reads the rule always carries
+    the event. It never raises.
+    """
+    if agent_name != _EMAIL_CTX_AGENT or delegated or batch_thread or not shows_cards:
+        return False
+    try:
+        org = str(organization_id or "").strip()
+        if not org or org != str(_current_run_org() or "").strip():
+            return False
+        return _step_narration.step_narration_on(org)
+    except Exception:
+        return False
+
+
+def _step_narration_block(agent_name: str) -> str:
+    """The rule of the step lines for this turn, or ``""``.
+
+    It reads the run binding that ``run_agent_stream`` set from
+    :func:`_step_narration_slot`, and no database. It checks the agent, the
+    flag of the run's org, the run id and the batch bit again, so a flag
+    turned off drops the rule at once, and a delegated or WhatsApp run never
+    reads it. No exception escapes.
+    """
+    if agent_name != _EMAIL_CTX_AGENT:
+        return ""
+    try:
+        from acb_llm.voice import STEP_NARRATION_RULE
+        from acb_skills.write_artifact import artifact_context
+
+        ctx = artifact_context()
+        run_id = str(ctx.get("run_id") or "")
+        if not run_id or ctx.get(_STEP_NARRATION_KEY) != run_id:
+            return ""
+        if ctx.get("batch_thread") is True:
+            return ""
+        org = str(_current_run_org() or "").strip()
+        if not org or not _step_narration.step_narration_on(org):
+            return ""
+        return STEP_NARRATION_RULE
+    except Exception:
+        return ""
 
 
 async def _early_crm_facts() -> list[Any]:
@@ -6630,6 +6696,9 @@ class _BatchMcp:
     is_authorized: Any
     member_present: bool
     opened: list[Any] = dataclasses.field(default_factory=list)
+    #: LNK-OPEN-k (task 5800): the session that the attach of a ``link`` row
+    #: marks. The run binds the same values after the attach.
+    session_ctx: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -6826,6 +6895,7 @@ async def _assemble_batch_agents(
                 is_authorized=mcp.is_authorized,
                 opened=mcp.opened,
                 member_present=mcp.member_present,
+                session_ctx=mcp.session_ctx,  # LNK-OPEN-k
             )
             # API-4: the shared API tools, with the same org and grant check.
             # A holder exists only for a run that is not a batch thread.
@@ -7297,6 +7367,10 @@ async def _run_agent_inner(
                     # claim never runs an MCP write with no card.
                     member_present=(_authorizer is not None
                                     and bool(_verified_run_member())),
+                    # LNK-OPEN-k: the session that bind_artifact_context
+                    # names below. A link row marks it at the attach.
+                    session_ctx={"session_id": thread_id or run_id,
+                                 "batch_thread": _batch_thread},
                 )
             # G2 (task 3494): the read packs of the member's own WhatsApp
             # turn. With CHAT_PACKS_BATCH_ORGS empty, this is None.
@@ -8673,6 +8747,17 @@ async def run_agent_stream(
         _phase_line = _phases.line(_run_phase.GATHERING)
         if _phase_line:
             yield _phase_line
+        # Task 5843: the step lines of this run (CHAT_STEP_NARRATION_ORGS).
+        # ONE decision. It sends the label event now, and the bind below
+        # gives the per-turn context its rule. A direct yield, never _nq: the
+        # label is no output. With the flag off, no byte changes.
+        _narrate = _step_narration_slot(
+            agent_name, organization_id=organization_id,
+            delegated=_delegated_run, shows_cards=shows_cards,
+            batch_thread=_batch_thread,
+        )
+        if _narrate:
+            yield _sse(_step_narration.narration_event())
 
         # §15.4: refused as absent unless a first-party admin runs it. The
         # RUN_ERROR then reads like an agent that cannot load.
@@ -8813,6 +8898,10 @@ async def run_agent_stream(
                     member_present=_authorizer is not None and not _batch_thread
                     and bool(_verified_run_member()),
                     skill_pins=_skill_pins,
+                    # LNK-OPEN-k: the session that bind_artifact_context
+                    # names below. A link row marks it at the attach.
+                    session_ctx={"session_id": thread_id or run_id,
+                                 "batch_thread": _batch_thread},
                 )
                 # API-4 (api_connections.md §2.4): the shared API tools, with
                 # the same org and grant check. It needs a verified member, and
@@ -8954,6 +9043,11 @@ async def run_agent_stream(
             from orchestrator._tool_injection import skill_reconnect_binding
 
             _derive_ctx(**skill_reconnect_binding(_skill_reconnect))
+            # Task 5843: the decision of the label event above, bound with
+            # this run's id. The bind above replaced the context, so it goes
+            # in now. `_step_narration_block` reads it. Off: no key.
+            if _narrate:
+                _derive_ctx(**{_STEP_NARRATION_KEY: run_id})
             _laps.lap("bind")
 
             # Chat speed (2026-10-25): the tier question asks System 1, and it
@@ -11635,6 +11729,22 @@ def _release_run_credentials(token: Any) -> None:
     release_run_credentials(token)
 
 
+def _batch_fit_model(agent: Any) -> str:
+    """The model whose window a batch run fits its history to (task 5883).
+
+    Only the stream door binds ``_active_run_model``. A top-level batch run
+    (a WhatsApp turn, a workflow, ``/agent/run``) reads none, and
+    ``assemble_run_context`` with no model fits no token window. So the
+    batch run takes the model that its agent really sends, when the gateway
+    knows it, and else ``tier-balanced``. Never raises.
+    """
+    from acb_skills.tier_policy import DEFAULT_TIER
+
+    options = getattr(agent, "default_options", None)
+    found = str(options.get("model") or "") if isinstance(options, dict) else ""
+    return found.strip() if _is_gateway_model(found) else DEFAULT_TIER
+
+
 async def _run_with_maf_agent(
     agents: list[Any],
     *,
@@ -11708,15 +11818,24 @@ async def _run_with_maf_agent(
             system_parts = _context_preamble_parts(
                 event_payload, integrations, agent_name)
 
-            _model = _active_run_model.get() or ""
+            # Task 5883: a top-level batch run binds no model, and the
+            # assembler fits nothing without one. `_batch_fit_model` names
+            # one, and the history then takes the ceiling of its tier too.
+            _model = _active_run_model.get() or _batch_fit_model(agent)
+            _system = "\n".join(system_parts)
             assembled = assemble_run_context(
-                system_context="\n".join(system_parts),
+                system_context=_system,
                 history=prior_msgs,
                 current_message=current_msg,
                 model=_model,
                 max_output_tokens=_reserved_output_tokens(_model),
                 history_loader=_loader if callable(_loader) else None,
                 reserve_tokens=_agent_prompt_reserve_tokens(agent),
+            )
+            # The context block stays first, and only the turns are capped.
+            _head = assembled[:1] if _system.strip() else []
+            assembled = _head + _cap_structured_history(
+                assembled[len(_head):], _model, has_current=True,
             )
             # MAF _types.Message takes content as a list of parts.
             run_input = [
@@ -11876,6 +11995,12 @@ def _compose_maf_run_input(
                 model=_model,
                 max_output_tokens=_reserved_output_tokens(_model),
                 history_loader=_loader if callable(_loader) else None,
+                # Task 5883: the result is discarded, and this runs on the
+                # event loop. So it keeps the old bound of 50 turns, and not
+                # MAX_HISTORY_TURNS, which would count a 300,000-token thread
+                # for about half a second on each turn. The string path's own
+                # bound is `_render_history_block`.
+                max_turns=50,
             )
         except Exception:
             pass
@@ -11986,7 +12111,7 @@ def _compose_maf_run(
 
     The bound (§15.9.6): ``assemble_run_context`` fits the model's window, with
     the context block counted, and :func:`_cap_structured_history` then holds
-    the earlier turns to ``_HISTORY_MAX_TOKENS``. So the history is capped at
+    the earlier turns to the tier's ceiling (:func:`_history_max_tokens`). So the history is capped at
     the smaller of the two, the same minimum the string path takes.
 
     The structured branch runs the assembler ONCE. It does not call
@@ -12207,8 +12332,8 @@ def _native_history_cap(model: str, reserve_tokens: int = 0) -> int:
     """The token cap of a native session's history (§15.9.6).
 
     The smaller of two numbers: the budget of
-    ``acb_llm.context.fit_messages_to_context`` for *model*, and
-    ``_HISTORY_MAX_TOKENS``. The same minimum that the string path takes in
+    ``acb_llm.context.fit_messages_to_context`` for *model*, and the ceiling
+    of its tier (:func:`_history_max_tokens`). The same minimum that the string path takes in
     :func:`_history_char_budget`. *reserve_tokens* is room held back for the
     context block and the current turn, when a loaded session is fitted.
     """
@@ -12218,7 +12343,7 @@ def _native_history_cap(model: str, reserve_tokens: int = 0) -> int:
     budget = window - _reserved_output_tokens(model) - 512
     if budget < 1024:
         budget = max(1024, window - 1024 - 512)
-    return max(1024, min(budget, _HISTORY_MAX_TOKENS) - max(0, reserve_tokens))
+    return max(1024, min(budget, _history_max_tokens(model)) - max(0, reserve_tokens))
 
 
 def _native_session_skip(
@@ -12993,11 +13118,12 @@ def _is_answer_event(event: Any) -> bool:
         # HRD-6: the line of a slow tool is live only, and the fold drops it.
         # CS-3a: the phase of the run is no output, and the fold drops it.
         # SBX-21a: the quiet step of a user-tool call is live only too.
+        # Task 5843: the step-line label is a label, as `ai.route` is.
         return not (
             _is_route_event(event) or _is_hold_beat(event)
             or event.get("name") in (
                 "frontend_tool", PROFILE_USED_EVENT, PROGRESS_EVENT, _run_phase.EVENT,
-                QUIET_EVENT,
+                QUIET_EVENT, _step_narration.EVENT,
             )
         )
     return False
@@ -13023,11 +13149,12 @@ def _with_tier_policy(view: Any, policy: Any) -> Any:
 def _cap_structured_history(
     turns: list[dict[str, Any]], model: str, *, has_current: bool,
 ) -> list[dict[str, Any]]:
-    """Hold the earlier turns of a structured run input to ``_HISTORY_MAX_TOKENS``.
+    """Hold the earlier turns of a structured run input to the history ceiling.
 
     ``maf_coding_engine.md`` §15.9.6: the history is capped at the smaller of
-    the window budget and ``_HISTORY_MAX_TOKENS``. ``assemble_run_context``
-    already fitted the window, so this applies the other half, as
+    the window budget and the ceiling of the tier
+    (:func:`_history_max_tokens`). ``assemble_run_context`` already fitted
+    the window, so this applies the other half, as
     :func:`_history_char_budget` does for the string path. An uncapped history
     on a 1M-token window is a cost bug.
 
@@ -13035,25 +13162,40 @@ def _cap_structured_history(
     is never dropped. The oldest earlier turns drop first. One earlier turn
     that alone passes the cap is trimmed, not dropped, so the turn right
     before the current one survives.
+
+    Task 5883: a binary search finds the first turn to keep, so a long thread
+    costs a few counts and not one count for each dropped turn. The count of
+    a suffix never grows as the suffix gets shorter, so the search keeps
+    exactly the turns that the old one-by-one drop kept.
     """
     from acb_llm import compress_message_content, count_message_tokens
 
+    cap = _history_max_tokens(model)
     if has_current and turns:
         history, tail = list(turns[:-1]), [turns[-1]]
     else:
         history, tail = list(turns), []
+    if len(history) > 1 and count_message_tokens(history, model) > cap:
+        lo, hi = 0, len(history) - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if count_message_tokens(history[mid:], model) <= cap:
+                hi = mid
+            else:
+                lo = mid + 1
+        history = history[lo:]
     for _ in range(_HISTORY_MAX_MESSAGES + 8):
         if not history:
             break
         tokens = count_message_tokens(history, model)
-        if tokens <= _HISTORY_MAX_TOKENS:
+        if tokens <= cap:
             break
         if len(history) > 1:
             history.pop(0)
             continue
         only = history[0]
         content = str(only.get("content") or "")
-        target = max(200, int(len(content) * _HISTORY_MAX_TOKENS / tokens * 0.9))
+        target = max(200, int(len(content) * cap / tokens * 0.9))
         shrunk = compress_message_content(content, target)
         if len(shrunk) >= len(content):
             break  # no progress left to make
@@ -13070,8 +13212,13 @@ _HISTORY_WINDOW_FRACTION: float = float(
 )
 # Floor so a tiny/unknown window still carries usable history, and a hard stop
 # so a pathological thread can't walk unbounded.
+#
+# Task 5883: the hard stop is `acb_llm.context.MAX_HISTORY_TURNS` (1000), the
+# one turn bound of the chat path. It was 400 here and 50 in the assembler.
+# The token budget binds first in any real chat, so a long thread is cut by
+# tokens and not by a count.
 _HISTORY_MIN_CHARS: int = 8_000
-_HISTORY_MAX_MESSAGES: int = 400
+_HISTORY_MAX_MESSAGES: int = _MAX_HISTORY_TURNS
 
 # Absolute ceiling on history, independent of how big the model is.
 #
@@ -13086,7 +13233,119 @@ _HISTORY_MAX_MESSAGES: int = 400
 # order of magnitude above the flat caps this budgeting replaced), so it binds
 # only on the huge-window models where the fraction turns absurd. It does not
 # reduce what any current tier gets.
-_HISTORY_MAX_TOKENS: int = int(os.environ.get("HISTORY_MAX_TOKENS", "96000"))
+#
+# Task 5883 (owner, 2026-12-10: "ensure that we have the full token
+# context"): this is now the ceiling of a tier with no ceiling of its own.
+# The Claude chains of `tier-balanced`, `tier-powerful` and `tier-code` hold
+# a 1,000,000-token window, and each takes 500,000 tokens of history
+# (`_HISTORY_MAX_TOKENS_BY_TIER`). `tier-fast` keeps this value on purpose:
+# Haiku 5.5 bills each input token at 5x above 100K tokens.
+#
+# An explicit `HISTORY_MAX_TOKENS` is the one brake of every tier: no tier
+# takes more than it (`_history_max_tokens`). Unset, each tier takes its own
+# ceiling, and the default here is for a tier with none.
+_HISTORY_MAX_TOKENS: int = int(os.environ.get("HISTORY_MAX_TOKENS", "").strip() or "96000")
+#: True when the environment sets ``HISTORY_MAX_TOKENS``, so it is the brake.
+_HISTORY_MAX_TOKENS_IS_SET: bool = bool(os.environ.get("HISTORY_MAX_TOKENS", "").strip())
+
+#: The history ceiling of each tier, in tokens, when the default must not
+#: apply. ``HISTORY_MAX_TOKENS_BY_TIER`` replaces the whole map, as a comma
+#: list of ``tier:tokens`` pairs (``tier-balanced:500000,tier-code:400000``).
+#: An entry that does not parse is skipped. Unset or empty: the map below.
+#: Each other tier, and a concrete model id, keeps ``_HISTORY_MAX_TOKENS``.
+_HISTORY_MAX_TOKENS_BY_TIER_DEFAULT: dict[str, int] = {
+    "tier-balanced": 500_000,
+    "tier-powerful": 500_000,
+    "tier-code": 500_000,
+}
+
+
+def _parse_tier_ceilings(raw: str | None) -> dict[str, int]:
+    """The ``HISTORY_MAX_TOKENS_BY_TIER`` map, or the default for an empty value."""
+    text = (raw or "").strip()
+    if not text:
+        return dict(_HISTORY_MAX_TOKENS_BY_TIER_DEFAULT)
+    out: dict[str, int] = {}
+    for part in text.split(","):
+        tier, sep, value = part.partition(":")
+        tier = tier.strip()
+        try:
+            tokens = int(value.strip())
+        except ValueError:
+            tokens = 0
+        if not sep or not tier or tokens <= 0:
+            _log.warning("executor.history_tier_ceiling_skipped", entry=part.strip()[:60])
+            continue
+        out[tier] = tokens
+    return out
+
+
+_HISTORY_MAX_TOKENS_BY_TIER: dict[str, int] = _parse_tier_ceilings(
+    os.environ.get("HISTORY_MAX_TOKENS_BY_TIER")
+)
+
+
+def _history_max_tokens(model: str) -> int:
+    """The history ceiling of *model*, in tokens (task 5883).
+
+    A tier with an entry in ``_HISTORY_MAX_TOKENS_BY_TIER`` takes it. The
+    model is mapped by ``acb_llm.routed.router_tier`` first, so ``tier2`` and
+    ``tier2-sonnet`` read the ``tier-balanced`` entry. Each other model takes
+    ``_HISTORY_MAX_TOKENS``.
+
+    **The brake.** When the environment sets ``HISTORY_MAX_TOKENS``, no tier
+    takes more than it: the ceiling is the smaller of the two. Unset, the
+    entry of the tier stands. The globals are read at call time. Never raises.
+    """
+    ceilings = _HISTORY_MAX_TOKENS_BY_TIER
+    name = (model or "").strip()
+    if ceilings and name:
+        try:
+            from acb_llm.routed import router_tier
+
+            slug = router_tier(name)
+        except Exception:
+            slug = name
+        tokens = ceilings.get(slug) or ceilings.get(name)
+        if tokens:
+            return min(int(tokens), _HISTORY_MAX_TOKENS) if _HISTORY_MAX_TOKENS_IS_SET else int(tokens)
+    return _HISTORY_MAX_TOKENS
+
+
+def ring_window(model: str, window: int) -> int:
+    """The window that the browser's context ring shows for *model*.
+
+    Task 5883. The browser compacts a chat at 80 percent of the ring, and it
+    tells the member. The server drops the oldest history at the history
+    ceiling, and it tells nobody. So the ring is never larger than the window
+    whose 80 percent is that ceiling: ``min(window, ceil(ceiling / 0.8))``.
+    The browser then compacts at or before the point where the server drops.
+
+    *window* is the Router's window. The gateway stamps the answer
+    (``routes/settings.py`` and ``routes/agent.py``). The division is integer
+    math, so no float rounds it down.
+    """
+    ceiling = _history_max_tokens(model)
+    return min(int(window), -(-ceiling * 5 // 4))
+
+
+def auto_ring_window() -> int | None:
+    """The ring window of a chat that names no tier, or ``None`` (task 5883).
+
+    The picker's "auto" and an agent that the tier policy covers. The window
+    is the least one over every tier that the Router reported, because the
+    platform picks the tier of the turn. The ceiling is the ceiling of
+    ``tier-balanced``, because the server keys the history of such a run on
+    the agent's DEFAULT tier (``_active_run_model``), not on the tier of the
+    turn. It is never the ceiling of ``tier-fast``: that would put each such
+    chat back on a ring of 120,000 tokens. ``None`` with routing off or
+    before the Router's first answer.
+    """
+    from acb_llm.model_limits import router_chat_floor
+    from acb_skills.tier_policy import DEFAULT_TIER
+
+    floor = router_chat_floor()
+    return ring_window(DEFAULT_TIER, floor) if floor else None
 
 # Room to hold back for the model's own reply when budgeting a prompt.
 #
@@ -13124,8 +13383,10 @@ def _history_char_budget(model: str) -> int:
     model's REAL window (tokens → chars at the repo's 4-chars/token heuristic).
 
     Bounded below by a floor (a tiny window still gets usable history) and above
-    by ``_HISTORY_MAX_TOKENS`` (a 1M-token window must not bill 500K tokens of
-    history per turn just because it can).
+    by the ceiling of the tier (:func:`_history_max_tokens`). A tier with no
+    ceiling of its own takes ``_HISTORY_MAX_TOKENS``, so a 1M-token window on
+    a cheap tier does not bill 500K tokens of history per turn just because it
+    can.
 
     Fails open to the floor if the window can't be resolved — never raises.
     """
@@ -13136,7 +13397,7 @@ def _history_char_budget(model: str) -> int:
         win = 0
     if win <= 0:
         return _HISTORY_MIN_CHARS
-    tokens = min(int(win * _HISTORY_WINDOW_FRACTION), _HISTORY_MAX_TOKENS)
+    tokens = min(int(win * _HISTORY_WINDOW_FRACTION), _history_max_tokens(model))
     return max(_HISTORY_MIN_CHARS, tokens * 4)
 
 
@@ -13344,6 +13605,12 @@ def _context_preamble_parts(
     from acb_common.assistant_profile import LANGUAGE_RULE_LINE
 
     parts.append(LANGUAGE_RULE_LINE)
+    # Task 5843 (projects_ai_chat.md §24.13): the rule of the step lines,
+    # right after the language rule. A static line, so the turns of one org
+    # keep the same bytes. Only a web chat run of the orchestrator with
+    # CHAT_STEP_NARRATION_ORGS on reads it (the run binding, never the
+    # payload, R5). Off: nothing is added, so each block keeps its bytes.
+    parts.extend(filter(None, [_step_narration_block(agent_name)]))
     # WS-53 §18.16 part 1: today's date, weekday and zone, on both channels.
     # Two runs of 2026-10-19 read a month with no year as two different years
     # because no run knew the date. Last, so each block above keeps its place.

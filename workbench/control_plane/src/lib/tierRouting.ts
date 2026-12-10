@@ -46,6 +46,9 @@ export interface TierRoutedEntry {
   /** Stamped by the gateway. Absent (an older gateway, the static fallback)
    *  reads as not covered, which is today's behaviour. */
   tier_routed?: boolean;
+  /** Task 5883: the ring window of a covered agent, in tokens. The gateway
+   *  stamps it from the AI Router's tier windows. Absent: the static ring. */
+  context_window?: number;
 }
 
 /** True only for an entry that the gateway marked covered. Fails closed. */

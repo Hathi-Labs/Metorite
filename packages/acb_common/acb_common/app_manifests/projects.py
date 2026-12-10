@@ -308,6 +308,13 @@ _CHILD_RUN = (
     "no sub-agent. The read of the children is no act of an agent, so no door "
     "op names it."
 )
+#: MCP-G28b (task 2541): the batch path of the typed tool ``update_tasks``.
+_BATCH = (
+    "MCP-G28b: the typed tool update_tasks of §9 sends its whole call here as "
+    "one signed write. Each item has its own fields and its own version. The "
+    "chat changes many tasks through bulk_update and update_tasks of its own. "
+    "MCP_ROUTES stays its allowlist."
+)
 #: SW-114: the POST is the route of the typed tool ``report_subagent``.
 _CHILD_REPORT = (
     "The typed tool report_subagent of §9 serves this route (SW-114). Only a "
@@ -536,7 +543,8 @@ PROJECTS_DOOR = App(
         # run closes, so class C. SW-18b: the same route asks for changes, which
         # wakes the agent. A signed agent and a run with no person present get
         # 403, and the pair is off MCP_ROUTES. Dark behind AGENT_REVIEW_ENABLED.
-        # SW-18c (task 4581) builds the chat tool, with one card.
+        # SW-18c (task 4581) built the chat tool, with one card. It stays off
+        # MCP_ROUTES, so an agent never reaches it.
         Route("POST", "/projects/tasks/{task_id}/agent-review", "approve_agent_work", "C",
               off_door=AGENT_REVIEW),
         Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B", off_door=TYPED,
@@ -553,6 +561,10 @@ PROJECTS_DOOR = App(
               off_door=TYPED),
         # ── bulk.py · move.py · merge.py ─────────────────────────────────────
         Route("POST", "/projects/tasks/bulk", "bulk_update", "C", off_door=LATER),
+        # MCP-G28b (external_agent_access.md §9.2): the one batch path. A pair
+        # of MCP_WRITE_ROUTES, so `test_mcp_edge_coverage.py` names it in
+        # CLASS_X_WRITES.
+        Route("POST", "/projects/tasks/batch", "", "X", reason=_BATCH),
         Route("POST", "/projects/tasks/move/preview", "move_task", "B", off_door=TYPED),
         Route("POST", "/projects/tasks/move", "move_task", "B", off_door=TYPED),
         Route("POST", "/projects/tasks/{task_id}/merge", "merge_tasks", "C", off_door=LATER),

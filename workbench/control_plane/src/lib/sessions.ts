@@ -124,7 +124,7 @@ const NS_PREFIX = "cc-chat::";
  * the Studio IDE that a member keeps, such as the Files fold (ONE-1a,
  * `lib/studio/oneIdeLayout.ts`).
  */
-export type ChatCacheKind = "sessions" | "msgs" | "queue" | "builder" | "unread" | "open" | "assistant" | "studioIde" | "clipboard";
+export type ChatCacheKind = "sessions" | "msgs" | "queue" | "builder" | "unread" | "open" | "assistant" | "studioIde" | "studioBuild" | "clipboard";
 
 /**
  * The window event that says the unread map changed in THIS tab. Another tab
@@ -168,6 +168,8 @@ const LEGACY_PREFIXES = ["cc-chat-sessions", "cc-msgs-", "cc-queue-", "cc-app-bu
 export const NO_EMAIL = "anonymous";
 
 let boundScope: string | null = null;
+/** STU-CHAT: the listeners of the build threads (`subscribeBuildThreads`). */
+const buildThreadListeners = new Set<() => void>();
 /** The last org id seen for an email, so a failed org lookup keeps the scope. */
 let lastIdentity: { email: string; orgId: string } | null = null;
 /**
@@ -250,10 +252,16 @@ export function scopeFromAccess(a: {
  * Bind the scope every chat key is built in. Idempotent, and it touches no
  * storage, so a caller may run it during render. Returns true when the scope
  * changed. A change deletes nothing: the old namespace stays as it was.
+ *
+ * STU-CHAT: the build threads live in the namespace, so a new scope tells the
+ * listeners of `subscribeBuildThreads`. They hear it in a microtask, after the
+ * render that bound the scope: a store that changes during the render of
+ * another component is a React fault.
  */
 export function bindChatScope(scope: string | null): boolean {
   if (scope === boundScope) return false;
   boundScope = scope;
+  queueMicrotask(() => buildThreadListeners.forEach((l) => l()));
   return true;
 }
 
@@ -274,6 +282,80 @@ export function __newPageForTests(): void {
 /** The scope that is bound now, or null. */
 export function boundChatScope(): string | null {
   return boundScope;
+}
+
+// ---------------------------------------------------------------------------
+// Studio build threads (STU-CF-R2, owner 2026-12-07)
+// ---------------------------------------------------------------------------
+// "The AI Studio chat should be only for building that app, and separate from the regular chat."
+// Each Studio app has its OWN build threads. They are chats of the one assistant (D87 to D89), and
+// the dock shows them only while the IDE of that app is open (`lib/shell/assistant.ts` `build`).
+//
+// ⚠️ The link from an app to its threads is kept in THIS browser, in the member's chat namespace.
+// The server's chat session holds no field for it (`SessionUpsertRequest`: id, agent, title,
+// preview, count), and a new column is a migration for a later slice. So a second device finds no
+// thread for the app and starts its own. A deploy of the server field only changes where these two
+// functions read and write.
+
+/** The build threads of each package: `{ [package id]: [session id, newest first] }`. */
+function readBuildMap(): Record<string, string[]> {
+  const key = chatKey("studioBuild");
+  if (typeof window === "undefined" || !key) return {};
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(key) ?? "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out: Record<string, string[]> = {};
+    for (const [pkg, ids] of Object.entries(raw)) {
+      if (Array.isArray(ids)) out[pkg] = ids.filter((x): x is string => typeof x === "string");
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** The session ids of the build threads of one app, newest first. */
+export function buildThreadsOf(pkg: string): string[] {
+  return readBuildMap()[pkg] ?? [];
+}
+
+/** Every session id that is a build thread of any app. The regular chat list leaves them out. */
+export function buildThreadIds(): Set<string> {
+  return new Set(Object.values(readBuildMap()).flat());
+}
+
+/**
+ * STU-CHAT (task 5842): the app that a chat builds, or null when the chat is no build thread. The
+ * chat draws its coding trail only for a build thread (`lib/studio/codingTrail.ts`).
+ */
+export function buildThreadPkg(sessionId: string | null | undefined): string | null {
+  if (!sessionId) return null;
+  for (const [pkg, ids] of Object.entries(readBuildMap())) {
+    if (ids.includes(sessionId)) return pkg;
+  }
+  return null;
+}
+
+/** Hear each change of the build threads: a new thread, or a new namespace. Returns the stop. */
+export function subscribeBuildThreads(listener: () => void): () => void {
+  buildThreadListeners.add(listener);
+  return () => {
+    buildThreadListeners.delete(listener);
+  };
+}
+
+/** Record a chat as a build thread of an app. It goes first, and one id is kept once. */
+export function addBuildThread(pkg: string, id: string): void {
+  const key = chatKey("studioBuild");
+  if (typeof window === "undefined" || !key || !pkg || !id) return;
+  try {
+    const map = readBuildMap();
+    map[pkg] = [id, ...(map[pkg] ?? []).filter((x) => x !== id)];
+    localStorage.setItem(key, JSON.stringify(map));
+    buildThreadListeners.forEach((l) => l());
+  } catch {
+    /* storage off: the thread works for this page, and the next open starts a new one */
+  }
 }
 
 /** The app builder's per-app key, in the bound namespace. Null while unbound. */

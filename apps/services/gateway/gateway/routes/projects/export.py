@@ -362,8 +362,11 @@ async def export_tasks_csv(
             detail=f"Unknown sort direction '{direction}'. One of: asc, desc.",
         )
 
+    from gateway.routes.projects.agent_runs import holds_stand_in_role
+
     agent_clauses, agent_params = agent_filter_clauses(
         agent_focus, agent_worked, actor(user),
+        stand_in_role=agent_focus == "waiting" and holds_stand_in_role(user),
     )
 
     async with _tenant_session() as db:

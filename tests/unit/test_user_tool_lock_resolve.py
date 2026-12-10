@@ -536,12 +536,14 @@ async def test_a_bad_read_scopes_says_what_is_missing_and_what_to_send(
     """Proof 3: the first call sent no read scope and got a short refusal.
     Now the refusal names the fault and the scopes to send, and it starts
     nothing. Mutation: answer the old text -> red."""
-    from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
+    # The build vocabulary leaves out the POST-read scope until the client
+    # slice (SBX-2d decision 6), so the refusal names SANDBOX_BUILD_READ_SCOPES.
+    from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES
 
     w = chat
     told = await w.ute.build_tool(GAP, scopes, BRIEF, INPUTS)
     assert told.startswith("build_tool refused: " + fault), told
-    assert ", ".join(sorted(SANDBOX_READ_SCOPES)) in told
+    assert ", ".join(sorted(SANDBOX_BUILD_READ_SCOPES)) in told
     assert "still sends one scope" in told and told.endswith("Nothing started.")
     assert w.cards == [] and w.sessions == []
 

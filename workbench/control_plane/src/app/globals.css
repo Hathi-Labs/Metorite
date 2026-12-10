@@ -1,4 +1,7 @@
 @import "tailwindcss";
+/* DEVX-LOCAL (task 5594): never scan the Next build cache. In a git worktree `.git` is a file, so the scanner can
+   miss .gitignore and read Turbopack's compressed cache, which turns random bytes into invalid utilities. */
+@source not "../../.next";
 @plugin "@tailwindcss/typography";
 
 /* ── The Metorite design system — HSL colour tokens ──────────────────────
@@ -178,6 +181,10 @@
   --term-path: hsl(156 72% 67%);
   --term-keyword: hsl(199 95% 74%);
   --term-output: hsl(168 53% 55%);
+  /* STU-CHAT (task 5842): a status on the black block. `text-destructive` and
+     `text-success` flip with the mode, so red went dark on black in light mode. */
+  --term-success: hsl(142 69% 58%);
+  --term-error: hsl(0 91% 71%);
 
   --radius: 0.75rem;
 
@@ -813,6 +820,8 @@ html[data-refresh][data-brand="aroh"] [data-mode-preview="dark"] {
   --color-term-path: var(--term-path);
   --color-term-keyword: var(--term-keyword);
   --color-term-output: var(--term-output);
+  --color-term-success: var(--term-success);
+  --color-term-error: var(--term-error);
   --color-sidebar: var(--sidebar-background);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);

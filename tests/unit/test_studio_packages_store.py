@@ -1171,8 +1171,13 @@ def test_only_persist_tool_writes_files() -> None:
     Only ``packages_store.persist_tool`` passes ``files`` to
     ``publish_version``, and only ``publish_version`` passes them on to the
     INSERT. In ``user_tool_build.py``, only ``_persist`` calls
-    ``persist_tool``, and no path of ``run_tool`` reaches ``_persist``. So
-    the run of a stored tool, also one that writes, never stores a version.
+    ``persist_tool``, and no path of ``run_tool`` reaches ``_persist``.
+
+    SBX-12a done-when 14 (§12.12 decision 7) amends it. ``persist_repair``
+    passes ``files`` to ``_append_version`` too. In ``user_tool_build.py``,
+    only ``_repair_persist`` calls ``persist_repair``, and only ``_repair``
+    calls ``_repair_persist``. So a run of a stored tool stores a version
+    only through the one repair of :func:`_repair`, after its card.
 
     Fix round (review P3): a positional ``files``, a ``*args`` or a
     ``**kwargs`` counts, and so does raw SQL that writes ``files`` or
@@ -1195,7 +1200,8 @@ def test_only_persist_tool_writes_files() -> None:
             if found:
                 sites[path.relative_to(_ROOT).as_posix()] = sorted(set(found))
     assert sites == {"apps/services/gateway/gateway/studio/packages_store.py": [
-        ("persist_tool", "publish_version"), ("publish_version", "_append_version")]}, sites
+        ("persist_repair", "_append_version"), ("persist_tool", "publish_version"),
+        ("publish_version", "_append_version")]}, sites
     # ``files`` of publish_version is keyword-only, so a fifth positional
     # argument is never ``files`` today. The scan counts one anyway.
     params = list(inspect.signature(store.publish_version).parameters.values())
@@ -1216,6 +1222,10 @@ def test_only_persist_tool_writes_files() -> None:
                 elif isinstance(node, ast.Attribute):
                     names.add(node.attr)
     assert sorted(n for n, used in uses.items() if "persist_tool" in used) == ["_persist"]
+    # SBX-12a: the one writer of a repair version, and its one caller.
+    assert sorted(n for n, used in uses.items() if "persist_repair" in used) == [
+        "_repair_persist"]
+    assert sorted(n for n, used in uses.items() if "_repair_persist" in used) == ["_repair"]
     reached, todo = set(), ["run_tool"]
     while todo:
         name = todo.pop()
@@ -1225,6 +1235,128 @@ def test_only_persist_tool_writes_files() -> None:
         todo.extend(n for n in uses.get(name, ()) if n in uses)
     assert {"start_run", "stored_run", "_run_step", "_watch"} <= reached, reached
     assert "_persist" not in reached and "persist_tool" not in reached
+
+
+_STORE_PATH = "apps/services/gateway/gateway/studio/packages_store.py"
+#: The statements of the store that write ``files`` and ``files_sha256``,
+#: and the one function that may use each one.
+_FILES_SQL_USERS = {"_VERSION_INSERT_SQL": {"_append_version"},
+                    "_VERSION_COPY_SQL": {"_append_version"}}
+#: The callers of ``_append_version``, and the callers that pass ``copy_from``.
+_APPEND_CALLERS = {"persist_repair", "publish_version", "rollback"}
+_COPY_FROM_CALLERS = {"rollback"}
+
+
+def _loose_references(tree: ast.AST) -> list[str]:
+    """Each reference to ``_append_version`` that is not the callee of a
+    call (a ``functools.partial``, an alias, a callback), each reference to
+    a statement of ``_FILES_SQL_USERS`` at module level that is not its own
+    definition (a module-level alias), and each import of one of them."""
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom | ast.Import):
+            names = {a.name.split(".")[-1] for a in node.names}
+            if names & {*_FILES_SQL_USERS, "_append_version"}:
+                found.append(f"import of {sorted(names)}")
+            continue
+        seen = (node.id if isinstance(node, ast.Name) else
+                node.attr if isinstance(node, ast.Attribute) else "")
+        if seen == "_append_version":
+            up = parent.get(node)
+            if not (isinstance(up, ast.Call) and up.func is node):
+                found.append("a reference to _append_version that is not a call")
+        elif seen in _FILES_SQL_USERS and getattr(node, "ctx", None) is not None:
+            if isinstance(node.ctx, ast.Store):
+                continue
+            up = node
+            while up in parent and not isinstance(
+                    up, ast.FunctionDef | ast.AsyncFunctionDef):
+                up = parent[up]
+            if not isinstance(up, ast.FunctionDef | ast.AsyncFunctionDef):
+                found.append(f"a module-level use of {seen}")
+    return found
+
+
+def test_only_the_named_callers_reach_the_files_sql() -> None:
+    """SBX-5c2b (P3 of the review of SBX-5c1, §12.6 decision 9, done-when 39).
+    ``_FILES_SQL_ALLOWED`` lets the named statements of the store write
+    ``files``. That check matches the SQL by name, so it does not see who
+    uses a name. This test scans the callers of the allowed names, in
+    apps/ and packages/:
+
+    1. No module but the store names a statement of ``_FILES_SQL_USERS``,
+       and inside the store only ``_append_version`` uses each of them.
+    2. Only ``publish_version``, ``rollback`` and ``persist_repair`` call
+       ``_append_version``, and none of them passes ``*args`` or ``**kwargs``.
+    3. Only ``rollback`` passes ``copy_from``, the copy of the files of an
+       older version. No other call, from any module, passes it.
+
+    4. No reference to ``_append_version`` is anything but the callee of a
+       call, no module-level code uses a statement of ``_FILES_SQL_USERS``,
+       and no import names one of them (``_loose_references``). So a
+       ``functools.partial`` of ``_append_version`` and a module-level alias
+       of ``_VERSION_COPY_SQL`` turn it red.
+
+    The scan is still ADVISORY against a deliberate evasion. It reads direct
+    calls, function bodies and the references above. It does not follow a
+    value through a data structure, ``getattr``, ``globals()`` or a second
+    alias in a function that it did not flag. The review of a change to the
+    store stays the fence for that.
+
+    Mutation: use ``_VERSION_COPY_SQL`` in a new function, call
+    ``_append_version(..., copy_from=1)`` from ``persist_tool``, call it
+    with ``**kw`` from the run path, or alias either name at module level or
+    with ``functools.partial`` -> red."""
+    users: dict[str, set[str]] = {name: set() for name in _FILES_SQL_USERS}
+    callers: set[str] = set()
+    copy_from: set[str] = set()
+    spread: list[str] = []
+    loose: list[str] = []
+    for top in ("apps", "packages"):
+        for path in (_ROOT / top).rglob("*.py"):
+            parts = set(path.relative_to(_ROOT).parts)
+            if {".venv", "__pycache__", "node_modules", "tests"} & parts:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            rel = path.relative_to(_ROOT).as_posix()
+            if not any(name in source for name in (*_FILES_SQL_USERS, "_append_version")):
+                continue
+            tree = ast.parse(source)
+            loose.extend(f"{rel}: {why}" for why in _loose_references(tree))
+            for fn in ast.walk(tree):
+                if not isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
+                    continue
+                for node in ast.walk(fn):
+                    seen = (node.id if isinstance(node, ast.Name) else
+                            node.attr if isinstance(node, ast.Attribute) else "")
+                    if seen in users:
+                        users[seen].add(f"{rel}:{fn.name}")
+                    if not isinstance(node, ast.Call):
+                        continue
+                    callee = (node.func.attr if isinstance(node.func, ast.Attribute) else
+                              node.func.id if isinstance(node.func, ast.Name) else "")
+                    if callee != "_append_version":
+                        continue
+                    callers.add(f"{rel}:{fn.name}")
+                    if any(kw.arg == "copy_from" for kw in node.keywords):
+                        copy_from.add(f"{rel}:{fn.name}")
+                    if any(kw.arg is None for kw in node.keywords) or any(
+                            isinstance(a, ast.Starred) for a in node.args):
+                        spread.append(f"{rel}:{fn.name}")
+    assert users == {name: {f"{_STORE_PATH}:{fn}" for fn in allowed}
+                     for name, allowed in _FILES_SQL_USERS.items()}, users
+    assert callers == {f"{_STORE_PATH}:{fn}" for fn in _APPEND_CALLERS}, callers
+    assert copy_from == {f"{_STORE_PATH}:{fn}" for fn in _COPY_FROM_CALLERS}, copy_from
+    assert spread == [], spread
+    assert loose == [], loose
+    # The scan sees the two evasions of its docstring.
+    for evasion in ("import functools\nx = functools.partial(_append_version, 1)\n",
+                    "y = _VERSION_COPY_SQL\n",
+                    "from m import _VERSION_INSERT_SQL as z\n"):
+        assert _loose_references(ast.parse(evasion)), evasion
+    assert _loose_references(ast.parse("_VERSION_COPY_SQL = 'x'\nasync def f():\n"
+                                       "    await _append_version(1)\n")) == []
 
 
 # ── L1b D3 and L1b-2 D9. The screen path and the review rule ──────────────
@@ -1296,3 +1428,92 @@ def test_l1b_check_code_approve_needs_the_stored_hash_for_a_screen_version() -> 
     with pytest.raises(store.ApprovalConflict) as err:
         store._check_code_approve(found, "pending", True, "a" * 64, False)
     assert str(err.value) == store.SCREEN_REVIEW_WAITS
+
+
+# ── STU-LAND (task 5554), item 7 of the verifier: an org off the flags may not ADD logo or samples ──
+
+_DARK_BASE: dict[str, Any] = {
+    "studio": 1, "id": "visits", "name": "Visits", "purpose": "Track visits.",
+    "objects": [{"name": "visit", "fields": [{"key": "site", "type": "text"}]}],
+}
+
+
+def _main_unknown_key(path: str, key: str) -> str:
+    """The text that ``validate_manifest`` gives for a key that v1 does not know, the words of main's
+    ``extra_forbidden`` branch. It reads a key that the tip does not know either, so it is main's text."""
+    [err] = studio_manifest.validate_manifest({**_DARK_BASE, "zzz": 1})
+    assert err.path == "$.zzz"
+    return err.message.replace("`zzz`", f"`{key}`")
+
+
+def _samples_draft() -> dict[str, Any]:
+    with_samples = copy.deepcopy(_DARK_BASE)
+    with_samples["objects"][0]["samples"] = [{"site": "North gate"}]
+    return with_samples
+
+
+def test_off_code_first_new_samples_get_mains_refusal() -> None:
+    got = store.dark_key_errors(_samples_draft(), None, {"samples": False})
+    assert [(e.path, e.message) for e in got] == [
+        ("$.objects[0].samples", _main_unknown_key("$.objects[0].samples", "samples"))]
+    # On the flag the samples pass, as STU-CF-R3 built them. A key that no flag names is open.
+    assert store.dark_key_errors(_samples_draft(), None, {"samples": True}) == []
+    assert store.dark_key_errors(_samples_draft(), None, None) == []
+
+
+def test_off_code_first_a_save_that_keeps_the_stored_samples_passes() -> None:
+    """A draft saved while the flag was on keeps working after a flip to off: samples that the stored draft
+    holds as they are add nothing. A changed row is new, and it gets the refusal."""
+    stored = _samples_draft()
+    assert store.dark_key_errors(copy.deepcopy(stored), stored, {"samples": False}) == []
+    moved = copy.deepcopy(stored)
+    moved["objects"][0]["samples"] = [{"site": "South gate"}]
+    assert [e.path for e in store.dark_key_errors(moved, stored, {"samples": False})] == ["$.objects[0].samples"]
+
+
+def _folder_save(open_keys: dict[str, bool]) -> tuple[Any, _FakeDb]:
+    """One folder save (``save_draft_tree``) of :func:`_samples_draft` over a stored draft with no samples, on
+    the fake database. Answers the refusal or None, and the database."""
+    stored = copy.deepcopy(_DARK_BASE)
+    base = store._draft_tree(stored, {}, None, split=False).tree_sha
+    db = _FakeDb((*_pkg_row(stored), None, None))
+    try:
+        _run(store.save_draft_tree(db, "ana@x.test", str(uuid.uuid4()), _samples_draft(), {}, base=base,
+                                   author=store.NO_HISTORY, studio_held=True, open_keys=open_keys))
+    except store.PackageStoreError as exc:
+        return exc, db
+    return None, db
+
+
+def test_off_code_first_a_folder_save_may_not_add_samples() -> None:
+    """STU-LAND review P1 (task 5554). The folder save of the IDE and of an MCP push (``save_draft_tree``)
+    runs the key gate of a manifest save. Off STUDIO_CODE_FIRST_ORGS a folder that adds ``samples`` gets
+    main's refusal of an unknown key under the row lock, and nothing is written. On the flag it saves.
+    Mutation: drop the ``_refuse_new_dark_keys`` call from ``save_draft_tree`` -> red."""
+    refused, db = _folder_save({"samples": False})
+    assert refused is not None and [(e.path, e.message) for e in refused.errors] == [
+        ("$.objects[0].samples", _main_unknown_key("$.objects[0].samples", "samples"))]
+    assert [c[0] for c in db.calls] == [store._DRAFT_TREE_LOCK_SQL]
+    passed, db = _folder_save({"samples": True})
+    assert passed is None and [c[0] for c in db.calls] == [store._DRAFT_TREE_LOCK_SQL, store._UPDATE_SQL]
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_each_route_that_takes_a_manifest_passes_the_flags_of_the_session_org(monkeypatch, on: bool) -> None:
+    """The create, the save of a draft and the folder save pass the flags of the session org to the store.
+    Mutation: drop ``**_dark_keys_open(user)`` from any of the three calls, or pass True -> red."""
+    from acb_auth import UserContext, UserRole, build_access
+    from acb_common import get_settings
+    from gateway.routes.studio import packages as route
+
+    org = "22222222-2222-4222-8222-222222222222"
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", org if on else "")
+    user = UserContext(email="ana@land.test", role=UserRole.EMPLOYEE, access=build_access(["feature:studio"]),
+                       organization_id=org)
+    keys = route._dark_keys_open(user)["open_keys"]
+    assert keys["samples"] is on
+    src = inspect.getsource(route)
+    assert src.count("**_dark_keys_open(user)") == 3
+    assert "store.create_package(db, user.email, manifest, author=_draft_author(user),\n" in src
+    assert "author=_draft_author(user), **_dark_keys_open(user), studio_held=held)" in src

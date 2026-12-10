@@ -7017,6 +7017,10 @@ the chat surface."
 - **D186.10 (SW-75).** A policy never answers an addressed question.
 - **D243.5.** It lets Ishaan answer as an assignee. That stops for a question that names the owner in `for`. The owner answered Q24g of the spec with a second named person, `also_for` (answer `8e5baab5`). SW-121f builds it, and it amends D239.1. The flag does not flip before SW-121f lands.
 
+**The D239.1 amendment, built (SW-121f, task 5042, 2026-12-09).** A question may name a second person in `content.also_for`, beside `for`, which stays one string (R6). The second person passes each test of `for`. That person is not the run's member, so a member never approves their own run. That person is not the person in `for` either. A refusal is 422 `also_for_refused`.
+
+With `AGENT_ANSWER_ADDRESSEE_ORGS` on, both named people answer as `addressee`. With the flag off, `also_for` gives no right. For me lists the question for both people with `why` `asked_you`. The bell and a stand-in follow `for` only. Fence: `tests/unit/test_agent_ask_for_r8.py` and `tests/unit/test_answer_addressee_r8.py`.
+
 **Q24a to Q24h: decided, 2026-12-04.** The owner chose "Approve the spec with every recommended answer" on task 4821 (answer `8e5baab5`). Each point of `agent_coordination.md` §5.13.8 holds its recommendation as the answer. One orchestrator reading narrows Q24c (2026-12-06, task 5444). A flag flip, a production act, money or identity stays with the giver, also for a stand-in. §5.13.8 "The answers to Q24a to Q24h" holds it, and the owner sees it again at the head of SW-121a.
 
 This decision flips no flag. The rule ships dark behind `AGENT_ANSWER_ADDRESSEE_ORGS`, and the flip is an owner act (D218 step 4).
@@ -7231,6 +7235,38 @@ Owning section: **`specs/company_model.md` §3.9**. Slices FIN-1 to FIN-5 (tasks
 It adds one area to D257 and flips no flag.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D263 entries merge. **Re-check this number at merge.**
+
+### D264 — One fenced SECURITY DEFINER function for the keyword search of mail (DECIDED, owner, 2026-12-09)
+
+D264 (2026-12-09, owner, task 5832 Q1 "Allow one fenced search function", answer `8a6c255a`). The gateway may call ONE SECURITY DEFINER function that applies the tenant predicate itself: `email_search_ids` (migration 670). It serves the keyword search of mail only. It is an exception to the rule of `docs/rls_and_indexes.md` against a second tenant seam (D15, R5). Another such function needs a new owner decision.
+
+The limits: the tenant comes only from `app.tenant_id`, and no parameter names an org. The function returns ids only. The route reads each row again as the app role, so FORCE RLS and `mailbox_predicate` check it a second time. The mailboxes come from the mailbox seam, never from request input. EXECUTE goes to `acb_app` only.
+
+Why: under FORCE RLS `@@` is not leakproof, so the app role gets no GIN index. On production a keyword search read each mail of the tenant (0.5 s on 56k mails). The function reads the GIN index `(account_id, fts)` of migration 671 as its owner. Owning doc: **`docs/rls_and_indexes.md`**, "The one exception". Task 5873 (FS-5b, epic 5827). It ships dark behind `MAIL_SEARCH_INDEX_ORGS`.
+
+Fences: `tests/unit/test_email_search_ids_source.py` and `tests/unit/test_email_search_ids_r8.py`. `tests/unit/test_decision_ids.py` fails when two D264 entries merge. D261, D262 and D263 sit in open PRs 4077, 4078 and 4103 on 2026-12-10. **Re-check this number at merge.**
+
+### D265 — Keep the intent: an intent page, a live walk, a dark list, and state on the board only (DECIDED, owner, 2026-12-10)
+
+D265 (2026-12-10, owner, in chat: "apply A-D everywhere"). The owner asked if our planning is comprehensive, or so complex that the intent gets lost on the board. The answer was: it is comprehensive, and the intent does get lost, because nothing checks the result against the plan. Four rules now bind each feature with more than one slice.
+
+A. One committed intent page for each feature, and a Why line with its link on each task. B. A rung closes only after a walk on production with real data. C. Each thing that ships dark gets a dated flip task. D. State lives on the board only (D118).
+
+Why: the live walk of the CRM on 2026-12-10 found reports that pass their tests and mislead on real data. Owning spec: **`specs/orchestration_playbook.md`** §6d, "Keep the intent". It amends the "Done" rule of D211.
+
+Fence: advisory, and task 5903 builds it. `tests/unit/test_decision_ids.py` fails when two D265 entries merge. **Re-check this number at merge.**
+
+### D266 — Web forms are on for every organization, and the lawyer's read no longer blocks a form (DECIDED, owner, 2026-12-10)
+
+D266 (2026-12-10, owner, in chat: "you can turn on web forms, public form page, thank you email … for all organizations"). On 2026-12-09 the owner answered Q7 on task 2733 and let Fracktal Works go live before the lawyer reads the consent wording. This entry extends that to every organization. It amends D175.4 and D246.
+
+1. **The flags.** `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` are `*` on production since 05:09 UTC.
+2. **What stays.** The consent wording keeps its version, and each record stores it. A thank-you mail still needs the approval of the mailbox owner, for each form. A Mirror organization gets no form. The lawyer still reads the wording, and that no longer blocks a form.
+3. **Unattended workflows are on for each organization too** (owner, in chat: "yes turn on workflows for all"). `WORKFLOW_UNATTENDED_ORGS` lists 16 ids since 06:46 UTC, because the flag ignores `*`. Task 5902 changes that. The owner then said "yes, turn on the master switch". `WORKFLOW_SCHEDULER_ENABLED` is `true` in the production file since 07:16 UTC, and it takes effect at the next restart.
+
+Owning spec: **`specs/crm_conversational.md`** CRM-M10 and CRM-M11.
+
+Fence: none. A flag value is production state. `tests/unit/test_decision_ids.py` fails when two D266 entries merge. **Re-check this number at merge.**
 
 ## 4. Single-owner registry (who owns duplicated work)
 

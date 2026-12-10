@@ -79,6 +79,19 @@ jobs:
           Write-Output $out
           if ($out -notmatch '1 passed') { Write-Error "The real DPAPI test did not pass."; exit 1 }
 
+      # CONN-7h (task 5791): the setup pipe of the service. These tests skip off
+      # Windows, so a skip here would prove nothing.
+      - name: The real setup pipe must pass, not skip
+        shell: pwsh
+        run: |
+          $out = uv run --project apps/connectors/tally_bridge --frozen --with pytest --with pytest-asyncio --with pytest-timeout `
+            pytest -p no:cacheprovider -o timeout_method=thread -rs `
+            tests/unit/test_tally_bridge_setup_pipe.py -k windows_real 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 0) { Write-Error "The real setup pipe tests failed (exit $code)."; exit 1 }
+          if ($out -notmatch '(?m)(^|\s)8 passed' -or $out -match 'skipped') { Write-Error "The real setup pipe tests did not all pass."; exit 1 }
+
       - name: The BC truststore and bc.bin DPAPI cases must pass, not skip
         shell: pwsh
         run: |
@@ -192,6 +205,7 @@ jobs:
         run: |
           & apps/connectors/tally_bridge/installer/smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe -ShotDir "$env:RUNNER_TEMP\window-shots"
           if (-not $?) { throw "smoke.ps1 failed" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\window-shots\window.png")) { throw "smoke.ps1 saved no window.png" }
 
       # CONN-7g: the captures of the window, for the owner's preview.
       - name: Upload the window captures

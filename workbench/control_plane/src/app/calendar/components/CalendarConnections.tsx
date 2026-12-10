@@ -27,6 +27,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Switch from "@/components/ui/Switch";
+import Checkbox from "@/components/ui/Checkbox";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
@@ -50,6 +51,9 @@ import {
   hasSyncError,
   pushSwitchLabel,
   setPushTasks,
+  setCalendarTick,
+  CALENDARS_TITLE,
+  CALENDAR_OFF_NOTE,
   PUSH_OFF_NOTE,
   isEnabled,
   lastSyncLine,
@@ -59,6 +63,8 @@ import {
   calendarResultCard,
   returnNotice,
   rowState,
+  adminConsentNote,
+  showsAdminConsent,
   showsPrompt,
   visibleOffers,
   syncNow,
@@ -70,6 +76,8 @@ import {
   type ReturnNotice,
 } from "../lib/calendarConnections";
 import { ConnectResultCardView } from "../../integrations/components/ApiConnect";
+import { getMailAppInfo } from "../../email/lib/api";
+import { adminConsentUrl } from "../../email/lib/connect";
 import {
   ADMIN_NOTE,
   ALSO_SYNC_STEPS,
@@ -194,6 +202,10 @@ export interface SectionViewProps {
   pushLines?: Record<string, string>;
   /** The member moved the switch of a row. */
   onTogglePush?: (row: CalendarConnection, next: boolean) => void;
+  /** CE-10e: tick or untick one calendar. Absent: the tick list is read only. */
+  onToggleCalendar?: (row: CalendarConnection, calendarId: string, on: boolean) => void;
+  tickingId?: string | null;
+  tickLines?: Record<string, string>;
   now: number;
   onConnect: (p: Provider) => void;
   onSync: (row: CalendarConnection) => void;
@@ -216,6 +228,73 @@ function Banner({ tone, children, onDismiss }: { tone: "success" | "error"; chil
   );
 }
 
+/**
+ * CE-10f: the admin consent block under an `admin_consent` notice. Pure, so a render test can
+ * drive it. `link` is undefined while it loads, and null when the deployment has no Microsoft
+ * app or the read failed. The client id comes from the gateway (`GET /email/oauth/microsoft/app`),
+ * never from a constant here.
+ */
+export function AdminConsentView({ link }: { link: string | null | undefined }) {
+  const [copied, setCopied] = useState<"idle" | "done" | "failed">("idle");
+  const note = adminConsentNote(link ?? null, ADMIN_NOTE);
+  return (
+    <div aria-label="Admin approval" className="mb-2 rounded-md border border-border bg-background/60 p-2 text-[11px] leading-snug">
+      <p className="font-medium text-foreground">For your IT admin</p>
+      {link === undefined ? (
+        <p className="mt-1 text-muted-foreground">Getting the approval link…</p>
+      ) : link ? (
+        <p className="mt-1 text-muted-foreground">
+          The admin opens the{" "}
+          <a href={link} target="_blank" rel="noreferrer" className="font-medium text-primary hover:opacity-80">
+            admin consent link
+          </a>{" "}
+          and presses Accept. The note holds the link.
+        </p>
+      ) : (
+        <p className="mt-1 text-muted-foreground">{productName()} could not load the approval link. The note names the steps in the admin center.</p>
+      )}
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        icon={copied === "done" ? "Check" : "Copy"}
+        className="mt-1.5"
+        disabled={link === undefined}
+        onClick={() => {
+          const write = navigator.clipboard?.writeText(note) ?? Promise.reject(new Error("no clipboard"));
+          void write.then(
+            () => setCopied("done"),
+            () => setCopied("failed"),
+          );
+        }}
+      >
+        {copied === "done" ? "Copied" : "Copy note for my admin"}
+      </Button>
+      {copied === "failed" && (
+        <div role="alert" className="mt-1.5">
+          <p className="text-destructive">The browser did not allow the copy. Select the note below and copy it.</p>
+          <textarea readOnly value={note} rows={6} aria-label="Note for my admin" className="mt-1 w-full rounded border border-border bg-background p-1.5 text-[11px] text-foreground" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Reads the public client id of the Microsoft app once, then draws `AdminConsentView`. */
+function AdminConsent() {
+  const [link, setLink] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    void getMailAppInfo("microsoft").then((app) => {
+      if (live) setLink(app ? adminConsentUrl(app) : null);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return <AdminConsentView link={link} />;
+}
+
 function Row({
   row,
   now,
@@ -225,6 +304,9 @@ function Row({
   pushing,
   pushLine,
   onTogglePush,
+  onToggleCalendar,
+  ticking,
+  tickLine,
   onConnect,
   onSync,
   onAskDisconnect,
@@ -237,6 +319,9 @@ function Row({
   pushing: boolean;
   pushLine: string | undefined;
   onTogglePush: ((row: CalendarConnection, next: boolean) => void) | undefined;
+  onToggleCalendar: ((row: CalendarConnection, calendarId: string, on: boolean) => void) | undefined;
+  ticking: boolean;
+  tickLine: string | undefined;
   onConnect: (p: Provider) => void;
   onSync: (row: CalendarConnection) => void;
   onAskDisconnect: (row: CalendarConnection) => void;
@@ -267,6 +352,32 @@ function Row({
           />
           <span className="min-w-0 break-words">{pushSwitchLabel(row.provider)}</span>
         </div>
+      )}
+      {state !== "needs_reconnect" && row.calendars.length > 1 && (
+        <fieldset className="mb-1.5 min-w-0 text-[11px]">
+          <legend className="mb-0.5 font-medium text-foreground">{CALENDARS_TITLE}</legend>
+          <ul className="space-y-0.5">
+            {row.calendars.map((cal) => {
+              const boxId = `cal-${row.id}-${cal.id}`;
+              return (
+                <li key={cal.id} className="flex min-w-0 items-center gap-2">
+                  <Checkbox
+                    id={boxId}
+                    size="sm"
+                    checked={cal.on}
+                    disabled={ticking || !onToggleCalendar}
+                    onChange={(e) => onToggleCalendar?.(row, cal.id, e.currentTarget.checked)}
+                  />
+                  <label htmlFor={boxId} className="min-w-0 truncate text-foreground" title={cal.name}>
+                    {cal.name}
+                  </label>
+                  {cal.primary && <span className="shrink-0 text-[10px] text-muted-foreground">Main</span>}
+                </li>
+              );
+            })}
+          </ul>
+          {row.calendars.some((c) => !c.on) && <p className="mt-0.5 text-[10px] text-muted-foreground">{CALENDAR_OFF_NOTE}</p>}
+        </fieldset>
       )}
       <div className="flex flex-wrap gap-2">
         {state === "needs_reconnect" ? (
@@ -299,6 +410,11 @@ function Row({
           {pushLine}
         </p>
       )}
+      {tickLine && (
+        <p role="status" className="mt-1 text-[10px] text-muted-foreground">
+          {tickLine}
+        </p>
+      )}
     </li>
   );
 }
@@ -327,6 +443,7 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
           {err.text}
         </Banner>
       )}
+      {showsAdminConsent(p.notice) && <AdminConsent />}
       {p.connectError && (
         <p role="alert" className="mb-2 text-[11px] text-destructive">
           {p.connectError}
@@ -345,6 +462,9 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
               pushing={p.pushingId === row.id}
               pushLine={p.pushLines?.[row.id]}
               onTogglePush={p.onTogglePush}
+              onToggleCalendar={p.onToggleCalendar}
+              ticking={p.tickingId === row.id}
+              tickLine={p.tickLines?.[row.id]}
               onConnect={p.onConnect}
               onSync={p.onSync}
               onAskDisconnect={p.onAskDisconnect}
@@ -382,6 +502,17 @@ function setPushLocal(id: string, value: boolean): void {
   });
 }
 
+function setTickLocal(id: string, calendarId: string, on: boolean): void {
+  const cur = peek<ConnectionsList | null>(CONNECTIONS_KEY)?.data;
+  if (!cur) return;
+  put(CONNECTIONS_KEY, {
+    ...cur,
+    connections: cur.connections.map((r) =>
+      r.id === id ? { ...r, calendars: r.calendars.map((c) => (c.id === calendarId ? { ...c, on } : c)) } : r,
+    ),
+  });
+}
+
 /** The "Connected calendars" section of the settings sheet. */
 export function ConnectedCalendarsSection({
   notice,
@@ -400,6 +531,9 @@ export function ConnectedCalendarsSection({
   const [pushingId, setPushingId] = useState<string | null>(null);
   const [pushLines, setPushLines] = useState<Record<string, string>>({});
   const pushInFlight = useRef(false);
+  const [tickingId, setTickingId] = useState<string | null>(null);
+  const tickInFlight = useRef(false);
+  const [tickLines, setTickLines] = useState<Record<string, string>>({});
   const [asking, setAsking] = useState<CalendarConnection | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -441,6 +575,26 @@ export function ConnectedCalendarsSection({
     refreshConnections();
   }
 
+  async function toggleCalendar(row: CalendarConnection, calendarId: string, on: boolean) {
+    // One request at a time. A ref, so two clicks in one render cannot both send.
+    if (tickInFlight.current) return;
+    tickInFlight.current = true;
+    setTickingId(row.id);
+    setTickLines((m) => {
+      const { [row.id]: _gone, ...rest } = m;
+      return rest;
+    });
+    setTickLocal(row.id, calendarId, on);
+    const r = await setCalendarTick(row.id, calendarId, on);
+    if (r.kind !== "ok") {
+      setTickLocal(row.id, calendarId, !on);
+      setTickLines((m) => ({ ...m, [row.id]: r.message }));
+    }
+    setTickingId(null);
+    tickInFlight.current = false;
+    refreshConnections();
+  }
+
   async function confirmDisconnect() {
     if (!asking) return;
     const row = asking;
@@ -471,6 +625,9 @@ export function ConnectedCalendarsSection({
         pushingId={pushingId}
         pushLines={pushLines}
         onTogglePush={(row, next) => void togglePush(row, next)}
+        onToggleCalendar={(row, calendarId, on) => void toggleCalendar(row, calendarId, on)}
+        tickingId={tickingId}
+        tickLines={tickLines}
         now={now}
         onConnect={(p) => void connect(p)}
         onSync={(row) => void sync(row)}

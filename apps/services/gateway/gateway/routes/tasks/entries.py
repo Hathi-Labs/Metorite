@@ -444,9 +444,11 @@ _MINE_FOR_UPDATE_SQL = (
 #: The ONE rule of who sees an entry (§4.1, D138 Q2), in two arms: the
 #: owner, or a member with an attendee row that names them in
 #: `member_email`. The attendee arm reads `member_email` only, so a guest row
-#: never matches a member.
+#: never matches a member. CE-10g: the attendee arm never matches a synced
+#: copy (`external`). The copy is the owner's alone, and it may be a private
+#: event at Google or Outlook. Fence: ``test_calendar_private_events_r8.py``.
 OWNER_ARM = "e.owner_email = :me"
-ATTENDEE_ARM = "x.member_email = :me"
+ATTENDEE_ARM = "x.member_email = :me AND e.kind <> 'external'"
 
 
 def _visible_ids(conditions: tuple[str, ...]) -> str:
@@ -573,9 +575,12 @@ _NOT_SHADOWED_INVITE = (
 
 #: Google and Outlook may both hold one meeting. One copy shows: a live copy
 #: before a cancelled one, then the copy that I answered best (CE-18), then a
-#: fixed order. Two rows of ONE account are the
-#: provider's own two events, so both stay. The two copies must also start
-#: together. A stranger who knows a UID can put an event with it in one
+#: fixed order. Two rows of ONE calendar of one account are the
+#: provider's own two events, so both stay. Two calendars of one account may
+#: hold the same meeting (CE-10e), so one copy shows: the copy of the
+#: member's own (primary) calendar first. A row from before CE-10e
+#: has no calendar, and such a pair of one account both stay. The two copies
+#: must also start together. A stranger who knows a UID can put an event with it in one
 #: account, and one account may not hold a move yet. In each case both show.
 def _answer_rank(row: str) -> str:
     """0 for an accept or no question, up to 3 for a decline."""
@@ -591,11 +596,14 @@ _NOT_SECOND_COPY = (
     "AND EXISTS (SELECT 1 FROM calendar_entries t "
     "WHERE t.organization_id = e.organization_id AND t.owner_email = :me "
     f"AND t.kind = 'external' AND {_same_event('t', 'e')} "
-    "AND t.connection_id <> e.connection_id "
+    "AND (t.connection_id <> e.connection_id "
+    "OR t.external_calendar_id <> e.external_calendar_id) "
     "AND t.starts_at IS NOT DISTINCT FROM e.starts_at "
     "AND t.start_date IS NOT DISTINCT FROM e.start_date "
-    f"AND (t.status = 'cancelled', {_answer_rank('t')}, t.source, t.connection_id) "
-    f"< (e.status = 'cancelled', {_answer_rank('e')}, e.source, e.connection_id)))"
+    "AND (t.status = 'cancelled', COALESCE(t.external_calendar_primary, true) = false, "
+    f"{_answer_rank('t')}, t.source, t.connection_id, COALESCE(t.external_calendar_id, '')) "
+    "< (e.status = 'cancelled', COALESCE(e.external_calendar_primary, true) = false, "
+    f"{_answer_rank('e')}, e.source, e.connection_id, COALESCE(e.external_calendar_id, ''))))"
 )
 
 # ── One meeting from two senders (CE-16k, §8.4 rule 3) ─────────────────────

@@ -454,7 +454,10 @@ async def test_the_studio_client_lists_the_tools_through_the_link(lnk) -> None:
 async def test_a_member_run_gets_the_link_tool_and_calls_it_inside_30_seconds(
         lnk, monkeypatch) -> None:
     """The chat end to end: the registry read, rule c, the attach over the
-    link, and one tool call to the program and back."""
+    link, and one tool call to the program and back. The run names its
+    tenant and its chat session, because the attach of a link row marks that
+    session (LNK-OPEN-k). ``test_connector_link_injection.py`` tests the mark."""
+    from acb_common.db import bind_tenant, release_tenant
     from orchestrator import _maf_mcp
     from orchestrator import _tool_injection as ti
     from orchestrator import executor as ex
@@ -465,16 +468,19 @@ async def test_a_member_run_gets_the_link_tool_and_calls_it_inside_30_seconds(
     monkeypatch.setattr(ex, "_verified_run_member", lambda: "ana@example.test")
     _registry_answers(monkeypatch, [_server()])
     agent, opened = native_agent(), []
+    token = bind_tenant(ORG)
     try:
         async with Program().running() as program:
             async with asyncio.timeout(30):  # a hang guard, the 30 s of D6
                 await ti._inject_mcp_servers(agent, "probe", organization_id=ORG,
                                              is_authorized=lambda _s: True, opened=opened,
-                                             member_present=True)
+                                             member_present=True,
+                                             session_ctx={"session_id": "lnk3b-chat-0001"})
                 [tool] = agent.mcp_tools
                 answer = await tool.call_tool(TOOL, ledger="Cash")
     finally:
         await _maf_mcp.close_mcp_tools(opened)
+        release_tenant(token)
     assert tool.name == "tally"
     texts = [answer] if isinstance(answer, str) else [getattr(c, "text", "") for c in answer]
     assert ANSWER_TEXT in texts

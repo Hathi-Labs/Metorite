@@ -125,7 +125,7 @@ import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from acb_common import get_logger, get_settings
 from acb_common.url_mask import holds_mask, mask_server_url
@@ -329,6 +329,8 @@ class StoredServer:
     #: They come from the row, never from a request input (R5).
     connection_id: str = field(default="", compare=False)
     organization_id: str = field(default="", compare=False)
+    #: LCJ-3: the time of the last poll that the row stored, or ``None``.
+    last_sync_at: datetime | None = field(default=None, compare=False)
     #: INT-WALK-2: the last console Test, as :func:`_last_test` reads it.
     #: ``None`` when no Test ran since the last save.
     last_test: dict[str, Any] | None = field(default=None, compare=False)
@@ -585,6 +587,7 @@ def _server(
         connector=_connector_facts(meta),
         connection_id=str(conn.id or ""),
         organization_id=str(conn.organization_id or ""),
+        last_sync_at=getattr(conn, "last_sync_at", None),
         last_test=_last_test(meta),
         consent=str(meta.get(CONSENT_KEY) or ""),
         consent_id=str(getattr(conn, "consent_id", None) or ""),
@@ -629,22 +632,34 @@ def _is_oauth(conn: store.Connection) -> bool:
     return (conn.provider_meta or {}).get("auth") == store.AUTH_OAUTH
 
 
-def _link_kind(conn: store.Connection) -> str:
-    """The ``provider_meta.connector.kind`` of a ``link`` row, trimmed and in
-    lower case, or an empty text (BC-OP-4a, §3.8.15.1)."""
-    facts = (conn.provider_meta or {}).get("connector")
-    if not isinstance(facts, dict):
+def _kind_of(facts: Any) -> str:
+    """The ``kind`` of a ``connector`` fact map, trimmed and in lower case,
+    or an empty text. The one reader of the kind (BC-OP-4a, §3.8.15.1)."""
+    if not isinstance(facts, Mapping):
         return ""
     return str(facts.get("kind") or "").strip().lower()
 
 
-def _kind_dark(org: str, conn: store.Connection) -> bool:
-    """True when the kind of the ``link`` row is gated off for *org*: the
-    kind ``business-central`` of an org off ``BC_CONNECTOR_ORGS``. The run
-    read and the meta read then drop the row (§3.8.15.7)."""
+def _link_kind(conn: store.Connection) -> str:
+    """The ``provider_meta.connector.kind`` of a ``link`` row, trimmed and in
+    lower case, or an empty text (BC-OP-4a, §3.8.15.1)."""
+    return _kind_of((conn.provider_meta or {}).get("connector"))
+
+
+def _kind_gated_off(org: str, facts: Any) -> bool:
+    """True when the kind in the ``connector`` facts is gated off for *org*:
+    the kind ``business-central`` of an org off ``BC_CONNECTOR_ORGS``. The one
+    copy of the gate: the run read, the meta read and the console list call it
+    (§3.8.15.7)."""
     from acb_auth import connector_pairing
 
-    return not connector_pairing.connector_kind_allowed(_link_kind(conn), org)
+    return not connector_pairing.connector_kind_allowed(_kind_of(facts), org)
+
+
+def _kind_dark(org: str, conn: store.Connection) -> bool:
+    """True when the kind of the ``link`` row is gated off for *org*. The run
+    read and the meta read then drop the row (§3.8.15.7)."""
+    return _kind_gated_off(org, (conn.provider_meta or {}).get("connector"))
 
 
 def _is_link(conn: store.Connection) -> bool:
@@ -1302,7 +1317,18 @@ def _link_recheck(conn: store.Connection, health: Any, now: float) -> bool:
             and _link_code(health, now) == LINK_NO_POLL)
 
 
-def _link_write_wanted(conn: store.Connection, health: Any, now: float) -> bool:
+class _LinkRow(Protocol):
+    """What the decision of a ``link`` row reads of it: a registry row
+    (:class:`store.Connection`) or a console row (:class:`StoredServer`)."""
+
+    @property
+    def status(self) -> str: ...
+
+    @property
+    def last_error(self) -> str | None: ...
+
+
+def _link_write_wanted(conn: _LinkRow, health: Any, now: float) -> bool:
     """True when the state of *conn* may have changed (§3.8.6). Each case
     reads Redis only. The write then reads the credential, and it locks the
     row only when it writes.
@@ -1359,7 +1385,7 @@ def _poll_time(at: float) -> datetime:
     return datetime.fromtimestamp(float(at), tz=UTC)
 
 
-def _link_target(row: store.Connection, since: datetime | None, health: Any,
+def _link_target(row: _LinkRow, since: datetime | None, health: Any,
                  now: float) -> tuple[str, str | None] | None:
     """The ``(status, code)`` that *row* must take, or ``None`` for no write.
     *since* is the claim time of the live credential, or ``None`` for none.
@@ -1489,12 +1515,97 @@ async def link_view(org: str, srv: StoredServer, now: float | None = None) -> Li
     )
 
 
+async def link_display_state(org: str, srv: StoredServer,
+                             now: float | None = None) -> LinkView | None:
+    """What the console list shows of a ``link`` row that waits for its
+    first poll, or ``None`` to show the stored row (LCJ-1b, task 5826).
+
+    The run read (:func:`_link_pass`) moves a ``needs_reconnect`` row to
+    ``connected`` at its first fresh poll, but only an agent run calls it.
+    This read derives that same state for the console, and it writes
+    nothing: no row, no lock, no marker. It asks the two questions of the run
+    read, in the same order. :func:`_link_write_wanted` says if the state may
+    have changed. :func:`_link_target` says what it is, from the claim time
+    of the live credential. So the console and the run read share one rule.
+
+    The result is a :class:`LinkView` only when the target status is
+    ``connected``. Its code is the code of the target: ``None`` for a fresh
+    poll with Tally up, and :data:`LINK_SOURCE_DOWN` with Tally down. A
+    revoked credential, an old poll (a poll from before the claim) or a stale
+    health gives ``None``. ``None`` also means: the stored row is not
+    ``needs_reconnect``, the org is off ``LINK_CONNECTOR_ORGS``, the kind is
+    gated off for the org (:func:`_kind_gated_off`), a Redis fault, or a
+    fault of the credential read. A fault never raises, because a raise
+    would drop every MCP row of the list. The org comes from the session,
+    never from a request input (R5).
+
+    Cost: one health read under a link slot (one Redis ``GET``) for each
+    ``needs_reconnect`` ``link`` row of an org on the flag. A fresh poll
+    adds one ``SELECT`` of the live credential, through ``tenant_session``.
+    A row with no fresh poll reads no database."""
+    from acb_auth import connector_pairing
+
+    if (srv.status != store.STATUS_NEEDS_RECONNECT or not srv.connection_id
+            or srv.transport != LINK_TRANSPORT
+            or not connector_pairing.link_connector_allowed(org)
+            or _kind_gated_off(org, srv.connector)):
+        return None
+    health = await _read_link_health(org, srv.connection_id, srv.name)
+    when = time.time() if now is None else now
+    if health is _HEALTH_FAULT or not _link_write_wanted(srv, health, when):
+        return None
+    try:
+        async with tenant_session(org) as db:
+            since = await connector_pairing.live_credential_at(db, org, srv.connection_id)
+    except Exception as exc:  # the class only: a message can echo a value
+        # A display fault must never drop the MCP rows of the list: the
+        # source would read as unavailable. The stored row stays.
+        _log.warning("mcp.link_display_unavailable", name=srv.name,
+                     error=type(exc).__name__)
+        return None
+    target = _link_target(srv, since, health, when)
+    if target is None or target[0] != store.STATUS_CONNECTED:
+        return None
+    return LinkView(code=target[1], polled_at=_poll_time(health.at), copy_at=health.copy_at)
+
+
 def _link_live(row: store.Connection, health: Any, now: float) -> bool:
     """THE 60 s rule of a ``link`` row (§3.8.6, D9): the row is ``connected``
     and its program polled in the last ``HEALTH_FRESH_S``. The run read
     (:func:`_link_pass`) and the metadata read (:func:`_link_meta_pass`) both
     use it, so the rule has one copy."""
     return row.status == store.STATUS_CONNECTED and health is not None and health.fresh(now)
+
+
+async def settle_link_row(org: str, srv: StoredServer) -> store.Connection | None:
+    """The row write of the run read (:func:`_write_link_state`, D9) for ONE
+    ``link`` row that waits for its first poll (task 5860). The console Test
+    calls it, so a fresh poll makes the row ``connected`` before any run.
+
+    It reads the health once. It writes only when :func:`_link_write_wanted`
+    says so, with the one rule of :func:`_link_target`. It returns the row as
+    it stands after, or ``None`` for a Redis fault, a gated kind, a missing
+    row or a fault of the read. A fault never raises. The org comes from the
+    session, never from a request input (R5)."""
+    if (not srv.connection_id or srv.transport != LINK_TRANSPORT
+            or _kind_gated_off(org, srv.connector)):
+        return None
+    try:
+        async with tenant_session(org) as db:
+            conn = await store.get_by_id(db, org, srv.connection_id)
+        if conn is None or not _is_link(conn):
+            return None
+        health = await _link_health(org, conn)
+        if health is _HEALTH_FAULT:
+            return None
+        now = time.time()
+        if not _link_write_wanted(conn, health, now):
+            return conn
+        written = await _write_link_state(org, conn, health, now)
+    except Exception as exc:  # the class only: a message can echo a value
+        _log.warning("mcp.link_settle_failed", name=srv.name, error=type(exc).__name__)
+        return None
+    return written if written is not None else conn
 
 
 async def _link_pass(org: str, conns: list[store.Connection]) -> list[store.Connection]:
@@ -1656,6 +1767,38 @@ async def needs_reconnect_meta(org: str) -> list[StoredServer]:
     conns = [c for c in conns if c.status == store.STATUS_NEEDS_RECONNECT]
     conns = await _link_meta_pass(org, conns, "flag")
     return [_server(conn, {}, with_headers=False) for conn in conns]
+
+
+async def link_stale_meta(org: str) -> list[tuple[StoredServer, datetime | None]]:
+    """The ``connected`` ``link`` rows of *org* whose program has not polled in
+    60 s, each with the time of its last poll (LCJ-3+4, task 5680). It is the
+    other half of :func:`enabled_meta` with ``"fresh"``: the rows that read
+    leaves out for no poll. The chat names them, and it never attaches them.
+
+    * An org off ``LINK_CONNECTOR_ORGS``, and a ``business-central`` row of
+      an org off ``BC_CONNECTOR_ORGS``, give no row, and no Redis read.
+    * The time is the health key, else the stored ``last_sync_at``, else ``None``.
+    * A Redis fault gives no row: the cause is unknown, so no line is true.
+
+    It writes no row and sets no marker, as :func:`_link_meta_pass` does."""
+    from acb_auth import connector_pairing
+
+    org = _org(org)
+    if not connector_pairing.link_connector_allowed(org):
+        return []
+    async with tenant_session(org) as db:
+        conns = await store.list_by_prefix(db, org, PREFIX, OWNING_APP)
+    links = [c for c in conns
+             if c.status == store.STATUS_CONNECTED and _is_link(c) and not _kind_dark(org, c)]
+    now = time.time()
+    out: list[tuple[StoredServer, datetime | None]] = []
+    for conn in links:
+        health = await _link_health(org, conn)
+        if health is _HEALTH_FAULT or _link_live(conn, health, now):
+            continue
+        at = _poll_time(health.at) if health is not None else getattr(conn, "last_sync_at", None)
+        out.append((_server(conn, {}, with_headers=False), at))
+    return out
 
 
 async def list_servers(org: str) -> list[StoredServer]:

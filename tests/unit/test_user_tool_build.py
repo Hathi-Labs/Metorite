@@ -344,6 +344,9 @@ class Stores:
         self.dry_scopes: dict[str, int] = {}
         self.dry_refusals = 0
         self.dry_error = False
+        #: The answer count of each token hash (SBX-12a), and a read fault.
+        self.answers: dict[str, int] = {}
+        self.answers_error = False
 
 
 @pytest.fixture
@@ -397,6 +400,16 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
         return sandbox_dry_writes.DryWrites(scopes=dict(stores.dry_scopes),
                                             refusals=stores.dry_refusals)
 
+    async def door_answers(org: str, token_sha256: str) -> int:
+        if stores.answers_error:
+            raise ConnectionError("redis is down")
+        return int(stores.answers.get(token_sha256, 0))
+
+    async def repair_claimed(db: Any, *, run_id: str, app_id: str) -> bool:
+        # SBX-12a: the read of _CLAIMED_SQL on the fake rows.
+        return any(r.get("run_id") == run_id and r.get("app_id") == app_id and r.get("signal")
+                   for r in stores.rows)
+
     @contextlib.asynccontextmanager
     async def tenant_session(org: Any = None) -> Any:
         yield SimpleNamespace(org=org)
@@ -405,12 +418,17 @@ def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
 
     _keep_real_door_faults()
     monkeypatch.setattr(sandbox_door_faults, "door_faults", door_faults)
+    monkeypatch.setattr(sandbox_door_faults, "door_answers", door_answers)
     monkeypatch.setattr(sandbox_dry_writes, "dry_writes", dry_writes)
+    # SBX-12a: the suites of this world pin the answers of a run with no
+    # repair. tests/unit/test_user_tool_repair.py turns repairs on.
+    monkeypatch.setattr(s, "user_tool_repairs_per_run", 0)
 
     monkeypatch.setattr(sandbox_capabilities, "mint", mint)
     monkeypatch.setattr(sandbox_capabilities, "revoke_step", revoke_step)
     monkeypatch.setattr(sandbox_capabilities, "door_counts", door_counts)
     monkeypatch.setattr(user_tool_runs, "record_run", record_run)
+    monkeypatch.setattr(user_tool_runs, "repair_claimed", repair_claimed)
     monkeypatch.setattr(common_db, "tenant_session", tenant_session)
     thread = str(uuid.uuid4())
     # Task 5539: the resolve of the lock asks a stub of PyPI, never the network.
@@ -1573,7 +1591,9 @@ def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
     if engine.is_file():
         tree = ast.parse(engine.read_text(encoding="utf-8"))
         sites = _start_build_sites(tree)
-        if sites != ["build_tool"]:
+        # SBX-12a (§12.12 decision 1): the repair of a failed run starts its
+        # build after its own card too.
+        if sorted(sites) not in (["build_tool"], ["_repair", "build_tool"]):
             found.append(f"start_build is named in {sites}")
         # SBX-5b4: only run_tool starts a run of a stored tool. CE-4c-2:
         # run_module starts the run of a module through start_run too.
@@ -1581,9 +1601,9 @@ def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
         if sorted(runs) not in ([], ["run_tool"], ["run_module", "run_tool"]):
             found.append(f"start_run is named in {runs}")
         for fn in ast.walk(tree):
-            if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "build_tool" and not (
+            if isinstance(fn, ast.AsyncFunctionDef) and fn.name in sites and not (
                     _starts_after_the_card(fn)):
-                found.append("build_tool starts a build before the card says yes")
+                found.append(f"{fn.name} starts a build before the card says yes")
     return found
 
 
@@ -1596,6 +1616,9 @@ def test_only_build_tool_starts_a_build_after_the_card() -> None:
     it. Only ``run_tool`` names ``start_run``. Only the engine reaches
     ``acquire_tool``. SBX-20b: ``tool_gap_path.py`` imports ``inline_on``,
     the one flag reader of the inline build, and nothing else of it.
+    SBX-12a (§12.12 decision 1): ``_repair`` names ``start_build`` too, and
+    only after its own card and its ``is not True`` return
+    (``test_user_tool_repair.py::test_the_entry_follows_decision_1``).
 
     Mutations: call ``start_build`` before the card, or drop the ``is not
     True`` return, or import ``start_build`` in ``_tool_injection.py``, or
@@ -5543,3 +5566,540 @@ async def test_the_watcher_wait_has_a_hard_cap(
     assert took < deadline_s + 10, took
     assert len(seen.tasks) == 1 and seen.tasks[0].done(), "the watcher task leaked"
     assert seen.ended == [("cancelled", 0)], seen.ended
+
+
+# ── SBX-2d (task 3993, review finding F1): the build never offers the POST read ──
+#
+# The box client sends GET only (agent_sandbox.md §12.2, SBX-2d decision 6).
+# So `connections:read` and the `/connections/api` read stay out of the build
+# path until the client slice removes the filter.
+
+
+def test_sbx2d_clean_scopes_refuses_the_post_read_scope():
+    from acb_common.app_manifests import SANDBOX_BUILD_READ_SCOPES
+    from acb_skills import user_tool_build as b
+
+    offered = SANDBOX_BUILD_READ_SCOPES
+    assert offered == {"crm:read", "projects:read"}
+    assert b._clean_scopes(["connections:read"]) is None
+    assert b._clean_scopes(["crm:read", "connections:read"]) is None
+    assert b._clean_scopes(["crm:read", "projects:read"]) == ("crm:read", "projects:read")
+    assert b._clean_scopes(["projects:read"]) == ("projects:read",)
+
+
+def test_sbx2d_scopes_why_and_session_task_name_no_post_read():
+    from acb_skills import user_tool_build as b
+
+    why = b._scopes_why(["connections:read"])
+    assert "connections:read" not in why
+    assert "crm:read" in why and "projects:read" in why
+    task = b._session_task("a need", "a brief",
+                           ("crm:read", "projects:read", "connections:read"))
+    assert "connections:read" not in task
+    assert "/connections/api" not in task
+    assert "GET /crm/leads (crm:read)" in task
+    assert "GET /projects/tasks (projects:read)" in task
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# SBX-5c2b: the build of a tool that writes (task 4567, §12.6 decision 9,
+# done-when 26, 27 and 40 to 49). Owner answer 67ded74d (2026-12-09), option
+# b1: the first run of a new write tool is DRY. It counts the writes and
+# makes none. The tool persists when each counted write scope is one that the
+# build card showed. The saved answer tells the model to call ``run_tool``,
+# and each write then asks on its own card.
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _write_tool_files(writes: list[str] | None = None) -> dict[str, bytes]:
+    """A package whose ``tool.json`` names *writes* (``crm:write`` by default)."""
+    return package_files(tool_json=_tool(
+        write_scopes=["crm:write"] if writes is None else writes))
+
+
+async def _write_round(e: Any, *, approved: set[str], files: dict[str, bytes] | None = None,
+                       run: bool = False) -> Any:
+    """One smoke round, and the first run when *run* is set, of a build whose
+    card showed the write scopes *approved*."""
+    async with e.ute.start_build({"crm:read"}, approved_writes=approved) as build:
+        write_package(e.tool_data / "pkg", files or _write_tool_files())
+        result = await build.run_smoke()
+        if run and result.passed:
+            result = await build.first_run(INPUTS)
+    return result
+
+
+@pytest.mark.parametrize("case", ["approved", "none", "other_scope", "both_one_approved",
+                                  "read_as_write"])
+def test_check_package_takes_only_the_approved_write_scopes(tmp_path: Path, case: str) -> None:
+    """SBX-5c2b done-when 27 (§12.6 decision 9). ``check_package`` and
+    ``check_and_copy`` take a write scope only when the card showed it
+    (``writable``), and refuse each other write scope with
+    ``package_write_scope``. With no ``writable``, each write scope refuses
+    as before. The read scopes keep their own rule.
+
+    Mutation: ignore ``writable`` in either function, or let a write scope
+    that the card did not show through -> red."""
+    from acb_skills import user_tool_build as ute
+
+    tool_writes, writable, ok = {
+        "approved": (["crm:write"], {"crm:write"}, True),
+        "none": (["crm:write"], set(), False),
+        "other_scope": (["projects:write"], {"crm:write"}, False),
+        "both_one_approved": (["crm:write", "projects:write"], {"crm:write"}, False),
+        "read_as_write": (["crm:read"], {"crm:write"}, False),
+    }[case]
+    pkg = write_package(tmp_path / "pkg", package_files(tool_json=_tool(write_scopes=tool_writes)))
+    for check in (ute.check_package, ute.check_and_copy):
+        if ok:
+            got = check(pkg, {"crm:read"}, writable=writable)
+            package = got if isinstance(got, ute.Package) else got.package
+            assert package.write_scopes == ("crm:write",)
+            assert package.read_scopes == ("crm:read",)
+            continue
+        with pytest.raises(ute.PackageRefused) as refused:
+            check(pkg, {"crm:read"}, writable=writable)
+        assert refused.value.code == ute.WRITE_SCOPE
+    if case == "approved":
+        with pytest.raises(ute.PackageRefused) as refused:
+            ute.check_package(pkg, {"crm:read"})
+        assert refused.value.code == ute.WRITE_SCOPE, "the default is no write scope"
+        with pytest.raises(ute.PackageRefused) as refused:
+            ute.check_package(pkg, {"projects:read"}, writable={"crm:write"})
+        assert refused.value.code == ute.READ_SCOPE_NOT_APPROVED
+
+
+@pytest.mark.parametrize("bad", [["crm:read"], ["crm:admin"], "crm:write", ["nope:write"]])
+async def test_a_build_takes_only_door_write_scopes(engine: Any, bad: Any) -> None:
+    """SBX-5c2b done-when 40. ``start_build`` takes only write scopes of the
+    door as approved write scopes. A read scope, an unknown scope and a bare
+    string raise before any acquire.
+
+    Mutation: let ``_door_scopes`` take a read scope as a write scope -> red."""
+    with pytest.raises(ValueError, match="write scope"):
+        async with engine.ute.start_build({"crm:read"}, approved_writes=bad):
+            raise AssertionError("the build started")
+    assert engine.broker.calls == []
+
+
+async def test_the_build_card_shows_the_write_scopes(chat: Any) -> None:
+    """SBX-5c2b done-when 26 and 40 (§12.6 decision 9). ``build_tool`` takes
+    ``write_scopes``, and the card shows them beside the read scopes before
+    the build starts. Each one is fenced. The sandbox line of that card says
+    that the test and the run make no write, and it does not say "can only
+    read". The card of a tool with no write scope is the card of SBX-4b2.
+    The brief of the model is not on either card. A refusal starts nothing.
+
+    Mutation: drop the write scopes from the card, show them with no fence,
+    or keep ``CARD_SANDBOX`` for a write tool -> red."""
+    from acb_common.tool_refusals import data
+
+    w = chat
+    ute = w.ute
+    w.answers = [False, False, False]
+    told = await ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS,
+                                write_scopes=["projects:write", "crm:write", "crm:write"])
+    assert told.startswith("The member did not approve the build"), told
+    [card] = w.cards
+    assert "Write scopes:" in card["context"] and "Read scopes:" in card["context"]
+    assert card["context"].index("Read scopes:") < card["context"].index("Write scopes:")
+    for scope in ("crm:write", "projects:write"):
+        assert f"- {data(scope)}" in card["context"] and data(scope) in card["detail"]
+    assert card["context"].count(data("crm:write")) == 1, "a repeat shows once"
+    assert ute.CARD_SANDBOX_WRITES in card["context"]
+    assert ute.CARD_SANDBOX not in card["context"] and "can only read" not in card["context"]
+    assert "make no write" in card["context"]
+    assert "asks you on a card first" in card["context"] and "own card" not in card["context"]
+    for field in ("title", "detail", "context"):
+        assert "BRIEF-WORDS" not in card[field]
+    assert card["fenced"] is True
+    assert _acquired(w) == 0 and w.sessions == [], "the card comes before the build"
+    # A read-only call, with no value or an empty list, keeps its card.
+    for given in (None, []):
+        await ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS, write_scopes=given)
+        plain = w.cards[-1]
+        assert ute.CARD_SANDBOX in plain["context"] and "Write scopes" not in plain["context"]
+        assert "Write scopes" not in plain["detail"]
+        assert ute.CARD_SANDBOX_WRITES not in plain["context"]
+
+
+@pytest.mark.parametrize("bad", [["crm:read"], ["nope"], "crm:write", ["crm:write"] * 9 + ["x"],
+                                 [["crm:write"]], 5, {"crm:write": 1}])
+async def test_a_bad_write_scopes_argument_refuses_before_the_card(chat: Any, bad: Any) -> None:
+    """SBX-5c2b done-when 40. A ``write_scopes`` value that is not a list of
+    door write scopes refuses with the fixed text, before the card and the
+    acquire, and it echoes no value. The Studio form takes no write scope.
+
+    Mutation: let a read scope, or a string, through as a write scope -> red."""
+    w = chat
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS, write_scopes=bad)
+    assert told.startswith("build_tool refused: write_scopes must be a list"), told
+    assert "crm:write" in told and "projects:write" in told, "it names the door scopes"
+    assert w.cards == [] and w.reads == 0 and _acquired(w) == 0 and w.sessions == []
+    studio = await w.ute.build_tool(None, ["crm:read"], BRIEF, None, package_id=STORED_PKG,
+                                    based_on="empty", module="count",
+                                    write_scopes=["crm:write"])
+    assert studio == w.ute.REFUSED_INPUT.format(why="write_scopes is for a tool build only")
+    assert w.cards == [] and _acquired(w) == 0
+
+
+async def test_a_write_tool_never_builds_inline(chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5c2b done-when 40. An inline build shows no card, and the card is
+    where the member approves a write scope. So a call with a write scope
+    shows the card, also when the flag names the tenant. A read-only call
+    still builds inline.
+
+    Mutation: let ``inline`` ignore the write scopes -> red."""
+    w = chat
+    ute = w.ute
+    monkeypatch.setattr(ute, "inline_on", lambda org: True)
+    seen: list[bool] = []
+
+    async def script(build: Any) -> None:
+        seen.append(build.image_only)
+        passing(w.broker)
+        write_package(build.tool_data / "pkg", package_files())
+        await build.run_smoke()
+
+    w.script = script
+    await ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS, write_scopes=["crm:write"])
+    assert len(w.cards) == 1 and seen == [False]
+    w.gaps = [gap_row(thread=w.engine.thread)]
+    w.answers = []
+    ute._INLINE_RUNS.clear()
+    await ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert len(w.cards) == 1 and seen == [False, True], "the read-only call stayed inline"
+
+
+async def test_the_session_text_names_the_approved_write_scopes(
+        engine: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5c2b done-when 41 (§12.6 decision 9). The session text of the
+    build tells the model which write scopes it may put in ``tool.json``, the
+    routes of a write, and that the test and the first run make no write. A
+    build with no approved write scope keeps the text of SBX-4b2: its
+    ``write_scopes`` is ``[]``. The first message holds fixed text of the
+    door and the fenced need and brief only.
+
+    Mutation: drop the write rule, the scopes or the routes from the text, or
+    send the rule to a build with no write scope -> red."""
+    from acb_common.tool_refusals import data
+
+    ute = engine.ute
+    none = ute._session_instructions()
+    assert "`write_scopes` is `[]`." in none and "batch(rows)" not in none
+    some = ute._session_instructions(writes=True)
+    assert "`write_scopes` is `[]`." not in some
+    assert "first message lists as approved" in some and "md.Door().batch(rows)" in some
+    assert "sandbox_read_only" in some and "no write is made" in some
+    assert "must not stop with an error" in some
+    assert ute._session_instructions(writes=True, image_only=True).count("batch(rows)") == 1
+    plain = ute._session_task(NEED, BRIEF, ("crm:read",))
+    assert "write scopes" not in plain and "may write" not in plain
+    task = ute._session_task(NEED, BRIEF, ("crm:read",), {"crm:write"})
+    assert "The approved write scopes: crm:write" in task
+    assert "The routes that the tool may write, in a row of a batch:" in task
+    assert "- POST /crm/leads (crm:write)" in task
+    assert "projects:write" not in task, "only the approved scopes"
+    assert task.endswith(f"The brief: {data(BRIEF)}") and data(NEED) in task
+
+    # The build session reads the approved write scopes of its build.
+    first: list[str] = []
+
+    class Agent:
+        def create_session(self) -> Any:
+            return object()
+
+        async def run(self, text: str, *, session: Any) -> None:
+            first.append(text)
+
+    monkeypatch.setattr(ute, "_session_agent", lambda build, done: Agent())
+    for writes in (frozenset({"crm:write"}), frozenset()):
+        build = SimpleNamespace(approved_writes=writes, remaining=lambda: 5.0, passed=True,
+                                timed_out=False)
+        await ute._build_session(build, need=NEED, brief=BRIEF, scopes=("crm:read",))
+    assert "The approved write scopes: crm:write" in first[0]
+    assert "write scopes" not in first[1]
+
+
+async def _write_build(w: Any, *, dry: dict[str, int] | None = None,
+                       files: dict[str, bytes] | None = None,
+                       writes: list[str] | None = None) -> str:
+    """``build_tool`` of a tool that writes, with a session that runs one
+    smoke round on *files*. The dry counts of the fake door are *dry*."""
+    w.engine.stores.dry_scopes = {"crm:write": 1} if dry is None else dict(dry)
+
+    async def script(build: Any) -> None:
+        passing(w.broker)
+        write_package(build.tool_data / "pkg", files or _write_tool_files())
+        await build.run_smoke()
+
+    w.script = script
+    return await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS,
+                                  write_scopes=["crm:write"] if writes is None else writes)
+
+
+@pytest.mark.parametrize("case", ["approved_write", "no_write", "other_scope", "undeclared",
+                                  "refusal", "unreadable", "not_shown"])
+async def test_the_dry_round_counts_the_writes_of_the_tool(engine: Any, case: str) -> None:
+    """SBX-5c2b done-when 42 (§12.6 decision 9, option b1). The smoke round
+    counts the writes of the tool, and makes none: it mints no write scope. A
+    dry write of a scope that the card showed AND that ``tool.json`` names
+    passes, and it counts in ``dry_writes``. Each other count fails the round
+    with ``smoke_scope_refusal``: a dry write of a scope that the card did not
+    show, a write of a scope that ``tool.json`` does not name, and a dry
+    refusal. A count that cannot be read fails with
+    ``smoke_counts_unreadable``. A tool whose ``tool.json`` names a write scope
+    that the card did not show is refused by the package check, and it gets
+    no capability.
+
+    Mutations: let an unapproved dry write through, count a refusal as a
+    write, or skip the unreadable case -> red."""
+    ute = engine.ute
+    passing(engine.broker)
+    stores = engine.stores
+    approved = {"crm:write"}
+    files = _write_tool_files()
+    if case == "approved_write":
+        stores.dry_scopes = {"crm:write": 2}
+    if case == "other_scope":
+        stores.dry_scopes = {"crm:write": 1, "projects:write": 1}
+    if case == "undeclared":
+        stores.dry_scopes = {"crm:write": 1}
+        files = package_files()
+    if case == "refusal":
+        stores.dry_scopes = {"crm:write": 1}
+        stores.dry_refusals = 1
+    if case == "unreadable":
+        stores.dry_error = True
+    if case == "not_shown":
+        approved = {"projects:write"}
+    result = await _write_round(engine, approved=approved, files=files)
+    if case in ("approved_write", "no_write"):
+        assert result.passed and result.refusals == 0, result
+        assert result.dry_writes == (2 if case == "approved_write" else 0)
+        (mint,) = stores.mints
+        assert mint["phase"] == "smoke" and mint["write_scopes"] == (), "the round made no write"
+        return
+    if case == "not_shown":
+        assert result.outcome == "refused" and result.error_class == ute.WRITE_SCOPE
+        assert stores.mints == [], "a refused package gets no capability"
+        return
+    assert not result.passed and result.dry_writes == 0
+    if case == "unreadable":
+        assert result.error_class == ute.COUNTS_UNREADABLE
+        return
+    assert result.error_class == ute.SCOPE_REFUSAL
+    assert result.refusals == {"other_scope": 1, "undeclared": 1, "refusal": 1}[case]
+
+
+@pytest.mark.parametrize("case", ["approved_write", "unapproved_write", "refusal", "unreadable"])
+async def test_the_first_run_counts_the_writes_of_the_tool(engine: Any, case: str) -> None:
+    """SBX-5c2b done-when 42. The first run is dry too: it mints no write
+    scope. A dry write of an approved write scope passes and counts. A dry
+    write of another scope and a dry refusal fail the run with
+    ``run_scope_refusal``, and a count that cannot be read fails it with
+    ``run_counts_unreadable``.
+
+    Mutation: skip the approved scopes in the run step, or fail on an
+    approved write -> red."""
+    ute = engine.ute
+    passing(engine.broker)
+    stores = engine.stores
+    async with ute.start_build({"crm:read"}, approved_writes={"crm:write"}) as build:
+        write_package(engine.tool_data / "pkg", _write_tool_files())
+        assert (await build.run_smoke()).passed
+        stores.dry_scopes = {"approved_write": {"crm:write": 3},
+                             "unapproved_write": {"projects:write": 1},
+                             "refusal": {}, "unreadable": {}}[case]
+        stores.dry_refusals = 1 if case == "refusal" else 0
+        stores.dry_error = case == "unreadable"
+        result = await build.first_run(INPUTS)
+    last = stores.mints[-1]
+    assert last["phase"] == "run" and last["write_scopes"] == ()
+    assert last["app_id"] is None and last["version"] is None
+    if case == "approved_write":
+        assert result.passed and result.dry_writes == 3 and result.refusals == 0, result
+        return
+    assert not result.passed
+    assert result.error_class == {"unapproved_write": "run_scope_refusal",
+                                  "refusal": "run_scope_refusal",
+                                  "unreadable": "run_counts_unreadable"}[case]
+
+
+async def test_a_write_tool_with_no_approval_is_refused_in_each_round(engine: Any) -> None:
+    """SBX-5c2b done-when 27 and 42. A build with no approved write scope
+    refuses a ``tool.json`` that names one, in the smoke round. It gets no
+    capability.
+
+    Mutation: give ``_check`` the write scopes of ``tool.json`` as its own
+    approval -> red."""
+    passing(engine.broker)
+    engine.stores.dry_scopes = {"crm:write": 1}
+    result = await _write_round(engine, approved=set())
+    assert result.outcome == "refused" and result.error_class == "package_write_scope"
+    assert engine.stores.mints == []
+
+
+async def test_the_saved_answer_tells_the_model_to_call_run_tool(chat: Any) -> None:
+    """SBX-5c2b done-when 47 (§12.6 decision 9, option b1). A tool that
+    writes passes its dry smoke round and its dry first run, and persists. The
+    saved answer says that no write was made yet and how many writes the
+    first run counted, and it tells the model to call ``run_tool`` with the
+    package id and the inputs. The member then sees a card for each write.
+    The test and the first run mint no write scope. The persisted files keep
+    the write scope.
+
+    Mutation: answer a write tool with ``SAVED``, or name no ``run_tool`` ->
+    red."""
+    from acb_common.tool_refusals import data
+
+    w = chat
+    ute = w.ute
+    told = await _write_build(w, dry={"crm:write": 2})
+    assert told == ute.SAVED_WRITES.format(
+        gap=GAP, rounds=1, version=1, package=PERSISTED_PKG, writes=2,
+        result=data('{"pages": 2}')), told
+    assert "call run_tool with the package id pkg:" + PERSISTED_PKG in told
+    assert "no write was made yet" in told and "no write happens before its card" in told
+    assert told != ute.SAVED.format(gap=GAP, rounds=1, version=1, package=PERSISTED_PKG,
+                                    result=data('{"pages": 2}'))
+    [card] = w.cards
+    assert "- " + data("crm:write") in card["context"]
+    assert [m["phase"] for m in w.engine.stores.mints] == ["smoke", "run"]
+    assert all(m["write_scopes"] == () and m.get("version") is None
+               for m in w.engine.stores.mints)
+    [call] = w.persisted
+    assert '"write_scopes": ["crm:write"]' in call["files"]["tool.json"]
+    assert w.moves == [] and w.engine.stores.live == set()
+    for text in ute.INLINE_TEXTS:
+        assert "run_tool" not in text, "an inline text names no tool"
+
+
+@pytest.mark.parametrize("case", ["unapproved_dry_write", "unreadable", "undeclared_scope"])
+async def test_a_write_tool_that_fails_the_dry_count_is_not_saved(
+        chat: Any, case: str) -> None:
+    """SBX-5c2b done-when 42 and 47. A dry write of a scope that the card did
+    not show, a count that cannot be read, and a write of a scope that
+    ``tool.json`` does not name each end the build with ``build_failed`` and
+    persist nothing.
+
+    Mutation: persist after a failed dry count -> red."""
+    w = chat
+    dry = {"unapproved_dry_write": {"crm:write": 1, "projects:write": 1},
+           "unreadable": {"crm:write": 1},
+           "undeclared_scope": {"crm:write": 1}}[case]
+    if case == "unreadable":
+        w.engine.stores.dry_error = True
+    told = await _write_build(w, dry=dry, files=(
+        package_files() if case == "undeclared_scope" else None))
+    assert told.startswith("The build of the gap"), told
+    assert w.persisted == [] and w.moves == ["build_failed"]
+
+
+async def test_a_read_only_tool_is_unchanged(chat: Any) -> None:
+    """SBX-5c2b done-when 49. A call with no ``write_scopes`` and a call with
+    an empty list answer with ``SAVED``, show the card of SBX-4b2, start the
+    build with no approved write scope, and mint no write scope. A read-only
+    tool whose dry count is above 0 still fails. A read-only ``tool.json`` of
+    a build that has approved write scopes saves with ``SAVED`` too: the tool
+    names no write, so there is nothing to ask.
+
+    Mutation: answer each tool with ``SAVED_WRITES``, or add the write rule
+    to a read-only session -> red."""
+    from acb_common.tool_refusals import data
+
+    w = chat
+    ute = w.ute
+    saved = ute.SAVED.format(gap=GAP, rounds=1, version=1, package=PERSISTED_PKG,
+                             result=data('{"pages": 2}'))
+    builds: list[frozenset[str]] = []
+
+    async def script(build: Any) -> None:
+        builds.append(build.approved_writes)
+        passing(w.broker)
+        write_package(build.tool_data / "pkg", package_files())
+        await build.run_smoke()
+
+    for given in (None, []):
+        w.gaps = [gap_row(thread=w.engine.thread)]
+        w.answers = [True]
+        w.script = script
+        assert await ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS, write_scopes=given) == saved
+        assert ute.CARD_SANDBOX in w.cards[-1]["context"]
+    assert builds == [frozenset(), frozenset()]
+    assert all(m["write_scopes"] == () for m in w.engine.stores.mints)
+    # The card showed a write scope, and the tool names none.
+    w.gaps = [gap_row(thread=w.engine.thread)]
+    w.answers = [True]
+    w.persisted.clear()
+    assert await _write_build(w, dry={}, files=package_files()) == saved
+    assert w.persisted and w.persisted[0]["files"]["tool.json"].count("crm:write") == 0
+    # A read-only build with a dry write still fails.
+    w.gaps = [gap_row(thread=w.engine.thread)]
+    w.answers = [True]
+    w.persisted.clear()
+    w.moves.clear()
+    w.engine.stores.dry_scopes = {"crm:write": 1}
+    w.script = script
+    told = await ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told.startswith("The build of the gap") and w.persisted == []
+
+
+async def test_a_saved_write_tool_mints_its_write_scopes_on_its_first_stored_run(
+        chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SBX-5c2b done-when 48 (§12.6 decision 9, option b1, and SBX-5c1). The
+    files that the persist of a write tool stored go back through
+    ``run_tool``, as the stored copy of a later turn. The stored run reads
+    the write scopes of the hash-checked ``tool.json``. ``mint`` gets them
+    with the package and the version, and the watcher of the cards runs
+    beside the command. The build of the same tool minted none. The write is
+    not made here: the card and the batch are the docker test
+    ``test_a_tool_write_goes_through_the_card``.
+
+    Mutation: mint ``write_scopes=()`` for a stored run, or run no watcher ->
+    red."""
+    w = chat
+    ute = w.ute
+    seen = _fake_watcher(monkeypatch, w)
+    saved = await _write_build(w, dry={"crm:write": 1})
+    assert saved.startswith("The tool of the gap") and "run_tool" in saved
+    assert all(m["write_scopes"] == () for m in w.engine.stores.mints)
+    [call] = w.persisted
+    before = len(w.engine.stores.mints)
+    _store_fake(monkeypatch, w, files=dict(call["files"]), package_id=PERSISTED_PKG)
+    w.engine.stores.dry_scopes = {}
+    told = await ute.run_tool(f"pkg:{PERSISTED_PKG}", INPUTS)
+    assert told.startswith("Version 1 of the package"), told
+    stored = w.engine.stores.mints[before:]
+    assert [m["phase"] for m in stored] == ["run"]
+    assert tuple(stored[0]["write_scopes"]) == ("crm:write",)
+    assert (stored[0]["app_id"], stored[0]["version"]) == (PERSISTED_PKG, 1)
+    assert tuple(stored[0]["read_scopes"]) == ("crm:read",)
+    assert len(seen.calls) == 1, "the watcher of the cards ran beside the command"
+
+
+def test_the_saved_answer_and_the_run_tool_description_use_one_id_form() -> None:
+    """SBX-5c2b done-when 47 (review P3). ``SAVED_WRITES`` tells the model to
+    call ``run_tool`` with the ``pkg:`` id. The description of ``run_tool``
+    allows that call: it names the saved answer of ``build_tool`` as a source
+    of the id, in the same ``pkg:`` form. ``package_ref`` takes the id of the
+    answer. The card and the model text say "a card", because the gateway
+    puts the class B rows of one batch on one shared card.
+
+    Mutation: write the bare id in ``SAVED_WRITES``, or drop the saved answer
+    from the description -> red."""
+    import inspect
+
+    from acb_skills import user_tool_build as ute
+
+    told = ute.SAVED_WRITES.format(gap=GAP, rounds=1, version=1, package=PERSISTED_PKG,
+                                   writes=1, result="x")
+    found = re.search(r"call run_tool with the package id (\S+) and", told)
+    assert found is not None, told
+    assert found.group(1).startswith(ute.PKG_PREFIX), "the same id form as run_tool"
+    assert ute.package_ref(found.group(1)) == PERSISTED_PKG
+    doc = " ".join(inspect.getdoc(ute.run_tool).split())
+    assert "the saved answer of build_tool names a pkg: id" in doc
+    assert "The pkg: id from the answer of find_tools or of build_tool" in doc
+    for text in (told, ute.CARD_SANDBOX_WRITES):
+        assert "own card" not in text and "card for each write" not in text

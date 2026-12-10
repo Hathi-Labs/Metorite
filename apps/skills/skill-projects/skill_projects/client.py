@@ -353,11 +353,14 @@ async def get(path: str, params: dict[str, Any] | None = None) -> Any:
 
 
 async def post(
-    path: str, payload: dict[str, Any] | None = None, params: dict[str, Any] | None = None
+    path: str, payload: dict[str, Any] | None = None, params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Any:
     """A POST. ``params`` is the query string, for a route that reads a flag
-    there (``include_subtasks`` on archive and complete, WS-46 P6)."""
-    resp = await request("POST", path, json=payload or {}, params=params or {})
+    there (``include_subtasks`` on archive and complete, WS-46 P6).
+    ``headers`` adds to the usual ones, for ``If-Match`` (SW-18c, G6)."""
+    resp = await request("POST", path, json=payload or {}, params=params or {},
+                         headers=headers)
     return resp.json() if resp.content else {}
 
 

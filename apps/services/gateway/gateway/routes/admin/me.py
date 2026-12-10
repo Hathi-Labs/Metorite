@@ -24,6 +24,7 @@ from acb_auth.permissions import CAPABILITIES
 from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
 from acb_common.guide_flags import guide_allowed
+from acb_common.studio_flags import code_first_on
 from fastapi import APIRouter, Body, Depends, HTTPException
 from gateway.agent_lenses_flag import agent_lenses_allowed
 from gateway.app_home_flag import app_home_allowed
@@ -637,7 +638,7 @@ _SET_BY_MODE = {
 #: PUT drops these before it validates, and never stores them.
 READ_ONLY_ANSWER_KEYS: tuple[str, ...] = (
     "guide", "module_runs", "skill_offer", "chat_pin", "chat_topics",
-    "agent_lenses", "integrations_catalog", "app_home")
+    "agent_lenses", "integrations_catalog", "app_home", "studio_code_first")
 
 
 def _server_stamp() -> str:
@@ -714,9 +715,12 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     ``integrations_catalog`` is true when ``INTEGRATIONS_CATALOG_ORGS`` holds
     it (task 4701), and the console draws the new integrations catalog only
     then. ``app_home`` is true when ``APP_HOME_ORGS`` holds it (AH-1, task
-    5128), and the sidebar opens an app on its ``home.href`` only then. None
-    of the eight is a fact of the layout, so ``ShellPrefs`` refuses each in a
-    body."""
+    5128), and the sidebar opens an app on its ``home.href`` only then.
+    ``studio_code_first`` is true when ``STUDIO_CODE_FIRST_ORGS`` holds it
+    (STU-LAND, task 5554), and the Studio screens, the frame of a screen and
+    the Studio cards take their code-first shape only then. Off, each is
+    main's. None of the nine is a fact of the layout, so ``ShellPrefs``
+    refuses each in a body."""
     org = getattr(user, "organization_id", None)
     bound = str(org) if org else None
     return {
@@ -729,6 +733,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
         "agent_lenses": agent_lenses_allowed(bound),
         "integrations_catalog": integrations_catalog_allowed(bound),
         "app_home": app_home_allowed(bound),
+        "studio_code_first": code_first_on(bound),
     }
 
 

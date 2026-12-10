@@ -3821,8 +3821,11 @@ class TestPromptCachePerStep:
                              "cache_control": {"type": "ephemeral"}}
         assert system[1] == {"type": "text", "text": "MEMORY of the member"}
         assert claude["tools"][-1]["function"]["cache_control"] == {"type": "ephemeral"}
+        # Task 4962: the last message too, so the next step of the turn reads this one.
+        assert claude["messages"][-1] == {"role": "user", "content": "x",
+                                          "cache_control": {"type": "ephemeral"}}
         assert self.BREAK not in str(claude)
-        # The step behind it is a plain string with no sentinel and no mark.
+        # The step behind it is a plain string with no sentinel and no mark on any message.
         text_of_deepseek = deepseek["messages"][0]["content"]
         assert isinstance(text_of_deepseek, str)
         assert self.BREAK not in text_of_deepseek and "MEMORY of the member" in text_of_deepseek

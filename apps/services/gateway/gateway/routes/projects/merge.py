@@ -555,6 +555,14 @@ async def merge_tasks(
         await attach_agent_state(db, [result])
         result["merged"] = [str(s.id) for s in sources]
 
+    # WS-MCP EOS-4. A merge that rewrites the description of the survivor is an
+    # edit of it, so the open run hears of it, AFTER the commit. Imported here
+    # because `agent_notices` imports `agent_runs`, and that module imports
+    # this router.
+    from gateway.routes.projects import agent_notices
+
+    await agent_notices.notify_task_changed(
+        user, [(task_id, [f for f in ("description",) if f in values])])
     for source in sources:
         await emit("pm.task.merged", {
             "task_id": str(source.id), "into": task_id,
