@@ -161,6 +161,20 @@ describe("the CSS of a screen's own classes", () => {
     expect(c).not.toContain("${x}");
   });
 
+  it("takes a class that holds a comma or a > inside its brackets, and no word of prose", () => {
+    const c = tailwindCandidates({ "index.tsx": 'const a = <div className="lg:grid-cols-[272px_minmax(0,1fr)_320px] [&>svg]:size-4 w-[min(100%,40rem)]" />;\nconst b = "Load an STL, check it, then save";\n' });
+    for (const k of ["lg:grid-cols-[272px_minmax(0,1fr)_320px]", "[&>svg]:size-4", "w-[min(100%,40rem)]"]) expect(c).toContain(k);
+    for (const k of ["STL,", "it,"]) expect(c).not.toContain(k);
+  });
+
+  it("draws the columns of a layout with minmax: the three columns of the owner's app (2026-12-10)", async () => {
+    const r = await compileWithEsbuild(node, screen('export default function S() { return <div className="grid grid-cols-1 lg:grid-cols-[272px_minmax(0,1fr)_320px] [&>svg]:size-4" />; }\n'), "index.tsx", tw);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    if (!r.ok) return;
+    expect(r.css).toMatch(/grid-template-columns:\s*272px minmax\(0,\s*1fr\) 320px/);
+    expect(r.css).toMatch(/>\s*svg/);
+  });
+
   it("builds the CSS of the classes of a screen", async () => {
     const r = await compileWithEsbuild(node, screen('export default function S() { return <div className="grid grid-cols-3 gap-4 text-muted-foreground bg-card" />; }\n'), "index.tsx", tw);
     expect(r.ok, JSON.stringify(r)).toBe(true);
