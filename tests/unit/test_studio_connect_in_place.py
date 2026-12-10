@@ -438,7 +438,7 @@ def test_a_provider_outside_the_registry_is_not_checkable_and_offers_no_connect(
 
 
 #: The three store functions that write a provider into the registry.
-_REGISTRY_WRITES = frozenset({"save_credential", "save_no_secret", "save_headers"})
+_REGISTRY_WRITES = frozenset({"save_credential", "save_credential_by_id", "save_no_secret", "save_headers"})
 
 
 def _registry_writers() -> dict[str, set[str]]:

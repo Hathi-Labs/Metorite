@@ -2605,6 +2605,10 @@ _DECISION_REFUSALS = {
     403: "The server says that a person must answer this decision.",
     404: "The decision was not found, or it does not name you.",
 }
+#: AP-9d: the key of a person ask whose answer is words (``decisions.REPLY_KEY``),
+#: and the most characters of those words (``decisions.REASON_MAX``).
+REPLY_KEY = "reply"
+REPLY_MAX = 500
 
 
 def _decision_refusal(exc: GatewayRefusal) -> str:
@@ -2618,18 +2622,20 @@ def _decision_refusal(exc: GatewayRefusal) -> str:
         why = "The decision expired." if late else "The decision already has an answer."
         return f"{REFUSED} {why} Nothing was changed."
     if status == 422:
-        return f"{REFUSED} The answer is not one of the options. Nothing was changed."
+        # AP-9d: the server's own words, never a guess of the cause.
+        said = " ".join(str(getattr(exc, "detail", "") or "").split())
+        return f"{REFUSED} {said or 'The server refused the answer.'} Nothing was changed."
     raise exc
 
 
 @_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
-async def answer_decision(decision_id: str, answer_key: str) -> str:
+async def answer_decision(decision_id: str, answer_key: str, reply: str = "") -> str:
     """Answer one decision that names the member. decision_id and the option
-    keys come from my_decisions. ONE decision per call. A run that no person
-    watches cannot answer, and the tool refuses it before any card. The card
-    shows the question, the option and the task. The answer goes on the task
-    as a comment, and it runs no action. The server decides if the answer
-    stands, and a refusal comes back in one sentence."""
+    keys come from my_decisions. ONE decision per call. For the key reply,
+    reply holds the words. A run that no person watches cannot answer. The
+    card shows the question, the answer and the task. The answer goes on the
+    task as a comment, and runs no action. A refusal comes back in one
+    sentence."""
     if no_person_present():
         return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
     if _many(decision_id):
@@ -2654,6 +2660,18 @@ async def answer_decision(decision_id: str, answer_key: str) -> str:
     if label is None:
         keys = ", ".join(str(o.get("key")) for o in row.get("options") or [])
         return f"answer_key must be one of: {keys}. Nothing was done."
+    # AP-9d: the words of a reply as the card fences them (one line, no
+    # guillemets), so the route stores what the member read. Only the key reply
+    # carries words.
+    words = data(reply)[1:-1].strip()
+    if not any(ch.isprintable() and not ch.isspace() for ch in words):
+        words = ""  # invisible characters only are no words
+    if words and key != REPLY_KEY:
+        return f"reply holds words only for the answer_key {REPLY_KEY}. Nothing was done."
+    if key == REPLY_KEY and not words and row.get("source", "person") == "person":
+        return "A reply needs its words. Put them in reply. Nothing was done."
+    if len(words) > REPLY_MAX:
+        return f"reply is at most {REPLY_MAX} characters. Nothing was done."
     task = uuid_of(str(row.get("subject_id")), "task_id")
     try:
         title = data(((await get(f"/projects/tasks/{task}")) or {}).get("title"))
@@ -2668,12 +2686,16 @@ async def answer_decision(decision_id: str, answer_key: str) -> str:
         detail=f"{title} · {data(label)}",
         context=_guard_card(
             impact,
-            {"question": data(row.get("question")), "answer": data(label), "task": title},
+            {
+                "question": data(row.get("question")), "answer": data(label), "task": title,
+                **({"reply": data(words)} if words else {}),
+            },
         ),
     ):
         return _not_confirmed()
+    body: dict[str, Any] = {"answer_key": key, **({"reason": words} if words else {})}
     try:
-        await post(f"/projects/decisions/{did}/answer", {"answer_key": key})
+        await post(f"/projects/decisions/{did}/answer", body)
     except GatewayRefusal as exc:
         return _decision_refusal(exc)
     return f"Answered {data(row.get('question'))} with {data(label)}.{chr(10)}  decision_id: {did}"

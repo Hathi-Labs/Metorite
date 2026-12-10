@@ -702,9 +702,11 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     ("GET", "/projects/decisions"): {
         "task_id": ("ask_person.task_id", "withdraw_ask.task_id"),
     },
-    # WS-ALN ALN-2a: the one field of an answer.
+    # WS-ALN ALN-2a: the key of an answer. WS-AP AP-9d: the words of a reply
+    # to a person ask go as the reason, and the card shows them.
     ("POST", "/projects/decisions/{decision_id}/answer"): {
-        "answer_key": "answer_decision.answer_key"
+        "answer_key": "answer_decision.answer_key",
+        "reason": "answer_decision.reply",
     },
     # WS-AP AP-10a: the person ask. The body holds no author (R5).
     ("POST", "/projects/tasks/{task_id}/asks"): {
@@ -1109,9 +1111,6 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("PATCH", "/projects/statuses/{status_id}"): {
         "slot": _STATUS_PLACE_REASON,
         "after": _STATUS_PLACE_REASON,
-    },
-    ("POST", "/projects/decisions/{decision_id}/answer"): {
-        "reason": "The chat answer carries no reason. The card shows the option only."
     },
     ("PUT", "/projects/nodes/{project_id}/github-repo"): {
         "repo_id": "The picker of the screen sends the id. The chat sends full_name.",

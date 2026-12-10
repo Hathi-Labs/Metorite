@@ -104,24 +104,42 @@ test('rule 5: the agent markers leave the child environment', () => {
   assert.deepEqual(env, { KEEP: 'x' });
 });
 
-// ---- Rule 6: no network ----
+// ---- Rule 6: one file uses the network ----
 
-/** Return the network imports found in a source text. */
+/** Return the network uses found in a source text. */
 export function findNetwork(text) {
-  const re = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"](?:node:)?(?:http|https|http2|net|tls|dgram|dns)['"]|\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b/g;
+  const re = /(?:from\s*|import\s*\(?\s*|require\s*\(\s*|getBuiltinModule\s*\(\s*)['"`](?:node:)?(?:http|https|http2|net|tls|dgram|dns|dns\/promises|undici)['"`]|\bfetch\b|\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b/g;
   return text.match(re) || [];
 }
 
-test('rule 6 fence: the network scanner flags each planted import', () => {
-  for (const s of ["import http from 'node:http'", "import { x } from 'https'", "const n = require('net')", "await import('node:tls')", "import d from 'node:dgram'", 'await fetch(url)']) {
+test('rule 6 fence: the network scanner flags each planted use', () => {
+  for (const s of ["import http from 'node:http'", "import { x } from 'https'", "import 'node:net'", "const n = require('net')", "await import('node:tls')", 'await import(`http2`)', "import d from 'node:dgram'", "process.getBuiltinModule('https')", "import { request } from 'undici'", 'await fetch(url)', "globalThis['fetch'](url)", 'const f = fetch;', 'new WebSocket(u)', 'new EventSource(u)']) {
     assert.ok(findNetwork(s).length, s);
   }
   assert.deepEqual(findNetwork("import fs from 'node:fs'; const n = 'network'"), []);
 });
 
-test('rule 6: no network import anywhere in the Foreman', () => {
-  const files = [path.join(src, 'foreman.mjs'), ...fs.readdirSync(path.join(src, 'src')).map((f) => path.join(src, 'src', f))];
-  for (const f of files) assert.deepEqual(findNetwork(fs.readFileSync(f, 'utf8')), [], f);
+/** The one file that may use the network (FORGE-W2), and the one way that it may. */
+const NETWORK_FILE = 'metorite.mjs';
+
+test('rule 6: only src/metorite.mjs uses the network, and only through fetch', () => {
+  const files = [path.join(src, 'foreman.mjs'), ...fs.readdirSync(path.join(src, 'src'), { recursive: true }).map((f) => path.join(src, 'src', String(f))).filter((f) => fs.statSync(f).isFile())];
+  assert.ok(files.length >= 10, 'the scan finds the files');
+  for (const f of files) {
+    const found = findNetwork(fs.readFileSync(f, 'utf8'));
+    if (f === path.join(src, 'src', NETWORK_FILE)) assert.deepEqual(found, ['fetch'], `${f}: one fetch call and nothing else`);
+    else if (f === path.join(src, 'src', 'worktree.mjs')) {
+      // Git asks the `origin` of the project for news before a copy is made. That word is an argument of git.
+      assert.deepEqual(found, ['fetch'], f);
+      assert.ok(fs.readFileSync(f, 'utf8').includes("await git(repo, ['fetch', '--quiet', 'origin'], fetchMs());"), f);
+    }
+    else assert.deepEqual(found, [], f);
+  }
+});
+
+test('rule 6: the one call goes to the fixed address, with no redirect and with a time limit', () => {
+  const text = fs.readFileSync(path.join(src, 'src', NETWORK_FILE), 'utf8');
+  assert.match(text, /fetch\(metoriteUrl\(\), \{ method: 'POST', redirect: 'manual', .*signal: AbortSignal\.timeout\(TIMEOUT_MS\) \}\)/);
 });
 
 /** Return the shell uses found in a source text. */
