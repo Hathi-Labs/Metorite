@@ -30,7 +30,7 @@
 
 **SW-18a merged on 2026-11-30 as `e43b41b69a` (PR 2094), with migration 553. SW-18b (Request changes) merged on 2026-12-01 as `1ea9551706` (PR 3232), dark. It adds no migration. A repair of its row on 2026-11-30 closes the gaps of an audit that said NO-GO. The owner decided its wake rule on 2026-11-30: option A (task 349, answer f5d51cda).**
 
-**SW-18c (the chat tool, the card and the bell of the reviewer, task 4581) is built and dark, 2026-12-09, on branch `sw18c-4581`, not merged. It adds migration 668.**
+**SW-18c (the chat tool, the card and the bell of the reviewer, task 4581) merged dark as `4e2a5d4aec` (PR 4139). It adds migration 668. SW-18d (task 5833) is built and dark, 2026-12-10, on branch `sw18d`, not merged. A decision or a move by hand closes the bell, My Day ranks it as "needs you", and the cue of `projects-waiting` names the review. It adds no migration.**
 
 **SW-7b (a display label for each session) is built, 2026-11-11 (task 2858). migration 418.**
 
@@ -2855,7 +2855,7 @@ The note stays until the session that holds the task reads it with `get_task_con
 
 #### SW-18c · The reviewer in the chat
 
-- **Status.** Built and dark, 2026-12-09, on branch `sw18c-4581`, not merged. Migration 668 (`668_pm_notifications_agent_review.sql`, the number at build) widens the CHECK of `pm_notifications.kind`. No flag is new. Task 4581. A builder checked this row against `main` on 2026-12-09: SW-18a (`e43b41b69a`, PR 2094) and SW-18b (`1ea9551706`, PR 3232) are merged. An Opus audit said NO-GO on the first row of 2026-11-30 (no done-when, no files, a stale status). This row closes the gaps G1 to G8.
+- **Status.** Merged and dark, as `4e2a5d4aec` (PR 4139). SW-18d (task 5833) closes its bell on a decision. Built 2026-12-09 on branch `sw18c-4581`. Migration 668 (`668_pm_notifications_agent_review.sql`, the number at build) widens the CHECK of `pm_notifications.kind`. No flag is new. Task 4581. A builder checked this row against `main` on 2026-12-09: SW-18a (`e43b41b69a`, PR 2094) and SW-18b (`1ea9551706`, PR 3232) are merged. An Opus audit said NO-GO on the first row of 2026-11-30 (no done-when, no files, a stale status). This row closes the gaps G1 to G8.
 - **Metorite task.** 4581.
 - **Scope.** A chat tool `approve_agent_work` with ONE card for approve and for request changes, on the route of SW-18a and SW-18b (`POST /projects/tasks/{id}/agent-review`). ONE bell to the reviewer when a wait starts. The flags `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark, and SW-18c adds no flag. It adds one migration, expand only: the CHECK of `pm_notifications.kind` takes `agent_review`. The builder takes the next free number at build (R1).
 - **The tool.** `approve_agent_work(task_id, decision, comment)` in `skill_projects/guarded.py`, class C. `decision` is `approve` or `request_changes`. `request_changes` needs a `comment`, and the tool refuses a comment with `approve`. No run input: the route picks the run. No key input: the conditional clear of the route is the guard, so a second request gets 409 `not_waiting`. The tool stays off the MCP edge. `MCP_ROUTES` does not hold the route, so an agent never reaches it.
@@ -2889,6 +2889,21 @@ The note stays until the session that holds the task reads it with `get_task_con
   4. The verify command passes with a database, so no R8 case skips.
 - **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_agent_review_tools.py tests/unit/test_agent_review_chat_r8.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_agent_writes.py tests/unit/test_projects_packs.py tests/unit/test_held_card_writes.py tests/unit/test_no_person_present.py tests/unit/test_pack_requests.py tests/unit/test_projects_notifications.py tests/unit/test_interrupt_push.py tests/unit/test_mcp_edge_coverage.py`.
 - **Risk.** HIGH (a write authority rule, and a migration). **Gate.** AGENT-SAFE dark. OWNER-GATE `enforcement-flip` to turn on. **Depends on.** SW-18b.
+
+#### SW-18d · A decision or a move by hand closes the bell of the reviewer
+
+- **Status.** Built and dark, 2026-12-10, on branch `sw18d`, not merged. No migration and no flag. `AGENT_REVIEW_ENABLED` and `AGENT_POLICY_ORGS` keep it dark.
+- **Metorite task.** 5833. It follows SW-18c (task 4581, PR 4139).
+- **Scope.**
+  1. The bell closes when the wait ends. `agent_review.close_review_bells` marks read each unread `agent_review` row of the task. It writes through `notifications.mark_rows_read`, the one writer of `read_at`. The rows of every recipient close, not only the rows of the person who decides.
+     - Approve and Request changes call it in the transaction of the decision. The closed recipients join `cleared`, so `bump_cleared` moves their My Day.
+     - `core.apply_status_transition` calls it when a move by hand ends a wait. This covers the PATCH, Mark done, the bulk edit and a workflow. It drops the list, because My Day reads the unread rows.
+  2. My Day ranks the bell as "needs you". `needs.ASKING_NOTIFICATIONS` holds `agent_review`, so a later `comment` row on the task does not hide the review.
+  3. The cue of the pack `projects-waiting` names the review of agent work. Run the writer of `test_specialists_retired.py` (`--write`) to make the flag-off golden again. Only the three `tools_sha256` values change.
+- **Deferred.** Item 4 of task 5833.
+- **Fence (R7).** `tests/unit/test_pm_agent_review_r8.py`: the classes `TestADecisionClosesTheBell` (R8, mutations D1 to D5) and `TestAHandMoveClosesTheBell` (R8, mutations H1 and H2), and `test_the_bell_asks_and_a_later_comment_never_hides_it`. `tests/unit/test_pack_cues.py` pins the cue. `tests/unit/test_specialists_retired.py` holds the golden.
+- **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_pack_cues.py tests/unit/test_specialists_retired.py tests/unit/test_decisions_my_day.py tests/unit/test_projects_notifications.py`, with a database.
+- **Risk.** HIGH (a write on the bell of other members). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18c.
 
 #### SW-36 · Agent-drafted project updates
 
