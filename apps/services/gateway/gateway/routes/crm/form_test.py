@@ -371,8 +371,8 @@ async def run_form_test(db: Any, org: str, fid: str, fields: list[dict[str, Any]
         door = await door_state(db, org, locked)
         wording = await public_form._wording(db, org, contact)
         wrote = await public_form.write_post(
-            db, org, locked, locked,
-            await form_targets.post_target(db, str(locked.target)), fields, answers, public_form._tag(tag_raw, locked),
+            db, org, locked, locked, await form_targets.post_target(db, str(locked.target)),
+            fields, answers, public_form._tag(tag_raw, locked),
             consent={"marketing": True} if marketing else None, wording=wording,
             idem=None, utm=None, page_url=None, referrer=None, address_hash=None)
         return await answer_of(db, fid, wrote, door=door, mail_is_on=mail_on(org, locked),
