@@ -172,6 +172,23 @@ gmail_connect_members() {
   printf '%s' "$out"
 }
 
+# org_ids KEY: the org ids that the metadata key KEY names, separated by ","
+# for the gateway. `none` or no key is empty. Each entry must be a lower-case
+# org id, so "*" (every org) can never reach CRM_ORGS or KNOWLEDGE_ORGS.
+org_ids() {
+  local a e out=""
+  a="$(md_key "instance/attributes/$1")" || exit 1
+  [ "$a" != none ] || a=""
+  local IFS=$'; \t\n'
+  set -f
+  for e in $a; do
+    [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "$1 holds '$e', which is not an org id"
+    out="${out:+$out,}$e"
+  done
+  set +f
+  printf '%s' "$out"
+}
+
 # The private address of the Cloud SQL instance, from the metadata that infra.sh set.
 sql_host() {
   local h

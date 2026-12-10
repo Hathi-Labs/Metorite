@@ -333,6 +333,9 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/integrations_admin_tools.py::_users_rows::names[:shown]":
         "No row is lost to the model: this cut trims the names on the human disconnect card "
         "to 1200 characters and adds 'and K more.' The tool result keeps the full framed used_by list (IN-10b).",
+    "packages/acb_skills/acb_skills/ask_tools.py::closed_question_text::' '.join(str(result.get('picks') or '').split())[:QUESTION_TEXT_MAX * 4]":
+        "One string, not rows: the picks that a member made on a question card before writing, "
+        "cut as one line of the tool result. The member's message itself reaches the model whole (ASK-1).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -376,7 +379,9 @@ ALLOWED: dict[str, str] = {
 #: Task 4902 (G16c-1) added one: the error lines of studio_check_screen, at most 20
 #: with a last line that counts the rest (101).
 #: IN-10b added one: the names on the disconnect card, with 'and K more.' (102).
-ALLOWED_CEILING = 103  # PERM-1 (task 5527): the skipped-call line
+#: ASK-1 (task 5887) added one: the picks of a question card that a message
+#: closed, cut as one string (104).
+ALLOWED_CEILING = 104  # PERM-1 (task 5527): the skipped-call line
 
 
 def _stringy(node: ast.AST) -> bool:

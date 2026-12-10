@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is in PR 4306. TC-2a (task 6036) is built dark: migration 689, fence `tests/unit/test_team_chats_r8.py`. Nothing else is built.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 689, fence `tests/unit/test_team_chats_r8.py`. No route, sweep, chat tool or page exists yet.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
 **What it is.** A company keeps the messages of its work groups in Metorite. A named person asks the AI chat about a group, and gets the few things that need a person. WhatsApp groups come first. Slack and Teams use the same store later.
 
@@ -124,6 +124,8 @@ The index is `(organization_id, channel_id, sent_at DESC, id)`.
 
 No role, no `data:org:read` and no admin right widens it. The function reads the row at each call. A person whom the admin takes off the list loses the read at once.
 
+**A member who comes back must be named again.** A removal or a suspension deletes each reader row of the member, in its transaction. A suspension that ends gives none back. `members.drop_team_chat_reads` does it for each door.
+
 **An admin** holds `admin:access:manage`. An admin sees the title, the readers, the period and the count of each group. An admin who is not a reader sees no message. An admin may add themselves, and that leaves an audit row.
 
 ---
@@ -134,6 +136,7 @@ No role, no `data:org:read` and no admin right widens it. The function reads the
 
 - A repeat of a `source_key` changes nothing and counts as `skipped`.
 - A message older than `keep_days` goes nowhere and counts as `too_old`. Else each import after a sweep adds it again.
+- An export message with `repeat_edge` counts as `skipped` when the group held an equal message before the call: the same minute, kind and text. It is better to miss a second "ok" than to double it.
 - It writes in batches of 1,000, in the caller's session, in one transaction.
 - It logs counts and ids only, never a text, a name or a phone.
 

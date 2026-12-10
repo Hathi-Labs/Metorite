@@ -40,6 +40,11 @@ The build ran each one on 2026-12-11, and each one went red.
 | M14 | The purge drops ``forget_importer`` | ``test_dw9_a_purge_keeps_the_messages_and_forgets_the_member`` |
 | M15 | The migration drops the newest index | ``test_dw10_the_newest_20000_rows_use_the_index`` |
 | M16 | The policy of the messages reads every org | ``test_dw7_a_second_org_reads_and_changes_no_row`` |
+| M17 | ``update_member`` drops no naming | ``test_dw6_a_member_who_comes_back_must_be_named_again`` and the hermetic fence |
+| M18 | ``remove_member_rows`` drops no naming | ``test_dw6_a_member_who_is_removed_must_be_named_again`` and the hermetic fence |
+| M19 | ``_PEOPLE_SQL`` takes no lock | ``test_dw6_a_naming_waits_for_a_suspension_that_runs`` |
+| M20 | ``ingest_messages`` ignores ``repeat_edge`` | ``test_dw2_a_second_cut_inside_the_same_minute_adds_nothing`` |
+| M21 | ``_without_held_edges`` asks again for each batch | ``test_dw2_the_equal_messages_of_one_first_import_all_come_in`` |
 
 Run (real Postgres)::
 
@@ -53,6 +58,7 @@ not a pass.
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import logging
 import re
@@ -242,6 +248,45 @@ def test_each_table_has_one_writer(table: str, writer: str) -> None:
         if pattern.search(p.read_text(encoding="utf-8", errors="replace"))
     }
     assert found == {_PACKAGE / writer}
+
+
+#: A status write that can leave a member not active. ``'active'`` is the one
+#: value that cannot.
+_STATUS_WRITE = re.compile(r"UPDATE\s+app_user\s+SET\s+status\s*=(?!\s*'active')", re.I)
+
+
+def test_each_change_of_a_member_status_ends_the_naming() -> None:
+    """D271. Each function that can take a member out of ``active`` calls
+    ``members.drop_team_chat_reads`` after the write, in its transaction.
+    A third door fails here. The two upserts (``_PROVISION_MEMBER_SQL`` and
+    the owner bootstrap) never take a member out of ``active``."""
+    doors: dict[str, ast.AST] = {}
+    loose: list[str] = []
+    for base in ("apps", "packages"):
+        for path in (_ROOT / base).rglob("*.py"):
+            src = path.read_text(encoding="utf-8-sig", errors="replace")
+            if "app_user" not in src:
+                continue
+            tree = ast.parse(src)
+            held: set[int] = set()
+            for fn in ast.walk(tree):
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(fn):
+                    if isinstance(node, ast.Constant) and _STATUS_WRITE.search(str(node.value)):
+                        doors[f"{path.name}::{fn.name}"] = fn
+                        held.add(id(node))
+            loose += [f"{path.name}:{n.lineno}" for n in ast.walk(tree)
+                      if isinstance(n, ast.Constant) and id(n) not in held
+                      and _STATUS_WRITE.search(str(n.value))]
+    assert not loose, f"a status write outside a function hides its caller: {loose}"
+    assert set(doors) == {"members.py::update_member", "members.py::remove_member_rows"}
+    for name, fn in doors.items():
+        write = next(n.lineno for n in ast.walk(fn)
+                     if isinstance(n, ast.Constant) and _STATUS_WRITE.search(str(n.value)))
+        drops = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", "") == "drop_team_chat_reads"]
+        assert drops and drops[0] > write, f"{name} drops no naming after its status write"
 
 
 def test_the_export_parser_feeds_the_store_through_one_adapter() -> None:
@@ -589,6 +634,72 @@ async def test_dw2_the_same_key_of_another_source_or_group_is_another_message(ns
     assert (await _add(ns, two_.id, [_message("k")])).added == 1
 
 
+#: One group, as a phone exports it. Three people say the same in one minute.
+_CHAT = ("13/10/26, 16:11 - Arun: Start", "13/10/26, 16:12 - Arun: ok",
+         "13/10/26, 16:12 - Ben: ok", "13/10/26, 16:12 - Chitra: ok",
+         "13/10/26, 16:13 - Arun: Done")
+
+
+def _export(first: int) -> list[SourceMessage]:
+    """The export of ``_CHAT`` that starts at line *first*, through the parser."""
+    from gateway.team_channels.whatsapp_export import parse_chat_text
+
+    parsed = parse_chat_text("\n".join(_CHAT[first:]) + "\n", tz="Asia/Kolkata")
+    return [from_export(m) for m in parsed.messages]
+
+
+@_DB_GATE
+async def test_dw2_an_export_cut_inside_a_minute_adds_nothing(ns) -> None:
+    made = await _make(ns, "asha")
+    cut = _export(2)
+    assert [m.repeat_edge for m in cut] == [True, True, False]
+    assert _tuple(await _add(ns, made.id, _export(0))) == (5, 5, 0, 0)
+    assert _tuple(await _add(ns, made.id, cut)) == (3, 0, 3, 0)
+
+
+@_DB_GATE
+async def test_dw2_a_second_cut_inside_the_same_minute_adds_nothing(ns) -> None:
+    """The second cut starts earlier in the minute, so it holds one more "ok",
+    with a key that the store does not know. A miss is better than a double."""
+    made = await _make(ns, "asha")
+    assert _tuple(await _add(ns, made.id, _export(2))) == (3, 3, 0, 0)
+    assert [m.repeat_edge for m in _export(1)] == [True, True, True, False]
+    assert _tuple(await _add(ns, made.id, _export(1))) == (4, 0, 4, 0)
+
+
+@_DB_GATE
+@pytest.mark.parametrize("batch", [1000, 2])
+async def test_dw2_the_equal_messages_of_one_first_import_all_come_in(
+        ns, monkeypatch, batch: int) -> None:
+    """The rule reads what the group held before the call. The rows of an
+    earlier batch of the same call do not count."""
+    monkeypatch.setattr(ingest, "BATCH", batch)
+    made = await _make(ns, "asha")
+    assert _tuple(await _add(ns, made.id, _export(1))) == (4, 4, 0, 0)
+
+
+@_DB_GATE
+async def test_dw2_only_an_equal_message_of_the_group_and_the_minute_counts(ns) -> None:
+    made, other = await _make(ns, "asha"), await _make(ns, "asha", title="Nashik")
+    at = _now().replace(second=0) - timedelta(days=1)
+    await _add(ns, other.id, [_message("a", at=at, body="ok")])
+    await _add(ns, made.id, [
+        _message("b", at=at - timedelta(seconds=1), body="ok"),
+        _message("c", at=at + timedelta(seconds=60), body="ok"),
+        _message("d", at=at, kind="media", body="ok"), _message("e", at=at, body="ok!")])
+    edges = [_message(k, at=at + timedelta(seconds=n), body="ok", repeat_edge=True)
+             for k, n in (("f", 0), ("g", 59))]
+    assert _tuple(await _add(ns, made.id, edges)) == (2, 2, 0, 0)
+    late = at + timedelta(seconds=30)
+    # An equal one is held now, also for the trial source.
+    for source in ("export", "trial"):
+        got = await _add(ns, made.id, [_message("h", at=late, body="ok", repeat_edge=True)],
+                         source=source)
+        assert _tuple(got) == (1, 0, 1, 0), source
+    # With no mark, the key alone decides.
+    assert _tuple(await _add(ns, made.id, [_message("i", at=late, body="ok")])) == (1, 1, 0, 0)
+
+
 @_DB_GATE
 async def test_dw2_a_row_holds_what_the_source_gave(ns) -> None:
     made = await _make(ns, "asha")
@@ -821,6 +932,117 @@ async def test_dw6_one_session_loses_the_read_between_two_calls(ns) -> None:
         assert len(await readable_channels(db, _email("ben"))) == 1
         await set_readers(db, made.id, [_email("asha")], changed_by=_email("owner"))
         assert await readable_channels(db, _email("ben")) == ()
+
+
+@pytest.fixture
+def quiet(monkeypatch):
+    """The hops of a status change that leave Postgres."""
+    from gateway.routes.admin import members
+
+    async def _none(**_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(members, "mirror_membership_status", _none)
+    monkeypatch.setattr(members, "invalidate_for", lambda *_e: None)
+    monkeypatch.setattr(members, "record_admin_change", lambda *a, **k: None)
+
+
+async def _patch(w: Any, who: str, **change: Any) -> None:
+    """``PATCH /admin/members/{email}`` by the owner of org A."""
+    from acb_auth import UserContext, UserRole, build_access
+    from acb_common.db import bind_tenant, release_tenant
+    from gateway.routes.admin import members
+
+    owner = UserContext(email=_email("owner"), role=UserRole.EXECUTIVE, organization_id=w.a,
+                        access=build_access(["admin:members:manage"], roles=["owner"]))
+    async with tenant_engine_scope(w.dsn):
+        token = bind_tenant(w.a)
+        try:
+            await members.update_member(_email(who), patch=members.MemberPatch(**change),
+                                        admin=owner)
+        finally:
+            release_tenant(token)
+
+
+def _set_status(w: Any, who: str, status: str) -> None:
+    _admin(w.p, w.a, "UPDATE app_user SET status = :s WHERE id = CAST(:u AS uuid)",
+           s=status, u=w.uid[who])
+
+
+@_DB_GATE
+@pytest.mark.parametrize("status", ["suspended", "invited", "removed"])
+async def test_dw6_a_member_who_comes_back_must_be_named_again(ns, quiet, status: str) -> None:
+    """"Only people I name can read." The lifecycle PATCH, both ways."""
+    one = (await _make(ns, "asha", "ben")).id
+    two_ = (await _make(ns, "ben", title="Nashik")).id
+    assert sorted(await _reads(ns, "ben")) == sorted([one, two_])
+    try:
+        await _patch(ns, "ben", status=status)
+        assert (_of(ns, one)[1], _of(ns, two_)[1]) == (1, 0), "only Asha's naming stays"
+        await _patch(ns, "ben", status="active")
+        assert await _reads(ns, "ben") == []
+        async with _as(ns) as db:
+            await set_readers(db, one, [_email("asha"), _email("ben")],
+                              changed_by=_email("owner"))
+        assert await _reads(ns, "ben") == [one], "named again"
+    finally:
+        _set_status(ns, "ben", "active")
+    assert await _reads(ns, "asha") == [one]
+
+
+@_DB_GATE
+async def test_dw6_a_member_who_is_removed_must_be_named_again(ns) -> None:
+    """The removal body, which the admin door and the operator door share."""
+    from gateway.routes.admin._common import get_member
+    from gateway.routes.admin.members import remove_member_rows
+
+    made = await _make(ns, "asha", "ben")
+    try:
+        async with _as(ns) as db:
+            await remove_member_rows(db, ns.a, await get_member(db, ns.a, _email("ben")))
+        assert _of(ns, made.id)[1] == 1
+        # The new invitation, and the first sign-in.
+        _set_status(ns, "ben", "invited")
+        _set_status(ns, "ben", "active")
+        assert await _reads(ns, "ben") == []
+    finally:
+        _set_status(ns, "ben", "active")
+    assert await _reads(ns, "asha") == [made.id]
+
+
+@_DB_GATE
+async def test_dw6_an_active_member_who_stays_active_keeps_the_naming(ns, quiet) -> None:
+    made = await _make(ns, "ben")
+    await _patch(ns, "ben", display_name="Ben the second")
+    await _patch(ns, "ben", status="active")
+    assert await _reads(ns, "ben") == [made.id]
+
+
+@_DB_GATE
+async def test_dw6_a_naming_waits_for_a_suspension_that_runs(ns) -> None:
+    """An admin suspends Ben while another names him. Without the lock, the
+    naming lands after the drop, and it opens the group when Ben comes back."""
+    made = await _make(ns, "asha")
+
+    async def name_ben() -> Any:
+        async with _as(ns) as db:
+            return await set_readers(db, made.id, [_email("asha"), _email("ben")],
+                                     changed_by=_email("owner"))
+
+    try:
+        with ns.p.admin_engine.connect() as c, c.begin():
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": ns.a})
+            c.execute(text("UPDATE app_user SET status = 'suspended' "
+                           "WHERE id = CAST(:u AS uuid)"), {"u": ns.uid["ben"]})
+            naming = asyncio.create_task(name_ben())
+            done, _ = await asyncio.wait({naming}, timeout=1)
+            assert not done, "the naming did not wait"
+        with pytest.raises(ReaderError) as exc:
+            await naming
+        assert exc.value.code == "inactive_reader"
+        assert _of(ns, made.id)[1] == 1
+    finally:
+        _set_status(ns, "ben", "active")
 
 
 @_DB_GATE
@@ -1110,9 +1332,9 @@ async def test_dw10_the_newest_20000_rows_use_the_index(ns, app_engine) -> None:
 
     The row policy must not cost the read its index condition, and the index
     must give the order with no sort. No node type is off. The one setting is
-    ``random_page_cost``, at the price of an SSD. The scratch container has
-    4, the price of a spinning disk, and there the planner takes a bitmap scan
-    and a sort for a group of this size (27 to 61 ms, and not 8 to 29 ms).
+    ``random_page_cost = 1.1``, the value of production (``pg_settings``,
+    read on 2026-12-11). The scratch container has the default 4, and there
+    the planner takes a bitmap scan and a sort for a group of this size.
     """
     ids = [(await _make(ns, "asha", title=f"g{i}")).id for i in range(2)]
     other = (await _make(ns, "bea", org=ns.b, by="bea")).id

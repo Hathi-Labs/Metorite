@@ -17,11 +17,12 @@ Rules that must stay true:
   turns, and a remove of the group waits for an import that runs.
 * A repeat of a ``source_key`` changes nothing and counts as ``skipped``. A
   message older than ``keep_days`` goes nowhere and counts as ``too_old``.
+* A message with ``repeat_edge`` counts as ``skipped`` when the channel held
+  an equal message before the call: the same minute, kind and text. An export
+  that starts inside a minute cannot tell which of three equal messages it
+  holds. It is better to miss a second "ok" than to double it.
 * A long body and a long name are cut, and never refused. A NUL character
   goes, because Postgres cannot store it.
-* **The messages of one minute keep the order of the source.** A read orders
-  by ``sent_at DESC, id``, and an Android file holds minutes only. So the id
-  of a row falls with each message (:func:`_falling_ids`).
 * **No text, name or phone reaches a log.** A log line holds counts and ids.
   The text of a database error holds the values of the statement. So a
   failure raises :class:`IngestError`, which carries none of them, and no
@@ -32,12 +33,10 @@ Fence: ``tests/unit/test_team_chats_r8.py``.
 
 from __future__ import annotations
 
-import secrets
-import uuid
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from itertools import batched, count
+from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 from acb_common import get_logger
@@ -89,6 +88,8 @@ class SourceMessage:
     edited: bool = False
     from_bot: bool = False
     reply_to_key: str | None = None
+    #: The key may name another of some equal messages of one minute (TC-1).
+    repeat_edge: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,7 @@ def from_export(message: ParsedMessage) -> SourceMessage:
         body=message.body,
         media_name=message.media_name,
         edited=message.edited,
+        repeat_edge=message.repeat_edge,
     )
 
 
@@ -135,25 +137,40 @@ SELECT keep_days, now() AS now
 _INSERT_SQL = f"""
 WITH added AS (
     INSERT INTO team_channel_messages
-           (id, organization_id, channel_id, source, source_key, sent_at, kind,
+           (organization_id, channel_id, source, source_key, sent_at, kind,
             sender_label, sender_address, body, media_name, edited, from_bot,
             reply_to_key, import_id)
-    SELECT m.id, {_BOUND_ORG}, CAST(:cid AS uuid), CAST(:source AS text),
+    SELECT {_BOUND_ORG}, CAST(:cid AS uuid), CAST(:source AS text),
            m.source_key, m.sent_at, m.kind, m.sender_label, m.sender_address,
            m.body, m.media_name, m.edited, m.from_bot, m.reply_to_key,
            CAST(:import_id AS uuid)
-      FROM unnest(CAST(:id AS uuid[]),
-                  CAST(:source_key AS text[]), CAST(:sent_at AS timestamptz[]),
+      FROM unnest(CAST(:source_key AS text[]), CAST(:sent_at AS timestamptz[]),
                   CAST(:kind AS text[]), CAST(:sender_label AS text[]),
                   CAST(:sender_address AS text[]), CAST(:body AS text[]),
                   CAST(:media_name AS text[]), CAST(:edited AS boolean[]),
                   CAST(:from_bot AS boolean[]), CAST(:reply_to_key AS text[]))
-           AS m (id, source_key, sent_at, kind, sender_label, sender_address, body,
+           AS m (source_key, sent_at, kind, sender_label, sender_address, body,
                  media_name, edited, from_bot, reply_to_key)
     ON CONFLICT (organization_id, channel_id, source, source_key) DO NOTHING
     RETURNING 1
 )
 SELECT count(*) FROM added
+"""
+
+#: Which of the minutes, kinds and texts the channel holds already, from any
+#: source.
+_HELD_SQL = f"""
+SELECT e.n
+  FROM unnest(CAST(:n AS integer[]), CAST(:at AS timestamptz[]),
+              CAST(:kind AS text[]), CAST(:body AS text[])) AS e (n, at, kind, body)
+ WHERE EXISTS (
+       SELECT 1 FROM team_channel_messages m
+        WHERE m.organization_id = {_BOUND_ORG}
+          AND m.channel_id = CAST(:cid AS uuid)
+          AND m.sent_at >= e.at
+          AND m.sent_at < e.at + interval '1 minute'
+          AND m.kind = e.kind
+          AND m.body = e.body)
 """
 
 _RECORD_SQL = f"""
@@ -209,6 +226,7 @@ def _row(m: SourceMessage) -> dict[str, Any]:
         "edited": bool(m.edited),
         "from_bot": bool(m.from_bot),
         "reply_to_key": _opt(m.reply_to_key, _MAX_KEY),
+        "repeat_edge": bool(m.repeat_edge),
     }
 
 
@@ -216,23 +234,6 @@ _FIELDS: tuple[str, ...] = (
     "source_key", "sent_at", "kind", "sender_label", "sender_address", "body",
     "media_name", "edited", "from_bot", "reply_to_key",
 )
-
-
-def _falling_ids(now: datetime) -> Iterator[str]:
-    """Row ids, each one less than the one before it, and less than the ids of
-    an earlier call.
-
-    A read orders by ``sent_at DESC, id``, as the index does. Messages that
-    share one ``sent_at`` then show in the order of the source, because the
-    last one has the least id. Each id is a version 8 uuid: the time of the
-    call, the place in it, and 54 random bits.
-    """
-    time = (1 << 48) - 1 - int(now.timestamp() * 1000)
-    for n in count():
-        place = max((1 << 20) - 1 - n, 0)
-        yield str(uuid.UUID(int=(
-            time << 80 | 8 << 76 | (place >> 8) << 64
-            | 2 << 62 | (place & 0xFF) << 54 | secrets.randbits(54))))
 
 
 class _Tally:
@@ -263,6 +264,35 @@ class _Tally:
             read=self.read, added=self.added,
             skipped=self.read - self.added - self.too_old,
             too_old=self.too_old, first_sent_at=self.first_sent_at, last_sent_at=self.last_sent_at)
+
+
+_Edge = tuple[datetime, str, str]
+
+
+def _edge(row: dict[str, Any]) -> _Edge:
+    """The minute, the kind and the text of one message."""
+    minute = row["sent_at"].astimezone(UTC).replace(second=0, microsecond=0)
+    return minute, row["kind"], row["body"]
+
+
+async def _without_held_edges(
+    db: Any, cid: str, chunk: Iterable[dict[str, Any]], held: dict[_Edge, bool],
+) -> list[dict[str, Any]]:
+    """*chunk* with no ``repeat_edge`` message that the channel holds already.
+
+    *held* keeps each answer for the whole call. So the rows of an earlier
+    batch of this call never count as held.
+    """
+    rows = list(chunk)
+    new = list({_edge(r) for r in rows if r["repeat_edge"]} - held.keys())
+    if new:
+        found = (await db.execute(text(_HELD_SQL), {
+            "cid": cid, "n": list(range(len(new))), "at": [e[0] for e in new],
+            "kind": [e[1] for e in new], "body": [e[2] for e in new],
+        })).scalars().all()
+        hits = set(found)
+        held.update({edge: n in hits for n, edge in enumerate(new)})
+    return [r for r in rows if not (r["repeat_edge"] and held[_edge(r)])]
 
 
 def _failure(exc: SQLAlchemyError) -> str:
@@ -306,13 +336,16 @@ async def ingest_messages(
     keep, now = opened._mapping["keep_days"], opened._mapping["now"]
     cutoff = None if keep is None else now - timedelta(days=int(keep))
 
-    tally, ids = _Tally(), _falling_ids(now)
+    tally = _Tally()
+    held: dict[_Edge, bool] = {}
     failed: str | None = None
     try:
         for chunk in batched(tally.kept(messages, cutoff), BATCH):
-            values: dict[str, Any] = {f: [row[f] for row in chunk] for f in _FIELDS}
-            values.update(cid=cid, source=source, import_id=iid,
-                          id=[next(ids) for _ in chunk])
+            rows = await _without_held_edges(db, cid, chunk, held)
+            if not rows:
+                continue
+            values: dict[str, Any] = {f: [row[f] for row in rows] for f in _FIELDS}
+            values.update(cid=cid, source=source, import_id=iid)
             tally.added += int((await db.execute(text(_INSERT_SQL), values)).scalar_one())
     except SQLAlchemyError as exc:
         failed = _failure(exc)

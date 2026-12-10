@@ -494,6 +494,18 @@ HOST_RULE = (
     " start_agent_run and ask_on_task."
 )
 
+#: FORGE-W6 (``metorite_forge.md`` §11.7, owner 2026-12-10). The sentence about
+#: the files that an agent made. It shows only for an organization of
+#: ``agent_oauth.file_upload_allowed``. It follows :data:`HOST_RULE`, so it
+#: moves no sentence that must end before character 4096. The description of
+#: ``attach_task_file`` holds the same sentence, and no cut touches that one.
+#: Fence: ``test_mcp_edge_file_upload.py`` ``TestTheTexts``.
+FILE_RULE = (
+    " Attach each file that you made for a person, link each pull request, and"
+    " finish with a summary in plain words. Do not attach a file that holds a"
+    " password, a key or a token."
+)
+
 #: CIV-14a. One sentence at the claim step, not in ``instructions()``.
 _LINK_HINT = (
     " When you have a link to your session, such as the Remote Control URL,"
@@ -673,6 +685,7 @@ __all__ = [
     "ARGUMENT",
     "BRIEF_RULE",
     "DISPATCH_RULE",
+    "FILE_RULE",
     "IMAGE_RULE",
     "MAP_RULE",
     "MAX_DIGITS",

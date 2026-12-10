@@ -371,11 +371,14 @@ _CHILD_TABLES: tuple[str, ...] = (
 
 #: ``app_user`` is read in the bound org by name. A foreign key to it does not
 #: name the org, so this statement is what keeps a reader in the org.
+#: FOR SHARE: a naming and a change of the member's status take turns. So the
+#: naming sees the new status, or :func:`drop_reader` sees the new row.
 _PEOPLE_SQL = f"""
 SELECT id::text AS id, lower(email) AS email, status
   FROM app_user
  WHERE organization_id = {_BOUND_ORG}
    AND lower(email) = ANY(CAST(:emails AS text[]))
+   FOR SHARE
 """
 
 _READER_ROWS_SQL = f"""
@@ -404,6 +407,12 @@ DELETE FROM team_channel_readers
  WHERE organization_id = {_BOUND_ORG}
    AND channel_id = CAST(:cid AS uuid)
    AND user_id = ANY(CAST(:ids AS uuid[]))
+"""
+
+_DROP_READER_SQL = f"""
+DELETE FROM team_channel_readers
+ WHERE organization_id = {_BOUND_ORG}
+   AND user_id = CAST(:uid AS uuid)
 """
 
 
@@ -440,8 +449,8 @@ def _actor(email: str) -> str:
 
 async def _people(db: Any, readers: Iterable[str]) -> dict[str, str]:
     """The ids of the named people, ``{id: email}``. Each one is an active
-    member of the bound org. Raises :class:`ReaderError` for anyone else and
-    for an empty list."""
+    member of the bound org, and stays so until the caller's transaction ends.
+    Raises :class:`ReaderError` for anyone else and for an empty list."""
     wanted = list(dict.fromkeys(r.strip().lower() for r in readers if r and r.strip()))
     if not wanted:
         raise ReaderError("no_readers", "a group needs one reader or more")
@@ -537,6 +546,15 @@ async def set_readers(
         await db.execute(text(_ADD_READERS_SQL), {"cid": cid, "ids": new, "by": by})
     return ReaderChange(cid, tuple(sorted(people[u] for u in new)),
                         tuple(sorted(before[u] for u in gone)))
+
+
+async def drop_reader(db: Any, user_id: str) -> int:
+    """Take one member off the reader list of each channel of the bound org.
+
+    ``routes/admin/members.drop_team_chat_reads`` calls it when the status of
+    the member changes. Returns the count of channels.
+    """
+    return int((await db.execute(text(_DROP_READER_SQL), {"uid": user_id})).rowcount or 0)
 
 
 async def archive_channel(db: Any, channel_id: Any) -> RemovedChannel | None:
