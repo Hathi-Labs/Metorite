@@ -315,6 +315,7 @@ _READERS = {
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
+    "STUDIO_FILE_UPLOAD_ORGS": ("gateway.routes.studio.flags", "file_upload_allowed"),
     "STUDIO_FOLDER_ORGS": ("gateway.routes.studio.flags", "folder_allowed"),
     "STUDIO_INSTALL_WORDS_ORGS": ("acb_common.studio_flags", "install_words_on"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
@@ -325,6 +326,7 @@ _READERS = {
     "STUDIO_RUN_AS_CONSENT_ORGS": ("gateway.routes.studio.flags", "run_as_consent_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
     "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),
+    "SUBAGENT_DATA_TOOLS_ORGS": ("gateway.datasets.store", "subagent_data_tools_allowed"),
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TEAM_CHANNELS_ORGS": ("gateway.team_channels.flags", "team_channels_allowed"),
@@ -398,6 +400,23 @@ def test_fleet_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> 
     assert "FLEET_PLAYBOOK_ORGS" in fr.reload_flags().applied
     assert fleet_playbook_allowed(org)
     assert not fleet_playbook_allowed(other)
+
+
+def test_forge_playbook_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FORGE-2. The reader takes an organization id. It needs PLAYBOOK_ORGS too."""
+    from acb_auth.agent_oauth import forge_playbook_allowed
+
+    org = "00000000-0000-4000-8000-00000000000a"
+    other = "00000000-0000-4000-8000-00000000000b"
+    assert fr.reloadable("FORGE_PLAYBOOK_ORGS")
+    monkeypatch.setenv("FORGE_PLAYBOOK_ORGS", "")
+    monkeypatch.setenv("PLAYBOOK_ORGS", "*")
+    get_settings.cache_clear()
+    assert not forge_playbook_allowed(org)
+    env(**{**_START, "PLAYBOOK_ORGS": "*", "FORGE_PLAYBOOK_ORGS": org})
+    assert "FORGE_PLAYBOOK_ORGS" in fr.reload_flags().applied
+    assert forge_playbook_allowed(org)
+    assert not forge_playbook_allowed(other)
 
 
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:

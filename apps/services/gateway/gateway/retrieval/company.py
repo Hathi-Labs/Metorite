@@ -208,7 +208,7 @@ TOTAL_BUDGET_S = 4.0
 MIN_CHARS = 2
 MAX_CHARS = 300
 #: Hits for each app.
-DEFAULT_K = 5
+DEFAULT_K = 10
 MAX_K = 10
 
 #: Seconds the one query embed of a turn may take (KR-ZERO). The task starts

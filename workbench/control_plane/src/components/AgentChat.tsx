@@ -58,7 +58,7 @@ import { scrollToEnd } from "@/lib/scrollWithin";
 import { HITL_TARGET, PIN_LEAD, pendingAsk, waitingTargets } from "@/lib/askPin";
 import { receiptHome, textSegments } from "@/lib/receiptPlace";
 import { ANSWERED_BY_YOU_TEXT, ANSWERED_ONCE_TEXT } from "@/lib/respondInput";
-import { cardInTurn, cardSlot, foldedCardDrawsTurn, newestShown, type TurnPlace } from "@/lib/cardSlots";
+import { answeredAfter, cardInTurn, cardsInOrder, cardSlot, foldedCardDrawsTurn, newestShown, stepsAfter, turnPlaceOf, type TurnPlace } from "@/lib/cardSlots";
 import {
   cardAnswerOf,
   genUiAnswersFromTurns,
@@ -78,7 +78,10 @@ import PackSwitchMark from "@/components/PackSwitchMark";
 import { packSwitchesOf } from "@/lib/packSwitch";
 import ContinueOffer from "@/components/ContinueOffer";
 import { newestOfferId, type ContinueOpened } from "@/lib/chatContinue";
-import { ANSWER_CAPTION, typedAnswers, typedAnswerTarget } from "@/lib/typedAnswer";
+import {
+  ANSWER_CAPTION, ANSWERED_IN_CHAT, type CardPicks, cardPicksOf, isBareStop, QUESTION_RESOLVED, questionResolvedFold,
+  typedAnswers, typedAnswerTarget, answeringCaption, ANSWER_PLACEHOLDER, ANSWER_SEND_LABEL,
+} from "@/lib/typedAnswer";
 import { RollupRegistry, TURN_ATTR, turnThenArrival } from "@/lib/cardRollup";
 import { attachStickToBottom, nearAfterScroll, showJumpToBottom } from "@/lib/stickToBottom";
 import { segmentsForCache } from "@/lib/chatPlacement";
@@ -120,10 +123,12 @@ import {
   browserArchiveIo,
 } from "@/lib/archiveUndo";
 import type { UndoEntry } from "@/lib/undo";
-import { cardsToRestore, cardsToSettle, fetchPendingAsksOrNull } from "@/lib/pendingAsks";
+import { cardsToRestore, cardsToSettle, fetchPendingAsksOrNull, fetchSettledAsks } from "@/lib/pendingAsks";
 import { refreshLiveRuns } from "@/lib/liveRuns";
 import { goesOnInParkedReply, receiptAnchorBeforeRun, waitingCardIds } from "@/lib/chatResume";
-import { knownCardIds, missingWaitingCards, planCardRedraw, statusWaitsWithNoCard } from "@/lib/cardReplay";
+import {
+  APPROVAL_MOVED, QUESTION_MOVED, knownCardIds, missingWaitingCards, planCardRedraw, statusWaitsWithNoCard,
+} from "@/lib/cardReplay";
 import { identity as boundIdentity } from "@/lib/dataCache";
 import { useChatOpen, useThreadNeedsInput } from "@/hooks/useActiveSessions";
 import { CONTINUE_TEXT, interruptedTurn } from "@/lib/chatRecovery";
@@ -166,7 +171,7 @@ import {
 } from "@/lib/chatSteer";
 import { boxHadFocus, refocusAfterPress, refocusQuietly } from "@/lib/composerFocus";
 import { canRetry, retryPlan } from "@/lib/chatRetry";
-import { mergeCappedText } from "@/lib/chatTurnFailure";
+import { CHAT_SYNC_REFUSAL_ID, mergeCappedText } from "@/lib/chatTurnFailure";
 import { createHistoryHold, drainAssumesRun, type HistoryHold } from "@/lib/historyHold";
 import { EDIT_LOADING, editableLastUserId, submitEdit, withoutSuperseded, type EditOutcome } from "@/lib/chatEdit";
 import { describeToolStep } from "@/lib/toolSteps";
@@ -175,7 +180,7 @@ import { ShareSheet } from "@/components/room/ShareSheet";
 import { PresenceRail } from "@/components/room/PresenceRail";
 import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
-import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, type PersistedMessage } from "@/lib/sessions";
+import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, isSaveBlocked, type PersistedMessage } from "@/lib/sessions";
 import { hydrateRows } from "@/lib/chatOrder";
 import { computeContextUsage, activeContextSlice, isCompactionCheckpoint, ringContextWindow } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
@@ -462,16 +467,26 @@ const COMPACT_FAILED_NOTICE = "Could not shorten this chat. Every message is kep
 
 /** Task 5553: the place of a receipt line of a card answered now: the reply
  *  that the run writes into, and how much text it holds. */
-function receiptPlaceNow(threadId: string): { afterId: string | null; cutoff?: number; answeredAt: number } {
+function receiptPlaceNow(threadId: string): { afterId: string | null; cutoff?: number; step?: string; answeredAt: number } {
   const st = getSessionState(threadId);
   const afterId = receiptAnchorBeforeRun(st.messages, st.run.messageId, true);
   const reply = st.messages.find((m) => m.id === afterId && m.role === "assistant");
   return {
     afterId,
     ...(reply ? { cutoff: textSegments(reply.segments, reply.content).length } : {}),
+    // ASK-1b: the step that ran then, so the coding trail can place a card.
+    ...(turnPlaceOf(reply)?.step ? { step: turnPlaceOf(reply)?.step } : {}),
     answeredAt: Date.now(),
   };
 }
+
+/** ASK-1b: how long a card that shows waits before the chat asks the server
+ *  whether it still waits. */
+const SETTLE_CARDS_MS = 4_000;
+
+/** The place of an answer, without the message it draws under. */
+const turnPlaceFrom = ({ replyId, cutoff, step, answeredAt }: TurnPlace): TurnPlace =>
+  ({ replyId, cutoff, step, answeredAt });
 
 /** RESUME-3a: where the "Approved" line of a card that another device
  *  approved draws: under the last message before the reply that goes on.
@@ -740,6 +755,7 @@ export default function AgentChat({
   // newest one. The queue is declared below the hook, so its cards and its
   // dispatch reach the steer through refs.
   const cardDraftsRef = useRef(new Map<string, KeptDraft>());
+  const cardPicksGetterRef = useRef<() => CardPicks | null>(() => null);
   const draftSeqRef = useRef(0);
   const cardsRef = useRef<readonly PendingConfirmation[]>([]);
   const markSentRef = useRef<(key: string, version: SentVersion) => void>(() => {});
@@ -756,7 +772,7 @@ export default function AgentChat({
   const {
     messages, isLoading, error, sendMessage, steerMessage, stopGeneration, setMessages,
     stopping, stopError,
-    outage, retryHeld, run,
+    outage, retryHeld, retryRefused, run,
   } = useAgentChat({
     agentName: currentAgentName,
     threadId: sessionId,
@@ -774,6 +790,9 @@ export default function AgentChat({
     onRunCapped: restoreCappedText,
     // §18.11: a steer carries the member's version of each open new-mail card.
     cardDraft: takeCardDraft,
+    // ASK-1 (task 5887): a steer carries the picks made so far on a waiting
+    // question card. The getter is set below, where the card state lives.
+    cardPicks: () => cardPicksGetterRef.current(),
     onSessionRefused,
     // Load the FULL persisted history into memory so the context sent to the
     // model and the context-usage estimate are both accurate.  We only window
@@ -1365,6 +1384,10 @@ export default function AgentChat({
     /** Task 5538: the reply it was answered inside (`cardInTurn`). */
     replyId?: string;
     cutoff?: number;
+    step?: string;
+    answeredAt?: number;
+    /** ASK-1b: where the run asked it. A folded card stands there. */
+    asked?: TurnPlace;
     /** The member's picks, so a card that mounts again shows them. */
     picks?: ElicitationAnswers;
   } | null>(null);
@@ -1383,9 +1406,12 @@ export default function AgentChat({
     declined?: boolean;
     /** As for `elicitation`: the message it was answered under. */
     at?: string;
-    /** As for `elicitation` (task 5538). */
+    /** As for `elicitation` (task 5538 and ASK-1b). */
     replyId?: string;
     cutoff?: number;
+    step?: string;
+    answeredAt?: number;
+    asked?: TurnPlace;
     picks?: ElicitationAnswers;
   } | null>(null);
 
@@ -1394,15 +1420,46 @@ export default function AgentChat({
   // locked (`lib/askAnswers.ts`, review round 1 P2-c).
   const [askAnswers, setAskAnswers] = useState<ReadonlyMap<string, string>>(() => new Map());
 
+  // ASK-1b: ask the server about these cards, and take away each one that the
+  // server PROVES to wait no more (`fetchSettledAsks`). A card that no list
+  // names proves nothing, and neither does a failed read, so it stays. It
+  // sends no answer to any run, so nothing is ever approved here. The id is
+  // not remembered as resolved, so a card that the server sends again shows.
+  const settleCards = (threadId: string, ids: readonly string[]) => {
+    void fetchSettledAsks(threadId, ids).then((settled) => {
+      if (sessionIdRef.current !== threadId) return;
+      for (const id of settled) {
+        settledRef.current.add(id);
+        dispatchConfirmation({ type: "settled", requestId: id });
+        // A question goes as in RESUME-3a step 7: the turn of its answer says it.
+        setElicitation((prev) => (prev?.requestId === id && prev.answered === undefined && !prev.declined ? null : prev));
+        setUserInput((prev) => (prev?.requestId === id && prev.answered === undefined && !prev.declined ? null : prev));
+      }
+    });
+  };
+
+  // ASK-1b: the order in which the cards came, by request id. A replay sends
+  // the cards in the same order, so a reload and a second tab agree.
+  const [arrivals, setArrivals] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const cameAt = (id: string | undefined): number => (id ? arrivals.get(id) : undefined) ?? Number.MAX_SAFE_INTEGER;
+
+  // The cards that the server proved to wait no more, in this chat.
+  const settledRef = useRef<Set<string>>(new Set());
+  useEffect(() => { settledRef.current = new Set(); }, [sessionId]);
+
   // Subscribe to agent events for HITL detection. The subscriber is kept in a
   // ref too, so a card the server hands back (WS-51 S2, below) takes the SAME
   // path as a card from the stream.
   const hitlSubscriber: Parameters<typeof useAgentEvents>[0] = {
-    onCustomEvent: ({ name, value, threadId }) => {
+    onCustomEvent: ({ name, value, threadId, place: asked }) => {
       // The subscriber registry is global — ignore events from any session
       // other than the one this chat is showing, so a background run on a
       // different agent never injects its question card / HITL state here.
       if (threadId && threadId !== sessionId) return;
+      if (name === "confirmation_requested" || name === "elicitation_requested" || name === "user_input_requested") {
+        const id = String((value as { request_id?: unknown } | null)?.request_id ?? "");
+        if (id) setArrivals((prev) => (prev.has(id) ? prev : new Map(prev).set(id, prev.size)));
+      }
       if (name === "confirmation_requested") {
         dispatchConfirmation({ type: "requested", value });
       }
@@ -1449,12 +1506,73 @@ export default function AgentChat({
         const offer = archiveUndoFromEvent(value);
         if (offer) dispatchConfirmation({ type: "undoOffered", ...offer });
       }
+      // ASK-1 (task 5887): the server closed a question card. It folds in
+      // each tab, so no tab keeps a card that the run moved past.
+      // The folded card keeps the place it has now (`answeredPlace`, task
+      // 5535), so it never moves to the foot of a later turn (ASK-1b).
+      const foldQuestion = (
+        rid: string,
+        fold: ReturnType<typeof questionResolvedFold>,
+        place: ReturnType<typeof answeredPlace> = answeredPlace(),
+      ) => {
+        if (!rid || !fold) return;
+        // The card stands where the run asked it (`asked`). The place of the
+        // fold is the second choice: after a reload the saved reply can
+        // already hold what came later. With no pick to show, the title row
+        // reads "Answered" alone, so the fold gives an empty summary.
+        const shut = <T extends { requestId?: string; answered?: string; declined?: boolean; asked?: TurnPlace }>(prev: T | null): T | null =>
+          !prev || prev.requestId !== rid || prev.answered !== undefined || prev.declined ? prev
+            : fold === "declined" ? { ...prev, ...place, ...prev.asked, declined: true }
+              : { ...prev, ...place, ...prev.asked, answered: fold === "chat" ? ANSWERED_IN_CHAT : "" };
+        setElicitation(shut);
+        setUserInput(shut);
+        // A blocking generative-UI card folds through the answered set.
+        setAnsweredAsks((prev) => (prev.has(rid) ? prev : new Set(prev).add(rid)));
+        setAskAnswers((prev) => (prev.has(rid) ? prev
+          : new Map(prev).set(rid, fold === "declined" ? DECLINED_ANSWER
+            : fold === "chat" ? ANSWERED_IN_CHAT : "Answered")));
+      };
+      if (name === QUESTION_RESOLVED && value && typeof value === "object") {
+        foldQuestion(
+          String((value as Record<string, unknown>).request_id ?? ""),
+          questionResolvedFold((value as Record<string, unknown>).answer),
+        );
+      }
+      // ASK-1b (owner report, 2026-12-10): the run wrote model output after a
+      // question, and no `question_resolved` came (a card of a run before
+      // ASK-1, replayed by an attach after a reload). The server's row is the
+      // truth: each moved question whose row reads answered or closed folds
+      // as answered. A parked card has no such row, and stays open.
+      if (name === QUESTION_MOVED && value && typeof value === "object") {
+        const ids = (value as { request_ids?: unknown }).request_ids;
+        const moved = Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
+        if (moved.length && threadId) {
+          // The place of the card now, before the run writes on.
+          const place = answeredPlace();
+          void fetchSettledAsks(threadId, moved).then((settled) => {
+            if (sessionIdRef.current !== threadId) return;
+            for (const rid of settled) foldQuestion(rid, questionResolvedFold("ANSWERED"), place);
+          });
+        }
+      }
+      // The same for an approval card that a replay wrote past. Only the
+      // server's proof closes it. It leaves with no answer sent, and typed
+      // words never approve it. The server proves only the cards of this
+      // member, so a card that asks another member of a room stays.
+      if (name === APPROVAL_MOVED && value && typeof value === "object" && threadId) {
+        const ids = (value as { request_ids?: unknown }).request_ids;
+        settleCards(threadId, Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : []);
+      }
       if (name === "elicitation_requested" && value && typeof value === "object") {
         const v = value as Record<string, unknown>;
         const qs = v.questions;
         const reqId = v.request_id ? String(v.request_id) : undefined;
         if (Array.isArray(qs) && qs.length > 0) {
-          setElicitation({ questions: qs as ElicitationQuestion[], requestId: reqId });
+          // ASK-1b: a replay of a card that this chat shows as answered keeps
+          // it answered, with the member's picks.
+          setElicitation((prev) => (prev && reqId && prev.requestId === reqId && (prev.answered !== undefined || prev.declined)
+            ? prev
+            : { questions: qs as ElicitationQuestion[], requestId: reqId, asked }));
         }
       }
       if (name === "user_input_requested" && value && typeof value === "object") {
@@ -1462,14 +1580,17 @@ export default function AgentChat({
         const requestId = String(v.request_id ?? "");
         const question = String(v.question ?? "");
         if (requestId && question) {
-          setUserInput({
-            requestId,
-            question,
-            choices: Array.isArray(v.choices)
-              ? (v.choices as unknown[]).map(String)
-              : [],
-            allowFreeform: v.allowFreeform !== false,
-          });
+          setUserInput((prev) => (prev && prev.requestId === requestId && (prev.answered !== undefined || prev.declined)
+            ? prev
+            : {
+              requestId,
+              question,
+              choices: Array.isArray(v.choices)
+                ? (v.choices as unknown[]).map(String)
+                : [],
+              allowFreeform: v.allowFreeform !== false,
+              asked,
+            }));
         }
       }
       // Immersive generative UI (surface:"panel") — auto-open in the side
@@ -1591,8 +1712,8 @@ export default function AgentChat({
     const all = new Set<string>();
     const waiting = new Set<string>();
     redrawnRef.current = { all, waiting };
-    const emit = (name: string, value: unknown) =>
-      hitlRef.current.onCustomEvent?.({ name, value, threadId: sessionId });
+    const emit = (name: string, value: unknown, place?: TurnPlace) =>
+      hitlRef.current.onCustomEvent?.({ name, value, threadId: sessionId, place });
     for (const c of planCardRedraw(getCardLog(sessionId))) {
       if (c.kind === "confirmation") {
         all.add(c.requestId);
@@ -1605,7 +1726,7 @@ export default function AgentChat({
       if (!c.waiting && c.answer === undefined && !c.declined) continue;
       all.add(c.requestId);
       if (c.waiting) waiting.add(c.requestId);
-      emit(c.kind === "elicitation" ? "elicitation_requested" : "user_input_requested", c.value);
+      emit(c.kind === "elicitation" ? "elicitation_requested" : "user_input_requested", c.value, c.place);
       if (c.waiting) continue;
       const settled = { answered: c.declined ? undefined : c.answer, declined: c.declined || undefined, ...c.kept };
       if (c.kind === "elicitation") {
@@ -1712,6 +1833,7 @@ export default function AgentChat({
     dispatchConfirmation({ type: "reset" });
     setElicitation(null);
     setUserInput(null);
+    setArrivals(new Map());
     setAnsweredAsks(new Set());
     setAskAnswers(new Map());
   }
@@ -1877,7 +1999,10 @@ export default function AgentChat({
         todos: m.todos,
         segments: segmentsForCache(m.segments, m.customEvents),
       }));
-      // Use sendBeacon for reliable delivery during page unload
+      // Use sendBeacon for reliable delivery during page unload. A beacon
+      // cannot see its answer, so it does not go to a session whose saves a
+      // 403 stopped (task 5635). The local cache below still keeps the turns.
+      const blocked = isSaveBlocked(sessionId);
       const payload = toSave.map((m) => ({
         id: m.id,
         role: m.role,
@@ -1893,12 +2018,14 @@ export default function AgentChat({
           ? { author_kind: "agent", author_email: m.authorEmail }
           : {}),
       }));
-      try {
-        navigator.sendBeacon(
-          `/api/chat/sessions/${sessionId}/messages`,
-          JSON.stringify(payload)
-        );
-      } catch { /* best-effort */ }
+      if (!blocked) {
+        try {
+          navigator.sendBeacon(
+            `/api/chat/sessions/${sessionId}/messages`,
+            JSON.stringify(payload)
+          );
+        } catch { /* best-effort */ }
+      }
       // Also save to the local cache synchronously, in the member's namespace.
       cacheMessages(sessionId, toSave);
     };
@@ -2510,13 +2637,16 @@ export default function AgentChat({
   // The ONE retry path (`lib/chatRetry.ts`): an answer's "Retry" and a failed
   // turn's error-card "Retry" both land here.
   const handleRetryMessage = useCallback((m: ChatMessage) => {
+    // A refused request goes again as the same turn, or the refused load
+    // goes again (task 5635, `useAgentChat`'s `retryRefused`).
+    if (retryRefused(m.id)) return;
     const plan = retryPlan(messagesRef.current, m.id);
     if (!plan) return;
     // Regenerate: drop this turn AND its prompt, then re-send — no duplicate
     // user+assistant pair on top of the old (rejected or failed) turn.
     setMessages((prev) => prev.filter((x) => !plan.drop.includes(x.id)));
     submitText(plan.resend, HOLD_WORDS);
-  }, [submitText, setMessages]);
+  }, [submitText, setMessages, retryRefused]);
 
   // While the chat shows its own "Metorite is updating" notice, the shell's
   // toast stands down, so the member reads it once (review of #797).
@@ -2685,12 +2815,16 @@ export default function AgentChat({
   // Task 5535: the message a card is answered under. It is the message the
   // card draws under at that moment (`cardSlots`), so the card does not move.
   // Task 5538 adds the reply the run writes into, and how far it had written.
-  const answeredPlace = (): { at: string | undefined } & TurnPlace => {
-    const { afterId, cutoff } = receiptPlaceNow(sessionId);
+  // ASK-1b: where the run ASKED wins (`asked`), as the run waits on the answer.
+  const answeredPlace = (asked?: TurnPlace): { at: string | undefined } & TurnPlace => {
+    const { afterId, cutoff, step, answeredAt } = receiptPlaceNow(sessionId);
     return {
       at: visibleMessages.length ? visibleMessages[visibleMessages.length - 1].id : undefined,
       replyId: afterId ?? undefined,
       cutoff,
+      step,
+      answeredAt,
+      ...asked,
     };
   };
   const answerElicitation = (answers: ElicitationAnswers, giveBack?: () => void) => {
@@ -2701,9 +2835,9 @@ export default function AgentChat({
       const card = elicitation;
       const reqId = card.requestId!;
       const summary = answerSummary(card.questions, answers);
-      const place = answeredPlace();
+      const place = answeredPlace(card.asked);
       setElicitation({ ...card, answered: summary, ...place, picks: answers });
-      noteCardAnswered(sessionId, reqId, summary, false, { replyId: place.replyId, cutoff: place.cutoff, picks: answers });
+      noteCardAnswered(sessionId, reqId, summary, false, { ...turnPlaceFrom(place), picks: answers });
       postRespondInput(
         { request_id: reqId, answer, was_freeform: wasFreeform },
         () => { setElicitation(card); giveBack?.(); },
@@ -2736,9 +2870,9 @@ export default function AgentChat({
     if (!userInput) return;
     const { answer, wasFreeform } = userInputAnswer(answers);
     const card = userInput;
-    const place = answeredPlace();
+    const place = answeredPlace(card.asked);
     setUserInput({ ...card, answered: answer, ...place, picks: answers });
-    noteCardAnswered(sessionId, card.requestId, answer, false, { replyId: place.replyId, cutoff: place.cutoff, picks: answers });
+    noteCardAnswered(sessionId, card.requestId, answer, false, { ...turnPlaceFrom(place), picks: answers });
     postRespondInput(
       { request_id: card.requestId, answer, was_freeform: wasFreeform },
       () => { setUserInput(card); giveBack?.(); },
@@ -2758,7 +2892,23 @@ export default function AgentChat({
   // A message typed while one question waits answers it
   // (`lib/typedAnswer.ts`, owner report 2026-10-23). Else it steers.
   const typedTarget = typedAnswerTarget({ userInput, elicitation });
+  // ASK-2 (task 5888): while a question waits, the box says that it answers
+  // it, before any typing ("Answering: <question>").
+  const answering = answeringCaption({ userInput, elicitation });
+  // ASK-1: the picks on the waiting card, so a steer can carry them.
+  const cardPicksRef = useRef<{ requestId?: string; answers: ElicitationAnswers } | null>(null);
+  const cardPicksNow = (): ElicitationAnswers | null =>
+    elicitation && elicitation.answered === undefined && !elicitation.declined
+      && cardPicksRef.current?.requestId === elicitation.requestId
+      ? cardPicksRef.current?.answers ?? null
+      : null;
+  cardPicksGetterRef.current = () => {
+    const picks = cardPicksNow();
+    return elicitation && picks ? cardPicksOf(elicitation.requestId, elicitation.questions, picks) : null;
+  };
   const answerTyped = (text: string): boolean => {
+    // ASK-1: a bare "stop" ends the run. It never answers the card.
+    if (isBareStop(text)) return false;
     // D-PZ-37: the words go back with the mark that the box had.
     const was = boxMarkRef.current;
     const giveBack = () => {
@@ -2766,7 +2916,7 @@ export default function AgentChat({
       setInput((prev) => (prev.trim() ? prev : text));
     };
     if (typedTarget === "userInput") answerUserInput(typedAnswers("userInput", text), giveBack);
-    else if (typedTarget === "elicitation") answerElicitation(typedAnswers("elicitation", text, elicitation?.questions), giveBack);
+    else if (typedTarget === "elicitation") answerElicitation(typedAnswers("elicitation", text, elicitation?.questions, cardPicksNow()), giveBack);
     else return false;
     return true;
   };
@@ -2784,14 +2934,16 @@ export default function AgentChat({
         answered={elicitation.answered}
         declined={elicitation.declined}
         initial={elicitation.picks}
+        onPicksChange={(answers) => { cardPicksRef.current = { requestId: elicitation.requestId, answers }; }}
+        tapToAnswer
         // Only a blocking card parks a run, so only it can be declined.
         // A decline that cannot pass now opens the card again. A 4xx
         // keeps it declined: no run waits, and nothing goes as a message.
         onDecline={elicitation.requestId ? () => {
           const card = elicitation;
-          const place = answeredPlace();
+          const place = answeredPlace(card.asked);
           setElicitation({ ...card, declined: true, ...place });
-          noteCardAnswered(sessionId, card.requestId!, "", true, { replyId: place.replyId, cutoff: place.cutoff });
+          noteCardAnswered(sessionId, card.requestId!, "", true, turnPlaceFrom(place));
           postRespondInput(declineBody(card.requestId!), () => setElicitation(card));
         } : undefined}
         onSubmit={answerElicitation}
@@ -2816,18 +2968,19 @@ export default function AgentChat({
         initial={userInput.picks}
         onDecline={() => {
           const card = userInput;
-          const place = answeredPlace();
+          const place = answeredPlace(card.asked);
           setUserInput({ ...card, declined: true, ...place });
-          noteCardAnswered(sessionId, card.requestId, "", true, { replyId: place.replyId, cutoff: place.cutoff });
+          noteCardAnswered(sessionId, card.requestId, "", true, turnPlaceFrom(place));
           postRespondInput(declineBody(card.requestId), () => setUserInput(card));
         }}
         onSubmit={answerUserInput}
+        tapToAnswer
       />
     );
   // The approval cards that wait. AgentChat draws them after a turn, or (STU-CHAT, task 5842) the
   // coding trail of a build turn holds them at its foot (`codingTrail.confirmInTrail`).
   const confirmCard = (): React.ReactNode => (
-    <RollupCard id={HITL_TARGET} title="Waiting for you" pending>
+    <RollupCard id={HITL_TARGET} key="confirm" title="Waiting for you" pending>
     <ConfirmationQueue
       cards={confirmations.cards}
       errors={confirmations.errors}
@@ -2848,20 +3001,20 @@ export default function AgentChat({
     // Task 5535: one slot per message (`lib/cardSlots.ts`). A card that
     // waits draws after the newest message. An answered question card stays
     // under the message it was answered under, folded, at its place in time,
-    // so a newer card draws below it. In this slot the question cards come
-    // first: they asked before a card that arrived after their answer. The
-    // question card keeps its place in this slot when it is answered, so it
+    // so a newer card draws below it. In this slot an answered card comes
+    // first, and the cards that wait come in the order that they arrived
+    // (`cardsInOrder`, ASK-1b). The question card keeps its place in this slot when it is answered, so it
     // folds in place and does not remount (the WD guardrail, task 4087).
     // The pin above the composer scrolls to the slot that holds a card that
     // waits (`lib/askPin.ts`, spec §24 rule 1).
     const waitsHere = confirmHere || (askHere && elicitationWaits) || (inputHere && userInputWaits);
     return (
       <div data-chat-ask={waitsHere ? HITL_TARGET : undefined} className="space-y-2 outline-none">
-        {askHere && questionCard()}
-
-        {inputHere && inputCard()}
-        {confirmHere && confirmCard()}
-
+        {cardsInOrder([
+          ...(askHere ? [{ waits: elicitationWaits, came: cameAt(elicitation?.requestId), node: questionCard() }] : []),
+          ...(inputHere ? [{ waits: userInputWaits, came: cameAt(userInput?.requestId), node: inputCard() }] : []),
+          ...(confirmHere ? [{ waits: true, came: approvalCame, node: confirmCard() }] : []),
+        ]).map((c) => c.node)}
       </div>
     );
   };
@@ -2934,7 +3087,10 @@ export default function AgentChat({
       elicitation?.requestId,
       userInput?.requestId,
     ]);
-    for (const c of missingWaitingCards(log, known)) {
+    // A card that the server proved to wait no more never draws again from the
+    // log, so a run list that lags never makes it flicker. The server's own
+    // list, below, still brings it back.
+    for (const c of missingWaitingCards(log, new Set([...known, ...settledRef.current]))) {
       redrawnRef.current.all.add(c.requestId);
       redrawnRef.current.waiting.add(c.requestId);
       known.add(c.requestId);
@@ -2942,11 +3098,43 @@ export default function AgentChat({
     }
     void fetchPendingAsksOrNull(forSession).then((asks) => {
       if (stale || sessionIdRef.current !== forSession) return;
-      for (const card of cardsToRestore(asks ?? [], known, true)) emit(card.name, card.value);
+      for (const card of cardsToRestore(asks ?? [], known, true)) {
+        settledRef.current.delete(String(card.value.request_id ?? ""));
+        emit(card.name, card.value);
+      }
     });
     return () => { stale = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the cards are read when the status and the chat disagree, not watched
   }, [sessionId, noCardShows]);
+
+  // ASK-1b (task 5887, owner report 2026-12-10): an approval card or a question
+  // that was answered on another device stayed here as waiting while the next
+  // run worked, beside the card of that run. The check above (RESUME-3a step 7)
+  // waits until the run rests, and a run that asks again never rests. So each
+  // time the run or the server's list changes, the chat asks the server about
+  // each card that shows as waiting, and a card that the server proves to wait
+  // no more leaves (`settleCards`). `threadNeedsInput` says that the server
+  // keeps rows (`CHAT_DURABLE_ASKS`), so with the flag off nothing is asked.
+  // The wait lets the run that goes on close its own card with "Approved".
+  const listKeptRef = useRef(false);
+  useEffect(() => { listKeptRef.current = false; }, [sessionId]);
+  const shownCards = [
+    ...confirmations.cards.flatMap((c) => (c.requestId && !c.redraft ? [c.requestId] : [])),
+    ...(elicitationWaits && elicitation?.requestId ? [elicitation.requestId] : []),
+    ...(userInputWaits && userInput ? [userInput.requestId] : []),
+  ].join(" ");
+  useEffect(() => {
+    if (threadNeedsInput) listKeptRef.current = true;
+    if (!shownCards || !listKeptRef.current) return;
+    const ids = shownCards.split(" ");
+    // The server lists this thread as parked, and one card shows: it is that
+    // card. A check here can only race the run that goes on.
+    if (threadNeedsInput && run.phase === "parked" && ids.length === 1) return;
+    const forSession = sessionId;
+    const t = setTimeout(() => settleCards(forSession, ids), SETTLE_CARDS_MS);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `settleCards` is made again on each render
+  }, [sessionId, threadNeedsInput, run.phase, run.runKey, shownCards]);
 
   // The transcript's cards, for the roll-up (`lib/cardRollup.ts`): which one
   // is the newest, and which ones wait. Keyed on the targets' text, so the
@@ -2992,9 +3180,30 @@ export default function AgentChat({
   // list tail (`null`).
   const shownIds = visibleMessages.map((m) => m.id);
   const lastShownId = newestShown(shownIds);
+  // STU-CHAT (task 5842): a build thread of a Studio app draws the coding trail (`codingTrail.ts`).
+  // Its last turn holds the approval cards that wait, at the foot of its trail. Off the gate, never.
+  // ASK-1b: a question that came BEFORE it and still waits draws after the turn, so the approval
+  // card draws below that question, and not above it in the trail.
+  const codingTrail = useCodingTrail(sessionId);
+  const approvalCame = Math.min(...confirmations.cards.map((c) => cameAt(c.requestId)));
+  const questionFirst = (elicitationWaits && cameAt(elicitation?.requestId) < approvalCame)
+    || (userInputWaits && cameAt(userInput?.requestId) < approvalCame);
+  const confirmTrail = confirmInTrail(
+    codingTrail, hasConfirmations && !questionFirst,
+    visibleMessages.find((m) => m.id === lastShownId) ?? null);
   // Task 5538: a folded card that its reply went past draws inside the reply.
-  const elicitationTurn = cardInTurn(elicitation && { ...elicitation, waits: elicitationWaits }, visibleMessages);
-  const userInputTurn = cardInTurn(userInput && { ...userInput, waits: userInputWaits }, visibleMessages);
+  // ASK-1b: the reply also goes on with no new text. The line of an approval
+  // came after the answer. In the coding trail, so did a step or an approval
+  // card. The answered card then stands above each of them.
+  const wentOn = (card: TurnPlace | null): boolean => {
+    if (!card?.replyId) return false;
+    if (answeredAfter(receiptsByHome.get(card.replyId), card)) return true;
+    if (!codingTrail) return false;
+    return (confirmTrail && lastShownId === card.replyId)
+      || stepsAfter(visibleMessages.find((m) => m.id === card.replyId)?.toolEvents, card.step);
+  };
+  const elicitationTurn = cardInTurn(elicitation && { ...elicitation, waits: elicitationWaits }, visibleMessages, wentOn(elicitation));
+  const userInputTurn = cardInTurn(userInput && { ...userInput, waits: userInputWaits }, visibleMessages, wentOn(userInput));
   const elicitationSlot = elicitationTurn
     ? undefined
     : cardSlot(elicitation && { waits: elicitationWaits, at: elicitation.at }, shownIds);
@@ -3007,6 +3216,8 @@ export default function AgentChat({
       out.push({
         key: `ask-${elicitation.requestId}-${elicitation.declined ? "declined" : elicitation.answered}`,
         at: elicitationTurn.cutoff,
+        step: elicitationTurn.step,
+        answeredAt: elicitationTurn.answeredAt,
         node: questionCard(),
       });
     }
@@ -3014,6 +3225,8 @@ export default function AgentChat({
       out.push({
         key: `input-${userInput.requestId}-${userInput.declined ? "declined" : userInput.answered}`,
         at: userInputTurn.cutoff,
+        step: userInputTurn.step,
+        answeredAt: userInputTurn.answeredAt,
         node: inputCard(),
       });
     }
@@ -3081,18 +3294,13 @@ export default function AgentChat({
   // steer, the composer names the emails that a message changes ("Changing:
   // Email to Kim", "Changing: 2 emails"). After a Stop, it claims nothing.
   const changing = steerOpen ? changingLine(confirmations.cards) : null;
-  const composerRowShown = !phoneChrome || !!runView || ringInComposer || composerOverflow || steerShown || !!changing;
+  const composerRowShown = !phoneChrome || !!runView || ringInComposer || composerOverflow || steerShown || !!changing || !!answering;
   // The phone's tap size, on Attach and on Send (CF-8).
   const tap = phoneChrome ? "h-11 w-11" : "h-8 w-8";
   // A new chat in the full view centres its composer, with the greeting
   // above it (CO-0, owner 2026-11-02). Two equal spaces, one above the
   // greeting and one under the composer, hold it there.
   const emptyHero = !loadingHistory && messages.length === 0 && !compact && !phoneChrome;
-  // STU-CHAT (task 5842): a build thread of a Studio app draws the coding trail (`codingTrail.ts`).
-  const codingTrail = useCodingTrail(sessionId);
-  // Its last turn holds the approval cards that wait, at the foot of its trail. Off the gate, never.
-  const confirmTrail = confirmInTrail(
-    codingTrail, hasConfirmations, visibleMessages.find((m) => m.id === lastShownId) ?? null);
 
   return (
     <CodingTrailContext.Provider value={codingTrail}>
@@ -3302,7 +3510,7 @@ export default function AgentChat({
                     : undefined}
                   onUndo={undoReject}
                   onUndoArchive={undoArchive}
-                  onRetryMessage={prevUserMsg ? handleRetryMessage : undefined} />}
+                  onRetryMessage={prevUserMsg || msg.id === CHAT_SYNC_REFUSAL_ID ? handleRetryMessage : undefined} />}
                 {/* Mailbox switch — everything below this line is about a
                     different inbox, and the assistant's per-account
                     instructions changed with it. */}
@@ -3421,6 +3629,10 @@ export default function AgentChat({
           {changing && !(steerShown && typedTarget) ? (
             <span data-redraft-changing="" className="max-w-[60%] shrink-0 truncate text-[10px] text-primary">
               {changing}
+            </span>
+          ) : answering && !input.trim() ? (
+            <span data-answer-caption="" className="max-w-[60%] shrink-0 truncate text-[10px] text-primary" title={answering}>
+              {answering}
             </span>
           ) : steerShown && (
             <span data-steer-caption className="shrink-0 text-[10px] text-primary">
@@ -3556,6 +3768,8 @@ export default function AgentChat({
                     ? "Transcribing…"
                     : loadingHistory
                   ? "Loading previous messages…"
+                  : answering
+                    ? ANSWER_PLACEHOLDER
                   : isRunActive
                     ? `Add to the reply of ${currentAgentLabel}…`
                     : ghost
@@ -3834,7 +4048,7 @@ export default function AgentChat({
                 onClick={primary === "stop" ? handleStop : undefined}
                 // A Stop waits for the server's answer (UXD-4).
                 loading={primary === "stop" ? stopping : uploadingFiles}
-                label={primary === "stop" ? (stopping ? "Stopping the reply" : undefined) : uploadingFiles ? "Uploading…" : undefined}
+                label={primary === "stop" ? (stopping ? "Stopping the reply" : undefined) : uploadingFiles ? "Uploading…" : answering ? ANSWER_SEND_LABEL : undefined}
                 title={
                   primary === "stop"
                     ? stopping ? "Stopping…" : undefined

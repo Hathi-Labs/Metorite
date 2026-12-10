@@ -11,6 +11,7 @@ import type {
   Form,
   FormEmbed,
   FormIn,
+  FormPreviewIn,
   FormStatus,
   FormSummary,
   FormTargetDef,
@@ -141,6 +142,7 @@ const base: FormIn = {
   privacy_contact: null,
   campaign_id: null,
   closes_at: null,
+  design: {},
 };
 
 function seedForm(id: string, status: FormStatus, patch: Partial<FormIn>, total: number): Form {
@@ -281,6 +283,8 @@ export function createFormsStub(options: StubOptions = {}) {
     target: x.target,
     status: x.status,
     submissions_7d: Math.min(x.submissions_total, 12),
+    submissions_total: x.submissions_total,
+    seen_host: x.seen_on?.[0]?.host ?? null,
     updated_at: x.updated_at,
   });
 
@@ -293,7 +297,7 @@ export function createFormsStub(options: StubOptions = {}) {
     return {
       hosted_url: url,
       script_snippet: `<script src="${HOST}/f/embed.js" data-form="${esc(token)}" async></script>`,
-      iframe_snippet: `<iframe src="${url}" title="${esc(x.name)}" width="100%" height="640" style="border:0" loading="lazy"></iframe>`,
+      iframe_snippet: `<iframe src="${url}" title="${esc(x.design?.headline || x.name)}" width="100%" height="640" style="border:0" loading="lazy"></iframe>`,
       links: tags.map((tag) => ({ tag, url: withTag(tag) })),
       qr: tags.map((tag) => ({ tag, svg_url: `/crm/forms/${x.id}/qr.svg${tag ? `?tag=${tag}` : ""}` })),
     };
@@ -336,6 +340,11 @@ export function createFormsStub(options: StubOptions = {}) {
     }
     if (method === "GET" && p === "/owners") return json(200, { owners: OWNERS });
     if (method === "GET" && p === "/forms/targets") return json(200, { items: TARGETS });
+    if (method === "POST" && p === "/forms/preview") {
+      const input = body as FormPreviewIn;
+      const title = esc(input.design?.headline || input.name || "Untitled form");
+      return { status: 200, contentType: "text/html; charset=utf-8", body: `<!doctype html><title>${title}</title><h1>${title}</h1>` };
+    }
     if (options.mirror && method !== "GET") return refuse(409, "mirror_mode_create");
     if (p === "/forms") {
       if (method === "POST") {
@@ -405,10 +414,14 @@ export function createFormsStub(options: StubOptions = {}) {
       if (action === "rotate-token") {
         if (form.status === "draft") return refuse(409, "form_not_live");
         const token = `${tokenOf(form.id)}_${++rotations}`;
+        form.seen_on = [];
         if (form.status === "live") form.token = token;
         return json(200, { token });
       }
       if (action === "publish") {
+        // WF-6a: a publish names the version that its confirm showed. No body publishes the newest one.
+        const shown = (body as { version?: number } | undefined)?.version;
+        if (shown !== undefined && shown !== form.version) return refuse(409, "version_conflict", { version: form.version });
         if (form.status === "live") return answer(200, form);
         if (form.target === "deal") {
           // CRM-FORMS S7 (B2): a deal form needs its pipeline and an open stage.
@@ -445,9 +458,13 @@ export function createFormsStub(options: StubOptions = {}) {
         input.target !== form.target ||
         input.deal_pipeline_id !== form.deal_pipeline_id ||
         input.deal_stage_id !== form.deal_stage_id ||
-        input.lead_pipeline_id !== form.lead_pipeline_id;
-      // The route answers 409 to a move once the form is not a draft or has an answer.
-      if (moved && (form.status !== "draft" || (options.submissions?.[form.id]?.length ?? 0) > 0)) return refuse(409, "form_live");
+        input.lead_pipeline_id !== form.lead_pipeline_id ||
+        JSON.stringify(input.routing ?? null) !== JSON.stringify(form.routing ?? null);
+      // WF-2a: a form that is not a draft takes a change from a CRM admin only, and a closed form moves no more.
+      const answered = (options.submissions?.[form.id]?.length ?? 0) > 0;
+      if (form.status !== "draft" && !admin) return refuse(403, "not_crm_admin");
+      if (moved && form.status === "closed") return refuse(409, "form_closed");
+      if (moved && answered && !admin) return refuse(409, "form_live");
       const bad = check(input);
       if (bad) return bad;
       // A live or paused form takes the checks of a publish.

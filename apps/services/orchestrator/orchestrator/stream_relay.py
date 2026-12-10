@@ -2657,6 +2657,8 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
             from orchestrator.steer import buffer_guidance  # noqa: PLC0415
             buffered = buffer_guidance(
                 thread_id, author, text, signal_id=sid, typed=typed,
+                # ASK-1: the picks of a question card, when the sender had any.
+                card_picks=command.get("card_picks"),
             )
         except Exception:  # noqa: BLE001
             return False

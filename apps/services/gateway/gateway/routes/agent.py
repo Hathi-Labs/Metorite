@@ -563,6 +563,69 @@ _HOLDER_FAULT_EVENT: dict[str, str] = {
 }
 
 
+async def _close_parked_questions(
+    organization_id: str | None, thread_id: str, actor: str,
+) -> list[str]:
+    """ASK-1: close the parked question cards that *actor* was asked in
+    *thread_id* (``pending_ask.close_parked_questions``). Never raises: a
+    fault closes nothing, and the run starts as before."""
+    import asyncio  # noqa: PLC0415
+
+    from orchestrator import pending_ask  # noqa: PLC0415
+
+    if not organization_id or not pending_ask.durable_asks_enabled():
+        return []
+    try:
+        return await asyncio.to_thread(
+            pending_ask.close_parked_questions, str(organization_id), thread_id, actor,
+        )
+    except Exception:  # noqa: BLE001
+        _log.warning("agent.close_parked_questions_failed", thread_id=thread_id[:12])
+        return []
+
+
+async def _after_first_event(agen: Any, actor: str, thread_id: str,
+                             organization_id: str | None) -> Any:
+    """Pass the run's events through. After the first one (the run start,
+    which resets the thread's stream), close the parked question cards of
+    *actor* (:func:`_close_parked_questions`), and push one
+    ``question_resolved`` for each of them onto the run's stream with
+    ``stream_relay.push_event``. Each tab and a replay then close the card
+    (ASK-1). The events go to the stream itself, because the detached drain
+    does not tee the lines that this generator yields. A failed push never
+    stops the run.
+
+    The close is HERE, and not before the start, so a start that is refused
+    (another run took the thread) leaves each card open."""
+    from acb_skills.ask_tools import (  # noqa: PLC0415
+        QUESTION_CLOSED_BY_MESSAGE,
+        question_resolved_event,
+    )
+    from orchestrator.stream_relay import push_event  # noqa: PLC0415
+
+    first = True
+    try:
+        async for evt in agen:
+            yield evt
+            if first:
+                first = False
+                for rid in await _close_parked_questions(
+                        organization_id, thread_id, actor):
+                    try:
+                        await push_event(
+                            thread_id,
+                            question_resolved_event(rid, QUESTION_CLOSED_BY_MESSAGE),
+                            organization_id=organization_id,
+                        )
+                    except Exception:  # noqa: BLE001
+                        _log.warning("agent.question_resolved_push_failed",
+                                     thread_id=thread_id[:12])
+    finally:
+        aclose = getattr(agen, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
 async def _apply_turn_decision(
     decision: "TurnDecision",
     req: AgentRunRequest,
@@ -596,6 +659,10 @@ async def _apply_turn_decision(
     # *organization_id* is the session's (``user.organization_id``), never a
     # request field. With none, ``steer`` stores and reads nothing.
     _org = organization_id
+    # ASK-1 (task 5887): the picks of a question card that the member made
+    # before writing. Only a steer carries them, and never to the model's
+    # payload.
+    _card_picks = req.payload.pop("card_picks", None)
 
     if decision.route is Route.ENGAGE:
         if thread_id:
@@ -700,11 +767,22 @@ async def _apply_turn_decision(
         )
 
     text = str(req.payload.get("message") or req.payload.get("user_query") or "")
+    # ASK-1: a card's picks count only from the member that the run asks, the
+    # run's own member. The session names the sender, never a body field.
+    if _card_picks is not None:
+        from orchestrator.stream_relay import get_run_actor  # noqa: PLC0415
+
+        try:
+            _run_actor = await get_run_actor(thread_id, organization_id=_org)
+        except Exception:  # noqa: BLE001 - no actor: no picks, the words still go
+            _run_actor = None
+        if not _run_actor or _run_actor.strip().lower() != (actor or "").strip().lower():
+            _card_picks = None
     # The author is the session's member (`actor`), never a body field. The
     # flag says the member typed `text` (PZ-31, `_STEER_TYPED`).
     signal = await send_steer(
         thread_id, actor, text, organization_id=_org, run_id=req.run_id,
-        typed=_STEER_TYPED.get() is True,
+        typed=_STEER_TYPED.get() is True, card_picks=_card_picks,
     )
 
     # ── A steer that NO process heard (incident 2026-10-09) ──────────────────
@@ -1705,7 +1783,10 @@ async def _guard_run_thread(
         _resolve_room, thread_id, getattr(user, "email", "") or "", org,
     )
     if room is not None and not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("send messages"),
+            headers=room.refusal_headers,
+        )
     # Task 4831: a live run of another org on a thread with no row.
     from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
 
@@ -3539,7 +3620,10 @@ async def run_agent_stream_endpoint(
         _resolve_room, req.thread_id or "", actor_email, _room_org,
     )
     if room is not None and not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("send messages"),
+            headers=room.refusal_headers,
+        )
     # Task 4831: a live run of another org on a thread with no row. Before
     # the mint, the turn route, a steer, a bare stop and a supersede.
     from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
@@ -4212,6 +4296,17 @@ async def run_agent_stream_endpoint(
         # RESUME-2a: the claimed stored call, from the server only (R11).
         resume_call=_resume_launch.as_kwarg() if _resume_launch is not None else None,
     )
+
+    # ASK-1 (task 5887): the member's own message starts this run while a
+    # question card of theirs is parked. This run reads the words, so each such
+    # card closes, in each tab, and a late answer finds no waiting row. A card
+    # answer, a Continue, a steer follow-up and a stored call close nothing.
+    if (_decision.route.name == "ENGAGE" and thread_id and _card_answer is None
+            and not _resume and not _followup and _resume_launch is None
+            and _sent_words.strip()):
+        agent_gen = _after_first_event(
+            agent_gen, _actor, thread_id,
+            str(_organization_id) if _organization_id else None)
 
     # The roster this run's authority intersection is folded over, recorded so a
     # mid-run steer can be checked against the floor the turn is actually

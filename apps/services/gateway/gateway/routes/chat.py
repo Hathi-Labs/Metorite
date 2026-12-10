@@ -1832,6 +1832,14 @@ async def get_messages(
         resolve_room_access, session_id, email,
         organization_id=user.organization_id,
     )
+    if room.resolve_failed:
+        # Task 5635: the check failed, so we cannot say. An empty list here
+        # read as an empty chat, and the screen polled in silence. A 503
+        # with a retry hint lets the chat show the outage.
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("read messages"),
+            headers=room.refusal_headers,
+        )
     if not room.can_read:
         # Historically a non-owner got [] rather than 403, and clients rely on
         # that: a session the browser knows locally but the server has never
@@ -1961,7 +1969,10 @@ async def save_messages(
         organization_id=user.organization_id,
     )
     if not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("save messages"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("save messages"),
+            headers=room.refusal_headers,
+        )
 
     # Task 4146: no client stamp is after the server's clock. The browser's
     # save of a reply with an empty stored row sets its stamp (the upsert's
@@ -2014,7 +2025,10 @@ async def supersede_message(
         organization_id=user.organization_id,
     )
     if not room.can_send:
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("edit messages"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("edit messages"),
+            headers=room.refusal_headers,
+        )
     # Task 4831: an edit stops the run that it replaces. A thread with no row
     # whose live run is of another org answers 404, before that stop.
     await refuse_run_of_another_org(room, session_id, user.organization_id)
@@ -2537,7 +2551,10 @@ async def continue_session(
     )
     if room.resolve_failed:
         # An outage and a refusal must never share an answer (`RoomAccess.refusal_status`).
-        raise HTTPException(status_code=room.refusal_status, detail=room.denied("continue this chat"))
+        raise HTTPException(
+            status_code=room.refusal_status, detail=room.denied("continue this chat"),
+            headers=room.refusal_headers,
+        )
     if not room.can_read or room.unknown_session:
         raise HTTPException(status_code=404, detail="Session not found")
 
@@ -2703,6 +2720,7 @@ def _later(value: Any, than: Any) -> bool:
 )
 async def list_pending_asks(
     thread_id: str = Query(..., min_length=1, max_length=200),
+    ids: str = Query("", max_length=1200),
     user: UserContext = Depends(get_current_user),
 ) -> list[dict]:
     """The cards a chat must show again: WS-51 S2.
@@ -2721,6 +2739,17 @@ async def list_pending_asks(
     ``event`` (the card's event name), ``payload`` (the card's own event
     value), ``askedAt`` and ``answerBy``: ``run`` while the run that asked
     still waits on it live, ``new_run`` when an answer starts a new run.
+
+    **ASK-1b (task 5887): the proof.** With ``ids``, a comma list of the cards
+    that the chat shows as waiting, the list also holds one row
+    ``{"requestId", "state": "settled"}`` for each of those ids whose own row
+    reads answered or closed (``pending_ask.settled_asks``). The chat takes a
+    card away only on that row, never because an id is missing. A card that a
+    run here still waits on is never settled (``pending_ask.waits_here``).
+
+    A failed read is a 500 and never ``[]``: an empty list says "no card
+    waits", and a fault does not know that. 500, and not 503, so the shell
+    draws no "updating" notice for it (``lib/shell/serviceHealth.ts``).
 
     ``[]`` with ``CHAT_DURABLE_ASKS`` OFF. Fence (R7):
     ``tests/unit/test_pending_ask_flow.py``.
@@ -2746,15 +2775,25 @@ async def list_pending_asks(
         rows = await asyncio.to_thread(
             pending_ask.waiting_asks, org, thread_id=thread_id, actor_email=email,
         )
-    except Exception:  # noqa: BLE001
+        wanted = pending_ask.request_ids_of(ids)
+        proven = await asyncio.to_thread(
+            pending_ask.settled_asks, org, thread_id=thread_id, actor_email=email,
+            request_ids=wanted,
+        ) if wanted else []
+    except Exception as exc:
         _log.warning("chat.pending_asks_read_failed", exc_info=True)
-        return []
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The questions of this chat could not be read. Try again.",
+        ) from exc
+    settled = [{"requestId": rid, "state": "settled"}
+               for rid in proven if not pending_ask.waits_here(rid)]
     if not rows:
-        return []
+        return settled
     from orchestrator.run_liveness import run_liveness  # noqa: PLC0415
 
     liveness = await run_liveness(thread_id, organization_id=org)
-    out: list[dict] = []
+    out: list[dict] = settled
     for row in rows:
         live = row.get("state") == "open" and liveness == "live"
         out.append({

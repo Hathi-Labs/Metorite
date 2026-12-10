@@ -175,7 +175,7 @@ async def test_the_wrap_matches_the_rule_of_the_one_copy(gw: Gateway) -> None:
 
 
 async def test_an_answer_over_the_cap_gives_a_refusal(gw: Gateway) -> None:
-    gw.door_body = {"result": {"spaces": [{"name": "x" * 1000} for _ in range(40)]},
+    gw.door_body = {"result": {"spaces": [{"name": "x" * 1000} for _ in range(100)]},
                     "truncated": False}
     out = await st.studio_app_read(PID, "spaces")
     assert out["ok"] is False and "result" not in out

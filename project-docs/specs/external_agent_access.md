@@ -4,6 +4,8 @@
 
 **Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). Updated 2026-12-04 (task 5120: the Claude Code command uses `--scope project` and a name for each organization, §17.1). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
 
+**Task 2474 is BUILT 2026-12-10 and not merged (branch `t2474-tools-list-changed`). It ships dark behind `agent_mcp_tools_hint_enabled`.** The edge cannot push `notifications/tools/list_changed`, so `my_work` and `whoami` tell an older session to reconnect (§12.5b).
+
 **PR 4142 (`fe25b5aad0`) merged MCP-G28b (task 2541) on 2026-12-09. It needs no flag.** The owner approved the six decisions of the batch path on 2026-12-09 (answer `1249b59e`). `update_tasks` now sends its whole call as one signed write to `POST /projects/tasks/batch`, and an item changes only the seven plain fields (§9.2). The fence is `tests/unit/test_mcp_batch_path_r8.py`. PR 4181 keeps the SW-16b write fence on this path, and task 5872 adds the EOS-4 edit notice.
 
 **MCP-G24c (task 2861) is BUILT 2026-12-09 and not merged (branch `mcp-g24c-one-manifest-mt-16bfad03`). It needs no flag.** The Projects chat manifest and the door table are one tuple in `acb_common/app_manifests/projects.py`, and the exception of D208.2 has ended (§19.16).
@@ -1277,7 +1279,7 @@ WS-KG KG-8 (`knowledge_graph.md` §9) adds two read pairs: `GET /search/company`
 **The fence.** `tests/unit/test_mcp_edge_coverage.py` fails when any of these rules breaks:
 
 1. Each pair in `MCP_ROUTES` is a route that the gateway serves. Its method is `GET`, or it is `PATCH`, `POST`, `PUT` (MCP-G2) or `DELETE` (SW-16a, MCP-G9) for a pair in `MCP_WRITE_ROUTES`. `MCP_WRITE_ROUTES` holds no GET pair.
-2. Each pair is class A in `MANIFEST`, or it is a named exception. EA-3 has one exception, `GET /auth/me`. A pair in `MCP_WRITE_ROUTES` may be class B. A class C or X pair appears only by name. `CLASS_C_WRITES` names two class C pairs. MCP-G9 names `DELETE /projects/comments/{activity_id}`, because the route takes only a comment of the agent's own client. CIV-14b (§12.9) names `POST /projects/tasks/{task_id}/attachments`, because for an outside agent the upload is a class B write.
+2. Each pair is class A in `MANIFEST`, or it is a named exception. EA-3 has one exception, `GET /auth/me`. A pair in `MCP_WRITE_ROUTES` may be class B. A class C or X pair appears only by name. `CLASS_C_WRITES` names two class C pairs. MCP-G9 names `DELETE /projects/comments/{activity_id}`, because the route takes only a comment of the agent's own client. CIV-14b (§12.9) names `POST /projects/tasks/{task_id}/attachments`, because for an outside agent the upload is a class B write. FORGE-W6: `attach_task_file` uses that pair too, for a file of a closed list (`metorite_forge.md` §11.7).
 3. Each tool declares a `required_scope` key, the four annotations, an `inputSchema` and an `outputSchema`. A write tool has `readOnlyHint: false` and needs `projects:write`.
 4. Each tool input maps to a parameter of its route. The fence reads the parameters from `route.dependant`, as `tests/unit/test_projects_field_parity.py` does: the path, query and header parameters, and the fields of each model in `dependant.body_params`. The tool record declares each map, such as `text` to `q` and `expected_version` to `If-Match`. An input that the edge applies itself is a named exception, and the tool record lists it in `edge_inputs`. EA-3 has four: `parent_id`, `text`, `limit` and `cursor` of `list_projects`, because `GET /projects/tree` takes no parameter. MCP-G21 adds `limit` and `cursor` of `list_members` and of `list_tags`, because the edge pages the whole answer. A new edge input needs a spec amendment.
    - EA-6d adds a fifth, `idempotency_key` of `create_task`. The edge keeps the key in its own slot, and the route takes no such field (§9.2).
@@ -1289,6 +1291,7 @@ WS-KG KG-8 (`knowledge_graph.md` §9) adds two read pairs: `GET /search/company`
    - MCP-G9 adds two edge inputs: the `idempotency_key` of `update_comment` and of `delete_comment`. The slot of `add_comment` keeps each key, with the tool name in the slot key. The comment routes take no such field.
    - WS-39 LP-1a adds one edge input: the `idempotency_key` of `post_project_update`. The slot of `add_comment` keeps it, with the tool name in the slot key. The update route takes no such field.
    - CIV-14b (§12.9) adds one edge input: the `idempotency_key` of `upload_task_image`. The slot of `add_comment` keeps it, with the tool name in the slot key. The fingerprint holds the SHA-256 of the bytes, not the base64. The upload route takes a form with one file and no key.
+   - FORGE-W6 (`metorite_forge.md` §11.7) adds three edge inputs of `attach_task_file`: `idempotency_key`, `size_bytes` and `sha256`. The slot of `add_comment` keeps the key. The other two are the promise that the upload door holds the file to. The upload route takes a form with one file and none of them.
 
    - STU-ONE-5 (`ai_studio.md` §6.5, task 5277) adds five edge inputs. The first is the `idempotency_key` of `studio_push`. The slot of `add_comment` keeps it, with the tool name in the slot key. The next two are `package_id` and `new_name` of `studio_push` and `studio_check`, because the edge picks the route from them. The last two are `base` and `files`. `PUT /studio/packages/{id}/tree` reads a raw body and no model, so rule 4 cannot read them from the route.
 
@@ -2534,6 +2537,33 @@ While the flag is off, `yours` is false in every row. Fences: `test_mcp_edge_con
 - `tests/unit/test_mcp_edge_signing.py`: the signed header holds the key of each carrier.
 - `tests/unit/test_agent_run_exclusive.py`, R8: two 2026-07-28 sessions of one connection keep their own runs.
 
+### 12.5b A new tool after a release (task 2474, 2026-12-10)
+
+**BUILT 2026-12-10 on branch `t2474-tools-list-changed`, not merged. It ships dark behind `agent_mcp_tools_hint_enabled` (default off).**
+
+**The problem (found 2026-11-09).** A Claude Code session that connected before the 2026-11-08 release could not see `add_task_link`, `get_plan` or `update_comment`. Production served them, and a new session saw them at once. So a client keeps the tool list that it read at connect.
+
+**The transport cannot push.** The MCP way is `notifications/tools/list_changed`. The edge answers each `POST /mcp` with one JSON body, and it serves no GET stream (§9.6). So no channel exists that can carry a notice to an open session. `initialize` keeps `tools: {listChanged: false}`, because a server that declares `true` promises a notice that it cannot send.
+
+**The hint replaces the notice.** One edge setting, `agent_mcp_tools_hint_enabled`, default off, gates it. It also needs `agent_mcp_sessions_enabled` (§12.5). While the sessions flag is off, the edge mints no id, so the hint is off with no message.
+
+- **The fingerprint.** `tools.offered_fingerprint` is 12 hex characters of the SHA-256 of each tool name and its input schema, sorted by name. It reads the list that `tools/list` offers THIS caller (`tools.listed`). A description is not in it.
+  - A release that adds a tool dark does not change it, so a dark tool gives no hint.
+  - A release, a flag flip or an org list change that shows a tool to this caller changes it, so that change gives the hint.
+  - The member's delete switch does not change it, so the edge needs no gateway read for it.
+  - The edge computes it at `initialize`, and again only for a call of `my_work` or `whoami`.
+- **The id.** With the flag on, `initialize` adds the fingerprint to the `Mcp-Session-Id` as one more part: `s1.<key>.<hex HMAC>.<fingerprint>`. The HMAC does not cover that part. The part only shows or hides the hint of its own session, so it is no authority. So `agent_signing` and the digest of branch 0 do not change.
+- **The read.** Check 7b verifies the id without the part, as before. An id with no part is "unknown" and gets no hint. So an id from before this slice keeps working. A part of another shape makes the id fail, with the 404 of §12.5.
+- **The result.** The part can differ from the fingerprint of the running edge. Then `my_work` and `whoami` add one text block after the JSON block, `tools.TEXT_TOOLS_CHANGED`. It tells the agent that the list changed, and to reconnect. The `_meta` of the result also gets `com.metorite/toolsChanged: true`. `structuredContent` does not change. No other tool changes, and an error result does not change.
+- **A rollback after the flip.** Code from before this slice reads only an id of three parts. So a rollback gives each live session with a part a 404, and each client sends `initialize` again.
+- **The first release.** An id carries a part only after the flag is on. So the hint first shows for a release after the flip, not for the release that flips it.
+
+**A client of 2026-07-28 needs no hint.** It reads no `Mcp-Session-Id`, so it gets no hint. The result of its `tools/list` carries `ttlMs` 60,000 (`mcp.LIST_TTL_MS`, §5.3a P6). A client that keeps that freshness hint reads the list again within one minute, and so sees a new tool.
+
+**The user step.** `docs/external_agents_connect.md`, "After a Metorite release", tells a user to reconnect after a release.
+
+**Fence.** `tests/unit/test_mcp_edge_session.py` `TestTheToolsHint`. A match gets no hint. An older fingerprint gets it in `my_work` and `whoami` only. An id with no part gets none, and the flag off gives none. A bad part is 404, and the fingerprint follows the offered list. A dark tool gives no hint, and the flag that shows it gives the hint.
+
 ### 12.6 Stranded runs (SW-10a)
 
 **BUILT 2026-10-25, not merged, dark (Metorite task #341, branch `sw10-stranded-mt-c6156bf6`).** Part 1 below is two fixes that go live at the merge, under `agent_runs_enabled`. Part 2, the sweep, ships dark behind `agent_run_sweep_enabled` (default off).
@@ -2984,7 +3014,7 @@ cd workbench/control_plane && npx playwright test e2e/agent-questions.spec.ts e2
 - **Branch 0 and a form.** FastAPI parses a multipart body before any dependency, so branch 0 found no bytes to check against the signature. The gateway wrapper `routes/projects/agent_upload_body.py` keeps a copy of the body of a signed POST to the upload path in the ASGI scope, under the server key `acb.agent_signed_body` (`agent_signing.SIGNED_BODY_SCOPE_KEY`). The new scanned helper `deps._signed_body` is the one body reader of branch 0: it reads that copy, else `await request.body()`. A signed body over 3.75 MB and 64 KB gets 413 before the route. The scan, the tripwire and the digest of `test_tenant_request_binding.py` take the new key and the new helper, so this part needs the adversarial review and the independent verification of a branch-0 change.
 - **The body cap of `/mcp`.** The base64 of 3.75 MB is 5 MB, more than the cap of 1 MiB. The edge reads up to 6 MiB for ONE `tools/call` of `upload_task_image`, and keeps 1 MiB for every other call. Fix round 1: such a body must declare its `Content-Length`, and its token check comes before the read. Then it takes one of 4 slots, and one of 2 for its connection, or gets 503. The read has 30 seconds (408), and a count of the shape bytes comes before the parse (413). §9.6 "The body size" holds the order. Caddy's `max_size` of `mcp.metorite.com` is 6MiB (grant `deploy-write`). The auth hash of the Caddyfile does not change.
 - **The bytes decide the type.** The gateway refuses an SVG by its type, its file ending or its first bytes. A file that says it is a PNG, JPEG, GIF or WebP image must hold one of the four, and the stored type is the one that its bytes hold. The gateway stores a JPEG labelled PNG as `image/jpeg`, and it refuses HTML labelled PNG with 415. Any other type stays as it came.
-- **For a signed agent only**, the route takes a raster image of 3.75 MB at most, and the flag. A person in the app never meets the flag. A deadlock or a lock timeout of the upload is a 409 "try again" (`core.transient_as_409`).
+- **For a signed agent only**, the route takes a raster image of 3.75 MB at most, and the flag. FORGE-W6 adds one cap for an organization on `MCP_FILE_UPLOAD_ORGS`: 1 GB a day for the files of its agents (`metorite_forge.md` §11.7). A person in the app never meets the flag. A deadlock or a lock timeout of the upload is a 409 "try again" (`core.transient_as_409`).
 - **The store of the images.** No migration. `content.attachments` of the activity holds each id, name, type and size, read after the replay check. The run read and the Questions list add the `url` of the cookie serve route at each read (`agent_runs.with_image_urls`, `attachments.served_url`). So no path sits in the database. The card draws only a path of this origin that names the same id. An id of another task is 422 `attachment_not_on_task`, and a file that is not an image is 422 `attachment_not_image`. The Questions list row carries `question.attachments`.
 - **The class.** The chat manifest keeps the upload as class C, because the chat attaches a file of its own chat with a card. The MCP fence names the pair in `CLASS_C_WRITES` with the reason that, for an outside agent, it is a class B write. The author removes an image in the Files tab of the task (`DELETE /projects/tasks/{task_id}/attachments/{attachment_id}`). That DELETE stays off the MCP.
 - **The card and the line.** `AgentImageStrip.tsx` draws each image as a 64 px picture from the cookie serve route, and a click opens `AttachmentViewer`. The question card draws it above the card, and the read-only question too. The run panel draws it under the line of the newest thought or action.

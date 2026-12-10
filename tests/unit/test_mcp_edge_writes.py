@@ -123,7 +123,8 @@ def _uuid(n: int) -> str:
 #: (``test_task_links_mcp_r8.py``) and the four tools of MCP-G1
 #: (``test_mcp_edge_projects.py``). ``update_tasks`` of MCP-G20 follows
 #: ``update_task`` (``test_mcp_edge_bulk_updates.py``). CIV-14b adds
-#: ``upload_task_image`` (``test_mcp_upload_image_limits.py``).
+#: ``upload_task_image`` (``test_mcp_upload_image_limits.py``), and FORGE-W6
+#: adds ``attach_task_file`` (``test_mcp_edge_file_upload.py``).
 WRITE_TOOL_NAMES = ("set_task_status", "add_task_reference", "create_task", "update_task",
                     "update_tasks", "add_comment", "update_comment", "delete_comment",
                     "claim_task", "set_assignees", "add_task_link",
@@ -135,7 +136,9 @@ WRITE_TOOL_NAMES = ("set_task_status", "add_task_reference", "create_task", "upd
                     # WS-39 LP-1a: one update of a project.
                     "post_project_update",
                     # CIV-14b: one image onto a task.
-                    "upload_task_image")
+                    "upload_task_image",
+                    # FORGE-W6: the upload link of any file.
+                    "attach_task_file")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -334,6 +337,8 @@ def edge(monkeypatch) -> SimpleNamespace:
     # CIV-14b fix round 1: `upload_task_image` is listed only for an org of
     # `mcp_image_upload_orgs`, so the pinned write list holds it with the flag on.
     monkeypatch.setattr(settings, "mcp_image_upload_orgs", "*")
+    # FORGE-W6: `attach_task_file` is listed only for an org of its own flag.
+    monkeypatch.setattr(settings, "mcp_file_upload_orgs", "*")
     fake = _Gateway()
     with gateway_client.use_transport(httpx.ASGITransport(app=fake)):
         yield SimpleNamespace(gateway=fake, tokens=found)

@@ -91,7 +91,7 @@ from acb_common.name_match import NearName
 from fastapi import HTTPException
 
 #: The most characters of matched text a hit carries (§20.3).
-SNIPPET_CHARS = 400
+SNIPPET_CHARS = 2000
 
 logger = logging.getLogger(__name__)
 

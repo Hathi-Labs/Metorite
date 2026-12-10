@@ -143,6 +143,27 @@ async def test_the_interview_text_is_what_the_real_ask_tool_reads() -> None:
     assert cards[1].get("required") is False
 
 
+async def test_every_studio_question_takes_a_typed_answer() -> None:
+    """ASK-2 (task 5888), the owner's card of 2026-12-10: three questions with
+    options, and no text entry at all. Each question of the card takes words,
+    also when the model turns them off. The client then draws "Something
+    else..." on each (``e2e/chat-question-own-answer.spec.ts``).
+
+    Mutation caught: ``ask_questions`` reads the model's ``allowFreeformInput``
+    again (``not has_options``, or ``False`` from ``studio_interview``)."""
+    options = [{"label": "The sales team", "recommended": True}, {"label": "Customers"}]
+    qs = [_q("who", options=options, allowFreeformInput=False),
+          _q("records", options=options),
+          _q("approver", options=options, multiSelect=True, allowFreeformInput=False)]
+    out = await st.studio_interview(qs)
+    assert out["ok"], out
+    event = await asyncio.to_thread(_run_ask, out["questions"])
+    cards = event["value"]["questions"]
+    assert len(cards) == 3
+    assert [c["allowFreeformInput"] for c in cards] == [True, True, True]
+    assert all(len(c["options"]) == 2 for c in cards)
+
+
 def test_the_interview_does_not_wrap_the_ask_tool() -> None:
     """The executor finds ``ask_questions`` by name, so no studio tool calls it."""
     tree = ast.parse(SRC.read_text(encoding="utf-8"))
@@ -289,6 +310,10 @@ def test_studio_plan_imports_no_db_or_store_module() -> None:
     # approval record of a plan, which ``studio_plan`` calls after "approved".
     record = {"_plan_redis", "_record_plan", "_approved_plan", "_withdraw_plan",
               "_delete_record",
+              # The approval of a publish card (the code-first flow), through the same wrapper.
+              "_record_publish", "_approved_publish", "_drop_publish",
+              # The approval of the code changes of one chat, through the same wrapper.
+              "_chat_code",
                   "_move_plan"}  # STU-FIX: moves the approval record
     top: list[ast.AST] = []
     for fn_node in [n for n in ast.walk(tree)

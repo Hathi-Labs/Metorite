@@ -559,7 +559,8 @@ def test_a_truly_new_id_is_still_the_members_own_thread(graph_as_app):
 
 def test_a_function_that_cannot_see_through_rls_denies(graph_as_app):
     """Owned by a role that cannot bypass RLS, the function answers NULL.
-    NULL is "cannot tell", so even a new id is refused. It fails closed."""
+    NULL is "cannot tell", so even a new id is refused. It fails closed, with
+    a 503 and not a 403 (task 5635)."""
     from gateway.rooms import resolve_room_access
 
     admin = graph_as_app.admin_engine
@@ -582,6 +583,9 @@ def test_a_function_that_cannot_see_through_rls_denies(graph_as_app):
     try:
         access = resolve_room_access(_sid(), _ALICE, organization_id=graph_as_app.org_a)
         assert (access.role, access.can_send) == (None, False)
+        # Task 5635: "cannot tell" is an outage. It answers 503, not 403.
+        assert access.resolve_failed is True
+        assert access.refusal_status == 503
     finally:
         with admin.begin() as c:
             c.execute(text(

@@ -119,6 +119,9 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 | `auth-microsoft-id` | operator, optional | Microsoft sign-in for the app: the client ID of the Entra app (AROH-8, task 5001) |
 | `auth-microsoft-secret` | operator, optional | Microsoft sign-in for the app: the client secret of the Entra app. Keep the Entra default that removes an email of an unverified domain from the token. The app reads the `email` claim |
 | `resend-api-key` | operator, optional | Email sign-in by a code. It works only when `aroh-email-otp` is `on` (§5) |
+| `gmail-oauth-id` | operator, optional | Gmail mailbox connect: the client ID of the OAuth client of the mail app (task 5935). Its redirect URI is `https://app.<base>/api/email/oauth/gmail/callback`. Its scopes are `gmail.modify` and `gmail.settings.basic`. It works only when `aroh-gmail-connect-members` names a member (§5) |
+| `gmail-oauth-secret` | operator, optional | Gmail mailbox connect: the client secret of the same OAuth client |
+| `cc-org-key` | operator, optional | The AI Router: the organization key (`cc_live_`) that "New customer" on the operator console shows once (task 5952). It becomes `CUSTOMER_CONSOLE_ORG_KEY` of the gateway. It works only when `aroh-router-serving` is `on` (§5). One key names one organization, so a box with a second customer needs the deployment key instead |
 
 To add an operator secret, pipe the value in, so that no shell history holds it:
 
@@ -143,6 +146,10 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-sql-sslmode` | `verify-ca` | `require` if `verify-ca` fails on Cloud SQL |
 | `aroh-demo-email` | `dev@fracktal.in` | The seeded executive, as in `dev_up.sh` |
 | `aroh-email-otp` | `off` (always written) | `on` arms email sign-in, if `resend-api-key` exists. Set `AROH_EMAIL_OTP` in the conf file. The sender is `no-reply@<base host>`, so Resend must verify that domain first |
+| `aroh-router-serving` | `off` (always written) | `on` renders `ROUTER_SERVING_ENABLED=true`: the gateway sends each AI call through the AI Router of this box (task 5952). Set `AROH_ROUTER_SERVING` in the conf file. It needs the secret `cc-org-key`, and the operator console needs a vendor key and tiers. Off, or with no key, each AI call fails, because a box that is not `ACB_ENV=dev` has no direct model arm. ⚠️ The Router meters each call. An unpriced tier bills nothing |
+| `aroh-gmail-connect-members` | `none` (always written) | The members who may connect Gmail, separated by `;`. Set `AROH_GMAIL_CONNECT_MEMBERS` in the conf file. A list renders `EMAIL_GMAIL_CONNECT=true`, `EMAIL_GMAIL_CONNECT_MEMBERS` and `EMAIL_SYNC_ENABLED=true`. `none` renders all three off. No value turns Gmail on for every member (task 5935). ⚠️ `EMAIL_SYNC_ENABLED` applies to the whole box: it starts the sync of every mailbox of every organization at gateway start. An empty list stops that start sweep for all of them |
+| `aroh-crm-orgs` | `none` (always written) | The org ids that may reach CRM, separated by `;`. Set `AROH_CRM_ORGS` in the conf file. A list renders `CRM_ENABLED=true` and `CRM_ORGS`. `none` renders CRM off. Each entry must be an org id: `infra.sh` and the render refuse `*` and a typo (task 5936). The `AROH-ORG` line of a release prints the id |
+| `aroh-knowledge-orgs` | `none` (always written) | The org ids that may reach Knowledge, the same way: `KNOWLEDGE_ENABLED` and `KNOWLEDGE_ORGS`. `KNOWLEDGE_EMBED` stays empty, so the index stays lexical and spends no embed credits (task 5936) |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
@@ -328,7 +335,7 @@ Task 4257 holds the describe output of each resource.
    The first boot deploys. A later deploy is the release of §12a.
 
 **The evidence** is in the serial port:
-`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|EDGE|ORG|PROBE)'`.
+`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|EDGE|ORG|CONSOLE|PROBE)'`.
 
 - `AROH-DEPLOYED` gives the commit and the HTTP code of each host.
 - `AROH-EDGE` gives the state of the MCP edge. `http=404` is the dark edge (§7a).
@@ -340,8 +347,12 @@ Task 4257 holds the describe output of each resource.
 `metorite-513907`. A VM elsewhere that reads no `aroh-seed` key, or that gets an
 error from the metadata server, stops the boot. It never seeds.
 
-- `AROH-ORG` gives the first org: its name, its domain, the count of
+- `AROH-ORG` gives the first org: its id, its name, its domain, the count of
   organizations, and each active owner or admin.
+- `AROH-CONSOLE` gives the row of this box in the Console registry (step 8d):
+  `state=created` or `state=present`. With `state=failed`, the app still serves.
+  "New customer" then answers 404, unless an earlier release made the row. The
+  line above it gives the reason.
 
 **Step 8c does the first setup only.** It renames the org while it still has
 the ladder's name, and sets the domain while it is still `fracktal.in` or blank.
@@ -356,8 +367,11 @@ in the app stays. To stop the step, do both of these, or `configure` and
 
 **Not done by these steps:** operator Google sign-in, which waits on a decision
 of the owner. Go-live waits on nothing (§12a).
-Before "New customer" works in the operator console, the Console needs a
-`deployment` row with the label `aroh-prod`. Without it, the console answers 404.
+
+**Step 8d registers the box (task 6003).** "New customer" in the operator
+console needs a `deployment` row with the label `aroh-prod`. Each release makes
+the row when it is missing. It makes no key, because a deployment key is the act
+of the owner (`project-docs/specs/customer_console.md` §8 gate 7).
 
 ## 12a. Release Aroh production at once (D269)
 
@@ -372,6 +386,9 @@ Three checks stay, because a migration cannot roll back:
 - **A tested commit.** Ship the commit that `metorite.com` serves, or `green/main`.
   `green/main` is the newest commit that passed the full suite.
 - **The evidence after.** A command that ends is not a release.
+
+**Who may approve it.** Ishaan or the owner (D270, `project-docs/work_plan.md`
+§3). That covers the settings, flags, secrets and Console keys of this stack.
 
 **Who can run it.** An account with rights in the project `aroh-prod`. The login
 of `aroh-dev-1` has none: it was refused on 2026-12-10.

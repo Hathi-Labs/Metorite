@@ -218,6 +218,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # child spends model tokens at the org's cost, so only the owner writes it
     # (work_plan.md §6 D4).
     "SPAWN_SUBAGENTS_ORGS",
+    # WS-DATA DATA-3b-1 (task 5416): the orgs whose spawn job may name
+    # `data_query`. It moves which tools a sub-agent holds, so only the owner
+    # writes it (work_plan.md §6 D4).
+    "SUBAGENT_DATA_TOOLS_ORGS",
     # RSA-2 (one_assistant_context.md §10.8): the orgs whose chat runs with no
     # Email or Projects specialist. It moves what the chat can do, so only the
     # owner writes it (work_plan.md §6 D4). The name has no `TOOL_` prefix, so
@@ -434,6 +438,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # of run_my_fleet. The text tells an agent how to switch accounts on a
     # machine, so only the operator writes it.
     "FLEET_PLAYBOOK_ORGS",
+    # FORGE-2: FORGE_PLAYBOOK_ORGS is the second flag of the topic `foreman`.
+    # The text tells an agent to start other agents on the machine, so only the
+    # operator writes it.
+    "FORGE_PLAYBOOK_ORGS",
     # SW-68a: MY_WORK_PLAN_ORDER_ORGS turns on the plan order of `my_work`. It
     # changes which task an agent takes first, so only the operator writes it.
     "MY_WORK_PLAN_ORDER_ORGS",
@@ -532,6 +540,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # teammate's agent run. It widens who may write to a run, so only the
     # owner writes it.
     "APP_LEAD_RUNS_ORGS",
+    # WS-MCP FORGE-W6: MCP_FILE_UPLOAD_ORGS lets an outside agent attach a
+    # file to a task. A tenant must not open it for another org, so only the
+    # owner writes it.
+    "MCP_FILE_UPLOAD_ORGS",
     # WS-55 CIV-14b: MCP_IMAGE_UPLOAD_ORGS lets an outside agent upload an
     # image to a task and show it on a question. A tenant must not open it
     # for another org, so only the owner writes it.
@@ -660,6 +672,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "KIT_FRAME_SHOTS",
+    # G16 (the publish card): the capture rig of e2e/studio-publish-card.spec.ts.
+    # Only a local capture run sets it. It names the folder for the captures.
+    "PUBLISH_CARD_SHOTS",
     # STU-CF-R1 (task 5554): the rig of e2e/studio-kit-mount.visual.ts. Only a local capture run
     # sets them. They name the screen, the rows, the width, the name and the folder of a capture.
     "KIT_NAME", "KIT_ROWS", "KIT_SCREEN", "KIT_SHOTS", "KIT_WIDTH",
@@ -742,6 +757,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "FAILED", "FORENSICS", "OURS_FAILED", "ROUTES", "SCRATCH", "STAMP",
     "SVC_USER", "UNITS", "UNITS_CHANGED", "VENV_OWNER", "VERIFY_RESTORE",
     "UX_OUT",
+    # Task 5675: the memory block of health-watchdog.sh. It reads each one
+    # from a WATCHDOG_* name (that prefix is on the list too). They set when
+    # the root watchdog restarts a unit, so no tenant may write them.
+    "MEMINFO", "MEM_ALERT_PCT", "MEM_ALERT_TAG", "MEM_LIMIT_ALERT_PCT",
+    "MEM_OOM_WINDOW", "MEM_PRESSURE_PCT", "MEM_RESTART_MIN_PCT",
     # Task 5593: the UX lint of the visual rig (warn, fail or off).
     "UX_LINT",
     # STU-B2c-1: vps_apply.sh holds the key of the Studio direct proof here.
