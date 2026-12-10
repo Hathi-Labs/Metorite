@@ -11,14 +11,19 @@ import { productName } from "@/lib/brand";
 
 import { GuideSteps, GuideTrouble } from "../components/ConnectGuideModal";
 import {
+  LIVE_POLL_DEADLINE_MS,
+  LIVE_POLL_MS,
   PICTURE_SLOTS,
   bcSteps,
   connectGuideOf,
   copyText,
   guideEntries,
+  lineWaits,
   liveLine,
+  startLivePoll,
   tallySteps,
   troubleItems,
+  waitingLine,
 } from "./connectGuide";
 import { acceptedStampOf } from "./connectorLink";
 import type { Connection } from "./connections";
@@ -280,5 +285,79 @@ describe("the live line after the approval", () => {
     expect(
       liveLine("tally", "OFFICE-PC", "tally-office-pc", [row("needs_reconnect")], Date.parse("2026-12-09T10:30:00Z")),
     ).toBe("Connect this computer again.");
+  });
+});
+
+// ── Task 5868: the done step re-reads the list while its line waits ─────────
+describe("the live poll of the done step", () => {
+  it("re-reads on the interval, and not before the first tick", () => {
+    vi.useFakeTimers();
+    try {
+      const reread = vi.fn();
+      const stop = startLivePoll(reread);
+      vi.advanceTimersByTime(LIVE_POLL_MS - 1);
+      expect(reread).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(reread).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(LIVE_POLL_MS * 2);
+      expect(reread).toHaveBeenCalledTimes(3);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("stops when the caller stops it (Connected, a closed dialog or an unmount)", () => {
+    vi.useFakeTimers();
+    try {
+      const reread = vi.fn();
+      const stop = startLivePoll(reread);
+      vi.advanceTimersByTime(LIVE_POLL_MS);
+      stop();
+      vi.advanceTimersByTime(LIVE_POLL_DEADLINE_MS);
+      expect(reread).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("stops at the deadline and leaves no timer", () => {
+    vi.useFakeTimers();
+    try {
+      const reread = vi.fn();
+      startLivePoll(reread);
+      vi.advanceTimersByTime(LIVE_POLL_DEADLINE_MS);
+      const atDeadline = reread.mock.calls.length;
+      expect(atDeadline).toBe(Math.floor(LIVE_POLL_DEADLINE_MS / LIVE_POLL_MS));
+      vi.advanceTimersByTime(LIVE_POLL_DEADLINE_MS);
+      expect(reread).toHaveBeenCalledTimes(atDeadline);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("is short and bounded", () => {
+    expect(LIVE_POLL_MS).toBeGreaterThanOrEqual(2_000);
+    expect(LIVE_POLL_MS).toBeLessThanOrEqual(5_000);
+    expect(LIVE_POLL_DEADLINE_MS).toBe(120_000);
+  });
+  it("calls only the waiting line a wait", () => {
+    const wait = "Waiting for OFFICE-PC to confirm…";
+    expect(liveLine("tally", "OFFICE-PC", "tally-office-pc", [])).toBe(wait);
+    expect(lineWaits(wait, "OFFICE-PC")).toBe(true);
+    expect(lineWaits("Connected. TallyPrime is open.", "OFFICE-PC")).toBe(false);
+    expect(lineWaits("Connect this computer again.", "OFFICE-PC")).toBe(false);
+    expect(waitingLine("")).toBe("Waiting for the computer to confirm…");
+  });
+  it("starts in the done step only, while the line waits, and clears the timer on unmount", () => {
+    const src = readFileSync(join(__dirname, "../components/ConnectGuideModal.tsx"), "utf-8");
+    // The line is the done step's slot, so no poll runs on an earlier step.
+    expect(src).toMatch(/doneLine=\{[\s\S]*?<GuideLiveLine/);
+    expect(src).toMatch(/if \(!waits\) return;\s*return startLivePoll\(/);
+    expect(src).toMatch(/\}, \[waits\]\);/);
+  });
+  it("re-reads through the cache seam of the page, with no second fetch path", () => {
+    expect(PAGE_TSX).toMatch(/<ConnectGuideModal[\s\S]*?onPoll=\{refreshConnectionsList\}/);
+    const src = readFileSync(join(__dirname, "../components/ConnectGuideModal.tsx"), "utf-8");
+    expect(src).not.toMatch(/fetch\(|api\./);
   });
 });

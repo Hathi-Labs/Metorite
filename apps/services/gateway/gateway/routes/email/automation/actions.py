@@ -549,6 +549,8 @@ async def _rule_draft_files(db: Any, message_id: str, owner: str) -> Any:
     from acb_auth.roles import UserContext, UserRole  # noqa: PLC0415
     from acb_common.db import current_tenant  # noqa: PLC0415
     from gateway.routes.email.automation.draft_files import (  # noqa: PLC0415
+        RULE_FILE_CHARS,
+        RULE_TOTAL_CHARS,
         load_draft_files,
     )
 
@@ -558,7 +560,8 @@ async def _rule_draft_files(db: Any, message_id: str, owner: str) -> Any:
     member = UserContext(email=owner, role=UserRole.EMPLOYEE, organization_id=str(org))
     try:
         return await load_draft_files(db, message_id, member, budget_s=RULE_FILES_BUDGET_S,
-                                      vision=None)
+                                      vision=None, max_file_chars=RULE_FILE_CHARS,
+                                      max_total_chars=RULE_TOTAL_CHARS)
     except Exception as exc:  # noqa: BLE001 - a rule draft still writes
         _log.warning("email.rule_draft_files_failed", error=type(exc).__name__)
         return None
@@ -736,6 +739,7 @@ async def _apply_rule_actions(
                     # (H-377). No member waits, so the budget is longer.
                     draft_email["_files"] = await _rule_draft_files(
                         db, str(message_id), user_email)
+                    draft_email["_rule_draft"] = True  # old thread cap (task 5890)
                     body = await _agent_draft_reply(
                         draft_email, about, signature, user_email, use_agent=True,
                         confidence=draft_conf,

@@ -300,7 +300,9 @@ _THE_LIFESPAN_CALLER = "apps/services/gateway/gateway/main.py"
 #: ``chat_completion_on_console`` and, since task 3542, its streamed twin
 #: ``stream_completion_on_console``, the same hop that ``v1_compat`` streams
 #: through. It also reads ``router_is_wired`` and the two error classes of
-#: the hop (``ConsoleRouterUnavailable``, ``ConsoleRouterVerdict``). Neither
+#: the hop (``ConsoleRouterUnavailable``, ``ConsoleRouterVerdict``), and,
+#: since task 5883, ``router_tier_windows_on_console``: a read of the window
+#: of each tier, with no member and no bill. Neither
 #: hop allocates a seat or names a person, which is the property this list's
 #: own message already records for ``v1_compat``. ``resolve_for_signin``, the
 #: seat allocator this fence exists for, is not reachable from it.

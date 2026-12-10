@@ -177,7 +177,7 @@ import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
 import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, type PersistedMessage } from "@/lib/sessions";
 import { hydrateRows } from "@/lib/chatOrder";
-import { computeContextUsage, activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
+import { computeContextUsage, activeContextSlice, isCompactionCheckpoint, ringContextWindow } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
 import { useAgentEvents } from "@/lib/agentEvents";
 import { buildFrontendToolsAddendum, runFrontendToolEvent } from "@/hooks/useFrontendTool";
@@ -1037,13 +1037,18 @@ export default function AgentChat({
   useEffect(() => {
     if (voicePhase === "asking") barLock.current = barRef.current?.offsetHeight ?? 0;
   }, [voicePhase]);
-  const putDictation = useCallback((text: string) => {
+  // VOX-9: a dictation that ends with a send word sends the box. The effect
+  // after `handleSubmit` reads this flag once the new text is in `input`.
+  const dictationSendRef = useRef(false);
+  const composerFormRef = useRef<HTMLFormElement>(null);
+  const putDictation = useCallback((text: string, opts?: { send: boolean }) => {
     const el = inputRef.current;
     const prev = el?.value ?? "";
     const next = insertAtCaret(prev, el?.selectionStart ?? prev.length, el?.selectionEnd ?? prev.length, text);
     // D-PZ-37: the member spoke these words and did not type them. A program
     // put them in the box, so a send of the box carries no typed mark.
     boxMarkRef.current = filled(boxMarkRef.current, false);
+    dictationSendRef.current = opts?.send === true;
     setInput(next.value);
     setComposerNotice(null);
     requestAnimationFrame(() => {
@@ -1144,7 +1149,11 @@ export default function AgentChat({
   );
   // Real per-model context window (dynamically loaded from the gateway via
   // /api/models/all).  Falls back to the static estimate when unknown.
-  const currentModelContextWindow = selectedModel?.contextWindow;
+  // Task 5883: a covered agent fetches no models, so its window comes from
+  // the agent list entry, which the gateway stamps from the AI Router.
+  const currentModelContextWindow = ringContextWindow(
+    modelPlan.covered, coverageEntry?.context_window, selectedModel?.contextWindow,
+  );
   // A covered agent has no chosen model, so the ring estimates on the
   // default window and names no model (WS-45 S3).
   const ringModel = modelPlan.covered ? "auto" : currentModel;
@@ -2326,6 +2335,13 @@ export default function AgentChat({
     // Task 2867: a closed phone keyboard stays closed after Send.
     focusAfterPress();
   };
+  // VOX-9: the member said "send" at the end. The words are in `input` now,
+  // so the form submits them through `handleSubmit`, as the Send button does.
+  useEffect(() => {
+    if (!dictationSendRef.current) return;
+    dictationSendRef.current = false;
+    composerFormRef.current?.requestSubmit();
+  }, [input]);
 
   // Collapse the auto-grown textarea back to one line whenever the input is
   // cleared. The auto-grow sets the height IMPERATIVELY on the `onInput` event
@@ -3360,7 +3376,7 @@ export default function AgentChat({
       </div>
 
       {/* ── Input area + VS Code-style bottom bar ─────────────────────── */}
-      <form onSubmit={handleSubmit} className={`shrink-0 border-t border-border bg-card/40 glass:border-transparent glass:bg-transparent ${phoneChrome ? "px-4" : "px-3 sm:px-4"} pt-2 pb-safe-full`}>
+      <form ref={composerFormRef} onSubmit={handleSubmit} className={`shrink-0 border-t border-border bg-card/40 glass:border-transparent glass:bg-transparent ${phoneChrome ? "px-4" : "px-3 sm:px-4"} pt-2 pb-safe-full`}>
         {/* VS Code-style Todos panel — latest assistant turn's todo list */}
         {(() => {
           for (let i = messages.length - 1; i >= 0; i--) {
@@ -3535,7 +3551,7 @@ export default function AgentChat({
               aria-label={`Message ${currentAgentLabel}`}
               placeholder={
                 voicePhase === "recording"
-                  ? "Listening… release to send"
+                  ? "Listening… tap the mic to stop"
                   : voicePhase === "transcribing"
                     ? "Transcribing…"
                     : loadingHistory

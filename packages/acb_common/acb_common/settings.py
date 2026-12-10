@@ -1692,11 +1692,13 @@ class Settings(FlagRegistry):
     # tests/unit/test_native_session_persistence.py (WS43-F20).
     maf_native_sessions: bool = False
     # The byte backstop of a stored session (§15.9.6), `MAF_SESSION_MAX_BYTES`.
-    # The compaction runs first. A `session_json` still larger than this is
-    # not saved, the store logs `native_session.save_refused`, and the next
-    # turn uses the text history. The reader is
+    # The compaction runs first. A `session_json` still larger than this
+    # compacts again with a smaller budget (task 5883). If it is still too
+    # large, it is not saved, the store logs `native_session.save_refused`,
+    # and the next turn uses the text history. 8 MiB since task 5883, because
+    # a history of 500,000 tokens passes 2 MiB. The reader is
     # `orchestrator.native_session_store.finish_turn`.
-    maf_session_max_bytes: int = 2 * 1024 * 1024
+    maf_session_max_bytes: int = 8 * 1024 * 1024
 
     # ── MCP OAuth for an org connection (WS-54 IN-8a, D98) ──────────────────
     #

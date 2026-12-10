@@ -520,7 +520,12 @@ if [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
   # Phase 1: the test files that either side changed. Phase 2: the rest. Both
   # phases always run, so a red of phase 1 that is only this machine hides nothing.
   # An empty list runs NOTHING: pytest with no path runs the whole tree.
-  AFFECTED_CMD="rc=0; n=\$(cat $logs/first.txt 2>/dev/null || echo 0); total=\$(grep -c . $logs/sel.txt || true); if [ \"\$total\" -eq 0 ]; then echo 'nothing to run'; exit 0; fi; if [ \"\$n\" -gt 0 ]; then $PYT \$(head -\$n $logs/sel.txt) || rc=1; fi; if [ \"\$total\" -gt \"\$n\" ]; then $PYT \$(tail -n +\$((n+1)) $logs/sel.txt) || rc=1; fi; exit \$rc"
+  # The selection goes through a pytest argsfile (@file, one path a line), as in
+  # scripts/affected_tests.py pytest_command. A long list on argv fails on Windows with
+  # "Argument list too long" (task 5875). Fence: test_premerge.py, test_a_long_selection_*.
+  # A Windows Python cannot read an MSYS path, so the file name goes through cygpath -m.
+  argslogs="$(cygpath -m "$logs" 2>/dev/null || echo "$logs")"
+  AFFECTED_CMD="rc=0; n=\$(cat $logs/first.txt 2>/dev/null || echo 0); total=\$(grep -c . $logs/sel.txt || true); if [ \"\$total\" -eq 0 ]; then echo 'nothing to run'; exit 0; fi; if [ \"\$n\" -gt 0 ]; then head -\$n $logs/sel.txt > $logs/args1.txt; $PYT @$argslogs/args1.txt || rc=1; fi; if [ \"\$total\" -gt \"\$n\" ]; then tail -n +\$((n+1)) $logs/sel.txt > $logs/args2.txt; $PYT @$argslogs/args2.txt || rc=1; fi; exit \$rc"
 else
   AFFECTED_CMD="$PREMERGE_AFFECTED_CMD"
 fi

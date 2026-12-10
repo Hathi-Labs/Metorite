@@ -212,6 +212,9 @@ _SAFE_WITHOUT_PARITY: dict[str, str] = {
         "touches organization, org_membership and user_identity only, through the binding provisioner",
     "test_studio_autonumber.py":
         "reads migration SQL text only, with no database connection",
+    # STU-LOGO (task 5588): it reads the text of generated/04_policies.sql to find FORCE RLS on the logo table.
+    "test_studio_logo.py":
+        "reads the text of 04_policies.sql only, with no database connection",
     "test_tenant_coverage.py":
         "reads the catalog (pg_class, pg_policies, pg_roles) and SQL text only",
     "test_tenant_policy_nullif.py":

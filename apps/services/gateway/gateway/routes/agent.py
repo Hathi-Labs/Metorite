@@ -1519,6 +1519,50 @@ _UNRESOLVED_AGENT_SENTINELS = {"unknown", "", "undefined", "null", "none"}
 _MENTION_RE = re.compile(r"^\s*@([A-Za-z0-9][A-Za-z0-9._-]*)\s*")
 
 
+#: The most turns that the route loads from the store for a caller that sent
+#: no history. ``_get_messages`` selects whole rows (the tool events and the
+#: agent state too), so this stays far under the turn bound of the assembler.
+_STORED_HISTORY_TURNS = 200
+
+
+def _stored_history(
+    thread_id: str, member: str, *, room: Any, organization_id: str | None,
+    current_id: str = "",
+) -> list[dict[str, str]]:
+    """The turns of *thread_id* that *member* may read, for the model.
+
+    The history loader of a run whose caller sent no ``messages``.
+
+    🔴 **room is the caller's room check, and it must be passed** (task
+    5883). ``_get_messages`` applies the ``since_join`` waterline only with a
+    room. Without it, the model read the turns from before a late joiner
+    joined, and its answer could quote them. ``None`` means that the room
+    layer is not there (:func:`_resolve_room`). ``_get_messages`` then asks
+    whether the member sees the session at all.
+
+    A turn that the member may not read (``redacted``) is left out, so the
+    model never reads the notice as a turn. *current_id* is the turn that
+    this run sends. It is saved before the run, and it reaches the model as
+    ``message``, so it does not come back as history (WS-51 S4).
+
+    Fences: ``test_chat_prompt_saved_at_start.py`` (R8).
+    """
+    from gateway.routes.chat import _get_messages
+
+    rows = _get_messages(
+        thread_id, member, limit=_STORED_HISTORY_TURNS, room=room,
+        organization_id=organization_id,
+    )
+    return [
+        {"role": str(r.get("role") or "user"), "content": str(r.get("content") or "")}
+        for r in rows
+        if r.get("role") in ("user", "assistant")
+        and not r.get("redacted")
+        and str(r.get("content") or "").strip()
+        and not (current_id and r.get("id") == current_id)
+    ]
+
+
 def _resolve_room(thread_id: str, email: str, organization_id: str | None):
     """This person's place in the room, or ``None`` when rooms are unavailable.
 
@@ -2163,6 +2207,31 @@ def _stamp_tier_routing(agents: list[dict]) -> None:
             a["tier_routed"] = False
 
 
+def _stamp_ring_window(agents: list[dict]) -> None:
+    """Set ``context_window`` on each covered entry (task 5883).
+
+    A covered agent's chat fetches no model list, so its context ring had no
+    server window and drew 128,000 tokens. It then compacted the chat at about
+    102,000 tokens while the Router served a 1,000,000-token chain. The value
+    is the least window over every Router tier, held to the server's history
+    ceiling (``executor.auto_ring_window``), because the platform picks the
+    tier of each turn. A number of tokens only, never a tier or a model.
+    With routing off, or before the Router answered, no entry gets the field,
+    and the ring keeps its static default.
+    """
+    try:
+        from orchestrator.executor import auto_ring_window
+
+        window = auto_ring_window()
+    except Exception:
+        window = None
+    if not window:
+        return
+    for a in agents:
+        if a.get("tier_routed"):
+            a["context_window"] = int(window)
+
+
 @router.get("", summary="List all registered agents")
 async def list_agents(
     user: UserContext = Depends(get_current_user),
@@ -2245,6 +2314,8 @@ async def list_agents(
     # WS-45 S3: which agents the tier policy covers, so the chat can drop
     # its model picker for exactly those, and name none itself.
     _stamp_tier_routing(merged)
+    # Task 5883: the ring window of a covered agent, from the Router's table.
+    _stamp_ring_window(merged)
 
     # ── Access filter (org access control, enforcement seam 2) ────────────
     # This list feeds both the chat agent picker and the /agents management
@@ -3919,21 +3990,12 @@ async def run_agent_stream_endpoint(
     if req.thread_id and not (req.payload.get("messages") or []):
         _hist_uid = (user.email or "").strip() or "anonymous"
 
-        def _load_history_from_store() -> list[dict[str, str]]:
-            from gateway.routes.chat import _get_messages  # noqa: PLC0415
-            rows = _get_messages(
-                thread_id, _hist_uid, limit=50, organization_id=_room_org,
-            )
-            return [
-                {"role": str(r.get("role") or "user"),
-                 "content": str(r.get("content") or "")}
-                for r in rows
-                if r.get("role") in ("user", "assistant")
-                and str(r.get("content") or "").strip()
-                # WS-51 S4: the current turn is saved before the run, and
-                # it reaches the model as `message`. Not twice.
-                and not (_new_user_id and r.get("id") == _new_user_id)
-            ]
+        # `room` is the room check of this route, so a late joiner of a
+        # `since_join` room loads only the turns that they may read.
+        _load_history_from_store = functools.partial(
+            _stored_history, thread_id, _hist_uid, room=room,
+            organization_id=_room_org, current_id=_new_user_id,
+        )
 
         req.payload["_history_loader"] = _load_history_from_store
 
