@@ -753,14 +753,13 @@ class TestTheTextRoute:
         assert "attached mail" in (got.reason or "")
         assert h.provider_calls == 0
 
-    async def test_an_imap_mailbox_is_unsupported(self, monkeypatch) -> None:
-        """imap.py stores an ordinal as the attachment id, and its fetch gives
-        a MIME part that is still encoded."""
-        h = _Harness(monkeypatch, filename="brief.pdf", payload=b"%PDF-", provider="imap")
+    async def test_an_imap_mailbox_reads_as_each_other_one(self, monkeypatch) -> None:
+        """Task 6029: the IMAP fetch gives the decoded bytes now. The real
+        IMAP provider is in test_email_imap_files.py."""
+        h = _Harness(monkeypatch, filename="notes.txt", payload=b"the price", provider="imap")
         got = await _text()
-        assert (got.kind, got.text) == ("unsupported", "")
-        assert "IMAP" in (got.reason or "")
-        assert h.provider_calls == 0
+        assert (got.kind, got.text) == ("txt", "the price")
+        assert h.provider_calls == 1
 
     async def test_an_id_that_is_not_a_uuid_is_404_before_a_session(self, monkeypatch) -> None:
         """Review round 1: ``uuid.UUID`` takes braces and ``urn:uuid:``, and

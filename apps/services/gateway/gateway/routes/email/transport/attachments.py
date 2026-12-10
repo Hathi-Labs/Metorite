@@ -37,6 +37,7 @@ from acb_skills.attachment_text import (
     unsupported_sentence,
 )
 from acb_skills.attachment_tools import parse_bounded
+from email_ingestion.providers.base import ProviderFileRefused, file_checked
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from gateway.db import TenantUnbound
@@ -225,7 +226,8 @@ async def _fetch_owned_attachment(
         text(
             """SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes,
                       ea.provider_attachment_id, ea.storage_path,
-                      em.provider_message_id, em.account_id, p.provider
+                      em.provider_message_id, em.account_id, p.provider,
+                      em.internet_message_id
                FROM email_attachments ea
                JOIN email_messages em ON ea.message_id = em.id
                JOIN email_accounts p ON em.account_id = p.id
@@ -272,6 +274,13 @@ async def _bytes_of_row(
     #    The key holds the id of the ROW, never the path text (review round
     #    1): `uuid.UUID` and asyncpg read an upper-case id and extra hyphens,
     #    and each spelling used to write its own 15 MB entry.
+    #    Task 6029: an IMAP file has a namespace of its own, because the old
+    #    one can hold the encoded bytes that the old IMAP fetch gave.
+    def _cache_key() -> Any:
+        if str(getattr(row, "provider", None) or "").lower() == "imap":
+            return key("email-att-imap", str(row.id))
+        return key("email-att", str(row.id))
+
     use_cache = bool(org_id)
     cached: bytes | None = None
     if use_cache:
@@ -279,7 +288,7 @@ async def _bytes_of_row(
             async with _binary_redis_gate():
                 with organization_scope(org_id):
                     cached = await get_tenant_redis(binary=True).get(
-                        key("email-att", str(row.id))
+                        _cache_key()
                     )
         except Exception:
             use_cache = False  # fall through to provider fetch
@@ -293,9 +302,16 @@ async def _bytes_of_row(
     async with provider_session(
         db, user_email, account_id=str(row.account_id),
     ) as sess:
-        content = await sess.provider.get_attachment(
-            row.provider_message_id, row.provider_attachment_id
-        )
+        try:
+            content = await file_checked(
+                sess.provider, row.provider_message_id, row.provider_attachment_id,
+                filename=row.filename, size_bytes=row.size_bytes,
+                message_id=getattr(row, "internet_message_id", None),
+            )
+        except ProviderFileRefused as exc:
+            # Task 6029: the words of the refusal reach the member and the
+            # model. A bare error is a 500 or a 502 with no words.
+            raise HTTPException(status_code=exc.status, detail=exc.reason) from None
 
     # ── Store in Redis cache ── never empty bytes: an Outlook item or
     #    reference attachment gives b"", and a cached b"" reads as a miss.
@@ -307,7 +323,7 @@ async def _bytes_of_row(
             async with _binary_redis_gate():
                 with organization_scope(org_id):
                     await get_tenant_redis(binary=True).setex(
-                        key("email-att", str(row.id)),
+                        _cache_key(),
                         ATTACHMENT_CACHE_TTL_SECS,
                         content,
                     )
@@ -321,7 +337,8 @@ async def _bytes_of_row(
 _ACCOUNT_FILE_SQL = text(
     """SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes,
               ea.provider_attachment_id, ea.storage_path,
-              em.provider_message_id, em.account_id, p.provider
+              em.provider_message_id, em.account_id, p.provider,
+              em.internet_message_id
        FROM email_attachments ea
        JOIN email_messages em ON ea.message_id = em.id
        JOIN email_accounts p ON em.account_id = p.id
@@ -460,10 +477,6 @@ _UUID_TEXT = re.compile(r"[0-9A-Fa-f-]+")
 #: database, and the text route never blames the mail provider for it.
 _DB_LIBRARIES = frozenset({"sqlalchemy", "asyncpg", "psycopg", "psycopg_pool"})
 
-_IMAP_REASON = (
-    "I cannot read a file of an IMAP mailbox yet. Ask the member to open it "
-    "in their mail app."
-)
 _ATTACHED_MAIL_REASON = (
     "This attachment is a mail, and I cannot read an attached mail yet. Ask "
     "the member to open it in the Email app."
@@ -496,7 +509,7 @@ class AttachmentTextModel(BaseModel):
     ``kind`` is the type that the shared reader read (a key of
     ``acb_skills.attachment_text.KIND_NAMES``, such as ``pdf``, ``docx`` or
     ``pptx``), or one of four answers with no text:
-    ``unsupported`` (a type or a source that the slice does not read),
+    ``unsupported`` (a type that the slice does not read),
     ``no_text`` (an image, or a file with no text layer) and ``unreadable``
     (the reader refused the file: a password, a limit, a broken file, no page
     that parsed, or a busy reader), and ``busy`` (the OCR slot was in use,
@@ -541,10 +554,10 @@ def _text_suffix(filename: str | None, mime: str | None) -> str:
 def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
     """``(kind, reason)`` when the route answers without the bytes, else None.
 
-    The owned row decides it, before the cache and the provider: an IMAP
-    mailbox (its ids are ordinals and its fetch gives an encoded MIME part),
-    an attached mail, an image, and a type that the shared reader does not
-    read. Never a guess: an unknown type is never decoded as text.
+    The owned row decides it, before the cache and the provider: an attached
+    mail, an image, and a type that the shared reader does not read. Never a
+    guess: an unknown type is never decoded as text. A file of an IMAP mailbox
+    has the same rules as each other file (task 6029).
 
     A name with a suffix decides by the suffix alone (departure 2), so an
     image type does not override ``.txt`` or ``.pdf`` (review round 1). The
@@ -559,8 +572,6 @@ def _no_fetch(row: Any, *, ocr: bool = True) -> tuple[str, str] | None:
     named = _name_suffix(row.filename)
     mime = _mime_base(row.mime_type)
     suffix = named or _SUFFIX_OF_MIME.get(mime, "")
-    if str(row.provider or "").lower() == "imap":
-        return "unsupported", _IMAP_REASON
     if suffix == ".eml" or mime == "message/rfc822":
         return "unsupported", _ATTACHED_MAIL_REASON
     if suffix in _IMAGE_SUFFIXES or (not named and mime.startswith("image/")):

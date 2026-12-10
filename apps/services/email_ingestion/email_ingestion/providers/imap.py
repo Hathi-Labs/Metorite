@@ -48,6 +48,7 @@ import smtplib
 import socket
 import ssl
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
@@ -72,6 +73,7 @@ from .base import (
     EmailFolder,
     EmailMessage,
     EstimateCallback,
+    ProviderFileRefused,
     SyncResult,
     canonical_folder,
     find_unsubscribe_link_in_html,
@@ -1078,30 +1080,35 @@ class IMAPProvider(BaseEmailProvider):
         imap = await self._get_imap()
         return await asyncio.to_thread(step, imap, *args)
 
+    #: Task 6029: a file is checked against its stored row (``file_checked``).
+    FILE_CHECKS_ROW = True
+
     async def get_attachment(
-        self, provider_message_id: str, provider_attachment_id: str
+        self, provider_message_id: str, provider_attachment_id: str, *,
+        filename: str | None = None, size_bytes: int | None = None,
+        message_id: str | None = None,
     ) -> bytes:
-        imap = await self._get_imap()
+        """The decoded bytes of one file of a mail (task 6029).
+
+        The stored id of an IMAP file is its place in the walk of the import
+        (``_file_parts``). It is no MIME section, so the read fetches the mail
+        with ``BODY.PEEK[]``, which leaves it unread, and walks it again.
+        ``_file_bytes`` checks the part against ``filename`` and
+        ``size_bytes`` of the stored row. ``message_id`` is the stored
+        Message-ID, and ``_find_mail`` checks the mail at the UID against it.
+        Each refusal raises ``ProviderFileRefused``. Call it through
+        ``base.file_checked``.
+
+        The commands and the parse run on one worker thread. A request has a
+        provider of its own, so the read never takes the connection of the
+        sync."""
+        if not filename:
+            raise ValueError("An IMAP file read needs the stored file name")
         mailbox, uid = split_imap_message_id(provider_message_id)
-
-        def _get_att() -> bytes:
-            s, _ = imap.select(_imap_quote(mailbox), readonly=True)
-            if s != "OK":
-                raise ValueError(f"Cannot select {mailbox}")
-            s, data = imap.uid(
-                "FETCH",
-                uid,
-                f"(BODY[{provider_attachment_id}])",
-            )
-            if s != "OK" or not data or not data[0]:
-                raise ValueError(f"Attachment not found: {provider_attachment_id}")
-
-            for item in data:
-                if isinstance(item, tuple):
-                    return item[1]
-            raise ValueError("No attachment data in response")
-
-        return await asyncio.to_thread(_get_att)
+        raw = await self._in_imap(
+            _mail_of_file, mailbox, uid, _message_id_key(message_id))
+        return await asyncio.to_thread(
+            _file_bytes, raw, provider_attachment_id, filename, size_bytes)
 
 
 # -- The search and the read by date (task 5225) --------------------------------
@@ -1579,6 +1586,174 @@ def _trash_inbox_uid(imap: Any, uid: str, wanted: str) -> None:
         _log.warning("imap.trash_expunge_not_ok answer=%s", typ)
 
 
+# -- The file of one mail (task 6029) ------------------------------------------
+
+#: The largest mail that a read of a file fetches, in bytes. The server names
+#: the size first (``RFC822.SIZE``), so a larger mail is never fetched. It is
+#: the 35 MiB of ``gmail.GMAIL_MAIL_MAX_BYTES``, which holds the 25 MB of
+#: files that a forward and a saved chat file allow, in base64.
+FILE_MAIL_MAX_BYTES = 36_700_160
+
+#: The seconds that the read looks in the other folders for a moved mail.
+FILE_SEARCH_S = 10.0
+
+_MAIL_MOVED = (
+    "This mail moved or was deleted in the mailbox, so its file cannot be "
+    "read here. Open it in the mail app."
+)
+_FILE_NOT_FOUND = (
+    "The mail in the mailbox does not hold this file any more, so it cannot "
+    "be read here. Open the mail in the mail app."
+)
+_FILE_MAIL_TOO_LARGE = (
+    f"This mail is larger than {FILE_MAIL_MAX_BYTES // (1024 * 1024)} MB, so "
+    "its file cannot be read here. Open it in the mail app."
+)
+
+
+class _FilePart(NamedTuple):
+    """One file of a parsed mail. ``index`` is its place in ``walk()``."""
+
+    index: int
+    part: Any
+    filename: str
+    size: int
+
+
+def _is_file_part(part: Any) -> bool:
+    """True when the import stores this part as a file.
+
+    ⚠️ Each stored ordinal comes from this test. A change of it gives a stored
+    ordinal to another file."""
+    return "attachment" in str(part.get("Content-Disposition", ""))
+
+
+def _file_parts(parsed: Any) -> list[_FilePart]:
+    """The files of a parsed mail, in the order of the import (task 6029).
+
+    The import and the read of a file share it, so the two never drift. The
+    stored id of a file is its place in this list, from 1. ``walk()`` also
+    enters an attached mail, so the files of that mail count too."""
+    found: list[_FilePart] = []
+    if not parsed.is_multipart():
+        return found
+    for index, part in enumerate(parsed.walk()):
+        if not _is_file_part(part):
+            continue
+        payload = part.get_payload(decode=True)
+        found.append(_FilePart(
+            index, part, part.get_filename() or f"attachment-{len(found)}",
+            len(payload) if payload else 0))
+    return found
+
+
+def _parse_as_import(raw: bytes) -> Any:
+    """The mail as the import parses it, from text with each bad byte
+    replaced. So a name and a size compare equal with the stored ones."""
+    return email_lib.message_from_string(
+        raw.decode("utf-8", errors="replace"), policy=email_lib.policy.default)
+
+
+def _file_bytes(
+    raw: bytes, attachment_id: str, filename: str, size: int | None,
+) -> bytes:
+    """The decoded bytes of one file of the mail ``raw``, or a refusal.
+
+    The part at the ordinal ``attachment_id`` must have the stored name and
+    size. Else the one part that has both is the file. With none or several
+    it raises ``ProviderFileRefused``, and never gives a wrong file.
+
+    The compare reads the mail as the import did. A part with raw 8-bit bytes
+    is damaged in that view, and so is its stored size, so the bytes come from
+    a second parse, of the bytes themselves. An attached mail has no bytes of
+    its own and gives ``b""``, as an attached mail of Outlook does."""
+    parsed = _parse_as_import(raw)
+    files = _file_parts(parsed)
+
+    def _fits(f: _FilePart) -> bool:
+        return (f.filename.replace("\x00", "") == filename
+                and (size is None or f.size == size))
+
+    ordinal = re.fullmatch(r"[0-9]{1,6}", attachment_id or "")
+    place = int(attachment_id) - 1 if ordinal else -1
+    at_place = files[place:place + 1] if place >= 0 else []
+    fits = [f for f in at_place if _fits(f)] or [f for f in files if _fits(f)]
+    if len(fits) != 1:
+        _log.warning("imap.file_refused reason=no_match files=%d fits=%d",
+                     len(files), len(fits))
+        raise ProviderFileRefused(_FILE_NOT_FOUND)
+    part = fits[0].part
+    if not raw.isascii():
+        exact = list(email_lib.message_from_bytes(
+            raw, policy=email_lib.policy.default).walk())
+        # The two parses split the mail on the same lines. If not, refuse.
+        if len(exact) != sum(1 for _ in parsed.walk()):
+            raise ProviderFileRefused(_FILE_NOT_FOUND)
+        part = exact[fits[0].index]
+    return part.get_payload(decode=True) or b""
+
+
+def _mail_size(imap: Any, uid: str) -> int | None:
+    """The bytes of mail ``uid`` of the selected folder, or None when the
+    folder has no such mail."""
+    status, data = imap.uid("FETCH", uid, "(UID RFC822.SIZE)")
+    for item in (data or []) if status == "OK" else []:
+        line = item.decode("ascii", errors="replace") if isinstance(item, bytes) else ""
+        size = re.search(r"\bRFC822\.SIZE\s+(\d+)", line)
+        if size and re.search(rf"\bUID\s+{uid}\b", line):
+            return int(size.group(1))
+    return None
+
+
+def _find_mail(imap: Any, mailbox: str, uid: str, wanted: str) -> tuple[str, int]:
+    """Select the folder that holds the mail, and give its UID and its size.
+
+    A stored UID can name no mail, or another mail: a client moved the mail,
+    or the server built the folder again. ``wanted`` is the compare key of the
+    stored Message-ID (``_message_id_key``), and the mail at the UID must hold
+    it. Else the mail with that Message-ID in another folder is the mail.
+    With no stored Message-ID, the UID alone names the mail, and
+    ``_file_bytes`` still checks the name and the size of the file."""
+    if re.fullmatch(r"[0-9]+", uid) and imap.select(
+            _imap_quote(mailbox), readonly=True)[0] == "OK":
+        size = _mail_size(imap, uid)
+        if size is not None and (not wanted or wanted in _message_id_at(imap, uid)):
+            return uid, size
+    # Printable ASCII only: a mail chose this text, and it goes in a command.
+    if re.fullmatch(r"[!-~]{1,500}", wanted):
+        names = [mailbox, *(n for _f, n in _open_folders(imap) if n.isascii())]
+        end = time.monotonic() + FILE_SEARCH_S
+        for name in dict.fromkeys(names):
+            if time.monotonic() > end:
+                break
+            if imap.select(_imap_quote(name), readonly=True)[0] != "OK":
+                continue
+            # SEARCH HEADER finds a part of a value, so each hit is checked.
+            for hit in _search_uids(imap, "HEADER", "Message-ID", _imap_quote(wanted))[-3:]:
+                size = _mail_size(imap, str(hit))
+                if size is not None and wanted in _message_id_at(imap, str(hit)):
+                    return str(hit), size
+    _log.warning("imap.file_refused reason=mail_moved")
+    raise ProviderFileRefused(_MAIL_MOVED)
+
+
+def _mail_of_file(imap: Any, mailbox: str, uid: str, wanted: str) -> bytes:
+    """The raw bytes of the mail that holds a file. It runs on one worker
+    thread, so no other command can select another folder between the steps.
+
+    ``BODY.PEEK[]`` leaves the mail unread. A mail over
+    :data:`FILE_MAIL_MAX_BYTES` raises before the fetch."""
+    uid, size = _find_mail(imap, mailbox, uid, wanted)
+    if size > FILE_MAIL_MAX_BYTES:
+        raise ProviderFileRefused(_FILE_MAIL_TOO_LARGE, status=413)
+    status, data = imap.uid("FETCH", uid, "(UID BODY.PEEK[])")
+    found = [p[1] for p in data or []
+             if isinstance(p, tuple) and len(p) > 1 and isinstance(p[1], bytes)]
+    if status != "OK" or len(found) != 1:
+        raise RuntimeError(f"IMAP UID FETCH answered {status}")
+    return found[0]
+
+
 # -- IMAP message parsing helpers ----------------------------------------------
 
 
@@ -1707,31 +1882,30 @@ def _parse_imap_raw_message(
     body_html = None
     attachments: list[Attachment] = []
 
+    # Task 6029: the id of a file is its place in this walk, and the read of
+    # the file walks the mail again with the same function.
+    for place, found in enumerate(_file_parts(parsed), start=1):
+        attachments.append(Attachment(
+            id=f"{uid}_{place}",
+            filename=found.filename,
+            mime_type=found.part.get_content_type(),
+            size_bytes=found.size,
+            provider_attachment_id=f"{place}",
+            provider_part_id=f"{place}",
+        ))
+
     if parsed.is_multipart():
         for part in parsed.walk():
             content_type = part.get_content_type()
-            disposition = str(part.get("Content-Disposition", ""))
 
-            if "attachment" in disposition:
-                filename = part.get_filename() or f"attachment-{len(attachments)}"
-                payload = part.get_payload(decode=True)
-                size = len(payload) if payload else 0
-                amime = part.get_content_type()
-                att_id = f"{len(attachments) + 1}"
-                attachments.append(Attachment(
-                    id=f"{uid}_{att_id}",
-                    filename=filename,
-                    mime_type=amime,
-                    size_bytes=size,
-                    provider_attachment_id=att_id,
-                    provider_part_id=att_id,
-                ))
-            elif content_type == "text/plain" and "attachment" not in disposition:
+            if _is_file_part(part):
+                continue
+            if content_type == "text/plain":
                 payload = part.get_payload(decode=True)
                 if payload:
                     charset = part.get_content_charset() or "utf-8"
                     body_text = _decode_body(payload, charset)
-            elif content_type == "text/html" and "attachment" not in disposition:
+            elif content_type == "text/html":
                 payload = part.get_payload(decode=True)
                 if payload:
                     charset = part.get_content_charset() or "utf-8"
