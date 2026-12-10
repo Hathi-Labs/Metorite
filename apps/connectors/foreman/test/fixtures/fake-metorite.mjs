@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 
 const [, , stateFile, callsFile] = process.argv;
+// The test that started it is gone (its pipe closed): end too, so a cut test run leaves nothing.
+process.stdin.on('end', () => process.exit(0)).on('error', () => process.exit(0)).resume();
 const claimed = new Set();
 let held = []; // the answers that wait for a gate
 const record = (o) => fs.appendFileSync(callsFile, JSON.stringify({ at: Date.now(), ...o }) + '\n');

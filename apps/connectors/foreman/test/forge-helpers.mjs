@@ -65,7 +65,7 @@ export async function forge({ connected = true, extraEnv = {} } = {}) {
     for (let i = 0; ; i++) { try { fs.renameSync(tmp, stateFile); return; } catch (e) { if (i > 40) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); } }
   };
   set({});
-  const server = spawn(process.execPath, [path.join(here, 'fixtures', 'fake-metorite.mjs'), stateFile, callsFile], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  const server = spawn(process.execPath, [path.join(here, 'fixtures', 'fake-metorite.mjs'), stateFile, callsFile], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
   const port = await new Promise((resolve, reject) => { server.stdout.once('data', (d) => resolve(Number(d))); server.once('exit', () => reject(new Error('the fake server ended'))); });
   const env = { FOREMAN_METORITE_URL: `http://127.0.0.1:${port}/mcp`, FOREMAN_TEST_FREE_MB: '999999', FOREMAN_TICK_MS: '300', ...extraEnv };
   const sb = sandbox({ extraEnv: env });
