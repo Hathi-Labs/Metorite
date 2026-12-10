@@ -6,8 +6,8 @@
 --         It hangs from an agent run, as the notices (655) and the strands
 --         (305) do. One run can have more than one order over its life: the
 --         first start, and one after each answer (FORGE-6).
---       * `seat_connection_id` is one agent connection that has a row in
---         `agent_box_health`. The route checks that the seat is a seat of the
+--       * `seat_connection_id` is one agent connection that has a row in the
+--         machine record (539). The route checks that the seat is a seat of the
 --         member who orders (the person check, `forge_checks.py`).
 --       * `state` holds the seven states of the spec now, so FORGE-4 and
 --         later slices need no swap of the CHECK. FORGE-3 writes `waiting`.

@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/metorite_forge.md`` §5 "The four checks", §5.1 "No
 third axis" and §14.2 FORGE-3. The fence of §15: "A job runs only at a seat
 of its own member".
 
-* **The person check.** The seat is a row of ``agent_box_health`` whose
+* **The person check.** The seat is a machine record (``box_health.member_has_seat``) whose
   ``member_email`` is the caller. Else 403 ``not_your_machine``: the seat of
   another member, a connection with no machine record, and a seat of another
   organization.
@@ -70,7 +70,8 @@ class TestTheOrder:
 
     def test_flag_then_project_then_person_then_the_write(self) -> None:
         source = inspect.getsource(starts.post_start_order)
-        marks = ("_require_forge(", "check_project(", "check_person(", "_OWN_OPEN_RUN_SQL",
+        marks = ("_require_forge(", "check_project(", "assert_task_project_open(",
+                 "check_person(", "_OWN_OPEN_RUN_SQL",
                  "start_agent_run(", "_INSERT_SQL")
         at = [source.index(m) for m in marks]
         assert at == sorted(at), dict(zip(marks, at, strict=True))
@@ -81,10 +82,14 @@ class TestTheOrder:
         assert source.index("check_project(") < source.index("_LIST_SQL")
 
     def test_the_person_check_reads_the_member_of_the_machine_record(self) -> None:
-        sql = forge_checks._SEAT_SQL
+        from gateway.routes import box_health
+
+        sql = box_health._MEMBER_SEAT_SQL
         assert "FROM agent_box_health" in sql
         assert "lower(h.member_email) = :me" in sql
         assert "organization_id" not in sql, "the tenant arm is FORCE RLS, never a bind"
+        # SW-77a "One channel": the read lives in the writer module.
+        assert "member_has_seat(" in inspect.getsource(forge_checks.check_person)
 
     def test_the_project_check_is_the_task_visibility(self) -> None:
         assert "load_visible_task(" in inspect.getsource(forge_checks.check_project)
@@ -156,6 +161,25 @@ class TestTheProjectCheck:
         async with _session(f.p) as call:
             got = await order(call, f.m, f.task_a, f.seat_c)
         assert got.status_code == 404, got.text
+
+    async def test_a_task_of_an_archived_project_gets_409(self, f) -> None:  # noqa: F811
+        """No new agent work on a task of an archived project
+        (``core.assert_task_project_open``). Nothing is written."""
+        from sqlalchemy import text
+
+        archive = ("UPDATE pm_projects SET archived_at = {} WHERE id ="
+                   " (SELECT project_id FROM pm_tasks WHERE id = CAST(:t AS uuid))")
+        with f.p.admin_engine.begin() as c:
+            c.execute(text(archive.format("now()")), {"t": f.task_a})
+        try:
+            async with _session(f.p) as call:
+                got = await order(call, f.a, f.task_a, f.seat_a)
+        finally:
+            with f.p.admin_engine.begin() as c:
+                c.execute(text(archive.format("NULL")), {"t": f.task_a})
+        assert got.status_code == 409, got.text
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_runs") == 0
+        assert _count(f.p, "SELECT count(*) FROM pm_agent_run_starts") == 0
 
     async def test_a_task_of_another_org_gets_404(self, f) -> None:  # noqa: F811
         async with _session(f.p) as call:

@@ -19,8 +19,9 @@ The rules:
 * Only a person orders a start here. A signed agent gets 403 ``member_only``.
   The spec does not say yet which seat a start by a session takes.
 * The order of the checks: the project check (404, so the route never shows
-  that a task exists), the person check (403 ``not_your_machine``), and the
-  caller's own open run of the task (409 ``start_exists``).
+  that a task exists), the archived project (409, ``core.assert_task_project_open``),
+  the person check (403 ``not_your_machine``), and the caller's own open run of
+  the task (409 ``start_exists``).
 * The run opens through the existing member start,
   ``agent_runs.start_agent_run``, in the state ``created``. This module does
   not copy that path. A start with no text sends the standard wish
@@ -54,7 +55,12 @@ from gateway.routes.projects.agent_runs import (
     _refusal,
     require_agent_runs,
 )
-from gateway.routes.projects.core import _tenant_session, resolve_visibility, router
+from gateway.routes.projects.core import (
+    _tenant_session,
+    assert_task_project_open,
+    resolve_visibility,
+    router,
+)
 from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES, connection_gone_sql
 from gateway.routes.projects.forge_checks import check_person, check_project, forge_allowed
 from pydantic import BaseModel, ConfigDict, Field
@@ -106,7 +112,8 @@ class StartOrderIn(BaseModel):
 #: leaves such a run out.
 _OWN_OPEN_RUN_SQL = (
     "SELECT r.id FROM pm_agent_runs r"
-    " WHERE r.task_id = CAST(:tid AS uuid) AND r.member_email = :me"
+    " WHERE r.task_id = CAST(:tid AS uuid) AND r.task_id IS NOT NULL"
+    "   AND r.member_email = :me"
     "   AND r.status = ANY(:open)"
     f"  AND NOT {connection_gone_sql('r')}"
     " LIMIT 1"
@@ -197,7 +204,8 @@ async def post_start_order(
     """A member orders a start of an agent at one of their own seats (FORGE-3).
 
     201 with the order (state ``waiting``) and the run (state ``created``).
-    404 with the flag off, and for a task that the caller cannot open. 403
+    404 with the flag off, and for a task that the caller cannot open. 409
+    for a task of an archived project. 403
     ``member_only`` for a signed agent, and ``not_your_machine`` for a seat
     that is not the caller's. 409 ``start_exists`` when the caller already has
     an open run of the task, and 409 ``task_held`` (from the member start)
@@ -213,7 +221,9 @@ async def post_start_order(
 
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
-        await check_project(db, vis, task_id)
+        task = await check_project(db, vis, task_id)
+        # No new agent work on a task of an archived project (409).
+        await assert_task_project_open(db, task)
         await check_person(db, me, seat)
         own = (await db.execute(text(_OWN_OPEN_RUN_SQL), {
             "tid": task_id, "me": me, "open": list(AGENT_RUN_OPEN_STATUSES),
