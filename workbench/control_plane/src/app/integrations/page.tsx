@@ -64,9 +64,11 @@ import PluginsView from "./components/PluginsView";
 import SkillsView from "./components/SkillsView";
 import {
   RECONNECT_PARAM,
+  TALLY_JOB,
   guideEntries,
   guideKindOf,
   reconnectTarget,
+  tallyJobOn,
   withoutReconnect,
   type GuideKind,
 } from "./lib/connectGuide";
@@ -315,6 +317,14 @@ function IntegrationsPageInner() {
           id="add-mcp"
           onOpen={() => setAddingMcp(true)}
         />
+      )}
+
+      {/* LCJ-1e: the guide `integrations.connect-tally` opens the dialog with
+          `?do=connect-tally`. The job mounts only when the Add menu holds
+          Connect Tally, so the same gate applies. The command bar has no row
+          for it, so it does not wait for the shell bar flag (`ungated`). */}
+      {tallyJobOn(guides) && (
+        <ShellJob id={TALLY_JOB} ungated onOpen={() => setGuide("tally")} />
       )}
 
       {pairing && (
