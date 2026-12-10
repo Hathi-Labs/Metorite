@@ -19,7 +19,7 @@
  * of the done step. With no such prop, every screen stays as LNK-4 drew it.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
@@ -138,6 +138,17 @@ export function CodeStep({
   onLookup: () => void;
   onCancel: () => void;
 }) {
+  // LCJ-5: "Connect again" asks for the code. On a cold open the box is still
+  // disabled while the access read loads, so the Modal cannot focus it. Focus
+  // it once, as soon as it is enabled.
+  const codeRef = useRef<HTMLInputElement>(null);
+  const focusedOnce = useRef(false);
+  const codeShut = disabled || Boolean(blocked);
+  useEffect(() => {
+    if (!codeFocus || codeShut || focusedOnce.current) return;
+    focusedOnce.current = true;
+    codeRef.current?.focus();
+  }, [codeFocus, codeShut]);
   return (
     <form
       className="flex min-h-0 flex-1 flex-col"
@@ -155,6 +166,7 @@ export function CodeStep({
                 value={code}
                 onChange={(e) => onCode(formatCode(e.target.value))}
                 placeholder="XXXX-XXXX"
+                ref={codeRef}
                 autoFocus={codeFocus}
                 data-code-input=""
                 autoComplete="off"
@@ -623,6 +635,11 @@ export default function ConnectorPairModal({
       description={description}
       size={size}
       closeLabel="Close"
+      // LCJ-5: "Connect again" opens the dialog for the code. The Modal moves
+      // the focus to its first control (Close), so `autoFocus` alone loses.
+      initialFocus={
+        codeFocus ? () => document.querySelector<HTMLElement>("[data-code-input]") ?? true : undefined
+      }
     >
       {doneMachine ? (
         <DoneStep
