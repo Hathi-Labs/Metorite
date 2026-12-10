@@ -19,6 +19,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const RID = "a".repeat(32);
 const RID_ONE = "b".repeat(32);
+const RID_FOUR = "c".repeat(32);
 
 type Card = { rid: string; questions: Record<string, unknown>[] };
 
@@ -37,6 +38,23 @@ const ONE_PICKS_ONLY: Card = {
   questions: [
     { header: "Address", question: "Which address do I use?", allowFreeformInput: false,
       options: [{ label: "Home" }, { label: "Office" }] },
+  ],
+};
+
+/** The owner's card of 2026-12-10 07:27 UTC (task 5887): 4 questions, 3 with
+ *  one pick and 1 with several. The server forces a text box on each
+ *  (`ask_tools.ask_questions`), so each question draws its own. */
+const FOUR: Card = {
+  rid: RID_FOUR,
+  questions: [
+    { header: "Audience", question: "Who reads it?", allowFreeformInput: true,
+      options: [{ label: "Staff" }, { label: "Clients" }] },
+    { header: "Tone", question: "Which tone?", allowFreeformInput: true,
+      options: [{ label: "Formal" }, { label: "Friendly" }] },
+    { header: "Length", question: "How long?", allowFreeformInput: true,
+      options: [{ label: "Short" }, { label: "Long" }] },
+    { header: "Topics", question: "Which topics?", multiSelect: true, allowFreeformInput: true,
+      options: [{ label: "Prices" }, { label: "Dates" }, { label: "Staff" }] },
   ],
 };
 
@@ -181,5 +199,35 @@ test.describe("words typed while a question card waits never sit unread", () => 
     await expect(page.getByText("Booked at the office.").first()).toBeVisible();
     // Nothing went as a steer.
     expect((await chatBodies(page)).length).toBe(1);
+  });
+
+  test("the owner's card of 4 questions: each draws its own text box, typed words alone answer one, Submit sends them under its header", async ({ page }) => {
+    await install(page, FOUR);
+    await startTurn(page);
+
+    const card = page.locator('[data-elicitation-card="open"]');
+    await expect(card).toContainText("Which topics?", { timeout: 15_000 });
+    // One text box for each question, the several-pick question too.
+    const own = card.getByRole("textbox", { name: "Your own answer" });
+    await expect(own).toHaveCount(4);
+    const submit = card.getByRole("button", { name: "Submit", exact: true });
+
+    await card.getByRole("button", { name: "Staff" }).first().click();
+    await card.getByRole("button", { name: "Friendly" }).click();
+    await card.getByRole("button", { name: "Short" }).click();
+    await expect(submit).toBeDisabled();
+    // Topics: typed words only, no option picked. Submit opens.
+    await own.nth(3).fill("The new office hours");
+    await expect(submit).toBeEnabled();
+    await submit.click();
+
+    await expect.poll(async () => (await respondBodies(page)).length).toBe(1);
+    const sent = (await respondBodies(page))[0];
+    expect(sent.request_id).toBe(RID_FOUR);
+    const answer = String(sent.answer);
+    // The words reach the model under the header of their question.
+    expect(answer).toMatch(/\[Topics\]\n[^\[]*The new office hours/);
+    for (const h of ["[Audience]", "[Tone]", "[Length]"]) expect(answer).toContain(h);
+    await expect(page.locator('[data-elicitation-card="open"]')).toHaveCount(0);
   });
 });

@@ -457,3 +457,34 @@ def test_the_client_stop_words_equal_the_server_stop_words():
     body = re.search(r"BARE_STOPS: ReadonlySet<string> = new Set\(\[(.*?)\]\)", src, re.S)
     assert body
     assert set(re.findall(r'"([^"]+)"', body.group(1))) == set(steer._BARE_STOPS)
+
+
+def test_the_owners_card_of_four_questions_takes_typed_words_under_each_header():
+    """The owner's card of 2026-12-10 07:27 UTC (task 5887): 4 questions, 3
+    with one pick and 1 with several, and the model asked for no text box.
+    Each question draws its own text box, and the words typed for one
+    question reach the model under its header."""
+    _clean()
+    single = [{"header": h, "question": f"{h}?", "allowFreeformInput": False,
+               "options": [{"label": "A"}, {"label": "B"}]}
+              for h in ("Audience", "Tone", "Length")]
+    several = {"header": "Topics", "question": "Which topics?", "multiSelect": True,
+               "allowFreeformInput": False,
+               "options": [{"label": "Prices"}, {"label": "Dates"}]}
+    answer = ("[Audience]\nSelected: A\n\n[Tone]\nSelected: B\n\n[Length]\nSelected: A"
+              "\n\n[Topics]\nThe new office hours")
+
+    async def run():
+        _q, task, card = await _ask_a(_questions(*single, several))
+        rid = card["value"]["request_id"]
+        assert executor.resolve_user_input(
+            rid, answer, True, thread_id=executor._pending_user_input.owner_of(rid))
+        return card, await asyncio.wait_for(task, timeout=3)
+
+    card, result = asyncio.run(run())
+    qs = card["value"]["questions"]
+    assert [q["header"] for q in qs] == ["Audience", "Tone", "Length", "Topics"]
+    assert all(q["allowFreeformInput"] is True for q in qs)
+    assert qs[3]["multiSelect"] is True
+    assert "[Topics]\nThe new office hours" in result
+    _clean()
