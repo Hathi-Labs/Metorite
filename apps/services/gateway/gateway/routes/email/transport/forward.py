@@ -15,7 +15,7 @@ original, in this order:
    the mailbox of the mail is 404 too, as for a reply (EM-T8a, D-EM-19).
 2. The files. ``include_attachments`` (default true) takes every file of the
    mail. ``attachment_ids`` takes the named files only, and each must be a
-   file of THIS mail.
+   file of THIS mail. An IMAP mailbox forwards no file (422).
 3. The note and the signature of the mailbox.
 4. The send, by one of two paths:
 
@@ -62,7 +62,6 @@ Fence: ``tests/unit/test_email_forward.py`` (hermetic) and
 from __future__ import annotations
 
 import html as _html
-import imaplib
 import json
 import re
 from collections.abc import Iterator
@@ -104,6 +103,11 @@ OUTLOOK_SUBSET = (
     "On an Outlook mailbox, a forward carries every file of the email or "
     "none of them, so nothing was sent. Forward it with all its files, or "
     "with none."
+)
+
+_IMAP_FILES = (
+    "I cannot forward the files of an IMAP mailbox yet, so nothing was sent. "
+    "Forward it without the files, or forward it from the mail app."
 )
 
 
@@ -279,6 +283,8 @@ async def forward_email(
             chosen = [by_id[a] for a in dict.fromkeys(wanted)]
         else:
             chosen = list(files) if req.include_attachments else []
+        if chosen and str(row.provider or "").lower() == "imap":
+            raise HTTPException(status_code=422, detail=_IMAP_FILES)
 
         # 3. The note and the signature of the mailbox, as on a send. The
         # resolver gives the signature of a forward (WS-17 SG-2, D-EM-66).
@@ -297,7 +303,6 @@ async def forward_email(
 
         # ``drafting`` imports ``send``, so the 413 mapper comes in here too.
         from gateway.routes.email.automation.drafting import _mail_too_large
-        from gateway.routes.email.transport.send import _mail_server_refused
 
         async with provider_session(db, owner, account_id=account_id) as sess:
             native = bool(getattr(sess.provider, "forwards_natively", False))
@@ -335,8 +340,7 @@ async def forward_email(
             body_text, body_html = forward_bodies(
                 note_text, note_html, forward_header(row),
                 original_text or row.snippet or "", original_html)
-            # Task 6029: an IMAP mailbox sends by SMTP, with its own refusals.
-            with _mail_too_large(), _provider_refusal(), _mail_server_refused(sess.provider):
+            with _mail_too_large(), _provider_refusal():
                 sent_id = await sess.provider.send_message(
                     to=req.to,
                     subject=subject,
@@ -413,16 +417,8 @@ async def _fetch_files(
     attachments: list[dict[str, Any]] = []
     total = 0
     for f in chosen:
-        try:
-            with _provider_refusal():
-                got = await _fetch_owned_attachment(db, str(f.id), user)
-        except (OSError, imaplib.IMAP4.error) as exc:
-            # Task 6029: the server of an IMAP mailbox raises no httpx error.
-            _log.warning("email.forward_unreached", error=type(exc).__name__)
-            raise HTTPException(
-                status_code=502,
-                detail="The mail provider did not answer, so nothing was sent.",
-            ) from None
+        with _provider_refusal():
+            got = await _fetch_owned_attachment(db, str(f.id), user)
         if not got.content:
             raise HTTPException(
                 status_code=422,

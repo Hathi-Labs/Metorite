@@ -2,7 +2,7 @@
 
 > **Dated 2026-12-10, a file of an IMAP mailbox reads (task 6029, Rung 0, §10.4.12).** Built on branch `imap-files-6029`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_files.py`.
 
-> The IMAP fetch read the stored ordinal of a file as a MIME section. So each IMAP file was wrong, and the text route refused it. The fetch now walks the mail as the import does. It checks the name and the size, and it gives the decoded bytes. A forward from an IMAP mailbox carries its files.
+> The IMAP fetch read the stored ordinal of a file as a MIME section. So each IMAP file was wrong, and the text route refused it. The fetch now walks the mail as the import does. It checks the name and the size, and it gives the decoded bytes. A forward of an IMAP file still answers 422.
 
 > **Dated 2026-12-08, the default rules run by default (task 5636, D-EM-75, §12.3.13.7).** Owner 2026-12-08: "Have the default rules run by default." Built on branch `mailrules-5636`, not merged. Dark behind `EMAIL_DEFAULT_RULES_ORGS` (empty). Migration 656 adds `email_accounts.preset_rules_seeded_at`. For a listed org, a mailbox gets the preset rules once after its first sync, and a Gmail mailbox with no settings row reads Auto-run ON. `scripts/seed_default_email_rules.py` seeds the mailboxes with no rules (a dry run by default, `--apply` writes). Fences: `tests/unit/test_email_default_rules.py` and its `_r8` half.
 
@@ -20417,7 +20417,7 @@ optional note, and `include_attachments` (true by default) or `attachment_ids`.
    after it. Above the cap it answers 413 and sends nothing.
 4. **The bytes.** Each file comes through `_fetch_owned_attachment`, the one owned fetch of a
    file. A file with no bytes (an attached mail, a cloud link) answers 422 and sends nothing.
-   An IMAP mailbox forwards its files too (task 6029).
+   An IMAP mailbox forwards no file (422).
 5. **The body.** The note and the signature of the mailbox come first. Then a forwarded header
    (From, Date, Subject, To, Cc), then the original. The original HTML is kept. The route reads
    it from the row, then from the cache of the reading pane, then once from the provider.
@@ -20562,8 +20562,8 @@ migration, and no flag.
      without files". The pane sends nothing while the notice shows.
    - The route sends from the mailbox that holds the email. A forward with another From
      stops in the pane and names that mailbox.
-   - `forwardFailure` gives each answer of the route its words. A 413, the Outlook 422
-     and the 422 of a file with no bytes offer "Forward without files",
+   - `forwardFailure` gives each answer of the route its words. A 413, the Outlook 422,
+     the IMAP 422 and the 422 of a file with no bytes offer "Forward without files",
      which sends again with no file. A 401, a 404, a 429 and a 502 each say what to do.
    - The note and the AI help (`compose-assist`, forward mode) are as before. The
      server adds the forwarded header, the original and the signature.

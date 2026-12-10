@@ -152,6 +152,7 @@ export const FORWARD_UNSURE =
  */
 export const FORWARD_DETAIL_MARKERS = {
   outlookSubset: "On an Outlook mailbox",
+  imapFiles: "files of an IMAP mailbox",
   noBytes: "gave no bytes for the file",
 } as const;
 
@@ -194,7 +195,7 @@ function knownFailure(err: unknown): Omit<ForwardFailure, "unsure"> | null {
     if (detail.includes(FORWARD_DETAIL_MARKERS.outlookSubset)) {
       return { text: `${OUTLOOK_ALL_OR_NONE} Nothing was sent.`, offerNoFiles: true };
     }
-    if (detail.includes(FORWARD_DETAIL_MARKERS.noBytes)) {
+    if (detail.includes(FORWARD_DETAIL_MARKERS.imapFiles) || detail.includes(FORWARD_DETAIL_MARKERS.noBytes)) {
       return { text: detail, offerNoFiles: true };
     }
     return { text: detail || "The mail provider refused the forward. Nothing was sent.", offerNoFiles: false };

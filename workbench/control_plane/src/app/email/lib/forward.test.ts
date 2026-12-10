@@ -134,7 +134,8 @@ describe("the words of each refusal", () => {
     expect(f.offerNoFiles).toBe(true);
   });
 
-  it("422 of a file with no bytes offers a forward without files", () => {
+  it("422 of an IMAP mailbox or a file with no bytes offers a forward without files", () => {
+    expect(forwardFailure(refusal(422, "I cannot forward the files of an IMAP mailbox yet, so nothing was sent.")).offerNoFiles).toBe(true);
     expect(forwardFailure(refusal(422, "The mail provider gave no bytes for the file 'a.eml'.")).offerNoFiles).toBe(true);
   });
 
