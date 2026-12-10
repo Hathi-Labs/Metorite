@@ -1285,7 +1285,7 @@ def test_gmail_connect_members_refuses_a_bad_address(value: str):
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize(("conf", "key"), [
-    ("gcp.prod.conf", "aroh-gmail-connect-members=sharat@dewin.in"),
+    ("gcp.prod.conf", "aroh-gmail-connect-members=ishaan.pilar@dewin.in;sharat@dewin.in"),
     ("gcp.conf", "aroh-gmail-connect-members=none"),
 ])
 def test_gmail_connect_list_reaches_the_metadata_only_from_the_conf(tmp_path: Path, conf: str, key: str):
@@ -1307,7 +1307,7 @@ def test_gmail_connect_list_reaches_the_metadata_only_from_the_conf(tmp_path: Pa
 def test_the_prod_gmail_list_names_only_dewin_members_and_test_has_none():
     """Task 5935: the live Gmail test is internal. Each listed address is a
     Dewin address, so no customer is on the list before go-live."""
-    members = _prod_env()["AROH_GMAIL_CONNECT_MEMBERS"]
+    members = _prod_env()["AROH_GMAIL_CONNECT_MEMBERS"].strip("'\"")
     assert members, "the prod list names the internal testers"
     assert "," not in members
     for addr in members.split(";"):
