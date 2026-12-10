@@ -17,7 +17,7 @@ import { productName } from "@/lib/brand";
 
 import type { Connection } from "./connections";
 import { isLinkRow, linkStateLine } from "./connectorLink";
-import { BC_KIND } from "./connectorPairing";
+import { BC_KIND, isBcKind } from "./connectorPairing";
 
 export type GuideKind = "tally" | typeof BC_KIND;
 
@@ -342,4 +342,63 @@ export function liveLine(
     return connectedLine;
   }
   return linkStateLine(row, nowMs) ?? waiting;
+}
+
+// ── Connect again on a link row, and the bell's deep link (LCJ-5) ──────────
+//
+// Task 5879. Fence: `connectGuide.test.ts`. The gateway decides which `link`
+// row needs an admin (`link_attention`), and the bell item of the same row
+// reads the same rule. The row then offers "Connect again", the words of the
+// API rows (`RECONNECT_LABEL`). It opens the guide dialog of the row's kind on
+// the code step. The bell item links to `linkReconnectHref`, and the page opens
+// the same dialog from it.
+
+/** The query key of the bell's deep link: the server name of the link row. */
+export const RECONNECT_PARAM = "reconnect";
+
+/** The address that the bell item opens. The gateway builds the same one (`needs.py` `reconnect_href`). */
+export function linkReconnectHref(name: string): string {
+  return `/integrations?view=connections&${RECONNECT_PARAM}=${encodeURIComponent(name)}`;
+}
+
+/** The guide of a link row: Business Central for its kind, else Tally. */
+export function guideKindOf(row: Pick<Connection, "detail">): GuideKind {
+  return isBcKind(row.detail?.connector_kind) ? BC_KIND : "tally";
+}
+
+/**
+ * What a link row that needs an admin offers: the button for a member with
+ * `integrations:manage` while the guide is on, the words for each other
+ * member, else nothing. No button that the member cannot use (§3.11.6).
+ */
+export function linkReconnectOffer(
+  row: Connection,
+  canManage: boolean,
+  guideOn: boolean,
+): "button" | "ask" | null {
+  if (!isLinkRow(row) || !row.link_attention) return null;
+  if (!canManage) return "ask";
+  return guideOn ? "button" : null;
+}
+
+/** The address with the deep link taken out, so a reload does not open the dialog again. */
+export function withoutReconnect(pathname: string, params: { toString(): string }): string {
+  const next = new URLSearchParams(params.toString());
+  next.delete(RECONNECT_PARAM);
+  const q = next.toString();
+  return q ? `${pathname}?${q}` : pathname;
+}
+
+/**
+ * The link row that the deep link names, or null. The row must exist and need
+ * an admin. Any other name does nothing: the link never opens a dialog for a
+ * row that is well, and never for a name that the list does not hold.
+ */
+export function reconnectTarget(
+  params: { get(name: string): string | null },
+  rows: readonly Connection[] | null | undefined,
+): Connection | null {
+  const name = params.get(RECONNECT_PARAM);
+  if (!name) return null;
+  return (rows ?? []).find((r) => isLinkRow(r) && r.detail?.name === name && Boolean(r.link_attention)) ?? null;
 }

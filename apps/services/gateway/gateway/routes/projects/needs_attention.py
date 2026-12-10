@@ -28,6 +28,18 @@ names one task and the one next action that ends it:
    may set its lead. The open work is Load's open-work predicate, and the
    lead test is ``authority.no_lead_sql``.
 
+5. ``digest`` (SW-62 items 1 to 3, ``agent_coordination.md`` SW-62). ONE
+   row for the open digest of the org: "N runs have no live session". The
+   sweep writes the digest when one pass finds a backlog
+   (``agent_run_sweep.DIGEST_AFTER``). The row lists only the runs that still
+   fit the digest (``filters.digest_entry_fits_sql``), on a task that the
+   reader can see (D12, ``task_visibility_clause``) and that is not closed,
+   and that the reader may END: ``person_may_end_sql`` or
+   :data:`RELEASE_ADMIN_PERMISSION`, the rule of Release (item 6). With no
+   such run, the reader gets no row. The runs whose task has open subtasks
+   that the reader can see are grouped as ``epic_holds``. A run that the
+   digest holds is never a ``stalled`` row too.
+
 EOS-5 (task 5465, ``agent_coordination.md`` §3.3). While
 ``AGENT_BLOCKER_NUDGE_ORGS`` holds the org, the ``stalled`` kind also lists
 each early quiet blocking run (``filters.quiet_blocking_clause``) with the
@@ -93,24 +105,31 @@ from gateway.routes.projects.core import (
 )
 from gateway.routes.projects.filters import (
     AGENT_RUN_OPEN_STATUSES,
+    DIGEST_REASON,
     QUIET_BLOCKING_REASON,
     agent_runs_enabled,
     blocked_open_from_sql,
     blocker_nudge_allowed,
     connection_gone_sql,
+    digest_entry_fits_sql,
+    in_open_digest_sql,
     open_block_sql,
+    open_digest_from_sql,
     open_recovery_sql,
     quiet_blocking_clause,
     task_closed_sql,
 )
 from sqlalchemy import text
 
-#: The four kinds, in the order the list prints them.
+#: The five kinds, in the order the list prints them. SW-62: the one
+#: ``digest`` row comes first, because it stands for the most runs.
+KIND_DIGEST = "digest"
 KIND_STALLED = "stalled"
 KIND_DANGLING = "dangling"
 KIND_BLOCKED = "blocked"
 KIND_NO_LEAD = "no_lead"
-KINDS: tuple[str, ...] = (KIND_STALLED, KIND_DANGLING, KIND_BLOCKED, KIND_NO_LEAD)
+KINDS: tuple[str, ...] = (KIND_DIGEST, KIND_STALLED, KIND_DANGLING, KIND_BLOCKED,
+                          KIND_NO_LEAD)
 #: The kinds whose row names a task. A ``no_lead`` row names a project.
 TASK_KINDS: tuple[str, ...] = (KIND_STALLED, KIND_DANGLING, KIND_BLOCKED)
 
@@ -134,6 +153,9 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     KIND_DANGLING: (ACTION_CLOSE_RUN,),
     KIND_BLOCKED: (ACTION_OPEN_BLOCKER,),
     KIND_NO_LEAD: (ACTION_OPEN_PROJECT,),
+    # SW-62. The reader closes each listed run. The row lists only the runs
+    # that the reader may end.
+    KIND_DIGEST: (ACTION_CLOSE_RUN,),
 }
 #: The acts of a stalled run with a dead connection (spec §12.7).
 STALLED_CONNECTION_GONE: tuple[str, ...] = (ACTION_CLOSE_RUN,)
@@ -259,8 +281,133 @@ def quiet_blocking_sql(scope_sql: str, vis: Any, *, skip_paused: bool) -> str:
         f"   AND r.task_id IS NOT NULL"
         f"   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_strands s3"
         f"                    WHERE {open_recovery_sql('s3', 'r')})"
+        # SW-62. A run that an open digest holds is a digest row already.
+        f"   AND NOT {in_open_digest_sql('r')}"
         f"   AND {_run_where(scope_sql, vis)}"
     )
+
+
+def epic_hold_sql(vis: Any) -> str:
+    """SW-62. True in SQL when the task ``t`` has an open subtask that the
+    reader can see: the run holds an epic (§3.10.11, cause 7). The open test
+    is ``task_closed_sql``, as the claim warning of SW-63 reads it, and a
+    hidden subtask never counts. Binds the visibility binds."""
+    return (
+        "EXISTS (SELECT 1 FROM (SELECT st.id AS task_id FROM pm_tasks st"
+        f" WHERE st.parent_task_id = t.id AND ({task_visibility_clause(vis, 'st')})) sub"
+        f" WHERE NOT {task_closed_sql('sub')})"
+    )
+
+
+def digest_sql(scope_sql: str, vis: Any) -> str:
+    """SW-62. The runs of the open digest of the org that this reader gets:
+    one row for each run, the oldest first. The route folds them into ONE
+    row (:func:`digest_row`).
+
+    A run is listed only when it still fits the digest
+    (``filters.digest_entry_fits_sql``), its task is not closed, the task is
+    in the scope and the reader can see it (D12), and the reader may end the
+    run: an admin of Release (``:admin``) or ``person_may_end_sql``. Binds
+    ``:me``, ``:lead_runs``, ``:admin``, ``:cap`` and the visibility
+    binds."""
+    return (
+        f"SELECT d.id AS digest_id, d.nudged_at AS opened_at, d.recovered_at AS rolled_up_at,"
+        f"       {_TASK_COLUMNS},"
+        f"       r.id AS run_id, r.status AS run_status, r.client_via,"
+        f"       r.member_email AS owner, {_name('r.member_email')} AS owner_name,"
+        f"       e ->> 'reason' AS reason, r.last_activity_at AS since,"
+        f"       {epic_hold_sql(vis)} AS epic_hold,"
+        f"       (r.member_email = :me) AS yours,"
+        f"       count(*) OVER () AS kind_total"
+        f"  FROM {open_digest_from_sql('d', 'e')}"
+        f"  JOIN pm_agent_runs r ON r.organization_id = d.organization_id"
+        f"   AND {digest_entry_fits_sql('e', 'r')}"
+        f"  JOIN pm_tasks t ON t.id = r.task_id"
+        f"  JOIN pm_projects tp ON tp.id = t.project_id"
+        f"  LEFT JOIN pm_task_statuses s ON s.id = t.status_id"
+        f" WHERE d.reason = '{DIGEST_REASON}' AND d.cleared_at IS NULL"
+        f"   AND r.task_id IS NOT NULL"
+        f"   AND NOT {task_closed_sql('r')}"
+        f"   AND {_run_where(scope_sql, vis)}"
+        f"   AND (CAST(:admin AS boolean) OR {person_may_end_sql('r')})"
+        f" ORDER BY r.last_activity_at ASC, r.id ASC LIMIT :cap"
+    )
+
+
+def digest_title(n: int) -> str:
+    """The one line of a digest row. Server text, with no member text."""
+    return "1 run has no live session" if n == 1 else f"{n} runs have no live session"
+
+
+def _digest_run(hit: Any, clock: datetime) -> dict[str, Any]:
+    """One run of a digest row."""
+    via = getattr(hit, "client_via", None)
+    return {
+        "run_id": str(hit.run_id),
+        "run_status": hit.run_status,
+        "task_id": str(hit.task_id),
+        "task_number": int(hit.task_number) if hit.task_number is not None else None,
+        "title": hit.title,
+        "project_id": str(hit.project_id),
+        "project_name": hit.project_name,
+        "parent_task_id": str(hit.parent_task_id) if hit.parent_task_id else None,
+        "owner": hit.owner,
+        "owner_name": hit.owner_name or hit.owner,
+        "client_via": via,
+        "client_name": agent_oauth.client_label(via) if via else None,
+        "reason": hit.reason,
+        "since": _iso(hit.since),
+        "age_hours": _hours(clock, hit.since),
+        "yours": bool(hit.yours),
+    }
+
+
+def digest_row(hits: list[Any], clock: datetime) -> dict[str, Any] | None:
+    """SW-62. ONE row for the listed runs of the digest, or None when the
+    reader gets no run. It holds every key of a task row, so a reader of one
+    shape reads it. The task keys are null. ``runs`` lists the runs that hold
+    a task with no open subtask, and ``epic_holds`` lists the runs that hold
+    an epic. ``run_count`` counts both. ``can_act`` is true, because each
+    listed run is one that the reader may end."""
+    if not hits:
+        return None
+    runs = [_digest_run(h, clock) for h in hits if not h.epic_hold]
+    epics = [_digest_run(h, clock) for h in hits if h.epic_hold]
+    first = hits[0]
+    return {
+        "kind": KIND_DIGEST,
+        "task_id": None,
+        "task_number": None,
+        "title": digest_title(len(hits)),
+        "project_id": None,
+        "project_name": None,
+        "parent_task_id": None,
+        "category": None,
+        "archived": False,
+        "owner": None,
+        "owner_name": None,
+        "since": _iso(first.opened_at),
+        "age_hours": _hours(clock, first.opened_at),
+        "run_id": None,
+        "run_status": None,
+        "client_via": None,
+        "client_name": None,
+        "reason": DIGEST_REASON,
+        "blocker_id": None,
+        "blocker_number": None,
+        "blocker_title": None,
+        "digest_id": str(first.digest_id),
+        "rolled_up": first.rolled_up_at is not None,
+        "run_count": len(hits),
+        "runs": runs,
+        "epic_holds": epics,
+        "action": ACTION_CLOSE_RUN,
+        "actions": list(ACTIONS[KIND_DIGEST]),
+        "can_act": True,
+        "connection_gone": False,
+        "can_resume": False,
+        "yours": any(h.yours for h in hits),
+    }
 
 
 def dangling_sql(scope_sql: str, vis: Any) -> str:
@@ -600,7 +747,8 @@ async def needs_attention(
     absent (spec §12.7). Then the app projects with no lead (SW-44).
 
     A project the reader cannot see answers 404. ``mine`` keeps the rows the
-    caller owns. The rows come stalled, dangling, blocked, and the oldest
+    caller owns. SW-62: the one ``digest`` row comes first, and it counts
+    as one. The rows come stalled, dangling, blocked, and the oldest
     first inside each kind. ``no_lead`` comes last, in name order.
     ``counts`` and ``total`` are exact. ``listed``
     is the count of rows the page reads from, which is smaller than
@@ -622,7 +770,13 @@ async def needs_attention(
         found: dict[str, list[Any]] = {kind: [] for kind in TASK_KINDS}
         # EOS-5. Off, the stalled kind and the wire are as before.
         blocks = agent_runs_enabled() and blocker_nudge_allowed(vis.organization_id)
+        admin = user.has_permission(RELEASE_ADMIN_PERMISSION)
+        digest_hits: list[Any] = []
         if agent_runs_enabled():
+            # SW-62. The runs of the open digest that this reader may end.
+            digest_hits = list((await db.execute(text(digest_sql(scope_sql, vis)), {
+                **params, "admin": admin,
+            })).fetchall())
             found[KIND_STALLED] = list((await db.execute(text(stalled_kind_sql(
                 scope_sql, vis, blocks=blocks,
                 skip_paused=agent_oauth.limit_alerts_allowed(vis.organization_id),
@@ -636,10 +790,20 @@ async def needs_attention(
         # SW-44. A `no_lead` row is never `yours`, so `mine` reads none.
         no_lead = [] if mine else await _no_lead_hits(db, user, vis, scope_sql, params)
 
-    admin = user.has_permission(RELEASE_ADMIN_PERMISSION)
     counts: dict[str, int] = {}
     capped = False
     rows: list[dict[str, Any]] = []
+    # SW-62. ONE digest row first. With `mine` it keeps the caller's runs.
+    # The key `digest` of `counts` exists only when the row does, so with no
+    # open digest (the sweep is dark) the wire is as before.
+    if digest_hits:
+        capped = int(digest_hits[0].kind_total) > len(digest_hits)
+    digest = digest_row([h for h in digest_hits if h.yours] if mine else digest_hits, clock)
+    if digest is not None:
+        counts[KIND_DIGEST] = 1
+        if blocks:
+            digest["blocks_open"] = None
+        rows.append(digest)
     for kind in TASK_KINDS:
         hits = [h for h in found[kind] if h.yours] if mine else found[kind]
         # `kind_total` counts the whole kind. With `mine` the page counts
@@ -689,6 +853,10 @@ __all__ = [
     "app_roots_of",
     "blocked_sql",
     "dangling_sql",
+    "digest_row",
+    "digest_sql",
+    "digest_title",
+    "epic_hold_sql",
     "needs_attention",
     "no_lead_kind_sql",
     "quiet_blocking_sql",
