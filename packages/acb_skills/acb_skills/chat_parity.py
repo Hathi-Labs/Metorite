@@ -1406,7 +1406,13 @@ EXEMPT: dict[str, tuple[str, str]] = {
     "POST /api/chat/sessions/{}/continue": (
         "chat",
         "The pill of a held chat carries the member's last typed words to a fresh chat (WT-2). "
-        "It is the chat's own move, and the member sends the text.",
+        "It is the chat's own move, and the member sends the text. CO-19a: the move mode opens "
+        "a new chat for the words that the member typed in the message box.",
+    ),
+    "POST /api/chat/sessions/{}/supersede": (
+        "chat",
+        "Removes the member's newest turn before its words move to a new chat (CO-19a). "
+        "It is the chat's own edit step.",
     ),
     "POST /api/chat/sessions/{}/compact": (
         "chat",

@@ -4,10 +4,13 @@
  * MessageActionBar — per-message actions shown inline with the timestamp
  * underneath each message bubble.  Always visible (no hover-reveal).
  *
- * Copy | Edit (user only) | Retry (assistant only) | 👍 👎 (assistant only)
+ * Copy | Edit (user only) | Move to a new chat (user only, CO-19a) |
+ * Retry (assistant only) | 👍 👎 (assistant only)
  */
 
 import { useState } from "react";
+
+import { MOVE_LABEL } from "@/lib/chatMove";
 
 interface MessageActionBarProps {
   content: string;
@@ -15,6 +18,8 @@ interface MessageActionBarProps {
   role: "user" | "assistant";
   sessionId?: string;
   onEdit?: () => void;
+  /** CO-19a: move this message to a new chat (`lib/chatMove.ts`). */
+  onMove?: () => void;
   onRetry?: () => void;
 }
 
@@ -24,6 +29,7 @@ export default function MessageActionBar({
   role,
   sessionId,
   onEdit,
+  onMove,
   onRetry,
 }: MessageActionBarProps) {
   const [copied, setCopied] = useState(false);
@@ -70,6 +76,19 @@ export default function MessageActionBar({
           aria-label="Edit message"
         >
           Edit
+        </button>
+      )}
+
+      {/* Move to a new chat — the member's newest message only (CO-19a) */}
+      {role === "user" && onMove && (
+        <button
+          onClick={onMove}
+          className={btn}
+          title={MOVE_LABEL}
+          aria-label={MOVE_LABEL}
+          data-chat-move=""
+        >
+          {MOVE_LABEL}
         </button>
       )}
 

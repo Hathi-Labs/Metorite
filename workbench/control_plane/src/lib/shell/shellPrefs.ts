@@ -95,6 +95,8 @@ onClear(() => {
   setSkillOffer(false);
   // A new member: the chat pin is off until their own read says so (CO-11).
   setChatPin(false);
+  // A new member: the chat move is off until their own read says so (CO-19a).
+  setChatMove(false);
   // A new member: the chat topics are off until their own read says so (CO-2b).
   setChatTopics(false);
   // A new member: the Agents lenses are off until their own read says so (AMR-1).
@@ -296,6 +298,55 @@ export function useChatPinOn(): boolean {
 /** Tests only: set what the shell read said about the chat pin. */
 export function __setChatPinForTests(on: boolean): void {
   setChatPin(on);
+}
+
+// ── The chat move (WS-CO CO-19a, `chat_organization.md` §7.4) ──────────────
+//
+// `chat_move` is a fact of the server, as `chat_pin` is: `CHAT_MOVE_ORGS` on
+// the gateway holds the member's org. The dock passes the move to the chat
+// (Ctrl+Shift+Enter and "Move to a new chat") only when it is true. The shell
+// read is the one writer. Before the read answers, after a failed read and
+// after a member change, it reads as off.
+
+let chatMoveHere = false;
+const chatMoveListeners = new Set<() => void>();
+
+function setChatMove(on: boolean): void {
+  if (chatMoveHere === on) return;
+  chatMoveHere = on;
+  chatMoveListeners.forEach((l) => l());
+}
+
+/**
+ * The chat move switch in an answer: true only when the gateway says
+ * `chat_move: true`. A missing field, as from an older gateway, is off.
+ */
+export function chatMoveOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { chat_move?: unknown }).chat_move === true;
+}
+
+/** What the last shell read of this page said about the chat move. */
+export function chatMoveAllowed(): boolean {
+  return chatMoveHere;
+}
+
+/** Live: whether the member may move a message to a new chat (CO-19a). */
+export function useChatMoveOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      chatMoveListeners.add(l);
+      return () => {
+        chatMoveListeners.delete(l);
+      };
+    },
+    chatMoveAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the chat move. */
+export function __setChatMoveForTests(on: boolean): void {
+  setChatMove(on);
 }
 
 // ── The chat topics (WS-CO CO-2b, `chat_organization.md` §6) ───────────────
@@ -667,6 +718,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setSkillOffer(skillOfferOn(body));
   // And it tells the chat list whether it shows Pin and the Pinned group (CO-11).
   setChatPin(chatPinOn(body));
+  // And it tells the dock whether the chat offers the move to a new chat (CO-19a).
+  setChatMove(chatMoveOn(body));
   // And it tells the chat whether it shows the topic groups and chip (CO-2b).
   setChatTopics(chatTopicsOn(body));
   // And it tells the Agents view of Projects whether it draws the lenses (AMR-1).

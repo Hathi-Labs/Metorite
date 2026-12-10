@@ -35,6 +35,7 @@ import {
   agentLensesAllowed,
   agentLensesOn,
   chatPinOn,
+  chatMoveOn,
   chatTopicsAllowed,
   chatTopicsOn,
   guideOn,
@@ -389,6 +390,15 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
 
   it("the switch is never part of the stored layout", () => {
     expect(asLayout({ ...NEVER, module_runs: true })).not.toHaveProperty("module_runs");
+  });
+
+  it("chatMoveOn: only `chat_move: true` is on, and a missing field is off (CO-19a)", () => {
+    expect(chatMoveOn({ ...NEVER, chat_move: true })).toBe(true);
+    expect(chatMoveOn({ ...NEVER, chat_move: false })).toBe(false);
+    expect(chatMoveOn({ ...NEVER })).toBe(false);
+    expect(chatMoveOn({ ...NEVER, chat_move: "true" })).toBe(false);
+    expect(chatMoveOn({ ...NEVER, chat_pin: true })).toBe(false);
+    expect(chatMoveOn(null)).toBe(false);
   });
 
   it("chatPinOn: only `chat_pin: true` is on, and a missing field is off (CO-11)", () => {
