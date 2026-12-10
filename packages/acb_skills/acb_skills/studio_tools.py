@@ -1359,8 +1359,8 @@ async def studio_plan(manifest: dict[str, Any],
     if late or resumed:
         notes = [*([_PLAN_LATE_YES] if late else []), _PLAN_SAVE_FIRST if bound else _PLAN_IS_DRAFT, *notes]
     extra: dict[str, Any] = {"note": " ".join(notes)} if notes else {}
-    if pid is not None:
-        extra["package_id"] = pid
+    if pid is not None or (resumed and at):
+        extra["package_id"] = pid or at
     # With added actions, the approval holds THIS manifest, so it comes back.
     out = _result(True, [], [], doc if added or card.moved or resumed else None, title=title, **shown,
                   decision=decision, **extra, **_record_extra(added, skipped))

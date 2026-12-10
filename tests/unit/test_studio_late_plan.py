@@ -233,6 +233,10 @@ async def test_a_plan_that_is_the_draft_already_needs_no_save(gw, card, redis) -
     pid = _app(gw, m, files={})
     out = await _late(card, await _park(card, m, pid), m, pid)
     assert st._PLAN_IS_DRAFT in out["note"] and out["manifest"] == m
+    other = _visit("other-app")
+    at = _app(gw, other, files={})
+    out = await _late(card, await _park(card, other), other)
+    assert out["package_id"] == at and st._PLAN_IS_DRAFT in out["note"], "the run learns where the draft is"
     assert (await st.studio_save(_other(m), pid, st.manifest_hash(m)))["ok"], "an edit, as after a live approval"
 
 
