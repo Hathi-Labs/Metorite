@@ -28,7 +28,7 @@ is not a pass.
 * M1 ``_sync_system``: sync the code objects only -> 3 and 2;
 * M2 ``ensure_system_package``: hash the whole stored manifest -> 3 (the lock);
 * M3 ``_sync_system``: read the row with no ``FOR UPDATE`` -> 2;
-* M4 ``_sync_system``: no SAVEPOINT -> 6;
+* M4 ``_sync_system``: no SAVEPOINT, or one that starts after the INSERT -> 6;
 * M5 ``find``: no check of the flag -> 5;
 * M6 ``list_records``: no sort -> 1;
 * M7 ``_checked_contact``: no read of the contact -> 4;
@@ -458,6 +458,41 @@ async def test_r8_a_new_release_keeps_the_modules_and_the_products_answer(
     assert (await _call(ns, _member(ns.org_a), "GET", "/crm/products")).status_code == 200
 
 
+#: One value for each field type that a module takes.
+VALUES: dict[str, Any] = {
+    "text": "a", "longText": "b\nc", "number": 3, "money": {"minor": 100, "currency": "INR"},
+    "date": "2026-12-10", "datetime": "2026-12-10T10:00:00Z", "checkbox": True,
+    "email": "a@example.com", "phone": "+919876543210", "url": "https://example.com/x",
+    "person": COLLEAGUE, "rating": 4,
+}
+
+
+async def test_r8_a_module_with_each_field_type_syncs_again(ns, app_engine, monkeypatch) -> None:
+    """Each sync plans every stored object again. A type that reads back as
+    another spec would give ``field_changed``, and then the org gets 503 on
+    ``/crm/products`` at the next change of the manifest."""
+    from gateway.routes.crm import own_modules
+    from gateway.studio import packages_store as store
+
+    assert set(VALUES) == set(own_modules.FIELD_TYPES)
+    made = await _make(ns, ns.org_a, "Each type", fields=[
+        {"label": f"My {kind}", "type": kind} for kind in VALUES])
+    keys = {d["label"][3:]: d["key"] for d in made["field_defs"] if d["label"].startswith("My ")}
+    assert set(keys) == set(VALUES)
+    sent = {keys[kind]: value for kind, value in VALUES.items()}
+    record = await _add(ns, ns.org_a, made["api_name"], "full", fields=sent)
+    assert record["fields"] == {"stage": "New", **sent}
+
+    await _make(ns, ns.org_a, "Another")  # a sync by the next module
+    monkeypatch.setattr(store, "SYSTEM_MANIFESTS", {"crm": _next_release()})
+    shown = await _call(ns, _member(ns.org_a), "GET", "/crm/products")  # and by a release
+    assert shown.status_code == 200, shown.text
+    path = f"{MODULES}/{made['api_name']}/records/{record['id']}"
+    page = (await _call(ns, _member(ns.org_a), "GET", path)).json()
+    assert page["record"]["fields"] == record["fields"]
+    assert page["field_defs"] == made["field_defs"]
+
+
 async def test_r8_an_org_with_no_module_gets_no_write(ns, app_engine) -> None:
     """The change of this slice writes nothing in an org that has products and
     no module: the stored manifest is the manifest of the code."""
@@ -525,6 +560,47 @@ async def test_r8_company_b_sees_nothing_of_company_a(ns, app_engine) -> None:
     assert await _in_org(ns, ns.org_a, lambda db: own_modules.read_module(db, module))
 
 
+async def test_r8_no_door_of_the_studio_reaches_a_module(ns, app_engine, monkeypatch) -> None:
+    """The records hold data about people, and the CRM gates are their only
+    gates. A member with the Studio and no CRM reads nothing by the id of the
+    package, not even when the package is installed for the whole company."""
+    from tests.unit.test_crm_product_r8 import _principal
+
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "package_host_orgs", "*", raising=False)
+    module = (await _make(ns, ns.org_a, "Secret"))["api_name"]
+    record = await _add(ns, ns.org_a, module, "hidden name")
+    pid = _anchor_id(ns, ns.org_a)
+    who = _principal("studio.only@crx1a-r8.test", ns.org_a, "feature:studio",
+                     "admin:access:manage")
+
+    async def knock() -> None:
+        base = f"/studio/packages/{pid}"
+        one = f"{base}/objects/{module}/records/{record['id']}/files/{uuid.uuid4()}"
+        for method, path, body in (
+            ("GET", base, None), ("GET", f"{base}/views?object={module}", None), ("GET", one, None),
+            ("POST", f"/studio/apps/{pid}/actions/object:{module}.list", {}),
+            ("POST", f"/studio/apps/{pid}/actions/object:{module}.get", {"id": record["id"]}),
+            ("POST", f"/studio/apps/{pid}/actions/{module}.list", {}),
+        ):
+            r = await _call(ns, who, method, path, body, studio=True)
+            assert "hidden name" not in r.text, (method, path)
+            assert r.status_code >= 400 or "records" not in r.json(), (method, path, r.text)
+
+    await knock()
+    with ns.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO package_install (organization_id, app_id, scope_kind, scope_subject, "
+            "installed_by) VALUES (CAST(:o AS uuid), CAST(:a AS uuid), 'org', 'org', :w)"),
+            {"o": ns.org_a, "a": pid, "w": who.email})
+    await knock()
+
+    from gateway.studio import search
+
+    found = await _in_org(ns, ns.org_a, lambda _db: search.search_records(who, "hidden", 10))
+    assert found == []
+
+
 async def test_r8_a_contact_of_company_b_goes_on_no_record_of_a(ns, app_engine) -> None:
     theirs = _contact(ns, ns.org_b, "Bina")
     module = (await _make(ns, ns.org_a, "Links"))["api_name"]
@@ -575,7 +651,7 @@ async def test_r8_a_member_who_is_not_an_admin_makes_no_module(ns, app_engine) -
     assert _anchor_rows(ns, ns.org_a) == 0
 
 
-async def test_r8_a_mirror_org_reads_and_writes_nothing(ns, app_engine) -> None:
+async def test_r8_a_mirror_org_reads_and_cannot_write(ns, app_engine) -> None:
     module = (await _make(ns, ns.org_a, "Alpha"))["api_name"]
     record = await _add(ns, ns.org_a, module, "kept")
     path = f"{MODULES}/{module}/records"
@@ -653,6 +729,16 @@ async def test_r8_a_refusal_that_a_caller_catches_leaves_no_half(ns, app_engine,
     await _in_org(ns, ns.org_a, catch)
     assert _manifest(ns, ns.org_a) == before
     assert (await _call(ns, _member(ns.org_a), "GET", "/crm/products")).status_code == 200
+
+    # A new org whose FIRST sync is refused keeps no bare row. The fast path
+    # would read such a row as in sync, and the org would get 503 for ever.
+    async def first(db: Any) -> None:
+        with pytest.raises(objects_store.ObjectsOutOfSync):
+            await store.ensure_system_package(db, "crm")
+
+    monkeypatch.setattr(objects_store, "MAX_HOT_PER_ORG", 0)
+    await _in_org(ns, ns.org_b, first)
+    assert _anchor_rows(ns, ns.org_b) == 0
 
 
 @pytest.mark.parametrize(("body", "code", "field"), [

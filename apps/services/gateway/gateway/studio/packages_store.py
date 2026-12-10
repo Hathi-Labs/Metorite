@@ -1466,8 +1466,7 @@ async def add_org_object(db: Any, actor: str, package: str,
     Raises :class:`OrgObjectRefused` for an entry that is not valid, before
     any statement. Raises :class:`OrgObjectTaken` for a label that the org
     uses already, in any case, and :class:`OrgObjectsFull` at a cap. The
-    refusals of :func:`ensure_system_package` raise too. The write and the
-    sync sit in one SAVEPOINT, so no refusal leaves a half of them."""
+    refusals of :func:`ensure_system_package` raise too."""
     manifest = _system_manifest(package)
     made = {**entry, "name": f"{ORG_OBJECT_PREFIX}{uuid.uuid4().hex[:12]}"}
     try:
@@ -1515,25 +1514,30 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
     ``objects_store.sync_objects``. That is the one lock order of a publish:
     the ``apps`` row, then the org lock. The objects of the org come from the
     row that this call holds, never from an earlier read, so no other call
-    loses one. *add* is one more object of the org."""
+    loses one. *add* is one more object of the org.
+
+    All of it is in one SAVEPOINT. So a caller that catches a refusal and then
+    commits keeps no row, no manifest and no object of a half sync."""
     owner = system_owner(package)
     encoded = check_manifest(dict(manifest))
-    async with objects_store.bounded_wait(db, ROW_LOCK_WAIT_MS):
-        await db.execute(text(_SYSTEM_INSERT_SQL), {
-            "owner": owner, "name": _SYSTEM_NAMES.get(package, package), "manifest": encoded})
-        row = (await db.execute(text(_SYSTEM_GET_SQL + " FOR UPDATE"), {"owner": owner})).first()
-    if row is None:
-        # An App Workshop row of the org holds the slug. RLS binds the read,
-        # so this is never a row of another org.
-        raise PackageStoreError("The org holds another app with the slug of a system package.")
-    pid = str(row[0])
-    stored = _json_doc(row[1])
-    own = _org_objects(stored)
-    if add is not None:
-        _check_org_room(own, add)
-        own.append(dict(add))
-    doc = {**manifest, "objects": [*_objects_of(manifest), *own]}
     async with db.begin_nested():
+        async with objects_store.bounded_wait(db, ROW_LOCK_WAIT_MS):
+            await db.execute(text(_SYSTEM_INSERT_SQL), {
+                "owner": owner, "name": _SYSTEM_NAMES.get(package, package),
+                "manifest": encoded})
+            row = (await db.execute(
+                text(_SYSTEM_GET_SQL + " FOR UPDATE"), {"owner": owner})).first()
+        if row is None:
+            # An App Workshop row of the org holds the slug. RLS binds the read,
+            # so this is never a row of another org.
+            raise PackageStoreError("The org holds another app with the slug of a system package.")
+        pid = str(row[0])
+        stored = _json_doc(row[1])
+        own = _org_objects(stored)
+        if add is not None:
+            _check_org_room(own, add)
+            own.append(dict(add))
+        doc = {**manifest, "objects": [*_objects_of(manifest), *own]}
         if manifest_hash(stored) != manifest_hash(doc):
             encoded = _merged_text(doc, stored, adding=add is not None)
             await db.execute(text(_SYSTEM_UPDATE_SQL),
