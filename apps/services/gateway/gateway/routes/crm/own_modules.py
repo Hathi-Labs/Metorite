@@ -199,10 +199,14 @@ async def _read_body[Body: BaseModel](request: Request, model: type[Body]) -> Bo
     if len(raw) > MAX_BODY_BYTES:
         raise HTTPException(status_code=413, detail="The body is too large.")
     try:
-        return model.model_validate(json.loads(raw or b"null"))
-    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        # A body that is not UTF-8, is nested too deep or holds a number of
+        # thousands of digits is bad JSON too: 422, never a 500.
+        doc = json.loads(raw or b"null")
+    except (ValueError, RecursionError):
         raise RequestValidationError([{"type": "json_invalid", "loc": ("body",),
                                        "msg": "The body is not JSON."}]) from None
+    try:
+        return model.model_validate(doc)
     except ValidationError as exc:
         raise RequestValidationError(exc.errors(include_input=False, include_url=False)) from None
 

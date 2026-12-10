@@ -223,7 +223,10 @@ POSTS = ("/crm/modules", "/crm/modules/m_0123456789ab/records")
 
 
 @pytest.mark.parametrize("path", POSTS)
-@pytest.mark.parametrize("content", [b"{not json", b'{"name":"\xc3"}', b'{"bogus": 1}', b"null"])
+@pytest.mark.parametrize("content", [
+    b"{not json", b'{"name":"\xc3"}', b'{"bogus": 1}', b"null",
+    b'{"name": "x", "fields": ' + b"9" * 5_000 + b"}", b"[" * 100_000], ids=[
+    "not-json", "not-utf8", "unknown-key", "null", "long-number", "deep"])
 def test_a_dark_org_answers_404_for_any_body_and_a_lit_org_422(
         monkeypatch: pytest.MonkeyPatch, path: str, content: bytes) -> None:
     for orgs, status in (("", 404), ("*", 422)):
