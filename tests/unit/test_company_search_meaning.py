@@ -20,9 +20,9 @@ The claims, each written so a wrong build fails it:
 * **The word half of Email takes the mail index** (FS-5b).
 
 Mutations this file catches (R7): the route hands ``hybrid`` to the word asks
-again -> ``test_a_slow_embed_still_gives_hits_by_meaning``; the wait keeps its
-slot -> ``test_the_wait_for_the_embed_holds_no_slot``; the recent store drops
-the org from its key -> ``test_another_org_embeds_the_same_words_itself``.
+again -> ``test_the_word_asks_take_no_vector``; the wait keeps its slot ->
+``test_the_wait_for_the_embed_holds_no_slot``; the recent store drops the org
+from its key -> ``test_another_org_embeds_the_same_words_itself``.
 """
 
 from __future__ import annotations
