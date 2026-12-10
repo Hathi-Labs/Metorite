@@ -649,11 +649,11 @@ def _setup_pipe_check(request: Any = None) -> int:
 
 def _diagnostics(args: argparse.Namespace) -> int:
     """LCJ-7a (task 5878): print the diagnostics block for a support call.
-    It reads the settings, the link mode and the log file. It starts nothing
-    and asks nobody, so each field of a running bridge that this process
+    It reads the settings and the log file. It never builds the link
+    controller and never opens the link store, because a second process
+    would show a wrong state. It starts nothing and asks nobody, so each field of a running bridge that this process
     cannot see prints as not known."""
-    from tally_bridge import diagnostics, linkcli
-    from tally_bridge.settings import LiveSettings
+    from tally_bridge import diagnostics
 
     try:
         store, _ = _stores(args)
@@ -662,24 +662,15 @@ def _diagnostics(args: argparse.Namespace) -> int:
         print(f"The diagnostics could not read the settings ({type(exc).__name__}).")
         return 1
 
-    async def never() -> bool:
-        return False
-
-    link: dict[str, Any] = {}
-    try:
-        controller = linkcli.link_controller(args, LiveSettings(settings), never, None)
-        link = controller.state() if controller is not None else {}
-    except Exception:
-        link = {}
     folder = settings.log_dir or _service_log_dir(args)
     lines = diagnostics.tail_lines(Path(folder) / BRIDGE_LOG) if folder else []
     print(
         diagnostics.build_diagnostics(
             version=__version__,
-            link_mode=link.get("mode"),
+            link_note="not known (open the setup page for the state)",
             proxy_set=diagnostics.proxy_variable_set(os.environ),
             log_lines=lines,
-            company_names=[*settings.allowed_companies, link.get("company") or ""],
+            company_names=list(settings.allowed_companies),
         ),
         end="",
     )

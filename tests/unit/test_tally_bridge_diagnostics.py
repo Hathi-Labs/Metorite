@@ -183,6 +183,7 @@ def test_the_block_function_takes_no_credential():
         "clock_offset",
         "log_lines",
         "company_names",
+        "link_note",
     }
     source = inspect.getsource(diagnostics)
     for word in ("credential_store", "LinkStore", "secret_store", "setup_secret", "stored."):
@@ -276,9 +277,172 @@ def test_the_command_prints_the_block(tmp_path, monkeypatch, capsys):
     assert out.startswith("Connector diagnostics\n")
     assert f"Connector version: {__version__}\n" in out
     assert "Proxy setting on this machine: no\n" in out
+    assert "Link state: not known (open the setup page for the state)\n" in out
     assert "WARNING tally_bridge.setup the local copy is slow" in out
     for secret in SECRETS:
         assert secret not in out, secret
+
+
+def test_the_command_never_builds_the_link_controller(tmp_path, monkeypatch, capsys):
+    from tally_bridge import linkcli
+
+    def boom(*a, **k):
+        raise AssertionError("the command must not touch the link")
+
+    monkeypatch.setattr(linkcli, "link_controller", boom)
+    monkeypatch.setenv("TALLY_BRIDGE_LOG_DIR", str(tmp_path))
+    assert cli.main(["diagnostics"]) == 0
+    assert "Link state: not known (open the setup page" in capsys.readouterr().out
+
+
+# --- LCJ-7a review fixes: the books text and the harder redaction --------------------
+
+LEDGER = "Ramesh Traders"
+BOOKS_CO = "Sharma Exports"
+QUOTED = 'Shree "Ganesh" Traders'
+DATA_NAMES = [LEDGER, BOOKS_CO, "Ganesh"]
+
+
+def _record_call():
+    calllog.record(
+        "get_ledger",
+        {"company": BOOKS_CO, "ledger": LEDGER, "party": QUOTED},
+        row_count=1,
+        duration_ms=5,
+        code="ok",
+    )
+
+
+def _refused_line() -> None:
+    logging.getLogger("tally_bridge.tools").warning(
+        "tally refused %s: %s",
+        "get_ledger",
+        f"Could not find Ledger '{LEDGER}' in company {BOOKS_CO}",
+    )
+
+
+def _assert_clean(text: str) -> None:
+    for word in (LEDGER, BOOKS_CO, "Ganesh", "Ramesh", "Sharma"):
+        assert word not in text, word
+
+
+@pytest.fixture
+def ring():
+    handler = diagnostics.RingHandler(size=50)
+    root = logging.getLogger()
+    old = root.level
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    cl = logging.getLogger(calllog.CALL_LOG)
+    cl_old = cl.level
+    cl.setLevel(logging.INFO)
+    tl = logging.getLogger("tally_bridge.tools")
+    tl_old = tl.level
+    tl.setLevel(logging.INFO)
+    try:
+        yield handler
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(old)
+        cl.setLevel(cl_old)
+        tl.setLevel(tl_old)
+
+
+def test_the_ring_ignores_the_call_log_and_the_tool_log(ring):
+    _record_call()
+    _refused_line()
+    logging.getLogger("tally_bridge.reader.client").info("sent a request for %s", LEDGER)
+    logging.getLogger("tally_bridge.setup").warning("the local copy is slow")
+    assert len(ring.lines) == 1 and "the local copy is slow" in ring.lines[0]
+    _assert_clean(_block(log_lines=list(ring.lines), company_names=DATA_NAMES))
+
+
+def test_the_call_log_line_is_removed_even_through_the_second_guard():
+    line = (
+        '2026-12-10 08:00:01,123 INFO tally_bridge.calls {"tool":"x","inputs":'
+        '{"company":"Sharma Exports","ledger":"Ramesh Traders","party":"Shree \\"Ganesh\\" Traders"}}'
+    )
+    block = _block(log_lines=[line])
+    _assert_clean(block)
+    assert diagnostics.REMOVED in block
+
+
+def test_the_refused_call_line_is_removed():
+    line = f"2026-12-10 08:00:01 WARNING tally_bridge.tools tally refused x: Could not find Ledger '{LEDGER}' in company {BOOKS_CO}"
+    out = diagnostics.redact_line(line)
+    assert out == diagnostics.REMOVED
+
+
+def test_the_file_tail_drops_the_lines_of_the_data_loggers(tmp_path):
+    path = tmp_path / "bridge.log"
+    lines = [
+        "2026-12-10 08:00:01,100 INFO tally_bridge.setup opened the page",
+        f'2026-12-10 08:00:02,100 INFO tally_bridge.calls {{"inputs":{{"ledger":"{LEDGER}"}}}}',
+        f"2026-12-10 08:00:03,100 WARNING tally_bridge.tools tally refused x: {BOOKS_CO}",
+        f"Traceback: continuation of the dropped line {LEDGER}",
+        f"2026-12-10 08:00:04,100 INFO tally_bridge.reader.client got {BOOKS_CO}",
+        "2026-12-10 08:00:05,100 INFO tally_bridge.setup second plain line",
+        "2026-12-10 08:00:06,100 INFO tally_bridge.callsite not a data logger name token",
+    ]
+    path.write_text("\n".join(lines), encoding="utf-8")
+    kept = diagnostics.tail_lines(path)
+    assert kept == [lines[0], lines[5], lines[6]]
+    _assert_clean("\n".join(kept))
+    # A message that only quotes a logger name does not drop the line.
+    other = tmp_path / "other.log"
+    other.write_text(
+        "2026-12-10 08:00:01 INFO tally_bridge.setup see tally_bridge.calls docs", encoding="utf-8"
+    )
+    assert len(diagnostics.tail_lines(other)) == 1
+
+
+def test_the_command_tail_holds_no_books_text(tmp_path, monkeypatch, capsys):
+    (tmp_path / "bridge.log").write_text(
+        "2026-12-10 08:00:02,100 INFO tally_bridge.calls "
+        f'{{"inputs":{{"ledger":"{LEDGER}","company":"{BOOKS_CO}"}}}}\n'
+        "2026-12-10 08:00:03,100 INFO tally_bridge.setup plain line\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TALLY_BRIDGE_LOG_DIR", str(tmp_path))
+    assert cli.main(["diagnostics"]) == 0
+    out = capsys.readouterr().out
+    _assert_clean(out)
+    assert "plain line" in out
+
+
+@pytest.mark.parametrize(
+    "line,secret",
+    [
+        ("x pwd=Zebra99", "Zebra99"),
+        ("x pwd: Zebra99", "Zebra99"),
+        ("x pass=Zebra99", "Zebra99"),
+        ("x PIN: 482913", "482913"),
+        ("x otp=771204", "771204"),
+        ("x secret: Zebra99", "Zebra99"),
+        ("x apikey=Zebra99", "Zebra99"),
+        ("x api-key: Zebra99", "Zebra99"),
+        ("x user code abcd-efgh now", "abcd-efgh"),
+        ("x device code AbCd1234 now", "AbCd1234"),
+        ("x pairing: ab12-cd34", "ab12-cd34"),
+        ("x pair wxyz9876", "wxyz9876"),
+        ("x opened /setup%3Fk%3Dshort", "short"),
+        ("x opened /setup%3fk%3DAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAA"),
+        ("x opened k=AAAAAAAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAA"),
+    ],
+)
+def test_the_harder_redaction(line, secret):
+    out = diagnostics.redact_line("2026-12-10 08:00:01 INFO x " + line)
+    assert secret not in out, out
+
+
+def test_a_short_company_name_is_not_a_pattern():
+    out = diagnostics.redact_line("2026-12-10 08:00:01 INFO x the loading of a bridge", ["a", "ab"])
+    assert "[company]" not in out and "loading" in out
+
+
+def test_a_company_name_matches_through_json_escaping_and_case():
+    out = diagnostics.redact_line('x linked to {"name":"SHREE \\"GANESH\\" TRADERS"} ok', [QUOTED])
+    assert "GANESH" not in out and "[company]" in out
 
 
 # --- The page ----------------------------------------------------------------------

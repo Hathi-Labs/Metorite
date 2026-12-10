@@ -34,7 +34,21 @@ LINK_MODES = frozenset(
 #: The names of the standard proxy variables. The block reads the names, never a value.
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 
-_SECRET_WORDS = r"token|secret|password|passwd|credential|key|code|authorization|cookie"
+#: The loggers that carry data from the books (names of companies, ledgers and
+#: parties). Neither the ring nor the file tail may keep a line of them.
+DATA_LOGGERS = ("tally_bridge.calls", "tally_bridge.tools", "tally_bridge.reader")
+#: The words of the line header: date, time, level, then the logger name.
+_HEADER = re.compile(r"^\d{4}-\d\d-\d\d[ T][\d:,.]+\s+[A-Z]+\s+(\S+)\s")
+
+
+def _is_data_logger(name: str) -> bool:
+    return any(name == n or name.startswith(n + ".") for n in DATA_LOGGERS)
+
+
+_SECRET_WORDS = (
+    r"token|secret|password|passwd|pwd|pass|pin|otp|apikey|api-key|credential|key|code"
+    r"|authorization|cookie"
+)
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[^\s\"',;]+")
 _USERINFO = re.compile(r"(?i)(://)[^/\s@]+@")
 _QUERY = re.compile(r"\?\S+")
@@ -43,11 +57,18 @@ _PAIR = re.compile(
     r"(\"[^\"]*\"|'[^']*'|[^\s,;&}]+)"
 )
 _SHORT_K = re.compile(r"(?i)\bk\s*=\s*[^\s,;&}]+")
+_ENCODED_K = re.compile(r"(?i)(?:\?|%3F|&|%26)k(?:=|%3D)\S*")
+#: A user code after one of its words, in any letter case, with or without the dash.
+_CODE_AFTER_WORD = re.compile(
+    r"(?i)(\b(?:code|pair|pairing|user|device)\b[^\n]{0,30}?)\b[a-z0-9]{4}-?[a-z0-9]{4}\b"
+)
+#: The shape of a call log line, and the words of a refused call. The books own that text.
+_BOOKS_TEXT = re.compile(r"(?i)[\"\\]*inputs[\"\\]*\s*:|could not find|tally refused")
 _USER_CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b")
 _LONG = re.compile(r"[A-Za-z0-9_\-+/=]{20,}")
 #: A line that still matches one of these after the scrub is dropped whole.
 _SUSPICIOUS = re.compile(
-    r"(?i)(\bbearer\s+(?!\[)|://[^/\s]*@|[?&]\w+=|\bk=|[A-Za-z0-9_\-+/=]{32,}"
+    r"(?i)(\bbearer\s+(?!\[)|://[^/\s]*@|[?&]\w+=|\bk=|%3Fk%3D|[A-Za-z0-9_\-+/=]{32,}"
     r"|(?:" + _SECRET_WORDS + r")\w*[\"']?\s*[=:]\s*(?!\[redacted\])\S)"
 )
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
@@ -62,15 +83,21 @@ def redact_line(line: str, company_names: Iterable[str] = ()) -> str:
     The whole line becomes ``[line removed]`` when it still looks like a
     secret after the scrub."""
     text = _CONTROL.sub(" ", str(line)).strip()
+    if _BOOKS_TEXT.search(text):
+        return REMOVED
+    # A JSON line escapes the quote of a name. Undo that before the name match.
+    text = text.replace('\\"', '"')
     for name in sorted({n.strip() for n in company_names if isinstance(n, str)}, key=len)[::-1]:
-        if len(name) >= 2:
+        if len(name) >= 3:
             text = re.sub(re.escape(name), COMPANY, text, flags=re.IGNORECASE)
     text = _USERINFO.sub(r"\1" + HIDDEN + "@", text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} {HIDDEN}", text)
+    text = _ENCODED_K.sub("?k=" + HIDDEN, text)
     text = _QUERY.sub("?" + HIDDEN, text)
     text = _PAIR.sub(_hide_pair, text)
     text = _SHORT_K.sub("k=" + HIDDEN, text)
     text = _USER_CODE.sub(HIDDEN, text)
+    text = _CODE_AFTER_WORD.sub(lambda m: m.group(1) + HIDDEN, text)
     text = _LONG.sub(HIDDEN, text)
     if _SUSPICIOUS.search(text):
         return REMOVED
@@ -99,11 +126,13 @@ def build_diagnostics(
     clock_offset: str | None = None,
     log_lines: Iterable[str] = (),
     company_names: Iterable[str] = (),
+    link_note: str | None = None,
 ) -> str:
     """The block. A value of None prints ``not known``.
 
     *tally_release* is the release text, ``not reached`` or None.
-    *link_mode* is the mode word only. *proxy_set* says only whether a proxy
+    *link_mode* is the mode word only. *link_note* is a fixed text for the
+    link line when the caller cannot know the mode. *proxy_set* says only whether a proxy
     setting exists. *clock_offset* is a text such as ``+2 s``, or None."""
     names = list(company_names)
     lines = [redact_line(line, names) for line in log_lines if str(line).strip()]
@@ -113,7 +142,7 @@ def build_diagnostics(
         "Connector diagnostics",
         f"Connector version: {_field(version)}",
         f"TallyPrime release: {_field(tally_release)}",
-        f"Link state: {_field(mode)}",
+        f"Link state: {_field(link_note) if link_note and not mode else _field(mode)}",
         f"Last poll or call: {last_call.isoformat(timespec='seconds') if last_call else NOT_KNOWN}",
         f"Proxy setting on this machine: {proxy}",
         f"Clock offset against Metorite: {_field(clock_offset)}",
@@ -135,6 +164,8 @@ class RingHandler(logging.Handler):
         self.lines: collections.deque[str] = collections.deque(maxlen=size)
 
     def emit(self, record: logging.LogRecord) -> None:
+        if _is_data_logger(record.name):
+            return
         try:
             when = datetime.fromtimestamp(record.created).isoformat(timespec="seconds")
             self.lines.append(f"{when} {record.levelname} {record.name} {record.getMessage()}")
@@ -165,4 +196,12 @@ def tail_lines(path: Path, count: int = LOG_LINES) -> list[str]:
             data = handle.read()
     except OSError:
         return []
-    return data.decode("utf-8", errors="replace").splitlines()[-count:]
+    kept: list[str] = []
+    skip = False
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        header = _HEADER.match(line)
+        if header:
+            skip = _is_data_logger(header.group(1))
+        if not skip:
+            kept.append(line)
+    return kept[-count:]
