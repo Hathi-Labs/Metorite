@@ -31,7 +31,7 @@ import { ViewModeScope } from "@/components/ViewModeProvider";
 import { ModalContainerContext } from "@/lib/modalContainer";
 import { draftDetail, frameControls, frameDoorActions, frameDoorFields, frameDoorSamples } from "@/lib/studio/draftFrame";
 import { createLivePreviewDoor, type DeclaredAction } from "@/lib/studio/realDoor";
-import { FRAME_SAMPLE_LABEL, liveLine, makeRefusingDoor } from "@/lib/studio/sampleRows";
+import { FRAME_SAMPLE_LABEL, liveLine, makeRefusingDoor, type TestDoor } from "@/lib/studio/sampleRows";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 
 import AppFrame from "../../package-preview/AppFrame";
@@ -65,6 +65,11 @@ export interface AppPreviewProps {
   live?: boolean;
   /** STU-CF-R2: the one IDE holds the Desktop and Phone switch. With it, the pane draws no switch of its own. */
   device?: PreviewDevice;
+  /**
+   * Task 6001. The test door of the Studio IDE. With it, the frame reads and writes sample rows in memory, and the
+   * pane draws no sample line, because the stage draws the one line over the app. Absent: the refusing door, as before.
+   */
+  testDoor?: TestDoor;
 }
 
 /** The `actions` of a draft manifest, or none. */
@@ -78,7 +83,7 @@ export function clearLive(cur: { key: string; server: string } | null, key: stri
   return cur?.key === key && cur.server === server ? null : cur;
 }
 
-export default function AppPreview({ manifest, hash, filesKey = null, pkg, live = false, device: outer }: AppPreviewProps) {
+export default function AppPreview({ manifest, hash, filesKey = null, pkg, live = false, device: outer, testDoor }: AppPreviewProps) {
   const [own, setDevice] = useState<PreviewDevice>("desktop");
   const device = outer ?? own;
   const detail = useMemo(() => draftDetail(pkg, manifest), [pkg, manifest]);
@@ -90,7 +95,7 @@ export default function AppPreview({ manifest, hash, filesKey = null, pkg, live 
   // viewer, the vet) only on the fact of the org. Off, the pane draws main's rows.
   const codeFirst = useStudioCodeFirstOn();
   const door = useMemo(() => {
-    const base = makeRefusingDoor(key, frameDoorFields(manifest), {
+    const base = testDoor ?? makeRefusingDoor(key, frameDoorFields(manifest), {
       samples: frameDoorSamples(manifest), actions: frameDoorActions(manifest), codeFirst,
     });
     if (!live) return base;
@@ -98,7 +103,7 @@ export default function AppPreview({ manifest, hash, filesKey = null, pkg, live 
       packageId: pkg, actions: draftActions(manifest), base, onLive: (server) => setLiveFrom({ key, server }),
       onNotLive: (server) => setLiveFrom((cur) => clearLive(cur, key, server)),
     });
-  }, [key, pkg, manifest, live, codeFirst]);
+  }, [key, pkg, manifest, live, codeFirst, testDoor]);
   const liveServer = live && liveFrom?.key === key ? liveFrom.server : null;
   const phone = device === "phone";
   // The phone frame, once it mounts. Its dialogs draw in it.
@@ -106,22 +111,27 @@ export default function AppPreview({ manifest, hash, filesKey = null, pkg, live 
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-app-preview={device}>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
-        {outer ? null : (
-          <Tabs tabs={DEVICES} activeTab={device} onTabChange={(id) => setDevice(id === "phone" ? "phone" : "desktop")}
-            variant="segmented" chrome="inline" />
-        )}
-        <span role="status" className="text-xs text-muted-foreground">{FRAME_SAMPLE_LABEL}</span>
-        {/* Always mounted, so a screen reader hears the line arrive. In a narrow pane the line can still wrap to a second row. */}
-        <span role="status" className="text-xs text-muted-foreground">{liveServer ? liveLine(liveServer) : ""}</span>
-      </div>
+      {testDoor ? (
+        // Task 6001: the stage draws the one line over the app. Here stays the live line only, always mounted and empty with no live answer.
+        <span role="status" className="shrink-0 px-3 py-1.5 text-xs text-muted-foreground empty:hidden">{liveServer ? liveLine(liveServer) : ""}</span>
+      ) : (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
+          {outer ? null : (
+            <Tabs tabs={DEVICES} activeTab={device} onTabChange={(id) => setDevice(id === "phone" ? "phone" : "desktop")}
+              variant="segmented" chrome="inline" />
+          )}
+          <span role="status" className="text-xs text-muted-foreground">{FRAME_SAMPLE_LABEL}</span>
+          {/* Always mounted, so a screen reader hears the line arrive. In a narrow pane the line can still wrap to a second row. */}
+          <span role="status" className="text-xs text-muted-foreground">{liveServer ? liveLine(liveServer) : ""}</span>
+        </div>
+      )}
       <div className={`flex min-h-0 flex-1 flex-col ${phone ? "items-center overflow-y-auto bg-muted py-3" : ""}`}>
         <div data-preview-frame={device} ref={phone ? setPhoneBox : undefined}
           className={phone ? "flex shrink-0 flex-col overflow-hidden rounded-3xl border-4 border-border bg-background shadow-lg" : "flex min-h-0 flex-1 flex-col"}
           style={phone ? { width: PHONE_WIDTH, maxWidth: "100%", height: PHONE_HEIGHT, contain: "layout paint" } : undefined}>
           <ModalContainerContext.Provider value={phone ? phoneBox : null}>
             <ViewModeScope mobile={phone}>
-              <AppFrame draft filesKey={filesKey} pkg={pkg} detail={detail} door={door} controls={controls} onDeleted={NOTHING} />
+              <AppFrame draft untitled={!!testDoor} filesKey={filesKey} pkg={pkg} detail={detail} door={door} controls={controls} onDeleted={NOTHING} />
             </ViewModeScope>
           </ModalContainerContext.Provider>
         </div>

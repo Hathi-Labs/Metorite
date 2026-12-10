@@ -953,6 +953,12 @@ export interface AssistantFacts {
    * row (ONE-1d) shows it. Without it, the row shows the pane's name. Data.
    */
   app?: string;
+  /**
+   * The surface of the turn when a part of the app has a tool pack of its own,
+   * such as `crm-forms` on the Forms tab of the CRM. It is a hint, and the
+   * server drops a name that no pack has (`tool_packs.clean_surface`).
+   */
+  surface?: string;
   /** Sentences of fact: the open record, its id, the view. Data. */
   facts: string[];
 }

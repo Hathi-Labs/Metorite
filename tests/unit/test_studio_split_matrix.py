@@ -105,6 +105,12 @@ longer holds it, so the loader offer of that row lost ``projects-waiting``. The
 row is ``calendar_projects_and_calendar_day_sticky_with_email|held=off``, in
 BOTH columns. No other field of a row changed.
 
+CRM-FORMS WF-6a (task 5905) added the pack ``crm-forms`` of 13 tools. It follows
+``crm-records``, so :func:`_allowed` holds it. Its words load it in no case of the
+matrix, and on the Studio surface they never do (``Pack.quiet_on``). Each row whose
+loader offer has room for 13 tools gained ``crm-forms`` in ``offered``, in BOTH
+columns. No other field of a row changed.
+
 The sticky state of a chat from before the split has its own tests at the end.
 
 The test is pure: no database, no Redis and no model. Run this file as a

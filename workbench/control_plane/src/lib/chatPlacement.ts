@@ -492,6 +492,7 @@ const WRITE: readonly string[] = [
   // P-3i (task 3959): the rename of a record type.
   "crm_rename_records",
   // CRM-M10 S10b (task 5352): the seven writes of a web form, each on a card.
+  // WF-6a (task 5905): a write of a draft has no card.
   "crm_create_form",
   "crm_update_form",
   "crm_pause_form",

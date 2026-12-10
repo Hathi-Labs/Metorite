@@ -574,7 +574,10 @@ _CARD_MUST_NAME["crm_rename_records"] = "«Projects»"               # the new n
 
 
 # CRM-M10 S10b (task 5352): the seven writes of the web forms. Each reads the
-# mode and the form first.
+# mode and the form first. WF-6a (task 5905): a write of a DRAFT form shows no
+# card in a clear chat with a member. These tests bind no run, so the gate
+# fails closed and each one shows its card. The free half is in
+# ``test_crm_form_write_tools.py``.
 _FORM_WRITES = ["crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
                 "crm_close_form", "crm_new_form_link", "crm_delete_form"]
 _WRITE_TOOLS += _FORM_WRITES

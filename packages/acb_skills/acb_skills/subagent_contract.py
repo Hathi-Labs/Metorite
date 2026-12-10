@@ -189,6 +189,8 @@ DISPLAY_TOOLS = frozenset({
     "open_in_app", "show_view",
     # the Studio plan card (STU-G2): a read-only pack tool that awaits one card
     "studio_plan",
+    # WF-6a (task 5905): the open Forms tab of the CRM shows a new web form
+    "crm_create_form",
 })
 
 #: Tools that add model calls of their own, and so break the 4-round cap of a
