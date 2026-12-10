@@ -20,7 +20,7 @@ world('a 401 says "sign in again" one time, and the watcher does not call at eac
   saveConnection({ token: f.token, email: ME, machine: MACHINE });
   f.add(run());
   await until(() => asks(f).length === 1, 30000);
-  assert.match(f.log(), /Metorite answers again/);
+  await until(() => /Metorite answers again/.test(f.log())); // the job shows a moment before the line does
 });
 
 for (const [name, patch] of [['a 500', { status: 500 }], ['an answer that is not JSON', { raw: '<html>' }], ['a tool error', { toolError: { code: 'busy' } }], ['a body with no result', { raw: '{"result":{}}' }]]) {
