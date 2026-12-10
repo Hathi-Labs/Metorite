@@ -4,7 +4,7 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **CE-10e (§8.1a point 6, task 5839) is BUILT, 2026-12-09, behind `CALENDAR_SYNC_READ`. It reads each calendar that the member owns or may edit (migration 669).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, and CE-16c is BUILT, 2026-12-04, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail, and CE-16c from Outlook. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16d is BUILT, 2026-12-04, with a read-only "New invites" list. CE-19b, my answer to a mailed invite, is BUILT, 2026-12-04, dark. CE-19c is not built. The owner answers Q11 to Q13.** **Reminders
+- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **CE-10e (§8.1a point 6, task 5839) is BUILT, 2026-12-09, behind `CALENDAR_SYNC_READ`. It reads each calendar that the member owns or may edit (migration 669).** **CE-10i (D267, owner, 2026-12-10) gives one member several Google and Outlook accounts (§8.1a point 5). CE-10i-1, the expand, is BUILT, 2026-12-10 (migration 676). CE-10i-2 to CE-10i-4 are not built.** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17, CE-16a and CE-16b are BUILT, 2026-12-03, and CE-16c is BUILT, 2026-12-04, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer. CE-16b feeds it from Gmail, and CE-16c from Outlook. CE-18, my answer from the provider, is BUILT, 2026-12-03, dark. CE-19, my answer to an Outlook meeting from Metorite, is BUILT, 2026-12-03, dark. CE-16d is BUILT, 2026-12-04, with a read-only "New invites" list. CE-19b, my answer to a mailed invite, is BUILT, 2026-12-04, dark. CE-19c is not built. The owner answers Q11 to Q13.** **Reminders
   (§5) are DECIDED, 2026-10-25 (D114).** **PN-1 (the web push platform) is
   BUILT, 2026-10-25, dark behind `WEB_PUSH_ENABLED`** (migration 306,
   `gateway/push/`, `public/sw.js`). **RM-1 (the reminder store and API) is
@@ -1782,6 +1782,37 @@ CE-11 and CE-13.
    'calendar'`, `scope_kind = 'member'`. One row for each member and
    provider. A reconnect updates the row. The sync cursor and the chosen
    calendars live in `provider_meta`.
+   **Amended by D267 (owner, 2026-12-10: "yes, allow several Google and
+   Outlook calendars per person").** One row for each member, provider and
+   ACCOUNT. `account_key` is a generated column. For a calendar row it is
+   `provider_meta.account_id`: the Google address, or the Graph user id. For
+   every other app it is ''. The unique key adds it (migration 676). The rules:
+   - **The cap.** At most 5 accounts for each provider. A row in
+     `connected` or `needs_reconnect` counts. A `disconnected` row does not.
+   - **Connect.** A consent for a new account adds a row and never
+     disconnects another account. A consent for an account that has a row
+     refreshes that row. The connect lock key stays
+     `calendar.connect:{org}:{member}:{provider}`, so the cap and the first
+     account are safe from a race.
+   - **Reconnect.** Reconnect on a row sends the row's own address as
+     `login_hint`. When the member picks another account there, Metorite
+     adds it, and the return URL names the account that still needs a
+     reconnect (`calendar_reconnect=<address>`).
+   - **Task blocks out.** `push_tasks` is on for the first calendar account
+     of a member, over both providers, and off for each later account. A
+     row that exists keeps its value.
+   - **Duplicates.** One meeting in two or three accounts shows once
+     (`_NOT_SECOND_COPY`), on every reader, with or without
+     `CALENDAR_INVITES_ORGS`. When the copy that shows goes, the next copy
+     shows.
+   - **Answers.** Accept and Decline go through the Outlook copy that holds
+     the member's attendee seat.
+   - **The flag.** `CALENDAR_MULTI_ACCOUNT_ORGS`, default off. Off keeps
+     the switch of today: a second account replaces the first.
+   The build has four slices, CE-10i-1 to CE-10i-4 (§10). CE-10i-1 adds the
+   column and the 6-part index BESIDE the old index, because the code before
+   it names the 5-part key in each `ON CONFLICT` (R6). CE-10i-2 drops the
+   old index in a later release.
 6. **Which calendars.** After consent, Metorite reads every calendar that
    the member owns or may edit, except holiday and birthday calendars and
    the calendar "Metorite". The member may untick a calendar in settings.
@@ -2111,6 +2142,10 @@ needs no decision change.
 | **CE-10a** Google read, and the shared sync core | 🔴 OWNER-GATE for the live flip (§8.3). The code is AGENT-SAFE | §8.1 and §8.1a: the connect leg, the calendar row, the 60-second loop, the row writer and the Google provider | With recorded replies, a sync writes each instance once, and a second sync adds nothing. A disconnect removes the rows of that connection. A calendar state never writes a mailbox | `tests/unit/test_calendar_sync_read.py` (R8, new) and the loop in `test_db_engine_seam.py` |
 | **CE-10b** Outlook read | As CE-10a. After the core of CE-10a | The Graph provider on the same core: a delta query for each calendar | As CE-10a, with recorded Graph replies, and an `@removed` item sets `cancelled` | `test_calendar_sync_read.py` |
 | **CE-10c** The connect UI and the help panel | AGENT-SAFE, dark | **Connect Google Calendar** and **Connect Outlook** in `CalendarSettings.tsx`, the states "Syncing…" and "Reconnect", the calendar ticks, and the panel "How to connect" that links `docs/calendar_connect.md` | A member connects from the settings in one click. A revoked token shows "Reconnect". The panel shows the member steps | Vitest for the settings and the panel, and a visual review |
+| **CE-10i-1** The account key, the expand (task 5910) | HIGH, no visible change. A migration on a shared credentials table (R1, R6) | Migration 676: the generated column `account_key` and the index `integration_connections_account_live_idx` beside the old index. The three `ON CONFLICT` targets of `connections/store.py` name the 6 parts. The callback writes a consent into the row that exists, by id (`store.save_credential_by_id`) | As the NOBYPASSRLS role: the upsert of the code before 676 still runs. The key is the account for a calendar row and '' for each other app. Another app keeps one row. A second calendar row is still refused. A consent for another account keeps one row with its id. Org A reads no key of org B | `tests/unit/test_calendar_account_key_r8.py` (R8, new) and `test_calendar_push_tasks.py` |
+| **CE-10i-2** The contract and the backend (task 5924) | HIGH, dark behind `CALENDAR_MULTI_ACCOUNT_ORGS`. 🔴 OWNER-GATE for the flip. Merge only when CE-10i-1 serves on production and on Aroh | A migration drops `integration_connections_one_live_idx` (never edit 245). `_KEY_WHERE` adds `account_key`. The token read, the purge and the disconnect go by id. Connect adds or refreshes by account, under the lock, with the cap. `push_tasks` off for a later account. The 409 `already_connected` per address. Offers per address | Two Outlook rows of one member. Another app still refuses two. Connecting B leaves the events, the cursors and the token of A unchanged. Disconnecting B deletes only the events of B. Org and colleague isolation holds. The code of CE-10i-1 runs on the new schema | `test_calendar_account_key_r8.py`, `test_calendar_mailbox_offers.py`, `test_crm_connection_r8.py` and a ladder fence: no `one_live_idx` after the last migration |
+| **CE-10i-3** The settings UI for several accounts (task 5925) | STANDARD UI, one app, owner preview. After CE-10i-2 | `CalendarConnections.tsx`: one row for each address, "Add another Google calendar" and "Add another Outlook calendar" under the cap, a Disconnect confirm that names the address, Reconnect with the row's address as `login_hint`, and the notice for `calendar_reconnect`. `CalendarConnectionsGroup.tsx` shows the address | A member with two Outlook accounts sees two rows by address. At 5 accounts the add button goes. The confirm names the address | Vitest for the four states, and a visual review |
+| **CE-10i-4** One meeting in several accounts, and the answer path (task 5926) | STANDARD. After CE-10i-2 | `_NOT_SECOND_COPY` on every reader, with or without `CALENDAR_INVITES_ORGS`. `_answer` uses the Outlook copy that holds the member's seat | One meeting in two Outlook accounts, and in three accounts, shows once. When that copy goes, the next copy shows. Accept goes through the account of the seat | `test_calendar_entries_r8.py` and a new R8 case in `test_calendar_account_key_r8.py` |
 | **CE-5a** External entries on the grid | AGENT-SAFE, dark | The read-only look of an `external` entry on the grid (§6.2) | An external entry shows in its time, locked, with the provider mark. A busy one counts in the overlap | Vitest for the grid, and a visual review |
 | **CE-13** Tasks out, two ways | 🔴 OWNER-GATE for the live flip (§8.3). After CE-10a | §8.1a points 7 and 8: the calendar "Metorite", the table `calendar_task_links`, the writer, and the return path | A scheduled task block makes one provider event in "Metorite". A move at the provider moves the block. A delete at the provider unschedules the block and keeps the task. A done task deletes the event. The flag off sends no request | `tests/unit/test_calendar_sync_tasks.py` (R8, new) |
 | **CE-14** The setup guide | AGENT-SAFE | `docs/calendar_connect.md` (§8.1a point 10) | A member can connect each of the four account types from the text alone | `ste-lint` on the file |

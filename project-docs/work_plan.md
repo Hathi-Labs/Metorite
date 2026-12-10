@@ -7234,6 +7234,19 @@ Owning spec: **`specs/crm_conversational.md`** CRM-M10 and CRM-M11.
 
 Fence: none. A flag value is production state. `tests/unit/test_decision_ids.py` fails when two D266 entries merge. **Re-check this number at merge.**
 
+### D267 — A member connects several Google and Outlook calendars, one connection row for each account (DECIDED, owner, 2026-12-10)
+
+D267 (2026-12-10 07:33 UTC, owner, in Claude Code chat: "yes, allow several Google and Outlook calendars per person"). The owner has mailboxes at three companies: one on Google and two on Outlook. This amends D215 point 3 ("one `integration_connections` row for each member and provider").
+
+1. **The key.** A calendar connection is one row for each organization, member, provider and account. `integration_connections.account_key` holds the account. It is a generated column: `provider_meta.account_id` for `owning_app = 'calendar'`, and '' for every other app. So every other app keeps one row.
+2. **Two releases (R6).** The code before this change names the 5-part key in each `ON CONFLICT`. Postgres then needs a unique index on exactly those parts. So migration 676 adds the 6-part index beside the old one (CE-10i-1). A later release drops the old index (CE-10i-2), after CE-10i-1 serves on every deployment.
+3. **Connect.** A consent for a new account adds a row, and never disconnects another account. A consent for an account that has a row refreshes that row. A member has at most 5 accounts for each provider.
+4. **Task blocks out.** `push_tasks` is on for the first calendar account of a member, over both providers, and off for each later account. A row that exists keeps its value.
+
+Owning spec: **`specs/calendar_events_reminders.md`** §8.1a point 5, and the §10 rows CE-10i-1 to CE-10i-4 (tasks 5910, 5924, 5925, 5926).
+
+Fence: `tests/unit/test_calendar_account_key_r8.py`. `tests/unit/test_decision_ids.py` fails when two D267 entries merge. **Re-check this number at merge.**
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -7319,7 +7332,7 @@ The owner directed on 2026-11-12 that Google Calendar and Outlook sync into Meto
 
 1. Google asks `calendar.readonly` and `calendar.app.created`. Microsoft asks `Calendars.ReadWrite`. One consent covers read and write, and the grant adds to the mail grant.
 2. The calendar flow reuses the redirect URI of the mail flow. Its state has its own purpose, `calendar.connect`. The owner adds no URI.
-3. The connection is one `integration_connections` row (`owning_app='calendar'`) for each member and provider.
+3. The connection is one `integration_connections` row (`owning_app='calendar'`) for each member and provider. **Amended by D267 (2026-12-10):** one row for each member, provider and account.
 4. A task with a timed block writes one event into a calendar named "Metorite" that Metorite makes in the member's account. Its provider event id lives in the new table `calendar_task_links`, not in `calendar_entries`. This decides Q9.
 5. A change at the provider moves the block. A delete at the provider unschedules the block and never deletes the task.
 

@@ -199,6 +199,12 @@ _BLOB_BY_ID_SQL = (
     "AND status <> 'disconnected' FOR UPDATE"
 )
 
+#: The arbiter of each upsert is the 6-part key of migration 676
+#: (``integration_connections_account_live_idx``). ``account_key`` is a
+#: generated column: '' for every app except ``calendar``, so every other app
+#: keeps one row. The old 5-part index stays until CE-10i-2 (task 5924), so
+#: the code before 676 still finds its arbiter. Fence:
+#: ``tests/unit/test_calendar_account_key_r8.py``.
 _UPSERT_SQL = (
     "INSERT INTO integration_connections (organization_id, provider, "
     "owning_app, scope_kind, member_email, status, provider_meta, "
@@ -207,7 +213,7 @@ _UPSERT_SQL = (
     ":scope_kind, :member_email, 'connected', CAST(:provider_meta AS jsonb), "
     ":blob, :scopes, :connected_by, NULL, now(), now()) "
     "ON CONFLICT (organization_id, provider, owning_app, scope_kind, "
-    "(COALESCE(member_email, ''))) DO UPDATE SET status = 'connected', "
+    "(COALESCE(member_email, '')), account_key) DO UPDATE SET status = 'connected', "
     "provider_meta = EXCLUDED.provider_meta, "
     "credentials_encrypted = EXCLUDED.credentials_encrypted, "
     "scopes = EXCLUDED.scopes, connected_by = EXCLUDED.connected_by, "
@@ -227,7 +233,7 @@ _UPSERT_NO_SECRET_SQL = (
     ":scope_kind, :member_email, 'connected', CAST(:provider_meta AS jsonb), "
     "NULL, :scopes, :connected_by, NULL, now(), now()) "
     "ON CONFLICT (organization_id, provider, owning_app, scope_kind, "
-    "(COALESCE(member_email, ''))) DO UPDATE SET status = 'connected', "
+    "(COALESCE(member_email, '')), account_key) DO UPDATE SET status = 'connected', "
     "provider_meta = EXCLUDED.provider_meta, credentials_encrypted = NULL, "
     "scopes = EXCLUDED.scopes, connected_by = EXCLUDED.connected_by, "
     "last_error = NULL, consent_id = gen_random_uuid(), updated_at = now() "
@@ -468,7 +474,7 @@ _UPSERT_HEADERS_SQL = (
     ":member_email, :status, CAST(:provider_meta AS jsonb), :blob, "
     ":connected_by, NULL, now(), now()) "
     "ON CONFLICT (organization_id, provider, owning_app, scope_kind, "
-    "(COALESCE(member_email, ''))) DO {conflict} "
+    "(COALESCE(member_email, '')), account_key) DO {conflict} "
     f"RETURNING {_PUBLIC_COLUMNS}"
 )
 
@@ -1184,6 +1190,54 @@ async def save_credential(
         # other app has a source profile, so no other app touches one (KC-1a).
         profiles_sql = _STALE_PROFILES_SQL if keep_profile else _DROP_PROFILES_SQL
         await db.execute(text(profiles_sql), {"id": str(row.id), "org": str(row.organization_id)})
+    conn = _connection(row)
+    await _clear_asks(db, conn)
+    return conn
+
+
+#: CE-10i-1 (task 5910): the SET of :data:`_UPSERT_SQL`, by id. A calendar
+#: consent for ANOTHER account writes into the row that exists. The upsert
+#: cannot do it: its arbiter is the 6-part key, and the new account has
+#: another ``account_key``, so it would INSERT and hit the old 5-part index
+#: (23505). That index stays until CE-10i-2 (task 5924) drops it.
+_SAVE_BY_ID_SQL = (
+    "UPDATE integration_connections SET status = 'connected', "
+    "provider_meta = CAST(:provider_meta AS jsonb), "
+    "credentials_encrypted = :blob, scopes = :scopes, "
+    "connected_by = :connected_by, last_error = NULL, "
+    "consent_id = gen_random_uuid(), updated_at = now() "
+    "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid) "
+    f"RETURNING {_PUBLIC_COLUMNS}"
+)
+
+
+async def save_credential_by_id(
+    db: Any,
+    org: str,
+    connection_id: str,
+    credential: SourceCredential,
+    *,
+    connected_by: str,
+    scopes: Sequence[str] | None = None,
+) -> Connection | None:
+    """Write a new consent into the row *connection_id*, as :func:`save_credential`
+    does on a conflict. ``None`` when *org* has no such row.
+
+    The calendar callback uses it when the member already has a row for the
+    provider (CE-10i-1). It touches no ``crm_source_profiles`` row, because
+    only the CRM has one.
+    """
+    params = {
+        "id": str(uuid.UUID(str(connection_id))),
+        "org": str(uuid.UUID(str(org))),
+        "provider_meta": json.dumps(dict(credential.provider_meta)),
+        "blob": _seal(credential),
+        "scopes": list(scopes if scopes is not None else credential.scopes),
+        "connected_by": (connected_by or "").strip().lower() or None,
+    }
+    row = (await db.execute(text(_SAVE_BY_ID_SQL), params)).first()
+    if row is None:
+        return None
     conn = _connection(row)
     await _clear_asks(db, conn)
     return conn
