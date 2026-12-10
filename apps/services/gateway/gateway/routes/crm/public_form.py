@@ -200,7 +200,7 @@ from fastapi import HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from gateway import core_events, form_targets, public_door
 from gateway.jobs import queue, worker
-from gateway.routes.crm import flags, form_consent, form_mail, form_page
+from gateway.routes.crm import flags, form_consent, form_design, form_mail, form_page
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import is_mirror_mode
 from gateway.routes.crm.form_lead import phone_key
@@ -629,7 +629,8 @@ def _tag(raw: Any, form: Any) -> str | None:
 _FORM_COLUMNS = (
     "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, owner_rule, "
     "rr_cursor, allowed_origins, thank_you, show_marketing_box, source_tags, daily_cap, "
-    "privacy_contact, closes_at, status, door_id, created_by, deleted_at, confirmation_mail"
+    "privacy_contact, closes_at, status, door_id, created_by, deleted_at, confirmation_mail, "
+    "design"
 )
 _FORM_SQL = (
     f"SELECT {_FORM_COLUMNS} FROM crm_forms WHERE id = CAST(:id AS uuid) "
@@ -870,12 +871,15 @@ class FormSurface:
             return public_door.not_found(public_door.VIEW)
         nonce = secrets.token_urlsafe(16)
         origins = list(form.allowed_origins or [])
+        # WF-1a: the words and the look. A visitor reads the headline, and the
+        # name of the form only when it has none.
+        design = form_design.design_of(getattr(form, "design", None))
         if form.status == "closed" or _past(form):
-            return _page(form_page.render_message(form.name, form_page.CLOSED_TEXT, nonce),
+            return _page(form_page.render_message(form.name, form_page.CLOSED_TEXT, nonce, design),
                          form_page.page_csp(nonce, origins, script=False))
         contact = _contact(form)
         if form.status == "paused" or contact is None:
-            return _page(form_page.render_message(form.name, form_page.PAUSED_TEXT, nonce),
+            return _page(form_page.render_message(form.name, form_page.PAUSED_TEXT, nonce, design),
                          form_page.page_csp(nonce, origins, script=False))
         fields = list(_json(form.fields) or [])
         wording = await _wording(db, org, contact)
@@ -892,7 +896,8 @@ class FormSurface:
             "tag": _tag(req.query.get("tag"), form),
             "context": {"page_url": page_url, "referrer": referrer, "utm": utm or {}},
             "pm": resize_target(req.query, origins),
-            "t": form_page.TEXTS,
+            # The script puts the button word back after a refused post.
+            "t": {**form_page.TEXTS, "send": form_page.send_word(design)},
             "nv": wording.notice_version,
             "codes": {
                 "rate_limited": rate, "too_many": rate, "form_full": form_page.TEXTS["full"],
@@ -902,9 +907,14 @@ class FormSurface:
             },
         }
         box = wording.box if form_consent.box_shows(fields, form.show_marketing_box) else None
+        logo = None
+        if design.get("logo"):
+            logo = await form_design.read_logo(db, org, await form_consent.org_name(db, org),
+                                               design)
         return _page(form_page.render_form(form.name, fields, nonce, config,
-                                           notice=wording.notice, box=box),
-                     form_page.page_csp(nonce, origins, script=True))
+                                           notice=wording.notice, box=box, design=design,
+                                           logo=logo),
+                     form_page.page_csp(nonce, origins, script=True, image=logo is not None))
 
     async def submit(self, req: public_door.DoorRequest) -> Response:
         db, org = req.db, req.door.organization_id

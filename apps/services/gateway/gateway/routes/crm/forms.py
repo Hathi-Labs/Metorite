@@ -17,6 +17,7 @@ FX-51 and FX-56. Task 4936, epic 4933. migration 612.
     DELETE /crm/forms/{form_id}                 204
     GET    /crm/forms/{form_id}/submissions     {items:[...], next_cursor}
     GET    /crm/forms/{form_id}/preview         text/html (S3)
+    POST   /crm/forms/preview                   text/html of unsaved edits (WF-1a)
     POST   /crm/forms/{form_id}/confirmation-mail/approve   Form (S13b)
 
 S3 (task 4937) adds ``/preview``: the page of ``form_page.render_form`` with
@@ -110,6 +111,13 @@ and read. The submissions stay (the key from a submission to its form keeps
 them). A live or paused form gives 409 ``form_live`` (Forms UX, Decision 3).
 A closed form needs a CRM admin. A member deletes a draft.
 
+**The look** (WF-1a and UX-6, tasks 5891 and 5016, migration 675). ``design`` is
+a key of ``FormIn`` (``form_design.FormDesign``). ``form_design`` is its one
+reader and writer, and ``form_page`` draws with it. ``POST /crm/forms/preview``
+draws the page of a form that is not saved. It has the gates and the headers of
+the preview of a saved form. A draft may be incomplete, so :func:`draft_page`
+draws each part that is valid and leaves out the others. It stores nothing.
+
 **Tenancy (R5).** The org is the bound session of the request, and the
 member is ``user.email``. No body key and no query names either. Each
 statement runs in the one ``tenant_session``, so RLS binds it.
@@ -138,7 +146,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
 from gateway import form_targets, public_door
-from gateway.routes.crm import flags, form_consent, form_mail, form_page
+from gateway.routes.crm import flags, form_consent, form_design, form_mail, form_page
 from gateway.routes.crm import form_targets as crm_form_targets
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -264,6 +272,8 @@ class FormIn(BaseModel):
     closes_at: datetime | None = None
     #: The thank-you mail (S13b). The approval keys are the server's.
     confirmation_mail: form_mail.ConfirmationMailIn | None = None
+    #: The words and the look of the page (WF-1a).
+    design: form_design.FormDesign | None = None
 
     @field_validator("name")
     @classmethod
@@ -321,7 +331,7 @@ async def _read_json(request: Request) -> Any:
         raise HTTPException(status_code=413, detail="The body is too large.")
     try:
         return json.loads(raw or b"null")
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
         raise RequestValidationError([{"type": "json_invalid", "loc": ("body",),
                                        "msg": "The body is not JSON."}]) from None
 
@@ -423,6 +433,7 @@ def form_out(row: Any, org_name: str | None = None) -> dict[str, Any]:
         "closes_at": _iso(row.closes_at),
         "confirmation_mail": form_mail.input_of(mail),
         "confirmation_mail_approval": form_mail.approval_out(mail),
+        "design": form_design.design_of(getattr(row, "design", None)),
         "status": row.status,
         "version": int(row.version),
         "token": row.token if row.status == "live" else None,
@@ -678,6 +689,7 @@ async def check_form(db: Any, body: FormIn, member: str) -> dict[str, Any]:
         "privacy_contact": contact or None,
         "campaign_id": body.campaign_id,
         "closes_at": body.closes_at,
+        "design": json.dumps(form_design.stored_design(body.design)),
     }
 
 
@@ -768,18 +780,19 @@ _COLUMNS = (
     "id, name, target, lead_pipeline_id, deal_pipeline_id, deal_stage_id, fields, "
     "owner_rule, allowed_origins, thank_you, show_marketing_box, source_tags, "
     "daily_cap, privacy_contact, campaign_id, closes_at, status, version, door_id, "
-    "token, submissions_total, created_by, created_at, updated_at, confirmation_mail"
+    "token, submissions_total, created_by, created_at, updated_at, confirmation_mail, design"
 )
 
 _INSERT_SQL = (
     "INSERT INTO crm_forms (name, target, lead_pipeline_id, deal_pipeline_id, "
     "deal_stage_id, fields, owner_rule, allowed_origins, thank_you, show_marketing_box, "
     "source_tags, daily_cap, privacy_contact, campaign_id, closes_at, created_by, "
-    "confirmation_mail) VALUES (:name, :target, CAST(:lead_pipeline_id AS uuid), CAST(:deal_pipeline_id AS uuid), "
+    "confirmation_mail, design) VALUES (:name, :target, CAST(:lead_pipeline_id AS uuid), CAST(:deal_pipeline_id AS uuid), "
     "CAST(:deal_stage_id AS uuid), CAST(:fields AS jsonb), CAST(:owner_rule AS jsonb), "
     "CAST(:allowed_origins AS text[]), CAST(:thank_you AS jsonb), :show_marketing_box, "
     "CAST(:source_tags AS text[]), :daily_cap, :privacy_contact, CAST(:campaign_id AS uuid), "
-    f":closes_at, :created_by, CAST(:confirmation_mail AS jsonb)) RETURNING {_COLUMNS}"
+    ":closes_at, :created_by, CAST(:confirmation_mail AS jsonb), CAST(:design AS jsonb)) "
+    f"RETURNING {_COLUMNS}"
 )
 
 _UPDATE_SQL = (
@@ -792,6 +805,7 @@ _UPDATE_SQL = (
     "source_tags = CAST(:source_tags AS text[]), daily_cap = :daily_cap, "
     "privacy_contact = :privacy_contact, campaign_id = CAST(:campaign_id AS uuid), "
     "closes_at = :closes_at, confirmation_mail = CAST(:confirmation_mail AS jsonb), "
+    "design = CAST(:design AS jsonb), "
     "version = version + 1, updated_at = now() "
     f"WHERE id = CAST(:id AS uuid) RETURNING {_COLUMNS}"
 )
@@ -1253,6 +1267,54 @@ async def list_submissions(
             "next_cursor": encode_cursor(page[-1].created_at, page[-1].id) if more else None}
 
 
+def draft_fields(raw: Any) -> list[dict[str, Any]]:
+    """The fields of a draft that a page can draw. A field that is not valid
+    is left out. A field with no label yet says so."""
+    out: list[dict[str, Any]] = []
+    for item in raw[:FIELDS_MAX] if isinstance(raw, list) else []:
+        try:
+            field = stored_field(FormFieldIn.model_validate(item))
+        except ValidationError:
+            continue
+        out.append({**field, "label": str(field["label"]).strip() or "Untitled field"})
+    return out
+
+
+def draft_page(raw: dict[str, Any], org_name: str, nonce: str,
+               logo: form_design.Logo | None = None) -> bytes:
+    """The preview of a form that is not saved. *raw* is the body of the
+    member, with the keys of :class:`FormIn`. Each part that is valid shows."""
+    name = raw.get("name")
+    contact = raw.get("privacy_contact")
+    contact = contact.strip() if isinstance(contact, str) else ""
+    return _preview_page(
+        name.strip()[:80] if isinstance(name, str) and name.strip() else "Untitled form",
+        draft_fields(raw.get("fields")), raw.get("show_marketing_box", True) is True,
+        contact if form_consent.is_email(contact) else "", org_name, nonce,
+        form_design.design_of(raw.get("design")), logo)
+
+
+def _preview_page(name: str, fields: list[dict[str, Any]], show_box: bool, contact: str,
+                  org_name: str, nonce: str, design: dict[str, Any],
+                  logo: form_design.Logo | None) -> bytes:
+    """The page of a preview: the hosted page with submit off and no script."""
+    wording = form_consent.render(org_name, contact or PREVIEW_NO_CONTACT)
+    box = wording.box if form_consent.box_shows(fields, show_box) else None
+    return form_page.render_form(name, fields, nonce, None, notice=wording.notice, box=box,
+                                 design=design, logo=logo)
+
+
+def _preview_answer(page: bytes, nonce: str, logo: form_design.Logo | None) -> Response:
+    """The one answer of both previews: a page that shows only inside the
+    product, with no script, and that no cache keeps."""
+    return HTMLResponse(page, headers={
+        "Content-Security-Policy": form_page.page_csp(nonce, (), script=False, preview=True,
+                                                      image=logo is not None),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
 @router.get("/forms/{form_id}/preview", dependencies=_GATE)
 async def preview_form(form_id: str, user: UserContext = Depends(get_current_user)) -> Response:
     """The page of one form, as a visitor sees it, with submit off (S3). The
@@ -1262,14 +1324,30 @@ async def preview_form(form_id: str, user: UserContext = Depends(get_current_use
     fid = _form_id(form_id)
     async with _tenant_session() as db:
         row = await _load(db, fid)
-        name = await form_consent.org_name(db, current_tenant())
+        org = current_tenant()
+        name = await form_consent.org_name(db, org)
+        design = form_design.design_of(getattr(row, "design", None))
+        logo = await form_design.read_logo(db, org, name, design)
     nonce = secrets.token_urlsafe(16)
-    fields = list(_json(row.fields) or [])
-    wording = form_consent.render(name, str(row.privacy_contact or "").strip() or PREVIEW_NO_CONTACT)
-    box = wording.box if form_consent.box_shows(fields, row.show_marketing_box) else None
-    page = form_page.render_form(row.name, fields, nonce, None, notice=wording.notice, box=box)
-    return HTMLResponse(page, headers={
-        "Content-Security-Policy": form_page.page_csp(nonce, (), script=False, preview=True),
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-    })
+    page = _preview_page(row.name, list(_json(row.fields) or []), row.show_marketing_box,
+                         str(row.privacy_contact or "").strip(), name, nonce, design, logo)
+    return _preview_answer(page, nonce, logo)
+
+
+@router.post("/forms/preview", dependencies=_GATE)
+async def preview_draft(request: Request,
+                        user: UserContext = Depends(get_current_user)) -> Response:
+    """The page of a form that is not saved (WF-1a). The body has the keys of
+    :class:`FormIn`. It is the preview of a saved form in all else, and it
+    stores nothing. A key that is not valid is left out, never refused."""
+    raw = await _read_json(request)
+    if not isinstance(raw, dict):
+        raise RequestValidationError([{"type": "dict_type", "loc": ("body",),
+                                       "msg": "The body is an object."}])
+    async with _tenant_session() as db:
+        org = current_tenant()
+        name = await form_consent.org_name(db, org)
+        logo = await form_design.read_logo(db, org, name,
+                                           form_design.design_of(raw.get("design")))
+    nonce = secrets.token_urlsafe(16)
+    return _preview_answer(draft_page(raw, name, nonce, logo), nonce, logo)

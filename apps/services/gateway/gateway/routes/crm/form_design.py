@@ -1,0 +1,393 @@
+"""CRM · the look of a web form (CRM-FORMS WF-1a and UX-6, tasks 5891 and 5016).
+
+Spec: ``project-docs/specs/crm_conversational.md`` CRM-M10, "WF-1a and UX-6
+build notes". Column: ``crm_forms.design`` (migration 675). Epic 4933.
+
+``form_page.py`` draws each page with this module. ``forms.py`` saves with it.
+
+**The keys.** Each one is optional. ``headline``, ``intro`` and ``button`` are
+the words that a visitor reads. ``look``, ``columns``, ``corners``, ``color``,
+``background`` and ``logo`` are the look. No key at all is the plain page.
+
+**The security rule.** No stored value reaches the CSS as it is.
+
+* A look, the corners, the columns and the background are picks of a closed
+  list. Each one picks constants of this module.
+* A colour must match :data:`COLOR_RE`, ``#rrggbb`` and nothing else. The save
+  checks it, and :func:`design_of` checks it again on each read. So a row that
+  some other code wrote cannot put a ``;`` or a ``</style>`` into the page.
+* The three texts are HTML text. ``form_page.esc`` escapes each one.
+* A logo is a PNG, JPEG or WebP ``data:`` URL whose bytes say the same type
+  (:func:`safe_image`). Any other value shows no logo.
+
+**The contrast rule.** A member picks one colour, and the server picks each
+ink. The text of a filled button is black or white, the one that reaches
+4.5:1. The text button of ``quiet`` takes the colour only when it reaches
+4.5:1 on white. A button that does not stand out from the page gets a border.
+So no choice makes a page that a person cannot read. ``background: clear``
+shows the page of the customer's website, and the server cannot see that
+colour. It reads it as white.
+
+``night`` keeps its dark background with ``clear``. A hosted link opens in a
+tab with a white canvas, and light text on it would be lost.
+
+Fence: ``tests/unit/test_crm_form_design.py``.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from acb_common import get_logger
+from acb_common.image_probe import UnsupportedImage, probe_image
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from sqlalchemy import text
+
+_log = get_logger("gateway.crm.form_design")
+
+LOOKS: tuple[str, ...] = ("clean", "soft", "bold", "quiet", "night")
+CORNERS: tuple[str, ...] = ("square", "soft", "round")
+
+HEADLINE_MAX = 80
+INTRO_MAX = 240
+BUTTON_MAX = 30
+
+#: A main colour: ``#`` and six hex digits, and nothing else.
+COLOR_RE = re.compile(r"\A#[0-9a-fA-F]{6}\Z")
+#: A control character, or a lone UTF-16 surrogate. Postgres stores neither.
+_BAD_TEXT_RE = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
+
+
+class FormDesign(BaseModel):
+    """The look of a form, as a member sends it. Each key is optional."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    headline: str | None = Field(default=None, max_length=HEADLINE_MAX)
+    intro: str | None = Field(default=None, max_length=INTRO_MAX)
+    button: str | None = Field(default=None, max_length=BUTTON_MAX)
+    look: Literal["clean", "soft", "bold", "quiet", "night"] | None = None
+    columns: Literal[1, 2] | None = None
+    corners: Literal["square", "soft", "round"] | None = None
+    color: str | None = None
+    background: Literal["auto", "clear"] | None = None
+    logo: bool | None = None
+
+    @field_validator("headline", "intro", "button")
+    @classmethod
+    def _words(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = " ".join(value.split())
+        if _BAD_TEXT_RE.search(value):
+            raise ValueError("This text has a character that a page cannot show.")
+        return value
+
+    @field_validator("color")
+    @classmethod
+    def _color(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        if not COLOR_RE.match(value):
+            raise ValueError("A colour is # and six of 0 to 9 and a to f, for example #1a7f5a.")
+        return value.lower()
+
+
+#: The keys of :class:`FormDesign`, in the order of the model.
+DESIGN_KEYS: tuple[str, ...] = tuple(FormDesign.model_fields)
+
+#: A value that says the same as no key.
+_DEFAULTS: dict[str, Any] = {"look": "clean", "columns": 1, "background": "auto", "logo": False}
+
+
+def stored_design(design: FormDesign | None) -> dict[str, Any]:
+    """The design as ``crm_forms.design`` stores it: only the keys that
+    change the page, so a form with no choice stores ``{}``."""
+    out: dict[str, Any] = {}
+    if design is None:
+        return out
+    for key in DESIGN_KEYS:
+        value = getattr(design, key)
+        if value is None or value == "" or (key in _DEFAULTS and value == _DEFAULTS[key]):
+            continue
+        out[key] = value
+    return out
+
+
+def design_of(raw: Any) -> dict[str, Any]:
+    """The design of a stored value or of a draft, key by key. A key that is
+    not valid is left out. It never raises, because a public page calls it."""
+    if isinstance(raw, str | bytes):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, RecursionError):
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key in DESIGN_KEYS:
+        if key not in raw:
+            continue
+        try:
+            out.update(stored_design(FormDesign.model_validate({key: raw[key]})))
+        except ValidationError:
+            continue
+    return out
+
+
+def headline(design: Mapping[str, Any], name: Any) -> str:
+    """The title that a visitor reads: the headline, else the form name."""
+    return str(design.get("headline") or name or "")
+
+
+# ── The colours ─────────────────────────────────────────────────────────────
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+
+
+def luminance(color: str) -> float:
+    """The relative luminance of ``#rrggbb`` (WCAG 2)."""
+    def part(value: int) -> float:
+        c = value / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (part(v) for v in _rgb(color))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a: str, b: str) -> float:
+    """The contrast of two colours, from 1 to 21 (WCAG 2)."""
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def ink_on(color: str) -> str:
+    """Black or white, the one that reaches 4.5:1 on *color*. One of the two
+    always does, because the lowest best case is 4.58:1."""
+    return "#ffffff" if contrast("#ffffff", color) >= 4.5 else "#000000"
+
+
+def tint(color: str, share: float = 0.1) -> str:
+    """*color* mixed into white."""
+    return "#" + "".join(f"{round(255 - (255 - v) * share):02x}" for v in _rgb(color))
+
+
+# ── The looks ───────────────────────────────────────────────────────────────
+
+#: The main colour of a form with no colour: the button of the plain page.
+_MAIN = "#1f2328"
+SANS = "system-ui,-apple-system,'Segoe UI',sans-serif"
+
+#: The variables of the plain page. Each look starts from them. The names:
+#: ``bg`` the page, ``fg`` the text, ``mut`` the small text, ``fbg`` a field,
+#: ``fbd`` and ``fbw`` its border, ``fp`` its padding, ``fr`` and ``tr`` the
+#: corners of a field and of a text area, ``lw`` the label, ``err`` an error,
+#: ``ring`` the focus, ``h*`` the headline, ``b*`` the button.
+_CLEAN: dict[str, str] = {
+    "bg": "#ffffff", "fg": "#1f2328", "mut": "#57606a", "err": "#cf222e", "ring": "#0969da",
+    "fbg": "#ffffff", "fbd": "#8c959f", "fbw": "1px", "fp": "8px 10px", "lw": "600",
+    "hf": "inherit", "hs": "20px", "hw": "700", "hl": "1.5", "ht": "normal",
+    "bp": "8px 20px", "bw": "auto",
+}
+
+_LOOK_VARS: dict[str, dict[str, str]] = {
+    "clean": {},
+    "soft": {"mut": "#4b535c", "err": "#a40e26", "fbd": "#6e7781", "fp": "8px 16px",
+             "hs": "22px", "bw": "100%"},
+    "bold": {"fg": "#111111", "fbd": "#111111", "fbw": "3px", "hs": "clamp(28px,8vw,40px)",
+             "hw": "800", "hl": "1.05", "ht": "-.02em", "bp": "10px 24px"},
+    "quiet": {"mut": "#4b535c", "fbg": "transparent", "fbd": "#6e7781", "fbw": "0 0 2px",
+              "fp": "8px 2px", "lw": "400", "hf": "Georgia,'Times New Roman',serif",
+              "hs": "26px", "hw": "400", "hl": "1.25", "bp": "8px 2px"},
+    "night": {"bg": "#10161d", "fg": "#f0f3f6", "mut": "#a9b4c0", "err": "#ffa198",
+              "ring": "#79c0ff", "fbg": "#222c37", "fbd": "#7d8996"},
+}
+
+#: The corners that a look has when the member picks none.
+_LOOK_CORNERS: dict[str, str] = {
+    "clean": "soft", "soft": "round", "bold": "square", "quiet": "square", "night": "soft"}
+#: The corners: of a field, of a text area, of a button.
+_CORNERS: dict[str, tuple[str, str, str]] = {
+    "square": ("0", "0", "0"), "soft": ("7px", "7px", "7px"), "round": ("22px", "18px", "999px")}
+
+#: The rules of each look that a variable cannot say.
+_LOOK_CSS: dict[str, str] = {
+    "clean": "",
+    "soft": "", "bold": "",
+    "quiet": "button{border-bottom:2px solid currentColor}",
+    "night": "input,select,textarea{color-scheme:dark}",
+}
+
+#: Two columns, from 520 px. ``:not([hidden])`` keeps the form hidden after a
+#: post: ``display:grid`` alone beats the rule of the browser for ``hidden``.
+_TWO_COLUMNS = (
+    "main{max-width:640px}"
+    "@media (min-width:520px){form:not([hidden]){display:grid;column-gap:16px;"
+    "grid-template-columns:repeat(2,minmax(0,1fr))}"
+    ".w,.notice,#send{grid-column:1/-1}#send{justify-self:start}}"
+)
+
+
+def page_vars(design: Mapping[str, Any], *, opaque: bool = False) -> dict[str, str]:
+    """The CSS variables of a page. *design* is a value of :func:`design_of`.
+    *opaque* draws a see-through page as white, for the preview in the app."""
+    look = design.get("look") if design.get("look") in LOOKS else "clean"
+    chosen = design.get("color")
+    color = chosen if isinstance(chosen, str) and COLOR_RE.match(chosen) else None
+    out = {**_CLEAN, **_LOOK_VARS[look]}
+    main = color or (out["fg"] if look == "night" else _MAIN)
+    if look == "soft":
+        out["bg"] = tint(main)
+    clear = design.get("background") == "clear" or look == "quiet"
+    see_through = clear and look != "night"
+    ground = "#ffffff" if see_through else out["bg"]
+    if see_through:
+        out["bg"] = ground if opaque else "transparent"
+
+    corners = design.get("corners") if design.get("corners") in CORNERS else _LOOK_CORNERS[look]
+    out["fr"], out["tr"], out["br"] = _CORNERS[corners]
+    stands_out = contrast(main, ground) >= 3
+    if look == "quiet":
+        # A field of this look is a line under the words, so it has no corner.
+        out["fr"] = out["tr"] = out["br"] = "0"
+        out["mbg"] = "transparent"
+        out["mfg"] = main if contrast(main, ground) >= 4.5 else out["fg"]
+        out["bb"] = "0"
+    else:
+        out["mbg"] = main
+        out["mfg"] = ink_on(main)
+        out["bb"] = "3px solid #111111" if look == "bold" else (
+            "0" if stands_out else f"1px solid {out['fg']}")
+    out["acc"] = main if stands_out else out["fg"]
+    return out
+
+
+def page_css(design: Mapping[str, Any], *, opaque: bool = False) -> str:
+    """The variables of one look. They come before the rules of every look."""
+    values = page_vars(design, opaque=opaque)
+    return ":root{" + ";".join(f"--{k}:{v}" for k, v in values.items()) + "}"
+
+
+def look_css(design: Mapping[str, Any]) -> str:
+    """The rules of one look that the plain page does not have. They come
+    after the rules of every look. Each one is a constant of this module."""
+    look = design.get("look") if design.get("look") in LOOKS else "clean"
+    out = ""
+    if look != "clean":
+        out += "a{color:inherit}::placeholder{color:var(--mut);opacity:1}" + _LOOK_CSS[look]
+    if look != "clean" or design.get("color"):
+        out += "input[type=checkbox]{accent-color:var(--acc)}"
+    if design.get("columns") == 2:
+        out += _TWO_COLUMNS
+    return out
+
+
+# ── The logo ────────────────────────────────────────────────────────────────
+
+#: The most bytes of a logo (``routes/settings.py`` ``_LOGO_MAX_BYTES``).
+LOGO_MAX_BYTES = 128 * 1024
+_IMAGE_RE = re.compile(r"\Adata:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})\Z")
+
+#: The branding blob of the org (``GET /settings/branding``). The session of
+#: the caller binds the tenant, and the statement names the org too.
+_BRANDING_SQL = (
+    "SELECT value FROM org_settings WHERE organization_id = CAST(:org AS uuid) "
+    "AND key = 'branding'"
+)
+
+
+@dataclass(frozen=True)
+class Logo:
+    """A logo that a page may draw. *plate* asks for a light card under it."""
+
+    src: str
+    alt: str = ""
+    plate: bool = False
+
+
+def safe_image(uri: Any) -> str | None:
+    """*uri* when it is a PNG, JPEG or WebP ``data:`` URL whose bytes say the
+    same type, else None. An SVG is refused, because it can hold a script."""
+    if not isinstance(uri, str) or len(uri) > LOGO_MAX_BYTES * 4 // 3 + 64:
+        return None
+    found = _IMAGE_RE.match(uri)
+    if found is None:
+        return None
+    try:
+        data = base64.b64decode(found.group(2), validate=True)
+        mime = probe_image(data).mime
+    except (binascii.Error, ValueError, UnsupportedImage):
+        return None
+    return uri if mime == found.group(1) else None
+
+
+def pick_logo(blob: Any, alt: str, *, dark: bool) -> Logo | None:
+    """The logo of a branding blob, or None. *dark* takes the version for a
+    dark background when the organization has one."""
+    if isinstance(blob, str | bytes):
+        try:
+            blob = json.loads(blob)
+        except (ValueError, RecursionError):
+            return None
+    if not isinstance(blob, dict):
+        return None
+    style = blob.get("darkStyle")
+
+    def image(key: str) -> str | None:
+        stored = blob.get(key)
+        return safe_image(stored.get("dataUri")) if isinstance(stored, dict) else None
+
+    if dark and style in ("white", "own"):
+        src = image("logoDark")
+        if src:
+            return Logo(src=src, alt=alt)
+    src = image("logo")
+    return Logo(src=src, alt=alt, plate=dark and style == "plate") if src else None
+
+
+async def read_logo(db: Any, org: str | None, alt: str, design: Mapping[str, Any]) -> Logo | None:
+    """The logo of *org* for a form that shows it, or None. *db* is the
+    session that binds *org*. It reads in a savepoint and never raises: a
+    page with no logo is better than no page."""
+    if not org or not design.get("logo"):
+        return None
+    try:
+        async with db.begin_nested():
+            blob = (await db.execute(text(_BRANDING_SQL), {"org": org})).scalar_one_or_none()
+        return pick_logo(blob, alt, dark=design.get("look") == "night")
+    except Exception as exc:  # the page matters more than its logo
+        _log.warning("crm.form_design.logo_failed", error_class=type(exc).__name__)
+        return None
+
+
+__all__ = [
+    "BUTTON_MAX",
+    "CORNERS",
+    "DESIGN_KEYS",
+    "HEADLINE_MAX",
+    "INTRO_MAX",
+    "LOOKS",
+    "SANS",
+    "FormDesign",
+    "Logo",
+    "contrast",
+    "design_of",
+    "headline",
+    "ink_on",
+    "look_css",
+    "page_css",
+    "page_vars",
+    "pick_logo",
+    "read_logo",
+    "safe_image",
+    "stored_design",
+    "tint",
+]

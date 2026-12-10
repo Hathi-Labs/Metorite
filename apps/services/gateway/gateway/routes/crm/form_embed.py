@@ -44,7 +44,7 @@ import segno
 from acb_auth import UserContext, get_current_user
 from acb_common import brand
 from fastapi import Depends, HTTPException, Query
-from gateway.routes.crm import flags, form_page
+from gateway.routes.crm import flags, form_design, form_page
 from gateway.routes.crm.core import _tenant_session, router
 from gateway.routes.crm.forms import TAG_RE, _form_id, _load, _refused
 from starlette.responses import Response
@@ -115,7 +115,9 @@ def embed_out(row: Any, base: str) -> dict[str, Any]:
     return {
         "hosted_url": url,
         "script_snippet": script_snippet(base, row.token),
-        "iframe_snippet": iframe_snippet(url, row.name),
+        # A visitor reads the title, so it is the headline (WF-1a).
+        "iframe_snippet": iframe_snippet(url, form_design.headline(
+            form_design.design_of(getattr(row, "design", None)), row.name)),
         "links": [{"tag": t, "url": tagged(url, t)} for t in tags],
         "qr": [{"tag": t, "svg_url": qr_path(str(row.id), t)} for t in tags],
     }

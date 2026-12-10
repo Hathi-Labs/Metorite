@@ -54,7 +54,15 @@ the page shows. An answer that is not 200 keeps what the visitor typed. A thank-
 redirect moves the top window when the browser lets it, and shows a plain
 link too.
 
-This module holds no SQL. Fence: ``tests/unit/test_crm_public_form.py``.
+**The look** (CRM-FORMS WF-1a and UX-6, tasks 5891 and 5016). ``form_design.py``
+gives the CSS of the five looks, the colours and the logo. The page title and
+the ``h1`` are the headline of the form, or its name when it has none. The
+button word goes into ``C.t.send`` too, because the script puts it back after a
+refused post (``public_form`` sets it). The CSP gains ``img-src data:`` only for
+a page that draws a logo.
+
+This module holds no SQL. Fences: ``tests/unit/test_crm_public_form.py`` and
+``tests/unit/test_crm_form_design.py``.
 """
 
 from __future__ import annotations
@@ -66,6 +74,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from gateway import form_targets
+from gateway.routes.crm import form_design
 from gateway.routes.crm.form_consent import BOX_NAME
 
 #: The text of a closed form (Forms UX, Decision 1).
@@ -108,30 +117,38 @@ _AUTOCOMPLETE: dict[str, str] = {
 
 _ORIGIN_RE = re.compile(r"\Ahttps://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?\Z")
 
+#: The rules of every look. ``form_design.page_css`` gives the variables, and
+#: then the rules of one look. With no design, they are the plain page.
 _STYLE = (
     "*{box-sizing:border-box}"
-    "body{margin:0;padding:16px;font:16px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;"
-    "color:#1f2328;background:#fff}"
-    "main{max-width:560px;margin:0 auto}"
-    "h1{font-size:20px;margin:0 0 16px}"
+    "body{margin:0;padding:16px;font:16px/1.5 " + form_design.SANS + ";"
+    "color:var(--fg);background:var(--bg)}"
+    "main{max-width:560px;margin:0 auto;overflow-wrap:anywhere}"
+    "h1{font-family:var(--hf);font-size:var(--hs);font-weight:var(--hw);line-height:var(--hl);"
+    "letter-spacing:var(--ht);margin:0 0 16px}"
+    ".intro{margin:-8px 0 16px;color:var(--mut)}"
+    ".logo{display:block;max-width:min(240px,100%);max-height:56px;margin:0 0 16px}"
+    ".plate{padding:8px;border-radius:8px;background:#fff}"
     ".f{margin:0 0 16px}"
-    "label{display:block;font-weight:600;margin:0 0 4px}"
-    ".req{font-weight:400;color:#57606a}"
+    "label{display:block;font-weight:var(--lw);margin:0 0 4px}"
+    ".req{font-weight:400;color:var(--mut)}"
     "input[type=text],input[type=email],input[type=tel],input[type=number],input[type=date],"
-    "select,textarea{width:100%;min-height:44px;padding:8px 10px;font:inherit;"
-    "border:1px solid #8c959f;border-radius:6px;background:#fff;color:inherit}"
-    "textarea{min-height:120px;resize:vertical}"
+    "select,textarea{width:100%;min-height:44px;padding:var(--fp);font:inherit;"
+    "border:solid var(--fbd);border-width:var(--fbw);border-radius:var(--fr);"
+    "background:var(--fbg);color:inherit}"
+    "textarea{min-height:120px;resize:vertical;border-radius:var(--tr)}"
     ".cb{display:flex;gap:8px;align-items:center}"
-    ".cb label{font-weight:400;margin:0}"
-    "input[type=checkbox]{width:20px;height:20px}"
-    ":focus-visible{outline:3px solid #0969da;outline-offset:2px}"
-    "[aria-invalid=true]{border-color:#cf222e}"
-    ".err{display:block;min-height:1em;color:#cf222e;font-size:14px}"
-    "button{min-height:44px;padding:8px 20px;font:inherit;font-weight:600;border:0;"
-    "border-radius:6px;background:#1f2328;color:#fff;cursor:pointer}"
+    ".cb label{font-weight:400;margin:0;padding:10px 0}"
+    "input[type=checkbox]{flex:none;width:20px;height:20px}"
+    ":focus-visible{outline:3px solid var(--ring);outline-offset:2px}"
+    "[aria-invalid=true]{border-color:var(--err)}"
+    ".err{display:block;min-height:1em;color:var(--err);font-size:14px}"
+    "button{min-height:44px;width:var(--bw);padding:var(--bp);font:inherit;font-weight:600;"
+    "border:var(--bb);border-radius:var(--br);background:var(--mbg);color:var(--mfg);"
+    "cursor:pointer}"
     "button[disabled]{opacity:.6;cursor:default}"
     ".hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}"
-    ".notice{font-size:14px;color:#57606a;margin:0 0 16px}"
+    ".notice{font-size:14px;color:var(--mut);margin:0 0 16px}"
     "#status{margin:16px 0 0}"
 )
 
@@ -207,11 +224,15 @@ def frame_ancestors(origins: Sequence[str]) -> str:
     return " ".join(good) if good else "'none'"
 
 
-def page_csp(nonce: str, origins: Sequence[str], *, script: bool, preview: bool = False) -> str:
+def page_csp(nonce: str, origins: Sequence[str], *, script: bool, preview: bool = False,
+             image: bool = False) -> str:
     """The CSP of a page. The preview has no script, is a sandbox, and shows
-    only inside the product (``'self'``)."""
+    only inside the product (``'self'``). *image* is True only for a page that
+    draws a logo, and then the page may show a ``data:`` image."""
     parts = ["default-src 'none'", f"style-src 'nonce-{nonce}'", "base-uri 'none'",
              "form-action 'none'"]
+    if image:
+        parts.append("img-src data:")
     if script:
         parts += [f"script-src 'nonce-{nonce}'", "connect-src 'self'"]
     if preview:
@@ -221,21 +242,53 @@ def page_csp(nonce: str, origins: Sequence[str], *, script: bool, preview: bool 
     return "; ".join(parts)
 
 
-def _head(title: str, nonce: str) -> str:
+def _head(title: str, nonce: str, design: Mapping[str, Any], *, preview: bool = False,
+          image: bool = False) -> str:
+    """The head of a page. The app shows the preview in an ``srcdoc`` frame,
+    which has no response header, so the preview says its CSP in a tag too."""
+    meta = ""
+    if preview:
+        policy = f"default-src 'none'; style-src 'nonce-{nonce}'" + (
+            "; img-src data:" if image else "")
+        meta = f'<meta http-equiv="Content-Security-Policy" content="{esc(policy)}">'
+    css = form_design.page_css(design, opaque=preview)
     return (
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        f'<!doctype html><html lang="en"><head><meta charset="utf-8">{meta}'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<meta name="robots" content="noindex">'
-        f"<title>{esc(title)}</title><style nonce=\"{esc(nonce)}\">{_STYLE}</style></head>"
+        f"<title>{esc(title)}</title><style nonce=\"{esc(nonce)}\">{css}{_STYLE}"
+        f"{form_design.look_css(design)}</style></head>"
     )
 
 
-def render_message(title: str, message: str, nonce: str) -> bytes:
-    """A plain page with one line of text: a closed or a paused form."""
+def _title(title: str, design: Mapping[str, Any], logo: form_design.Logo | None = None) -> str:
+    """The logo, the headline and the line under it. Each text is escaped."""
+    out = ""
+    if logo is not None:
+        cls = "logo plate" if logo.plate else "logo"
+        out += f'<img class="{cls}" src="{esc(logo.src)}" alt="{esc(logo.alt)}">'
+    turn = ' dir="auto"' if design.get("headline") else ""
+    out += f"<h1{turn}>{esc(title)}</h1>"
+    if design.get("intro"):
+        out += f'<p class="intro" dir="auto">{esc(design["intro"])}</p>'
+    return out
+
+
+def send_word(design: Mapping[str, Any]) -> str:
+    """The words of the button."""
+    return str(design.get("button") or TEXTS["send"])
+
+
+def render_message(name: str, message: str, nonce: str,
+                   design: Mapping[str, Any] | None = None) -> bytes:
+    """A plain page with one line of text: a closed or a paused form. It has
+    the look and the headline of the form, and no logo and no intro."""
+    look = design or {}
+    title = form_design.headline(look, name)
     return (
-        _head(title, nonce)
+        _head(title, nonce, look)
         + f'<body><main><h1>{esc(title)}</h1><p>{esc(message)}</p></main></body></html>'
-    ).encode("utf-8")
+    ).encode()
 
 
 def _input(field: Mapping[str, Any]) -> str:
@@ -270,25 +323,28 @@ def _input(field: Mapping[str, Any]) -> str:
     return f'<input type="{html_type}" {joined}{extra} dir="auto">'
 
 
-def _field(field: Mapping[str, Any]) -> str:
+def _field(field: Mapping[str, Any], *, two: bool = False) -> str:
+    """One field with its label and its error line. With *two* columns, a
+    long text and a tick box take the whole row (the class ``w``)."""
     key = str(field.get("key") or "")
     kind = form_targets.form_type(str(field.get("type") or "text"))
+    cls = "f w" if two and kind in ("textarea", "checkbox") else "f"
     label = esc(field.get("label") or key)
     mark = f' <span class="req">({esc(TEXTS["required"])})</span>' if field.get("required") else ""
     error = f'<span class="err" id="e_{esc(key)}" role="alert"></span>'
     if kind == "checkbox":
-        return (f'<div class="f"><div class="cb">{_input(field)}'
+        return (f'<div class="{cls}"><div class="cb">{_input(field)}'
                 f'<label for="f_{esc(key)}">{label}{mark}</label></div>{error}</div>')
-    return (f'<div class="f"><label for="f_{esc(key)}">{label}{mark}</label>'
+    return (f'<div class="{cls}"><label for="f_{esc(key)}">{label}{mark}</label>'
             f"{_input(field)}{error}</div>")
 
 
-def consent_html(notice: str | None, box: str | None) -> str:
+def consent_html(notice: str | None, box: str | None, *, two: bool = False) -> str:
     """The marketing box and the notice. Each text is escaped. The box is
     never ticked at the start."""
     out = ""
     if box:
-        out += (f'<div class="f"><div class="cb"><input type="checkbox" id="mk" '
+        out += (f'<div class="{"f w" if two else "f"}"><div class="cb"><input type="checkbox" id="mk" '
                 f'name="{BOX_NAME}" value="1"><label for="mk">{esc(box)}</label></div></div>')
     if notice:
         out += f'<p class="notice" id="notice">{esc(notice)}</p>'
@@ -297,13 +353,20 @@ def consent_html(notice: str | None, box: str | None) -> str:
 
 def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
                 config: Mapping[str, Any] | None, *, notice: str | None = None,
-                box: str | None = None) -> bytes:
+                box: str | None = None, design: Mapping[str, Any] | None = None,
+                logo: form_design.Logo | None = None) -> bytes:
     """The page of a live form. *config* is the value of the script: the
     fields, ``ft``, the submit path, the tag, the context, the texts and
     ``nv``, the version of the consent texts. With no *config*, the page is
     the preview: no script, and the button is off. *notice* and *box* are
-    the rendered consent texts (S4). A *box* of None shows no box."""
-    body = "".join(_field(f) for f in fields) + consent_html(notice, box)
+    the rendered consent texts (S4). A *box* of None shows no box. *design*
+    is a value of ``form_design.design_of``, and *logo* of
+    ``form_design.read_logo``. The page of a draft can hold any text, so a
+    letter that UTF-8 has not becomes ``?``."""
+    look = design or {}
+    two = look.get("columns") == 2
+    title = form_design.headline(look, name)
+    body = "".join(_field(f, two=two) for f in fields) + consent_html(notice, box, two=two)
     honeypot = (
         f'<div class="hp" aria-hidden="true"><label for="hp">Leave this empty</label>'
         f'<input type="text" id="hp" name="{HONEYPOT_NAME}" tabindex="-1" autocomplete="off">'
@@ -311,17 +374,17 @@ def render_form(name: str, fields: Sequence[Mapping[str, Any]], nonce: str,
     )
     disabled = "" if config is not None else " disabled"
     page = (
-        _head(name, nonce)
-        + f"<body><main><h1>{esc(name)}</h1>"
+        _head(title, nonce, look, preview=config is None, image=logo is not None)
+        + f"<body><main>{_title(title, look, logo)}"
         + f'<form id="form" method="post" novalidate>{body}{honeypot}'
-        + f'<button type="submit" id="send"{disabled}>{esc(TEXTS["send"])}</button></form>'
+        + f'<button type="submit" id="send"{disabled}>{esc(send_word(look))}</button></form>'
         + '<p id="status" role="status" aria-live="polite"></p>'
         + f'<p><a id="go" href="#" target="_top" rel="noopener" hidden>{esc(TEXTS["go"])}</a></p>'
         + "</main>"
     )
     if config is not None:
         page += f'<script nonce="{esc(nonce)}">var C={script_json(config)};{_SCRIPT}</script>'
-    return (page + "</body></html>").encode("utf-8")
+    return (page + "</body></html>").encode("utf-8", "replace")
 
 
 __all__ = [
@@ -336,4 +399,5 @@ __all__ = [
     "render_form",
     "render_message",
     "script_json",
+    "send_word",
 ]
