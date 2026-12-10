@@ -19,8 +19,6 @@ Fence: ``tests/unit/test_bounded_diff.py`` pins the output and the steps.
 from __future__ import annotations
 
 import difflib
-from bisect import bisect_left
-from collections import Counter
 from collections.abc import Sequence
 
 #: Steps that one request may spend. A step costs about 0.5 us of CPU in all.
@@ -31,20 +29,34 @@ FULL_TRY = 60_000
 LINE_COST = 2
 #: The cost that each ``find_longest_match`` call adds on top of its inner loop.
 CALL_COST = 16
-#: A middle of more lines than this (both sides) is split at anchor lines first.
-ANCHOR_FROM = 1_000
+#: Steps of Myers' diff that one request may spend (a diagonal visit or a line).
+MYERS_LIMIT = 1_500_000
+#: Myers stops at this edit distance. A diff that is farther has no small hunk.
+MYERS_MAX_D = 200
 
 
 class TooFar(Exception):
     """The budget is spent. The caller gives a plain diff."""
 
 
+class PlainDiff(list):
+    """A diff from :func:`plain_diff`. A caller that has a cap on its rows puts it
+    last, so it never takes the rows of the other files."""
+
+
 class Budget:
     """The steps that a request may still spend. ``spent`` never passes ``limit``."""
 
-    def __init__(self, limit: int = DEFAULT_LIMIT) -> None:
+    def __init__(self, limit: int = DEFAULT_LIMIT, myers_limit: int = MYERS_LIMIT) -> None:
         self.limit = limit
         self.spent = 0
+        self.myers_limit = myers_limit
+        self.myers_spent = 0
+
+    def charge_myers(self, steps: int) -> None:
+        self.myers_spent += steps
+        if self.myers_spent > self.myers_limit:
+            raise TooFar
 
     def charge(self, steps: int) -> None:
         if self.spent + steps > self.limit:
@@ -145,57 +157,84 @@ def plain_diff(old: Sequence[str], new: Sequence[str], fromfile: str, tofile: st
     that a real diff would show."""
     start, old_end, new_end = _trim(old, new, 0)
     hunk = _hunk(old[start:old_end], new[start:new_end], start, start)
-    return [f"--- {fromfile}", f"+++ {tofile}", *hunk] if hunk else []
+    return PlainDiff([f"--- {fromfile}", f"+++ {tofile}", *hunk]) if hunk else PlainDiff()
 
 
-def _anchors(a: Sequence[str], b: Sequence[str]) -> list[tuple[int, int]]:
-    """Pairs ``(i, j)`` of lines that occur once in each side and keep their order
-    (the longest such chain). Linear in the lines, and a sure match."""
-    count_a, count_b = Counter(a), Counter(b)
-    at_b = {line: j for j, line in enumerate(b) if count_b[line] == 1 and count_a.get(line) == 1}
-    seq = [(i, at_b[line]) for i, line in enumerate(a) if line in at_b]
-    tails: list[int] = []  # the least j that ends a chain of each length
-    ends: list[int] = []  # the index in seq of that end
-    back = [-1] * len(seq)
-    for k, (_, j) in enumerate(seq):
-        at = bisect_left(tails, j)
-        if at == len(tails):
-            tails.append(j)
-            ends.append(k)
+def _myers_edits(a: list[int], b: list[int], budget: Budget) -> tuple[bytearray, bytearray]:
+    """Myers' greedy O(ND) diff of two lists of line ids. Return a flag for each old
+    line that is deleted and a flag for each new line that is added. Raise
+    :class:`TooFar` when D passes :data:`MYERS_MAX_D` or the steps pass the budget.
+    It does not care about repeated lines. Its cost is about lines times D."""
+    n, m = len(a), len(b)
+    dmax = min(n + m, MYERS_MAX_D)
+    off = dmax + 1
+    v = [0] * (2 * dmax + 3)
+    trace: list[list[int]] = []
+    found = -1
+    for d in range(dmax + 1):
+        trace.append(v[:])
+        steps = d + 1
+        for k in range(-d, d + 1, 2):
+            if k == -d or (k != d and v[off + k - 1] < v[off + k + 1]):
+                x = v[off + k + 1]
+            else:
+                x = v[off + k - 1] + 1
+            y = x - k
+            begin = x
+            while x < n and y < m and a[x] == b[y]:
+                x += 1
+                y += 1
+            steps += x - begin
+            v[off + k] = x
+            if x >= n and y >= m:
+                found = d
+                break
+        budget.charge_myers(steps + len(v) // 8)
+        if found >= 0:
+            break
+    if found < 0:
+        raise TooFar
+    gone, came = bytearray(n), bytearray(m)
+    x, y = n, m
+    for d in range(found, 0, -1):
+        prev = trace[d]
+        k = x - y
+        pk = k + 1 if k == -d or (k != d and prev[off + k - 1] < prev[off + k + 1]) else k - 1
+        px = prev[off + pk]
+        py = px - pk
+        if pk == k + 1:
+            came[py] = 1  # a line of b is added
         else:
-            tails[at] = j
-            ends[at] = k
-        back[k] = ends[at - 1] if at else -1
-    chain: list[tuple[int, int]] = []
-    k = ends[-1] if ends else -1
-    while k >= 0:
-        chain.append(seq[k])
-        k = back[k]
-    chain.reverse()
-    return chain
+            gone[px] = 1  # a line of a is deleted
+        x, y = px, py
+    return gone, came
 
 
-def _anchored(
+def _myers_diff(
     a: Sequence[str], b: Sequence[str], fromfile: str, tofile: str, start: int, budget: Budget
 ) -> list[str]:
-    """The diff of a big middle: cut it at the anchor lines, and diff each gap. A
-    gap that finds no budget gets one plain hunk. Each hunk has no context."""
-    budget.charge(LINE_COST * (len(a) + len(b)))
+    """The diff of two slices that begin at line *start*, from Myers' edit script,
+    as hunks with no context. Raise :class:`TooFar` when it is too dear."""
+    budget.charge_myers(len(a) + len(b))
+    ids: dict[str, int] = {}
+    ia = [ids.setdefault(line, len(ids)) for line in a]
+    ib = [ids.setdefault(line, len(ids)) for line in b]
+    gone, came = _myers_edits(ia, ib, budget)
     out: list[str] = []
-    cur_a = cur_b = 0
-    for i, j in [*_anchors(a, b), (len(a), len(b))]:
-        ga, gb = a[cur_a:i], b[cur_b:j]
-        s, a_end, b_end = _trim(ga, gb, 0)
-        astart, bstart = start + cur_a + s, start + cur_b + s
-        ga, gb = ga[s:a_end], gb[s:b_end]
-        cur_a, cur_b = i + 1, j + 1
-        if not ga and not gb:
-            continue
-        try:
-            part = _diff(ga, gb, fromfile, tofile, astart, bstart, budget, 0)[2:]
-        except TooFar:
-            part = _hunk(ga, gb, astart, bstart)
-        out.extend(part)
+    i = j = 0
+    n, m = len(a), len(b)
+    while i < n or j < m:
+        if (i < n and gone[i]) or (j < m and came[j]):
+            i0, j0 = i, j
+            while (i < n and gone[i]) or (j < m and came[j]):
+                if i < n and gone[i]:
+                    i += 1
+                if j < m and came[j]:
+                    j += 1
+            out.extend(_hunk(a[i0:i], b[j0:j], start + i0, start + j0))
+        else:
+            i += 1
+            j += 1
     return [f"--- {fromfile}", f"+++ {tofile}", *out] if out else []
 
 
@@ -207,10 +246,11 @@ def bounded_unified_diff(
 
     The whole files go first, with a small try-budget, so an ordinary edit gives the
     same text as ``difflib``. When that is too dear, the common head and tail are
-    cut. A middle of more than :data:`ANCHOR_FROM` lines is split at the lines that
-    occur once on each side, and each gap is diffed alone. Then the text can differ
-    from ``difflib`` by an equal anchor line, on a few edits of about 5,000 lines or
-    more (accepted). The work of every try is charged to *budget*."""
+    cut, and the middle goes to the budgeted ``difflib``. When that is too dear, the
+    middle goes to Myers' O(ND) diff (:func:`_myers_diff`), which has its own step
+    budget and does not care about repeated lines. Then the text can differ from
+    ``difflib`` by an equal line, and it has no context lines (accepted). Past that,
+    :class:`TooFar` is raised. The work of every try is charged to *budget*."""
     if old == new:
         return []
     if not old or not new:  # a new or an emptied file: no matching, so no budget
@@ -236,9 +276,10 @@ def bounded_unified_diff(
         return out
     start, old_end, new_end = _trim(old, new, n)
     a, b = old[start:old_end], new[start:new_end]
-    if len(a) + len(b) > ANCHOR_FROM:
-        return _anchored(a, b, fromfile, tofile, start, budget)
-    return _diff(a, b, fromfile, tofile, start, start, budget, n)
+    try:
+        return _diff(a, b, fromfile, tofile, start, start, budget, n)
+    except TooFar:
+        return _myers_diff(a, b, fromfile, tofile, start, budget)
 
 
 def unified_or_plain(

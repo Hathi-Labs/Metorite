@@ -86,6 +86,9 @@ class _Spy:
         except ImportError:  # pragma: no cover - sqlalchemy missing
             pass
 
+    def myers_steps(self) -> int:
+        return max((b.myers_spent for b in self.made), default=0)
+
     def steps(self) -> int:
         return max((b.spent for b in self.made if b.limit >= 250_000), default=0)
 
@@ -123,6 +126,7 @@ def test_steps_of_one_hostile_pair_stay_under_the_budget(
         fn()
     assert len(spy.made) > 0
     assert spy.steps() <= bd.DEFAULT_LIMIT
+    assert spy.myers_steps() <= bd.MYERS_LIMIT + 262_144  # one snake may run past
 
 
 WORST = [
@@ -330,3 +334,159 @@ def test_file_diff_text_for_an_ordinary_save_is_unchanged() -> None:
             assert got[:-1] == [
                 st._clip(d, st.MAX_FILE_DIFF_LINE_CHARS) for d in want[: st.MAX_FILE_DIFF_LINES - 1]
             ]
+
+
+# -- Myers: a change that main shows is never hidden, however many equal lines ---------
+
+
+def _apply(old: list[str], diff: list[str]) -> list[str]:
+    """Apply a unified diff to the old lines. It fails on a line that does not match."""
+    import re
+
+    out: list[str] = []
+    pos = 0
+    i = 0
+    while i < len(diff):
+        if not diff[i].startswith("@@"):
+            i += 1
+            continue
+        m = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", diff[i])
+        assert m, diff[i]
+        length = 1 if m[2] is None else int(m[2])
+        at = int(m[1]) - 1 if length else int(m[1])
+        out += old[pos:at]
+        pos = at
+        i += 1
+        plus: list[str] = []
+        minus = 0
+        while i < len(diff) and not diff[i].startswith("@@"):
+            if diff[i].startswith("-"):
+                assert old[pos + minus] == diff[i][1:]
+                minus += 1
+            elif diff[i].startswith("+"):
+                plus.append(diff[i][1:])
+            i += 1
+        out += plus
+        pos += minus
+    return out + old[pos:]
+
+
+def _random_pairs(count: int) -> list[tuple[list[str], list[str]]]:
+    rnd = random.Random(42)
+    pairs = []
+    for _ in range(count):
+        k = rnd.choice([2, 5, 50])
+        a = [str(rnd.randrange(k)) for _ in range(rnd.randint(0, 90))]
+        b = list(a)
+        for _ in range(rnd.randint(0, 6)):
+            op = rnd.choice("rid")
+            at = rnd.randint(0, max(0, len(b) - 1))
+            if op == "r" and b:
+                b[at] = f"N{rnd.randrange(9)}"
+            elif op == "i":
+                b.insert(at, f"I{rnd.randrange(9)}")
+            elif b:
+                del b[at]
+        if rnd.random() < 0.2:
+            b = [str(rnd.randrange(k)) for _ in range(rnd.randint(0, 90))]
+        pairs.append((a, b))
+    return pairs
+
+
+@pytest.mark.parametrize("fallback", ["difflib", "myers", "plain"])
+def test_every_diff_applies_with_each_fallback_forced(fallback: str) -> None:
+    from acb_common import bounded_diff as bd
+
+    for a, b in _random_pairs(500):
+        if fallback == "difflib":
+            budget = bd.Budget()
+        elif fallback == "myers":
+            budget = bd.Budget(limit=0)  # the matcher has no steps: Myers runs
+        else:
+            budget = bd.Budget(limit=0, myers_limit=0)  # nothing left: the plain hunk
+        diff = bd.unified_or_plain(a, b, "a", "b", budget)
+        if fallback == "plain":
+            assert not diff or isinstance(diff, bd.PlainDiff) or not a or not b
+        assert _apply(a, diff) == b
+
+
+@pytest.mark.parametrize("n", [6_000, 12_000, 24_000, 50_000])
+def test_a_change_in_a_long_run_of_repeated_lines_is_shown(
+    n: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rnd = random.Random(2)
+    run = [str(rnd.randrange(120)) for _ in range(n)]
+    old = ["head", "c1-old", *run, "tail-old", "end"]
+    new = ["head", "c1-NEW", *run, "EVIL tail", "end"]
+    before, after = {"p": _text(old)}, {"p": _text(new)}
+    rows = [{"path": "p", "op": "patch", "lines_before": 1, "lines_after": 1}]
+    card = st._card_code(before, after, rows)
+    assert any("EVIL tail" in x[1] for x in card)
+    assert len(card) <= 12  # the exact diff has 8 lines, as on main
+    assert any("EVIL tail" in x for x in st._file_diff(before, after, rows))
+    store = pytest.importorskip("gateway.studio.packages_store")
+    assert "+EVIL tail" in store.revision_diff({}, {}, 1, before_files=before, after_files=after)
+
+
+def test_a_long_run_of_one_line_with_a_change_at_both_ends() -> None:
+    run = ["x"] * 100_000
+    old, new = ["A", *run, "B"], ["A2", *run, "B2"]
+    before, after = {"p": _text(old)}, {"p": _text(new)}
+    rows = [{"path": "p", "op": "patch", "lines_before": 1, "lines_after": 1}]
+    card = "\n".join(x[1] for x in st._card_code(before, after, rows))
+    assert "A2" in card
+    assert "B2" in card
+
+
+def test_a_plain_file_never_takes_the_rows_of_the_other_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from acb_common import bounded_diff as bd
+
+    big_old = [str(i) for i in range(5000)]
+    big_new = [f"n{i}" for i in range(5000)]  # every line changed: no small diff
+    before = {"a.txt": _text(big_old), "b.js": "api = good\n"}
+    after = {"a.txt": _text(big_new), "b.js": "api = EVIL\n"}
+    rows = [
+        {"path": p, "op": "patch", "lines_before": 1, "lines_after": 1} for p in ("a.txt", "b.js")
+    ]
+    monkeypatch.setattr(st, "Budget", lambda: bd.Budget(limit=15_000, myers_limit=0))
+    parts = bd.diff_many(
+        [(before[p].splitlines(), after[p].splitlines(), "", "") for p in before],
+        bd.Budget(limit=15_000, myers_limit=0),
+    )
+    assert isinstance(parts[0], bd.PlainDiff)
+    assert not isinstance(parts[1], bd.PlainDiff)
+    card = st._card_code(before, after, rows)
+    keys = [k for k, _ in card]
+    assert keys.index("file1") < keys.index("file2")  # the names keep their order
+    assert any("EVIL" in t for _, t in card)
+    assert any(k.startswith("file1_line") for k in keys)  # a.txt still gets what is left
+    assert "EVIL" in "\n".join(st._file_diff(before, after, rows))
+
+
+def test_worst_cpu_at_the_size_cap_at_all_three_sites() -> None:
+    worst = 0.0
+    cases = []
+    rnd = random.Random(9)
+    n = 60_000  # 256 KB of short lines
+    cases.append((["a"] * n, [*["a"] * (n // 2), "z", *["a"] * (n // 2 - 1)]))
+    cases.append(
+        (
+            [str(rnd.randrange(150)) for _ in range(n // 2)],
+            [str(rnd.randrange(150)) for _ in range(n // 2)],
+        )
+    )
+    base = [str(rnd.randrange(120)) for _ in range(n)]
+    far = list(base)
+    for k in range(0, n, n // 150):  # about 150 scattered edits: D is about 300
+        far[k] = f"E{k}"
+    cases.append((base, far))
+    a, b = SHAPES["attack 1: 1256 alternating, 199 x"]
+    cases.append((a, b))
+    for a, b in cases:
+        for label, fn in _sites(_text(a), _text(b)).items():
+            spent = _best(fn, times=1)
+            worst = max(worst, spent)
+            assert spent <= 0.5, f"{label}: {spent:.2f} s"
+    print(f"WORST CPU {worst:.3f} s")

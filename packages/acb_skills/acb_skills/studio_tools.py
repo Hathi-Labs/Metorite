@@ -88,7 +88,7 @@ from urllib.parse import quote
 import httpx
 from acb_common import studio_expr, studio_fields, studio_rules
 from acb_common.app_manifests import door_op
-from acb_common.bounded_diff import Budget, diff_many
+from acb_common.bounded_diff import Budget, PlainDiff, diff_many
 from acb_common.card_body import (
     CARD_CLIP,
     CUT_MARK,
@@ -11470,24 +11470,33 @@ def _card_code(before: dict[str, str], after: dict[str, str],
     patch_diffs = {i: shown_diffs[k] for k, (i, _) in enumerate(wanted)}
     left = MAX_FILE_DIFF_LINES
     rest = 0
+    shown_pairs: dict[int, list[tuple[str, str]]] = {}
+    plain: list[int] = []  # files with so many changes that the rows cannot show them
     for i, row in enumerate(rows, start=1):
         path = row["path"]
-        out.append((f"file{i}", _change_line(row)))
         if path not in after:
             continue
         if path in before and "patch" in row["op"]:
-            pairs = [(d[0], d[1:]) for d in patch_diffs[i]
-                     if d.startswith(("-", "+")) and not d.startswith(("---", "+++"))]
+            shown_pairs[i] = [(d[0], d[1:]) for d in patch_diffs[i]
+                              if d.startswith(("-", "+")) and not d.startswith(("---", "+++"))]
+            if isinstance(patch_diffs[i], PlainDiff):
+                plain.append(i)
         else:
             lines = after[path].splitlines()
-            pairs = [("+", line) for n, line in enumerate(lines) if n < MAX_CARD_WRITE_LINES]
+            shown_pairs[i] = [("+", line) for n, line in enumerate(lines)
+                              if n < MAX_CARD_WRITE_LINES]
             rest += max(0, len(lines) - MAX_CARD_WRITE_LINES)
-        for j, (sign, line) in enumerate(pairs, start=1):
-            if left == 0:
-                rest += len(pairs) - j + 1
-                break
+    # The rows go to the other files first. A plain file takes what is left. The names
+    # keep their order on the card.
+    take: dict[int, int] = {}
+    for i in [k for k in shown_pairs if k not in plain] + plain:
+        take[i] = min(left, len(shown_pairs[i]))
+        rest += len(shown_pairs[i]) - take[i]
+        left -= take[i]
+    for i, row in enumerate(rows, start=1):
+        out.append((f"file{i}", _change_line(row)))
+        for j, (sign, line) in enumerate(shown_pairs.get(i, [])[: take.get(i, 0)], start=1):
             out.append((f"file{i}_line{j}", _code_row(sign, line)))
-            left -= 1
     if rest:
         out.append(("more", f"  and {rest} more lines that this card does not show"))
     return out
@@ -11500,9 +11509,13 @@ def _file_diff(before: dict[str, str], after: dict[str, str],
     holds a whole file of more than the room."""
     # Task 5988: one ceiling for the whole save, the smallest file first.
     paths = [row["path"] for row in rows]
-    lines: list[str] = [d for part in diff_many(
+    parts = diff_many(
         [(before.get(p, "").splitlines(), after.get(p, "").splitlines(), f"a/{p}", f"b/{p}")
-         for p in paths], Budget()) for d in part]
+         for p in paths], Budget())
+    # A plain file has too many changes for the rows. It goes last.
+    ordered = [x for x in parts if not isinstance(x, PlainDiff)]
+    ordered += [x for x in parts if isinstance(x, PlainDiff)]
+    lines: list[str] = [d for part in ordered for d in part]
     if len(lines) <= MAX_FILE_DIFF_LINES:
         return [_clip(d, MAX_FILE_DIFF_LINE_CHARS) for d in lines]
     shown: list[str] = []
