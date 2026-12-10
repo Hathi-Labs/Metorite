@@ -168,8 +168,9 @@ def walk_budget(template: Template) -> int:
 READ_TRIES = 2
 #: The most seconds of one read with its wait and its second request.
 READ_TOTAL_S = 30.0
-#: The wait before the second try when the API names none.
-BUSY_WAIT_S = 10.0
+#: The wait before the second try when the API names none. With the stagger it
+#: is near the longest wait that fits, because a limit of one minute needs it.
+BUSY_WAIT_S = 15.0
 #: The most seconds that :func:`_stagger` adds to a wait. The chat can send
 #: several reads at the same time, and one limit stops them all. With no
 #: stagger they would all try again at the same moment.

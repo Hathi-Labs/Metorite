@@ -992,8 +992,9 @@ fences of rules 1 to 3. Until those land, the rules are advisory (R7).
    - A failure of an outside system takes its text from the ONE seam
      `acb_common.outside_failures`. The text says what happened, what was
      tried and the next step.
-   - A pack tool that only reads runs one more time after a timeout
-     (`pack_tool_guard.with_second_try`). A write never does, because it may
+   - A pack tool that only reads runs one more time after the timeout of a
+     GET (`pack_tool_guard.with_second_try`). Its risk annotation must say
+     that a second call is safe. A write never runs again, because it may
      have changed something before the timeout.
    - No text of a tool tells the model to hide a failure.
    - Fences: `tests/unit/test_outside_failures.py`,

@@ -120,7 +120,7 @@ async def test_a_429_that_does_not_clear_says_what_to_do(world) -> None:
     assert len(world.wire.sent) == 2, "a third request went out"
     assert is_refusal(text)
     assert "Zoho Books is busy" in text
-    assert "tried 2 times over 10 seconds" in text
+    assert "tried 2 times over 15 seconds" in text
     assert "Answer with each part that you have" in text
     assert "offer to try again in a few minutes" in text
     assert SECRET_WORDS not in text
@@ -278,7 +278,7 @@ async def test_a_wait_never_passes_the_end_of_a_walk(world) -> None:
     refused = api_egress.Refused(502, "upstream_error", status=429, limit="busy")
     op = ZOHO_BOOKS.op("list_invoices")
     assert api_egress._wait_for(refused, op, late, 1.0) is None
-    late.ends_at = _seconds + 25.0
+    late.ends_at = _seconds + 26.0
     assert api_egress._wait_for(refused, op, late, 1.0) == api_egress.BUSY_WAIT_S
 
 
@@ -286,11 +286,17 @@ def test_several_reads_do_not_try_again_at_the_same_moment() -> None:
     """The chat sends several reads at the same time. The stagger spreads the
     second tries, and the wait never passes the cap."""
     op = ZOHO_BOOKS.op("list_invoices")
-    refused = api_egress.Refused(502, "upstream_error", status=429, limit="busy", wait_s=19)
-    waits = {api_egress._wait_for(refused, op, api_egress.Patience(on_wait=lambda _s: None), 0.0)
-             for _ in range(20)}
-    assert len(waits) > 1
-    assert all(19.0 <= w <= 20.0 for w in waits), waits
+
+    def _waits(wait_s: int) -> set[float]:
+        refused = api_egress.Refused(502, "upstream_error", status=429, limit="busy",
+                                     wait_s=wait_s)
+        return {api_egress._wait_for(refused, op, api_egress.Patience(on_wait=lambda _s: None),
+                                     0.0) for _ in range(20)}
+
+    spread = _waits(5)
+    assert len(spread) > 1
+    assert all(5.0 <= w <= 5.0 + api_egress.STAGGER_S for w in spread), spread
+    assert all(19.0 <= w <= 20.0 for w in _waits(19)), "a stagger passed the cap"
 
 
 async def test_the_second_try_spends_no_second_call_of_our_budget(world) -> None:

@@ -700,9 +700,10 @@ then it gave up. The `mcp.call` line said `ok`.
   a walk of many pages waits one time at most.
 - The two requests and the wait fit 30 seconds (`READ_TOTAL_S`). The second
   request may take 10 seconds, so the longest wait is near 20 seconds.
-- The wait follows `Retry-After`. With no header, it is 10 seconds. A small
+- The wait follows `Retry-After`. With no header, it is 15 seconds. A small
   random part is added, because the chat can send several reads at the same
-  time.
+  time. A limit of one minute can outlast the wait. Then the text asks the
+  member to wait.
 - A limit of the day, and a wait that does not fit, get no second try.
 - No database session is open during the wait. The second try spends no
   second call of our own budgets.

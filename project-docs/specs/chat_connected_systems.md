@@ -335,6 +335,9 @@ path: the read-only pass, the card, and a refusal.
   value reads `job`. CSY-8 counts `source=chat` only.
 - **The outcome** comes from a closed list: `ok`, `error`, `timeout`,
   `refused`, `card_approved`, `card_denied`, `card_refused`.
+- **The failure** (task 6024). A `kind=api` call that gave no data adds
+  `failure`, a kind of `acb_common.outside_failures`, and `status`, a number.
+  Such a call never logs `ok` (`api_connections.md` §2.4a).
 - **The kind** comes from a closed list: `mcp` for a tool of an MCP server,
   and `api` for a call of `api_read` (API-4, `api_connections.md` §2.4). For
   `kind=api`, `server` is the connection name and `tool` is the op name, each

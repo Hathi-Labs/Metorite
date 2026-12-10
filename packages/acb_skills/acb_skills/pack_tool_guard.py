@@ -29,12 +29,19 @@ The log line holds the tool name and the exception class, and nothing else.
 A message of an exception can hold what a member typed.
 
 **A read that timed out runs one more time (task 6024).**
-:func:`with_second_try` wraps the call of a read tool. A timeout of the first
-try runs the tool one time more, when the first try took at most
-:data:`SECOND_TRY_WITHIN_S`. ``_pack_call`` puts it INSIDE its own wrapper, so
-the notes and the marks of one call run once. :func:`guard` adds it to a tool
-that has none. ⚠️ A write never runs twice: it may have changed something
-before it timed out, so the text above asks the model to check first.
+:func:`with_second_try` wraps the call of a read tool. The tool runs one time
+more when three things hold:
+
+* its risk annotation says that it only reads, that a second call changes
+  nothing more, and that it reaches nothing outside (:func:`_may_repeat`);
+* the request that timed out is a GET (:func:`_late_get`). A wait for the
+  member and a POST never count;
+* the first try took at most :data:`SECOND_TRY_WITHIN_S`.
+
+``_pack_call`` puts it INSIDE its own wrapper, so the notes and the marks of
+one call run once. :func:`guard` adds it to a tool that has none. ⚠️ A write
+never runs twice: it may have changed something before it timed out, so the
+text above asks the model to check first.
 
 **B3: an argument has the shape that its schema declares.** A model sends a
 JSON object as a string, and MAF refuses it before the tool body runs
@@ -159,13 +166,27 @@ def arg_shapes_enabled() -> bool:
         return False
 
 
-def _read_only(fn: Any) -> bool:
-    """True when *fn* says in its ``__tool_risk__`` that it only reads."""
+def _risk(fn: Any) -> Mapping[str, Any]:
+    """The ``__tool_risk__`` of *fn*, or of the function that it holds."""
     for obj in (fn, getattr(fn, "func", None)):
         hints = getattr(obj, "__tool_risk__", None)
         if isinstance(hints, Mapping):
-            return hints.get("read_only") is True
-    return False
+            return hints
+    return {}
+
+
+def _read_only(fn: Any) -> bool:
+    """True when *fn* says in its ``__tool_risk__`` that it only reads."""
+    return _risk(fn).get("read_only") is True
+
+
+def _may_repeat(fn: Any) -> bool:
+    """True when a second call of *fn* is safe (task 6024). Each of the three
+    marks must be there. A read that reaches outside can ask the member's
+    card at each call, so it is not one."""
+    risk = _risk(fn)
+    return (risk.get("read_only") is True and risk.get("idempotent") is True
+            and risk.get("open_world") is False)
 
 
 def failure_text(exc: BaseException, *, read_only: bool) -> str:
@@ -194,11 +215,24 @@ def _is_timeout(exc: BaseException) -> bool:
     return isinstance(exc, (TimeoutError, httpx.TimeoutException))
 
 
+def _late_get(exc: BaseException) -> bool:
+    """True when *exc* is the timeout of a GET. Some tools that "only read"
+    ask the member or send a POST, and a second one of those is not safe."""
+    import httpx
+
+    if not isinstance(exc, httpx.TimeoutException):
+        return False
+    try:
+        return exc.request.method.upper() in ("GET", "HEAD")
+    except RuntimeError:  # an error with no request
+        return False
+
+
 def with_second_try(fn: Any, *, name: str) -> Any:
     """*fn*, which runs one time more when it is a read tool and its first try
     timed out (module docstring). A write tool, and a tool that has its second
     try already, come back as they are."""
-    if not _read_only(fn) or getattr(fn, SECOND_TRY_ATTR, False):
+    if not _may_repeat(fn) or getattr(fn, SECOND_TRY_ATTR, False):
         return fn
 
     @functools.wraps(fn)
@@ -207,7 +241,7 @@ def with_second_try(fn: Any, *, name: str) -> Any:
         try:
             return await fn(*args, **kwargs)
         except Exception as exc:
-            if not _is_timeout(exc) or time.monotonic() - started > SECOND_TRY_WITHIN_S:
+            if not _late_get(exc) or time.monotonic() - started > SECOND_TRY_WITHIN_S:
                 raise
             _log.warning("pack_tool_guard.second_try", tool=name, error_type=type(exc).__name__)
         return await fn(*args, **kwargs)

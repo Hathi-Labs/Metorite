@@ -18,7 +18,6 @@ import re
 from datetime import UTC, datetime
 
 import pytest
-
 from acb_common.outside_failures import (
     KINDS,
     NO_NAME,

@@ -58,6 +58,7 @@ Postgres entity graph (SQLAlchemy sessions).
 
 ### acb_common/
 Shared settings, logging, the activity and cost feed, and utilities.
+- **`outside_failures.py` is the ONE text of a failure of an outside system** (task 6024, `api_connections.md` §2.4a). It holds eight closed kinds. Each text says what happened, what was tried and the next step. ⚠️ No word of the outside system goes into a text. A caller may read those words only to choose a kind (`kind_of_words`). Add no second sentence for a failure in a tool. Fences: `test_outside_failures.py`, `test_no_tool_text_hides_a_failure.py`.
 - **`db.py` is the ONE async engine and pool of a process** (`get_db()`, `get_session_factory()`, `get_engine()`). It imports SQLAlchemy inside the functions, and `acb_common/__init__.py` does not import it.
 - Every gateway route package and `gateway/db.py` re-export it. The engine is never disposed. A second `create_async_engine` under `apps/` or `packages/` fails `tests/unit/test_db_engine_seam.py`.
 - A background `tenant_session` waits `db_pool_timeout` times 3 for one of `background_slots()`. At the end of the wait it logs `db.background_slot_timeout` and raises `BackgroundSlotTimeout`, a `TimeoutError` with text (task 5528). Fence: `tests/unit/test_email_batch_write.py`.
