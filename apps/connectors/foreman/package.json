@@ -1,0 +1,10 @@
+{
+  "name": "metorite-foreman",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Start, read, message, wait for and stop coding agents of any kind on one PC.",
+  "type": "module",
+  "bin": { "foreman": "./foreman.mjs" },
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}

@@ -6629,7 +6629,7 @@ async def studio_record_delete(
 #: The client limit of the call. The door waits 30 s (``door_op.TIMEOUT_S``).
 APP_READ_TIMEOUT = 35.0
 #: The most characters of the wrapped answer. A longer answer gives a refusal.
-MAX_APP_READ_CHARS = 24_000
+MAX_APP_READ_CHARS = 56_000
 
 #: The sentence of a 423. A package cannot import the gateway, so
 #: ``test_studio_app_read.py`` reads this copy against ``invoke.PAUSED_TEXT``.
