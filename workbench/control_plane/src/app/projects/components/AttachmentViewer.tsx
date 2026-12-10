@@ -96,14 +96,16 @@ export function ImageStage({
   const go = (to: AttachmentRow | null) => {
     if (to && onNavigate) onNavigate(to);
   };
-  const live = useRef({ prev, next, onNavigate });
-  live.current = { prev, next, onNavigate };
+  const live = useRef({ prev, next, onNavigate, full });
+  live.current = { prev, next, onNavigate, full };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       const t = e.target;
       if (t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-      const { prev: p, next: n, onNavigate: nav } = live.current;
+      const { prev: p, next: n, onNavigate: nav, full: zoomed } = live.current;
+      // At 100% the arrow keys scroll the picture.
+      if (zoomed) return;
       const to = e.key === "ArrowLeft" ? p : n;
       if (to && nav) {
         e.preventDefault();
@@ -205,7 +207,7 @@ export function AttachmentViewer({ file, onClose, onRemove, busy, siblings, onNa
       size={wide ? "6xl" : "lg"}
       // Nearly the whole window on a PC. On a phone the dialog fills the screen: the negative
       // margin takes back the padding of the viewport.
-      className={wide ? "h-[92dvh] max-w-[96vw]! max-sm:-m-4 max-sm:h-dvh max-sm:w-screen max-sm:max-w-none! max-sm:rounded-none" : ""}
+      className={wide ? "h-[92dvh] max-h-[92dvh] max-w-[96vw]! max-sm:-m-4 max-sm:h-dvh max-sm:max-h-dvh max-sm:w-screen max-sm:max-w-none! max-sm:rounded-none" : ""}
       description={[total > 1 ? `Picture ${index + 1} of ${total}` : "", file.mime, size].filter(Boolean).join(" · ")}
     >
       {kind === "image" ? (

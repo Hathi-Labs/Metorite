@@ -433,6 +433,7 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
     expect(String(viewer.props.className)).toContain("max-w-[96vw]!");
     expect(String(viewer.props.className)).toContain("h-[92dvh]");
     expect(String(viewer.props.className)).toContain("max-sm:h-dvh"); // full screen on a phone
+    expect(String(viewer.props.className)).toContain("max-sm:max-h-dvh"); // Modal caps the height unless the caller sets one
     // The strip hands the viewer the pictures of the question, and the open call to move.
     const tree = view({ opened: rows[0] });
     expect(viewerOf(tree)?.props.siblings).toEqual(rows);
@@ -455,6 +456,7 @@ describe("images on a question (CIV-14b, external_agent_access.md §12.9)", () =
     expect(src).toContain('"ArrowLeft"');
     expect(src).toContain('"ArrowRight"');
     expect(src).toContain("onTouchEnd");
+    expect(src).toContain("if (zoomed) return;"); // at 100% the arrow keys scroll
     expect(src).toContain('addEventListener("keydown", onKey, true)'); // capture: the dialog may stop the key
   });
 
