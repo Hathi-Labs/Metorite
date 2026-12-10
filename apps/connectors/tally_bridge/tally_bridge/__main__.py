@@ -495,6 +495,10 @@ def _macos_as_root(euid: int | None) -> bool:
     return True
 
 
+#: The exit code of ``apply-macos`` when the person refuses the Keychain.
+MACOS_KEYCHAIN_REFUSED = 3
+
+
 def _apply_macos(
     args: argparse.Namespace, runner: Any = None, opener: Any = None, euid: int | None = None
 ) -> int:
@@ -506,16 +510,26 @@ def _apply_macos(
     line of this program, so no other process sees the setup key in ``ps``."""
     import webbrowser
 
-    from tally_bridge.macos import launchagent
+    from tally_bridge.macos import launchagent, macos_product_name
+    from tally_bridge.protected import ProtectError
 
     if _macos_as_root(euid):
         return 2
     args.macos = True
     # The stores and the setup secret go first: ``serve --macos`` exits when
     # it finds no secret, and the bootstrap starts it at once.
-    settings_store, secrets = _stores(args)
     key = new_token()
-    secrets.set_setup_secret_sha256(token_sha256(key))
+    try:
+        settings_store, secrets = _stores(args)
+        secrets.set_setup_secret_sha256(token_sha256(key))
+    except ProtectError:
+        # The person refused the Keychain prompt. One plain line, no secret.
+        print(
+            f"The Keychain refused the key. Run apply-macos again and allow the "
+            f"{macos_product_name()} Connector.",
+            file=sys.stderr,
+        )
+        return MACOS_KEYCHAIN_REFUSED
     port = settings_store.load().bind_port
     if launchagent.install(runner or launchagent.run) != 0:
         print("The LaunchAgent did not load. Run apply-macos again.", file=sys.stderr)
