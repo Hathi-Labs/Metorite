@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 689, fence `tests/unit/test_team_chats_r8.py`. No route, sweep, chat tool or page exists yet.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 689, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. No route, sweep, chat tool or page exists yet.** Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
 **What it is.** A company keeps the messages of its work groups in Metorite. A named person asks the AI chat about a group, and gets the few things that need a person. WhatsApp groups come first. Slack and Teams use the same store later.
 
@@ -90,15 +90,19 @@ Three new tables. Each has FORCE ROW LEVEL SECURITY, on the pattern of migration
 | `kind` | `text NOT NULL` | `text`, `media`, `voice`, `system` or `deleted` |
 | `sender_label` | `text` | The name that the source shows. At most 200 characters |
 | `sender_address` | `text` | The digits of the phone, when the source gives them. The member is found at read time and never stored |
+| `sender_id` | `text` | The id of the sender at the provider, such as a WhatsApp LID or a Slack user id. At most 255 characters. A LID is never a phone, so it never goes in `sender_address` |
 | `body` | `text NOT NULL`, default `''` | At most 65,536 characters |
 | `media_name` | `text` | The name only. This store keeps no file |
 | `edited` | `boolean NOT NULL`, default false | |
 | `from_bot` | `boolean NOT NULL`, default false | For FO-74, later |
 | `reply_to_key` | `text` | For FO-74, later |
 | `import_id` | `uuid` | The import that brought the row |
+| `seq` | `bigint`, identity | The order in which the messages came in |
 | `created_at` | `timestamptz NOT NULL` | |
 
-The index is `(organization_id, channel_id, sent_at DESC, id)`.
+The index is `(organization_id, channel_id, sent_at DESC, seq DESC)`.
+
+**The order.** An Android export has no seconds, so the messages of one minute hold one `sent_at`. A source gives its messages in order, and `seq` keeps that order. Each read orders by `sent_at DESC, seq DESC` (`chat_read.NEWEST_FIRST`).
 
 **`team_channel_readers`**, one row for each named person: the org, the channel, `user_id` (references `app_user` `ON DELETE CASCADE`), `added_by` and `added_at`. The key is `(organization_id, channel_id, user_id)`. A member purge removes the row. `_PURGE_DELETES` of `members.py` lists it.
 
@@ -109,7 +113,8 @@ The index is `(organization_id, channel_id, sent_at DESC, id)`.
 **The writer.** `team_channels/store.py` stays the one writer of `team_channels`. It gains `create_channel`, `rename_channel`, `set_keep_days`, `set_readers` and `archive_channel`. `ingest.record_import` writes the row of an import.
 
 - **No policy row.** This spec writes no `team_channel_policies` row. A policy rebinds a group for posts, and it must never open the history.
-- **Remove a group.** One transaction deletes its messages, its imports and its readers, and archives the channel.
+- **Remove a group.** One transaction deletes its messages, its imports and its readers, and archives the channel. The `provider_id` becomes `removed:<channel id>`, so an admin can add the same group again.
+- **The copy for a developer.** The nightly reduced copy of production (`infra/staging/minimise.sql`) deletes each row of the three tables.
 - **A member purge** keeps the messages, because a group's history belongs to the org. An UPDATE in the purge clears `imported_by` of that member.
 
 ---
