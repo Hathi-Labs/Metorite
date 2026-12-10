@@ -39,11 +39,11 @@ const draftFiles = (load: Load): DraftFiles => ({
 
 const manifest = { studio: 1, name: "Loan tracker", purpose: "Track tool loans", objects: [], actions: [], views: [] };
 
-function draw(load: Load, filesOn = true): string {
+function draw(load: Load, filesOn = true, withManifest: unknown = manifest, liveVersion: number | null = null): string {
   const props: ComponentProps<typeof OneShell> = {
     pkg: "11111111-2222-3333-4444-555555555555",
-    draft: { id: "x", name: "Loan tracker", manifest, liveVersion: null, manifestHash: "h", objects: [] },
-    manifest, hash: "h", live: true, frame: false, filesOn, restores: 0, object: null, onObject: () => {},
+    draft: { id: "x", name: "Loan tracker", manifest: withManifest, liveVersion, manifestHash: "h", objects: [] },
+    manifest: withManifest, hash: "h", live: true, frame: false, filesOn, restores: 0, object: null, onObject: () => {},
     files: draftFiles(load), tabs: initialTabs(), onTab: () => {}, onCloseTab: () => {}, onPick: () => {}, onAddFile: () => {},
     editor: null, bars: null, panel: { problems: [] }, problemCount: 0, problemsOpen: false, onProblemsOpen: () => {},
     change: null, changed: false, versions: null, publishBlock: null, onPublish: () => {}, onRun: () => {}, menu: [], menuBusy: false,
@@ -103,5 +103,46 @@ describe("the logo of the bar (STU-LOGO)", () => {
     } finally {
       fact.logo = false;
     }
+  });
+});
+
+describe("the state of the app in the bar (task 6001)", () => {
+  const framed = { studio: 1, name: "Loan tracker", objects: [{ name: "loan", fields: [{ key: "title", type: "text" }] }], actions: [], views: [{ id: "all", block: "table", object: "loan" }], pages: [] };
+
+  it("has no Run button, and says nothing for an app that is not built", () => {
+    const html = draw("ok");
+    expect(html).not.toMatch(/>Run</);
+    expect(html).not.toContain("Start the app again");
+    expect(html).not.toContain("data-run-state");
+  });
+
+  it("says Updating while the files load", () => {
+    const html = draw("loading");
+    expect(html).toContain('data-run-state="updating"');
+    expect(html).toContain("Updating…");
+  });
+
+  it("says Stopped, with a plain sentence and a Restart, when the files did not load", () => {
+    const html = draw("failed");
+    expect(html).toContain('data-run-state="stopped"');
+    expect(html).toContain("data-run-stopped");
+    expect(html).toContain("The app could not start, because its files did not load.");
+    expect(html).toMatch(/>Restart</);
+  });
+
+  it("says Running for a built app, and hides the tests and the live link of a draft", () => {
+    const html = draw("ok", true, framed);
+    expect(html).toContain('data-run-state="running"');
+    expect(html).toContain("Running");
+    expect(html).not.toContain("No tests yet");
+    expect(html).not.toContain("Open live app");
+    expect(html).not.toContain('<select');
+  });
+
+  it("shows Open live app beside the version of a published app", () => {
+    const html = draw("ok", true, framed, 1);
+    expect(html).toContain("Live v1");
+    expect(html).toContain("Open live app");
+    expect(html).toContain('/studio/package-preview?pkg=11111111-2222-3333-4444-555555555555');
   });
 });

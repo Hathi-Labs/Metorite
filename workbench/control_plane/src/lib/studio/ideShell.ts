@@ -22,6 +22,14 @@ export const DRAFT_STATE = "Draft · only you";
 /** The state pill of the bar: a draft is the member's own, and a published app names its version. */
 export const stateLabel = (liveVersion: number | null): string => (liveVersion === null ? DRAFT_STATE : `Live v${liveVersion}`);
 
+/**
+ * True when the app has a test file (task 6001). The bar names tests only then: with none, "No tests yet" told the
+ * member nothing to do. A test file is under `tests/`, or it ends in `.test.ts`, `.test.tsx`, `.spec.ts` or `.spec.tsx`.
+ */
+export function hasTests(paths: readonly string[]): boolean {
+  return paths.some((p) => /^tests\//.test(p) || /\.(test|spec)\.tsx?$/.test(p));
+}
+
 /** No test runner exists yet, so the pill says so and counts nothing. */
 export const NO_TESTS = "No tests yet";
 export const NO_TESTS_HINT = "App tests come in a later release.";
@@ -89,7 +97,18 @@ export const hasFrame = (manifest: unknown): boolean =>
 export function stagePages(manifest: unknown, screens: readonly IdeScreen[]): { id: string; label: string }[] {
   const objects = isObject(manifest) ? count(manifest.objects) : 0;
   const app = hasFrame(manifest) || (screens.length === 0 && objects > 0);
-  return [...(app ? [{ id: APP_PAGE, label: "App" }] : []), ...screens.map((s) => ({ id: s.name, label: s.name }))];
+  // Task 6001: a screen that a code view of the app already draws is a part of "App", so it is no second choice.
+  const inApp = app ? codeViewScreens(manifest) : new Set<string>();
+  const own = screens.filter((s) => !inApp.has(s.name) && !inApp.has(s.path));
+  return [...(app ? [{ id: APP_PAGE, label: "App" }] : []), ...own.map((s) => ({ id: s.name, label: s.name }))];
+}
+
+/** The screens that the code views of the manifest name. */
+function codeViewScreens(manifest: unknown): Set<string> {
+  const out = new Set<string>();
+  const views = isObject(manifest) && Array.isArray(manifest.views) ? manifest.views.filter(isObject) : [];
+  for (const v of views) if (v.block === "code" && typeof v.screen === "string" && v.screen.trim()) out.add(v.screen.trim());
+  return out;
 }
 
 /** The page that shows: the member's pick while it exists, else the first. Null: nothing is built. */
@@ -256,3 +275,70 @@ export function partOf<N extends PartNode>(from: N | null, stop: N | null, fallb
 
 /** The words that wait in Mira's composer. A name cannot close the quote early. */
 export const selectDraft = (label: string): string => `About “${label.replace(/[“”]/g, "")}” in the app: `;
+
+// ── The state of the app (task 6001) ──
+
+/** What the page knows about the frame of the screen on the stage. */
+export interface FrameFacts {
+  /** The document of the frame loaded. */
+  loaded: boolean;
+  /** The first paint held text (true), held nothing (false), or has not come (null). */
+  painted: boolean | null;
+  /** The frame left its document, or its beat stopped. */
+  dead: boolean;
+}
+
+export const NO_FRAME: FrameFacts = Object.freeze({ loaded: false, painted: null, dead: false });
+
+export interface RunState {
+  /** "running", "updating" or "stopped". Null: no app is on the stage, so the bar says nothing. */
+  kind: "running" | "updating" | "stopped" | null;
+  /** The word beside the dot. */
+  label: string;
+  /** One plain sentence for a stopped app. */
+  reason: string | null;
+}
+
+export const RUNNING_WORD = "Running";
+export const UPDATING_WORD = "Updating…";
+export const STOPPED_WORD = "Stopped";
+export const STOPPED_COMPILE = "The app stopped because its code has a fault. Ask Mira to fix it, then press Restart.";
+export const STOPPED_DEAD = "The app stopped answering. Press Restart to start it again.";
+export const STOPPED_BLANK = "The app drew nothing on the screen. Press Restart, or ask Mira to look.";
+export const STOPPED_FILES = "The app could not start, because its files did not load. Press Restart to try again.";
+
+/**
+ * The state of the app for the bar (task 6001). The page already knows the stage, the compile and the frame, so
+ * nothing here asks the app. "Running" needs a live fact: an app that is blank or dead never reads "Running". A
+ * console error alone is no stop, because the strip under the app already names it.
+ *
+ * `onScreen` is true when the stage draws a screen of code. The declared app frame draws kit parts on the page, so it has
+ * no frame facts of its own, and it runs while the stage says "run". A code view inside it still reports its facts.
+ */
+export function runState(input: {
+  stage: "run" | "loading" | "failed" | "waiting";
+  compile: CompileState["phase"];
+  frame: FrameFacts;
+  onScreen: boolean;
+}): RunState {
+  const { stage, compile, frame, onScreen } = input;
+  if (stage === "waiting") return { kind: null, label: "", reason: null };
+  if (stage === "failed") return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_FILES };
+  if (stage === "loading" || compile === "compiling") return { kind: "updating", label: UPDATING_WORD, reason: null };
+  if (compile === "failed") return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_COMPILE };
+  if (frame.dead) return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_DEAD };
+  if (frame.painted === false) return { kind: "stopped", label: STOPPED_WORD, reason: STOPPED_BLANK };
+  // A screen of code runs once its frame has loaded. Until then the bar says that it starts.
+  if (onScreen && compile !== "off" && !frame.loaded) return { kind: "updating", label: UPDATING_WORD, reason: null };
+  return { kind: "running", label: RUNNING_WORD, reason: null };
+}
+
+/** A frame fact joins the facts of the frame that is on the stage. */
+export function withFact(
+  facts: FrameFacts, fact: { kind: "loaded" } | { kind: "painted"; painted: boolean } | { kind: "dead" },
+): FrameFacts {
+  if (fact.kind === "loaded") return { ...facts, loaded: true };
+  if (fact.kind === "dead") return { ...facts, dead: true };
+  // A paint that held text stays good. Only a blank first paint reads as blank.
+  return { ...facts, loaded: true, painted: facts.painted === true ? true : fact.painted };
+}
