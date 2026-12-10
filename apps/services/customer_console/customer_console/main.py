@@ -10696,9 +10696,10 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
         )
         # Task 2875: an Anthropic step caches only what its request marks, and
         # only this step knows its model. The marks go on the stable system
-        # block and the last tool. On by default (task 4961). The off switch is
-        # CUSTOMER_CONSOLE_PROMPT_CACHE=0, and then the same dict comes back.
-        # Per step, because a chain may mix vendors.
+        # block, the last tool, and the last message (task 4962), so a step of
+        # a tool loop reads the steps before it. On by default (task 4961).
+        # The off switch is CUSTOMER_CONSOLE_PROMPT_CACHE=0, and then the same
+        # dict comes back. Per step, because a chain may mix vendors.
         passthrough = prompt_cache_for_step(passthrough, step.model)
         # Task 1128: a thinking parameter reaches only a step whose model
         # takes it. litellm here runs with no `drop_params`, so a step that
