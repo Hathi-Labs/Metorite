@@ -367,6 +367,13 @@ _NOTICE = (
     "SW-86 owns the steer act, and SW-65 owns agent notices. The chat has no "
     "run of its own to steer, and the route refuses an agent caller."
 )
+#: FORGE-3 (task 5956). The start order of Metorite Forge. FORGE-9 builds its
+#: chat twin and its MCP tools, and then moves the two routes out of class X.
+_FORGE_START = (
+    "FORGE-3 (task 5956): a member orders a start of a coding agent at an own "
+    "seat, dark behind FORGE_ORGS. FORGE-9 (task 5962) builds the chat twin "
+    "and the MCP tools start_job and stop_job. The route refuses an agent caller."
+)
 #: WS-MCP SW-108b-1.
 _DISPATCH_RECORD = (
     "The typed tool dispatch_task of §9 serves this route (SW-108b). Only a "
@@ -961,6 +968,10 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/agent-runs/{run_id}/notices", "", "X", reason=_NOTICE),
         # WS-MCP EOS-3 (task 5463): one steer or pause to each run of a target.
         Route("POST", "/projects/agent-notices", "", "X", reason=_NOTICE),
+        # FORGE-3 (task 5956): the start order of Metorite Forge. FORGE-9 adds
+        # the chat tools.
+        Route("POST", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
+        Route("GET", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
         # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
         # is class X: the chat never reaches it. `test_mcp_edge_coverage.py`
         # names it as the one class X pair that the edge may hold (§9.5).
