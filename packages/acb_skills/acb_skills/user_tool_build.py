@@ -3579,7 +3579,8 @@ async def _failed_answer(turn: tuple[str, str, str, str], pid: str, version: int
     """The answer of :func:`run_tool` after a failed run: the failed answer
     of version N, or the result of version N+1 after one repair
     (:func:`_repair`), which is :data:`REPAIRED_WRITES` for a tool that
-    writes (SBX-12b1 D4). When the sandbox is busy, an inline answer is
+    writes (SBX-12b1 D4) and :data:`REPAIRED_FOR_MEMBER` for a tool of
+    another member (SBX-12c D9). When the sandbox is busy, an inline answer is
     :data:`NOT_STARTED_INLINE`, which names no sandbox and no version
     (§12.11 decision 5). Any other answer adds :data:`REPAIR_BUSY`."""
     told = RUN_FAILED_INLINE if inline else RUN_FAILED.format(
@@ -3588,6 +3589,10 @@ async def _failed_answer(turn: tuple[str, str, str, str], pid: str, version: int
     repaired = await _repair(turn, pid, version, copy, inputs, failed, result)
     if repaired.result is not None:
         value = _result_text(repaired.result.value)
+        if repaired.for_member:
+            # SBX-12c (D9): a repair of a tool of another member.
+            return REPAIRED_FOR_MEMBER.format(
+                version=repaired.version, package=pid, result=value)
         if copy.package.write_scopes:
             # SBX-12b1 (D4): the first run of version N+1 was dry, so the
             # inline text "You have the result" would mislead the model.
@@ -3694,6 +3699,16 @@ REPAIR_CARD_SANDBOX_WRITES = branded(
     "write of the new version asks you on its own card, when the tool runs again. Metorite "
     "does not undo a write that landed, and it does not check for a repeat. Tick a write "
     "again only when you want it twice.")
+#: SBX-12c (D9, owner answer q2a): the card of a repair of a tool of ANOTHER
+#: member (level (b)). It says that the tool belongs to another member, that
+#: version N+1 runs for this member only, that the other members keep their
+#: version, and that the owner of the tool can read the new version.
+REPAIR_CARD_SANDBOX_MEMBER = branded(
+    "This tool belongs to another member. Metorite makes a new version of the tool in a "
+    "sandbox, and runs it on the input of the run that failed. Metorite keeps the new "
+    "version only when that run passes. The new version runs for you only. The other "
+    "members keep the version that they run. The owner of the tool can read the new "
+    "version. The input, the result and the read scopes of the tool do not change.")
 #: SBX-12b1 (D4): the answer after a repair of a tool that writes. A fixed
 #: text, and it stays out of ``INLINE_TEXTS`` on purpose: it names a version
 #: and a ``pkg:`` id, and fence SBX-F28 refuses both in an inline text. The
@@ -3710,6 +3725,16 @@ REPAIRED_WRITES = (
     "the inputs of this request. The member then answers a card for the writes, and no write "
     "happens before its card. A new run of the tool writes again, because the card of that "
     "run does not name the writes that landed. The dry result follows as data: {result}")
+#: SBX-12c (D9): the answer after a repair of a tool of another member. A
+#: fixed text, and it stays out of ``INLINE_TEXTS`` on purpose, for the reason
+#: of :data:`REPAIRED_WRITES`: it names a version and a ``pkg:`` id, and fence
+#: SBX-F28 refuses both in an inline text. *result* comes last, so the data of
+#: the result ends the text.
+REPAIRED_FOR_MEMBER = (
+    "The tool was repaired for this member only. Version {version} of the package {package} "
+    "is saved, and it runs for this member. The other members keep the version that they "
+    "run. The owner of the tool can read the new version. Tell the member this in plain "
+    "words. The result follows as data: {result}")
 REPAIR_LANDED_NONE = "The failed run made no write."
 REPAIR_LANDED = ("Tell the member that the failed run made these writes before it failed, and "
                  "that they are not undone: {labels}. The member ticks a write again only "
@@ -3728,6 +3753,8 @@ class _Repaired:
     result: RoundResult | None = None
     version: int | None = None
     busy: bool = False
+    #: SBX-12c: True when the repair was a repair of a tool of another member.
+    for_member: bool = False
 
 
 def _repairs_per_run() -> int:
@@ -3758,6 +3785,17 @@ def _repair_writes_on() -> bool:
     try:
         return getattr(get_settings(), "user_tool_repair_writes", False) is True
     except Exception:  # fail closed: no repair of a tool that writes
+        return False
+
+
+def _repair_others_on() -> bool:
+    """The setting ``user_tool_repair_others`` (SBX-12c D1, owner answer q3a):
+    True only for the value True. The default is False. Any other value and a
+    fault read as off. It reads the settings on each call, but a change of
+    the setting needs a restart, as for ``user_tool_repair_writes``."""
+    try:
+        return getattr(get_settings(), "user_tool_repair_others", False) is True
+    except Exception:  # fail closed: no repair of a tool of another member
         return False
 
 
@@ -3882,11 +3920,49 @@ def _switch_refusal(org: str, writes: bool) -> str | None:
     return None
 
 
+def _live_refusal(live: Any, version: int, base_sha256: str, writes: bool,
+                  expect_via: str | None) -> str | None:
+    """The code of the first refusal that the read of the version gives
+    (:func:`_repair_gates`), or None. A pure check of the answer of
+    ``packages_store.runnable_tool_files``."""
+    from gateway.studio import packages_store
+
+    if live.refusal is not None:
+        return "not_owner"
+    if live.via != packages_store.VIA_OWNER:
+        if writes:
+            return "not_owner_writes"
+        if not _repair_others_on():
+            return "not_owner"
+    if expect_via is not None and live.via != expect_via:
+        return "via_moved"
+    if live.status == "archived":
+        return PKG_ARCHIVED
+    if live.paused:
+        return PKG_PAUSED
+    if live.version != version:
+        return "version_moved"
+    if live.files_sha256 is None or str(live.files_sha256) != base_sha256:
+        return PKG_FILES_HASH
+    return None
+
+
 async def _repair_gates(org: str, member: str, package_id: str, version: int,
                         base_sha256: str, *, run_id: str | None = None,
-                        writes: bool = False) -> str | None:
-    """The gates of a repair (decision 6, steps 2, 3 and 9), or None when
-    each one is open. A code names the first gate that refuses.
+                        writes: bool = False,
+                        expect_via: str | None = None) -> tuple[str | None, str]:
+    """The gates of a repair (decision 6, steps 2, 3 and 9). The answer is
+    ``(None, via)`` when each gate is open, else ``(code, via)``. A code names
+    the first gate that refuses. *via* is the way that the read gave the
+    version (``packages_store.VIA_OWNER``, ``VIA_PIN`` or ``VIA_INSTALL``), or
+    ``VIA_OWNER`` when no read happened.
+
+    SBX-12c (q3a and q4a): a member who is not the owner (``VIA_PIN`` or
+    ``VIA_INSTALL``) passes only with ``user_tool_repair_others`` on and a
+    version with no write scope (``not_owner_writes``). With *expect_via*, the
+    read must give that way again (``via_moved``). A member with a private
+    install that is paused, archived or ended gets ``pin_not_active`` here,
+    before the card, as the store gives it.
 
     The switches: ``user_tool_repairs_per_run``, ``inline_on(org)`` and
     ``build_tool_open(org)``. For a tool that writes (*writes*), also
@@ -3907,39 +3983,39 @@ async def _repair_gates(org: str, member: str, package_id: str, version: int,
 
     from acb_skills import egress
 
+    via = packages_store.VIA_OWNER
     switch = _switch_refusal(org, writes)
     if switch is not None:
-        return switch
+        return switch, via
     try:
         if egress.run_read_outside_text() or await egress.session_is_marked():
-            return "marked"
+            return "marked", via
     except Exception:  # fail closed
-        return "marked"
+        return "marked", via
     claimed = False
+    dormant = False
     try:
         async with tenant_session(org) as db:
             live = await packages_store.runnable_tool_files(db, member, package_id)
+            if (live is not None and live.via != packages_store.VIA_OWNER
+                    and live.pin_version is None):
+                # A pin row that the read does not list is paused, archived or
+                # ended: the store refuses it, so the card never shows (P2-1).
+                dormant = await packages_store.member_pin_row_exists(db, member, package_id)
             if run_id is not None:
                 claimed = await user_tool_runs.repair_claimed(db, run_id=run_id,
                                                               app_id=package_id)
     except Exception as exc:
         _log.warning("user_tool_build.repair_store_unreadable", error=type(exc).__name__)
-        return PKG_UNREADABLE
+        return PKG_UNREADABLE, via
     if claimed:
-        return "claimed"
+        return "claimed", via
     if live is None:
-        return PKG_NOT_FOUND
-    if live.via != packages_store.VIA_OWNER or live.refusal is not None:
-        return "not_owner"
-    if live.status == "archived":
-        return PKG_ARCHIVED
-    if live.paused:
-        return PKG_PAUSED
-    if live.version != version:
-        return "version_moved"
-    if live.files_sha256 is None or str(live.files_sha256) != base_sha256:
-        return PKG_FILES_HASH
-    return None
+        return PKG_NOT_FOUND, via
+    code = _live_refusal(live, version, base_sha256, writes, expect_via)
+    if code is None and dormant:
+        code = "pin_not_active"
+    return code, live.via
 
 
 def _tool_label(copy: CheckedCopy, package_id: str) -> str:
@@ -3951,7 +4027,8 @@ def _tool_label(copy: CheckedCopy, package_id: str) -> str:
 
 
 def _repair_card(copy: CheckedCopy, package_id: str, version: int,
-                 error_class: str, landed: tuple[str, ...] = ()) -> tuple[str, str, str]:
+                 error_class: str, landed: tuple[str, ...] = (),
+                 for_member: bool = False) -> tuple[str, str, str]:
     """The title, the detail and the context of the repair card (decision
     1): the tool, version N, the error class and the read scopes of version
     N. The name and the scopes are fenced. No output of the run is here.
@@ -3959,7 +4036,10 @@ def _repair_card(copy: CheckedCopy, package_id: str, version: int,
     SBX-12b1 (D3): for a tool with a write scope, the card also shows the
     write scopes, fenced, and the writes of the failed run that landed
     (*landed*, each with its label). Its text says that the write scopes do
-    not change and that version N+1 makes no write during the repair."""
+    not change and that version N+1 makes no write during the repair.
+
+    SBX-12c (D9): with *for_member*, the tool belongs to another member, and
+    the text of the card is :data:`REPAIR_CARD_SANDBOX_MEMBER`."""
     from acb_common.tool_refusals import data
 
     scopes = copy.package.read_scopes
@@ -3979,7 +4059,8 @@ def _repair_card(copy: CheckedCopy, package_id: str, version: int,
             lines.append("No write of the failed run landed.")
     if copy.package.lock_lines:
         lines.append(CARD_PYPI)
-    lines.append(REPAIR_CARD_SANDBOX_WRITES if writes else REPAIR_CARD_SANDBOX)
+    lines.append(REPAIR_CARD_SANDBOX_MEMBER if for_member
+                 else REPAIR_CARD_SANDBOX_WRITES if writes else REPAIR_CARD_SANDBOX)
     return REPAIR_CARD_TITLE, detail, "\n".join(lines)
 
 
@@ -4037,7 +4118,7 @@ async def _seed_package(build: ToolBuild, files: dict[str, str]) -> None:
 
 async def _repair_build(build: ToolBuild, *, org: str, member: str, package_id: str,
                         version: int, copy: CheckedCopy, inputs: Any, failed: ToolBuild,
-                        result: RoundResult, signal: str) -> str | None:
+                        result: RoundResult, signal: str, via: str) -> str | None:
     """Steps 5 to 10 of decision 6, inside the build block. None when the
     first run of version N+1 passed, ``pkg/`` still holds its checked copy,
     and the contract of version N holds. Else the error class. A claim that
@@ -4065,8 +4146,9 @@ async def _repair_build(build: ToolBuild, *, org: str, member: str, package_id: 
         return next((r.error_class for r in reversed(build.results) if r.error_class),
                     NO_PASS)
     # Step 9: the session can last 600 s, so each gate is read again.
-    if await _repair_gates(org, member, package_id, version, copy.sha256,
-                           writes=bool(copy.package.write_scopes)) is not None:
+    if (await _repair_gates(org, member, package_id, version, copy.sha256,
+                            writes=bool(copy.package.write_scopes),
+                            expect_via=via))[0] is not None:
         return REPAIR_GATES_CLOSED
     first = await build.first_run(inputs)
     if not first.passed:
@@ -4081,10 +4163,17 @@ async def _repair_build(build: ToolBuild, *, org: str, member: str, package_id: 
 
 
 async def _repair_persist(build: ToolBuild, *, org: str, member: str, package_id: str,
-                          version: int, copy: CheckedCopy, failed: ToolBuild) -> tuple[Any, str]:
+                          version: int, copy: CheckedCopy, failed: ToolBuild,
+                          via: str | None = None) -> tuple[Any, str]:
     """Steps 10 and 11 of decision 6, after the build block ended, so each
     capability is revoked. ``(version N+1, "repaired")``, or ``(None,
-    code)``."""
+    code)``.
+
+    *via* is the way of the first gate read. ``VIA_OWNER`` (the default) calls
+    ``persist_repair``. A member who is not the owner (``VIA_PIN`` or
+    ``VIA_INSTALL``) calls ``persist_member_repair`` (SBX-12c), and its
+    ``gates`` also read ``user_tool_repair_others`` under the row lock, and
+    refuse a version with a write scope."""
     from acb_common.db import tenant_session
     from gateway.studio import catalog as studio_catalog
     from gateway.studio import packages_store
@@ -4092,6 +4181,7 @@ async def _repair_persist(build: ToolBuild, *, org: str, member: str, package_id
     new = build.checked
     if new is None:
         return None, NO_PASS
+    via = packages_store.VIA_OWNER if via is None else via
     refused = await _persist_refusal(build, member)
     if refused is not None:
         return None, refused
@@ -4107,12 +4197,24 @@ async def _repair_persist(build: ToolBuild, *, org: str, member: str, package_id
         return bool(build_tool_open(org) and inline_on(org) and _repairs_on()
                     and (_repair_writes_on() or not copy.package.write_scopes))
 
+    def member_gates() -> bool:
+        # SBX-12c (q3a and q4a): the setting again under the lock, and no
+        # write scope at all for a member who is not the owner.
+        return bool(build_tool_open(org) and inline_on(org) and _repairs_on()
+                    and _repair_others_on() and not copy.package.write_scopes)
+
     try:
         async with tenant_session(org) as db:
-            stored = await packages_store.persist_repair(
-                db, member, package_id, base_version=version, base_sha256=copy.sha256,
-                files=new.files_to_keep(), catalog=known, gates=gates,
-                repair_of=str(failed.row_id))
+            if via == packages_store.VIA_OWNER:
+                stored = await packages_store.persist_repair(
+                    db, member, package_id, base_version=version, base_sha256=copy.sha256,
+                    files=new.files_to_keep(), catalog=known, gates=gates,
+                    repair_of=str(failed.row_id))
+            else:
+                stored = await packages_store.persist_member_repair(
+                    db, member, package_id, base_version=version, base_sha256=copy.sha256,
+                    base_via=via, files=new.files_to_keep(), catalog=known,
+                    gates=member_gates, repair_of=str(failed.row_id))
     except packages_store.ToolPersistRefused:
         return None, "repair_persist_refused"
     except Exception as exc:
@@ -4139,6 +4241,7 @@ async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int
     and nothing persists."""
     import uuid as _uuid
 
+    from gateway.studio import packages_store
     from orchestrator import sandbox_broker as sb
 
     from acb_skills import progress_notice
@@ -4155,22 +4258,24 @@ async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int
     if signal is None:
         _log_repair(org, run, package_id, version, None, "no_signal", started)
         return _Repaired()
-    why = await _repair_gates(org, member, package_id, version, copy.sha256,
-                              run_id=failed.run_id, writes=writes)
+    why, via = await _repair_gates(org, member, package_id, version, copy.sha256,
+                                   run_id=failed.run_id, writes=writes)
     if why is not None:
         _log_repair(org, run, package_id, version, signal, f"refused_{why}", started)
         return _Repaired()
+    for_member = via != packages_store.VIA_OWNER
     answer = await request_confirmation(
         *_repair_card(copy, package_id, version, str(result.error_class),
-                      _landed_labels(failed.watch_report) if writes else ()),
+                      _landed_labels(failed.watch_report) if writes else (),
+                      for_member=for_member),
         non_interactive_default="deny", fenced=True, request_id=_uuid.uuid4().hex,
         responder=member, timeout_s=get_settings().sandbox_approval_timeout_seconds)
     if answer is not True:
         _log_repair(org, run, package_id, version, signal, "declined", started)
         return _Repaired()
     # Step 3: a gate can change while the card waits.
-    why = await _repair_gates(org, member, package_id, version, copy.sha256,
-                              run_id=failed.run_id, writes=writes)
+    why, _via = await _repair_gates(org, member, package_id, version, copy.sha256,
+                                    run_id=failed.run_id, writes=writes, expect_via=via)
     if why is not None:
         _log_repair(org, run, package_id, version, signal, f"refused_{why}", started)
         return _Repaired()
@@ -4186,7 +4291,8 @@ async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int
                                    approved_writes=copy.package.write_scopes) as build:
                 code = await _repair_build(
                     build, org=org, member=member, package_id=package_id, version=version,
-                    copy=copy, inputs=inputs, failed=failed, result=result, signal=signal)
+                    copy=copy, inputs=inputs, failed=failed, result=result, signal=signal,
+                    via=via)
         except sb.SandboxBusy:
             _log_repair(org, run, package_id, version, signal, "busy", started)
             return _Repaired(busy=True)
@@ -4208,12 +4314,13 @@ async def _repair(turn: tuple[str, str, str, str], package_id: str, version: int
             return _Repaired()
         stored, outcome = await _repair_persist(
             build, org=org, member=member, package_id=package_id, version=version,
-            copy=copy, failed=failed)
+            copy=copy, failed=failed, via=via)
     if stored is None or build.run_result is None:
         _log_repair(org, run, package_id, version, signal, f"failed_{outcome}"[:64], started)
         return _Repaired()
     _log_repair(org, run, package_id, version, signal, outcome, started)
-    return _Repaired(result=build.run_result, version=int(stored.version))
+    return _Repaired(result=build.run_result, version=int(stored.version),
+                     for_member=for_member)
 
 
 # ── The run of a module (CE-4c-2, ``ai_studio_rows/CE-4.md``) ───────────────

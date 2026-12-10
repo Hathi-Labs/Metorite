@@ -5,7 +5,10 @@ done-when 20 of SBX-6d (task 4802). Each act on a tool package writes
 exactly ONE ``app_audit`` row. The row names the actor (``user_email``), the
 package (``app_id``), the version (``app_version``) and the op
 (``detail.op``). The acts are request, approve, reject, install, share,
-unshare, pause, resume and uninstall.
+unshare, pause, resume and uninstall. SBX-12c (task 4889, done-when D8) adds
+the act ``member_repair``: ``packages_store.persist_member_repair`` writes
+exactly one row, with the op ``package.repair_pin``, the member who repaired
+as ``user_email`` and the new version as ``app_version``.
 
 SBX-6 adds no audit writer. Each act writes its row through its own seam:
 the review moves through ``packages_store._audit`` (op ``package.review``),
@@ -98,6 +101,7 @@ ACTS: tuple[tuple[str, str, str | None], ...] = (
     ("pause", store.PAUSE_OP, None),
     ("resume", store.RESUME_OP, None),
     ("uninstall", "package.uninstall", None),
+    ("member_repair", store.REPAIR_PIN_OP, None),
 )
 
 MUTATIONS = """
@@ -144,6 +148,8 @@ def world(promoted, monkeypatch):  # noqa: F811
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "package_host_orgs", p.org_a)
     monkeypatch.setattr(get_settings(), "self_serve_signup_enabled", "")
+    # SBX-12c: the repair of a member reads the run read, which needs the list.
+    monkeypatch.setattr(get_settings(), "user_tool_share_orgs", p.org_a)
     with p.admin_engine.begin() as c:
         users: dict[str, str] = {}
         for email, org in ((OWEN, p.org_a), (ABE, p.org_a), (CAT, p.org_a), (ZED, p.org_b)):
@@ -283,6 +289,13 @@ def test_each_act_on_a_tool_package_writes_exactly_one_audit_row(world) -> None:
         out["unshare"] = await _route(a, routes.unshare_package, package_id=pid,
                                       email=CAT, user=_user(a, OWEN))
         mark("unshare")
+        # SBX-12c: CAT runs version 2 by the group install, and repairs it.
+        async with tenant_session(a) as db:
+            out["member_repair"] = await store.persist_member_repair(
+                db, CAT, pid, base_version=2, base_sha256=store.check_files(FILES_TWO)[1],
+                base_via=store.VIA_INSTALL, files={**FILES_TWO, "main.py": "print('cat')\n"},
+                catalog=CATALOG, gates=lambda: True, repair_of=str(uuid.uuid4()))
+        mark("member_repair")
         async with tenant_session(a) as db:
             out["pause"] = await store.pause_package(db, ABE, pid)
         mark("pause")
@@ -308,6 +321,7 @@ def test_each_act_on_a_tool_package_writes_exactly_one_audit_row(world) -> None:
     for act in ("request", "reject", "request_2", "approve", "install", "share", "unshare",
                 "uninstall"):
         assert out[act][0] in (200, 201, 202), (act, out[act])
+    assert out["member_repair"].version == 3 and out["member_repair"].published_by == CAT
     assert out["pause"] is not None and out["pause"].changed
     assert out["resume"] is not None and out["resume"].changed
 
@@ -330,6 +344,7 @@ def test_each_act_on_a_tool_package_writes_exactly_one_audit_row(world) -> None:
         "pause": (ABE, 2, store.PAUSE_OP, None),
         "resume": (ABE, 2, store.RESUME_OP, None),
         "uninstall": (OWEN, 2, "package.uninstall", None),
+        "member_repair": (CAT, 3, store.REPAIR_PIN_OP, None),
     }
     for act, (actor, version, op, review) in want.items():
         org, who, got_version, detail = acts[act]

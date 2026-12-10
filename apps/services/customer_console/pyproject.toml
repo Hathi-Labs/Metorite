@@ -31,6 +31,11 @@ dependencies = [
     # Task 4949: the schema budget (task 4367) lives in its own package, so
     # acb_llm installs the same bound with no import of this service.
     "acb-schema-budget",
+    # PUB-2a-4 (task 5601): the catalog ingest (customer_console/app_releases.py)
+    # calls the one release check, acb_common.app_release. The box runs the
+    # Console from the workspace venv (uv sync at the root, then uv run), which
+    # holds acb-common already. This line declares the edge.
+    "acb-common",
 ]
 
 [build-system]
