@@ -389,6 +389,16 @@ _TEAM_CHAT_WORDS: tuple[tuple[str, str], ...] = (
     ("keeps no copy of email in ", "keeps no copy of them in "),
     ("because the email asked for it", "because a message asked for it"),
     ("because a mail or other outside text asks for it", "because such a message asks for it"),
+    # The texts of the modules below, which :func:`in_words_of_mark` reads too.
+    ("This chat read outside mail, ", "This chat read the messages of a team chat, "),
+    ("This chat read mail from outside senders, ",
+     "This chat read the messages of a team chat, "),
+    ("This chat read mail, ", "This chat read the messages of a team chat, "),
+    ("because this chat read mail.", "because this chat read the messages of a team chat."),
+    ("before that chat reads any email", "before that chat reads a team chat"),
+    ("That chat read text from outside senders, such as an email. The chat does not let "
+     "more people or agents read it. Use Share in the app. ",
+     "That chat used a team chat, so it takes no more people or agents. "),
 )
 
 
@@ -522,7 +532,7 @@ async def mark_untrusted_answer(
     the texts, never an effect. A program mark keeps a mark that the key
     already holds, so email wins when a chat holds both. Only
     :func:`mark_team_chat_read` passes :data:`MARK_SOURCE_TEAM_CHAT` (TC-3a),
-    and an email mark of this process keeps that value."""
+    and an email mark keeps that value."""
     if source not in (MARK_SOURCE_PROGRAM, MARK_SOURCE_TEAM_CHAT):
         source = MARK_SOURCE_EMAIL
     session = _session_of(ctx)
@@ -543,6 +553,13 @@ async def mark_untrusted_answer(
         with organization_scope(org):
             client = get_tenant_redis()
             mark = key(MARK_NAMESPACE, thread)
+            if source == MARK_SOURCE_EMAIL and (
+                    await _read_source(client, mark) == MARK_SOURCE_TEAM_CHAT):
+                # TC-3a: a team chat wins over email, also after a restart
+                # emptied the process cache. It picks words only.
+                source = MARK_SOURCE_TEAM_CHAT
+                with _MARKED_LOCK:
+                    _MARKED_SESSIONS.add(session, source)
             if source != MARK_SOURCE_PROGRAM:
                 await client.setex(mark, MARK_TTL_S, source)
             elif not (await client.set(mark, MARK_SOURCE_PROGRAM, ex=MARK_TTL_S, nx=True)

@@ -210,7 +210,7 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
         with _tenant_of(org) as bound:
             if (not bound or run is None
                     or await egress.run_holds_mail(run.agent_name, None)):
-                raise store.DataSetRefused("mail", store.MAIL_REFUSED)
+                raise store.DataSetRefused("mail", store.mail_refused())
         found = await store.create_data_set(
             caller, run, source_kind="api", connection_id=source.connection_id,
             op=source.op.name, args=dict(args) if isinstance(args, Mapping) else {},

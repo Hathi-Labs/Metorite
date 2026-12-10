@@ -218,6 +218,16 @@ def _egress_held_answer(act: str) -> str:
     return "Nothing changed. " + egress_held_answer(act)
 
 
+def _in_words_of_mark(text: str) -> str:
+    """*text* in the words of a team chat, when the chat of this run read one
+    (TC-3a, ``egress.in_words_of_mark``). It picks words only."""
+    try:
+        from acb_skills.egress import in_words_of_mark
+    except ImportError:
+        return text
+    return in_words_of_mark(text)
+
+
 async def _confirm_destructive(
     title: str, detail: str, context: str = "", *, earlier: dict[str, str] | None = None,
 ) -> Any:
@@ -1723,7 +1733,7 @@ async def _remove_older_mail(account_id: str, remove_before: str, *, alone: bool
         return ("Nothing changed. Give remove_before as a date in the past, for "
                 "example 2025-01-01.")
     if await _older_mail_held():
-        return _OLDER_HELD.format(act=act, where=_OLDER_WHERE[act])
+        return _in_words_of_mark(_OLDER_HELD).format(act=act, where=_OLDER_WHERE[act])
     row, refusal = await _own_mailbox_row(account_id, "update_account")
     if row is None:
         return refusal
@@ -1805,7 +1815,7 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
         return (f"Nothing loaded. pages is a whole number from 1 to "
                 f"{_LOAD_PAGES_MAX}. Each page is up to 100 mails.")
     if await _older_mail_held():
-        return _OLDER_HELD.format(act=act, where=_OLDER_WHERE[act])
+        return _in_words_of_mark(_OLDER_HELD).format(act=act, where=_OLDER_WHERE[act])
     row, refusal = await _own_mailbox_row(account_id, "sync_account")
     if row is None:
         return refusal
@@ -4921,7 +4931,7 @@ async def compose_reply(
         if _egress_held() and not held_cards:
             # With EMAIL_HELD_CARD_SEND off a held card has no class, so a
             # person that the model names would start ticked. Refuse it.
-            return _HELD_REPLY_CC_REFUSED
+            return _in_words_of_mark(_HELD_REPLY_CC_REFUSED)
         steer["cc"] = asked
     secret = [str(a).strip() for a in (bcc or []) if str(a or "").strip()]
     if secret:
@@ -7236,7 +7246,8 @@ async def _held_settings(account_id: str | None, wanted: dict[str, Any]) -> str:
     refused = sorted(k for k in given if HELD_SETTING_DECISIONS.get(k) != SETTING_CLOSED)
     if refused:
         held = [k for k in refused if HELD_SETTING_DECISIONS.get(k) == SETTING_REFUSED]
-        return ("Nothing changed. This chat read email from outside senders, so it cannot "
+        return _in_words_of_mark(
+                "Nothing changed. This chat read email from outside senders, so it cannot "
                 f"change {', '.join(held or refused)}: free text, the organization domains, "
                 "the always-copy rules, or a send that a later run acts on. Tell the member in one sentence, and change the other settings "
                 "without it.")
@@ -10812,8 +10823,9 @@ async def edit_draft(
         # held card off, send_draft could then send a mail whose recipient and
         # text the model chose, which §22 promises a held chat cannot do.
         if _egress_held() and not _held_card_mode():
-            return ("Nothing changed. This chat read email from outside senders, so "
-                    "it cannot write a new email. Tell the member in one sentence.")
+            return _in_words_of_mark(
+                "Nothing changed. This chat read email from outside senders, so "
+                "it cannot write a new email. Tell the member in one sentence.")
         return await _new_draft(account_id, body, subject, to, cc, bcc, rewrite)
     if body is not None and not rewrite:
         # §22 gap 3: PUT /email/drafts replaces the whole body, so a new

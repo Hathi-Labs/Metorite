@@ -191,6 +191,8 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 | `query_history` | It gives no row of that chat. Else its answers come into a chat that can be shared |
 | Each Knowledge write of the chat | It shows no card and saves nothing. A card alone let a message into a page that others read |
 
+**The words.** Each text that gives mail as a reason goes through `egress.in_words_of_mark`. In a chat that read a team chat it says "the messages of a team chat". Two texts of the reply card stay, because their route holds no run.
+
 **What stays open.** A member can copy a message by hand. A task, a mail or a file that the member asks for can hold a message, behind its card. Those are acts of the member, and D271 lets the member read the group.
 
 **Two limits.** The run-end extraction and the five `STORE_WRITES` tools still read the Redis mark, and a crash of Redis can lose it. And a chat that the member deletes in the middle of a run comes back with no mark, when that run saves its answer.
@@ -264,7 +266,7 @@ Fence: `tests/unit/test_team_chats_routes_r8.py` (planned), R8.
 
 ### 7.3 TC-3a, done when
 
-Fences: `tests/unit/test_team_chats_guards_r8.py` (R8), `tests/unit/test_team_chats_guards.py` and `tests/unit/test_team_chats_share_doors.py`.
+Fences: `tests/unit/test_team_chats_guards_r8.py` (R8), `tests/unit/test_team_chats_guards.py`, `tests/unit/test_team_chats_share_doors.py` and `tests/unit/test_team_chats_words.py`.
 
 1. The save on close (`routes/memory.py`) writes nothing from a chat that read a team chat.
 2. A chat that read a group message refuses a share with a 409. That holds at `add_participant` and at the visibility change. The page says why.

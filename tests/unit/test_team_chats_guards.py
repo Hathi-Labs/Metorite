@@ -3,7 +3,8 @@
 Spec: ``project-docs/specs/team_chats.md`` §6.1 and §7.3. The doors on a real
 database are in ``test_team_chats_guards_r8.py``. The list of each door that
 opens a chat to another person is in ``test_team_chats_share_doors.py``. This
-file holds the seam and the words:
+file holds the seam and the words. ``test_team_chats_words.py`` finds each text
+that gives mail as a reason:
 
 1. ``egress.mark_team_chat_read`` records the database first and Redis second,
    and it fails closed: each thing that can fail gives False.
@@ -196,7 +197,15 @@ def test_a_fault_of_the_read_ends_the_share(monkeypatch) -> None:
 #: Each text that a mark picks, by the function that gives it to the model or
 #: to the member. A new text of a mark goes here too.
 def _texts() -> dict[str, str]:
-    from acb_skills import permission_policy, whatsapp_acts
+    from acb_skills import (
+        chat_room_tools,
+        permission_policy,
+        server_brief,
+        studio_plan_card,
+        studio_tools,
+        whatsapp_acts,
+    )
+    from gateway.datasets import store
     from orchestrator import _tool_injection as ti
 
     found = {
@@ -211,6 +220,16 @@ def _texts() -> dict[str, str]:
         "a held run": egress.egress_held_answer("send_email"),
         "the note of a held run": egress.egress_hold_note(reads_open=False),
         "the reason of a Copilot run": permission_policy._egress_withheld_result().feedback,
+        "a write of who is in a chat": chat_room_tools._in_words(chat_room_tools._HELD),
+        "a chat that takes no more people": chat_room_tools._in_words(
+            chat_room_tools._TARGET_MARKED, CHAT),
+        "a data set": store.mail_refused(),
+        "a system that asks": server_brief.reason_line("Books", "books", "asks_each_call"),
+        "a system that asks, with its reads open": server_brief.reason_line(
+            "Books", "books", "asks_each_call", reads_granted=True),
+        "the plan of an app": studio_plan_card.approve_line(True),
+        "a publish that does not fit": studio_tools._in_words(
+            studio_tools._PUBLISH_HELD_WONT_FIT),
     }
     for owner in ("email-assistant", "crm-assistant"):
         with _frame(agent_name=owner, **{egress.PACK_CALL_KEY: True}):
@@ -223,7 +242,8 @@ def _texts() -> dict[str, str]:
 #: email ("send a new email"), so the bare word is no fault.
 _EMAIL_REASONS = ("read email", "reads email", "text from email", "email assistant",
                   "outside email", "such as an email", "mail from outside", "a mail ",
-                  "the email asked", "copy of email")
+                  "the email asked", "copy of email", "read mail", "outside mail",
+                  "reads any email")
 
 
 @pytest.fixture(params=["writes", "continue", "plain"])
@@ -280,6 +300,24 @@ async def test_a_chat_that_read_both_names_the_team_chat(store, marks) -> None:
     clear_marks()  # a restart
     assert await egress.session_mark_state() == egress.MARK_MARKED
     assert "team chat" in egress.store_write_refused_text("save_memory")
+
+    clear_marks()  # a restart, and then the chat reads mail before any read of the mark
+    assert await egress.mark_untrusted_answer()
+    assert store.values[KEY] == egress.MARK_SOURCE_TEAM_CHAT
+    assert "team chat" in egress.store_write_refused_text("save_memory")
+
+
+async def test_another_chat_that_read_a_team_chat_is_named(store, marks) -> None:
+    """The room tools of THIS chat refuse more people for another chat. The
+    words come from the mark of that other chat."""
+    from acb_skills import chat_room_tools as crt
+
+    with _frame(session_id="tc3a-other"):
+        assert await egress.mark_team_chat_read()
+    assert await crt._target_marked("tc3a-other") is True
+    assert crt._in_words(crt._TARGET_MARKED, "tc3a-other") == (
+        "That chat used a team chat, so it takes no more people or agents. Nothing changed.")
+    assert crt._in_words(crt._TARGET_MARKED, "tc3a-third") == crt._TARGET_MARKED
 
 
 async def test_the_gate_of_a_memory_tool_names_the_team_chat(store, marks) -> None:
