@@ -8,8 +8,19 @@
 // Each call goes through `call` of `../api`, so a refusal keeps
 // its status and its code. `formsErrors.ts` turns them into words.
 
-import { call, listOwners, listPipelines } from "../api";
-import type { Form, FormEmbed, FormFieldType, FormIn, FormPage, FormTargetDef, FormsApi, FormsLists } from "./types";
+import { call, listLeadPipelines, listOwners, listPipelines } from "../api";
+import type {
+  Form,
+  FormEmbed,
+  FormFieldType,
+  FormIn,
+  FormPage,
+  FormTargetDef,
+  FormTestResult,
+  FormsApi,
+  FormsLists,
+  SubmissionPage,
+} from "./types";
 
 const at = (id: string) => `/forms/${encodeURIComponent(id)}`;
 const post = <T,>(path: string) => call<T>(path, { method: "POST" });
@@ -30,20 +41,27 @@ export function createFormsApi(): FormsApi {
     pause: (id) => post<Form>(`${at(id)}/pause`),
     close: (id) => post<Form>(`${at(id)}/close`),
     rotateToken: (id) => post<{ token: string }>(`${at(id)}/rotate-token`),
+    approveMail: (id, version) =>
+      call<Form>(`${at(id)}/confirmation-mail/approve`, { method: "POST", body: JSON.stringify({ version }) }),
     remove: async (id) => {
       await call<void>(at(id), { method: "DELETE" });
     },
     embed: (id) => call<FormEmbed>(`${at(id)}/embed`),
+    submissions: (id, cursor) =>
+      call<SubmissionPage>(`${at(id)}/submissions?detail=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
+    test: (id, body) => call<FormTestResult>(`${at(id)}/test`, { method: "POST", body: JSON.stringify(body) }),
     // Built here and not read from `svg_url`: the browser reaches the gateway through the BFF only.
     qrUrl: (id, tag) => `/api/crm${at(id)}/qr.svg${tag ? `?tag=${encodeURIComponent(tag)}` : ""}`,
     async lists(): Promise<FormsLists> {
-      const [pipelines, owners, targets] = await Promise.all([
+      const [pipelines, leadPipelines, owners, targets] = await Promise.all([
         listPipelines(),
+        listLeadPipelines(),
         listOwners(),
         call<{ items: FormTargetDef[] }>("/forms/targets"),
       ]);
       return {
         pipelines: pipelines ?? [],
+        leadPipelines: leadPipelines ?? [],
         // Only a member can own a lead (422 `owner_not_member`).
         owners: owners.filter((o) => o.member),
         targets: targets.items.map((t) => ({
