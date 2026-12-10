@@ -71,6 +71,10 @@ AROH_EMAIL_OTP="${AROH_EMAIL_OTP:-}"
 AROH_ROUTER_SERVING="${AROH_ROUTER_SERVING:-}"
 # The members who may connect Gmail (task 5935), separated by ";".
 AROH_GMAIL_CONNECT_MEMBERS="${AROH_GMAIL_CONNECT_MEMBERS:-}"
+# The organizations that may reach CRM and Knowledge (task 5936), as org ids
+# separated by ";". Never "*": one box can serve more than one customer.
+AROH_CRM_ORGS="${AROH_CRM_ORGS:-}"
+AROH_KNOWLEDGE_ORGS="${AROH_KNOWLEDGE_ORGS:-}"
 [[ "$AROH_SQL_ADDRESS_PREFIX" =~ ^10\.[0-9]{1,3}\.$ ]] || fail "AROH_SQL_ADDRESS_PREFIX must look like 10.41."
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
 case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or off" ;; esac
@@ -83,7 +87,7 @@ case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be stagin
 # A metadata value may hold no comma: gcloud --metadata splits on it. A list
 # of admins uses ";" (lib.sh org_admins).
 for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" \
-         "$AROH_GMAIL_CONNECT_MEMBERS"; do
+         "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
 # Check each Gmail address here too, with the regex of lib.sh. Else a typo
@@ -91,6 +95,13 @@ done
 for e in ${AROH_GMAIL_CONNECT_MEMBERS//;/ }; do
   [[ "$e" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "AROH_GMAIL_CONNECT_MEMBERS holds '$e', which is not an address"
 done
+# Each CRM and Knowledge entry is an org id, with the regex of lib.sh org_ids.
+# A "*" or a typo fails here, before `configure`, and not at the boot.
+set -f
+for e in ${AROH_CRM_ORGS//;/ } ${AROH_KNOWLEDGE_ORGS//;/ }; do
+  [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_CRM_ORGS or AROH_KNOWLEDGE_ORGS holds '$e', which is not an org id"
+done
+set +f
 
 cmd="${1:-plan}"
 shift || true
@@ -186,6 +197,10 @@ vm_metadata() {  # SQL_IP [REF]
   # The AI Router hop (task 5952). Always written, for the same reason:
   # `off` clears an old `on`, and the render then turns the hop off.
   m="$m,aroh-router-serving=${AROH_ROUTER_SERVING:-off}"
+  # The CRM and Knowledge orgs (task 5936). Always written, for the same
+  # reason: `none` clears an old list, and the render then turns both off.
+  m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
+  m="$m,aroh-knowledge-orgs=${AROH_KNOWLEDGE_ORGS:-none}"
   [ -z "$AROH_ACB_ENV" ] || m="$m,aroh-acb-env=$AROH_ACB_ENV"
   [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"
   [ -z "$AROH_ORG_DOMAIN" ] || m="$m,aroh-org-domain=$AROH_ORG_DOMAIN"

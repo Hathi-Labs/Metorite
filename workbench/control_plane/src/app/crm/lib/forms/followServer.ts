@@ -43,6 +43,15 @@ export function newerDetail(held: Detail | null, read: Form): Detail {
   return held?.id === read.id && held.form && held.form.version >= read.version ? held : { id: read.id, form: read, error: null };
 }
 
+/**
+ * The side of a narrow pane that a newly opened editor starts on. A form that the chat made or opened
+ * starts on the Preview, because the member watches it change. A form that the member opened starts on
+ * the Settings. The editor reads this once, when it mounts, so a later change never moves a member who types.
+ */
+export function startSide(chatOpened: string | null, formId: string | null): "settings" | "preview" {
+  return chatOpened !== null && chatOpened === formId ? "preview" : "settings";
+}
+
 // ── A form that the chat made ───────────────────────────────────────────────
 
 /** The browser handler that `crm_create_form` calls (`agent-crm/agents.py`, `_show_form_in_page`). */
