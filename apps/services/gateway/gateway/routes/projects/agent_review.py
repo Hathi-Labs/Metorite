@@ -579,8 +579,9 @@ async def _send_bell(db: Any, user: Any, task_id: str, reviewer: Any, actor_id: 
     task's project (``authority.app_owner``). A named reviewer who gets no
     bell, for example one who cannot open the task, falls back to the lead.
     ``notifications.notify`` is the one writer: it drops an agent and the
-    actor, and keeps only a person who can open the task. *user* may be ``None`` where a caller has only the
-    email of the actor, because the lead lookup reads no other field.
+    actor, and keeps only a person who can open the task. *user* may be
+    ``None`` where a caller has only the email of the actor, because the
+    lead lookup reads no other field.
     """
     # Imported here: `notifications` imports `watchers`, and the package
     # imports this module through `tasks.py`. A local import keeps the
@@ -666,9 +667,10 @@ async def close_review_bells(db: Any, task_id: str) -> list[str]:
 
 #: SW-18f (task 5946). :data:`_REVIEW_BELLS_SQL` for many tasks. The select
 #: locks the rows (``FOR UPDATE``) in the order of the sort: recipient, then
-#: row id. The write that follows locks nothing new, so two requests on
-#: overlapping tasks take the locks in one order and cannot deadlock. A row
-#: that another request closed meanwhile drops out of the select.
+#: row id. The write that follows locks nothing new, so the bell rows of two
+#: requests lock in one order. Another lock can still come first: the task
+#: rows of two bulk writes, or a mark-all-read that scans in its own order.
+#: A row that another request closed meanwhile drops out of the select.
 _REVIEW_BELLS_MANY_SQL = (
     "SELECT n.id, n.recipient FROM pm_notifications n"
     f" WHERE n.kind = '{BELL_KIND}' AND n.read_at IS NULL"

@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from gateway.routes.projects import bulk, cascade, core, move, personal, tasks
+from gateway.routes.projects import agent_review, bulk, cascade, core, move, personal, tasks
 
 
 @pytest.fixture(autouse=True)
@@ -930,7 +930,7 @@ async def test_the_bulk_apply_refuses_a_d62_subtask_before_any_write(monkeypatch
 
 @pytest.fixture
 def bulk_door(monkeypatch):
-    seen: dict = {"completed": [], "archived": []}
+    seen: dict = {"completed": [], "archived": [], "bells": []}
 
     async def resolve_visibility(db, user):
         return VIS
@@ -969,6 +969,13 @@ def bulk_door(monkeypatch):
     monkeypatch.setattr(bulk, "archive_subtree", archive_subtree)
     monkeypatch.setattr(bulk, "emit", noop)
     monkeypatch.setattr(bulk, "emit_all", noop)
+
+    async def close_review_bells_many(db, task_ids):
+        seen["bells"].append(list(task_ids))
+        return []
+
+    # `bulk_edit` imports it inside the function, so the patch sits on its module.
+    monkeypatch.setattr(agent_review, "close_review_bells_many", close_review_bells_many)
     return seen
 
 
@@ -997,6 +1004,16 @@ async def test_bulk_archive_with_the_flag_shelves_each_subtree(bulk_door):
     assert bulk_door["archived"] == ["a"]
     assert got["subtasks_archived"] == 2
     assert got["subtask_ids"] == ["a-kid", "a-kid2"]
+
+
+async def test_bulk_archive_closes_the_bells_of_the_subtasks_once(bulk_door):
+    """SW-18f (task 5946). One close for the selected task and the subtasks
+    that the archive shelved. Mutation: drop `shelved_ids.extend(shelved.ids)`
+    in `bulk.bulk_edit`, and this goes red."""
+    await bulk.bulk_edit(
+        bulk.BulkIn(task_ids=["a"], action="archive", include_subtasks=True),
+        user=_user())
+    assert bulk_door["bells"] == [["a", "a-kid", "a-kid2"]]
 
 
 # ── The walk itself ─────────────────────────────────────────────────────────

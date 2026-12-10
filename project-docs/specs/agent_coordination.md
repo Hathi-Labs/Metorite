@@ -2925,7 +2925,7 @@ The note stays until the session that holds the task reads it with `get_task_con
   3. **An archived task.** Nobody decides the review of an archived task. Request changes refused it (409 `task_closed`). Approve now refuses it too, with 409 `task_archived`, after the claim. Each task archive closes the review bells of the task: `tasks.archive_task_in`, `cascade.archive_subtree` and the bulk archive. The wait stays. A restore brings the question back, and the bell row stays read.
   4. **One request.** A task holds a wait outside the review lane. Then an agent's done ends the old wait and starts a new one, in one transaction. The old bell is read and the new bell stays unread. After item 2 no route makes that state, so the test plants it with SQL.
 - **Open gaps.** SW-18f (task 5946) closes the gaps of a project archive and of an intake ruling.
-- **Deferred.** Items 5 and 6 of task 5932: a note on the 40P01 deadlock, and the two fixed card texts of `approve_agent_work`. SW-18f closes the deadlock.
+- **Deferred.** Items 5 and 6 of task 5932: a note on the 40P01 deadlock, and the two fixed card texts of `approve_agent_work`. SW-18f orders the bell rows of one close. A deadlock can still come from the task rows of two bulk writes, or from a mark-all-read.
 - **Fence (R7).** The classes of `tests/unit/test_pm_agent_review_r8.py`:
   - `TestTheBellIndexFile`: expand only, and the key.
   - `TestTheBellIndexOnARealDatabase`: the plan as the app role.
@@ -2950,7 +2950,7 @@ The note stays until the session that holds the task reads it with `get_task_con
 - **Decided, item 5.** A named reviewer who cannot open the task gets no bell, so `_send_bell` falls back to the nearest lead. The request of a wait uses it too. The two fixed card texts of `approve_agent_work` are NOT DONE. They live in the chat skill, outside this slice.
 - **Fence (R7).** `tests/unit/test_pm_agent_review_r8.py`: `TestAnUndoSendsTheBellAgain` (mutations U1 to U5), `TestAProjectArchiveAndAnIntakeRuling` (P1, P2, I1, I2) and `TestACloseOfManyTasksLocksInOneOrder` (L1). `tests/unit/test_subtasks_s5.py` pins one close for each archive.
 - **Verify.** `uv run pytest -q -p no:cacheprovider tests/unit/test_pm_agent_review_r8.py tests/unit/test_subtasks_s5.py`, with a database.
-- **Risk.** STANDARD (a write on the bell of other members, dark). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18e.
+- **Risk.** HIGH (a write on the bell of other members, and R8 on the wait). **Gate.** AGENT-SAFE dark. **Depends on.** SW-18e.
 
 #### SW-36 · Agent-drafted project updates
 
