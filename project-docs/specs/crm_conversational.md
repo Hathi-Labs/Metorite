@@ -1166,7 +1166,7 @@ The minimal write makes no company, and its outcome is `needs_fix`. When that fa
 | S3. Hosted page and submit, Lead target | 4937 | 1 | HIGH | `GET /f/{token}`, the submit route, the target registry pipeline, dedupe, owner rule, first task, bot limits (see S3 build notes). MERGED 2026-12-04 (PR #3609), no migration |
 | S3b. "Form submitted" trigger | 5009 | 1 | STANDARD | The event `crm.form.submitted` on the one workflow engine (see S3b build notes). BUILT 2026-12-05, in review, no migration, dark behind `CORE_EVENTS_ORGS` |
 | S4. Consent record | 1439 | 1 | HIGH | `crm_consents`, wording v1 "Not read by a lawyer" (CRM-M11 items 1, 2 and 6, see S4 build notes). MERGED 2026-12-05 (PR #3680), migration 622 |
-| S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A MERGED 2026-12-05 (#3714), no migration. Part B BUILT 2026-12-04 (PR #3739), waits for the owner's `CADDY-AUTH-APPROVED` line |
+| S5. Forms host | 4938 | 1 | STANDARD | `forms_host` in `brand.py` and `brand.ts`, the Caddy sites, a local dev host. DNS is an owner act (see S5 build notes). Part A MERGED 2026-12-05 (#3714), no migration. Part B MERGED 2026-12-10 (PR #3739). The public host answers, and `/f/embed.js` gives 200 there |
 | S6. Script embed, link and QR | 4939 | 2 | HIGH | `embed.js`, resize, `page_url`, `referrer`, utm, QR SVG (see S6 build notes). MERGED 2026-12-05 (#3776), no migration, dark behind `CRM_FORMS_ORGS` |
 | S7. Deal target | 4940 | 2 | HIGH | Contact, company and deal in one tenant session, stage checked against the pipeline (see S7 build notes). MERGED 2026-12-05 (#3809), no migration, dark behind `CRM_FORMS_ORGS` |
 | S8. Notice in the bell | 4941 | 2 | STANDARD | A CRM provider in the shell needs feed (hand-off to WS-44, see S8 build notes). MERGED 2026-12-05 (#3835), no migration, dark behind `CRM_FORMS_ORGS` |
@@ -2369,12 +2369,79 @@ Slices CRM-M10-UX-1 to 8 are accepted. UX-1 goes with the gateway work of task 4
 | WF-2d | 5897 | 2 | HIGH | A new module from a form |
 | WF-3 | 5899 | 3 | HIGH | The start box, the editor on the page, the looks, the draft. To be cut after the Rung 1 demo |
 | WF-6b | 5906 | 3 | STANDARD | A form that the chat makes draws in the chat, and opens beside it |
-| WF-4 | 5900 | 4 | HIGH | Landing pages. Its first slice is an audit, because the page shows no picture today and the address needs an owner decision |
+| WF-4 | 5900 | 4 | HIGH | Landing pages, in the slices LP-1 to LP-3 (see "WF-4 build notes"). The page draws the logo of the org today. LP-3 adds the pictures. A readable address needs an owner decision |
 | WF-5 | 5901 | 5 | HIGH | The results of each form |
 
 The demo tasks are 5893 (rung 1) and 5898 (rung 2).
 
-**The flags on production (2026-12-10).** `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` are `*` (D266). A form can be published, and its link does not work until S5 B ships. The thank-you mail has no screen until S13d ships.
+**The flags on production (2026-12-10).** `PUBLIC_DOOR_ORGS`, `CRM_FORMS_ORGS` and `CRM_FORMS_MAIL_ORGS` are `*` (D266). A form can be published, and its public link works, because S5 B is merged. The thank-you mail has no screen until S13d ships.
+
+#### WF-4 build notes (task 5900, 2026-12-10)
+
+The audit of 2026-12-10 cut landing pages into three slices. A landing page is a form with parts around it. It is one `crm_forms` row with one list of answers, and the door, the token and the submit route do not change.
+
+**The slices.**
+
+| Slice | Tier | Scope |
+|---|---|---|
+| LP-1 | HIGH | The column `crm_forms.landing`, the renderer, the flag and the chat. "Make me a landing page for the launch" saves a draft, and the preview of the editor shows it. One migration |
+| LP-2 | STANDARD, client only | The Page card of the editor: add, edit, move and remove a part. The desktop frame grows to 1,040 px for a page. The publish confirm names the parts |
+| LP-3 | HIGH | Pictures: the table `crm_form_pictures`, the upload route and the part `picture` |
+
+**The data shape.** `crm_forms.landing` is a JSONB object, or NULL. NULL is a plain form. It is not a key of `design`: that CHECK stops at 4,096 characters, and a save of old code deletes a key that it does not know. The CHECK of `landing` stops at 16,384 characters.
+
+`{"parts": [...]}` holds 1 to 8 parts, in the order of the page. Exactly one has the kind `form`.
+
+| `kind` | Keys, with the most characters |
+|---|---|
+| `form` | `title` 80. The questions and the button of the form |
+| `points` | `title` 80, and `items`: 2 to 6 of `title` 60 and `text` 200 |
+| `text` | `title` 80, and `text` 1,200. A blank line makes a paragraph |
+| `quote` | `text` 300, `name` 80, `role` 80 |
+| `questions` | `title` 80, and `items`: 1 to 8 of `question` 120 and `answer` 600 |
+| `picture` | LP-3 only: an id, a required `alt` 160 and a `caption` 160. LP-1 refuses it |
+
+A `title`, a `role` and the `text` of a point may be empty. Each other text is required.
+
+The top of the page takes `design.headline`, `design.intro` and `design.button`. Its button goes to `#form`. A page that starts with the part `form` shows it beside the headline on a wide screen.
+
+**The rules.**
+
+1. **No part takes an address.** No part takes HTML, CSS or a script. So the five asks of WF-6a stay five, and the CSP does not change.
+2. **Each text is escaped.** `form_landing.py` is the one reader, writer and renderer of `landing`. `landing_of` never raises, because a public page calls it.
+3. **The foot is fixed.** The server writes the name of the organization, and "Never type a password or a card number here."
+4. **The plain page stays.** With the flag off, with `embed=1`, or with a closed or paused form, the page and its CSP are the bytes of before.
+5. **The version of the read.** A change of a stored page from the chat needs the `version` of the read, as `fields` does.
+6. **The flag stops a change.** With the flag off, a new page or a change of a page is 409 `landing_off`. A save that keeps the page or removes it passes.
+7. **No made-up facts.** The tool tells the model to write from what the member said. A `quote` part holds only words that the member gave.
+
+**The flag.** `CRM_FORM_LANDING_ORGS`, empty, in `OWNER_ONLY_FLAGS`. `GET /crm/mode` gives `form_landing`. OWNER-GATE: the owner flips it after a preview, and for named organizations only.
+
+**LP-1 is done when:**
+
+1. A NULL `landing`, or the flag off, gives the HTML and the CSP of before, byte for byte.
+2. A hostile text in each part is escaped, and `#form` is the only new link.
+3. R8: a PATCH with no `landing` keeps it, and org B never reads it.
+4. "Make me a landing page for the launch" loads the pack `crm-forms`, and the draft saves with no card.
+5. The publish card names each part.
+6. A publish of a landing page is 422 `asks_for_secret` when a label asks for a password, an OTP, a CVV or a card number. "PIN code" passes.
+
+**LP-2 is done when:** `serverParity.test.ts` holds the limits equal, the flag off hides the card, and a browser walk passes at 360 px.
+
+**LP-3.** The table has the tenant `organization_id`, FORCE RLS, a unique SHA-256 and at most 100 rows for each organization. `POST /crm/forms/pictures` takes base64 JSON of at most 5 MiB. The confined child draws each picture again, so EXIF and GPS data leave. A page holds at most 3 pictures and 540 KB. The picture goes into the page as a `data:` value, as the logo does. Two ways are refused: a new public path needs an owner decision, and the signature-image route goes around the gate. **LP-3 is done when:** R8 proves that an id of org B is 422, a missing picture never breaks the page, and the CSP gains `img-src data:` only with a picture.
+
+**Not in version one.** No `og:image`, no search index, and no dark mode of the visitor. The look `night` is the dark look.
+
+**Verify.**
+
+```bash
+uv run pytest tests/unit/test_crm_form_landing.py tests/unit/test_crm_form_landing_r8.py \
+  tests/unit/test_crm_form_design.py tests/unit/test_crm_forms.py tests/unit/test_crm_forms_r8.py \
+  tests/unit/test_crm_form_write_tools.py tests/unit/test_crm_forms_pack.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/crm
+```
+
+**For the owner, before the flip.** A CRM admin publishes, each text is escaped, and no password input exists. Nothing stops a label that says "Password" on a plain form, or a copied logo. All organizations share one public host, so one bad page can block each QR code. `PUBLIC_DOOR_ORGS` is `*`, so staff cannot stop one organization alone. So flip the flag for named organizations only, until a takedown exists.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 
