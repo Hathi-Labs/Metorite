@@ -500,7 +500,8 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     kit = _kit_exports()
     assert len(kit) > 60 and "StudioStat" in kit and "FileDrop" in kit and "useToast" in kit, kit
     words = set(re.findall(r"[A-Za-z][A-Za-z0-9]*", rules))
-    assert [n for n in kit if n not in words] == []
+    # STU-FILE (dark): the file parts are in ``_STUDIO_FILE_RULES``, only for an org on STUDIO_FILE_UPLOAD_ORGS.
+    assert [n for n in kit if n not in words] == ["FileField", "FileView"]
     libs = _vendor_specs()
     assert len(libs) == 12 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     assert [lib for lib in libs if lib not in rules] == []
@@ -1818,3 +1819,32 @@ async def test_a_hostile_file_save_does_not_freeze_the_event_loop(gw: Gateway) -
         best = min(best, max(state["gaps"]))
     print(f"LONGEST GAP {best:.3f} s")
     assert best < 0.5, best
+
+
+def test_the_file_rule_is_only_for_an_org_on_the_upload_flag(card_mode: None, monkeypatch) -> None:
+    """STU-FILE Q10 (slice 8, task 5776), dark. A file field holds ``{id}``. Mira uses FileField to pick and FileView
+    to show, and never puts a File in ``door.run``. An org off ``STUDIO_FILE_UPLOAD_ORGS`` reads no name of a file part,
+    because the frame of its screens has none. Mutations (2026-12-10): drop ``_file_upload_on`` from ``pack_rules``, or
+    put the FILES rule into ``_STUDIO_CODE_FIRST_RULES`` -> red."""
+    from acb_common.db import bind_tenant, release_tenant
+
+    found = tp.PACKS["studio-code"]
+    for text in (tp._STUDIO_CODE_FIRST_RULES, tp._STUDIO_CODE_RULES):
+        assert "FileField" not in text and "FileView" not in text and "FILES." not in text
+    token = bind_tenant(ORG)
+    try:
+        monkeypatch.setitem(get_settings().__dict__, "studio_file_upload_orgs", "*")
+        assert tp.pack_rules(found) == found.rules  # off the code-first flag: the rules of before
+        monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
+        rules = " ".join(tp.pack_rules(found).split())
+        assert rules.startswith(" ".join(tp._STUDIO_CODE_FIRST_RULES.split()))
+        assert "FILES. A file field holds {id}. Use FileField of @cc/ui/blocks" in rules
+        assert "Save that {id} with door.run create or update. Show a file with FileView." in rules
+        assert "Never put a File in door.run args. FileDrop only picks files that the screen reads." in rules
+        assert "FileField({door,object,field,record,value,onChange,accept,label})" in rules
+        assert "FileView({door,object,record,field,value})" in rules
+        assert tp.pack_rules(tp.PACKS["studio"]) == tp._STUDIO_FIRST_RULES
+        monkeypatch.setitem(get_settings().__dict__, "studio_file_upload_orgs", "")
+        assert tp.pack_rules(found) == tp._STUDIO_CODE_FIRST_RULES
+    finally:
+        release_tenant(token)

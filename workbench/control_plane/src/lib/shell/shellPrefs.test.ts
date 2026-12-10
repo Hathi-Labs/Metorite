@@ -56,6 +56,8 @@ import {
   studioCodeFirstOn,
   studioLogoAllowed,
   studioLogoOn,
+  studioFileUploadAllowed,
+  studioFileUploadOn,
   openOnOf,
   saveOpenOn,
 } from "./shellPrefs";
@@ -282,6 +284,7 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
       app_home?: boolean;
       studio_code_first?: boolean;
       studio_logo?: boolean;
+      studio_file_upload?: boolean;
     },
   ) =>
     vi.fn(async (_url: string, init?: RequestInit) => {
@@ -481,6 +484,24 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
     await expect(readShellPrefs()).rejects.toThrow();
     expect(appHomeAllowed()).toBe(false);
+  });
+
+  it("the read sets the Studio file upload, a new member resets it, and a failed read is off (STU-FILE)", async () => {
+    expect(studioFileUploadOn({ ...NEVER, studio_file_upload: true })).toBe(true);
+    expect(studioFileUploadOn({ ...NEVER, studio_file_upload: "true" })).toBe(false);
+    expect(studioFileUploadOn({ ...NEVER, studio_code_first: true })).toBe(false);
+    expect(studioFileUploadOn(null)).toBe(false);
+    vi.stubGlobal("fetch", server({ ...NEVER, studio_file_upload: true }));
+    await readShellPrefs();
+    expect(studioFileUploadAllowed()).toBe(true);
+    clearAll();
+    expect(studioFileUploadAllowed()).toBe(false);
+    expect(asLayout({ ...NEVER, studio_file_upload: true })).not.toHaveProperty("studio_file_upload");
+    await readShellPrefs();
+    expect(studioFileUploadAllowed()).toBe(true);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    await expect(readShellPrefs()).rejects.toThrow();
+    expect(studioFileUploadAllowed()).toBe(false);
   });
 
   it("the read sets Studio code first, a new member resets it, and a failed read is off (STU-LAND)", async () => {

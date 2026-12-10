@@ -731,6 +731,8 @@ UPLOAD_ROWS = {
     # STORE-2 (task 5573): the zip of an app folder that the member picks on the device.
     "POST /api/studio/folder/check": "studio",
     "POST /api/studio/packages/tree": "studio",
+    # STU-FILE Q6 (task 5774): the file of a record that the member picks on the device.
+    "POST /api/studio/packages/{}/objects/{}/files": "studio",
 }
 
 

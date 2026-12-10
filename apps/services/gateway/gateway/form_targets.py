@@ -176,8 +176,8 @@ class SubmitContext:
     #: ``recent(kind, record_id)``: the same answers reached this record
     #: from this form within 10 minutes.
     recent: Callable[[str, str], Awaitable[bool]]
-    #: The deal pipeline and stage of the form (S7, B1). The deal target reads
-    #: them, and the lead target does not.
+    #: The deal pipeline and stage of this post (S7, B1, and WF-2b). The deal
+    #: target reads them, and the lead target does not.
     deal_pipeline_id: str | None = None
     deal_stage_id: str | None = None
     #: The anchor of the duplicate window (UX-1b). None at the door: the
@@ -190,6 +190,9 @@ class SubmitContext:
     #: 5569). It needs no match of the person. The record can be gone now, so
     #: the target checks it. None means no twin check.
     twins: Callable[[], Awaitable[Sequence[tuple[str, str]]]] | None = None
+    #: The line for the first task when the place that the form names for this
+    #: answer is gone (WF-2b). ``broken`` is True then too.
+    place_note: str | None = None
 
 
 _TARGETS: dict[str, FormTarget] = {}
