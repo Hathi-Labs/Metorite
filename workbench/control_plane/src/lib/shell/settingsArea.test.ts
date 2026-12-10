@@ -9,7 +9,7 @@
  *      `visibleSections()`.
  *   3. The order left §8.4, or the order named a pane that is not live.
  *   4. The area drew a gradient, a second `<h1>` or a hand-made rail row.
- *   5. A second brand check appeared beside `settingsAreaOn`.
+ *   5. A brand check appeared beside `arohLook()` of `lib/brand.ts`.
  *
  * The runner is `environment: "node"`, so the components render to a string.
  */
@@ -48,12 +48,13 @@ vi.mock("@/components/ViewModeProvider", () => ({
   useViewMode: () => ({ isMobile: view.isMobile, isNarrow: view.isMobile, forceDesktop: false, toggleView: () => {} }),
 }));
 
-import { brandFor } from "@/lib/brand";
+import { arohLook, brandFor } from "@/lib/brand";
 import { LIVE_PANES, PANES, visibleSections } from "@/lib/nav";
 import { accountLinks } from "@/lib/shell/shellNav";
 
 import CardTile from "@/components/ui/CardTile";
 
+import { settingsAreaLinks } from "./useSettingsArea";
 import SettingsAreaFrame from "./SettingsAreaFrame";
 import SettingsAreaHome from "./SettingsAreaHome";
 import {
@@ -68,7 +69,6 @@ import {
   settingsAreaGroups,
   settingsAreaItems,
   settingsAreaMore,
-  settingsAreaOn,
   settingsAreaRowFor,
 } from "./settingsArea";
 
@@ -109,10 +109,10 @@ afterEach(() => {
 
 describe("only an Aroh build has the Settings area", () => {
   it("is off for Metorite, for no value and for a typo, and on for aroh", () => {
-    expect(settingsAreaOn(brandFor(undefined))).toBe(false);
-    expect(settingsAreaOn(brandFor("metorite"))).toBe(false);
-    expect(settingsAreaOn(brandFor("arohh"))).toBe(false);
-    expect(settingsAreaOn(brandFor("aroh"))).toBe(true);
+    expect(arohLook(brandFor(undefined))).toBe(false);
+    expect(arohLook(brandFor("metorite"))).toBe(false);
+    expect(arohLook(brandFor("arohh"))).toBe(false);
+    expect(arohLook(brandFor("aroh"))).toBe(true);
   });
 
   it("a Metorite build draws the page alone, with no element of the frame", () => {
@@ -125,18 +125,22 @@ describe("only an Aroh build has the Settings area", () => {
   it("/settings keeps its redirect, behind the one switch", () => {
     const page = code(read("app/settings/page.tsx"));
     expect(page).toContain('redirect("/settings/appearance")');
-    expect(page).toMatch(/if \(settingsAreaOn\(\)\) return <SettingsAreaHome \/>;/);
-    expect(page.indexOf("settingsAreaOn()")).toBeLessThan(page.indexOf("redirect("));
+    expect(page).toMatch(/if \(arohLook\(\)\) return <SettingsAreaHome \/>;/);
+    expect(page.indexOf("arohLook()")).toBeLessThan(page.indexOf("redirect("));
   });
 
   it("the switch is arohLook, the one helper for a layout of the look", () => {
-    const model = code(read("lib/shell/settingsArea.ts"));
-    expect(model).toMatch(/return arohLook\(b\);/);
-    expect(model).not.toMatch(/\.key\b|NEXT_PUBLIC_BRAND|data-brand/);
+    expect(code(read("lib/shell/SettingsAreaFrame.tsx"))).toContain("if (!arohLook()) return <>{children}</>;");
+    // The model and the hook read no brand at all.
+    for (const rel of ["lib/shell/settingsArea.ts", "lib/shell/useSettingsArea.ts", "lib/shell/SettingsAreaHome.tsx"]) {
+      expect(code(read(rel)), rel).not.toMatch(/lib\/brand["']|arohLook|NEXT_PUBLIC_BRAND|data-brand/);
+    }
   });
 
-  it("no file of the area reads the brand beside settingsAreaOn", () => {
+  it("no file of the area reads the brand beside arohLook", () => {
     for (const rel of [
+      "lib/shell/settingsArea.ts",
+      "lib/shell/useSettingsArea.ts",
       "lib/shell/SettingsAreaFrame.tsx",
       "lib/shell/SettingsAreaHome.tsx",
       "app/settings/page.tsx",
@@ -144,8 +148,16 @@ describe("only an Aroh build has the Settings area", () => {
       "app/integrations/layout.tsx",
       "app/approvals/layout.tsx",
     ]) {
-      expect(code(read(rel)), rel).not.toMatch(/lib\/brand["']|NEXT_PUBLIC_BRAND|data-brand/);
+      const source = code(read(rel));
+      expect(source, rel).not.toMatch(/NEXT_PUBLIC_BRAND|data-brand|\.key\b|\bbrand\(|brandFor|brandKey/);
+      for (const line of source.split("\n").filter((l) => /from "@\/lib\/brand"/.test(l))) {
+        expect(line.trim(), rel).toBe('import { arohLook } from "@/lib/brand";');
+      }
     }
+  });
+
+  it("the model imports nothing from shellNav, so the Aroh sidebar can read it with no cycle", () => {
+    expect(code(read("lib/shell/settingsArea.ts"))).not.toMatch(/shellNav/);
   });
 });
 
@@ -206,7 +218,8 @@ describe("the items are the held admin panes, in the order of §8.4", () => {
 
 describe("the second group holds the pages that left the member menu", () => {
   const sections = visibleSections(ALL, true);
-  const more = (opts: { assistant?: boolean; agents?: boolean }) => settingsAreaMore(sections, opts).map((r) => r.href);
+  const more = (opts: { assistant?: boolean; agents?: boolean }) =>
+    settingsAreaMore(sections, settingsAreaLinks(opts)).map((r) => r.href);
 
   it("holds Assistant settings and Agents, each under its own condition", () => {
     expect(more({})).toEqual([]);
@@ -217,7 +230,7 @@ describe("the second group holds the pages that left the member menu", () => {
 
   it("each row is a link of the account menu, with the same name and glyph, and a line", () => {
     const menu = accountLinks(sections, { assistant: true, agents: true });
-    for (const row of settingsAreaMore(sections, { assistant: true, agents: true })) {
+    for (const row of settingsAreaMore(sections, settingsAreaLinks({ assistant: true, agents: true }))) {
       const link = menu.find((l) => l.href === row.href);
       expect(link, row.href).toBeDefined();
       expect([row.label, row.icon]).toEqual([link?.label, link?.icon]);
@@ -227,25 +240,26 @@ describe("the second group holds the pages that left the member menu", () => {
   });
 
   it("an unresolved member gets no row, and a member with no grant gets the same rows", () => {
-    expect(settingsAreaMore(visibleSections(null, false), { assistant: true, agents: true })).toEqual([]);
-    expect(settingsAreaMore(visibleSections([], false), { assistant: true }).map((r) => r.href)).toEqual([
+    const links = settingsAreaLinks({ assistant: true, agents: true });
+    expect(settingsAreaMore(visibleSections(null, false), links)).toEqual([]);
+    expect(settingsAreaMore(visibleSections([], false), settingsAreaLinks({ assistant: true })).map((r) => r.href)).toEqual([
       "/settings/assistant",
     ]);
   });
 
   it("the groups are the items and then More, and an empty group is dropped", () => {
     expect(settingsAreaGroups(sections).map((g) => g.id)).toEqual(["settings"]);
-    const both = settingsAreaGroups(sections, { agents: true });
+    const both = settingsAreaGroups(sections, settingsAreaLinks({ agents: true }));
     expect(both.map((g) => [g.id, g.label])).toEqual([
       ["settings", "Settings"],
       ["more", "More"],
     ]);
     expect(both[0].rows.map((r) => r.href)).toEqual([...SETTINGS_AREA_ORDER]);
-    expect(settingsAreaGroups(visibleSections(null, false), { agents: true })).toEqual([]);
+    expect(settingsAreaGroups(visibleSections(null, false), settingsAreaLinks({ agents: true }))).toEqual([]);
   });
 
   it("a shown row marks itself, and not the owner of its sub-page", () => {
-    const rows = settingsAreaGroups(sections, { assistant: true, agents: true }).flatMap((g) => g.rows);
+    const rows = settingsAreaGroups(sections, settingsAreaLinks({ assistant: true, agents: true })).flatMap((g) => g.rows);
     expect(settingsAreaRowFor("/settings/assistant", rows)?.href).toBe("/settings/assistant");
     expect(settingsAreaRowFor("/settings/agents", rows)?.href).toBe("/settings/agents");
     expect(settingsAreaRowFor("/settings/roles", rows)?.href).toBe("/settings/organization");
@@ -272,7 +286,7 @@ describe("one way back on a phone", () => {
 
   it("a page that draws its own way back is in the list, and the frame draws none there", () => {
     for (const [route, source] of all) {
-      if (!/<AppTopBar[^>]*\sback=/s.test(code(source))) continue;
+      if (!/<AppTopBar[^>]*\sback=/.test(code(source))) continue;
       expect(listed(route), `${route} passes back to AppTopBar: add it to SETTINGS_PAGES_WITH_BACK`).toBe(true);
       expect(settingsAreaBackRow(route), route).toBe(false);
     }
@@ -281,7 +295,7 @@ describe("one way back on a phone", () => {
   it("a page in the list draws its own way back, or it sends the member on", () => {
     for (const [route, source] of all) {
       if (!listed(route)) continue;
-      expect(code(source), route).toMatch(/<AppTopBar[^>]*\sback=|redirect\(/s);
+      expect(code(source), route).toMatch(/<AppTopBar[^>]*\sback=|redirect\(/);
     }
     for (const route of SETTINGS_PAGES_WITH_BACK) {
       expect(all.some(([r]) => r === route || r.startsWith(`${route}/`)), route).toBe(true);
@@ -500,13 +514,14 @@ describe("the area is a utility, on the shared seams", () => {
     expect(homeSrc).not.toMatch(/<Link\b|<a\b/);
   });
 
-  it("both read the rows from visibleSections, through settingsAreaGroups", () => {
+  it("both read the rows from the one hook, and the hook reads visibleSections", () => {
     for (const rel of FILES) {
-      expect(code(read(rel)), rel).toMatch(
-        /settingsAreaGroups\(visibleSections\(loading \? null : access\.features, access\.is_admin\), \{/,
-      );
-      expect(code(read(rel)), rel).not.toMatch(/\bPANES\b|NAV_SECTIONS|accountLinks/);
+      expect(code(read(rel)), rel).toContain("const groups = useSettingsAreaGroups();");
+      expect(code(read(rel)), rel).not.toMatch(/\bPANES\b|NAV_SECTIONS|accountLinks|visibleSections|useAccess/);
     }
+    const hook = code(read("lib/shell/useSettingsArea.ts"));
+    expect(hook).toMatch(/visibleSections\(loading \? null : access\.features, access\.is_admin\)/);
+    expect(hook).not.toMatch(/\bPANES\b|NAV_SECTIONS/);
   });
 
   it("each route of the area joins the one frame through its layout", () => {

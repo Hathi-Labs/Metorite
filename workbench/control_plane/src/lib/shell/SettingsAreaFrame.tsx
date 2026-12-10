@@ -11,7 +11,7 @@
  * - **A Metorite build draws the page alone.** `SettingsAreaFrame` returns its
  *   children and nothing else, so the markup of a Metorite page is the same
  *   with the frame as without it. It runs no hook there.
- * - **The rows come from `settingsAreaGroups`,** which reads
+ * - **The rows come from `useSettingsAreaGroups()`,** which reads
  *   `visibleSections()`. The list holds no gate of its own. The second
  *   group, "More", holds Assistant settings and Agents, under the
  *   conditions of the account menu.
@@ -30,25 +30,21 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 
-import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
 import RailRow from "@/components/ui/RailRow";
 import { moveRailFocus } from "@/components/ui/RailRow";
 import { useViewMode } from "@/components/ViewModeProvider";
-import { visibleSections } from "@/lib/nav";
+import { arohLook } from "@/lib/brand";
 import {
   SETTINGS_AREA_HREF,
   SETTINGS_AREA_LABEL,
   settingsAreaBackRow,
-  settingsAreaGroups,
-  settingsAreaOn,
   settingsAreaRowFor,
 } from "@/lib/shell/settingsArea";
-import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
-import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
+import { useSettingsAreaGroups } from "@/lib/shell/useSettingsArea";
 
 export default function SettingsAreaFrame({ children }: { children: ReactNode }) {
-  if (!settingsAreaOn()) return <>{children}</>;
+  if (!arohLook()) return <>{children}</>;
   return <SettingsArea>{children}</SettingsArea>;
 }
 
@@ -56,13 +52,7 @@ function SettingsArea({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { isMobile } = useViewMode();
-  const { access, loading } = useAccess();
-  const assistant = useAssistantProfileEnabled();
-  const agents = useAgentGuidanceEnabled();
-  const groups = settingsAreaGroups(visibleSections(loading ? null : access.features, access.is_admin), {
-    assistant,
-    agents,
-  });
+  const groups = useSettingsAreaGroups();
   const here = settingsAreaRowFor(
     pathname,
     groups.flatMap((g) => g.rows),

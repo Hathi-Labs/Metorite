@@ -16,9 +16,10 @@
  * 2. **The area adds no pane and removes none.** `SETTINGS_AREA_ORDER` only
  *    orders the panes. A held admin pane that the order does not name follows
  *    the named ones, in `nav.ts` order, so it never vanishes.
- * 3. **Only an Aroh build has the area.** `settingsAreaOn()` reads
- *    `arohLook()` of `lib/brand.ts`, the one helper for a layout of the look
- *    (AROH-10b). A Metorite build draws its pages as before.
+ * 3. **Only an Aroh build has the area.** The frame and `app/settings/page.tsx`
+ *    read `arohLook()` of `lib/brand.ts`, the one helper for a layout of the
+ *    look (AROH-10b). This file reads no brand. A Metorite build draws its
+ *    pages as before.
  * 4. **The pages that left the member menu have a door here.** The Aroh
  *    member menu holds My Profile, the colour mode and Sign Out only
  *    (AROH-10d, §8.1). So "Assistant settings" and "Agents" open from a second
@@ -26,11 +27,13 @@
  *    that the account menu of a Metorite build has for it. No row is written
  *    twice. "My access" needs no row: it is a tab of My Profile.
  *
+ * ⚠️ This file imports nothing from `shellNav.ts`. The sidebar of the Aroh
+ * look (AROH-10d) reads this file from there, so an import the other way
+ * makes a cycle. `useSettingsArea.ts` joins the two.
+ *
  * Fence: `src/lib/shell/settingsArea.test.ts`.
  */
-import { arohLook, brand, type Brand } from "@/lib/brand";
 import type { NavPane, NavSection } from "@/lib/nav";
-import { AGENTS_LINK, ASSISTANT_LINK, type AccountLink } from "@/lib/shell/shellNav";
 
 /** The route of the area page. The sidebar's Settings row opens it (AROH-10d). */
 export const SETTINGS_AREA_HREF = "/settings";
@@ -82,11 +85,6 @@ export const SETTINGS_PAGES_WITH_BACK: readonly string[] = [
   "/settings/layout",
   "/settings/billing",
 ];
-
-/** Whether this build has the Settings area: an Aroh build only. */
-export function settingsAreaOn(b: Brand = brand()): boolean {
-  return arohLook(b);
-}
 
 function within(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
@@ -140,28 +138,30 @@ export interface SettingsAreaGroup {
 /** The caption of the second group. */
 export const SETTINGS_MORE_LABEL = "More";
 
+/** A link that the second group draws: a link of the account menu. */
+export interface SettingsAreaLink {
+  href: string;
+  label: string;
+  icon: string;
+}
+
 /** The one line of each row of the second group, by its route. */
-const MORE_LINES: Readonly<Record<string, string>> = {
-  [ASSISTANT_LINK.href]: "What the assistant remembers about you and how it talks to you",
-  [AGENTS_LINK.href]: "The written rules that your agents follow",
+export const SETTINGS_MORE_LINES: Readonly<Record<string, string>> = {
+  "/settings/assistant": "What the assistant remembers about you and how it talks to you",
+  "/settings/agents": "The written rules that your agents follow",
 };
 
 /**
- * The rows of the second group, in the order of the account menu: Assistant
- * settings when `opts.assistant` is true, then Agents when `opts.agents` is
- * true. The conditions are the ones `accountLinks` has. An unresolved member
- * (no section) gets none. Each row is a page inside the area.
+ * The rows of the second group: each link of `links`, in its order, with its
+ * one line. `useSettingsArea.ts` gives the links, under the conditions of
+ * the account menu. An unresolved member (no section) gets none.
  */
 export function settingsAreaMore(
   sections: readonly NavSection[],
-  opts: { assistant?: boolean; agents?: boolean } = {},
+  links: readonly SettingsAreaLink[] = [],
 ): SettingsAreaRow[] {
   if (sections.length === 0) return [];
-  const links: AccountLink[] = [
-    ...(opts.assistant === true ? [ASSISTANT_LINK] : []),
-    ...(opts.agents === true ? [AGENTS_LINK] : []),
-  ];
-  return links.map((l) => ({ ...l, line: MORE_LINES[l.href] ?? "" }));
+  return links.map((l) => ({ href: l.href, label: l.label, icon: l.icon, line: SETTINGS_MORE_LINES[l.href] ?? "" }));
 }
 
 /**
@@ -171,7 +171,7 @@ export function settingsAreaMore(
  */
 export function settingsAreaGroups(
   sections: readonly NavSection[],
-  opts: { assistant?: boolean; agents?: boolean } = {},
+  links: readonly SettingsAreaLink[] = [],
 ): SettingsAreaGroup[] {
   // `blurb` is the line for members, and `note` is the older line for
   // operators. The sidebar, the launcher and the command bar read them so.
@@ -180,7 +180,7 @@ export function settingsAreaGroups(
   );
   const groups: SettingsAreaGroup[] = [
     { id: "settings", label: SETTINGS_AREA_LABEL, rows: items },
-    { id: "more", label: SETTINGS_MORE_LABEL, rows: settingsAreaMore(sections, opts) },
+    { id: "more", label: SETTINGS_MORE_LABEL, rows: settingsAreaMore(sections, links) },
   ];
   return groups.filter((g) => g.rows.length > 0);
 }

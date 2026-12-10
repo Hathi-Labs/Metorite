@@ -16,22 +16,13 @@
  *
  * Fence: `src/lib/shell/settingsArea.test.ts`.
  */
-import { useAccess } from "@/components/AccessProvider";
 import { AppTopBar } from "@/components/AppTopBar";
 import CardTile from "@/components/ui/CardTile";
-import { visibleSections } from "@/lib/nav";
-import { SETTINGS_AREA_LABEL, settingsAreaGroups } from "@/lib/shell/settingsArea";
-import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
-import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
+import { SETTINGS_AREA_LABEL } from "@/lib/shell/settingsArea";
+import { useSettingsAreaGroups } from "@/lib/shell/useSettingsArea";
 
 export default function SettingsAreaHome() {
-  const { access, loading } = useAccess();
-  const assistant = useAssistantProfileEnabled();
-  const agents = useAgentGuidanceEnabled();
-  const groups = settingsAreaGroups(visibleSections(loading ? null : access.features, access.is_admin), {
-    assistant,
-    agents,
-  });
+  const groups = useSettingsAreaGroups();
 
   return (
     <div className="flex h-full flex-col">
