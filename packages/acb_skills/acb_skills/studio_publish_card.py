@@ -431,6 +431,10 @@ def access_line(line: str, names: _Names) -> str | None:
     m = re.fullmatch(r"Uses the (.*?) account for `([^`]*)`\.", line)
     if m:
         return f"Uses {_ACCOUNTS.get(m.group(1), m.group(1))} for {readable(_token(m.group(2), names))}"
+    m = re.fullmatch(r"Sends through `([^`.]*)\.?([^`]*)`\.", line)
+    if m:
+        act = m.group(2).replace("_", " ").replace(".", " ")
+        return f"Sends through {readable(_token(m.group(1), names))}" + (f" ({_one(act, 80)})" if act else "")
     for pattern, words in (
         (r"Links to the records of `([^`]*)`\.", "Reads the linked records of {}"),
         (r"Calls the MCP tool `([^`]*)`\.", "Uses the connected tool {}"),

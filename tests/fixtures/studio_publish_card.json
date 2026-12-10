@@ -1,0 +1,237 @@
+{
+ "note": "The publish card, both sides. test_studio_publish_card.py builds `card` from the rest, and publishCard.test.ts and StudioPublishBody.test.tsx read it.",
+ "old": {
+  "studio": 1,
+  "id": "stl-cost",
+  "name": "STL cost calculator",
+  "purpose": "Price a print job from its STL file.",
+  "objects": [
+   {
+    "name": "estimate",
+    "label": "Estimates",
+    "fields": [
+     {
+      "key": "customer",
+      "type": "text",
+      "label": "Customer"
+     },
+     {
+      "key": "total",
+      "type": "money",
+      "label": "Total"
+     }
+    ]
+   }
+  ],
+  "actions": [
+   {
+    "id": "find",
+    "uses": "object:estimate.list"
+   },
+   {
+    "id": "peek",
+    "uses": "object:estimate.get"
+   },
+   {
+    "id": "add",
+    "uses": "object:estimate.create"
+   }
+  ],
+  "views": [
+   {
+    "id": "main",
+    "block": "code",
+    "screen": "calculator",
+    "title": "Calculator"
+   }
+  ]
+ },
+ "new": {
+  "studio": 1,
+  "id": "stl-cost",
+  "name": "STL cost calculator",
+  "purpose": "Price a print job from its STL file.",
+  "objects": [
+   {
+    "name": "estimate",
+    "label": "Estimates",
+    "fields": [
+     {
+      "key": "customer",
+      "type": "text",
+      "label": "Customer"
+     },
+     {
+      "key": "total",
+      "type": "money",
+      "label": "Total"
+     },
+     {
+      "key": "discount",
+      "type": "percent",
+      "label": "Discount"
+     }
+    ]
+   }
+  ],
+  "actions": [
+   {
+    "id": "find",
+    "uses": "object:estimate.list"
+   },
+   {
+    "id": "peek",
+    "uses": "object:estimate.get"
+   },
+   {
+    "id": "add",
+    "uses": "object:estimate.create"
+   },
+   {
+    "id": "mail",
+    "uses": "integration:gmail.send",
+    "title": "Send the quote"
+   }
+  ],
+  "views": [
+   {
+    "id": "main",
+    "block": "code",
+    "screen": "calculator",
+    "title": "Calculator"
+   }
+  ],
+  "connections": [
+   {
+    "name": "gmail",
+    "as": "org",
+    "scopes": [
+     "send"
+    ]
+   }
+  ],
+  "pages": [
+   {
+    "id": "prices",
+    "title": "Price list",
+    "cells": [
+     {
+      "view": "main"
+     }
+    ]
+   }
+  ]
+ },
+ "old_files": {
+  "screens/calculator/index.tsx": "import { useState } from 'react'\nconst rate = 4\nexport default function Screen() { return null }\n",
+  "lib/price.ts": "export const gram = 2\n"
+ },
+ "new_files": {
+  "screens/calculator/index.tsx": "import { useState } from 'react'\nimport * as THREE from 'three'\nconst rate = 5\nconst tax = 18\nexport default function Screen() { return null }\n",
+  "screens/history/index.tsx": "export default () => null\n",
+  "lib/price.ts": "export const gram = 3\n"
+ },
+ "version": 3,
+ "replaces": 2,
+ "notes": "Prices with a discount.",
+ "since": [
+  "lib/price.ts: the code changed",
+  "New page: Price list"
+ ],
+ "card": {
+  "kind": "publish",
+  "app": "STL cost calculator",
+  "version": 3,
+  "replaces": 2,
+  "groups": [
+   {
+    "id": "code",
+    "title": "Screens and code",
+    "rows": [
+     {
+      "text": "Calculator",
+      "kind": "screen",
+      "state": "changed",
+      "added": 3,
+      "removed": 1
+     },
+     {
+      "text": "History",
+      "kind": "screen",
+      "state": "new",
+      "added": 1,
+      "removed": 0
+     },
+     {
+      "text": "lib/price.ts",
+      "kind": "shared",
+      "state": "changed",
+      "added": 1,
+      "removed": 1
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "pages",
+    "title": "Pages and views",
+    "rows": [
+     {
+      "text": "New page: Price list"
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "data",
+    "title": "Data it keeps",
+    "rows": [
+     {
+      "text": "Estimates: new field Discount"
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "actions",
+    "title": "What it can do",
+    "rows": [
+     {
+      "text": "New: Send the quote"
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "access",
+    "title": "New access",
+    "rows": [
+     {
+      "text": "Sends through Gmail (send)"
+     },
+     {
+      "text": "Connects to Gmail with one shared account. It asks for: send"
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "libraries",
+    "title": "New libraries",
+    "rows": [
+     {
+      "text": "three"
+     }
+    ],
+    "more": 0
+   }
+  ],
+  "since": [
+   "lib/price.ts: the code changed",
+   "New page: Price list"
+  ],
+  "notes": "Prices with a discount.",
+  "effect": "This replaces version 2. A table or a field that is live cannot be removed later.",
+  "since_more": 0
+ }
+}

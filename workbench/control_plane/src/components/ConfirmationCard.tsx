@@ -47,7 +47,9 @@ import EarlierDraftQuestion, { declineStep } from "@/components/EarlierDraftQues
 import { splitCardEmailText } from "@/lib/cardEmailText";
 import FencedText from "@/components/FencedText";
 import { StudioPlanBody } from "@/components/studio/StudioPlanBody";
+import { StudioPublishBody } from "@/components/studio/StudioPublishBody";
 import type { PlanCard } from "@/lib/studio/planCard";
+import type { PublishCard } from "@/lib/studio/publishCard";
 import NewMailCardForm from "@/components/NewMailCardForm";
 import ReplyCardForm from "@/components/ReplyCardForm";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
@@ -275,6 +277,12 @@ interface ConfirmationCardProps {
    * and the body, so no « » mark, id or count reaches the member. With none, the card is as before.
    */
   plan?: PlanCard;
+  /**
+   * The publish card of a Studio app: what a publish changes since the live version. The card draws it in
+   * place of the detail line and the body, and its buttons say Publish and Not yet. The answer stays
+   * APPROVE or REJECT.
+   */
+  publish?: PublishCard;
   /** The roll-up's id: stable for the card's life (its queue key). */
   id?: string;
   /**
@@ -354,6 +362,7 @@ export default function ConfirmationCard({
   position,
   fenced = false,
   plan,
+  publish,
   id,
   reply,
   onReply,
@@ -505,7 +514,7 @@ export default function ConfirmationCard({
           <p className="break-words text-xs font-medium leading-relaxed text-foreground">
             <CardText text={summary} fenced={fenced} />
           </p>
-          {rest && !plan && (
+          {rest && !plan && !publish && (
             <p className="mt-0.5 break-words text-[11px] text-muted-foreground">
               <CardText text={rest} fenced={fenced} />
             </p>
@@ -540,7 +549,8 @@ export default function ConfirmationCard({
         />
       )}
       {!slot && !isReply && plan && <StudioPlanBody plan={plan} />}
-      {!slot && !isReply && !plan && hasBody && (
+      {!slot && !isReply && publish && <StudioPublishBody publish={publish} />}
+      {!slot && !isReply && !plan && !publish && hasBody && (
         <div className="space-y-2">
           {strangerWarning && (
             <p className="flex items-start gap-1 break-words text-xs text-warning" role="status" data-assignee-warning="">
@@ -733,7 +743,7 @@ export default function ConfirmationCard({
           aria-disabled={!armed || undefined}
           data-confirmation-approve=""
         >
-          {error ? "Retry" : "Approve"}
+          {error ? "Retry" : publish ? "Publish" : "Approve"}
         </Button>
         <Button
           variant="secondary"
@@ -745,7 +755,7 @@ export default function ConfirmationCard({
           aria-disabled={!armed || undefined}
           autoFocus={cameBack}
         >
-          Reject
+          {publish ? "Not yet" : "Reject"}
         </Button>
         {error ? (
           <span role="alert" className="text-[10px] text-destructive" data-confirmation-error="">

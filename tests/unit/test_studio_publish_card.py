@@ -27,6 +27,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -363,10 +364,10 @@ async def test_another_member_never_takes_an_approval(gw, card, who) -> None:  #
 
 @pytest.mark.parametrize("raw", [
     "{", "[]", '{"hash": "a"}', '{"hash":"a","at":1,"pid":"x","files":null,"live":1,"notes":"","parts":{}}',
-    '{"hash":"a","at":true,"pid":"%s","files":null,"live":1,"notes":"","parts":{}}' % FIXED,
-    '{"hash":"a","at":1,"pid":"%s","files":"zz","live":1,"notes":"","parts":{}}' % FIXED])
+    '{"hash":"a","at":true,"pid":"' + FIXED + '","files":null,"live":1,"notes":"","parts":{}}',
+    '{"hash":"a","at":1,"pid":"' + FIXED + '","files":"zz","live":1,"notes":"","parts":{}}'])
 def test_a_value_that_cannot_be_read_approves_nothing(raw: str) -> None:
-    good = '{"hash":"a","at":1,"pid":"%s","files":null,"live":1,"notes":"","parts":{}}' % FIXED
+    good = '{"hash":"a","at":1,"pid":"' + FIXED + '","files":null,"live":1,"notes":"","parts":{}}'
     assert st._publish_ok(good) is not None
     assert st._publish_ok(raw) is None
 
@@ -553,7 +554,7 @@ def test_each_line_of_new_reach_is_a_row() -> None:
         else:
             assert line.startswith("Changes the app `logo`") and "The logo" in groups["other"], line
     for needle in ("Adds Estimates", "Connects to Gmail with one shared account. It asks for: send",
-                   "Reads Estimates", "Sends through gmail send"):
+                   "Reads Estimates", "Sends through Gmail (send)"):
         assert needle in groups["access"], (needle, groups["access"])
 
 
@@ -623,3 +624,14 @@ def test_no_shape_makes_the_builder_fail(value: Any) -> None:
     data = pc.publish_card_data(value, value, {}, {}, version=2, replaces=1)
     assert data["kind"] == "publish" and data["app"] == "Your app"
     assert pc.since_lines({}, value, {})
+
+
+def test_the_payload_of_the_shared_case() -> None:
+    """One case, both sides: this builds the card, and ``publishCard.test.ts`` and
+    ``StudioPublishBody.test.tsx`` of the control plane read it."""
+    doc = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "studio_publish_card.json")
+                     .read_text(encoding="utf-8"))
+    built = pc.fitted(pc.publish_card_data(
+        doc["old"], doc["new"], doc["old_files"], doc["new_files"], version=doc["version"],
+        replaces=doc["replaces"], notes=doc["notes"], since=doc["since"]))
+    assert built == doc["card"]

@@ -16,7 +16,8 @@ import AppIcon from "@/components/Icon";
 import type { PlanCard } from "@/lib/studio/planCard";
 import { plural } from "@/lib/studio/studioSteps";
 
-function Section({ title, children, id }: { title: string; children: ReactNode; id: string }) {
+/** One section of a Studio card: a small heading over its rows. `StudioPublishBody` draws it too. */
+export function Section({ title, children, id }: { title: string; children: ReactNode; id: string }) {
   return (
     <section data-plan-section={id} className="min-w-0">
       <h4 className="mb-0.5 text-[11px] font-medium text-muted-foreground">{title}</h4>
@@ -25,7 +26,7 @@ function Section({ title, children, id }: { title: string; children: ReactNode; 
   );
 }
 
-const More = ({ n }: { n: number }) => (n > 0 ? <li className="text-[11px] text-muted-foreground">and {n} more</li> : null);
+export const More = ({ n }: { n: number }) => (n > 0 ? <li className="text-[11px] text-muted-foreground">and {n} more</li> : null);
 
 export function StudioPlanBody({ plan }: { plan: PlanCard }) {
   return (
