@@ -66,7 +66,9 @@ describe("the picker", () => {
     expect(placeOptions(TARGETS, ID).at(-1)).toMatchObject({ value: ID, label: GONE_PLACE });
     const out = edit(inModule(of("draft")), dark);
     expect(out).toContain(GONE_PLACE);
-    expect(out).toContain("The module that this form sends answers to is gone. Pick another place.");
+    expect(validate(toModule(of("draft")), dark)).toContainEqual({
+      section: "target", message: "The module that this form sends answers to is gone. Pick another place.",
+    });
   });
   it("is off for a closed form", () => {
     expect(pick(ID, lists.targets, true)).toContain(PLACE_LOCKED);
@@ -83,21 +85,22 @@ describe("a form that feeds a module", () => {
     expect(edit(of("draft"), lists)).toContain("Depends on an answer");
   });
   it("drops the rules and the pipelines, and maps each question that it can", () => {
-    const deal = startRules(modelOf(of("draft")), lists);
-    expect(deal.routing).not.toBeNull();
-    const m = retarget(setTarget({ ...deal, fields: [commonField("name", "deal", []), ...deal.fields, { key: "q1", label: " company SIZE ", type: "number", required: false, maps_to: null }] }, ID, lists), lists);
+    const list = { key: "f9", label: "Product", type: "select" as const, required: false, options: ["A", "B"], maps_to: null };
+    const lead = startRules({ ...modelOf(of("live")), fields: [...of("live").fields, list] }, lists);
+    expect(lead.routing).not.toBeNull();
+    const size = { key: "q1", label: " company SIZE ", type: "number" as const, required: false, maps_to: null };
+    const m = retarget(setTarget({ ...lead, fields: [...lead.fields, size, { ...size, key: "q2" }] }, ID, lists), lists);
     expect(m).toMatchObject({ target: ID, routing: null, lead_pipeline_id: null, deal_pipeline_id: null, deal_stage_id: null });
     expect(m.fields.find((f) => f.type === "email")?.maps_to).toEqual({ target_id: ID, field_key: "contact.email" });
     expect(m.fields[0].maps_to).toEqual({ target_id: ID, field_key: "contact.last_name" });
     expect(m.fields.find((f) => f.key === "q1")?.maps_to).toEqual({ target_id: ID, field_key: "module.company_size" });
-    const keys = m.fields.map((f) => f.maps_to?.field_key).filter(Boolean);
-    expect(new Set(keys).size).toBe(keys.length);
+    expect(m.fields.find((f) => f.key === "q2")?.maps_to, "one field of the module takes one answer").toBeNull();
     expect(validate(m, lists).filter((i) => i.section === "target" || i.section === "fields")).toEqual([]);
   });
   it("asks for an email or a phone when the form has none, and does not block the save", () => {
     const m = { ...toModule(of("draft")), fields: [] };
     expect(targetSentence(m, lists)).toContain("Ask for an email or a phone");
-    expect(targetSentence(toModule(of("draft")), lists)).toContain("It links to the contact of the person.");
+    expect(targetSentence(toModule(of("live")), lists)).toContain("It links to the contact of the person.");
   });
   it("names the module in each group and each message", () => {
     expect(groupedMappable(lists, "text", ID).map((g) => g.label)).toEqual(["Event sign-up", "Contact"]);

@@ -348,54 +348,56 @@ export default function FormEditor({
             locked={placeLocked}
             onPick={(id) => setModel((m) => retarget(setTarget(m, id, lists), lists))}
           />
-          {isModuleTarget(model.target) ? null : (<RoutingRules
-            key={generation}
-            model={model}
-            lists={lists}
-            locked={placeLocked}
-            issues={ruleIssues}
-            onStart={setModel}
-            onChange={(routing) => set({ routing })}
-            onAddQuestion={() => setModel((m) => addSwitchQuestion(m, lists))}
-          >
-            {model.target === "lead" ? (
-              <LeadPipelinePicker
-                id={`${uid}-leadpipe`}
-                pipelines={lists.leadPipelines ?? []}
-                value={model.lead_pipeline_id}
-                locked={placeLocked}
-                onChange={(v) => set({ lead_pipeline_id: v })}
-              />
-            ) : null}
-            {model.target === "deal" ? (
-              <div className="grid gap-3 @md:grid-cols-2">
-                <div className="space-y-1">
-                  <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
-                  <SelectButton
-                    id={`${uid}-pipe`}
-                    label="Pipeline"
-                    value={model.deal_pipeline_id ?? ""}
-                    options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
-                    onChange={(v) => set(dealPlace(lists, v))}
-                    disabled={placeLocked}
-                    widthClass="w-full"
-                  />
+          {isModuleTarget(model.target) ? null : (
+            <RoutingRules
+              key={generation}
+              model={model}
+              lists={lists}
+              locked={placeLocked}
+              issues={ruleIssues}
+              onStart={setModel}
+              onChange={(routing) => set({ routing })}
+              onAddQuestion={() => setModel((m) => addSwitchQuestion(m, lists))}
+            >
+              {model.target === "lead" ? (
+                <LeadPipelinePicker
+                  id={`${uid}-leadpipe`}
+                  pipelines={lists.leadPipelines ?? []}
+                  value={model.lead_pipeline_id}
+                  locked={placeLocked}
+                  onChange={(v) => set({ lead_pipeline_id: v })}
+                />
+              ) : null}
+              {model.target === "deal" ? (
+                <div className="grid gap-3 @md:grid-cols-2">
+                  <div className="space-y-1">
+                    <label htmlFor={`${uid}-pipe`} className="block text-xs font-medium text-foreground">Pipeline</label>
+                    <SelectButton
+                      id={`${uid}-pipe`}
+                      label="Pipeline"
+                      value={model.deal_pipeline_id ?? ""}
+                      options={pipelines.map((p) => ({ value: p.id, label: p.name }))}
+                      onChange={(v) => set(dealPlace(lists, v))}
+                      disabled={placeLocked}
+                      widthClass="w-full"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
+                    <SelectButton
+                      id={`${uid}-stage`}
+                      label="Stage"
+                      value={model.deal_stage_id ?? ""}
+                      options={stages.map((s) => ({ value: s.id, label: s.name }))}
+                      onChange={(v) => set({ deal_stage_id: v })}
+                      disabled={placeLocked}
+                      widthClass="w-full"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <label htmlFor={`${uid}-stage`} className="block text-xs font-medium text-foreground">Stage</label>
-                  <SelectButton
-                    id={`${uid}-stage`}
-                    label="Stage"
-                    value={model.deal_stage_id ?? ""}
-                    options={stages.map((s) => ({ value: s.id, label: s.name }))}
-                    onChange={(v) => set({ deal_stage_id: v })}
-                    disabled={placeLocked}
-                    widthClass="w-full"
-                  />
-                </div>
-              </div>
-            ) : null}
-          </RoutingRules>)}
+              ) : null}
+            </RoutingRules>
+          )}
           <p className="break-words text-sm text-muted-foreground">{model.routing ? rulesSentence(model, lists) : targetSentence(model, lists)}</p>
           <IssueLines issues={bySection("target")} />
         </div>
