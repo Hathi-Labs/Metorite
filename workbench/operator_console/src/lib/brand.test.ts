@@ -55,7 +55,7 @@ describe("the sidebar mark (AROH-3e, task 4689)", () => {
     expect(html).toBe('<span class="mark" aria-hidden="true">M</span>');
   });
 
-  it("draws the Aroh figure in the text colour with BRAND=aroh", async () => {
+  it("draws the Aroh mark in the text colour with BRAND=aroh", async () => {
     const html = await mark("aroh");
     expect(html).toContain("data-aroh-mark");
     expect(html).toContain('fill="currentColor"');

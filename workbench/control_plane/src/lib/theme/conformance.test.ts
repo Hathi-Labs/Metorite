@@ -226,8 +226,8 @@ const COLOR_EXCEPTIONS: Record<string, string> = {
     "brand/metorite-logo.svg and its -dark twin. A brand mark keeps its colours " +
     "under every accent, or it stops being the mark",
   "components/ArohMark.tsx":
-    "the Aroh figure's own fill, Evergreen or white, copied once from " +
-    "brand/aroh-logo.svg and its -dark twin. A brand mark keeps its colours " +
+    "the Aroh mark's own fill, the Forest to Sky gradient or white, copied once " +
+    "from brand/aroh-logo.svg and its -dark twin. A brand mark keeps its colours " +
     "under every accent, or it stops being the mark",
   "app/manifest.ts":
     "the web manifest's splash and frame colours: the browser reads this JSON " +
